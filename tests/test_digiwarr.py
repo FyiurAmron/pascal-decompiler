@@ -173,14 +173,16 @@ def test_ioresult_check_converts(digiwarr_bundle):
     one pushed word constant, and the cross-unit far error
     call. 0BB0's 18 tails all convert; 0176 converts 11 of
     13 through this row (the if-zero row takes one more;
-    the nested static-link error call keeps its shape).
+    the nonzero block row takes the nested static-link
+    header, whose call body stays asm).
     """
     text = digiwarr_bundle["TPD0BB0.PAS"]
     assert "  if IOResult <> 0 then P0214(1);" in text
     assert "call TPDR1A34 + 04EDh" not in text
     text = digiwarr_bundle["TPD0176.PAS"]
     assert text.count("if IOResult <> 0 then P0214(") == 11
-    assert text.count("call TPDR1A34 + 04EDh") == 1
+    assert "  if IOResult <> 0 then begin" in text
+    assert "call TPDR1A34 + 04EDh" not in text
 
 
 def test_harvested_params_win_over_unanimous(digiwarr_bundle):
@@ -376,15 +378,19 @@ def test_untyped_file_rows_convert(digiwarr_bundle):
 
     The untyped rows convert literal-name assigns,
     sized-unchecked opens, and unchecked closes through
-    declared `file` locals; converting units carry
-    `{$I-}` so TPC regenerates the unchecked cores.
+    declared `file` locals; a unit with no checked I/O
+    anywhere carries the header `{$I-}` and renders its
+    unchecked statements bare, while mixed units wrap each
+    unchecked statement in `{$I-}`/`{$I+}` so TPC
+    regenerates the unchecked cores.
     """
     text = digiwarr_bundle["TPD0176.PAS"]
     assert "  Assign(L128, 'digiwarr.dat');" in text
     assert "  Reset(L128, 1);" in text
     assert "  Close(L128);" in text
     assert "  Seek(L128, 0);" in text
-    assert "{$I-}" in text
+    assert "{$I-}\ninterface" in text
+    assert "{$I+}" not in text
     other = digiwarr_bundle["TPD0BB0.PAS"]
     assert "  Close(L1666);" in other
     assert "  Seek(L1666, 518144);" in other

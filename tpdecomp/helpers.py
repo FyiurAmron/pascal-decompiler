@@ -164,6 +164,13 @@ _SHAPES: List[tuple] = [
 _SHAPES_INNER = [
     ("8bdc8bca36f767048bc18bca36f76704", "random_limit", 2, False,
      "Random(limit): 32-bit seed multiply, word result, one word arg"),
+    # Parameterless Random: seed-fetch near call at entry, then
+    # the Real-normalizing core (game OTCHLAN 10E6h, probe
+    # PUSHOP T7 in probes/py/pushop_probe.py: identical core in
+    # the game link and the 7.0/7.01 probe links, entry
+    # displacement aside). Result in dx:bx:ax, no args.
+    ("93b88000b92000f6c680750ad1e3d1d2", "real_random", 0, False,
+     "Random: Real result in dx:bx:ax, no arguments"),
 ]
 
 # (16-byte entry window, 16-byte mask, name, pops, framed, note) for
@@ -198,6 +205,14 @@ _SHAPES_MASKED = [
      "ffffffffffffffffffff0000ffffffff", "text_read_int", 0, True,
      "Read(f, x: Integer) arm: file pointer only, word result in ax"
      " (probe RD701; byte stores take al the same way)"),
+    # Linked bytes at 0898h: 55 8B EC 83 3E C2 00 00 75 38 C4 5E 06
+    # 26 81 7F; the probe link has 3C 00 in place of C2 00 (probe RC2
+    # in probes/py/readchar_probe.py: the same InOutRes data-word
+    # move as io_check).
+    ("558bec833e3c00007538c45e0626817f",
+     "ffffffff0000ffffffffffffffffffff", "text_read_char", 0, True,
+     "Read(f, c: Char) arm: file pointer only, char result in al;"
+     " the file rides on to the readln core (probe RC2)"),
     # Linked bytes at 0C79h: B4 2C CD 21 89 0E 3E 00 89 16 40 00 CB;
     # the minimal link agrees through the retf, then diverges into
     # whatever follows (probe RANDRKEY in probes/py/randrkey_probe.py:

@@ -3,7 +3,7 @@
 Compiler intrinsics get dedicated statement recognizers, the one
 exception to shape-only call matching (project rule). The complete
 list: Write/WriteLn (writeln_call, write_mixed_call), Read/ReadLn
-(readln_call, read_int_call), string operations (str_const_assign,
+(readln_call, read_int_call, read_char_call), string operations (str_const_assign,
 str_eq_cmp), Random and Randomize (random_call, randomize_call),
 and the file procedures
 Assign/Reset/Rewrite/Close/Seek/BlockRead/BlockWrite (assign_call,
@@ -1271,6 +1271,148 @@ def local_cmp_cond(insns: List[Insn], index: int
             second.branch_target, length)
 
 
+def _case_test(insns: List[Insn], index: int
+               ) -> Optional[Tuple[int, bool, int, int, int]]:
+    """(value, char form, next index, body addr, jne target) for one rung.
+
+    A case test is `cmp ax, imm` (3D imm16 or 83 F8 imm8)
+    or `cmp al, imm8` (3C) plus a short `jne` (probes
+    C1..C5 in probes/py/case_probe.py): the selector rides
+    ax/al from its single evaluation, and each test skips
+    to the next rung, the else body, or the chain end.
+    The imm8 form's value sign-extends; callers spell it
+    by the selector kind.
+    """
+    if index + 1 >= len(insns):
+        return None
+    first, second = insns[index], insns[index + 1]
+    if first.reloc or second.reloc or first.mnemonic != "cmp" \
+            or second.mnemonic != "jne" or len(second.raw) != 2 \
+            or second.branch_target is None:
+        return None
+    if first.raw[:1] == b"\x3d" and len(first.raw) == 3:
+        value, char_form = int.from_bytes(first.raw[1:3],
+                                          "little"), False
+    elif first.raw[:2] == b"\x83\xf8" and len(first.raw) == 3:
+        # The imm8 sign-extends, so a high-bit byte is a
+        # negative label; callers spell it by selector kind.
+        value = int.from_bytes(first.raw[2:3], "little",
+                               signed=True)
+        char_form = False
+    elif first.raw[:1] == b"\x3c" and len(first.raw) == 2:
+        value, char_form = first.raw[1], True
+    else:
+        return None
+    return value, char_form, index + 2, second.end, \
+        second.branch_target
+
+
+def case_chain(insns: List[Insn], index: int
+               ) -> Optional[Tuple[Tuple[Tuple[int, bool, int, int,
+                                                int, Optional[int]],
+                                          ...],
+                                   int, Optional[int], int]]:
+    """Parse a `case` dispatch chain starting at its first test.
+
+    Item 4 statement catalog. The selector value rides
+    ax/al into a compare chain (probes C1..C5 in
+    probes/py/case_probe.py): each arm is
+    `cmp reg, imm ; jne NEXT` plus its body
+    plus an exit `jmp END`, the last arm falls through to
+    END, and an optional else body sits between the last
+    exit jmp and END (the last test jumps to it). A user
+    goto inside an arm still gets the compiler's own exit
+    jmp behind it (probe C5), so the exit jmp is the
+    arm's last instruction, never a Pascal goto.
+
+    Returns (arms, end, else addr or None, byte length):
+    each arm is (value, char form, test addr, body addr,
+    body end, exit jmp addr or None for the fallthrough
+    arm). Distinct values on one register only; any
+    relocated comparison or transfer stays bytes.
+    """
+    by_addr = {ins.addr: pos for pos, ins in enumerate(insns)}
+
+    def last_insn_before(addr: int) -> Optional[Insn]:
+        pos = by_addr.get(addr)
+        if pos is None or pos == 0:
+            return None
+        return insns[pos - 1]
+
+    def exit_jmp(body_start: int, bound: int) -> Optional[Insn]:
+        ins = last_insn_before(bound)
+        if ins is None or ins.addr < body_start or ins.reloc \
+                or ins.mnemonic != "jmp" \
+                or ins.branch_target is None \
+                or ins.raw[:1] not in (b"\xeb", b"\xe9"):
+            return None
+        return ins
+
+    arms: List[Tuple[int, bool, int, int, int, Optional[int]]] = []
+    seen: Set[int] = set()
+    char_form: Optional[bool] = None
+    end: Optional[int] = None
+    else_addr: Optional[int] = None
+    cur = index
+    while True:
+        got = _case_test(insns, cur)
+        if got is None:
+            return None
+        value, form, nxt, body_addr, target = got
+        if char_form is None:
+            char_form = form
+        elif form != char_form:
+            return None
+        if value in seen:
+            return None
+        seen.add(value)
+        test_addr = insns[cur].addr
+        if target not in by_addr:
+            return None
+        following = _case_test(insns, by_addr[target]) \
+            if end is None or target < end else None
+        if following is not None:
+            jmp = exit_jmp(body_addr, target)
+            if jmp is None or jmp.branch_target is None \
+                    or jmp.branch_target <= target:
+                return None
+            if end is None:
+                end = jmp.branch_target
+            elif jmp.branch_target != end:
+                return None
+            arms.append((value, form, test_addr, body_addr,
+                         jmp.addr, jmp.addr))
+            cur = by_addr[target]
+            if len(arms) > 64:
+                return None
+            continue
+        if end is not None and target == end:
+            arms.append((value, form, test_addr, body_addr,
+                         end, None))
+            break
+        jmp = exit_jmp(body_addr, target)
+        if jmp is not None and jmp.branch_target is not None \
+                and jmp.branch_target > target \
+                and (end is None or jmp.branch_target == end):
+            if end is None:
+                end = jmp.branch_target
+            else_addr = target
+            arms.append((value, form, test_addr, body_addr,
+                         jmp.addr, jmp.addr))
+            break
+        if end is None:
+            end = target
+            arms.append((value, form, test_addr, body_addr,
+                         end, None))
+            break
+        return None
+    if end is None or (end not in by_addr
+                        and end != insns[-1].end):
+        return None
+    start = insns[index].addr
+    return tuple(arms), end, else_addr, end - start
+
+
 def param_copy_sequence(insns: List[Insn], index: int
                         ) -> Optional[Tuple[int, int, int, int,
                                             Optional[int]]]:
@@ -2055,6 +2197,129 @@ def str_charelem_cmp(insns: List[Insn], index: int,
             jump.branch_target, length, text)
 
 
+def str_idx_char_cmp(insns: List[Insn], index: int,
+                     helpers: Dict[int, HelperShape]
+                     ) -> Optional[Tuple[Optional[int], str, Tuple,
+                                         str, int, int, int, str, int]]:
+    """(temp, idxtype, idxval, basekind, baseval, imm, target, cond, length).
+
+    Item 6 statement catalog. A string element compared
+    against an immediate char with the index carried in di
+    (probes C1/C2/C3 in probes/py/copyexpr_probe.py):
+
+        <index producer> ; mov di, ax (8b f8, non-canonical)
+        cmp [bp+di-N], imm8 ; jne/je A ; jmp B     (frame S)
+        cmp [di+ABS], imm8 ; jne/je A ; jmp B      (global S)
+
+    The producer is a zero-extended byte load (`mov al,
+    [bp-I]/[ABS] ; xor ah, ah`, probe C2) or a Copy length
+    (a `copyfn` definer plus `pop di ; pop es ;
+    mov al, es:[di] ; xor ah, ah`, probes C1/C3: the
+    core's `retf 8` leaves the hidden result pointer for
+    the caller to pop, and the length rides es:[di]).
+    A is the fallthrough (required at the jmp's end, the
+    `if-then-goto` shape); `jne` spells `=` and `je`
+    spells `<>` (the str_pair reading). Any relocated
+    instruction stays bytes.
+    """
+    total = len(insns)
+    if index >= total:
+        return None
+    temp = None
+    idxtype = ""
+    idxval: Tuple = ()
+    pos = index
+    try:
+        got = str_expr_def(insns, index, helpers)
+    except Exception:
+        got = None
+    if got is not None and got[0] == "copyfn":
+        _, temp, inputs, deflen = got
+        at = _adv_chain(insns, index, deflen)
+        want = (b"\x5f", b"\x07", b"\x26\x8a\x05", b"\x30\xe4",
+                b"\x8b\xf8")
+        tails = (1, 1, 3, 2, 2)
+        if at is None or at + 5 > total:
+            return None
+        tail = insns[at:at + 5]
+        if any(t.reloc for t in tail):
+            return None
+        for ins, raw, size in zip(tail, want, tails):
+            if ins.raw != raw or len(ins.raw) != size:
+                return None
+        idxtype = "copylen"
+        idxval = inputs
+        pos = at + 5
+    else:
+        load = insns[index]
+        if load.reloc:
+            return None
+        ident = None
+        space = ""
+        if load.raw[:1] == b"\xa0" and len(load.raw) == 3:
+            space = "global"
+            ident = int.from_bytes(load.raw[1:3], "little")
+        elif load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
+            disp = int.from_bytes(load.raw[2:3], "little",
+                                  signed=True)
+            if disp >= 0:
+                return None
+            space = "frame"
+            ident = -disp
+        elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
+            disp = int.from_bytes(load.raw[2:4], "little",
+                                  signed=True)
+            if disp >= 0:
+                return None
+            space = "frame"
+            ident = -disp
+        else:
+            return None
+        if index + 3 > total:
+            return None
+        clear, to_di = insns[index + 1:index + 3]
+        if clear.reloc or to_di.reloc:
+            return None
+        if clear.raw != b"\x30\xe4" or len(clear.raw) != 2:
+            return None
+        if to_di.raw != b"\x8b\xf8" or len(to_di.raw) != 2:
+            return None
+        idxtype = "var"
+        idxval = (space, ident)
+        pos = index + 3
+    if pos + 3 > total:
+        return None
+    cmp_, jcc, jump = insns[pos:pos + 3]
+    if cmp_.reloc or jcc.reloc or jump.reloc:
+        return None
+    if len(cmp_.raw) != 5 or cmp_.raw[0] != 0x80:
+        return None
+    if cmp_.raw[1] == 0xBB:
+        disp = int.from_bytes(cmp_.raw[2:4], "little",
+                              signed=True)
+        if disp >= 0:
+            return None
+        basekind, baseval = "frame", -disp
+    elif cmp_.raw[1] == 0xBD:
+        basekind = "global"
+        baseval = int.from_bytes(cmp_.raw[2:4], "little")
+    else:
+        return None
+    if jcc.mnemonic not in ("je", "jne") or len(jcc.raw) != 2 \
+            or jcc.branch_target is None:
+        return None
+    if jump.mnemonic != "jmp" or jump.branch_target is None \
+            or len(jump.raw) not in (2, 3):
+        return None
+    if jcc.branch_target != jump.end \
+            or jump.branch_target == jump.end:
+        return None
+    cond = "=" if jcc.mnemonic == "jne" else "<>"
+    length = sum(len(ins.raw) for ins in insns[index:pos + 3])
+    return (temp, idxtype, idxval, basekind, baseval,
+            cmp_.raw[4], jump.branch_target, cond, length)
+
+
 def str_chain_arm(insns: List[Insn], index: int
                   ) -> Optional[Tuple[str, int, int]]:
     """(kind, value, byte length) for one string address arm.
@@ -2283,8 +2548,10 @@ def word_push_arg(insns: List[Insn], index: int
     immediate add/sub and then an inc/dec run ("adj2" when
     both fire - probe copycomputed_probe.py K1/K2/K6), and
     a minuend cell minus a dx-staged subtrahend cell
-    spells a two-cell difference ("sub2", same probe). Any
-    relocated instruction stays bytes.
+    spells a two-cell difference ("sub2", same probe), with
+    an optional post-sub inc run ("sub2a", probe IN2/Q in
+    probes/py/insertdelete_probe.py). Any relocated
+    instruction stays bytes.
     """
     if index >= len(insns):
         return None
@@ -2361,15 +2628,30 @@ def word_push_arg(insns: List[Insn], index: int
             else:
                 minu = ("adj", (mspace, mident, mimm + msteps,
                                 mkind))
-            if stop + 1 >= len(insns):
+            if stop >= len(insns):
                 return None
-            sub, push = insns[stop], insns[stop + 1]
-            if sub.raw != b"\x2b\xc2" or sub.reloc \
-                    or push.raw != b"\x50" or push.reloc:
+            sub = insns[stop]
+            if sub.raw != b"\x2b\xc2" or sub.reloc:
                 return None
-            stop += 2
+            stop += 1
+            # A post-sub inc run spells a positively adjusted
+            # difference ("sub2a", probe IN2/Q in
+            # probes/py/insertdelete_probe.py: `I - Length(T)
+            # + 1` lowers to `sub ax, dx ; inc ax ; push
+            # ax`). Imm and dec adjustments after a sub are
+            # unprobed and decline.
+            aimm, asteps, stop = _word_push_adjust(insns, stop)
+            if aimm != 0 or asteps < 0 or stop >= len(insns):
+                return None
+            push = insns[stop]
+            if push.raw != b"\x50" or push.reloc:
+                return None
+            stop += 1
             length = sum(len(i.raw) for i in insns[index:stop])
-            return ("sub2", (minu, (space, ident)), length,
+            if asteps == 0:
+                return ("sub2", (minu, (space, ident)), length,
+                        stop - index)
+            return ("sub2a", (minu, (space, ident), asteps), length,
                     stop - index)
         got = _word_push_adjust(insns, pos)
         if got is None:
@@ -2395,11 +2677,18 @@ def delete_call(insns: List[Insn], index: int,
     arm and two pushed words, then the delete core (probe
     insertdelete_probe.py: source order is index then count).
     The destination arm is a frame string (`lea di, [bp-D] ;
-    push ss ; push di`) or a near variable (`mov di, off ;
-    push ds ; push di`); a literal destination never occurs.
-    The words use the shared word_push_arg forms (immediates,
-    frame locals with byte widening, globals). Any relocated
-    setup or an unrecognized core stays bytes.
+    push ss ; push di`), a near variable (`mov di, off ;
+    push ds ; push di`), or a far `var string` parameter
+    (`les di, [bp+P] ; push es ; push di`, probe IN2/R in
+    probes/py/insertdelete_probe.py); a literal destination
+    never occurs. The les may be shared with a preceding
+    test (same probe: les, cmp, jne, then the pushes), in
+    which case the match starts at `push es` and reports
+    the "split" kind with a zero slot for the row to
+    resolve. The words use the shared word_push_arg forms
+    (immediates, frame locals with byte widening,
+    globals). Any relocated setup or an unrecognized core
+    stays bytes.
     """
     if index >= len(insns):
         return None
@@ -2421,6 +2710,33 @@ def delete_call(insns: List[Insn], index: int,
         dst_kind = "mov"
         dst = int.from_bytes(first.raw[1:3], "little")
         pos += 3
+    elif first.mnemonic == "les" and not first.reloc \
+            and pos + 2 < len(insns) \
+            and insns[pos + 1].raw == b"\x06" \
+            and not insns[pos + 1].reloc \
+            and insns[pos + 2].raw == b"\x57" \
+            and not insns[pos + 2].reloc:
+        slot = None
+        if first.raw[:2] == b"\xc4\x7e" and len(first.raw) == 3:
+            disp = int.from_bytes(first.raw[2:3], "little",
+                                  signed=True)
+            if disp > 0:
+                slot = disp
+        elif first.raw[:2] == b"\xc4\xbe" and len(first.raw) == 4:
+            disp = int.from_bytes(first.raw[2:4], "little",
+                                  signed=True)
+            if disp > 0:
+                slot = disp
+        if slot is None:
+            return None
+        dst_kind, dst = "ptr", slot
+        pos += 3
+    elif first.raw == b"\x06" and not first.reloc \
+            and pos + 1 < len(insns) \
+            and insns[pos + 1].raw == b"\x57" \
+            and not insns[pos + 1].reloc:
+        dst_kind, dst = "split", 0
+        pos += 2
     else:
         return None
     got = word_push_arg(insns, pos)
@@ -2451,14 +2767,15 @@ def str_char_operand(insns: List[Insn], index: int
     """((space, ident, adjust) char source, insn count) or None.
 
     Item 6 statement catalog. The `mov al, X ; [xor ah, ah ;]
-    push ax` prefix of the str_of_char definer (probe CS1..CS7
+    push ax` prefix of the str_of_char definer (probe CS1..CS8
     in probes/py/charassign_probe.py): a frame byte (`mov al,
     [bp-N]`, disp8 or disp16), a frame string element through
-    an index register (`mov di, [bp-I] ; mov al, [bp+di-N]`),
-    or a global byte (`mov al, [X]`), with the widening
-    optional on the temp path. The row spells elements as
-    `S[k]` and plain bytes as `Chr(B)`. Any relocated
-    instruction stays bytes.
+    an index register (`mov di, [bp-I] ; mov al, [bp+di-N]`,
+    or a byte index through al: `mov al, [bp-I] ; xor ah, ah ;
+    mov di, ax ; mov al, [bp+di-N]`, probe CS8), or a global
+    byte (`mov al, [X]`), with the widening optional on the
+    temp path. The row spells elements as `S[k]` and plain
+    bytes as `Chr(B)`. Any relocated instruction stays bytes.
     """
     if index >= len(insns):
         return None
@@ -2500,6 +2817,23 @@ def str_char_operand(insns: List[Insn], index: int
                                   signed=True)
             if disp >= 0:
                 return None
+            if index + 3 < len(insns):
+                # Byte index through al (probe CS8 in
+                # probes/py/charassign_probe.py): the widened
+                # index rides di into the element load, and
+                # ah stays zero so no second widening follows.
+                widen, to_di, elem = insns[index + 1:index + 4]
+                if not widen.reloc and widen.raw == b"\x30\xe4" \
+                        and not to_di.reloc \
+                        and to_di.raw == b"\x8b\xf8" \
+                        and not elem.reloc and len(elem.raw) == 4 \
+                        and elem.raw[:2] == b"\x8a\x83":
+                    base = int.from_bytes(elem.raw[2:], "little",
+                                          signed=True)
+                    if base < 0 and index + 4 < len(insns) \
+                            and not insns[index + 4].reloc \
+                            and insns[index + 4].raw == b"\x50":
+                        return ("indexed", -base, -disp), 5
             operand = ("local", -disp, 0)
             pos = index + 1
         else:
@@ -2853,6 +3187,313 @@ def str_table_arm(insns: List[Insn], index: int
             or push_di.raw != b"\x57" or push_di.reloc:
         return None
     return ("table", space, ident, adjust, factor, base), pos + 2 - index
+
+
+def _index_counter_load(ins: Insn
+                        ) -> Optional[Tuple[str, int, int]]:
+    """(space, ident, size) for one index-counter load, else None.
+
+    Byte/word counters from frame locals, globals, and caller
+    params (positive bp displacement); size is 1 or 2. Shared
+    by the scaled word-field arms.
+    """
+    if ins.reloc or ins.mnemonic != "mov":
+        return None
+    if ins.raw[:1] == b"\xa1" and len(ins.raw) == 3:
+        return ("global", int.from_bytes(ins.raw[1:3], "little"), 2)
+    if ins.raw[:1] == b"\xa0" and len(ins.raw) == 3:
+        return ("global", int.from_bytes(ins.raw[1:3], "little"), 1)
+    if ins.raw[:2] == b"\x8b\x86" and len(ins.raw) == 4:
+        disp = int.from_bytes(ins.raw[2:4], "little", signed=True)
+        if disp < 0:
+            return ("local", -disp, 2)
+        if disp > 0:
+            return ("param", disp, 2)
+    if ins.raw[:2] == b"\x8b\x46" and len(ins.raw) == 3:
+        disp = int.from_bytes(ins.raw[2:3], "little", signed=True)
+        if disp < 0:
+            return ("local", -disp, 2)
+        if disp > 0:
+            return ("param", disp, 2)
+    if ins.raw[:2] == b"\x8a\x86" and len(ins.raw) == 4:
+        disp = int.from_bytes(ins.raw[2:4], "little", signed=True)
+        if disp < 0:
+            return ("local", -disp, 1)
+        if disp > 0:
+            return ("param", disp, 1)
+    if ins.raw[:2] == b"\x8a\x46" and len(ins.raw) == 3:
+        disp = int.from_bytes(ins.raw[2:3], "little", signed=True)
+        if disp < 0:
+            return ("local", -disp, 1)
+        if disp > 0:
+            return ("param", disp, 1)
+    return None
+
+
+def _index_di_load(ins: Insn) -> Optional[Tuple[str, int]]:
+    """(space, ident) for `mov di, [counter]`, else None."""
+    if ins.reloc or ins.mnemonic != "mov":
+        return None
+    if ins.raw[:2] == b"\x8b\x3e" and len(ins.raw) == 4:
+        return ("global", int.from_bytes(ins.raw[2:4], "little"))
+    if ins.raw[:2] == b"\x8b\xbe" and len(ins.raw) == 4:
+        disp = int.from_bytes(ins.raw[2:4], "little", signed=True)
+        if disp < 0:
+            return ("local", -disp)
+        if disp > 0:
+            return ("param", disp)
+    if ins.raw[:2] == b"\x8b\x7e" and len(ins.raw) == 3:
+        disp = int.from_bytes(ins.raw[2:3], "little", signed=True)
+        if disp < 0:
+            return ("local", -disp)
+        if disp > 0:
+            return ("param", disp)
+    return None
+
+
+def _ifield_adjust(insns: Sequence[Insn], pos: int, total: int
+                   ) -> Tuple[int, int]:
+    """(adjust, endpos) for an index pre-add/subtract, else (0, pos)."""
+    if pos < total and not insns[pos].reloc:
+        raw = insns[pos].raw
+        if raw[:1] == b"\x2d" and len(raw) == 3:
+            return (-int.from_bytes(raw[1:3], "little"), pos + 1)
+        if raw[:1] == b"\x05" and len(raw) == 3:
+            return (int.from_bytes(raw[1:3], "little"), pos + 1)
+    return (0, pos)
+
+
+def _ifield_chain(insns: Sequence[Insn], index: int, total: int
+                  ) -> Optional[Tuple[Tuple, int, int]]:
+    """(counter, factor, endpos) for one loaded+scaled index."""
+    first = insns[index]
+    di_load = _index_di_load(first)
+    if di_load is not None and index + 1 < total:
+        space, ident = di_load
+        got = _ifield_shifts(insns, index + 1, total)
+        if got is not None:
+            factor, end = got
+            return (("counter", space, ident, 0), factor, end)
+        return None
+    load = _index_counter_load(first)
+    if load is None:
+        return None
+    space, ident, size = load
+    pos = index + 1
+    if size == 1:
+        if pos >= total or insns[pos].raw != b"\x30\xe4" \
+                or insns[pos].reloc:
+            return None
+        pos += 1
+    adjust, pos = _ifield_adjust(insns, pos, total)
+    if pos + 3 <= total:
+        mov_dx, mul, mov_di = insns[pos:pos + 3]
+        if mov_dx.raw[:1] == b"\xba" and len(mov_dx.raw) == 3 \
+                and not mov_dx.reloc and mul.raw == b"\xf7\xe2" \
+                and not mul.reloc and mov_di.raw == b"\x8b\xf8" \
+                and not mov_di.reloc:
+            factor = int.from_bytes(mov_dx.raw[1:3], "little")
+            if factor:
+                return (("counter", space, ident, adjust), factor,
+                        pos + 3)
+    if pos >= total or insns[pos].raw != b"\x8b\xf8" \
+            or insns[pos].reloc:
+        return None
+    got = _ifield_shifts(insns, pos + 1, total)
+    if got is None:
+        return None
+    factor, end = got
+    return (("counter", space, ident, adjust), factor, end)
+
+
+def _ifield_shifts(insns: Sequence[Insn], pos: int, total: int
+                   ) -> Optional[Tuple[int, int]]:
+    """(factor, endpos) for one shl/factor-3 scale, else None."""
+    if pos + 3 <= total:
+        mov_si, shl, add = insns[pos:pos + 3]
+        if not mov_si.reloc and mov_si.raw == b"\x8b\xf7" \
+                and not shl.reloc and shl.raw == b"\xd1\xe7" \
+                and not add.reloc \
+                and add.raw in (b"\x01\xf7", b"\x03\xf7"):
+            return (3, pos + 3)
+    factor = 1
+    end = pos
+    while end < total:
+        shl = insns[end]
+        if shl.reloc or shl.raw != b"\xd1\xe7":
+            break
+        factor *= 2
+        end += 1
+    if factor == 1:
+        return None
+    return (factor, end)
+
+
+def _ifield_outer_mul(insns: Sequence[Insn], pos: int, total: int
+                      ) -> Optional[Tuple[int, int, int]]:
+    """(factor, inner disp, endpos) for a nested index multiply."""
+    if pos + 3 > total:
+        return None
+    mov_ax, mul, mov_di = insns[pos:pos + 3]
+    if mov_ax.reloc or mov_ax.raw[:1] != b"\xb8" \
+            or len(mov_ax.raw) != 3:
+        return None
+    if mul.reloc or mov_di.reloc or mov_di.raw != b"\x8b\xf8":
+        return None
+    if mul.raw[:2] not in (b"\xf7\xa5", b"\xf7\x65") \
+            or len(mul.raw) not in (3, 4):
+        return None
+    factor = int.from_bytes(mov_ax.raw[1:3], "little")
+    if not factor:
+        return None
+    disp = int.from_bytes(mul.raw[2:], "little")
+    return (factor, disp, pos + 3)
+
+
+def _ifield_consumer(insns: Sequence[Insn], pos: int, total: int
+                     ) -> Optional[Tuple[int, int, int]]:
+    """(disp, width, endpos) for one folded field load, else None."""
+    if pos >= total:
+        return None
+    load = insns[pos]
+    if load.reloc or load.mnemonic != "mov":
+        return None
+    if load.raw[:2] in (b"\x8b\x85", b"\x8b\x45") \
+            and len(load.raw) in (3, 4):
+        return (int.from_bytes(load.raw[2:], "little"), 2, pos + 1)
+    if load.raw[:2] in (b"\x8a\x85", b"\x8a\x45") \
+            and len(load.raw) in (3, 4):
+        return (int.from_bytes(load.raw[2:], "little"), 1, pos + 1)
+    return None
+
+
+def _ifield_scaled(insns: Sequence[Insn], index: int, total: int
+                   ) -> Optional[Tuple[Tuple, int, int]]:
+    """((counterpart, factor), endpos) for one scaled index, else None.
+
+    The shared chain behind scaled_word_field and
+    scaled_word_mul: a loaded+scaled counter (see
+    _ifield_chain, with an optional nested outer multiply,
+    probe T462) or an immediate-first `mov ax, K ;
+    mul <mem> ; mov di, ax` product over a direct memory
+    counter (probe I1/I2 in probes/py/immfirst_probe.py).
+    The counterpart is ("counter", space, ident, adjust)
+    or a nested ("ifield", ...) part; the consumer reads
+    past endpos.
+    """
+    got = _ifield_chain(insns, index, total)
+    if got is not None:
+        counter, factor, end = got
+        outer = _ifield_outer_mul(insns, end, total)
+        if outer is not None:
+            # The inner chain's field feeds an outer
+            # immediate-first multiply (probe T462 in
+            # probes/py/idxscale_probe.py): the mul's
+            # `[di + D]` operand is the inner consumer.
+            factor_out, disp_in, end_out = outer
+            inner = ("ifield", counter, factor, disp_in, 2)
+            return ((inner, factor_out), end_out)
+        return ((counter, factor), end)
+    # Immediate-first word product with a direct memory
+    # counter: `mov ax, K ; mul <mem> ; mov di, ax` (probe
+    # I1/I2 in probes/py/immfirst_probe.py).
+    first = insns[index]
+    if first.mnemonic == "mov" and not first.reloc \
+            and first.raw[:1] == b"\xb8" and len(first.raw) == 3 \
+            and index + 2 < total:
+        factor = int.from_bytes(first.raw[1:3], "little")
+        mul, mov_di = insns[index + 1:index + 3]
+        counter = None
+        if not mul.reloc and not mov_di.reloc \
+                and mov_di.raw == b"\x8b\xf8" and factor:
+            if mul.raw[:2] == b"\xf7\x26" and len(mul.raw) == 4:
+                counter = ("counter", "global",
+                           int.from_bytes(mul.raw[2:4], "little"), 0)
+            elif mul.raw[:2] in (b"\xf7\xa6", b"\xf7\x66") \
+                    and len(mul.raw) in (3, 4):
+                disp = int.from_bytes(mul.raw[2:], "little",
+                                      signed=True)
+                if disp < 0:
+                    counter = ("counter", "local", -disp, 0)
+                elif disp > 0:
+                    counter = ("counter", "param", disp, 0)
+            if counter is not None:
+                return ((counter, factor), index + 3)
+    return None
+
+
+def _ifield_mul_consumer(insns: Sequence[Insn], pos: int, total: int
+                         ) -> Optional[Tuple[int, int, int]]:
+    """(multiplier, disp, endpos) for a const-first field multiply."""
+    if pos + 2 > total:
+        return None
+    mov_ax, mul = insns[pos:pos + 2]
+    if mov_ax.reloc or mul.reloc or mov_ax.raw[:1] != b"\xb8" \
+            or len(mov_ax.raw) != 3:
+        return None
+    if mul.raw[:2] not in (b"\xf7\xa5", b"\xf7\x65") \
+            or len(mul.raw) not in (3, 4):
+        return None
+    mult = int.from_bytes(mov_ax.raw[1:3], "little")
+    if not mult:
+        return None
+    return (mult, int.from_bytes(mul.raw[2:], "little"), pos + 2)
+
+
+def scaled_word_field(insns: Sequence[Insn], index: int
+                      ) -> Optional[Tuple[Tuple, int]]:
+    """(("ifield", counter, factor, disp, width), length) or None.
+
+    One scaled record-field value with a folded `[di + D]`
+    consumer (probes T581/T461/T462 in
+    probes/py/idxscale_probe.py): the counter loads, scales
+    (shl chain, `mov dx,K ; mul dx`, or immediate-first
+    `mov ax,K ; mul <mem>`), and a byte/word consumer reads
+    the field. The counter is ("counter", space, ident,
+    adjust) or a nested ("ifield", ...) part whose value
+    indexes this one (the 15-stride table keyed by the
+    stride-4 table's field). Layouts and names resolve at
+    the row; relocated instructions stay bytes.
+    """
+    total = len(insns)
+    if index >= total:
+        return None
+    got = _ifield_scaled(insns, index, total)
+    if got is None:
+        return None
+    (counter, factor), end = got
+    got = _ifield_consumer(insns, end, total)
+    if got is None:
+        return None
+    disp, width, stop = got
+    return (("ifield", counter, factor, disp, width),
+            stop - index)
+
+
+def scaled_word_mul(insns: Sequence[Insn], index: int
+                    ) -> Optional[Tuple[Tuple, int, int]]:
+    """(("ifield", counter, factor, disp, 2), multiplier, length).
+
+    One const-first scaled record-field multiply (probe
+    T465 in probes/py/idxscale_probe.py pins both source
+    orders canonicalizing to `mov ax, K` first): the shared
+    scaled index (see _ifield_scaled) feeds `mov ax, K ;
+    mul word ptr [di + D]`. Layouts and names resolve at
+    the row; relocated instructions stay bytes.
+    """
+    total = len(insns)
+    if index >= total:
+        return None
+    got = _ifield_scaled(insns, index, total)
+    if got is None:
+        return None
+    (counter, factor), end = got
+    got = _ifield_mul_consumer(insns, end, total)
+    if got is None:
+        return None
+    mult, disp, stop = got
+    return (("ifield", counter, factor, disp, 2), mult,
+            stop - index)
 
 
 def ptr_table_arm(insns: List[Insn], index: int
@@ -3772,6 +4413,8 @@ def str_num_call(insns: List[Insn], index: int,
         | mov ax, MEM ; cdq|xor dx,dx ; push dx ; push ax
         | mov di, [bp-X] ; shl di, 1 ; mov ax, [di+BASE] ; cdq ;
           push dx ; push ax                           (indexed word table)
+        | <scaled record field> ; cdq|xor dx,dx ; push dx ; push ax
+                                                      (see scaled_word_field)
         xor ax, ax ; push ax                          (width 0)
         <dest arm>                                    (mov/lea, see str_chain_arm)
         mov ax, maxlen ; push ax
@@ -3789,7 +4432,8 @@ def str_num_call(insns: List[Insn], index: int,
     ("long", hi, lo), ("mem", signed, space, id, size)
     with space in {"global", "local", "param"} and size
     in {1, 2}, or ("indexed", signed, base, slot) for
-    the table element; dest returns the str_chain_arm
+    the table element, or ("recfield", signed, part) for
+    the scaled record field; dest returns the str_chain_arm
     (kind, val) with kind in {"mov", "lea"} - kinds and
     capacities resolve at the row.
     """
@@ -3834,6 +4478,31 @@ def str_num_call(insns: List[Insn], index: int,
             if space is not None:
                 value = ("mem", False, space, ident, 1)
                 pos += 5
+    if value is None and pos + 5 <= total:
+        load, cbw, cwd, push_dx, push_ax = insns[pos:pos + 5]
+        if load.mnemonic == "mov" and not load.reloc \
+                and cbw.raw == b"\x98" and not cbw.reloc \
+                and cwd.raw == b"\x99" and not cwd.reloc \
+                and push_dx.raw == b"\x52" and not push_dx.reloc \
+                and push_ax.raw == b"\x50" and not push_ax.reloc:
+            space = None
+            ident = 0
+            if load.raw[:1] == b"\xa0" and len(load.raw) == 3:
+                space = "global"
+                ident = int.from_bytes(load.raw[1:3], "little")
+            elif load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
+                disp = int.from_bytes(load.raw[2:3], "little",
+                                      signed=True)
+                if disp < 0:
+                    space, ident = "local", -disp
+            elif load.raw[:2] == b"\x8a\x86" and len(load.raw) == 4:
+                disp = int.from_bytes(load.raw[2:4], "little",
+                                      signed=True)
+                if disp < 0:
+                    space, ident = "local", -disp
+            if space is not None:
+                value = ("mem", True, space, ident, 1)
+                pos += 5
     if value is None and pos + 6 <= total:
         setup_lo, setup_shl, load, conv, push_dx, push_ax = \
             insns[pos:pos + 6]
@@ -3861,6 +4530,32 @@ def str_num_call(insns: List[Insn], index: int,
                          int.from_bytes(load.raw[2:4], "little"),
                          -disp)
                 pos += 6
+    if value is None:
+        got = scaled_word_field(insns, pos)
+        if got is not None:
+            part, used = got
+            after = pos + used
+            if part[4] == 1 and after < total \
+                    and insns[after].raw == b"\x30\xe4" \
+                    and not insns[after].reloc:
+                after += 1
+            elif part[4] == 1:
+                got = None
+            if got is not None and after + 3 <= total:
+                conv, push_dx, push_ax = insns[after:after + 3]
+                signed = None
+                if conv.raw == b"\x99" and not conv.reloc \
+                        and part[4] == 2:
+                    signed = True
+                elif conv.raw == b"\x31\xd2" and not conv.reloc:
+                    signed = False
+                if signed is not None \
+                        and push_dx.raw == b"\x52" \
+                        and not push_dx.reloc \
+                        and push_ax.raw == b"\x50" \
+                        and not push_ax.reloc:
+                    value = ("recfield", signed, part)
+                    pos = after + 3
     if value is None and pos + 4 <= total:
         load, conv, push_dx, push_ax = insns[pos:pos + 4]
         if load.mnemonic == "mov" and not load.reloc \
@@ -5155,6 +5850,18 @@ _TAKEN_TO_SKIP = {
 _SKIP_TO_TAKEN = {v: k for k, v in _TAKEN_TO_SKIP.items()}
 
 
+def _char_literal(byte: int) -> str:
+    """Pascal spelling of one character code.
+
+    Printable ASCII quotes (an apostrophe doubles, as TPC
+    requires); controls and high bytes use the numeric
+    character code form.
+    """
+    if 0x20 <= byte <= 0x7E:
+        return "'" + chr(byte).replace("'", "''") + "'"
+    return f"#{byte}"
+
+
 def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
                  variables: Dict[int, Tuple[str, str]], prefix: str = ""
                  ) -> Optional[str]:
@@ -5230,6 +5937,17 @@ def if_cond_text(got: Tuple[str, int, int, bool, int, str, int, int],
                 value = b if b < 0x80 else b - 0x100
                 return f"{prefix}{entry[0]} {rel} {value}"
             return f"Byte({prefix}{entry[0]}) {rel} {b}"
+        if entry[1] == "char":
+            # Char cells compare as unsigned ordinals (probe
+            # RC7 in probes/py/readchar_probe.py: the until-or
+            # rungs skip with je/jne over direct imm8
+            # compares); the constant spells as a character
+            # literal. Signed jumps have no observed Char
+            # sites and stay bytes.
+            if signed is None or signed == "u":
+                return (f"{prefix}{entry[0]} {rel} "
+                        f"{_char_literal(b)}")
+            return None
         if entry[1] == "byte":
             # Byte cells compare widened to signed Integer:
             # TPC 7.01 emits unsigned jumps for Byte operands
@@ -9491,6 +10209,86 @@ def read_int_call(insns: List[Insn], index: int,
     return file_off, dest, terminator, sum(len(ins.raw) for ins in used)
 
 
+def read_char_call(insns: List[Insn], index: int,
+                   helpers: Dict[int, HelperShape]
+                   ) -> Optional[Tuple[int, Tuple[str, int], bool, int]]:
+    """(file offset, destination, terminator, byte length) for Read/ReadLn.
+
+    Item 4 statement catalog. The `Read`/`ReadLn(Text, c)` shape
+    with a Char destination (probes RC2/RC5/RC6/RC7 in
+    probes/py/readchar_probe.py: the same skeleton as
+    read_int_call, but the char arm returns the character in
+    al; a Byte destination reads a number through a wider
+    core instead, RC3/RC4):
+
+        mov di, file ; push ds ; push di
+        call far Read-Char arm
+        mov [C], al  |  mov [bp-N], al
+        call far Write closer | call far ReadLn terminator
+        call far IOResult
+
+    The destination returns as ("global", offset) for the
+    A2 store or ("frame", depth) for the 88 46/86 store
+    (positive depth, like frame locals are keyed). Helpers
+    match by fingerprint; any relocated instruction in the
+    setup or store means the bytes are not this shape.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, setup_len = file_arm
+    if index + setup_len + 1 > len(insns):
+        return None
+    setup = insns[index:index + setup_len]
+    arm = insns[index + setup_len]
+    if arm.far_call is None or arm.mnemonic != "lcall":
+        return None
+    found = helpers.get(arm.far_call[1])
+    if found is None or found.name != "text_read_char":
+        return None
+    rest = insns[index + setup_len + 1:]
+    if not rest:
+        return None
+    first = rest[0]
+    if first.reloc or first.mnemonic != "mov":
+        return None
+    if first.raw[:1] == b"\xa2" and len(first.raw) == 3:
+        dest: Tuple[str, int] = ("global",
+                                 int.from_bytes(first.raw[1:3],
+                                                "little"))
+    elif first.raw[:2] == b"\x88\x46" and len(first.raw) == 3:
+        disp = int.from_bytes(first.raw[2:3], "little", signed=True)
+        if disp >= 0:
+            return None
+        dest = ("frame", -disp)
+    elif first.raw[:2] == b"\x88\x86" and len(first.raw) == 4:
+        disp = int.from_bytes(first.raw[2:4], "little", signed=True)
+        if disp >= 0:
+            return None
+        dest = ("frame", -disp)
+    else:
+        return None
+    tail = rest[1:]
+    if len(tail) < 2:
+        return None
+    closer, check = tail[0], tail[1]
+    if closer.far_call is None or closer.mnemonic != "lcall" \
+            or check.far_call is None or check.mnemonic != "lcall":
+        return None
+    middle = helpers.get(closer.far_call[1])
+    last = helpers.get(check.far_call[1])
+    if middle is None or last is None or last.name != "io_check":
+        return None
+    if middle.name == "text_write_close":
+        terminator = False
+    elif middle.name == "text_readln":
+        terminator = True
+    else:
+        return None
+    used = list(setup) + [arm, first, closer, check]
+    return file_off, dest, terminator, sum(len(ins.raw) for ins in used)
+
+
 def read_int_tablecell_call(insns: List[Insn], index: int,
                             helpers: Dict[int, HelperShape]
                             ) -> Optional[Tuple[int, Tuple, bool, int]]:
@@ -9590,6 +10388,83 @@ def read_int_tablecell_call(insns: List[Insn], index: int,
         return None
     length = sum(len(ins.raw) for ins in insns[index:pos + 10])
     return file_off, ("table", space, ident, 0, factor, base), \
+        terminator, length
+
+
+def read_int_wordcell_call(insns: List[Insn], index: int,
+                           helpers: Dict[int, HelperShape]
+                           ) -> Optional[Tuple[int, Tuple, bool, int]]:
+    """(file offset, field part, terminator, byte length).
+
+    A `Read`/`ReadLn` of one Integer into a scaled record word
+    cell (probe T464 in probes/py/idxscale_probe.py):
+
+        <file arm>
+        call far text_read_int
+        mov cx, ax
+        <scaled index>                  (see _ifield_scaled)
+        mov [di + D], cx
+        call far ReadLn terminator or Write closer
+        call far io_check
+
+    The value parks in cx while ax builds the index (any
+    scaled spelling, including the nested 15-stride table
+    keyed by the stride-4 table's field). The part is the
+    ("ifield", ...) scaled_word_field shape with width 2;
+    layouts and names resolve at the row. Any relocated
+    instruction stays bytes.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, setup_len = file_arm
+    pos = index + setup_len
+    total = len(insns)
+    if pos + 1 >= total:
+        return None
+    call, park = insns[pos], insns[pos + 1]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "text_read_int":
+        return None
+    if park.raw != b"\x8b\xc8" or park.reloc:
+        return None
+    try:
+        scaled = _ifield_scaled(insns, pos + 2, total)
+    except Exception:
+        scaled = None
+    if scaled is None:
+        return None
+    (counter, factor), end = scaled
+    if end + 3 > total:
+        return None
+    store = insns[end]
+    if store.mnemonic != "mov" or store.reloc \
+            or store.raw[:2] not in (b"\x89\x8d", b"\x89\x4d") \
+            or len(store.raw) not in (3, 4):
+        return None
+    if len(store.raw) == 4 and store.raw[:2] != b"\x89\x8d":
+        return None
+    if len(store.raw) == 3 and store.raw[:2] != b"\x89\x4d":
+        return None
+    disp = int.from_bytes(store.raw[2:], "little")
+    closer, check = insns[end + 1], insns[end + 2]
+    if closer.far_call is None or closer.mnemonic != "lcall" \
+            or check.far_call is None or check.mnemonic != "lcall":
+        return None
+    middle = helpers.get(closer.far_call[1])
+    last = helpers.get(check.far_call[1])
+    if middle is None or last is None or last.name != "io_check":
+        return None
+    if middle.name == "text_write_close":
+        terminator = False
+    elif middle.name == "text_readln":
+        terminator = True
+    else:
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:end + 3])
+    return file_off, ("ifield", counter, factor, disp, 2), \
         terminator, length
 
 
@@ -9911,6 +10786,69 @@ def upcase_assign(insns: List[Insn], index: int,
     return kind, operand, sum(len(i.raw) for i in (load, push, call, store))
 
 
+def upcase_indexed_assign(insns: List[Insn], index: int,
+                          helpers: Dict[int, HelperShape]
+                          ) -> Optional[Tuple[str, int, int, int]]:
+    """(index kind, index, string base, byte length) for `S[I] := UpCase(S[I])`.
+
+    Item 4 statement catalog. The variable-index twin of
+    upcase_assign (probes UC6/UC7 in probes/py/upcase_probe.py):
+    TPC evaluates the index twice and stashes the call result
+    in dl across the recompute:
+
+        mov al, I ; xor ah, ah ; mov di, ax ; mov al, [di + S] ;
+        push ax ; call far UpCase ; mov dl, al ;
+        mov al, I ; xor ah, ah ; mov di, ax ; mov [di + S], dl
+
+    I is a global byte (`mov al, [imm16]`, kind "mem", the
+    data offset) or a frame byte (`mov al, [bp-N]`, kind
+    "frame", N); both setup copies must be byte-identical and
+    the two [di + S] displacements equal. The helper matches
+    by fingerprint. Any relocated instruction but the call
+    declines.
+    """
+    if index + 11 > len(insns):
+        return None
+    head = insns[index:index + 3]
+    load, push, call, saved = insns[index + 3:index + 7]
+    repeat = insns[index + 7:index + 10]
+    store = insns[index + 10]
+    if push.raw != b"\x50" or saved.raw != b"\x8a\xd0":
+        return None
+    if head[1].raw != b"\x30\xe4" or head[2].raw != b"\x8b\xf8":
+        return None
+    if any(i.reloc for i in head + [load, push, saved]
+           + repeat + [store]):
+        return None
+    if [i.raw for i in repeat] != [i.raw for i in head]:
+        return None
+    first = head[0]
+    if first.raw[:1] == b"\xa0" and len(first.raw) == 3:
+        kind = "mem"
+        operand = int.from_bytes(first.raw[1:3], "little")
+    elif first.raw[:2] == b"\x8a\x46" and len(first.raw) == 3:
+        disp = int.from_bytes(first.raw[2:3], "little", signed=True)
+        if disp >= 0:
+            return None
+        kind, operand = "frame", -disp
+    else:
+        return None
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "upcase":
+        return None
+    if len(load.raw) != 4 or load.raw[:2] != b"\x8a\x85":
+        return None
+    if len(store.raw) != 4 or store.raw[:2] != b"\x88\x95":
+        return None
+    if store.raw[2:] != load.raw[2:]:
+        return None
+    base = int.from_bytes(load.raw[2:4], "little")
+    window = head + [load, push, call, saved] + repeat + [store]
+    return kind, operand, base, sum(len(i.raw) for i in window)
+
+
 def assign_call(insns: List[Insn], index: int,
                 helpers: Dict[int, HelperShape]
                 ) -> Optional[Tuple[int, int, int]]:
@@ -10178,26 +11116,23 @@ def reset_rewrite_unchecked(insns: List[Insn], index: int,
 
     Item 6 statement catalog. The `{$I-}` spelling of
     Reset/Rewrite (probe J1 in probes/py/iominus_probe.py,
-    the analyzed Crt init): the argument setup matches
+    the analyzed Crt init; probe J2 for the frame-local
+    file arm): the argument setup matches
     reset_rewrite_call but no io_check call follows -
 
         mov di, file ; push ds ; push di
         call far open core
 
     The open core's entry decides, by fingerprint like the
-    checked shape. Scan-side only (evidence for file
-    liveness); rendering unchecked opens stays future work.
+    checked shape.
     """
-    want = (("mov", b"\xbf", 3), ("push", b"\x1e", 1),
-            ("push", b"\x57", 1))
-    if index + len(want) + 1 > len(insns):
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
         return None
-    window = insns[index:index + len(want)]
-    for ins, (mnemonic, opcode, size) in zip(window, want):
-        if ins.mnemonic != mnemonic or ins.reloc \
-                or not ins.raw.startswith(opcode) or len(ins.raw) != size:
-            return None
-    open_call = insns[index + len(want)]
+    file_off, skip = file_arm
+    if index + skip + 1 > len(insns):
+        return None
+    open_call = insns[index + skip]
     if open_call.far_call is None or open_call.mnemonic != "lcall":
         return None
     found = helpers.get(open_call.far_call[1])
@@ -10205,8 +11140,7 @@ def reset_rewrite_unchecked(insns: List[Insn], index: int,
                                            "file_open_rewrite"):
         return None
     is_rewrite = found.name == "file_open_rewrite"
-    file_off = int.from_bytes(window[0].raw[1:3], "little")
-    length = sum(len(ins.raw) for ins in window) + len(open_call.raw)
+    length = sum(len(ins.raw) for ins in insns[index:index + skip + 1])
     return file_off, is_rewrite, length
 
 
@@ -11170,6 +12104,211 @@ def read_str_local_call(insns: List[Insn], index: int,
         ("text_read_str", "text_write_close", "io_check"))
 
 
+def read_str_tablecell_call(insns: List[Insn], index: int,
+                            helpers: Dict[int, HelperShape]
+                            ) -> Optional[Tuple[int, Tuple, int, bool,
+                                                int]]:
+    """(file offset, cell part, maxlen, terminator, byte length).
+
+    A `Read`/`ReadLn` of one string into a scaled record
+    string cell (probe T464 in probes/py/idxscale_probe.py):
+
+        <file arm>
+        <scaled index>                  (see _ifield_scaled)
+        add di, D
+        push ds ; push di
+        mov ax, maxlen ; push ax
+        call far text_read_str
+        call far ReadLn terminator or Write closer
+        call far io_check
+
+    The part is ("table", space, ident, adjust, factor,
+    base) like str_table_arm; a nested counter declines
+    (no site). Layouts and capacities resolve at the row.
+    Any relocated instruction stays bytes.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, setup_len = file_arm
+    total = len(insns)
+    try:
+        scaled = _ifield_scaled(insns, index + setup_len, total)
+    except Exception:
+        scaled = None
+    if scaled is None:
+        return None
+    (counter, factor), end = scaled
+    if end + 6 > total:
+        return None
+    add, push_ds, push_di, mov_ax, push_ax = insns[end:end + 5]
+    if add.mnemonic != "add" or add.reloc \
+            or add.raw[:2] not in (b"\x81\xc7", b"\x83\xc7") \
+            or len(add.raw) not in (3, 4):
+        return None
+    if len(add.raw) == 4 and add.raw[:2] != b"\x81\xc7":
+        return None
+    if len(add.raw) == 3 and add.raw[:2] != b"\x83\xc7":
+        return None
+    if push_ds.raw != b"\x1e" or push_ds.reloc \
+            or push_di.raw != b"\x57" or push_di.reloc \
+            or mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+            or mov_ax.reloc or push_ax.raw != b"\x50" \
+            or push_ax.reloc:
+        return None
+    base = int.from_bytes(add.raw[2:], "little")
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    calls = insns[end + 5:end + 8]
+    if len(calls) != 3:
+        return None
+    read, closer, check = calls
+    if read.far_call is None or read.mnemonic != "lcall":
+        return None
+    shape = helpers.get(read.far_call[1])
+    if shape is None or shape.name != "text_read_str":
+        return None
+    if closer.far_call is None or closer.mnemonic != "lcall" \
+            or check.far_call is None or check.mnemonic != "lcall":
+        return None
+    middle = helpers.get(closer.far_call[1])
+    last = helpers.get(check.far_call[1])
+    if middle is None or last is None or last.name != "io_check":
+        return None
+    if middle.name == "text_write_close":
+        terminator = False
+    elif middle.name == "text_readln":
+        terminator = True
+    else:
+        return None
+    if counter[0] != "counter":
+        return None
+    _, space, ident, adjust = counter
+    part = ("table", space, ident, adjust, factor, base)
+    length = sum(len(ins.raw) for ins in insns[index:end + 8])
+    return file_off, part, maxlen, terminator, length
+
+
+def _far_field_dest(insns: List[Insn], pos: int, total: int
+                    ) -> Optional[Tuple[Tuple, int]]:
+    """((counterpart, factor, base, field), endpos) or None.
+
+    The shared scaled far-field destination behind the
+    far-field text rows (probe FARFLD in
+    probes/py/farfield_probe.py): a scaled index (see
+    _ifield_scaled) feeds `les di, [di + base]` plus an
+    optional `add di, field` (TPC spells even small adds
+    long, `81 C7`). The counterpart is ("counter", space,
+    ident, adjust) or a nested ("ifield", ...) part.
+    """
+    try:
+        scaled = _ifield_scaled(insns, pos, total)
+    except Exception:
+        scaled = None
+    if scaled is None:
+        return None
+    (counter, factor), end = scaled
+    if end >= total:
+        return None
+    les = insns[end]
+    if les.mnemonic != "les" or les.reloc \
+            or les.raw[:2] not in (b"\xc4\xbd", b"\xc4\x7d") \
+            or len(les.raw) not in (3, 4):
+        return None
+    if len(les.raw) == 4 and les.raw[:2] != b"\xc4\xbd":
+        return None
+    if len(les.raw) == 3 and les.raw[:2] != b"\xc4\x7d":
+        return None
+    base = int.from_bytes(les.raw[2:], "little")
+    field = 0
+    end += 1
+    if end < total:
+        add = insns[end]
+        if not add.reloc and add.mnemonic == "add" \
+                and add.raw[:2] in (b"\x81\xc7", b"\x83\xc7") \
+                and len(add.raw) in (3, 4):
+            if len(add.raw) == 4 and add.raw[:2] == b"\x81\xc7":
+                field = int.from_bytes(add.raw[2:], "little")
+                end += 1
+            elif len(add.raw) == 3 and add.raw[:2] == b"\x83\xc7":
+                field = int.from_bytes(add.raw[2:], "little")
+                end += 1
+    return (counter, factor, base, field), end
+
+
+def read_str_farfield_call(insns: List[Insn], index: int,
+                           helpers: Dict[int, HelperShape]
+                           ) -> Optional[Tuple[int, Tuple, int, bool,
+                                               int]]:
+    """(file offset, ptable part, maxlen, terminator, byte length).
+
+    A `Read`/`ReadLn` of one string into a scaled far-pointer
+    table's string field (probe FARFLD in
+    probes/py/farfield_probe.py):
+
+        <file arm>
+        <scaled index>                  (see _far_field_dest)
+        les di, [di + base]
+        [add di, field]
+        push es ; push di
+        mov ax, maxlen ; push ax
+        call far text_read_str
+        call far ReadLn terminator or Write closer
+        call far io_check
+
+    The part is ("ptable", space, ident, adjust, factor,
+    base, field); a nested counter declines (no site).
+    Layouts and capacities resolve at the row. Any relocated
+    instruction stays bytes.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, setup_len = file_arm
+    total = len(insns)
+    dest = _far_field_dest(insns, index + setup_len, total)
+    if dest is None:
+        return None
+    (counter, factor, base, field), end = dest
+    if counter[0] != "counter":
+        return None
+    if end + 7 > total:
+        return None
+    push_es, push_di, mov_ax, push_ax = insns[end:end + 4]
+    if push_es.raw != b"\x06" or push_es.reloc \
+            or push_di.raw != b"\x57" or push_di.reloc \
+            or mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
+            or mov_ax.reloc or push_ax.raw != b"\x50" \
+            or push_ax.reloc:
+        return None
+    maxlen = int.from_bytes(mov_ax.raw[1:3], "little")
+    calls = insns[end + 4:end + 7]
+    if len(calls) != 3:
+        return None
+    read, closer, check = calls
+    if read.far_call is None or read.mnemonic != "lcall":
+        return None
+    shape = helpers.get(read.far_call[1])
+    if shape is None or shape.name != "text_read_str":
+        return None
+    if closer.far_call is None or closer.mnemonic != "lcall" \
+            or check.far_call is None or check.mnemonic != "lcall":
+        return None
+    middle = helpers.get(closer.far_call[1])
+    last = helpers.get(check.far_call[1])
+    if middle is None or last is None or last.name != "io_check":
+        return None
+    if middle.name == "text_write_close":
+        terminator = False
+    elif middle.name == "text_readln":
+        terminator = True
+    else:
+        return None
+    _, space, ident, adjust = counter
+    part = ("ptable", space, ident, adjust, factor, base, field)
+    length = sum(len(ins.raw) for ins in insns[index:end + 7])
+    return file_off, part, maxlen, terminator, length
+
+
 def readln_farparam_call(insns: List[Insn], index: int,
                          helpers: Dict[int, HelperShape]
                          ) -> Optional[Tuple[int, int, int, int]]:
@@ -11565,7 +12704,8 @@ def write_stmt(insns: List[Insn], index: int,
                helpers: Dict[int, HelperShape],
                call_spans: Optional[Set[int]] = None,
                call_rets: Optional[Dict[int, int]] = None,
-               paragraph: Optional[int] = None
+               paragraph: Optional[int] = None,
+               cross_bytes: Optional[Dict[int, int]] = None
                ) -> Optional[Tuple[int, Tuple[Tuple, ...], bool, int]]:
     """(file offset, groups, is-writeln, byte length) for Write/WriteLn.
 
@@ -11590,6 +12730,11 @@ def write_stmt(insns: List[Insn], index: int,
                      a LongInt calls long_mul (probe LONGMUL).
         CharGroup := mov al, c ; push ax ; xor ax, ax ; push ax ;
                      call WriteChar
+        CharAt    := <str_char_operand> ; xor ax, ax ; push ax ;
+                     call WriteChar (probe CS8)
+        RecField  := <scaled index> ; mov ax, [di+D] | mov ax, K ;
+                     mul [di+D] ; cdq|xor dx,dx ; push dx ; push ax ;
+                     <width> ; call WriteLong (probes T464/T465)
         WordLong := mov ax, [w] ; xor dx, dx ; push dx ;
                      push ax ; <width> ; call WriteLong
         WordCallGroup := <call args> [push cs] ; call F ;
@@ -11605,13 +12750,16 @@ def write_stmt(insns: List[Insn], index: int,
     probes/py/writebare_probe.py). Groups return as ("str", seg,
     off) with seg in
     {"cs", "ds"}, ("long", off, width), ("long*", expr-raws),
+    ("charat", space, ident, adjust),
+    ("farstr", space, ident, adjust, factor, base, field, width),
+    ("recfield", signed, part, mult, width),
     ("wordlong", off, width), ("wordlocal", depth, width),
     ("bytelong", space, off, width),
     ("cbw", off, width),
     ("sub", left, right), ("add", left, right), ("mul", left,
     right, factor), ("add4", left, right), ("shl", off),
     ("shl4", off), ("inc2", off), ("div", left, right),
-    ("div1", left, right),
+    ("div1", left, right), ("incmulsub", mem, mult, long, width),
     ("lmul", intoff, longoff, width),
     ("dxsub", byteoff, imm, memoff, width),
     ("dxshl", byteoff, imm, memoff, width),
@@ -11619,7 +12767,9 @@ def write_stmt(insns: List[Insn], index: int,
     ("char", byte),
     ("wordcall", target, args, width): the word-call arm
     is enabled only with call_spans/call_rets/paragraph
-    (unit spans); args are call_with_args shapes. Computed
+    (unit spans); cross-unit callees additionally need
+    cross_bytes (targets encode seg << 16 | off); args are
+    call_with_args shapes. Computed
     subgroups carry ("mem", offset) or ("imm", value)
     operands, and widths are 0 for default. Helpers match by fingerprint, not offset; the three far
     calls carry relocated segment words but every setup
@@ -11670,7 +12820,8 @@ def write_stmt(insns: List[Insn], index: int,
         if call_spans is not None and call_rets is not None:
             try:
                 hit = call_with_args(insns, pos, call_spans,
-                                     call_rets, paragraph)
+                                     call_rets, paragraph,
+                                     cross_bytes=cross_bytes)
             except Exception:
                 hit = None
             if hit is not None:
@@ -11824,6 +12975,37 @@ def write_stmt(insns: List[Insn], index: int,
                         used.append(call)
                         pos += 6
                         continue
+        # Far-field string group (`Write(F, T[I]^.S)`, probe
+        # FARFLD in probes/py/farfield_probe.py): the scaled
+        # index loads the far pointer, the field offset adds
+        # explicitly, and the far pointer pushes for the write.
+        try:
+            fardest = _far_field_dest(insns, pos, total)
+        except Exception:
+            fardest = None
+        if fardest is not None:
+            (fcounter, ffactor, fbase, ffield), fend = fardest
+            if fcounter[0] == "counter" and fend + 5 <= total:
+                push_es, push_di = insns[fend:fend + 2]
+                if push_es.raw == b"\x06" and not push_es.reloc \
+                        and push_di.raw == b"\x57" \
+                        and not push_di.reloc:
+                    width_at = _width_at(insns, fend + 2, total)
+                    if width_at is not None:
+                        wide, call_pos = width_at
+                        call = insns[call_pos]
+                        found = helpers.get(call.far_call[1]) \
+                            if call.far_call is not None else None
+                        if call.mnemonic == "lcall" \
+                                and found is not None \
+                                and found.name == "text_write_str":
+                            _, fspace, fident, fadjust = fcounter
+                            groups.append((
+                                "farstr", fspace, fident, fadjust,
+                                ffactor, fbase, ffield, wide))
+                            used.extend(insns[pos:call_pos + 1])
+                            pos = call_pos + 1
+                            continue
         # Scaled record-field byte/word written as a number:
         # `index chain ; mov al, [di + FIELD] ; xor ah, ah ;
         # xor dx, dx ; push dx ; push ax ; <width> ; WriteLong`.
@@ -11930,6 +13112,109 @@ def write_stmt(insns: List[Insn], index: int,
                                                 pos:call_pos + 1])
                                             pos = call_pos + 1
                                             continue
+        # A scaled record-field value (probe T464 in
+        # probes/py/idxscale_probe.py): the shared scaled
+        # index feeds a folded field load or a const-first
+        # multiply (probe T465), widened and pushed like a
+        # long. The counter may nest (the 15-stride table
+        # keyed by the stride-4 table's field).
+        try:
+            mul_hit = scaled_word_mul(insns, pos)
+        except Exception:
+            mul_hit = None
+        try:
+            field_hit = None if mul_hit is not None \
+                else scaled_word_field(insns, pos)
+        except Exception:
+            field_hit = None
+        hit = mul_hit if mul_hit is not None else field_hit
+        if hit is not None:
+            if mul_hit is not None:
+                part, mult, used_count = hit
+                width = 2
+            else:
+                part, used_count = hit
+                mult = 1
+                width = part[4]
+            after = pos + used_count
+            signed = None
+            if width == 2 and after + 3 <= total:
+                conv, push_dx, push_ax = insns[after:after + 3]
+                if conv.raw == b"\x99" and not conv.reloc:
+                    signed = True
+                elif conv.raw == b"\x31\xd2" and not conv.reloc:
+                    signed = False
+                if signed is not None \
+                        and push_dx.raw == b"\x52" \
+                        and not push_dx.reloc \
+                        and push_ax.raw == b"\x50" \
+                        and not push_ax.reloc:
+                    width_at = _width_at(insns, after + 3, total)
+                    if width_at is None:
+                        signed = None
+                    else:
+                        wide, call_pos = width_at
+                        call = insns[call_pos]
+                        found = helpers.get(call.far_call[1]) \
+                            if call.far_call is not None else None
+                        if call.mnemonic != "lcall" \
+                                or found is None \
+                                or found.name != "text_write_long":
+                            signed = None
+                        else:
+                            groups.append(("recfield", signed, part,
+                                           mult, wide))
+                            used.extend(insns[pos:call_pos + 1])
+                            pos = call_pos + 1
+                            continue
+            elif width == 1 and after + 5 <= total:
+                zero, conv, push_dx, push_ax = \
+                    insns[after:after + 4]
+                if zero.raw == b"\x30\xe4" and not zero.reloc \
+                        and conv.raw == b"\x31\xd2" \
+                        and not conv.reloc \
+                        and push_dx.raw == b"\x52" \
+                        and not push_dx.reloc \
+                        and push_ax.raw == b"\x50" \
+                        and not push_ax.reloc:
+                    width_at = _width_at(insns, after + 4, total)
+                    if width_at is not None:
+                        wide, call_pos = width_at
+                        call = insns[call_pos]
+                        found = helpers.get(call.far_call[1]) \
+                            if call.far_call is not None else None
+                        if call.mnemonic == "lcall" \
+                                and found is not None \
+                                and found.name == "text_write_long":
+                            groups.append(("recfield", False, part,
+                                           1, wide))
+                            used.extend(insns[pos:call_pos + 1])
+                            pos = call_pos + 1
+                            continue
+        # Indexed char group (`Write(F, S[I])`, probe CS8
+        # in probes/py/charassign_probe.py): the char operand
+        # pushes, then the default width.
+        try:
+            chit = str_char_operand(insns, pos)
+        except Exception:
+            chit = None
+        if chit is not None:
+            (space, ident, adjust), chused = chit
+            if pos + chused + 3 <= total:
+                zero, push_w, call = insns[pos + chused:
+                                           pos + chused + 3]
+                found = helpers.get(call.far_call[1]) \
+                    if call.far_call is not None else None
+                if zero.raw == b"\x31\xc0" and not zero.reloc \
+                        and push_w.raw == b"\x50" \
+                        and not push_w.reloc \
+                        and call.mnemonic == "lcall" \
+                        and found is not None \
+                        and found.name == "text_write_char":
+                    groups.append(("charat", space, ident, adjust))
+                    used.extend(insns[pos:pos + chused + 3])
+                    pos += chused + 3
+                    continue
         # Char group: always an immediate in observed inputs.
         if pos + 5 <= total:
             window = insns[pos:pos + 5]
@@ -12319,6 +13604,56 @@ def write_stmt(insns: List[Insn], index: int,
                         used.append(call)
                         pos += 7
                         continue
+        # `(mem + 1) * K - long` (probe WMULSUB in
+        # probes/py/wwidemulsub_probe.py): the incremented
+        # word multiplies 16-bit, widens, and subtracts the
+        # LongInt pair.
+        if pos + 12 <= total:
+            window = insns[pos:pos + 9]
+            first = window[0]
+            mem = int.from_bytes(first.raw[1:3], "little") \
+                if first.mnemonic == "mov" and not first.reloc \
+                and len(first.raw) == 3 and first.raw[:1] == b"\xa1" \
+                else None
+            rest = (("inc", b"\x40"), ("mov", b"\xba"),
+                    ("mul", b"\xf7\xe2"), ("cdq", b"\x99"))
+            ok = mem is not None and all(
+                window[k].mnemonic == want and not window[k].reloc
+                and window[k].raw.startswith(opcode)
+                for k, (want, opcode) in enumerate(rest, 1))
+            ok = ok and len(window[2].raw) == 3 \
+                and len(window[3].raw) == 2 \
+                and len(window[4].raw) == 1
+            sub, sbb = window[5], window[6]
+            ok = ok and sub.mnemonic == "sub" and not sub.reloc \
+                and len(sub.raw) == 4 and sub.raw[:2] == b"\x2b\x06" \
+                and sbb.mnemonic == "sbb" and not sbb.reloc \
+                and len(sbb.raw) == 4 and sbb.raw[:2] == b"\x1b\x16"
+            push_dx, push_ax = window[7], window[8]
+            ok = ok and push_dx.raw == b"\x52" \
+                and not push_dx.reloc and push_ax.raw == b"\x50" \
+                and not push_ax.reloc
+            if ok:
+                long = int.from_bytes(sub.raw[2:4], "little")
+                ok = int.from_bytes(sbb.raw[2:4], "little") == long + 2
+            if ok:
+                width_at = _width_at(insns, pos + 9, total)
+                if width_at is not None:
+                    width, call_pos = width_at
+                    call = insns[call_pos]
+                    found = helpers.get(call.far_call[1]) \
+                        if call.far_call is not None else None
+                    if call.mnemonic == "lcall" \
+                            and found is not None \
+                            and found.name == "text_write_long":
+                        groups.append((
+                            "incmulsub", mem,
+                            int.from_bytes(window[2].raw[1:3],
+                                           "little"),
+                            long, width))
+                        used.extend(insns[pos:call_pos + 1])
+                        pos = call_pos + 1
+                        continue
         matched = False
         for stop in range(pos, min(pos + 10, total - 5)):
             ins = insns[stop]
@@ -12356,6 +13691,77 @@ def write_stmt(insns: List[Insn], index: int,
                     matched = True
                     break
         if matched:
+            continue
+        # Complex-Real group: `Trunc(<real expression>)` over an
+        # arbitrary Real expression (a pushed divisor, indexed
+        # leaves - probe RW5 in probes/py/realwrite_probe.py and
+        # game OTCHLAN .3345). The precise real_trunc_group above
+        # claims the simple source/const shapes; this scan finds
+        # the trunc tail and delimits the expression for the
+        # renderer, which parses it with _real_parses. Helper
+        # calls inside the range are expression operators; a near
+        # call or branch, a relocated non-call, or a string-arm
+        # `mov di, lit ; push seg ; push di` opener ends the scan
+        # (call-fed leaves in writes stay bytes: unobserved). A
+        # bare `mov di, imm16` is the const triple's last word,
+        # always followed by the operator call - only the push
+        # pair marks a literal. The 48-instruction bound fits the
+        # observed 35 with headroom; the renderer declines
+        # anything that is not a full Real parse, so an over-long
+        # swallow never misnames.
+        rmatched = False
+        for stop in range(pos, min(pos + 48, total - 5)):
+            ins = insns[stop]
+            if stop > pos and ins.mnemonic == "lcall" \
+                    and ins.far_call is not None:
+                named = helpers.get(ins.far_call[1])
+                if getattr(named, "name", None) == "real_trunc":
+                    rest = insns[stop + 1:stop + 6]
+                    if len(rest) == 5 \
+                            and rest[0].raw == b"\x52" \
+                            and not rest[0].reloc \
+                            and rest[1].raw == b"\x50" \
+                            and not rest[1].reloc:
+                        width_at = _width_at(insns, stop + 3,
+                                             total)
+                        if width_at is not None:
+                            width, _ = width_at
+                            call = insns[stop + 5]
+                            made = helpers.get(
+                                call.far_call[1]) \
+                                if call.far_call is not None \
+                                else None
+                            if call.mnemonic == "lcall" \
+                                    and made is not None \
+                                    and made.name == \
+                                    "text_write_long":
+                                groups.append(("realtruncx", pos,
+                                               stop, width))
+                                used.extend(insns[pos:stop + 6])
+                                pos = stop + 6
+                                rmatched = True
+                                break
+            if ins.branch_target is not None:
+                break
+            if ins.raw[:1] == b"\xbf" and len(ins.raw) == 3 \
+                    and stop + 2 < total \
+                    and insns[stop + 1].raw in (
+                        b"\x0e", b"\x16", b"\x1e") \
+                    and not insns[stop + 1].reloc \
+                    and insns[stop + 2].raw == b"\x57" \
+                    and not insns[stop + 2].reloc:
+                break
+            if ins.far_call is not None:
+                named = helpers.get(ins.far_call[1])
+                if getattr(named, "name", None) not in (
+                        "int_to_real", "real_add", "real_sub",
+                        "real_mul", "real_div", "real_random",
+                        "real_trunc"):
+                    break
+                continue
+            if ins.reloc:
+                break
+        if rmatched:
             continue
         break
     tail = insns[pos:pos + 2]

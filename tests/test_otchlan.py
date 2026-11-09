@@ -68,7 +68,11 @@ def test_large_executable_pre_entry_data_is_compiled_and_wrapped(
     # The record pools through a dead statement since main
     # procedures render through the unit renderer.
     assert "if False then Write('****');" in text
-    assert "0FFh" in text  # high byte encoded as numeric
+    # High bytes encode numeric with a leading zero (see
+    # test_data_byte_hex_style); the recfield Str row
+    # converted the `mov ax, 0FFh` maxlen pushes, so db
+    # bytes carry the style now.
+    assert "0F8h" in text
     # TPC 7.0 rejects source lines over 127 chars (Error 11;
     # probe LL: 127 compiles, 128 does not); the unit renderer's
     # statements use the whole width (_STATEMENT_CAP), and the
@@ -95,7 +99,7 @@ def test_body_calls_cover_pieces_and_begin_calls_the_rest():
     begin = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18,
              19, 20, 21, 22, 23, 24, 27, 28, 29]
     data = game_data("OTCHLAN.EXE")
-    pre, body, _, _ = _asm_groups(data)
+    pre, body, _, _, _ = _asm_groups(data)
     called = {line.call_to for group in body for line in group
               if line.call_to is not None}
     # pieces are entered by their own code only: a marker there
@@ -162,6 +166,19 @@ def test_str_num_renders_param_values(otchlan_bundle):
     assert "  Str(A0, L1838);" in main
     assert "  Str(A0, L258);" in host
     assert "  Str(A1, L256);" in host
+
+
+def test_str_shortint_byte_renders_cast(otchlan_bundle):
+    """A cbw-widened byte feeds Str through ShortInt().
+
+    PREFIX_1A formats the P66A7(9) result L2 (probes S4/S5 in
+    probes/py/str124e_probe.py pin the spelling: ShortInt cells
+    read bare, Byte cells through the cast, which emits the same
+    cbw; the Integer()-over-Word twin renders for table
+    elements).
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "Str(ShortInt(L2), L22);" in text
 
 
 def test_data_base_pad_covers_hidden_file_io(otchlan_text):
@@ -251,9 +268,12 @@ def test_file_call_rows(otchlan_bundle):
     string and rewrites/closes it (probe FILELOCAL); TPD0D57 binds
     its book file from a value-string parameter and opens it in the
     same shapes. PREFIX_04's pair converts (the threaded
-    un-park converts the whole procedure).
+    un-park converts the whole procedure). PREFIX_23's temp
+    string evidences through its cross-unit var-string call
+    (P52A4 in TPD0D57), so the book file binds it by name.
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  Assign(G2D3A, L512);" in main
     assert "  Assign(L256, L272);" in main
     assert "  Rewrite(L256);" in main
     assert "  Close(L256);" in main
@@ -274,7 +294,12 @@ def test_delete_statement_rows(otchlan_bundle):
     one far destination arm plus the index and count words, then
     the core. The game deletes from frame strings, globals and
     `var string` slots; the row renders all three, including
-    PREFIX_04's L332 pair (threaded un-park).
+    PREFIX_04's L332 pair (threaded un-park). A computed index
+    stages the subtrahend into dx with a post-sub inc run
+    (probe IN2/Q), and a `var` dest may share its les with a
+    preceding test (probe IN2/R pins les/cmp/jne/push/push):
+    the test and the Delete fuse into one if, since either
+    half alone recompiles its own les.
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "  Delete(L332, 1, 1);" in main
@@ -291,6 +316,11 @@ def test_delete_statement_rows(otchlan_bundle):
     assert "  Delete(L272, Length(L272), 1);" in unit
     assert "    Delete(L768, 1, 1);" in otchlan_bundle["TPD13ED.PAS"]
     assert "Delete(L1282, 1, 1);" in otchlan_bundle["TPD17C6.PAS"]
+    assert "if A1[1] = ' ' then Delete(A1, 1, 1);" in main
+    assert ("Delete(A1, L532 - Length(L524) + 1, Length(L524));"
+            in unit)
+    assert "TPDR1BAE + 0C12h" not in main
+    assert "TPDR1BAE + 0C12h" not in unit
     assert ("  Delete(L770, Length(L770), 1);"
             in otchlan_bundle["TPD17C6.PAS"])
 
@@ -325,7 +355,9 @@ def test_str_pair_rows(otchlan_bundle):
     assert "  if L514 = A0 then G1270[L257].F0000 := '****';" in main
     # PREFIX_04's pair converts (threaded un-park).
     assert "  until L86 = G1270[L1].F0000;" in main
-    assert "add di, 1229h" in main
+    # The 0x1229-cell Read converted with the tablecell row.
+    assert ("  for G104E := 1 to 5 do "
+            "ReadLn(L512, G1270[G104E].F0000);") in main
     assert "  until (L1290 = L778) or (L1290 = L1034);" in main
     assert ("  if (B16DA <> 0) and (L2560 <> G01B0) then begin"
             in main)
@@ -456,7 +488,9 @@ def test_folded_string_table_rows(otchlan_bundle):
     # A Copy chain reads the folded element (the copy core's
     # source is a scaled table arm, see attempt_expr_chain).
     assert "L514 := Copy(G1270[L257].F0000, 1, 4);" in main
-    assert "add di, 1229h" in main
+    # The folded-cell ReadLn converts (probe T464).
+    assert ("  for G104E := 1 to 5 do "
+            "ReadLn(L512, G1270[G104E].F0000);") in main
 
 
 def test_random_call_arg_and_seed_rows(otchlan_bundle):
@@ -703,7 +737,21 @@ def test_no_bare_gotos_in_reconstruction(otchlan_text):
     # The generalized far if/else trigger folds the LCB57
     # LongInt head (if G1262 >= 1260) with its trailing
     # skip, dissolving `goto LCBA6` and its label.
-    assert count(otchlan_text) == 93
+    # The scaled record-field Str row converts the 5B13
+    # site, whose new Pascal label turns the trailing
+    # loop-exit jump into `goto L5B06` (one back).
+    # The scaled record-field Write row converts the two
+    # 09EC sites, fusing their counted loops with entry
+    # jumps (L0F2D/L0FA3, two back).
+    # The Trunc call-arg row converts the 0D57:P66A7 site,
+    # fusing its counted loop with an entry jump (L51B0).
+    # The Trunc self-op row converts the 7884 loop body,
+    # fusing its counted loop with an entry jump (L7884).
+    # The case row converts the three compare chains whose
+    # arm exits spelled `goto L5AA6` (x4), `goto L6262`
+    # (x4) and `goto LAE37` (x2): case owns its exit jmps,
+    # so all ten dissolve.
+    assert count(otchlan_text) == 88
 
 
 def test_no_multi_test_until_in_main(otchlan_text):
@@ -717,7 +765,9 @@ def test_no_multi_test_until_in_main(otchlan_text):
     one at 2FD7h (probes SRP2/SRP3 in
     probes/py/strrepeat_probe.py, see _repeat_or_sites) and
     the PREFIX_24/25 frame pair at 9707h/9CD8h (probe O1 in
-    probes/py/streqescape_probe.py).
+    probes/py/streqescape_probe.py). The Char key loop adds
+    the frame-local numeric or-exit (probes L1/L2/L3 in
+    probes/py/localor_probe.py).
     """
     import re
     multi = [line.strip() for line in otchlan_text.splitlines()
@@ -729,6 +779,7 @@ def test_no_multi_test_until_in_main(otchlan_text):
               if re.match(r"^until ", line.strip())
               and not re.match(r"^until L\d+ ", line.strip())]
     assert untils == ["until (G0C36 = 'm') or (G0C36 = 'k');",
+                      "until (L1 = 't') or (L1 = 'n');",
                       "until KeyPressed;",
                       "until (L1290 = L778) or (L1290 = L1034);",
                       "until (L1290 = L778) or (L1290 = L1034);",
@@ -1018,9 +1069,13 @@ def test_chunk_funcall_shapes(otchlan_bundle):
                  "G0C12 := TPD0D57.P66A7(35) + 70;",
                  "G58A8 := G58A8 - P66A7(100);"):
         assert line in main
-    # Ten since A803 converts whole (`B0C08 := P66A7(20) + 50`).
+    # Eleven since the pushleaf row converts the stashed
+    # `Trunc + P66A7(Trunc)` combine whole.
+    assert "L1568 := Trunc(G46D0[G58CA[L1566].F0000].F0002 / 2.0) + " \
+        "TPD0D57.P66A7(Trunc(G46D0[G58CA[L1566].F0000].F0002 " \
+        "/ 2.0));" in main
     assert sum(1 for line in main.splitlines()
-               if "P66A7(" in line and ":=" in line) == 10
+               if "P66A7(" in line and ":=" in line) == 11
 
 
 def test_long_const_carve_join(otchlan_bundle):
@@ -1870,9 +1925,19 @@ def test_linked_obj_data_segment_words_relocate_to_the_data_unit(otchlan_bundle)
 
 def test_otchlan_counted_loops_render_as_for(otchlan_text):
     import re
-    assert "  for G104E := 1 to 210 do begin" in otchlan_text
+    # The read loops fuse single-statement once their
+    # table-cell bodies lift (probes T464/T465); only the
+    # two multi-statement loops keep `begin`.
+    assert ("  for G104E := 1 to 210 do "
+            "ReadLn(L512, G46D0[G104E].F0006);") in otchlan_text
+    assert ("  for G104E := 1 to 210 do "
+            "ReadLn(L512, G46D0[G104E].F0000);") in otchlan_text
+    assert ("  for G104E := 200 to 210 do "
+            "ReadLn(L512, G46D0[G104E].F0002);") in otchlan_text
+    assert ("  for G104E := 1 to 5 do "
+            "ReadLn(L512, G1270[G104E].F0000);") in otchlan_text
     assert len(re.findall(r"^\s*for G[0-9A-F]{4} := \d+ (?:to|downto) \d+ "
-                          r"do begin$", otchlan_text, re.M)) == 7
+                          r"do begin$", otchlan_text, re.M)) == 2
 
 
 def test_otchlan_pocket_literal_assigns_convert(otchlan_text):
@@ -1955,12 +2020,15 @@ def test_0d57_readln_farparam_dest(otchlan_bundle):
 
     The P1F34 site reads into A3 with the caller pointer armed
     by les (probes R1/H1 in probes/py/readfar_probe.py), so the
-    row renders it with the file and the param (two raw 0929h
-    remain unit-wide, both non-canonical-byte poisoned).
+    row renders it with the file and the param. The two
+    far-field 0929h sites convert with the farfield row
+    (probe FARFLD), leaving no raw 0929h unit-wide.
     """
     host = otchlan_bundle["TPD0D57.PAS"]
     assert "ReadLn(G2B32, A3);" in host
-    assert host.count("call TPDR1BAE + 0929h") == 2
+    assert "ReadLn(L514, G3048[L257]^.F0009);" in host
+    assert "ReadLn(L514, G3048[L257]^.F0000);" in host
+    assert host.count("call TPDR1BAE + 0929h") == 0
 
 
 def test_13ed_readln_tablecell_byte(otchlan_bundle):
@@ -2231,6 +2299,87 @@ def test_unit_copy_adjusted_length_index(otchlan_bundle):
     assert "  L514 := Copy(A0, Length(L770) + 2, Length(A0));" in text
 
 
+def test_copy_length_index_compare_breaks(otchlan_bundle):
+    """A Copy length indexing an element compare breaks out by goto.
+
+    Game 17C6:P0004 tests `L770[Length(Copy(A0, 1, L257))]`
+    against `';'` (probes C1/C2/C3 in
+    probes/py/copyexpr_probe.py pin the function-form Copy
+    with its popped result pointer, the di-loaded index,
+    and the direct imm8 compare): the jne-over-jmp pair
+    spells if-then-goto, and the Break-out reads as its
+    goto - same bytes. The consumed jne's loop-end label
+    drops as dead.
+    """
+    text = otchlan_bundle["TPD17C6.PAS"]
+    assert ("    if L770[Length(Copy(A0, 1, L257))] = ';' then goto L00BB;"
+            in text)
+    assert "L00B1:" not in text
+
+
+def test_char_arg_call_with_kind_votes(otchlan_bundle):
+    """A Char-coerced call lands once kinds agree (game 0D57:P55CA).
+
+    The main passes `G00DC[1]` (Char coerced through a
+    str_of_char temp, probes OFC1/OFC2 in
+    probes/py/str0b86_probe.py) plus two `var` actuals to
+    P55CA: the default-ShortInt B0C08 flips to the
+    slot's Byte, while the measured-Integer G0C12 flips
+    the default-Word slot to Integer instead (probe
+    varsign_probe.py S1..S4: TPC enforces exact type
+    identity, so each call site proves one side; probe
+    slotread_probe.py W1 gates the slot flip on an
+    unsigned-read-free body).
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("TPD0D57.P55CA(G00DC[1], B0C08, G0C12);" in text)
+    assert ("if G0302 = 0 then "
+            "TPD0D57.P55CA(G00DC[1], B0C08, G0C12);" in text)
+    unit = otchlan_bundle["TPD0D57.PAS"]
+    assert ("procedure P55CA(A0: string; var A1: Byte; "
+            "var A2: Integer);" in unit)
+    assert "B0C08: Byte; { ds:0C08h }" in unit
+    assert "G0C12: Integer; { ds:0C12h }" in unit
+
+
+def test_readln_char_local(otchlan_bundle):
+    """A ReadLn into a Char local (game PREFIX_0C key loop).
+
+    The text_read_char store at [bp-1] proves a Char local
+    (probes RC5/RC6 in probes/py/readchar_probe.py: a Byte
+    destination reads a number through a wider core), the
+    frame partition declares it, and the repeat exit spells
+    the or-chain over character literals (probe RC7, numeric
+    twins L1/L2/L3 in probes/py/localor_probe.py; the
+    single-arm case after the loop stays BASM).
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  L1: Char;" in text
+    assert "    ReadLn(L1);" in text
+    assert "  until (L1 = 't') or (L1 = 'n');" in text
+
+
+def test_case_dispatches_render(otchlan_bundle):
+    """Case statements over loads and a Trunc selector.
+
+    The selector evaluates once into ax/al and each arm
+    tests `cmp reg, imm ; jne` (probes C1..C5 in
+    probes/py/case_probe.py); arm bodies convert through
+    the regular rows and the compiler's exit jmps belong
+    to the shape, never to a Pascal goto. Sites: the
+    Trunc health ladder in 17C6, the G0302 quest dispatch
+    with an else arm, and the Char key loop's single arm.
+    """
+    unit = otchlan_bundle["TPD17C6.PAS"]
+    assert ("case Trunc(10 * G46D0[L513].F0000 / "
+            "(20 * G46D0[L513].F0002)) of" in unit)
+    assert "10: begin" in unit
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "case G0302 of" in text
+    assert "else WriteLn('kicha');" in text
+    assert "'t': B37B0 := 1;" in text
+
+
 def test_main_looptop_copy_chain(otchlan_bundle):
     """Copy chains at a repeat-body top render despite the back edge.
 
@@ -2375,8 +2524,8 @@ def test_halt_rows(otchlan_bundle):
     `Halt(0)` both zero ax, `Halt(N)` loads N, and every form calls
     the same core at the stock 7.01 offset 0116h. The fingerprint
     masks the embedded segment word, which moves with the link.
-    The 0D57 error paths render; one site in the unspliced A803
-    main span stays raw.
+    The 0D57 error paths render, and the main-body site renders
+    through the body halt row (the pre-entry twin splices).
     """
     from tpdecomp.helpers import shape_offsets
     from tpdecomp.mz import parse_mz
@@ -2390,9 +2539,9 @@ def test_halt_rows(otchlan_bundle):
     assert found[0x116].name == "halt"
     main = otchlan_bundle["OTCHLAN.PAS"]
     host = otchlan_bundle["TPD0D57.PAS"]
-    assert main.count("Halt;") == 1
+    assert main.count("Halt;") == 2
     assert host.count("Halt;") == 2
-    assert main.count("TPDR1BAE + 0116h") == 1
+    assert "TPDR1BAE + 0116h" not in main
     assert "TPDR1BAE + 0116h" not in host
 
 
@@ -2405,6 +2554,10 @@ def test_upcase_helper_and_sites(otchlan_bundle):
     byte the same `mov al, X ; push ax ; call UpCase ; mov X, al`
     (UC1..UC5), so the OTCHLAN ShortInt cells render through casts
     and a frame byte inside a named string renders as its element.
+    A variable index evaluates twice with the result stashed in dl
+    (UC6/UC7); the race-answer loop fuses over a single-byte limit
+    temp at the frame bottom (sub sp,4, limit at [bp-4]), and the
+    main block's name-answer site converts through the main row.
     """
     from tpdecomp.helpers import helper_shape
     body = bytes.fromhex("8bdc368a47043c6172063c7a77022c20")
@@ -2419,6 +2572,10 @@ def test_upcase_helper_and_sites(otchlan_bundle):
             in otchlan_bundle["TPD0D57.PAS"])
     assert ("  L2596[1] := UpCase(L2596[1]);"
             in otchlan_bundle["TPD17C6.PAS"])
+    assert ("for L3 := 1 to Length(G0C2A) do "
+            "G0C2A[L3] := UpCase(G0C2A[L3]);" in text)
+    assert "G0C38[1] := UpCase(G0C38[1]);" in text
+    assert "TPDR1BAE + 12CAh" not in text
 
 
 def test_string_or_of_ands_render_as_one_if(otchlan_bundle):
@@ -2851,6 +3008,54 @@ def test_sweep_frame_caps_and_sized_partition():
     assert ("L16", "string[12]", 13) in decls
 
 
+def test_partition_fit_sized_string():
+    """Exact-fit sized strings between placed neighbors.
+
+    String-kind evidence with no maxlen site and no room
+    for an open string still names a sized local when the
+    placed neighbors pin its extent (game 17C6:P273F
+    carries string[90] at depth 1638 between a Byte and a
+    Word local; the capacity enters no statement spelling,
+    so layout is the evidence). A scalar in the window is
+    a bound, never evicted.
+    """
+    from tpdecomp.unit_reconstruct import _partition_frame_locals
+    # Depth 260 sits above the shallow-string floor, and a
+    # Word access inside its would-be open region vetoes
+    # the open candidacy; only exact fit can name it.
+    body = disassemble(bytes.fromhex(
+        "8b86f8fe"    # mov ax, [bp-108h]  (Word bound above)
+        "8b8606ff"    # mov ax, [bp-0FAh]  (Word bound below)
+        "8dbefcfe"),  # lea di, [bp-104h]  (string use)
+        0, set())
+    got = _partition_frame_locals(body, 0x108, 0,
+                                   op_depths={0x104})
+    assert got is not None
+    decls, locals_map = got
+    assert ("L260", "string[9]", 10) in decls
+    assert locals_map[0x104] == ("L260", "string")
+    assert locals_map[0xFA][1] == "word"
+    assert locals_map[0x108][1] == "word"
+    # Without the evidence the window stays pad.
+    decls2, _ = _partition_frame_locals(body, 0x108, 0)
+    assert ("L260", "string[9]", 10) not in decls2
+
+
+def test_fit_string_writeln(otchlan_bundle):
+    """WriteLn over an exact-fit frame string (game 17C6:P273F).
+
+    The monster-name buffer has string evidence (a var
+    actual to P1F34 and a WriteLn source) but no maxlen
+    site and no room for an open string between its Byte
+    and Word neighbors: the partition declares the exact
+    fit, and both statements render.
+    """
+    unit = otchlan_bundle["TPD17C6.PAS"]
+    assert "  L1638: string[90];" in unit
+    assert "TPD0D57.P1F34(G457B[L514 - 200], 8, 2, L1638);" in unit
+    assert "    WriteLn(L1638);" in unit
+
+
 def test_reset_rewrite_unchecked_shape():
     """Unchecked Reset/Rewrite opens (probe J1, game 1B4C init).
 
@@ -2999,36 +3204,47 @@ def test_record_tables_fold_to_actual_base():
     shl-indexed two-word record array (probe W4): the loop
     bound local to its uses is 8, so nine elements, not the
     unrelated global counter maximum. Rows decline without
-    a layout instead of guessing shapes.
+    a layout instead of guessing shapes. The word fields
+    widen sign-extended (`cwd`) at every load, so both
+    layouts declare Integer (see _word_anchor_kind; the
+    pre-entry scopes carry the deciding votes, like the
+    bundle sweep).
     """
     from tpdecomp.reconstruct import analyse
     from tpdecomp.unit_reconstruct import (sweep_data_tables,
                                            sweep_record_tables)
     data = game_data("OTCHLAN.EXE")
-    art, split, _, _, _ = analyse(data)
+    art, split, _, _, main_relocs = analyse(data)
     tables = sweep_data_tables(data, [0x17C6], list(split.body))
     assert tables[0x457B] == (11, 31, "string", 30)
     # The main's 0x1229 table takes its own loop's bound (5), not
     # the unrelated G00DA maximum of 40 (see _loop_bound_after).
     assert tables[0x1229] == (6, 71, "string", 70)
     records = sweep_record_tables(data, [0x17C6], list(split.body),
-                                  tables)
+                                  tables, split.pre_entry,
+                                  main_relocs)
     assert 0x46C1 not in records
     assert records == {
-        0x58CA: (9, 4, ((0, "word", None), (2, "word", None))),
-        0x46D0: (210, 15, ((0, "word", None), (2, "word", None),
-                           (4, "word", None), (6, "string", 8))),
+        0x58CA: (9, 4, ((0, "integer", None), (2, "integer", None))),
+        0x46D0: (210, 15, ((0, "integer", None), (2, "integer", None),
+                           (4, "integer", None), (6, "string", 8))),
         # The main's 0x1229 folded string table (G00DA, bound 5)
         # shifts to its actual base 0x1270 and declares as a
         # one-field record array (see the folded-string rule).
-        0x1270: (5, 71, ((0, "string", 70),))}
+        0x1270: (5, 71, ((0, "string", 70),)),
+        # A pre-entry-only string pair at 0x2D6 (the bundle
+        # sweep carries it too; other units' scopes add
+        # 0x16E2 and 0x31EA there).
+        0x2D6: (21, 112, ((0, "string", 10),
+                          (11, "string", 100)))}
 
 
 def test_str_num_call_matches_game_sites():
-    """Game 17C6 Str sites match (15D4 word-local, 2F8B cbw)."""
+    """Game Str sites match (17C6 15D4 word-local, 2F8B xor-byte,
+    main 7A5F cbw-byte)."""
     from tpdecomp.disasm import disassemble, str_num_call
     from tpdecomp.helpers import shape_offsets
-    from tpdecomp.mz import parse_mz
+    from tpdecomp.mz import main_segment, parse_mz
     from tpdecomp.reconstruct import analyse
     from tpdecomp.segments import analyse_unit
     data = game_data("OTCHLAN.EXE")
@@ -3051,6 +3267,14 @@ def test_str_num_call_matches_game_sites():
     got = str_num_call(insns, at[0x2F74], helpers)
     assert got is not None
     assert got[0] == ("mem", False, "local", 0x201, 1)
+    lo, hi = main_segment(mz)
+    main = bytes(mz.image[lo:hi])
+    insns = disassemble(main[0x7A40:0x7A80], 0x7A40, set())
+    at = {i.addr: n for n, i in enumerate(insns)}
+    got = str_num_call(insns, at[0x7A5F], helpers)
+    assert got is not None
+    assert got[0] == ("mem", True, "local", 2, 1)
+    assert got[1] == ("lea", 22) and got[2] == 9
 
 
 def test_readln_local_call_shape():
@@ -3457,7 +3681,9 @@ def test_word_refinement_declares_index():
     Unit-evidenced words survive the scrub and carve
     exact cells from covering filler, so the host
     declares the shared index; init-only stores never
-    evidence.
+    evidence. A computed store (`W := W -/+ 1`) evidences
+    its cell the same way (game 17C6:0x586E, read only
+    through self-inc/dec and a Str widening).
     """
     from tpdecomp.reconstruct import analyse, _var_items
     from tpdecomp.unit_reconstruct import (
@@ -3472,13 +3698,16 @@ def test_word_refinement_declares_index():
                 merged[off] = kind
     assert merged.get(0x31E4) == "word"
     assert merged.get(0x1747) == "word"
+    assert merged.get(0x586E) == "word"
     clean = scrub_var_evidence(items, merged)
     assert clean.get(0x31E4) == "word"
+    assert clean.get(0x586E) == "word"
     assert 0x1747 not in clean
     refined = refine_global_items(items, clean)
     assert refined is not None
     assert ("word", 0x31E4, 2) in refined
     assert ("word", 0x586A, 2) in refined
+    assert ("word", 0x586E, 2) in refined
 
 
 def test_word_refinement_declares_shared():

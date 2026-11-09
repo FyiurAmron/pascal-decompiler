@@ -21,7 +21,7 @@ from .data_layout import (gap_filler_type, gap_filler_types,
 from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
                      arith_cond_text, arith_test,
                      assign_call, basm, boolean_call,
-                     upcase_assign,
+                     upcase_assign, upcase_indexed_assign,
                      long_cond,
                      byte_add_word, byte_const_assign, byte_self_arith,
                      byte_expr_word, or_ands_chain,
@@ -1584,7 +1584,7 @@ def _qualify_chunk_write_stmts(
                 parts.append(source + (f":{width}" if width else ""))
             elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2",
                             "div", "div1", "lmul", "dxsub", "dxshl",
-                            "randsub"):
+                            "randsub", "incmulsub"):
                 rendered = _computed_text(part, var_names)
                 if rendered is None:
                     parts = []
@@ -1628,7 +1628,8 @@ def _computed_text(group, var_names
     """(Pascal text, metric anchor) for a computed long group.
 
     Item 4: sub/add/mul/shl shapes from the shared write_stmt
-    grammar (probes WWIDE/WWIDE2 in build/tmp/). Memorands
+    grammar (probes WWIDE/WWIDE2 in build/tmp/, WMULSUB in
+    probes/py/wwidemulsub_probe.py). Memorands
     must name Integer variables - the `cdq` tail promotes
     signed (a Word takes `xor dx, dx`, probe W5) - while
     immediates render signed like Integer stores. Anything
@@ -1734,6 +1735,15 @@ def _computed_text(group, var_names
         if kind == "add4":
             return f"({base}) * 4{suffix}", anchor
         return f"{base}{suffix}", anchor
+    if kind == "incmulsub":
+        intentry = var_names.get(group[1])
+        longentry = var_names.get(group[3])
+        if intentry is None or intentry[1] != "integer" \
+                or longentry is None or longentry[1] != "longint":
+            return None
+        mult = group[2] - 0x10000 if group[2] >= 0x8000 else group[2]
+        return (f"({intentry[0]} + 1) * {mult} - "
+                f"{longentry[0]}{suffix}", group[1])
     return None
 
 
@@ -1856,7 +1866,7 @@ def _body_write_sites(
                 metric.append(("long", group[1]))
             elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2",
                             "div", "div1", "lmul", "dxsub", "dxshl",
-                            "randsub"):
+                            "randsub", "incmulsub"):
                 rendered = _computed_text(group, var_names)
                 if rendered is None:
                     parts = []
@@ -5366,8 +5376,10 @@ def _asm_groups(data: bytes,
                 low_unit: Optional[str] = None,
                 rtl_safe: bool = True,
                 ) -> Tuple[List[List[_Line]], List[List[_Line]],
-                           Dict[int, str], bool]:
-    """(pre-entry chunk groups, body groups, param headers, needs V-).
+                           Dict[int, str], bool,
+                           List[Tuple]]:
+    """(pre-entry chunk groups, body groups, param headers, needs V-,
+    var-param kind votes).
 
     Empty when there is no code; a single combined body group when
     everything fits into one statement part (the common case) -
@@ -5440,8 +5452,9 @@ def _asm_groups_once(data: bytes,
                      low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
                      low_unit: Optional[str] = None,
                      rtl_safe: bool = True,
-                    ) -> Tuple[List[List[_Line]], List[List[_Line]],
-                               Dict[int, str], bool]:
+                         ) -> Tuple[List[List[_Line]], List[List[_Line]],
+                               Dict[int, str], bool,
+                               List[Tuple]]:
     """One _asm_groups attempt; `goto_skip` leaves heads as bytes.
     `no_cut` names recovered `ret N` span starts that stay joined to
     their neighbours (see _UncutParam).
@@ -5451,17 +5464,19 @@ def _asm_groups_once(data: bytes,
     _splice_pre_entry_unit_spans); empty off the experimental
     bridge. The fourth tells whether a spliced span passes a
     sized actual to an open `var string` slot: the file then
-    needs `{$V-}` to compile (see _SpanCtx.vrelax).
+    needs `{$V-}` to compile (see _SpanCtx.vrelax). The fifth
+    carries the spliced spans' var-parameter kind votes (see
+    _SpanCtx.vsink).
     """
     art = detect(data)
     if art.kind != "exe" or art.version not in PROFILES \
             or PROFILES[art.version].dialect != "asm":
-        return [], [], {}, False
+        return [], [], {}, False, []
     # Silent re-analyse: reconstruct() already led the analyse
     # group, and retry attempts here must not announce it again.
     _, split, system_seg, labels, pre_entry_relocs = _analyse_uncached(data)
     if not (split.pre_entry or split.body):
-        return [], [], {}, False
+        return [], [], {}, False, []
     # Labels are local to an asm statement (across statements TPC reports
     # Error 82), so the splitter either keeps both sides of a reference
     # together or re-enters the instruction as data.
@@ -5738,7 +5753,7 @@ def _asm_groups_once(data: bytes,
         groups = [[], []]
     if len(groups) <= 1 and not (split.pre_entry
                                   and _procedure_spans(split.pre_entry)):
-        return [], groups, {}, False
+        return [], groups, {}, False, []
     # A pre-entry holding located procedures takes the piece path
     # even when the combined block would fit one statement part:
     # TPC lays procedure bodies before the main block, so only
@@ -5815,6 +5830,7 @@ def _asm_groups_once(data: bytes,
     entries, starts = _piece_entries(pre_groups)
     pre_spliced: Dict[int, int] = {}
     needs_vrelax = False
+    span_votes: List[Tuple] = []
     if gated:
         # Experimental pseudo-unit route (the pre-entry scan API pins
         # the scan; gated by env var until the trial-link verdict).
@@ -5845,6 +5861,9 @@ def _asm_groups_once(data: bytes,
                        if start in entries}
         needs_vrelax = any(span.needs_vrelax for span in scan.spans
                            if span.start in applied)
+        span_votes = [vote for span in scan.spans
+                      if span.start in applied
+                      for vote in span.votes]
         # A spliced piece's literal run pools ahead of its code (the
         # unit statements name it), so the procedure enters on the
         # span itself: calls fold their offset from there.
@@ -5967,7 +5986,7 @@ def _asm_groups_once(data: bytes,
         _fuse_then_begin(part)
         _rewrite_exits(part, exits)
         _drop_dead_plabels(part)
-    return pre_final, body_groups, pre_headers, needs_vrelax
+    return pre_final, body_groups, pre_headers, needs_vrelax, span_votes
 _FOR_INIT_RE = re.compile(r"^\s*([A-Za-z_][\w.]*) := (-?\d+);$")
 _FOR_TEST_RE = re.compile(
     r"^\s*if ([A-Za-z_][\w.]*) <> (-?\d+) then goto (L[0-9A-F]{4});$")
@@ -7381,7 +7400,8 @@ def _and_fusion_at(items: List[_Line], idx: int, def_index: Dict[int, int],
         stripped = items[pos].text.strip()
         if items[pos].stmt and not items[pos].is_comment \
                 and items[pos].insn is None:
-            if stripped == "begin":
+            if stripped == "begin" \
+                    or _CASE_OPENER.match(stripped):
                 depth += 1
             elif stripped == "end;":
                 depth -= 1
@@ -7540,6 +7560,16 @@ def _goto_peephole(lines: List[str], excluded: Set[str],
         i += 1
 
 
+_CASE_OPENER = re.compile(
+    r"^(?:case .+ of|else begin|"
+    r"(?:'[^']*'|#\d+|-?\d+): begin)$")
+# Block openers the brace-depth scans in the and-fusions must
+# count besides a bare `begin`: a case header and its arm
+# `label: begin` / `else begin` lines (see attempt_case in
+# unit_reconstruct.py). Without them a case `end;` reads as
+# the inner if's end and a fusion drops it.
+
+
 def _fuse_and_strings(lines: List[str], excluded: Set[str],
                       ids: Optional[List[_Line]] = None) -> None:
     """Fuse nested `if...then begin...end` into `and` chains, in place.
@@ -7619,6 +7649,8 @@ def _and_string_at(lines: List[str], parts: List[Optional[List[str]]],
         elif stripped == "end;" and in_asm:
             in_asm = False
         elif not in_asm and stripped == "begin":
+            depth += 1
+        elif not in_asm and _CASE_OPENER.match(stripped):
             depth += 1
         elif not in_asm and stripped == "end;":
             depth -= 1
@@ -7805,6 +7837,8 @@ def _body_items(split: Split, labels: Dict[int, str],
     readint_sites: Dict[int, Tuple[int, str, str, bool, int]] = {}
     close_sites: Dict[int, Tuple[int, str, int]] = {}
     randomize_sites: Dict[int, int] = {}
+    halt_sites: Dict[int, Tuple[int, int]] = {}
+    upcase_sites: Dict[int, Tuple[str, int]] = {}
     arith_sites: Dict[int, Tuple[str, str, int]] = {}
     def attempt_random(pos):
         first = split.body[pos].addr
@@ -8142,6 +8176,105 @@ def _body_items(split: Split, labels: Dict[int, str],
         consumed.add(first)
         return ("commit", pos + 1)
 
+    def attempt_halt(pos):
+        # `Halt;` / `Halt(N);` is the exit code in ax and one far
+        # call to the finalization core (probe halt_probe.py
+        # H1..H4; the helper is matched by fingerprint). TPC
+        # spells Halt(0) exactly like Halt.
+        if pos + 2 > len(split.body):
+            return "next"
+        first = split.body[pos].addr
+        setup, call = split.body[pos:pos + 2]
+        if call.mnemonic != "lcall" or call.far_call is None:
+            return "next"
+        shape = helpers.get(call.far_call[1])
+        if shape is None or shape.name != "halt":
+            return "next"
+        if setup.raw in (b"\x31\xc0", b"\x33\xc0") \
+                and not setup.reloc:
+            code = 0
+        elif setup.raw[:1] == b"\xb8" and len(setup.raw) == 3 \
+                and not setup.reloc:
+            code = int.from_bytes(setup.raw[1:3], "little")
+        else:
+            return "next"
+        halt_sites[first] = (code, len(setup.raw) + len(call.raw))
+        consumed.update((setup.addr, call.addr))
+        return ("commit", pos + 2)
+
+    def _main_upcase_target(off):
+        # A main-block upcase target: a byte cell through the
+        # shared cast spelling, else the char of the nearest
+        # enclosing carved string (main var_names holds no
+        # per-char entries).
+        entry = var_names.get(off)
+        if entry is not None and entry[1] in ("byte", "shortint"):
+            return upcase_text(entry)
+        best = None
+        for base, name in string_names.items():
+            cap = (string_caps or {}).get(base, 255)
+            index = off - base
+            if 1 <= index <= cap \
+                    and (best is None or base > best[0]):
+                best = (base, name, index)
+        if best is None:
+            return None
+        name = f"{best[1]}[{best[2]}]"
+        return f"  {name} := UpCase({name});"
+
+    def _main_upcase_indexed(idx_off, base):
+        # `S[I] := UpCase(S[I])` over main globals only; the
+        # frame-index form cannot occur in the main block.
+        sentry = var_names.get(base)
+        ientry = var_names.get(idx_off)
+        if sentry is None or sentry[1] != "string":
+            return None
+        if ientry is None or ientry[1] not in ("byte", "shortint"):
+            return None
+        name = f"{sentry[0]}[{ientry[0]}]"
+        return f"  {name} := UpCase({name});"
+
+    def attempt_upcase(pos):
+        # `X := UpCase(X)` over a global byte cell or string
+        # char, and `S[I] := UpCase(S[I])` over a global byte
+        # index (probes UC1..UC7 in probes/py/upcase_probe.py):
+        # the main block's twin of the unit upcase row.
+        if pos + 4 > len(split.body):
+            return "next"
+        first = split.body[pos].addr
+        try:
+            hit = upcase_assign(split.body, pos, helpers)
+        except Exception:
+            hit = None
+        statement = None
+        length = 0
+        if hit is not None and hit[0] == "mem":
+            statement = _main_upcase_target(hit[1])
+            length = hit[2]
+        if statement is None:
+            try:
+                got = upcase_indexed_assign(split.body, pos,
+                                            helpers)
+            except Exception:
+                got = None
+            if got is not None and got[0] == "mem":
+                statement = _main_upcase_indexed(got[1], got[2])
+                length = got[3]
+        if statement is None or not length:
+            return "next"
+        taken = [first]
+        cost = len(split.body[pos].raw)
+        m = pos + 1
+        while cost < length and m < len(split.body):
+            taken.append(split.body[m].addr)
+            cost += len(split.body[m].raw)
+            m += 1
+        if cost != length or any(addr in labels for addr in taken[1:]):
+            return "next"
+        upcase_sites[first] = (statement, length)
+        consumed.update(taken)
+        return ("commit", pos + len(taken))
+
     def attempt_arith(pos):
         first = split.body[pos].addr
         rendered: Optional[Tuple[str, str, int]] = None
@@ -8392,7 +8525,9 @@ def _body_items(split: Split, labels: Dict[int, str],
                       in var_names.items() if kind == "text"}
         rows.extend([("readint", attempt_readint),
                      ("close", attempt_close),
-                     ("randomize", attempt_randomize)])
+                     ("randomize", attempt_randomize),
+                     ("halt", attempt_halt),
+                     ("upcase", attempt_upcase)])
     if var_names is not None:
         rows.append(("arith", attempt_arith))
     if var_names is not None:
@@ -9366,6 +9501,8 @@ def _body_items(split: Split, labels: Dict[int, str],
                 and i.addr not in readint_sites \
                 and i.addr not in close_sites \
                 and i.addr not in randomize_sites \
+                and i.addr not in halt_sites \
+                and i.addr not in upcase_sites \
                 and i.addr not in arith_sites \
                 and i.addr not in if_sites \
                 and i.addr not in goto_sites \
@@ -9459,6 +9596,20 @@ def _body_items(split: Split, labels: Dict[int, str],
                 items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
             items.append(_Line("  Randomize;",
                                nbytes=randomize_sites[i.addr], stmt=True))
+            continue
+        if i.addr in halt_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            code, length = halt_sites[i.addr]
+            items.append(_Line("  Halt;" if code == 0
+                               else f"  Halt({code});",
+                               nbytes=length, stmt=True))
+            continue
+        if i.addr in upcase_sites:
+            if i.addr in labels:
+                items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
+            statement, length = upcase_sites[i.addr]
+            items.append(_Line(statement, nbytes=length, stmt=True))
             continue
         if i.addr in arith_sites:
             if i.addr in labels:
@@ -12123,6 +12274,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 drop_padding: Optional[bool] = None,
                 siblings: Optional[Dict[str, "Tpu"]] = None,
                 rtl_safe: bool = True,
+                vote_sink: Optional[List[Tuple]] = None,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -12140,6 +12292,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     project-wide gate after every unit is emitted. `siblings`
     (TPU inputs only) maps unit names to parsed sibling TPUs;
     missing ones only decline the rows touching them.
+    `vote_sink`, when given, collects the spliced spans'
+    var-parameter kind votes (see _SpanCtx.vsink) for the
+    bundle's re-carve retry.
     """
     art = detect(data)
     if art.kind == "tpu":
@@ -12235,17 +12390,23 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                     cut=cut).items():
                 var_names.setdefault(off, entry)
         if record_layouts and var_names is not None:
-            # A carved string-bearing record owns its field
-            # addresses. The host declares the array, so main
-            # statements must name `G....[i].F....` instead of
-            # the scalar cells the record superseded. Word-only
-            # records keep scalar names (see
-            # _carve_table_cells).
+            # A carved record that overlays its extent owns
+            # its field addresses. The host declares the
+            # array, so main statements must name
+            # `G....[i].F....` instead of the scalar cells
+            # the record superseded (see
+            # _record_overlay_bases).
+            from .unit_reconstruct import (_carve_pointer_cells,
+                                            _record_overlay_bases)
+            overlaid = _record_overlay_bases(
+                record_layouts, table_layouts or {},
+                _carve_pointer_cells(var_items or [],
+                                     pointer_layouts or {}))
             prefix = f"{global_unit}." if global_unit else ""
             for base, layout in record_layouts.items():
                 count, stride, fields = layout
                 lo = getattr(layout, "lo", 0)
-                if not any(kind == "string" for _, kind, _ in fields):
+                if base not in overlaid:
                     continue
                 if cut is not None and base < cut:
                     continue
@@ -12260,17 +12421,20 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
             # Group lead: _asm_groups details (items, splits,
             # pieces) follow indented under this subject.
             progress("groups:")
-        pre_groups, body_groups, pre_headers, needs_vrelax = _asm_groups(
-            data, code_units, offsets,
-            var_names, progress,
-            unit_entries, sigs,
-            arrays=arrays, unit_ifaces=unit_ifaces,
-            bridge_ifaces=bridge_ifaces,
-            string_caps=string_caps, table_layouts=table_layouts,
-            pointer_layouts=pointer_layouts,
-            record_layouts=record_layouts,
-            low_tables=low_tables, low_unit=low_unit,
-            rtl_safe=rtl_safe)
+        pre_groups, body_groups, pre_headers, needs_vrelax, \
+            span_votes = _asm_groups(
+                data, code_units, offsets,
+                var_names, progress,
+                unit_entries, sigs,
+                arrays=arrays, unit_ifaces=unit_ifaces,
+                bridge_ifaces=bridge_ifaces,
+                string_caps=string_caps, table_layouts=table_layouts,
+                pointer_layouts=pointer_layouts,
+                record_layouts=record_layouts,
+                low_tables=low_tables, low_unit=low_unit,
+                rtl_safe=rtl_safe)
+        if vote_sink is not None:
+            vote_sink.extend(span_votes)
         # Statement conversion and chunking orphan labels: drop
         # definitions no emitted line references before anything
         # reads declarations or emits text below.

@@ -11,6 +11,8 @@ source cannot name a System helper). Cases:
   UC3  C := UpCase(C);          (global Char)
   UC4  B := Byte(UpCase(Char(B)));  (global Byte)
   UC5  I := ShortInt(UpCase(Char(I)));  (global ShortInt)
+  UC6  S[B] := UpCase(S[B]);    (variable global-byte index)
+  UC7  S[i] := UpCase(S[i]);    (variable local-byte index)
 For each build prints the main/procedure instructions around the call.
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/upcase_probe.py
 """
@@ -26,6 +28,8 @@ CASES = {
     "UC3": ("", "C := UpCase(C);"),
     "UC4": ("", "B := Byte(UpCase(Char(B)));"),
     "UC5": ("", "I := ShortInt(UpCase(Char(I)));"),
+    "UC6": ("", "B := 1;\n  S[B] := UpCase(S[B]);"),
+    "UC7": ("var i: Byte;\n", "i := 1;\n  S[i] := UpCase(S[i]);"),
 }
 
 TEMPLATE = """program %s;

@@ -22,6 +22,8 @@ shape TPC makes for a same-segment far callee (manual-far
   IOR5  `if IOResult = 0 then begin ... end;`: the
         inverted short forward `jne` over the block (an
         `if <> 0 then goto` instead lowers to je-over-jmp).
+  IOR6  `if IOResult <> 0 then begin ... end;`: the short
+        forward `je` over the block (game OTCHLAN .1085).
 
 The run also locates the IOResult read-and-clear core in
 each linked System (`xor ax, ax; xchg [InOutRes], ax;
@@ -67,6 +69,13 @@ CASES = {
             "    A, B, C, D: Word;\n"
             "begin\n  Assign(F, 'x');\n  Reset(F, 1);\n"
             "  if IOResult = 0 then\n  begin\n"
+            "    A := 1;\n    B := A + 2;\n    C := B + 3;\n"
+            "    D := C + 4;\n    A := D + 5;\n    B := A + 6;\n"
+            "  end;\n  A := 0;\nend.\n",
+    "IOR6": "program IOR6;\n{$G+}{$I-}{$S-}\nvar F: file;\n"
+            "    A, B, C, D: Word;\n"
+            "begin\n  Assign(F, 'x');\n  Reset(F, 1);\n"
+            "  if IOResult <> 0 then\n  begin\n"
             "    A := 1;\n    B := A + 2;\n    C := B + 3;\n"
             "    D := C + 4;\n    A := D + 5;\n    B := A + 6;\n"
             "  end;\n  A := 0;\nend.\n",
@@ -160,6 +169,27 @@ for version in ("7.01", "7.0"):
     addrs = {i.addr for i in body}
     assert jump.branch_target in addrs, (version, jump.text)
     print(version, "IOR5 if-zero shape ok:", jump.raw.hex(),
+          hex(jump.branch_target))
+    exe = out.get("IOR6.EXE")
+    assert exe is not None, (version, "IOR6",
+                             out.get("IOR6.LOG", b"")[-500:])
+    mz = parse_mz(exe)
+    lo, hi = main_segment(mz)
+    seg = bytes(mz.image[lo:hi])
+    relocs = {l - lo for l in mz.reloc_linear() if lo <= l < hi}
+    body = list(disassemble(seg[mz.ip:], mz.ip, relocs))
+    texts = [i.text for i in body]
+    idx = next(i for i, t in enumerate(texts) if t == "or ax, ax")
+    test, jump = body[idx], body[idx + 1]
+    assert test.raw.hex() == "09c0", (version, test.raw.hex())
+    assert jump.mnemonic == "je" and len(jump.raw) == 2, \
+        (version, jump.text, jump.raw.hex())
+    assert jump.branch_target is not None \
+        and jump.branch_target > jump.end + 10, \
+        (version, jump.text)
+    addrs = {i.addr for i in body}
+    assert jump.branch_target in addrs, (version, jump.text)
+    print(version, "IOR6 if-nonzero shape ok:", jump.raw.hex(),
           hex(jump.branch_target))
     img = parse_mz(out["IOR1.EXE"]).image
     hits = [m.start() for m in

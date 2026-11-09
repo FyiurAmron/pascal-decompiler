@@ -12,6 +12,7 @@ from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
     "J1": "program J1;{$I-}\nvar F: Text;\nprocedure G; far;\nbegin\n  Rewrite(F);\n  Reset(F);\nend;\nbegin\n  G;\nend.\n",
+    "J2": "program J2;{$I-}\nprocedure G; far;\nvar F: Text;\nbegin\n  Rewrite(F);\n  Reset(F);\nend;\nbegin\n  G;\nend.\n",
 }
 if __name__ == "__main__":
     out = dosbox.compile_all("7.01", CANDS)

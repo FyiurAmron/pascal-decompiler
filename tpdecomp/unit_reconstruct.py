@@ -27,7 +27,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       frame_byte_const,
                       far_slot_ptr_load, far_slot_random, far_slot_store,
                       far_slot_write_group,
-                      bytefed_cond, call_with_args, check_then_body,
+                      bytefed_cond, call_with_args, case_chain,
+                      check_then_body,
                       close_call, close_call_unchecked, delete_call,
                       trivial_call,
                       db_note, disassemble, goto_cond, if_cond_text,
@@ -51,17 +52,20 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_arith_tail, random_call_push,
                       randomize_call, move_call, fillchar_call,
                       read_int_call, read_int_tablecell_call,
+                      read_int_wordcell_call, read_char_call,
                       readln_call, readln_local_call, reset_rewrite_call,
                       reset_rewrite_unchecked,
                       reset_rewrite_sized_call, seek_const_call,
                       readln_frame_array_call, readln_farparam_call,
                       read_bare_call,
-                      read_str_call, read_str_local_call, long_div_assign,
+                      read_str_call, read_str_local_call,
+                      read_str_tablecell_call, read_str_farfield_call,
+                      long_div_assign,
                       read_frame_array_call,
                       or_ands_chain,
                       long_sub_call_assign, long_expr_chain,
                       _long_fold_side,
-                      upcase_assign,
+                      upcase_assign, upcase_indexed_assign,
                       repeat_bool_far_end,
                       repeat_cond_end, repeat_cond_near_end,
                       repeat_cond_or_end,
@@ -75,7 +79,9 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_expr_def, str_expr_append_calldef, str_expr_tail,
                       str_chain_arg_call, str_mixed_arg_call,
                       str_num_call, str_pair_cmp, str_callres_cmp,
-                      str_charelem_cmp,
+                      str_charelem_cmp, str_idx_char_cmp,
+                      scaled_word_field,
+                      scaled_word_mul,
                       frame_array_arm,
                       sweep_table_bounds, sweep_table_uses,
                       val_call,
@@ -160,6 +166,12 @@ class UnitSource:
     linked code would not be byte-identical (see
     sweep_absolute_tables): the unit stays OBJ-backed while the
     converted source rides an audit comment."""
+    votes: Tuple[Tuple, ...] = ()
+    """Var-parameter kind votes (see _SpanCtx.vsink): tagged
+    `("var", ...)`/`("slot", ...)` tuples the span rows
+    proved against `var` slots. The bundle re-carves
+    firing votes and renders once more; audit-only
+    partials never vote."""
 
 
 @dataclass(frozen=True)
@@ -207,6 +219,9 @@ class PreEntrySpan:
     # a converted statement passes a sized actual to an open
     # `var string` slot: the file needs `{$V-}` to compile
     # (see _SpanCtx.vrelax).
+    votes: Tuple[Tuple, ...] = ()
+    # var-parameter kind votes the span conversion proved
+    # (see _SpanCtx.vsink); only spliced spans report them.
 
 
 @dataclass(frozen=True)
@@ -846,18 +861,28 @@ class _SpanCtx:
     # compiles under `{$V-}` (probe varstrrelax_probe.py),
     # so the file emitter carries the directive when any
     # conversion recorded one.
+    vsink: List[Tuple] = field(default_factory=list)
+    # var-parameter kind votes: `("var", offset, kind)` from
+    # _param_arg_text (a global passed to a `var` slot of a
+    # mismatching scalar kind votes its offset to the slot's
+    # kind - probe varsign_probe.py: TPC enforces exact type
+    # identity, so the call site proves the cell's kind)
+    # and `("slot", seg, target, slot_off, kind, var_off)`
+    # from the direct call rows (the flippable direction:
+    # an Integer actual against a default-Word slot votes
+    # the slot). The bundle re-carves on firing votes and
+    # renders once more.
     i_minus: List[bool] = field(default_factory=list)
-    # unchecked file-statement uses (see attempt_assign,
-    # attempt_open, attempt_close, attempt_seek,
-    # attempt_blockrw): an unchecked open, close, seek,
-    # block transfer, or untyped assign regenerates its
-    # unchecked
-    # core and no auto-check only under `{$I-}` (probes
-    # U1/CLS1 in probes/py/ufio_probe.py and
-    # probes/py/close_probe.py), so the unit emitter
-    # carries the directive when any conversion recorded
-    # one. Checked shapes and text assigns record nothing
-    # (ambient `{$I+}` regenerates them).
+    # unchecked file statements recorded (see attempt_open):
+    # a unit whose conversions recorded any regenerates
+    # their unchecked cores under a header `{$I-}` when no
+    # checked I/O exists anywhere in it (see unit_checked);
+    # mixed units wrap each unchecked statement instead
+    # (ambient `{$I+}` regenerates the checked ones).
+    io_bare: bool = False
+    # caller switch: the unit carries no io_check call, so
+    # unchecked file rows render bare under the header
+    # directive instead of wrapping themselves.
     rtl_safe: bool = True
     # Pascal statements naming RTL routines (Assign, Copy,
     # string operators...) rebind to the toolchain's stock
@@ -907,6 +932,16 @@ class _SpanShapes:
     # attempt_for_local): head start -> (body start, tail start,
     # end, header text, counter depth, signed, limit depth)
     fors: Dict[int, Tuple[int, int, int, str, int, bool, int]] = field(
+        default_factory=dict)
+    # `case` dispatches (see attempt_case): selector start ->
+    # (first test addr, end, header, arms, else addr or None);
+    # each arm is (test addr, body addr, body end, exit jmp
+    # addr or None, label text). Bodies convert through the
+    # regular rows; tests and exit jmps are the shape's own.
+    cases: Dict[int, Tuple[int, int, str,
+                           Tuple[Tuple[int, int, int,
+                                       Optional[int], str], ...],
+                           Optional[int]]] = field(
         default_factory=dict)
     eof_targets: Set[int] = field(default_factory=set)
     # instruction positions a row dropped without emitting a
@@ -1150,6 +1185,44 @@ def _ptr_table_text(ctx: _SpanCtx, part: Tuple,
     return text
 
 
+def _record_field_ref(ctx: _SpanCtx, counter: str, factor: int,
+                      field_addr: int, width: int) -> Optional[str]:
+    """`Name[idx].Fxxxx` for one scaled record field, else None.
+
+    Shared by the Write tablefield arm and the scaled
+    word-field parts (see scaled_word_field): the counter
+    text is already resolved, so this only matches the
+    (stride, address) against the carved record layouts,
+    folded or direct, 0- or 1-based.
+    """
+    for rec_base, layout in ctx.record_layouts.items():
+        _, stride, fields = layout
+        if stride != factor:
+            continue
+        name = _record_name(ctx, rec_base)
+        if name is None:
+            continue
+        lo = _layout_lo(layout)
+        for off, kind, _ in fields:
+            if (width == 1 and kind != "byte") \
+                    or (width == 2
+                        and kind not in ("word", "integer")):
+                continue
+            if field_addr == rec_base + off - stride:
+                if lo == 1:
+                    index = counter
+                else:
+                    index = f"({counter}) - 1" \
+                        if any(c in counter for c in " +-") \
+                        else f"{counter} - 1"
+            elif field_addr == rec_base + off and lo == 0:
+                index = counter
+            else:
+                continue
+            return f"{name}[{index}].F{off:04X}"
+    return None
+
+
 def _table_field_text(ctx: _SpanCtx, group: Tuple) -> Optional[str]:
     """Pascal text for a scaled record byte/word used as Write value."""
     _, space, ident, adjust, factor, addbase, fd, width, explicit = group
@@ -1168,31 +1241,79 @@ def _table_field_text(ctx: _SpanCtx, group: Tuple) -> Optional[str]:
     if adjust:
         counter = (f"{counter} - {-adjust}" if adjust < 0
                    else f"{counter} + {adjust}")
-    field_addr = fd + (addbase or 0)
+    return _record_field_ref(ctx, counter, factor,
+                             fd + (addbase or 0), width)
+
+
+def _ifield_counter_text(ctx: _SpanCtx, counter: Tuple) -> Optional[str]:
+    """Pascal text for a scaled-field counter, else None.
+
+    A flat counter names a frame local, global, or caller
+    param slot; a nested part renders its own field text
+    (the 15-stride table keyed by the stride-4 table's
+    field).
+    """
+    if counter[0] == "counter":
+        _, space, ident, adjust = counter
+        if space == "local":
+            entry = ctx.frame_locals.get(ident)
+            if entry is None \
+                    or entry[1] not in ("byte", "word", "integer"):
+                return None
+            text = entry[0]
+        elif space == "param":
+            text = None
+            for index, slot in enumerate(ctx.slots):
+                if slot.offset == ident and str(
+                        slot.typename).lower() in (
+                            "byte", "word", "integer"):
+                    from .reconstruct import param_slot_name
+                    text = param_slot_name(index)
+                    break
+            if text is None:
+                return None
+        else:
+            var = ctx.variables.get(ident)
+            if var is None \
+                    or var[1] not in ("byte", "word", "integer"):
+                return None
+            text = _var_text(ctx, ident, var)
+        if adjust:
+            text = (f"{text} - {-adjust}" if adjust < 0
+                    else f"{text} + {adjust}")
+        return text
+    if counter[0] == "ifield":
+        return _indexed_field_text(ctx, counter)
+    return None
+
+
+def _indexed_field_text(ctx: _SpanCtx, part: Tuple) -> Optional[str]:
+    """Pascal text for one scaled word-field part, else None."""
+    _, counter, factor, disp, width = part
+    text = _ifield_counter_text(ctx, counter)
+    if text is None:
+        return None
+    return _record_field_ref(ctx, text, factor, disp, width)
+
+
+def _ifield_kind(ctx: _SpanCtx, part: Tuple) -> Optional[str]:
+    """Layout kind for one scaled word-field part, else None."""
+    _, _, factor, disp, width = part
     for rec_base, layout in ctx.record_layouts.items():
         _, stride, fields = layout
         if stride != factor:
             continue
-        name = _record_name(ctx, rec_base)
-        if name is None:
+        if _record_name(ctx, rec_base) is None:
             continue
         lo = _layout_lo(layout)
         for off, kind, _ in fields:
             if (width == 1 and kind != "byte") \
-                    or (width == 2 and kind != "word"):
+                    or (width == 2
+                        and kind not in ("word", "integer")):
                 continue
-            if field_addr == rec_base + off - stride:
-                if lo == 1:
-                    index = counter
-                else:
-                    index = f"({counter}) - 1" \
-                        if any(c in counter for c in " +-") \
-                        else f"{counter} - 1"
-            elif field_addr == rec_base + off and lo == 0:
-                index = counter
-            else:
-                continue
-            return f"{name}[{index}].F{off:04X}"
+            if disp == rec_base + off - stride \
+                    or (disp == rec_base + off and lo == 0):
+                return kind
     return None
 
 
@@ -1478,6 +1599,69 @@ def _byte_load(ins: Insn) -> Optional[Tuple]:
     return None
 
 
+def _call_fed_leaf(ctx: _SpanCtx, insns: Sequence[Insn],
+                   pos: int) -> Optional[Tuple[str, str, int]]:
+    """(text, kind, stop) for a call result widened into dx:ax.
+
+    A Word/Integer function call whose result widens for a
+    conversion or a long combine (probe T465 in
+    probes/py/idxscale_probe.py): pushed args, the call,
+    then `xor dx, dx` (Word) or `cwd` (Integer). Near,
+    same-segment far, and cross-unit callees share the
+    shape. Owned string literals among the args decline
+    (their emission order belongs to the row); procedures
+    and other result types decline too.
+    """
+    first = insns[pos]
+    if first.mnemonic not in ("push", "call", "lcall", "mov", "lea",
+                              "les", "lds", "xor"):
+        return None
+    span_set = set(ctx.spans)
+    ret_of = {t: sum(s.size for s in slots if not s.is_result)
+              for t, slots in ctx.params.items()}
+    seq = insns if isinstance(insns, list) else list(insns)
+    try:
+        hit = call_with_args(seq, pos, span_set, ret_of,
+                             ctx.paragraph,
+                             cross_bytes=ctx.cross_bytes)
+    except Exception:
+        hit = None
+    if hit is None:
+        return None
+    target, raw_args, byte_length = hit
+    stop = _walk_stop(insns, pos, byte_length)
+    if stop is None or stop >= len(insns):
+        return None
+    if target >= 1 << 16:
+        seg, off = target >> 16, target & 0xFFFF
+        slots = ctx.cross_slots.get((seg, off))
+        callee = ctx.cross_names.get((seg, off))
+        result = ctx.cross_results.get((seg, off))
+    else:
+        slots = ctx.params.get(target)
+        callee = ctx.own_name(target)
+        result = ctx.results.get(target)
+    if slots is None or callee is None \
+            or result not in ("Word", "Integer"):
+        return None
+    declarable = [s for s in slots
+                  if not s.is_link and not s.is_result]
+    probe_order: List[int] = []
+    items = _call_args_text(ctx, insns, declarable, raw_args,
+                            probe_order)
+    if items is None or probe_order:
+        return None
+    wide = insns[stop]
+    if result == "Word" and not wide.reloc \
+            and wide.raw == b"\x31\xd2":
+        return (f"{callee}({', '.join(items)})", "word", stop + 1)
+    if result == "Integer" and not wide.reloc \
+            and wide.raw == b"\x99":
+        return (f"{callee}({', '.join(items)})", "integer",
+                stop + 1)
+    return None
+
+
 def _int_leaf_load(ctx: _SpanCtx, insns: Sequence[Insn],
                    pos: int) -> Optional[Tuple[str, str, int]]:
     """(text, kind, stop) for a scalar integer widened into dx:ax.
@@ -1485,11 +1669,66 @@ def _int_leaf_load(ctx: _SpanCtx, insns: Sequence[Insn],
     Handles the four widening families probes RC6 (build/tmp/
     reacomp6.py) and realarith_probe.py bank: Integer `cdq`, Word
     `xor dx, dx`, LongInt two words, Byte `xor ah, ah` +
-    `xor dx, dx`, and ShortInt `cbw` + `cdq`. The returned stop is
-    just past the widening; the caller adds its own call if any.
+    `xor dx, dx`, and ShortInt `cbw` + `cdq`. A scaled record
+    field widens the same way (probes T464/T465 in
+    probes/py/idxscale_probe.py): a sign-extended Word field
+    reads Integer(...), an Integer field reads bare, and a
+    zero-extended Integer field declines (no Word()-cast site
+    banked yet). A const-first field multiply (probe T465)
+    reads `K * field` through `cwd`. A call-fed value
+    (probe T465 in probes/py/idxscale_probe.py) reads the
+    callee's Word/Integer result widened the same way; owned
+    string literals among the args decline (their emission
+    order belongs to the row). The returned stop is just
+    past the widening; the caller adds its own call if any.
     """
     if pos >= len(insns):
         return None
+    fed = _call_fed_leaf(ctx, insns, pos)
+    if fed is not None:
+        return fed
+    try:
+        mul_hit = scaled_word_mul(insns, pos)
+    except Exception:
+        mul_hit = None
+    if mul_hit is not None:
+        part, mult, used = mul_hit
+        text = _indexed_field_text(ctx, part)
+        kind = _ifield_kind(ctx, part)
+        after = pos + used
+        if text is not None and kind == "integer" \
+                and after < len(insns):
+            wide = insns[after]
+            if not wide.reloc and wide.raw == b"\x99":
+                return (f"{mult} * {text}", "integer", after + 1)
+    try:
+        scaled = scaled_word_field(insns, pos)
+    except Exception:
+        scaled = None
+    if scaled is not None:
+        part, used = scaled
+        text = _indexed_field_text(ctx, part)
+        kind = _ifield_kind(ctx, part)
+        if text is not None and kind is not None:
+            width = part[4]
+            after = pos + used
+            if width == 2 and after < len(insns):
+                wide = insns[after]
+                if not wide.reloc and wide.raw == b"\x99" \
+                        and kind == "integer":
+                    return (text, "integer", after + 1)
+                if not wide.reloc and wide.raw == b"\x99":
+                    return (f"Integer({text})", "integer", after + 1)
+                if not wide.reloc and wide.raw == b"\x31\xd2" \
+                        and kind == "word":
+                    return (text, "word", after + 1)
+            elif width == 1 and after + 1 < len(insns):
+                zero, widen = insns[after:after + 2]
+                if not zero.reloc and zero.raw == b"\x30\xe4" \
+                        and not widen.reloc \
+                        and widen.raw == b"\x31\xd2" \
+                        and kind == "byte":
+                    return (text, "byte", after + 2)
     load = _reg_load(insns[pos])
     if load is not None and load[0] == 0 and load[1][0] != "imm":
         ref = load[1]
@@ -1539,6 +1778,25 @@ def _real_int_leaf(ctx: _SpanCtx, insns: Sequence[Insn],
             or _real_helper(ctx, insns[stop]) != "int_to_real":
         return None
     return (text, stop + 1)
+
+
+def _leaf_prec(text: str) -> int:
+    """Precedence of an integer leaf's text: 1 past a `*`/`/` arm.
+
+    Integer leaves spell atoms or one `K * X` multiply; only a
+    top-level `*` (or `/`) lifts the precedence, so a complex
+    right side like `20 * X` parenthesizes under `/` while
+    bracketed index math (`G[i - 200]`) stays atomic.
+    """
+    depth = 0
+    for char in text:
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            depth -= 1
+        elif depth == 0 and char in "*/":
+            return 1
+    return 0
 
 
 def _fed_numer_text(ctx, limit, is_var, addend):
@@ -1630,12 +1888,17 @@ def _real_second(ctx: _SpanCtx, insns: Sequence[Insn], pos: int
 
 def _real_prec(ltext: str, lprec: int, op: str, rtext: str,
                rprec: int) -> Tuple[str, int]:
-    """One binary Real expression, parenthesized to keep the tree."""
+    """One binary Real expression, parenthesized to keep the tree.
+
+    A right side at equal precedence always parenthesizes:
+    `X + (A - B)` and `X * (A / B)` read back left-associative
+    without them, which reorders floating-point evaluation and
+    recompiles to different bytes (game OTCHLAN .3345).
+    """
     prec = 1 if op in "*/" else 2
     if lprec and lprec > prec:
         ltext = f"({ltext})"
-    if rprec and (rprec > prec
-                  or (rprec == prec and op in "-/")):
+    if rprec and rprec >= prec:
         rtext = f"({rtext})"
     return (f"{ltext} {op} {rtext}", prec)
 
@@ -1653,8 +1916,10 @@ def _real_parses(ctx: _SpanCtx, insns: Sequence[Insn], pos: int,
     left side follows into the accumulator and the right
     reappears through the pops. A commutative operator may instead
     evaluate the complex side first and load the simple left side
-    into cx:si:di. The parser mirrors exactly those three shapes,
-    so a parse only exists when the bytes spell it (probe
+    into cx:si:di. A truncated subexpression converts back with
+    `call trunc ; call int_to_real` and reads `Trunc(...)`. The
+    parser mirrors exactly those shapes to a fixpoint, so a parse
+    only exists when the bytes spell it (probe
     probes/py/realarith_probe.py).
     """
     if memo is None:
@@ -1667,7 +1932,7 @@ def _real_parses(ctx: _SpanCtx, insns: Sequence[Insn], pos: int,
     cands: List[Tuple[str, int, int]] = []
     leaf = _real_int_leaf(ctx, insns, pos)
     if leaf is not None:
-        cands.append((leaf[0], leaf[1], 0))
+        cands.append((leaf[0], leaf[1], _leaf_prec(leaf[0])))
     # A Random-fed numerator parses at the conversion, not at
     # the call (probe RNDAR Q01): the fed head opens a word
     # call, so only the tail past its zeroing can start a Real
@@ -1694,6 +1959,15 @@ def _real_parses(ctx: _SpanCtx, insns: Sequence[Insn], pos: int,
                 # atom, so it parenthesizes as a divisor.
                 cands.append((text, end + 1,
                               2 if fed[2] else 0))
+    # Parameterless Random reads straight from its helper
+    # (probe T7 in probes/py/pushop_probe.py): no conversion,
+    # the Real result is already in dx:bx:ax.
+    raw = insns[pos]
+    if raw.mnemonic == "lcall" and raw.far_call is not None \
+            and raw.far_call[0] == ctx.system_seg \
+            and getattr(ctx.helpers.get(raw.far_call[1]),
+                        "name", None) == "real_random":
+        cands.append(("Random", pos + 1, 0))
     reg = _real_reg_leaf(ctx, insns, pos, (0, 3, 2))
     if reg is not None:
         cands.append((reg[0], reg[1], 0))
@@ -1702,32 +1976,58 @@ def _real_parses(ctx: _SpanCtx, insns: Sequence[Insn], pos: int,
         cands.append((const[0], const[1], 0))
     out = list(cands)
     if depth < 8:
-        # A simple right operand: left already in the accumulator.
-        for ltext, mid, lprec in list(cands):
-            arg = _real_second(ctx, insns, mid)
-            if arg is None or arg[1] >= len(insns):
-                continue
-            op = _REAL_BINARY.get(_real_helper(ctx, insns[arg[1]]))
-            if op is None:
-                continue
-            text, prec = _real_prec(ltext, lprec, op, arg[0], 0)
-            out.append((text, arg[1] + 1, prec))
-        # A complex right operand, any operator.
-        for rtext, mid, rprec in list(cands):
-            if not _push_acc(insns, mid):
-                continue
-            for ltext, mid2, lprec in _real_parses(
-                    ctx, insns, mid + 3, depth + 1, memo):
-                if not _pop_arg(insns, mid2) or mid2 >= len(insns):
+        # Operator chains accumulate leftward in the
+        # accumulator (`(A / B) * C` spells div, const,
+        # mul), so combos iterate to a fixpoint; a
+        # truncated subexpression converts back and
+        # re-enters as a `Trunc(...)` leaf. The commutative
+        # twins append last in one pass after the fixpoint:
+        # a twin reorders evaluation, so it can only shadow
+        # the evaluation-order combo of the same span when it
+        # runs inside the loop (game OTCHLAN .3345) - and
+        # every twin keeps its twin-free twin, which the
+        # same bytes spell without reordering, so nothing
+        # load-bearing is lost.
+        for _ in range(4):
+            grown = len(out)
+            # A simple right operand: left in the accumulator.
+            for ltext, mid, lprec in list(out):
+                arg = _real_second(ctx, insns, mid)
+                if arg is None or arg[1] >= len(insns):
                     continue
-                op = _REAL_BINARY.get(_real_helper(ctx, insns[mid2 + 3])) \
-                    if mid2 + 3 < len(insns) else None
+                op = _REAL_BINARY.get(_real_helper(ctx, insns[arg[1]]))
                 if op is None:
                     continue
-                text, prec = _real_prec(ltext, lprec, op, rtext, rprec)
-                out.append((text, mid2 + 4, prec))
+                text, prec = _real_prec(ltext, lprec, op, arg[0], 0)
+                out.append((text, arg[1] + 1, prec))
+            # A complex right operand, any operator.
+            for rtext, mid, rprec in list(out):
+                if not _push_acc(insns, mid):
+                    continue
+                for ltext, mid2, lprec in _real_parses(
+                        ctx, insns, mid + 3, depth + 1, memo):
+                    if not _pop_arg(insns, mid2) or mid2 >= len(insns):
+                        continue
+                    op = _REAL_BINARY.get(
+                        _real_helper(ctx, insns[mid2 + 3])) \
+                        if mid2 + 3 < len(insns) else None
+                    if op is None:
+                        continue
+                    text, prec = _real_prec(ltext, lprec, op, rtext, rprec)
+                    out.append((text, mid2 + 4, prec))
+            # A truncated subexpression converted back to Real.
+            for ttext, mid, _ in list(out):
+                if mid + 1 >= len(insns):
+                    continue
+                if _real_helper(ctx, insns[mid]) != "real_trunc":
+                    continue
+                if _real_helper(ctx, insns[mid + 1]) != "int_to_real":
+                    continue
+                out.append((f"Trunc({ttext})", mid + 2, 0))
+            if len(out) == grown:
+                break
         # A complex right with a simple left (commutative only).
-        for rtext, mid, rprec in list(cands):
+        for rtext, mid, rprec in list(out):
             arg = _real_second(ctx, insns, mid)
             if arg is None or arg[1] >= len(insns):
                 continue
@@ -1799,6 +2099,211 @@ def _real_cmp_at(ctx: _SpanCtx, insns: Sequence[Insn], pos: int
     return None
 
 
+def _char_src_text(ctx: _SpanCtx, space: str, ident: int,
+                   adjust: int = 0,
+                   index: Optional[int] = None) -> Optional[str]:
+    # Char-operand spelling shared by the str_of_char rows
+    # and the Write char group (see str_char_operand): a byte
+    # inside a string reads as its 1-based element
+    # (`mov al, [bp-0FFh]` over A0's temp is `A0[1]`, probe
+    # CS1; a global byte inside a global string likewise,
+    # e.g. OTCHLAN 00DDh inside G00DC is `G00DC[1]`;
+    # indexed `mov al, [bp+di-N]` over a frame index spells
+    # `S[I]`, probes CS6/CS7/CS8), any other named byte as
+    # `Chr(B)` (probe CS4: a bare Byte does not convert to
+    # Char).
+    if space == "indexed":
+        base, idepth = ident, index
+        if idepth is None:
+            return None
+        ientry = ctx.frame_locals.get(idepth)
+        if ientry is None or ientry[1] not in ("byte", "shortint",
+                                               "word", "integer"):
+            return None
+        for b, name in ctx.param_temps.items():
+            if b == base:
+                return f"{name}[{ientry[0]}]"
+        for b, (name, kind) in ctx.frame_locals.items():
+            if kind == "string" and b == base:
+                return f"{name}[{ientry[0]}]"
+        return None
+    if space == "local":
+        best = None
+        for base, name in ctx.param_temps.items():
+            k = base - ident
+            if 1 <= k <= 255 and (best is None or k < best[0]):
+                best = (k, f"{name}[{k}]")
+        for base, (name, kind) in ctx.frame_locals.items():
+            if kind != "string":
+                continue
+            cap = ctx.frame_caps.get(base, 0xFF)
+            k = base - ident
+            if 1 <= k <= cap and (best is None or k < best[0]):
+                best = (k, f"{name}[{k}]")
+        if best is not None:
+            return best[1]
+        entry = ctx.frame_locals.get(ident)
+        if entry is not None and entry[1] in ("byte", "shortint"):
+            return f"Chr({entry[0]})"
+        return None
+    best = None
+    for base, (name, kind) in ctx.variables.items():
+        if kind != "string":
+            continue
+        cap = ctx.string_caps.get(base, 0xFF)
+        k = ident - base
+        if 1 <= k <= cap and (best is None or k < best[0]):
+            best = (k, f"{ctx.prefix}{name}[{k}]")
+    if best is not None:
+        return best[1]
+    var = ctx.variables.get(ident)
+    if var is None:
+        return None
+    if var[1] in ("byte", "shortint"):
+        return f"Chr({ctx.prefix}{var[0]})"
+    return None
+
+
+def _call_args_text(ctx: _SpanCtx, instructions: Sequence[Insn],
+                    declarable, raw_args, order: List[int]
+                    ) -> Optional[List[str]]:
+    """Pascal texts for call_with_args shapes over declarable slots.
+
+    Shared by the Write word-call arm and the call-fed
+    conversion leaf (see _int_leaf_load): word slots take
+    single pushes, far slots double pushes, each spelled by
+    _param_arg_text.
+    """
+    if len(declarable) != len(raw_args):
+        return None
+    items = []
+    for slot, (arg_kind, pushes, start) in zip(declarable,
+                                               raw_args):
+        if (slot.size == 2
+                and (arg_kind, pushes) != ("word", 1)) \
+                or (slot.size in (4, 6)
+                    and (arg_kind, pushes) not in
+                    (("far", 2), ("frame", 2), ("table", 2),
+                     ("long", 2))):
+            return None
+        text = _param_arg_text(
+            instructions, start, slot, ctx.variables,
+            ctx.record_text, ctx.prefix, order,
+            ctx.frame_locals, ctx.slots, ctx.table_layouts,
+            ctx.frame_caps, ctx.string_caps,
+            sink=ctx.vrelax)
+        if text is None:
+            return None
+        items.append(text)
+    return items
+
+
+def _realtruncx_text(ctx: _SpanCtx, instructions: Sequence[Insn],
+                     start: int, end: int) -> Optional[str]:
+    """`Trunc(...)` for a write_stmt-delimited Real expression.
+
+    The complex-Real group scan delimits the expression bytes;
+    the first full-consuming `_real_parses` candidate names
+    them. First wins by construction: the combo loop grows
+    true-order combos before commutative twins, so a later
+    twin never steals a byte-faithful parse (probe RW5 in
+    probes/py/realwrite_probe.py).
+    """
+    if not (0 <= start < end <= len(instructions)):
+        return None
+    blade = instructions[start:end]
+    try:
+        parses = _real_parses(ctx, blade, 0)
+    except Exception:
+        return None
+    for text, stop, _ in parses:
+        if stop == len(blade):
+            return f"Trunc({text})"
+    return None
+
+
+def _trunccall_at(ctx: _SpanCtx, instructions: Sequence[Insn], mid: int,
+                  text: str, span_set: Set[int],
+                  ret_of: Dict[int, int]
+                  ) -> Optional[Tuple[str, int, Optional[str]]]:
+    """(call text, stop, result) for `F(Trunc(text))` at `mid`.
+
+    `mid` is the real_trunc call of a `_real_parses` candidate;
+    the truncated value pushes straight into a one-word-param
+    call (probe T465 in probes/py/idxscale_probe.py). Near,
+    same-segment far (`push cs` plus near), and cross-unit
+    (`lcall`, relocated) callees share the shape; the result
+    is the callee's declared result, None for procedures.
+    Shared by the callarg row (which discards the result) and
+    the pushleaf row (which widens and stashes it).
+    """
+    if mid >= len(instructions) or _real_helper(
+            ctx, instructions[mid]) != "real_trunc":
+        return None
+    arg = mid + 1
+    if arg >= len(instructions):
+        return None
+    push = instructions[arg]
+    if push.reloc or push.raw != b"\x50":
+        return None
+    call_at = arg + 1
+    if call_at + 1 < len(instructions) \
+            and instructions[call_at].raw == b"\x0e" \
+            and not instructions[call_at].reloc \
+            and instructions[call_at + 1].mnemonic == "call":
+        call_at += 1
+    if call_at >= len(instructions):
+        return None
+    call = instructions[call_at]
+    name = None
+    slots = None
+    result = None
+    if call.mnemonic == "call" and call.raw[:1] == b"\xe8" \
+            and len(call.raw) == 3 and not call.reloc:
+        target = call.branch_target
+        if target is None or target not in span_set:
+            return None
+        if ret_of.get(target) != 2:
+            return None
+        observed = ctx.entries.get(ctx.paragraph, {})
+        if target not in observed \
+                and target >= ctx.body_start - 3:
+            return None
+        slots = ctx.params.get(target)
+        name = ctx.own_name(target)
+        result = ctx.results.get(target)
+    elif call.mnemonic == "lcall" and len(call.raw) == 5 \
+            and call.far_call is not None:
+        seg, off = call.far_call
+        if seg == ctx.paragraph:
+            if off not in span_set or ret_of.get(off) != 2:
+                return None
+            observed = ctx.entries.get(ctx.paragraph, {})
+            if off not in observed \
+                    and off >= ctx.body_start - 3:
+                return None
+            slots = ctx.params.get(off)
+            name = ctx.own_name(off)
+            result = ctx.results.get(off)
+        else:
+            if ctx.cross_bytes.get(seg << 16 | off) != 2:
+                return None
+            if off not in ctx.entries.get(seg, {}):
+                return None
+            slots = ctx.cross_slots.get((seg, off))
+            name = ctx.cross_names.get((seg, off))
+            result = ctx.cross_results.get((seg, off))
+    else:
+        return None
+    if slots is None or name is None:
+        return None
+    declarable = [s for s in slots
+                  if not s.is_link and not s.is_result]
+    if len(declarable) != 1 or declarable[0].size != 2:
+        return None
+    return (f"{name}(Trunc({text}))", call_at + 1, result)
+
+
 def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                   is_writeln: bool, instructions: Sequence[Insn],
                   order: List[int]) -> Optional[List[str]]:
@@ -1833,6 +2338,14 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             if var is None or var[1] != "string":
                 return None
             args.append(ctx.prefix + var[0])
+        elif kind == "farstr":
+            # A far-pointer table's string field (probe FARFLD
+            # in probes/py/farfield_probe.py).
+            text = _ptr_table_text(ctx, ("ptable",) + group[1:7])
+            if text is None:
+                return None
+            width = group[7]
+            args.append(text + (f":{width}" if width else ""))
         elif kind == "long":
             var = ctx.variables.get(group[1])
             # `cdq` promotes signed: only an Integer regenerates it
@@ -1871,6 +2384,15 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
                     source_text = entry[0]
             rendered = (f"Trunc({source_text} {operator} "
                         f"{_real_literal(raw_real)})")
+            args.append(rendered + (f":{width}" if width else ""))
+        elif kind == "realtruncx":
+            # `Trunc(<real expression>)` over a delimited
+            # expression (see _realtruncx_text).
+            start, end, width = group[1], group[2], group[3]
+            rendered = _realtruncx_text(ctx, instructions,
+                                        start, end)
+            if rendered is None:
+                return None
             args.append(rendered + (f":{width}" if width else ""))
         elif kind == "wordlong":
             # Unsigned word widened with `xor dx, dx` (probe W9
@@ -1925,7 +2447,7 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             args.append(entry[0])
         elif kind in ("sub", "mul", "shl", "add", "add4", "shl4", "inc2",
                       "div", "div1", "lmul", "dxsub", "dxshl",
-                      "randsub"):
+                      "randsub", "incmulsub"):
             # Computed longs: the main rows' renderer
             # (_computed_text, probes WWIDE/WWIDE2), over this
             # span's names.
@@ -1938,36 +2460,29 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             args.append(rendered[0])
         elif kind == "wordcall":
             target, raw_args, width = group[1], group[2], group[3]
-            if width or target >= 1 << 16 \
-                    or ctx.results.get(target) != "Word":
+            if width:
                 return None
-            slots = ctx.params.get(target)
-            if slots is None:
-                return None
+            if target >= 1 << 16:
+                seg, off = target >> 16, target & 0xFFFF
+                slots = ctx.cross_slots.get((seg, off))
+                callee = ctx.cross_names.get((seg, off))
+                if slots is None or callee is None \
+                        or ctx.cross_results.get((seg, off)) != "Word":
+                    return None
+            else:
+                if ctx.results.get(target) != "Word":
+                    return None
+                slots = ctx.params.get(target)
+                if slots is None:
+                    return None
+                callee = ctx.own_name(target)
             declarable = [s for s in slots
                           if not s.is_link and not s.is_result]
-            if len(declarable) != len(raw_args):
+            items = _call_args_text(ctx, instructions, declarable,
+                                    raw_args, order)
+            if items is None:
                 return None
-            items = []
-            for slot, (arg_kind, pushes, start) in zip(declarable,
-                                                       raw_args):
-                if (slot.size == 2
-                        and (arg_kind, pushes) != ("word", 1)) \
-                        or (slot.size in (4, 6)
-                            and (arg_kind, pushes) not in
-                            (("far", 2), ("frame", 2), ("table", 2),
-                             ("long", 2))):
-                    return None
-                text = _param_arg_text(
-                    instructions, start, slot, ctx.variables,
-                    ctx.record_text, ctx.prefix, order,
-                    ctx.frame_locals, ctx.slots, ctx.table_layouts,
-                    ctx.frame_caps, ctx.string_caps,
-                    sink=ctx.vrelax)
-                if text is None:
-                    return None
-                items.append(text)
-            args.append(f"{ctx.own_name(target)}({', '.join(items)})")
+            args.append(f"{callee}({', '.join(items)})")
         elif kind == "table":
             text = _table_source_text(ctx, group)
             if text is None:
@@ -1983,8 +2498,42 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
             if text is None:
                 return None
             args.append(text)
+        elif kind == "recfield":
+            # A scaled record-field value (probes T464/T465
+            # in probes/py/idxscale_probe.py): widened like
+            # a long, so a sign-extended Word field reads
+            # Integer(...) (inside the multiply when one
+            # rides along), an Integer field reads bare, and
+            # a zero-extended Integer field declines.
+            _, signed, part, mult, width = group
+            text = _indexed_field_text(ctx, part)
+            fkind = _ifield_kind(ctx, part)
+            if text is None or fkind is None:
+                return None
+            if part[4] == 1:
+                if signed or fkind != "byte":
+                    return None
+            elif signed and fkind == "word":
+                text = f"Integer({text})"
+            elif signed and fkind != "integer":
+                return None
+            elif not signed and fkind != "word":
+                return None
+            if mult != 1:
+                text = f"{mult} * {text}"
+            args.append(text + (f":{width}" if width else ""))
         elif kind == "char":
             args.append(_pas_string_literal(bytes([group[1]])))
+        elif kind == "charat":
+            _, space, ident, adjust = group
+            if space == "indexed":
+                text = _char_src_text(ctx, space, ident,
+                                      index=adjust)
+            else:
+                text = _char_src_text(ctx, space, ident)
+            if text is None:
+                return None
+            args.append(text)
         else:
             return None
     name = "WriteLn" if is_writeln else "Write"
@@ -2001,6 +2550,13 @@ def _render_write(ctx: _SpanCtx, file_off: int, groups: Tuple[Tuple, ...],
     return folded
 
 
+_SCALAR_WIDTHS = {"byte": 1, "shortint": 1, "word": 2,
+                  "integer": 2}
+# Widths of the sign-flippable scalar cell kinds (see the
+# `push ds` vote in _param_arg_text): a vote only crosses
+# the sign, never the width.
+
+
 def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     slot, variables: Dict[int, Tuple[str, str]],
                     record_text: Dict[int, bytes], prefix: str,
@@ -2010,7 +2566,8 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     table_layouts: Optional[Dict[int, Tuple]] = None,
                     frame_caps: Optional[Dict[int, int]] = None,
                     string_caps: Optional[Dict[int, int]] = None,
-                    sink: Optional[List[bool]] = None
+                    sink: Optional[List[bool]] = None,
+                    vsink: Optional[List[Tuple]] = None
                     ) -> Optional[str]:
     """Pascal text for one call_with_args argument, else None.
 
@@ -2033,6 +2590,15 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
     varstrrelax_probe.py V1/V3; VS1 rejects it under V+):
     `sink`, when given, records the relaxation for the
     file emitter, and without one the site stays BASM.
+    `vsink`, when given, records a kind vote on a `var`
+    slot's scalar sign mismatch (see the `push ds` branch):
+    the call site proves the cell's kind (probe
+    varsign_probe.py), so the bundle re-carves and retries.
+    Only the direct call rows collect votes into a
+    provisional they commit when every failure voted (see
+    attempt_param_call); embedded calls stay out, since
+    their rows' other failure modes would cast doomed
+    votes a flip cannot land.
     """
     from .reconstruct import _pas_string_literal, param_slot_name
 
@@ -2251,7 +2817,23 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                         "Word": "word", "Integer": "integer",
                         "Text": "text", "string": "string",
                         "Pointer": "pointer"}
-                if entry[1] != want.get(slot.typename):
+                need = want.get(slot.typename)
+                if entry[1] != need:
+                    if vsink is not None and need in (
+                            "byte", "word", "integer") \
+                            and entry[1] in (
+                                "byte", "shortint",
+                                "word", "integer") \
+                            and _SCALAR_WIDTHS[entry[1]] == \
+                            _SCALAR_WIDTHS[need]:
+                        # A same-width sign mismatch votes the
+                        # cell to the slot's kind: TPC rejects
+                        # the crossing (probe varsign_probe.py
+                        # S1..S4), so the call site proves the
+                        # declaration. Width crossings and
+                        # structural actuals vote nothing (an
+                        # impossible source stays BASM).
+                        vsink.append(("var", value, need))
                     return None
                 if slot.typename == "string" \
                         and (string_caps or {}).get(value) != 0xFF:
@@ -2285,6 +2867,32 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
             return _pas_string_literal(record_text[value])
         return None
     return None
+
+
+def _record_slot_vote(provisional: List[Tuple],
+                      variables: Dict[int, Tuple[str, str]],
+                      ckey: Tuple[int, int], slot) -> None:
+    """Record a slot-vote for the just-cast var-vote, if flippable.
+
+    `provisional[-1]` is the `("var", offset, kind)` vote
+    _param_arg_text just cast; when its direction is the
+    supported slot flip (an Integer actual against a
+    default-Word `var` slot), the slot votes too (see
+    _SpanCtx.vsink). Selection keeps exactly one side: a
+    default-only actual flips, while a measured one flips
+    the slot instead (see _select_kind_votes).
+    """
+    last = provisional[-1]
+    if len(last) != 3 or last[0] != "var" or last[2] != "word":
+        return
+    entry = variables.get(last[1])
+    if entry is None or entry[1] != "integer":
+        return
+    if not getattr(slot, "is_var", False) \
+            or getattr(slot, "typename", None) != "Word":
+        return
+    provisional.append(("slot", ckey[0], ckey[1], slot.offset,
+                        "Integer", last[1]))
 
 
 def _word_result_idiom(instructions: Sequence[Insn]) -> bool:
@@ -2844,7 +3452,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     def attempt_write(pos):
         first = instructions[pos]
         hit = write_stmt(instructions, pos, ctx.helpers, span_set,
-                         ret_of, ctx.paragraph)
+                         ret_of, ctx.paragraph,
+                         cross_bytes=ctx.cross_bytes)
         if hit is None:
             return "next"
         file_off, groups, is_writeln, byte_length = hit
@@ -3605,9 +4214,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         temp, (ckind, cbase, cidx), (akind, aval), join, \
             byte_length, text = got
         if ckind == "indexed":
-            left = _char_src_text(ckind, cbase, index=cidx)
+            left = _char_src_text(ctx, ckind, cbase, index=cidx)
         else:
-            left = _char_src_text(ckind, cbase)
+            left = _char_src_text(ctx, ckind, cbase)
         if left is None:
             return "next"
         right = _str_side_text(akind, aval)
@@ -3641,6 +4250,96 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ctx.frame_ws[0] = max(ctx.frame_ws[0], level)
         ctx.chain_temps.append((temp, level))
         found.conds[first.addr] = (join, statement, header_stop)
+        return ("commit", stop)
+
+    def attempt_str_idx_cmp(pos):
+        # `if S[idx] = 'c' then goto L` over a di-loaded
+        # index (probes C1/C2/C3 in
+        # probes/py/copyexpr_probe.py): the index is a
+        # zero-extended byte or a Copy length (the
+        # function-form core leaves its hidden result
+        # pointer for the caller to pop, and the length
+        # rides es:[di]), the element compares direct
+        # against the immediate, and the jne/je-over-jmp
+        # pair spells the if-then-goto (a Break-out of the
+        # enclosing loop reads as its goto - same bytes).
+        # Weak: failures fall through.
+        from .reconstruct import _pas_string_literal
+        first = instructions[pos]
+        try:
+            got = str_idx_char_cmp(instructions, pos,
+                                   ctx.helpers)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        temp, idxtype, idxval, basekind, baseval, imm, \
+            target, cond, byte_length = got
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        if idxtype == "var":
+            space, ident = idxval
+            if space == "frame":
+                entry = ctx.frame_locals.get(ident)
+                if entry is None or entry[1] != "byte":
+                    return "next"
+                idx_text = entry[0]
+            else:
+                var = ctx.variables.get(ident)
+                if var is None or var[1] != "byte":
+                    return "next"
+                idx_text = f"{ctx.prefix}{var[0]}"
+        else:
+            src, idx, cnt = idxval
+            if src[0] == "table":
+                src_text = _table_source_text(ctx, src)
+            elif src[0] == "ptable":
+                src_text = _ptr_table_text(ctx, src)
+            else:
+                src_text = _str_src_text(src[0], src[1])
+            idx_text = _index_text(idx[0], idx[1],
+                                   length_ok=True)
+            cnt_text = _index_text(cnt[0], cnt[1],
+                                   length_ok=True)
+            if src_text is None or idx_text is None \
+                    or cnt_text is None:
+                return "next"
+            idx_text = (f"Length(Copy({src_text}, {idx_text},"
+                        f" {cnt_text}))")
+        if basekind == "frame":
+            resolved = _frame_string(baseval)
+            if resolved is None:
+                return "next"
+            base_text = resolved[1]
+        else:
+            var = ctx.variables.get(baseval)
+            if var is None or var[1] != "string":
+                return "next"
+            base_text = f"{ctx.prefix}{var[0]}"
+        if target != ctx.body_end and target not in by_addr:
+            return "next"
+        if any(instructions[m].addr in jumpers
+               for m in range(pos + 1, stop)):
+            return "next"
+        if temp is not None:
+            if not _temp_scratch_free(temp, stop) \
+                    and not _temp_dead_slot(temp, pos, stop):
+                return "next"
+            if not ctx.allow_temps:
+                return "next"
+        literal = _pas_string_literal(bytes([imm]))
+        statement = (f"  if {base_text}[{idx_text}] {cond} "
+                     f"{literal} then goto L{target:04X};")
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        if temp is not None:
+            level = _string_chain_levels([("copyfn",)])
+            ctx.frame_ws[0] = max(ctx.frame_ws[0], level)
+            ctx.chain_temps.append((temp, level))
+        found.gotos[first.addr] = (
+            target, statement, instructions[stop - 1].end)
         return ("commit", stop)
 
     def attempt_ptr_empty(pos):
@@ -4209,6 +4908,16 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if minuend is None or subtrahend is None:
                 return None
             return f"{minuend} - {subtrahend}"
+        if kind == "sub2a":
+            minu, (sspace, sident), adjust = val
+            minuend = _index_text(minu[0], minu[1],
+                                  length_ok=length_ok)
+            subtrahend = _index_text(
+                "adj", (sspace, sident, 0, "byte"),
+                length_ok=length_ok)
+            if minuend is None or subtrahend is None:
+                return None
+            return f"{minuend} - {subtrahend} + {adjust}"
         if kind == "local":
             entry = ctx.frame_locals.get(val)
             if entry is None or entry[1] not in ("word", "integer"):
@@ -4537,10 +5246,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if part[0] == "char":
                 _, space, ident, adjust = part
                 if space == "indexed":
-                    text = _char_src_text(space, ident,
+                    text = _char_src_text(ctx, space, ident,
                                           index=adjust)
                 else:
-                    text = _char_src_text(space, ident)
+                    text = _char_src_text(ctx, space, ident)
                 if text is None:
                     return "next"
                 rendered.append(text)
@@ -4713,10 +5422,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     elif core == "char":
                         space, ident, adjust = inputs
                         if space == "indexed":
-                            ctext = _char_src_text(space, ident,
+                            ctext = _char_src_text(ctx, space, ident,
                                                    index=adjust)
                         else:
-                            ctext = _char_src_text(space, ident)
+                            ctext = _char_src_text(ctx, space, ident)
                         if ctext is None:
                             return "next"
                         rendered.append(ctext)
@@ -4844,10 +5553,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                         elif core == "char":
                             space, ident, adjust = inputs
                             if space == "indexed":
-                                ctext = _char_src_text(space, ident,
+                                ctext = _char_src_text(ctx, space, ident,
                                                        index=adjust)
                             else:
-                                ctext = _char_src_text(space, ident)
+                                ctext = _char_src_text(ctx, space, ident)
                             if ctext is None:
                                 return "next"
                             rendered.append(ctext)
@@ -5040,10 +5749,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 # the temp geometry (see the commit below).
                 _, _, space, ident, adjust, _temp = part
                 if space == "indexed":
-                    text = _char_src_text(space, ident,
+                    text = _char_src_text(ctx, space, ident,
                                           index=adjust)
                 else:
-                    text = _char_src_text(space, ident)
+                    text = _char_src_text(ctx, space, ident)
                 if text is None:
                     return "next"
                 rendered.append(text)
@@ -5054,10 +5763,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 # probes/py/charassign_probe.py).
                 _, space, ident, adjust = part
                 if space == "indexed":
-                    text = _char_src_text(space, ident,
+                    text = _char_src_text(ctx, space, ident,
                                           index=adjust)
                 else:
-                    text = _char_src_text(space, ident)
+                    text = _char_src_text(ctx, space, ident)
                 if text is None:
                     return "next"
                 rendered.append(text)
@@ -5377,7 +6086,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # (Word through `xor`, Integer through `cdq`) or
         # byte (through `cbw`) global or frame local, or
         # an indexed word-table element through `cdq`
-        # (rendered `Integer(<elem>)`, see str_num_call);
+        # (rendered `Integer(<elem>)`, see str_num_call),
+        # or a scaled record field (rendered through its
+        # carved layout, see scaled_word_field);
         # destinations check capacities like assigns, and
         # anything else pools to BASM instead of failing.
         try:
@@ -5414,26 +6125,68 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 name = var[0] if base in ctx.local_tables \
                     else f"{ctx.prefix}{var[0]}"
                 value_text = f"Integer({name}[{entry[0]}])"
+        elif value[0] == "recfield":
+            # A scaled record field widened for `Str` (see
+            # scaled_word_field): a sign-extended Word field
+            # reads Integer, like the word-table element
+            # above (probe RC6 in
+            # probes/py/realconst_probe.py); an Integer
+            # field reads bare, and a zero-extended one
+            # declines (no Word()-cast site banked yet).
+            _, signed, part = value
+            text = _indexed_field_text(ctx, part)
+            kind = _ifield_kind(ctx, part)
+            if text is None or kind is None:
+                value_text = None
+            elif signed and kind == "word":
+                value_text = f"Integer({text})"
+            elif signed:
+                value_text = text
+            elif kind == "word":
+                value_text = text
+            else:
+                value_text = None
         else:
             _, signed, space, ident, size = value
-            want = "integer" if signed else ("byte" if size == 1
-                                            else "word")
-            if space == "global":
-                var = ctx.variables.get(ident)
-                if var is not None and var[1] == want:
-                    value_text = f"{ctx.prefix}{var[0]}"
-            elif space == "param":
-                # A value parameter rides its caller stack word;
-                # the zero/sign extension in the bytes decides
-                # the unsigned reading, so the slot must agree.
-                got_param = _value_param(ctx, ident)
-                if got_param is not None \
-                        and str(got_param[1].typename).lower() == want:
-                    value_text = got_param[0]
+            if signed and size == 1:
+                # A sign-extended byte (probes S4/S5 in
+                # probes/py/str124e_probe.py): a ShortInt
+                # cell reads bare, a Byte cell through
+                # ShortInt() (the cast emits the same cbw;
+                # the Integer()-over-Word twin already
+                # renders above for table elements).
+                if space == "global":
+                    var = ctx.variables.get(ident)
+                    if var is not None and var[1] == "shortint":
+                        value_text = f"{ctx.prefix}{var[0]}"
+                    elif var is not None and var[1] == "byte":
+                        value_text = f"ShortInt({ctx.prefix}{var[0]})"
+                elif space == "local":
+                    entry = ctx.frame_locals.get(ident)
+                    if entry is not None \
+                            and entry[1] == "shortint":
+                        value_text = entry[0]
+                    elif entry is not None and entry[1] == "byte":
+                        value_text = f"ShortInt({entry[0]})"
             else:
-                entry = ctx.frame_locals.get(ident)
-                if entry is not None and entry[1] == want:
-                    value_text = entry[0]
+                want = "integer" if signed else ("byte" if size == 1
+                                                else "word")
+                if space == "global":
+                    var = ctx.variables.get(ident)
+                    if var is not None and var[1] == want:
+                        value_text = f"{ctx.prefix}{var[0]}"
+                elif space == "param":
+                    # A value parameter rides its caller stack word;
+                    # the zero/sign extension in the bytes decides
+                    # the unsigned reading, so the slot must agree.
+                    got_param = _value_param(ctx, ident)
+                    if got_param is not None \
+                            and str(got_param[1].typename).lower() == want:
+                        value_text = got_param[0]
+                else:
+                    entry = ctx.frame_locals.get(ident)
+                    if entry is not None and entry[1] == want:
+                        value_text = entry[0]
         if value_text is None:
             return "next"
         dest_kind, dest_val = dest
@@ -5494,6 +6247,200 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.repeats[first.addr] = (
             target, instructions[stop - 1].end, statement)
         return ("commit", stop)
+
+    def attempt_local_repeat_or(pos):
+        # `until (A rel C) or (B rel D)` over frame scalars
+        # (probes L1/L2/L3 in probes/py/localor_probe.py,
+        # RC7 in probes/py/readchar_probe.py for Char):
+        # every disjunct but the last jumps taken to the
+        # chain end, the last jumps backward to TOP with
+        # its fallthrough meaning, exactly like the global
+        # or-chain. Near form only (the far E9 close has no
+        # observed local sites). Weak like the repeat
+        # exits; failures fall through (the last rung then
+        # still closes through attempt_local_repeat).
+        first = instructions[pos]
+        rungs = []
+        cur = pos
+        top = None
+        while cur < len(instructions) and len(rungs) <= 16:
+            try:
+                got = local_cmp_cond(instructions, cur)
+            except Exception:
+                got = None
+            if got is None:
+                break
+            stop_i = take(cur, got[7])
+            if stop_i is None:
+                return "next"
+            rungs.append((got, stop_i))
+            if got[6] < first.addr:
+                top = got[6]
+                break
+            cur = stop_i
+        if top is None or len(rungs) < 2:
+            return "next"
+        stop = rungs[-1][1]
+        end = instructions[stop - 1].end
+        if any(got[6] != end for got, _ in rungs[:-1]):
+            return "next"
+        parts = []
+        for got, _ in rungs[:-1]:
+            entry = ctx.frame_locals.get(got[1])
+            if entry is None:
+                return "next"
+            text = or_rung_text(got, {got[1]: entry}, "")
+            if text is None:
+                return "next"
+            parts.append(f"({text})")
+        got = rungs[-1][0]
+        entry = ctx.frame_locals.get(got[1])
+        if entry is None:
+            return "next"
+        text = if_cond_text(got, {got[1]: entry}, "")
+        if text is None:
+            return "next"
+        parts.append(f"({text})")
+        header = _fold_call("  until ", parts, ";", " or")
+        if any(len(line) > _STATEMENT_CAP for line in header):
+            return "next"
+        if not loop_ok(top, pos, end):
+            return "next"
+        consumed.update(range(pos, stop))
+        found.repeats[first.addr] = (top, end, "\n".join(header))
+        return ("commit", stop)
+
+    def attempt_case(pos):
+        # A `case SEL of` dispatch (see disasm.case_chain;
+        # probes C1..C5 in probes/py/case_probe.py). The
+        # selector spells as a scalar load (global or frame
+        # Word/Integer/Char) or one `Trunc(...)` evaluation
+        # (see _realtruncx_text); the shape owns the
+        # selector, every test, and every arm-exit jmp,
+        # while arm bodies convert through the regular
+        # rows. One evaluation only: an if-else chain on an
+        # expression would re-evaluate per test, so the
+        # register chain is the case spelling. The commit
+        # stops at the first test so the scan converts the
+        # bodies. Weak: failures fall through.
+        from .disasm import _char_literal
+        if pos >= len(instructions):
+            return "next"
+        first = instructions[pos]
+        sel_text = sel_kind = None
+        chain_pos = None
+        got = None
+        ins = first
+        if not ins.reloc and ins.mnemonic == "mov":
+            raw = ins.raw
+            if raw[:1] == b"\xa1" and len(raw) == 3:
+                var = ctx.variables.get(
+                    int.from_bytes(raw[1:3], "little"))
+                if var is not None and var[1] in ("word",
+                                                  "integer"):
+                    sel_text = f"{ctx.prefix}{var[0]}"
+                    sel_kind = var[1]
+                    chain_pos = pos + 1
+            elif raw[:1] == b"\xa0" and len(raw) == 3:
+                var = ctx.variables.get(
+                    int.from_bytes(raw[1:3], "little"))
+                if var is not None and var[1] == "char":
+                    sel_text = f"{ctx.prefix}{var[0]}"
+                    sel_kind = "char"
+                    chain_pos = pos + 1
+            elif raw[:1] in (b"\x8b", b"\x8a") \
+                    and len(raw) in (3, 4) \
+                    and (raw[1] & 0xC7) in (0x46, 0x86) \
+                    and (raw[1] >> 3) & 7 == 0:
+                size = 3 if (raw[1] & 0xC0) == 0x40 else 4
+                if len(raw) == size:
+                    disp = int.from_bytes(raw[2:size], "little",
+                                          signed=True)
+                    entry = ctx.frame_locals.get(-disp) \
+                        if disp < 0 else None
+                    wanted = ("word", "integer") \
+                        if raw[:1] == b"\x8b" else ("char",)
+                    if entry is not None and entry[1] in wanted:
+                        sel_text = entry[0]
+                        sel_kind = entry[1]
+                        chain_pos = pos + 1
+        if chain_pos is not None:
+            try:
+                got = case_chain(instructions, chain_pos)
+            except Exception:
+                got = None
+        if got is None:
+            for probe_pos in range(
+                    pos + 1, min(len(instructions), pos + 65)):
+                try:
+                    cand = case_chain(instructions, probe_pos)
+                except Exception:
+                    cand = None
+                if cand is None:
+                    continue
+                # The expression blade excludes its trunc
+                # call, like the write_stmt group (see
+                # _realtruncx_text): the call sits right
+                # before the first test.
+                if _real_helper(ctx, instructions[probe_pos - 1]) \
+                        != "real_trunc":
+                    continue
+                text = _realtruncx_text(ctx, instructions, pos,
+                                        probe_pos - 1)
+                if text is None:
+                    continue
+                sel_text, sel_kind = text, "integer"
+                chain_pos, got = probe_pos, cand
+                break
+        if got is None or sel_text is None or chain_pos is None:
+            return "next"
+        arms_raw, end, else_addr, _length = got
+        if end > ctx.body_end:
+            return "next"
+        arms = []
+        for value, form, test_addr, body_addr, body_end, \
+                exit_addr in arms_raw:
+            if form != (sel_kind == "char"):
+                return "next"
+            if sel_kind == "char":
+                label = _char_literal(value)
+            elif sel_kind == "integer" and value >= 0x8000:
+                label = str(value - 0x10000)
+            elif sel_kind == "word" and value < 0:
+                return "next"
+            else:
+                label = str(value)
+            arms.append((test_addr, body_addr, body_end,
+                         exit_addr, label))
+        if len({arm[4] for arm in arms}) != len(arms):
+            return "next"
+        start = first.addr
+        end_pos = by_addr.get(end, len(instructions))
+        for m in range(pos, end_pos):
+            for origin in jumpers.get(instructions[m].addr, []):
+                if origin < start or origin >= end:
+                    if by_addr.get(origin) not in consumed:
+                        return "next"
+        claim = set(range(pos, chain_pos))
+        for test_addr, _b, _e, exit_addr, _label in arms:
+            tpos = by_addr.get(test_addr)
+            if tpos is None:
+                return "next"
+            claim.update((tpos, tpos + 1))
+            if exit_addr is not None:
+                epos = by_addr.get(exit_addr)
+                if epos is None:
+                    return "next"
+                claim.add(epos)
+        if claim & consumed:
+            return "next"
+        header = f"  case {sel_text} of"
+        if len(header) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(claim)
+        found.cases[start] = (instructions[chain_pos].addr, end,
+                              header, tuple(arms), else_addr)
+        return ("commit", chain_pos)
 
     def attempt_str_repeat(pos):
         # A string-compare repeat exit (probes R1/R2 in
@@ -5892,11 +6839,76 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             found.elses[first.addr] = tail
         return ("commit", stop)
 
+    def attempt_if_delete(pos):
+        # `if V[N] = 'c' then Delete(V, I, C);` sharing one les
+        # (probe IN2/R in probes/py/insertdelete_probe.py):
+        # TPC tests the char through `les di, [bp+P]` and the
+        # Delete reuses es:di without reloading, so the test
+        # and the Delete convert only together - either half
+        # alone recompiles its own les and shifts the code.
+        from .reconstruct import _pas_string_literal
+        first = instructions[pos]
+        if first.mnemonic != "les" or first.reloc \
+                or pos + 3 >= len(instructions):
+            return "next"
+        slot = None
+        if first.raw[:2] == b"\xc4\x7e" and len(first.raw) == 3:
+            disp = int.from_bytes(first.raw[2:3], "little",
+                                  signed=True)
+            if disp > 0:
+                slot = disp
+        elif first.raw[:2] == b"\xc4\xbe" and len(first.raw) == 4:
+            disp = int.from_bytes(first.raw[2:4], "little",
+                                  signed=True)
+            if disp > 0:
+                slot = disp
+        if slot is None:
+            return "next"
+        cmp_, jne = instructions[pos + 1:pos + 3]
+        if cmp_.reloc or jne.reloc or jne.mnemonic != "jne" \
+                or len(jne.raw) != 2 or jne.branch_target is None:
+            return "next"
+        if len(cmp_.raw) != 5 or cmp_.raw[:3] != b"\x26\x80\x7d":
+            return "next"
+        index = cmp_.raw[3]
+        if index < 1:
+            return "next"
+        try:
+            hit = delete_call(instructions, pos + 3, ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None or hit[0] != "split":
+            return "next"
+        _, _, ikind, ival, ckind, cval, length = hit
+        stop = take(pos + 3, length)
+        if stop is None or jne.branch_target != instructions[stop - 1].end:
+            return "next"
+        if any(instructions[m].addr in jumpers
+               for m in range(pos + 1, stop)):
+            return "next"
+        dst_text = _far_string_param(ctx, slot, var_only=True)
+        index_text = _index_text(ikind, ival, length_ok=True)
+        count_text = _index_text(ckind, cval, length_ok=True)
+        if dst_text is None or index_text is None \
+                or count_text is None:
+            return "next"
+        literal = _pas_string_literal(bytes([cmp_.raw[4]]))
+        statement = (f"  if {dst_text}[{index}] = {literal} then "
+                     f"Delete({dst_text}, {index_text}, {count_text});")
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_delete(pos):
         # `Delete(Dest, Index, Count);` over the far destination
         # arm and two pushed words (probe insertdelete_probe.py).
         # The destination resolves like a string source (named
-        # frame local/temp or global string); index and count use
+        # frame local/temp or global string); a far dest must
+        # be a `var string` slot (value strings Delete through
+        # a frame-temp lea, probe IN2/P). Index and count use
         # the Copy operand spellings. The destination capacity
         # never enters the statement.
         first = instructions[pos]
@@ -5907,7 +6919,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if hit is None:
             return "next"
         dst_kind, dst, ikind, ival, ckind, cval, length = hit
-        dst_text = _str_src_text(dst_kind, dst)
+        if dst_kind == "split":
+            # A split dest shares its les with a preceding test
+            # (probe IN2/R); only the fused if-row owns it - a
+            # standalone split Delete recompiles its own les.
+            return "next"
+        if dst_kind == "ptr":
+            dst_text = _far_string_param(ctx, dst, var_only=True)
+        else:
+            dst_text = _str_src_text(dst_kind, dst)
         index_text = _index_text(ikind, ival, length_ok=True)
         count_text = _index_text(ckind, cval, length_ok=True)
         if dst_text is None or index_text is None \
@@ -6034,57 +7054,6 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         entry = ctx.frame_locals.get(depth)
         if entry is not None and entry[1] == "string":
             return "local", entry[0]
-        return None
-
-    def _char_src_text(space: str, ident: int, adjust: int = 0,
-                         index: Optional[int] = None
-                         ) -> Optional[str]:
-        # Char-operand spelling for the str_of_char definer (see
-        # str_expr_def): a byte inside a string reads as its
-        # 1-based element (`mov al, [bp-0FFh]` over A0's temp is
-        # `A0[1]`, probe CS1; indexed `mov al, [bp+di-N]` over a
-        # frame index spells `S[I]`, probe CS6/CS7), any other
-        # named byte as `Chr(B)` (probe CS4: a bare Byte does
-        # not convert to Char).
-        if space == "indexed":
-            base, idepth = ident, index
-            if idepth is None:
-                return None
-            ientry = ctx.frame_locals.get(idepth)
-            if ientry is None or ientry[1] not in ("byte", "shortint",
-                                                   "word", "integer"):
-                return None
-            for b, name in ctx.param_temps.items():
-                if b == base:
-                    return f"{name}[{ientry[0]}]"
-            for b, (name, kind) in ctx.frame_locals.items():
-                if kind == "string" and b == base:
-                    return f"{name}[{ientry[0]}]"
-            return None
-        if space == "local":
-            best = None
-            for base, name in ctx.param_temps.items():
-                k = base - ident
-                if 1 <= k <= 255 and (best is None or k < best[0]):
-                    best = (k, f"{name}[{k}]")
-            for base, (name, kind) in ctx.frame_locals.items():
-                if kind != "string":
-                    continue
-                cap = ctx.frame_caps.get(base, 0xFF)
-                k = base - ident
-                if 1 <= k <= cap and (best is None or k < best[0]):
-                    best = (k, f"{name}[{k}]")
-            if best is not None:
-                return best[1]
-            entry = ctx.frame_locals.get(ident)
-            if entry is not None and entry[1] in ("byte", "shortint"):
-                return f"Chr({entry[0]})"
-            return None
-        var = ctx.variables.get(ident)
-        if var is None:
-            return None
-        if var[1] in ("byte", "shortint"):
-            return f"Chr({ctx.prefix}{var[0]})"
         return None
 
     def _str_src_text(kind: str, val: int) -> Optional[str]:
@@ -6901,6 +7870,43 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if abs(target - jump.end) > 127:
             return "next"
         statement = "  if IOResult = 0 then"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        header_stop = jump.end
+        consumed.update(range(pos, pos + 3))
+        found.conds[first.addr] = (target, statement, header_stop)
+        return ("commit", pos + 3)
+
+    def attempt_ioresult_nonzero(pos):
+        # `if IOResult <> 0 then begin ... end;`: the
+        # IOResult read-and-clear call, `or ax, ax`, and a
+        # short forward `je` over the block (probe IOR6 in
+        # probes/py/ioresult_probe.py). The single-call rows
+        # above claim their one-liner first; this one takes
+        # the block form. Near jumps and invalid targets
+        # stay dormant.
+        first = instructions[pos]
+        if first.mnemonic != "lcall" or first.far_call is None:
+            return "next"
+        shape = ctx.helpers.get(first.far_call[1])
+        if shape is None or shape.name != "ioresult":
+            return "next"
+        if pos + 2 >= len(instructions):
+            return "next"
+        test, jump = instructions[pos + 1], instructions[pos + 2]
+        if test.reloc or test.raw != b"\x09\xc0":
+            return "next"
+        if jump.reloc or jump.mnemonic != "je" \
+                or len(jump.raw) != 2 \
+                or jump.branch_target is None \
+                or jump.branch_target <= jump.end:
+            return "next"
+        target = jump.branch_target
+        if target != ctx.body_end and target not in by_addr:
+            return "next"
+        if abs(target - jump.end) > 127:
+            return "next"
+        statement = "  if IOResult <> 0 then"
         if len(statement) > _STATEMENT_CAP:
             return "next"
         header_stop = jump.end
@@ -8164,6 +9170,75 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_read_str_tablecell(pos):
+        # `Read(F, T[I].S)` / `ReadLn(F, T[I].S)`: the scaled
+        # index adds the folded string-field base and pushes
+        # the element pointer (see
+        # disasm.read_str_tablecell_call; probe T464 in
+        # probes/py/idxscale_probe.py). The dest resolves
+        # like a Write-side table source at the read maxlen.
+        # Weak: failures fall through.
+        first = instructions[pos]
+        try:
+            hit = read_str_tablecell_call(instructions, pos,
+                                          ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        file_off, part, maxlen, terminator, byte_length = hit
+        stop = take(pos, byte_length)
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None:
+            return "abort"
+        dest = _table_source_text(ctx, part, capacity=maxlen)
+        if dest is None:
+            return "next"
+        name = "ReadLn" if terminator else "Read"
+        statement = (f"  {name}("
+                     f"{_file_argument(file_name, file_off)}"
+                     f"{dest});")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_read_str_farfield(pos):
+        # `Read(F, T[I]^.S)` / `ReadLn(F, T[I]^.S)`: the
+        # scaled index loads the far pointer, the field
+        # offset adds explicitly, and the far pointer pushes
+        # for the read (see disasm.read_str_farfield_call;
+        # probe FARFLD in probes/py/farfield_probe.py).
+        # Weak: failures fall through.
+        first = instructions[pos]
+        try:
+            hit = read_str_farfield_call(instructions, pos,
+                                         ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        file_off, part, maxlen, terminator, byte_length = hit
+        stop = take(pos, byte_length)
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None:
+            return "abort"
+        dest = _ptr_table_text(ctx, part, capacity=maxlen)
+        if dest is None:
+            return "next"
+        name = "ReadLn" if terminator else "Read"
+        statement = (f"  {name}("
+                     f"{_file_argument(file_name, file_off)}"
+                     f"{dest});")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_long_div(pos):
         # LongInt `L := L div M` (probe RDPLAIN), shared with the
         # main rows (the former pre-entry div arm).
@@ -8258,6 +9333,86 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_read_int_wordcell(pos):
+        # `Read(F, T[I].A)` / `ReadLn(F, T[I].A)`: the value
+        # parks in cx while ax builds the index, then stores
+        # into the record word cell (see
+        # disasm.read_int_wordcell_call; probe T464 in
+        # probes/py/idxscale_probe.py). A store does not
+        # widen, so Word and Integer cells take it alike.
+        # Weak: failures fall through.
+        first = instructions[pos]
+        try:
+            hit = read_int_wordcell_call(instructions, pos,
+                                         ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        file_off, part, terminator, byte_length = hit
+        stop = take(pos, byte_length)
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None:
+            return "abort"
+        dest = _indexed_field_text(ctx, part)
+        kind = _ifield_kind(ctx, part)
+        if dest is None or kind not in ("word", "integer"):
+            return "next"
+        name = "ReadLn" if terminator else "Read"
+        statement = (f"  {name}("
+                     f"{_file_argument(file_name, file_off)}"
+                     f"{dest});")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_read_char(pos):
+        # `Read(F, C)` / `ReadLn(F, C)` with a Char
+        # destination (see disasm.read_char_call; probes
+        # RC2/RC5/RC6 in probes/py/readchar_probe.py). The
+        # char core only serves Char cells, so a "char"
+        # kind on the destination is the whole gate: frame
+        # locals carve it from this same store (see
+        # sweep_frame_chars); a global needs a Char item,
+        # which the var model does not declare yet, so
+        # global stores decline. Weak: failures fall
+        # through.
+        first = instructions[pos]
+        try:
+            hit = read_char_call(instructions, pos, ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        file_off, dest, terminator, byte_length = hit
+        stop = take(pos, byte_length)
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None:
+            return "abort"
+        if dest[0] == "frame":
+            entry = ctx.frame_locals.get(dest[1])
+            if entry is None or entry[1] != "char":
+                return "next"
+            dest_text = entry[0]
+        else:
+            variable = ctx.variables.get(dest[1])
+            if variable is None or variable[1] != "char":
+                return "next"
+            dest_text = f"{ctx.prefix}{variable[0]}"
+        name = "ReadLn" if terminator else "Read"
+        statement = (f"  {name}("
+                     f"{_file_argument(file_name, file_off)}"
+                     f"{dest_text});")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_val(pos):
         # `Val(S, V, Code)`: the compiler passes the source and
         # the code variable to the Val core, then stores the
@@ -8283,10 +9438,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             _, temp, space, ident, adjust = src
             part = ("char", space, ident, adjust)
             if space == "indexed":
-                source = _char_src_text(space, ident,
+                source = _char_src_text(ctx, space, ident,
                                         index=adjust)
             else:
-                source = _char_src_text(space, ident)
+                source = _char_src_text(ctx, space, ident)
         else:
             source = _str_src_text(src[0], src[1])
         if source is None:
@@ -8380,8 +9535,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         statement = f"  Assign({file_name}, {name_text});"
         if len(statement) > _STATEMENT_CAP:
             return "abort"
-        if untyped:
-            ctx.i_minus.append(True)
+        # Assign carries no I/O check in any spelling, so an
+        # untyped Assign records no directive evidence.
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end,
                                    [statement])
@@ -8426,10 +9581,24 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         name = "Rewrite" if is_rewrite else "Reset"
         statement = f"  {name}({file_name});" if size is None \
             else f"  {name}({file_name}, {size});"
+        # A sized or unchecked open regenerates its core only
+        # with I/O checking off; the row records the evidence
+        # and wraps the statement itself, unless the unit
+        # carries no checked I/O anywhere (see unit_checked),
+        # in which case the header directive covers it and the
+        # statement renders bare (units mix $I- and $I+
+        # regions mid-procedure - OTCHLAN TPD0D57.P48F0
+        # checks IOResult after an unchecked Reset, then runs
+        # checked Rewrite/Eof/ReadLn - so mixed units cannot
+        # share the pure header).
         if size is not None or iminus:
             ctx.i_minus.append(True)
+            lines = [statement] if ctx.io_bare \
+                else ["  {$I-}", statement, "  {$I+}"]
+        else:
+            lines = [statement]
         consumed.update(range(pos, stop))
-        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        found.flats[first.addr] = (instructions[stop - 1].end, lines)
         return ("commit", stop)
 
     def attempt_seek(pos):
@@ -8448,9 +9617,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or file_off in STANDARD_FILES:
             return "abort"
         statement = f"  Seek({file_name}, {position});"
+        # Unchecked-only row (the checked spelling stays
+        # unbuilt): records the evidence like attempt_open and
+        # renders bare under a pure header.
         ctx.i_minus.append(True)
+        body = [statement] if ctx.io_bare \
+            else ["  {$I-}", statement, "  {$I+}"]
         consumed.update(range(pos, stop))
-        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        found.flats[first.addr] = (instructions[stop - 1].end, body)
         return ("commit", stop)
 
     def attempt_blockrw(pos):
@@ -8517,9 +9691,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 return "abort"
             statement = (f"  {name}({file_name}, {buf_text},"
                          f" {count}, {res_text});")
+        # Unchecked-only row (the checked spelling stays
+        # unbuilt): records the evidence like attempt_open and
+        # renders bare under a pure header.
         ctx.i_minus.append(True)
+        body = [statement] if ctx.io_bare \
+            else ["  {$I-}", statement, "  {$I+}"]
         consumed.update(range(pos, stop))
-        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        found.flats[first.addr] = (instructions[stop - 1].end, body)
         return ("commit", stop)
 
     def attempt_move(pos):
@@ -8589,8 +9768,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         statement = f"  Close({file_name});"
         if unchecked:
             ctx.i_minus.append(True)
+            lines = [statement] if ctx.io_bare \
+                else ["  {$I-}", statement, "  {$I+}"]
+        else:
+            lines = [statement]
         consumed.update(range(pos, stop))
-        found.flats[first.addr] = (instructions[stop - 1].end, [statement])
+        found.flats[first.addr] = (instructions[stop - 1].end, lines)
         return ("commit", stop)
 
     def attempt_repeat_bool_far(pos):
@@ -9403,11 +10586,41 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         name = f"{best[1]}[{best[2]}]"
         return f"  {name} := UpCase({name});"
 
+    def _commit_upcase_indexed(pos, got):
+        # `S[I] := UpCase(S[I])` names a carved string global
+        # through ctx.variables and a byte-sized index: a
+        # global byte cell or a named frame byte (the for_byte
+        # counter names itself before the body rows run).
+        kind, operand, base, _ = got
+        sentry = ctx.variables.get(base)
+        if sentry is None or sentry[1] != "string":
+            return "next"
+        if kind == "mem":
+            ientry = ctx.variables.get(operand)
+        else:
+            ientry = ctx.frame_locals.get(operand)
+        if ientry is None or ientry[1] not in ("byte", "shortint"):
+            return "next"
+        name = f"{sentry[0]}[{ientry[0]}]"
+        statement = f"  {name} := UpCase({name});"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        first = instructions[pos]
+        stop = take(pos, got[3])
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_upcase(pos):
         # `X := UpCase(X)` over a global byte cell or a frame byte
         # (probes UC1..UC5 in probes/py/upcase_probe.py), shared
         # with the main rows' former pre-entry arm through
-        # reconstruct.upcase_text.
+        # reconstruct.upcase_text; the variable-index twin
+        # `S[I] := UpCase(S[I])` (probes UC6/UC7) parses through
+        # disasm.upcase_indexed_assign.
         from .reconstruct import upcase_text
         first = instructions[pos]
         if first.mnemonic != "mov" or first.reloc:
@@ -9417,6 +10630,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         except Exception:
             hit = None
         if hit is None:
+            try:
+                got = upcase_indexed_assign(insn_list, pos,
+                                            ctx.helpers)
+            except Exception:
+                got = None
+            if got is not None:
+                return _commit_upcase_indexed(pos, got)
             return "next"
         if hit[0] == "mem":
             offset = hit[1]
@@ -10111,7 +11331,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         record = _record_field_at(ctx, offset)
         if record is not None:
             target, kind, _ = record
-            if kind != "word":
+            if kind not in ("word", "integer"):
                 return "skip"
             found.flats[first.addr] = (
                 first.end, [f"  {target} := {value};"])
@@ -10690,11 +11910,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             callee = ctx.own_name(target)
         declarable = [s for s in slots
                       if not s.is_link and not s.is_result]
+        ckey = (seg, off) if target >= 1 << 16 \
+            else (ctx.paragraph, target)
         stop = take(pos, byte_length)
         if stop is None:
             return "next"
         items: List[str] = []
         ok = True
+        kind_only = True
+        provisional: List[Tuple] = []
         for slot, (kind, pushes, start) in zip(declarable, args):
             if (slot.size == 2 and (kind, pushes) != ("word", 1)) \
                     or (slot.size in (4, 6)
@@ -10703,18 +11927,32 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                                    ("table", 2),
                                                    ("long", 2))):
                 ok = False
+                kind_only = False
                 break
+            before = len(provisional)
             text = _param_arg_text(
                 instructions, start, slot, ctx.variables,
                 ctx.record_text, ctx.prefix, found.order,
                 ctx.frame_locals, ctx.slots, ctx.table_layouts,
                 ctx.frame_caps, ctx.string_caps,
-                sink=ctx.vrelax)
+                sink=ctx.vrelax, vsink=provisional)
             if text is None:
                 ok = False
-                break
+                if len(provisional) == before:
+                    kind_only = False
+                    break
+                _record_slot_vote(provisional, ctx.variables,
+                                  ckey, slot)
+                continue
             items.append(text)
-        if not ok or len(items) != len(declarable):
+        if not ok:
+            if kind_only:
+                # Every unrenderable argument voted its cell
+                # to its `var` slot's kind: the row is one
+                # re-carve from landing (see _SpanCtx.vsink).
+                ctx.vsink.extend(provisional)
+            return "next"
+        if len(items) != len(declarable):
             return "next"
         if target >= 1 << 16:
             # Cross-unit callee: the owning unit's observed
@@ -10742,6 +11980,142 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             found.crossed.add((seg, off))
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (instructions[stop - 1].end, lines)
+        return ("commit", stop)
+
+    def attempt_char_arg_call(pos):
+        # A call with a Char coerced at a value-string
+        # parameter (probes OFC1/OFC2 in
+        # probes/py/str0b86_probe.py pin the definer): the
+        # str_of_char definer materializes the operand into
+        # a scratch temp, and the core pops only the char,
+        # so the temp's address rides the stack as the
+        # call's first far argument (the pushed bias).
+        # Cross and own callees resolve like
+        # attempt_param_call; the slot must be a value
+        # string (a temp never feeds `var`), and the temp
+        # claims one workspace level (probe OFC1's frame
+        # grows exactly 0x100). Weak: failures fall
+        # through.
+        if not (ctx.params or ctx.cross_slots) \
+                or pos >= len(instructions):
+            return "next"
+        first = instructions[pos]
+        try:
+            defin = str_expr_def(instructions, pos, ctx.helpers)
+        except Exception:
+            defin = None
+        if defin is None or defin[0] != "char":
+            return "next"
+        _, temp, operand, deflen = defin
+        call_pos = take(pos, deflen)
+        if call_pos is None:
+            return "next"
+        try:
+            hit = call_with_args(instructions, call_pos, span_set,
+                                 ret_of, ctx.paragraph,
+                                 cross_bytes=ctx.cross_bytes,
+                                 pushed_bias=4)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        target, args, byte_length = hit
+        if target >= 1 << 16:
+            seg, off = target >> 16, target & 0xFFFF
+            slots = ctx.cross_slots.get((seg, off))
+            callee = ctx.cross_names.get((seg, off))
+            if slots is None or callee is None:
+                return "next"
+        else:
+            slots = ctx.params.get(target)
+            if slots is None:
+                return "next"
+            callee = ctx.own_name(target)
+        declarable = [s for s in slots
+                      if not s.is_link and not s.is_result]
+        if not declarable:
+            return "next"
+        head = declarable[0]
+        if head.size != 4 or head.is_var \
+                or head.typename != "string":
+            return "next"
+        space, ident, adjust = operand
+        if space == "indexed":
+            arg0 = _char_src_text(ctx, space, ident,
+                                  index=adjust)
+        else:
+            arg0 = _char_src_text(ctx, space, ident)
+        if arg0 is None:
+            return "next"
+        stop = take(call_pos, byte_length)
+        if stop is None:
+            return "next"
+        items = [arg0]
+        ok = True
+        kind_only = True
+        ckey = (seg, off) if target >= 1 << 16 \
+            else (ctx.paragraph, target)
+        provisional: List[Tuple] = []
+        for slot, (akind, apushes, astart) in zip(
+                declarable[1:], args):
+            if (slot.size == 2 and (akind, apushes) != ("word", 1)) \
+                    or (slot.size in (4, 6)
+                        and (akind, apushes) not in (("far", 2),
+                                                    ("frame", 2),
+                                                    ("table", 2),
+                                                    ("long", 2))):
+                ok = False
+                kind_only = False
+                break
+            before = len(provisional)
+            text = _param_arg_text(
+                instructions, astart, slot, ctx.variables,
+                ctx.record_text, ctx.prefix, found.order,
+                ctx.frame_locals, ctx.slots, ctx.table_layouts,
+                ctx.frame_caps, ctx.string_caps,
+                sink=ctx.vrelax, vsink=provisional)
+            if text is None:
+                ok = False
+                if len(provisional) == before:
+                    kind_only = False
+                    break
+                _record_slot_vote(provisional, ctx.variables,
+                                  ckey, slot)
+                continue
+            items.append(text)
+        if not ok:
+            if kind_only:
+                # Every unrenderable argument voted its cell
+                # to its `var` slot's kind: the row is one
+                # re-carve from landing (see _SpanCtx.vsink).
+                ctx.vsink.extend(provisional)
+            return "next"
+        if len(items) != len(declarable):
+            return "next"
+        if target >= 1 << 16:
+            if (target & 0xFFFF) not in ctx.entries.get(
+                    target >> 16, {}):
+                return "next"
+        else:
+            observed = ctx.entries.get(ctx.paragraph, {})
+            if target not in observed and \
+                    target >= ctx.body_start - 3:
+                return "next"
+        if not _temp_scratch_free(temp, stop) \
+                and not _temp_dead_slot(temp, pos, stop):
+            return "next"
+        if not ctx.allow_temps:
+            return "next"
+        lines = _fold_call(f"  {callee}(", items, closer=");")
+        if any(len(line) > _STATEMENT_CAP for line in lines):
+            return "next"
+        if target >= 1 << 16:
+            found.crossed.add((seg, off))
+        consumed.update(range(pos, stop))
+        ctx.frame_ws[0] = max(ctx.frame_ws[0], 1)
+        ctx.chain_temps.append((temp, 1))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   lines)
         return ("commit", stop)
 
     def _alloc_element(counter, factor: int, base: int,
@@ -11331,6 +12705,353 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         found.flats[first.addr] = (store.end, [statement])
         return ("commit", pos + 10)
 
+    def attempt_real_trunc_selfop(pos):
+        # `T[i] := T[i] + Trunc(<real>);` over an indexed
+        # element (probe T15 in probes/py/pushop_probe.py):
+        # the right side evaluates first and reg-stashes
+        # (the plain second leaf clobbers neither cx nor bx),
+        # the element loads second, a long add combines, the
+        # low word parks in cx, the index recomputes - TPC
+        # tracks no liveness, so the recompute spells the
+        # load's index bytes verbatim - and stores. Plain
+        # self-ops are the arith row's; the subtractive twin
+        # is unobserved and stays bytes.
+        first = instructions[pos]
+        for text, mid, _ in _real_parses(ctx, instructions, pos):
+            if mid + 3 >= len(instructions) or _real_helper(
+                    ctx, instructions[mid]) != "real_trunc":
+                continue
+            stash = instructions[mid + 1:mid + 3]
+            if any(i.reloc for i in stash) \
+                    or stash[0].raw != b"\x8b\xc8" \
+                    or stash[1].raw != b"\x8b\xda":
+                continue
+            try:
+                leaf = _int_leaf_load(ctx, instructions, mid + 3)
+            except Exception:
+                leaf = None
+            if leaf is None:
+                continue
+            ltext, _, stop = leaf
+            if stop < mid + 5:
+                continue
+            load = instructions[stop - 2]
+            wide = instructions[stop - 1]
+            if load.reloc or wide.reloc \
+                    or load.raw[:1] != b"\x8b" \
+                    or load.raw[1] not in (0x45, 0x85) \
+                    or len(load.raw) != (
+                        3 if load.raw[1] == 0x45 else 4) \
+                    or wide.raw not in (b"\x99", b"\x31\xd2"):
+                continue
+            disp = int.from_bytes(load.raw[2:], "little",
+                                  signed=True)
+            idx = instructions[mid + 3:stop - 2]
+            if not idx:
+                continue
+            if stop + 2 >= len(instructions):
+                continue
+            low = instructions[stop]
+            high = instructions[stop + 1]
+            if low.reloc or high.reloc \
+                    or low.raw != b"\x03\xc1" \
+                    or high.raw != b"\x13\xd3":
+                continue
+            save_at = stop + 2
+            if save_at >= len(instructions):
+                continue
+            save = instructions[save_at]
+            if save.reloc or save.raw != b"\x8b\xc8":
+                continue
+            recomp_at = save_at + 1
+            recomp = instructions[recomp_at:recomp_at + len(idx)]
+            if len(recomp) != len(idx) or any(
+                    mine.raw != theirs.raw or mine.reloc
+                    or theirs.reloc for mine, theirs in zip(
+                        recomp, idx)):
+                continue
+            store_at = recomp_at + len(idx)
+            if store_at >= len(instructions):
+                continue
+            store = instructions[store_at]
+            if store.reloc or store.raw[:1] != b"\x89" \
+                    or store.raw[1] not in (0x4D, 0x8D) \
+                    or len(store.raw) != (
+                        3 if store.raw[1] == 0x4D else 4):
+                continue
+            if int.from_bytes(store.raw[2:], "little",
+                               signed=True) != disp:
+                continue
+            stop = store_at + 1
+            statement = (f"  {ltext} := {ltext} + "
+                         f"Trunc({text});")
+            if len(statement) > _STATEMENT_CAP:
+                continue
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (
+                instructions[stop - 1].end, [statement])
+            return ("commit", stop)
+        return "next"
+
+    def attempt_real_trunc_pushleaf(pos):
+        # `D := Trunc(<real>) + L;` (and `-`) for a byte-local
+        # or frame-word destination (probes T12/T13/T14 in
+        # probes/py/pushop_probe.py): TPC evaluates the right
+        # operand first, so with the call on the right the
+        # leaf's value stashes (push dx:ax) while the Trunc
+        # side - the left source operand - follows; pops
+        # restore, a long add/sub combines, and the low word
+        # or byte stores. The stashed leaf is any int leaf or
+        # a Trunc-argument call (see _trunccall_at) widened to
+        # dx:ax. This row precedes callarg: the call is a
+        # prefix of this statement, and the longer match wins.
+        first = instructions[pos]
+        cands: List[Tuple[str, int]] = []
+        try:
+            leaf = _int_leaf_load(ctx, instructions, pos)
+        except Exception:
+            leaf = None
+        if leaf is not None:
+            cands.append((leaf[0], leaf[2]))
+        for text, mid, _ in _real_parses(ctx, instructions, pos):
+            got = _trunccall_at(ctx, instructions, mid, text,
+                                span_set, ret_of)
+            if got is None:
+                continue
+            calltext, call_stop, result = got
+            if result == "Word" and call_stop < len(instructions):
+                wide = instructions[call_stop]
+                if not wide.reloc and wide.raw == b"\x31\xd2":
+                    cands.append((calltext, call_stop + 1))
+            elif result == "Integer" \
+                    and call_stop < len(instructions):
+                wide = instructions[call_stop]
+                if not wide.reloc and wide.raw == b"\x99":
+                    cands.append((calltext, call_stop + 1))
+        for ltext, cur in cands:
+            if cur + 1 >= len(instructions):
+                continue
+            stash = instructions[cur:cur + 2]
+            if any(i.reloc for i in stash) \
+                    or stash[0].raw != b"\x52" \
+                    or stash[1].raw != b"\x50":
+                continue
+            for rtext, mid, _ in _real_parses(ctx, instructions,
+                                              cur + 2):
+                if mid + 4 >= len(instructions) \
+                        or _real_helper(ctx, instructions[mid]) \
+                        != "real_trunc":
+                    continue
+                pops = instructions[mid + 1:mid + 3]
+                if any(i.reloc for i in pops) \
+                        or pops[0].raw != b"\x59" \
+                        or pops[1].raw != b"\x5b":
+                    continue
+                low = instructions[mid + 3]
+                high = instructions[mid + 4]
+                if low.reloc or high.reloc:
+                    continue
+                if low.raw == b"\x03\xc1" \
+                        and high.raw == b"\x13\xd3":
+                    op = "+"
+                elif low.raw == b"\x2b\xc1" \
+                        and high.raw == b"\x1b\xd3":
+                    op = "-"
+                else:
+                    continue
+                dest_at = mid + 5
+                if dest_at >= len(instructions):
+                    continue
+                store = instructions[dest_at]
+                dest = None
+                if not store.reloc and store.raw[:1] == b"\x88" \
+                        and len(store.raw) in (3, 4) \
+                        and store.raw[1] in (0x46, 0x86):
+                    depth = int.from_bytes(store.raw[2:],
+                                           "little", signed=True)
+                    if depth < 0:
+                        entry = ctx.frame_locals.get(-depth)
+                        if entry is not None and entry[1] in (
+                                "byte", "shortint"):
+                            dest = entry[0]
+                elif not store.reloc \
+                        and store.raw[:1] == b"\x89" \
+                        and len(store.raw) in (3, 4) \
+                        and store.raw[1] in (0x46, 0x86):
+                    depth = int.from_bytes(store.raw[2:],
+                                           "little", signed=True)
+                    if depth < 0:
+                        entry = ctx.frame_locals.get(-depth)
+                        if entry is not None and entry[1] in (
+                                "word", "integer"):
+                            dest = entry[0]
+                if dest is None:
+                    continue
+                stop = dest_at + 1
+                statement = (f"  {dest} := Trunc({rtext}) "
+                             f"{op} {ltext};")
+                if len(statement) > _STATEMENT_CAP:
+                    continue
+                consumed.update(range(pos, stop))
+                found.flats[first.addr] = (
+                    instructions[stop - 1].end, [statement])
+                return ("commit", stop)
+        return "next"
+
+    def attempt_real_trunc_callarg(pos):
+        # `P(Trunc(<real expression>));` for a one-word-param
+        # callee (probe T465 in probes/py/idxscale_probe.py):
+        # the truncated value pushes straight into the call.
+        # Near, same-segment far (`push cs` plus near), and
+        # cross-unit (`lcall`, relocated) callees share the
+        # shape; a result, if any, is discarded by the
+        # statement, like any procedure-position call.
+        first = instructions[pos]
+        for text, mid, _ in _real_parses(ctx, instructions, pos):
+            got = _trunccall_at(ctx, instructions, mid, text,
+                                span_set, ret_of)
+            if got is None:
+                continue
+            calltext, stop, _ = got
+            statement = f"  {calltext};"
+            if len(statement) > _STATEMENT_CAP:
+                continue
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end,
+                                       [statement])
+            return ("commit", stop)
+        return "next"
+
+    def attempt_real_trunc_pushop(pos):
+        # `D := L - Trunc(<real expression>);` (and the `+`
+        # twin) for a word destination (probes T1..T8 in
+        # probes/py/pushop_probe.py): the Trunc side stashes
+        # as a LongInt - pushed when the second leaf is a
+        # call that would clobber cx/bx, moved into cx:bx
+        # otherwise - the leaf widens into dx:ax, the stash
+        # returns through pops or sits in the registers, a
+        # long add/sub combines, and only ax stores back. A
+        # post-Trunc `+ N` spells `add ax, N ; adc dx, 0`
+        # before the stash; the Trunc side is any Real parse
+        # (a call-fed leaf or bare Random included); the
+        # destination is a frame-local, global, or far var
+        # Word/Integer.
+        first = instructions[pos]
+        for text, mid, _ in _real_parses(ctx, instructions, pos):
+            if mid + 6 >= len(instructions) or _real_helper(
+                    ctx, instructions[mid]) != "real_trunc":
+                continue
+            cur = mid + 1
+            ttext = f"Trunc({text})"
+            if cur + 1 < len(instructions):
+                add, adc = instructions[cur:cur + 2]
+                if not add.reloc and not adc.reloc \
+                        and len(add.raw) == 3 \
+                        and add.raw[:1] == b"\x05" \
+                        and adc.raw == b"\x83\xd2\x00":
+                    imm = int.from_bytes(add.raw[1:3], "little")
+                    if imm >= 0x8000:
+                        continue
+                    ttext = f"({ttext} + {imm})"
+                    cur += 2
+            if cur + 1 >= len(instructions):
+                continue
+            stash = instructions[cur:cur + 2]
+            if any(i.reloc for i in stash):
+                continue
+            if stash[0].raw == b"\x52" \
+                    and stash[1].raw == b"\x50":
+                stacked = True
+            elif stash[0].raw == b"\x8b\xc8" \
+                    and stash[1].raw == b"\x8b\xda":
+                stacked = False
+            else:
+                continue
+            try:
+                leaf = _int_leaf_load(ctx, instructions, cur + 2)
+            except Exception:
+                leaf = None
+            if leaf is None:
+                continue
+            ltext, _, stop = leaf
+            if stacked:
+                if stop + 1 >= len(instructions):
+                    continue
+                pops = instructions[stop:stop + 2]
+                if any(i.reloc for i in pops) \
+                        or pops[0].raw != b"\x59" \
+                        or pops[1].raw != b"\x5b":
+                    continue
+                stop += 2
+            if stop + 3 >= len(instructions):
+                continue
+            low = instructions[stop]
+            high = instructions[stop + 1]
+            if low.reloc or high.reloc:
+                continue
+            if low.raw == b"\x03\xc1" \
+                    and high.raw == b"\x13\xd3":
+                op = "+"
+            elif low.raw == b"\x2b\xc1" \
+                    and high.raw == b"\x1b\xd3":
+                op = "-"
+            else:
+                continue
+            dest_at = stop + 2
+            if dest_at >= len(instructions):
+                continue
+            store = instructions[dest_at]
+            dest = None
+            if not store.reloc and store.raw[:1] == b"\xa3" \
+                    and len(store.raw) == 3:
+                entry = ctx.variables.get(int.from_bytes(
+                    store.raw[1:3], "little"))
+                if entry is not None and entry[1] in (
+                        "word", "integer"):
+                    dest = f"{ctx.prefix}{entry[0]}"
+            elif not store.reloc and len(store.raw) in (3, 4) \
+                    and store.raw[:1] == b"\x89" \
+                    and store.raw[1] in (0x46, 0x86):
+                depth = int.from_bytes(store.raw[2:], "little",
+                                       signed=True)
+                if depth < 0:
+                    entry = ctx.frame_locals.get(-depth)
+                    if entry is not None and entry[1] in (
+                            "word", "integer"):
+                        dest = entry[0]
+            elif dest_at + 1 < len(instructions):
+                les = store
+                esta = instructions[dest_at + 1]
+                if not les.reloc and not esta.reloc \
+                        and les.mnemonic == "les" \
+                        and len(les.raw) in (3, 4) \
+                        and les.raw[:1] == b"\xc4" \
+                        and les.raw[1] & 0xC7 == 0x46 \
+                        and esta.raw == b"\x26\x89\x05":
+                    far_depth = int.from_bytes(les.raw[2:],
+                                               "little", signed=True)
+                    if far_depth > 0:
+                        dst_slot = next(
+                            (slot for slot in ctx.slots
+                             if slot.offset == far_depth
+                             and slot.is_var), None)
+                        if dst_slot is not None \
+                                and dst_slot.typename in (
+                                    "Integer", "Word"):
+                            dest = _far_param_name(ctx, far_depth)
+                            dest_at += 1
+            if dest is None:
+                continue
+            stop = dest_at + 1
+            statement = f"  {dest} := {ltext} {op} {ttext};"
+            if len(statement) > _STATEMENT_CAP:
+                continue
+            consumed.update(range(pos, stop))
+            found.flats[first.addr] = (instructions[stop - 1].end,
+                                       [statement])
+            return ("commit", stop)
+        return "next"
+
     # Shape attempts in scan order. Rows that commit return the
     # stop position; "next" falls through to the next row,
     # "skip" advances one instruction, "abort" fails the span.
@@ -11341,6 +13062,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("for_local", attempt_for_local),
         ("for_byte", attempt_for_byte),
         ("for_global", attempt_for_global),
+        ("case", attempt_case),
         ("write", attempt_write),
         ("new", attempt_new),
         ("dispose", attempt_dispose),
@@ -11349,6 +13071,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("real_trunc_store", attempt_real_trunc_store),
         ("real_trunc_arith", attempt_real_trunc_arith),
         ("real_trunc", attempt_real_trunc),
+        ("real_trunc_pushleaf", attempt_real_trunc_pushleaf),
+        ("real_trunc_callarg", attempt_real_trunc_callarg),
+        ("real_trunc_pushop", attempt_real_trunc_pushop),
+        ("real_trunc_selfop", attempt_real_trunc_selfop),
         ("str_repeat_or", attempt_str_repeat_or),
         ("or", attempt_or),
         ("str_empty_or", attempt_str_empty_or),
@@ -11362,6 +13088,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_pair", attempt_str_pair),
         ("str_callres", attempt_str_callres),
         ("str_charelem", attempt_str_charelem),
+        ("str_idx_cmp", attempt_str_idx_cmp),
         ("ptr_empty", attempt_ptr_empty),
         ("bool_call_if", attempt_bool_call_if),
         ("bool_call_or", attempt_bool_call_or),
@@ -11369,6 +13096,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("num_if", attempt_num_if),
         ("local_if", attempt_local_if),
         ("local_repeat", attempt_local_repeat),
+        ("local_repeat_or", attempt_local_repeat_or),
         ("str_repeat", attempt_str_repeat),
         ("str_eq_repeat", attempt_str_eq_repeat),
         ("str_pair_repeat", attempt_str_pair_repeat),
@@ -11380,6 +13108,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("long_if", attempt_long_if),
         ("long_far", attempt_long_far),
         ("str_assign", attempt_str_assign),
+        ("if_delete", attempt_if_delete),
         ("delete", attempt_delete),
         ("str_far_assign", attempt_str_far_assign),
         ("lea_assign", attempt_lea_assign),
@@ -11401,6 +13130,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("ioresult_check", attempt_ioresult_check),
         ("ioresult_near", attempt_ioresult_near),
         ("ioresult_zero", attempt_ioresult_zero),
+        ("ioresult_nonzero", attempt_ioresult_nonzero),
         ("random", attempt_random),
         ("random_frame", attempt_random_frame),
         ("random_add", attempt_random_add),
@@ -11416,9 +13146,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("readln", attempt_readln),
         ("read_int", attempt_read_int),
         ("read_int_tablecell", attempt_read_int_tablecell),
+        ("read_int_wordcell", attempt_read_int_wordcell),
+        ("read_char", attempt_read_char),
         ("val", attempt_val),
         ("read_str", attempt_read_str),
         ("read_str_local", attempt_read_str_local),
+        ("read_str_tablecell", attempt_read_str_tablecell),
+        ("read_str_farfield", attempt_read_str_farfield),
         ("long_div", attempt_long_div),
         ("close", attempt_close),
         ("open", attempt_open),
@@ -11454,6 +13188,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("upcase", attempt_upcase),
         ("expr_store", attempt_expr_store),
         ("near_call", attempt_near_call),
+        ("char_arg_call", attempt_char_arg_call),
         ("param_call", attempt_param_call),
     ]
     if soft_abort:
@@ -11627,6 +13362,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         inner += [(top, st) for _, (top, st, _) in found.repeats.items()]
         inner += [(a, e) for a, (_, _, e, _, _, _, _)
                   in found.fors.items()]
+        inner += [(a, e) for a, (_, e, _, _, _)
+                  in found.cases.items()]
         for a, stop in inner:
             if body_start <= a < tail_start and stop > tail_start:
                 ctx.allow_for = False
@@ -11653,6 +13390,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if not own and (head < target < body_start
                             or tail_start < target < end):
                 return None
+        for start, (first_test, _end, _h, arms, _els) \
+                in found.cases.items():
+            # The selector and tests are compiler code like a
+            # for head: only the chain's own edges may land
+            # inside them.
+            zones = [(start, first_test)] + [
+                (t, b) for t, b, _e, _x, _l in arms]
+            own = any(lo <= ins.addr < hi for lo, hi in zones)
+            if not own and any(lo < target < hi
+                               for lo, hi in zones):
+                return None
     return found
 
 
@@ -11673,7 +13421,7 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     `1.5 + _STMT_EXTRA` floor a bare `_Line` would meter.
     """
     converted_starts = set(shapes.flats) | set(shapes.conds) | set(shapes.ors) \
-        | set(shapes.gotos) | set(shapes.fors) \
+        | set(shapes.gotos) | set(shapes.fors) | set(shapes.cases) \
         | {tail for _, tail, _, _, _, _, _ in shapes.fors.values()}
     pascal_labels: Dict[int, str] = {}
     for ins in instructions:
@@ -11765,6 +13513,55 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                 source_ids.append(_Line(
                     "  end;", stmt=True, nbytes=end - tail_start,
                     span=(tail_start, end)))
+                pos = by_addr.get(end, len(instructions))
+                continue
+            if ins.addr in shapes.cases:
+                first_test, end, header, arms, else_addr = \
+                    shapes.cases[ins.addr]
+                if end > hi:
+                    return False
+                flush()
+                if ins.addr in pascal_labels:
+                    source_ids.append(_Line(
+                        f"  {pascal_labels[ins.addr]}:", plabel=True,
+                        defs=(ins.addr,)))
+                source_ids.append(_Line(
+                    header, stmt=True,
+                    nbytes=first_test - ins.addr,
+                    span=(ins.addr, first_test)))
+                ok = True
+                for n, (test_addr, body_addr, body_end,
+                        exit_addr, label) in enumerate(arms):
+                    source_ids.append(_Line(
+                        f"  {label}: begin", stmt=True,
+                        nbytes=body_addr - test_addr,
+                        span=(test_addr, body_addr)))
+                    if not emit_range(body_addr, body_end):
+                        ok = False
+                        break
+                    if exit_addr is not None:
+                        exit_end = arms[n + 1][0] \
+                            if n + 1 < len(arms) else \
+                            else_addr if else_addr is not None \
+                            else end
+                        source_ids.append(_Line(
+                            "  end;", stmt=True,
+                            nbytes=exit_end - exit_addr,
+                            span=(exit_addr, exit_end)))
+                    else:
+                        source_ids.append(_Line("  end;",
+                                                stmt=True))
+                if ok and else_addr is not None:
+                    source_ids.append(_Line("  else begin",
+                                            stmt=True))
+                    if not emit_range(else_addr, end):
+                        ok = False
+                    else:
+                        source_ids.append(_Line("  end;",
+                                                stmt=True))
+                if not ok:
+                    return False
+                source_ids.append(_Line("  end;", stmt=True))
                 pos = by_addr.get(end, len(instructions))
                 continue
             if ins.addr in shapes.flats:
@@ -12038,7 +13835,8 @@ def _scan_span_job(job):
             conv = convert_span(
                 kept, shell_slots, sub_sp, kept[0].addr,
                 kept[-1].end, helpers, all_starts, callee_rets,
-                code_units, pseudo_para, make_ctx)
+                code_units, pseudo_para, make_ctx,
+                cross_bytes=shared["crossed_bytes"])
             if not isinstance(conv, str) \
                     and conv.funct in (None, "Word", "Boolean") \
                     and _chain_temps_land(conv.ctx, sub_sp):
@@ -12055,7 +13853,7 @@ def _scan_span_job(job):
                         conv.var_decls, conv.funct,
                         bool(frame.params), check_off is not None,
                         shell_slots, bool(conv.ctx.vrelax),
-                        owned)
+                        tuple(conv.ctx.vsink), owned)
     if full and full[0].mnemonic == "enter":
         # An `enter` head fuses frame and allocation: only
         # the whole-shell outcome above can regenerate it
@@ -12069,18 +13867,21 @@ def _scan_span_job(job):
         return start, "reject", "unit-scan-declined"
     conv = convert_span(
         instructions, slots, temps, body_start, body_end, helpers,
-        all_starts, callee_rets, code_units, pseudo_para, make_ctx)
+        all_starts, callee_rets, code_units, pseudo_para, make_ctx,
+        cross_bytes=shared["crossed_bytes"])
     if isinstance(conv, str):
         return (start, "reject",
                 "unit-scan-declined" if conv == "shapes"
                 else "unit-" + conv)
     shapes = conv.shapes
     if not (shapes.flats or shapes.conds or shapes.ors
-            or shapes.repeats or shapes.gotos or shapes.fors):
+            or shapes.repeats or shapes.gotos or shapes.fors
+            or shapes.cases):
         return start, "reject", "no-native-shape"
     return (start, "raw", conv.source_ids,
             sorted(conv.pascal_labels.items()),
-            bool(conv.ctx.vrelax), tuple(conv.shapes.order))
+            bool(conv.ctx.vrelax), tuple(conv.ctx.vsink),
+            tuple(conv.shapes.order))
 
 
 def scan_pre_entry_spans(
@@ -12401,18 +14202,20 @@ def scan_pre_entry_spans(
             rejected.append((start, "literal-run-owned-elsewhere"))
         elif outcome[1] == "shell":
             (_, _, lines, labels, var_decls, funct, has_params,
-             needs, shell_slots, vrelax, _) = outcome
+             needs, shell_slots, vrelax, votes, _) = outcome
             out.append(PreEntrySpan(
                 start, end, run_start, run, tuple(lines),
                 tuple(labels), False, has_params, shell_slots,
                 (needs, param_decl_text(shell_slots),
-                 tuple(var_decls), funct), vrelax))
+                 tuple(var_decls), funct), vrelax,
+                votes=votes))
         else:
-            _, _, lines, labels, vrelax, _ = outcome
+            _, _, lines, labels, vrelax, votes, _ = outcome
             out.append(PreEntrySpan(start, end, run_start, run,
                                      tuple(lines), tuple(labels),
                                      sized, params, slots,
-                                     needs_vrelax=vrelax))
+                                     needs_vrelax=vrelax,
+                                     votes=votes))
     return PreEntryScan(tuple(sorted(entries)), tuple(out), tuple(rejected))
 
 
@@ -12536,6 +14339,22 @@ def unit_var_evidence(data: bytes, paragraph: int
             if hit is not None:
                 note(hit[0], "word")
                 note(hit[1], "word")
+                pos += 1
+                continue
+            hit = word_arith_assign(body, pos)
+            if hit is not None:
+                # A computed word store evidences its cells
+                # like a copy (probes ARTOP/ARTOP2 in
+                # probes/py/artop_probe.py): dst, src and a
+                # variable addend are word variables even when
+                # no other shape touches them (OTCHLAN 586Eh
+                # is read only through `G := G -/+ 1` and a
+                # Str widening, so no narrower note reaches
+                # it).
+                note(hit[0], "word")
+                note(hit[1], "word")
+                if not hit[4]:
+                    note(hit[3], "word")
                 pos += 1
                 continue
             # A far-pointer load evidences Pointer for its
@@ -12815,10 +14634,10 @@ def record_type_decl(
 
     Item 6 statement catalog. A sweep-exact field tiling
     (see sweep_record_tables) declares `T.... = record`
-    with `F....` fields at their offsets (word/byte/
-    pointer/string spellings, string capacities exact);
-    anything else declines - the rows decline on the table
-    instead of guessing a layout.
+    with `F....` fields at their offsets (word/integer/
+    byte/pointer/string spellings, string capacities
+    exact); anything else declines - the rows decline on
+    the table instead of guessing a layout.
     """
     if not fields:
         return None
@@ -12831,6 +14650,8 @@ def record_type_decl(
             text, size = "Byte", 1
         elif kind == "word":
             text, size = "Word", 2
+        elif kind == "integer":
+            text, size = "Integer", 2
         elif kind == "pointer":
             text, size = "Pointer", 4
         elif kind == "string" and capacity is not None:
@@ -13043,6 +14864,88 @@ def _carve_string_cells(
     return carved
 
 
+_OVERLAY_KINDS = {"filler", "bytes", "shbytes", "byte", "shortint",
+                  "word", "integer", "longint", "string", "pointer"}
+_TRIM_KINDS = {"filler", "bytes", "shbytes"}
+_WORD_COVER_KINDS = {"filler", "bytes", "shbytes", "word", "integer"}
+
+
+def _spans_overlap(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def _record_cover(items: Sequence[Tuple[str, int, int]], base: int,
+                  end: int) -> Optional[List[Tuple[str, int, int]]]:
+    """Items tiling one record extent, or None.
+
+    Every item must be a kind the record layout can
+    supersede; a partial item at either edge must be a
+    plain filler/bytes run the carve can split.
+    """
+    first = next((n for n, (_, o, s) in enumerate(items)
+                  if o + s > base), None)
+    if first is None:
+        return None
+    cover: List[Tuple[str, int, int]] = []
+    pos = base
+    n = first
+    while pos < end:
+        if n >= len(items):
+            return None
+        kind, off, size = items[n]
+        if off > pos or off + size <= pos:
+            return None
+        if kind not in _OVERLAY_KINDS:
+            return None
+        if (off < base or off + size > end) \
+                and kind not in _TRIM_KINDS:
+            return None
+        cover.append((kind, off, size))
+        pos = min(end, off + size)
+        n += 1
+    return cover
+
+
+def _record_overlay_bases(
+        records: Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]],
+        tables: Dict[int, Tuple[int, int, str, Optional[int]]],
+        items: Sequence[Tuple[str, int, int]]
+        ) -> Dict[int, List[Tuple[str, int, int]]]:
+    """Bases whose record layout supersedes its extent's cells.
+
+    Shared by the unit cell carve and the main var-names map
+    so both agree on which records declare arrays: a
+    string-bearing record overlays whenever its extent tiles
+    (a string field cannot be spelled by split scalar
+    cells), while a word-only record overlays only over
+    filler and word cells (the OTCHLAN 0x58CA stride-4
+    index needs the array spelling; a byte, string, or
+    pointer cell inside keeps its own spelling instead).
+    Returns base -> tiling cover.
+    """
+    table_spans = [(base, base + count * stride)
+                   for base, (count, stride, _, _) in tables.items()]
+    record_spans = [(base, base + count * stride)
+                    for base, (count, stride, _) in records.items()]
+    overlaid: Dict[int, List[Tuple[str, int, int]]] = {}
+    for base, (count, stride, fields) in sorted(records.items()):
+        string_bearing = any(kind == "string" for _, kind, _ in fields)
+        span = (base, base + count * stride)
+        if any(_spans_overlap(span, other) for other in table_spans):
+            continue
+        if sum(1 for other in record_spans
+               if _spans_overlap(span, other)) != 1:
+            continue
+        cover = _record_cover(items, *span)
+        if cover is None:
+            continue
+        if not string_bearing and any(kind not in _WORD_COVER_KINDS
+                                      for kind, _, _ in cover):
+            continue
+        overlaid[base] = cover
+    return overlaid
+
+
 def _carve_table_cells(
         items: Sequence[Tuple[str, int, int]],
         tables: Dict[int, Tuple[int, int, str, Optional[int]]],
@@ -13059,71 +14962,16 @@ def _carve_table_cells(
     tile its exact extent (the same cluster evidence that
     proves its fields), so a folded 1-based table whose
     direct field accesses split the data model still
-    declares; word-only records keep their
-    scalar names. A Text cell or another table/record inside
-    the extent vetoes the overlay. Table and record extents
-    must not overlap.
+    declares; word-only records overlay only over filler
+    and word cells (see _record_overlay_bases). A Text cell
+    or another table/record inside the extent vetoes the
+    overlay. Table and record extents must not overlap.
     """
-    table_spans = [(base, base + count * stride)
-                   for base, (count, stride, _, _) in tables.items()]
-    record_spans = [(base, base + count * stride)
-                    for base, (count, stride, _) in records.items()]
-
-    def overlaps(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
-        return a[0] < b[1] and b[0] < a[1]
-
-    overlay_kinds = {"filler", "bytes", "shbytes", "byte", "shortint",
-                     "word", "integer", "longint", "string", "pointer"}
-    trim_kinds = {"filler", "bytes", "shbytes"}
-
-    def record_cover(base: int, end: int
-                     ) -> Optional[List[Tuple[str, int, int]]]:
-        """Items tiling one record extent, or None.
-
-        Every item must be a kind the record layout can
-        supersede; a partial item at either edge must be a
-        plain filler/bytes run the carve can split.
-        """
-        first = next((n for n, (_, o, s) in enumerate(items)
-                      if o + s > base), None)
-        if first is None:
-            return None
-        cover: List[Tuple[str, int, int]] = []
-        pos = base
-        n = first
-        while pos < end:
-            if n >= len(items):
-                return None
-            kind, off, size = items[n]
-            if off > pos or off + size <= pos:
-                return None
-            if kind not in overlay_kinds:
-                return None
-            if (off < base or off + size > end) \
-                    and kind not in trim_kinds:
-                return None
-            cover.append((kind, off, size))
-            pos = min(end, off + size)
-            n += 1
-        return cover
-
     overlays = []
-    for base, (count, stride, fields) in sorted(records.items()):
-        # A string field cannot be spelled by its split scalar
-        # cells: the record must supersede them to be usable.
-        # Word-only records stay compatible with the existing
-        # scalar names.
-        if not any(kind == "string" for _, kind, _ in fields):
-            continue
-        span = (base, base + count * stride)
-        if any(overlaps(span, other) for other in table_spans):
-            continue
-        if sum(1 for other in record_spans
-               if overlaps(span, other)) != 1:
-            continue
-        cover = record_cover(*span)
-        if cover is not None:
-            overlays.append((span, cover))
+    for base, cover in sorted(_record_overlay_bases(
+            records, tables, items).items()):
+        count, stride, _ = records[base]
+        overlays.append(((base, base + count * stride), cover))
 
     for base, (count, stride, kind, _) in sorted(tables.items()):
         # A pointer table supersedes the individual pointer cells
@@ -13134,9 +14982,12 @@ def _carve_table_cells(
         if kind != "pointer":
             continue
         span = (base, base + count * stride)
-        if any(overlaps(span, other) for other in record_spans):
+        record_spans = [(other, other + count2 * stride2)
+                        for other, (count2, stride2, _)
+                        in records.items()]
+        if any(_spans_overlap(span, other) for other in record_spans):
             continue
-        cover = record_cover(*span)
+        cover = _record_cover(items, *span)
         if cover is not None:
             overlays.append((span, cover))
 
@@ -13957,6 +15808,27 @@ def _cell_bounds(cell: Dict[str, object]) -> List[int]:
     return vals
 
 
+def _cell_full_bounds(cell: Dict[str, object]) -> bool:
+    """True when a unit/main-body loop bounds one record-sweep cell.
+
+    Single-anchor clusters tile only on full-span bound
+    evidence: pre-entry shell loops fold record-field
+    accesses into phantom anchors with stale scales, so
+    their bounds never size a one-field layout.
+    """
+    items = list(cell.get("immediate") or []) \
+        + list(cell.get("bounds") or [])
+    for item in items:
+        if not isinstance(item, tuple):
+            continue
+        counter, _ = item
+        scope = counter[0] if isinstance(counter, tuple) else counter
+        if isinstance(scope, tuple) and scope[:1] == ("pre",):
+            continue
+        return True
+    return False
+
+
 def fold_straddled_records(
         records: Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]],
         items: Sequence[Tuple[str, int, int]]
@@ -14024,6 +15896,54 @@ def _layout_lo(layout: object) -> int:
     return getattr(layout, "lo", 0)
 
 
+def _reassigns_index(ins: "Insn") -> bool:
+    """True when `ins` overwrites di or si (a nested index head).
+
+    mov/pop/les/lds/lea into di/si start a fresh index value;
+    updates (add/sub/shl) and ax/dx writers (mul) keep the
+    chain's register, so consumers past them still anchor.
+    """
+    raw = ins.raw
+    if not raw:
+        return False
+    if raw[0] in (0x5E, 0x5F):
+        return True
+    if raw[0] in (0xBE, 0xBF):
+        return True
+    if raw[0] in (0x8B, 0x8D, 0xC4, 0xC5) and len(raw) >= 2:
+        return (raw[1] >> 3) & 7 in (6, 7)
+    if raw[0] == 0x89 and len(raw) >= 2:
+        modrm = raw[1]
+        return modrm >> 6 == 3 and modrm & 7 in (6, 7)
+    return False
+
+
+def _word_anchor_kind(tail: Sequence["Insn"], pos: int) -> str:
+    """Anchor kind for one `word ptr [di/si + D]` consumer.
+
+    A register load widened sign-extended (`cwd`, probes
+    T464/T465 in probes/py/idxscale_probe.py) evidences an
+    Integer field; widened zero-extended (`xor dx, dx`)
+    evidences Word. Stores, compares, mul-reads, and loads
+    widened neither way stay neutral "word", and a `cwd`
+    feeding div/idiv is divider setup, not a widening.
+    """
+    ins = tail[pos]
+    if ins.raw[:1] == b"\x8b" and pos + 1 < len(tail):
+        wide = tail[pos + 1]
+        if not wide.reloc and wide.raw == b"\x99":
+            if pos + 2 >= len(tail):
+                return "integer"
+            third = tail[pos + 2]
+            if third.reloc or len(third.raw) < 2 \
+                    or third.raw[:1] != b"\xf7" \
+                    or (third.raw[1] >> 3) & 7 not in (6, 7):
+                return "integer"
+        elif not wide.reloc and wide.raw == b"\x31\xd2":
+            return "uword"
+    return "word"
+
+
 def sweep_record_tables(
         data: bytes, paragraphs: Sequence[int],
         main_insns: Sequence["Insn"],
@@ -14042,10 +15962,13 @@ def sweep_record_tables(
     with equal stride clustering inside one stride window
     form a record at the lowest anchor when every field
     has unanimous evidence, fields tile [0, stride)
-    exactly from offset zero (byte 1, word 2, pointer 4,
-    string capacity + 1 with explicit capacity), a bound
-    counter sizes it, and its extent overlaps neither the
-    unanimous tables nor a fellow cluster. A 1-based source
+    exactly from offset zero (byte 1, word/integer 2,
+    pointer 4, string capacity + 1 with explicit
+    capacity), a bound counter sizes it, and its extent
+    overlaps neither the unanimous tables nor a fellow
+    cluster. A sign-extended word load votes Integer, a
+    zero-extended one Word (see _word_anchor_kind). A
+    1-based source
     array folds one stride out of every code address; when
     the folded cluster does not tile but direct field
     accesses confirm the next stride's base, the layout
@@ -14061,9 +15984,11 @@ def sweep_record_tables(
     callee loops with shell-private counters and stale
     scales, and their absolute touches are shell-private
     logic, so neither widens clusters nor gates tiles.
-    Single-anchor clusters stay with the unanimous path.
-    Rows decline without a layout instead of guessing
-    shapes.
+    Single-anchor clusters tile as one-field layouts
+    only on unit/main-body bound evidence (see
+    _cell_full_bounds); shell-only singletons stay with
+    the unanimous path. Rows decline without a layout
+    instead of guessing shapes.
     Returns base -> (count, stride, ((off, kind, capacity),
     ...)) with fields in offset order.
     """
@@ -14152,9 +16077,18 @@ def sweep_record_tables(
                                 and shape.name == "str_insert":
                             found.append((base, "string", None))
             return found
-        for ins in tail:
+        for pos, ins in enumerate(tail):
             if ins.reloc:
                 continue
+            if _reassigns_index(ins):
+                # A nested index recomputes di/si (the 0x46C3
+                # stride-15 read under a stride-4 scale): later
+                # consumers belong to the new index, not this
+                # chain, so anchoring stops here (probes
+                # T581/T461/T462 in
+                # probes/py/idxscale_probe.py pin the direct
+                # and nested shapes).
+                break
             match = re.search(r"\[(di|si) \+ (0x[0-9a-f]+)\]", ins.text)
             if match is None:
                 continue
@@ -14162,26 +16096,15 @@ def sweep_record_tables(
             if "byte ptr" in ins.text:
                 found.append((disp, "byte", None))
             elif "word ptr" in ins.text:
-                found.append((disp, "word", None))
+                found.append((disp, _word_anchor_kind(tail, pos), None))
             elif ins.mnemonic == "les":
                 found.append((disp, "pointer", None))
         return found
 
     for scope, body in scoped:
-        pre = isinstance(scope, tuple) and scope[:1] == ("pre",)
         for counter, factor, base, end in sweep_table_uses(
                 body, scope):
             if factor <= 0:
-                continue
-            if pre and base is None:
-                # A pre-entry shell replicates its callee's
-                # loops with shell-private counters, and a
-                # reassigned index can stale the scale (the
-                # 0x46C5 stride-15 read under a stride-4
-                # scale); only the shell's explicit-base call
-                # tails (str_insert dests, whole-element
-                # Writes) evidence record shapes. Main and
-                # unit bodies keep both anchor streams.
                 continue
             for disp, kind, capacity in anchors(
                     counter, factor, base, end, body):
@@ -14298,15 +16221,32 @@ def sweep_record_tables(
     spans: List[Tuple[int, int]] = list(other)
     for actual, layout in layouts.items():
         spans.append((actual, actual + layout[0] * layout[1]))
-    for factor in sorted(by_factor):
+    # Coarse-to-fine: big strides place first, so a small
+    # layout never evicts a big pinned one it overlaps (the
+    # game 0x3732 word array overlaps 0x31EA[40]'s string
+    # tail; both read true on their used bytes, so the
+    # overlap needs a use-based theory before either yields).
+    for factor in sorted(by_factor, reverse=True):
         disps = sorted(set(by_factor[factor]))
+        clusters: List[List[int]] = []
         cluster: List[int] = []
         for disp in disps:
             if cluster and disp - cluster[0] >= factor:
+                if len(cluster) == 1:
+                    clusters.append(cluster)
                 cluster = [disp]
             else:
                 cluster.append(disp)
-            if len(cluster) < 2:
+                if len(cluster) >= 2:
+                    clusters.append(list(cluster))
+        if len(cluster) == 1:
+            clusters.append(cluster)
+        # Multi-anchor clusters place before singletons of
+        # the same stride (stable: formation order keeps).
+        clusters.sort(key=len, reverse=True)
+        for cluster in clusters:
+            if len(cluster) == 1 and not _cell_full_bounds(
+                    fields[(factor, cluster[0])]):
                 continue
             base = cluster[0]
             cells = [(anchor, fields[(factor, anchor)])
@@ -14337,6 +16277,19 @@ def sweep_record_tables(
                     if shifted and "string" in {kind for kind, _ in elems}:
                         elems = {(kind, cap) for kind, cap in elems
                                  if kind == "string"}
+                    kinds = {kind for kind, _ in elems}
+                    if kinds <= {"word", "integer", "uword"} \
+                            and all(cap is None
+                                    for _, cap in elems):
+                        # Signedness votes (see _word_anchor_kind):
+                        # neutral stores/compares/mul-reads carry
+                        # no vote, so unanimous sign-extended
+                        # loads declare Integer; any
+                        # zero-extended load keeps Word.
+                        if "integer" in kinds and "uword" not in kinds:
+                            elems = {("integer", None)}
+                        else:
+                            elems = {("word", None)}
                     if len(elems) != 1:
                         # A capacity-None source anchor duplicates
                         # an explicit-capacity dest anchor for the
@@ -14375,7 +16328,7 @@ def sweep_record_tables(
                     if kind == "byte":
                         if shifted and addr in direct_bytes:
                             direct_hits += 1
-                    elif kind == "word":
+                    elif kind in ("word", "integer"):
                         if shifted and addr in direct_words:
                             direct_hits += 1
                     elif kind == "pointer":
@@ -14420,7 +16373,7 @@ def sweep_record_tables(
                         return None
                     if kind == "byte":
                         cursor += 1
-                    elif kind == "word":
+                    elif kind in ("word", "integer"):
                         cursor += 2
                     elif kind == "pointer":
                         cursor += 4
@@ -15110,6 +17063,33 @@ def sweep_val_word_depths(instructions: Sequence[Insn],
     return depths
 
 
+def sweep_frame_chars(instructions: Sequence[Insn],
+                      helpers: Dict[int, HelperShape]) -> Set[int]:
+    """Frame depths a Read/ReadLn Char arm stores into.
+
+    The text_read_char core only serves a Char destination
+    (a Byte destination reads a number through a wider
+    core, probes RC3/RC4 in probes/py/readchar_probe.py),
+    so its `mov [bp-N], al` store proves the depth holds a
+    Char local (probe RC5). Positive depths, like
+    sweep_val_word_depths: the frame partition carves the
+    kind from these, since the bare byte accesses at the
+    depth carry no kind of their own.
+    """
+    depths: Set[int] = set()
+    for pos in range(len(instructions)):
+        try:
+            hit = read_char_call(instructions, pos, helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            continue
+        _, dest, _, _ = hit
+        if dest[0] == "frame":
+            depths.add(dest[1])
+    return depths
+
+
 def sweep_frame_caps(instructions: Sequence[Insn],
                      helpers: dict
                      ) -> Dict[int, int]:
@@ -15381,7 +17361,8 @@ def sweep_frame_arrays(instructions: Sequence[Insn],
 
 def sweep_callarg_strings(instructions: Sequence[Insn],
                           spans: Set[int], ret_of: Dict[int, int],
-                          paragraph: Optional[int]
+                          paragraph: Optional[int],
+                          cross_bytes: Optional[Dict[int, int]] = None
                           ) -> Set[int]:
     """Frame-string depths passed as call arguments.
 
@@ -15392,14 +17373,19 @@ def sweep_callarg_strings(instructions: Sequence[Insn],
     (see _param_arg_text). The partition declares them;
     rows resolve arguments through the declaration.
     Global and constant arms stay out (the variable table
-    and the run own them).
+    and the run own them). Cross-paragraph calls parse
+    through `cross_bytes` (recovered cross-unit callee pop
+    counts, key seg << 16 | off) exactly like the row's
+    own cross arm, so a main procedure passing a frame
+    string to a unit callee evidences it too.
     """
     found: Set[int] = set()
     span_set = set(spans)
     for pos in range(len(instructions)):
         try:
             hit = call_with_args(instructions, pos, span_set,
-                                 ret_of, paragraph)
+                                 ret_of, paragraph,
+                                 cross_bytes=cross_bytes)
         except Exception:
             hit = None
         if hit is None:
@@ -15539,6 +17525,14 @@ def sweep_file_offsets(data: bytes, paragraphs: Sequence[int],
             if numbered is not None:
                 if numbered[0] >= 0:
                     found.add(numbered[0])
+                continue
+            try:
+                ch = read_char_call(body, pos, helpers)
+            except Exception:
+                ch = None
+            if ch is not None:
+                if ch[0] >= 0:
+                    found.add(ch[0])
                 continue
             try:
                 written = write_stmt(body, pos, helpers)
@@ -15804,7 +17798,8 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             array_depths: Optional[Dict[Tuple[int, int],
                                                         int]] = None,
                             buf_depths: Optional[Dict[int, int]] = None,
-                            ptr_depths: Optional[Set[int]] = None
+                            ptr_depths: Optional[Set[int]] = None,
+                            char_depths: Optional[Set[int]] = None
                             ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
     """(decls, locals_map) partitioning the locals area, else None.
 
@@ -15899,6 +17894,12 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     for depth in (word_depths or ()):
         if depth > temps:
             widths[depth] = max(widths.get(depth, 0), 2)
+    # Read/ReadLn Char stores evidence a Char cell (see
+    # sweep_frame_chars), width code 4: a width-2 access at
+    # the same depth is a wider cell instead and keeps it.
+    for depth in (char_depths or ()):
+        if depth > temps and widths.get(depth, 1) == 1:
+            widths[depth] = 4
     for first, second in zip(body, body[1:]):
         if second.branch_target is None or first.reloc \
                 or second.reloc or first.mnemonic != "cmp" \
@@ -15941,8 +17942,9 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     scalar_regions: List[Tuple[int, int, str]] = []
     for depth in sorted(widths):
         kind = "byte" if widths[depth] == 1 else \
+            "char" if widths[depth] == 4 else \
             "integer" if widths[depth] == 3 else "word"
-        size = 1 if kind == "byte" else 2
+        size = 1 if kind in ("byte", "char") else 2
         lo, hi = depth - size + 1, depth
         if lo < temps + 1 or hi > temps + total:
             continue
@@ -16116,6 +18118,57 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
             lo = prev
         size = depth - lo + 1
         if size < 2 or depth > temps + total:
+            continue
+        clean = True
+        for ins in body:
+            for off, width in _bp_operands(ins):
+                if width < 2 or ins.mnemonic == "lea":
+                    continue
+                if -depth <= off < -depth + size:
+                    clean = False
+                    break
+            if not clean:
+                break
+        if not clean:
+            continue
+        sized.append((lo, depth, size))
+    # Exact-fit sized strings: kind evidence whose open
+    # candidacy failed on room alone can still name a sized
+    # string when the already-placed neighbors pin its
+    # extent exactly (the window between the nearest
+    # placed region below the depth and the depth itself).
+    # The capacity never enters a statement spelling (see
+    # _frame_string: sources need kind only), and any other
+    # size would move a placed neighbor, so layout itself
+    # is the evidence. No scalar evicts: a byte local in
+    # the window is a bound, not a char access guess.
+    fit_candidates = sorted(
+        ((stored | ff_len | (op_depths or set())
+          | (arg_depths or set())) & used) - set(kept) - sized_at)
+    for depth in fit_candidates:
+        if depth in (buf_depths or {}) \
+                and depth not in stored | ff_len \
+                | (op_depths or set()):
+            continue
+        if depth % 2 or depth > temps + total:
+            continue
+        if any(lo2 <= depth <= hi2 for lo2, hi2, _ in sized):
+            continue
+        lo = temps + 1
+        inside = False
+        obstacles = [(d - 255, d) for d in kept] \
+            + [(a, b) for a, b, _ in scalar_regions] \
+            + [(a, b) for a, b, _ in sized]
+        for olo, ohi in obstacles:
+            if olo <= depth <= ohi:
+                inside = True
+                break
+            if ohi < depth:
+                lo = max(lo, ohi + 1)
+        if inside:
+            continue
+        size = depth - lo + 1
+        if size < 2 or size > 255:
             continue
         clean = True
         for ins in body:
@@ -16367,7 +18420,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         else:
             name = f"L{hi}"
             pascal = {"byte": "Byte", "word": "Word",
-                      "integer": "Integer"}[kind]
+                      "integer": "Integer", "char": "Char"}[kind]
             decls.append((name, pascal, hi - lo + 1))
             locals_map[hi] = (name, kind)
         cursor = hi + 1
@@ -16484,7 +18537,8 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                  starts, callee_rets, code_units, paragraph,
                  make_ctx: Callable[..., "_SpanCtx"],
                  crossed: Optional[Set[Tuple[int, int]]] = None,
-                 allow_temps: bool = True
+                 allow_temps: bool = True,
+                 cross_bytes: Optional[Dict[int, int]] = None
                  ) -> Union[str, SpanConversion]:
     """Convert one procedure body through the unit renderer.
 
@@ -16494,7 +18548,9 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     `for` limits), shapes with the soft-abort retry, the link-safety
     gates, and emission. `make_ctx(locals_map, frame_caps,
     body_start, body_end, slots)` builds the caller's _SpanCtx.
-    Returns the conversion, or the census gate name that declined.
+    `cross_bytes` feeds the callarg sweep (see
+    sweep_callarg_strings) ahead of the context. Returns the
+    conversion, or the census gate name that declined.
     """
     funct = _result_decl_text(slots, instructions)
     if funct in ("Word", "Boolean"):
@@ -16538,8 +18594,10 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     file_depths -= clash
     untyped_depths -= clash
     arg_depths = sweep_callarg_strings(instructions, starts,
-                                       callee_rets, paragraph)
+                                       callee_rets, paragraph,
+                                       cross_bytes=cross_bytes)
     word_depths = sweep_val_word_depths(instructions, helper_map)
+    char_depths = sweep_frame_chars(instructions, helper_map)
     array_depths = sweep_frame_arrays(instructions,
                                       (paragraph, body_start))
     buf_depths, ptr_depths, block_results = sweep_frame_bufs(
@@ -16554,7 +18612,8 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                                    word_depths=word_depths,
                                    array_depths=array_depths,
                                    buf_depths=buf_depths,
-                                   ptr_depths=ptr_depths)
+                                   ptr_depths=ptr_depths,
+                                   char_depths=char_depths)
     if part is None:
         var_decls: List[Tuple[str, str, int]] = [] if not array else [
             ("Frame", f"array[0..{array - 1}] of Byte", array)]
@@ -16567,6 +18626,22 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
             var_decls = [] if not array else [
                 ("Frame", f"array[0..{array - 1}] of Byte",
                  array)]
+        else:
+            # Exact-fit sized strings (see the fit placement
+            # in _partition_frame_locals) have no maxlen
+            # site, so the sweep never named their capacity:
+            # the declaration the partition pinned carries
+            # it. Rows consult frame_caps for var-string
+            # sizing (a sized actual at an open `var string`
+            # slot needs {$V-}), so merge the pinned caps in.
+            decl_types = {name: typ for name, typ, _ in var_decls}
+            for depth, (name, kind) in locals_map.items():
+                if kind != "string" or depth in frame_caps:
+                    continue
+                m = re.fullmatch(r"string\[(\d+)\]",
+                                 decl_types.get(name, ""))
+                if m is not None:
+                    frame_caps[depth] = int(m.group(1))
     ctx = make_ctx(locals_map, frame_caps, body_start, body_end, slots)
     ctx.allow_temps = allow_temps
     ctx.funct = funct
@@ -16579,10 +18654,16 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
         # probes/py/forlocal_probe.py). Asm inside the loop
         # body can reach temps no converted statement makes TPC
         # allocate, so the frame must come out at one of those
-        # two depths; otherwise the loops stay asm.
+        # depths; otherwise the loops stay asm. The middle
+        # depth is a single-byte limit temp at the frame
+        # bottom with no pad (OTCHLAN game code: sub sp,4
+        # with the limit at [bp-4], and sub sp,258h with
+        # the limit at [bp-258h); body asm then cannot
+        # reach below the frame, so the guard still holds.
         deepest = max(l for *_, l in _frame_fors(shapes))
         ws = ctx.frame_ws[0]
         if sub_sp not in (deepest - 2 + 256 * ws,
+                          deepest - 1 + 256 * ws,
                           deepest + 256 * ws):
             ctx.allow_for = False
             ctx.frame_ws[0] = 0
@@ -16639,7 +18720,8 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
             file_depths=file_depths, untyped_depths=untyped_depths,
             arg_depths=arg_depths,
             word_depths=word_depths, array_depths=array_depths,
-            buf_depths=buf_depths, ptr_depths=ptr_depths) \
+            buf_depths=buf_depths, ptr_depths=ptr_depths,
+            char_depths=char_depths) \
             if deepest - 2 >= temps else None
         if trimmed is None \
                 or any(depth not in trimmed[1]
@@ -16676,7 +18758,8 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                 caps=frame_caps, op_depths=op_depths,
                 file_depths=file_depths,
                 untyped_depths=untyped_depths,
-                arg_depths=arg_depths, word_depths=word_depths)
+                arg_depths=arg_depths, word_depths=word_depths,
+                char_depths=char_depths)
             if trimmed is not None:
                 lost = [name for depth, (name, _) in
                         locals_map.items()
@@ -16720,6 +18803,63 @@ def _capped_string_aliases(callee_params: Dict[int, object]
     return aliases
 
 
+_ES_WORD_LOAD_RE = re.compile(
+    r"^mov (?:ax|bx|cx|dx|si|di), "
+    r"(?:word ptr )?es:\[(ax|bx|cx|dx|si|di|bp)\]$")
+_LES_BP_RE = re.compile(
+    r"^les (ax|bx|cx|dx|si|di|bp), .*\[bp \+ (0x[0-9a-f]+|\d+)\]$")
+_REG_WRITE_RE = re.compile(
+    r"^(mov|lea|pop|xchg|add|adc|sub|sbb|and|or|xor|shl|shr|sar|"
+    r"rol|ror|rcl|rcr|inc|dec|neg|not) "
+    r"(ax|bx|cx|dx|si|di|bp|sp)\b")
+
+
+def _var_word_slot_unsigned(body: Sequence[Insn],
+                            slot_off: int) -> bool:
+    """Whether the body reads the [bp+slot_off] var slot unsigned.
+
+    A `les REG, [bp+slot_off]` feeding `mov r16, es:[REG]`
+    plus `xor dx, dx` (probe slotread_probe.py W1) proves
+    the slot unsigned: flipping its declaration to Integer
+    would render the read bare and regenerate `cwd`
+    instead. Each xor-fed load links backward to its
+    nearest same-register les (a nearer les supersedes -
+    straight-line sound, since every les clobbers its
+    register); clobbers, calls and returns stop the walk
+    (probe W2/I2: TPC keeps each les adjacent to its
+    access), and anything unattributed taints nothing.
+    `cwd`/`cdq` reads, bare moves and stores never taint:
+    all spell identically under an Integer declaration.
+    """
+    for i, ins in enumerate(body):
+        if ins.text != "xor dx, dx" or i == 0:
+            continue
+        load = _ES_WORD_LOAD_RE.match(body[i - 1].text)
+        if load is None:
+            continue
+        reg = load.group(1)
+        for back in range(i - 2, -1, -1):
+            prev = body[back]
+            if prev.mnemonic in ("call", "lcall", "ret", "retf",
+                                 "retn", "iret"):
+                break
+            if prev.mnemonic == "les":
+                if not prev.text.startswith(f"les {reg},"):
+                    continue
+                found = _LES_BP_RE.match(prev.text)
+                if found is not None \
+                        and int(found.group(2), 0) == slot_off:
+                    return True
+                break
+            if prev.mnemonic in ("mul", "div", "imul", "idiv") \
+                    and reg in ("ax", "dx"):
+                break
+            wrote = _REG_WRITE_RE.match(prev.text)
+            if wrote is not None and wrote.group(2) == reg:
+                break
+    return False
+
+
 def reconstruct_linked_unit(
         data: bytes, paragraph: int, unit_name: str,
         dependencies: Sequence[str],
@@ -16759,6 +18899,7 @@ def reconstruct_linked_unit(
         declined_calls: Optional[Dict[int, int]] = None,
         line_tables: Optional[Dict[str, ProcLines]] = None,
         rename_map: Optional[Dict[str, str]] = None,
+        slot_votes: Optional[Dict[Tuple[int, int, int], str]] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -17131,6 +19272,8 @@ def reconstruct_linked_unit(
     bodies: List[Tuple[List[str], Dict[int, str]]] = []
     needs_check: List[bool] = []
     unit_iminus = False
+    unit_vrelax = False
+    unit_votes: List[Tuple[int, str]] = []
     headers: List[str] = []
     functs: List[Optional[str]] = []
     var_sections: List[List[Tuple[str, str, int]]] = []
@@ -17344,6 +19487,32 @@ def reconstruct_linked_unit(
             recovered[start] = got
         else:
             recovered[start] = ()
+    if slot_votes:
+        # Slot-vote adoption (see _select_kind_votes): a
+        # firing vote flips a default-Word `var` slot to
+        # Integer when the taint scan clears it (a body
+        # that reads the slot unsigned keeps Word - the
+        # read would regenerate `cwd`). Everything below
+        # (headers, contexts, signatures) reads the
+        # adopted slots.
+        for (seg, off, slot_off), kind in sorted(slot_votes.items()):
+            if seg != paragraph or kind != "Integer":
+                continue
+            slots = recovered.get(off)
+            body = body_by_start.get(off)
+            if not slots or body is None:
+                continue
+            if _var_word_slot_unsigned(body, slot_off):
+                continue
+            flipped = tuple(
+                replace(slot, typename="Integer")
+                if slot.offset == slot_off and slot.is_var
+                and not slot.is_link and not slot.is_result
+                and slot.size == 4 and slot.typename == "Word"
+                else slot
+                for slot in slots)
+            if flipped != slots:
+                recovered[off] = flipped
     callee_params = {start: slots for start, slots in recovered.items()
                      if slots is not None}
     callee_rets = {start: sum(s.size for s in slots if not s.is_result)
@@ -17375,6 +19544,19 @@ def reconstruct_linked_unit(
     if analysis.init in code_names:
         del code_names[analysis.init]
     entry_names = [entries[s] for s in sorted(entries)]
+    io_check_offs = {off for off, entry in helper_map.items()
+                     if getattr(entry, "name", None) == "io_check"}
+    # Checked I/O exists iff an io_check call exists: TPC
+    # emits one after every I/O statement under `{$I+}` and
+    # none under `{$I-}`, so a raw-instruction scan decides
+    # purity before any conversion runs (rows render bare
+    # under the header when this stays false).
+    unit_checked = any(
+        ins.mnemonic == "lcall" and ins.far_call is not None
+        and ins.far_call[0] == system_seg
+        and ins.far_call[1] in io_check_offs
+        for _, _, _, body, _, _, _, _, _, _ in middles
+        for ins in body)
     for procedure, start, end, instructions, needs, sub_sp, ret, \
             body_start, body_end, needs_rec in middles:
         if needs_rec:
@@ -17449,8 +19631,18 @@ def reconstruct_linked_unit(
                             rtl_safe=rtl_safe,
                             data_syms=dict(data_syms or {}),
                             declined_calls=dict(
-                                declined_calls or {}))
+                                declined_calls or {}),
+                            io_bare=not unit_checked)
 
+        # NOTE (parked): the callarg sweep takes cross_bytes
+        # (see convert_span), but threading the unit loop's
+        # map here renames DIGIWARR TPD0C6B.P044B to the
+        # segment symbol TPDR0C6B through an unmapped
+        # entries interaction (same span, same signature,
+        # callers follow via cross_names). Main procs thread
+        # theirs in _scan_span_job; units stay on
+        # same-paragraph calls until that interaction is
+        # mapped (no census site currently needs it).
         conv = convert_span(
             instructions, slots, sub_sp, body_start, body_end,
             helper_map, starts, callee_rets, code_units, paragraph,
@@ -17507,6 +19699,8 @@ def reconstruct_linked_unit(
         bodies.append((source_lines, pascal_labels))
         needs_check.append(needs)
         unit_iminus = unit_iminus or bool(conv.ctx.i_minus)
+        unit_vrelax = unit_vrelax or bool(conv.ctx.vrelax)
+        unit_votes.extend(conv.ctx.vsink)
 
     if partial:
         # A parked unit still publishes the recovered
@@ -17592,16 +19786,21 @@ def reconstruct_linked_unit(
         # global directive (probes/py/gplusregen_probe.py
         # GPOS): the whole unit regenerates 286 frames.
         lines.append("{$G+}")
-    if unit_iminus:
-        # Converted unchecked file statements (sized opens,
-        # unchecked closes, untyped assigns) regenerate
+    if unit_iminus and not unit_checked:
+        # Converted unchecked file statements regenerate
         # their unchecked cores and no auto-check only under
         # `{$I-}`. `{$I}` is scoped, so header placement
-        # covers the whole unit; checked file statements
-        # record nothing, and per-procedure I transitions
-        # stay future work for units mixing both (none
-        # observed: no I/O-check core links anywhere).
+        # covers the whole unit - but only a unit with no
+        # checked I/O anywhere (see unit_checked) shares it;
+        # mixed units wrap each unchecked statement instead
+        # (OTCHLAN TPD0D57.P48F0 mixes both mid-procedure).
         lines.append("{$I-}")
+    if unit_vrelax:
+        # A sized actual at an open `var string` slot only
+        # compiles under `{$V-}` (probe
+        # varstrrelax_probe.py); scoped like `{$I}`, so the
+        # header covers the whole unit.
+        lines.append("{$V-}")
     lines.append("interface")
     if interface_deps:
         # Split cycle member: these partners stay visible to the
@@ -17822,4 +20021,5 @@ def reconstruct_linked_unit(
                             in sorted(sig_info.items())),
                       tuple(sorted(unit_crossed)),
                       bool(absolute_vars
-                           or (absolute_tables and low_unit is None)))
+                           or (absolute_tables and low_unit is None)),
+                      tuple(unit_votes))

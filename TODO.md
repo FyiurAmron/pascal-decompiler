@@ -3,6 +3,13 @@
 Only actionable items may be placed or remain here.
 No explanations, finished items or narration shall be placed here.
 
+### Exigent
+- Ledger fixes:
+  - Sort ledger entries by para (i.e. actual layout)
+  - Provide valid values to TPDLOW
+- Previously, asm that stayed db for some reason emitted that reason as
+  a comment - I think the retirement of main-only stuff might've cause it
+
 ### 1. OTCHLAN disasm
 
 - Stop linking the extracted System (TPD1BAE), then demote it: convert every raw
@@ -17,6 +24,13 @@ No explanations, finished items or narration shall be placed here.
   - PREFIX_07 746/765 parked (placement absent from the main layout: TABLE at
     ds:2 is unplaceable while user data starts at ds:0050h; reopen on
     main-const layout).
+- Retire the main-only `_plain_spans` rows: the unit route already wins every
+  candidate span in BOMBKI (19/19) and OTCHLAN (39/39; the 40th group is
+  trailing data), so the plain path goes off by default behind
+  TPDECOMP_MAIN_PLAIN_SPANS=1, then deletes once the gates stay green without
+  it. DIGIWARR splices 12/12 (every located span candidated and
+  applied). The flip is output-neutral on the corpus (flag on/off
+  identical, gates green).
 - Add a caller-locals row for Boolean call-condition bodies whose transfers pass
   the join (0D57 0C13/0FC7: a native `TPD13ED.P3645` call followed by BASM
   `or al, al; je` plus the if/else body).

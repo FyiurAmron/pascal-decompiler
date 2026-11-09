@@ -76,12 +76,65 @@ def dump_calls(exe):
     return calls
 
 
+SOURCE2 = """program IN2;
+procedure P(S: string; T: string);
+begin
+  S := T;
+  if S[1] = ' ' then
+    Delete(S, 1, 1);
+end;
+procedure Q(D: string; I: Word; T: string);
+begin
+  Delete(D, I - Length(T) + 1, Length(T));
+end;
+procedure R(var V: string);
+begin
+  if V[1] = ' ' then
+    Delete(V, 1, 1);
+end;
+var V: string;
+begin
+  P('a', 'b');
+  Q('c', 1, 'd');
+  V := 'e';
+  R(V);
+end.
+"""
+
+
+def dump_proc(exe):
+    mz = parse_mz(exe)
+    img = bytes(mz.image)
+    at = -1
+    while True:
+        at = img.find(b"\x55\x89\xe5", at + 1)
+        if at < 0:
+            return
+        ends = [e for e in (img.find(b"\x5d\xc3", at),
+                            img.find(b"\x5d\xcb", at),
+                            img.find(b"\x5d\xca", at),
+                            img.find(b"\x5d\xc2", at)) if e >= 0]
+        if not ends:
+            continue
+        end = min(ends) + 2
+        if end - at > 0x400:
+            continue
+        print("  -- frame at file+%X" % at)
+        for ins in disassemble(img[at:end], 0, set()):
+            print("  %04X %-16s %s" % (
+                ins.addr, ins.raw.hex(" "), ins.text))
+
+
 def main():
-    out = dosbox.compile_all("7.01", {"IN1": SOURCE}, timeout=600)
+    out = dosbox.compile_all("7.01", {"IN1": SOURCE, "IN2": SOURCE2},
+                             timeout=600)
     if "IN1.EXE" not in out:
         print(out.get("IN1.LOG", b"").decode("latin1", "replace"))
         print("INSERTDELETE-PROBE-FAILED")
         return 1
+    if "IN2.EXE" in out:
+        print("== IN2 value-param Delete")
+        dump_proc(out["IN2.EXE"])
     calls = dump_calls(out["IN1.EXE"])
     good = True
     for name in EXPECTED:

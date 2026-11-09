@@ -1678,6 +1678,15 @@ def test_asm_block_trails_db_note_on_data_line():
         "  end;"]
 
 
+def test_data_byte_hex_style():
+    """Data bytes render numeric, letter-leading with a zero."""
+    from tpdecomp.reconstruct import _data_byte
+    assert _data_byte(0x00) == "00h"
+    assert _data_byte(0x8B) == "8Bh"
+    assert _data_byte(0xF8) == "0F8h"
+    assert _data_byte(0xFF) == "0FFh"
+
+
 @pytest.mark.parametrize("name", ["BOMBKI.EXE", "OTCHLAN.EXE"])
 @pytest.mark.slow
 def test_large_executable_chunk_procedures_fit_metric(name):
@@ -1687,7 +1696,7 @@ def test_large_executable_chunk_procedures_fit_metric(name):
                "OTCHLAN.EXE":
                    "procedure TPD_CODE_PREFIX_00(const A0: string);"}
     assert headers[name] in text
-    pre, body, _, _ = _asm_groups(data)
+    pre, body, _, _, _ = _asm_groups(data)
     assert pre
     for group in pre + body:
         assert _group_metric(group) < 32700
@@ -1839,7 +1848,7 @@ def test_probe_split_far_goto_pins_do_not_dissolve_with_spans(monkeypatch):
 
     monkeypatch.setattr(R, "_split_statements", boom)
     data = game_data("BOMBKI.EXE")
-    pre, body, _, _ = R._asm_groups_once(data)
+    pre, body, _, _, _ = R._asm_groups_once(data)
     assert pre and len(body) == 1
     calls.clear()
     monkeypatch.setattr(R, "_procedure_spans", lambda *a, **k: [])
@@ -2454,7 +2463,10 @@ def test_str_num_call_indexed_table_element():
     the setup, so the match starts there: matching at
     the load orphans the pair in BASM and the link
     emits it twice (+20 bytes over the four game
-    sites). Only the signed (`cdq`) form converts.
+    sites). Only the signed (`cdq`) form converts through
+    the word-table arm; the unsigned form parses as a
+    scaled record field and converts only where a record
+    layout covers the base.
     """
     from tpdecomp.disasm import Insn, str_num_call
     helpers = {0x663: HelperShape("str_of_long", 12, True, "")}
@@ -2483,7 +2495,14 @@ def test_str_num_call_indexed_table_element():
     assert got[3] == sum(len(ins.raw) for ins in shape)
     unsigned = list(shape)
     unsigned[3] = Insn(9, bytes.fromhex("31d2"), "xor", "dx, dx")
-    assert str_num_call(unsigned, 0, helpers) is None
+    unsigned_got = str_num_call(unsigned, 0, helpers)
+    # The unsigned form parses as a scaled record field
+    # instead (see scaled_word_field); the row still
+    # declines it where no record layout covers the base.
+    assert unsigned_got is not None
+    assert unsigned_got[0] == (
+        "recfield", False,
+        ("ifield", ("counter", "local", 0x50, 0), 2, 0x3F82, 2))
 
 
 def test_str_num_renders_conversion_call():
@@ -2580,6 +2599,138 @@ def test_text_file_arm_frame_reads():
     closer = local_dest + [call(0x635), call(0x5FE), call(0x291)]
     got = read_str_local_call(closer, 0, helpers)
     assert got is not None and got[:3] == (-0x200, 0x100, 0x50)
+
+
+def test_read_char_call_shapes():
+    """Read/ReadLn Char destinations (probes RC2/RC5/RC6).
+
+    The char arm returns the character in al; the store
+    after it names the destination - `mov [C], al` (A2)
+    for a global Char, `mov [bp-N], al` (88 46/86) for a
+    frame Char at positive depth. The write closer spells
+    Read, the readln terminator ReadLn; a word or positive
+    store is not this shape.
+    """
+    from tpdecomp.disasm import Insn, read_char_call
+    helpers = {0x898: HelperShape("text_read_char", 4, False, ""),
+               0x800: HelperShape("text_readln", 4, False, ""),
+               0x4EC: HelperShape("text_write_close", 4, False, ""),
+               0x4F4: HelperShape("io_check", 0, False, "")}
+
+    def call(off):
+        return Insn(0, b"\x9a" + off.to_bytes(2, "little") + b"\x05\x00",
+                    "lcall", "x", reloc=True, far_call=(5, off))
+
+    file_arm = [Insn(0, bytes.fromhex("bf0259"), "mov", "di, 0x5902"),
+                Insn(3, b"\x1e", "push", "ds"),
+                Insn(4, b"\x57", "push", "di")]
+    frame_ln = file_arm + [
+        call(0x898),
+        Insn(10, bytes.fromhex("8846ff"), "mov",
+             "byte ptr [bp - 1], al"),
+        call(0x800), call(0x4F4)]
+    got = read_char_call(frame_ln, 0, helpers)
+    assert got is not None
+    assert got[:3] == (0x5902, ("frame", 1), True)
+    wide = file_arm + [
+        call(0x898),
+        Insn(10, bytes.fromhex("888600fe"), "mov",
+             "byte ptr [bp - 0x200], al"),
+        call(0x4EC), call(0x4F4)]
+    got = read_char_call(wide, 0, helpers)
+    assert got is not None
+    assert got[:3] == (0x5902, ("frame", 0x200), False)
+    global_dest = file_arm + [
+        call(0x898),
+        Insn(10, bytes.fromhex("a25201"), "mov",
+             "byte ptr [0x152], al"),
+        call(0x800), call(0x4F4)]
+    got = read_char_call(global_dest, 0, helpers)
+    assert got is not None
+    assert got[:3] == (0x5902, ("global", 0x152), True)
+    word_store = file_arm + [
+        call(0x898),
+        Insn(10, bytes.fromhex("8946ff"), "mov",
+             "word ptr [bp - 1], ax"),
+        call(0x800), call(0x4F4)]
+    assert read_char_call(word_store, 0, helpers) is None
+    positive = file_arm + [
+        call(0x898),
+        Insn(10, bytes.fromhex("884606"), "mov",
+             "byte ptr [bp + 6], al"),
+        call(0x800), call(0x4F4)]
+    assert read_char_call(positive, 0, helpers) is None
+
+
+def test_case_chain_shapes():
+    """Case dispatch chains (probes C1..C5 in case_probe.py).
+
+    Each arm is `cmp ax/al, imm ; jne NEXT` plus a body
+    plus an exit jmp; the last arm falls through, and an
+    else body sits between the last exit jmp and the end.
+    Duplicate values, mixed registers, and a missing exit
+    jmp are not this shape.
+    """
+    from tpdecomp.disasm import Insn, case_chain
+
+    def ins(addr, raw, mnem, text, target=None):
+        return Insn(addr, bytes.fromhex(raw), mnem, text,
+                    branch_target=target)
+
+    plain = [
+        ins(0, "3d0100", "cmp", "ax, 1"),
+        ins(3, "7503", "jne", "0x8", 8),
+        ins(5, "90", "nop", ""),
+        ins(6, "eb07", "jmp", "0xf", 15),
+        ins(8, "3d0200", "cmp", "ax, 2"),
+        ins(11, "7502", "jne", "0xf", 15),
+        ins(13, "90", "nop", ""),
+        ins(14, "90", "nop", ""),
+        ins(15, "c3", "ret", ""),
+    ]
+    got = case_chain(plain, 0)
+    assert got is not None
+    arms, end, els, length = got
+    assert (end, els, length) == (15, None, 15)
+    assert arms == ((1, False, 0, 5, 6, 6),
+                    (2, False, 8, 13, 15, None))
+    with_else = [
+        ins(0, "3d0100", "cmp", "ax, 1"),
+        ins(3, "7503", "jne", "0x8", 8),
+        ins(5, "90", "nop", ""),
+        ins(6, "eb09", "jmp", "0x11", 17),
+        ins(8, "3d0200", "cmp", "ax, 2"),
+        ins(11, "7502", "jne", "0xf", 15),
+        ins(13, "eb02", "jmp", "0x11", 17),
+        ins(15, "90", "nop", ""),
+        ins(16, "90", "nop", ""),
+        ins(17, "c3", "ret", ""),
+    ]
+    got = case_chain(with_else, 0)
+    assert got is not None
+    arms, end, els, _ = got
+    assert (end, els) == (17, 15)
+    assert arms[-1] == (2, False, 8, 13, 13, 13)
+    dup = [ins(0, "3d0100", "cmp", "ax, 1"),
+           ins(3, "7503", "jne", "0x8", 8),
+           ins(5, "90", "nop", ""),
+           ins(6, "eb07", "jmp", "0xf", 15),
+           ins(8, "3d0100", "cmp", "ax, 1"),
+           ins(11, "7502", "jne", "0xf", 15),
+           ins(13, "90", "nop", ""),
+           ins(14, "90", "nop", ""),
+           ins(15, "c3", "ret", "")]
+    assert case_chain(dup, 0) is None
+    no_exit = [ins(0, "3d0100", "cmp", "ax, 1"),
+               ins(3, "7503", "jne", "0x8", 8),
+               ins(5, "90", "nop", ""),
+               ins(6, "9090", "nop", ""),
+               ins(8, "3d0200", "cmp", "ax, 2"),
+               ins(11, "7502", "jne", "0xf", 15),
+               ins(13, "90", "nop", ""),
+               ins(14, "90", "nop", ""),
+               ins(15, "c3", "ret", "")]
+    assert case_chain(no_exit, 0) is None
 
 
 def test_real_trunc_write_group():
@@ -3054,8 +3205,9 @@ def test_sized_reset_renders_frame_file():
     """A sized `Reset(f, 1)` site with a frame file commits.
 
     Frame `file` plus push-immediate size renders
-    `Reset(L128, 1);` and records `{$I-}` (the unchecked
-    core regenerates only with I/O checking off).
+    `Reset(L128, 1);` wrapped in `{$I-}`/`{$I+}` (the unchecked
+    core regenerates only with I/O checking off; units mix $I
+    regions mid-procedure, so the directives wrap the statement).
     """
     from tpdecomp.disasm import Insn
     from tpdecomp.helpers import HelperShape
@@ -3075,6 +3227,36 @@ def test_sized_reset_renders_frame_file():
         frame_locals={128: ("L128", "file")})
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
+    assert shapes.flats[0x300][1] == ["  {$I-}", "  Reset(L128, 1);",
+                                      "  {$I+}"]
+    assert ctx.i_minus == [True]
+
+
+def test_sized_reset_renders_bare_under_pure_header():
+    """A sized `Reset(f, 1)` site renders bare when pure.
+
+    With `io_bare` (the unit carries no io_check call, so the
+    header `{$I-}` covers the whole unit) the statement renders
+    bare while still recording its evidence.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.helpers import HelperShape
+    from tpdecomp.unit_reconstruct import _SpanCtx, _span_shapes
+    helpers = {0xA15: HelperShape("file_open_reset_untyped", 6,
+                                  True, "")}
+    body = [Insn(0x300, bytes.fromhex("8dbe80ff"), "lea",
+                 "di, [bp - 0x80]"),
+            Insn(0x304, bytes.fromhex("16"), "push", "ss"),
+            Insn(0x305, bytes.fromhex("57"), "push", "di"),
+            Insn(0x306, bytes.fromhex("6a01"), "push", "push 1"),
+            Insn(0x308, bytes.fromhex("9a150a341a"), "lcall", "x",
+                 reloc=True, far_call=(0x1A34, 0xA15))]
+    ctx = _SpanCtx(
+        helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
+        -1, 0x300, 0x310, {}, {},
+        frame_locals={128: ("L128", "file")}, io_bare=True)
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
     assert shapes.flats[0x300][1] == ["  Reset(L128, 1);"]
     assert ctx.i_minus == [True]
 
@@ -3083,9 +3265,8 @@ def test_untyped_close_renders_frame_file():
     """A `Close(f)` site with a frame file commits.
 
     Frame `file` plus the untyped close core renders
-    `Close(L128);` and records `{$I-}`; the checked Text
-    spelling records nothing (ambient `{$I+}` regenerates
-    it).
+    `Close(L128);` wrapped in `{$I-}`/`{$I+}`; the checked Text
+    spelling stays bare (ambient `{$I+}` regenerates it).
     """
     from tpdecomp.disasm import Insn
     from tpdecomp.helpers import HelperShape
@@ -3104,7 +3285,8 @@ def test_untyped_close_renders_frame_file():
         frame_locals={128: ("L128", "file")})
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
-    assert shapes.flats[0x300][1] == ["  Close(L128);"]
+    assert shapes.flats[0x300][1] == ["  {$I-}", "  Close(L128);",
+                                      "  {$I+}"]
     assert ctx.i_minus == [True]
     checked_helpers = {
         0x3BE: HelperShape("file_close", 4, True, ""),
@@ -3129,8 +3311,8 @@ def test_untyped_assign_renders_frame_file():
 
     Frame `file` plus hoisted short-string name renders
     `Assign(L128, 'x.dat');` through the untyped core and
-    records `{$I-}` (checked and unchecked entries
-    differ); a text-assign twin records nothing.
+    stays bare like its text twin (Assign carries no check
+    in any spelling, so it records nothing).
     """
     from tpdecomp.disasm import Insn
     from tpdecomp.helpers import HelperShape
@@ -3153,7 +3335,7 @@ def test_untyped_assign_renders_frame_file():
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
     assert shapes.flats[0x300][1] == ["  Assign(L128, 'x.dat');"]
-    assert ctx.i_minus == [True]
+    assert ctx.i_minus == []
     twin = body[:-1] + [
         Insn(0x30B, bytes.fromhex("9ae602ae1b"), "lcall", "x",
              reloc=True, far_call=(0x1BAE, 0x2E6))]
@@ -3222,7 +3404,7 @@ def test_seek_const_renders_frame_file():
     """A const `Seek(f, 3)` site with a frame file commits.
 
     Frame `file` plus a constant long renders
-    `Seek(L128, 3);` and records `{$I-}`; text files
+    `Seek(L128, 3);` wrapped in `{$I-}`/`{$I+}`; text files
     decline (Seek rejects Text at compile time).
     """
     from tpdecomp.disasm import Insn
@@ -3243,7 +3425,8 @@ def test_seek_const_renders_frame_file():
         frame_locals={128: ("L128", "file")})
     shapes = _span_shapes(body, ctx)
     assert shapes is not None
-    assert shapes.flats[0x300][1] == ["  Seek(L128, 3);"]
+    assert shapes.flats[0x300][1] == ["  {$I-}", "  Seek(L128, 3);",
+                                      "  {$I+}"]
     assert ctx.i_minus == [True]
     text_ctx = _SpanCtx(
         helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
@@ -3404,7 +3587,7 @@ def test_blockrw_renders_frame_buf():
 
     Frame and global buffers, les dereferences, and the
     4-form result render through their declarations and
-    record `{$I-}` (the unchecked cores regenerate only
+    wrap in `{$I-}`/`{$I+}` (the unchecked cores regenerate only
     with I/O checking off).
     """
     from tpdecomp.disasm import Insn
@@ -3439,8 +3622,9 @@ def test_blockrw_renders_frame_buf():
                       904: ("L904", "buf")})
     shapes = _span_shapes(arm + buf + tail(read), ctx)
     assert shapes is not None
-    assert shapes.flats[0x300][1] == \
-        ["  BlockRead(L128, L904, 768);"]
+    assert shapes.flats[0x300][1] == ["  {$I-}",
+                                      "  BlockRead(L128, L904, 768);",
+                                      "  {$I+}"]
     assert ctx.i_minus == [True]
     glob = [Insn(0x306, bytes.fromhex("bfda04"), "mov",
                  "di, 0x4da"),
@@ -3455,7 +3639,7 @@ def test_blockrw_renders_frame_buf():
     shapes = _span_shapes(arm + glob + tail(write), getx)
     assert shapes is not None
     assert shapes.flats[0x300][1] == \
-        ["  BlockWrite(L128, B04DA, 768);"]
+        ["  {$I-}", "  BlockWrite(L128, B04DA, 768);", "  {$I+}"]
     fles = [Insn(0x306, bytes.fromhex("c4be7cff"), "les",
                  "di, [bp - 0x84]"),
             Insn(0x30A, bytes.fromhex("06"), "push", "es"),
@@ -3476,7 +3660,7 @@ def test_blockrw_renders_frame_buf():
     shapes = _span_shapes(arm + fles + fourth, resx)
     assert shapes is not None
     assert shapes.flats[0x300][1] == \
-        ["  BlockRead(L128, L132^, 100, L2);"]
+        ["  {$I-}", "  BlockRead(L128, L132^, 100, L2);", "  {$I+}"]
     gles = [Insn(0x306, bytes.fromhex("c43e0ac6"), "les",
                  "di, [0xc60a]"),
             Insn(0x30A, bytes.fromhex("06"), "push", "es"),
@@ -3488,7 +3672,7 @@ def test_blockrw_renders_frame_buf():
     shapes = _span_shapes(arm + gles + tail(read), absx)
     assert shapes is not None
     assert shapes.flats[0x300][1] == \
-        ["  BlockRead(L128, GC60A^, 768);"]
+        ["  {$I-}", "  BlockRead(L128, GC60A^, 768);", "  {$I+}"]
 
 
 def test_blockrw_renders_abs_buf():
@@ -3526,8 +3710,9 @@ def test_blockrw_renders_abs_buf():
         frame_locals={128: ("L128", "file")})
     shapes = _span_shapes(arm + buf + tail, ctx)
     assert shapes is not None
-    assert shapes.flats[0x300][1] == \
-        ["  BlockRead(L128, Ptr($A000, 0)^, 64000);"]
+    assert shapes.flats[0x300][1] == ["  {$I-}",
+                                      "  BlockRead(L128, Ptr($A000, 0)^, 64000);",
+                                      "  {$I+}"]
     assert ctx.i_minus == [True]
     mem = [Insn(0x306, bytes.fromhex("b800a0"), "mov",
                 "mov ax, 0xa000"),
@@ -3544,7 +3729,7 @@ def test_blockrw_renders_abs_buf():
     shapes = _span_shapes(arm + mem + tail, mem_ctx)
     assert shapes is not None
     assert shapes.flats[0x300][1] == \
-        ["  BlockRead(L128, Mem[$A000:0], 64000);"]
+        ["  {$I-}", "  BlockRead(L128, Mem[$A000:0], 64000);", "  {$I+}"]
     text_ctx = _SpanCtx(
         helpers, {}, "", {}, (), (), (0x300,), {}, {}, {}, None,
         -1, 0x300, 0x320, {}, {},
@@ -3646,8 +3831,7 @@ def test_move_fillchar_render_buffers():
 
     les dereferences, absolute pointers, and global
     arrays render through their declarations with
-    decimal counts and values; memory intrinsics record
-    no `{$I-}`.
+    decimal counts and values; memory intrinsics stay bare.
     """
     from tpdecomp.disasm import Insn
     from tpdecomp.helpers import HelperShape
@@ -5760,6 +5944,48 @@ def test_str_pair_cmp_shapes():
     other = {0xB5B: HelperShape("str_copy", 0, False, "")}
     insns = disassemble(pair, 0, set())
     assert str_pair_cmp(insns, 0, other) is None
+
+
+def test_str_idx_char_cmp_shapes():
+    """Di-indexed char compares parse both producers and polarities.
+
+    Probe copyexpr_probe.py pins the lowering: a
+    zero-extended byte load (C2) or a Copy length (C1/C3:
+    the `copyfn` definer plus `pop di ; pop es ;
+    mov al, es:[di] ; xor ah, ah`) feeds `mov di, ax`
+    (8b f8), then `cmp [bp+di-N]/[di+ABS], imm8` plus
+    jne/je-over-jmp. `jne` spells `=` and `je` spells
+    `<>` (the str_pair reading); A must be the jmp's
+    fallthrough, and any other Copy helper declines.
+    """
+    from tpdecomp.disasm import disassemble, str_idx_char_cmp
+    from tpdecomp.helpers import HelperShape
+    var = bytes.fromhex("a0500130e48bf880bd50003b7502eb08")
+    insns = disassemble(var, 0, set())
+    assert str_idx_char_cmp(insns, 0, {}) == (
+        None, "var", ("global", 0x150), "global", 0x50,
+        0x3B, 24, "=", len(var))
+    negated = bytes.fromhex(
+        "a0500130e48bf880bd50003b7402eb08")
+    insns = disassemble(negated, 0, set())
+    assert str_idx_char_cmp(insns, 0, {})[-2] == "<>"
+    helpers = {0x4D7: HelperShape("str_copy_fn", 8, False, "")}
+    copylen = bytes.fromhex(
+        "8dbefefe1657bf50001e57b8010050a0500230e450"
+        "9ad7040c005f07268a0530e48bf880bd50013b7502eb08")
+    insns = disassemble(copylen, 0, set())
+    assert str_idx_char_cmp(insns, 0, helpers) == (
+        0x102, "copylen",
+        (("mov", 0x50, 5), ("imm", 1, 4, 2),
+         ("adj", ("global", 0x250, 0, "byte"), 6, 3)),
+        "global", 0x150, 0x3B, 52, "=", len(copylen))
+    skewed = bytes.fromhex(
+        "a0500130e48bf880bd50003b7505eb08")
+    insns = disassemble(skewed, 0, set())
+    assert str_idx_char_cmp(insns, 0, {}) is None
+    other = {0x4D7: HelperShape("str_copy", 4, False, "")}
+    insns = disassemble(copylen, 0, set())
+    assert str_idx_char_cmp(insns, 0, other) is None
 
 
 def test_random_call_arg_shapes():
@@ -9449,6 +9675,83 @@ def test_byte_evidence_carves_one_byte_cells():
     assert refine_global_items(
         [("filler", 0x100, 4)], {0x100: "word", 0x101: "byte"}) == [
             ("word", 0x100, 2), ("filler", 0x102, 2)]
+
+
+def test_var_word_slot_unsigned_taint():
+    """A xor-fed es-load taints its les-linked var slot only.
+
+    Slot-vote adoption (see _select_kind_votes) flips a
+    default-Word `var` slot to Integer only when the body
+    never reads it unsigned (probe slotread_probe.py W1: a
+    Word read is les+mov+xor dx,dx, an Integer one
+    les+mov+cwd). The load links to its nearest
+    same-register les; clobbers, calls and returns stop
+    the walk (probe W2/I2: each les sits adjacent to its
+    access), and cwd reads never taint.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _var_word_slot_unsigned
+
+    def body(*texts):
+        return [Insn(n, b"\x90", text.split(" ", 1)[0],
+                     text.split(" ", 1)[1]
+                     if " " in text else "")
+                for n, text in enumerate(texts)]
+
+    xor_read = body("les di, ptr [bp + 6]",
+                    "mov ax, word ptr es:[di]",
+                    "xor dx, dx")
+    assert _var_word_slot_unsigned(xor_read, 6)
+    assert not _var_word_slot_unsigned(xor_read, 8)
+    cwd_read = body("les di, ptr [bp + 6]",
+                    "mov ax, word ptr es:[di]",
+                    "cwd")
+    assert not _var_word_slot_unsigned(cwd_read, 6)
+    stores = body("les di, ptr [bp + 6]",
+                  "xor ax, ax",
+                  "mov word ptr es:[di], ax")
+    assert not _var_word_slot_unsigned(stores, 6)
+    # A nearer same-register les supersedes: the load
+    # belongs to slot 10, not slot 6.
+    superseded = body("les di, ptr [bp + 6]",
+                      "les di, ptr [bp + 10]",
+                      "mov ax, word ptr es:[di]",
+                      "xor dx, dx")
+    assert not _var_word_slot_unsigned(superseded, 6)
+    assert _var_word_slot_unsigned(superseded, 10)
+    # A call between the les and the load breaks the link.
+    split = body("les di, ptr [bp + 6]",
+                 "lcall 0x1bae, 0x530",
+                 "mov ax, word ptr es:[di]",
+                 "xor dx, dx")
+    assert not _var_word_slot_unsigned(split, 6)
+
+
+def test_select_kind_votes_split_var_and_slot():
+    """Var-votes resolve defaults; slot-votes flip measured Integer.
+
+    A call site passing a global to a mismatching `var`
+    slot proves one side (probe varsign_probe.py S1..S4):
+    a default-only actual flips to the slot's kind, while
+    a measured-Integer actual flips a default-Word slot
+    instead (mutual exclusion through the evidence). Main
+    pseudo-paragraph slots and conflicts stay out.
+    """
+    from tpdecomp.project import _select_kind_votes
+    items = [("shortint", 0x100, 1), ("integer", 0x200, 2),
+             ("integer", 0x202, 2)]
+    votes = [("var", 0x100, "byte"),
+             ("slot", 0xD57, 0x55CA, 6, "Integer", 0x200),
+             ("slot", -1, 0xA803, 6, "Integer", 0x202)]
+    var, slot = _select_kind_votes(
+        votes, items, {}, {0x200}, set(), {})
+    assert var == {0x100: "byte"}
+    assert slot == {(0xD57, 0x55CA, 6): "Integer"}
+    # Signed evidence on the byte cell drops its var-vote,
+    # and a default-only Integer actual drops the slot's.
+    var, slot = _select_kind_votes(
+        votes, items, {0x100: (1, 0, 0)}, set(), set(), {})
+    assert var == {} and slot == {}
 
 
 def test_param_copy_prologue_drops_for_tpc():

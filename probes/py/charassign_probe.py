@@ -14,6 +14,8 @@ Cases (S: value string param, G: string global, B: Byte global):
   CS4  `L := Chr(B);` into `L: string[8]` (Byte source;
   a bare Byte does not convert to Char, probe error).
   CS5  `G8 := S[1];` into a global `string[8]`
+  CS8  `L := S[J];` with a Byte frame-local index (game
+  OTCHLAN 0D57:4799 writes `S[J]` through `mov al, [bp-J]`)
 For each build prints the assignment lowering.
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/charassign_probe.py
 """
@@ -31,6 +33,7 @@ CASES = {
     "CS5": "  G8 := S[1];",
     "CS6": "  L := S[I];",
     "CS7": "  L := G[I];",
+    "CS8": "  J := 3;\n  L := S[J];",
 }
 
 TEMPLATE = """program %s;
@@ -46,8 +49,22 @@ begin
 end.
 """
 
+TEMPLATE8 = """program %s;
+var G: string; G8: string[8];
+    B: Byte;
+procedure P(S: string); far;
+var L: string[8]; J: Byte;
+begin
+%s
+end;
+begin
+  P('abcdefghij');
+end.
+"""
+
 if __name__ == "__main__":
-    srcs = {n: TEMPLATE % (n, body) for n, body in CASES.items()}
+    srcs = {n: (TEMPLATE8 if n == "CS8" else TEMPLATE) % (n, body)
+            for n, body in CASES.items()}
     out = dosbox.compile_all("7.01", srcs)
     good = True
     for name in CASES:

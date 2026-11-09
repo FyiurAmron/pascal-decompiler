@@ -14,7 +14,8 @@ from .disasm import Insn, JCC_SKIP, disassemble
 from .extract_signatures_from_tpus import signature_text, signatures_for, signatures_for_segment
 from .mz import parse_mz
 from .omf import make_binary_object
-from .reconstruct import (_collect_ds_refs, _integer_refs, _pascal_ident,
+from .reconstruct import (_byte_kind_weights, _collect_ds_refs,
+                          _integer_refs, _pascal_ident,
                           _undeclared_data, _unsigned_word_refs, _var_items,
                           _var_items_unit_anchored, _verified_code, analyse,
                           drop_padding_from_sources, reconstruct,
@@ -1063,10 +1064,16 @@ def _fix_link_order(unit_sources: Dict[str, str], main_source: str,
                 ) -> Dict[str, Dict[str, str]]:
         # Per scope (each unit and the program), which unit a name
         # declared in some interface resolves to: the last one in
-        # the uses list that declares it.
+        # the uses list that declares it. Record blocks are
+        # stripped first: field names (`F0000`) are
+        # record-scoped and never compete flatly (carved tables
+        # in several units share them), while gap fillers
+        # (`F58BE`) live in var sections and still count.
         declared: Dict[str, Set[str]] = {}
         for name, stem in files.items():
             head = _unit_uses(unit_sources[stem])[2]
+            head = re.sub(r"\brecord\b.*?\bend;", "", head,
+                          flags=re.S | re.I)
             declared[name] = {(a or b).lower()
                               for a, b in _DECL_NAME.findall(head)}
         scopes = {"": list(order)}
@@ -1613,6 +1620,122 @@ def _run_unit_jobs(jobs) -> Dict[int, Optional[UnitSource]]:
         return dict(_linked_unit_job(job) for job in jobs)
 
 
+
+def _merged_byte_weights(main_code: Sequence[Insn],
+                         unit_code: Sequence[Insn]
+                         ) -> Dict[int, Tuple[int, int, int]]:
+    """Per-cell (signed, unsigned, widened) weights, main+units.
+
+    The same merge _var_items uses for its short-cell
+    decision: a unit-side compare counts toward the cell's
+    kind exactly like a main-side one.
+    """
+    weights = dict(_byte_kind_weights(main_code))
+    for off, (signed_w, unsigned_w,
+              widened) in _byte_kind_weights(unit_code).items():
+        cur = weights.get(off, (0, 0, 0))
+        weights[off] = (cur[0] + signed_w, cur[1] + unsigned_w,
+                        cur[2] + widened)
+    return weights
+
+
+def _select_kind_votes(votes: Sequence[Tuple],
+                       items: Sequence[Tuple[str, int, int]],
+                       byte_weights: Dict[int, Tuple[int, int, int]],
+                       signed_words: Set[int],
+                       unsigned_words: Set[int],
+                       merged: Dict[int, str]
+                       ) -> Tuple[Dict[int, str],
+                                  Dict[Tuple[int, int, int], str]]:
+    """Firing kind votes: (var offset -> kind, slot key -> kind).
+
+    A vote (see _SpanCtx.vsink) names a global a call site
+    passes to a `var` slot of another scalar kind; TPC
+    enforces exact type identity there (probe
+    varsign_probe.py S1..S4), so the call site proves one
+    side's kind. A var-vote fires when it names a carved
+    scalar cell of its own width whose kind differs and no
+    positive evidence contradicts it: conflicts (two call
+    sites demanding different kinds - an impossible source,
+    so at least one slot mis-recovered), width crossings,
+    structural cells, already-agreeing cells, and cells
+    with a signedness measurement against the vote stay
+    out, their rows staying BASM. The evidence bar is the
+    point: sign flips are byte-neutral only where casts
+    compensate (compares render ShortInt()/Integer()), but
+    widening spellings do not (a `cwd` Write row declines
+    a Word cell outright), so var-votes resolve
+    default-only ambiguity and never override a
+    measurement. A slot-vote fires instead when the actual
+    is measured Integer (a default-Word slot against one
+    is the mis-recovered side): the two directions exclude
+    each other through the actual's evidence, so a var and
+    its slot never flip against each other. Main-proc
+    pseudo-paragraph slots stay out (their recovery has no
+    adoption point); a mixed-evidence slot (measured and
+    default actuals together) flips the slot and may
+    strand the default actual's row, which stays BASM.
+    """
+    by_off: Dict[int, Set[str]] = {}
+    by_slot: Dict[Tuple[int, int, int], Set[Tuple[str, int]]] = {}
+    for vote in votes:
+        if vote[0] == "var":
+            _, off, kind = vote
+            by_off.setdefault(off, set()).add(kind)
+        elif vote[0] == "slot":
+            _, seg, tgt, soff, kind, var_off = vote
+            by_slot.setdefault((seg, tgt, soff),
+                               set()).add((kind, var_off))
+    layout = {off: (kind, size) for kind, off, size in items}
+    firing: Dict[int, str] = {}
+    for off, kinds in by_off.items():
+        if len(kinds) != 1:
+            continue
+        (kind,) = kinds
+        if kind not in ("byte", "shortint", "word", "integer"):
+            continue
+        cell = layout.get(off)
+        if cell is None:
+            continue
+        have, size = cell
+        if have not in ("byte", "shortint", "word", "integer"):
+            continue
+        if size != (1 if kind in ("byte", "shortint") else 2):
+            continue
+        if have == kind:
+            continue
+        if kind in ("byte", "shortint"):
+            signed_w, unsigned_w, widened = byte_weights.get(
+                off, (0, 0, 0))
+            if kind == "byte" and signed_w + widened > 0:
+                continue
+            if kind == "shortint" and unsigned_w > 0:
+                continue
+        elif kind == "word" and (off in signed_words
+                                 or merged.get(off) == "integer"):
+            continue
+        elif kind == "integer" and off in unsigned_words:
+            continue
+        firing[off] = kind
+    slot_firing: Dict[Tuple[int, int, int], str] = {}
+    for key, wants in by_slot.items():
+        kinds = {kind for kind, _ in wants}
+        if len(kinds) != 1:
+            continue
+        (kind,) = kinds
+        if kind != "Integer" or key[0] < 0:
+            continue
+        measured = [
+            var_off for _, var_off in wants
+            if layout.get(var_off) == ("integer", 2)
+            and (var_off in signed_words
+                 or merged.get(var_off) == "integer")]
+        if not measured:
+            continue
+        slot_firing[key] = kind
+    return firing, slot_firing
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
@@ -1625,6 +1748,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                            str, int, int, Optional[str]]]] = None,
                        _carry_parked_reason: Optional[Dict[int, str]] = None,
                        rtl_unsafe: FrozenSet[int] = frozenset(),
+                       _carry_votes: Optional[Dict[int, str]] = None,
+                       _carry_slot_votes: Optional[
+                           Dict[Tuple[int, int, int], str]] = None,
                        ) -> Dict[str, Union[str, bytes]]:
     """Return a compilable multi-file TP 7.0 project with linked code segments.
 
@@ -2200,6 +2326,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     var_carve: Optional[VarCarve] = None
     carve_ranges: Dict[int, Tuple[int, int]] = {}
     refined_items: Optional[List[Tuple[str, int, int]]] = None
+    slot_flip: Dict[Tuple[int, int, int], str] = {}
     decoded_units: Dict[int, UnitSource] = {}
     partial_sources: Dict[int, Tuple[str, int, int, Optional[str]]] = \
         dict(_carry_partial or {})
@@ -2241,6 +2368,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     low_unit_name = "TPDLOW"
     low_tables_by_para: Dict[int, Dict[int, Tuple[int, int]]] = {}
     low_unit_source: Optional[str] = None
+
     if global_items:
         carve_probe = not _no_carve
         candidates = []
@@ -2311,6 +2439,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         if var_carve is not None:
             carve_ranges = {paragraph: (lo, hi)
                             for lo, hi, paragraph in var_carve.segments}
+
 
         def _fields_range(paragraph: int) -> Optional[Tuple[int, int]]:
             return carve_ranges.get(paragraph)
@@ -2459,6 +2588,37 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         refined_items = refine_global_items(global_items, merged,
                                             word_cells) \
             or list(global_items)
+        if _carry_votes or _carry_slot_votes:
+            # Second pass: firing var-parameter kind votes
+            # flip their scalar cells' signs, and firing
+            # slot-votes ride to the unit emissions (see
+            # _select_kind_votes). The carry is already
+            # selected (the carve is deterministic, so its
+            # evidence reads identically here); adoption
+            # re-gates slots through the taint scan. Widths
+            # never move, so every layout, extent and
+            # offset below reads exactly as in the first
+            # pass.
+            firing = {off: kind for off, kind in
+                      (_carry_votes or {}).items()
+                      if kind in ("byte", "shortint", "word",
+                                  "integer")}
+            if firing:
+                refined_items = [
+                    (firing.get(off, kind), off, size)
+                    for kind, off, size in refined_items]
+                note("  var model: kind votes flip "
+                     + ", ".join(f"{off:04X}->{kind}"
+                                 for off, kind in sorted(firing.items())))
+            slot_flip = {key: kind for key, kind in
+                         (_carry_slot_votes or {}).items()
+                         if kind == "Integer"}
+            if slot_flip:
+                note("  var model: slot votes flip "
+                     + ", ".join(f"{seg:04X}:{tgt:04X}+{soff}"
+                                 f"->{kind}"
+                                 for (seg, tgt, soff), kind
+                                 in sorted(slot_flip.items())))
 
         # Linked low tables (below the first named global) become
         # one shared typed constant instead of per-unit absolute
@@ -2565,7 +2725,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 dep_paras=frozenset(dependencies.get(paragraph, ())),
                 low_unit=low_unit_name
                 if low_tables_by_para.get(paragraph) else None,
-                extra_entries=source_extras(paragraph) or None)
+                extra_entries=source_extras(paragraph) or None,
+                slot_votes=slot_flip)
             if partial is not None:
                 partial_sources[paragraph] = (
                     partial.source, entry[0], entry[1],
@@ -2735,7 +2896,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         extra_entries=source_extras(paragraph) or None,
                         rtl_safe=paragraph not in rtl_unsafe,
                         absolute_cells=sys_cells or None,
-                        absolute_lines=sys_lines)))
+                        absolute_lines=sys_lines,
+                        slot_votes=slot_flip)))
             emissions = _run_unit_jobs(jobs)
         for paragraph in ordered:
             # Members of a merged group stay OMF-backed too:
@@ -2761,12 +2923,13 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         rtl_safe=paragraph not in rtl_unsafe,
                         cross_ifaces=recovered_ifaces,
                         fields_range=_fields_range(paragraph),
-                        dep_paras=frozenset(dependencies.get(paragraph, ()))))
+                        dep_paras=frozenset(dependencies.get(paragraph, ())),
+                        slot_votes=slot_flip))
                     _record_census(census, code_units[paragraph][0],
                                    data, paragraph, guest_hits)
                     collect_partial(paragraph, [])
                 else:
-                    _harvest_ifaces(paragraph, reconstruct_linked_unit(
+                    _merged_emission = reconstruct_linked_unit(
                         data, paragraph, code_units[paragraph][0], [],
                         code_units, unit_entries, refined_items,
                         sigs=seg_sigs, skip_vars=unit_skip_vars,
@@ -2781,7 +2944,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         partial=True, cross_ifaces=recovered_ifaces,
                         rtl_safe=paragraph not in rtl_unsafe,
                         fields_range=_fields_range(paragraph),
-                        dep_paras=frozenset(dependencies.get(paragraph, ()))))
+                        dep_paras=frozenset(dependencies.get(paragraph, ())),
+                        slot_votes=slot_flip)
+                    _harvest_ifaces(paragraph, _merged_emission)
                 continue
             hits: Optional[list] = None
             if decode_parallel:
@@ -2818,7 +2983,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     extra_entries=source_extras(paragraph) or None,
                     rtl_safe=paragraph not in rtl_unsafe,
                     absolute_cells=sys_cells or None,
-                    absolute_lines=sys_lines)
+                    absolute_lines=sys_lines,
+                    slot_votes=slot_flip)
             if census is not None:
                 _record_census(census, code_units[paragraph][0],
                                data, paragraph, hits or [])
@@ -3339,6 +3505,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
         and key not in hot_cross
         else entry
         for key, entry in recovered_ifaces.items()}
+    main_votes: List[Tuple] = []
     main_source = reconstruct(data, name, code_units=code_units,
                               far_names=far_names, progress=progress,
                               unit_entries=unit_entries,
@@ -3358,7 +3525,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                               if low_unit_source is not None else None,
                               low_unit=low_unit_name,
                               drop_padding=False,
-                              rtl_safe=-1 not in rtl_unsafe)
+                              rtl_safe=-1 not in rtl_unsafe,
+                              vote_sink=main_votes)
     if low_unit_source is not None:
         unit_sources[low_unit_name + ".PAS"] = low_unit_source
     unit_sources = {stem: _fold_long_headers(source)
@@ -3412,7 +3580,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 absolute_cells=sys_cells or None,
                 absolute_lines=sys_lines,
                 rtl_safe=para not in rtl_unsafe,
-                pad_base=True)
+                pad_base=True, slot_votes=slot_flip)
             if padded is not None:
                 new_text = _fold_long_headers(padded.source)
                 stripped = [ln for ln in new_text.splitlines()
@@ -3423,6 +3591,38 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     if progress is not None:
                         progress("  var: ds:0050h pad in "
                                  + code_units[para][0])
+    if _carry_votes is None and _carry_slot_votes is None \
+            and refined_items:
+        # First pass: decoded units' and the main's kind
+        # votes re-carve firing cells and slots and render
+        # once more (see _select_kind_votes). Audit-only
+        # partials never vote (their rows land no
+        # statements). One retry only: the second pass
+        # applies its carry and accepts the rest as BASM.
+        cast_votes: List[Tuple] = list(main_votes)
+        for emission in decoded_units.values():
+            cast_votes.extend(emission.votes)
+        firing, slot_firing = _select_kind_votes(
+            cast_votes, refined_items,
+            _merged_byte_weights(main_code, unit_code),
+            signed_words, unsigned_words, merged)
+        if firing or slot_firing:
+            note("  var model: re-carving on "
+                 + ", ".join(f"{off:04X}->{kind}"
+                             for off, kind in sorted(firing.items()))
+                 + "".join(f" {seg:04X}:{tgt:04X}+{soff}"
+                           f"->{kind}"
+                           for (seg, tgt, soff), kind
+                           in sorted(slot_firing.items())))
+            return reconstruct_bundle(
+                data, name, far_names=far_names,
+                progress=progress, patch_dirs=patch_dirs,
+                tpu_dir=tpu_dir, census=census,
+                _no_carve=_no_carve,
+                _carry_partial=_carry_partial,
+                _carry_parked_reason=_carry_parked_reason,
+                rtl_unsafe=rtl_unsafe, _carry_votes=firing,
+                _carry_slot_votes=slot_firing)
     aliases, main_source = _alias_unit_base_publics(
         unit_sources, main_source, decoded_units, unit_entries,
         code_units, segment_relocations, allow_rewrite=True)

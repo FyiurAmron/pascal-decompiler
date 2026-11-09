@@ -6,7 +6,10 @@ integer source with int_to_real, loads the Real constant into
 cx:si:di, calls real_div or real_mul, truncates to LongInt and pushes
 the dx:ax pair into text_write_long. Hypothesis: this is the plain
 `Trunc(<integer> / <real literal>)` expression TPC lowers for the
-same group slots as a carved LongInt.
+same group slots as a carved LongInt. A complex divisor evaluates
+first and pushes (dx:bx:ax), the dividend follows into the
+accumulator, and the divisor returns through pops into cx:si:di -
+the same pushed-operand shape as outside writes.
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/realwrite_probe.py
 """
@@ -24,12 +27,13 @@ from tpdecomp.mz import main_segment, parse_mz
 from tpdecomp.unit_reconstruct import _real_literal
 
 SRC = """program RW;
-var G: LongInt; I: Integer; W: Word;
+var G: LongInt; I: Integer; W: Word; J: Integer;
 begin
   WriteLn('a', Trunc(G / 180.0), 'b', I, 'c');
   WriteLn('a', Trunc(I * 0.1));
   WriteLn('a', Trunc(I / 2.0));
   WriteLn('a', Trunc(I / 1.5), 'b', W);
+  WriteLn('a', Trunc(I / (J * 0.5)));
 end.
 """
 
@@ -88,7 +92,7 @@ def _run(version):
     for n, ins in enumerate(insns):
         if _name(helpers, ins) != "int_to_real":
             continue
-        window = insns[n:n + 13]
+        window = insns[n:n + 22]
         ops = [_name(helpers, x) for x in window]
         if "real_trunc" not in ops or "text_write_long" not in ops:
             continue
@@ -100,16 +104,36 @@ def _run(version):
         found.append((op, _const(helpers, window),
                       [p.hex() for p in pushes]))
     print(version, "real write groups", found)
+    # The pushed fifth group counts twice (one window per
+    # conversion); its dividend window decodes no constant.
     if sorted(op for op, _, _ in found) != ["real_div", "real_div",
+                                             "real_div", "real_div",
                                              "real_div", "real_mul"]:
         return False
-    if sorted(c for _, c, _ in found if c) != ["0.1", "1.5", "180.0",
-                                               "2.0"]:
+    if sorted(c for _, c, _ in found if c) != ["0.1", "0.5", "1.5",
+                                               "180.0", "2.0"]:
         return False
     # real_trunc pushes dx, then ax; the width triple follows.
     for _, _, pushes in found:
         if pushes[:3] != ["52", "50", "31c0"] or pushes[3] != "50":
             return False
+    # The pushed divisor spills dx:bx:ax and returns through
+    # pops into cx:si:di ahead of the divide.
+    raws = [ins.raw for ins in insns]
+    push_at = next((k for k in range(len(raws) - 2)
+                    if raws[k:k + 3] == [b"\x52", b"\x53",
+                                        b"\x50"]), None)
+    if push_at is None:
+        return False
+    pops = [ins.raw for ins in insns[push_at + 3:push_at + 12]]
+    if [b"\x59", b"\x5e", b"\x5f"] not in [
+            pops[k:k + 3] for k in range(len(pops) - 2)]:
+        return False
+    tail = [_name(helpers, ins)
+            for ins in insns[push_at:push_at + 22]]
+    if "real_div" not in tail or "real_trunc" not in tail \
+            or "text_write_long" not in tail:
+        return False
     return True
 
 

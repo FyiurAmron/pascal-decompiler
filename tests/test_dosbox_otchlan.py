@@ -58,9 +58,10 @@ def test_otchlan_bundle_links_split_units():
     # (nine plain assigns plus the long-sub, whose pair
     # joins on load evidence), and fused LongInt inits.
     assert "function P66A7(A0: Word): Word;" in sources["TPD0D57"]
-    # (ten since A803 converts whole through the unit renderer)
+    # (eleven since the pushleaf row converts the stashed
+    # `Trunc + P66A7(Trunc)` combine whole)
     assert sum(1 for line in sources["OTCHLAN"].splitlines()
-               if "P66A7(" in line and ":=" in line) == 10
+               if "P66A7(" in line and ":=" in line) == 11
     assert "G5888 := TPD0D57.P66A7(2) + 16;" in sources["OTCHLAN"]
     assert "G58A8 := G58A8 - P66A7(100);" in sources["OTCHLAN"]
     assert sources["OTCHLAN"].count("G58A8 := 1000;") == 2
@@ -187,7 +188,12 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
     # (16E2h + 104 = 174Ah: element 2), so no scalar
     # shadows it.
     assert "G174A: string[100]; { ds:174Ah }" not in src
-    assert "G5870: Word; { ds:5870h }" in src
+    # 5870h is read only through `G := G -/+ 1` and a table
+    # index (both kind-free, no unsigned marker), so the
+    # computed-store evidence carves the generic Integer and
+    # outranks the absolute-counter Word default.
+    assert "G5870: Integer; { ds:5870h }" in src
+    assert "G586E: Word; { ds:586Eh }" in src
     assert ("G00C4: array[0..1] of Integer absolute "
             "System.RandSeed;") in src
     src = bundle["TPD17C6.PAS"]

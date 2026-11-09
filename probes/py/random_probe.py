@@ -4,6 +4,10 @@ RND1: `G := Random(15)` - expect `mov ax, imm; push ax; lcall helper;
 mov [G], ax`. The helper body should match BOMBKI System 0BE4h
 (call; mul/mul/add/adc; retf 2) outside call displacements.
 
+RNDB: bare `Random(15);` (game OTCHLAN TPD0D57 nop sites) - expect
+Error 122: TPC rejects a discarded Random result, which drops
+the planned bare-call split for the patched nop sites.
+
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/random_probe.py
 """
 import sys
@@ -36,8 +40,18 @@ end;
 end.
 """
 
+RNDB = """program RNDB;
+var G: Word;
+begin
+  G := 1;
+  Random(15);
+  G := G + 1;
+end.
+"""
+
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"RND1": RND1, "RNDF": RND_FORMS})
+    out = dosbox.compile_all("7.01", {"RND1": RND1, "RNDF": RND_FORMS,
+                                      "RNDB": RNDB})
     if "RND1.EXE" not in out:
         print("FAILED", out.get("RND1.LOG", b"").decode("latin1"))
     else:
@@ -57,3 +71,8 @@ if __name__ == "__main__":
         from tpdecomp.tpu import parse_tpu
         for block in parse_tpu(out["RNDF.TPU"]).blocks:
             print("RNDF block", len(block.code), block.code.hex(" "))
+    log = out.get("RNDB.LOG", b"").decode("latin1")
+    if "RNDB.EXE" in out or "Error 122" not in log:
+        print("RNDB UNEXPECTED:", log[:300])
+    else:
+        print("RNDB-OK: bare Random rejected (Error 122)")

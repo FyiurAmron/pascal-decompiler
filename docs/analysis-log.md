@@ -10157,3 +10157,284 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   `whole`/`tail` splice guards kept a use of the loop's
   `plain` variable past the flag's deletion and needed their
   own cut.
+2026-11-08
+- OTCHLAN float consumers done (raw census 64 -> 38; OTCHLAN
+  10A3/10A7/108F/1095 at 0, TPD0D57/TPD13ED float at 0, the
+  TPD17C6 `cmp ax, 1/2/3` dispatch parked on missing `case`
+  support): the call-fed conversion leaf (probe T465),
+  `attempt_real_trunc_pushop` (T1..T8: stack/register stash,
+  post-Trunc `+ N`, frame/global/far stores),
+  `attempt_real_trunc_pushleaf` (T12..T14: TPC evaluates the
+  right operand first, so the leaf stashes and the source
+  reads `Trunc + L`; shares `_trunccall_at` with callarg),
+  `attempt_real_trunc_selfop` (T15: indexed `T[i] := T[i] +
+  Trunc` with verbatim index recompute), the `realtruncx`
+  write group (probe RW5: scan-delimited, `_real_parses`
+  names it), the `real_random` inner shape (10E6h core
+  identical in the game, 7.0 and 7.01 links), plus three
+  `_real_parses` fixes the complex sites exposed (int-leaf
+  precedence via `_leaf_prec`, twins after the true-order
+  fixpoint, `>= prec` right-side parens). 572 fast green
+  (P66A7 pins 10 -> 11 in test_otchlan.py and
+  test_dosbox_otchlan.py, bare gotos 97 -> 98 via the fused
+  L7884 loop entry), 5 OTCHLAN link/ledger/ratchet and 4
+  BOMBKI gates green.
+- Nop-site Random calls parked as asm (raw 10C9 x4
+  stay): TPD0D57 3432/3445 carry `Random(15)`, a stash, a
+  load, two nops, and a store of the unchanged value; 3506/
+  3521 the same with four nops and a word store. Each hole
+  fits one combine with live operands (`add/sub ax,dx` in
+  2 bytes, `add/sub ax,cx ; adc/sbb dx,bx` in 4),
+  consistent with a patched-out `L := L +/- Random(15)`
+  combine (the operator is unknowable from the holes).
+  Nops appear nowhere else in the OTCHLAN bundle (12
+  total, all here) and in no probe's TPC output in the
+  corpus, and TPC rejects bare `Random(15);` with Error
+  122 (probe RNDB in probes/py/random_probe.py), so the
+  planned bare-call split is dropped and the sites stay
+  byte-perfect BASM.
+- Main-body `Halt;` converted (raw 0116 x1 gone): the
+  pre-entry twin already spliced, but the main-body chunk
+  path had no halt row; `attempt_halt` in reconstruct.py
+  mirrors the unit row (probe H1..H4). The halt pin now
+  expects 2+2 Pascal halts and zero raw sites.
+- Variable-index UpCase converted, 12CA family retired
+  (census 33 -> 31): `S[I] := UpCase(S[I])` evaluates the
+  index twice and stashes the call result in dl (probes
+  UC6/UC7 in probes/py/upcase_probe.py, global and frame
+  byte index); new disasm.upcase_indexed_assign plus a
+  unit-row arm and a main-block row (string chars resolve
+  through string_names/string_caps since main var_names
+  holds no per-char entries). The race-answer site fuses
+  into `for L3 := 1 to Length(G0C2A) do G0C2A[L3] :=
+  UpCase(G0C2A[L3]);` only after the convert_span frame
+  check accepts sub_sp == deepest - 1: a single-byte limit
+  temp at the frame bottom with no pad (game code: sub
+  sp,4 with the limit at [bp-4]; same at sub sp,258h).
+  The name-answer site converts through the main row to
+  `G0C38[1] := UpCase(G0C38[1]);`. Pins in
+  test_upcase_helper_and_sites; fast 572 green.
+- Read(file, char) fingerprinted, OTCHLAN 0898/0800/04F4
+  parked on Char kind (census 31): probes/py/readchar_probe.py
+  (RC1..RC4) pins `ReadLn(F, C)` as push-file + read-char
+  core + store-al + text_readln + io_check, the exact game
+  shape at OTCHLAN 1506; the core is now `text_read_char`
+  (masked InOutRes word, pops 0, file rides on). The dest
+  [bp-1] is carved Byte but the char core proves Char, and
+  no Char frame kind, decl, or char-compare rendering
+  exists yet; `until (L1 = 't') or (L1 = 'n')` also wants
+  an or-until fusion. Parked as the Char-kind project.
+- Unit 04F4 sites parked on their item gaps: TPD13ED 1600
+  (`WriteLn(L514, long:0)`) and 1637 (`ReadLn(L514, int)`)
+  both name the parked 3732 word array; TPD17C6 1432
+  (`WriteLn(F, frame-str:0)`) names the parked [bp-666h]
+  frame string (P-headers map mismatch). The io_check
+  tails themselves already parse.
+- 0B5B x3 confirmed parked: OTCHLAN 704/721 are the
+  PREFIX_07 main-const-layout pair from TODO, TPD0D57
+  1592 sits in the parked G3048 les-read block.
+- Signed-byte Str converts (census 31 -> 30):
+  str124e_probe.py S3/S4/S5 pin Byte as xor/xor and
+  ShortInt as cbw/cwd, with `Str(ShortInt(B), S)` over a
+  Byte cell emitting the game bytes exactly; new
+  ("mem", True, ..., 1) arm renders ShortInt() over Byte
+  cells (bare over ShortInt), the Integer()-over-Word
+  twin's sibling. OTCHLAN 4026 becomes
+  `Str(ShortInt(L2), L22);`. TPD17C6 1116 stays raw:
+  `Str(Word(G586E), ...)` needs a 586E carve and the
+  cell has no anchor (RMW + xor-dx + address-taken
+  only); parked.
+- Str S3 also pins the global-byte xor/xor value form
+  (`mov al, [imm]`), which no arm parses yet; no game
+  site needs it.
+- 0C12 family retired (census 30 -> 28):
+  insertdelete_probe.py IN2 pins value-param Delete through
+  frame-temp lea (P), the computed index `I - Length(T) + 1`
+  as sub-then-inc (Q), and var-param Delete sharing one les
+  with a preceding test (R: les/cmp/jne/push/push). New
+  word_push_arg "sub2a" kind plus _index_text render, and
+  delete_call far-ptr dest arms (consecutive "ptr", split
+  "split" with a row backscan for the feeding les, both
+  resolved var-only). TPD0D57 459 becomes `Delete(A1, L532 -
+  Length(L524) + 1, Length(L524));` (A1 via param_temps),
+  OTCHLAN 4392 `Delete(A1, 1, 1);` ([bp+4] is the second
+  param: TPC pushes left-to-right). Pins in
+  test_delete_statement_rows; fast 573 green.
+- 0B86 x2 parked on the far-call-args TODO item (census 28):
+  str0b86_probe.py (OFC1/OFC2) pins Char-to-string coercion at
+  a value-string parameter as lea-temp + char + str_of_char
+  core, the exact game shape feeding `P55CA(temp, G0C08,
+  G0C12)`; the core bytes match the game blob. But the
+  far-with-args call row does not exist (TODO's 62 bare far
+  main-to-unit calls), so no row can own the shape.
+- 0549 x1 parked on call-filled-string carve: `Assign(G2D3A,
+  T512)` with a frame-name arm (no probe yet) over temp 512,
+  which P52A4(var, var) may fill and P1A17(value) reads;
+  the slot sits in Pad1 with no length-store evidence, so
+  no carve rule names it.
+- 0AA8 x1 parked on function-form Copy: `Copy(A0,1,L257)`
+  through the 0AA8 core with on-stack result pointer (pop
+  di/es), feeding `L770[Length(result)] = ';'`; no
+  expression-Copy row exists anywhere in the bundle.
+- 1095/10A7/10A3 parked as one case-dispatch site (the
+  known TPD17C6 `Trunc(real_div)` cmp-1/2/3 chain): case
+  support missing.
+- Census end state 28, every family parked on a named
+  blocker: 04F4 x4 (Char 1, 3732 2, frame-str 1), 10C9 x4
+  (nop asm), 0B5B x3 (PREFIX_07 2, G3048 1), 0800 x2 (Char
+  1, 3732 1), 0B86 x2 (far-call-args), 0840 x2 (3732 1,
+  frame-str 1), 10A3 x2 (case), 0898 (Char), 0549
+  (call-filled carve), 09EC/0990 (3732), 0AA8 (function
+  Copy), 124E (586E anchor), 0964 (frame-str), 1095/10A7
+  (case). The nop-asm parks keep text demand nonzero, so
+  _demote_unreferenced_system cannot fire as coded.
+- 2026-11-08 $I purity scan restores the pure-unit header:
+  a pre-conversion scan of each unit's raw instructions for
+  an io_check lcall decides purity (TPC emits one after
+  every I/O statement under $I+ and none under $I-), so
+  unchecked open/seek/blockrw/close rows render bare under
+  a restored header `{$I-}` in pure units and keep their
+  row-level `{$I-}`/`{$I+}` wraps in mixed ones (OTCHLAN
+  TPD0D57.P48F0 mixes both mid-procedure). PRINTER goes
+  back to `{$D-}` < `{$I-}` < `unit` with 36 padded lines;
+  DIGIWARR TPD0176 flips pure (header, bare rows) while
+  TPD0BB0/TPD174C stay mixed (wraps). Fast 574 green,
+  OTCHLAN link/ledger/ratchet 5 green, BOMBKI slow 4 green.
+- 2026-11-08 computed-store evidence retires 124E (census 27):
+  unit_var_evidence now notes dst/src (plus a variable
+  addend) on word_arith_assign hits (probe ARTOP/ARTOP2),
+  so OTCHLAN 586Eh - read only through `G := G -/+ 1` and
+  a Str zero-extension - carves out of its filler gap as
+  `G586E: Word` (the Str site's `xor dx,dx` is the airtight
+  unsigned marker). All three sites convert (`G586E :=
+  G586E -/+ 1`, `Str(G586E, L1024)`). Side effect: 5870h
+  flips Word to Integer (generic shape evidence outranks
+  the absolute-counter Word default per the documented
+  precedence; all its uses are kind-free, and the
+  per-owner link stays byte-perfect). Fast 574 green,
+  OTCHLAN link/ledger/ratchet 5 green, BOMBKI slow 4
+  green. Pins: test_word_refinement_declares_index covers
+  the 586E note/scrub/carve; the 13ED link test pins both
+  declarations.
+- 2026-11-08 cross-unit callarg evidence retires 0549 (census
+  26): sweep_callarg_strings now parses cross-paragraph
+  calls through cross_bytes (key seg << 16 | off, the row's
+  own cross arm), threaded from _scan_span_job's
+  crossed_bytes through a new convert_span parameter, so a
+  main proc passing a frame temp to a unit var-string
+  callee evidences it. OTCHLAN PREFIX_23's temp 512 (fed
+  to TPD0D57.P52A4(var string; var string), read by P1A17,
+  naming an Assign) declares `L512: string` (exactly its
+  Pad1 bytes) and the site renders `Assign(G2D3A, L512)`.
+  The unit loop's identical threading is parked: it
+  renames DIGIWARR TPD0C6B.P044B to the segment symbol
+  TPDR0C6B (same span 044B..04CB per @L0464, same
+  (A0: Pointer) signature, callers follow through
+  cross_names) via an unmapped entries interaction - both
+  cross_names builders read unit_entries (image-fixed
+  P-names), yet the emitted name flips, so the rewrite
+  path stays unknown. No census site needs the unit side
+  yet. Fast 574 green, OTCHLAN link/ledger/ratchet 5
+  green, BOMBKI slow 4 green. Pin: test_file_call_rows.
+- 2026-11-08 di-indexed char-compare row retires 0AA8
+  (census 25): probes/py/copyexpr_probe.py pins C1
+  (`X := Length(Copy(A, 1, N))`: copyfn definer, `pop di ;
+  pop es` retrieving the hidden result pointer the
+  core's `retf 8` leaves, length through es:[di]), C2
+  (`if S[I] = ';' then Break`: zero-extended index load,
+  `mov di, ax` 8b f8, `cmp [di+ABS], imm8`, jne/jmp),
+  and C3 (the full combo, byte-identical to game
+  TPD17C6.P0004 modulo src arm and base). New parser
+  str_idx_char_cmp takes both index producers (byte
+  var-load, Copy length) over both bases (frame
+  [bp+di-N], global [di+ABS]) with jne/je spelling
+  =/<> (the str_pair reading); the row renders
+  `if S[idx] = 'c' then goto L` (a Break-out reads as
+  its goto - same bytes), reports one chain workspace
+  level for the Copy temp, and requires A at the jmp's
+  fallthrough. Game site renders
+  `if L770[Length(Copy(A0, 1, L257))] = ';' then goto
+  L00BB;` with the consumed jne's L00B1 label dropped
+  dead. The var-index arm fires nowhere yet (corpus
+  twins differ in branch layout); the [di+ABS]-vs-0
+  length checks (e.g. `cmp [di+457Bh], 0`) stay parked
+  (non-fallthrough A). Fast 576 green (parser shapes +
+  bundle pins new), OTCHLAN link/ledger/ratchet 5
+  green, BOMBKI slow 4 green.
+- 2026-11-08 var/slot kind votes retire 0B86 (census 25 -> 23):
+  probes/py/varsign_probe.py (S1..S4) pins TPC exact type
+  identity at `var` slots - a ShortInt actual to `var Byte`
+  and an Integer actual to `var Word` (and both crossings)
+  fail to compile while matching kinds pass, so a direct-call
+  site proves one side's kind. Direct rows
+  (attempt_param_call, attempt_char_arg_call) collect votes
+  provisionally and commit only when every unrenderable arg
+  voted: `("var", off, kind)` flips a default-only actual,
+  `("slot", seg, tgt, slot_off, "Integer", var_off)` flips a
+  default-Word slot against a measured-Integer actual.
+  _select_kind_votes keeps the directions exclusive through
+  the actual's positive evidence (byte weights, signed /
+  unsigned word refs, merged Integer notes); conflicts,
+  width crossings, structural cells and main
+  pseudo-paragraph slots stay out. Slot adoption in
+  reconstruct_linked_unit is gated by _var_word_slot_unsigned
+  (probe slotread_probe.py W1/W2/I1/I2: a Word read is
+  les+mov+xor dx,dx with the les adjacent to its access;
+  a xor-fed load taints its nearest same-register les).
+  OTCHLAN's two sites render
+  `TPD0D57.P55CA(G00DC[1], B0C08, G0C12);` with B0C08
+  flipped ShortInt->Byte and P55CA's A2 flipped
+  Word->Integer (G0C12 keeps its two measured cwd hints).
+  The var direction also lands the P3466 family (030C/030D/
+  0C1A/0C1B/14D4 -> Byte). Pins:
+  test_char_arg_call_with_kind_votes,
+  test_var_word_slot_unsigned_taint,
+  test_select_kind_votes_split_var_and_slot.
+  Fast 579 green, OTCHLAN link/ledger/ratchet 5 green,
+  BOMBKI slow 4 green.
+- 2026-11-08 Char frame kind retires 0898+0800+04F4 in OTCHLAN
+  (census 23 -> 20): probes RC5/RC6/RC7 in
+  probes/py/readchar_probe.py pin the local-Char shapes
+  (the text_read_char core serves Char destinations only;
+  a Byte destination reads a number through the wider
+  83 EC 20 core, RC3/RC4). disasm.read_char_call parses
+  frame/global stores; sweep_frame_chars evidences the
+  depth and _partition_frame_locals carves kind "char"
+  (width code 4, a width-2 access at the depth keeps the
+  wider cell; string placement vetoes overlap it like any
+  non-byte scalar). The row renders `ReadLn(L1);` with
+  `L1: Char;` declared, and if_cond_text gains a Char arm
+  (unsigned/equality rows, character-literal constants),
+  so the exit spells the or-chain (attempt_local_repeat_or,
+  probes L1/L2/L3 in probes/py/localor_probe.py for the
+  numeric twins) `until (L1 = 't') or (L1 = 'n')`. RC7 also
+  refutes an if-then after the loop: TPC compares memory
+  there, while the game loads al - a single-arm case,
+  whose cmp pair stays BASM for now. Pins:
+  test_read_char_call_shapes, test_readln_char_local.
+  Fast 581 green, OTCHLAN link/ledger/ratchet 5 green,
+  BOMBKI slow 4 green.
+- 2026-11-08 case dispatches retire 10A3/1095/10A7 (census
+  20 -> 16): probes C1..C5 in probes/py/case_probe.py pin
+  the TPC case lowering (selector once into ax/al, a cmp
+  chain with per-arm exit jmps, no jump table; C5 shows a
+  user goto still gets the compiler's own exit jmp behind
+  it, so the shape absorbs exits and never re-spells
+  them). disasm.case_chain parses arms/else/end;
+  attempt_case spells load selectors (global/frame
+  Word/Integer/Char) and `Trunc(...)` evaluations (the
+  blade excludes its trunc call, like write_stmt's
+  realtruncx group); arm bodies convert through the
+  regular rows and _emit_span renders `case ... of` with
+  the tests as the arm labels' byte spans. The brace
+  depth scans in the and-fusions learned case openers
+  (_CASE_OPENER) after one ate a case `end;` nested in
+  ifs (link Error 85), and reindent treats `case` as a
+  block opener. Sites: the 17C6 health ladder
+  `case Trunc(10 * G46D0[L513].F0000 /
+  (20 * G46D0[L513].F0002)) of`, the G0302 quest dispatch
+  with else, the Char key loop's trailing `'t'` arm, and
+  three more dispatches across OTCHLAN/TPD0D57. Pins:
+  test_case_chain_shapes, test_case_dispatches_render.
+  Fast 581 green (pre-pin tree), OTCHLAN
+  link/ledger/ratchet 5 green, BOMBKI slow 4 green.

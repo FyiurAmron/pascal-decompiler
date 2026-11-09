@@ -20,6 +20,16 @@ CANDS = {
     "S2": "program S2;\nvar S: string[10];\nvar I: Integer;\n"
           "procedure F; far;\nbegin\n  Str(I, S);\nend;\n"
           "begin\n  I := 42;\n  F;\nend.\n",
+    "S3": "program S3;\nvar S: string[10];\nvar B: Byte;\n"
+          "procedure F; far;\nbegin\n  Str(B, S);\nend;\n"
+          "begin\n  B := 7;\n  F;\nend.\n",
+    "S4": "program S4;\nvar S: string[10];\nvar I: ShortInt;\n"
+          "procedure F; far;\nbegin\n  Str(I, S);\nend;\n"
+          "begin\n  I := -7;\n  F;\nend.\n",
+    "S5": "program S5;\nvar S: string[10];\n"
+          "procedure F; far;\nvar B: Byte;\n"
+          "begin\n  B := 7;\n  Str(ShortInt(B), S);\nend;\n"
+          "begin\n  F;\nend.\n",
 }
 if __name__ == "__main__":
     out = dosbox.compile_all("7.01", CANDS)

@@ -40,10 +40,11 @@ INDENT = 2
 DEFAULT_MAX_COL = 127
 
 # Constructs that open a block. Only what the emitter produces:
-# `begin`/`asm`/`repeat` (closed by `end`/`end`/`until`). Broader sets
-# misread prose inside comments (the `var`-section layout note
-# contains `with`, which once shifted every later line by +2).
-OPENERS = re.compile(r"\b(begin|asm|repeat)\b")
+# `begin`/`asm`/`repeat`/`case` (closed by `end`/`end`/`until`/`end`).
+# Broader sets misread prose inside comments (the `var`-section
+# layout note contains `with`, which once shifted every later
+# line by +2); comments and literals are blanked before the scan.
+OPENERS = re.compile(r"\b(begin|asm|repeat|case)\b")
 # `until` closes a `repeat`; `end` closes everything else.
 CLOSERS = re.compile(r"\b(until|end)\b")
 # A line starting with one of these closes a block or continues one, so it
@@ -67,7 +68,7 @@ ENDS_BEGIN = re.compile(r"\bbegin\s*$")
 # Bumping the `begin` instead would leave its contents flush with it.
 # Same narrowed set as OPENERS: only blocks the emitter produces.
 STARTS_BLOCK = re.compile(
-    r"^(begin|asm|repeat)\b"
+    r"^(begin|asm|repeat|case)\b"
 )
 
 
