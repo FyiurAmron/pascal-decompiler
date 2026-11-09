@@ -10438,3 +10438,68 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   test_case_chain_shapes, test_case_dispatches_render.
   Fast 581 green (pre-pin tree), OTCHLAN
   link/ledger/ratchet 5 green, BOMBKI slow 4 green.
+- 2026-11-09 OTCHLAN decompile time restored after a
+  case-row quadratic: `de.py corpus/OTCHLAN.EXE
+  --only-main` had regressed to 81.8s (the committed
+  tree ran one pass in 8.9s). A serial profile
+  (TPDECOMP_JOBS=1, cProfile) put 111s of 200s in
+  disasm.case_chain: it built the by-address map over
+  the whole span before testing whether the position
+  even opened a rung, and attempt_case probed it at up
+  to 64 following positions per scan position (1.83M
+  calls). case_chain now gates on _case_test first,
+  and the Trunc-selector probe checks the preceding
+  real_trunc call before parsing a chain. The render
+  is byte-identical to the pre-fix one (cmp clean);
+  --only-main measures 18.5-19.5s and the full bundle
+  links with 0 diffs in 26.2s. The remaining factor
+  over the committed tree on this binary is the
+  kind-vote re-carve (two passes near 9.5s where it
+  ran one) plus diffuse new-row cost; the post-fix
+  serial profile shows no dominant hotspot.
+  test_no_bare_gotos_in_reconstruction re-pins
+  98 -> 88: the case row dissolves the arm-exit
+  gotos to L5AA6 (x4), L6262 (x4) and LAE37 (x2).
+  Fast 585 green, OTCHLAN link/ledger/ratchet 5
+  green, BOMBKI slow 4 green; BOMBKI --only-main
+  smoke 5.2s.
+- 2026-11-09 kind-vote retry goes incremental
+  (OTCHLAN --only-main 81.8s -> 14.4s): the case-gate
+  fix left a 2x from the bundle retry recursing the
+  whole front (segments, var-model sweeps, layouts)
+  plus full unit/main re-renders. reconstruct_bundle
+  now retries in a loop over the kind-dependent back
+  half only: the evidence front runs once, 14
+  back-mutated front names restore from snapshots (AST
+  audit in build/tmp/perf/front_audit.py, every site
+  read by hand), and the second attempt re-renders over
+  a warm span cache. convert_span results rent across
+  attempts through a fingerprint (bytes/slots/frame)
+  plus a snapshot of every ctx entry a conversion can
+  observe (operand-token refs with +2 halves, call
+  targets, string entries); the hit check sits above
+  the frame sweeps and copies are structural, not
+  deepcopy. Attempt-2 harvest is skipped outright:
+  recover_params reads variable kinds only through a
+  =="longint" test (see _classify_long_pair; the far
+  and real classifiers ignore the map) while flips
+  stay within byte/shortint/word/integer and names are
+  width-based, so harvest is retry-invariant. Also:
+  reconstruct() skips its pure _var_items derivation
+  when the bundle passes refined items (it was
+  overwritten unconditionally), and _span_shapes
+  shares _real_parses results across rows per scan
+  (pure, read-only use). A paragraph-wide span bag
+  (harvest/decode sharing) was tried and reverted:
+  modes build different namespaces, so nothing hit
+  and only pickle overhead remained. Every step
+  verified byte-identical on all four corpus mains
+  and bundles (OTCHLAN/BOMBKI/MONSTRAM/DIGIWARR).
+  OTCHLAN --only-main 14.4s parallel / 16.3s serial,
+  full bundle links byte-perfect (0 diffs) in 20.3s;
+  fast suite 585 green in 183s, OTCHLAN slow
+  link/ledger/ratchet 5 green, BOMBKI slow 4 green,
+  BOMBKI smoke 4.9s. Side finding: _split_statements
+  pass/line counts vary run to run (hash-order
+  nondeterminism, pre-existing); final bytes are
+  stable across PYTHONHASHSEED 0/1/2.

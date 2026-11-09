@@ -1331,6 +1331,11 @@ def case_chain(insns: List[Insn], index: int
     arm). Distinct values on one register only; any
     relocated comparison or transfer stays bytes.
     """
+    # Cheap gate first: scan callers probe this at most
+    # positions, and the address map below costs a full
+    # pass over `insns` - only a real first rung pays it.
+    if _case_test(insns, index) is None:
+        return None
     by_addr = {ins.addr: pos for pos, ins in enumerate(insns)}
 
     def last_insn_before(addr: int) -> Optional[Insn]:

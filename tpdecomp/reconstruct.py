@@ -5375,6 +5375,7 @@ def _asm_groups(data: bytes,
                 low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
                 low_unit: Optional[str] = None,
                 rtl_safe: bool = True,
+                span_cache: Optional[Dict] = None,
                 ) -> Tuple[List[List[_Line]], List[List[_Line]],
                            Dict[int, str], bool,
                            List[Tuple]]:
@@ -5416,7 +5417,8 @@ def _asm_groups(data: bytes,
                                     record_layouts=record_layouts,
                                     low_tables=low_tables,
                                     low_unit=low_unit,
-                                    rtl_safe=rtl_safe)
+                                    rtl_safe=rtl_safe,
+                                    span_cache=span_cache)
         except _UncutParam as uncut:
             if uncut.starts <= no_cut:
                 raise RuntimeError("parameterized span cut did not "
@@ -5452,6 +5454,7 @@ def _asm_groups_once(data: bytes,
                      low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
                      low_unit: Optional[str] = None,
                      rtl_safe: bool = True,
+                     span_cache: Optional[Dict] = None,
                          ) -> Tuple[List[List[_Line]], List[List[_Line]],
                                Dict[int, str], bool,
                                List[Tuple]]:
@@ -5846,7 +5849,7 @@ def _asm_groups_once(data: bytes,
             pointer_layouts=pointer_layouts,
             record_layouts=record_layouts,
             low_tables=low_tables, low_unit=low_unit,
-            rtl_safe=rtl_safe)
+            rtl_safe=rtl_safe, span_cache=span_cache)
         # The default route cuts and declares the ret-N spans
         # _param_cut_ends accepts; the splice takes one of those
         # only whole-shell (its own header and frame), never inside
@@ -12275,6 +12278,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 siblings: Optional[Dict[str, "Tpu"]] = None,
                 rtl_safe: bool = True,
                 vote_sink: Optional[List[Tuple]] = None,
+                span_cache: Optional[Dict] = None,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -12294,7 +12298,10 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     missing ones only decline the rows touching them.
     `vote_sink`, when given, collects the spliced spans'
     var-parameter kind votes (see _SpanCtx.vsink) for the
-    bundle's re-carve retry.
+    bundle's re-carve retry. `span_cache`, when given, is
+    the span-conversion cache the retry rents (see
+    unit_reconstruct._span_cache_snapshot); it is read and
+    topped up in place.
     """
     art = detect(data)
     if art.kind == "tpu":
@@ -12315,8 +12322,14 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     var_emit_items: Optional[List[Tuple[str, int, int]]] = None
     var_names: Optional[Dict[int, Tuple[str, str]]] = None
     if prof.dialect == "asm":
-        var_items = _var_items(data, split, pre_relocs)
-        if refined_items is not None:
+        # Bundle mode passes its refined record, which wins
+        # unconditionally below; the main-only derivation
+        # then never runs (it is pure, so skipping it only
+        # saves time).
+        var_items = None
+        if refined_items is None:
+            var_items = _var_items(data, split, pre_relocs)
+        else:
             # Bundle mode: name cells from the bundle's refined
             # record even when the carve fell back to a single
             # host, or main and host disagree on a cell's shape
@@ -12432,7 +12445,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 pointer_layouts=pointer_layouts,
                 record_layouts=record_layouts,
                 low_tables=low_tables, low_unit=low_unit,
-                rtl_safe=rtl_safe)
+                rtl_safe=rtl_safe, span_cache=span_cache)
         if vote_sink is not None:
             vote_sink.extend(span_votes)
         # Statement conversion and chunking orphan labels: drop

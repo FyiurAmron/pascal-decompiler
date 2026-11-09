@@ -1598,26 +1598,77 @@ def _linked_unit_job(job):
     return paragraph, reconstruct_linked_unit(*args, **kwargs)
 
 
-def _run_unit_jobs(jobs) -> Dict[int, Optional[UnitSource]]:
+def _unit_job_cache_key(paragraph, args, kwargs):
+    """Span-cache partition for one unit job, or None to abstain.
+
+    The partition is the job shape minus the inputs a
+    retry flips (item kinds, slot votes, cross
+    interfaces): those are exactly what the per-span
+    snapshot re-validates, so both retry attempts of one
+    job share payloads. Different job modes (harvest vs
+    decode) build different namespaces, so they never
+    share: one partition per mode keeps each pickle small.
+    Census jobs abstain (their census list mutates under
+    them).
+    """
+    if "span_census" in kwargs:
+        return None
+    import hashlib
+    import pickle
+    stripped = {key: value for key, value in kwargs.items()
+                if key not in ("slot_votes", "cross_ifaces",
+                               "span_cache")}
+    try:
+        blob = pickle.dumps((args[:-1], stripped), protocol=4)
+    except Exception:
+        return None
+    return paragraph, hashlib.sha1(blob).hexdigest()
+
+
+def _run_unit_jobs(jobs, span_cache_bag=None
+                   ) -> Dict[int, Optional[UnitSource]]:
     """Run linked-unit jobs, in-process or over a worker pool.
 
     Results key by paragraph; callers merge in their own
     order, so the outcome never depends on scheduling.
+    With a span-cache bag, each job rents its partition
+    and returns its fresh payloads into it (see
+    _unit_job_cache_key).
     """
+    keys = {}
+    if span_cache_bag is not None:
+        armed = []
+        for paragraph, args, kwargs in jobs:
+            key = _unit_job_cache_key(paragraph, args, kwargs)
+            keys[paragraph] = key
+            if key is not None:
+                kwargs = dict(kwargs)
+                kwargs["span_cache"] = span_cache_bag.get(key, {})
+            armed.append((paragraph, args, kwargs))
+        jobs = armed
     count = _unit_jobs_count()
     if count <= 1 or len(jobs) < 2:
-        return dict(_linked_unit_job(job) for job in jobs)
-    from concurrent.futures import ProcessPoolExecutor
-    from multiprocessing import get_context
-    try:
-        with ProcessPoolExecutor(
-                max_workers=min(count, len(jobs)),
-                mp_context=get_context("fork")) as pool:
-            return dict(pool.map(_linked_unit_job, jobs))
-    except OSError:
-        # The environment refuses worker processes; the
-        # serial pass computes the identical result.
-        return dict(_linked_unit_job(job) for job in jobs)
+        out = dict(_linked_unit_job(job) for job in jobs)
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+        from multiprocessing import get_context
+        try:
+            with ProcessPoolExecutor(
+                    max_workers=min(count, len(jobs)),
+                    mp_context=get_context("fork")) as pool:
+                out = dict(pool.map(_linked_unit_job, jobs))
+        except OSError:
+            # The environment refuses worker processes; the
+            # serial pass computes the identical result.
+            out = dict(_linked_unit_job(job) for job in jobs)
+    if span_cache_bag is not None:
+        for paragraph, emission in out.items():
+            key = keys.get(paragraph)
+            if key is not None and emission is not None \
+                    and emission.span_cache:
+                span_cache_bag.setdefault(key, {}).update(
+                    dict(emission.span_cache))
+    return out
 
 
 
@@ -1751,6 +1802,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        _carry_votes: Optional[Dict[int, str]] = None,
                        _carry_slot_votes: Optional[
                            Dict[Tuple[int, int, int], str]] = None,
+                       _carry_span_cache: Optional[Dict] = None,
                        ) -> Dict[str, Union[str, bytes]]:
     """Return a compilable multi-file TP 7.0 project with linked code segments.
 
@@ -2327,6 +2379,22 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     carve_ranges: Dict[int, Tuple[int, int]] = {}
     refined_items: Optional[List[Tuple[str, int, int]]] = None
     slot_flip: Dict[Tuple[int, int, int], str] = {}
+    # Span-conversion cache (see convert_span): fresh per
+    # bundle, carried only into the kind-vote retry, whose
+    # flips are exactly what each payload's snapshot
+    # re-validates. The carve retry starts a fresh bag (its
+    # layouts differ, not just kinds).
+    span_bag: Dict = _carry_span_cache \
+        if _carry_span_cache is not None else {"units": {},
+                                               "main": {}}
+
+    def _span_direct(key) -> Dict:
+        return span_bag["units"].setdefault(key, {})
+
+    def _span_merge(key, emission) -> None:
+        if emission is not None and emission.span_cache:
+            _span_direct(key).update(dict(emission.span_cache))
+
     decoded_units: Dict[int, UnitSource] = {}
     partial_sources: Dict[int, Tuple[str, int, int, Optional[str]]] = \
         dict(_carry_partial or {})
@@ -2369,516 +2437,655 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     low_tables_by_para: Dict[int, Dict[int, Tuple[int, int]]] = {}
     low_unit_source: Optional[str] = None
 
-    if global_items:
-        carve_probe = not _no_carve
-        candidates = []
-        for paragraph, entries in unit_entries.items():
-            if paragraph in demoted:
-                continue
-            if paragraph in renamed:
-                # Verbatim bytes carry the recorded patch;
-                # decoding would recompile it away.
-                continue
-            if kinds.get(paragraph) != "unit":
-                continue
-            if set(extra_publics[paragraph]) != set(entries.values()):
-                continue
-            main_targets = []
-            for holder, offset in mz.relocs:
-                site = holder * 16 + offset
-                if site + 2 > len(mz.image) or mz.word(site) != paragraph:
-                    continue
-                target_offset = int.from_bytes(mz.image[site - 2:site], "little")
-                if holder == mz.cs:
-                    main_targets.append((site, target_offset))
-            # Calls from other units are fine (their references
-            # resolve through the bundle's uses edges either way);
-            # at least one main call keeps the entries live.
-            if not main_targets:
-                continue
-            if any(site < 3 or mz.image[site - 3] != 0x9A
-                   or target not in entries for site, target in main_targets):
-                continue
-            candidates.append(paragraph)
-        # The title unit keeps hosting the shared vars when it
-        # decodes (main already names it); otherwise the first
-        # decoded unit in paragraph order hosts.
-        ordered = sorted(candidates)
-        if 0x1BC4 in ordered:
-            ordered.remove(0x1BC4)
-            ordered.insert(0, 0x1BC4)
-        # The var-carve decides the shares before any emission; a
-        # None keeps the historical host-lump shape below.
-        var_carve = None if _no_carve else _var_carve_partition(
-            data, global_items, main_split, main_relocs, ordered,
-            kinds, demoted, renamed, dependencies,
-            excluded=merged_members)
-        if system_range is not None:
-            # The System block sits inside the synthetic record: its
-            # cells must leave the record (the linked System supplies
-            # them) and the few the code names become absolute views
-            # (see _system_aliases). The clip opens the carve at the
-            # System boundary: best-effort in the default model, and
-            # mandatory for the per-owner tiling.
-            global_items, system_items = _trim_system_items(
-                global_items, *system_range,
-                base=min((off for _, off, _ in global_items), default=0))
-            if var_carve is not None:
-                first_unit = min(
-                    (off for _, off, _ in global_items
-                     if off >= system_range[1]),
-                    default=system_range[1])
-                clipped = _clip_var_carve(var_carve, first_unit)
-                if clipped is not None:
-                    var_carve = clipped
-                elif _PER_OWNER_LINK:
-                    # The per-owner tiling opens at the System
-                    # boundary; an unclean clip cannot tile, so
-                    # fall back to the single host.
-                    var_carve = None
-        if var_carve is not None:
-            carve_ranges = {paragraph: (lo, hi)
-                            for lo, hi, paragraph in var_carve.segments}
+    # Pristine front state for the kind-vote retry (see the
+    # loop below): the back mutates these while rendering,
+    # so the second attempt restores them instead of
+    # recomputing the whole evidence front.
+    _snap_dependencies = {k: set(v) for k, v in dependencies.items()}
+    _snap_extra_publics = {k: dict(v) for k, v in extra_publics.items()}
+    _snap_impl_partners = {k: set(v) for k, v in impl_partners.items()}
+    _snap_segment_relocs = {k: dict(v)
+                             for k, v in segment_relocations.items()}
+    _snap_parked_reason = dict(parked_reason)
+    _snap_partial_sources = dict(partial_sources)
+    _snap_system_range = system_range
+    _votes_now, _slot_votes_now = _carry_votes, _carry_slot_votes
+    # The kind-vote retry re-renders only: widths never move,
+    # so the evidence, layouts and carve above read identically
+    # on the second attempt and run once (attempt 0). The back
+    # re-renders with flipped kinds over a warm span cache;
+    # unaffected spans rent their first-attempt conversions.
+    for _attempt in (0, 1):
+        if global_items:
+            # Attempt 0 only (see the retry loop): the
+            # evidence, layouts and carve never move under
+            # kind flips, so the second attempt reuses them.
+            if _attempt == 0:
+                carve_probe = not _no_carve
+                candidates = []
+                for paragraph, entries in unit_entries.items():
+                    if paragraph in demoted:
+                        continue
+                    if paragraph in renamed:
+                        # Verbatim bytes carry the recorded patch;
+                        # decoding would recompile it away.
+                        continue
+                    if kinds.get(paragraph) != "unit":
+                        continue
+                    if set(extra_publics[paragraph]) != set(entries.values()):
+                        continue
+                    main_targets = []
+                    for holder, offset in mz.relocs:
+                        site = holder * 16 + offset
+                        if site + 2 > len(mz.image) or mz.word(site) != paragraph:
+                            continue
+                        target_offset = int.from_bytes(mz.image[site - 2:site], "little")
+                        if holder == mz.cs:
+                            main_targets.append((site, target_offset))
+                    # Calls from other units are fine (their references
+                    # resolve through the bundle's uses edges either way);
+                    # at least one main call keeps the entries live.
+                    if not main_targets:
+                        continue
+                    if any(site < 3 or mz.image[site - 3] != 0x9A
+                           or target not in entries for site, target in main_targets):
+                        continue
+                    candidates.append(paragraph)
+                # The title unit keeps hosting the shared vars when it
+                # decodes (main already names it); otherwise the first
+                # decoded unit in paragraph order hosts.
+                ordered = sorted(candidates)
+                if 0x1BC4 in ordered:
+                    ordered.remove(0x1BC4)
+                    ordered.insert(0, 0x1BC4)
+                # The var-carve decides the shares before any emission; a
+                # None keeps the historical host-lump shape below.
+                var_carve = None if _no_carve else _var_carve_partition(
+                    data, global_items, main_split, main_relocs, ordered,
+                    kinds, demoted, renamed, dependencies,
+                    excluded=merged_members)
+                if system_range is not None:
+                    # The System block sits inside the synthetic record: its
+                    # cells must leave the record (the linked System supplies
+                    # them) and the few the code names become absolute views
+                    # (see _system_aliases). The clip opens the carve at the
+                    # System boundary: best-effort in the default model, and
+                    # mandatory for the per-owner tiling.
+                    global_items, system_items = _trim_system_items(
+                        global_items, *system_range,
+                        base=min((off for _, off, _ in global_items), default=0))
+                    if var_carve is not None:
+                        first_unit = min(
+                            (off for _, off, _ in global_items
+                             if off >= system_range[1]),
+                            default=system_range[1])
+                        clipped = _clip_var_carve(var_carve, first_unit)
+                        if clipped is not None:
+                            var_carve = clipped
+                        elif _PER_OWNER_LINK:
+                            # The per-owner tiling opens at the System
+                            # boundary; an unclean clip cannot tile, so
+                            # fall back to the single host.
+                            var_carve = None
+                if var_carve is not None:
+                    carve_ranges = {paragraph: (lo, hi)
+                                    for lo, hi, paragraph in var_carve.segments}
 
 
-        def _fields_range(paragraph: int) -> Optional[Tuple[int, int]]:
-            return carve_ranges.get(paragraph)
+                def _fields_range(paragraph: int) -> Optional[Tuple[int, int]]:
+                    return carve_ranges.get(paragraph)
 
-        host_name: Optional[str] = None
-        host_para: Optional[int] = None
-        if var_carve is not None and var_carve.legacy:
-            host_para = var_carve.segments[0][2]
-            host_name = code_units[host_para][0]
-        # Unit-evidenced word/integer kinds refine filler gaps upfront
-        # so every emission (host included) shares one record. Units
-        # the host-to-be would cycle on stay out of the evidence.
-        cycled = set(dependencies.get(0x1BC4, ())) \
-            if 0x1BC4 in ordered else set()
-        merged: Dict[int, str] = {}
-        for paragraph in ordered:
-            if paragraph in cycled:
-                continue
-            for offset, kind in (
-                    unit_var_evidence(data, paragraph) or {}).items():
-                if kind == "integer" or offset not in merged:
-                    merged[offset] = kind
-                elif merged[offset] == "byte" \
-                        and kind in ("word", "integer"):
-                    # A wider kind wins over a byte note: the byte
-                    # access addresses the low half of the wider
-                    # cell, so the cell keeps its width.
-                    merged[offset] = kind
-        # The main program's pieces use the same shapes, and their
-        # Val arguments name word cells no direct reference reaches
-        # (see code_val_evidence). Main evidence never overrides a
-        # unit's airtight kind.
-        if model_helpers:
-            for offset, kind in code_val_evidence(
-                    _verified_code(main_split, main_relocs),
-                    model_helpers).items():
-                if kind == "integer" or offset not in merged:
-                    merged[offset] = kind
-                elif merged[offset] == "byte" \
-                        and kind in ("word", "integer"):
-                    merged[offset] = kind
-        # Plain same-kind compares propagate Integer across units
-        # (see _propagate_eq_integers): guests see the host's
-        # interface types, so every emission must share them.
-        merged = _propagate_eq_integers(
-            data, [para for para in ordered if para not in cycled],
-            list(main_split.body), global_items, merged)
-        # Evidence no carve can honor (odd offsets, string
-        # extents, uncovered gaps) would fail the whole
-        # refinement, vetoing every honest cell - scrub it
-        # first (see scrub_var_evidence).
-        merged = scrub_var_evidence(global_items, merged)
-        # A scaled-table counter used by one unit can live in a
-        # foreign owner's filler. Declare such a counter as a real
-        # owner-side cell so guests can name it qualified instead of
-        # an ES-relative absolute alias; the carve splits the filler
-        # without moving any bytes.
-        absolute_word_cells: Set[int] = set()
-        for paragraph in ordered:
-            if paragraph in cycled or kinds.get(paragraph) != "unit" \
-                    or paragraph in demoted or paragraph in renamed:
-                continue
-            for offset, (_name, kind, _type) in sweep_absolute_vars(
-                    data, paragraph, {}).items():
-                width = 1 if kind == "byte" else 2
-                if offset in merged:
-                    # Existing evidence keeps its generic Integer
-                    # spelling; only a counter no evidence covers
-                    # becomes a new owner-side cell.
-                    continue
-                if kind == "word" and offset % 2:
-                    continue
-                for item_kind, item_off, item_size in global_items:
-                    if item_kind == "filler" \
-                            and item_off <= offset \
-                            and offset + width <= item_off + item_size:
-                        merged[offset] = kind
-                        if kind == "word":
-                            absolute_word_cells.add(offset)
-                        break
-        # Word is emitted only where unsigned code forces it; every
-        # other 2-byte cell (stores, copies, equality) defaults to
-        # Integer. The unit-evidenced carves below read the same
-        # main+unit evidence _var_items used for the main model.
-        main_code = _verified_code(main_split, main_relocs)
-        signed_words = _integer_refs(main_code) | _integer_refs(unit_code)
-        unsigned_words = _unsigned_word_refs(main_code) \
-            | _unsigned_word_refs(unit_code)
-        word_cells = (unsigned_words - signed_words) \
-            | absolute_word_cells
-        # The string, table and record models own their extents, so
-        # a byte cell may not carve into one: the byte evidence
-        # names a cell the record has not claimed, and the record's
-        # own extents win (the carve would otherwise split a string
-        # and lose it).
-        note("  var model: sweeping layouts")
-        pointer_layouts = sweep_pointer_fields(
-            data, [para for para in ordered if para not in cycled],
-            list(main_split.body))
-        string_caps = sweep_string_capacities(
-            data, [para for para in ordered if para not in cycled],
-            list(main_split.body), main_split.pre_entry, main_relocs)
-        table_layouts = sweep_data_tables(
-            data, [para for para in ordered if para not in cycled],
-            list(main_split.body), main_split.pre_entry, main_relocs)
-        record_layouts = sweep_record_tables(
-            data, [para for para in ordered if para not in cycled],
-            list(main_split.body), table_layouts,
-            main_split.pre_entry, main_relocs)
-        # A 1-based array carved at its folded code address
-        # lands inside an evidenced scalar cell and cannot
-        # declare; reposition such layouts at their folded
-        # base before anything consumes their extents (see
-        # fold_straddled_records). Graded by the current
-        # evidence (the byte scrub runs later, so this stays
-        # fail-safe toward folding, never misdeclaring).
-        refined_early = refine_global_items(
-            global_items, merged, word_cells) or list(global_items)
-        record_layouts = fold_straddled_records(record_layouts,
-                                                refined_early)
-        file_offsets = sweep_file_offsets(
-            data, [para for para in ordered if para not in cycled],
-            list(main_split.body))
-        untyped_offsets = sweep_untyped_offsets(
-            data, [para for para in ordered if para not in cycled],
-            list(main_split.body))
-        buf_arrays, buf_pointers = sweep_buf_offsets(
-            data, [para for para in ordered if para not in cycled],
-            list(main_split.body))
-        reserved: Set[int] = set()
-        for off, cap in string_caps.items():
-            reserved.update(range(off, off + cap + 1))
-        for base, layout in table_layouts.items():
-            count, factor = layout[0], layout[1]
-            reserved.update(range(base, base + count * factor))
-        for base, layout in record_layouts.items():
-            count, stride = layout[0], layout[1]
-            reserved.update(range(base, base + count * stride))
-        for off in pointer_layouts:
-            reserved.update(range(off, off + 4))
-        for off, extent in buf_arrays.items():
-            reserved.update(range(off, off + extent))
-        for off in buf_pointers:
-            reserved.update(range(off, off + 4))
-        merged = scrub_var_evidence(global_items, merged, reserved)
-        refined_items = refine_global_items(global_items, merged,
-                                            word_cells) \
-            or list(global_items)
-        if _carry_votes or _carry_slot_votes:
-            # Second pass: firing var-parameter kind votes
-            # flip their scalar cells' signs, and firing
-            # slot-votes ride to the unit emissions (see
-            # _select_kind_votes). The carry is already
-            # selected (the carve is deterministic, so its
-            # evidence reads identically here); adoption
-            # re-gates slots through the taint scan. Widths
-            # never move, so every layout, extent and
-            # offset below reads exactly as in the first
-            # pass.
-            firing = {off: kind for off, kind in
-                      (_carry_votes or {}).items()
-                      if kind in ("byte", "shortint", "word",
-                                  "integer")}
-            if firing:
-                refined_items = [
-                    (firing.get(off, kind), off, size)
-                    for kind, off, size in refined_items]
-                note("  var model: kind votes flip "
-                     + ", ".join(f"{off:04X}->{kind}"
-                                 for off, kind in sorted(firing.items())))
-            slot_flip = {key: kind for key, kind in
-                         (_carry_slot_votes or {}).items()
-                         if kind == "Integer"}
-            if slot_flip:
-                note("  var model: slot votes flip "
-                     + ", ".join(f"{seg:04X}:{tgt:04X}+{soff}"
-                                 f"->{kind}"
-                                 for (seg, tgt, soff), kind
-                                 in sorted(slot_flip.items())))
+                host_name: Optional[str] = None
+                host_para: Optional[int] = None
+                if var_carve is not None and var_carve.legacy:
+                    host_para = var_carve.segments[0][2]
+                    host_name = code_units[host_para][0]
+                # Unit-evidenced word/integer kinds refine filler gaps upfront
+                # so every emission (host included) shares one record. Units
+                # the host-to-be would cycle on stay out of the evidence.
+                cycled = set(dependencies.get(0x1BC4, ())) \
+                    if 0x1BC4 in ordered else set()
+                merged: Dict[int, str] = {}
+                for paragraph in ordered:
+                    if paragraph in cycled:
+                        continue
+                    for offset, kind in (
+                            unit_var_evidence(data, paragraph) or {}).items():
+                        if kind == "integer" or offset not in merged:
+                            merged[offset] = kind
+                        elif merged[offset] == "byte" \
+                                and kind in ("word", "integer"):
+                            # A wider kind wins over a byte note: the byte
+                            # access addresses the low half of the wider
+                            # cell, so the cell keeps its width.
+                            merged[offset] = kind
+                # The main program's pieces use the same shapes, and their
+                # Val arguments name word cells no direct reference reaches
+                # (see code_val_evidence). Main evidence never overrides a
+                # unit's airtight kind.
+                if model_helpers:
+                    for offset, kind in code_val_evidence(
+                            _verified_code(main_split, main_relocs),
+                            model_helpers).items():
+                        if kind == "integer" or offset not in merged:
+                            merged[offset] = kind
+                        elif merged[offset] == "byte" \
+                                and kind in ("word", "integer"):
+                            merged[offset] = kind
+                # Plain same-kind compares propagate Integer across units
+                # (see _propagate_eq_integers): guests see the host's
+                # interface types, so every emission must share them.
+                merged = _propagate_eq_integers(
+                    data, [para for para in ordered if para not in cycled],
+                    list(main_split.body), global_items, merged)
+                # Evidence no carve can honor (odd offsets, string
+                # extents, uncovered gaps) would fail the whole
+                # refinement, vetoing every honest cell - scrub it
+                # first (see scrub_var_evidence).
+                merged = scrub_var_evidence(global_items, merged)
+                # A scaled-table counter used by one unit can live in a
+                # foreign owner's filler. Declare such a counter as a real
+                # owner-side cell so guests can name it qualified instead of
+                # an ES-relative absolute alias; the carve splits the filler
+                # without moving any bytes.
+                absolute_word_cells: Set[int] = set()
+                for paragraph in ordered:
+                    if paragraph in cycled or kinds.get(paragraph) != "unit" \
+                            or paragraph in demoted or paragraph in renamed:
+                        continue
+                    for offset, (_name, kind, _type) in sweep_absolute_vars(
+                            data, paragraph, {}).items():
+                        width = 1 if kind == "byte" else 2
+                        if offset in merged:
+                            # Existing evidence keeps its generic Integer
+                            # spelling; only a counter no evidence covers
+                            # becomes a new owner-side cell.
+                            continue
+                        if kind == "word" and offset % 2:
+                            continue
+                        for item_kind, item_off, item_size in global_items:
+                            if item_kind == "filler" \
+                                    and item_off <= offset \
+                                    and offset + width <= item_off + item_size:
+                                merged[offset] = kind
+                                if kind == "word":
+                                    absolute_word_cells.add(offset)
+                                break
+                # Word is emitted only where unsigned code forces it; every
+                # other 2-byte cell (stores, copies, equality) defaults to
+                # Integer. The unit-evidenced carves below read the same
+                # main+unit evidence _var_items used for the main model.
+                main_code = _verified_code(main_split, main_relocs)
+                signed_words = _integer_refs(main_code) | _integer_refs(unit_code)
+                unsigned_words = _unsigned_word_refs(main_code) \
+                    | _unsigned_word_refs(unit_code)
+                word_cells = (unsigned_words - signed_words) \
+                    | absolute_word_cells
+                # The string, table and record models own their extents, so
+                # a byte cell may not carve into one: the byte evidence
+                # names a cell the record has not claimed, and the record's
+                # own extents win (the carve would otherwise split a string
+                # and lose it).
+                note("  var model: sweeping layouts")
+                pointer_layouts = sweep_pointer_fields(
+                    data, [para for para in ordered if para not in cycled],
+                    list(main_split.body))
+                string_caps = sweep_string_capacities(
+                    data, [para for para in ordered if para not in cycled],
+                    list(main_split.body), main_split.pre_entry, main_relocs)
+                table_layouts = sweep_data_tables(
+                    data, [para for para in ordered if para not in cycled],
+                    list(main_split.body), main_split.pre_entry, main_relocs)
+                record_layouts = sweep_record_tables(
+                    data, [para for para in ordered if para not in cycled],
+                    list(main_split.body), table_layouts,
+                    main_split.pre_entry, main_relocs)
+                # A 1-based array carved at its folded code address
+                # lands inside an evidenced scalar cell and cannot
+                # declare; reposition such layouts at their folded
+                # base before anything consumes their extents (see
+                # fold_straddled_records). Graded by the current
+                # evidence (the byte scrub runs later, so this stays
+                # fail-safe toward folding, never misdeclaring).
+                refined_early = refine_global_items(
+                    global_items, merged, word_cells) or list(global_items)
+                record_layouts = fold_straddled_records(record_layouts,
+                                                        refined_early)
+                file_offsets = sweep_file_offsets(
+                    data, [para for para in ordered if para not in cycled],
+                    list(main_split.body))
+                untyped_offsets = sweep_untyped_offsets(
+                    data, [para for para in ordered if para not in cycled],
+                    list(main_split.body))
+                buf_arrays, buf_pointers = sweep_buf_offsets(
+                    data, [para for para in ordered if para not in cycled],
+                    list(main_split.body))
+                reserved: Set[int] = set()
+                for off, cap in string_caps.items():
+                    reserved.update(range(off, off + cap + 1))
+                for base, layout in table_layouts.items():
+                    count, factor = layout[0], layout[1]
+                    reserved.update(range(base, base + count * factor))
+                for base, layout in record_layouts.items():
+                    count, stride = layout[0], layout[1]
+                    reserved.update(range(base, base + count * stride))
+                for off in pointer_layouts:
+                    reserved.update(range(off, off + 4))
+                for off, extent in buf_arrays.items():
+                    reserved.update(range(off, off + extent))
+                for off in buf_pointers:
+                    reserved.update(range(off, off + 4))
+                merged = scrub_var_evidence(global_items, merged, reserved)
+                refined_items = refine_global_items(global_items, merged,
+                                                    word_cells) \
+                    or list(global_items)
+                _snap_host = (host_name, host_para)
+            if _votes_now or _slot_votes_now:
+                # Retry attempt: firing var-parameter kind votes
+                # flip their scalar cells' signs, and firing
+                # slot-votes ride to the unit emissions (see
+                # _select_kind_votes). The votes are already
+                # selected (the carve is deterministic, so its
+                # evidence reads identically here); adoption
+                # re-gates slots through the taint scan. Widths
+                # never move, so every layout, extent and
+                # offset below reads exactly as in the first
+                # attempt.
+                firing = {off: kind for off, kind in
+                          (_votes_now or {}).items()
+                          if kind in ("byte", "shortint", "word",
+                                      "integer")}
+                if firing:
+                    refined_items = [
+                        (firing.get(off, kind), off, size)
+                        for kind, off, size in refined_items]
+                    note("  var model: kind votes flip "
+                         + ", ".join(f"{off:04X}->{kind}"
+                                     for off, kind in sorted(firing.items())))
+                slot_flip = {key: kind for key, kind in
+                             (_slot_votes_now or {}).items()
+                             if kind == "Integer"}
+                if slot_flip:
+                    note("  var model: slot votes flip "
+                         + ", ".join(f"{seg:04X}:{tgt:04X}+{soff}"
+                                     f"->{kind}"
+                                     for (seg, tgt, soff), kind
+                                     in sorted(slot_flip.items())))
 
-        # Linked low tables (below the first named global) become
-        # one shared typed constant instead of per-unit absolute
-        # views. TPC puts typed constants at ds:0002h and all
-        # units share the one data segment (probes V/G in
-        # probes/py/lowaddr_probe.py); guests can only `uses`
-        # units, never the main program, so tables read by
-        # unit-span code must live in a unit (see
-        # low_data_unit_source, forced 1-based by
-        # probes/py/lowtwin_probe.py: only lo=1 with field at
-        # base + stride - 2 emits the game bases). A local
-        # `absolute $0000:$off` view cannot spell a DGROUP
-        # address at all: TPC loads physical segment zero for it
-        # (probe case A). The legacy host-lump model needs it as
-        # much as the per-owner carve.
-        if var_carve is None or not var_carve.legacy:
-            low_limit = min(
-                (off for kind, off, size in refined_items
-                 if kind not in ("filler", "bytes", "shbytes")),
-                default=0x52)
-            known_low = set(table_layouts) | set(record_layouts)
-            low_all: Dict[int, Tuple[int, int]] = {}
-            low_ok = True
-            for paragraph in ordered:
-                tables = sweep_absolute_tables(
-                    data, paragraph, low_limit, known_low)
-                if not tables:
-                    continue
-                low_tables_by_para[paragraph] = tables
-                for base, layout in tables.items():
-                    if low_all.setdefault(base, layout) != layout:
-                        low_ok = False
-            if low_ok and low_all:
-                end = max(base + count * factor
-                          for base, (count, factor)
-                          in low_all.items())
-                ds_base = max(mz.reloc_targets()) * 16
-                # The sweep pads a table's last view to the first
-                # named global, which can run into System's zero
-                # cells. Cut at the System fingerprint and clamp
-                # every view to the remaining typed-constant bytes.
-                data_size = (mz.ss - max(mz.reloc_targets())) * 16
-                system_range = _system_data_range(
-                    mz.image, ds_base, data_size or len(mz.image) - ds_base)
-                system_base = system_range[0] if system_range else None
-                if system_base is not None and 2 < system_base < end:
-                    end = system_base
-                    low_all = {
-                        base: ((end - base) // factor, factor)
-                        for base, (_, factor) in low_all.items()
-                        if base + factor <= end}
-                raw = mz.image[ds_base + 2:ds_base + end]
-                if len(raw) == end - 2:
-                    low_unit_source = low_data_unit_source(
-                        raw, low_all, low_unit_name)
-            if low_unit_source is None:
-                low_tables_by_para.clear()
+            # Linked low tables (below the first named global) become
+            # one shared typed constant instead of per-unit absolute
+            # views. TPC puts typed constants at ds:0002h and all
+            # units share the one data segment (probes V/G in
+            # probes/py/lowaddr_probe.py); guests can only `uses`
+            # units, never the main program, so tables read by
+            # unit-span code must live in a unit (see
+            # low_data_unit_source, forced 1-based by
+            # probes/py/lowtwin_probe.py: only lo=1 with field at
+            # base + stride - 2 emits the game bases). A local
+            # `absolute $0000:$off` view cannot spell a DGROUP
+            # address at all: TPC loads physical segment zero for it
+            # (probe case A). The legacy host-lump model needs it as
+            # much as the per-owner carve.
+            if var_carve is None or not var_carve.legacy:
+                low_limit = min(
+                    (off for kind, off, size in refined_items
+                     if kind not in ("filler", "bytes", "shbytes")),
+                    default=0x52)
+                known_low = set(table_layouts) | set(record_layouts)
+                low_all: Dict[int, Tuple[int, int]] = {}
+                low_ok = True
+                for paragraph in ordered:
+                    tables = sweep_absolute_tables(
+                        data, paragraph, low_limit, known_low)
+                    if not tables:
+                        continue
+                    low_tables_by_para[paragraph] = tables
+                    for base, layout in tables.items():
+                        if low_all.setdefault(base, layout) != layout:
+                            low_ok = False
+                if low_ok and low_all:
+                    end = max(base + count * factor
+                              for base, (count, factor)
+                              in low_all.items())
+                    ds_base = max(mz.reloc_targets()) * 16
+                    # The sweep pads a table's last view to the first
+                    # named global, which can run into System's zero
+                    # cells. Cut at the System fingerprint and clamp
+                    # every view to the remaining typed-constant bytes.
+                    data_size = (mz.ss - max(mz.reloc_targets())) * 16
+                    system_range = _system_data_range(
+                        mz.image, ds_base, data_size or len(mz.image) - ds_base)
+                    system_base = system_range[0] if system_range else None
+                    if system_base is not None and 2 < system_base < end:
+                        end = system_base
+                        low_all = {
+                            base: ((end - base) // factor, factor)
+                            for base, (_, factor) in low_all.items()
+                            if base + factor <= end}
+                    raw = mz.image[ds_base + 2:ds_base + end]
+                    if len(raw) == end - 2:
+                        low_unit_source = low_data_unit_source(
+                            raw, low_all, low_unit_name)
+                if low_unit_source is None:
+                    low_tables_by_para.clear()
 
-        def source_extras(paragraph: int) -> Dict[int, str]:
-            # Span-named extra publics (P6877) that the far-call
-            # census missed: source emission must export them or
-            # the main's far call cannot resolve.
-            return {off: name
-                    for name, off in extra_publics.get(paragraph, {}).items()
-                    if name == proc_name(off)}
+            def source_extras(paragraph: int) -> Dict[int, str]:
+                # Span-named extra publics (P6877) that the far-call
+                # census missed: source emission must export them or
+                # the main's far call cannot resolve.
+                return {off: name
+                        for name, off in extra_publics.get(paragraph, {}).items()
+                        if name == proc_name(off)}
 
-        def collect_partial(paragraph: int, deps: List[str]) -> None:
-            # Audit reconstruction for a parked unit with
-            # partial span progress (see
-            # reconstruct_linked_unit partial mode): converted
-            # spans as Pascal, the rest as BASM, embedded in
-            # the wrapper's comment. Zero-progress and
-            # complete units, verbatim/recorded units, and
-            # doc-only demotions keep today's output exactly.
-            entry = (census or {}).get(
-                code_units[paragraph][0] + ".PAS")
-            if entry is None:
-                return
-            full = entry[0] == entry[1]
-            if full and paragraph not in parked_full:
-                return
-            if not full and not 0 < entry[0] < entry[1]:
-                return
-            if kinds.get(paragraph) != "unit" \
-                    or paragraph in renamed_patch \
-                    or paragraph in demoted:
-                return
-            partial = reconstruct_linked_unit(
-                data, paragraph, code_units[paragraph][0], deps,
-                code_units, unit_entries, refined_items,
-                globals_host=host_name, sigs=seg_sigs,
-                skip_vars=unit_skip_vars,
-                pointer_layouts=pointer_layouts,
-                string_caps=string_caps,
-                table_layouts=table_layouts,
-                record_layouts=record_layouts,
-                file_offsets=file_offsets,
-                untyped_offsets=untyped_offsets,
-                buf_arrays=buf_arrays,
-                buf_pointers=buf_pointers,
-                partial=True, cross_ifaces=recovered_ifaces,
-                rtl_safe=paragraph not in rtl_unsafe,
-                fields_range=_fields_range(paragraph),
-                dep_paras=frozenset(dependencies.get(paragraph, ())),
-                low_unit=low_unit_name
-                if low_tables_by_para.get(paragraph) else None,
-                extra_entries=source_extras(paragraph) or None,
-                slot_votes=slot_flip)
-            if partial is not None:
-                partial_sources[paragraph] = (
-                    partial.source, entry[0], entry[1],
-                    None if full else entry[2])
-                _harvest_ifaces(paragraph, partial)
-        # Entries TPC provides itself stay undeclared: the standard
-        # files (application Texts are always Assigned; the pair never is)
-        # and foreign-unit data inside filler gaps (see
-        # _undeclared_data). Names keep resolving (implicit files,
-        # numeric absolutes); only the host var block drops bytes.
-        skip_vars: Set[int] = set()
-        unblocked: Set[int] = set()
-        if system_seg is not None:
-            from .helpers import shape_offsets
-            bounds = dict(mz.relocation_segment_ranges())
-            if system_seg in bounds:
-                helpers = shape_offsets(
-                    mz.image[system_seg * 16:bounds[system_seg] * 16])
-                # A renamed unit keeps its verbatim bytes and links
-                # from the provided patched TPU, so its data block
-                # comes from that link exactly like a library's.
-                # Counting its references as application ones keeps
-                # a trailing filler declared and pushes that linked
-                # block, plus every block behind it, past its
-                # measured address.
-                app_paras = [para for para in code_units
-                              if kinds.get(para) == "unit"
-                              and para not in demoted
-                              and para not in renamed]
-                foreign_paras = [para for para in code_units
-                                 if kinds.get(para) != "unit"
-                                 or para in demoted or para in renamed]
-                skip_vars, standard_files, refined_items, unblocked = \
-                    _undeclared_data(
-                        data, main_split, main_relocs,
-                        refined_items, app_paras,
-                        foreign_paras, helpers,
-                        (system_seg, system_range),
-                        demoted=frozenset(demoted))
-                set_standard_files(standard_files)
-        # A per-owner source declares its whole carved data block,
-        # so foreign-referenced filler bytes stay in that unit's
-        # `var` section. Skipping them (the shared-host model)
-        # shortens the block and moves every later owner's data.
-        # Standard-file Text entries still drop; TPC links those.
-        # So do filler spans a demoted write unblocked: their bytes
-        # belong to the linked library, and keeping them
-        # double-allocates (game DosError at ds:0C828h stayed at
-        # ds:0C92Ah while Dos code cleared ds:0C828h).
-        unit_skip_vars = skip_vars
-        if _PER_OWNER_LINK and var_carve is not None \
-                and not var_carve.legacy:
-            filler = {o for kind, off, size in refined_items
-                      if kind == "filler"
-                      for o in range(off, off + size)}
-            unit_skip_vars = (skip_vars - filler) | unblocked
-        # Recovered interfaces of every candidate unit, harvested
-        # up front so cross-unit call sites in earlier paragraphs
-        # see callees paragraph order would not have reached
-        # (one unit's calls target a later paragraph while
-        # paragraph order runs its own first; item 5
-        # cross-unit call emission). The drive is
-        # partial (not census): a partially failing span list
-        # still returns a UnitSource whose signatures carry every
-        # converted span's recovered slots, which census mode
-        # never assembles (it returns None on any failure).
-        note("units: harvesting interfaces")
-        harvest_jobs = [
-            (paragraph,
-             (data, paragraph, code_units[paragraph][0], [],
-              code_units, unit_entries, refined_items),
-             dict(sigs=seg_sigs, skip_vars=unit_skip_vars,
-                  pointer_layouts=pointer_layouts,
-                  string_caps=string_caps,
-                  table_layouts=table_layouts,
-                  record_layouts=record_layouts,
-                  file_offsets=file_offsets,
-                  untyped_offsets=untyped_offsets,
-                  buf_arrays=buf_arrays,
-                  buf_pointers=buf_pointers,
-                  partial=True,
-                  rtl_safe=paragraph not in rtl_unsafe))
-            for paragraph in ordered]
-        harvested = _run_unit_jobs(harvest_jobs)
-        for paragraph in ordered:
-            _harvest_ifaces(paragraph, harvested[paragraph])
-        if var_carve is not None and not var_carve.legacy:
-            # Per-owner blocks add only the uses edges their
-            # references need (validated acyclic by the carve);
-            # the legacy host edge is added during emission.
-            # Apply them after the var evidence/sweeps, so the
-            # host-cycle filter there keeps reading the original
-            # code dependencies.
-            for source, target in var_carve.edges:
-                dependencies.setdefault(source, set()).add(target)
+            def collect_partial(paragraph: int, deps: List[str]) -> None:
+                # Audit reconstruction for a parked unit with
+                # partial span progress (see
+                # reconstruct_linked_unit partial mode): converted
+                # spans as Pascal, the rest as BASM, embedded in
+                # the wrapper's comment. Zero-progress and
+                # complete units, verbatim/recorded units, and
+                # doc-only demotions keep today's output exactly.
+                entry = (census or {}).get(
+                    code_units[paragraph][0] + ".PAS")
+                if entry is None:
+                    return
+                full = entry[0] == entry[1]
+                if full and paragraph not in parked_full:
+                    return
+                if not full and not 0 < entry[0] < entry[1]:
+                    return
+                if kinds.get(paragraph) != "unit" \
+                        or paragraph in renamed_patch \
+                        or paragraph in demoted:
+                    return
+                partial = reconstruct_linked_unit(
+                    data, paragraph, code_units[paragraph][0], deps,
+                    code_units, unit_entries, refined_items,
+                    globals_host=host_name, sigs=seg_sigs,
+                    skip_vars=unit_skip_vars,
+                    pointer_layouts=pointer_layouts,
+                    string_caps=string_caps,
+                    table_layouts=table_layouts,
+                    record_layouts=record_layouts,
+                    file_offsets=file_offsets,
+                    untyped_offsets=untyped_offsets,
+                    buf_arrays=buf_arrays,
+                    buf_pointers=buf_pointers,
+                    partial=True, cross_ifaces=recovered_ifaces,
+                    rtl_safe=paragraph not in rtl_unsafe,
+                    fields_range=_fields_range(paragraph),
+                    dep_paras=frozenset(dependencies.get(paragraph, ())),
+                    low_unit=low_unit_name
+                    if low_tables_by_para.get(paragraph) else None,
+                    extra_entries=source_extras(paragraph) or None,
+                    slot_votes=slot_flip,
+                    span_cache=_span_direct(
+                        ("collect", paragraph, host_name, tuple(deps))))
+                _span_merge(("collect", paragraph, host_name,
+                             tuple(deps)), partial)
+                if partial is not None:
+                    partial_sources[paragraph] = (
+                        partial.source, entry[0], entry[1],
+                        None if full else entry[2])
+                    _harvest_ifaces(paragraph, partial)
+            # Entries TPC provides itself stay undeclared: the standard
+            # files (application Texts are always Assigned; the pair never is)
+            # and foreign-unit data inside filler gaps (see
+            # _undeclared_data). Names keep resolving (implicit files,
+            # numeric absolutes); only the host var block drops bytes.
+            skip_vars: Set[int] = set()
+            unblocked: Set[int] = set()
+            if system_seg is not None:
+                from .helpers import shape_offsets
+                bounds = dict(mz.relocation_segment_ranges())
+                if system_seg in bounds:
+                    helpers = shape_offsets(
+                        mz.image[system_seg * 16:bounds[system_seg] * 16])
+                    # A renamed unit keeps its verbatim bytes and links
+                    # from the provided patched TPU, so its data block
+                    # comes from that link exactly like a library's.
+                    # Counting its references as application ones keeps
+                    # a trailing filler declared and pushes that linked
+                    # block, plus every block behind it, past its
+                    # measured address.
+                    app_paras = [para for para in code_units
+                                  if kinds.get(para) == "unit"
+                                  and para not in demoted
+                                  and para not in renamed]
+                    foreign_paras = [para for para in code_units
+                                     if kinds.get(para) != "unit"
+                                     or para in demoted or para in renamed]
+                    skip_vars, standard_files, refined_items, unblocked = \
+                        _undeclared_data(
+                            data, main_split, main_relocs,
+                            refined_items, app_paras,
+                            foreign_paras, helpers,
+                            (system_seg, system_range),
+                            demoted=frozenset(demoted))
+                    set_standard_files(standard_files)
+            # A per-owner source declares its whole carved data block,
+            # so foreign-referenced filler bytes stay in that unit's
+            # `var` section. Skipping them (the shared-host model)
+            # shortens the block and moves every later owner's data.
+            # Standard-file Text entries still drop; TPC links those.
+            # So do filler spans a demoted write unblocked: their bytes
+            # belong to the linked library, and keeping them
+            # double-allocates (game DosError at ds:0C828h stayed at
+            # ds:0C92Ah while Dos code cleared ds:0C828h).
+            unit_skip_vars = skip_vars
+            if _PER_OWNER_LINK and var_carve is not None \
+                    and not var_carve.legacy:
+                filler = {o for kind, off, size in refined_items
+                          if kind == "filler"
+                          for o in range(off, off + size)}
+                unit_skip_vars = (skip_vars - filler) | unblocked
+            # Recovered interfaces of every candidate unit, harvested
+            # up front so cross-unit call sites in earlier paragraphs
+            # see callees paragraph order would not have reached
+            # (one unit's calls target a later paragraph while
+            # paragraph order runs its own first; item 5
+            # cross-unit call emission). The drive is
+            # partial (not census): a partially failing span list
+            # still returns a UnitSource whose signatures carry every
+            # converted span's recovered slots, which census mode
+            # never assembles (it returns None on any failure).
+            if _attempt == 0:
+                note("units: harvesting interfaces")
+                harvest_jobs = [
+                    (paragraph,
+                     (data, paragraph, code_units[paragraph][0], [],
+                      code_units, unit_entries, refined_items),
+                     dict(sigs=seg_sigs, skip_vars=unit_skip_vars,
+                          pointer_layouts=pointer_layouts,
+                          string_caps=string_caps,
+                          table_layouts=table_layouts,
+                          record_layouts=record_layouts,
+                          file_offsets=file_offsets,
+                          untyped_offsets=untyped_offsets,
+                          buf_arrays=buf_arrays,
+                          buf_pointers=buf_pointers,
+                          partial=True,
+                          rtl_safe=paragraph not in rtl_unsafe))
+                    for paragraph in ordered]
+                harvested = _run_unit_jobs(harvest_jobs,
+                                           span_cache_bag=span_bag["units"])
+                for paragraph in ordered:
+                    _harvest_ifaces(paragraph, harvested[paragraph])
+                _snap_harvest_ifaces = dict(recovered_ifaces)
+            else:
+                # Retry-invariant harvest: recover_params reads
+                # variable kinds only through a =="longint" test
+                # (see _classify_long_pair), and kind flips never
+                # touch longints (nor names, which are
+                # width-based), so the first attempt's harvest
+                # still holds - reuse it instead of re-running.
+                recovered_ifaces.clear()
+                recovered_ifaces.update(_snap_harvest_ifaces)
+            if var_carve is not None and not var_carve.legacy:
+                # Per-owner blocks add only the uses edges their
+                # references need (validated acyclic by the carve);
+                # the legacy host edge is added during emission.
+                # Apply them after the var evidence/sweeps, so the
+                # host-cycle filter there keeps reading the original
+                # code dependencies.
+                for source, target in var_carve.edges:
+                    dependencies.setdefault(source, set()).add(target)
 
-        def _decode_prep(paragraph: int):
-            deps = list(dict.fromkeys(
-                demoted.get(target, code_units[target][0])
-                for target in sorted(dependencies[paragraph])))
-            ideps: List[str] = []
-            impl = impl_partners.get(paragraph, set())
-            if impl:
-                # Split cycle member: implementation partners
-                # resolve lazily, the rest stays interface.
-                ideps = list(dict.fromkeys(
-                    demoted.get(target, code_units[target][0])
-                    for target in sorted(dependencies[paragraph])
-                    if target not in impl))
+            def _decode_prep(paragraph: int):
                 deps = list(dict.fromkeys(
                     demoted.get(target, code_units[target][0])
-                    for target in sorted(impl)))
-            if host_name is not None and host_para != paragraph \
-                    and host_name not in deps:
-                deps = deps + [host_name]
-            if low_unit_source is not None \
-                    and low_tables_by_para.get(paragraph):
-                deps = list(dict.fromkeys(deps + [low_unit_name]))
-            prefix_parts = None
-            if var_carve is not None and not var_carve.legacy:
-                visible = set(deps) | set(ideps)
-                visible.add(code_units[paragraph][0])
-                prefix_parts = (var_carve.segments, visible)
-            sys_cells, sys_lines = _system_aliases(
-                system_items, system_range,
-                unit_data_refs(data, paragraph))
-            return deps, ideps, prefix_parts, sys_cells, sys_lines
+                    for target in sorted(dependencies[paragraph])))
+                ideps: List[str] = []
+                impl = impl_partners.get(paragraph, set())
+                if impl:
+                    # Split cycle member: implementation partners
+                    # resolve lazily, the rest stays interface.
+                    ideps = list(dict.fromkeys(
+                        demoted.get(target, code_units[target][0])
+                        for target in sorted(dependencies[paragraph])
+                        if target not in impl))
+                    deps = list(dict.fromkeys(
+                        demoted.get(target, code_units[target][0])
+                        for target in sorted(impl)))
+                if host_name is not None and host_para != paragraph \
+                        and host_name not in deps:
+                    deps = deps + [host_name]
+                if low_unit_source is not None \
+                        and low_tables_by_para.get(paragraph):
+                    deps = list(dict.fromkeys(deps + [low_unit_name]))
+                prefix_parts = None
+                if var_carve is not None and not var_carve.legacy:
+                    visible = set(deps) | set(ideps)
+                    visible.add(code_units[paragraph][0])
+                    prefix_parts = (var_carve.segments, visible)
+                sys_cells, sys_lines = _system_aliases(
+                    system_items, system_range,
+                    unit_data_refs(data, paragraph))
+                return deps, ideps, prefix_parts, sys_cells, sys_lines
 
-        # Decodes are independent once the harvest is in: run
-        # them over the pool and merge in paragraph order. The
-        # census drive (in-place span census) and the legacy
-        # host-edge walk stay serial - both mutate loop state.
-        note("  units: decoding")
-        decode_parallel = census is None and var_carve is not None
-        emissions: Dict[int, Optional[UnitSource]] = {}
-        preps: Dict[int, tuple] = {}
-        if decode_parallel:
-            jobs = []
+            # Decodes are independent once the harvest is in: run
+            # them over the pool and merge in paragraph order. The
+            # census drive (in-place span census) and the legacy
+            # host-edge walk stay serial - both mutate loop state.
+            note("  units: decoding")
+            decode_parallel = census is None and var_carve is not None
+            emissions: Dict[int, Optional[UnitSource]] = {}
+            preps: Dict[int, tuple] = {}
+            if decode_parallel:
+                jobs = []
+                for paragraph in ordered:
+                    if paragraph in merged_members:
+                        continue
+                    prep = _decode_prep(paragraph)
+                    preps[paragraph] = prep
+                    deps, ideps, prefix_parts, sys_cells, sys_lines = prep
+                    jobs.append((paragraph, (
+                        data, paragraph, code_units[paragraph][0], deps,
+                        code_units, unit_entries, refined_items), dict(
+                            globals_host=None if prefix_parts is not None
+                            else host_name,
+                            _prefix_parts=prefix_parts, sigs=seg_sigs,
+                            skip_vars=unit_skip_vars,
+                            interface_deps=ideps,
+                            pointer_layouts=pointer_layouts,
+                            string_caps=string_caps,
+                            table_layouts=table_layouts,
+                            record_layouts=record_layouts,
+                            file_offsets=file_offsets,
+                            untyped_offsets=untyped_offsets,
+                            buf_arrays=buf_arrays,
+                            buf_pointers=buf_pointers,
+                            cross_ifaces=dict(recovered_ifaces),
+                            fields_range=_fields_range(paragraph),
+                            dep_paras=frozenset(
+                                dependencies.get(paragraph, ())),
+                            low_unit=low_unit_name
+                            if low_tables_by_para.get(paragraph) else None,
+                            extra_entries=source_extras(paragraph) or None,
+                            rtl_safe=paragraph not in rtl_unsafe,
+                            absolute_cells=sys_cells or None,
+                            absolute_lines=sys_lines,
+                            slot_votes=slot_flip)))
+                emissions = _run_unit_jobs(jobs,
+                                           span_cache_bag=span_bag["units"])
             for paragraph in ordered:
+                # Members of a merged group stay OMF-backed too:
+                # decoding half a unit would orphan the other
+                # half's bytes (its OBJ is never emitted for
+                # decoded units).
                 if paragraph in merged_members:
+                    if census is not None:
+                        guest_hits = []
+                        _harvest_ifaces(paragraph, reconstruct_linked_unit(
+                            data, paragraph, code_units[paragraph][0], [],
+                            code_units, unit_entries, refined_items,
+                            sigs=seg_sigs, skip_vars=unit_skip_vars,
+                            pointer_layouts=pointer_layouts,
+                            string_caps=string_caps,
+                            table_layouts=table_layouts,
+                            record_layouts=record_layouts,
+                            file_offsets=file_offsets,
+                            untyped_offsets=untyped_offsets,
+                            buf_arrays=buf_arrays,
+                            buf_pointers=buf_pointers,
+                            span_census=guest_hits,
+                            rtl_safe=paragraph not in rtl_unsafe,
+                            cross_ifaces=recovered_ifaces,
+                            fields_range=_fields_range(paragraph),
+                            dep_paras=frozenset(dependencies.get(paragraph, ())),
+                            slot_votes=slot_flip))
+                        _record_census(census, code_units[paragraph][0],
+                                       data, paragraph, guest_hits)
+                        collect_partial(paragraph, [])
+                    else:
+                        _merged_emission = reconstruct_linked_unit(
+                            data, paragraph, code_units[paragraph][0], [],
+                            code_units, unit_entries, refined_items,
+                            sigs=seg_sigs, skip_vars=unit_skip_vars,
+                            pointer_layouts=pointer_layouts,
+                            string_caps=string_caps,
+                            table_layouts=table_layouts,
+                            record_layouts=record_layouts,
+                            file_offsets=file_offsets,
+                            untyped_offsets=untyped_offsets,
+                            buf_arrays=buf_arrays,
+                            buf_pointers=buf_pointers,
+                            partial=True, cross_ifaces=recovered_ifaces,
+                            rtl_safe=paragraph not in rtl_unsafe,
+                            fields_range=_fields_range(paragraph),
+                            dep_paras=frozenset(dependencies.get(paragraph, ())),
+                            slot_votes=slot_flip,
+                            span_cache=_span_direct(
+                                ("merged", paragraph)))
+                        _span_merge(("merged", paragraph),
+                                     _merged_emission)
+                        _harvest_ifaces(paragraph, _merged_emission)
                     continue
-                prep = _decode_prep(paragraph)
-                preps[paragraph] = prep
-                deps, ideps, prefix_parts, sys_cells, sys_lines = prep
-                jobs.append((paragraph, (
-                    data, paragraph, code_units[paragraph][0], deps,
-                    code_units, unit_entries, refined_items), dict(
+                hits: Optional[list] = None
+                if decode_parallel:
+                    deps, ideps, prefix_parts, sys_cells, sys_lines = \
+                        preps[paragraph]
+                    emission = emissions[paragraph]
+                else:
+                    deps, ideps, prefix_parts, sys_cells, sys_lines = \
+                        _decode_prep(paragraph)
+                    hits = [] if census is not None else None
+                    _serial_key = ("serial", paragraph,
+                                   None if prefix_parts is not None
+                                   else host_name,
+                                   tuple(deps), tuple(ideps),
+                                   prefix_parts is not None,
+                                   bool(low_tables_by_para.get(paragraph)))
+                    emission = reconstruct_linked_unit(
+                        data, paragraph, code_units[paragraph][0], deps,
+                        code_units, unit_entries, refined_items,
                         globals_host=None if prefix_parts is not None
                         else host_name,
-                        _prefix_parts=prefix_parts, sigs=seg_sigs,
-                        skip_vars=unit_skip_vars,
-                        interface_deps=ideps,
+                        name_prefix=_make_name_prefix(
+                            prefix_parts[0], code_units, prefix_parts[1],
+                            paragraph) if prefix_parts is not None else None,
+                        sigs=seg_sigs,
+                        skip_vars=unit_skip_vars, interface_deps=ideps,
                         pointer_layouts=pointer_layouts,
                         string_caps=string_caps,
                         table_layouts=table_layouts,
@@ -2887,84 +3094,597 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         untyped_offsets=untyped_offsets,
                         buf_arrays=buf_arrays,
                         buf_pointers=buf_pointers,
-                        cross_ifaces=dict(recovered_ifaces),
+                        span_census=hits, cross_ifaces=recovered_ifaces,
                         fields_range=_fields_range(paragraph),
-                        dep_paras=frozenset(
-                            dependencies.get(paragraph, ())),
+                        dep_paras=frozenset(dependencies.get(paragraph, ())),
                         low_unit=low_unit_name
                         if low_tables_by_para.get(paragraph) else None,
                         extra_entries=source_extras(paragraph) or None,
                         rtl_safe=paragraph not in rtl_unsafe,
                         absolute_cells=sys_cells or None,
                         absolute_lines=sys_lines,
-                        slot_votes=slot_flip)))
-            emissions = _run_unit_jobs(jobs)
-        for paragraph in ordered:
-            # Members of a merged group stay OMF-backed too:
-            # decoding half a unit would orphan the other
-            # half's bytes (its OBJ is never emitted for
-            # decoded units).
-            if paragraph in merged_members:
+                        slot_votes=slot_flip,
+                        span_cache=_span_direct(_serial_key)
+                        if hits is None else None)
+                    if hits is None:
+                        _span_merge(_serial_key, emission)
                 if census is not None:
-                    guest_hits = []
-                    _harvest_ifaces(paragraph, reconstruct_linked_unit(
-                        data, paragraph, code_units[paragraph][0], [],
-                        code_units, unit_entries, refined_items,
-                        sigs=seg_sigs, skip_vars=unit_skip_vars,
-                        pointer_layouts=pointer_layouts,
-                        string_caps=string_caps,
-                        table_layouts=table_layouts,
-                        record_layouts=record_layouts,
-                        file_offsets=file_offsets,
-                        untyped_offsets=untyped_offsets,
-                        buf_arrays=buf_arrays,
-                        buf_pointers=buf_pointers,
-                        span_census=guest_hits,
-                        rtl_safe=paragraph not in rtl_unsafe,
-                        cross_ifaces=recovered_ifaces,
-                        fields_range=_fields_range(paragraph),
-                        dep_paras=frozenset(dependencies.get(paragraph, ())),
-                        slot_votes=slot_flip))
                     _record_census(census, code_units[paragraph][0],
-                                   data, paragraph, guest_hits)
-                    collect_partial(paragraph, [])
+                                   data, paragraph, hits or [])
+                if emission is not None and emission.byte_unsafe:
+                    # A complete conversion whose absolute data view
+                    # cannot link byte-identically (see
+                    # sweep_absolute_tables) keeps its OBJ; the full
+                    # source rides the wrapper's audit comment.
+                    parked_full.add(paragraph)
+                    parked_reason.setdefault(paragraph, "absolute data view")
+                    collect_partial(paragraph, deps)
+                elif emission is not None:
+                    decoded_units[paragraph] = emission
+                    _harvest_ifaces(paragraph, emission)
+                    # Compiled statements: their cross-unit callees'
+                    # externals spell the recovered params (see
+                    # _extra_decl) so every rendered call recompiles.
+                    hot_cross.update(emission.cross_calls)
+                    if var_carve is None:
+                        if host_name is None:
+                            host_name = code_units[paragraph][0]
+                            host_para = paragraph
+                        elif host_para is not None and paragraph != host_para:
+                            # A guest gains the host uses edge; the host
+                            # already resolves its own record in scope
+                            # (a self-edge is Error 4 Duplicate). The
+                            # edge rides the implementation section
+                            # (the guest's interface stays free of the
+                            # host): the host calls the guest, so an
+                            # interface edge both ways is a circular
+                            # unit reference (Error 68), while the
+                            # implementation edge the compiler
+                            # resolves lazily (probe
+                            # probes/py/hostcycle_probe.py: the
+                            # host-interface shape builds on 7.0 and
+                            # 7.01). The compile order reads the same
+                            # split, so the interface graph stays
+                            # acyclic.
+                            dependencies[paragraph].add(host_para)
+                            impl_partners.setdefault(
+                                paragraph, set()).add(host_para)
                 else:
-                    _merged_emission = reconstruct_linked_unit(
-                        data, paragraph, code_units[paragraph][0], [],
-                        code_units, unit_entries, refined_items,
-                        sigs=seg_sigs, skip_vars=unit_skip_vars,
-                        pointer_layouts=pointer_layouts,
-                        string_caps=string_caps,
-                        table_layouts=table_layouts,
-                        record_layouts=record_layouts,
-                        file_offsets=file_offsets,
-                        untyped_offsets=untyped_offsets,
-                        buf_arrays=buf_arrays,
-                        buf_pointers=buf_pointers,
-                        partial=True, cross_ifaces=recovered_ifaces,
-                        rtl_safe=paragraph not in rtl_unsafe,
-                        fields_range=_fields_range(paragraph),
-                        dep_paras=frozenset(dependencies.get(paragraph, ())),
-                        slot_votes=slot_flip)
-                    _harvest_ifaces(paragraph, _merged_emission)
+                    # Failed real emission: the census entry above
+                    # already gates partial progress.
+                    collect_partial(paragraph, deps)
+            for paragraph, emission in decoded_units.items():
+                for entry_name in unit_entries[paragraph].values():
+                    extra_publics[paragraph].pop(entry_name, None)
+                for entry_name in source_extras(paragraph).values():
+                    extra_publics[paragraph].pop(entry_name, None)
+            note(f"  units: decoded {len(decoded_units)} of "
+                 f"{len(ordered)}")
+            missing_hosts = ()
+            if carve_probe and var_carve is not None:
+                missing_hosts = tuple(
+                    para for _, _, para in var_carve.segments
+                    if para not in decoded_units
+                    and not (_PER_OWNER_LINK and not var_carve.legacy
+                             and partial_sources.get(para)
+                             and _interface_data_declarations(
+                                 partial_sources[para][0])))
+            if carve_probe and var_carve is not None and missing_hosts:
+                # A block owner failed the conservative emitter: names
+                # in the emitted units would reference a unit that never
+                # became Pascal. Re-run with the historical host-lump
+                # shape.
+                if progress is not None:
+                    progress("var carve: block owner did not decode; "
+                             "keeping the shared record in a single "
+                             "unit")
+                return reconstruct_bundle(
+                    data, name, far_names=far_names, progress=progress,
+                    patch_dirs=patch_dirs, census=census, _no_carve=True,
+                    _carry_partial=partial_sources,
+                    _carry_parked_reason=parked_reason,
+                    rtl_unsafe=rtl_unsafe, tpu_dir=tpu_dir)
+            if carve_probe and var_carve is not None:
+                if progress is not None:
+                    if var_carve.legacy:
+                        progress(f"var carve: main block to ds:"
+                                 f"{var_carve.cut:04X}, "
+                                 f"{code_units[var_carve.segments[0][2]][0]} "
+                                 f"hosts the rest")
+                    else:
+                        shares = ", ".join(
+                            f"{code_units[para][0]} ds:{lo:04X}..{hi:04X}"
+                            for lo, hi, para in var_carve.segments)
+                        progress(f"var carve: main block to ds:"
+                                 f"{var_carve.cut:04X}, {shares}")
+
+        # Unanimous single-word call sites sharpen a parked unit's
+        # bare external into a 1-word declaration: every linked image
+        # call to the entry pushes exactly one word, so the declaration
+        # the bundle's conversions compile against must take it (a bare
+        # decl breaks 1-arg renders with Error 85; a 1-word decl breaks
+        # nothing, since bare calls cannot exist where every site
+        # pushes). Only singleton parked units qualify (merged groups
+        # keep stock-only signatures; decoded units publish recovered
+        # interfaces through the harvest, which always wins by lookup
+        # order below); stock signatures win the same way. Holders are
+        # the main segment plus every linked code unit - data, filler,
+        # and demoted bytes never execute, so scanning them would only
+        # veto on misdecoded garbage. Published entries join hot_cross
+        # directly: unanimity proves every call site pushes the word,
+        # so every rendered call must spell it (rows gate on the
+        # published arity; anything unnameable stays BASM verbatim).
+        published_unary: Set[Tuple[int, int]] = set()
+        from .disasm import disassemble as _census_dis
+        from .mz import main_segment as _census_main
+        from .reconstruct import ParamSlot as _CensusSlot
+        _rep_sizes: Dict[int, int] = {}
+        for _p in rep_of.values():
+            _rep_sizes[_p] = _rep_sizes.get(_p, 0) + 1
+        _targets = []
+        for _para, _entries in unit_entries.items():
+            if kinds.get(_para) != "unit" or _para in demoted \
+                    or _para in renamed or _para in decoded_units:
                 continue
-            hits: Optional[list] = None
-            if decode_parallel:
-                deps, ideps, prefix_parts, sys_cells, sys_lines = \
-                    preps[paragraph]
-                emission = emissions[paragraph]
+            if _rep_sizes.get(rep_of.get(_para, _para), 1) != 1:
+                continue
+            for _off in _entries:
+                if (_para, _off) in recovered_ifaces:
+                    continue
+                if seg_sigs.get(_para, {}).get(_off) is not None:
+                    continue
+                _targets.append((_para, _off))
+        if _targets:
+            _lo, _hi = _census_main(mz)
+            _holders = [("main", mz.cs, _lo, _hi)]
+            for _para in sorted(code_units):
+                if _para in demoted or _para in renamed:
+                    continue
+                _start, _end = segment_bounds[_para]
+                _holders.append((_para, _para, _start, _end))
+            _wanted = set(_targets)
+            _seen: Dict[Tuple[int, int], int] = {}
+            _vetoed: Set[Tuple[int, int]] = set()
+            for _key, _hseg, _start, _end in _holders:
+                _code = bytes(mz.image[_start:_end])
+                if _key == "main":
+                    _rel = frozenset(
+                        _l - _lo for _l in mz.reloc_linear()
+                        if _lo <= _l < _hi)
+                    _insns = _census_dis(
+                        _code, _lo - mz.cs * 16, set(_rel))
+                else:
+                    _rel = frozenset(
+                        _o for _s, _o in mz.relocs if _s == _hseg)
+                    _insns = _census_dis(_code, 0, set(_rel))
+                for _k, _ins in enumerate(_insns):
+                    if _ins.mnemonic != "lcall" \
+                            or _ins.far_call not in _wanted:
+                        continue
+                    _t = _ins.far_call
+                    _seen[_t] = _seen.get(_t, 0) + 1
+                    if _k == 0 or _insns[_k - 1].mnemonic != "push" \
+                            or (_k >= 2
+                                and _insns[_k - 2].mnemonic == "push"):
+                        _vetoed.add(_t)
+            for _t in sorted(_wanted):
+                if _t in _vetoed or not _seen.get(_t):
+                    continue
+                _seg, _off = _t
+                _slot = _CensusSlot(offset=6, size=2, is_var=False,
+                                    typename="Word")
+                recovered_ifaces[_t] = (
+                    unit_entries[_seg][_off], "(A0: Word)", None, 1,
+                    (_slot,))
+                hot_cross.add(_t)
+                published_unary.add(_t)
+            if progress is not None and published_unary:
+                progress(f"bundle: published {len(published_unary)} "
+                         "unanimous 1-word parked entries")
+
+        # TPC resolves OMF external names while compiling a unit, so dependencies
+        # must appear earlier in the bundle's source order. Order by
+        # collapsed group (members of one group compile as a single
+        # unit below, split cycle members as their own); interface
+        # edges only - implementation partners resolve lazily, which
+        # is what breaks the cycle for the compiler too. DAG inputs
+        # order exactly as before.
+        members_of: Dict[int, List[int]] = {}
+        for group in groups:
+            members_of[min(group)] = sorted(group)
+        for para in in_cycle:
+            members_of[para] = [para]
+        collapsed: Dict[int, Set[int]] = {}
+        for rep, members in members_of.items():
+            eds: Set[int] = set()
+            for para in members:
+                eds.update(rep_of[d] for d in dependencies[para]
+                           if d not in impl_partners.get(para, ()))
+            eds.discard(rep)
+            collapsed[rep] = eds
+        remaining = set(collapsed)
+        compile_order = []
+        while remaining:
+            ready = sorted(rep for rep in remaining
+                           if not (collapsed[rep] & remaining))
+            if not ready:
+                raise ValueError("cyclic references between extracted code segments")
+            for rep in ready:
+                compile_order.extend(members_of[rep])
+            remaining.difference_update(ready)
+
+        # A linked OBJ word holding the data segment (`mov dx, <ds> ; mov
+        # ds, dx`) is a loader relocation to the real data segment, not
+        # to a code unit: left bare it keeps the original paragraph,
+        # which names some other segment once the link lays out
+        # differently. An OMF fixup framed by an EXTDEF naming a global
+        # of the data-owning unit resolves to the data segment
+        # (probes/py/dsfixup_probe.py), provided the wrapper `uses` that
+        # unit. The low typed-constant unit is the leaf owner; without
+        # one System's Input carries the fixup instead (always linked,
+        # always data-resident, and implicitly used so the wrapper
+        # needs no new edge - game 1A34's two ds loads).
+        data_users: Set[int] = set()
+        ds_carrier = "Low" if low_unit_source is not None else "Input"
+        for source_segment, (start, end) in segment_bounds.items():
+            if source_segment in decoded_units or source_segment in demoted \
+                    or source_segment in in_cycle \
+                    or len(members_of.get(rep_of[source_segment], ())) != 1:
+                continue
+            for relocation_segment, relocation_offset in mz.relocs:
+                site = relocation_segment * 16 + relocation_offset
+                if not start <= site or site + 2 > end \
+                        or mz.word(site) != data_para:
+                    continue
+                segment_relocations[source_segment][site - start] = ds_carrier
+                if low_unit_source is not None:
+                    data_users.add(source_segment)
+
+        # A linked OBJ's far call into a source-decoded unit must
+        # name the entry public, not just the segment base: TPC's
+        # smart linker keeps only referenced blocks of a compiled
+        # TPU, so a base-only fixup keeps the aliased base entry
+        # while the actual callee blocks drop out of the link (and
+        # the literal call offsets dangle). Mirrors the demotion
+        # repoints (_demotable_refs); data words and offsets that
+        # name no public entry keep the base symbol, which still
+        # resolves through _alias_unit_base_publics.
+        for source_segment, (start, end) in segment_bounds.items():
+            if source_segment in decoded_units \
+                    or source_segment in demoted:
+                continue
+            relocs = segment_relocations[source_segment]
+            for at, symbol in list(relocs.items()):
+                if symbol is None:
+                    continue
+                site = start + at
+                if site < 3 or mz.image[site - 3] not in (0x9A, 0xEA):
+                    continue
+                target_para = mz.word(site)
+                if target_para not in decoded_units \
+                        or target_para == source_segment:
+                    continue
+                target_off = int.from_bytes(
+                    mz.image[site - 2:site], "little")
+                entry_name = unit_entries.get(
+                    target_para, {}).get(target_off)
+                if entry_name is not None:
+                    relocs[at] = entry_name
+
+        unit_sources = {}
+        objects = {}
+
+        def _extra_decl(start_para: int, true_unit: str, extra: str,
+                        suffix: str, in_entries: bool) -> str:
+            """Interface/external declaration for one extra public.
+
+            Stock library signatures always win; recovered
+            interfaces fill gaps where the stock catalogue is
+            silent (user P-numbers) so cross-unit
+            callers can name them with arguments: a recovered
+            function spells its params plus result (probe
+            FUNCRES), a recovered procedure spells its params -
+            its cross-unit call sites push exactly those slots
+            (see reconstruct_linked_unit's cross maps). Anything
+            else keeps the historical bare spelling exactly.
+            """
+            lib = signature_text(true_unit, extra)
+            if lib:
+                return f"procedure {extra}{lib}; {suffix};\n"
+            if in_entries:
+                off = next((o for o, n in
+                            unit_entries.get(start_para, {}).items()
+                            if n == extra), None)
+                rec = recovered_ifaces.get((start_para, off)) \
+                    if off is not None else None
+                if rec is not None and rec[2] is not None:
+                    return f"function {extra}{rec[1]}: {rec[2]}; " \
+                        f"{suffix};\n"
+                if rec is not None and rec[1] \
+                        and (start_para, off) in hot_cross:
+                    # Recovered procedure params, hot from a rendered
+                    # cross-unit call site: every compiled call to
+                    # this public pushes exactly these slots. Consumers
+                    # outside the compiled text never sharpen the
+                    # declaration (bare and asm call sites predate).
+                    return f"procedure {extra}{rec[1]}; {suffix};\n"
+                return f"procedure {extra}; {suffix};\n"
+            return f"procedure {extra};\n"
+        for start_para in compile_order:
+            unit_name, symbol = code_units[start_para]
+            if start_para in decoded_units:
+                unit_sources[unit_name + ".PAS"] = decoded_units[start_para].source
+                continue
+            rep = rep_of[start_para]
+            members = members_of[rep]
+            if len(members) > 1 and start_para != rep:
+                # Absorbed member of a merged group: its OBJ links
+                # under the merged unit's PAS (emitted at the
+                # representative); no PAS of its own.
+                object_name = f"TPD{start_para:04X}.OBJ"
+                start, end = segment_bounds[start_para]
+                objects[object_name] = make_binary_object(
+                    mz.image[start:end], symbol,
+                    segment_relocations=segment_relocations[start_para],
+                    extra_publics=extra_publics[start_para] or None)
+                continue
+            if len(members) > 1:
+                # One PAS for the whole group: every member keeps
+                # its own OBJ (linked in paragraph order, as laid
+                # out originally) and its own publics; the uses
+                # clause unions the members' external edges.
+                # Guards above leave only plain units here, so no
+                # system/doc-only notes apply to any member.
+                # The representative's own OBJ builds at the
+                # shared tail below like a singleton's.
+                object_name = unit_name + ".OBJ"
+                start, end = segment_bounds[start_para]
+                bodies = []
+                member_symbols = []
+                uses_names: List[str] = []
+                for member in members:
+                    _, member_symbol = code_units[member]
+                    member_symbols.append(member_symbol)
+                    member_extras = sorted(extra_publics[member])
+                    member_entries = set(
+                        unit_entries.get(member, {}).values())
+                    member_true = f"TPD{member:04X}"
+                    bodies.append("".join(
+                        f"procedure {extra}"
+                        f"{signature_text(member_true, extra)}; far;\n"
+                        if extra in member_entries
+                        else f"procedure {extra};\n"
+                        for extra in member_extras))
+                    for target in sorted(dependencies[member]):
+                        target_name = demoted.get(target,
+                                                  code_units[target][0])
+                        if target_name != unit_name \
+                                and target_name not in uses_names:
+                            uses_names.append(target_name)
+                member_notes = ""
+                for member in members:
+                    member_notes += _member_stock_note(
+                        data, member, kinds, code_hits)
+                unit_sources[unit_name + ".PAS"] = (
+                    f"unit {unit_name};\n"
+                    + member_notes
+                    + "interface\n"
+                    + "".join(f"procedure {sym};\n" for sym in member_symbols)
+                    + "".join(bodies)
+                    + "".join(f"{{$L TPD{member:04X}.OBJ}}\n"
+                              for member in members)
+                    + "implementation\n"
+                    + ("uses " + ", ".join(uses_names) + ";\n"
+                       if uses_names else "")
+                    + "".join(f"procedure {sym}; external;\n"
+                              for sym in member_symbols)
+                    + "".join(
+                        f"procedure {extra}"
+                        f"{signature_text(f'TPD{member:04X}', extra)};"
+                        f" external;\n"
+                        for member in members
+                        for extra in sorted(extra_publics[member]))
+                    + _init_tail(members, inits, unit_entries, kinds,
+                                 demoted, extra_publics, set(renamed_patch))
+                    + "".join(
+                        _audit_comment(partial_sources[member][0],
+                                       *partial_sources[member][1:],
+                                       parked_full=(
+                                           member in parked_full
+                                           or (member in partial_sources
+                                               and partial_sources[member][1]
+                                               == partial_sources[member][2])),
+                                       reason=parked_reason.get(
+                                           member, "absolute data view"))
+                        for member in members
+                        if member in partial_sources)
+                )
             else:
+                object_name = unit_name + ".OBJ"
+                start, end = segment_bounds[start_para]
+                extras = sorted(extra_publics[start_para])
+                entry_names = set(unit_entries.get(start_para, {}).values())
+                true_unit = demoted.get(start_para, unit_name)
+                if start_para in renamed_patch:
+                    # Same stock-interface rule as seg_sigs above:
+                    # the interface header must declare what the
+                    # bundle's call sites push (e.g. Crt1's
+                    # TextColor(A: Byte)), or main-code conversions
+                    # would not recompile against this unit.
+                    true_unit = renamed_patch[start_para][0]
+                declarations = "".join(
+                    _extra_decl(start_para, true_unit, extra, "far",
+                                extra in entry_names)
+                    for extra in extras)
+                external_declarations = "".join(
+                    _extra_decl(start_para, true_unit, extra, "external",
+                                True)
+                    for extra in extras)
+                stock_note = ""
+                if kinds.get(start_para) in ("unit", "system"):
+                    hits = identify_stock_unit(data, start_para)
+                    if hits:
+                        units = ", ".join(sorted({hit.unit for hit in hits}))
+                        builds = ", ".join(sorted({hit.build for hit in hits}))
+                        stock_note = f"{{ stock init match: {units} ({builds}) }}\n"
+                    else:
+                        hits_here = code_hits.get(start_para, [])
+                        if hits_here:
+                            by_unit: Dict[str, Set[str]] = {}
+                            for hit in hits_here:
+                                by_unit.setdefault(hit.unit.lower(),
+                                                   (hit.unit, set()))[1].add(hit.build)
+                            stock_note = ("{ stock code match: " + ", ".join(
+                                f"{unit} ({', '.join(sorted(unit_builds))})"
+                                for unit, unit_builds in sorted(
+                                    by_unit.values())) + " }\n")
+                data_decls = ""
+                if var_carve is not None and not var_carve.legacy:
+                    for _, _, owner in var_carve.segments:
+                        if owner != start_para or owner in decoded_units:
+                            continue
+                        part = partial_sources.get(owner)
+                        if part is not None:
+                            data_decls = _interface_data_declarations(part[0])
+                unit_sources[unit_name + ".PAS"] = (
+                    f"unit {unit_name};\n"
+                    + (f"{{ patch {renamed_patch[start_para][0]}."
+                       f"{renamed_patch[start_para][1]} }}\n"
+                       if start_para in renamed_patch else "")
+                    + (f"{{ original paragraph {start_para:04X}h }}\n"
+                       if start_para in renamed_patch else "")
+                    + ("{ System unit segment: binary object kept "
+                       "for linking, never decoded }\n"
+                       if kinds.get(start_para) == "system" else "")
+                    + (f"{{ documentation only: stdlib {demoted[start_para]} "
+                       f"equivalent, never linked }}\n"
+                       if start_para in demoted else "")
+                    + stock_note
+                    + "interface\n"
+                    + (_uses_clause(code_units, dependencies[start_para],
+                                    impl_partners.get(start_para, ()),
+                                    interface=True, demoted=demoted)
+                       if start_para in in_cycle else "")
+                    + data_decls
+                    + f"procedure {symbol};\n"
+                    + declarations
+                    + f"{{$L {object_name}}}\n"
+                    "implementation\n"
+                    + (_uses_clause(code_units, dependencies[start_para],
+                                    impl_partners.get(start_para, ()),
+                                    interface=False, demoted=demoted)
+                       if start_para in in_cycle
+                       else ("uses " + ", ".join(dict.fromkeys(
+                           [demoted.get(target, code_units[target][0])
+                            for target in sorted(dependencies[start_para])]
+                           + ([low_unit_name]
+                              if start_para in data_users else []))) + ";\n"
+                             if dependencies[start_para]
+                             or start_para in data_users else ""))
+                    + f"procedure {symbol}; external;\n"
+                    + external_declarations
+                    + _init_tail([start_para], inits, unit_entries, kinds,
+                                 demoted, extra_publics, set(renamed_patch))
+                    + (_audit_comment(partial_sources[start_para][0],
+                                      *partial_sources[start_para][1:],
+                                      parked_full=(
+                                          start_para in parked_full
+                                          or (start_para in partial_sources
+                                              and partial_sources[start_para][1]
+                                              == partial_sources[start_para][2])),
+                                      reason=parked_reason.get(
+                                          start_para, "absolute data view"))
+                       if start_para in partial_sources else "")
+                )
+            objects[object_name] = make_binary_object(
+                mz.image[start:end], symbol,
+                segment_relocations=segment_relocations[start_para],
+                extra_publics=extra_publics[start_para] or None)
+
+        host_name = None
+        if var_carve is not None and var_carve.legacy:
+            # The carve host stands: its block tiles the shared record.
+            host_para = var_carve.segments[0][2]
+            host_name = code_units[host_para][0]
+        elif var_carve is None and decoded_units:
+            host_para = next((para for para in decoded_units if para == 0x1BC4),
+                             next(iter(decoded_units)))
+            host_name = code_units[host_para][0]
+        # OMF-backed units declare their externals bare (see the
+        # wrapper texts): a caller sees no parameters there, so the
+        # main's arity check (see _trivial_pre_sites) must not read
+        # the audit copy's recovered slots for them. Source-emitted
+        # units keep the real headers, as do unanimous-arity
+        # publications (their parked declarations sharpen above, so
+        # the main checks against the same words the calls push) and
+        # hot cross-unit callees (decoded units render argument
+        # calls against them, so their declarations sharpen in
+        # _extra_decl and the main must fold the same arguments -
+        # a zeroed entry would render a bare call the sharpened
+        # declaration rejects).
+        main_ifaces = {
+            key: (entry[0], entry[1], entry[2], 0, ())
+            if key[0] not in decoded_units and key not in published_unary
+            and key not in hot_cross
+            else entry
+            for key, entry in recovered_ifaces.items()}
+        main_votes: List[Tuple] = []
+        main_source = reconstruct(data, name, code_units=code_units,
+                                  far_names=far_names, progress=progress,
+                                  unit_entries=unit_entries,
+                                  global_unit=host_name, demoted=demoted,
+                                  sigs=seg_sigs,
+                                  unit_ifaces=recovered_ifaces,
+                                  bridge_ifaces=main_ifaces,
+                                  refined_items=refined_items,
+                                  var_carve=(var_carve.cut, var_carve.model_end,
+                                             host_name)
+                                  if var_carve is not None else None,
+                                  record_layouts=record_layouts,
+                                  string_caps=string_caps,
+                                  table_layouts=table_layouts,
+                                  pointer_layouts=pointer_layouts,
+                                  low_tables=low_all
+                                  if low_unit_source is not None else None,
+                                  low_unit=low_unit_name,
+                                  drop_padding=False,
+                                  rtl_safe=-1 not in rtl_unsafe,
+                                  vote_sink=main_votes,
+                                  span_cache=span_bag["main"])
+        if low_unit_source is not None:
+            unit_sources[low_unit_name + ".PAS"] = low_unit_source
+        unit_sources = {stem: _fold_long_headers(source)
+                        for stem, source in unit_sources.items()}
+        # ds:0050h/0052h base pad for a unit-declared record (the
+        # main path pads its own var section the same way, see
+        # reconstruct._visible_file_io): the original program
+        # data starts at 0052h, but if no emitted source performs
+        # a live Read/Write transfer TPC links the record at
+        # 0050h and every cell lands 2 bytes low. The decision is
+        # bundle-wide, so it lands here, after every source is
+        # rendered: re-render the one owner whose block opens at
+        # 0052h with the pad word declared, and keep the result
+        # only when nothing but the pad line moved.
+        if refined_items and min(off for _, off, _ in refined_items) == 0x52 \
+                and not any(visible_file_io_text(text) for text in
+                            list(unit_sources.values()) + [main_source]):
+            owners = [para for para in decoded_units
+                      if re.search(r"(?m)^  [A-Z]0052:",
+                                    unit_sources.get(
+                                        code_units[para][0] + ".PAS", ""))]
+            if len(owners) == 1:
+                para = owners[0]
+                stem = code_units[para][0] + ".PAS"
                 deps, ideps, prefix_parts, sys_cells, sys_lines = \
-                    _decode_prep(paragraph)
-                hits = [] if census is not None else None
-                emission = reconstruct_linked_unit(
-                    data, paragraph, code_units[paragraph][0], deps,
+                    preps[para] if para in preps else _decode_prep(para)
+                padded = reconstruct_linked_unit(
+                    data, para, code_units[para][0], deps,
                     code_units, unit_entries, refined_items,
                     globals_host=None if prefix_parts is not None
                     else host_name,
                     name_prefix=_make_name_prefix(
                         prefix_parts[0], code_units, prefix_parts[1],
-                        paragraph) if prefix_parts is not None else None,
+                        para) if prefix_parts is not None else None,
                     sigs=seg_sigs,
                     skip_vars=unit_skip_vars, interface_deps=ideps,
                     pointer_layouts=pointer_layouts,
@@ -2975,654 +3695,95 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     untyped_offsets=untyped_offsets,
                     buf_arrays=buf_arrays,
                     buf_pointers=buf_pointers,
-                    span_census=hits, cross_ifaces=recovered_ifaces,
-                    fields_range=_fields_range(paragraph),
-                    dep_paras=frozenset(dependencies.get(paragraph, ())),
+                    cross_ifaces=recovered_ifaces,
+                    fields_range=_fields_range(para),
+                    dep_paras=frozenset(dependencies.get(para, ())),
                     low_unit=low_unit_name
-                    if low_tables_by_para.get(paragraph) else None,
-                    extra_entries=source_extras(paragraph) or None,
-                    rtl_safe=paragraph not in rtl_unsafe,
+                    if low_tables_by_para.get(para) else None,
+                    extra_entries=source_extras(para) or None,
                     absolute_cells=sys_cells or None,
                     absolute_lines=sys_lines,
-                    slot_votes=slot_flip)
-            if census is not None:
-                _record_census(census, code_units[paragraph][0],
-                               data, paragraph, hits or [])
-            if emission is not None and emission.byte_unsafe:
-                # A complete conversion whose absolute data view
-                # cannot link byte-identically (see
-                # sweep_absolute_tables) keeps its OBJ; the full
-                # source rides the wrapper's audit comment.
-                parked_full.add(paragraph)
-                parked_reason.setdefault(paragraph, "absolute data view")
-                collect_partial(paragraph, deps)
-            elif emission is not None:
-                decoded_units[paragraph] = emission
-                _harvest_ifaces(paragraph, emission)
-                # Compiled statements: their cross-unit callees'
-                # externals spell the recovered params (see
-                # _extra_decl) so every rendered call recompiles.
-                hot_cross.update(emission.cross_calls)
-                if var_carve is None:
-                    if host_name is None:
-                        host_name = code_units[paragraph][0]
-                        host_para = paragraph
-                    elif host_para is not None and paragraph != host_para:
-                        # A guest gains the host uses edge; the host
-                        # already resolves its own record in scope
-                        # (a self-edge is Error 4 Duplicate). The
-                        # edge rides the implementation section
-                        # (the guest's interface stays free of the
-                        # host): the host calls the guest, so an
-                        # interface edge both ways is a circular
-                        # unit reference (Error 68), while the
-                        # implementation edge the compiler
-                        # resolves lazily (probe
-                        # probes/py/hostcycle_probe.py: the
-                        # host-interface shape builds on 7.0 and
-                        # 7.01). The compile order reads the same
-                        # split, so the interface graph stays
-                        # acyclic.
-                        dependencies[paragraph].add(host_para)
-                        impl_partners.setdefault(
-                            paragraph, set()).add(host_para)
-            else:
-                # Failed real emission: the census entry above
-                # already gates partial progress.
-                collect_partial(paragraph, deps)
-        for paragraph, emission in decoded_units.items():
-            for entry_name in unit_entries[paragraph].values():
-                extra_publics[paragraph].pop(entry_name, None)
-            for entry_name in source_extras(paragraph).values():
-                extra_publics[paragraph].pop(entry_name, None)
-        note(f"  units: decoded {len(decoded_units)} of "
-             f"{len(ordered)}")
-        missing_hosts = ()
-        if carve_probe and var_carve is not None:
-            missing_hosts = tuple(
-                para for _, _, para in var_carve.segments
-                if para not in decoded_units
-                and not (_PER_OWNER_LINK and not var_carve.legacy
-                         and partial_sources.get(para)
-                         and _interface_data_declarations(
-                             partial_sources[para][0])))
-        if carve_probe and var_carve is not None and missing_hosts:
-            # A block owner failed the conservative emitter: names
-            # in the emitted units would reference a unit that never
-            # became Pascal. Re-run with the historical host-lump
-            # shape.
-            if progress is not None:
-                progress("var carve: block owner did not decode; "
-                         "keeping the shared record in a single "
-                         "unit")
-            return reconstruct_bundle(
-                data, name, far_names=far_names, progress=progress,
-                patch_dirs=patch_dirs, census=census, _no_carve=True,
-                _carry_partial=partial_sources,
-                _carry_parked_reason=parked_reason,
-                rtl_unsafe=rtl_unsafe, tpu_dir=tpu_dir)
-        if carve_probe and var_carve is not None:
-            if progress is not None:
-                if var_carve.legacy:
-                    progress(f"var carve: main block to ds:"
-                             f"{var_carve.cut:04X}, "
-                             f"{code_units[var_carve.segments[0][2]][0]} "
-                             f"hosts the rest")
-                else:
-                    shares = ", ".join(
-                        f"{code_units[para][0]} ds:{lo:04X}..{hi:04X}"
-                        for lo, hi, para in var_carve.segments)
-                    progress(f"var carve: main block to ds:"
-                             f"{var_carve.cut:04X}, {shares}")
-
-    # Unanimous single-word call sites sharpen a parked unit's
-    # bare external into a 1-word declaration: every linked image
-    # call to the entry pushes exactly one word, so the declaration
-    # the bundle's conversions compile against must take it (a bare
-    # decl breaks 1-arg renders with Error 85; a 1-word decl breaks
-    # nothing, since bare calls cannot exist where every site
-    # pushes). Only singleton parked units qualify (merged groups
-    # keep stock-only signatures; decoded units publish recovered
-    # interfaces through the harvest, which always wins by lookup
-    # order below); stock signatures win the same way. Holders are
-    # the main segment plus every linked code unit - data, filler,
-    # and demoted bytes never execute, so scanning them would only
-    # veto on misdecoded garbage. Published entries join hot_cross
-    # directly: unanimity proves every call site pushes the word,
-    # so every rendered call must spell it (rows gate on the
-    # published arity; anything unnameable stays BASM verbatim).
-    published_unary: Set[Tuple[int, int]] = set()
-    from .disasm import disassemble as _census_dis
-    from .mz import main_segment as _census_main
-    from .reconstruct import ParamSlot as _CensusSlot
-    _rep_sizes: Dict[int, int] = {}
-    for _p in rep_of.values():
-        _rep_sizes[_p] = _rep_sizes.get(_p, 0) + 1
-    _targets = []
-    for _para, _entries in unit_entries.items():
-        if kinds.get(_para) != "unit" or _para in demoted \
-                or _para in renamed or _para in decoded_units:
-            continue
-        if _rep_sizes.get(rep_of.get(_para, _para), 1) != 1:
-            continue
-        for _off in _entries:
-            if (_para, _off) in recovered_ifaces:
+                    rtl_safe=para not in rtl_unsafe,
+                    pad_base=True, slot_votes=slot_flip,
+                    span_cache=_span_direct(
+                        ("pad", para,
+                         None if prefix_parts is not None else host_name,
+                         tuple(deps), tuple(ideps),
+                         prefix_parts is not None)))
+                _span_merge(("pad", para,
+                             None if prefix_parts is not None
+                             else host_name,
+                             tuple(deps), tuple(ideps),
+                             prefix_parts is not None), padded)
+                if padded is not None:
+                    new_text = _fold_long_headers(padded.source)
+                    stripped = [ln for ln in new_text.splitlines()
+                                if "P0050: Word;" not in ln]
+                    if stripped == unit_sources[stem].splitlines():
+                        decoded_units[para] = padded
+                        unit_sources[stem] = new_text
+                        if progress is not None:
+                            progress("  var: ds:0050h pad in "
+                                     + code_units[para][0])
+        if _attempt == 0 and _carry_votes is None \
+                and _carry_slot_votes is None and refined_items:
+            # First attempt: decoded units' and the main's kind
+            # votes re-carve firing cells and slots and render
+            # once more (see _select_kind_votes). Audit-only
+            # partials never vote (their rows land no
+            # statements). One retry only: the second attempt
+            # applies its votes and accepts the rest as BASM.
+            cast_votes: List[Tuple] = list(main_votes)
+            for emission in decoded_units.values():
+                cast_votes.extend(emission.votes)
+            firing, slot_firing = _select_kind_votes(
+                cast_votes, refined_items,
+                _merged_byte_weights(main_code, unit_code),
+                signed_words, unsigned_words, merged)
+            if firing or slot_firing:
+                note("  var model: re-carving on "
+                     + ", ".join(f"{off:04X}->{kind}"
+                                 for off, kind in sorted(firing.items()))
+                     + "".join(f" {seg:04X}:{tgt:04X}+{soff}"
+                               f"->{kind}"
+                               for (seg, tgt, soff), kind
+                               in sorted(slot_firing.items())))
+                # Retry in place over the warm span cache: the
+                # front above is untouched, so only the
+                # back-mutated front state restores (see the
+                # snapshots); every other name the back
+                # re-derives per attempt.
+                decoded_units.clear()
+                hot_cross.clear()
+                parked_full.clear()
+                recovered_ifaces.clear()
+                low_tables_by_para.clear()
+                parked_reason.clear()
+                parked_reason.update(_snap_parked_reason)
+                partial_sources.clear()
+                partial_sources.update(_snap_partial_sources)
+                dependencies.clear()
+                dependencies.update({k: set(v)
+                                     for k, v in
+                                     _snap_dependencies.items()})
+                extra_publics.clear()
+                extra_publics.update({k: dict(v)
+                                      for k, v in
+                                      _snap_extra_publics.items()})
+                impl_partners.clear()
+                impl_partners.update({k: set(v)
+                                      for k, v in
+                                      _snap_impl_partners.items()})
+                segment_relocations.clear()
+                segment_relocations.update(
+                    {k: dict(v)
+                     for k, v in _snap_segment_relocs.items()})
+                host_name, host_para = _snap_host
+                system_range = _snap_system_range
+                low_unit_source = None
+                _votes_now, _slot_votes_now = firing, slot_firing
                 continue
-            if seg_sigs.get(_para, {}).get(_off) is not None:
-                continue
-            _targets.append((_para, _off))
-    if _targets:
-        _lo, _hi = _census_main(mz)
-        _holders = [("main", mz.cs, _lo, _hi)]
-        for _para in sorted(code_units):
-            if _para in demoted or _para in renamed:
-                continue
-            _start, _end = segment_bounds[_para]
-            _holders.append((_para, _para, _start, _end))
-        _wanted = set(_targets)
-        _seen: Dict[Tuple[int, int], int] = {}
-        _vetoed: Set[Tuple[int, int]] = set()
-        for _key, _hseg, _start, _end in _holders:
-            _code = bytes(mz.image[_start:_end])
-            if _key == "main":
-                _rel = frozenset(
-                    _l - _lo for _l in mz.reloc_linear()
-                    if _lo <= _l < _hi)
-                _insns = _census_dis(
-                    _code, _lo - mz.cs * 16, set(_rel))
-            else:
-                _rel = frozenset(
-                    _o for _s, _o in mz.relocs if _s == _hseg)
-                _insns = _census_dis(_code, 0, set(_rel))
-            for _k, _ins in enumerate(_insns):
-                if _ins.mnemonic != "lcall" \
-                        or _ins.far_call not in _wanted:
-                    continue
-                _t = _ins.far_call
-                _seen[_t] = _seen.get(_t, 0) + 1
-                if _k == 0 or _insns[_k - 1].mnemonic != "push" \
-                        or (_k >= 2
-                            and _insns[_k - 2].mnemonic == "push"):
-                    _vetoed.add(_t)
-        for _t in sorted(_wanted):
-            if _t in _vetoed or not _seen.get(_t):
-                continue
-            _seg, _off = _t
-            _slot = _CensusSlot(offset=6, size=2, is_var=False,
-                                typename="Word")
-            recovered_ifaces[_t] = (
-                unit_entries[_seg][_off], "(A0: Word)", None, 1,
-                (_slot,))
-            hot_cross.add(_t)
-            published_unary.add(_t)
-        if progress is not None and published_unary:
-            progress(f"bundle: published {len(published_unary)} "
-                     "unanimous 1-word parked entries")
-
-    # TPC resolves OMF external names while compiling a unit, so dependencies
-    # must appear earlier in the bundle's source order. Order by
-    # collapsed group (members of one group compile as a single
-    # unit below, split cycle members as their own); interface
-    # edges only - implementation partners resolve lazily, which
-    # is what breaks the cycle for the compiler too. DAG inputs
-    # order exactly as before.
-    members_of: Dict[int, List[int]] = {}
-    for group in groups:
-        members_of[min(group)] = sorted(group)
-    for para in in_cycle:
-        members_of[para] = [para]
-    collapsed: Dict[int, Set[int]] = {}
-    for rep, members in members_of.items():
-        eds: Set[int] = set()
-        for para in members:
-            eds.update(rep_of[d] for d in dependencies[para]
-                       if d not in impl_partners.get(para, ()))
-        eds.discard(rep)
-        collapsed[rep] = eds
-    remaining = set(collapsed)
-    compile_order = []
-    while remaining:
-        ready = sorted(rep for rep in remaining
-                       if not (collapsed[rep] & remaining))
-        if not ready:
-            raise ValueError("cyclic references between extracted code segments")
-        for rep in ready:
-            compile_order.extend(members_of[rep])
-        remaining.difference_update(ready)
-
-    # A linked OBJ word holding the data segment (`mov dx, <ds> ; mov
-    # ds, dx`) is a loader relocation to the real data segment, not
-    # to a code unit: left bare it keeps the original paragraph,
-    # which names some other segment once the link lays out
-    # differently. An OMF fixup framed by an EXTDEF naming a global
-    # of the data-owning unit resolves to the data segment
-    # (probes/py/dsfixup_probe.py), provided the wrapper `uses` that
-    # unit. The low typed-constant unit is the leaf owner; without
-    # one System's Input carries the fixup instead (always linked,
-    # always data-resident, and implicitly used so the wrapper
-    # needs no new edge - game 1A34's two ds loads).
-    data_users: Set[int] = set()
-    ds_carrier = "Low" if low_unit_source is not None else "Input"
-    for source_segment, (start, end) in segment_bounds.items():
-        if source_segment in decoded_units or source_segment in demoted \
-                or source_segment in in_cycle \
-                or len(members_of.get(rep_of[source_segment], ())) != 1:
-            continue
-        for relocation_segment, relocation_offset in mz.relocs:
-            site = relocation_segment * 16 + relocation_offset
-            if not start <= site or site + 2 > end \
-                    or mz.word(site) != data_para:
-                continue
-            segment_relocations[source_segment][site - start] = ds_carrier
-            if low_unit_source is not None:
-                data_users.add(source_segment)
-
-    # A linked OBJ's far call into a source-decoded unit must
-    # name the entry public, not just the segment base: TPC's
-    # smart linker keeps only referenced blocks of a compiled
-    # TPU, so a base-only fixup keeps the aliased base entry
-    # while the actual callee blocks drop out of the link (and
-    # the literal call offsets dangle). Mirrors the demotion
-    # repoints (_demotable_refs); data words and offsets that
-    # name no public entry keep the base symbol, which still
-    # resolves through _alias_unit_base_publics.
-    for source_segment, (start, end) in segment_bounds.items():
-        if source_segment in decoded_units \
-                or source_segment in demoted:
-            continue
-        relocs = segment_relocations[source_segment]
-        for at, symbol in list(relocs.items()):
-            if symbol is None:
-                continue
-            site = start + at
-            if site < 3 or mz.image[site - 3] not in (0x9A, 0xEA):
-                continue
-            target_para = mz.word(site)
-            if target_para not in decoded_units \
-                    or target_para == source_segment:
-                continue
-            target_off = int.from_bytes(
-                mz.image[site - 2:site], "little")
-            entry_name = unit_entries.get(
-                target_para, {}).get(target_off)
-            if entry_name is not None:
-                relocs[at] = entry_name
-
-    unit_sources = {}
-    objects = {}
-
-    def _extra_decl(start_para: int, true_unit: str, extra: str,
-                    suffix: str, in_entries: bool) -> str:
-        """Interface/external declaration for one extra public.
-
-        Stock library signatures always win; recovered
-        interfaces fill gaps where the stock catalogue is
-        silent (user P-numbers) so cross-unit
-        callers can name them with arguments: a recovered
-        function spells its params plus result (probe
-        FUNCRES), a recovered procedure spells its params -
-        its cross-unit call sites push exactly those slots
-        (see reconstruct_linked_unit's cross maps). Anything
-        else keeps the historical bare spelling exactly.
-        """
-        lib = signature_text(true_unit, extra)
-        if lib:
-            return f"procedure {extra}{lib}; {suffix};\n"
-        if in_entries:
-            off = next((o for o, n in
-                        unit_entries.get(start_para, {}).items()
-                        if n == extra), None)
-            rec = recovered_ifaces.get((start_para, off)) \
-                if off is not None else None
-            if rec is not None and rec[2] is not None:
-                return f"function {extra}{rec[1]}: {rec[2]}; " \
-                    f"{suffix};\n"
-            if rec is not None and rec[1] \
-                    and (start_para, off) in hot_cross:
-                # Recovered procedure params, hot from a rendered
-                # cross-unit call site: every compiled call to
-                # this public pushes exactly these slots. Consumers
-                # outside the compiled text never sharpen the
-                # declaration (bare and asm call sites predate).
-                return f"procedure {extra}{rec[1]}; {suffix};\n"
-            return f"procedure {extra}; {suffix};\n"
-        return f"procedure {extra};\n"
-    for start_para in compile_order:
-        unit_name, symbol = code_units[start_para]
-        if start_para in decoded_units:
-            unit_sources[unit_name + ".PAS"] = decoded_units[start_para].source
-            continue
-        rep = rep_of[start_para]
-        members = members_of[rep]
-        if len(members) > 1 and start_para != rep:
-            # Absorbed member of a merged group: its OBJ links
-            # under the merged unit's PAS (emitted at the
-            # representative); no PAS of its own.
-            object_name = f"TPD{start_para:04X}.OBJ"
-            start, end = segment_bounds[start_para]
-            objects[object_name] = make_binary_object(
-                mz.image[start:end], symbol,
-                segment_relocations=segment_relocations[start_para],
-                extra_publics=extra_publics[start_para] or None)
-            continue
-        if len(members) > 1:
-            # One PAS for the whole group: every member keeps
-            # its own OBJ (linked in paragraph order, as laid
-            # out originally) and its own publics; the uses
-            # clause unions the members' external edges.
-            # Guards above leave only plain units here, so no
-            # system/doc-only notes apply to any member.
-            # The representative's own OBJ builds at the
-            # shared tail below like a singleton's.
-            object_name = unit_name + ".OBJ"
-            start, end = segment_bounds[start_para]
-            bodies = []
-            member_symbols = []
-            uses_names: List[str] = []
-            for member in members:
-                _, member_symbol = code_units[member]
-                member_symbols.append(member_symbol)
-                member_extras = sorted(extra_publics[member])
-                member_entries = set(
-                    unit_entries.get(member, {}).values())
-                member_true = f"TPD{member:04X}"
-                bodies.append("".join(
-                    f"procedure {extra}"
-                    f"{signature_text(member_true, extra)}; far;\n"
-                    if extra in member_entries
-                    else f"procedure {extra};\n"
-                    for extra in member_extras))
-                for target in sorted(dependencies[member]):
-                    target_name = demoted.get(target,
-                                              code_units[target][0])
-                    if target_name != unit_name \
-                            and target_name not in uses_names:
-                        uses_names.append(target_name)
-            member_notes = ""
-            for member in members:
-                member_notes += _member_stock_note(
-                    data, member, kinds, code_hits)
-            unit_sources[unit_name + ".PAS"] = (
-                f"unit {unit_name};\n"
-                + member_notes
-                + "interface\n"
-                + "".join(f"procedure {sym};\n" for sym in member_symbols)
-                + "".join(bodies)
-                + "".join(f"{{$L TPD{member:04X}.OBJ}}\n"
-                          for member in members)
-                + "implementation\n"
-                + ("uses " + ", ".join(uses_names) + ";\n"
-                   if uses_names else "")
-                + "".join(f"procedure {sym}; external;\n"
-                          for sym in member_symbols)
-                + "".join(
-                    f"procedure {extra}"
-                    f"{signature_text(f'TPD{member:04X}', extra)};"
-                    f" external;\n"
-                    for member in members
-                    for extra in sorted(extra_publics[member]))
-                + _init_tail(members, inits, unit_entries, kinds,
-                             demoted, extra_publics, set(renamed_patch))
-                + "".join(
-                    _audit_comment(partial_sources[member][0],
-                                   *partial_sources[member][1:],
-                                   parked_full=(
-                                       member in parked_full
-                                       or (member in partial_sources
-                                           and partial_sources[member][1]
-                                           == partial_sources[member][2])),
-                                   reason=parked_reason.get(
-                                       member, "absolute data view"))
-                    for member in members
-                    if member in partial_sources)
-            )
-        else:
-            object_name = unit_name + ".OBJ"
-            start, end = segment_bounds[start_para]
-            extras = sorted(extra_publics[start_para])
-            entry_names = set(unit_entries.get(start_para, {}).values())
-            true_unit = demoted.get(start_para, unit_name)
-            if start_para in renamed_patch:
-                # Same stock-interface rule as seg_sigs above:
-                # the interface header must declare what the
-                # bundle's call sites push (e.g. Crt1's
-                # TextColor(A: Byte)), or main-code conversions
-                # would not recompile against this unit.
-                true_unit = renamed_patch[start_para][0]
-            declarations = "".join(
-                _extra_decl(start_para, true_unit, extra, "far",
-                            extra in entry_names)
-                for extra in extras)
-            external_declarations = "".join(
-                _extra_decl(start_para, true_unit, extra, "external",
-                            True)
-                for extra in extras)
-            stock_note = ""
-            if kinds.get(start_para) in ("unit", "system"):
-                hits = identify_stock_unit(data, start_para)
-                if hits:
-                    units = ", ".join(sorted({hit.unit for hit in hits}))
-                    builds = ", ".join(sorted({hit.build for hit in hits}))
-                    stock_note = f"{{ stock init match: {units} ({builds}) }}\n"
-                else:
-                    hits_here = code_hits.get(start_para, [])
-                    if hits_here:
-                        by_unit: Dict[str, Set[str]] = {}
-                        for hit in hits_here:
-                            by_unit.setdefault(hit.unit.lower(),
-                                               (hit.unit, set()))[1].add(hit.build)
-                        stock_note = ("{ stock code match: " + ", ".join(
-                            f"{unit} ({', '.join(sorted(unit_builds))})"
-                            for unit, unit_builds in sorted(
-                                by_unit.values())) + " }\n")
-            data_decls = ""
-            if var_carve is not None and not var_carve.legacy:
-                for _, _, owner in var_carve.segments:
-                    if owner != start_para or owner in decoded_units:
-                        continue
-                    part = partial_sources.get(owner)
-                    if part is not None:
-                        data_decls = _interface_data_declarations(part[0])
-            unit_sources[unit_name + ".PAS"] = (
-                f"unit {unit_name};\n"
-                + (f"{{ patch {renamed_patch[start_para][0]}."
-                   f"{renamed_patch[start_para][1]} }}\n"
-                   if start_para in renamed_patch else "")
-                + (f"{{ original paragraph {start_para:04X}h }}\n"
-                   if start_para in renamed_patch else "")
-                + ("{ System unit segment: binary object kept "
-                   "for linking, never decoded }\n"
-                   if kinds.get(start_para) == "system" else "")
-                + (f"{{ documentation only: stdlib {demoted[start_para]} "
-                   f"equivalent, never linked }}\n"
-                   if start_para in demoted else "")
-                + stock_note
-                + "interface\n"
-                + (_uses_clause(code_units, dependencies[start_para],
-                                impl_partners.get(start_para, ()),
-                                interface=True, demoted=demoted)
-                   if start_para in in_cycle else "")
-                + data_decls
-                + f"procedure {symbol};\n"
-                + declarations
-                + f"{{$L {object_name}}}\n"
-                "implementation\n"
-                + (_uses_clause(code_units, dependencies[start_para],
-                                impl_partners.get(start_para, ()),
-                                interface=False, demoted=demoted)
-                   if start_para in in_cycle
-                   else ("uses " + ", ".join(dict.fromkeys(
-                       [demoted.get(target, code_units[target][0])
-                        for target in sorted(dependencies[start_para])]
-                       + ([low_unit_name]
-                          if start_para in data_users else []))) + ";\n"
-                         if dependencies[start_para]
-                         or start_para in data_users else ""))
-                + f"procedure {symbol}; external;\n"
-                + external_declarations
-                + _init_tail([start_para], inits, unit_entries, kinds,
-                             demoted, extra_publics, set(renamed_patch))
-                + (_audit_comment(partial_sources[start_para][0],
-                                  *partial_sources[start_para][1:],
-                                  parked_full=(
-                                      start_para in parked_full
-                                      or (start_para in partial_sources
-                                          and partial_sources[start_para][1]
-                                          == partial_sources[start_para][2])),
-                                  reason=parked_reason.get(
-                                      start_para, "absolute data view"))
-                   if start_para in partial_sources else "")
-            )
-        objects[object_name] = make_binary_object(
-            mz.image[start:end], symbol,
-            segment_relocations=segment_relocations[start_para],
-            extra_publics=extra_publics[start_para] or None)
-
-    host_name = None
-    if var_carve is not None and var_carve.legacy:
-        # The carve host stands: its block tiles the shared record.
-        host_para = var_carve.segments[0][2]
-        host_name = code_units[host_para][0]
-    elif var_carve is None and decoded_units:
-        host_para = next((para for para in decoded_units if para == 0x1BC4),
-                         next(iter(decoded_units)))
-        host_name = code_units[host_para][0]
-    # OMF-backed units declare their externals bare (see the
-    # wrapper texts): a caller sees no parameters there, so the
-    # main's arity check (see _trivial_pre_sites) must not read
-    # the audit copy's recovered slots for them. Source-emitted
-    # units keep the real headers, as do unanimous-arity
-    # publications (their parked declarations sharpen above, so
-    # the main checks against the same words the calls push) and
-    # hot cross-unit callees (decoded units render argument
-    # calls against them, so their declarations sharpen in
-    # _extra_decl and the main must fold the same arguments -
-    # a zeroed entry would render a bare call the sharpened
-    # declaration rejects).
-    main_ifaces = {
-        key: (entry[0], entry[1], entry[2], 0, ())
-        if key[0] not in decoded_units and key not in published_unary
-        and key not in hot_cross
-        else entry
-        for key, entry in recovered_ifaces.items()}
-    main_votes: List[Tuple] = []
-    main_source = reconstruct(data, name, code_units=code_units,
-                              far_names=far_names, progress=progress,
-                              unit_entries=unit_entries,
-                              global_unit=host_name, demoted=demoted,
-                              sigs=seg_sigs,
-                              unit_ifaces=recovered_ifaces,
-                              bridge_ifaces=main_ifaces,
-                              refined_items=refined_items,
-                              var_carve=(var_carve.cut, var_carve.model_end,
-                                         host_name)
-                              if var_carve is not None else None,
-                              record_layouts=record_layouts,
-                              string_caps=string_caps,
-                              table_layouts=table_layouts,
-                              pointer_layouts=pointer_layouts,
-                              low_tables=low_all
-                              if low_unit_source is not None else None,
-                              low_unit=low_unit_name,
-                              drop_padding=False,
-                              rtl_safe=-1 not in rtl_unsafe,
-                              vote_sink=main_votes)
-    if low_unit_source is not None:
-        unit_sources[low_unit_name + ".PAS"] = low_unit_source
-    unit_sources = {stem: _fold_long_headers(source)
-                    for stem, source in unit_sources.items()}
-    # ds:0050h/0052h base pad for a unit-declared record (the
-    # main path pads its own var section the same way, see
-    # reconstruct._visible_file_io): the original program
-    # data starts at 0052h, but if no emitted source performs
-    # a live Read/Write transfer TPC links the record at
-    # 0050h and every cell lands 2 bytes low. The decision is
-    # bundle-wide, so it lands here, after every source is
-    # rendered: re-render the one owner whose block opens at
-    # 0052h with the pad word declared, and keep the result
-    # only when nothing but the pad line moved.
-    if refined_items and min(off for _, off, _ in refined_items) == 0x52 \
-            and not any(visible_file_io_text(text) for text in
-                        list(unit_sources.values()) + [main_source]):
-        owners = [para for para in decoded_units
-                  if re.search(r"(?m)^  [A-Z]0052:",
-                                unit_sources.get(
-                                    code_units[para][0] + ".PAS", ""))]
-        if len(owners) == 1:
-            para = owners[0]
-            stem = code_units[para][0] + ".PAS"
-            deps, ideps, prefix_parts, sys_cells, sys_lines = \
-                preps[para] if para in preps else _decode_prep(para)
-            padded = reconstruct_linked_unit(
-                data, para, code_units[para][0], deps,
-                code_units, unit_entries, refined_items,
-                globals_host=None if prefix_parts is not None
-                else host_name,
-                name_prefix=_make_name_prefix(
-                    prefix_parts[0], code_units, prefix_parts[1],
-                    para) if prefix_parts is not None else None,
-                sigs=seg_sigs,
-                skip_vars=unit_skip_vars, interface_deps=ideps,
-                pointer_layouts=pointer_layouts,
-                string_caps=string_caps,
-                table_layouts=table_layouts,
-                record_layouts=record_layouts,
-                file_offsets=file_offsets,
-                untyped_offsets=untyped_offsets,
-                buf_arrays=buf_arrays,
-                buf_pointers=buf_pointers,
-                cross_ifaces=recovered_ifaces,
-                fields_range=_fields_range(para),
-                dep_paras=frozenset(dependencies.get(para, ())),
-                low_unit=low_unit_name
-                if low_tables_by_para.get(para) else None,
-                extra_entries=source_extras(para) or None,
-                absolute_cells=sys_cells or None,
-                absolute_lines=sys_lines,
-                rtl_safe=para not in rtl_unsafe,
-                pad_base=True, slot_votes=slot_flip)
-            if padded is not None:
-                new_text = _fold_long_headers(padded.source)
-                stripped = [ln for ln in new_text.splitlines()
-                            if "P0050: Word;" not in ln]
-                if stripped == unit_sources[stem].splitlines():
-                    decoded_units[para] = padded
-                    unit_sources[stem] = new_text
-                    if progress is not None:
-                        progress("  var: ds:0050h pad in "
-                                 + code_units[para][0])
-    if _carry_votes is None and _carry_slot_votes is None \
-            and refined_items:
-        # First pass: decoded units' and the main's kind
-        # votes re-carve firing cells and slots and render
-        # once more (see _select_kind_votes). Audit-only
-        # partials never vote (their rows land no
-        # statements). One retry only: the second pass
-        # applies its carry and accepts the rest as BASM.
-        cast_votes: List[Tuple] = list(main_votes)
-        for emission in decoded_units.values():
-            cast_votes.extend(emission.votes)
-        firing, slot_firing = _select_kind_votes(
-            cast_votes, refined_items,
-            _merged_byte_weights(main_code, unit_code),
-            signed_words, unsigned_words, merged)
-        if firing or slot_firing:
-            note("  var model: re-carving on "
-                 + ", ".join(f"{off:04X}->{kind}"
-                             for off, kind in sorted(firing.items()))
-                 + "".join(f" {seg:04X}:{tgt:04X}+{soff}"
-                           f"->{kind}"
-                           for (seg, tgt, soff), kind
-                           in sorted(slot_firing.items())))
-            return reconstruct_bundle(
-                data, name, far_names=far_names,
-                progress=progress, patch_dirs=patch_dirs,
-                tpu_dir=tpu_dir, census=census,
-                _no_carve=_no_carve,
-                _carry_partial=_carry_partial,
-                _carry_parked_reason=_carry_parked_reason,
-                rtl_unsafe=rtl_unsafe, _carry_votes=firing,
-                _carry_slot_votes=slot_firing)
+        break
     aliases, main_source = _alias_unit_base_publics(
         unit_sources, main_source, decoded_units, unit_entries,
         code_units, segment_relocations, allow_rewrite=True)

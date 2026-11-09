@@ -172,6 +172,12 @@ class UnitSource:
     proved against `var` slots. The bundle re-carves
     firing votes and renders once more; audit-only
     partials never vote."""
+    span_cache: Tuple = ()
+    """Span-cache payloads this call stored (see
+    convert_span): ((start, allow_temps), payload) pairs the
+    bundle carries into its re-carve retry, where spans
+    whose observable inputs no flip touched rent them
+    instead of converting again."""
 
 
 @dataclass(frozen=True)
@@ -3149,6 +3155,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     ret_plus = {t: ret + 4 for t, ret in ret_of.items()
                 if any(s.is_result and s.typename == "string"
                        for s in ctx.params[t])}
+    parses_cache: Dict[int, list] = {}
+
+    def real_parses(pos: int):
+        """_real_parses shared across rows within this scan.
+
+        Every real/trunc row probes the same positions, and a
+        parse depends only on (ctx, instructions, pos) - all
+        fixed for the scan - so the first probe's result
+        serves the rest. The parse tree only reads ctx (no
+        sink records), and rows never mutate the lists.
+        """
+        hit = parses_cache.get(pos)
+        if hit is None:
+            hit = _real_parses(ctx, instructions, pos)
+            parses_cache[pos] = hit
+        return hit
 
     def take(pos: int, byte_length: int) -> Optional[int]:
         """End position past byte_length bytes, unconsumed, or None."""
@@ -6372,18 +6394,21 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if got is None:
             for probe_pos in range(
                     pos + 1, min(len(instructions), pos + 65)):
+                # The expression blade excludes its trunc
+                # call, like the write_stmt group (see
+                # _realtruncx_text): the call sits right
+                # before the first test. Check it first -
+                # it is one mnemonic test, while the chain
+                # parse behind it is not.
+                prev = instructions[probe_pos - 1]
+                if prev.mnemonic != "lcall" \
+                        or _real_helper(ctx, prev) != "real_trunc":
+                    continue
                 try:
                     cand = case_chain(instructions, probe_pos)
                 except Exception:
                     cand = None
                 if cand is None:
-                    continue
-                # The expression blade excludes its trunc
-                # call, like the write_stmt group (see
-                # _realtruncx_text): the call sits right
-                # before the first test.
-                if _real_helper(ctx, instructions[probe_pos - 1]) \
-                        != "real_trunc":
                     continue
                 text = _realtruncx_text(ctx, instructions, pos,
                                         probe_pos - 1)
@@ -12455,7 +12480,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if fed_end is not None:
             # The conversion itself is one past the fed region.
             fed_end += 1
-        parses = _real_parses(ctx, instructions, pos)
+        parses = real_parses(pos)
         if fed is not None:
             # The fed head opens a word call, not a Real
             # expression, so it never parses from `pos`
@@ -12540,7 +12565,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if fed_end is not None:
             # The conversion itself is one past the fed region.
             fed_end += 1
-        parses = _real_parses(ctx, instructions, pos)
+        parses = real_parses(pos)
         if fed is not None:
             # Like the store row: the fed numerator only parses
             # from its own end at the conversion, and only for
@@ -12717,7 +12742,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # self-ops are the arith row's; the subtractive twin
         # is unobserved and stays bytes.
         first = instructions[pos]
-        for text, mid, _ in _real_parses(ctx, instructions, pos):
+        for text, mid, _ in real_parses(pos):
             if mid + 3 >= len(instructions) or _real_helper(
                     ctx, instructions[mid]) != "real_trunc":
                 continue
@@ -12813,7 +12838,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             leaf = None
         if leaf is not None:
             cands.append((leaf[0], leaf[2]))
-        for text, mid, _ in _real_parses(ctx, instructions, pos):
+        for text, mid, _ in real_parses(pos):
             got = _trunccall_at(ctx, instructions, mid, text,
                                 span_set, ret_of)
             if got is None:
@@ -12836,8 +12861,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     or stash[0].raw != b"\x52" \
                     or stash[1].raw != b"\x50":
                 continue
-            for rtext, mid, _ in _real_parses(ctx, instructions,
-                                              cur + 2):
+            for rtext, mid, _ in real_parses(cur + 2):
                 if mid + 4 >= len(instructions) \
                         or _real_helper(ctx, instructions[mid]) \
                         != "real_trunc":
@@ -12907,7 +12931,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # shape; a result, if any, is discarded by the
         # statement, like any procedure-position call.
         first = instructions[pos]
-        for text, mid, _ in _real_parses(ctx, instructions, pos):
+        for text, mid, _ in real_parses(pos):
             got = _trunccall_at(ctx, instructions, mid, text,
                                 span_set, ret_of)
             if got is None:
@@ -12937,7 +12961,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # destination is a frame-local, global, or far var
         # Word/Integer.
         first = instructions[pos]
-        for text, mid, _ in _real_parses(ctx, instructions, pos):
+        for text, mid, _ in real_parses(pos):
             if mid + 6 >= len(instructions) or _real_helper(
                     ctx, instructions[mid]) != "real_trunc":
                 continue
@@ -13820,6 +13844,11 @@ def _scan_span_job(job):
     callee_rets = shared["callee_rets"]
     code_units = shared["code_units"]
     pseudo_para = shared["pseudo_para"]
+    cache_in = shared.get("span_cache")
+    cache_out: Optional[Dict] = {} if cache_in is not None else None
+
+    def cached():
+        return tuple(cache_out.items()) if cache_out else ()
     if shell is not None:
         check_end, sub_end, epi_start, check_off, sub_sp, ret, _ = \
             shell
@@ -13836,7 +13865,9 @@ def _scan_span_job(job):
                 kept, shell_slots, sub_sp, kept[0].addr,
                 kept[-1].end, helpers, all_starts, callee_rets,
                 code_units, pseudo_para, make_ctx,
-                cross_bytes=shared["crossed_bytes"])
+                cross_bytes=shared["crossed_bytes"],
+                cache_in=cache_in, cache_out=cache_out,
+                cache_key=(start, "shell"))
             if not isinstance(conv, str) \
                     and conv.funct in (None, "Word", "Boolean") \
                     and _chain_temps_land(conv.ctx, sub_sp):
@@ -13853,7 +13884,7 @@ def _scan_span_job(job):
                         conv.var_decls, conv.funct,
                         bool(frame.params), check_off is not None,
                         shell_slots, bool(conv.ctx.vrelax),
-                        tuple(conv.ctx.vsink), owned)
+                        tuple(conv.ctx.vsink), owned, cached())
     if full and full[0].mnemonic == "enter":
         # An `enter` head fuses frame and allocation: only
         # the whole-shell outcome above can regenerate it
@@ -13861,27 +13892,29 @@ def _scan_span_job(job):
         # would splice the converted body under the kept raw
         # enter bytes, and the begin wrapper's own frame
         # would double it.
-        return start, "reject", "enter-needs-shell"
+        return start, "reject", "enter-needs-shell", cached()
     temps = frame_temp_bytes(slots)
     if temps is None:
-        return start, "reject", "unit-scan-declined"
+        return start, "reject", "unit-scan-declined", cached()
     conv = convert_span(
         instructions, slots, temps, body_start, body_end, helpers,
         all_starts, callee_rets, code_units, pseudo_para, make_ctx,
-        cross_bytes=shared["crossed_bytes"])
+        cross_bytes=shared["crossed_bytes"],
+        cache_in=cache_in, cache_out=cache_out,
+        cache_key=(start, "raw"))
     if isinstance(conv, str):
         return (start, "reject",
                 "unit-scan-declined" if conv == "shapes"
-                else "unit-" + conv)
+                else "unit-" + conv, cached())
     shapes = conv.shapes
     if not (shapes.flats or shapes.conds or shapes.ors
             or shapes.repeats or shapes.gotos or shapes.fors
             or shapes.cases):
-        return start, "reject", "no-native-shape"
+        return start, "reject", "no-native-shape", cached()
     return (start, "raw", conv.source_ids,
             sorted(conv.pascal_labels.items()),
             bool(conv.ctx.vrelax), tuple(conv.ctx.vsink),
-            tuple(conv.shapes.order))
+            tuple(conv.shapes.order), cached())
 
 
 def scan_pre_entry_spans(
@@ -13904,6 +13937,7 @@ def scan_pre_entry_spans(
         low_tables: Optional[Dict[int, Tuple[int, int]]] = None,
         low_unit: Optional[str] = None,
         rtl_safe: bool = True,
+        span_cache: Optional[Dict] = None,
         ) -> PreEntryScan:
     """Run the unit statement backend over near pre-entry procedures.
 
@@ -14187,22 +14221,26 @@ def scan_pre_entry_spans(
         crossed_bytes=crossed_bytes, cross_slots=cross_slots,
         cross_names=cross_names, cross_results=cross_results,
         local_tables=frozenset(low_tables or ()),
-        callee_rets=callee_rets, rtl_safe=rtl_safe)
+        callee_rets=callee_rets, rtl_safe=rtl_safe,
+        span_cache=span_cache)
     _init_scan_shared(shared)
     outcomes = {outcome[0]: outcome for outcome in run_jobs(
         _scan_span_job, jobs, initializer=_init_scan_shared,
         initargs=(shared,))}
+    if span_cache is not None:
+        for outcome in outcomes.values():
+            span_cache.update(dict(outcome[-1]))
     for start, end, run_start, run, sized, params, slots, owned \
             in pendings:
         outcome = outcomes[start]
         if outcome[1] == "reject":
             rejected.append((start, outcome[2]))
         elif owned and (outcome[1] != "shell"
-                        or not set(run) <= set(outcome[-1])):
+                        or not set(run) <= set(outcome[-2])):
             rejected.append((start, "literal-run-owned-elsewhere"))
         elif outcome[1] == "shell":
             (_, _, lines, labels, var_decls, funct, has_params,
-             needs, shell_slots, vrelax, votes, _) = outcome
+             needs, shell_slots, vrelax, votes, _, _) = outcome
             out.append(PreEntrySpan(
                 start, end, run_start, run, tuple(lines),
                 tuple(labels), False, has_params, shell_slots,
@@ -14210,7 +14248,7 @@ def scan_pre_entry_spans(
                  tuple(var_decls), funct), vrelax,
                 votes=votes))
         else:
-            _, _, lines, labels, vrelax, votes, _ = outcome
+            _, _, lines, labels, vrelax, votes, _, _ = outcome
             out.append(PreEntrySpan(start, end, run_start, run,
                                      tuple(lines), tuple(labels),
                                      sized, params, slots,
@@ -18507,6 +18545,110 @@ def _unit_caller_shapes(paragraph: int,
             for t in set(totals) | set(matched)}
 
 
+_SPAN_REF_TOKEN = re.compile(r"0x[0-9a-fA-F]+|\d+")
+
+
+def _copy_span_lines(rows):
+    """Fresh _Line objects sharing their immutable facts.
+
+    Drivers rewrite `text` in place (entry renames), so a
+    rented outcome needs its own line objects - but every
+    other field is read-only after emission, hence shared.
+    """
+    from dataclasses import replace as _replace
+    return [_replace(row) for row in rows]
+
+
+def _copy_span_shapes(shapes):
+    """Fresh _SpanShapes with copied top-level containers.
+
+    Drivers only read shapes after conversion, but the
+    live conversion and the stored payload must not share
+    containers a future writer could alias; inner values
+    (tuples, strings) are immutable and shared.
+    """
+    import copy as _copy
+    dup = _copy.copy(shapes)
+    for field in ("flats", "conds", "elses", "ors", "repeats",
+                  "gotos", "fors", "cases"):
+        setattr(dup, field, dict(getattr(dup, field)))
+    for field in ("eof_targets", "dropped", "crossed"):
+        setattr(dup, field, set(getattr(dup, field)))
+    for field in ("order", "pool"):
+        setattr(dup, field, list(getattr(dup, field)))
+    return dup
+
+
+def _span_cache_fingerprint(instructions, slots, sub_sp, starts,
+                            body_start, body_end, allow_temps,
+                            paragraph):
+    """Everything a cached span outcome may read besides the ctx.
+
+    The bundle's kind-vote retry re-renders every span with
+    a handful of scalar kinds and slot typenames flipped;
+    a span whose inputs none of the flips touch converts
+    identically, so its first outcome is reused (see
+    convert_span's cache and _span_cache_snapshot).
+    """
+    return (tuple((ins.addr, ins.raw, ins.op_str, ins.reloc,
+                   ins.branch_target,
+                   tuple(ins.far_call) if ins.far_call else None)
+                  for ins in instructions),
+            tuple(slots) if slots is not None else None,
+            sub_sp, tuple(starts), body_start, body_end,
+            allow_temps, paragraph)
+
+
+def _span_cache_snapshot(ctx, instructions, callee_rets):
+    """The ctx entries one span conversion can observe, by value.
+
+    Data offsets come from the operand spellings themselves
+    (every immediate/displacement token, plus the +2 high
+    half a LongInt row reads); callees from the call
+    instructions. Whole-dict scans in the rows only ever
+    pick string entries, so those ride as their own slice.
+    Anything not listed is built from the instructions or
+    the front-phase layouts, which a kind flip never moves.
+    """
+    refs: Set[int] = set()
+    near: Set[int] = set()
+    far: Set[Tuple[int, int]] = set()
+    for ins in instructions:
+        for tok in _SPAN_REF_TOKEN.findall(ins.op_str):
+            value = int(tok, 16) if tok[:2] in ("0x", "0X") \
+                else int(tok)
+            refs.add(value)
+            refs.add(value + 2)
+        if ins.far_call is not None:
+            far.add(tuple(ins.far_call))
+        if ins.mnemonic == "call" \
+                and ins.branch_target is not None:
+            near.add(ins.branch_target)
+    variables = ctx.variables
+    strings = tuple((off, entry[0]) for off, entry in
+                    sorted(variables.items())
+                    if entry[1] == "string")
+    return (
+        ctx.prefix,
+        tuple((off, variables.get(off)) for off in sorted(refs)),
+        tuple((off, ctx.arrays.get(off)) for off in sorted(refs)),
+        strings,
+        tuple((t, ctx.params.get(t)) for t in sorted(near)),
+        tuple((t, ctx.results.get(t)) for t in sorted(near)),
+        tuple((t, callee_rets.get(t)) for t in sorted(near)),
+        tuple((k, ctx.cross_slots.get(k)) for k in sorted(far)),
+        tuple((k, ctx.cross_results.get(k)) for k in sorted(far)),
+        tuple((k, ctx.cross_names.get(k)) for k in sorted(far)),
+        tuple((k, ctx.cross_bytes.get((k[0] << 16) | k[1]))
+              for k in sorted(far)),
+        tuple((k, (ctx.far_arity or {}).get(k))
+              for k in sorted(far)),
+        tuple((k, ctx.far_funcs.get(k)) for k in sorted(far)),
+        tuple(sorted(ctx.local_names & refs)),
+        tuple(sorted(ctx.local_tables & refs)),
+    )
+
+
 @dataclass
 class SpanConversion:
     """One span body converted by the unit renderer (see convert_span)."""
@@ -18538,7 +18680,10 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                  make_ctx: Callable[..., "_SpanCtx"],
                  crossed: Optional[Set[Tuple[int, int]]] = None,
                  allow_temps: bool = True,
-                 cross_bytes: Optional[Dict[int, int]] = None
+                 cross_bytes: Optional[Dict[int, int]] = None,
+                 cache_in: Optional[Dict] = None,
+                 cache_out: Optional[Dict] = None,
+                 cache_key=None
                  ) -> Union[str, SpanConversion]:
     """Convert one procedure body through the unit renderer.
 
@@ -18551,7 +18696,31 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     `cross_bytes` feeds the callarg sweep (see
     sweep_callarg_strings) ahead of the context. Returns the
     conversion, or the census gate name that declined.
+    `cache_in`/`cache_out`/`cache_key` carry the span cache
+    (see _span_cache_snapshot): a hit rents the stored
+    outcome, a miss stores it. Off unless the driver arms it.
     """
+    fingerprint = None
+    payload = None
+    if cache_key is not None and (cache_in is not None
+                                   or cache_out is not None):
+        fingerprint = _span_cache_fingerprint(
+            instructions, slots, sub_sp, starts, body_start,
+            body_end, allow_temps, paragraph)
+        if cache_in is not None:
+            payload = cache_in.get(cache_key)
+            if payload is not None \
+                    and payload[0] != fingerprint:
+                payload = None
+            if payload is not None and payload[1] is None:
+                # A pre-context decline: slots and bytes alone
+                # decided it, and the fingerprint covers both.
+                return payload[2]
+
+    def cache_store(snapshot, outcome):
+        if cache_out is not None and fingerprint is not None:
+            cache_out[cache_key] = (fingerprint, snapshot, outcome)
+
     funct = _result_decl_text(slots, instructions)
     if funct in ("Word", "Boolean"):
         # TPC appends the result reload (`mov ax, [bp-2]` /
@@ -18566,6 +18735,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
             body_start = body_end
     temps = frame_temp_bytes(slots)
     if temps is None:
+        cache_store(None, "temps")
         return "temps"
     # A function's result slot sits closest to bp, above
     # the value-string temps (probes R1..R5 in
@@ -18575,6 +18745,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     # frame_temp_bytes.
     result = _result_temp_bytes(funct, slots)
     if result is None:
+        cache_store(None, "temps")
         return "temps"
     temps += result
     array = sub_sp - temps
@@ -18583,7 +18754,40 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     # array; anything else odd is unbalanced books.
     if array < 0 or (array % 2 and not (
             funct == "Boolean" and result == 1)):
+        cache_store(None, "array")
         return "array"
+    snapshot = None
+    if fingerprint is not None:
+        # Probe before the sweeps: the snapshot reads only
+        # driver-fixed ctx fields (never frame locals, which
+        # derive from the fingerprinted bytes alone), so an
+        # empty-locals ctx snapshots identically and a hit
+        # skips every sweep, the partition, and the shapes.
+        probe = make_ctx({}, {}, body_start, body_end, slots)
+        probe.allow_temps = allow_temps
+        probe.funct = funct
+        probe.sub_sp = sub_sp
+        snapshot = _span_cache_snapshot(probe, instructions,
+                                        callee_rets)
+        if payload is not None and payload[1] == snapshot:
+            outcome = payload[2]
+            if crossed is not None:
+                crossed.update(outcome[-1])
+            if outcome[0] == "decline":
+                return outcome[1]
+            (_, hit_funct, hit_decls, hit_ids, hit_lines,
+             hit_labels, hit_shapes, hit_outs, _) = outcome
+            probe.vrelax[:] = hit_outs[0]
+            probe.vsink[:] = hit_outs[1]
+            probe.i_minus[:] = hit_outs[2]
+            probe.frame_ws[0] = hit_outs[3]
+            probe.chain_temps[:] = hit_outs[4]
+            probe.allow_for = hit_outs[5]
+            return SpanConversion(
+                hit_funct, list(hit_decls),
+                _copy_span_lines(hit_ids), list(hit_lines),
+                dict(hit_labels), _copy_span_shapes(hit_shapes),
+                probe, instructions)
     frame_caps = sweep_frame_caps(instructions, helper_map)
     op_depths = sweep_string_op_depths(instructions, helper_map)
     file_depths = sweep_frame_files(instructions, helper_map)
@@ -18677,6 +18881,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
         # unhoisted run still keeps OMF.
         shapes = _span_shapes(instructions, ctx, soft_abort=True)
         if shapes is None:
+            cache_store(snapshot, ("decline", "shapes", ()))
             return "shapes"
     if crossed is not None:
         crossed.update(shapes.crossed)
@@ -18689,14 +18894,21 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     # a true far transfer, whose fixup a `db` would drop).
     for ins in instructions:
         if ins.reloc and ins.far_call is None:
+            cache_store(snapshot, ("decline", "reloc",
+                                   tuple(sorted(shapes.crossed))))
             return "reloc"
         if ins.far_call is not None:
             target_segment, target_offset = ins.far_call
             if target_segment not in code_units \
                     or target_segment == paragraph:
+                cache_store(snapshot, ("decline", "far-call",
+                                       tuple(sorted(
+                                           shapes.crossed))))
                 return "far-call"
     emitted = _emit_span(instructions, shapes, ctx)
     if emitted is None:
+        cache_store(snapshot, ("decline", "emit",
+                               tuple(sorted(shapes.crossed))))
         return "emit"
     source_ids, pascal_labels = emitted
     # A physical unit never splits on Error 124, so it
@@ -18733,6 +18945,8 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                            "\n".join(source_lines))) \
                 or any(i not in trimmed[1]
                        for _, _, _, _, i, _, _ in _frame_fors(shapes)):
+            cache_store(snapshot, ("decline", "for-books",
+                                   tuple(sorted(shapes.crossed))))
             return "for-books"
         var_decls = trimmed[0]
         for _, _, _, _, i, signed, _ in _frame_fors(shapes):
@@ -18773,8 +18987,22 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
             var_decls = [] if not target else [
                 ("Frame", f"array[0..{target - 1}] of Byte",
                  target)]
-    return SpanConversion(funct, var_decls, source_ids, source_lines,
-                          pascal_labels, shapes, ctx, instructions)
+    conversion = SpanConversion(funct, var_decls, source_ids,
+                                source_lines, pascal_labels, shapes,
+                                ctx, instructions)
+    if fingerprint is not None:
+        outs = (tuple(ctx.vrelax), tuple(ctx.vsink),
+                tuple(ctx.i_minus), ctx.frame_ws[0],
+                tuple(ctx.chain_temps), ctx.allow_for)
+        # Copy in: the caller keeps (and rewrites) the live
+        # conversion's lines, so the bag stores its own.
+        cache_store(snapshot, ("ok", funct, list(var_decls),
+                               _copy_span_lines(source_ids),
+                               list(source_lines),
+                               dict(pascal_labels),
+                               _copy_span_shapes(shapes), outs,
+                               tuple(sorted(shapes.crossed))))
+    return conversion
 
 
 def _capped_string_alias(capacity: int) -> str:
@@ -18900,6 +19128,7 @@ def reconstruct_linked_unit(
         line_tables: Optional[Dict[str, ProcLines]] = None,
         rename_map: Optional[Dict[str, str]] = None,
         slot_votes: Optional[Dict[Tuple[int, int, int], str]] = None,
+        span_cache: Optional[Dict] = None,
         ) -> Optional[UnitSource]:
     """Emit a conservative Pascal unit for fully literal-backed spans.
 
@@ -19274,6 +19503,9 @@ def reconstruct_linked_unit(
     unit_iminus = False
     unit_vrelax = False
     unit_votes: List[Tuple[int, str]] = []
+    span_cache_in = span_cache
+    span_cache_out: Optional[Dict] = {} if span_cache is not None \
+        else None
     headers: List[str] = []
     functs: List[Optional[str]] = []
     var_sections: List[List[Tuple[str, str, int]]] = []
@@ -19646,7 +19878,9 @@ def reconstruct_linked_unit(
         conv = convert_span(
             instructions, slots, sub_sp, body_start, body_end,
             helper_map, starts, callee_rets, code_units, paragraph,
-            make_span_ctx, crossed=unit_crossed)
+            make_span_ctx, crossed=unit_crossed,
+            cache_in=span_cache_in, cache_out=span_cache_out,
+            cache_key=(start, True))
         if not isinstance(conv, str) \
                 and not _chain_temps_land(conv.ctx, sub_sp):
             # Raw asm keeps a frame level above the converted
@@ -19659,7 +19893,9 @@ def reconstruct_linked_unit(
                 instructions, slots, sub_sp, body_start, body_end,
                 helper_map, starts, callee_rets, code_units, paragraph,
                 make_span_ctx, crossed=unit_crossed,
-                allow_temps=False)
+                allow_temps=False,
+                cache_in=span_cache_in, cache_out=span_cache_out,
+                cache_key=(start, False))
         if isinstance(conv, str):
             note_span(start, conv)
             if span_census is None and not partial:
@@ -20022,4 +20258,6 @@ def reconstruct_linked_unit(
                       tuple(sorted(unit_crossed)),
                       bool(absolute_vars
                            or (absolute_tables and low_unit is None)),
-                      tuple(unit_votes))
+                      tuple(unit_votes),
+                      tuple(span_cache_out.items())
+                      if span_cache_out else ())
