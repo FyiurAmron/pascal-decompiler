@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple, Union
 
 
 _SEGMENT = re.compile(
-    r"^\s*([0-9A-F]+)H\s+[0-9A-F]+H\s+[0-9A-F]+H\s+(\S+)\s+(CODE|DATA|STACK|HEAP)\s*$",
+    r"^\s*([0-9A-F]+)H\s+([0-9A-F]+)H\s+([0-9A-F]+)H\s+(\S+)\s+(CODE|DATA|STACK|HEAP)\s*$",
     re.IGNORECASE,
 )
 _PUBLIC = re.compile(r"^\s*([0-9A-F]{4}):([0-9A-F]{4})\s+(\S+)\s*$", re.IGNORECASE)
@@ -17,6 +17,11 @@ _PUBLIC = re.compile(r"^\s*([0-9A-F]{4}):([0-9A-F]{4})\s+(\S+)\s*$", re.IGNORECA
 class LinkMap:
     segments: Dict[int, str]
     publics: Dict[Tuple[int, int], str]
+    #: Lowercased names of zero-length CODE segments to their
+    #: paragraphs. TPC lists data-only units this way at the
+    #: next unit's address; they own no layout, so they ride
+    #: beside segments (which keeps one owner per paragraph).
+    empty: Dict[str, int] = field(default_factory=dict)
 
     def resolve(self, segment: int, offset: int) -> Optional[Tuple[str, str]]:
         """Return (unit/segment name, public symbol) for a mapped code address."""
@@ -34,6 +39,7 @@ def parse_map(data: Union[bytes, str]) -> LinkMap:
     text = data.decode("latin1") if isinstance(data, bytes) else data
     segments: Dict[int, str] = {}
     publics: Dict[Tuple[int, int], str] = {}
+    empty: Dict[str, int] = {}
     in_publics = False
     for line in text.splitlines():
         if "Publics by Value" in line:
@@ -49,8 +55,11 @@ def parse_map(data: Union[bytes, str]) -> LinkMap:
                 publics[(segment, offset)] = match[3]
             continue
         match = _SEGMENT.match(line)
-        if match and match[3].upper() == "CODE":
+        if match and match[5].upper() == "CODE":
             start = int(match[1], 16)
             if start % 16 == 0:
-                segments[start // 16] = match[2]
-    return LinkMap(segments, publics)
+                if int(match[3], 16) == 0:
+                    empty[match[4].lower()] = start // 16
+                else:
+                    segments[start // 16] = match[4]
+    return LinkMap(segments, publics, empty)

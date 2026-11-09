@@ -10503,3 +10503,24 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   pass/line counts vary run to run (hash-order
   nondeterminism, pre-existing); final bytes are
   stable across PYTHONHASHSEED 0/1/2.
+- 2026-11-09 exigent ledger/db fixes. The table lists
+  rows in linked-paragraph order (actual layout);
+  unlinked rows trail alphabetically. TPDLOW pairs its
+  MAP entry: TPC lists a data-only unit as a zero-length
+  CODE segment at the next unit's address (here 1CDD,
+  shared with System), which parse_map kept dropping on
+  the paragraph collision; LinkMap.empty records such
+  names apart (segments stays one owner per paragraph)
+  and the row reports linked size 0 with no comparison.
+  The unit renderer's out-of-range branch arm emitted
+  bare db before db_note ran; it now trails db_note's
+  reason (undecodable bytes stay silent per contract).
+  That arm predates the plain-path retirement - the
+  retirement only made it the sole route, surfacing 145
+  bare db lines in OTCHLAN (now 0 of 335). Pins:
+  test_parse_map_keeps_zero_length_code_segments,
+  test_ledger_gives_data_only_unit_zero_size_row,
+  test_ledger_emits_shared_paragraph_once,
+  test_bundle_table_orders_rows_by_linked_paragraph,
+  test_asm_block_trails_db_note_on_out_of_range_branch,
+  test_asm_block_leaves_undecodable_bytes_silent.

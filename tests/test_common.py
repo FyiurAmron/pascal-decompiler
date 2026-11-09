@@ -1678,6 +1678,27 @@ def test_asm_block_trails_db_note_on_data_line():
         "  end;"]
 
 
+def test_asm_block_trails_db_note_on_out_of_range_branch():
+    from tpdecomp.unit_reconstruct import _asm_block
+    jne = Insn(0, b"\x75\x2C", "jne", "0x2e", branch_target=0x2E)
+    lines = _asm_block([jne], {}, {}, None)
+    assert [line.text for line in lines] == [
+        "  asm",
+        "    db $75, $2C { jne 0x2e -- no label at target, "
+        "emitted as data }",
+        "  end;"]
+
+
+def test_asm_block_leaves_undecodable_bytes_silent():
+    from tpdecomp.unit_reconstruct import _asm_block
+    raw = Insn(0, b"\xFF", "db", "")
+    lines = _asm_block([raw], {}, {}, None)
+    assert [line.text for line in lines] == [
+        "  asm",
+        "    db $FF",
+        "  end;"]
+
+
 def test_data_byte_hex_style():
     """Data bytes render numeric, letter-leading with a zero."""
     from tpdecomp.reconstruct import _data_byte
@@ -9345,6 +9366,93 @@ def test_ledger_marks_link_only_segments(bombki_bundle):
     assert system.orig_size is None and system.linked_size == 3456
     assert system.linked_para == 0x1C71
     assert system.new_relocs is None
+
+
+def test_parse_map_keeps_zero_length_code_segments():
+    """Zero-length CODE segments ride beside their paragraph owner.
+
+    TPC lists a data-only unit as a zero-length CODE segment at
+    the next unit's address; the parser keeps the owning segment
+    (layout order pins it) and records the empty name apart, so
+    the ledger can still pair the unit's file.
+    """
+    from tpdecomp.mapfile import parse_map
+    text = ("\n Start  Stop   Length Name               Class\n\n"
+            " 1BAE0H 1CDCFH 012F0H TPD1BAE            CODE\n"
+            " 1CDD0H 1CDD0H 00000H TPDLOW             CODE\n"
+            " 1CDD0H 1E0BEH 012EFH System             CODE\n"
+            "\n  Address         Publics by Value\n\n"
+            " 1CDD:0088       SelectorInc\n")
+    link_map = parse_map(text)
+    assert link_map.segments == {0x1BAE: "TPD1BAE", 0x1CDD: "System"}
+    assert link_map.empty == {"tpdlow": 0x1CDD}
+    assert link_map.publics == {(0x1CDD, 0x88): "SelectorInc"}
+
+
+def test_ledger_gives_data_only_unit_zero_size_row():
+    """A zero-length MAP pairing reports size 0 with no comparison.
+
+    TPDLOW.PAS has no original segment and no CODE bytes; its
+    row carries the linked size (0) and paragraph from the MAP
+    entry while diffs and relocs stay empty - there is nothing
+    to compare against, exactly like a link-only segment.
+    """
+    from tpdecomp.ledger import build_ledger
+    from tpdecomp.mapfile import LinkMap
+    data = game_data("BOMBKI.EXE")
+    bundle = {"TPDLOW.PAS": "unit TPDLOW;\ninterface\n"}
+    rows = build_ledger(data, bundle, data,
+                        LinkMap({}, {}, {"tpdlow": 0x1CDD}))
+    (row,) = [r for r in rows if r.filename == "TPDLOW.PAS"]
+    assert row.orig_size is None and row.linked_size == 0
+    assert row.linked_para == 0x1CDD
+    assert row.content_diffs is None
+    assert row.orig_relocs is None and row.new_relocs is None
+
+
+def test_ledger_emits_shared_paragraph_once():
+    """A paragraph shared with a zero-length entry yields one row.
+
+    The empty name pairs its file while the owning segment keeps
+    its single unclaimed row - the paragraph is visited once even
+    though two names map to it.
+    """
+    from tpdecomp.ledger import build_ledger
+    from tpdecomp.mapfile import LinkMap
+    data = game_data("BOMBKI.EXE")
+    bundle = {"TPDLOW.PAS": "unit TPDLOW;\ninterface\n"}
+    link_map = LinkMap({0x1C71: "System"}, {}, {"tpdlow": 0x1C71})
+    rows = build_ledger(data, bundle, data, link_map)
+    assert [r.filename for r in rows].count("System") == 1
+    low = next(r for r in rows if r.filename == "TPDLOW.PAS")
+    assert (low.linked_size, low.linked_para) == (0, 0x1C71)
+
+
+def test_bundle_table_orders_rows_by_linked_paragraph(capsys):
+    """Table rows follow linked-paragraph (actual layout) order.
+
+    A filename that sorts alphabetically first prints later
+    when its segment links later; rows without a linked
+    paragraph trail alphabetically after every placed row.
+    """
+    from tpdecomp.cli import _bundle_table
+    from tpdecomp.ledger import LedgerRow
+    files = {
+        "ZETA.PAS": "program Zeta;\nbegin\nend.\n",
+        "APD0002.PAS": "unit Apd0002;\ninterface\nimplementation\nend.\n",
+        "MPD0001.PAS": "unit Mpd0001;\ninterface\nimplementation\nend.\n",
+        "NOLINK.PAS": "unit Nolink;\ninterface\nimplementation\nend.\n",
+    }
+    rows = [LedgerRow("ZETA.PAS", 100, 100, 0x0002, 0, 1, 1),
+            LedgerRow("APD0002.PAS", 100, 100, 0x0003, 0, 1, 1),
+            LedgerRow("MPD0001.PAS", 100, 100, 0x0001, 0, 1, 1),
+            LedgerRow("NOLINK.PAS", 100, None, None, None, 1, 0)]
+    _bundle_table(files, rows, color=False)
+    lines = capsys.readouterr().err.splitlines()
+    positions = [next(i for i, ln in enumerate(lines) if name in ln)
+                 for name in ("MPD0001.PAS", "ZETA.PAS", "APD0002.PAS",
+                              "NOLINK.PAS")]
+    assert positions == sorted(positions)
 
 
 def test_alloc_rows_render_pointer_table():

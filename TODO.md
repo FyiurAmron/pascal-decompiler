@@ -3,13 +3,6 @@
 Only actionable items may be placed or remain here.
 No explanations, finished items or narration shall be placed here.
 
-### Exigent
-- Ledger fixes:
-  - Sort ledger entries by para (i.e. actual layout)
-  - Provide valid values to TPDLOW
-- Previously, asm that stayed db for some reason emitted that reason as
-  a comment - I think the retirement of main-only stuff might've cause it
-
 ### 1. OTCHLAN disasm
 
 - Stop linking the extracted System (TPD1BAE), then demote it: convert every raw

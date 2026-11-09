@@ -169,7 +169,9 @@ def _bundle_table(files, rows, color: bool = False,
     """One combined per-file table: decompiled lines plus linked sizes.
 
     Printed only once the link behind it is done, so ratios and
-    ledger rows always describe the same bundle. Columns align
+    ledger rows always describe the same bundle. Rows list in
+    linked-paragraph order (actual layout); rows without a
+    linked paragraph trail alphabetically. Columns align
     on dynamic widths (numbers right, filenames left); numbers
     yellow exactly like _report_ratio. The filename grades its
     row: red while the size, diffs, or relocs cell itself is
@@ -206,7 +208,14 @@ def _bundle_table(files, rows, color: bool = False,
     by_row = {row.filename: row for row in rows or []}
     extra = [row for row in rows or [] if row.filename not in files]
     census = census or {}
-    order = names + [row.filename for row in extra]
+
+    def _para_key(filename: str):
+        row = by_row.get(filename)
+        para = row.linked_para if row is not None else None
+        return (para is None, para or 0, filename)
+
+    order = sorted(names + [row.filename for row in extra],
+                   key=_para_key)
     orig_w = 0
     linked_w = 0
     reloc_o_w = 0

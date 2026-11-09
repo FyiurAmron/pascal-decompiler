@@ -9,6 +9,8 @@ move with the link), and the relocation counts either side.
 Linked CODE segments with no original counterpart (the implicit
 System next to a demoted stub) get rows with no original size
 and no reloc tally - there is nothing to compare against.
+Data-only units pair their zero-length MAP segment the same
+way, reporting linked size 0 at its paragraph.
 Doc-only stubs (`_TPDxxxx`) report their real counterpart
 through the `stdlib ... equivalent` note, exactly as the
 bundle gate resolves it; the System stub pairs with nothing
@@ -260,6 +262,8 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
     by_name = {}
     for para, segname in link_map.segments.items():
         by_name.setdefault(segname.lower(), para)
+    for name, para in link_map.empty.items():
+        by_name.setdefault(name, para)
     rows: List[LedgerRow] = []
     seen_link = set()
     claims: Dict[int, Tuple[int, str]] = {}
@@ -285,7 +289,13 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
             # A link-only segment has no original side: its
             # relocation count compares against nothing, so the
             # row carries no reloc tally (see _bundle_table).
-            rows.append(LedgerRow(filename, None, None, link_para, None,
+            # A zero-length MAP pairing (a data-only unit)
+            # still reports its linked size of 0.
+            stem = filename[:-4].lower() if "." in filename \
+                else filename.lower()
+            size = 0 if link_para is not None \
+                and link_map.empty.get(stem) == link_para else None
+            rows.append(LedgerRow(filename, None, size, link_para, None,
                                   None, None))
             return
         held = _sites(orig_mz.relocs, orig_para * 16,
@@ -362,7 +372,7 @@ def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
                 para = int(unit_match.group(1), 16)
         match = by_name.get(stem.lower())
         pair(para if para in orig_ranges else None, match, filename)
-    for para in sorted(by_name.values()):
+    for para in sorted(set(by_name.values())):
         if para not in new_ranges:
             continue
         if para not in seen_link:

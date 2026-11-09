@@ -699,8 +699,18 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
             continue
         if ins.mnemonic == "db" or (ins.branch_target is not None
                                      and ins.branch_target not in rendered):
-            lines.append(_Line(f"    {_raw_db(ins)}", stmt=True,
-                               nbytes=len(ins.raw)))
+            db_line = _Line(f"    {_raw_db(ins)}", stmt=True,
+                            nbytes=len(ins.raw))
+            if ins.mnemonic != "db" and comments_enabled():
+                # Undecodable bytes stay silent (see db_note);
+                # a branch out of label range keeps its reason.
+                out_reason = db_note(ins, rendered, system_seg)
+                if out_reason is not None:
+                    trailed = _trailing_note(db_line.text, ins.text,
+                                             out_reason, 120)
+                    if trailed is not None:
+                        db_line = replace(db_line, text=trailed)
+            lines.append(db_line)
             continue
         # A shortener jump to a resolved label renders as a
         # plain jmp - but only when the original displacement
