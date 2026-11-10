@@ -28,6 +28,7 @@ from .stockunits import (PatchedUnit, identify_stock_unit,
                          scan_stock_windows, stock_entry_names,
                          whole_code_hits, window_entry_names)
 from .unit_reconstruct import (UnitSource, code_val_evidence,
+                               RecordLayout, _layout_lo,
                                low_data_unit_source,
                                fold_straddled_records,
                                reconstruct_linked_unit,
@@ -36,6 +37,7 @@ from .unit_reconstruct import (UnitSource, code_val_evidence,
                                sweep_buf_offsets, sweep_data_tables,
                                sweep_file_offsets,
                                sweep_pointer_fields, sweep_record_tables,
+                               sweep_overlay_tables,
                                sweep_string_capacities,
                                sweep_untyped_offsets, unit_data_refs,
                                unit_var_evidence)
@@ -1787,6 +1789,100 @@ def _select_kind_votes(votes: Sequence[Tuple],
     return firing, slot_firing
 
 
+def _apply_overlay_truncations(
+        record_layouts: Dict[int, Tuple[int, int, tuple]],
+        refined_items: List[Tuple[str, int, int]],
+        truncations: Dict[int, int],
+        splits: List[Tuple[int, int]],
+        overlays: Dict[int, Tuple[int, int, str, Optional[int]]]
+        ) -> Tuple[Dict[int, Tuple[int, int, tuple]],
+                   List[Tuple[str, int, int]],
+                   Dict[int, Tuple[int, int, str, Optional[int]]]]:
+    """Truncated records, split items, and kept overlays, else dropped.
+
+    Applies one sweep_overlay_tables result against the refined
+    var-model items: each host truncates to its surviving cells
+    and the tail splits subdivide the covering filler, with
+    the anchor split at each overlay base (the per-owner
+    carve then turns the head filler into the truncated
+    record and leaves the tail fillers to anchor the
+    absolute declaration). A split subdivides only a
+    fully covering filler (an exact filler counts as
+    applied); anything else (no container, a
+    non-filler container, a host without its layout)
+    drops that overlay and keeps its host whole, so
+    rows decline instead of spelling a shifted layout.
+    Splits map to overlays by base (an anchor split
+    sits at its overlay base, a tail split abuts it).
+    Deterministic in (items, splits): every decoded
+    unit carves the same cells.
+    """
+    if not truncations:
+        return record_layouts, refined_items, overlays
+    host_of: Dict[Tuple[int, int], int] = {}
+    for host in truncations:
+        layout = record_layouts.get(host)
+        if layout is None:
+            continue
+        for off, size in splits:
+            if host <= off < host + layout[0] * layout[1]:
+                host_of.setdefault((off, size), host)
+
+    def subdivide(items: List[Tuple[str, int, int]],
+                  off: int, size: int) -> bool:
+        for n, (kind, o, s) in enumerate(items):
+            if kind != "filler" or o > off or off + size > o + s:
+                continue
+            if (o, s) == (off, size):
+                return True
+            repl = []
+            if o < off:
+                repl.append(("filler", o, off - o))
+            repl.append(("filler", off, size))
+            if off + size < o + s:
+                repl.append(("filler", off + size, o + s - off - size))
+            items[n:n + 1] = repl
+            return True
+        return False
+
+    trial = list(refined_items)
+    applied: Dict[int, List[Tuple[int, int]]] = {}
+    for off, size in sorted(splits):
+        host = host_of.get((off, size))
+        if host is None:
+            continue
+        if subdivide(trial, off, size):
+            applied.setdefault(host, []).append((off, size))
+    ok_hosts: Set[int] = set()
+    for host, new_count in truncations.items():
+        layout = record_layouts.get(host)
+        if layout is None or layout[0] <= new_count:
+            continue
+        want = [sp for sp in splits if host_of.get(sp) == host]
+        if not want or any(sp not in applied.get(host, [])
+                           for sp in want):
+            continue
+        ok_hosts.add(host)
+    if not ok_hosts:
+        return record_layouts, refined_items, {}
+    kept_overlays = {
+        base: layout for base, layout in overlays.items()
+        if any(host_of.get(sp) in ok_hosts
+               for sp in splits if sp[0] == base)}
+    new_records = dict(record_layouts)
+    for host in ok_hosts:
+        _, stride, fields = record_layouts[host]
+        new_records[host] = RecordLayout(truncations[host], stride,
+                                         fields,
+                                         _layout_lo(
+                                             record_layouts[host]))
+    new_items = list(refined_items)
+    for off, size in sorted(splits):
+        if host_of.get((off, size)) in ok_hosts:
+            subdivide(new_items, off, size)
+    return new_records, new_items, kept_overlays
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
@@ -2431,6 +2527,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # NameError.
     string_caps: Dict[int, int] = {}
     table_layouts: Dict[int, Tuple[int, int, str, Optional[int]]] = {}
+    overlay_layouts: Dict[int, Tuple[int, int, str, Optional[int]]] = {}
     pointer_layouts: Dict[int, Dict[int, Tuple[str, Optional[int]]]] = {}
     low_all: Dict[int, Tuple[int, int]] = {}
     low_unit_name = "TPDLOW"
@@ -2651,6 +2748,19 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     global_items, merged, word_cells) or list(global_items)
                 record_layouts = fold_straddled_records(record_layouts,
                                                         refined_early)
+                # File-I/O overlays (see sweep_overlay_tables)
+                # carve past both sweeps: their extents alias
+                # live bytes, so they stay out of the
+                # unanimous tables (and the scrub below)
+                # while their host truncations apply with
+                # the splits once refined_items exists.
+                overlay_layouts, overlay_truncs, overlay_splits = \
+                    sweep_overlay_tables(
+                        data,
+                        [para for para in ordered if para not in cycled],
+                        list(main_split.body), table_layouts,
+                        record_layouts, main_split.pre_entry,
+                        main_relocs)
                 file_offsets = sweep_file_offsets(
                     data, [para for para in ordered if para not in cycled],
                     list(main_split.body))
@@ -2679,6 +2789,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 refined_items = refine_global_items(global_items, merged,
                                                     word_cells) \
                     or list(global_items)
+                # Overlay hosts truncate and their tails split
+                # once the final items exist; splits the items
+                # refuse drop their overlay (see
+                # _apply_overlay_truncations).
+                record_layouts, refined_items, overlay_layouts = \
+                    _apply_overlay_truncations(
+                        record_layouts, refined_items,
+                        overlay_truncs, overlay_splits,
+                        overlay_layouts)
                 _snap_host = (host_name, host_para)
             if _votes_now or _slot_votes_now:
                 # Retry attempt: firing var-parameter kind votes
@@ -2814,6 +2933,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     string_caps=string_caps,
                     table_layouts=table_layouts,
                     record_layouts=record_layouts,
+                    overlay_layouts=overlay_layouts,
                     file_offsets=file_offsets,
                     untyped_offsets=untyped_offsets,
                     buf_arrays=buf_arrays,
@@ -2907,6 +3027,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                           string_caps=string_caps,
                           table_layouts=table_layouts,
                           record_layouts=record_layouts,
+                          overlay_layouts=overlay_layouts,
                           file_offsets=file_offsets,
                           untyped_offsets=untyped_offsets,
                           buf_arrays=buf_arrays,
@@ -2998,6 +3119,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             string_caps=string_caps,
                             table_layouts=table_layouts,
                             record_layouts=record_layouts,
+                            overlay_layouts=overlay_layouts,
                             file_offsets=file_offsets,
                             untyped_offsets=untyped_offsets,
                             buf_arrays=buf_arrays,
@@ -3031,6 +3153,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             string_caps=string_caps,
                             table_layouts=table_layouts,
                             record_layouts=record_layouts,
+                            overlay_layouts=overlay_layouts,
                             file_offsets=file_offsets,
                             untyped_offsets=untyped_offsets,
                             buf_arrays=buf_arrays,
@@ -3053,6 +3176,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             string_caps=string_caps,
                             table_layouts=table_layouts,
                             record_layouts=record_layouts,
+                            overlay_layouts=overlay_layouts,
                             file_offsets=file_offsets,
                             untyped_offsets=untyped_offsets,
                             buf_arrays=buf_arrays,
@@ -3097,6 +3221,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         string_caps=string_caps,
                         table_layouts=table_layouts,
                         record_layouts=record_layouts,
+                        overlay_layouts=overlay_layouts,
                         file_offsets=file_offsets,
                         untyped_offsets=untyped_offsets,
                         buf_arrays=buf_arrays,
@@ -3698,6 +3823,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     string_caps=string_caps,
                     table_layouts=table_layouts,
                     record_layouts=record_layouts,
+                    overlay_layouts=overlay_layouts,
                     file_offsets=file_offsets,
                     untyped_offsets=untyped_offsets,
                     buf_arrays=buf_arrays,
@@ -3816,7 +3942,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     # pin their names for the demand pass below. Demoted OBJs
     # never link, a source-emitted unit's original relocation words
     # are documentation (its converted statements resolve against
-    # the implicit unit), and a system segment's own relocations
+    # the implicit unit), a provided unit links from its TPU
+    # (spliced into the library, whose System externals resolve
+    # inside it), and a system segment's own relocations
     # are internal far calls (the stock System calls itself), so
     # only other linked segments' references pin it.
     owner_of: Dict[str, int] = {}
@@ -3826,7 +3954,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             owner_of.setdefault(public, para)
     pinned: Set[str] = set()
     for para, relocs in segment_relocations.items():
-        if para in demoted or para in decoded_units:
+        if para in demoted or para in decoded_units \
+                or para in provided_tpus:
             continue
         for symbol in relocs.values():
             if symbol is None:

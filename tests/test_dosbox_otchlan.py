@@ -74,9 +74,11 @@ def test_otchlan_bundle_links_split_units():
     # TPD1CDD code segment sits before the stock System.
     # The original's paragraph order since _fix_link_order
     # predicts TPC's DFS (reverse post-order over interface-then-
-    # implementation uses).
+    # implementation uses). No raw System call site remains, so
+    # the unreferenced extraction demotes to a doc-only stub
+    # and TPC's stock System takes the slot instead.
     assert order == ["Otchlan", "TPD0CFB", "TPD0D57", "TPD13ED",
-                     "TPD17C6", "Dos", "Crt", "TPD1BAE", "System"]
+                     "TPD17C6", "Dos", "Crt", "System"]
     # Every source-emitted unit procedure declares the frame
     # the original carries. The declared pad stops at the
     # deepest evidenced local: TPC's own string-expression

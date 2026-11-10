@@ -155,7 +155,6 @@ _LINK_RATCHET = {
     ("OTCHLAN.EXE", "TPD0D57.PAS"): (0, 0),
     ("OTCHLAN.EXE", "TPD13ED.PAS"): (0, 0),
     ("OTCHLAN.EXE", "TPD17C6.PAS"): (0, 0),
-    ("OTCHLAN.EXE", "TPD1BAE.PAS"): (0, 0),
     ("OTCHLAN.EXE", "_TPD1B44.PAS"): (0, 0),
     ("BOMBKI.EXE", "BOMBKI.PAS"): (0, 0),
     ("BOMBKI.EXE", "TPD0F5D.PAS"): (0, 0),

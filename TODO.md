@@ -5,13 +5,6 @@ No explanations, finished items or narration shall be placed here.
 
 ### 1. OTCHLAN disasm
 
-- Stop linking the extracted System (TPD1BAE), then demote it: convert every raw
-  `call TPDR1BAE + off` site (Source cannot name a System helper;
-  `probes/py/sysname_probe.py`) into the Pascal statements TPC lowers to them.
-  Family status in docs/analysis-log.md (str_insert done 2026-10-31; the four
-  file helpers leave the census except three unchecked `{$I-}` opens; 13ED
-  indexed file I/O (6 sites) parked 2026-11-09: bulk text I/O aliases live
-  scalars, needs absolute/overlay support to convert).
 - Add a caller-locals row for Boolean call-condition bodies whose transfers pass
   the join (0D57 0C13/0FC7: a native `TPD13ED.P3645` call followed by BASM
   `or al, al; je` plus the if/else body).
@@ -19,6 +12,9 @@ No explanations, finished items or narration shall be placed here.
   `call TPD_CODE_PREFIX_XX` declines in OTCHLAN.PAS (pushes-behind shapes stay
   BASM; `_piece_call_span` declines them, pinned in test_common.py). Near calls
   only; the 62 bare far main-to-unit calls are a separate row.
+- Add rows for the 13ED plain-table residuals over G3732 (1..30 zero-fill
+  loop, word-indexed store, arith read-modify-write): shapes resolve through
+  the overlay layout, rows unbuilt, none with helper calls.
 - Grind until byte-perfect 100% Pascal, or <100% with strongly-proven
   non-Pascal injected asm.
 

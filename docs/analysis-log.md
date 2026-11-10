@@ -10633,3 +10633,56 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   keeps 6 raw sites (13ED file I/O). Pins:
   test_main_prefix07_streq_demotes_via_kview,
   strdstable T2/T3.
+- 2026-11-10 13ED indexed file I/O demoted: P3082's
+  bulk save/load loops convert through a file-IO
+  overlay table. The [L257*2+3732h] span aliases
+  G31EA's record tail and live scalars, so no flat
+  table can carve there; the overlay pass
+  (sweep_overlay_tables) carves a (31, 2, integer)
+  layout at 0x3732 from the write-side evidence
+  (shl index, folded load, cwd, dx:ax, width 0,
+  text_write_long), truncates the host to [1..39],
+  and splits the tail into F3718/F3732 fillers, with
+  `G3732: array[0..30] of Integer absolute F3732`
+  declaring over the anchor. Probe R1 pins the
+  dx-park ($8B $D0) read twin, A4 the flat
+  sequential-anchor access, A2 the control, H1 the
+  cross-unit link; N1/A3 pin the absolute-address
+  forms out (both resolve through ES, so only a
+  sequential anchor spells the game's flat bytes),
+  and A1a/A1b pin the alias basics (offset-0 alias
+  shares the target, indexed anchors are Error 85).
+  New standalone rows render both loops
+  (`WriteLn(L514, G3732[L257])`,
+  `ReadLn(L514, G3732[L257])`); the G31EA loops
+  resolve unchanged through the truncated layout.
+  No raw helper call remains bundle-wide and TPC
+  elides the unreferenced TPD1BAE extraction from
+  the link (its stock System takes the slot; main
+  and data segments still byte-identical), which
+  verifies the demotion end-state: stopping the
+  PAS/OBJ emission itself rides the General
+  link-membership item. Residual same-span asm
+  (a 1..30 zero-fill loop, a word-indexed store,
+  an arith read-modify-write) needs its own rows,
+  none with helper calls. Pins:
+  test_13ed_indexed_file_io_demotes_via_overlay,
+  test_plaintable_io_shapes, absoverlay R1/A4/A2/
+  H1/N1/A3/A1a/A1b.
+- 2026-11-10 OTCHLAN System demotes: with no raw
+  call site left, the text demand for TPD1BAE is
+  zero but Crt's original OBJ relocs pinned it
+  (three TPDR1BAE externals). Crt links from its
+  provided TPU (spliced into the library), never
+  its OBJ, so provided units join demoted and
+  decoded ones outside the pin scan and the shim
+  drops to the doc-only `_TPD1BAE` stub: its name
+  leaves every uses clause, the pair ships for
+  audit but never links, and TPC's stock System
+  takes the slot (link order and main/data bytes
+  unchanged from the elided shape). Other games
+  keep their shims (raw demand remains); their
+  bundle keys are byte-identical to baseline. The
+  ratchet loses the TPD1BAE.PAS key (a doc-only
+  stub has no linked segment to ratchet). Pins:
+  test_otchlan_system_demotes_without_demand.

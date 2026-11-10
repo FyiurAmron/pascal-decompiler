@@ -896,7 +896,7 @@ def test_otchlan_bundle_splits_cyclic_units(otchlan_bundle):
     assert "TPD0D57" in impl_uses.removeprefix("uses ").rstrip(";") \
         .split(", ")
     follower = bundle["TPD17C6.PAS"]
-    assert "uses TPD0D57, TPD13ED, Crt, TPD1BAE" in follower
+    assert "uses TPD0D57, TPD13ED, Crt, TPDLOW;" in follower
     # Every uses clause names each unit once: no circular
     # interface-uses survives for TPC to reject.
     for filename, contents in bundle.items():
@@ -1936,9 +1936,9 @@ def test_linked_obj_data_segment_words_relocate_to_the_data_unit(otchlan_bundle)
     to the data segment (probes/py/dsfixup_probe.py), so the wrapper
     must `uses` that unit and the OBJ must carry the external.
     """
-    wrapper = otchlan_bundle["TPD1BAE.PAS"]
+    wrapper = otchlan_bundle["_TPD1BAE.PAS"]
     assert "uses TPDLOW;" in wrapper
-    obj = otchlan_bundle["TPD1BAE.OBJ"]
+    obj = otchlan_bundle["_TPD1BAE.OBJ"]
     assert b"\x03LOW" in obj
 
 
@@ -2098,31 +2098,66 @@ def test_13ed_readln_tablecell_byte(otchlan_bundle):
     The P3082 site reads into G31EA[L257].F0001 with the value
     parked in cl across the mul index (probes T1/H1 in
     probes/py/readcell_probe.py), so the row renders it with
-    the file and the cell (one raw 0990h remains unit-wide:
-    the word-park twin at an uncarved base).
+    the file and the cell (no raw 0990h remains unit-wide:
+    the dx-park shl twin demoted through the overlay below).
     """
     host = otchlan_bundle["TPD13ED.PAS"]
     assert "ReadLn(L514, G31EA[L257].F0001);" in host
-    assert host.count("call TPDR1BAE + 0990h") == 1
+    assert host.count("call TPDR1BAE + 0990h") == 0
 
 
-def test_13ed_indexed_file_io_parks_on_aliased_bytes(otchlan_bundle):
-    """Indexed file I/O over aliased bytes stays raw (vision_tablewrite.md).
+def test_13ed_indexed_file_io_demotes_via_overlay(otchlan_bundle):
+    """Indexed file I/O over aliased bytes reads an overlay (vision_absoverlay.md).
 
     The P3082 WriteLn/ReadLn loops move integers between L514
     and [L257*2+3732h] (probe T4 in
-    probes/py/tablewrite_probe.py pins the write shape, T2 in
-    probes/py/readcell_probe.py the read twin), but those bytes
-    alias live scalars (B373A/B373B/G3740/B3742 carry direct
-    accesses), so no flat table can carve there and the six
-    helper calls stay raw until an overlay (absolute)
-    mechanism exists.
+    probes/py/tablewrite_probe.py pins the write shape, R1 in
+    probes/py/absoverlay_probe.py the dx-park read twin).
+    Those bytes alias G31EA's record tail and live scalars,
+    so the carve truncates the host to [1..39] and the
+    overlay declares absolute over the anchor filler (A4
+    pins the flat access; N1/A3 pin the address forms
+    out). All six helper calls convert.
     """
     host = otchlan_bundle["TPD13ED.PAS"]
-    assert host.count("call TPDR1BAE + 09ECh") == 1
-    assert host.count("call TPDR1BAE + 0840h") == 1
-    assert host.count("call TPDR1BAE + 0800h") == 1
-    assert host.count("call TPDR1BAE + 04F4h") == 2
+    owner = otchlan_bundle["TPD0D57.PAS"]
+    assert "G31EA: array[1..39] of T31EA; { ds:31EAh }" in owner
+    assert "G3732: array[0..30] of Integer absolute F3732;" in owner
+    assert "      WriteLn(L514, G3732[L257]);" in host
+    assert "      ReadLn(L514, G3732[L257]);" in host
+    assert host.count("call TPDR1BAE + 09ECh") == 0
+    assert host.count("call TPDR1BAE + 0840h") == 0
+    assert host.count("call TPDR1BAE + 0800h") == 0
+    assert host.count("call TPDR1BAE + 0990h") == 0
+    assert host.count("call TPDR1BAE + 04F4h") == 0
+
+
+def test_otchlan_system_demotes_without_demand(otchlan_bundle):
+    """The System extraction demotes once nothing references it.
+
+    With no raw call site left, no emitted source names the
+    segment-base symbol or qualifies the unit, so the shim
+    drops to a doc-only stub and its name leaves every uses
+    clause (a provided unit's OBJ relocs never pin: it links
+    from its TPU). TPC's stock System takes the link slot.
+    """
+    import re
+    bundle = otchlan_bundle
+    assert "TPD1BAE.PAS" not in bundle
+    assert "TPD1BAE.OBJ" not in bundle
+    stub = bundle["_TPD1BAE.PAS"]
+    assert ("{ documentation only: System unit equivalent, "
+            "never linked }") in stub
+    assert ("uses Crt, Dos, TPD0D57, TPD13ED, TPD17C6, TPD0CFB, "
+            "TPDLOW;") in bundle["OTCHLAN.PAS"]
+    for filename, contents in bundle.items():
+        if not filename.endswith(".PAS") \
+                or filename == "_TPD1BAE.PAS":
+            continue
+        for line in contents.splitlines():
+            if line.startswith("uses ") and re.search(
+                    r"(?<![\w_])TPD1BAE(?![\w])", line):
+                raise AssertionError((filename, line))
 
 
 def test_cracked_bundle_stays_dos_83_linkable(cracked_bundle):

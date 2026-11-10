@@ -19,7 +19,10 @@
   the written LongInt. The $8B is proven codegen in shl
   idioms (tableidx W3); the signed widening is the open
   question this vision probes (T4 pins cwd for Integer,
-  T1/T2/T3 pin xor dx,dx for Word). }
+  T1/T2/T3 pin xor dx,dx for Word).
+  Resolved 2026-11-10: the write row consumes the T4
+  shape over the file-IO overlay (see
+  vision_absoverlay.md); both P3082 loops render. }
 
 unit V;
 

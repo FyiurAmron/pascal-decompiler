@@ -10690,6 +10690,225 @@ def read_int_wordcell_call(insns: List[Insn], index: int,
         terminator, length
 
 
+def _plaintable_byte_arm(insns: Sequence[Insn], pos: int
+                         ) -> Optional[Tuple[Tuple[str, int], int]]:
+    """((counter space, ident), instruction count) for a shl table arm.
+
+    A byte counter scaled once (`mov al, I ; xor ah, ah ;
+    mov di, ax ; shl di, 1`) addressing stride-2 cells: the
+    frame-local, value-param, and global counter spellings
+    TPC emits ahead of a folded `[di + D]` word access
+    (probes R1/A4 in probes/py/absoverlay_probe.py pin the
+    param form, the 13ED P3082 game bytes the frame form).
+    The xor-zeroed ah is unsigned-only, so the counter is
+    Byte-typed at the row. Any relocation declines.
+    """
+    total = len(insns)
+    if pos + 4 > total:
+        return None
+    load = insns[pos]
+    if load.reloc or load.mnemonic != "mov":
+        return None
+    raw = load.raw
+    if raw[:1] == b"\xa0" and len(raw) == 3:
+        space, ident = "global", int.from_bytes(raw[1:3], "little")
+    elif raw[:1] == b"\x8a" and len(raw) in (3, 4):
+        modrm = raw[1]
+        if modrm & 0xC7 == 0x46 and (modrm >> 3) & 7 == 0:
+            disp = int.from_bytes(raw[2:], "little", signed=True)
+            if disp >= 0:
+                if disp < 4:
+                    return None
+                space, ident = "param", disp
+            else:
+                space, ident = "local", -disp
+        elif modrm & 0xC7 == 0x86 and (modrm >> 3) & 7 == 0 \
+                and len(raw) == 4:
+            disp = int.from_bytes(raw[2:4], "little", signed=True)
+            if disp >= 0:
+                if disp < 4:
+                    return None
+                space, ident = "param", disp
+            else:
+                space, ident = "local", -disp
+        else:
+            return None
+    else:
+        return None
+    zero, mov_di, shl = insns[pos + 1:pos + 4]
+    if zero.reloc or zero.raw != b"\x30\xe4" \
+            or mov_di.reloc or mov_di.raw != b"\x8b\xf8" \
+            or shl.reloc or shl.raw != b"\xd1\xe7":
+        return None
+    return (space, ident), 4
+
+
+def write_int_plaintable_call(
+        insns: List[Insn], index: int, helpers: Dict[int, HelperShape]
+        ) -> Optional[Tuple[int, Tuple, bool, bool, int, int]]:
+    """(file, part, signed, terminator, width, length) for Write/WriteLn.
+
+    A `Write`/`WriteLn` of one plain-table Integer/Word
+    element (vision_absoverlay.md; probe T4 in
+    probes/py/tablewrite_probe.py pins the value triple,
+    R1/A4 in probes/py/absoverlay_probe.py the arm):
+
+        <file arm>
+        mov al, I ; xor ah, ah ; mov di, ax ; shl di, 1
+        mov ax, [di + D]
+        cwd | xor dx, dx
+        push dx ; push ax
+        <width>
+        call far text_write_long
+        call far WriteLn terminator or Write closer
+        call far io_check
+
+    The part is the ("table", space, ident, adjust,
+    factor, base) tuple str_table_arm leaves, with the
+    folded base and factor 2; layouts and names resolve
+    at the row. A cwd widens signed (Integer element or
+    Integer()-wrapped Word), `xor dx, dx` zero-extends
+    (Word element). Any relocated instruction stays
+    bytes.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, setup_len = file_arm
+    pos = index + setup_len
+    total = len(insns)
+    try:
+        arm = _plaintable_byte_arm(insns, pos)
+    except Exception:
+        arm = None
+    if arm is None:
+        return None
+    (space, ident), arm_len = arm
+    pos += arm_len
+    if pos + 4 > total:
+        return None
+    load, wide, push_dx, push_ax = insns[pos:pos + 4]
+    if load.reloc or load.raw[:2] != b"\x8b\x85" \
+            or len(load.raw) != 4:
+        return None
+    base = int.from_bytes(load.raw[2:4], "little")
+    if wide.reloc:
+        return None
+    if wide.raw == b"\x99":
+        signed = True
+    elif wide.raw == b"\x31\xd2":
+        signed = False
+    else:
+        return None
+    if push_dx.reloc or push_dx.raw != b"\x52" \
+            or push_ax.reloc or push_ax.raw != b"\x50":
+        return None
+    width_at = _width_at(insns, pos + 4, total)
+    if width_at is None:
+        return None
+    width, call_pos = width_at
+    if call_pos + 3 > total:
+        return None
+    call, closer, check = insns[call_pos:call_pos + 3]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "text_write_long":
+        return None
+    if closer.far_call is None or closer.mnemonic != "lcall" \
+            or check.far_call is None or check.mnemonic != "lcall":
+        return None
+    middle = helpers.get(closer.far_call[1])
+    last = helpers.get(check.far_call[1])
+    if middle is None or last is None or last.name != "io_check":
+        return None
+    if middle.name == "text_write_close":
+        terminator = False
+    elif middle.name == "text_writeln":
+        terminator = True
+    else:
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:call_pos + 3])
+    return file_off, ("table", space, ident, 0, 2, base), signed, \
+        terminator, width, length
+
+
+def read_int_plaintable_call(insns: List[Insn], index: int,
+                             helpers: Dict[int, HelperShape]
+                             ) -> Optional[Tuple[int, Tuple, bool, int]]:
+    """(file offset, part, terminator, byte length) for Read/ReadLn.
+
+    A `Read`/`ReadLn` of one Integer into a plain-table
+    cell (vision_absoverlay.md; probe R1 in
+    probes/py/absoverlay_probe.py pins the park and the
+    store twin):
+
+        <file arm>
+        call far text_read_int
+        mov dx, ax
+        mov al, I ; xor ah, ah ; mov di, ax ; shl di, 1
+        mov [di + D], dx
+        call far ReadLn terminator or Write closer
+        call far io_check
+
+    The value parks in dx while ax builds the index; the
+    part is the ("table", space, ident, adjust, factor,
+    base) tuple with the folded base and factor 2.
+    Layouts and names resolve at the row. A store does
+    not widen, so Word and Integer cells take it alike.
+    Any relocated instruction stays bytes.
+    """
+    file_arm = text_file_arm(insns, index)
+    if file_arm is None:
+        return None
+    file_off, setup_len = file_arm
+    pos = index + setup_len
+    total = len(insns)
+    if pos + 2 > total:
+        return None
+    call, park = insns[pos], insns[pos + 1]
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "text_read_int":
+        return None
+    if park.raw != b"\x8b\xd0" or park.reloc:
+        return None
+    try:
+        arm = _plaintable_byte_arm(insns, pos + 2)
+    except Exception:
+        arm = None
+    if arm is None:
+        return None
+    (space, ident), arm_len = arm
+    end = pos + 2 + arm_len
+    if end + 3 > total:
+        return None
+    store = insns[end]
+    if store.mnemonic != "mov" or store.reloc \
+            or store.raw[:2] != b"\x89\x95" \
+            or len(store.raw) != 4:
+        return None
+    base = int.from_bytes(store.raw[2:4], "little")
+    closer, check = insns[end + 1], insns[end + 2]
+    if closer.far_call is None or closer.mnemonic != "lcall" \
+            or check.far_call is None or check.mnemonic != "lcall":
+        return None
+    middle = helpers.get(closer.far_call[1])
+    last = helpers.get(check.far_call[1])
+    if middle is None or last is None or last.name != "io_check":
+        return None
+    if middle.name == "text_write_close":
+        terminator = False
+    elif middle.name == "text_readln":
+        terminator = True
+    else:
+        return None
+    length = sum(len(ins.raw) for ins in insns[index:end + 3])
+    return file_off, ("table", space, ident, 0, 2, base), \
+        terminator, length
+
+
 def _val_store(insns: List[Insn], index: int
                ) -> Optional[Tuple[Tuple[str, int], List[Insn]]]:
     """(value descriptor, store instructions) for one Val result.

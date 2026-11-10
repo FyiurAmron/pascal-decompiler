@@ -53,7 +53,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_arith_tail, random_call_push,
                       randomize_call, move_call, fillchar_call,
                       read_int_call, read_int_tablecell_call,
-                      read_int_wordcell_call, read_char_call,
+                      read_int_wordcell_call, read_int_plaintable_call,
+                      write_int_plaintable_call, read_char_call,
                       readln_call, readln_local_call, reset_rewrite_call,
                       reset_rewrite_unchecked,
                       reset_rewrite_sized_call, seek_const_call,
@@ -345,6 +346,10 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                 if stride != 2:
                     return None
                 elem_text = "Word"
+            elif elem == "integer":
+                if stride != 2:
+                    return None
+                elem_text = "Integer"
             elif elem == "pointer":
                 if stride != 4:
                     return None
@@ -468,6 +473,31 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                 fields.append(f"  {name}: {type_name};"
                               + note(f"{{ ds:{offset:04X}h }}"))
         cursor = offset + size
+    for obase, layout in sorted((table_layouts or {}).items()):
+        # A file-I/O overlay table (see
+        # sweep_overlay_tables) owns no item: its span
+        # aliases a record tail and live scalars, so it
+        # declares absolute over the anchor filler the
+        # split left at its base instead. Only flagged
+        # layouts with exactly a filler at their base
+        # render; anything else stays undeclared and its
+        # rows decline (never silently spell a carve
+        # that lost its item).
+        if not isinstance(layout, OverlayLayout):
+            continue
+        count, stride, elem = layout[0], layout[1], layout[2]
+        if stride != 2 or elem not in ("word", "integer"):
+            continue
+        if obase in names:
+            continue
+        kinds = {kind for kind, off, _ in items if off == obase}
+        if kinds != {"filler"}:
+            continue
+        elem_text = "Integer" if elem == "integer" else "Word"
+        name = f"G{obase:04X}"
+        names[obase] = (name, "table")
+        fields.append(f"  {name}: array[0..{count - 1}] of "
+                      f"{elem_text} absolute F{obase:04X};")
     if cursor == base or not fields:
         return None
     return fields, names, cursor - base
@@ -1136,6 +1166,49 @@ def _table_source_text(ctx: _SpanCtx, part: Tuple,
         return None
     name = var[0] if base in ctx.local_tables else f"{ctx.prefix}{var[0]}"
     return f"{name}[{index_text}]"
+
+
+def _word_table_text(ctx: _SpanCtx, part: Tuple
+                     ) -> Optional[Tuple[str, str]]:
+    """(element text, elem kind) for a plain word/integer table.
+
+    Mirrors the table half of _table_source_text for the
+    file-I/O rows: the counter resolves per space (frame
+    locals and globals must read Byte, value params must
+    declare it), and the folded base resolves through a
+    stride-2 word/integer layout with a table name. The
+    row applies the signed/unsigned reading (an Integer
+    element reads bare, a signed Word through
+    Integer(); see the recfield renderer).
+    """
+    _, space, ident, adjust, factor, base = part
+    if factor != 2 or adjust:
+        return None
+    if space == "local":
+        entry = ctx.frame_locals.get(ident)
+        if entry is None or entry[1] != "byte":
+            return None
+        counter = entry[0]
+    elif space == "param":
+        got_param = _value_param(ctx, ident)
+        if got_param is None \
+                or str(got_param[1].typename).lower() != "byte":
+            return None
+        counter = got_param[0]
+    else:
+        var = ctx.variables.get(ident)
+        if var is None or var[1] != "byte":
+            return None
+        counter = var[0] if ident in ctx.local_names \
+            else f"{ctx.prefix}{var[0]}"
+    layout = ctx.table_layouts.get(base)
+    var = ctx.variables.get(base)
+    if layout is None or layout[1] != 2 \
+            or layout[2] not in ("word", "integer") \
+            or var is None or var[1] != "table":
+        return None
+    name = var[0] if base in ctx.local_tables else f"{ctx.prefix}{var[0]}"
+    return f"{name}[{counter}]", layout[2]
 
 
 def _ptr_table_field(ctx: _SpanCtx, part: Tuple
@@ -9480,6 +9553,92 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def attempt_read_int_plaintable(pos):
+        # `Read(F, T[I])` / `ReadLn(F, T[I])` over a plain
+        # word/integer table: the value parks in dx while
+        # ax builds the shl index, then stores into the
+        # folded cell (see
+        # disasm.read_int_plaintable_call; probe R1 in
+        # probes/py/absoverlay_probe.py, T4 in
+        # probes/py/tablewrite_probe.py for the write
+        # twin). A store does not widen, so Word and
+        # Integer cells take it alike. Weak: failures
+        # fall through.
+        first = instructions[pos]
+        try:
+            hit = read_int_plaintable_call(instructions, pos,
+                                           ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        file_off, part, terminator, byte_length = hit
+        stop = take(pos, byte_length)
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None:
+            return "abort"
+        got = _word_table_text(ctx, part)
+        if got is None:
+            return "next"
+        dest, _ = got
+        name = "ReadLn" if terminator else "Read"
+        statement = (f"  {name}("
+                     f"{_file_argument(file_name, file_off)}"
+                     f"{dest});")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_write_int_plaintable(pos):
+        # `Write(F, T[I])` / `WriteLn(F, T[I])` over a plain
+        # word/integer table: the shl index feeds a folded
+        # load widened and pushed through text_write_long
+        # (see disasm.write_int_plaintable_call; probe T4
+        # in probes/py/tablewrite_probe.py pins the value
+        # triple, R1/A4 in
+        # probes/py/absoverlay_probe.py the arm). An
+        # Integer element reads bare, a signed Word
+        # through Integer(), and a zero-extended Integer
+        # declines (see the recfield renderer). Weak:
+        # failures fall through.
+        first = instructions[pos]
+        try:
+            hit = write_int_plaintable_call(instructions, pos,
+                                            ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        file_off, part, signed, terminator, width, byte_length = hit
+        stop = take(pos, byte_length)
+        file_name = _text_file_name(ctx, file_off)
+        if stop is None or file_name is None:
+            return "abort"
+        got = _word_table_text(ctx, part)
+        if got is None:
+            return "next"
+        text, kind = got
+        if signed and kind == "word":
+            text = f"Integer({text})"
+        elif signed and kind != "integer":
+            return "next"
+        elif not signed and kind != "word":
+            return "next"
+        name = "WriteLn" if terminator else "Write"
+        statement = (f"  {name}("
+                     f"{_file_argument(file_name, file_off)}"
+                     f"{text}" + (f":{width}" if width else "")
+                     + ");")
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_read_char(pos):
         # `Read(F, C)` / `ReadLn(F, C)` with a Char
         # destination (see disasm.read_char_call; probes
@@ -13239,6 +13398,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("for_global", attempt_for_global),
         ("case", attempt_case),
         ("write", attempt_write),
+        ("write_int_plaintable", attempt_write_int_plaintable),
         ("new", attempt_new),
         ("dispose", attempt_dispose),
         ("eof_goto", attempt_eof_goto),
@@ -13325,6 +13485,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("read_int", attempt_read_int),
         ("read_int_tablecell", attempt_read_int_tablecell),
         ("read_int_wordcell", attempt_read_int_wordcell),
+        ("read_int_plaintable", attempt_read_int_plaintable),
         ("read_char", attempt_read_char),
         ("val", attempt_val),
         ("read_str", attempt_read_str),
@@ -16082,6 +16243,164 @@ def fold_straddled_records(
     return out
 
 
+def sweep_overlay_tables(
+        data: bytes, paragraphs: Sequence[int],
+        main_insns: Sequence["Insn"],
+        tables: Dict[int, Tuple[int, int, str, Optional[int]]],
+        records: Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]],
+        pre_entry: bytes = b"",
+        pre_relocs: FrozenSet[int] = frozenset()
+        ) -> Tuple[Dict[int, Tuple[int, int, str, Optional[int]]],
+                   Dict[int, int],
+                   List[Tuple[int, int]]]:
+    """(overlay layouts, record truncations, filler splits) for file-I/O overlays.
+
+    Item 6 statement catalog. Bulk text save/load can overlay
+    live bytes: 13ED's P3082 loops move Integers between a
+    frame Text file and [I*2+3732h] (see
+    vision_absoverlay.md), but 3732h sits inside G31EA's
+    last record cell and the span covers live scalars, so
+    no flat table can carve there. A file-I/O-evidenced
+    table (a `write_int_plaintable_call` span: shl index,
+    folded word load, signed/zero widening, dx:ax pushed
+    through text_write_long) with a bound counter carves
+    an overlay layout instead: the host record truncates
+    to the cells below the base, the tail splits into
+    filler (whose head at the base anchors the overlay's
+    absolute declaration, probe A4 in
+    probes/py/absoverlay_probe.py), and the overlapped
+    scalars keep their declarations (absolute allocates
+    no bytes, so every later offset stays put).
+
+    Soundness gates: unit-body evidence only (main-body
+    and pre-entry shells never evidence an overlay),
+    one overlay per host record, the anchor inside the
+    record's span with at least one cell surviving, the
+    overlay overlapping no unanimous table and no
+    non-host record, and unanimous element evidence (a
+    cwd widens Integer, `xor dx, dx` Word, like
+    _word_anchor_kind). Anything else declines and the
+    sites stay raw. Returns the overlay layouts (kept
+    separate from the unanimous tables: their extents
+    must not scrub the overlapped scalar evidence),
+    the host truncations (record base -> surviving cell
+    count), and the filler (offset, size) splits for
+    the var model, in offset order. The caller applies
+    truncations and splits jointly against the refined
+    items (see _apply_overlay_truncations): a split the
+    items refuse drops its overlay and keeps its host
+    whole, so rows decline instead of spelling a
+    shifted layout.
+    """
+    from .reconstruct import analyse
+
+    mz = parse_mz(data)
+    art, _, system_seg, _, _ = analyse(data)
+    if art.version != "7.0" or system_seg is None:
+        return {}, {}, []
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return {}, {}, []
+    helpers = shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16])
+    scoped, counts = _table_scopes_counts(
+        data, paragraphs, main_insns, pre_entry, pre_relocs)
+    raw: Dict[int, Dict[str, object]] = {}
+    for scope, body in scoped:
+        if isinstance(scope, tuple) and scope and scope[0] == "pre":
+            continue
+        if scope == "main":
+            # Main-body overlays stay uncarved: only unit
+            # blocks thread overlays to their emitter and
+            # rows, so a main-side file-I/O table keeps
+            # its record intact and its sites raw until
+            # the main path learns the spelling.
+            continue
+        seq = list(body)
+        total = len(seq)
+        for pos in range(total):
+            try:
+                hit = write_int_plaintable_call(seq, pos, helpers)
+            except Exception:
+                hit = None
+            if hit is None:
+                continue
+            _, part, signed, _, _, byte_length = hit
+            _, space, ident, _, factor, base = part
+            if factor != 2 or space == "param":
+                continue
+            counter = (scope, space, ident)
+            stop = pos
+            got = 0
+            while stop < total and got < byte_length:
+                got += len(seq[stop].raw)
+                stop += 1
+            if got != byte_length:
+                continue
+            bound = _loop_bound_after(seq, stop, counter, scope)
+            if bound is None and counter in counts:
+                bound = counts[counter]
+            if bound is None:
+                continue
+            cell = raw.setdefault(base, {"elems": set(), "bounds": []})
+            cell["elems"].add("integer" if signed else "word")  # type: ignore[union-attrs]
+            cell["bounds"].append(bound)  # type: ignore[union-attrs]
+    overlays: Dict[int, Tuple[int, int, str, Optional[int]]] = {}
+    truncations: Dict[int, int] = {}
+    splits: List[Tuple[int, int]] = []
+    claimed_hosts: Set[int] = set()
+    for base in sorted(raw):
+        cell = raw[base]
+        if len(cell["elems"]) != 1 or not cell["bounds"]:
+            continue
+        elems = cell["elems"]
+        count = max(cell["bounds"]) + 1  # type: ignore[operator]
+        extent = count * 2
+        host = None
+        for rec_base, layout in records.items():
+            rec_count, stride = layout[0], layout[1]
+            if not stride or rec_base in claimed_hosts:
+                continue
+            rec_end = rec_base + rec_count * stride
+            if rec_base < base < rec_end:
+                host = rec_base
+                break
+        if host is None:
+            continue
+        rec_count, stride = records[host][0], records[host][1]
+        rec_end = host + rec_count * stride
+        new_count = (base - host) // stride
+        if new_count < 1:
+            continue
+        split_at = host + new_count * stride
+        if split_at > base:
+            continue
+        if any(other < base + extent and base < other_end
+               for other, other_end in [
+                   (o, o + c * s)
+                   for o, (c, s, _, _) in tables.items()]):
+            continue
+        clash = False
+        for rec_base, layout in records.items():
+            if rec_base == host:
+                continue
+            other_end = rec_base + layout[0] * layout[1]
+            if rec_base < base + extent and base < other_end:
+                clash = True
+                break
+        if clash:
+            continue
+        claimed_hosts.add(host)
+        truncations[host] = new_count
+        if split_at < base:
+            splits.append((split_at, base - split_at))
+        splits.append((base, rec_end - base))
+        overlays[base] = OverlayLayout(count, 2, next(iter(elems)),
+                                       None)
+    splits.sort()
+    return overlays, truncations, splits
+
+
 class RecordLayout(tuple):
     """(count, stride, fields) of a carved record table plus its lower bound.
 
@@ -16106,6 +16425,30 @@ class RecordLayout(tuple):
 
 def _layout_lo(layout: object) -> int:
     return getattr(layout, "lo", 0)
+
+
+class OverlayLayout(tuple):
+    """(count, stride, elem, capacity) of a file-I/O overlay table.
+
+    Mirrors RecordLayout: the tuple carries the plain-table
+    layout, and the `overlay` flag marks file-I/O-evidenced
+    provenance (see sweep_overlay_tables). The flag tells
+    the declaration emitter to spell the layout absolute
+    over its anchor filler instead of failing the block
+    for want of an item; every other consumer reads the
+    tuple half only.
+    """
+
+    overlay: bool
+
+    def __new__(cls, count: int, stride: int, elem: str,
+                capacity: Optional[int]) -> "OverlayLayout":
+        self = super().__new__(cls, (count, stride, elem, capacity))
+        self.overlay = True
+        return self
+
+    def __getnewargs__(self) -> tuple:
+        return self[0], self[1], self[2], self[3]
 
 
 def _reassigns_index(ins: "Insn") -> bool:
@@ -19280,6 +19623,8 @@ def reconstruct_linked_unit(
             Dict[int, Tuple[int, int, str, Optional[int]]]] = None,
         record_layouts: Optional[
             Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None,
+        overlay_layouts: Optional[
+            Dict[int, Tuple[int, int, str, Optional[int]]]] = None,
         file_offsets: Optional[Set[int]] = None,
         untyped_offsets: Optional[Set[int]] = None,
         buf_arrays: Optional[Dict[int, int]] = None,
@@ -19413,6 +19758,16 @@ def reconstruct_linked_unit(
     record_tables = record_layouts if record_layouts is not None \
         else sweep_record_tables(data, [paragraph], list(split.body),
                                  tables)
+    if overlay_layouts:
+        # File-I/O overlays (see sweep_overlay_tables) ride
+        # the unit's tables past the sweeps: their layouts
+        # resolve rows and declare through the
+        # _global_record post-pass. The merge stays out of
+        # the record sweep above (an overlay extent would
+        # veto its own truncated host) and out of the
+        # bundle's unanimous tables (their extents must
+        # not scrub the overlapped scalar evidence).
+        tables = {**tables, **overlay_layouts}
     low_limit = min((off for kind, off, _ in global_items
                      if kind not in ("filler", "bytes", "shbytes")),
                     default=0x52)
