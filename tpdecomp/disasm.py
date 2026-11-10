@@ -13867,7 +13867,9 @@ def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int],
     offsets (TPU ground truth); with `data_names` those words render
     symbolically so TPC regenerates the fixup. Only `mov` spellings
     substitute (probes OFFIMM/MEMREF pin `offset`/memref forms);
-    anything else stays raw.
+    anything else stays raw. A NOP carries a `no known lifting
+    exists` note: TPC is not known to emit one (hand patches
+    only), so asm is the best any NOP gets.
     """
     if ins.far_call is not None:
         seg, off = ins.far_call
@@ -13896,6 +13898,8 @@ def basm(ins: Insn, labels: Dict[int, str], system_seg: Optional[int],
         text += " { segment reloc }"
     elif ins.branch_target is not None:
         text += " { target outside reconstructed block }"
+    if ins.mnemonic == "nop":
+        text += " { no known lifting exists }"
     return text
 
 

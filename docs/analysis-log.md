@@ -10557,3 +10557,39 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   for the four proven-asm Random calls instead of the
   full 4848-byte extraction. The finished plain_spans
   retirement item leaves TODO.
+- 2026-11-10 corpus provenance: HEAD's OTCHLAN.EXE was a
+  crack (12 bytes NOPped over real opcodes); the
+  original is committed (40b2bba) with the cracked
+  copy kept as OTCHLAN.CRACKED.EXE. The crack froze the
+  accumulators of four ACC +=/-= Random(15) sites in
+  0D57:P47F5/P48F0 (add/sub cores NOPped, calls left
+  running), layout-identical, so no gate ever noticed:
+  byte-perfection is relative to the input, and the
+  ledger proves reconstruction==input only. All OTCHLAN
+  pins re-verified against the original; the gift moves
+  no pin outcome (main goto count 88/88 on HEAD code
+  either way).
+- 2026-11-10 P22FD demoted: the C1 pair is a plain
+  if-goto (probe E5 pins the lcall+jne+jmp pair as
+  TPC's default threading; E3 proves while-and lowers
+  both tests to single exit jumps, which can never
+  pair), so no while-and machinery was needed. The
+  pre-existing str-pair row already committed the
+  `if ... then goto L2393`; it died in the forward-goto
+  fixup until the new unit param-goto row (probe
+  PARGOTO pins je-over plus EB-near/E9-far) converted
+  the A0 dispatch exit (arms 1-4; arm 5's 0x31CE join
+  is a loop head and stays asm). The row also fires
+  twice in main PREFIX_24 (Boolean heads), so the bare
+  goto count goes 88 to 90; no raw 0B5B remains
+  unit-wide. Pins: test_0d57_p22fd_streq_demotes_via_
+  param_goto, test_prefix_24_boolean_param_gotos.
+- 2026-11-10 NOPs render with a not-liftable note:
+  TPC never emits NOP (hand patches only), so `basm`
+  comments every `nop` line and no row will ever claim
+  one (pin: test_nop_carries_not_liftable_note). The
+  2026-11-09 10C9 park cited mid-statement nop runs
+  that were crack artifacts; the park's other half
+  (wrong-direction parks) stands unreviewed, so the
+  family re-enters TODO for re-examination against the
+  original bytes.

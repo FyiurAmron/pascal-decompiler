@@ -12,13 +12,13 @@ No explanations, finished items or narration shall be placed here.
   file helpers leave the census except three unchecked `{$I-}` opens; 13ED
   indexed file I/O (6 sites) parked 2026-11-09: bulk text I/O aliases live
   scalars, needs absolute/overlay support to convert).
-- Finish the `str_eq` (0B5Bh) family: 3 sites left (1 in 0D57, 2 in the main
-  PREFIX_07 shell). Unit sites and their owners:
-  - P22FD parked (a param-cond with a FAR else; only near-else exists
-    unit-side).
-  - PREFIX_07 746/765 parked (placement absent from the main layout: TABLE at
-    ds:2 is unplaceable while user data starts at ds:0050h; reopen on
-    main-const layout).
+- Finish the `str_eq` (0B5Bh) family: 2 sites left (PREFIX_07 746/765,
+  parked: placement absent from the main layout: TABLE at ds:2 is
+  unplaceable while user data starts at ds:0050h; reopen on main-const
+  layout).
+- Re-examine the parked 10C9 (Random) family against the original OTCHLAN
+  bytes: the park cited mid-statement nop runs that were crack artifacts;
+  P47F5/P48F0 now show complete ACC +=/-= Random(15) idioms.
 - Add a caller-locals row for Boolean call-condition bodies whose transfers pass
   the join (0D57 0C13/0FC7: a native `TPD13ED.P3645` call followed by BASM
   `or al, al; je` plus the if/else body).

@@ -11823,6 +11823,121 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             found.crossed.add(crossed)
         return ("commit", stop)
 
+    def _param_cond_text(first, jump):
+        # Condition text for `cmp [bp+OFF], IMM ; jcc` on a
+        # recovered parameter, else None. Shared by the
+        # then-block and goto rows: the slot spells the name,
+        # the skip-meaning table the relation - every common
+        # idiom (`= <> > < <= >=`, probes PARREL/PARREL2 in
+        # probes/py/parrel_probe.py). The skip jumps on the
+        # false condition in both threadings (past the body,
+        # past the transfer), so both rows spell it alike.
+        from .reconstruct import _pas_string_literal
+        skip = JCC_SKIP.get(jump.mnemonic or "")
+        if skip is None:
+            return None
+        rel, signed = skip
+        match = re.match(
+            r"^cmp (byte|word) ptr \[bp \+ (0x[0-9a-f]+|\d+)\], "
+            r"(-)?(0x[0-9a-f]+|\d+)$", first.text)
+        if match is None:
+            return None
+        width_s, off_s, neg_s, imm_s = match.groups()
+        off = int(off_s, 16) if off_s[:2] == "0x" else int(off_s)
+        imm = int(imm_s, 16) if imm_s[:2] == "0x" else int(imm_s)
+        if neg_s:
+            imm = -imm
+        index = next((k for k, slot in enumerate(ctx.slots)
+                      if slot.offset == off and not slot.is_link
+                      and not slot.is_result), None)
+        if index is None:
+            return None
+        slot = ctx.slots[index]
+        # A parameter is local to the unit: the host prefix names
+        # the shared data only, never a parameter.
+        name = param_slot_name(index)
+        if width_s == "byte" and slot.size != 2:
+            return None
+        if width_s == "word" and slot.size != 2:
+            return None
+        if slot.typename == "Boolean" and imm == 0 \
+                and signed is None:
+            return name if jump.mnemonic == "je" else f"not {name}"
+        if slot.typename == "Char" and width_s == "byte":
+            if imm > 0xFF or signed == "s":
+                return None
+            return f"{name} {rel} {_pas_string_literal(bytes([imm]))}"
+        if slot.typename == "Byte" and width_s == "byte":
+            if signed == "s":
+                return None
+            return f"{name} {rel} {imm}"
+        if slot.typename == "Word" and width_s == "word":
+            if signed == "s":
+                return None
+            return f"{name} {rel} {imm}"
+        if slot.typename == "Integer" and width_s == "word":
+            if signed == "u":
+                return None
+            if len(first.raw) == 4 and imm >= 0x80:
+                imm -= 0x100
+            elif len(first.raw) == 5 and imm >= 0x8000:
+                imm -= 0x10000
+            return f"{name} {rel} {imm}"
+        return None
+
+    def attempt_param_goto(pos):
+        # `cmp [bp+OFF], IMM ; jcc-over ; jmp L` on a recovered
+        # parameter: `if <param-cond> then goto L` (probe
+        # PARGOTO in probes/py/parrel_probe.py pins je-over
+        # plus the EB-near/E9-far transfer split). The
+        # condition spells through the shared helper; the skip
+        # must land exactly past the transfer, the transfer
+        # mirrors EB/E9 by displacement, and the forward
+        # target resolves after the scan like every forward
+        # goto. Weak: failures fall through; never aborts.
+        if not ctx.slots or pos + 2 >= len(instructions):
+            return "next"
+        first, jump, jmp = instructions[pos:pos + 3]
+        if first.mnemonic != "cmp" or jump.branch_target is None:
+            return "next"
+        if len(jump.raw) != 2 or jmp.mnemonic != "jmp" \
+                or jmp.reloc or jmp.branch_target is None:
+            return "next"
+        if jump.branch_target != jmp.end:
+            return "next"
+        cond = _param_cond_text(first, jump)
+        if cond is None:
+            return "next"
+        gtarget = jmp.branch_target
+        if gtarget == ctx.body_end:
+            tail = "Exit;"
+        else:
+            if gtarget <= first.addr or gtarget not in by_addr:
+                return "next"
+            tail = f"goto L{gtarget:04X};"
+        disp = gtarget - jmp.end
+        if jmp.raw[:1] == b"\xEB":
+            if abs(disp) > 127:
+                return "next"
+        elif jmp.raw[:1] == b"\xE9":
+            if abs(disp) <= 127:
+                return "next"
+        else:
+            return "next"
+        total = take(pos, len(first.raw) + len(jump.raw)
+                     + len(jmp.raw))
+        if total is None:
+            return "next"
+        taken = [instructions[k].addr for k in range(pos, total)]
+        if any(addr in jumpers for addr in taken[1:]):
+            return "next"
+        statement = f"  if {cond} then {tail}"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, total))
+        found.gotos[first.addr] = (gtarget, statement, jmp.end)
+        return ("commit", total)
+
     def attempt_param_cond(pos):
         # `cmp (byte|word) ptr [bp+OFF], IMM ; jcc` on a
         # recovered parameter: the shared weak-condition path
@@ -11835,67 +11950,17 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # jbe). Anything else falls through; never aborts.
         if not ctx.slots or pos + 1 >= len(instructions):
             return "next"
-        from .reconstruct import _pas_string_literal
         first, jump = instructions[pos], instructions[pos + 1]
         if first.mnemonic != "cmp" or jump.branch_target is None:
             return "next"
         if len(jump.raw) != 2:
             return "next"
-        skip = JCC_SKIP.get(jump.mnemonic or "")
-        if skip is None:
-            return "next"
-        rel, signed = skip
-        match = re.match(
-            r"^cmp (byte|word) ptr \[bp \+ (0x[0-9a-f]+|\d+)\], "
-            r"(-)?(0x[0-9a-f]+|\d+)$", first.text)
-        if match is None:
-            return "next"
-        width_s, off_s, neg_s, imm_s = match.groups()
-        off = int(off_s, 16) if off_s[:2] == "0x" else int(off_s)
-        imm = int(imm_s, 16) if imm_s[:2] == "0x" else int(imm_s)
-        if neg_s:
-            imm = -imm
-        index = next((k for k, slot in enumerate(ctx.slots)
-                      if slot.offset == off and not slot.is_link
-                      and not slot.is_result), None)
-        if index is None:
-            return "next"
-        slot = ctx.slots[index]
-        # A parameter is local to the unit: the host prefix names
-        # the shared data only, never a parameter.
-        name = param_slot_name(index)
-        if width_s == "byte" and slot.size != 2:
-            return "next"
-        if width_s == "word" and slot.size != 2:
-            return "next"
-        if slot.typename == "Boolean" and imm == 0 \
-                and signed is None:
-            cond = name if jump.mnemonic == "je" else f"not {name}"
-        elif slot.typename == "Char" and width_s == "byte":
-            if imm > 0xFF or signed == "s":
-                return "next"
-            lit = _pas_string_literal(bytes([imm]))
-            cond = f"{name} {rel} {lit}"
-        elif slot.typename == "Byte" and width_s == "byte":
-            if signed == "s":
-                return "next"
-            cond = f"{name} {rel} {imm}"
-        elif slot.typename == "Word" and width_s == "word":
-            if signed == "s":
-                return "next"
-            cond = f"{name} {rel} {imm}"
-        elif slot.typename == "Integer" and width_s == "word":
-            if signed == "u":
-                return "next"
-            if len(first.raw) == 4 and imm >= 0x80:
-                imm -= 0x100
-            elif len(first.raw) == 5 and imm >= 0x8000:
-                imm -= 0x10000
-            cond = f"{name} {rel} {imm}"
-        else:
+        cond = _param_cond_text(first, jump)
+        if cond is None:
             return "next"
         length = len(first.raw) + len(jump.raw)
-        got = ("param", 0, 0, True, 1 if width_s == "byte" else 2,
+        width = 1 if first.text.startswith("cmp byte") else 2
+        got = ("param", 0, 0, True, width,
                jump.mnemonic, jump.branch_target, length)
         stop = commit_cond(got, pos, cond)
         if stop is None:
@@ -13126,6 +13191,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("ptr_empty", attempt_ptr_empty),
         ("bool_call_if", attempt_bool_call_if),
         ("bool_call_or", attempt_bool_call_or),
+        ("param_goto", attempt_param_goto),
         ("param_cond", attempt_param_cond),
         ("num_if", attempt_num_if),
         ("local_if", attempt_local_if),

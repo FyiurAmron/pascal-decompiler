@@ -185,6 +185,46 @@ XORW = V1.replace("unit V1;", "unit XORW;").replace(
 
 B6CASES = {"BPLUS": BPLUS, "XORW": XORW}
 
+E1 = V1.replace("unit V1;", "unit E1;").replace(
+    "var\n  K: Word;\nbegin\n  K := 1;\n" + _LOOP,
+    "label Mid, Exit;\n"
+    "var\n  K: Word;\nbegin\n  K := 1;\n"
+    "  if T[K]^.F0000 = A2 then goto Mid;\n"
+    "  goto Exit;\n"
+    "Mid: Inc(K);\n"
+    "Exit: Inc(K);")
+E2 = V1.replace("unit V1;", "unit E2;").replace(
+    "var\n  K: Word;\nbegin\n  K := 1;\n" + _LOOP,
+    "label Mid, Exit;\n"
+    "var\n  K: Word;\nbegin\n  K := 1;\n"
+    "  if A0 = 1 then\n"
+    "    if T[K]^.F0000 = A2 then goto Mid;\n"
+    "  goto Exit;\n"
+    "Mid: Inc(K);\n"
+    "Exit: Inc(K);")
+E3 = V1.replace("unit V1;", "unit E3;").replace(
+    "while (T[K]^.F0000 <> A2) and (K <> 100) do",
+    "while (T[K]^.F0000 = A2) and (K <> 100) do")
+
+# E5: a bare `if C then goto` (no leading goto, no
+# label before the if) still emits the lcall+jne+jmp
+# pair, so the pair is TPC's default if-goto threading
+# and P22FD's source is goto-form: E3 proves while-and
+# lowers both tests to single exit jumps, which can
+# never pair. DIFFERS with pair=1 is the positive
+# result here (as for E1/E2); entry=1 is the
+# fall-through Inc after the true-arm jmp, a window
+# artifact, not an entry jump.
+E5 = V1.replace("unit V1;", "unit E5;").replace(
+    "var\n  K: Word;\nbegin\n  K := 1;\n" + _LOOP,
+    "label Mid;\n"
+    "var\n  K: Word;\nbegin\n  K := 1;\n"
+    "  if T[K]^.F0000 = A2 then goto Mid;\n"
+    "  Inc(K);\n"
+    "Mid: Inc(K);")
+
+B7CASES = {"E1": E1, "E2": E2, "E3": E3, "E5": E5}
+
 
 def show_tpu(tag, blob):
     print("%s:" % tag)
@@ -262,6 +302,8 @@ ALL70 = {"V1": V1, "V1B": V1B}
 
 def main():
     dump = "--dump" in sys.argv
+    if "--only-b7" in sys.argv:
+        return _run_batch(B7CASES, "7.01", dump=dump)
     if "--only-b6" in sys.argv:
         return _run_batch(B6CASES, "7.01", dump=dump)
     if "--only-b5" in sys.argv:

@@ -751,7 +751,23 @@ def test_no_bare_gotos_in_reconstruction(otchlan_text):
     # arm exits spelled `goto L5AA6` (x4), `goto L6262`
     # (x4) and `goto LAE37` (x2): case owns its exit jmps,
     # so all ten dissolve.
-    assert count(otchlan_text) == 88
+    # The param-goto row converts PREFIX_24's two Boolean
+    # dispatch heads (`if not A1 then goto L98AD;`, `if not
+    # A2 then goto L9A8D;`; probe PARGOTO in
+    # probes/py/parrel_probe.py), two back.
+    assert count(otchlan_text) == 90
+
+
+def test_prefix_24_boolean_param_gotos(otchlan_text):
+    """PREFIX_24's Boolean dispatch heads read as param-gotos.
+
+    `cmp byte [bp+N], 0 ; jne-over ; jmp` on the Boolean
+    params spells `if not A1/A2 then goto L` (probe PARGOTO
+    in probes/py/parrel_probe.py pins je-over plus the
+    EB-near/E9-far transfer split).
+    """
+    assert "  if not A1 then goto L98AD;" in otchlan_text
+    assert "  if not A2 then goto L9A8D;" in otchlan_text
 
 
 def test_no_multi_test_until_in_main(otchlan_text):
@@ -1965,13 +1981,13 @@ def test_0d57_varvar_streq_claims_operand(otchlan_bundle):
     The P5C57/P5EBF compares read ds:0x2F3A against the known
     G2E3A; str_eq operands are strings by helper contract
     (probe SP1 in probes/py/strpair_probe.py), so the sweep
-    claims G2F3A and the repeat row fuses both guards (one
-    raw 0B5B remains unit-wide: P22FD).
+    claims G2F3A and the repeat row fuses both guards (no
+    raw 0B5B remains unit-wide: P22FD demoted).
     """
     host = otchlan_bundle["TPD0D57.PAS"]
     assert "G2F3A: string;" in host
     assert host.count("  until G2E3A = G2F3A;") == 2
-    assert host.count("call TPDR1BAE + 0B5Bh") == 1
+    assert host.count("call TPDR1BAE + 0B5Bh") == 0
 
 
 def test_0d57_callres_streq_threads_result(otchlan_bundle):
@@ -1980,11 +1996,12 @@ def test_0d57_callres_streq_threads_result(otchlan_bundle):
     The P4468 sites compare L84 against P6912(A2) with the
     result pointer left on the stack (probes N1/K1 in
     probes/py/callres_probe.py), so the row renders both
-    fused guards (one raw 0B5B remains unit-wide: P22FD).
+    fused guards (no raw 0B5B remains unit-wide: P22FD
+    demoted).
     """
     host = otchlan_bundle["TPD0D57.PAS"]
     assert host.count("if (L92 = ';') and (L84 = P6912(A2)) then begin") == 2
-    assert host.count("call TPDR1BAE + 0B5Bh") == 1
+    assert host.count("call TPDR1BAE + 0B5Bh") == 0
 
 
 def test_0d57_charelem_streq_threads_char(otchlan_bundle):
@@ -1993,13 +2010,34 @@ def test_0d57_charelem_streq_threads_char(otchlan_bundle):
     The P6877 site compares A1[L516] against A0 with the
     str_of_char result pointer left on the stack (probes
     C2/C6 in probes/py/charelem_probe.py), so the row renders
-    the guard inside the converted for loop (one raw 0B5B
-    remains unit-wide: P22FD).
+    the guard inside the converted for loop (no raw 0B5B
+    remains unit-wide: P22FD demoted).
     """
     host = otchlan_bundle["TPD0D57.PAS"]
     assert "if A1[L516] = A0 then begin" in host
     assert "for L516 := 1 to Length(A1) do begin" in host
-    assert host.count("call TPDR1BAE + 0B5Bh") == 1
+    assert host.count("call TPDR1BAE + 0B5Bh") == 0
+
+
+def test_0d57_p22fd_streq_demotes_via_param_goto(otchlan_bundle):
+    """P22FD's search loop demotes through the param-goto chain.
+
+    The C1 pair is a plain `if ... = ... then goto`
+    (probe E5 in probes/py/whileand_probe.py pins the pair
+    as TPC's default if-goto threading; E3 proves while-and
+    lowers both tests to single exit jumps, which can never
+    pair). The str-pair row commits it once the param-goto
+    row (probe PARGOTO in probes/py/parrel_probe.py)
+    converts the A0 dispatch exit it targets; the fifth arm
+    stays asm (its 0x31CE join is a loop head, unconverted).
+    """
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "  if G3048[L782]^.F0000 = A2 then goto L2393;" in host
+    assert "  if A0 <> 1 then goto L261D;" in host
+    assert "  if A0 <> 2 then goto L2B7E;" in host
+    assert "  if A0 <> 3 then goto L2D22;" in host
+    assert "  if A0 <> 4 then goto L2F86;" in host
+    assert host.count("call TPDR1BAE + 0B5Bh") == 0
 
 
 def test_0d57_val_char_source_materializes(otchlan_bundle):

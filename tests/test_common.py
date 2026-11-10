@@ -13,9 +13,9 @@ from samples import (PROGRAMS, UNITS)
 from tpdecomp import (detect, reconstruct)
 from tpdecomp.cli import main
 from tpdecomp.detect import (detect_build, shift_helper_form, stackcheck_offset)
-from tpdecomp.disasm import (Insn, db_note, disassemble, les_ptr_load, local_cmp_cond,
-                             ptr_byte_store, ptr_str_source, word_const_assign,
-                             word_copy, writeln_call)
+from tpdecomp.disasm import (Insn, basm, db_note, disassemble, les_ptr_load,
+                             local_cmp_cond, ptr_byte_store, ptr_str_source,
+                             word_const_assign, word_copy, writeln_call)
 from tpdecomp.helpers import HelperShape
 from tpdecomp.reconstruct import (_BlockedByFarGoto, _Line, _asm_groups, _chunk_bounds,
                                   _convert_cross_chunk, _direct_references,
@@ -1651,6 +1651,20 @@ def test_near_jump_to_label_is_emitted_as_data():
     assert db_note(short, {7: "@L0007"}) is None
     call = Insn(0, b"\xE8\x05\x00", "call", "0x5", branch_target=5)
     assert db_note(call, labels) is None
+
+
+def test_nop_carries_no_known_lifting_note():
+    """A NOP renders as asm with a no-known-lifting note.
+
+    TPC is not known to emit NOP (hand patches only, e.g.
+    the cracked OTCHLAN's 12 nopped bytes): the byte
+    assembles as written and says why it stays asm.
+    """
+    nop = Insn(0, b"\x90", "nop", "")
+    assert db_note(nop, {}) is None
+    assert basm(nop, {}, None) == "nop { no known lifting exists }"
+    other = Insn(1, b"\x40", "inc", "ax")
+    assert basm(other, {}, None) == "inc ax"
 
 
 def test_trailing_note_shortens_then_stays_silent():

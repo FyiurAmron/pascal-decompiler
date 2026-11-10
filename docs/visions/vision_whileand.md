@@ -47,3 +47,14 @@ begin
 end;
 
 end.
+
+{ Resolved 2026-11-10: the source is NOT a while-and.
+  Probe E3 proves while-and lowers both tests to single
+  exit jumps, which can never emit the observed
+  lcall+jne+jmp pair; probe E5 proves a bare
+  `if C then goto` emits exactly that pair as TPC's
+  default threading. P22FD's loop is goto-form
+  (`goto Test; Again: Inc; Test: if C then goto Exit;
+  if K <> 100 then goto Again`), demoted through the
+  str-pair and param-goto rows; no while-and row was
+  needed. }
