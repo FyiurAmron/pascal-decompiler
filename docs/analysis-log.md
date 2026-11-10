@@ -10584,10 +10584,11 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   goto count goes 88 to 90; no raw 0B5B remains
   unit-wide. Pins: test_0d57_p22fd_streq_demotes_via_
   param_goto, test_prefix_24_boolean_param_gotos.
-- 2026-11-10 NOPs render with a not-liftable note:
-  TPC never emits NOP (hand patches only), so `basm`
-  comments every `nop` line and no row will ever claim
-  one (pin: test_nop_carries_not_liftable_note). The
+- 2026-11-10 NOPs render with a `no known lifting
+  exists` note: TPC is not known to emit NOP (hand
+  patches only), so `basm` comments every `nop` line
+  and no row will ever claim one (pin:
+  test_nop_carries_no_known_lifting_note). The
   2026-11-09 10C9 park cited mid-statement nop runs
   that were crack artifacts; the park's other half
   (wrong-direction parks) stands unreviewed, so the
