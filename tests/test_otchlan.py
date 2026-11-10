@@ -2040,6 +2040,26 @@ def test_0d57_p22fd_streq_demotes_via_param_goto(otchlan_bundle):
     assert host.count("call TPDR1BAE + 0B5Bh") == 0
 
 
+def test_0d57_random_self_ops_convert(otchlan_bundle):
+    """P47F5/P48F0 accumulate Random(15) into Byte/Integer accs.
+
+    `B := B +/- Random(15)` parks in dx and truncates the
+    byte store; `I := I +/- Random(15)` stashes long and
+    truncates the word store (probes N1-N4/F1-F4 in
+    probes/py/rndnop_probe.py pin both lowerings over
+    globals and frame locals, F5/F6 that Word stays
+    word-form). The parks and combines keep TPC's
+    non-canonical direction, so only Pascal regeneration
+    reproduces them. No raw 10C9 remains unit-wide.
+    """
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "L258 := L258 + Random(15);" in host
+    assert "L258 := L258 - Random(15);" in host
+    assert "L1284 := L1284 + Random(15);" in host
+    assert "L1284 := L1284 - Random(15);" in host
+    assert host.count("call TPDR1BAE + 10C9h") == 0
+
+
 def test_0d57_val_char_source_materializes(otchlan_bundle):
     """Val over a char element materializes it (vision_valcharelem.md).
 

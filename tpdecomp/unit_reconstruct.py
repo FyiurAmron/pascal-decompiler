@@ -48,6 +48,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       random_pushed_trunc_long,
                       random_frame_call, random_index_use,
                       random_rev_sub, random_sub_call,
+                      random_byte_self_op, random_int_self_op,
                       random_two_call, random_word_sink,
                       random_arith_tail, random_call_push,
                       randomize_call, move_call, fillchar_call,
@@ -9010,6 +9011,81 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                    [statement])
         return ("commit", stop)
 
+    def _random_self_acc(space, ident, kind):
+        # Accumulator text for a Random self-op: a global
+        # resolves through the variable table, a frame slot
+        # through its locals; either must carry the pinned
+        # kind, else the lowering would differ (F5/F6 prove
+        # Word stays word-form) and the row declines.
+        if space == "global":
+            entry = ctx.variables.get(ident)
+            if entry is None or entry[1] != kind:
+                return None
+            return f"{ctx.prefix}{entry[0]}"
+        entry = ctx.frame_locals.get(ident)
+        if entry is None or entry[1] != kind:
+            return None
+        return entry[0]
+
+    def attempt_random_byte_self(pos):
+        first = instructions[pos]
+        # `B := B +/- Random(N)` with B Byte (probes N1/N2
+        # over globals, F1/F2 over frame locals in
+        # probes/py/rndnop_probe.py): the limit head, the
+        # Random call, the dx park, the zero-extended load,
+        # the word combine, and the truncated store. A weak
+        # shape like random_sub: misses fall through, but a
+        # matched shape with no spelling aborts like one.
+        try:
+            hit = random_byte_self_op(instructions, pos,
+                                      ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        space, ident, limit, op, byte_length = hit
+        stop = take(pos, byte_length)
+        acc = _random_self_acc(space, ident, "byte") \
+            if stop is not None else None
+        if stop is None or acc is None:
+            return "abort"
+        statement = f"  {acc} := {acc} {op} Random({limit});"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_random_int_self(pos):
+        first = instructions[pos]
+        # `I := I +/- Random(N)` with I Integer (probes
+        # N3/N4 over globals, F3/F4 over frame locals in
+        # probes/py/rndnop_probe.py): the limit head, the
+        # Random call, the cx:bx stash, the sign-widened
+        # load, the long combine, and the truncated word
+        # store. Weak like random_byte_self above.
+        try:
+            hit = random_int_self_op(instructions, pos,
+                                     ctx.helpers)
+        except Exception:
+            hit = None
+        if hit is None:
+            return "next"
+        space, ident, limit, op, byte_length = hit
+        stop = take(pos, byte_length)
+        acc = _random_self_acc(space, ident, "integer") \
+            if stop is not None else None
+        if stop is None or acc is None:
+            return "abort"
+        statement = f"  {acc} := {acc} {op} Random({limit});"
+        if len(statement) > _STATEMENT_CAP:
+            return "abort"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_readln(pos):
         first = instructions[pos]
         hit = readln_call(instructions, pos, ctx.helpers)
@@ -13235,6 +13311,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("random_frame", attempt_random_frame),
         ("random_add", attempt_random_add),
         ("random_sub", attempt_random_sub),
+        ("random_byte_self", attempt_random_byte_self),
+        ("random_int_self", attempt_random_int_self),
         ("random_arith", attempt_random_arith),
         ("random_divmod", attempt_random_divmod),
         ("random_two", attempt_random_two),

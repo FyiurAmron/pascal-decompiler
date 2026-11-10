@@ -10088,6 +10088,192 @@ def random_sub_call(insns: List[Insn], index: int,
     return dst_off, limit, sub, length
 
 
+def _self_op_cell(raw: bytes) -> Optional[Tuple[str, int]]:
+    """(space, ident) for one self-op accumulator access, else None.
+
+    Shared by the Random self-op matchers: the accumulator is
+    a global (`A0`-`A3` plus a 2-byte address) or a frame
+    slot (`[bp-N]`, disp8 or disp16, never a parameter), and
+    the register field must name al/ax. Only the pinned
+    accumulator spellings qualify.
+    """
+    if len(raw) < 2:
+        return None
+    if raw[0] in (0xA0, 0xA1, 0xA2, 0xA3):
+        if len(raw) != 3:
+            return None
+        return "global", int.from_bytes(raw[1:3], "little")
+    modrm = raw[1]
+    if (modrm >> 3) & 7 != 0:
+        return None
+    if modrm & 0xC7 == 0x46:
+        if len(raw) != 3:
+            return None
+        disp = int.from_bytes(raw[2:3], "little", signed=True)
+    elif modrm & 0xC7 == 0x86:
+        if len(raw) != 4:
+            return None
+        disp = int.from_bytes(raw[2:4], "little", signed=True)
+    else:
+        return None
+    if disp >= 0:
+        return None
+    return "local", -disp
+
+
+def random_byte_self_op(insns: List[Insn], index: int,
+                        helpers: Dict[int, HelperShape]
+                        ) -> Optional[Tuple[str, int, int, str, int]]:
+    """(space, ident, limit, op, byte length) for `B := B +/- Random(N)`.
+
+    Item 4 statement catalog. A Byte self-op with a Random
+    right operand (probes N1/N2 in probes/py/rndnop_probe.py
+    over globals, F1/F2 over frame locals): the limit head,
+    the Random call, the word park in dx, the zero-extended
+    byte load, the word combine, and the truncated byte
+    store:
+
+        mov ax, N ; push ax
+        call far Random-limit helper
+        mov dx, ax                      (8B D0, non-canonical)
+        mov al, [G] / [bp-N]            (A0 / 8A46 / 8A86)
+        xor ah, ah
+        add/sub ax, dx                  (03 C2 / 2B C2, non-canonical)
+        mov [G] / [bp-N], al            (A2 / 8846 / 8886)
+
+    The helper matches by fingerprint like random_call; the
+    park and combine keep TPC's non-canonical direction
+    (probe DU), so only Pascal regeneration reproduces
+    them - BASM text would assemble the other way. `space`
+    is "global" (ident the data offset) or "local" (ident
+    the frame depth); load and store must name the same
+    cell. Only the immediate-limit head occurs.
+    """
+    if index + 8 > len(insns):
+        return None
+    mov, push, call, park, load, zero, combine, store = \
+        insns[index:index + 8]
+    for ins in (mov, push, park, load, zero, combine, store):
+        if ins.reloc:
+            return None
+    if mov.mnemonic != "mov" or mov.raw[:1] != b"\xb8" \
+            or len(mov.raw) != 3:
+        return None
+    if push.mnemonic != "push" or push.raw != b"\x50":
+        return None
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "random_limit":
+        return None
+    if park.raw != b"\x8b\xd0":
+        return None
+    if load.mnemonic != "mov":
+        return None
+    cell = _self_op_cell(load.raw)
+    if cell is None or load.raw[0] not in (0xA0, 0x8A):
+        return None
+    if zero.raw != b"\x30\xe4":
+        return None
+    if combine.raw == b"\x03\xc2":
+        op = "+"
+    elif combine.raw == b"\x2b\xc2":
+        op = "-"
+    else:
+        return None
+    if store.mnemonic != "mov":
+        return None
+    scell = _self_op_cell(store.raw)
+    if scell is None or store.raw[0] not in (0xA2, 0x88) \
+            or scell != cell:
+        return None
+    limit = int.from_bytes(mov.raw[1:3], "little")
+    length = sum(len(ins.raw)
+                 for ins in (mov, push, call, park, load, zero,
+                             combine, store))
+    return cell[0], cell[1], limit, op, length
+
+
+def random_int_self_op(insns: List[Insn], index: int,
+                       helpers: Dict[int, HelperShape]
+                       ) -> Optional[Tuple[str, int, int, str, int]]:
+    """(space, ident, limit, op, byte length) for `I := I +/- Random(N)`.
+
+    Item 4 statement catalog. An Integer self-op with a
+    Random right operand (probes N3/N4 in
+    probes/py/rndnop_probe.py over globals, F3/F4 over
+    frame locals): the limit head, the Random call, the
+    long stash in cx:bx, the sign-widened load, the long
+    combine, and the truncated word store:
+
+        mov ax, N ; push ax
+        call far Random-limit helper
+        xor dx, dx
+        mov cx, ax                      (8B C8, non-canonical)
+        mov bx, dx                      (8B DA, non-canonical)
+        mov ax, [G] / [bp-N]            (A1 / 8B46 / 8B86)
+        cwd
+        add/sub ax, cx                  (03 C1 / 2B C1)
+        adc/sbb dx, bx                  (13 D3 / 1B D3)
+        mov [G] / [bp-N], ax            (A3 / 8946 / 8986)
+
+    The helper matches by fingerprint like random_call.
+    The long lowering truncated back on the word store is
+    the Integer spelling (probe PI pins it for Integer
+    drains); probes F5/F6 prove Word destinations stay
+    word-form, so Word never matches here. `space` is
+    "global" or "local" like random_byte_self_op; load and
+    store must name the same cell. Only the immediate-limit
+    head occurs.
+    """
+    if index + 11 > len(insns):
+        return None
+    mov, push, call, xor, movcx, movbx, load, cwd, low, high, \
+        store = insns[index:index + 11]
+    for ins in (mov, push, xor, movcx, movbx, load, cwd, low,
+                high, store):
+        if ins.reloc:
+            return None
+    if mov.mnemonic != "mov" or mov.raw[:1] != b"\xb8" \
+            or len(mov.raw) != 3:
+        return None
+    if push.mnemonic != "push" or push.raw != b"\x50":
+        return None
+    if call.mnemonic != "lcall" or call.far_call is None:
+        return None
+    found = helpers.get(call.far_call[1])
+    if found is None or found.name != "random_limit":
+        return None
+    if xor.raw != b"\x31\xd2":
+        return None
+    if movcx.raw != b"\x8b\xc8" or movbx.raw != b"\x8b\xda":
+        return None
+    if load.mnemonic != "mov":
+        return None
+    cell = _self_op_cell(load.raw)
+    if cell is None or load.raw[0] not in (0xA1, 0x8B):
+        return None
+    if cwd.raw != b"\x99" or len(cwd.raw) != 1:
+        return None
+    if low.raw == b"\x03\xc1" and high.raw == b"\x13\xd3":
+        op = "+"
+    elif low.raw == b"\x2b\xc1" and high.raw == b"\x1b\xd3":
+        op = "-"
+    else:
+        return None
+    if store.mnemonic != "mov":
+        return None
+    scell = _self_op_cell(store.raw)
+    if scell is None or store.raw[0] not in (0xA3, 0x89) \
+            or scell != cell:
+        return None
+    limit = int.from_bytes(mov.raw[1:3], "little")
+    length = sum(len(ins.raw)
+                 for ins in (mov, push, call, xor, movcx, movbx,
+                             load, cwd, low, high, store))
+    return cell[0], cell[1], limit, op, length
+
+
 def text_file_arm(insns: List[Insn], index: int
                   ) -> Optional[Tuple[int, int]]:
     """(file offset, instruction count) for a Text file setup.

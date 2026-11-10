@@ -10594,3 +10594,18 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   (wrong-direction parks) stands unreviewed, so the
   family re-enters TODO for re-examination against the
   original bytes.
+- 2026-11-10 10C9 demoted: P47F5's `L258 := L258 +/-
+  Random(15)` (Byte, dx park, truncated store) and
+  P48F0's `L1284 := L1284 +/- Random(15)` (Integer,
+  long stash, truncated store) convert through two new
+  rows. Probes N1-N4/F1-F4 in probes/py/rndnop_probe.py
+  pin both lowerings over globals and frame locals
+  under 7.01 and 7.0 (no version skew); F5/F6 pin Word
+  staying word-form, so the Integer row declines Word.
+  The parks and combines keep TPC's non-canonical
+  direction, which is why the cracked NOP gaps parked
+  them and why only Pascal regeneration reproduces
+  them. No raw 10C9 remains unit-wide; OTCHLAN keeps 8
+  raw sites (PREFIX_07 0B5B x2, 13ED file I/O x6).
+  Pins: test_random_self_op_shapes,
+  test_0d57_random_self_ops_convert.
