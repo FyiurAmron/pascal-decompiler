@@ -6798,7 +6798,8 @@ def bytefed_cond(insns: List[Insn], index: int
 
 def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
                     body_end: int, by_addr: Dict[int, int],
-                    label_addrs, jumpers, exit_ok: bool = False
+                    label_addrs, jumpers, exit_ok: bool = False,
+                    past_ok: bool = False
                     ) -> Optional[Tuple[int, int]]:
     """(fall_idx, stop_idx) for a then-block body, else None.
 
@@ -6812,7 +6813,10 @@ def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
     folds with it). Costs, statement limits, span crossing,
     and nesting stay caller-side. With exit_ok, jumps to the
     body end may leave (the early-exit idiom: the transfer
-    renders as an exit statement nested in the body).
+    renders as an exit statement nested in the body). With
+    past_ok, unconditional forward jumps past the join may
+    leave (the break-out idiom: the transfer stays data in
+    the opaque body, as pinned by BCT3).
     """
     first = insns[pos].addr
     if target != body_end and target not in by_addr:
@@ -6827,7 +6831,9 @@ def check_then_body(insns: List[Insn], pos: int, nhdr: int, target: int,
         ins = insns[m]
         if ins.branch_target is not None and ins.mnemonic != "call" \
                 and not fall_addr <= ins.branch_target <= target \
-                and not (exit_ok and ins.branch_target == body_end):
+                and not (exit_ok and ins.branch_target == body_end) \
+                and not (past_ok and ins.mnemonic == "jmp"
+                         and ins.branch_target > target):
             return None
         if ins.addr in label_addrs:
             for origin in jumpers.get(ins.addr, []):

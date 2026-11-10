@@ -2063,6 +2063,23 @@ def test_0d57_random_self_ops_convert(otchlan_bundle):
     assert host.count("call TPDR1BAE + 10C9h") == 0
 
 
+def test_0d57_breakout_callconds_convert(otchlan_bundle):
+    """P3645 call-conditions fold despite the break past the join.
+
+    The 0C13/0FC7 then-bodies end in a forward jump past the
+    if-join (a Break out of the enclosing for, conditional at
+    0C13 and bare at 0FC7; probes BCT3/BCT4 in
+    probes/py/boolcall_probe.py pin the lowering and the `> 0`
+    polarity). The boolcall-if row folds the header while the
+    crossing jump stays data in the opaque body. No `or al,
+    al` remains unit-wide.
+    """
+    host = otchlan_bundle["TPD0D57.PAS"]
+    assert "if TPD13ED.P3645('s', L288) then begin" in host
+    assert "if TPD13ED.P3645('s', L1554) then begin" in host
+    assert host.count("or al, al") == 0
+
+
 def test_0d57_val_char_source_materializes(otchlan_bundle):
     """Val over a char element materializes it (vision_valcharelem.md).
 

@@ -6428,6 +6428,38 @@ def test_emitted_names_cap_at_dos_83():
     assert _ident("MYUNIT.TPU") == "Myunit"
 
 
+def test_then_body_admits_break_past_join():
+    """check_then_body admits the break-out idiom only on past_ok.
+
+    A then-body ending in an unconditional forward jump past
+    the join (the BCT3 Break tail) folds when past_ok holds
+    and declines by default; a conditional jump past the join
+    and a backward escape still decline (probes BCT3/BCT4 in
+    probes/py/boolcall_probe.py).
+    """
+    from tpdecomp.disasm import check_then_body, disassemble
+    base = bytes.fromhex("e8 03 00 08 c0 74 04 90 eb 06"
+                         " 90 90 90 90 90 90 90")
+    insns = list(disassemble(base, 0, set()))
+    by_addr = {ins.addr: n for n, ins in enumerate(insns)}
+    assert check_then_body(insns, 0, 3, 0x0B, 17, by_addr,
+                           set(), {}) is None
+    assert check_then_body(insns, 0, 3, 0x0B, 17, by_addr,
+                           set(), {}, past_ok=True) is not None
+    cond = bytes.fromhex("e8 03 00 08 c0 74 04 90 74 06"
+                         " 90 90 90 90 90 90 90")
+    pins = list(disassemble(cond, 0, set()))
+    pins_by = {ins.addr: n for n, ins in enumerate(pins)}
+    assert check_then_body(pins, 0, 3, 0x0B, 17, pins_by,
+                           set(), {}, past_ok=True) is None
+    back = bytes.fromhex("e8 03 00 08 c0 74 04 90 eb f6"
+                         " 90 90 90 90 90 90 90")
+    bins = list(disassemble(back, 0, set()))
+    bins_by = {ins.addr: n for n, ins in enumerate(bins)}
+    assert check_then_body(bins, 0, 3, 0x0B, 17, bins_by,
+                           set(), {}, past_ok=True) is None
+
+
 def test_extractor_signatures_deterministic():
     """Library signatures extract deterministically with provenance.
 

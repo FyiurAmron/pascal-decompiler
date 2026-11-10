@@ -10686,3 +10686,30 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   ratchet loses the TPD1BAE.PAS key (a doc-only
   stub has no linked segment to ratchet). Pins:
   test_otchlan_system_demotes_without_demand.
+- 2026-11-10 0D57 call-conditions break past the
+  join: the 0C13/0FC7 `TPD13ED.P3645` sites fold
+  through a past_ok arm on check_then_body (an
+  unconditional forward jump past the join stays
+  data in the opaque body), enabled only in the
+  unit boolcall-if row; conditional jumps past the
+  join and backward escapes still decline. Probe
+  BCT3 pins the Break tail (`cmp B, 0 ; jbe JOIN ;
+  jmp PAST-JOIN` from `if B > 0 then Break`, 0C13;
+  0FC7 breaks bare) and BCT4 the `<> 0` polarity
+  (`je`, not `jbe`), identical under 7.01 and 7.0.
+  Flip census over --no-ledger bundles: exactly
+  the two TPD0D57 sites move; BOMBKI, MONSTRAM,
+  and DIGIWARR bundles are byte-identical
+  before/after (a clean-worktree census is
+  invalid - ignored tools/build locals carry the
+  stock patches, so the census runs in-tree via
+  stash). No `or al, al` remains in TPD0D57.PAS;
+  the main-program site stays a separate item.
+  Gates: fast 604 passed (1141s under parallel
+  contention), slow OTCHLAN link/ledger/ratchet
+  plus common 86 passed, de.sh byte-perfect 0
+  diffs in 45.3s, BOMBKI smoke 5.1s, `git diff
+  --check` clean, emulator clean. Pins:
+  test_then_body_admits_break_past_join,
+  test_0d57_breakout_callconds_convert,
+  vision_breakout.md.

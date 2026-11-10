@@ -11918,8 +11918,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # short je/jne over the then body (probe FUNCRES
         # compiles `if FB(100) then G := 1;` to this shape).
         # Same- and cross-unit callees share call_with_args;
-        # the shared linear then-block validator keeps bodies
-        # with transfers out. Weak like the other if rows.
+        # the body validator admits the break-out idiom (an
+        # unconditional forward jump past the join, probe
+        # BCT3) while other transfers out still decline.
+        # Weak like the other if rows.
         first = instructions[pos]
         got = resolve_bool_call(pos)
         if got is None:
@@ -11944,7 +11946,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         if check_then_body(instructions, pos, stop - pos, join,
                            ctx.body_end, by_addr, jumpers,
-                           jumpers) is None:
+                           jumpers, past_ok=True) is None:
             return "next"
         call_text = render_bool_call(callee, args, declarable)
         if call_text is None:

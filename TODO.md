@@ -5,9 +5,6 @@ No explanations, finished items or narration shall be placed here.
 
 ### 1. OTCHLAN disasm
 
-- Add a caller-locals row for Boolean call-condition bodies whose transfers pass
-  the join (0D57 0C13/0FC7: a native `TPD13ED.P3645` call followed by BASM
-  `or al, al; je` plus the if/else body).
 - Add a caller-side near-call row for unit-side params and the 20 bare
   `call TPD_CODE_PREFIX_XX` declines in OTCHLAN.PAS (pushes-behind shapes stay
   BASM; `_piece_call_span` declines them, pinned in test_common.py). Near calls
