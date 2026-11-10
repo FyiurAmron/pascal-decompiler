@@ -153,6 +153,11 @@ def _pascal_ident(name: str) -> str:
     stem = re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(os.path.basename(name))[0]) or "Prog"
     if stem[0].isdigit():
         stem = "P" + stem
+    # The emitted program compiles under DOS: its stem doubles
+    # as the 8.3 file name, so longer inputs truncate here
+    # (OTCHLAN.CRACKED.EXE links as OTCHLAN_.PAS, not as a
+    # 14-character stem TPC cannot open).
+    stem = stem[:8]
     return stem[:1].upper() + stem[1:].lower()
 
 

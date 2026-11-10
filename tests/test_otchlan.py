@@ -2064,6 +2064,25 @@ def test_13ed_indexed_file_io_parks_on_aliased_bytes(otchlan_bundle):
     assert host.count("call TPDR1BAE + 04F4h") == 2
 
 
+def test_cracked_bundle_stays_dos_83_linkable(cracked_bundle):
+    """The cracked input's long name still emits a linkable bundle.
+
+    OTCHLAN.CRACKED.EXE sanitizes to a 14-character stem,
+    which TPC under DOS cannot open (Error 15), so the
+    main program truncates to OTCHLAN_.PAS with a matching
+    header and every emitted PAS key fits 8.3.
+    """
+    import re
+    bundle = cracked_bundle
+    assert "OTCHLAN_.PAS" in bundle
+    assert "program Otchlan_;" in bundle["OTCHLAN_.PAS"]
+    for filename in bundle:
+        if filename.endswith((".PAS", ".OBJ", ".TPU")):
+            stem, dot, ext = filename.partition(".")
+            assert dot and len(stem) <= 8, filename
+            assert re.fullmatch(r"[A-Za-z0-9_]+", stem), filename
+
+
 def test_sized_begin_piece_drops_its_raw_frame(otchlan_bundle):
     """A `begin` piece with a sized frame gets TPC's own `55 89 E5` and `5D C3`.
 

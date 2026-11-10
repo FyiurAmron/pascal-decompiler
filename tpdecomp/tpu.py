@@ -471,6 +471,9 @@ def _ident(name: str) -> str:
     stem = re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(os.path.basename(name))[0]) or "Unit1"
     if stem[0].isdigit():
         stem = "U" + stem
+    # Same 8.3 cap as reconstruct._pascal_ident: the name
+    # doubles as the DOS file stem when compiled.
+    stem = stem[:8]
     return stem[:1].upper() + stem[1:].lower()
 
 

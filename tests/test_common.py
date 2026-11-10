@@ -6293,6 +6293,127 @@ def test_random_head_and_tail_shapes():
     assert random_index_use(idx, 0) == ("wordtab", 0x64, 2, 8)
 
 
+def test_random_self_op_shapes():
+    """Random self-op combines parse over globals and frame slots.
+
+    `B := B +/- Random(N)` parks in dx and truncates the
+    byte store; `I := I +/- Random(N)` stashes long and
+    truncates the word store (probes N1-N4/F1-F4 in
+    probes/py/rndnop_probe.py). Load and store must name
+    the same cell; mismatched cells and non-helpers
+    decline.
+    """
+    from tpdecomp.disasm import random_byte_self_op, random_int_self_op
+    from tpdecomp.helpers import HelperShape
+    helpers = {0x10C9: HelperShape("random_limit", 2, False, "")}
+    call = bytes.fromhex("9a c9 10 ae 1b")
+    byte = list(disassemble(bytes.fromhex("b8 0f 00 50") + call
+                            + bytes.fromhex("8b d0 a0 34 12 30 e4 "
+                                            "03 c2 a2 34 12"),
+                            0, set()))
+    assert random_byte_self_op(byte, 0, helpers) == (
+        "global", 0x1234, 15, "+", 21)
+    frame = list(disassemble(bytes.fromhex("b8 0f 00 50") + call
+                             + bytes.fromhex("8b d0 8a 86 fe fe "
+                                             "30 e4 2b c2 88 86 "
+                                             "fe fe"),
+                             0, set()))
+    assert random_byte_self_op(frame, 0, helpers) == (
+        "local", 0x102, 15, "-", 23)
+    intop = list(disassemble(bytes.fromhex("b8 0f 00 50") + call
+                             + bytes.fromhex("31 d2 8b c8 8b da "
+                                             "8b 86 fc fa 99 03 c1 "
+                                             "13 d3 89 86 fc fa"),
+                             0, set()))
+    assert random_int_self_op(intop, 0, helpers) == (
+        "local", 0x504, 15, "+", 28)
+    split = list(disassemble(bytes.fromhex("b8 0f 00 50") + call
+                             + bytes.fromhex("8b d0 a0 34 12 30 e4 "
+                                             "03 c2 a2 78 56"),
+                             0, set()))
+    assert random_byte_self_op(split, 0, helpers) is None
+    plain = list(disassemble(bytes.fromhex("b8 0f 00 50")
+                             + bytes.fromhex("9a 00 00 00 00")
+                             + bytes.fromhex("8b d0 a0 34 12 30 e4 "
+                                             "03 c2 a2 34 12"),
+                             0, set()))
+    assert random_byte_self_op(plain, 0, helpers) is None
+
+
+def test_plaintable_io_shapes():
+    """File-I/O table shapes parse the 13ED P3082 bytes.
+
+    The write span (shl index, folded load, cwd, dx:ax,
+    default width, text_write_long/writeln/io_check) and
+    the read span (text_read_int, dx park, shl index,
+    folded store, readln/io_check) both resolve the
+    folded base with factor 2 (probe T4 in
+    probes/py/tablewrite_probe.py, R1 in
+    probes/py/absoverlay_probe.py). A cx park, a missing
+    widening, and non-helper calls decline.
+    """
+    from tpdecomp.disasm import (read_int_plaintable_call,
+                                 write_int_plaintable_call)
+    helpers = {0x09EC: HelperShape("text_write_long", 6, True, ""),
+               0x0840: HelperShape("text_writeln", 4, True, ""),
+               0x0800: HelperShape("text_readln", 4, True, ""),
+               0x0990: HelperShape("text_read_int", 0, True, ""),
+               0x04F4: HelperShape("io_check", 0, False, "")}
+    arm = "8d be fe fd 16 57"
+    idx = "8a 86 ff fe 30 e4 8b f8 d1 e7"
+    write = list(disassemble(bytes.fromhex(
+        arm + idx + "8b 85 32 37 99 52 50 31 c0 50 "
+        "9a ec 09 ae 1b 9a 40 08 ae 1b 9a f4 04 ae 1b"),
+        0, set()))
+    assert write_int_plaintable_call(write, 0, helpers) == (
+        -514, ("table", "local", 257, 0, 2, 0x3732), True, True,
+        0, 41)
+    read = list(disassemble(bytes.fromhex(
+        arm + "9a 90 09 ae 1b 8b d0 " + idx + "89 95 32 37 "
+        "9a 00 08 ae 1b 9a f4 04 ae 1b"),
+        0, set()))
+    assert read_int_plaintable_call(read, 0, helpers) == (
+        -514, ("table", "local", 257, 0, 2, 0x3732), True, 37)
+    cxpark = list(disassemble(bytes.fromhex(
+        arm + "9a 90 09 ae 1b 8b c8 " + idx + "89 95 32 37 "
+        "9a 00 08 ae 1b 9a f4 04 ae 1b"),
+        0, set()))
+    assert read_int_plaintable_call(cxpark, 0, helpers) is None
+    nowide = list(disassemble(bytes.fromhex(
+        arm + idx + "8b 85 32 37 52 50 31 c0 50 "
+        "9a ec 09 ae 1b 9a 40 08 ae 1b 9a f4 04 ae 1b"),
+        0, set()))
+    assert write_int_plaintable_call(nowide, 0, helpers) is None
+    plain = list(disassemble(bytes.fromhex(
+        arm + idx + "8b 85 32 37 99 52 50 31 c0 50 "
+        "9a 00 00 00 00 9a 40 08 ae 1b 9a f4 04 ae 1b"),
+        0, set()))
+    assert write_int_plaintable_call(plain, 0, helpers) is None
+
+
+def test_emitted_names_cap_at_dos_83():
+    """Emitted program/unit names fit the DOS 8.3 file stem.
+
+    The main program compiles under DOSBox, where its name
+    doubles as the file stem TPC opens, so inputs longer
+    than 8 characters truncate (OTCHLAN.CRACKED.EXE links
+    as OTCHLAN_.PAS; a 14-character stem is Error 15).
+    Short names, digit leads, and the TPU fallback keep
+    their spellings.
+    """
+    from tpdecomp.project import main_program_file
+    from tpdecomp.reconstruct import _pascal_ident
+    from tpdecomp.tpu import _ident
+    assert _pascal_ident("OTCHLAN.CRACKED.EXE") == "Otchlan_"
+    assert main_program_file("OTCHLAN.CRACKED.EXE") == "OTCHLAN_.PAS"
+    assert _pascal_ident("OTCHLAN.EXE") == "Otchlan"
+    assert main_program_file("DIGIWARR.EXE") == "DIGIWARR.PAS"
+    assert _pascal_ident("9LIVES.EXE") == "P9lives"
+    assert _pascal_ident("123456789.EXE") == "P1234567"
+    assert _ident("OTCHLAN.CRACKED.EXE") == "Otchlan_"
+    assert _ident("MYUNIT.TPU") == "Myunit"
+
+
 def test_extractor_signatures_deterministic():
     """Library signatures extract deterministically with provenance.
 

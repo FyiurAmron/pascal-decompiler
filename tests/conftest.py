@@ -117,6 +117,22 @@ def otchlan_bundle(otchlan_data):
     return reconstruct_bundle(otchlan_data, "OTCHLAN.EXE")
 
 
+@pytest.fixture(scope="session")
+def cracked_data():
+    """Raw OTCHLAN.CRACKED.EXE bytes, read once per session."""
+    return game_data("OTCHLAN.CRACKED.EXE")
+
+
+@pytest.fixture(scope="session")
+def cracked_bundle(cracked_data):
+    """Default cracked-OTCHLAN project bundle, built once per session.
+
+    Read-only sharing: no test mutates it.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    return reconstruct_bundle(cracked_data, "OTCHLAN.CRACKED.EXE")
+
+
 @pytest.fixture(scope="session", params=["7.0", "5.5"])
 def tp(request):
     """(version, {file: bytes}) with every sample program and unit compiled by that compiler."""
