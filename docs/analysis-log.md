@@ -10609,3 +10609,27 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   raw sites (PREFIX_07 0B5B x2, 13ED file I/O x6).
   Pins: test_random_self_op_shapes,
   test_0d57_random_self_ops_convert.
+- 2026-11-10 PREFIX_07 demoted: the base-0 str_eq
+  TABLE carves through a str_eq-consumer element rule
+  (a str_eq call past push ds / push di reads the
+  pushed element as a string) and the DI-shift arm
+  shape (`mov al,I ; xor ah,ah ; mov di,ax`, shl
+  chain, `81 C7 base`; probe T2 pins
+  `array[1..23]` of string over ds:2 under 7.01 and
+  7.0, T3 pins the const pool ahead of the string
+  literals). The carved base keeps TPDLOW's K0000
+  view everywhere: only layouts at or above the var
+  floor suppress a low view (project.py known_low,
+  reconstruct_linked_unit's absolute sweep), and the
+  pre-entry bridge plus the unit path drop carved
+  entries below the floor so the K name installs
+  instead of an undeclared G0000. Both sites read
+  `TPDLOW.Low.K0000[L769]`; no raw 0B5B remains
+  anywhere and the str_eq family is finished. The
+  demoted repeat keeps its entry jump bare (L135A,
+  goto count 90 to 91). Residual asm in the proc
+  (byte inc, two widened les var-param stores) is
+  separate row families, not this item. OTCHLAN
+  keeps 6 raw sites (13ED file I/O). Pins:
+  test_main_prefix07_streq_demotes_via_kview,
+  strdstable T2/T3.

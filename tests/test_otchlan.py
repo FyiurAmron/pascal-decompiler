@@ -755,7 +755,10 @@ def test_no_bare_gotos_in_reconstruction(otchlan_text):
     # dispatch heads (`if not A1 then goto L98AD;`, `if not
     # A2 then goto L9A8D;`; probe PARGOTO in
     # probes/py/parrel_probe.py), two back.
-    assert count(otchlan_text) == 90
+    # The str_eq TABLE carve converts PREFIX_07's two 0B5B
+    # sites through TPDLOW's K0000 view, whose repeat loop
+    # keeps its entry jump a bare goto (L135A, one back).
+    assert count(otchlan_text) == 91
 
 
 def test_prefix_24_boolean_param_gotos(otchlan_text):
@@ -2778,13 +2781,29 @@ def test_main_framepair_streq_converts_loop(otchlan_bundle):
     PREFIX_22's 0x9100 site compares L74 against the
     var-param-filled L146 (probes V1/P2 in
     probes/py/strframepair_probe.py), so the rows render the
-    fill call and the repeat (2 raw 0B5B remain main-wide).
+    fill call and the repeat (no raw 0B5B remains main-wide:
+    PREFIX_07 demoted below).
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "  L146: string[71];" in main
     assert "  TPD0D57.P47F5(True, G01B0 + 'zarcie', L146);" in main
     assert "  until L74 = L146;" in main
-    assert main.count("call TPDR1BAE + 0B5Bh") == 2
+    assert main.count("call TPDR1BAE + 0B5Bh") == 0
+
+
+def test_main_prefix07_streq_demotes_via_kview(otchlan_bundle):
+    """PREFIX_07's str_eq sites read the K0000 view (vision_streqdstable.md).
+
+    The base-0 TABLE is both the str_eq source pool and
+    TPDLOW's K0000 head; no G declaration can exist below
+    the var block, so the rows spell it through the linked
+    K view (probe T2 in probes/py/strdstable_probe.py).
+    """
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert "procedure TPD_CODE_PREFIX_07(A0: string; A1: string;" in main
+    assert "    if A0 = TPDLOW.Low.K0000[L769] then begin" in main
+    assert "    if A1 = TPDLOW.Low.K0000[L769] then begin" in main
+    assert "G0000" not in main
 
 
 def test_main_strempty_or_fuses_field_rungs(otchlan_bundle):

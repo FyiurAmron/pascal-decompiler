@@ -14328,10 +14328,17 @@ def scan_pre_entry_spans(
             # clause (like any other unit-hosted global).
             # Only declaring layouts lend a name (see
             # _table_layout_declares); anything else stays
-            # out so no row spells an undeclared global.
+            # out so no row spells an undeclared global. A
+            # base the low tables also claim keeps its K
+            # view instead: the K declaration is linked and
+            # byte-verified, while no G declaration can
+            # exist below the var block (OTCHLAN base 0 is
+            # both the str_eq TABLE and TPDLOW's K0000 head;
+            # the K view spells both).
             declared = {base: (f"G{base:04X}", "table")
                         for base, layout in table_layouts.items()
                         if base not in variables
+                        and base not in (low_tables or {})
                         and _table_layout_declares(layout)}
             if declared:
                 span_variables = dict(span_variables)
@@ -14342,7 +14349,9 @@ def scan_pre_entry_spans(
             # them as K views, and the main names them through
             # TPDLOW exactly like a demoted guest does.
             span_variables = dict(span_variables)
-            span_tables = dict(span_tables)
+            span_tables = {base: layout
+                           for base, layout in span_tables.items()
+                           if base not in low_tables}
             for low_base, low_layout in low_tables.items():
                 low_name = f"K{low_base:04X}" if low_unit is None \
                     else f"{low_unit}.Low.K{low_base:04X}"
@@ -15545,6 +15554,17 @@ def sweep_data_tables(
         tail = body[end:end + 6]
         if len(tail) >= 5 and tail[0].raw == b"\x1e" \
                 and tail[1].raw == b"\x57":
+            direct = tail[2]
+            if direct.mnemonic == "lcall" \
+                    and direct.far_call is not None:
+                found = helpers.get(direct.far_call[1])
+                if found is not None and found.name == "str_eq":
+                    # A str_eq consumer reads the pushed table
+                    # element as a string; packed density sizes
+                    # it at stride - 1 like the WriteStr path
+                    # (probe T2 in
+                    # probes/py/strdstable_probe.py).
+                    return ("string", None)
             mov, push, call = tail[2:5]
             if mov.raw[:1] == b"\xb8" and len(mov.raw) == 3 \
                     and not mov.reloc and push.raw == b"\x50" \
@@ -19396,8 +19416,14 @@ def reconstruct_linked_unit(
     low_limit = min((off for kind, off, _ in global_items
                      if kind not in ("filler", "bytes", "shbytes")),
                     default=0x52)
+    # Only layouts that can declare suppress a low view
+    # (same rule as the bundle path in project.py): a carved
+    # base below the var block keeps its K view instead of
+    # shadowing it with an undeclared name.
     absolute_tables = sweep_absolute_tables(
-        data, paragraph, low_limit, set(tables) | set(record_tables))
+        data, paragraph, low_limit,
+        {base for base in set(tables) | set(record_tables)
+         if base >= low_limit})
     file_offs = set(file_offsets) if file_offsets is not None \
         else sweep_file_offsets(data, [paragraph], list(split.body))
     untyped_offs = set(untyped_offsets) \
@@ -19594,8 +19620,17 @@ def reconstruct_linked_unit(
     unit_variables = variables
     unit_tables = tables
     if absolute_tables or absolute_vars:
-        unit_variables = dict(variables)
-        unit_tables = dict(tables)
+        # A low base the absolute tables also claim keeps its
+        # K view: no G declaration can exist below the var
+        # block, so the carved layout and its name drop out
+        # and the loop below installs the linked view. High
+        # bases keep the carved entries (cross-unit G refs).
+        unit_variables = {
+            base: name for base, name in variables.items()
+            if base >= low_limit or base not in absolute_tables}
+        unit_tables = {
+            base: layout for base, layout in tables.items()
+            if base >= low_limit or base not in absolute_tables}
         for base, (count, factor) in absolute_tables.items():
             low_name = f"K{base:04X}" if low_unit is None \
                 else f"{low_unit}.Low.K{base:04X}"

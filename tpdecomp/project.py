@@ -2731,7 +2731,14 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     (off for kind, off, size in refined_items
                      if kind not in ("filler", "bytes", "shbytes")),
                     default=0x52)
-                known_low = set(table_layouts) | set(record_layouts)
+                # Only layouts that can declare suppress a low
+                # view: no G declaration exists below the var
+                # block, so a carved base down there (OTCHLAN's
+                # base-0 str_eq TABLE) keeps its K view instead
+                # of shadowing it with an undeclared name.
+                known_low = {base for base in
+                             set(table_layouts) | set(record_layouts)
+                             if base >= low_limit}
                 low_all: Dict[int, Tuple[int, int]] = {}
                 low_ok = True
                 for paragraph in ordered:

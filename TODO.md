@@ -12,10 +12,6 @@ No explanations, finished items or narration shall be placed here.
   file helpers leave the census except three unchecked `{$I-}` opens; 13ED
   indexed file I/O (6 sites) parked 2026-11-09: bulk text I/O aliases live
   scalars, needs absolute/overlay support to convert).
-- Finish the `str_eq` (0B5Bh) family: 2 sites left (PREFIX_07 746/765,
-  parked: placement absent from the main layout: TABLE at ds:2 is
-  unplaceable while user data starts at ds:0050h; reopen on main-const
-  layout).
 - Add a caller-locals row for Boolean call-condition bodies whose transfers pass
   the join (0D57 0C13/0FC7: a native `TPD13ED.P3645` call followed by BASM
   `or al, al; je` plus the if/else body).

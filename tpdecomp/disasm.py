@@ -3042,7 +3042,10 @@ def str_table_arm(insns: List[Insn], index: int
     address used as a string source (probe W6 in
     probes/py/tableidx_probe.py): a word or
     byte counter, optional lower-bound subtract, stride
-    multiply, base add, and the DS far arm. The table layout
+    multiply, base add, and the DS far arm. The byte
+    counter shifts through DI for power-of-two strides
+    (probe T2 in probes/py/strdstable_probe.py) and
+    multiplies for the rest. The table layout
     and counter name resolve at the row; relocated
     instructions stay bytes.
     """
@@ -3117,6 +3120,34 @@ def str_table_arm(insns: List[Insn], index: int
             base = int.from_bytes(add.raw[2:4], "little")
             return (("table", space, ident, 0, factor, base),
                     addpos + 3 - index)
+    if space is not None and size == 1 and pos + 4 <= total:
+        # Byte counter shifted in DI (probe T2 in
+        # probes/py/strdstable_probe.py): `mov al,I ; xor
+        # ah,ah ; mov di,ax`, then the shl chain scaling by
+        # powers of two. The mul-form path below owns the
+        # multiply spelling.
+        xor, mov_di = insns[pos + 1:pos + 3]
+        if xor.raw == b"\x30\xe4" and not xor.reloc \
+                and mov_di.raw == b"\x8b\xf8" and not mov_di.reloc:
+            factor = 1
+            addpos = pos + 3
+            while addpos < total:
+                shl = insns[addpos]
+                if shl.reloc or shl.raw != b"\xd1\xe7":
+                    break
+                factor *= 2
+                addpos += 1
+            if factor > 1 and addpos + 3 <= total:
+                add = insns[addpos]
+                push_ds, push_di = insns[addpos + 1:addpos + 3]
+                if add.raw[:2] == b"\x81\xc7" and len(add.raw) == 4 \
+                        and not add.reloc and push_ds.raw == b"\x1e" \
+                        and not push_ds.reloc \
+                        and push_di.raw == b"\x57" \
+                        and not push_di.reloc:
+                    base = int.from_bytes(add.raw[2:4], "little")
+                    return (("table", space, ident, 0, factor, base),
+                            addpos + 3 - index)
     if space is None and load.raw[:1] == b"\xb8" \
             and len(load.raw) == 3 and not load.reloc \
             and pos + 6 <= total:

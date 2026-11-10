@@ -19,7 +19,10 @@
 
   Allowed deviations: table bounds ([0..23] at ds:0 or
   [1..23] at ds:2 behind a zero word), const/var storage,
-  index width, loop spelling (for-to or repeat/until). }
+  index width, loop spelling (for-to or repeat/until).
+  Resolved 2026-11-10: T2 pins [1..23] at ds:2, DI-shift
+  arm, const pool ahead of the string literals; the pool
+  is TPDLOW's K0000 head, spelled through the K view. }
 
 program T1;
 
