@@ -6896,6 +6896,63 @@ def test_demote_pinned_system_survives_without_text_demand():
     assert "uses TPD1C71;" in out["TPD0F5D.PAS"]
 
 
+def test_demote_system_alias_links_symbol_only():
+    """A referenced stock System links as a symbol-only alias.
+
+    With try_alias, a System unit whose stock evidence names
+    System alone, that no OBJ pins, no Pascal `UNIT.` reference
+    names, and that carries no extra publics, keeps its names
+    and uses slot but ships an empty object: TPC places the
+    zero-width segment at the next unit's address (the linked
+    stock System). Pinned units, Pascal references, extra
+    publics, missing evidence, and no_alias all decline.
+    """
+    from tpdecomp.project import _demote_unreferenced_system
+    units = {0x1BAE: ("TPD1BAE", "TPDR1BAE"),
+             0x0D57: ("TPD0D57", "TPDR0D57")}
+    kinds = {0x1BAE: "system", 0x0D57: "unit"}
+    stub = ("unit TPD1BAE;\n{ System unit segment: binary object "
+            "kept for linking, never decoded }\n"
+            "{ stock code match: System (7.0, 7.01) }\ninterface\n"
+            "procedure TPDR1BAE;\n{$L TPD1BAE.OBJ}\nimplementation\n"
+            "procedure TPDR1BAE; external;\nend.\n")
+    main = ("unit TPD0D57;\ninterface\nuses TPD1BAE;\n"
+            "implementation\nend.\n")
+
+    def run(consumer, extras, **kwargs):
+        files = {"TPD0D57.PAS": consumer,
+                 "TPD1BAE.PAS": stub, "TPD1BAE.OBJ": b"full"}
+        return _demote_unreferenced_system(files, units, kinds, extras,
+                                           try_alias=True, **kwargs)
+
+    raw = main + "  call TPDR1BAE + 10C9h\n"
+    out = run(raw, {0x1BAE: {}, 0x0D57: {}})
+    assert "TPD1BAE.PAS" in out and "TPD1BAE.OBJ" in out
+    assert "uses TPD1BAE;" in out["TPD0D57.PAS"]
+    assert "symbol-only alias, stock System provides" in out["TPD1BAE.PAS"]
+    assert out["TPD1BAE.OBJ"] != b"full"
+    assert out["TPD1BAE.OBJ"].startswith(b"\x80\x04\x00\x02::")
+
+    # Every guard declines back to the full linked object.
+    full = run(raw, {0x1BAE: {}, 0x0D57: {}}, pinned={"TPD1BAE"})
+    assert full["TPD1BAE.OBJ"] == b"full"
+    pascal = run(main + "  x := TPD1BAE.G0052;\n",
+                 {0x1BAE: {}, 0x0D57: {}})
+    assert pascal["TPD1BAE.OBJ"] == b"full"
+    fillers = run(raw, {0x1BAE: {"TPDR1BFF": 0x100}, 0x0D57: {}})
+    assert fillers["TPD1BAE.OBJ"] == b"full"
+    skipped = run(raw, {0x1BAE: {}, 0x0D57: {}}, no_alias={"TPD1BAE"})
+    assert skipped["TPD1BAE.OBJ"] == b"full"
+    bare_files = {"TPD0D57.PAS": raw,
+                  "TPD1BAE.PAS": stub.replace(
+                      "{ stock code match: System (7.0, 7.01) }\n", ""),
+                  "TPD1BAE.OBJ": b"full"}
+    bare = _demote_unreferenced_system(bare_files, units, kinds,
+                                       {0x1BAE: {}, 0x0D57: {}},
+                                       try_alias=True)
+    assert bare["TPD1BAE.OBJ"] == b"full"
+
+
 @pytest.mark.slow
 def test_bundle_progress_callback_reports_kinds(bombki_bundle):
     """The CLI progress path reports unit kinds without failing.

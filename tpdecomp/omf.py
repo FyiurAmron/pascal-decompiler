@@ -24,10 +24,10 @@ def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
     object's own segment. Those words receive DOS loader relocation entries.
     `extra_publics` names further symbols at byte offsets in this object (one
     PUBDEF record holds all of them); a merged padding tail keeps its own name
-    this way, so existing fixups naming it link unchanged.
+    this way, so existing fixups naming it link unchanged. Empty data emits
+    a symbol-only object (no LEDATA records): the System-alias shim links
+    its publics at the next unit's address with zero-width code.
     """
-    if not data:
-        raise ValueError("binary object data must not be empty")
     if len(data) > 0xFFFF:
         raise ValueError("one OMF segment cannot exceed 65535 bytes")
     if not 1 <= chunk_size <= 0xFFF0:

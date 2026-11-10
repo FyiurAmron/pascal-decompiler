@@ -57,6 +57,9 @@ _TPU_SYMBOLS_NOTE = re.compile(r"\{\s*TPU symbols from (\S+)\s*\}")
 #: Linked System-kind note: kept verbatim, never decoded.
 _SYSTEM_KEPT = ("System unit segment: binary object "
                "kept for linking, never decoded")
+#: Linked System-kind note: symbol-only alias, stock provides bytes.
+_SYSTEM_ALIAS = ("System unit segment: symbol-only alias, "
+                 "stock System provides the bytes")
 #: Stock match notes on linked stubs (init match names one unit;
 #: code match lists `UNIT (builds)` groups).
 _STOCK_INIT_MATCH = re.compile(r"\{ stock init match: ([A-Za-z0-9_, ]+) \(")
@@ -149,6 +152,8 @@ def unit_stock_marker(contents: str) -> str:
     tag = _PATCH_TAG.search(contents)
     if tag:
         return f"[PAS+OBJ == {tag.group(1)}.{tag.group(2)} patch]"
+    if _SYSTEM_ALIAS in contents:
+        return "[PAS+OBJ == System alias]"
     if _SYSTEM_KEPT in contents:
         return "[PAS+OBJ !! System equiv]"
     units = stock_evidence_units(contents)
@@ -190,7 +195,7 @@ def stdlib_shim(contents: str) -> Optional[Tuple[str, bool]]:
     name = doc_only_name(contents)
     if name is not None:
         return name, True
-    if _SYSTEM_KEPT in contents:
+    if _SYSTEM_KEPT in contents or _SYSTEM_ALIAS in contents:
         return "System", False
     if unit_stock_marker(contents).endswith(" equiv]"):
         units = stock_evidence_units(contents)

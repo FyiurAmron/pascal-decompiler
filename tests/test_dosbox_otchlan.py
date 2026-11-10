@@ -12,9 +12,20 @@ from tpdecomp.project import (reconstruct_bundle, workdir_files)
 from tpdecomp.reconstruct import frame_of
 from tpdecomp.segments import analyse_unit
 from tpdecomp.tpu import parse_tpu
-from helpers import _require_toolchain, game_data
+from helpers import _require_toolchain, assert_byte_perfect, game_data
 
 pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
+
+
+def test_otchlan_cracked_bundle_is_byte_perfect():
+    """The cracked bundle links back to the identical file.
+
+    Its System shim keeps four raw Random calls (the crack
+    NOPped their combine cores), so the shim links as a
+    symbol-only alias and the stock System provides the
+    bytes at its address.
+    """
+    assert_byte_perfect("OTCHLAN.CRACKED.EXE")
 
 
 def test_otchlan_bundle_links_split_units():

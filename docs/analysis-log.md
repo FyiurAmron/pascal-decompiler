@@ -10713,3 +10713,37 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   test_then_body_admits_break_past_join,
   test_0d57_breakout_callconds_convert,
   vision_breakout.md.
+- 2026-11-10 Cracked OTCHLAN byte-perfect via
+  a symbol-only System alias: its shim keeps
+  four raw `call TPDR1BAE + 10C9h` sites (the
+  crack NOPped their Random combine cores, so
+  no row converts them and demand never clears).
+  No source spelling repoints such calls:
+  sysname SN7/SN8/SN10 twins fail Error 160
+  like the bare forms under both versions (arg
+  setup was not the confound), SN11 `far ptr`
+  fails 160, INL1-4 inline-symbolic guesses fail
+  133 against compiling controls, and RNDB's
+  bare `Random(15);` fails 122. Instead the
+  shim links WITH its symbol but WITHOUT its
+  code (an OMF object holding just the PUBDEF,
+  no LEDATA): TPC places the zero-width CODE
+  segment at the next unit's address, which is
+  the implicitly linked stock System sitting
+  exactly where the extraction was, so every
+  raw offset reads identical bytes and every
+  relocation keeps its value. The attempt is
+  tried, never assumed: build_verified_bundle
+  keeps it only when its ledger row stays green
+  with matching sizes, else reverts to the full
+  object and re-links (DIGIWARR's divergent
+  TPD1A34 reverts; BOMBKI/OTCHLAN Systems stay
+  demoted). Marker `[PAS+OBJ == System alias]`.
+  Gates: de.sh cracked byte-perfect (matching
+  SHA256, 24.5s), fast 605 passed, slow cracked
+  proof + BOMBKI contract + ratchet 5 passed,
+  BOMBKI smoke 6.1s, `git diff --check` clean,
+  emulator clean. Pins:
+  test_demote_system_alias_links_symbol_only,
+  test_otchlan_cracked_bundle_is_byte_perfect,
+  vision_shimalias.md, EA1.

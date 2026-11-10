@@ -62,13 +62,13 @@ def game_data(exe_name):
 def assert_byte_perfect(exe_name, tpu_dir=None):
     """The byte-perfection contract for a completed reconstruction.
 
-    Reconstruct the bundle, compile and link it with the binary's own
-    detected toolchain, and demand the rebuilt file back byte for byte.
-    Skips when the toolchain or DOSBox-X is unavailable.
+    Rebuild the verified bundle (reconstruct, link, demote rows,
+    try System aliases) and demand the rebuilt file back byte
+    for byte. Skips when the toolchain or DOSBox-X is unavailable.
     """
     from tpdecomp.detect import detect_build
     from tpdecomp.ledger import DEFAULT_TOOLCHAINS
-    from tpdecomp.project import link_objects, reconstruct_bundle
+    from tpdecomp.project import build_verified_bundle
     data = game_data(exe_name)
     version = detect_build(data)
     if version is None or dosbox.compiler_dir(version) is None:
@@ -79,13 +79,8 @@ def assert_byte_perfect(exe_name, tpu_dir=None):
                         if dosbox.compiler_dir(v) is not None), None)
     assert version is not None, f"unknown toolchain for {exe_name}"
     _require_toolchain(version)
-    bundle = reconstruct_bundle(data, exe_name, tpu_dir=tpu_dir)
-    sources = {filename[:-4]: contents
-               for filename, contents in bundle.items()
-               if filename.endswith(".PAS")}
-    output = dosbox.compile_all(version, sources,
-                                objects=link_objects(bundle))
-    assert exe_name in output, (
-        f"{exe_name} did not compile with TP {version}: "
-        f"{output.get(exe_name[:-4] + '.LOG', b'')!r}")
-    assert output[exe_name] == data
+    rows, used, note, files, exe, report = build_verified_bundle(
+        data, exe_name, tpu_dir=tpu_dir)
+    assert report["verified"], report
+    assert exe is not None, note
+    assert exe == data

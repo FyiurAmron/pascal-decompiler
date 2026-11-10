@@ -377,12 +377,19 @@ def _propagate_eq_integers(data: bytes, paragraphs: List[int],
             return grown
 
 
+#: Linked System-kind note: symbol-only alias, stock provides the bytes.
+_SYSTEM_ALIAS_NOTE = ("{ System unit segment: symbol-only alias, "
+                      "stock System provides the bytes }")
+
+
 def _demote_unreferenced_system(
         files: Dict[str, Union[str, bytes]],
         code_units: Dict[int, Tuple[str, str]],
         kinds: Dict[int, str],
         extra_publics: Dict[int, Dict[str, int]],
         pinned: Set[str] = frozenset(),
+        try_alias: bool = False,
+        no_alias: FrozenSet[str] = frozenset(),
         ) -> Dict[str, Union[str, bytes]]:
     """Demote the System unit no emitted source references to doc-only.
 
@@ -420,8 +427,20 @@ def _demote_unreferenced_system(
     No BASM/Pascal spelling names implicit System internals
     (fresh SYSDROP probes: `uses System` is Duplicate
     identifier, `unit System` needs SYSTEM.TPS, a bare
-    `external` without an OBJ is Error 46), so references can
-    only vanish through conversion, never by repointing.
+    `external` without an OBJ is Error 46; sysname SN/INL
+    probes: BASM `call` and inline symbolic elements cannot
+    name implicit routines either), so references can only
+    vanish through conversion, never by repointing.
+
+    With try_alias, a still-referenced System unit whose
+    stock evidence names System alone, that no OBJ pins, no
+    Pascal `UNIT.` reference names, and that carries no extra
+    publics, links as a symbol-only alias instead: its OBJ
+    keeps just the segment-base public with zero-width code,
+    so TPC places it at the next unit's address (the linked
+    stock System, whose bytes the references then read). The
+    link verdict keeps or reverts the attempt (see
+    build_verified_bundle); no_alias skips reverted units.
     """
     candidates = [para for para in code_units
                   if kinds.get(para) == "system"]
@@ -445,7 +464,28 @@ def _demote_unreferenced_system(
                for name in wanted[para]):
             continue
         demote[unit_name] = "_" + unit_name
-    if not demote:
+    alias: Dict[str, str] = {}
+    if try_alias:
+        from .ledger import stock_evidence_units
+        for para in candidates:
+            unit_name, symbol = code_units[para]
+            if unit_name in demote or unit_name in pinned \
+                    or unit_name in no_alias:
+                continue
+            if extra_publics.get(para):
+                continue
+            own = unit_name + ".PAS"
+            text = others.get(own, "")
+            if not isinstance(text, str):
+                continue
+            units = stock_evidence_units(text)
+            if set(units) != {"System"}:
+                continue
+            if any((unit_name + ".") in text2
+                   for fn, text2 in others.items() if fn != own):
+                continue
+            alias[unit_name] = symbol
+    if not demote and not alias:
         return files
     kept: Dict[str, Union[str, bytes]] = {}
     for fn, content in files.items():
@@ -453,6 +493,10 @@ def _demote_unreferenced_system(
                     if fn in (old + ".PAS", old + ".OBJ")), None)
         if own is not None:
             fn = demote[own] + fn[len(own):]
+        als = next((old for old in alias
+                    if fn in (old + ".PAS", old + ".OBJ")), None)
+        if als is not None and fn == als + ".OBJ":
+            content = make_binary_object(b"", alias[als])
         if isinstance(content, str):
             lines = []
             for line in content.splitlines():
@@ -477,6 +521,10 @@ def _demote_unreferenced_system(
                                   "kept for linking, never decoded }"):
                         line = ("{ documentation only: System unit "
                                 "equivalent, never linked }")
+                elif als is not None and line == (
+                        "{ System unit segment: binary object "
+                        "kept for linking, never decoded }"):
+                    line = _SYSTEM_ALIAS_NOTE
                 lines.append(line)
             content = "\n".join(lines) + "\n"
         kept[fn] = content
@@ -1899,6 +1947,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        _carry_slot_votes: Optional[
                            Dict[Tuple[int, int, int], str]] = None,
                        _carry_span_cache: Optional[Dict] = None,
+                       try_system_alias: bool = False,
+                       no_alias: FrozenSet[str] = frozenset(),
                        ) -> Dict[str, Union[str, bytes]]:
     """Return a compilable multi-file TP 7.0 project with linked code segments.
 
@@ -3315,7 +3365,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     patch_dirs=patch_dirs, census=census, _no_carve=True,
                     _carry_partial=partial_sources,
                     _carry_parked_reason=parked_reason,
-                    rtl_unsafe=rtl_unsafe, tpu_dir=tpu_dir)
+                    rtl_unsafe=rtl_unsafe, tpu_dir=tpu_dir,
+                    try_system_alias=try_system_alias,
+                    no_alias=no_alias)
             if carve_probe and var_carve is not None:
                 if progress is not None:
                     if var_carve.legacy:
@@ -3965,7 +4017,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     and kinds.get(owner) == "system":
                 pinned.add(code_units[owner][0])
     files = _demote_unreferenced_system(files, code_units, kinds,
-                                         extra_publics, pinned)
+                                         extra_publics, pinned,
+                                         try_system_alias, no_alias)
     if refined_items and not partial_sources:
         blocks: List[List[Tuple[str, int, int]]] = []
         if var_carve is not None:
@@ -4004,6 +4057,31 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 
 
 _UNIT_PAS = re.compile(r"TPD([0-9A-F]{4})\.PAS$")
+
+
+def _kept_alias_units(files: Dict[str, Union[str, bytes]]) -> Set[str]:
+    """Unit names currently linked as System aliases."""
+    return {fn[:-4] for fn, content in files.items()
+            if fn.endswith(".PAS") and isinstance(content, str)
+            and _SYSTEM_ALIAS_NOTE in content}
+
+
+def _red_alias_units(files: Dict[str, Union[str, bytes]],
+                     rows) -> Set[str]:
+    """Alias units whose linked row the ledger disproves.
+
+    An alias keeps only its row green with matching sizes;
+    anything else (diffs, size drift, missing row) reverts
+    to the full extracted object.
+    """
+    by_name = {row.filename: row for row in rows}
+    red = set()
+    for unit in _kept_alias_units(files):
+        row = by_name.get(unit + ".PAS")
+        if row is None or row.content_diffs \
+                or row.orig_size != row.linked_size:
+            red.add(unit)
+    return red
 
 
 def _plan_demotion(rows, rtl_unsafe: FrozenSet[int],
@@ -4076,6 +4154,7 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
     from .ledger import link_ledger_with_image
     unsafe: Set[int] = set()
     escalated: List[str] = []
+    no_alias: Set[str] = set()
     rows = version = note = files = exe = None
     for turn in range(max_rounds):
         first = turn == 0
@@ -4083,14 +4162,35 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
             data, name, far_names=far_names,
             progress=progress if first else None,
             patch_dirs=patch_dirs, census=census,
-            rtl_unsafe=frozenset(unsafe), tpu_dir=tpu_dir)
+            rtl_unsafe=frozenset(unsafe), tpu_dir=tpu_dir,
+            try_system_alias=True, no_alias=frozenset(no_alias))
         rows, version, note, files, exe = link_ledger_with_image(
             data, files, progress=progress if first else None)
         if rows is None or exe is None:
             return (rows, version, note, files, exe,
                     {"verified": False, "rounds": turn + 1,
                      "rtl_unsafe": sorted(unsafe),
-                     "escalated": [note or "no link"]})
+                     "escalated": [note or "no link"],
+                     "aliases": [], "alias_reverted": sorted(no_alias)})
+        for _ in range(3):
+            red = _red_alias_units(files, rows)
+            if not red:
+                break
+            no_alias |= red
+            files = reconstruct_bundle(
+                data, name, far_names=far_names,
+                progress=None, patch_dirs=patch_dirs, census=census,
+                rtl_unsafe=frozenset(unsafe), tpu_dir=tpu_dir,
+                try_system_alias=True, no_alias=frozenset(no_alias))
+            rows, version, note, files, exe = link_ledger_with_image(
+                data, files)
+            if rows is None or exe is None:
+                return (rows, version, note, files, exe,
+                        {"verified": False, "rounds": turn + 1,
+                         "rtl_unsafe": sorted(unsafe),
+                         "escalated": [note or "no link"],
+                         "aliases": [],
+                         "alias_reverted": sorted(no_alias)})
         new, esc = _plan_demotion(rows, frozenset(unsafe),
                                   main_program_file(name))
         for item in esc:
@@ -4099,14 +4199,20 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
         if not new and not esc:
             return (rows, version, note, files, exe,
                     {"verified": True, "rounds": turn + 1,
-                     "rtl_unsafe": sorted(unsafe), "escalated": []})
+                     "rtl_unsafe": sorted(unsafe), "escalated": [],
+                     "aliases": sorted(_kept_alias_units(files)),
+                     "alias_reverted": sorted(no_alias)})
         if not new:
             return (rows, version, note, files, exe,
                     {"verified": False, "rounds": turn + 1,
                      "rtl_unsafe": sorted(unsafe),
-                     "escalated": escalated})
+                     "escalated": escalated,
+                     "aliases": sorted(_kept_alias_units(files)),
+                     "alias_reverted": sorted(no_alias)})
         unsafe |= new
     return (rows, version, note, files, exe,
             {"verified": False, "rounds": max_rounds,
              "rtl_unsafe": sorted(unsafe),
-             "escalated": escalated + ["max rounds reached"]})
+             "escalated": escalated + ["max rounds reached"],
+             "aliases": sorted(_kept_alias_units(files or {})),
+             "alias_reverted": sorted(no_alias)})
