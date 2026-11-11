@@ -4095,11 +4095,12 @@ def test_word_table_shapes_convert(otchlan_bundle):
     """13ED word-table residuals render through the layout.
 
     The zero-fill store, the indexed store, the RMW read,
-    sub-store, zeroing, and short-if convert (probes
+    sub-store, and zeroing convert (probes
     STORE1/ZERO1/RMW1/IFBREAK1/GOTO1/WHILE1/IFNEST1); the
+    short-if and-fuses with the byte-table guard (pinned
+    in test_byte_table_shapes_convert) and the
     jne-over-jmp guard stays BASM (TPC would shorten its
-    nest (probe IFNEST1)) and the byte-table guard stays
-    BASM (no carved layout). A main-program table store
+    nest (probe IFNEST1)). A main-program table store
     converts as a bonus.
     """
     text = otchlan_bundle["TPD13ED.PAS"]
@@ -4108,8 +4109,32 @@ def test_word_table_shapes_convert(otchlan_bundle):
     assert text.count("L4 := G3732[L2];") == 1
     assert text.count("G3732[L2] := G3732[L2] - A0;") == 1
     assert text.count("G3732[L2] := 0;") == 1
-    assert text.count("if G3732[L2] < 0 then") == 1
     assert text.count("cmp word ptr [di + 3732h], 0") == 1
-    assert text.count("cmp byte ptr [di + 37ADh], 0") == 5
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert main.count("G3F82[L2] := L2;") == 1
+
+
+def test_byte_table_shapes_convert(otchlan_bundle):
+    """37ADh byte-table residuals render through the union layout.
+
+    The scalar-host overlay carve declares the table
+    absolute over its anchor filler while the overlapped
+    ShortInt flags keep their decls; stores, short-ifs,
+    and and-fused guards convert (probes BYTE1). The one
+    exit-jump to unconverted bytes stays BASM.
+    """
+    text = otchlan_bundle["TPD13ED.PAS"]
+    assert text.count("G37AD[L1538] := 1;") == 1
+    assert text.count("G37AD[L1544] := 0;") == 1
+    assert text.count("G37AD[L1538] := 0;") == 1
+    assert text.count("if (A0) and (G37AD[L1538] = 0) then begin") == 1
+    assert text.count("if G37AD[L1544] <> 0 then begin") == 1
+    assert text.count("if (not A0) and (G37AD[L1538] <> 0) then begin") \
+        == 1
+    assert text.count("if (G3732[L2] < 0) and (G37AD[L2] <> 0) then "
+                      "begin") == 1
+    assert text.count("cmp byte ptr [di + 37ADh], 0") == 1
+    data = otchlan_bundle["TPD0D57.PAS"]
+    assert data.count("G37AD: array[0..60] of Byte absolute F37AD;") \
+        == 1
+    assert data.count("B37AE: ShortInt;") == 1

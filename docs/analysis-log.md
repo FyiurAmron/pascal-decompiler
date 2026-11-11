@@ -10826,3 +10826,17 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   7.0 and banks the lowering; vision_bytetable.md states the blocker.
   Gates: probe battery green, `git diff --check` clean, emulator clean
   (no code changed; suites cover nothing new).
+- 2026-11-13 OTCHLAN scalar-host overlay-union carves the 37ADh byte table:
+  a factor-1 byte-use sweep with bound counters evidences it, the anchor
+  split subdivides F3746 at the base, and `G37AD: array[0..60] of Byte
+  absolute F37AD` coexists with the overlapped B37AE/B37AF/B37B0 ShortInt
+  flags. Byte store/goto/if rows convert seven of eight sites through the
+  merged layouts (one and-fuses with the word short-if); the exit-jump to
+  unconverted bytes parks (fixup gate). Flip census over --no-ledger
+  bundles: TPD0D57.PAS (decl) and TPD13ED.PAS move; BOMBKI, MONSTRAM, and
+  DIGIWARR bundles are byte-identical before/after. Gates: fast 622
+  passed (337.9s), slow OTCHLAN/BOMBKI/common 90 passed (654.0s), OTCHLAN
+  link byte-perfect (0 diffs, TPC 7.01), BOMBKI smoke 5.3s, `git diff
+  --check` clean, emulator clean. Pins: test_byte_table_store_*,
+  test_byte_table_goto_*, test_byte_table_if_*, test_byte_table_shapes_*,
+  vision_bytetable.md.

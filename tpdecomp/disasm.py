@@ -2325,26 +2325,17 @@ def str_idx_char_cmp(insns: List[Insn], index: int,
             cmp_.raw[4], jump.branch_target, cond, length)
 
 
-def word_table_idx_cmp(insns: List[Insn], index: int
-                       ) -> Optional[Tuple[int, bool, int, int, int,
-                                           str, str, int]]:
-    """(depth, widened, base, imm, target, cond, jcc, length).
+def _byte_counter_load(insns: List[Insn], index: int, scope: object
+                       ) -> Optional[Tuple[Tuple[object, str, int],
+                                           bool, int]]:
+    """(counter, widened, endpos) for an unscaled frame index load.
 
-    Item 6 statement catalog. A word/integer table element
-    compared against a sign-extended immediate with a frame
-    counter (probes IFBREAK1/GOTO1 in
-    probes/py/table3732_probe.py):
-
-        mov al, [bp-N] ; xor ah, ah ; mov di, ax (8b f8) ;
-          shl di, 1                                  (byte)
-        mov di, [bp-N] ; shl di, 1                   (word)
-        cmp [di+ABS], imm8 ; jcc-over ; jmp-out
-
-    The over-jump lands on the jmp's end (the
-    `if-then-goto` shape); its taken-meaning is the
-    fallthrough, so `jne` spells `=`, `je` `<>`, and
-    the signed/unsigned pairs their negations. Any
-    relocated instruction stays bytes.
+    A frame counter loaded into di with no shift: byte
+    widened (`mov al, [bp-N] ; xor ah, ah ; mov di, ax`)
+    or word direct (`mov di, [bp-N]`, disp8 and disp16).
+    Shared by the byte-table rows and matcher; the word
+    rows use the scaled loader instead (disjoint by the
+    shift).
     """
     total = len(insns)
     if index >= total:
@@ -2352,9 +2343,6 @@ def word_table_idx_cmp(insns: List[Insn], index: int
     first = insns[index]
     if first.reloc:
         return None
-    widened = False
-    depth = None
-    pos = index
     if first.raw[:1] == b"\x8a" \
             and ((len(first.raw) == 3 and first.raw[1] == 0x46)
                  or (len(first.raw) == 4 and first.raw[1] == 0x86)):
@@ -2369,32 +2357,59 @@ def word_table_idx_cmp(insns: List[Insn], index: int
             return None
         disp = int.from_bytes(first.raw[2:], "little",
                               signed=True)
-        if disp >= 0:
+        if disp >= 0 or scope == "main":
             return None
-        depth = -disp
-        widened = True
-        pos = index + 3
-    elif first.raw[:1] == b"\x8b" \
+        return (scope, "local", -disp), True, index + 3
+    if first.raw[:1] == b"\x8b" \
             and ((len(first.raw) == 3 and first.raw[1] == 0x7E)
                  or (len(first.raw) == 4 and first.raw[1] == 0xBE)):
         disp = int.from_bytes(first.raw[2:], "little",
                               signed=True)
-        if disp >= 0:
+        if disp >= 0 or scope == "main":
             return None
-        depth = -disp
-        pos = index + 1
-    else:
+        return (scope, "local", -disp), False, index + 1
+    return None
+
+
+def word_table_idx_cmp(insns: List[Insn], index: int
+                       ) -> Optional[Tuple[int, bool, str, int, int,
+                                           int, str, str, int]]:
+    """(depth, widened, width, base, imm, target, cond, jcc, length).
+
+    Item 6 statement catalog. A word/integer/byte table
+    element compared against a sign-extended immediate
+    with a frame counter (probes IFBREAK1/GOTO1 in
+    probes/py/table3732_probe.py, BCMPB/BCMPW in
+    probes/py/bytetable_probe.py):
+
+        <counter load> ; shl di, 1 ;
+          cmp [di+ABS], imm8 ; jcc-over ; jmp-out    (word)
+        <counter load> ;
+          cmp byte [di+ABS], imm8 ; jcc-over ; jmp-out (byte)
+
+    The counter load is shared (see _byte_counter_load);
+    the shift decides the width. The over-jump lands on
+    the jmp's end (the `if-then-goto` shape); its
+    taken-meaning is the fallthrough, so `jne` spells
+    `=`, `je` `<>`, and the signed/unsigned pairs their
+    negations. Any relocated instruction stays bytes.
+    """
+    total = len(insns)
+    got = _byte_counter_load(insns, index, None)
+    if got is None:
         return None
+    (_, _, depth), widened, pos = got
+    width = "byte"
+    if pos < total and not insns[pos].reloc \
+            and insns[pos].raw == b"\xd1\xe7":
+        width = "word"
+        pos += 1
     if pos + 3 > total:
         return None
-    shl, cmp_, jcc = insns[pos:pos + 3]
-    if shl.reloc or shl.raw != b"\xd1\xe7":
+    cmp_, jcc, jump = insns[pos:pos + 3]
+    want = b"\x83\xbd" if width == "word" else b"\x80\xbd"
+    if cmp_.reloc or len(cmp_.raw) != 5 or cmp_.raw[:2] != want:
         return None
-    if cmp_.reloc or len(cmp_.raw) != 5 or cmp_.raw[:2] != b"\x83\xbd":
-        return None
-    if pos + 4 > total:
-        return None
-    jump = insns[pos + 3]
     if jump.reloc or jump.mnemonic != "jmp" \
             or len(jump.raw) not in (2, 3) \
             or jump.branch_target is None:
@@ -2410,10 +2425,10 @@ def word_table_idx_cmp(insns: List[Insn], index: int
         return None
     base = int.from_bytes(cmp_.raw[2:4], "little")
     imm = cmp_.raw[4]
-    if imm >= 0x80:
+    if width == "word" and imm >= 0x80:
         imm -= 0x100
-    length = sum(len(ins.raw) for ins in insns[index:pos + 4])
-    return (depth, widened, base, imm, jump.branch_target,
+    length = sum(len(ins.raw) for ins in insns[index:pos + 3])
+    return (depth, widened, width, base, imm, jump.branch_target,
             cond, jcc.mnemonic, length)
 
 
@@ -4447,6 +4462,107 @@ def sweep_table_uses(instructions: Sequence[Insn], scope: object = None
         pos = end
     return uses
 
+
+
+def sweep_byte_uses(instructions: Sequence[Insn], scope: object = None
+                    ) -> List[Tuple[Tuple[object, str, int], int, int,
+                                     str]]:
+    """(counter, base, endpos, elem) per unscaled index use.
+
+    Item 6 statement catalog. A frame/global counter loaded
+    into di (byte widened, word direct, disp8 and disp16)
+    consumed by a direct `[di + disp16]` access with no
+    shift anywhere (probes BYTE1 in
+    probes/py/bytetable_probe.py): byte compare/store/load
+    evidence "byte", word compare/store/load "word";
+    anything else stays out (the carve sees unanimous
+    widths only, like the record path's base-None skip).
+    Unlike the shared scaled sweep this reads disp16 word
+    loads: no LES pairs here, so the coincidence the
+    shared loader fears cannot form. Scaled (shifted)
+    uses stay out: the scaled sweep owns them.
+    """
+    uses = []
+    n = len(instructions)
+    pos = 0
+    while pos < n:
+        first = instructions[pos]
+        counter = None
+        end = pos
+        if not first.reloc and first.raw[:1] == b"\x8a" \
+                and ((len(first.raw) == 3 and first.raw[1] == 0x46)
+                     or (len(first.raw) == 4
+                         and first.raw[1] == 0x86)):
+            if pos + 3 <= n:
+                clear, to_di = instructions[pos + 1:pos + 3]
+                if not clear.reloc and not to_di.reloc \
+                        and clear.raw == b"\x30\xe4" \
+                        and to_di.raw == b"\x8b\xf8":
+                    disp = int.from_bytes(first.raw[2:], "little",
+                                          signed=True)
+                    if disp < 0 and scope != "main":
+                        counter = (scope, "local", -disp)
+                        end = pos + 3
+        elif not first.reloc and first.raw[:1] == b"\x8b" \
+                and ((len(first.raw) == 3 and first.raw[1] == 0x7E)
+                     or (len(first.raw) == 4
+                         and first.raw[1] == 0xBE)):
+            disp = int.from_bytes(first.raw[2:], "little",
+                                  signed=True)
+            if disp < 0 and scope != "main":
+                counter = (scope, "local", -disp)
+                end = pos + 1
+        elif not first.reloc and first.raw[:1] == b"\xa0" \
+                and len(first.raw) == 3:
+            counter = (scope, "global",
+                       int.from_bytes(first.raw[1:3], "little"))
+            if pos + 3 > n:
+                counter = None
+            else:
+                clear, to_di = instructions[pos + 1:pos + 3]
+                if clear.reloc or to_di.reloc \
+                        or clear.raw != b"\x30\xe4" \
+                        or to_di.raw != b"\x8b\xf8":
+                    counter = None
+                else:
+                    end = pos + 3
+        elif not first.reloc and first.raw[:1] == b"\x8b" \
+                and len(first.raw) == 4 \
+                and first.raw[1] in (0x1E, 0x3E):
+            counter = (scope, "global",
+                       int.from_bytes(first.raw[2:4], "little"))
+            end = pos + 1
+        if counter is None or end >= n:
+            pos += 1
+            continue
+        use = instructions[end]
+        elem = None
+        base = None
+        if not use.reloc:
+            raw = use.raw
+            if raw[:2] == b"\x80\xbd" and len(raw) == 5:
+                base = int.from_bytes(raw[2:4], "little")
+                elem = "byte"
+            elif raw[:2] == b"\xc6\x85" and len(raw) == 5:
+                base = int.from_bytes(raw[2:4], "little")
+                elem = "byte"
+            elif raw[:2] in (b"\x88\x85", b"\x8a\x85") \
+                    and len(raw) == 4:
+                base = int.from_bytes(raw[2:4], "little")
+                elem = "byte"
+            elif raw[:2] == b"\x83\xbd" and len(raw) == 5:
+                base = int.from_bytes(raw[2:4], "little")
+                elem = "word"
+            elif raw[:2] in (b"\x89\x85", b"\x8b\x85") \
+                    and len(raw) == 4:
+                base = int.from_bytes(raw[2:4], "little")
+                elem = "word"
+        if base is None or elem is None:
+            pos += 1
+            continue
+        uses.append((counter, base, end, elem))
+        pos = end + 1
+    return uses
 
 
 def indexed_str_assign(insns: List[Insn], index: int,

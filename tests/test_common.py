@@ -115,6 +115,20 @@ def _word_table_ctx(frame_locals=None, slots=()):
         slots=slots)
 
 
+def _byte_table_ctx(frame_locals=None):
+    """Context for a plain byte table over G37AD."""
+    from tpdecomp.unit_reconstruct import _SpanCtx
+    if frame_locals is None:
+        frame_locals = {1: ("L1", "byte"),
+                        2: ("L2", "word"),
+                        1538: ("L1538", "word")}
+    return _SpanCtx(
+        {}, {0x37AD: ("G37AD", "table")}, "", {}, (), (), (0x100,),
+        {}, {}, {}, 0x1BAE, -1, 0x100, 0x130,
+        frame_locals=frame_locals,
+        table_layouts={0x37AD: (61, 1, "byte", None)})
+
+
 def _param_copy_body():
     """TPC's value-string copy prologue (probe V1 shape)."""
     from tpdecomp.disasm import Insn
@@ -4667,6 +4681,85 @@ def test_word_table_if_commits_short_join():
     assert shapes is not None
     assert shapes.conds[0x100][:2] == (
         0x11A, "  if G3732[L2] < 0 then")
+
+
+def test_byte_table_store_covers_imm():
+    """Byte table imm stores name counter and value via the layout.
+
+    Probes BSTOREI/BSTOREZ pin the shape: a direct word
+    index or widened byte index with no shift plus the
+    indexed imm store renders `G[I] := v`. Missing
+    layouts and kind/shape mismatches decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = [Insn(0x100, bytes.fromhex("8bbefef9"), "mov",
+                 "di, word ptr [bp - 0x602]"),
+            Insn(0x104, bytes.fromhex("c685ad3701"), "mov",
+                 "byte ptr [di + 0x37ad], 1")]
+    shapes = _span_shapes(body, _byte_table_ctx())
+    assert shapes is not None
+    assert shapes.flats[0x100][1] == ["  G37AD[L1538] := 1;"]
+    shapes = _span_shapes(body, _byte_table_ctx(
+        {1538: ("L1538", "byte")}))
+    assert shapes is None or 0x100 not in shapes.flats
+
+
+def test_byte_table_goto_renders_break_jump():
+    """An indexed byte compare-then-goto names the condition.
+
+    Probes BCMPB/BCMPW pin the shape: a widened byte
+    index plus `cmp byte [di+disp], 0`, jne-over, jmp-out
+    renders `if G[I] = 0 then goto L`. Signed jumps and
+    kind/shape mismatches decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = [Insn(0x100, bytes.fromhex("8a46ff"), "mov",
+                 "al, byte ptr [bp - 1]"),
+            Insn(0x103, bytes.fromhex("30e4"), "xor", "ah, ah"),
+            Insn(0x105, bytes.fromhex("8bf8"), "mov", "di, ax"),
+            Insn(0x107, bytes.fromhex("80bdad3700"), "cmp",
+                 "byte ptr [di + 0x37ad], 0"),
+            Insn(0x10C, bytes.fromhex("7502"), "jne", "0x110",
+                 branch_target=0x110),
+            Insn(0x10E, bytes.fromhex("eb01"), "jmp", "0x111",
+                 branch_target=0x111),
+            Insn(0x110, bytes.fromhex("90"), "nop", ""),
+            Insn(0x111, bytes.fromhex("8bbefef9"), "mov",
+                 "di, word ptr [bp - 0x602]"),
+            Insn(0x115, bytes.fromhex("c685ad3701"), "mov",
+                 "byte ptr [di + 0x37ad], 1")]
+    shapes = _span_shapes(body, _byte_table_ctx())
+    assert shapes is not None
+    assert shapes.gotos[0x100][:2] == (
+        0x111, "  if G37AD[L1] = 0 then goto L0111;")
+
+
+def test_byte_table_if_commits_short_join():
+    """An indexed byte short-if names the condition.
+
+    The jcc-direct-to-join shape renders `if G[W] <> 0
+    then` with the body committing after it. Signed
+    jumps and split headers decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = [Insn(0x100, bytes.fromhex("8b7efe"), "mov",
+                 "di, word ptr [bp - 2]"),
+            Insn(0x103, bytes.fromhex("80bdad3700"), "cmp",
+                 "byte ptr [di + 0x37ad], 0"),
+            Insn(0x108, bytes.fromhex("740c"), "je", "0x116",
+                 branch_target=0x116),
+            Insn(0x10A, bytes.fromhex("8bbefef9"), "mov",
+                 "di, word ptr [bp - 0x602]"),
+            Insn(0x10E, bytes.fromhex("c685ad3701"), "mov",
+                 "byte ptr [di + 0x37ad], 1"),
+            Insn(0x116, bytes.fromhex("90"), "nop", "")]
+    shapes = _span_shapes(body, _byte_table_ctx())
+    assert shapes is not None
+    assert shapes.conds[0x100][:2] == (
+        0x116, "  if G37AD[L2] <> 0 then")
 
 
 def test_calldef_opens_chain():

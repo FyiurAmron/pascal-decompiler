@@ -19,7 +19,8 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tup
 
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
-from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_chain, arith_cond_text,
+from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _byte_counter_load, _label_decl,
+                      and_chain, arith_cond_text,
                       arith_test, assign_call, assign_file_depth, assign_local_call,
                       assign_variable_call, basm, block_transfer_call,
                       boolean_call,
@@ -82,7 +83,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_chain_arg_call, str_mixed_arg_call,
                       str_num_call, str_pair_cmp, str_callres_cmp,
                       str_charelem_cmp, str_idx_char_cmp,
-                      word_table_idx_cmp,
+                      word_table_idx_cmp, sweep_byte_uses,
                       scaled_word_field,
                       scaled_word_mul,
                       frame_array_arm,
@@ -475,9 +476,9 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                               + note(f"{{ ds:{offset:04X}h }}"))
         cursor = offset + size
     for obase, layout in sorted((table_layouts or {}).items()):
-        # A file-I/O overlay table (see
-        # sweep_overlay_tables) owns no item: its span
-        # aliases a record tail and live scalars, so it
+        # An overlay table (see sweep_overlay_tables,
+        # sweep_byte_overlays) owns no item: its span
+        # aliases a record tail or live scalars, so it
         # declares absolute over the anchor filler the
         # split left at its base instead. Only flagged
         # layouts with exactly a filler at their base
@@ -487,14 +488,16 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
         if not isinstance(layout, OverlayLayout):
             continue
         count, stride, elem = layout[0], layout[1], layout[2]
-        if stride != 2 or elem not in ("word", "integer"):
+        if (stride, elem) not in ((2, "word"), (2, "integer"),
+                                  (1, "byte")):
             continue
         if obase in names:
             continue
         kinds = {kind for kind, off, _ in items if off == obase}
         if kinds != {"filler"}:
             continue
-        elem_text = "Integer" if elem == "integer" else "Word"
+        elem_text = {"integer": "Integer", "word": "Word",
+                     "byte": "Byte"}[elem]
         name = f"G{obase:04X}"
         names[obase] = (name, "table")
         fields.append(f"  {name}: array[0..{count - 1}] of "
@@ -4507,8 +4510,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             got = None
         if got is None:
             return "next"
-        depth, widened, base, imm, target, cond, jcc, \
+        depth, widened, width, base, imm, target, cond, jcc, \
             byte_length = got
+        if width != "word":
+            return "next"
         stop = take(pos, byte_length)
         if stop is None:
             return "next"
@@ -6588,6 +6593,167 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         consumed.update(range(pos, stop))
         found.flats[first.addr] = (store.end, [statement])
+        return ("commit", stop)
+
+    def attempt_byte_table_store(pos):
+        # `B37AD[W] := 1` (probes BSTOREI/BSTOREZ in
+        # probes/py/bytetable_probe.py): word counter
+        # direct or byte counter widened, no shift, `mov
+        # byte [di+disp], imm` - a byte-table element
+        # imm store through the carved layout. Dormant
+        # without a stride-1 byte layout naming a table
+        # at the base.
+        first = instructions[pos]
+        try:
+            got = _byte_counter_load(instructions, pos,
+                                     "unit")
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        counter, widened, endpos = got
+        depth = counter[2]
+        entry = (ctx.frame_locals or {}).get(depth)
+        if entry is None \
+                or entry[1] not in ("byte", "word", "integer"):
+            return "next"
+        if (entry[1] == "byte") != widened:
+            return "next"
+        if endpos >= len(instructions):
+            return "next"
+        store = instructions[endpos]
+        if store.reloc or store.mnemonic != "mov" \
+                or len(store.raw) != 5 \
+                or store.raw[:2] != b"\xc6\x85":
+            return "next"
+        base = int.from_bytes(store.raw[2:4], "little")
+        layout = ctx.table_layouts.get(base)
+        var = ctx.variables.get(base)
+        if layout is None or layout[1] != 1 \
+                or layout[2] != "byte" \
+                or var is None or var[1] != "table":
+            return "next"
+        name = var[0] if base in ctx.local_tables \
+            else f"{ctx.prefix}{var[0]}"
+        statement = f"  {name}[{entry[0]}] := {store.raw[4]};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        byte_length = sum(len(i.raw)
+                          for i in instructions[pos:endpos + 1])
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (store.end, [statement])
+        return ("commit", stop)
+
+    def attempt_byte_table_goto(pos):
+        # `if B37AD[I] = 0 then goto L` over an unscaled
+        # frame counter (probes BCMPB/BCMPW in
+        # probes/py/bytetable_probe.py): the index is a
+        # direct word or a widened byte, the element
+        # compares against an immediate byte, and the
+        # jcc-over-jmp pair spells the if-then-goto. The
+        # jump must be unsigned or equality (a Byte
+        # element never takes a signed jump). Weak:
+        # failures fall through.
+        first = instructions[pos]
+        try:
+            got = word_table_idx_cmp(instructions, pos)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        depth, widened, width, base, imm, target, cond, jcc, \
+            byte_length = got
+        if width != "byte":
+            return "next"
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        entry = (ctx.frame_locals or {}).get(depth)
+        if entry is None \
+                or entry[1] not in ("byte", "word", "integer"):
+            return "next"
+        if (entry[1] == "byte") != widened:
+            return "next"
+        layout = ctx.table_layouts.get(base)
+        var = ctx.variables.get(base)
+        if layout is None or layout[1] != 1 \
+                or layout[2] != "byte" \
+                or var is None or var[1] != "table":
+            return "next"
+        if jcc in ("jl", "jge", "jle", "jg"):
+            return "next"
+        if target != ctx.body_end and target not in by_addr:
+            return "next"
+        if any(instructions[m].addr in jumpers
+               for m in range(pos + 1, stop)):
+            return "next"
+        name = var[0] if base in ctx.local_tables \
+            else f"{ctx.prefix}{var[0]}"
+        statement = (f"  if {name}[{entry[0]}] {cond} {imm} "
+                     f"then goto L{target:04X};")
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.gotos[first.addr] = (
+            target, statement, instructions[stop - 1].end)
+        return ("commit", stop)
+
+    def attempt_byte_table_if(pos):
+        # `if B37AD[W] = 0 then` (probes BCMPB/BCMPW in
+        # probes/py/bytetable_probe.py): word counter
+        # direct or byte counter widened, no shift, `cmp
+        # byte [di+disp], imm`, jcc-direct-to-join - a
+        # byte-table element short-if through the carved
+        # layout. The jump must be unsigned or equality.
+        # Weak: failures fall through.
+        first = instructions[pos]
+        try:
+            got = _byte_counter_load(instructions, pos,
+                                     "unit")
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        counter, widened, loadpos = got
+        depth = counter[2]
+        entry = (ctx.frame_locals or {}).get(depth)
+        if entry is None \
+                or entry[1] not in ("byte", "word", "integer"):
+            return "next"
+        if (entry[1] == "byte") != widened:
+            return "next"
+        if loadpos + 1 >= len(instructions):
+            return "next"
+        cmp_ = instructions[loadpos]
+        if cmp_.reloc or len(cmp_.raw) != 5 \
+                or cmp_.raw[:2] != b"\x80\xbd":
+            return "next"
+        base = int.from_bytes(cmp_.raw[2:4], "little")
+        jcc = instructions[loadpos + 1]
+        cond = {"jne": "=", "je": "<>", "jb": ">=", "jae": "<",
+                "jbe": ">", "ja": "<="}.get(jcc.mnemonic)
+        if cond is None or len(jcc.raw) != 2 or jcc.reloc \
+                or jcc.branch_target is None:
+            return "next"
+        layout = ctx.table_layouts.get(base)
+        var = ctx.variables.get(base)
+        if layout is None or layout[1] != 1 \
+                or layout[2] != "byte" \
+                or var is None or var[1] != "table":
+            return "next"
+        name = var[0] if base in ctx.local_tables \
+            else f"{ctx.prefix}{var[0]}"
+        cond_text = f"{name}[{entry[0]}] {cond} {cmp_.raw[4]}"
+        length = sum(len(i.raw)
+                     for i in instructions[pos:loadpos + 2])
+        got = ("table", 0, 0, True, 1, jcc.mnemonic,
+               jcc.branch_target, length)
+        stop = commit_cond(got, pos, cond_text=cond_text)
+        if stop is None:
+            return "next"
         return ("commit", stop)
 
     def attempt_str_num(pos):
@@ -13865,6 +14031,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("word_table_store", attempt_word_table_store),
         ("word_table_read", attempt_word_table_read),
         ("word_table_sub", attempt_word_table_sub),
+        ("byte_table_store", attempt_byte_table_store),
+        ("byte_table_goto", attempt_byte_table_goto),
+        ("byte_table_if", attempt_byte_table_if),
         ("record_str_assign", attempt_record_str_assign),
         ("str_num", attempt_str_num),
         ("expr_call", attempt_expr_call),
@@ -16815,6 +16984,88 @@ def sweep_overlay_tables(
                                        None)
     splits.sort()
     return overlays, truncations, splits
+
+
+def sweep_byte_overlays(
+        data: bytes, paragraphs: Sequence[int],
+        main_insns: Sequence["Insn"],
+        tables: Dict[int, Tuple[int, int, str, Optional[int]]],
+        records: Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]],
+        pre_entry: bytes = b"",
+        pre_relocs: FrozenSet[int] = frozenset()
+        ) -> Tuple[Dict[int, Tuple[int, int, str, Optional[int]]],
+                   List[Tuple[int, int]]]:
+    """(overlay layouts, anchor splits) for scalar-hosted byte tables.
+
+    Item 6 statement catalog. A factor-1 indexed byte table
+    (see sweep_byte_uses, probes BYTE1 in
+    probes/py/bytetable_probe.py) whose bytes alias live
+    scalars carves an overlay layout instead of a flat
+    table: the anchor split subdivides the covering filler
+    at the base (a 1-byte head anchors the absolute
+    declaration) while the overlapped scalars keep their
+    declarations (absolute allocates no bytes, so every
+    later offset stays put).
+
+    Soundness gates mirror the record-host path: unit-body
+    evidence only (main-body and pre-entry shells never
+    evidence an overlay), unanimous byte element evidence
+    (any word use at the base declines it), a bound
+    counter, and no overlap with a unanimous table or a
+    record. Referenced scalars never veto (the union is
+    the point). Returns the overlay layouts (kept separate
+    from the unanimous tables like the record overlays)
+    and the anchor (offset, 1) splits for the var model.
+    """
+    from .reconstruct import analyse
+
+    mz = parse_mz(data)
+    art, _, system_seg, _, _ = analyse(data)
+    if art.version != "7.0" or system_seg is None:
+        return {}, []
+    scoped, counts = _table_scopes_counts(
+        data, paragraphs, main_insns, pre_entry, pre_relocs)
+    raw: Dict[int, Dict[str, object]] = {}
+    for scope, body in scoped:
+        if isinstance(scope, tuple) and scope and scope[0] == "pre":
+            continue
+        if scope == "main":
+            continue
+        seq = list(body)
+        for counter, base, end, elem in sweep_byte_uses(seq, scope):
+            bound = _loop_bound_after(seq, end, counter, scope)
+            if bound is None and counter in counts:
+                bound = counts[counter]
+            if bound is None:
+                continue
+            cell = raw.setdefault(base, {"elems": set(), "bounds": []})
+            cell["elems"].add(elem)  # type: ignore[union-attrs]
+            cell["bounds"].append(bound)  # type: ignore[union-attrs]
+    overlays: Dict[int, Tuple[int, int, str, Optional[int]]] = {}
+    splits: List[Tuple[int, int]] = []
+    for base in sorted(raw):
+        cell = raw[base]
+        if cell["elems"] != {"byte"} or not cell["bounds"]:
+            continue
+        count = max(cell["bounds"]) + 1  # type: ignore[operator]
+        extent = count
+        if any(other < base + extent and base < other_end
+               for other, other_end in [
+                   (o, o + c * s)
+                   for o, (c, s, _, _) in tables.items()]):
+            continue
+        clash = False
+        for rec_base, layout in records.items():
+            other_end = rec_base + layout[0] * layout[1]
+            if rec_base < base + extent and base < other_end:
+                clash = True
+                break
+        if clash:
+            continue
+        overlays[base] = OverlayLayout(count, 1, "byte", None)
+        splits.append((base, 1))
+    splits.sort()
+    return overlays, splits
 
 
 class RecordLayout(tuple):

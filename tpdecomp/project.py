@@ -37,7 +37,7 @@ from .unit_reconstruct import (UnitSource, code_val_evidence,
                                sweep_buf_offsets, sweep_data_tables,
                                sweep_file_offsets,
                                sweep_pointer_fields, sweep_record_tables,
-                               sweep_overlay_tables,
+                               sweep_overlay_tables, sweep_byte_overlays,
                                sweep_string_capacities,
                                sweep_untyped_offsets, unit_data_refs,
                                unit_var_evidence)
@@ -1837,6 +1837,64 @@ def _select_kind_votes(votes: Sequence[Tuple],
     return firing, slot_firing
 
 
+def _subdivide_filler(items: List[Tuple[str, int, int]],
+                      off: int, size: int) -> bool:
+    """Subdivide the filler covering (off, size), else False.
+
+    Shared by the record-host and scalar-host overlay
+    appliers: only a fully covering filler subdivides (an
+    exact filler counts as applied); anything else keeps
+    the items whole so the overlay drops instead of
+    spelling a shifted layout.
+    """
+    for n, (kind, o, s) in enumerate(items):
+        if kind != "filler" or o > off or off + size > o + s:
+            continue
+        if (o, s) == (off, size):
+            return True
+        repl = []
+        if o < off:
+            repl.append(("filler", o, off - o))
+        repl.append(("filler", off, size))
+        if off + size < o + s:
+            repl.append(("filler", off + size, o + s - off - size))
+        items[n:n + 1] = repl
+        return True
+    return False
+
+
+def _apply_scalar_splits(
+        refined_items: List[Tuple[str, int, int]],
+        splits: List[Tuple[int, int]],
+        overlays: Dict[int, Tuple[int, int, str, Optional[int]]]
+        ) -> Tuple[List[Tuple[str, int, int]],
+                   Dict[int, Tuple[int, int, str, Optional[int]]]]:
+    """Split items and kept scalar-host overlays, else dropped.
+
+    Mirrors _apply_overlay_truncations without hosts: each
+    anchor split subdivides the filler at its overlay base
+    (the per-owner carve turns it into the absolute
+    declaration's anchor); a split the items refuse drops
+    its overlay, so rows decline instead of spelling a
+    carve that lost its item. Deterministic in (items,
+    splits): every decoded unit carves the same cells.
+    """
+    trial = list(refined_items)
+    applied: Set[int] = set()
+    for off, size in sorted(splits):
+        if _subdivide_filler(trial, off, size):
+            applied.add(off)
+    kept = {base: layout for base, layout in overlays.items()
+            if base in applied}
+    if not kept:
+        return refined_items, {}
+    new_items = list(refined_items)
+    for off, size in sorted(splits):
+        if off in kept:
+            _subdivide_filler(new_items, off, size)
+    return new_items, kept
+
+
 def _apply_overlay_truncations(
         record_layouts: Dict[int, Tuple[int, int, tuple]],
         refined_items: List[Tuple[str, int, int]],
@@ -1876,30 +1934,13 @@ def _apply_overlay_truncations(
             if host <= off < host + layout[0] * layout[1]:
                 host_of.setdefault((off, size), host)
 
-    def subdivide(items: List[Tuple[str, int, int]],
-                  off: int, size: int) -> bool:
-        for n, (kind, o, s) in enumerate(items):
-            if kind != "filler" or o > off or off + size > o + s:
-                continue
-            if (o, s) == (off, size):
-                return True
-            repl = []
-            if o < off:
-                repl.append(("filler", o, off - o))
-            repl.append(("filler", off, size))
-            if off + size < o + s:
-                repl.append(("filler", off + size, o + s - off - size))
-            items[n:n + 1] = repl
-            return True
-        return False
-
     trial = list(refined_items)
     applied: Dict[int, List[Tuple[int, int]]] = {}
     for off, size in sorted(splits):
         host = host_of.get((off, size))
         if host is None:
             continue
-        if subdivide(trial, off, size):
+        if _subdivide_filler(trial, off, size):
             applied.setdefault(host, []).append((off, size))
     ok_hosts: Set[int] = set()
     for host, new_count in truncations.items():
@@ -1927,7 +1968,7 @@ def _apply_overlay_truncations(
     new_items = list(refined_items)
     for off, size in sorted(splits):
         if host_of.get((off, size)) in ok_hosts:
-            subdivide(new_items, off, size)
+            _subdivide_filler(new_items, off, size)
     return new_records, new_items, kept_overlays
 
 
@@ -2848,6 +2889,20 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         record_layouts, refined_items,
                         overlay_truncs, overlay_splits,
                         overlay_layouts)
+                # Scalar-hosted byte tables (see
+                # sweep_byte_overlays) union over live
+                # scalars: only their anchor splits apply,
+                # refused anchors drop their overlay.
+                byte_overlays, byte_splits = sweep_byte_overlays(
+                    data,
+                    [para for para in ordered if para not in cycled],
+                    list(main_split.body), table_layouts,
+                    record_layouts, main_split.pre_entry,
+                    main_relocs)
+                refined_items, byte_overlays = _apply_scalar_splits(
+                    refined_items, byte_splits, byte_overlays)
+                overlay_layouts = {**overlay_layouts,
+                                   **byte_overlays}
                 _snap_host = (host_name, host_para)
             if _votes_now or _slot_votes_now:
                 # Retry attempt: firing var-parameter kind votes

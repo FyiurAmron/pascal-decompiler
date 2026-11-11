@@ -5,10 +5,6 @@ No explanations, finished items or narration shall be placed here.
 
 ### 1. OTCHLAN disasm
 
-- Build scalar-host overlay-union carving (mirror the record-host path in
-  sweep_overlay_tables): 13ED's 37ADh byte table overlaps referenced
-  ShortInt flags B37AE/B37AF/B37B0, so no flat carve can take it (probe
-  BYTE1 banks the lowering; vision_bytetable.md states the blocker).
 - Grind until byte-perfect 100% Pascal, or <100% with strongly-proven
   non-Pascal injected asm.
 

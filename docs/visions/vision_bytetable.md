@@ -1,14 +1,16 @@
 # Vision: 37ADh byte-table carve
 
-Status: PARKED (2026-11-13, blocker below).
-Eight raw indexed sites read and write single
-bytes at `[di+37ADh]` with no shift (factor
-1): byte compares and imm stores through
-widened byte and direct word counters. No
-variable or layout names the base; every site
-stays BASM. Probe BYTE1 (5 cases green under
-7.01 and 7.0) banks the lowering for the
-future rows.
+Status: LANDED (2026-11-13). Scalar-host
+overlay-union: factor-1 byte-use sweep with
+bound counters, anchor split ([37ADh,1] out
+of F3746), `G37AD: array[0..60] of Byte
+absolute F37AD` while B37AE/B37AF/B37B0 keep
+their decls, byte store/goto/if rows through
+the merged layouts. Seven of eight sites
+convert (one and-fuses with the word if);
+the exit-jump to unconverted bytes parks.
+Probe BYTE1 (5 cases green under 7.01 and
+7.0) pins the lowering.
 
 ## The claim (structure, not text)
 
@@ -52,16 +54,10 @@ future rows.
   writes, and short-ifs.
 - Emittable: whatever the carve proves
   unanimous plus the BYTE1 spellings.
-- Gap: unnameable until carved. The carve is
-  blocked on overlay-union machinery: bytes
-  37AEh-37B0h are referenced ShortInt flags
-  (main-program B37AE/B37AF/B37B0) AND table
-  elements 1-3 (13ED indexed uses) - the same
-  cross-unit aliasing the G3732/B373A record
-  overlay solves, but no scalar-host union
-  exists (sweep_overlay_tables is record-host
-  only). Direct-jump exits keep their park
-  rules from the word vision (unlabelable test
-  targets stay BASM).
+- Gap: the `cmp; jne-over; jmp 0x3a08` guard
+  stays BASM (its target never becomes a
+  statement start, so the fixup gate drops the
+  goto). Direct-jump exits keep their park
+  rules from the word vision.
 - Not claimed: bounds, count, or which sites
   convert before the sweep runs.
