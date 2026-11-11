@@ -8,9 +8,9 @@ No explanations, finished items or narration shall be placed here.
 - Add a caller-side far-call row for the 62 bare far main-to-unit calls
   (the near-call row never touches them; PREFIX_14's pair stays BASM,
   pinned in test_otchlan.py).
-- Add rows for the 13ED plain-table residuals over G3732 (1..30 zero-fill
-  loop, word-indexed store, arith read-modify-write): shapes resolve through
-  the overlay layout, rows unbuilt, none with helper calls.
+- Carve the 37ADh byte table (8+ raw indexed sites in 13ED never name it)
+  and extend the word-table rows to byte elements (factor-1 index, no
+  shift).
 - Grind until byte-perfect 100% Pascal, or <100% with strongly-proven
   non-Pascal injected asm.
 

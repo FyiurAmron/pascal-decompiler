@@ -82,6 +82,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _label_decl, and_cha
                       str_chain_arg_call, str_mixed_arg_call,
                       str_num_call, str_pair_cmp, str_callres_cmp,
                       str_charelem_cmp, str_idx_char_cmp,
+                      word_table_idx_cmp,
                       scaled_word_field,
                       scaled_word_mul,
                       frame_array_arm,
@@ -4489,6 +4490,127 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             target, statement, instructions[stop - 1].end)
         return ("commit", stop)
 
+    def attempt_word_table_goto(pos):
+        # `if G3732[W] = 0 then goto L` over a scaled frame
+        # counter (probes IFBREAK1/GOTO1 in
+        # probes/py/table3732_probe.py): the index is a
+        # direct word or a widened byte, the element
+        # compares against a sign-extended immediate, and
+        # the jcc-over-jmp pair spells the if-then-goto (a
+        # Break-out of the enclosing loop reads as its goto
+        # - same bytes). The jump's signedness must match
+        # the element kind. Weak: failures fall through.
+        first = instructions[pos]
+        try:
+            got = word_table_idx_cmp(instructions, pos)
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        depth, widened, base, imm, target, cond, jcc, \
+            byte_length = got
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        entry = (ctx.frame_locals or {}).get(depth)
+        if entry is None \
+                or entry[1] not in ("byte", "word", "integer"):
+            return "next"
+        if (entry[1] == "byte") != widened:
+            return "next"
+        layout = ctx.table_layouts.get(base)
+        var = ctx.variables.get(base)
+        if layout is None or layout[1] != 2 \
+                or layout[2] not in ("word", "integer") \
+                or var is None or var[1] != "table":
+            return "next"
+        if layout[2] == "integer":
+            if jcc in ("jb", "jae", "jbe", "ja"):
+                return "next"
+        elif jcc in ("jl", "jge", "jle", "jg"):
+            return "next"
+        if target != ctx.body_end and target not in by_addr:
+            return "next"
+        if any(instructions[m].addr in jumpers
+               for m in range(pos + 1, stop)):
+            return "next"
+        name = var[0] if base in ctx.local_tables \
+            else f"{ctx.prefix}{var[0]}"
+        statement = (f"  if {name}[{entry[0]}] {cond} {imm} "
+                     f"then goto L{target:04X};")
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.gotos[first.addr] = (
+            target, statement, instructions[stop - 1].end)
+        return ("commit", stop)
+
+    def attempt_word_table_if(pos):
+        # `if G3732[W] < 0 then` (probe WHILE1's exit shape
+        # in probes/py/table3732_probe.py): word counter
+        # direct or byte counter widened, `shl di, 1`,
+        # `cmp [di+disp], imm`, jcc-direct-to-join - a
+        # word/integer table element short-if through the
+        # carved layout. The jump's signedness must match
+        # the element kind. Weak: failures fall through.
+        first = instructions[pos]
+        try:
+            scaled = _deep_scaled_index(instructions, pos,
+                                        "unit")
+        except Exception:
+            scaled = None
+        if scaled is None:
+            return "next"
+        counter, factor, loadpos = scaled
+        if factor != 2 or counter[1] != "local":
+            return "next"
+        depth = counter[2]
+        entry = (ctx.frame_locals or {}).get(depth)
+        if entry is None \
+                or entry[1] not in ("byte", "word", "integer"):
+            return "next"
+        if (entry[1] == "byte") != (loadpos - pos - 1 == 3):
+            return "next"
+        if loadpos + 1 >= len(instructions):
+            return "next"
+        cmp_ = instructions[loadpos]
+        if cmp_.reloc or len(cmp_.raw) != 5 \
+                or cmp_.raw[:2] != b"\x83\xbd":
+            return "next"
+        base = int.from_bytes(cmp_.raw[2:4], "little")
+        jcc = instructions[loadpos + 1]
+        cond = {"jne": "=", "je": "<>", "jl": ">=", "jge": "<",
+                "jle": ">", "jg": "<=", "jb": ">=", "jae": "<",
+                "jbe": ">", "ja": "<="}.get(jcc.mnemonic)
+        if cond is None or len(jcc.raw) != 2 or jcc.reloc \
+                or jcc.branch_target is None:
+            return "next"
+        layout = ctx.table_layouts.get(base)
+        var = ctx.variables.get(base)
+        if layout is None or layout[1] != 2 \
+                or layout[2] not in ("word", "integer") \
+                or var is None or var[1] != "table":
+            return "next"
+        if layout[2] == "integer":
+            if jcc.mnemonic in ("jb", "jae", "jbe", "ja"):
+                return "next"
+        elif jcc.mnemonic in ("jl", "jge", "jle", "jg"):
+            return "next"
+        name = var[0] if base in ctx.local_tables \
+            else f"{ctx.prefix}{var[0]}"
+        imm = cmp_.raw[4]
+        if imm >= 0x80:
+            imm -= 0x100
+        cond_text = f"{name}[{entry[0]}] {cond} {imm}"
+        length = sum(len(i.raw)
+                     for i in instructions[pos:loadpos + 2])
+        got = ("table", 0, 0, True, 2, jcc.mnemonic,
+               jcc.branch_target, length)
+        stop = commit_cond(got, pos, cond_text=cond_text)
+        if stop is None:
+            return "next"
+        return ("commit", stop)
+
     def attempt_ptr_empty(pos):
         # `Tab[I]^.S = ''` on a pointer table field: the
         # compiler tests the length byte (see
@@ -6222,6 +6344,251 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                                            [statement])
                 return ("commit", stop)
         return "next"
+
+    def attempt_word_table_store(pos):
+        # `G3732[W] := V` (probes STORE1/ZERO1 in
+        # probes/py/table3732_probe.py): value in ax (a frame
+        # word load ahead of the index, or xor-zeroed behind
+        # it), word counter direct or byte counter widened,
+        # `shl di, 1`, `mov [di+disp], ax` - a word/integer
+        # table element store through the carved layout. A
+        # leading counter inc stays out (loop head-jumps
+        # land past it, so consuming it would strand a jump
+        # mid-statement). Dormant without a stride-2
+        # word/integer layout naming a table at the base.
+        first = instructions[pos]
+        value = None
+        chain = pos
+        load = instructions[pos]
+        if not load.reloc and load.mnemonic == "mov" \
+                and load.raw[0] == 0x8B \
+                and ((len(load.raw) == 3 and load.raw[1] == 0x46)
+                     or (len(load.raw) == 4
+                         and load.raw[1] == 0x86)):
+            disp = int.from_bytes(load.raw[2:], "little",
+                                  signed=True)
+            if disp < 0:
+                entry = (ctx.frame_locals or {}).get(-disp)
+                if entry is not None \
+                        and entry[1] in ("word", "integer"):
+                    value = entry[0]
+                    chain = pos + 1
+        try:
+            scaled = _deep_scaled_index(instructions, chain,
+                                        "unit")
+        except Exception:
+            scaled = None
+        if scaled is None:
+            return "next"
+        counter, factor, loadpos = scaled
+        if factor != 2 or counter[1] != "local":
+            return "next"
+        depth = counter[2]
+        entry = (ctx.frame_locals or {}).get(depth)
+        if entry is None \
+                or entry[1] not in ("byte", "word", "integer"):
+            return "next"
+        widened = loadpos - chain - 1 == 3
+        if (entry[1] == "byte") != widened:
+            return "next"
+        if value is None:
+            if loadpos >= len(instructions) \
+                    or instructions[loadpos].raw != b"\x31\xc0" \
+                    or instructions[loadpos].reloc:
+                return "next"
+            value = "0"
+            loadpos += 1
+        if loadpos >= len(instructions):
+            return "next"
+        store = instructions[loadpos]
+        if store.reloc or store.mnemonic != "mov" \
+                or len(store.raw) != 4 or store.raw[:2] != b"\x89\x85":
+            return "next"
+        base = int.from_bytes(store.raw[2:4], "little")
+        layout = ctx.table_layouts.get(base)
+        var = ctx.variables.get(base)
+        if layout is None or layout[1] != 2 \
+                or layout[2] not in ("word", "integer") \
+                or var is None or var[1] != "table":
+            return "next"
+        name = var[0] if base in ctx.local_tables \
+            else f"{ctx.prefix}{var[0]}"
+        statement = f"  {name}[{entry[0]}] := {value};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        byte_length = sum(len(i.raw)
+                          for i in instructions[pos:loadpos + 1])
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (store.end, [statement])
+        return ("commit", stop)
+
+    def attempt_word_table_read(pos):
+        # `L4 := G3732[W]` (probe RMW1 in
+        # probes/py/table3732_probe.py): word counter direct
+        # or byte counter widened, `shl di, 1`, `mov ax,
+        # [di+disp]`, `mov [bp-N], ax` - a word/integer
+        # table element read into a frame word through the
+        # carved layout. Dormant without a stride-2
+        # word/integer layout naming a table at the base.
+        first = instructions[pos]
+        try:
+            scaled = _deep_scaled_index(instructions, pos,
+                                        "unit")
+        except Exception:
+            scaled = None
+        if scaled is None:
+            return "next"
+        counter, factor, loadpos = scaled
+        if factor != 2 or counter[1] != "local":
+            return "next"
+        depth = counter[2]
+        entry = (ctx.frame_locals or {}).get(depth)
+        if entry is None \
+                or entry[1] not in ("byte", "word", "integer"):
+            return "next"
+        widened = loadpos - pos - 1 == 3
+        if (entry[1] == "byte") != widened:
+            return "next"
+        if loadpos + 1 >= len(instructions):
+            return "next"
+        read = instructions[loadpos]
+        if read.reloc or read.mnemonic != "mov" \
+                or len(read.raw) != 4 or read.raw[:2] != b"\x8b\x85":
+            return "next"
+        base = int.from_bytes(read.raw[2:4], "little")
+        dest = instructions[loadpos + 1]
+        if dest.reloc or dest.mnemonic != "mov" \
+                or dest.raw[0] != 0x89 \
+                or not ((len(dest.raw) == 3 and dest.raw[1] == 0x46)
+                        or (len(dest.raw) == 4
+                            and dest.raw[1] == 0x86)):
+            return "next"
+        disp = int.from_bytes(dest.raw[2:], "little",
+                              signed=True)
+        if disp >= 0:
+            return "next"
+        target = (ctx.frame_locals or {}).get(-disp)
+        if target is None or target[1] not in ("word", "integer"):
+            return "next"
+        layout = ctx.table_layouts.get(base)
+        var = ctx.variables.get(base)
+        if layout is None or layout[1] != 2 \
+                or layout[2] not in ("word", "integer") \
+                or var is None or var[1] != "table":
+            return "next"
+        name = var[0] if base in ctx.local_tables \
+            else f"{ctx.prefix}{var[0]}"
+        statement = f"  {target[0]} := {name}[{entry[0]}];"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        byte_length = sum(len(i.raw)
+                          for i in instructions[pos:loadpos + 2])
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (dest.end, [statement])
+        return ("commit", stop)
+
+    def attempt_word_table_sub(pos):
+        # `G3732[W] := G3732[W] - A0` (probe RMW1 in
+        # probes/py/table3732_probe.py): a byte parameter
+        # widened into dx, the indexed element read into
+        # ax, `sub ax, dx`, the index recomputed, the
+        # indexed store - a word/integer table element
+        # read-modify-write through the carved layout.
+        # Dormant without a stride-2 word/integer layout
+        # naming a table at the base.
+        first = instructions[pos]
+        if pos + 2 >= len(instructions):
+            return "next"
+        load, clear, park = instructions[pos:pos + 3]
+        if load.reloc or load.mnemonic != "mov" \
+                or load.raw[0] != 0x8A \
+                or not ((len(load.raw) == 3 and load.raw[1] == 0x46)
+                        or (len(load.raw) == 4
+                            and load.raw[1] == 0x86)) \
+                or clear.raw != b"\x30\xe4" or clear.reloc \
+                or park.raw != b"\x8b\xd0" or park.reloc:
+            return "next"
+        disp = int.from_bytes(load.raw[2:], "little",
+                              signed=True)
+        if disp <= 0:
+            return "next"
+        got_param = _value_param(ctx, disp)
+        if got_param is None or got_param[1].size != 2 \
+                or got_param[1].typename != "Byte":
+            return "next"
+        arg = got_param[0]
+        try:
+            scaled = _deep_scaled_index(instructions, pos + 3,
+                                        "unit")
+        except Exception:
+            scaled = None
+        if scaled is None:
+            return "next"
+        counter, factor, loadpos = scaled
+        if factor != 2 or counter[1] != "local":
+            return "next"
+        depth = counter[2]
+        entry = (ctx.frame_locals or {}).get(depth)
+        if entry is None \
+                or entry[1] not in ("byte", "word", "integer"):
+            return "next"
+        if (entry[1] == "byte") != (loadpos - pos - 4 == 3):
+            return "next"
+        if loadpos + 1 >= len(instructions):
+            return "next"
+        read = instructions[loadpos]
+        if read.reloc or read.mnemonic != "mov" \
+                or len(read.raw) != 4 or read.raw[:2] != b"\x8b\x85":
+            return "next"
+        base = int.from_bytes(read.raw[2:4], "little")
+        sub = instructions[loadpos + 1]
+        if sub.reloc or sub.raw != b"\x2b\xc2":
+            return "next"
+        try:
+            rescaled = _deep_scaled_index(instructions,
+                                          loadpos + 2, "unit")
+        except Exception:
+            rescaled = None
+        if rescaled is None:
+            return "next"
+        counter2, factor2, loadpos2 = rescaled
+        if factor2 != 2 or counter2 != counter:
+            return "next"
+        if loadpos2 >= len(instructions):
+            return "next"
+        store = instructions[loadpos2]
+        if store.reloc or store.mnemonic != "mov" \
+                or len(store.raw) != 4 \
+                or store.raw[:2] != b"\x89\x85":
+            return "next"
+        if int.from_bytes(store.raw[2:4], "little") != base:
+            return "next"
+        layout = ctx.table_layouts.get(base)
+        var = ctx.variables.get(base)
+        if layout is None or layout[1] != 2 \
+                or layout[2] not in ("word", "integer") \
+                or var is None or var[1] != "table":
+            return "next"
+        name = var[0] if base in ctx.local_tables \
+            else f"{ctx.prefix}{var[0]}"
+        statement = (f"  {name}[{entry[0]}] := "
+                     f"{name}[{entry[0]}] - {arg};")
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        byte_length = sum(len(i.raw)
+                          for i in instructions[pos:loadpos2 + 1])
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (store.end, [statement])
+        return ("commit", stop)
 
     def attempt_str_num(pos):
         first = instructions[pos]
@@ -13468,6 +13835,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_callres", attempt_str_callres),
         ("str_charelem", attempt_str_charelem),
         ("str_idx_cmp", attempt_str_idx_cmp),
+        ("word_table_goto", attempt_word_table_goto),
+        ("word_table_if", attempt_word_table_if),
         ("ptr_empty", attempt_ptr_empty),
         ("bool_call_if", attempt_bool_call_if),
         ("bool_call_or", attempt_bool_call_or),
@@ -13493,6 +13862,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_far_assign", attempt_str_far_assign),
         ("lea_assign", attempt_lea_assign),
         ("indexed_assign", attempt_indexed_assign),
+        ("word_table_store", attempt_word_table_store),
+        ("word_table_read", attempt_word_table_read),
+        ("word_table_sub", attempt_word_table_sub),
         ("record_str_assign", attempt_record_str_assign),
         ("str_num", attempt_str_num),
         ("expr_call", attempt_expr_call),

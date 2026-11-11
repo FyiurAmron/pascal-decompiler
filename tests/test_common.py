@@ -100,6 +100,21 @@ def _indexed_ptr_body(store):
             store]
 
 
+def _word_table_ctx(frame_locals=None, slots=()):
+    """Context for a plain word table over G3732."""
+    from tpdecomp.unit_reconstruct import _SpanCtx
+    if frame_locals is None:
+        frame_locals = {257: ("L257", "byte"),
+                        1538: ("L1538", "word"),
+                        1540: ("L1540", "word")}
+    return _SpanCtx(
+        {}, {0x3732: ("G3732", "table")}, "", {}, (), (), (0x100,),
+        {}, {}, {}, 0x1BAE, -1, 0x100, 0x130,
+        frame_locals=frame_locals,
+        table_layouts={0x3732: (31, 2, "integer", None)},
+        slots=slots)
+
+
 def _param_copy_body():
     """TPC's value-string copy prologue (probe V1 shape)."""
     from tpdecomp.disasm import Insn
@@ -4478,6 +4493,180 @@ def test_param_temp_arg_names_parameter():
                            param_temps={256: "A0"}) == "L256"
     assert _param_arg_text(arm, 0, value, {}, {}, "", [],
                            {}, ()) is None
+
+
+def test_word_table_store_covers_value_and_zero():
+    """Word table stores name counter and value through the layout.
+
+    Probes STORE1/ZERO1 pin the shape: a frame word load
+    ahead of a direct word index plus the indexed store
+    renders `G[W] := V`, while a widened byte index plus
+    xor-zero renders `G[B] := 0` (a leading counter inc
+    stays out: loop head-jumps land past it). Missing
+    layouts, non-table bases, and kind/shape mismatches
+    decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _span_shapes
+    value = [Insn(0x100, bytes.fromhex("8b86fcf9"), "mov",
+                  "ax, word ptr [bp - 0x604]"),
+             Insn(0x104, bytes.fromhex("8bbefef9"), "mov",
+                  "di, word ptr [bp - 0x602]"),
+             Insn(0x108, bytes.fromhex("d1e7"), "shl", "di, 1"),
+             Insn(0x10A, bytes.fromhex("89853237"), "mov",
+                  "word ptr [di + 0x3732], ax")]
+    shapes = _span_shapes(value, _word_table_ctx())
+    assert shapes is not None
+    assert shapes.flats[0x100][1] == ["  G3732[L1538] := L1540;"]
+    zero = [Insn(0x100, bytes.fromhex("8a86fffe"), "mov",
+                 "al, byte ptr [bp - 0x101]"),
+            Insn(0x104, bytes.fromhex("30e4"), "xor", "ah, ah"),
+            Insn(0x106, bytes.fromhex("8bf8"), "mov", "di, ax"),
+            Insn(0x108, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x10A, bytes.fromhex("31c0"), "xor", "ax, ax"),
+            Insn(0x10C, bytes.fromhex("89853237"), "mov",
+                 "word ptr [di + 0x3732], ax")]
+    shapes = _span_shapes(zero, _word_table_ctx())
+    assert shapes is not None
+    assert shapes.flats[0x100][1] == ["  G3732[L257] := 0;"]
+    shapes = _span_shapes(value, _word_table_ctx(
+        {1538: ("L1538", "byte"), 1540: ("L1540", "word")}))
+    assert shapes is None or 0x100 not in shapes.flats
+
+
+def test_word_table_read_names_counter_and_dest():
+    """Word table reads name counter and dest through the layout.
+
+    Probe RMW1 pins the shape: a direct word index plus
+    the indexed load into a frame word renders `L4 :=
+    G[W]`. Missing layouts, non-table bases, and
+    kind/shape mismatches decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = [Insn(0x100, bytes.fromhex("8b7efe"), "mov",
+                 "di, word ptr [bp - 2]"),
+            Insn(0x103, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x105, bytes.fromhex("8b853237"), "mov",
+                 "ax, word ptr [di + 0x3732]"),
+            Insn(0x109, bytes.fromhex("8946fc"), "mov",
+                 "word ptr [bp - 4], ax")]
+    ctx = _word_table_ctx({2: ("L2", "word"), 4: ("L4", "word")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x100][1] == ["  L4 := G3732[L2];"]
+    shapes = _span_shapes(body, _word_table_ctx(
+        {2: ("L2", "byte"), 4: ("L4", "word")}))
+    assert shapes is None or 0x100 not in shapes.flats
+
+
+def test_word_table_sub_reads_and_writes():
+    """A table read-modify-write names counter, base, and param.
+
+    Probe RMW1 pins the shape: a byte parameter widened
+    into dx, the indexed element read into ax, `sub ax,
+    dx`, the index recomputed, the indexed store renders
+    `G[W] := G[W] - A0`. Split counters or bases decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = [Insn(0x100, bytes.fromhex("8a4606"), "mov",
+                 "al, byte ptr [bp + 6]"),
+            Insn(0x103, bytes.fromhex("30e4"), "xor", "ah, ah"),
+            Insn(0x105, bytes.fromhex("8bd0"), "mov", "dx, ax"),
+            Insn(0x107, bytes.fromhex("8b7efe"), "mov",
+                 "di, word ptr [bp - 2]"),
+            Insn(0x10A, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x10C, bytes.fromhex("8b853237"), "mov",
+                 "ax, word ptr [di + 0x3732]"),
+            Insn(0x110, bytes.fromhex("2bc2"), "sub", "ax, dx"),
+            Insn(0x112, bytes.fromhex("8b7efe"), "mov",
+                 "di, word ptr [bp - 2]"),
+            Insn(0x115, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x117, bytes.fromhex("89853237"), "mov",
+                 "word ptr [di + 0x3732], ax")]
+    slots = (ParamSlot(6, 2, False, "Byte", None),)
+    ctx = _word_table_ctx({2: ("L2", "word")}, slots)
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.flats[0x100][1] == ["  G3732[L2] := G3732[L2] - A0;"]
+    shapes = _span_shapes(body, _word_table_ctx(
+        {2: ("L2", "word")}))
+    assert shapes is None or 0x100 not in shapes.flats
+
+
+def test_word_table_goto_renders_break_jump():
+    """An indexed table compare-then-goto names the condition.
+
+    Probes IFBREAK1/GOTO1 pin the shape: a direct word
+    index plus `cmp [di+disp], 0`, jne-over, jmp-out
+    renders `if G[W] = 0 then goto L` (a Break-out reads
+    as its goto - same bytes). Split pairs, unknown
+    targets, and signedness mismatches decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = [Insn(0x100, bytes.fromhex("8b7efe"), "mov",
+                 "di, word ptr [bp - 2]"),
+            Insn(0x103, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x105, bytes.fromhex("83bd323700"), "cmp",
+                 "word ptr [di + 0x3732], 0"),
+            Insn(0x10A, bytes.fromhex("7502"), "jne", "0x10e",
+                 branch_target=0x10E),
+            Insn(0x10C, bytes.fromhex("eb02"), "jmp", "0x110",
+                 branch_target=0x110),
+            Insn(0x110, bytes.fromhex("8b86fcf9"), "mov",
+                 "ax, word ptr [bp - 0x604]"),
+            Insn(0x114, bytes.fromhex("8bbefef9"), "mov",
+                 "di, word ptr [bp - 0x602]"),
+            Insn(0x118, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x11A, bytes.fromhex("89853237"), "mov",
+                 "word ptr [di + 0x3732], ax")]
+    ctx = _word_table_ctx({2: ("L2", "word"),
+                           1538: ("L1538", "word"),
+                           1540: ("L1540", "word")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.gotos[0x100][:2] == (
+        0x110, "  if G3732[L2] = 0 then goto L0110;")
+    shapes = _span_shapes(body, _word_table_ctx(
+        {2: ("L2", "byte"), 1538: ("L1538", "word"),
+         1540: ("L1540", "word")}))
+    assert shapes is None or 0x100 not in shapes.gotos
+
+
+def test_word_table_if_commits_short_join():
+    """An indexed table short-if names the condition.
+
+    The jcc-direct-to-join shape (probe WHILE1's exit)
+    renders `if G[W] < 0 then` with the body committing
+    after it. Split headers and unknown joins decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.unit_reconstruct import _span_shapes
+    body = [Insn(0x100, bytes.fromhex("8b7efe"), "mov",
+                 "di, word ptr [bp - 2]"),
+            Insn(0x103, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x105, bytes.fromhex("83bd323700"), "cmp",
+                 "word ptr [di + 0x3732], 0"),
+            Insn(0x10A, bytes.fromhex("7d0e"), "jge", "0x11a",
+                 branch_target=0x11A),
+            Insn(0x10C, bytes.fromhex("8b86fcf9"), "mov",
+                 "ax, word ptr [bp - 0x604]"),
+            Insn(0x110, bytes.fromhex("8bbefef9"), "mov",
+                 "di, word ptr [bp - 0x602]"),
+            Insn(0x114, bytes.fromhex("d1e7"), "shl", "di, 1"),
+            Insn(0x116, bytes.fromhex("89853237"), "mov",
+                 "word ptr [di + 0x3732], ax"),
+            Insn(0x11A, bytes.fromhex("90"), "nop", "")]
+    ctx = _word_table_ctx({2: ("L2", "word"),
+                           1538: ("L1538", "word"),
+                           1540: ("L1540", "word")})
+    shapes = _span_shapes(body, ctx)
+    assert shapes is not None
+    assert shapes.conds[0x100][:2] == (
+        0x11A, "  if G3732[L2] < 0 then")
 
 
 def test_calldef_opens_chain():

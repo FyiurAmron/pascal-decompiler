@@ -758,7 +758,10 @@ def test_no_bare_gotos_in_reconstruction(otchlan_text):
     # The str_eq TABLE carve converts PREFIX_07's two 0B5B
     # sites through TPDLOW's K0000 view, whose repeat loop
     # keeps its entry jump a bare goto (L135A, one back).
-    assert count(otchlan_text) == 91
+    # The word-table store row converts the G3F82 loop body,
+    # whose new Pascal label turns the loop-entry jump into
+    # `goto L7F5C` (one back).
+    assert count(otchlan_text) == 92
 
 
 def test_prefix_24_boolean_param_gotos(otchlan_text):
@@ -4086,3 +4089,27 @@ def test_piece_call_args_render(otchlan_bundle):
     assert "TPD0D57.P5EBF('wsp:', 'wsp::', A0, A0, L257);" in text
     assert "TPD13ED.P3466(A0, B030D, B030C);" in text
     assert text.count("call TPD_CODE_PREFIX_14") == 2
+
+
+def test_word_table_shapes_convert(otchlan_bundle):
+    """13ED word-table residuals render through the layout.
+
+    The zero-fill store, the indexed store, the RMW read,
+    sub-store, zeroing, and short-if convert (probes
+    STORE1/ZERO1/RMW1/IFBREAK1/GOTO1/WHILE1/IFNEST1); the
+    jne-over-jmp guard stays BASM (TPC would shorten its
+    nest (probe IFNEST1)) and the byte-table guard stays
+    BASM (no carved layout). A main-program table store
+    converts as a bonus.
+    """
+    text = otchlan_bundle["TPD13ED.PAS"]
+    assert text.count("G3732[L257] := 0;") == 1
+    assert text.count("G3732[L1538] := L1540;") == 1
+    assert text.count("L4 := G3732[L2];") == 1
+    assert text.count("G3732[L2] := G3732[L2] - A0;") == 1
+    assert text.count("G3732[L2] := 0;") == 1
+    assert text.count("if G3732[L2] < 0 then") == 1
+    assert text.count("cmp word ptr [di + 3732h], 0") == 1
+    assert text.count("cmp byte ptr [di + 37ADh], 0") == 5
+    main = otchlan_bundle["OTCHLAN.PAS"]
+    assert main.count("G3F82[L2] := L2;") == 1

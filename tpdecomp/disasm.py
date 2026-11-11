@@ -2325,6 +2325,98 @@ def str_idx_char_cmp(insns: List[Insn], index: int,
             cmp_.raw[4], jump.branch_target, cond, length)
 
 
+def word_table_idx_cmp(insns: List[Insn], index: int
+                       ) -> Optional[Tuple[int, bool, int, int, int,
+                                           str, str, int]]:
+    """(depth, widened, base, imm, target, cond, jcc, length).
+
+    Item 6 statement catalog. A word/integer table element
+    compared against a sign-extended immediate with a frame
+    counter (probes IFBREAK1/GOTO1 in
+    probes/py/table3732_probe.py):
+
+        mov al, [bp-N] ; xor ah, ah ; mov di, ax (8b f8) ;
+          shl di, 1                                  (byte)
+        mov di, [bp-N] ; shl di, 1                   (word)
+        cmp [di+ABS], imm8 ; jcc-over ; jmp-out
+
+    The over-jump lands on the jmp's end (the
+    `if-then-goto` shape); its taken-meaning is the
+    fallthrough, so `jne` spells `=`, `je` `<>`, and
+    the signed/unsigned pairs their negations. Any
+    relocated instruction stays bytes.
+    """
+    total = len(insns)
+    if index >= total:
+        return None
+    first = insns[index]
+    if first.reloc:
+        return None
+    widened = False
+    depth = None
+    pos = index
+    if first.raw[:1] == b"\x8a" \
+            and ((len(first.raw) == 3 and first.raw[1] == 0x46)
+                 or (len(first.raw) == 4 and first.raw[1] == 0x86)):
+        if index + 3 > total:
+            return None
+        clear, to_di = insns[index + 1:index + 3]
+        if clear.reloc or to_di.reloc:
+            return None
+        if clear.raw != b"\x30\xe4" or len(clear.raw) != 2:
+            return None
+        if to_di.raw != b"\x8b\xf8" or len(to_di.raw) != 2:
+            return None
+        disp = int.from_bytes(first.raw[2:], "little",
+                              signed=True)
+        if disp >= 0:
+            return None
+        depth = -disp
+        widened = True
+        pos = index + 3
+    elif first.raw[:1] == b"\x8b" \
+            and ((len(first.raw) == 3 and first.raw[1] == 0x7E)
+                 or (len(first.raw) == 4 and first.raw[1] == 0xBE)):
+        disp = int.from_bytes(first.raw[2:], "little",
+                              signed=True)
+        if disp >= 0:
+            return None
+        depth = -disp
+        pos = index + 1
+    else:
+        return None
+    if pos + 3 > total:
+        return None
+    shl, cmp_, jcc = insns[pos:pos + 3]
+    if shl.reloc or shl.raw != b"\xd1\xe7":
+        return None
+    if cmp_.reloc or len(cmp_.raw) != 5 or cmp_.raw[:2] != b"\x83\xbd":
+        return None
+    if pos + 4 > total:
+        return None
+    jump = insns[pos + 3]
+    if jump.reloc or jump.mnemonic != "jmp" \
+            or len(jump.raw) not in (2, 3) \
+            or jump.branch_target is None:
+        return None
+    cond = {"jne": "=", "je": "<>", "jl": ">=", "jge": "<",
+            "jle": ">", "jg": "<=", "jb": ">=", "jae": "<",
+            "jbe": ">", "ja": "<="}.get(jcc.mnemonic)
+    if cond is None or len(jcc.raw) != 2 or jcc.reloc \
+            or jcc.branch_target is None:
+        return None
+    if jcc.branch_target != jump.end \
+            or jump.branch_target == jump.end:
+        return None
+    base = int.from_bytes(cmp_.raw[2:4], "little")
+    imm = cmp_.raw[4]
+    if imm >= 0x80:
+        imm -= 0x100
+    length = sum(len(ins.raw) for ins in insns[index:pos + 4])
+    return (depth, widened, base, imm, jump.branch_target,
+            cond, jcc.mnemonic, length)
+
+
 def str_chain_arm(insns: List[Insn], index: int
                   ) -> Optional[Tuple[str, int, int]]:
     """(kind, value, byte length) for one string address arm.

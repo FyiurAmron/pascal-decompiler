@@ -10794,3 +10794,21 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   6.6s, `git diff --check` clean, emulator clean. Pins:
   test_param_temp_arg_names_parameter, test_piece_call_args_render,
   vision_pieceargs.md.
+- 2026-11-11 OTCHLAN 13ED word-table rows convert the G3732 residuals: new
+  STORE/READ/SUB/GOTO/IF rows plus a disasm compare matcher, all through
+  the carved overlay layout (8 probes in probes/py/table3732_probe.py pin
+  every lowering under 7.01 and 7.0). The zero-fill store, the indexed
+  store, the RMW read/sub-store/zeroing/short-if, and a main-program G3F82
+  store convert; the jne-over-jmp guard stays BASM (TPC would shorten its
+  nest (probe IFNEST1)) and the byte-table guard stays BASM (37ADh has no
+  carved layout). Wide finding: TPC's reg-reg mov/ALU direction IS the
+  8B/2B /r form the db notes call non-canonical - the notes misfire
+  wherever rows decline. Flip census over --no-ledger bundles: OTCHLAN.PAS
+  and TPD13ED.PAS move; BOMBKI, MONSTRAM, and DIGIWARR bundles are
+  byte-identical before/after. Gates: fast 618 passed (187.2s), slow
+  OTCHLAN/BOMBKI/common 90 passed (385.9s), OTCHLAN link byte-perfect
+  (0 diffs, TPC 7.01), BOMBKI smoke 5.0s, `git diff --check` clean,
+  emulator clean. Pins: test_word_table_store_*,
+  test_word_table_read_*, test_word_table_sub_*, test_word_table_goto_*,
+  test_word_table_if_*, test_word_table_shapes_convert,
+  vision_table3732.md.
