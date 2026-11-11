@@ -788,3 +788,18 @@ def test_digiwarr_main_shell_procedures_keep_headers(digiwarr_bundle):
         "procedure TPD_CODE_PREFIX_0A(A0: Byte; A1: string; A2: Word);",
         "procedure TPD_CODE_PREFIX_0B;",
     ]
+
+
+def test_bare_piece_call_across_label_declines(digiwarr_bundle):
+    """A bare call stays BASM when a label relationship crosses it.
+
+    DIGIWARR's main-body `call TPD_CODE_PREFIX_01` sits
+    between jumps to @L0F06 and the label itself: the
+    bare arm declines the split (the label is bare text,
+    matched by address against the jumps' refs) instead
+    of stranding the jumps from their label.
+    """
+    text = digiwarr_bundle["DIGIWARR.PAS"]
+    assert "call TPD_CODE_PREFIX_01" in text
+    assert not any(line.strip() == "TPD_CODE_PREFIX_01;"
+                   for line in text.splitlines())

@@ -5063,6 +5063,136 @@ def _piece_call_span(lines: List[_Line], at: int, target: int,
     return None
 
 
+def _piece_bare_call_span(lines: List[_Line], at: int, target: int,
+                              addr: int, offset: int,
+                              spliced: Optional[Dict[int, int]]
+                              ) -> Optional[Tuple[int, int, List[_Line]]]:
+    """(lo, hi, replacements) for a bare spliced-entry call, else None.
+
+    The caller-side near-call row's bare arm (see
+    docs/visions/vision_pieceargs.md; probe PC1 pins the
+    lowering): a near call to an earlier piece's entry with
+    no argument pushes renders as Pascal wherever it
+    stands. Only the call itself must qualify: offset 0
+    into a spliced span start, no defs on the call, and no
+    consecutive push behind in any claim state (arguments
+    the bare form cannot spell; the args arm covers pushes
+    that parse). The run's delimiters are managed, not
+    stranded: halves with code, data, or label lines keep
+    a block each while note-only halves unwrap, and no
+    line is ever dropped. A split declines when a label
+    relationship crosses it: `@L` definitions are bare
+    text here, invisible to the defs/refs check, so the
+    addresses parsed from them join the crossing test
+    against the other half's refs. A `plabel`/`cont`
+    line (Pascal text that must not wrap) or a dropped
+    delimiter carrying defs also declines, as does a
+    defs-bearing line directly behind the call; without
+    a surviving wrapper even a bare-text `@L` behind the
+    call declines. Weak: runs after _piece_call_span,
+    which keeps its contract.
+    """
+    if offset != 0:
+        return None
+    if not spliced or spliced.get(addr) != target:
+        return None
+    line = lines[at]
+    if line.defs:
+        return None
+    behind = None
+    back = at - 1
+    while back >= 0:
+        prev = lines[back]
+        if prev.is_comment:
+            back -= 1
+            continue
+        if prev.insn is None and not prev.stmt \
+                and prev.call_to is None and not prev.plabel \
+                and not prev.defs and not prev.cont:
+            back -= 1
+            continue
+        behind = prev
+        break
+    if behind is not None:
+        if behind.insn is not None \
+                and behind.insn.mnemonic == "push":
+            return None
+        if behind.defs:
+            return None
+    new = _Line(f"  TPD_CODE_PREFIX_{target:02X};",
+                nbytes=len(line.insn.raw), call_to=target,
+                span=line.span)
+    asm_at = end_at = None
+    pos = at - 1
+    while pos >= 0:
+        candidate = lines[pos]
+        if candidate.text == "  end;" and candidate.insn is None:
+            break
+        if candidate.text == "  asm" and candidate.insn is None:
+            asm_at = pos
+            break
+        pos -= 1
+    pos = at + 1
+    while pos < len(lines):
+        candidate = lines[pos]
+        if candidate.text == "  asm" and candidate.insn is None:
+            break
+        if candidate.text == "  end;" and candidate.insn is None:
+            end_at = pos
+            break
+        pos += 1
+    label_re = re.compile(r"\s*@L([0-9A-Fa-f]+)\s*:")
+    if asm_at is None or end_at is None:
+        if behind is not None and (
+                behind.cont
+                or label_re.fullmatch(behind.text) is not None):
+            return None
+        return (at, at + 1, [new])
+    before = lines[asm_at + 1:at]
+    after = lines[at + 1:end_at]
+    if lines[asm_at].defs or lines[end_at].defs:
+        return None
+    for item in before + after:
+        if item.plabel or item.cont:
+            return None
+    before_labels = {int(match.group(1), 16) for item in before
+                     if (match := label_re.fullmatch(item.text))}
+    after_labels = {int(match.group(1), 16) for item in after
+                    if (match := label_re.fullmatch(item.text))}
+    before_defs = {site for item in before for site in item.defs}
+    before_defs |= before_labels
+    after_defs = {site for item in after for site in item.defs}
+    after_defs |= after_labels
+    if any(site in after_defs for item in before
+           for site in (item.refs or ())):
+        return None
+    if any(site in before_defs for item in after
+           for site in (item.refs or ())):
+        return None
+
+    def _has_content(part):
+        return any(item.insn is not None or item.defs
+                   or _is_db_line(item)
+                   or re.match(r"\s*db\s", item.text) is not None
+                   for item in part)
+
+    def _emit(part, news):
+        if not part:
+            return
+        if _has_content(part):
+            news.append(lines[asm_at])
+            news.extend(part)
+            news.append(lines[end_at])
+        else:
+            news.extend(part)
+
+    news: List[_Line] = []
+    _emit(before, news)
+    news.append(new)
+    _emit(after, news)
+    return (asm_at, end_at + 1, news)
+
+
 def _convert_cross_chunk(pieces: List[List[_Line]],
                          bases: Optional[Dict[int, int]] = None,
                          starts: Optional[Dict[int, int]] = None,
@@ -5170,10 +5300,17 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
                     lines[lo:hi] = [new]
                     at = lo
                 else:
-                    lines[at] = _Line(
-                        _tpd_piece_call(target, offset),
-                        nbytes=len(insn.raw), insn=insn, span=line.span,
-                        stmt=line.stmt)
+                    bare_op = _piece_bare_call_span(
+                        lines, at, target, addr, offset, spliced)
+                    if bare_op is not None:
+                        lo, hi, news = bare_op
+                        lines[lo:hi] = news
+                        at = lo
+                    else:
+                        lines[at] = _Line(
+                            _tpd_piece_call(target, offset),
+                            nbytes=len(insn.raw), insn=insn, span=line.span,
+                            stmt=line.stmt)
             else:
                 lines[at:at + 1] = _data_fallback(insn, span=line.span,
                                                   stmt=line.stmt)

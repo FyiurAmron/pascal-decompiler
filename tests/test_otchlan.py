@@ -4035,3 +4035,25 @@ def test_partition_carves_use_only_shallow_string():
         body, 0x292, 0, caps=caps, op_depths=op)
     assert ("L146", "string[71]", 72) in decls
     assert locals_map[146] == ("L146", "string")
+
+
+def test_bare_piece_calls_render_pascal(otchlan_bundle):
+    """Bare near calls to earlier pieces render as Pascal statements.
+
+    The caller-side near-call row's bare arm (probe PC1 in
+    probes/py/piececall_probe.py): the nine argumentless
+    main-body calls convert (the 1800 triple drops its
+    emptied block; 2566/2889/3302/4065/4936/4976 split
+    theirs; 05/10 keep one pre-existing Pascal call
+    each and 1E five), while the ten argument-push sites
+    (14/17/1F/26) stay BASM for the args arm.
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    bare = {"04": 3, "05": 2, "10": 2, "13": 2, "1E": 6, "22": 1}
+    for marker, count in bare.items():
+        assert sum(1 for line in text.splitlines()
+                   if line.strip() == f"TPD_CODE_PREFIX_{marker};") \
+            == count
+        assert f"call TPD_CODE_PREFIX_{marker}" not in text
+    for marker in ("14", "17", "1F", "26"):
+        assert f"call TPD_CODE_PREFIX_{marker}" in text

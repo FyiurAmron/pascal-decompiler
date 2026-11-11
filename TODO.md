@@ -5,10 +5,11 @@ No explanations, finished items or narration shall be placed here.
 
 ### 1. OTCHLAN disasm
 
-- Add a caller-side near-call row for unit-side params and the 20 bare
-  `call TPD_CODE_PREFIX_XX` declines in OTCHLAN.PAS (pushes-behind shapes stay
-  BASM; `_piece_call_span` declines them, pinned in test_common.py). Near calls
-  only; the 62 bare far main-to-unit calls are a separate row.
+- Add the args arm of the caller-side near-call row for unit-side params
+  (PREFIX_14/17/1F/26 pushes-behind shapes stay BASM; `_piece_call_span`
+  declines them, pinned in test_common.py; the bare arm's nine conversions
+  are pinned in test_otchlan.py). Near calls only; the 62 bare far
+  main-to-unit calls are a separate row.
 - Add rows for the 13ED plain-table residuals over G3732 (1..30 zero-fill
   loop, word-indexed store, arith read-modify-write): shapes resolve through
   the overlay layout, rows unbuilt, none with helper calls.

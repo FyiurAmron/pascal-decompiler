@@ -1609,8 +1609,9 @@ def test_convert_cross_chunk_bare_call_to_spliced_start_is_pascal():
     _convert_cross_chunk(pieces, {}, {}, {0: 0})
     assert pieces[1][1].text == "    call TPD_CODE_PREFIX_00"
     # A renderer-owned call mid-run (its wrapper delimiters sit
-    # farther out) stays assembled: a bare swap would strand
-    # Pascal inside assembler bytes.
+    # farther out) splits the run: the content half keeps its
+    # wrapper and the call renders as Pascal after it, so no
+    # Pascal strands inside assembler bytes.
     mid = [_Line("  asm", stmt=True),
            _Line("    nop", nbytes=1, stmt=True,
                  insn=Insn(19, b"\x90", "nop", "")),
@@ -1619,7 +1620,9 @@ def test_convert_cross_chunk_bare_call_to_spliced_start_is_pascal():
            _Line("  end;", stmt=True)]
     pieces = [[same], mid]
     _convert_cross_chunk(pieces, {}, {}, {0: 0})
-    assert pieces[1][2].text == "    call TPD_CODE_PREFIX_00"
+    assert [line.text for line in pieces[1]] == [
+        "  asm", "    nop", "  end;", "  TPD_CODE_PREFIX_00;"]
+    assert pieces[1][3].call_to == 0
 
 
 def test_small_word_immediate_alu_is_emitted_as_data():
@@ -10726,3 +10729,80 @@ def test_reconstruct_unit_splits_tpu_literals():
     assert "555 literal byte(s) before code" not in text
     assert "WriteLn('         |||||| ');" in text
     assert "adc byte ptr" not in text
+
+
+def test_piece_bare_call_span():
+    """A bare spliced-entry call renders as Pascal, splitting its run.
+
+    The caller-side near-call row's bare arm (probe PC1 in
+    probes/py/piececall_probe.py): offset 0 into a spliced
+    span start with no push behind converts, managing the
+    run's delimiters (halves with content keep a block
+    each, note-only halves unwrap, no line drops), while
+    argument pushes, a label relationship crossing the
+    split, Pascal text in either half, and anything but
+    offset 0 decline.
+    """
+    import importlib
+    R = importlib.import_module("tpdecomp.reconstruct")
+
+    def code(text, mnemonic, addr, **kw):
+        raw = b"\xe8\x00\x00" if mnemonic == "call" else b"\x90\x90"
+        return _Line(text, nbytes=len(raw), stmt=True,
+                     insn=Insn(addr, raw, mnemonic, ""), **kw)
+
+    asm = _Line("  asm", stmt=True)
+    end = _Line("  end;", stmt=True)
+    spliced = {0x04E2: 0x04}
+    call = code("    call near ptr P04E2", "call", 0x100)
+
+    whole = [asm, call, end]
+    lo, hi, news = R._piece_bare_call_span(whole, 1, 0x04, 0x04E2,
+                                           0, spliced)
+    assert (lo, hi) == (0, 3)
+    assert [line.text for line in news] == ["  TPD_CODE_PREFIX_04;"]
+    assert news[0].call_to == 0x04 and news[0].nbytes == 3
+    head = [asm, call, code("    mov ax, 1", "mov", 0x103), end]
+    lo, hi, news = R._piece_bare_call_span(head, 1, 0x04, 0x04E2, 0,
+                                           spliced)
+    assert (lo, hi) == (0, 4)
+    assert [line.text for line in news] == [
+        "  TPD_CODE_PREFIX_04;", "  asm", "    mov ax, 1", "  end;"]
+    mid = [asm, code("    xor ah, ah", "xor", 0xFE), call,
+           code("    mov ax, 1", "mov", 0x103), end]
+    lo, hi, news = R._piece_bare_call_span(mid, 2, 0x04, 0x04E2, 0,
+                                           spliced)
+    assert (lo, hi) == (0, 5)
+    assert [line.text for line in news] == [
+        "  asm", "    xor ah, ah", "  end;",
+        "  TPD_CODE_PREFIX_04;",
+        "  asm", "    mov ax, 1", "  end;"]
+    pushed = [asm, code("    push ax", "push", 0xFF), call, end]
+    assert R._piece_bare_call_span(pushed, 2, 0x04, 0x04E2, 0,
+                                   spliced) is None
+    crossed = [asm,
+               code("    jmp @L0F06", "jmp", 0xF0,
+                    refs=(0x0F06,)),
+               call, _Line("    @L0F06:", stmt=True), end]
+    assert R._piece_bare_call_span(crossed, 2, 0x04, 0x04E2, 0,
+                                   spliced) is None
+    same_side = [
+        asm, code("    je @L5565", "je", 0xF0, refs=(0x5565,)),
+        _Line("    @L5565:", stmt=True), call, end]
+    lo, hi, news = R._piece_bare_call_span(same_side, 3, 0x04,
+                                           0x04E2, 0, spliced)
+    assert (lo, hi) == (0, 5)
+    assert [line.text for line in news] == [
+        "  asm", "    je @L5565", "    @L5565:", "  end;",
+        "  TPD_CODE_PREFIX_04;"]
+    pascal = [asm, call, _Line("  L1:", stmt=True, plabel=True),
+              end]
+    assert R._piece_bare_call_span(pascal, 1, 0x04, 0x04E2, 0,
+                                   spliced) is None
+    tagged = [_Line("  @L0014:", defs=(20,)), call]
+    assert R._piece_bare_call_span(tagged, 1, 0x04, 0x04E2, 0,
+                                   spliced) is None
+    assert R._piece_bare_call_span(whole, 1, 0x04, 0x04E2, 1,
+                                   spliced) is None
+    assert R._piece_bare_call_span(whole, 1, 0x05, 0x0500, 0,
+                                   spliced) is None

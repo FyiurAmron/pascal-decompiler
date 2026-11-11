@@ -8,6 +8,17 @@ see docs/visions/vision_piececall.md). Cases:
        the 3-byte `E8 rel16` form targeting the callee's
        first code byte (entry past its pooled literals).
 
+Caller arg-setup batteries (see docs/visions/vision_pieceargs.md):
+
+  PCA1 `P17(Byte(G));` (Byte param, Integer cell): must emit
+       `mov al, [G] ; push ax ; call` with no AH cleaning.
+  PCA1B `P17(B);` control (Byte param, Byte cell).
+  PCA2 `P26(S);` (value string param, global): must emit
+       `mov di, imm ; push ds ; push di ; call` adjacently.
+  PCA3 `P1F(L, L);` (value+var string, one frame local):
+       must emit `lea di, [bp-X] ; push ss ; push di`
+       twice, adjacently, then `call`.
+
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/piececall_probe.py
 """
 import sys
@@ -25,7 +36,72 @@ CASES = {
            "procedure Callee;\nbegin\n  WriteLn('x');\nend;\n"
            "procedure Caller;\nbegin\n  WriteLn('y');\n  Callee;\nend;\n"
            "begin\n  Caller;\nend.\n",
+    "PCA1": "program PCA1;\n{$S-}\nvar G: Integer;\n"
+            "procedure P17(A0: Byte);\nbegin\n  G := A0;\nend;\n"
+            "procedure Caller;\nbegin\n  P17(Byte(G));\nend;\n"
+            "begin\n  Caller;\nend.\n",
+    "PCA1B": "program PCA1B;\n{$S-}\nvar B: Byte;\n"
+             "procedure P17(A0: Byte);\nbegin\n  B := A0;\nend;\n"
+             "procedure Caller;\nbegin\n  P17(B);\nend;\n"
+             "begin\n  Caller;\nend.\n",
+    "PCA2": "program PCA2;\n{$S-}\nvar S: string;\n"
+            "procedure P26(A0: string);\nbegin\n  S := A0;\nend;\n"
+            "procedure Caller;\nbegin\n  P26(S);\nend;\n"
+            "begin\n  Caller;\nend.\n",
+    "PCA3": "program PCA3;\n{$S-}\n"
+            "procedure P1F(A0: string; var A1: string);\n"
+            "begin\n  A1 := A0;\nend;\n"
+            "procedure Caller;\nvar L: string;\n"
+            "begin\n  P1F(L, L);\nend;\n"
+            "begin\n  Caller;\nend.\n",
 }
+
+
+def _skeleton(insns):
+    """First bytes of each instruction (shape without addresses)."""
+    return [i.raw[:2].hex(" ") for i in insns]
+
+
+def _check_pca1(insns, tag):
+    """`mov al, moffs ; push ax ; call` adjacent, AH uncleaned."""
+    raws = [i.raw for i in insns]
+    for n in range(len(raws) - 2):
+        if raws[n][:1] == b"\xa0" and raws[n + 1] == b"\x50" \
+                and raws[n + 2][:1] == b"\xe8":
+            print(f"{tag}: mov al / push ax / call at {insns[n].addr:#x}")
+            return
+    raise AssertionError((tag, _skeleton(insns)))
+
+
+def _check_pca2(insns, tag):
+    """`mov di, imm ; push ds ; push di ; call` adjacent."""
+    raws = [i.raw for i in insns]
+    for n in range(len(raws) - 3):
+        if raws[n][:1] == b"\xbf" and raws[n + 1] == b"\x1e" \
+                and raws[n + 2] == b"\x57" \
+                and raws[n + 3][:1] == b"\xe8":
+            print(f"{tag}: far-ptr push / call at {insns[n].addr:#x}")
+            return
+    raise AssertionError((tag, _skeleton(insns)))
+
+
+def _check_pca3(insns, tag):
+    """`lea ; push ss ; push di` twice adjacent, then `call`."""
+    raws = [i.raw for i in insns]
+    for n in range(len(raws) - 6):
+        if raws[n][:2] == b"\x8d\xbe" and raws[n + 1] == b"\x16" \
+                and raws[n + 2] == b"\x57" \
+                and raws[n + 3][:2] == b"\x8d\xbe" \
+                and raws[n + 4] == b"\x16" \
+                and raws[n + 5] == b"\x57" \
+                and raws[n + 6][:1] == b"\xe8":
+            print(f"{tag}: double lea-push / call at {insns[n].addr:#x}")
+            return
+    raise AssertionError((tag, _skeleton(insns)))
+
+
+CHECKS = {"PCA1": _check_pca1, "PCA1B": _check_pca1,
+          "PCA2": _check_pca2, "PCA3": _check_pca3}
 
 for version in ("7.01", "7.0"):
     out = dosbox.compile_all(version, CASES, timeout=300)
@@ -37,7 +113,10 @@ for version in ("7.01", "7.0"):
         lo, hi = main_segment(mz)
         seg = bytes(mz.image[lo:hi])
         relocs = {l - lo for l in mz.reloc_linear() if lo <= l < hi}
-        insns = disassemble(seg, 0, relocs)
+        insns = list(disassemble(seg, 0, relocs))
+        if name in CHECKS:
+            CHECKS[name](insns, f"{version} {name}")
+            continue
         calls = [i for i in insns if i.mnemonic == "call"
                  and i.raw[:1] == b"\xe8" and len(i.raw) == 3]
         # Main -> Caller plus Caller -> Callee.

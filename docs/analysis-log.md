@@ -10747,3 +10747,20 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   test_demote_system_alias_links_symbol_only,
   test_otchlan_cracked_bundle_is_byte_perfect,
   vision_shimalias.md, EA1.
+- 2026-11-11 OTCHLAN bare near-call arm converts 9 sites: `_piece_bare_call_span`
+  renders argumentless near calls to earlier spliced pieces as Pascal wherever
+  they stand (probe PC1), splitting their asm run with content halves keeping a
+  block each and note-only halves unwrapping; no line is ever dropped. Splits
+  decline on argument pushes behind, defs on the call, Pascal text in either
+  half, a defs-bearing line directly behind, and any label relationship crossing
+  the split (`@L` definitions are bare text at this level, matched by parsed
+  address against the other half's refs). Same-side labels convert with their
+  half (2566/3302), so the vision's label-adjacent park is lifted. Flip census
+  over --no-ledger bundles: OTCHLAN.PAS gains 9 Pascal calls (1800x3, 2566,
+  2889, 3302, 4065, 4936, 4976); BOMBKI, MONSTRAM, and DIGIWARR bundles are
+  byte-identical before/after (DIGIWARR's PREFIX_01 declines on its crossing
+  jumps/label). Gates: fast 608 passed (261.8s), slow OTCHLAN/BOMBKI/common
+  90 passed (771.7s), OTCHLAN link byte-perfect (0 diffs, TPC 7.01), BOMBKI
+  smoke 6.5s, `git diff --check` clean, emulator clean. Pins:
+  test_piece_bare_call_span, test_bare_piece_calls_render_pascal,
+  test_bare_piece_call_across_label_declines, vision_pieceargs.md.
