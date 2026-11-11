@@ -10812,3 +10812,17 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   test_word_table_read_*, test_word_table_sub_*, test_word_table_goto_*,
   test_word_table_if_*, test_word_table_shapes_convert,
   vision_table3732.md.
+- 2026-11-11 OTCHLAN far-call TODO bullet retired as stale-done: a census
+  over the linked bundle finds zero unconverted far calls in any file (no
+  `lcall`, no `$9A` data lines; 158 `TPD.P` calls plus GetTime/TPDR forms
+  convert). The 62 noted at survey time went through the cross-unit call
+  rows; no caller-side far-call row remains to build.
+- 2026-11-13 OTCHLAN 37ADh byte-table survey parks on overlay-union: eight
+  factor-1 indexed sites (byte compares, imm stores, no shift) share bytes
+  37AEh-37B0h with referenced main-program ShortInt flags B37AE/B37AF/B37B0
+  (same cross-unit aliasing as G3732/B373A), but sweep_overlay_tables is
+  record-host only, so no flat carve can take it. Probe BYTE1 (5 cases:
+  widened/direct compares, imm/var/zero stores) is green under 7.01 and
+  7.0 and banks the lowering; vision_bytetable.md states the blocker.
+  Gates: probe battery green, `git diff --check` clean, emulator clean
+  (no code changed; suites cover nothing new).
