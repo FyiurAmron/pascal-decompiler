@@ -2665,7 +2665,10 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
     memory words, and caller frame words (`push word
     [bp+N]` names a caller parameter through its slot,
     `[bp-N]` a word/integer/byte local - probe A1 in
-    probes/py/wordarg_probe.py); far slots spell global
+    probes/py/wordarg_probe.py); a low-byte cell load
+    (`mov al, byte ptr [...]`) spells a Byte slot only,
+    casting word/integer cells down (probes PCA1/PCA1B/
+    PCA1C in probes/py/piececall_probe.py); far slots spell global
     string/text pointers, owned string literals (noted
     into `order` like every other literal use), and caller
     frame locals: a `lea` destination through `push ss`
@@ -2729,6 +2732,38 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                 return None
             return entry[0]
         if setup.mnemonic != "mov" or pos + 1 >= len(instructions):
+            return None
+        vec = re.match(r"^mov (al|bl|cl|dl), byte ptr "
+                       r"(\[0x[0-9a-f]+\]|\[bp ([-+]) (0x[0-9a-f]+)\])$",
+                       setup.text)
+        if vec is not None:
+            # A low-byte cell load feeds a Byte slot its low
+            # byte (probes PCA1/PCA1B/PCA1C in
+            # probes/py/piececall_probe.py pin `mov al,
+            # [cell]; push ax` with no AH cleaning); any other
+            # slot would read the garbage high byte, so only
+            # Byte spells, casting wide cells down.
+            if slot.typename != "Byte":
+                return None
+            if vec.group(3) is None:
+                entry = variables.get(int(vec.group(2)[1:-1], 16))
+                if entry is None:
+                    return None
+                name = f"{prefix}{entry[0]}"
+            else:
+                disp = int(vec.group(4), 16)
+                if vec.group(3) == "-":
+                    disp = -disp
+                if disp >= 0:
+                    return None
+                entry = (frame_locals or {}).get(-disp)
+                if entry is None:
+                    return None
+                name = entry[0]
+            if entry[1] == "byte":
+                return name
+            if entry[1] in ("word", "integer"):
+                return f"Byte({name})"
             return None
         match = re.match(r"^mov (ax|bx|cx|dx|si|di|al|bl|cl|dl|ah|bh|"
                          r"ch|dh), (0x[0-9a-f]+|\d+|\[0x[0-9a-f]+\])$",

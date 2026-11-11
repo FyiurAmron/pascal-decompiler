@@ -13,6 +13,12 @@ Caller arg-setup batteries (see docs/visions/vision_pieceargs.md):
   PCA1 `P17(Byte(G));` (Byte param, Integer cell): must emit
        `mov al, [G] ; push ax ; call` with no AH cleaning.
   PCA1B `P17(B);` control (Byte param, Byte cell).
+  PCA1C `P17(Byte(L));` (Byte param, frame Word local):
+       must emit `mov al, [bp-N] ; push ax ; call` with
+       no AH cleaning.
+  PC1S `P26(L);` self-call (recursion): must emit a
+       backward `E8 rel16` to the caller's own frame
+       head.
   PCA2 `P26(S);` (value string param, global): must emit
        `mov di, imm ; push ds ; push di ; call` adjacently.
   PCA3 `P1F(L, L);` (value+var string, one frame local):
@@ -44,6 +50,16 @@ CASES = {
              "procedure P17(A0: Byte);\nbegin\n  B := A0;\nend;\n"
              "procedure Caller;\nbegin\n  P17(B);\nend;\n"
              "begin\n  Caller;\nend.\n",
+    "PCA1C": "program PCA1C;\n{$S-}\n"
+             "procedure P17(A0: Byte);\nbegin\nend;\n"
+             "procedure Caller;\nvar L: Word;\n"
+             "begin\n  L := 300;\n  P17(Byte(L));\nend;\n"
+             "begin\n  Caller;\nend.\n",
+    "PC1S": "program PC1S;\n{$S-}\n"
+            "procedure P26(A0: string);\nvar L: string;\n"
+            "begin\n  L := A0;\n"
+            "  if L = '' then P26(L);\nend;\n"
+            "begin\n  P26('x');\nend.\n",
     "PCA2": "program PCA2;\n{$S-}\nvar S: string;\n"
             "procedure P26(A0: string);\nbegin\n  S := A0;\nend;\n"
             "procedure Caller;\nbegin\n  P26(S);\nend;\n"
@@ -85,6 +101,33 @@ def _check_pca2(insns, tag):
     raise AssertionError((tag, _skeleton(insns)))
 
 
+def _check_pca1c(insns, tag):
+    """`mov al, [bp-N] ; push ax ; call` adjacent, AH uncleaned."""
+    raws = [i.raw for i in insns]
+    for n in range(len(raws) - 2):
+        if raws[n][:1] == b"\x8a" and raws[n + 1] == b"\x50" \
+                and raws[n + 2][:1] == b"\xe8":
+            print(f"{tag}: mov al frame / push ax / call "
+                  f"at {insns[n].addr:#x}")
+            return
+    raise AssertionError((tag, _skeleton(insns)))
+
+
+def _check_pc1s(insns, tag):
+    """A backward `E8 rel16` to the caller's own frame head."""
+    by_addr = {i.addr: i for i in insns}
+    for i in insns:
+        if i.mnemonic == "call" and i.raw[:1] == b"\xe8" \
+                and len(i.raw) == 3 and i.branch_target is not None \
+                and i.branch_target < i.addr:
+            head = by_addr.get(i.branch_target)
+            if head is not None and head.raw[:1] == b"\x55":
+                print(f"{tag}: self e8 at {i.addr:#x} "
+                      f"-> {i.branch_target:#x}")
+                return
+    raise AssertionError((tag, _skeleton(insns)))
+
+
 def _check_pca3(insns, tag):
     """`lea ; push ss ; push di` twice adjacent, then `call`."""
     raws = [i.raw for i in insns]
@@ -101,6 +144,7 @@ def _check_pca3(insns, tag):
 
 
 CHECKS = {"PCA1": _check_pca1, "PCA1B": _check_pca1,
+          "PCA1C": _check_pca1c, "PC1S": _check_pc1s,
           "PCA2": _check_pca2, "PCA3": _check_pca3}
 
 for version in ("7.01", "7.0"):

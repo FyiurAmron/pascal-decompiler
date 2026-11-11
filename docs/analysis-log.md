@@ -10764,3 +10764,20 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   smoke 6.5s, `git diff --check` clean, emulator clean. Pins:
   test_piece_bare_call_span, test_bare_piece_calls_render_pascal,
   test_bare_piece_call_across_label_declines, vision_pieceargs.md.
+- 2026-11-11 OTCHLAN near-call args arm converts 6 sites: `_param_arg_text`
+  spells Byte slots from low-byte cell loads (Integer/Word cells through
+  `Byte()`, probes PCA1/PCA1C; Byte cells bare, PCA1B), the splice rename
+  accepts the callee's own piece (self-recursion resolves through the own
+  header above, probe PC1S), and `_body_string_call` converts the main
+  body's global far-pointer runs against threaded callee slots (probe
+  PCA2). PREFIX_14's pair stays BASM (6 bytes pushed against `ret 8`) and
+  PREFIX_1F's pair stays BASM (depth-256 frame string undeclared). Flip
+  census over --no-ledger bundles: OTCHLAN.PAS gains 7 Pascal calls (3
+  Byte, self L1536, 2 main-body G027C, plus a P22FD bonus through the
+  Byte-cell bare form); BOMBKI, MONSTRAM, and DIGIWARR bundles are
+  byte-identical before/after. Gates: fast 611 passed (281.8s), slow
+  OTCHLAN/BOMBKI/common 90 passed (568.6s), OTCHLAN link byte-perfect
+  (0 diffs, TPC 7.01), BOMBKI smoke 6.0s, `git diff --check` clean,
+  emulator clean. Pins: test_byte_slot_arg_casts_wide_cells,
+  test_body_string_call_matches_global_run, test_piece_call_args_render,
+  vision_pieceargs.md.

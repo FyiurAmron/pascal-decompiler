@@ -4363,6 +4363,92 @@ def test_frame_word_arg_names():
                            {2: ("S", "string")}) is None
 
 
+def test_byte_slot_arg_casts_wide_cells():
+    """A low-byte cell load spells a Byte slot, casting down.
+
+    Probes PCA1/PCA1B/PCA1C pin `mov al, [cell]; push
+    ax` with no AH cleaning (global Integer cell, global
+    Byte cell, frame Word local): Byte cells name bare,
+    word/integer cells through `Byte()`. Any other slot
+    would read the garbage high byte, so only Byte spells;
+    high-byte registers never do.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _param_arg_text
+    slot = ParamSlot(6, 2, False, "Byte", None)
+    push = Insn(3, bytes.fromhex("50"), "push", "ax")
+    wide = [Insn(0, bytes.fromhex("a07c58"), "mov",
+                 "al, byte ptr [0x587c]"),
+            push]
+    assert _param_arg_text(wide, 0, slot, {0x587C: ("G587C", "integer")},
+                           {}, "", []) == "Byte(G587C)"
+    assert _param_arg_text(wide, 0, slot, {0x587C: ("B587C", "byte")},
+                           {}, "", []) == "B587C"
+    assert _param_arg_text(wide, 0, slot, {}, {}, "", []) is None
+    narrow = [Insn(0, bytes.fromhex("8a86a6f4"), "mov",
+                   "al, byte ptr [bp - 0xb5a]"),
+              push]
+    assert _param_arg_text(narrow, 0, slot, {}, {}, "", [],
+                           {0xB5A: ("L2906", "word")}) == "Byte(L2906)"
+    assert _param_arg_text(narrow, 0, slot, {}, {}, "", [],
+                           {0xB5A: ("L2906", "string")}) is None
+    word = ParamSlot(6, 2, False, "Word", None)
+    assert _param_arg_text(wide, 0, word, {0x587C: ("G587C", "integer")},
+                           {}, "", []) is None
+    high = [Insn(0, bytes.fromhex("8a260001"), "mov",
+                 "ah, byte ptr [0x100]"),
+            push]
+    assert _param_arg_text(high, 0, slot, {0x100: ("B", "byte")},
+                           {}, "", []) is None
+
+
+def test_body_string_call_matches_global_run():
+    """A main-body far-pointer run spells a global string call.
+
+    Probe PCA2 pins `mov di, imm ; push ds ; push di ;
+    call` for a value-string actual: the row matches the
+    exact bytes (BF/1E/57) adjacent in the body and in the
+    emitted tail, names the string-kind global, and reports
+    the lines to consume. Labels on the run, non-string
+    cells, other mov forms, address gaps, and non-line tail
+    content all decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import _body_string_call
+    mov = Insn(0, bytes.fromhex("bf7c02"), "mov", "di, 0x27c")
+    seg = Insn(3, bytes.fromhex("1e"), "push", "ds")
+    off = Insn(4, bytes.fromhex("57"), "push", "di")
+    call = Insn(5, bytes.fromhex("e80000"), "call", "0x8",
+                branch_target=0x8)
+    body = [mov, seg, off, call]
+    items = [_Line("    mov di, 27Ch", nbytes=3, insn=mov),
+             _Line("    push ds", nbytes=1, insn=seg),
+             _Line("    push di", nbytes=1, insn=off)]
+    variables = {0x27C: ("G027C", "string")}
+    assert _body_string_call(body, 3, variables, {},
+                             list(items)) == (3, "G027C", 0, 8)
+    assert _body_string_call(body, 3, variables, {0: "@L"},
+                             list(items)) is None
+    assert _body_string_call(body, 3, {0x27C: ("W", "word")}, {},
+                             list(items)) is None
+    db_tail = [_Line("    db 0BFh", nbytes=1),
+               _Line("    push ds", nbytes=1, insn=seg),
+               _Line("    push di", nbytes=1, insn=off)]
+    assert _body_string_call(body, 3, variables, {},
+                             db_tail) is None
+    wide = Insn(0, bytes.fromhex("c7057c02"), "mov",
+                "word ptr [di], 0x27c")
+    assert _body_string_call([wide, seg, off, call], 3, variables,
+                             {}, list(items)) is None
+    gapped = Insn(6, bytes.fromhex("e80000"), "call", "0x9",
+                   branch_target=0x9)
+    assert _body_string_call([mov, seg, off, gapped], 3, variables,
+                             {}, list(items)) is None
+    assert _body_string_call(body, 2, variables, {},
+                             list(items)) is None
+
+
 def test_calldef_opens_chain():
     """A string-function call opens a chain (game 0D57:3E3E).
 

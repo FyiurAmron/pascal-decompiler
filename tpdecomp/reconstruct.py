@@ -5031,9 +5031,9 @@ def _piece_call_span(lines: List[_Line], at: int, target: int,
     its bytes (an asm-local label cannot cross into the
     Pascal statement). A call alone in its renderer-owned
     `asm`/`end;` wrapper takes the whole triple; a mid-run
-    call stays assembled, as does any other renderer-owned
-    line (its wrapper delimiters sit farther out, so a bare
-    swap would strand Pascal inside assembler bytes).
+    call is left for _piece_bare_call_span (which splits
+    the run around it), as is any other renderer-owned
+    line whose wrapper delimiters sit farther out.
     """
     line = lines[at]
     insn = line.insn
@@ -6068,6 +6068,13 @@ def _asm_groups_once(data: bytes,
     # The body is built after the pieces so its calls to a piece's
     # entry can become real calls with the piece's const-run offset
     # (see _piece_entries).
+    header_slots = {index: pre_recovered[start][0]
+                    for index, (start, _) in headered.items()
+                    if start in pre_recovered}
+    header_slots.update(
+        {index: pre_recovered[start][0] for start, index
+         in pre_spliced.items()
+         if start in pre_headers and start in pre_recovered})
     body_fresh = _body_items(split, labels, system_seg, code_units,
                              far_names, entries, starts, var_names,
                              unit_entries, helpers=helpers,
@@ -6080,6 +6087,7 @@ def _asm_groups_once(data: bytes,
                              | frozenset(index for start, index
                                          in pre_spliced.items()
                                          if start in pre_headers),
+                             header_slots=header_slots,
                              string_caps=string_caps,
                              record_layouts=record_layouts)
     _convert_cross_chunk(pre_groups + [body_fresh], pre_bases, starts,
@@ -7883,6 +7891,61 @@ def _drive_scan(count: int,
     return True
 
 
+def _body_string_call(body: Sequence[Insn], pos: int,
+                      variables: Dict[int, Tuple[str, str]],
+                      labels: Dict[int, str], items: List[_Line]
+                      ) -> Optional[Tuple[int, str, int, int]]:
+    """(ndelete, arg, first, total) for a global-string call run, else None.
+
+    The main-body caller-side row's first arm (probe PCA2 in
+    probes/py/piececall_probe.py pins the lowering): `mov di,
+    imm` (BF) + `push ds` (1E) + `push di` (57) immediately
+    behind body[pos] (the call), adjacent in bytes and in the
+    already-emitted tail lines, with the immediate naming a
+    string-kind global. The main block owns no frame, so only
+    globals spell (no `lea`/`push ss` arm exists here); any
+    label on the run (a jump into the setup would land on
+    Pascal), any non-instruction tail line, or any break in
+    the address chain declines. The caller validates the
+    callee's slots and builds the call; this match covers
+    the single value-string shape only.
+    """
+    if pos < 3 or pos >= len(body):
+        return None
+    setup, seg, off = body[pos - 3], body[pos - 2], body[pos - 1]
+    if setup.mnemonic != "mov" or setup.reloc \
+            or len(setup.raw) != 3 or setup.raw[:1] != b"\xBF":
+        return None
+    match = re.fullmatch(r"mov di, (0x[0-9a-f]+|\d+)", setup.text)
+    if match is None:
+        return None
+    if seg.raw != b"\x1E" or seg.reloc or off.raw != b"\x57" \
+            or off.reloc:
+        return None
+    if setup.end != seg.addr or seg.end != off.addr \
+            or off.end != body[pos].addr:
+        return None
+    if any(ins.addr in labels
+           for ins in (setup, seg, off, body[pos])):
+        return None
+    src = match.group(1)
+    entry = variables.get(int(src, 16) if src[:2] == "0x"
+                          else int(src))
+    if entry is None or entry[1] not in ("string", "text"):
+        return None
+    if len(items) < 3:
+        return None
+    tail = items[len(items) - 3:]
+    for line, ins in zip(tail, (setup, seg, off)):
+        if line.insn is None or line.insn.addr != ins.addr \
+                or line.defs or line.is_comment \
+                or line.site is not None:
+            return None
+    total = sum(len(ins.raw) for ins in (setup, seg, off))
+    total += len(body[pos].raw)
+    return (3, entry[0], setup.addr, total)
+
+
 def _body_items(split: Split, labels: Dict[int, str],
                 system_seg: Optional[int],
                 code_units: Optional[Dict[int, Tuple[str, str]]] = None,
@@ -7902,6 +7965,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                 pre_insns: Optional[Dict[int, List[Insn]]] = None,
                 cond_drops: Optional[Set[int]] = None,
                 headered: FrozenSet[int] = frozenset(),
+                header_slots: Optional[Dict[int, Tuple]] = None,
                 string_caps: Optional[Dict[int, int]] = None,
                 record_layouts: Optional[Dict[int, Tuple[
                     int, int, Tuple[Tuple[int, str, Optional[int]],
@@ -7911,7 +7975,10 @@ def _body_items(split: Split, labels: Dict[int, str],
 
     `headered` names the pieces that own a parameter header: a bare
     `Name;` call would lack their arguments (Error 88), so a call
-    into one stays an `asm call` that keeps the caller's own pushes.
+    into one stays an `asm call` that keeps the caller's own pushes -
+    unless `header_slots` (piece index -> recovered ParamSlot tuple)
+    feeds the caller-side row below, which renders a fully-parsed
+    argument run as `Name(args);` and consumes its push lines.
 
     `goto_skip` names goto-dispatch head addresses to leave as
     assembler bytes: a converted far jump pins every cut up to its
@@ -9624,6 +9691,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                         in goto_sites.values()
                         if target != body_end}
     open_ifs: List[int] = []
+    body_pos = {ins.addr: n for n, ins in enumerate(split.body)}
     for i in split.body:
         while open_ifs and open_ifs[-1] == i.addr:
             items.append(_Line("  end;", stmt=True))
@@ -9870,6 +9938,27 @@ def _body_items(split: Split, labels: Dict[int, str],
                         f"+ {hexs}h end;")
             elif target in headered:
                 text = f"  asm call TPD_CODE_PREFIX_{target:02X} end;"
+            if offset == 0 and header_slots is not None \
+                    and target in header_slots \
+                    and var_names is not None:
+                slots = header_slots[target]
+                declarable = [s for s in slots
+                              if not s.is_link and not s.is_result]
+                if len(declarable) == 1 and declarable[0].size == 4 \
+                        and declarable[0].typename == "string" \
+                        and not declarable[0].is_var:
+                    pos = body_pos.get(i.addr)
+                    hit = _body_string_call(split.body, pos, var_names,
+                                            labels, items) \
+                        if pos is not None else None
+                    if hit is not None:
+                        ndelete, arg, first, total = hit
+                        del items[len(items) - ndelete:]
+                        items.append(_Line(
+                            f"  TPD_CODE_PREFIX_{target:02X}({arg});",
+                            nbytes=total, call_to=target,
+                            span=(first, i.end)))
+                        continue
             items.append(_Line(text, nbytes=len(i.raw), call_to=target,
                                  span=(i.addr, i.end)))
             continue
@@ -10791,14 +10880,17 @@ def _splice_pre_entry_unit_spans(
                 resolved.append(line)
                 continue
             callee = entries.get(target)
-            if callee is not None and callee < index \
+            if callee is not None and callee <= index \
                     and line.text.lstrip().startswith(f"P{target:04X}(") \
                     and (target in headers or target in cut_starts):
                 # A call to a declared, headered piece (a ret-N span
                 # the splice or the default route gave its parameters)
                 # is a Pascal call by the piece's name: TPC pushes the
                 # arguments and the literal pointers itself, and the
-                # procedure symbol sits on the span entry.
+                # procedure symbol sits on the span entry. The
+                # callee's own piece qualifies too (its header sits
+                # above its body, so recursion resolves); only
+                # forward pieces stay out (undeclared).
                 resolved.append(replace(line, text=line.text.replace(
                     f"P{target:04X}", f"TPD_CODE_PREFIX_{callee:02X}", 1)))
                 continue

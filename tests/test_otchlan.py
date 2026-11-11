@@ -4045,8 +4045,8 @@ def test_bare_piece_calls_render_pascal(otchlan_bundle):
     main-body calls convert (the 1800 triple drops its
     emptied block; 2566/2889/3302/4065/4936/4976 split
     theirs; 05/10 keep one pre-existing Pascal call
-    each and 1E five), while the ten argument-push sites
-    (14/17/1F/26) stay BASM for the args arm.
+    each and 1E five), while the remaining argument-push
+    sites (14/1F) stay BASM (17/26 convert, pinned below).
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
     bare = {"04": 3, "05": 2, "10": 2, "13": 2, "1E": 6, "22": 1}
@@ -4055,5 +4055,30 @@ def test_bare_piece_calls_render_pascal(otchlan_bundle):
                    if line.strip() == f"TPD_CODE_PREFIX_{marker};") \
             == count
         assert f"call TPD_CODE_PREFIX_{marker}" not in text
-    for marker in ("14", "17", "1F", "26"):
+    for marker in ("14", "1F"):
         assert f"call TPD_CODE_PREFIX_{marker}" in text
+
+
+def test_piece_call_args_render(otchlan_bundle):
+    """Caller-side argument runs render against callee headers.
+
+    The near-call row's args arm: Byte actuals spell through
+    `Byte()` over word/integer cells (probes PCA1/PCA1C; the
+    5263 site splits its run and its orphaned jbe falls back
+    to data), the self-recursive string call renames past
+    the splice (probe PC1S), and the main body's global
+    far-pointer runs convert (probe PCA2). PREFIX_14 stays
+    BASM (its sites push 6 bytes against `ret 8`) and
+    PREFIX_1F stays BASM (depth-256 frame string has no
+    declared local).
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert text.count("TPD_CODE_PREFIX_17(Byte(G587C));") == 2
+    assert text.count("TPD_CODE_PREFIX_17(Byte(L2906));") == 1
+    assert "call TPD_CODE_PREFIX_17" not in text
+    assert text.count("TPD_CODE_PREFIX_26(L1536);") == 1
+    assert text.count("TPD_CODE_PREFIX_26(G027C);") == 2
+    assert "call TPD_CODE_PREFIX_26" not in text
+    assert "TPD0D57.P22FD(L2817, G0142, G01B0, G0216);" in text
+    assert text.count("call TPD_CODE_PREFIX_14") == 2
+    assert text.count("call TPD_CODE_PREFIX_1F") == 2
