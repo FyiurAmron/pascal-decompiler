@@ -11205,3 +11205,177 @@ def test_piece_bare_call_span():
                                    spliced) is None
     assert R._piece_bare_call_span(whole, 1, 0x05, 0x0500, 0,
                                    spliced) is None
+
+
+def test_make_binary_object_segment_variants():
+    """OBJ segment name/alignment variants keep default bytes identical.
+
+    Explicit defaults must reproduce the historical
+    BINOBJ-compatible bytes exactly; variants change only
+    the LNAMES/SEGDEF pair (see linkplace_probe.py).
+    """
+    from tpdecomp.omf import make_binary_object
+    data = b"\x90\x90\xc3"
+    default = make_binary_object(data, "PPROBE")
+    explicit = make_binary_object(data, "PPROBE",
+                                  segment_name="CODE",
+                                  segment_acbp=0x28)
+    assert explicit == default
+    renamed = make_binary_object(data, "PPROBE",
+                                 segment_name="CODEX")
+    assert b"\x05CODEX" in renamed
+    assert b"\x04CODE\x00" not in renamed.replace(b"\x05CODEX", b"")
+    para = make_binary_object(data, "PPROBE", segment_acbp=0x68)
+    assert para != default
+    assert len(para) == len(default)
+    assert b"\x98\x07\x00\x68" in para
+    assert b"\x98\x07\x00\x28" not in para
+
+
+def _init_call(seg, addr=0x100):
+    from tpdecomp.disasm import Insn
+    return Insn(addr, bytes.fromhex("9a00000000"), "lcall", "x",
+                reloc=True, far_call=(seg, 0xD))
+
+
+def _frame_pair(addr=0x200):
+    from tpdecomp.disasm import Insn
+    return [Insn(addr, bytes.fromhex("55"), "push", "bp"),
+            Insn(addr + 1, bytes.fromhex("89e5"), "mov", "bp, sp")]
+
+
+def test_startup_init_order_reads_call_run():
+    """The startup run lists init units in call order, System dropped.
+
+    Repeats keep first occurrence (BOMBKI shape: one placed
+    unit, Crt, ahead of the main frame).
+    """
+    from tpdecomp.segments import startup_init_order
+    prologue = [_init_call(0x400, 0x100), _init_call(0x300, 0x105),
+                _init_call(0x200, 0x10A), _init_call(0x300, 0x10F)]
+    prologue += _frame_pair(0x114)
+    assert startup_init_order(prologue, 0x400) == [0x300, 0x200]
+
+
+def test_startup_init_order_declines_non_runs():
+    """Body far calls never read as init evidence.
+
+    No relocated System call first, no frame after the run,
+    an unrelocated call inside it, or a run to the very end
+    all decline, so only the startup shape qualifies.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.segments import startup_init_order
+    body = Insn(0x100, bytes.fromhex("b80100"), "mov", "ax, 1")
+    assert startup_init_order([body] + _frame_pair(), 0x400) is None
+    assert startup_init_order([_init_call(0x400), _init_call(0x300),
+                               body], 0x400) is None
+    bare = Insn(0x105, bytes.fromhex("9a00000000"), "lcall", "x",
+                far_call=(0x300, 0xD))
+    assert startup_init_order([_init_call(0x400), bare]
+                              + _frame_pair(), 0x400) is None
+    assert startup_init_order([_init_call(0x400), _init_call(0x300)],
+                              0x400) is None
+
+
+def _order_split(segs, system=0x400):
+    from types import SimpleNamespace
+    addr = 0x100
+    prologue = [_init_call(system, addr)]
+    addr += 5
+    for seg in segs:
+        prologue.append(_init_call(seg, addr))
+        addr += 5
+    prologue += _frame_pair(addr)
+    return SimpleNamespace(prologue=prologue)
+
+
+def test_startup_uses_order_adopts_upward_chain():
+    """A dependency chain confirms the descending order (BOMBKI shape).
+
+    Lower units use higher ones, the merge emits in scan
+    order, and the raw-graph prediction reproduces the map,
+    so the evidence adopts exactly the heuristic order.
+    """
+    from tpdecomp.project import _startup_uses_order
+    code_units = {0x300: ("TPD0300", "TPDR0300"),
+                  0x200: ("TPD0200", "TPDR0200"),
+                  0x100: ("TPD0100", "TPDR0100")}
+    deps = {0x300: set(), 0x200: {0x300}, 0x100: {0x200}}
+    order = _startup_uses_order(_order_split([0x200]), code_units, {},
+                                deps, {}, 0x400)
+    assert order == [0x300, 0x200, 0x100]
+
+
+def test_startup_uses_order_adopts_independent_units():
+    """Independent units adopt the descending order (MONSTRAM shape).
+
+    No edges constrain the merge, so scan order stands and
+    the edgeless prediction matches the map trivially.
+    """
+    from tpdecomp.project import _startup_uses_order
+    code_units = {0xB0: ("TPD00B0", "TPDR00B0"),
+                  0x4E: ("Crt", "TPDR004E"),
+                  0x03: ("TPD0003", "TPDR0003")}
+    deps = {para: set() for para in code_units}
+    order = _startup_uses_order(_order_split([0x4E]), code_units, {},
+                                deps, {}, 0x400)
+    assert order == [0xB0, 0x4E, 0x03]
+
+
+def test_startup_uses_order_declines_spurious_placed_edge():
+    """An init-contradicted edge declines (DIGIWARR shape).
+
+    The merge ignores edges between placed units (the run
+    outranks inference), but the raw-graph prediction still
+    sees the edge and mispredicts the map, so the heuristic
+    stands. Dropping such unreferenced guest-host edges is
+    a separate emission change (TODO section 3).
+    """
+    from tpdecomp.project import _startup_uses_order
+    code_units = {0x300: ("TPD0300", "TPDR0300"),
+                  0x200: ("TPD0200", "TPDR0200"),
+                  0x100: ("TPD0100", "TPDR0100")}
+    deps = {0x300: {0x100}, 0x200: set(), 0x100: set()}
+    order = _startup_uses_order(_order_split([0x300, 0x100]),
+                                code_units, {}, deps, {}, 0x400)
+    assert order is None
+
+
+def test_startup_uses_order_declines_impl_cycle():
+    """A true cycle declines (OTCHLAN shape).
+
+    Full constraints deadlock on the cycle, the interface-only
+    retry merges, but the raw-graph prediction (cycle edges
+    included) mispredicts the map, so the heuristic stands.
+    """
+    from tpdecomp.project import _startup_uses_order
+    code_units = {0x200: ("TPD0200", "TPDR0200"),
+                  0x100: ("TPD0100", "TPDR0100")}
+    deps = {0x200: {0x100}, 0x100: {0x200}}
+    order = _startup_uses_order(_order_split([]), code_units, {},
+                                deps, {0x200: {0x100}}, 0x400)
+    assert order is None
+
+
+def test_startup_uses_order_declines_unmapped_init():
+    """An init call outside the members declines at once."""
+    from tpdecomp.project import _startup_uses_order
+    code_units = {0x200: ("TPD0200", "TPDR0200"),
+                  0x100: ("TPD0100", "TPDR0100")}
+    deps = {para: set() for para in code_units}
+    order = _startup_uses_order(_order_split([0x300]), code_units, {},
+                                deps, {}, 0x400)
+    assert order is None
+
+
+def test_bombki_main_uses_follows_evidence_order(bombki_bundle):
+    """BOMBKI adopts the evidence order end to end.
+
+    The adoption coincides with the heuristic (descending
+    paragraphs, linked System demoted out of the clause;
+    raw names, the fixture ships no TPU siblings), so the
+    emitted uses line is the proof the evidence path ran
+    green on a real input.
+    """
+    assert "uses Crt, TPD1BC4, TPD129D, TPD0F5D;" in bombki_bundle["BOMBKI.PAS"]

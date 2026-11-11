@@ -184,6 +184,51 @@ def unit_init_entries(data: bytes) -> Dict[int, int]:
     return inits
 
 
+def startup_init_order(prologue, system_seg: int) -> Optional[List[int]]:
+    """Ordered unit segments from the startup init-call run, else None.
+
+    The main prologue opens with the System init call, then one
+    far call per uses-unit with an initialization section, in
+    uses-init order (same evidence as unit_init_entries;
+    probes/py/gplusframe_probe.py GU1/GU2/GU3/GUP pin the
+    shape, init-less units getting no call) up to the main
+    frame. Returns those unit segments in call order with
+    the System call dropped and repeats keeping first
+    occurrence. Declines (None) unless the run is followed
+    by the frame (`push bp` with `mov bp, sp`, or `enter`),
+    so body far calls can never read as init evidence, and
+    unless every call is a relocated lcall.
+    """
+    n = len(prologue)
+    if n < 1:
+        return None
+    first = prologue[0]
+    if first.far_call is None or first.mnemonic != "lcall" \
+            or not first.reloc:
+        return None
+    order: List[int] = []
+    pos = 1
+    while pos < n:
+        ins = prologue[pos]
+        if ins.far_call is not None and ins.mnemonic == "lcall" \
+                and ins.reloc:
+            if ins.far_call[0] != system_seg \
+                    and ins.far_call[0] not in order:
+                order.append(ins.far_call[0])
+            pos += 1
+            continue
+        break
+    if pos >= n:
+        return None
+    head = prologue[pos]
+    if head.mnemonic == "enter":
+        return order
+    if head.text != "push bp" or pos + 1 >= n \
+            or prologue[pos + 1].text != "mov bp, sp":
+        return None
+    return order
+
+
 @dataclass
 class UnitAnalysis:
     paragraph: int                      # unit segment base, in paragraphs

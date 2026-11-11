@@ -15,7 +15,9 @@ def _record(record_type: int, payload: bytes) -> bytes:
 
 def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
                       segment_relocations: Optional[Mapping[int, Optional[str]]] = None,
-                      extra_publics: Optional[Mapping[str, int]] = None) -> bytes:
+                      extra_publics: Optional[Mapping[str, int]] = None,
+                      segment_name: str = "CODE",
+                      segment_acbp: int = 0x28) -> bytes:
     """Create a BINOBJ-compatible OMF object containing an exact code byte stream.
 
     Turbo Pascal links the public symbol at offset zero without adding a procedure
@@ -27,6 +29,9 @@ def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
     this way, so existing fixups naming it link unchanged. Empty data emits
     a symbol-only object (no LEDATA records): the System-alias shim links
     its publics at the next unit's address with zero-width code.
+    `segment_name`/`segment_acbp` spell the LNAMES/SEGDEF pair for link
+    placement experiments (see linkplace_probe.py); the defaults reproduce
+    the historical BINOBJ-compatible bytes exactly.
     """
     if len(data) > 0xFFFF:
         raise ValueError("one OMF segment cannot exceed 65535 bytes")
@@ -54,6 +59,10 @@ def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
             raise ValueError("extra public offset is outside the object data")
     if relocations and chunk_size > 0x400:
         raise ValueError("OMF fixup records support at most 1024 data bytes per chunk")
+    if not segment_name.isascii() or len(segment_name) > 255:
+        raise ValueError("segment_name must be ASCII of at most 255 bytes")
+    if not isinstance(segment_acbp, int) or not 0 <= segment_acbp <= 0xFF:
+        raise ValueError("segment_acbp must be one byte")
 
     name = public_name.upper().encode("ascii")
     external_names = sorted({target.upper() for target in relocation_targets.values()
@@ -63,11 +72,14 @@ def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
         symbol_name = symbol.upper().encode("ascii")
         public_blob += bytes((len(symbol_name),)) + symbol_name \
             + extra[symbol].to_bytes(2, "little") + b"\x00"
+    seg_name = segment_name.encode("ascii")
     records = [
         _record(0x80, b"\x02::"),
         # BINOBJ's segment uses an empty segment name and the CODE class.
-        _record(0x96, b"\x00\x04CODE\x00"),
-        _record(0x98, b"\x28" + struct.pack("<H", len(data)) + b"\x02\x01\x01"),
+        _record(0x96, b"\x00" + bytes((len(seg_name),)) + seg_name
+               + b"\x00"),
+        _record(0x98, bytes((segment_acbp,))
+               + struct.pack("<H", len(data)) + b"\x02\x01\x01"),
         _record(0x90, b"\x00\x01" + public_blob),
     ]
     external_indexes = {symbol: index for index, symbol in enumerate(external_names, 1)}

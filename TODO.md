@@ -40,19 +40,11 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
-- Converge each link onto the original image map through uses control: order
-  from true uses clauses (see below) and membership from the conversion endgame
-  (pinned `!!` stubs demote as their last raw refs convert; BOMBKI already
-  round-trips, OTCHLAN/DIGIWARR remain). Pre-step, then retire: probe whether
-  any stock-TPC input besides uses order perturbs placement ($L order,
-  alignment, OMF segment naming in our own OBJs); none is known.
-- Recover true uses orders from init-call sequences plus dependency edges (dep
-  graph gives the partial order, startup init calls the total order), replacing
-  the descending-paragraph heuristic; BOMBKI must come out equal (its map
-  already matches), the others follow as their stubs demote. Read custom unit
-  names (and their uses lists) from TPU headers where originals survive by
-  extending the stockunits reader; stock names already fingerprint, and EXE-only
-  customs keep placeholders, which move no bytes.
+- Drop guest-host implementation uses edges the guest's emitted source never
+  references (DIGIWARR TPD1A2A names TPD0176 but calls nothing from it; no
+  relocation backs it): the artifact edge defeats init-order prediction, so
+  the evidence declines there. Gate on a byte-identical link; the main uses
+  order stays data-pinned, only synthetic unit edges go (vision_uses_order).
 
 ### 4. TPU decompilation
 

@@ -12513,6 +12513,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 rtl_safe: bool = True,
                 vote_sink: Optional[List[Tuple]] = None,
                 span_cache: Optional[Dict] = None,
+                uses_order: Optional[Sequence[int]] = None,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -12742,14 +12743,20 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         # TPC links units in reverse uses order (probe V1: reversed
         # uses link at the original paragraphs), so list them in
         # descending paragraph order to reproduce the original layout.
-        # Demoted standard-library units name the real thing.
+        # A caller-supplied uses_order from startup init evidence
+        # (see project._startup_uses_order) replaces the heuristic
+        # when it covers exactly the same members. Demoted
+        # standard-library units name the real thing.
         # Merged groups share one unit name across members: list it
         # once (first, highest-paragraph occurrence keeps the
         # layout position).
         demoted = demoted or {}
         seen_uses: Set[str] = set()
         use_names: List[str] = []
-        for segment in sorted(code_units, reverse=True):
+        ordered = sorted(code_units, reverse=True)
+        if uses_order is not None and set(uses_order) == set(code_units):
+            ordered = list(uses_order)
+        for segment in ordered:
             use_name = demoted.get(segment, code_units[segment][0])
             if use_name not in seen_uses:
                 seen_uses.add(use_name)

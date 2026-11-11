@@ -1024,6 +1024,126 @@ def _predicted_link_order(main_uses: Sequence[str],
     return list(reversed(post))
 
 
+def _startup_uses_order(main_split, code_units: Dict[int, Tuple[str, str]],
+                        demoted: Dict[int, str],
+                        dependencies: Dict[int, Set[int]],
+                        impl_partners: Dict[int, Set[int]],
+                        system_seg: int) -> Optional[List[int]]:
+    """Main uses order from the startup init-call run, else None.
+
+    The startup glue calls each uses-unit with an init section
+    in init order (see segments.startup_init_order); TPC inits
+    in uses order deps-first and links in reverse init order
+    (probes ORD/ORDEXT), so that run is the link post-order
+    and constrains the program's uses order. Init-less units
+    merge by constrained topo-sort: descending-paragraph scan
+    (today's heuristic order), fixed init relative order, each
+    unit waiting for its dependency edges - interface and
+    implementation alike, since both kinds order inits (probe
+    IO_IMPL in probes/py/initorder_probe.py); a deadlocked
+    merge retries over interface edges only (implementation
+    edges are the cycle-breakers). The measured run outranks
+    inferred edges: a relocation-derived dependency
+    contradicting it is spurious, not a uses edge, so edges
+    between placed units never constrain the merge. The
+    prediction models what TPC sees: the raw emitted graph,
+    unfiltered. Adopted only when the predicted link order
+    reproduces the original paragraph map exactly and the
+    predicted post-order preserves the measured init run;
+    anything unmapped, cyclic, or mispredicted declines to
+    the descending-paragraph heuristic.
+    """
+    from .segments import startup_init_order
+    inits = startup_init_order(main_split.prologue, system_seg)
+    if inits is None:
+        return None
+    members = set(code_units)
+    placed = []
+    for seg in inits:
+        if seg not in members or seg in placed:
+            if seg not in members:
+                return None
+            continue
+        placed.append(seg)
+    pos_of = {para: k for k, para in enumerate(placed)}
+
+    def merge(intf_only: bool) -> Optional[List[int]]:
+        merged: List[int] = []
+        emitted: Set[int] = set()
+        todo = sorted(code_units, reverse=True)
+        while todo:
+            progressed = False
+            for para in list(todo):
+                # Edges between placed units never constrain:
+                # the measured init order already fixed them
+                # (a contradicting relocation edge is
+                # spurious, not a uses edge). All other
+                # member edges must hold.
+                deps = {dep for dep in dependencies.get(para, ())
+                        if dep in members
+                        and (dep not in pos_of or para not in pos_of)}
+                if intf_only:
+                    impl = set(impl_partners.get(para, ()))
+                    deps = {dep for dep in deps if dep not in impl}
+                if not deps <= emitted:
+                    continue
+                if para in pos_of:
+                    earlier = [other for other in placed[:pos_of[para]]
+                               if other in todo]
+                    if earlier:
+                        continue
+                merged.append(para)
+                emitted.add(para)
+                todo.remove(para)
+                progressed = True
+                break
+            if not progressed:
+                return None
+        return merged
+
+    names = {para: demoted.get(para, code_units[para][0])
+             for para in members}
+    para_of: Dict[str, int] = {}
+    for para in sorted(code_units):
+        para_of.setdefault(names[para].lower(), para)
+    uses_set = {names[para].lower() for para in members}
+    want = sorted((n for n in para_of if n in uses_set),
+                  key=lambda n: para_of[n])
+    for intf_only in (False, True):
+        merged = merge(intf_only)
+        if merged is None:
+            continue
+        seen: Set[str] = set()
+        uses_names: List[str] = []
+        for para in merged:
+            if names[para].lower() not in seen:
+                seen.add(names[para].lower())
+                uses_names.append(names[para])
+        graph = {}
+        for para in members:
+            deps = sorted(dependencies.get(para, ()))
+            impl = sorted(set(impl_partners.get(para, ())) & set(deps))
+            intf = [dep for dep in deps if dep not in impl]
+            key = names[para].lower()
+            graph[key] = ([names[dep] for dep in intf if dep in names],
+                          [names[dep] for dep in impl if dep in names])
+        got = [n.lower() for n in _predicted_link_order(uses_names, graph)
+               if n.lower() in para_of]
+        if got != want:
+            continue
+        post = list(reversed(got))
+        cursor = 0
+        for seg in placed:
+            low = names[seg].lower()
+            try:
+                cursor = post.index(low, cursor) + 1
+            except ValueError:
+                break
+        else:
+            return merged
+    return None
+
+
 def _fix_link_order(unit_sources: Dict[str, str], main_source: str,
                     code_units: Dict[int, Tuple[str, str]],
                     demoted: Dict[int, str]
@@ -3868,8 +3988,17 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             else entry
             for key, entry in recovered_ifaces.items()}
         main_votes: List[Tuple] = []
+        main_order = _startup_uses_order(
+            main_split, code_units, demoted, dependencies,
+            impl_partners, system_seg)
+        if progress is not None:
+            if main_order is None:
+                progress("link order: descending-paragraph heuristic")
+            else:
+                progress("link order: uses from startup init calls")
         main_source = reconstruct(data, name, code_units=code_units,
                                   far_names=far_names, progress=progress,
+                                  uses_order=main_order,
                                   unit_entries=unit_entries,
                                   global_unit=host_name, demoted=demoted,
                                   sigs=seg_sigs,

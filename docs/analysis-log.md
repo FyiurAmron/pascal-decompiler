@@ -10840,3 +10840,32 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   --check` clean, emulator clean. Pins: test_byte_table_store_*,
   test_byte_table_goto_*, test_byte_table_if_*, test_byte_table_shapes_*,
   vision_bytetable.md.
+- 2026-11-11 section-3 uses-order verdict: init evidence validates the
+  descending-paragraph heuristic, never beats it (vision_uses_order.md).
+  Probes first (both green under 7.01 and 7.0): linkplace owns the
+  pre-step (reversed uses link first; $L order rules OBJ placement
+  inside the holder CODE segment via image magic readout; CODEX SEGDEF
+  rename fails Error 51; ACBP byte/word/para link identical), initorder
+  pins init semantics (clause order both ways, interface deps first,
+  IO_IMPL [UBM, UAM] so implementation edges order inits too).
+  reconstruct_bundle then tries _startup_uses_order (segments reader
+  for the init-call run, constrained topo-merge, raw-graph prediction
+  must reproduce the paragraph map exactly): BOMBKI and MONSTRAM adopt
+  with the heuristic-identical order and no fixup reorder; OTCHLAN and
+  DIGIWARR decline to the heuristic (OTCHLAN: cycle deadlocks full
+  constraints, intf-only retry mispredicts, pair carries no init
+  signal; DIGIWARR: unreferenced guest-host edge 1A2A->0176, no
+  backing relocation, mispredicts). Adoption implies the heuristic
+  (map match forces all non-cycle edges upward), and the emitted
+  textual order is data-proven already (Q1: data follows the uses
+  clause). Membership census over --no-ledger bundles: OTCHLAN Crt
+  linked, Dos/System demoted; CRACKED Crt linked, Dos demoted, System
+  linked; DIGIWARR System linked, Dos demoted, no Crt; BOMBKI and
+  MONSTRAM fully demoted (Crt/System doc-only). Gates: fast 631
+  passed, slow OTCHLAN/common 87 plus BOMBKI/MONSTRAM 5 passed, all
+  five bundles byte-identical HEAD-vs-tree, BOMBKI smoke 5.7s, `git
+  diff --check` clean, emulator clean. Pins: test_startup_init_order_*,
+  test_startup_uses_order_*, test_bombki_main_uses_follows_evidence_order,
+  test_make_binary_object_segment_variants. TODO section 3 retires to
+  the one actionable remainder (drop unreferenced guest edges, gated
+  on a byte-identical link).
