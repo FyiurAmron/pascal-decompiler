@@ -2657,7 +2657,8 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     frame_caps: Optional[Dict[int, int]] = None,
                     string_caps: Optional[Dict[int, int]] = None,
                     sink: Optional[List[bool]] = None,
-                    vsink: Optional[List[Tuple]] = None
+                    vsink: Optional[List[Tuple]] = None,
+                    param_temps: Optional[Dict[int, str]] = None
                     ) -> Optional[str]:
     """Pascal text for one call_with_args argument, else None.
 
@@ -2674,7 +2675,9 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
     frame locals: a `lea` destination through `push ss`
     names a frame-local string (see the caller-locals
     model - capacities never matter for an address, only
-    the kind), and a scaled string-table element names
+    the kind), or its value-string parameter when the
+    depth is a recognized parameter temp (see
+    attempt_param_copy), and a scaled string-table element names
     through its carved table layout (see str_table_arm).
     Other caller-frame values (computed addresses) and
     reals decline - the call site stays BASM.
@@ -2904,7 +2907,10 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     "Pointer": "pointer"}
             entry = (frame_locals or {}).get(depth)
             if entry is None:
-                return None
+                temp = (param_temps or {}).get(depth)
+                if temp is None:
+                    return None
+                entry = (temp, "string")
             if getattr(slot, "is_var", False):
                 if entry[1] != want.get(slot.typename):
                     return None
@@ -12307,7 +12313,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 ctx.record_text, ctx.prefix, found.order,
                 ctx.frame_locals, ctx.slots, ctx.table_layouts,
                 ctx.frame_caps, ctx.string_caps,
-                sink=ctx.vrelax, vsink=provisional)
+                sink=ctx.vrelax, vsink=provisional,
+                param_temps=ctx.param_temps)
             if text is None:
                 ok = False
                 if len(provisional) == before:

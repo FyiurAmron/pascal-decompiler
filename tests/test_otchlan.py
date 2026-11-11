@@ -4046,7 +4046,7 @@ def test_bare_piece_calls_render_pascal(otchlan_bundle):
     emptied block; 2566/2889/3302/4065/4936/4976 split
     theirs; 05/10 keep one pre-existing Pascal call
     each and 1E five), while the remaining argument-push
-    sites (14/1F) stay BASM (17/26 convert, pinned below).
+    sites (14) stay BASM (17/1F/26 convert, pinned below).
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
     bare = {"04": 3, "05": 2, "10": 2, "13": 2, "1E": 6, "22": 1}
@@ -4055,8 +4055,7 @@ def test_bare_piece_calls_render_pascal(otchlan_bundle):
                    if line.strip() == f"TPD_CODE_PREFIX_{marker};") \
             == count
         assert f"call TPD_CODE_PREFIX_{marker}" not in text
-    for marker in ("14", "1F"):
-        assert f"call TPD_CODE_PREFIX_{marker}" in text
+    assert "call TPD_CODE_PREFIX_14" in text
 
 
 def test_piece_call_args_render(otchlan_bundle):
@@ -4066,11 +4065,11 @@ def test_piece_call_args_render(otchlan_bundle):
     `Byte()` over word/integer cells (probes PCA1/PCA1C; the
     5263 site splits its run and its orphaned jbe falls back
     to data), the self-recursive string call renames past
-    the splice (probe PC1S), and the main body's global
-    far-pointer runs convert (probe PCA2). PREFIX_14 stays
-    BASM (its sites push 6 bytes against `ret 8`) and
-    PREFIX_1F stays BASM (depth-256 frame string has no
-    declared local).
+    the splice (probe PC1S), the main body's global
+    far-pointer runs convert (probe PCA2), and temp-depth
+    addresses name their value-string parameter (probe
+    PCA3B). PREFIX_14 stays BASM (its sites push 6 bytes
+    against `ret 8`).
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert text.count("TPD_CODE_PREFIX_17(Byte(G587C));") == 2
@@ -4080,5 +4079,10 @@ def test_piece_call_args_render(otchlan_bundle):
     assert text.count("TPD_CODE_PREFIX_26(G027C);") == 2
     assert "call TPD_CODE_PREFIX_26" not in text
     assert "TPD0D57.P22FD(L2817, G0142, G01B0, G0216);" in text
+    assert text.count("TPD_CODE_PREFIX_1F(A0, A0);") == 2
+    assert "call TPD_CODE_PREFIX_1F" not in text
+    assert "TPD0D57.P4FA1(A0, False);" in text
+    assert "TPD13ED.P3082(A0, False);" in text
+    assert "TPD0D57.P5EBF('wsp:', 'wsp::', A0, A0, L257);" in text
+    assert "TPD13ED.P3466(A0, B030D, B030C);" in text
     assert text.count("call TPD_CODE_PREFIX_14") == 2
-    assert text.count("call TPD_CODE_PREFIX_1F") == 2

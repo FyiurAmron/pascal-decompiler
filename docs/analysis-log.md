@@ -10781,3 +10781,16 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   emulator clean. Pins: test_byte_slot_arg_casts_wide_cells,
   test_body_string_call_matches_global_run, test_piece_call_args_render,
   vision_pieceargs.md.
+- 2026-11-11 OTCHLAN temp-depth call args name their parameter: `_param_arg_text`
+  falls back to `param_temps` when no frame local owns a `lea` depth (probe
+  PCA3B pins `P1F(P, P)` lowering to the temp copy's double lea-push). Both
+  A1F sites render `TPD_CODE_PREFIX_1F(A0, A0)` - the vision's L256 guess was
+  wrong (temps=256 owns depths 1..256; the address is A0's temp copy) - plus
+  four main-body bonus calls and unit temp-arg calls in all four OTCHLAN
+  units. Flip census over --no-ledger bundles: OTCHLAN's 5 files move;
+  BOMBKI, MONSTRAM, and DIGIWARR bundles are byte-identical before/after.
+  Gates: fast 612 passed (230.9s), slow OTCHLAN/BOMBKI/common 90 passed
+  (487.0s), OTCHLAN link byte-perfect (0 diffs, TPC 7.01), BOMBKI smoke
+  6.6s, `git diff --check` clean, emulator clean. Pins:
+  test_param_temp_arg_names_parameter, test_piece_call_args_render,
+  vision_pieceargs.md.

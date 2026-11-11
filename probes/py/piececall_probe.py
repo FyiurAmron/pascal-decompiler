@@ -24,6 +24,9 @@ Caller arg-setup batteries (see docs/visions/vision_pieceargs.md):
   PCA3 `P1F(L, L);` (value+var string, one frame local):
        must emit `lea di, [bp-X] ; push ss ; push di`
        twice, adjacently, then `call`.
+  PCA3B `P1F(P, P);` (value+var string, one value-string
+       param): must emit the same double lea-push - the
+       callee-side temp copy's address - then `call`.
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/piececall_probe.py
 """
@@ -70,6 +73,12 @@ CASES = {
             "procedure Caller;\nvar L: string;\n"
             "begin\n  P1F(L, L);\nend;\n"
             "begin\n  Caller;\nend.\n",
+    "PCA3B": "program PCA3B;\n{$S-}\n"
+             "procedure P1F(A0: string; var A1: string);\n"
+             "begin\n  A1 := A0;\nend;\n"
+             "procedure Caller(P: string);\n"
+             "begin\n  P1F(P, P);\nend;\n"
+             "begin\n  Caller('x');\nend.\n",
 }
 
 
@@ -145,7 +154,8 @@ def _check_pca3(insns, tag):
 
 CHECKS = {"PCA1": _check_pca1, "PCA1B": _check_pca1,
           "PCA1C": _check_pca1c, "PC1S": _check_pc1s,
-          "PCA2": _check_pca2, "PCA3": _check_pca3}
+          "PCA2": _check_pca2, "PCA3": _check_pca3,
+          "PCA3B": _check_pca3}
 
 for version in ("7.01", "7.0"):
     out = dosbox.compile_all(version, CASES, timeout=300)

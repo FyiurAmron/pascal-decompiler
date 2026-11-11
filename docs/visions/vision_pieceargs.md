@@ -1,16 +1,15 @@
 # Vision: caller args for parameterized splices
 
 Status: CONFIRMED (2026-11-11); bare arm LANDED
-(2026-11-11); args arm PARTIALLY LANDED
-(2026-11-11: Byte actuals, main-body global
-strings, self-recursion rename). Six of the ten
+(2026-11-11); args arm LANDED (2026-11-11: Byte
+actuals, main-body global strings, self-recursion
+rename, temp-depth parameters). Eight of the ten
 argument sites convert; PREFIX_14 stays BASM on
-arity, PREFIX_1F on the frame model (see Gap).
-The callee headers are recovered
+arity (see Gap). The callee headers are recovered
 (PREFIX_14/17/1F/26). Probes PC1/PC1S/PCA1/
-PCA1B/PCA1C/PCA2/PCA3 pin the lowerings under
-7.01 and 7.0 (19 sites observed in both bundles;
-the TODO's 20 is stale by one).
+PCA1B/PCA1C/PCA2/PCA3/PCA3B pin the lowerings
+under 7.01 and 7.0 (19 sites observed in both
+bundles; the TODO's 20 is stale by one).
 
 ## The claim (structure, not text)
 
@@ -30,13 +29,16 @@ the TODO's 20 is stale by one).
   push di ; call PREFIX_26` (self-recursion) is
   `PREFIX_26(L1536)` (probe PC1S pins the
   backward E8 to the frame head).
-- A1F (PARKED): `lea di, [bp-100h] ; push ss ;
-  push di` twice + call would be `PREFIX_1F
-  (L256, L256)` - value and var string params
-  aliased to the same frame local (probe PCA3
-  pins the double lea-push) - but depth 256
-  has no declared local, so both sites stay
-  BASM until the frame model partitions it.
+- A1F (LANDED, corrected): `lea di, [bp-100h] ;
+  push ss ; push di` twice + call is `PREFIX_1F
+  (A0, A0)` - value and var string params
+  aliased to the caller's value-string
+  parameter (probe PCA3B pins the temp-copy
+  double lea-push). The vision first guessed a
+  frame local (L256); measurement refuted it:
+  temps=256 owns depths 1..256, no local can
+  sit there, and the address is A0's temp copy
+  (attempt_param_copy recognizes the copy).
 - Bare (LANDED): a lone `call` with no pushes
   is `PREFIX_NN;` regardless of wrapper
   position (PC1 pins the lowering; position is
@@ -53,7 +55,7 @@ the TODO's 20 is stale by one).
 
 ## Probe evidence
 
-- PCA1/PCA1B/PCA1C/PCA2/PCA3/PC1S in
+- PCA1/PCA1B/PCA1C/PCA2/PCA3/PCA3B/PC1S in
   `probes/py/piececall_probe.py` compile the
   caller shapes. Their raw output must show the
   game skeletons (opcodes + addressing modes,
@@ -82,9 +84,7 @@ the TODO's 20 is stale by one).
   same-side labels convert with their half.
   PREFIX_14's two sites stay BASM (they push 6
   bytes against `ret 8`: a partially-fed call
-  no header can take). PREFIX_1F's two sites
-  stay BASM (their depth-256 frame string has
-  no declared local).
+  no header can take).
 - Not claimed: which of the 19 the row flips
   before the census runs; the probes decide per
   shape.

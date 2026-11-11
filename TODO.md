@@ -5,13 +5,9 @@ No explanations, finished items or narration shall be placed here.
 
 ### 1. OTCHLAN disasm
 
-- Cover the A1F double-string sites (PREFIX_1F's two callers push the same
-  depth-256 frame string twice; L256 is undeclared, both stay BASM):
-  partition the frame string from call-arg evidence (probe PCA3 pins the
-  double lea-push). PREFIX_14's pair stays BASM (6 bytes pushed against
-  `ret 8`, pinned in test_otchlan.py).
 - Add a caller-side far-call row for the 62 bare far main-to-unit calls
-  (the near-call row never touches them).
+  (the near-call row never touches them; PREFIX_14's pair stays BASM,
+  pinned in test_otchlan.py).
 - Add rows for the 13ED plain-table residuals over G3732 (1..30 zero-fill
   loop, word-indexed store, arith read-modify-write): shapes resolve through
   the overlay layout, rows unbuilt, none with helper calls.

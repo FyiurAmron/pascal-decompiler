@@ -4449,6 +4449,37 @@ def test_body_string_call_matches_global_run():
                              list(items)) is None
 
 
+def test_param_temp_arg_names_parameter():
+    """A temp-depth lea spells its value-string parameter.
+
+    Probe PCA3B pins `P1F(P, P)` lowering to the double
+    lea-push of the callee-side temp copy's address: when
+    no frame local owns the depth, a recognized parameter
+    temp (see attempt_param_copy) names the parameter for
+    value and `var` string slots alike. A declared local
+    wins over a temp at the same depth; unknown depths
+    decline.
+    """
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import ParamSlot
+    from tpdecomp.unit_reconstruct import _param_arg_text
+    arm = [Insn(0, bytes.fromhex("8dbe00ff"), "lea",
+                "di, [bp - 0x100]"),
+           Insn(4, bytes.fromhex("16"), "push", "ss"),
+           Insn(5, bytes.fromhex("57"), "push", "di")]
+    value = ParamSlot(8, 4, False, "string", None)
+    var = ParamSlot(12, 4, True, "string", None)
+    assert _param_arg_text(arm, 0, value, {}, {}, "", [],
+                           {}, (), param_temps={256: "A0"}) == "A0"
+    assert _param_arg_text(arm, 0, var, {}, {}, "", [],
+                           {}, (), param_temps={256: "A0"}) == "A0"
+    assert _param_arg_text(arm, 0, value, {}, {}, "", [],
+                           {256: ("L256", "string")}, (),
+                           param_temps={256: "A0"}) == "L256"
+    assert _param_arg_text(arm, 0, value, {}, {}, "", [],
+                           {}, ()) is None
+
+
 def test_calldef_opens_chain():
     """A string-function call opens a chain (game 0D57:3E3E).
 
