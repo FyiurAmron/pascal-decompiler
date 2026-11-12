@@ -1,39 +1,50 @@
-# Vision: Crt TPU byte-perfect rebuild
+# Vision: Crt TPU faithful-mixed rebuild
 
 Status: LANDED with a 2-byte checksum gap (2026-11-12).
-CRT.TPU is Borland's published CRT.PAS shape (consts, 8 typed
-vars, 20 external routines, Break, init section) with the $L
-OBJ bytes embedded as code block 2. The tool emits that source
-plus a synthesized OBJ and rebuilds to 4270/4272 bytes; only
-the interface-checksum bytes (0xEB-0xEC) differ, because they
-cover param-name lengths that $D- records omit. Goal stays
-byte-perfect, not Pascal: asm bodies are fine wherever bytes
-match (this unit happens to land 100% Pascal).
+CRT.TPU mixes genuine Pascal (Break, init section) with
+ASM-originated bodies absorbed from CRT.OBJ. The tool
+partitions by provenance (universal rule, no unit names)
+and emits decompiled Pascal for the Pascal parts plus a
+synthesized OBJ for the rest; the rebuild matches
+4270/4272 bytes, differing only in the interface-checksum
+bytes (0xEB-0xEC), which cover param-name lengths that
+$D- records omit.
 
 ## The claim (structure, not text)
 
-- Interface decls reproduce the symbol table: 25 consts (BW40
-  to Blink, values pre-folded), 8 vars (CheckBreak to WindMax
-  with Boolean/Word/Byte tags), 20 signatures (AssignCrt(var
-  F: Text), KeyPressed: Boolean, ReadKey: Char, TextMode,
-  Window, GotoXY, WhereX/WhereY, TextColor/TextBackground,
-  Delay, Sound, rest bare). Param names are conventional
-  (P1..Pn); only lengths steer the checksum.
-- code_type bits are spelling, not model: bit0 =
-  in-interface, bit3 = external ($L), bit7 = assembler
-  (probe P-EXT; `far` and $F+ leave the model bit clear).
-  All 20 CRT procs are 0x9: external plus $L.
-- The $L OBJ embeds as one code block (block 2, 1508 bytes,
-  84 relocs); entries 1-20 point at proc offsets, entry 21
-  at offset 0 (Initialize). Undeclared OBJ publics leak in
-  as 0x8 impl-only externals, so every public is declared
-  (Initialize by entry-derived stand-in; impl-only names
-  leave no $D- records and are checksum-free).
-- Block 1 (46 bytes) is the init section ($S- Pascal:
-  Initialize, AssignCrt/Reset/Rewrite on Input/Output);
-  block 0 (13 bytes) is Break (Halt(255), near ret,
-  impl-only). Both lift from disassembly as strict
-  single-arg call sequences; anything else declines.
+- Interface decls reproduce the symbol table: 25 consts
+  (BW40 to Blink, values pre-folded), 8 vars (CheckBreak
+  to WindMax with Boolean/Word/Byte tags), 20 signatures
+  (AssignCrt(var F: Text), KeyPressed: Boolean, ReadKey,
+  TextMode, Window, GotoXY, WhereX/WhereY,
+  TextColor/TextBackground, Delay, Sound, rest bare).
+  Param names are conventional (P1..Pn); only lengths
+  steer the checksum.
+- Provenance is structural: proc-record bit 0x08
+  (external) means the body links from $L; bit 0x80
+  means assembler-in-source; bit0 means far (probe
+  EQ2B: interface procs default far, `far` restating is
+  Error 36). All 20 CRT procs are 0x09 (far+external).
+  Impl-only entries partition by block sharing: entry 21
+  sits in the shared OBJ block (impl-only external),
+  entry 22 (Break) stands alone (Pascal).
+- The $L OBJ embeds as one code block (block 2, 1508
+  bytes, 84 relocs); entries 1-20 point at proc offsets,
+  entry 21 at offset 0. Source bodies always take exactly
+  one block each (probes EQ2B/X1), so multi-offset blocks
+  only ever come from absorbed OBJs.
+- Block 1 (46 bytes) is the init section ($I-,S- Pascal:
+  P21, AssignCrt/Reset/Rewrite on Input/Output); block 0
+  (13 bytes) is Break (Halt(255), near ret, impl-only).
+  Both lift from disassembly as strict single-arg call
+  sequences; anything else declines to BASM rows.
+- BASM rows name reloc-backed transfers (`call near ptr`
+  keeps E8 against far callees (probe EQ6B), `jmp near
+  ptr` keeps E9 (probe EQ4B)) and spell fixup-free
+  cross-entry transfers `$+N` (a named operand would emit
+  a fixup the original lacks). TPC appends CB to every
+  assembler body (probes EQ5/EQ5C), so entry-shape tails
+  are reproduced by popping the original return.
 - full_hash == hashtable: one interface table only ($D-);
   decl order follows record file order.
 - The src_name section carries two file records (PAS with
@@ -65,6 +76,12 @@ match (this unit happens to land 100% Pascal).
   lengths; content, last-proc params, comments, blanks,
   code, mtime, directives, grouping, impl names, and
   filenames are free.
+- `probes/py/tpuentry_probe.py` (green 7.01 and 7.0):
+  BASM cannot name Reset (Error 160); plain `call`/`jmp`
+  to far routines go far-direct; `near ptr` overrides
+  keep E8/E9 with relative relocs; impl-only far
+  assembler is legal; TPC appends CB after mov/ret/jmp
+  tails alike; code_type bits far/external/assembler.
 
 ## The checksum gap (proven, not parked)
 
@@ -83,13 +100,15 @@ match (this unit happens to land 100% Pascal).
 
 ## Deliberate boundaries
 
+- OBJ only where the original linked OBJ (partition
+  above); Pascal-originated bodies always decompile,
+  never ride the OBJ.
 - No Pascal lifting beyond strict call sequences: asm
-  bodies stay where bytes match (user-set goal).
+  rows stay where bytes match.
 - No $D+ records: CRT ships $D-; $D+ checksums cover
   comments and code, which need line-faithful emission
   (unprobed, out of scope).
-- DOS/OVERLAY/SYSTEM follow the same external+OBJ shape
-  if their flags agree; each gets its own verdict. Known
-  DOS/OVERLAY gaps: slot-typed params, 0x50 type records,
-  multi-object $L, OVERLAY's empty var slot and System
-  entry 2.
+- DOS follows (0 Pascal bodies, 33 OBJ; interface needs
+  the 11 type records plus slot resolution), then
+  OVERLAY (entry 8 decompiles; planner gaps: self
+  ds_const fixups, System entry 2), then SYSTEM.

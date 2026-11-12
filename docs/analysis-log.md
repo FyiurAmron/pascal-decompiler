@@ -10899,3 +10899,36 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   DOS plans 19 objects and compiles (3625 loud diffs:
   slot params, 0x50 types); OVERLAY declines its empty
   var slot; PRINTER stays byte-perfect.
+2026-11-12
+- TPU faithful-mixed contract landed for CRT (4270/4272,
+  {0xEB, 0xEC} pinned): the user rejected PAS+OBJ wrappers
+  as decompilation and confirmed the provenance split (CRT
+  1+init, DOS 0, OVERLAY 1 decompilable), so bodies now
+  partition by a universal rule - external procs (bit
+  0x08) plus impl-only entries in shared blocks link from
+  synthesized $L, Pascal/assembler bodies decompile -
+  and OBJ ships only where the original linked it. CRT
+  emits Break+init as lifted Pascal plus CRT.OBJ.
+- Proving the rule took the pure-source detour to its end:
+  TPC emits exactly 1 code block per source body
+  ($D- merge test X1 still splits; DOS's 19 OBJs land as
+  exactly 19 blocks; PRINTER without $L round-trips), so
+  multi-offset blocks only ever come from absorbed OBJs;
+  TPC appends CB to every assembler body (probes EQ5/EQ5C)
+  and BASM cannot name Reset (Error 160, probe EQ1), which
+  together force Pascal lifting for init-style bodies.
+  code_type bit0 is far (probe EQ2B corrects the old
+  in-interface reading), 0x08 external, 0x80 assembler.
+- Row-engine side now renders entry-bounded slices with
+  stand-ins, `call/jmp near ptr` for reloc-backed
+  same-segment transfers (probes EQ6B/EQ4B), `$+N` for
+  fixup-free cross-entry ones (named operands would emit
+  fixups the original lacks), signed-wrap target mapping,
+  and a reloc-verified stack-check strip (shape alone ate
+  OVERLAY entry 8's System-entry-2 call silently).
+- OVERLAY parks honestly: entry 8 renders loud, the
+  planner declines self ds_const fixups and the size-0
+  var-slot rule relaxed to skip universally. DOS work
+  continues in the interface (11 type records, slot tags
+  as scope links to the owning unit record). Gates: fast
+  642 green, tpuentry green 7.01+7.0, CRT slow pin green.

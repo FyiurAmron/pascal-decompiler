@@ -860,7 +860,7 @@ def main(argv=None) -> int:
     verified = None
     side_objects: Dict[str, bytes] = {}
     if is_tpu_input:
-        # Synthesized $L companions ($D- external units) stage
+        # Synthesized $L companions (external bodies) stage
         # for the verify below and ship beside -o output.
         side_objects = unit_objects(data)
         # The rebuild judges the text just emitted; reporting

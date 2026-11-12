@@ -1,14 +1,15 @@
-"""Byte-perfect TPU component rebuilds (TODO 4), slowest gate last.
+"""Byte-perfect TPU source rebuilds (TODO 4), slowest gate last.
 
 Each test decompiles a TURBO.TPL component through the shipped
 path (reconstruct_unit plus unit_objects), rebuilds it with the
-pinned toolchain, and diffs against the original. CRT pins the
-2-byte interface-checksum gap (param-name lengths are absent
-from $D- records (probe tpucksum), so only those bytes may
+pinned toolchain, and diffs against the original. Bodies
+partition by provenance (universal rule): external procs
+(bit 0x08) link from synthesized $L objects, Pascal and
+assembler bodies decompile to source. CRT pins the 2-byte
+interface-checksum gap (param-name lengths are absent from
+$D- records (probe tpucksum), so only those bytes may
 differ); DOS pins compile-ok with its loud 0x50/slot gaps.
 """
-
-import datetime
 
 import dosbox
 import pytest

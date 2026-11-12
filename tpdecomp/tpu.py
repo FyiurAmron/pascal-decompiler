@@ -657,14 +657,17 @@ def _stack_check_len(ins: List[Insn], k: int) -> int:
     return 0
 
 
-def strip_frame(ins: List[Insn]) -> Tuple[List[Insn], bool, bool]:
+def strip_frame(ins: List[Insn], check_ok=None) -> Tuple[List[Insn], bool, bool]:
     """(visible, had_frame, had_stack_check) with the TPC frame removed.
 
     Frame spellings per directive set (probes/py/gplusframe_probe.py):
     `push bp/mov bp,sp[/check]` ... `[mov sp,bp] pop bp/ret*` under
     {$G-}; `leave/ret*` tails under {$G+}, whose {$S-} sized frames
     also open with `enter N,0` instead of the push pair (and never
-    carry a check call).
+    carry a check call). A check-shaped open strips only when
+    check_ok (given) accepts the call insn: shape alone also
+    matches System calls with a mov-ax prologue (OVERLAY
+    entry 8 calls entry 2, not the stack check).
     """
     n = len(ins)
     if n >= 3 and ins[0].mnemonic == "enter" \
@@ -672,7 +675,10 @@ def strip_frame(ins: List[Insn]) -> Tuple[List[Insn], bool, bool]:
         return ins[1:n - 2], True, False
     if n >= 4 and ins[0].text == "push bp" and ins[1].text == "mov bp, sp" \
             and _is_ret(ins[-1]) and ins[-2].text in ("pop bp", "leave"):
-        pro = 2 + _stack_check_len(ins, 2)
+        chk = _stack_check_len(ins, 2)
+        if chk and check_ok is not None and not check_ok(ins[3]):
+            chk = 0
+        pro = 2 + chk
         epi = 2 + (1 if ins[-2].text == "pop bp" and n - 3 >= pro
                    and ins[-3].text == "mov sp, bp" else 0)
         if pro + epi <= n:
@@ -695,30 +701,438 @@ def _reloc_at(b: Block) -> Dict[int, Reloc]:
 @dataclass
 class Item:
     """One rendered element of a routine body."""
-    kind: str                # "insn" | "call" (near call to a routine of this unit) | "far" (runtime/other unit)
+    kind: str                # "insn" | "call" | "ncall" (call near ptr) |
+                             # "jmp" (jmp near ptr) | "reljmp" (jmp $+N) |
+                             # "relcall" (call $+N) | "far"
     insn: Optional[Insn] = None
     target: str = ""
     text: str = ""
 
 
-def body_items(t: Tpu, b: Block, frame: bool = True) -> Tuple[List[Item], bool, bool]:
-    """Visible instructions of a block as Items, resolving relocations where possible."""
+
+
+_KIND_WORDS = {"ShortInt": 1, "Byte": 1, "Char": 1, "Boolean": 1,
+               "Word": 1, "Integer": 1, "LongInt": 2, "Pointer": 2}
+
+
+def _callee_arity(t: Tpu, entry: int, names: Dict[int, str],
+                  sysrefs: SystemRefs, unit_is_system: bool,
+                  ) -> Optional[List[Tuple[str, int]]]:
+    """[(passing, words)] per arg, else None (decline cleanly).
+
+    Own procs use recovered signatures (bare decls decline
+    unless arg-less); stand-ins take none; System procs use
+    the committed probe shapes.
+    """
+    if unit_is_system:
+        from .sysentries import SYSTEM_ARITY
+        shape = SYSTEM_ARITY.get(sysrefs.version, {}).get(entry)
+        if shape is None:
+            return None
+        out = []
+        for passing, kind in shape:
+            if passing == "var":
+                out.append(("var", 2))
+            elif passing == "value" and _KIND_WORDS.get(kind, 9) <= 1:
+                out.append(("value", 1))
+            else:
+                return None
+        return out
+    by_entry = t.proc_by_entry()
+    if entry in by_entry:
+        proc = by_entry[entry]
+        if proc.sig is None:
+            return [] if proc.num_args == 0 else None
+        out = []
+        for param in proc.sig.params:
+            words = _KIND_WORDS.get(param.kind, 9)
+            if param.passing == "var":
+                out.append(("var", 2))
+            elif param.passing == "value" and words <= 1:
+                out.append(("value", 1))
+            else:
+                return None
+        return out
+    if entry in names:
+        return []
+    return None
+
+
+def _pascal_sequence(t: Tpu, code: bytes, relocs: List[Reloc],
+                   names: Dict[int, str], sysrefs: SystemRefs,
+                   is_init: bool) -> Optional[Tuple[List[str], bool]]:
+    """Straight-line Pascal call sequence, else None (decline cleanly).
+
+    Framed bodies that are exactly call sequences lift
+    statement per call: at most one arg (a var address
+    triple, a const push, or the Break `mov ax, imm`
+    form), `push cs` drops as the near-to-far protocol
+    (probe X1: Pascal statements regenerate it), near
+    calls resolve to own entries and far calls to mapped
+    System entries (near-to-System or far-to-own decline,
+    unprobed). Branches, arithmetic, multi-arg calls,
+    unresolvable targets, or an unverified stack check
+    decline; the caller keeps its asm path. Returns the
+    statements plus whether a verified stack check opened
+    the body.
+    """
+    from .sysentries import SYSTEM_STACKCHECK
+    insns = _block_insns(t, Block(-1, len(code), code, list(relocs)))
+    if len(insns) < 3 or insns[0].text != "push bp" \
+            or insns[1].text != "mov bp, sp" \
+            or insns[-2].text != "pop bp":
+        return None
+    if is_init:
+        if insns[-1].text != "retf":
+            return None
+    elif insns[-1].text != "ret":
+        return None
+    at = {r.offset: r for r in relocs}
+    es = ENTRY_SIZE["7.0"]
+    sys_unit = next((o for o, n in t.units.items()
+                     if n.lower() == "system"), None)
+    stackcheck = SYSTEM_STACKCHECK.get(sysrefs.version)
+    middle = list(insns[2:-2])
+    had_check = False
+    if len(middle) >= 2 and middle[1].mnemonic == "lcall" \
+            and (middle[0].text == "xor ax, ax"
+                 or (middle[0].mnemonic == "mov"
+                     and middle[0].op_str.startswith("ax, ")
+                     and at.get(middle[0].addr + 1) is None)):
+        reloc = at.get(middle[1].addr + 1)
+        if reloc is not None and reloc.ref == "pointer" \
+                and reloc.target == "code" and reloc.roffset == 0 \
+                and sys_unit is not None \
+                and reloc.unit_num == sys_unit \
+                and reloc.rblock // es == stackcheck:
+            had_check = True
+            middle = middle[2:]
+
+    def var_name(reloc: Reloc) -> Optional[str]:
+        if reloc.unit_num == t.self_unit_num and reloc.rblock == 0:
+            hit = _var_name_at(t, 0, reloc.roffset)
+            if hit is not None and hit[1] == 0:
+                return hit[0]
+            return None
+        if sys_unit is not None and reloc.unit_num == sys_unit \
+                and reloc.target == "var" and reloc.rblock == 0:
+            return sysrefs.data_names.get((0, reloc.roffset))
+        if sys_unit is not None and reloc.unit_num == sys_unit \
+                and reloc.target == "ds_const":
+            return sysrefs.data_names.get((1, reloc.roffset))
+        return None
+
+    def call_target(insn: Insn) -> Optional[Tuple[str, str, int, bool]]:
+        """(name, model, entry, is_system) for a call, else None."""
+        reloc = at.get(insn.addr + 1)
+        if reloc is None or reloc.target != "code" \
+                or reloc.roffset != 0:
+            return None
+        entry = reloc.rblock // es
+        if reloc.unit_num == t.self_unit_num:
+            if reloc.ref == "relative" and entry in names:
+                return names[entry], "near", entry, False
+            return None
+        if sys_unit is None or reloc.unit_num != sys_unit:
+            return None
+        if reloc.ref == "pointer" and entry in sysrefs.entries:
+            return sysrefs.entries[entry], "far", entry, True
+        return None
+
+    def imm_value(op_str: str) -> Optional[int]:
+        text = op_str.strip()
+        try:
+            if text.lower().endswith("h"):
+                return int(text[:-1], 16)
+            return int(text, 0)
+        except ValueError:
+            return None
+
+    def reg_of(text: str, which: int) -> Optional[str]:
+        parts = [part.strip().lower() for part in text.split(",")]
+        if len(parts) != 2 or parts[which] in ("bp", "sp"):
+            return None
+        if parts[which] not in ("ax", "bx", "cx", "dx", "si", "di"):
+            return None
+        return parts[which]
+
+    out: List[str] = []
+    pending: List[Insn] = []
+    idx = 0
+    while idx < len(middle):
+        insn = middle[idx]
+        if insn.branch_target is not None \
+                and insn.mnemonic not in ("call", "lcall"):
+            return None
+        if insn.mnemonic not in ("call", "lcall"):
+            pending.append(insn)
+            idx += 1
+            continue
+        resolved = call_target(insn)
+        if resolved is None:
+            return None
+        target, model, entry, is_system = resolved
+        if insn.mnemonic == "call" and model != "near":
+            return None
+        if insn.mnemonic == "lcall" and model != "far":
+            return None
+        strokes = list(pending)
+        if strokes and strokes[-1].text == "push cs":
+            if insn.mnemonic != "call":
+                return None
+            strokes.pop()
+        arity = _callee_arity(t, entry, names, sysrefs, is_system)
+        if arity is None or len(arity) > 1:
+            return None
+        args: List[str] = []
+        if not arity:
+            if strokes:
+                return None
+        else:
+            passing, words = arity[0]
+            if (passing, words) not in (("var", 2), ("value", 1)):
+                return None
+            if passing == "var":
+                if len(strokes) != 3 or strokes[0].mnemonic != "mov" \
+                        or strokes[1].mnemonic != "push" \
+                        or strokes[2].mnemonic != "push":
+                    return None
+                reg = reg_of(strokes[0].op_str, 0)
+                seg = strokes[1].op_str.strip().lower()
+                if reg is None or seg not in ("ds", "es", "ss") \
+                        or strokes[2].op_str.strip().lower() != reg:
+                    return None
+                reloc = at.get(strokes[0].addr + 1)
+                name = var_name(reloc) if reloc is not None else None
+                if name is None:
+                    return None
+                args.append(name)
+            elif len(strokes) == 1 and strokes[0].mnemonic == "push" \
+                    and at.get(strokes[0].addr + 1) is None:
+                value = imm_value(strokes[0].op_str)
+                if value is None:
+                    return None
+                args.append(_const_text(t, entry, is_system, value, sysrefs))
+                if args[-1] is None:
+                    return None
+            elif len(strokes) == 2 and strokes[0].mnemonic == "mov" \
+                    and strokes[1].mnemonic == "push" \
+                    and at.get(strokes[0].addr + 1) is None:
+                reg = reg_of(strokes[0].op_str, 0)
+                value = imm_value(strokes[0].op_str.split(",", 1)[1])
+                if reg is None or value is None \
+                        or strokes[1].op_str.strip().lower() != reg:
+                    return None
+                args.append(_const_text(t, entry, is_system, value, sysrefs))
+                if args[-1] is None:
+                    return None
+            elif len(strokes) == 1 and strokes[0].mnemonic == "mov" \
+                    and strokes[0].op_str.lower().startswith("ax, ") \
+                    and at.get(strokes[0].addr + 1) is None:
+                value = imm_value(strokes[0].op_str.split(",", 1)[1])
+                if value is None:
+                    return None
+                args.append(_const_text(t, entry, is_system, value, sysrefs))
+                if args[-1] is None:
+                    return None
+            else:
+                return None
+        out.append(f"{target}({', '.join(args)});"
+                   if args else f"{target};")
+        pending = []
+        idx += 1
+    if pending:
+        return None
+    return out, had_check
+
+
+def _const_text(t: Tpu, entry: int, is_system: bool,
+                value: int, sysrefs: SystemRefs) -> Optional[str]:
+    """Pascal literal fitting the callee's value param, else None."""
+    if is_system:
+        from .sysentries import SYSTEM_ARITY
+        shape = SYSTEM_ARITY.get(sysrefs.version, {}).get(entry, [])
+        if len(shape) != 1 or shape[0][0] != "value":
+            return None
+        kind = shape[0][1]
+    else:
+        proc = t.proc_by_entry().get(entry)
+        if proc is None or proc.sig is None or len(proc.sig.params) != 1:
+            return None
+        param = proc.sig.params[0]
+        if param.passing != "value":
+            return None
+        kind = param.kind
+    if kind == "Boolean":
+        if value == 0:
+            return "False"
+        if value == 1:
+            return "True"
+        return None
+    if kind == "Char":
+        if 0 <= value <= 255:
+            return f"#{value}"
+        return None
+    ranges = {"Byte": (0, 255), "ShortInt": (-128, 127),
+              "Word": (0, 65535), "Integer": (-32768, 32767)}
+    if kind in ranges and ranges[kind][0] <= value <= ranges[kind][1]:
+        return str(value)
+    return None
+
+
+@dataclass
+class _SliceCtx:
+    """Entry context for resolving a bounded slice's transfers."""
+    entry: int                       # current entry index
+    base: int                        # block-absolute slice start
+    end: int                         # block-absolute block end
+    starts: List[Tuple[int, int]]     # block-absolute (offset, entry), sorted
+    names: Dict[int, str]            # entry -> proc/stand-in name
+    far: Dict[int, bool]             # entry -> callee model (True far)
+    sysrefs: Optional[SystemRefs] = None
+
+
+def _ctx_owner(ctx: _SliceCtx, absolute: int) -> Optional[Tuple[int, int]]:
+    """(start, entry) owning a block-absolute offset, else None."""
+    if absolute < 0 or absolute >= ctx.end:
+        return None
+    owner = None
+    for start, entry in ctx.starts:
+        if start > absolute:
+            break
+        owner = (start, entry)
+    return owner
+
+
+def _signed_target(raw: int, base: int) -> Optional[int]:
+    """Slice-relative target of a raw branch word, else None.
+
+    Forward words are literal (the owner map bounds them to
+    the block); backward words wrap unsigned (16-bit IP) and
+    unwrap when landing before the slice start; anything
+    else is unmappable noise.
+    """
+    if raw >= 32768:
+        wrapped = raw - 65536
+        return wrapped if -base <= wrapped < 0 else None
+    return raw if raw >= -base else None
+
+
+def _pop_push_cs(items: List[Item], addr: int) -> None:
+    if items and items[-1].kind == "insn" \
+            and items[-1].insn.text == "push cs" \
+            and items[-1].insn.end == addr:
+        items.pop()
+
+
+def body_items(t: Tpu, b: Block, frame: bool = True,
+               ctx: Optional[_SliceCtx] = None
+               ) -> Tuple[List[Item], bool, bool]:
+    """Visible instructions of a block as Items, resolving relocations where possible.
+
+    Without a context only same-unit near calls by entry
+    resolve (whole-block listing); with one every transfer
+    classifies: reloc-backed calls name own entries,
+    stand-ins, or mapped System routines (`call near ptr`
+    keeps the E8 shape against far callees (probe EQ6B)),
+    reloc-backed near jumps name entries (`jmp near ptr`,
+    probe EQ4B), and fixup-free cross-entry transfers spell
+    `$+N` (a named operand would emit a fixup the original
+    lacks). Backward words wrap unsigned (16-bit IP) and
+    unwrap. Anything unresolvable stays a raw insn.
+    """
     insns = _block_insns(t, b)
-    vis, had_frame, had_check = strip_frame(insns) if frame else (insns, False, False)
     at = _reloc_at(b)
-    names = {p.entry * ENTRY_SIZE[t.version]: p.name for p in t.procs}
+    es = ENTRY_SIZE[t.version]
+    sys_unit = next((o for o, n in t.units.items()
+                     if n.lower() == "system"), None)
+
+    def _check_ok(i: Insn) -> bool:
+        from .sysentries import SYSTEM_STACKCHECK
+        r = at.get(i.addr + 1)
+        return r is not None and r.ref == "pointer" \
+            and r.target == "code" and r.roffset == 0 \
+            and sys_unit is not None and r.unit_num == sys_unit \
+            and r.rblock // es == SYSTEM_STACKCHECK.get(t.version)
+
+    vis, had_frame, had_check = strip_frame(
+        insns, check_ok=_check_ok if t.version == "7.0" else None) \
+        if frame else (insns, False, False)
+    # 7.0 defaults far (near-ptr keeps E8 bytes against any
+    # model); 5.5 keeps the legacy plain call (statements).
+    far_dflt = t.version == "7.0"
+    if ctx is None:
+        names = {p.entry * es: p.name for p in t.procs}
     items: List[Item] = []
     for i in vis:
         r = at.get(i.addr + 1)
-        if i.mnemonic == "call" and r and r.ref == "relative" and r.target == "code" \
-                and r.unit_num == t.self_unit_num and r.rblock in names:
-            # A near call to a routine of this unit. A far routine is reached as `push cs; call`;
-            # both are a plain call of the routine's name at source level.
-            if items and items[-1].kind == "insn" and items[-1].insn.text == "push cs" \
-                    and items[-1].insn.end == i.addr:
-                items.pop()
-            items.append(Item("call", i, names[r.rblock]))
-        elif i.mnemonic == "lcall" and r and r.ref == "pointer" and r.target == "code":
+        if ctx is None:
+            if i.mnemonic == "call" and r and r.ref == "relative" \
+                    and r.target == "code" \
+                    and r.unit_num == t.self_unit_num \
+                    and r.rblock in names:
+                _pop_push_cs(items, i.addr)
+                items.append(Item("call", i, names[r.rblock]))
+            elif i.mnemonic == "lcall" and r and r.ref == "pointer" \
+                    and r.target == "code":
+                unit = t.units.get(r.unit_num, f"unit@{r.unit_num:02X}")
+                items.append(Item("far", i, f"{unit}.entry@{r.rblock:04X}h"))
+            else:
+                items.append(Item("insn", i))
+            continue
+        name: Optional[str] = None
+        entry = -1
+        if r is not None and r.target == "code" and r.roffset == 0:
+            entry = r.rblock // es
+            if r.unit_num == t.self_unit_num:
+                name = ctx.names.get(entry)
+            elif sys_unit is not None and r.unit_num == sys_unit \
+                    and ctx.sysrefs is not None:
+                name = ctx.sysrefs.entries.get(entry)
+        if i.mnemonic == "call" and r is not None and name is not None \
+                and r.ref == "relative":
+            _pop_push_cs(items, i.addr)
+            if r.unit_num == t.self_unit_num \
+                    and not ctx.far.get(entry, far_dflt):
+                items.append(Item("call", i, name))
+            else:
+                items.append(Item("ncall", i, name))
+        elif i.mnemonic == "call" and r is None \
+                and i.branch_target is not None:
+            target = _signed_target(i.branch_target, ctx.base)
+            owner = None if target is None else _ctx_owner(
+                ctx, target + ctx.base)
+            if owner is not None and owner[1] == ctx.entry:
+                items.append(Item("insn", i))
+            elif owner is not None:
+                delta = target - i.addr
+                items.append(Item("relcall", i, "",
+                                 f"$+{delta}" if delta >= 0
+                                 else f"$-{-delta}"))
+            else:
+                items.append(Item("insn", i))
+        elif i.mnemonic == "lcall" and r is not None \
+                and name is not None and r.ref == "pointer":
+            items.append(Item("call", i, name))
+        elif i.mnemonic == "jmp" and r is not None \
+                and name is not None and r.ref == "relative":
+            items.append(Item("jmp", i, name))
+        elif i.mnemonic == "jmp" and r is None \
+                and i.branch_target is not None:
+            target = _signed_target(i.branch_target, ctx.base)
+            owner = None if target is None else _ctx_owner(
+                ctx, target + ctx.base)
+            if owner is not None and owner[1] == ctx.entry:
+                items.append(Item("insn", i))
+            elif owner is not None:
+                delta = target - i.addr
+                items.append(Item("reljmp", i, "",
+                                 f"$+{delta}" if delta >= 0
+                                 else f"$-{-delta}"))
+            else:
+                items.append(Item("insn", i))
+        elif i.mnemonic == "lcall" and r and r.ref == "pointer" \
+                and r.target == "code":
             unit = t.units.get(r.unit_num, f"unit@{r.unit_num:02X}")
             items.append(Item("far", i, f"{unit}.entry@{r.rblock:04X}h"))
         else:
@@ -739,6 +1153,18 @@ def _render_items(t: Tpu, items: List[Item], dialect: str, indent: str) -> List[
         for it in items:
             if it.kind == "call":
                 out.append(f"{indent}  call {it.target}")
+                continue
+            if it.kind == "ncall":
+                out.append(f"{indent}  call near ptr {it.target}")
+                continue
+            if it.kind == "jmp":
+                out.append(f"{indent}  jmp near ptr {it.target}")
+                continue
+            if it.kind == "reljmp":
+                out.append(f"{indent}  jmp {it.text}")
+                continue
+            if it.kind == "relcall":
+                out.append(f"{indent}  call {it.text}")
                 continue
             if it.kind == "far":
                 out.append(f"{indent}  {{ call far {it.target}: not assemblable as-is }}")
@@ -761,6 +1187,10 @@ def _render_items(t: Tpu, items: List[Item], dialect: str, indent: str) -> List[
         if it.kind == "call":
             flush()
             out.append(f"{indent}{it.target};")
+        elif it.kind in ("ncall", "jmp", "reljmp", "relcall"):
+            flush()
+            out.append(f"{indent}{{ {it.kind} {it.target or it.text}: "
+                       "not expressible in TP 5.5 source }")
         elif it.kind == "far":
             flush()
             out.append(f"{indent}{{ call far {it.target}: not expressible in TP 5.5 source }}")
@@ -878,6 +1308,25 @@ def _needs_forward(t: Tpu, proc: ProcSym, c_of: Dict[str, int]) -> bool:
     return False
 
 
+def _mixed_var_lines(members: List[VarSym]) -> Optional[List[str]]:
+    """Typed `var` lines for all-kinded members, else None.
+
+    Every member spells its recorded kind on its own line
+    (gaps stay implicit - default alignment reproduces
+    them, verified by diff). Members arrive offset-sorted;
+    slot kinds decline to the caller, which keeps the
+    anonymous array.
+    """
+    if not members:
+        return None
+    lines = []
+    for v in members:
+        if not v.kind:
+            return None
+        lines.append(f"  {v.name}: {v.kind};")
+    return lines
+
+
 def _var_block_decl(idx: int, vb, members, compact: bool) -> List[str]:
     """One var block's declaration lines, compacted on the table path.
 
@@ -893,44 +1342,156 @@ def _var_block_decl(idx: int, vb, members, compact: bool) -> List[str]:
     return ["var"] + blines
 
 
-def _mixed_var_lines(members: List[VarSym]) -> Optional[List[str]]:
-    """Typed `var` lines for mixed predefined members, else None.
+def _entry_ranges(t: Tpu, block_idx: int) -> List[Tuple[int, int]]:
+    """Sorted (start, entry) ranges tiling a code block."""
+    return sorted((e.offset, e.index) for e in t.entries
+                  if e.block == block_idx)
 
-    $D- external path only: every member spells its recorded
-    kind on its own line (gaps stay implicit - default
-    alignment reproduces them, verified by diff). Members
-    arrive offset-sorted; slot kinds decline to the caller,
-    which keeps the anonymous array.
+
+def _sliced_entry(t: Tpu, entry: int) -> Tuple[Optional[Block], int]:
+    """One entry's bounded slice plus its literal-prefix length.
+
+    The slice runs from the entry offset to the next entry
+    start (or block end); entries tile their block, so a
+    body never sees another's code. Relocs rebase to the
+    slice; a reloc straddling the end declines the slice.
+    The literal length is the prefix before a lone entry
+    (string literals precede code); shared blocks report 0.
     """
-    if not members:
-        return None
-    lines = []
-    for v in members:
-        if not v.kind:
-            return None
-        lines.append(f"  {v.name}: {v.kind};")
-    return lines
-
-
-def _sliced_block(t: Tpu, p: ProcSym) -> Tuple[Optional[Block], int]:
-    """Code-only slice of a proc's block plus its literal prefix length.
-
-    Each code block holds one procedure's string literals first,
-    then its code at the entry offset; disassembling from zero
-    decodes literals as garbage. Returns (sliced block or None,
-    literal length).
-    """
-    e = t.entries[p.entry]
+    e = t.entries[entry]
     if e.block is None:
         return None, 0
     b = t.blocks[e.block]
     if e.offset > len(b.code):
         return None, len(b.code)
-    relocs = [Reloc(r.unit_num, r.rtype, r.rblock, r.roffset,
-                    r.offset - e.offset)
-              for r in b.relocs if r.offset >= e.offset]
-    return (Block(b.index, len(b.code) - e.offset,
-                  b.code[e.offset:], relocs, b.owner), e.offset)
+    starts = _entry_ranges(t, e.block)
+    at = [s for s, _ in starts].index(e.offset)
+    end = starts[at + 1][0] if at + 1 < len(starts) else len(b.code)
+    relocs = []
+    for r in b.relocs:
+        width = 4 if r.ref == "pointer" else 2
+        if r.offset < e.offset or r.offset + width > end:
+            if e.offset <= r.offset < end:
+                return None, 0
+            continue
+        relocs.append(Reloc(r.unit_num, r.rtype, r.rblock, r.roffset,
+                            r.offset - e.offset))
+    litlen = e.offset if len(starts) == 1 else 0
+    return (Block(b.index, end - e.offset, b.code[e.offset:end],
+                  relocs, b.owner), litlen)
+
+
+def _sliced_block(t: Tpu, p: ProcSym) -> Tuple[Optional[Block], int]:
+    """Bounded slice for a proc's entry (see _sliced_entry)."""
+    return _sliced_entry(t, p.entry)
+
+
+def _called_entries(t: Tpu, sb: Block, base: int,
+                    block_idx: int) -> Set[int]:
+    """Own entries a slice transfers to (reloc-backed or shared-block)."""
+    out: Set[int] = set()
+    es = ENTRY_SIZE[t.version]
+    for r in sb.relocs:
+        if r.target == "code" and r.roffset == 0 \
+                and r.unit_num == t.self_unit_num \
+                and r.ref in ("relative", "pointer"):
+            out.add(r.rblock // es)
+    at = _reloc_at(sb)
+    starts = _entry_ranges(t, block_idx)
+    end = len(t.blocks[block_idx].code)
+    for i in _block_insns(t, sb):
+        if i.mnemonic not in ("call", "jmp") \
+                or at.get(i.addr + 1) is not None \
+                or i.branch_target is None:
+            continue
+        target = _signed_target(i.branch_target, base)
+        if target is None:
+            continue
+        absolute = target + base
+        if absolute < 0 or absolute >= end:
+            continue
+        owner = None
+        for start, entry in starts:
+            if start > absolute:
+                break
+            owner = entry
+        if owner is not None:
+            out.add(owner)
+    return out
+
+
+def _partition(t: Tpu, uname: str, by_entry: Dict[int, ProcSym],
+               standins: Dict[int, str]) -> Set[int]:
+    """OBJ-linked entries by provenance (universal rule), else raise.
+
+    External procs (bit 0x08, probe P-EXT) and impl-only
+    entries in shared blocks link their bodies from $L;
+    everything else decompiles to source. A non-external
+    body sharing a block violates the 1-block-per-body rule
+    (probes EQ2B/X1); init sharing a block is likewise
+    impossible. Both decline the unit loudly.
+    """
+    if t.version != "7.0":
+        return set()
+    multi = {b.index for b in t.blocks
+             if len({e.offset for e in t.entries
+                     if e.block == b.index}) > 1}
+    for e in t.entries:
+        if e.block not in multi:
+            continue
+        proc = by_entry.get(e.index)
+        if proc is not None and not proc.external:
+            raise ValueError(
+                f"unit {uname}: entry {e.index} ({proc.name}) "
+                "is not external but shares a block")
+    if t.entries and t.entries[0].block in multi:
+        raise ValueError(f"unit {uname}: init shares a block")
+    out = {p.entry for p in t.procs
+           if p.external and t.block_of(p) is not None}
+    return out | {e.index for e in t.entries
+                  if e.index in standins and e.block in multi}
+
+
+def _proc_is_function(t: Tpu, data: bytes, entry: int) -> bool:
+    """Whether an entry's proc record carries a result (function).
+
+    The result word sits beside the params, so bare-sig
+    functions (FSearch, GetEnv) still read True while the
+    signature itself declines.
+    """
+    if t.version != "7.0":
+        return False
+    proc = t.proc_by_entry().get(entry)
+    if proc is None:
+        return False
+    if proc.sig is not None:
+        return bool(proc.sig.result_tag)
+    for _off, typ, _name, info in _hash_objects(
+            data, t.hdr["full_hash"] or t.hdr["hashtable"]):
+        if typ != PROC_ID[t.version]:
+            continue
+        entry_ofs = _r16(data, info + 2) if t.version == "7.0" \
+            else _r16(data, info + 1)
+        if entry_ofs // ENTRY_SIZE[t.version] == entry:
+            return _r16(data, info + 18) != 0
+    return False
+
+
+def _looks_framed(code: bytes) -> bool:
+    """Framed Pascal shape (push bp/mov bp,sp head, framed tail)."""
+    return code[:3] == b"\x55\x89\xe5" and code[-2:] in (
+        b"\x5d\xc3", b"\x5d\xcb", b"\xc9\xc3", b"\xc9\xcb")
+
+
+def _slice_gplus(sb: Block, t: Tpu) -> bool:
+    """286 frame inside one body (enter head, leave tail)."""
+    ins = _block_insns(t, sb)
+    if not ins:
+        return False
+    if ins[0].mnemonic == "enter":
+        return True
+    return len(ins) >= 2 and ins[-2].text == "leave" \
+        and _is_ret(ins[-1])
 
 
 def _var_type_text(size: int, kind: str) -> str:
@@ -1149,6 +1710,40 @@ def verify_unit_rebuild(data: bytes, path: str, text: str,
     return fresh, version, None
 
 
+
+
+def _standin_name(entry: int, taken: Set[str]) -> str:
+    base = f"P{entry}"
+    name, k = base, 2
+    while name.lower() in taken:
+        name, k = f"{base}_{k}", k + 1
+    taken.add(name.lower())
+    return name
+
+
+def _standins(t: Tpu) -> Dict[int, str]:
+    """P{entry} names for impl-only entries with code."""
+    by_entry = t.proc_by_entry()
+    taken = {p.name.lower() for p in t.procs} \
+        | {v.name.lower() for v in t.vars} \
+        | {c.name.lower() for c in t.const_syms}
+    out: Dict[int, str] = {}
+    for e in t.entries:
+        if e.index == 0 or e.index in by_entry or e.block is None:
+            continue
+        out[e.index] = _standin_name(e.index, taken)
+    return out
+
+
+def _var_name_at(t: Tpu, rblock: int, roffset: int) -> Optional[Tuple[str, int]]:
+    """(name, delta) own var covering a var reloc, else None."""
+    idx = rblock // 8
+    for v in t.vars:
+        if v.block == idx and v.offset <= roffset < v.offset + v.size:
+            return v.name, roffset - v.offset
+    return None
+
+
 @dataclass
 class _ObjSpec:
     """One synthesized $L object: block bytes plus fixup plan."""
@@ -1167,311 +1762,6 @@ class _ObjSpec:
     built: Optional[bytes] = None
 
 
-@dataclass
-class _ExternalPlan:
-    """Validated $D- external reconstruction, or nothing (decline)."""
-
-    objects: List[_ObjSpec]
-    standins: Dict[int, str]          # entry -> P{entry} impl-only name
-    standin_external: Set[int]        # stand-in entries living in OBJ blocks
-    lifted: Dict[int, List[str]]      # entry (-1 init) -> statements
-    directives: List[str]             # header directives ($D- first)
-    i_minus: bool
-
-
-_KIND_WORDS = {"ShortInt": 1, "Byte": 1, "Char": 1, "Boolean": 1,
-               "Word": 1, "Integer": 1, "LongInt": 2, "Pointer": 2}
-
-
-def _callee_arity(t: Tpu, entry: int, names: Dict[int, str],
-                  sysrefs: SystemRefs, unit_is_system: bool,
-                  ) -> Optional[List[Tuple[str, int]]]:
-    """[(passing, words)] per arg, else None (decline cleanly).
-
-    Own procs use recovered signatures (bare decls decline
-    unless arg-less); stand-ins take none; System procs use
-    the committed probe shapes.
-    """
-    if unit_is_system:
-        from .sysentries import SYSTEM_ARITY
-        shape = SYSTEM_ARITY.get(sysrefs.version, {}).get(entry)
-        if shape is None:
-            return None
-        out = []
-        for passing, kind in shape:
-            if passing == "var":
-                out.append(("var", 2))
-            elif passing == "value" and _KIND_WORDS.get(kind, 9) <= 1:
-                out.append(("value", 1))
-            else:
-                return None
-        return out
-    by_entry = t.proc_by_entry()
-    if entry in by_entry:
-        proc = by_entry[entry]
-        if proc.sig is None:
-            return [] if proc.num_args == 0 else None
-        out = []
-        for param in proc.sig.params:
-            words = _KIND_WORDS.get(param.kind, 9)
-            if param.passing == "var":
-                out.append(("var", 2))
-            elif param.passing == "value" and words <= 1:
-                out.append(("value", 1))
-            else:
-                return None
-        return out
-    if entry in names:
-        return []
-    return None
-
-
-def _lift_calls_70(t: Tpu, code: bytes, relocs: List[Reloc],
-                   names: Dict[int, str], sysrefs: SystemRefs,
-                   is_init: bool) -> Optional[Tuple[List[str], bool]]:
-    """Straight-line Pascal call sequence, else None (decline cleanly).
-
-    $D- init and impl-Pascal bodies that are exactly framed
-    call sequences lift statement per call: at most one arg
-    (a var address triple, a const push, or the Break
-    `mov ax, imm` form), `push cs` drops as the near-to-far
-    protocol (probe NC1), near calls resolve to own entries
-    and far calls to mapped System entries (near-to-System
-    or far-to-own would need $F+ handling, unprobed).
-    Branches, arithmetic, multi-arg calls, unresolvable
-    targets, or an unverified stack check decline; the
-    caller keeps its asm path. Returns the statements plus
-    whether a verified stack check opened the body.
-    """
-    from .sysentries import SYSTEM_STACKCHECK
-    insns = _block_insns(t, Block(-1, len(code), code, list(relocs)))
-    if len(insns) < 3 or insns[0].text != "push bp" \
-            or insns[1].text != "mov bp, sp" \
-            or insns[-2].text != "pop bp":
-        return None
-    if is_init:
-        if insns[-1].text != "retf":
-            return None
-    elif insns[-1].text != "ret":
-        return None
-    at = {r.offset: r for r in relocs}
-    es = ENTRY_SIZE["7.0"]
-    sys_unit = next((o for o, n in t.units.items()
-                     if n.lower() == "system"), None)
-    stackcheck = SYSTEM_STACKCHECK.get(sysrefs.version)
-    middle = list(insns[2:-2])
-    had_check = False
-    if len(middle) >= 2 and middle[1].mnemonic == "lcall" \
-            and (middle[0].text == "xor ax, ax"
-                 or (middle[0].mnemonic == "mov"
-                     and middle[0].op_str.startswith("ax, ")
-                     and at.get(middle[0].addr + 1) is None)):
-        reloc = at.get(middle[1].addr + 1)
-        if reloc is not None and reloc.ref == "pointer" \
-                and reloc.target == "code" and reloc.roffset == 0 \
-                and sys_unit is not None \
-                and reloc.unit_num == sys_unit \
-                and reloc.rblock // es == stackcheck:
-            had_check = True
-            middle = middle[2:]
-
-    def var_name(reloc: Reloc) -> Optional[str]:
-        if reloc.unit_num == t.self_unit_num and reloc.rblock == 0:
-            hit = _var_name_at(t, 0, reloc.roffset)
-            if hit is not None and hit[1] == 0:
-                return hit[0]
-            return None
-        if sys_unit is not None and reloc.unit_num == sys_unit \
-                and reloc.target == "var" and reloc.rblock == 0:
-            return sysrefs.data_names.get((0, reloc.roffset))
-        if sys_unit is not None and reloc.unit_num == sys_unit \
-                and reloc.target == "ds_const":
-            return sysrefs.data_names.get((1, reloc.roffset))
-        return None
-
-    def call_target(insn: Insn) -> Optional[Tuple[str, str, int, bool]]:
-        """(name, model, entry, is_system) for a call, else None."""
-        reloc = at.get(insn.addr + 1)
-        if reloc is None or reloc.target != "code" \
-                or reloc.roffset != 0:
-            return None
-        entry = reloc.rblock // es
-        if reloc.unit_num == t.self_unit_num:
-            if reloc.ref == "relative" and entry in names:
-                return names[entry], "near", entry, False
-            return None
-        if sys_unit is None or reloc.unit_num != sys_unit:
-            return None
-        if reloc.ref == "pointer" and entry in sysrefs.entries:
-            return sysrefs.entries[entry], "far", entry, True
-        return None
-
-    def imm_value(op_str: str) -> Optional[int]:
-        text = op_str.strip()
-        try:
-            if text.lower().endswith("h"):
-                return int(text[:-1], 16)
-            return int(text, 0)
-        except ValueError:
-            return None
-
-    def reg_of(text: str, which: int) -> Optional[str]:
-        parts = [part.strip().lower() for part in text.split(",")]
-        if len(parts) != 2 or parts[which] in ("bp", "sp"):
-            return None
-        if parts[which] not in ("ax", "bx", "cx", "dx", "si", "di"):
-            return None
-        return parts[which]
-
-    out: List[str] = []
-    pending: List[Insn] = []
-    idx = 0
-    while idx < len(middle):
-        insn = middle[idx]
-        if insn.branch_target is not None \
-                and insn.mnemonic not in ("call", "lcall"):
-            return None
-        if insn.mnemonic not in ("call", "lcall"):
-            pending.append(insn)
-            idx += 1
-            continue
-        resolved = call_target(insn)
-        if resolved is None:
-            return None
-        target, model, entry, is_system = resolved
-        if insn.mnemonic == "call" and model != "near":
-            return None
-        if insn.mnemonic == "lcall" and model != "far":
-            return None
-        strokes = list(pending)
-        if strokes and strokes[-1].text == "push cs":
-            if insn.mnemonic != "call":
-                return None
-            strokes.pop()
-        arity = _callee_arity(t, entry, names, sysrefs, is_system)
-        if arity is None or len(arity) > 1:
-            return None
-        args: List[str] = []
-        if not arity:
-            if strokes:
-                return None
-        else:
-            passing, words = arity[0]
-            if (passing, words) not in (("var", 2), ("value", 1)):
-                return None
-            if passing == "var":
-                if len(strokes) != 3 or strokes[0].mnemonic != "mov" \
-                        or strokes[1].mnemonic != "push" \
-                        or strokes[2].mnemonic != "push":
-                    return None
-                reg = reg_of(strokes[0].op_str, 0)
-                seg = strokes[1].op_str.strip().lower()
-                if reg is None or seg not in ("ds", "es", "ss") \
-                        or strokes[2].op_str.strip().lower() != reg:
-                    return None
-                reloc = at.get(strokes[0].addr + 1)
-                name = var_name(reloc) if reloc is not None else None
-                if name is None:
-                    return None
-                args.append(name)
-            elif len(strokes) == 1 and strokes[0].mnemonic == "push" \
-                    and at.get(strokes[0].addr + 1) is None:
-                value = imm_value(strokes[0].op_str)
-                if value is None:
-                    return None
-                args.append(_const_text(t, entry, is_system, value, sysrefs))
-                if args[-1] is None:
-                    return None
-            elif len(strokes) == 2 and strokes[0].mnemonic == "mov" \
-                    and strokes[1].mnemonic == "push" \
-                    and at.get(strokes[0].addr + 1) is None:
-                reg = reg_of(strokes[0].op_str, 0)
-                value = imm_value(strokes[0].op_str.split(",", 1)[1])
-                if reg is None or value is None \
-                        or strokes[1].op_str.strip().lower() != reg:
-                    return None
-                args.append(_const_text(t, entry, is_system, value, sysrefs))
-                if args[-1] is None:
-                    return None
-            elif len(strokes) == 1 and strokes[0].mnemonic == "mov" \
-                    and strokes[0].op_str.lower().startswith("ax, ") \
-                    and at.get(strokes[0].addr + 1) is None:
-                value = imm_value(strokes[0].op_str.split(",", 1)[1])
-                if value is None:
-                    return None
-                args.append(_const_text(t, entry, is_system, value, sysrefs))
-                if args[-1] is None:
-                    return None
-            else:
-                return None
-        out.append(f"{target}({', '.join(args)});"
-                   if args else f"{target};")
-        pending = []
-        idx += 1
-    if pending:
-        return None
-    return out, had_check
-
-
-def _const_text(t: Tpu, entry: int, is_system: bool,
-                value: int, sysrefs: SystemRefs) -> Optional[str]:
-    """Pascal literal fitting the callee's value param, else None."""
-    if is_system:
-        from .sysentries import SYSTEM_ARITY
-        shape = SYSTEM_ARITY.get(sysrefs.version, {}).get(entry, [])
-        if len(shape) != 1 or shape[0][0] != "value":
-            return None
-        kind = shape[0][1]
-    else:
-        proc = t.proc_by_entry().get(entry)
-        if proc is None or proc.sig is None or len(proc.sig.params) != 1:
-            return None
-        param = proc.sig.params[0]
-        if param.passing != "value":
-            return None
-        kind = param.kind
-    if kind == "Boolean":
-        if value == 0:
-            return "False"
-        if value == 1:
-            return "True"
-        return None
-    if kind == "Char":
-        if 0 <= value <= 255:
-            return f"#{value}"
-        return None
-    ranges = {"Byte": (0, 255), "ShortInt": (-128, 127),
-              "Word": (0, 65535), "Integer": (-32768, 32767)}
-    if kind in ranges and ranges[kind][0] <= value <= ranges[kind][1]:
-        return str(value)
-    return None
-
-
-def _standin_name(entry: int, taken: Set[str]) -> str:
-    base = f"P{entry}"
-    name, k = base, 2
-    while name.lower() in taken:
-        name, k = f"{base}_{k}", k + 1
-    taken.add(name.lower())
-    return name
-
-
-def _var_name_at(t: Tpu, rblock: int, roffset: int) -> Optional[Tuple[str, int]]:
-    """(name, delta) own var covering a var reloc, else None."""
-    idx = rblock // 8
-    for v in t.vars:
-        if v.block == idx and v.offset <= roffset < v.offset + v.size:
-            return v.name, roffset - v.offset
-    return None
-
-
-def _unit_is_system(t: Tpu, unit_num: int) -> bool:
-    for off, name in t.units.items():
-        if off == unit_num:
-            return name.lower() == "system"
-    return False
-
-
 def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
                            standins: Dict[int, str]
                            ) -> Optional[List[_ObjSpec]]:
@@ -1487,7 +1777,10 @@ def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
                  if p.code_type & 0x08 and t.block_of(p) is not None]
     if not externals:
         return None
-    obj_blocks = sorted({t.block_of(p).index for p in externals})
+    obj_blocks = sorted({t.block_of(p).index for p in externals}
+                        | {b.index for b in t.blocks
+                           if len({e.offset for e in t.entries
+                                   if e.block == b.index}) > 1})
     obj_names = [name for kind, name, _ in _file_records(data, t.hdr)
                  if kind == 0x05]
     if len(obj_names) != len(obj_blocks):
@@ -1500,10 +1793,8 @@ def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
     data_block: Optional[int] = None
     for vb_index, vb in enumerate(t.var_blocks):
         members = [v for v in t.vars if v.block == vb_index]
-        if vb.in_interface or members:
+        if vb.in_interface or members or vb.size == 0:
             continue
-        if vb.size == 0:
-            return None
         if data_block is not None:
             return None
         data_block = vb_index
@@ -1624,289 +1915,33 @@ def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
     return specs
 
 
-def _external_plan(t: Tpu, data: bytes, sysrefs: Optional[SystemRefs],
-                   ) -> Optional[_ExternalPlan]:
-    """Validated $D- external reconstruction, else None (decline cleanly).
-
-    $D- external units ($L OBJ blocks plus Pascal init and
-    helpers) reconstruct when every piece resolves: OBJ
-    fixups map (see _plan_external_objects), impl-only
-    entries take P{entry} stand-ins, init and Pascal bodies
-    lift as call sequences, and $I/$S read off verified
-    checks. Anything unmapped declines to the asm path.
-    """
-    if t.version != "7.0" or t.debug_info or sysrefs is None:
-        return None
-    by_entry = t.proc_by_entry()
-    taken = {p.name.lower() for p in t.procs} \
-        | {v.name.lower() for v in t.vars} \
-        | {c.name.lower() for c in t.const_syms}
-    standins: Dict[int, str] = {}
-    for e in t.entries:
-        if e.index == 0 or e.index in by_entry:
-            continue
-        if e.block is None:
-            return None
-        standins[e.index] = _standin_name(e.index, taken)
-    specs = _plan_external_objects(t, data, sysrefs, standins)
-    if specs is None:
-        return None
-    obj_blocks = {s.block for s in specs}
-    names = {p.entry: p.name for p in t.procs}
-    names.update(standins)
-    lifted: Dict[int, List[str]] = {}
-    saw_check = False
-    ranges: Dict[int, List[Tuple[int, int]]] = {}
-    for e in t.entries:
-        if e.block is not None:
-            ranges.setdefault(e.block, []).append((e.offset, e.index))
-    for block in ranges.values():
-        block.sort()
-
-    def body_range(entry: int) -> Optional[Tuple[bytes, List[Reloc]]]:
-        blk = t.entries[entry].block
-        if blk is None or blk >= len(t.blocks):
-            return None
-        code = t.blocks[blk].code
-        offs = ranges.get(blk, [])
-        starts = [o for o, _ in offs]
-        if t.entries[entry].offset not in starts:
-            return None
-        at = starts.index(t.entries[entry].offset)
-        end = offs[at + 1][0] if at + 1 < len(offs) else len(code)
-        start = t.entries[entry].offset
-        if start > end:
-            return None
-        out = []
-        for r in t.blocks[blk].relocs:
-            if r.offset < start or r.offset + 2 > end:
-                if start <= r.offset < end:
-                    return None
-                continue
-            out.append(Reloc(r.unit_num, r.rtype, r.rblock, r.roffset,
-                             r.offset - start))
-        return code[start:end], out
-
-    init_lifted = False
-    if t.entries and t.entries[0].block is not None:
-        if t.entries[0].offset != 0:
-            return None
-        block = t.blocks[t.entries[0].block]
-        res = _lift_calls_70(t, block.code, block.relocs, names,
-                             sysrefs, True)
-        if res is None:
-            return None
-        lifted[-1], checked = res
-        saw_check = saw_check or checked
-        init_lifted = True
-    for entry in sorted(standins):
-        blk = t.entries[entry].block
-        if blk is None:
-            return None
-        if blk in obj_blocks:
-            continue
-        sliced = body_range(entry)
-        if sliced is None:
-            return None
-        res = _lift_calls_70(t, sliced[0], sliced[1], names, sysrefs, False)
-        if res is None:
-            return None
-        lifted[entry], checked = res
-        saw_check = saw_check or checked
-    for proc in t.procs:
-        block = t.block_of(proc)
-        if block is None or block.index in obj_blocks:
-            continue
-        if proc.code_type & 0x08:
-            return None
-        sliced = body_range(proc.entry)
-        if sliced is None:
-            return None
-        res = _lift_calls_70(t, sliced[0], sliced[1], names, sysrefs, False)
-        if res is None:
-            return None
-        lifted[proc.entry], checked = res
-        saw_check = saw_check or checked
-    sys_unit = next((o for o, n in t.units.items()
-                     if n.lower() == "system"), None)
-    syscalls = iocheck = False
-    HOLDERS = [(-1, t.entries[0].block)] if init_lifted else []
-    HOLDERS += [(e, t.entries[e].block) for e in standins
-                if t.entries[e].block not in obj_blocks]
-    HOLDERS += [(p.entry, t.block_of(p).index) for p in t.procs
-                if t.block_of(p) is not None
-                and t.block_of(p).index not in obj_blocks]
-    for _, blk in HOLDERS:
-        if blk is None:
-            continue
-        for r in t.blocks[blk].relocs:
-            if r.ref != "pointer" or r.target != "code" \
-                    or sys_unit is None or r.unit_num != sys_unit:
-                continue
-            syscalls = True
-            if sysrefs.iocheck is not None \
-                    and r.rblock // ENTRY_SIZE["7.0"] == sysrefs.iocheck:
-                iocheck = True
-    if syscalls and sysrefs.iocheck is None:
-        return None
-    i_minus = syscalls and not iocheck
-    framed = init_lifted or any(e >= 0 for e in lifted)
-    # No $G+: lifted bodies are push-bp framed by construction
-    # (enter/leave decline in the lifter), so 286 codegen never
-    # triggers; $G+ bodies keep the asm path with its own rule.
-    directives = ["{$D-}"]
-    if i_minus and framed and not saw_check:
-        directives.append("{$I-,S-}")
-    elif framed and not saw_check:
-        directives.append("{$S-}")
-    elif i_minus:
-        directives.append("{$I-}")
-    return _ExternalPlan(specs, standins,
-                         {e for e in standins
-                          if t.entries[e].block in obj_blocks},
-                         lifted, directives, i_minus)
-
-
 def unit_objects(data: bytes) -> Dict[str, bytes]:
-    """Synthesized $L objects for a $D- external unit, else {}.
+    """Synthesized $L objects for external bodies, else {}.
 
     Pure committed-data planning (no toolchain, no emulator):
     parses, plans, and builds every object the reconstructed
-    source $Ls. Empty on any decline.
+    source $Ls. Empty when the unit holds no external bodies
+    or any spec declines.
     """
     try:
         t = parse_tpu(data)
     except (ValueError, struct.error):
         return {}
-    plan = _external_plan(t, data, system_refs_for("7.0"))
-    if plan is None:
+    if t.version != "7.0":
+        return {}
+    sysrefs = system_refs_for("7.0")
+    if sysrefs is None:
+        return {}
+    standins = _standins(t)
+    specs = _plan_external_objects(t, data, sysrefs, standins)
+    if specs is None:
         return {}
     out = {}
-    for spec in plan.objects:
+    for spec in specs:
         if spec.built is None:
             return {}
         out[spec.filename] = spec.built
     return out
-
-
-
-def _reconstruct_external(t: Tpu, data: bytes, uname: str,
-                          plan: _ExternalPlan) -> str:
-    """Source for a planned $D- external unit (see _external_plan).
-
-    Interface decls spell recovered signatures; the $L
-    objects carry every external body verbatim; init and
-    helpers render as the lifted call sequences. Anything
-    the plan could not cover stays out with a note (the
-    rebuild diff, not the reader, arbitrates bytes).
-    """
-    out: List[str] = list(plan.directives)
-    out += [f"unit {uname};", "interface"]
-    used = _stored_uses(data, t)
-    if used:
-        out.append(f"uses {', '.join(used)};")
-    iface_consts = [c for c in t.const_syms if c.in_interface]
-    if iface_consts:
-        out.append("const")
-        out += [f"  {c.name} = {c.value};" for c in iface_consts]
-    by_block: Dict[int, List[VarSym]] = {}
-    for v in t.vars:
-        by_block.setdefault(v.block, []).append(v)
-    for idx, vb in enumerate(t.var_blocks):
-        if not vb.in_interface:
-            continue
-        members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
-        mixed = _mixed_var_lines(members)
-        if mixed is not None:
-            out.extend(["var"] + mixed)
-        else:
-            out.extend(_var_block_decl(idx, vb, members, False))
-    by_entry = t.proc_by_entry()
-    for p in t.procs:
-        if not p.in_interface or t.block_of(p) is None:
-            continue
-        if p.sig is not None and (p.sig.params or p.sig.result_tag):
-            out.append(_signature_text(
-                p.name, p.sig, bool(p.sig.result_tag)))
-        else:
-            out.append(f"procedure {p.name};")
-    n_skipped = sum(1 for _, typ, _, _ in _hash_objects(
-        data, t.hdr["full_hash"] or t.hdr["hashtable"])
-        if typ not in (0x4F, 0x51, 0x52, 0x53))
-    if n_skipped:
-        out.append(f"{{ {n_skipped} symbol record(s) unrecovered "
-                   "(see 0x50 types / slots) }")
-    out.append("implementation")
-    for spec in plan.objects:
-        out.append(f"{{$L {spec.filename}}}")
-    for entry in sorted(e for e in plan.standins
-                        if e in plan.standin_external):
-        out.append(f"procedure {plan.standins[entry]}; external;")
-    for p in t.procs:
-        if not p.in_interface or t.block_of(p) is None:
-            continue
-        if not p.external:
-            continue
-        if p.sig is not None and p.sig.result_tag:
-            out.append(f"function {p.name}; external;")
-        else:
-            out.append(f"procedure {p.name}; external;")
-    impl_consts = [c for c in t.const_syms if not c.in_interface]
-    if impl_consts:
-        out.append("const")
-        out += [f"  {c.name} = {c.value};" for c in impl_consts]
-    for idx, vb in enumerate(t.var_blocks):
-        if vb.in_interface or vb.size == 0:
-            continue
-        members = [v for v in t.vars if v.block == idx]
-        if members:
-            out.extend(_var_block_decl(idx, vb, sorted(
-                members, key=lambda v: v.offset), False))
-        else:
-            out.append(f"{{ impl var block {idx} ({vb.size} bytes) "
-                       "imported from $L DATA }")
-    holders = sorted(e for e in plan.lifted if e >= 0)
-    # Forwards only where a Pascal body calls a later one (CRT:
-    # none; the OBJ links by name regardless of position).
-    pos = {entry: k for k, entry in enumerate(holders)}
-    need_fwd: Set[str] = set()
-    for entry in holders:
-        blk = t.entries[entry].block
-        if blk is None:
-            continue
-        for r in t.blocks[blk].relocs:
-            if r.ref != "relative" or r.target != "code":
-                continue
-            target = r.rblock // ENTRY_SIZE["7.0"]
-            if target in pos and pos[target] > pos[entry]:
-                if target in plan.standins:
-                    need_fwd.add(plan.standins[target])
-                elif target in by_entry:
-                    need_fwd.add(by_entry[target].name)
-    for name in sorted(need_fwd):
-        out.append(f"procedure {name}; forward;")
-    for entry in holders:
-        if entry in plan.standins:
-            out.append(f"procedure {plan.standins[entry]};")
-        else:
-            proc = by_entry[entry]
-            kind = "function" \
-                if proc.sig is not None and proc.sig.result_tag \
-                else "procedure"
-            out.append(f"{kind} {proc.name};")
-        out.append("begin")
-        out += [f"  {line}" for line in plan.lifted[entry]]
-        out.append("end;")
-    if -1 in plan.lifted:
-        out.append("begin")
-        out += [f"  {line}" for line in plan.lifted[-1]]
-        out.append("end.")
-    else:
-        out.append("end.")
-    if t.source_lines is not None and len(out) < t.source_lines:
-        need = t.source_lines - len(out)
-        out = out[:-1] + [""] * need + out[-1:]
-    return "\n".join(out) + "\n"
 
 
 def reconstruct_unit(data: bytes, name: str,
@@ -1914,41 +1949,158 @@ def reconstruct_unit(data: bytes, name: str,
     t = parse_tpu(data)
     prof = PROFILES[t.version]
     uname = t.name or _ident(name)
-    plan = _external_plan(t, data, system_refs_for("7.0"))
-    if plan is not None:
-        return _reconstruct_external(t, data, uname, plan)
     # No provenance header: every leading line shifts the
     # absolute $D+ line numbers the table below must hit.
     out: List[str] = []
+    sysrefs = system_refs_for("7.0") if t.version == "7.0" else None
+    by_entry = t.proc_by_entry()
+    standins = _standins(t)
+    names = {p.entry: p.name for p in t.procs}
+    names.update(standins)
+    # Callee models: proc records carry far in bit 0 (probe
+    # EQ2B); stand-ins read their tails (CB/CA far, C3/C2
+    # near) or inherit far from a push-cs caller.
+    far: Dict[int, bool] = {p.entry: bool(p.code_type & FAR_ENTRY)
+                            for p in t.procs}
+    if t.version == "7.0":
+        pushcs: Set[int] = set()
+        for b in t.blocks:
+            at = _reloc_at(b)
+            prev = None
+            for i in _block_insns(t, b):
+                r = at.get(i.addr + 1)
+                if i.mnemonic == "call" and r is not None \
+                        and r.target == "code" and r.roffset == 0 \
+                        and r.ref == "relative" \
+                        and r.unit_num == t.self_unit_num \
+                        and prev is not None and prev.text == "push cs" \
+                        and prev.end == i.addr:
+                    pushcs.add(r.rblock // ENTRY_SIZE[t.version])
+                prev = i
+        for entry in standins:
+            sb, _ = _sliced_entry(t, entry)
+            code = sb.code if sb is not None else b""
+            if code[-1:] == b"\xcb" \
+                    or code[-3:-2] == b"\xca" and len(code) >= 3:
+                far[entry] = True
+            elif code[-1:] == b"\xc3" \
+                    or code[-3:-2] == b"\xc2" and len(code) >= 3:
+                far[entry] = False
+            else:
+                far[entry] = entry in pushcs
+    # Provenance partition (universal): external procs and
+    # impl-only entries in shared blocks link from $L, so
+    # their blocks synthesize back to objects; Pascal and
+    # assembler bodies decompile below. A synthesis decline
+    # parks the OBJ bodies as externals without $L (link
+    # fails loud).
+    specs = None
+    obj_entries = _partition(t, uname, by_entry, standins)
+    has_externals = t.version == "7.0" and any(
+        p.external and t.block_of(p) is not None for p in t.procs)
+    if t.version == "7.0" and sysrefs is not None and has_externals:
+        specs = _plan_external_objects(t, data, sysrefs, standins)
     rendered = []
-    saw_check = saw_frame = False
-    # Bodies appear in code order (= source order); entry numbers follow declaration order.
-    for p in sorted((p for p in t.procs if t.block_of(p)), key=lambda p: t.block_of(p).index):
-        sb, litlen = _sliced_block(t, p)
+    saw_check = saw_frame = saw_gplus = False
+    lifted_entries: Set[int] = set()
+    # Bodies appear in code order (= source order); entry
+    # numbers follow declaration order, not layout.
+    bodies = [(t.entries[p.entry].block, t.entries[p.entry].offset,
+               p.entry, p.name, True) for p in t.procs
+              if t.block_of(p) is not None]
+    bodies += [(t.entries[e].block, t.entries[e].offset, e,
+                standins[e], False) for e in standins]
+    bodies.sort()
+    for blk, off, entry, bname, is_proc in bodies:
+        if entry in obj_entries:
+            continue
+        sb, litlen = _sliced_entry(t, entry)
         if sb is None:
             continue
-        frame = not (t.version == "7.0" and p.assembler)
-        items, hf, hc = body_items(t, sb, frame)
+        starts = _entry_ranges(t, blk)
+        ctx = _SliceCtx(entry, off, len(t.blocks[blk].code), starts,
+                        names, far, sysrefs)
+        lifted = None
+        if t.version == "7.0" and sysrefs is not None \
+                and not (is_proc and _proc_is_function(t, data, entry)):
+            res = _pascal_sequence(t, sb.code, sb.relocs, names,
+                                   sysrefs, False)
+            if res is not None:
+                lifted, had_check = res
+                lifted_entries.add(entry)
+                saw_frame = True
+                saw_check |= had_check
+                saw_gplus |= _slice_gplus(sb, t)
+        if lifted is not None:
+            rendered.append((entry, bname, is_proc, lifted, None,
+                             True, litlen))
+            continue
+        if is_proc:
+            frame = not (t.version == "7.0"
+                         and by_entry[entry].assembler)
+        else:
+            frame = _looks_framed(sb.code)
+        items, hf, hc = body_items(t, sb, frame, ctx)
+        if not is_proc and frame and not hf:
+            items, hf, hc = body_items(t, sb, False, ctx)
         saw_frame |= hf
         saw_check |= hc
-        rendered.append((p, items, hf, litlen))
+        saw_gplus |= _slice_gplus(sb, t) if hf else False
+        rendered.append((entry, bname, is_proc, None, items, hf,
+                         litlen))
     init = t.init_block()
     init_items = None
+    init_lifted: Optional[List[str]] = None
     init_litlen = 0
     if init is not None:
-        e0 = t.entries[0]
-        if e0.block is not None and e0.offset <= len(init.code):
+        sib, init_litlen = _sliced_entry(t, 0)
+        if sib is None:
+            e0 = t.entries[0]
             relocs = [Reloc(r.unit_num, r.rtype, r.rblock, r.roffset,
                             r.offset - e0.offset)
                       for r in init.relocs if r.offset >= e0.offset]
             sib = Block(init.index, len(init.code) - e0.offset,
                         init.code[e0.offset:], relocs, init.owner)
             init_litlen = e0.offset
-        else:
-            sib = init
-        init_items, hf, hc = body_items(t, sib, True)
-        saw_frame |= hf
-        saw_check |= hc
+        if t.version == "7.0" and sysrefs is not None:
+            res = _pascal_sequence(t, sib.code, sib.relocs, names,
+                                   sysrefs, True)
+            if res is not None:
+                init_lifted, had_check = res
+                lifted_entries.add(0)
+                saw_frame = True
+                saw_check |= had_check
+                saw_gplus |= _slice_gplus(sib, t)
+        if init_lifted is None:
+            e0 = t.entries[0]
+            ctx0 = _SliceCtx(0, e0.offset, len(init.code),
+                             _entry_ranges(t, e0.block), names, far,
+                             sysrefs)
+            init_items, hf, hc = body_items(t, sib, True, ctx0)
+            saw_frame |= hf
+            saw_check |= hc
+            saw_gplus |= _slice_gplus(sib, t) if hf else False
+    # $I- follows lifted bodies only (Pascal I/O codegen
+    # observes it; BASM is explicit either way).
+    syscalls = iocheck = False
+    if sysrefs is not None and t.version == "7.0":
+        sys_unit = next((o for o, n in t.units.items()
+                         if n.lower() == "system"), None)
+        es = ENTRY_SIZE["7.0"]
+        for entry in lifted_entries:
+            sb, _ = _sliced_entry(t, entry)
+            if sb is None:
+                continue
+            for r in sb.relocs:
+                if r.ref != "pointer" or r.target != "code" \
+                        or sys_unit is None \
+                        or r.unit_num != sys_unit:
+                    continue
+                syscalls = True
+                if sysrefs.iocheck is not None \
+                        and r.rblock // es == sysrefs.iocheck:
+                    iocheck = True
+    i_minus = syscalls and not iocheck
     from .tpulines import decode_tables, tables_by_name
     try:
         _total, _recs = decode_tables(t, data)
@@ -1956,7 +2108,8 @@ def reconstruct_unit(data: bytes, name: str,
     except ValueError:
         tables = None
     engine_result = None
-    if t.version == "7.0" and (init is None or not rendered):
+    if t.version == "7.0" and (init is None or not rendered) \
+            and not has_externals:
         from .tpu_engine import engine_implementation
         try:
             engine_result = engine_implementation(t, siblings,
@@ -1984,24 +2137,36 @@ def reconstruct_unit(data: bytes, name: str,
     # (`enter` heads / `leave` tails in frame positions, probes/
     # py/gplusframe_probe.py): without the directive TPC
     # regenerates {$G-} frames instead. Frame positions only -
-    # a hand-written `leave` inside an asm body proves nothing.
-    framed = [b for b in (t.block_of(p) for p in t.procs) if b]
-    if init is not None:
-        framed.append(init)
-
-    def _g_plus_block(b) -> bool:
-        ins = _block_insns(t, b)
-        return bool(ins) and (ins[0].mnemonic == "enter"
-                              or (len(ins) >= 2
-                                  and ins[-2].text == "leave"
-                                  and _is_ret(ins[-1])))
-
+    # a hand-written `leave` inside an asm body proves nothing,
+    # so only Pascal-form (lifted or stripped-frame) slices count.
     if engine_result is None:
-        if any(_g_plus_block(b) for b in framed):
-            out.append("{$G+}")
-        if saw_frame and not saw_check:
-            out.append("{$S-}")
-        if t.version == "5.5" and any(not hf for _, _, hf, _ in rendered):
+        if t.version == "7.0":
+            if saw_gplus:
+                out.append("{$G+}")
+            if i_minus and saw_frame and not saw_check:
+                out.append("{$I-,S-}")
+            elif saw_frame and not saw_check:
+                out.append("{$S-}")
+            elif i_minus:
+                out.append("{$I-}")
+        else:
+            framed = [b for b in (t.block_of(p) for p in t.procs)
+                      if b]
+            if init is not None:
+                framed.append(init)
+
+            def _g_plus_block(b) -> bool:
+                ins = _block_insns(t, b)
+                return bool(ins) and (ins[0].mnemonic == "enter"
+                                      or (len(ins) >= 2
+                                          and ins[-2].text == "leave"
+                                          and _is_ret(ins[-1])))
+
+            if any(_g_plus_block(b) for b in framed):
+                out.append("{$G+}")
+            if saw_frame and not saw_check:
+                out.append("{$S-}")
+        if t.version == "5.5" and any(not hf for *_, hf, _ in rendered):
             out.append("{ WARNING: frameless routine in a TP 5.5 unit: no `assembler` keyword, output is approximate }")
     out += [f"unit {uname};", "interface"]
     if t.version == "7.0":
@@ -2023,6 +2188,11 @@ def reconstruct_unit(data: bytes, name: str,
         if not vb.in_interface:
             continue
         members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
+        if has_externals:
+            mixed = _mixed_var_lines(members)
+            if mixed is not None:
+                out.extend(["var"] + mixed)
+                continue
         out.extend(_var_block_decl(idx, vb, members, compact))
     for p in t.procs:
         if not p.in_interface or t.block_of(p) is None:
@@ -2033,16 +2203,46 @@ def reconstruct_unit(data: bytes, name: str,
         else:
             out.append(f"procedure {p.name};")
     out.append("implementation")
+    if has_externals:
+        if specs is not None:
+            for spec in specs:
+                out.append(f"{{$L {spec.filename}}}")
+        else:
+            out.append("{ OBJ synthesis declined for external "
+                       "bodies below; link fails without $L }")
+        for entry in sorted(e for e in obj_entries
+                            if e in standins):
+            out.append(f"procedure {standins[entry]}; external;")
+        for p in t.procs:
+            if p.entry not in obj_entries:
+                continue
+            kind = "function" \
+                if p.sig is not None and p.sig.result_tag \
+                else "procedure"
+            out.append(f"{kind} {p.name}; external;")
     for idx, vb in enumerate(t.var_blocks):
-        if vb.in_interface:
+        if vb.in_interface or vb.size == 0:
             continue
         members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
+        if not members and has_externals and vb.size:
+            out.append(f"{{ impl var block {idx} ({vb.size} bytes) "
+                       "imported from $L DATA }")
+            continue
+        if has_externals:
+            mixed = _mixed_var_lines(members)
+            if mixed is not None:
+                out.extend(["var"] + mixed)
+                continue
         out.extend(_var_block_decl(idx, vb, members, compact))
-    if t.const_blocks:
+    impl_consts = [c for c in t.const_syms if not c.in_interface]
+    if impl_consts or t.const_blocks:
         out.append("const")
+        out += [f"  {c.name} = {c.value};" for c in impl_consts]
         out += [f"  {c.name}: array[0..{c.size - 1}] of byte = ({','.join(str(b) for b in c.data)});"
                 for c in t.const_blocks]
-    fwd = [p for p in t.procs if not p.in_interface and t.block_of(p)]
+    fwd = [p for p in t.procs
+           if not p.in_interface and t.block_of(p)
+           and p.entry not in obj_entries]
     if tables is not None:
         # On the table path every line counts: routines no
         # earlier body calls need no forward (the original
@@ -2071,24 +2271,59 @@ def reconstruct_unit(data: bytes, name: str,
                     out[at:at] = [""] * short
         out.extend(engine_result[1])
         return "\n".join(_pad(out)) + "\n"
-    for p, items, hf, litlen in rendered:
+    pos = {entry: k for k, (entry, *_rest) in enumerate(rendered)}
+    called_after: Set[int] = set()
+    for entry, _bname, _is_proc, _lifted, _items, _hf, _litlen in rendered:
+        sb, _ = _sliced_entry(t, entry)
+        if sb is None:
+            continue
+        for callee in _called_entries(t, sb, t.entries[entry].offset,
+                                     t.entries[entry].block):
+            if callee in pos and pos[callee] > pos[entry] \
+                    and callee in standins:
+                called_after.add(callee)
+    for entry in sorted(called_after):
+        out.append(f"procedure {standins[entry]}; forward;")
+    for entry, bname, is_proc, lifted, items, hf, litlen in rendered:
         out.append("")
-        note = f"{{ entry {p.entry}" + (f", {p.num_args} argument(s) NOT recovered" if p.num_args else "") \
-            + (f", {litlen} literal byte(s) before code" if litlen else "") + " }"
+        proc = by_entry.get(entry)
+        note = f"{{ entry {entry}" \
+            + (f", {proc.num_args} argument(s) NOT recovered"
+               if proc is not None and proc.num_args else "") \
+            + (f", {litlen} literal byte(s) before code" if litlen
+               else "") + " }"
         out.append(note)
         if litlen:
             out.append(f"{{ string literals ({litlen} bytes) need Pascal conversion; "
                       "verbatim bytes need a TPU-aware row (future work) }")
-        if hf or t.version == "5.5":
-            out.append(f"procedure {p.name};")
+        model = ""
+        if not is_proc or (proc is not None and not proc.in_interface):
+            if far.get(entry, False):
+                model = " far;"
+        if is_proc and proc is not None and proc.sig is not None \
+                and (proc.sig.params or proc.sig.result_tag):
+            header = _signature_text(bname, proc.sig,
+                                     bool(proc.sig.result_tag))
+        else:
+            header = f"procedure {bname};"
+        if lifted is not None:
+            out.append(f"{header}{model}")
+            out.append("begin")
+            out += [f"  {line}" for line in lifted]
+            out.append("end;")
+        elif hf or t.version == "5.5":
+            out.append(f"{header}{model}")
             out.append("begin")
             out += _render_items(t, items, prof.dialect, "  ")
             out.append("end;")
         else:
-            out.append(f"procedure {p.name}; assembler;")
+            out.append(f"{header}{model} assembler;")
             out += _render_items(t, items, "asm", "") or ["asm", "end;"]
     out.append("")
-    if init_items:
+    if init_lifted is not None:
+        out.append("begin")
+        out += [f"  {line}" for line in init_lifted]
+    elif init_items:
         out.append("begin")
         if init_litlen:
             out.append(f"  {{ {init_litlen} literal byte(s) before init code }}")

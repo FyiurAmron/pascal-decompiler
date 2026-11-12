@@ -3,6 +3,10 @@
 Only actionable items may be placed or remain here.
 No explanations, finished items or narration shall be placed here.
 
+### Exigent
+- Emit line-numer based code if TPUs are available (similar to current
+  TPU emission which respects it)
+
 ### 1. OTCHLAN disasm
 
 - Grind until byte-perfect 100% Pascal, or <100% with strongly-proven
@@ -48,10 +52,16 @@ No explanations, finished items or narration shall be placed here.
 
 ### 4. TPU decompilation
 
-- Handle reconstructing the pending TURBO.TPL component TPUs byte-perfect:
-  - [ ] CRT
-  - [ ] DOS
-  - [ ] OVERLAY
+Contract: faithful-mixed reconstruction under the universal
+provenance partition (external procs, bit 0x08, plus impl-only
+entries in shared blocks link from synthesized $L; Pascal and
+assembler bodies decompile to source). OBJ only where the
+original linked OBJ; Pascal-originated bodies never ride it.
+- Handle reconstructing the pending TURBO.TPL component TPUs:
+  - [ ] DOS (0 Pascal bodies; needs the 11 type records plus
+    slot resolution in the interface; bodies already plan 19 OBJs)
+  - [ ] OVERLAY (entry 8 decompiles; planner gaps: self
+    ds_const fixups, System entry 2 mapping)
   - [ ] SYSTEM : note it's a stretch goal. It uses hacks. Not handling it is OK.
 
 ## Future work (parked)

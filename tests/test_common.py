@@ -11492,8 +11492,8 @@ def test_sig_parser_declines_unknown_shapes():
     assert _parse_const(b"\x52\x01\xfc", 0) is None
 
 
-def test_crt_external_reconstruction_text():
-    """CRT renders the external shape: sigs, consts, $L, lifted bodies."""
+def test_crt_mixed_reconstruction_text():
+    """CRT renders mixed: sigs, consts, vars, $L, Pascal bodies."""
     from tpdecomp.tpu import reconstruct_unit
     text = reconstruct_unit(corpus_bytes("TP70", "TURBO.TPL", "CRT.TPU"),
                             "CRT.TPU")
@@ -11521,8 +11521,8 @@ def test_crt_unit_objects_synthesize_obj():
     assert b"\x04DATA" in obj
 
 
-def test_external_plan_staging_per_unit():
-    """DOS plans multi-object, OVERLAY/PRINTER decline honestly."""
+def test_unit_objects_staging_per_unit():
+    """DOS plans multi-object; OVERLAY/PRINTER/MONSTRA stage none."""
     from tpdecomp.tpu import system_refs_for, unit_objects
     sysrefs = system_refs_for("7.0")
     assert sysrefs is not None
@@ -11538,20 +11538,84 @@ def test_external_plan_staging_per_unit():
 
 def test_lifter_renders_crt_bodies_and_declines():
     """Init/Break lift statement per call; anything else declines."""
-    from tpdecomp.tpu import _lift_calls_70, parse_tpu, system_refs_for
+    from tpdecomp.tpu import _pascal_sequence, _standins, parse_tpu, \
+        system_refs_for
     t = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "CRT.TPU"))
     sysrefs = system_refs_for("7.0")
     names = {p.entry: p.name for p in t.procs}
-    names[21] = "P21"
+    names.update(_standins(t))
     init = t.blocks[1]
-    assert _lift_calls_70(t, init.code, init.relocs, names, sysrefs,
-                          True)[0] == [
+    assert _pascal_sequence(t, init.code, init.relocs, names, sysrefs,
+                            True)[0] == [
         "P21;", "AssignCrt(Input);", "Reset(Input);",
         "AssignCrt(Output);", "Rewrite(Output);"]
     body = t.blocks[0]
-    assert _lift_calls_70(t, body.code, body.relocs, names, sysrefs,
-                          False)[0] == ["Halt(255);"]
-    assert _lift_calls_70(t, b"\x90\x90\x90", [], names, sysrefs,
-                          False) is None
-    assert _lift_calls_70(t, bytes.fromhex("55 89 e5 eb 00 5d c3"), [],
-                          names, sysrefs, False) is None
+    assert _pascal_sequence(t, body.code, body.relocs, names, sysrefs,
+                            False)[0] == ["Halt(255);"]
+    assert _pascal_sequence(t, b"\x90\x90\x90", [], names, sysrefs,
+                            False) is None
+    assert _pascal_sequence(t, bytes.fromhex("55 89 e5 eb 00 5d c3"), [],
+                            names, sysrefs, False) is None
+
+
+def test_provenance_partition_four_units():
+    """OBJ-vs-source split follows record bits, not unit names."""
+    from tpdecomp.tpu import _partition, _standins, parse_tpu
+    cases = {
+        ("TP70", "TURBO.TPL", "CRT.TPU"): set(range(1, 22)),
+        ("TP70", "TURBO.TPL", "DOS.TPU"): set(range(1, 34)),
+        ("TP70", "TURBO.TPL", "OVERLAY.TPU"): set(range(1, 8)),
+        ("TP701", "TURBO.TPL", "PRINTER.TPU"): set(),
+    }
+    for parts, want in cases.items():
+        t = parse_tpu(corpus_bytes(*parts))
+        got = _partition(t, parts[2], t.proc_by_entry(), _standins(t))
+        assert got == want, parts[2]
+
+
+def test_body_items_ctx_resolution():
+    """Slice transfers classify: named, near-ptr, $+N, wrapped."""
+    from tpdecomp.tpu import _SliceCtx, Block, Entry, ProcSym, Reloc, \
+        SystemRefs, Tpu, body_items
+    code = bytes.fromhex(
+        "e8 10 00"          # +0 call intra (owner A)
+        "e8 00 00"          # +3 call B by reloc (far: near ptr)
+        "e8 00 00"          # +6 call C by reloc (near: plain)
+        "e9 00 00"          # +9 jmp B by reloc (near ptr)
+        "9a 00 00 00 00"    # +12 lcall Halt (System entry 3)
+        "9a 00 00 00 00"    # +17 lcall System entry 9 (unmapped)
+        "e8 0f 00"          # +22 call B start, no reloc ($+N)
+        "e8 11 00"          # +25 call B mid, no reloc ($+N)
+        "eb 0a"             # +28 jmp B start, no reloc ($+N)
+        "90 90 90 90 90 90 90 90 90 90")  # +30 pad
+    assert len(code) == 40
+    relocs = [Reloc(11, 0x00, 16, 0, 4), Reloc(11, 0x00, 24, 0, 7),
+              Reloc(11, 0x00, 16, 0, 10), Reloc(0, 0x30, 24, 0, 13),
+              Reloc(0, 0x30, 72, 0, 18)]
+    blk = Block(0, 80, code + bytes(40), relocs, 0)
+    procs = [ProcSym("A", 1, 1, 0, True), ProcSym("B", 2, 1, 0, True),
+             ProcSym("C", 3, 0, 0, True)]
+    t = Tpu(version="7.0", hdr={}, blocks=[blk],
+            entries=[Entry(1, 0, 0), Entry(2, 0, 40), Entry(3, 0, 60)],
+            procs=procs, units={0: "System", 11: "X"}, consts=b"",
+            reloc_count=0, code_offset=0, name="X")
+    ctx = _SliceCtx(1, 0, 80, [(0, 1), (40, 2), (60, 3)],
+                    {1: "A", 2: "B", 3: "C"},
+                    {1: True, 2: True, 3: False},
+                    SystemRefs({}, {3: "Halt"}, None, "7.0"))
+    items, hf, hc = body_items(t, blk, False, ctx)
+    kinds = [(it.kind, it.target or it.text) for it in items
+             if it.kind != "insn"]
+    assert (hf, hc) == (False, False)
+    assert kinds == [("ncall", "B"), ("call", "C"), ("jmp", "B"),
+                     ("call", "Halt"),
+                     ("far", "System.entry@0048h"),
+                     ("relcall", "$+18"), ("relcall", "$+20"),
+                     ("reljmp", "$+12")]
+    back = bytes.fromhex("e8 c6 ff") + bytes(17)
+    blk_b = Block(0, 20, back, [], 0)
+    ctx_b = _SliceCtx(3, 60, 80, [(0, 1), (40, 2), (60, 3)],
+                      {1: "A", 2: "B", 3: "C"},
+                      {1: True, 2: True, 3: False}, None)
+    items_b, _, _ = body_items(t, blk_b, False, ctx_b)
+    assert items_b[0].kind == "relcall" and items_b[0].text == "$-55"
