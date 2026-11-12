@@ -10869,3 +10869,33 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   test_make_binary_object_segment_variants. TODO section 3 retires to
   the one actionable remainder (drop unreferenced guest edges, gated
   on a byte-identical link).
+- 2026-11-12 CRT TPU reconstructs to a 2-byte checksum gap
+  (vision_crt.md): external procs ($L OBJ embedded as code
+  block 2, entries 1-21) synthesize from block bytes plus
+  mapped fixups (tpufixup: self/cs_const, EXTDEF var/ds_const,
+  entry-relative calls, BSS DATA as next var block, FIXUPP
+  order preserved); signatures, consts, mtime (multi-record
+  file section), and 138 lines reproduce from records; init
+  and Break lift as strict call sequences (BASM cannot name
+  System procs (Error 160), so Pascal rendering is forced;
+  $I reads off the entry-50 check rule). Probes tpuproc,
+  tpufixup, tpubasm, tpusysmap, tpucksum green under 7.01
+  and 7.0. The 0xEB-0xEC interface checksum covers
+  non-last-proc param-name lengths, which $D- records omit
+  and the 16 bits underconstrain (length terms interact,
+  so no offline solver follows); policy fork (accept the
+  proven optimum vs disclosed patch) stays user-owned.
+  Gates: fast 640 passed (9 new: 8 TPU plus OMF fixups), slow TPU 2
+  passed (gap pin plus DOS compile-ok), full slow 118
+  passed on rerun (one transient ratchet red, green solo
+  and green on the rerun), BOMBKI smoke 5.2s, `git diff
+  --check` clean, emulator clean. Pins: test_crt_*_from_records,
+  test_crt_external_reconstruction_text,
+  test_crt_unit_objects_synthesize_obj,
+  test_external_plan_staging_per_unit,
+  test_lifter_renders_crt_bodies_and_declines,
+  test_make_binary_object_offset_fixups,
+  test_crt_rebuild_matches_except_checksum.
+  DOS plans 19 objects and compiles (3625 loud diffs:
+  slot params, 0x50 types); OVERLAY declines its empty
+  var slot; PRINTER stays byte-perfect.

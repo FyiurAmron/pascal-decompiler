@@ -102,10 +102,38 @@ class ProcSym:
     code_type: int
     num_args: int
     in_interface: bool
+    sig: Optional["ProcSig"] = None  # recovered signature, else bare decl
+    rec_off: int = 0                 # symbol-record file offset (decl order)
 
     @property
     def assembler(self) -> bool:     # 7.0 only flag; in 5.5 bit 7 is unused
         return bool(self.code_type & ASSEMBLER_70)
+
+    @property
+    def external(self) -> bool:      # 7.0 bit 3 (probe P-EXT); body links from $L
+        return bool(self.code_type & 0x08)
+
+
+@dataclass
+class ProcParam:
+    tag: int                         # raw type tag byte
+    kind: str                        # TPC type name
+    passing: str                     # "value" | "var" | "const"
+
+
+@dataclass
+class ProcSig:
+    result_tag: int                  # 0 = procedure
+    result_kind: str                 # "" for procedures
+    params: List[ProcParam]
+
+
+@dataclass
+class ConstSym:
+    name: str
+    value: int                       # signed 32-bit const value
+    in_interface: bool
+    rec_off: int = 0                 # symbol-record file offset (decl order)
 
 
 @dataclass
@@ -159,6 +187,7 @@ class Tpu:
     const_blocks: List[DataBlock] = field(default_factory=list)
     var_blocks: List[DataBlock] = field(default_factory=list)
     vars: List[VarSym] = field(default_factory=list)
+    const_syms: List[ConstSym] = field(default_factory=list)
     public_offsets: Dict[int, str] = field(default_factory=dict)
     source_lines: Optional[int] = None
     debug_info: bool = True
@@ -249,28 +278,45 @@ def parse_tpu(data: bytes) -> Tpu:
     iface = {off for off, *_ in _hash_objects(data, hdr["hashtable"])}
     objs = _hash_objects(data, hdr["full_hash"] or hdr["hashtable"])
     procs = []
+    const_syms: List[ConstSym] = []
     public_offsets: Dict[int, str] = {}
     unit_name = _own_name(data, hdr)
+    debug = True
+    if v == "7.0":
+        # Header-derived, so signature parsing below can branch on
+        # it: $D+ carries line tables past line_lengths, $D- ends
+        # the symbol section there.
+        debug = hdr["line_lengths"] != hdr["sym_size"]
     for off, typ, name, info in objs:
         if v == "7.0" and unit_name.lower() == "system" and typ in (0x56, 0x57):
             code_offset = _r16(data, info + 2)
             if off in iface and code_offset:
                 public_offsets[code_offset] = name
             continue
+        if v == "7.0" and typ == 0x4F:
+            sig = _parse_const(data, info)
+            if sig is not None:
+                const_syms.append(ConstSym(name, sig, off in iface, off))
+            continue
         if typ != PROC_ID[v]:
             continue
         code_type = data[info]
         if v == "7.0":
             entry_ofs, nargs = _r16(data, info + 2), _r16(data, info + 22)
+            sig = _parse_sig_70(data, info, nargs, debug)
         else:
             entry_ofs, nargs = _r16(data, info + 1), _r16(data, info + 19)
-        procs.append(ProcSym(name, entry_ofs // es, code_type, nargs, off in iface))
+            sig = None
+        procs.append(ProcSym(name, entry_ofs // es, code_type, nargs,
+                             off in iface, sig, off))
     procs.sort(key=lambda p: p.entry)
+    const_syms.sort(key=lambda c: c.rec_off)
 
     cstart = const_start
     t = Tpu(v, hdr, blocks, entries, procs, units, data[cstart:cstart + hdr["const_size"]],
             sum(len(b.relocs) for b in blocks), code_start)
     t.public_offsets = public_offsets
+    t.const_syms = const_syms
 
     def owner_name(o: int, fallback: str) -> str:
         if 0 < o < len(data) - 4 and data[o + 3] and o + 4 + data[o + 3] <= len(data):
@@ -334,12 +380,78 @@ def parse_tpu(data: bytes) -> Tpu:
         # count at +4 (probe PRINTER-PROBE-OK NOSTACK: the end.
         # line reproduces it); anything else stays unparsed.
         lc, ll = hdr["line_count"], hdr["line_lengths"]
-        t.debug_info = ll != hdr["sym_size"]
+        t.debug_info = debug
         if ll - lc == 6:
             count = _r16(data, lc + 4)
             t.source_lines = count if 1 <= count <= 30000 else None
         t.build_time = _file_record_time(data, hdr, t.name)
     return t
+
+
+#: Parameter passing bytes (probe SARGS: value/var/const).
+_PASSING = {0x02: "value", 0x06: "var", 0x42: "const"}
+
+
+def _tag_kind(tag: int) -> Optional[str]:
+    """TPC type name for a predefined tag, else None (per-TPU slot)."""
+    fixed = TAG_KINDS.get(tag)
+    return fixed[0] if fixed is not None else None
+
+
+def _parse_sig_70(data: bytes, info: int, nargs: int,
+                  debug: bool) -> Optional[ProcSig]:
+    """Signature from a 7.0 proc record, else None (decline to bare).
+
+    $D- layout (CRT.TPU): result u16 at +18 (0 = procedure),
+    flags at +20 (`fc 00` with a result), nargs at +22, then 5
+    bytes per param (tag, class, flags, passing). $D+ shares
+    the offsets with `fe` flags (probe SARGS).
+    Only predefined-type tags decode; anything else (slots,
+    unknown passing/flags, short records) declines.
+    """
+    if nargs < 0 or info + 24 + 5 * nargs > len(data):
+        return None
+    roff, foff = 18, 20
+    want = 0xFE if debug else 0xFC
+    result = _r16(data, info + roff)
+    flags = data[info + foff:info + foff + 2]
+    if result == 0:
+        if flags != b"\x00\x00":
+            return None
+        result_tag, result_kind = 0, ""
+    else:
+        if bytes(flags) != bytes((want, 0x00)):
+            return None
+        kind = _tag_kind(result & 0xFF)
+        if kind is None or result > 0x1FF:
+            return None
+        result_tag, result_kind = result & 0xFF, kind
+    params = []
+    for k in range(nargs):
+        base = info + 24 + 5 * k
+        tag, high = data[base], data[base + 1]
+        kind = _tag_kind(tag)
+        passing = _PASSING.get(data[base + 4])
+        if kind is None or passing is None \
+                or data[base + 2:base + 4] != bytes((want, 0x00)) \
+                or high not in (0x00, 0x01):
+            return None
+        params.append(ProcParam(tag, kind, passing))
+    return ProcSig(result_tag, result_kind, params)
+
+
+def _parse_const(data: bytes, info: int) -> Optional[int]:
+    """Untyped integer const value, else None (only the proven shape).
+
+    CRT.TPU carries all 25 interface consts as `52 01 fc 00`
+    plus a u32 value (aliases pre-folded: C40 reads 1); the
+    rebuild spells them back as literals (verified by diff).
+    """
+    if info + 8 > len(data):
+        return None
+    if data[info:info + 4] != b"\x52\x01\xfc\x00":
+        return None
+    return struct.unpack("<i", data[info + 4:info + 8])[0]
 
 
 def repoint_init(data: bytes, proc_name: str) -> Optional[bytes]:
@@ -390,10 +502,14 @@ class SystemSymbols:
         return bool(self.offsets)
 
 
-def _system_tpu_candidate() -> Optional[Tuple[Path, Tpu]]:
-    """First bundled TP 7.0 System unit that parses, with its path."""
-    project_tools = Path(__file__).resolve().parent.parent / "tools" / "tp70"
-    roots = ([Path(os.environ["TP70_DIR"])] if os.environ.get("TP70_DIR") else []) + [project_tools]
+def _system_tpu_candidate(version: str = "7.0") -> Optional[Tuple[Path, Tpu]]:
+    """First bundled System unit of that build that parses, with its path."""
+    dirs = {"7.0": ("TP70_DIR", "tp70"), "7.01": ("TP701_DIR", "tp701")}
+    if version not in dirs:
+        return None
+    env, sub = dirs[version]
+    project_tools = Path(__file__).resolve().parent.parent / "tools" / sub
+    roots = ([Path(os.environ[env])] if os.environ.get(env) else []) + [project_tools]
     for root in roots:
         for directory in (root / "units", root / "UNITS", root.parent / "UNITS"):
             try:
@@ -417,6 +533,59 @@ def _system_tpu_candidate() -> Optional[Tuple[Path, Tpu]]:
             if unit.version == "7.0" and unit.name.lower() == "system":
                 return path, unit
     return None
+
+
+def _system_data_names(data: bytes) -> Dict[Tuple[int, int], str]:
+    """(block, offset) -> name for System 0x51 data records.
+
+    Block byte 0 is the var area (Input at +0, Output at
+    +256), block 1 the const area (Seg0040 at +0x42); TPU
+    relocs address them as var (rblock/8) and ds_const
+    targets. First name wins on collisions.
+    """
+    try:
+        t = parse_tpu(data)
+    except (ValueError, struct.error):
+        return {}
+    if t.version != "7.0":
+        return {}
+    out: Dict[Tuple[int, int], str] = {}
+    for _, typ, name, info in _hash_objects(
+            data, t.hdr["full_hash"] or t.hdr["hashtable"]):
+        if typ != 0x51 or info + 3 > len(data) or not name:
+            continue
+        key = (data[info], _r16(data, info + 1))
+        out.setdefault(key, name)
+    return out
+
+
+@dataclass
+class SystemRefs:
+    """Resolvable System names for $L/call rendering (toolchain-gated)."""
+
+    data_names: Dict[Tuple[int, int], str]  # (block, offset) -> var/const
+    entries: Dict[int, str]                # System entry index -> proc
+    iocheck: Optional[int]                 # $I+ check-call entry, if known
+    version: str = "7.0"                   # providing toolchain build
+
+
+def system_refs_for(version: str) -> Optional[SystemRefs]:
+    """SystemRefs for that toolchain build, else None (decline cleanly).
+
+    Pure committed data (sysentries, probe-verified against
+    the installed toolchains): entry indexes from call-shape
+    probes (System records carry no entry link), data names
+    from the pinned System layouts. TPU formats cannot tell
+    7.0 from 7.01 builds, and both layouts are identical,
+    so callers pass "7.0" unless they know better.
+    """
+    from .sysentries import SYSTEM_DATA, SYSTEM_ENTRIES, SYSTEM_IOCHECK
+    if version not in SYSTEM_ENTRIES or version not in SYSTEM_DATA:
+        return None
+    by_entry = {entry: name
+                for name, entry in SYSTEM_ENTRIES[version].items()}
+    return SystemRefs(dict(SYSTEM_DATA[version]), by_entry,
+                      SYSTEM_IOCHECK.get(version), version)
 
 
 def system_public_offsets() -> Dict[int, str]:
@@ -724,6 +893,25 @@ def _var_block_decl(idx: int, vb, members, compact: bool) -> List[str]:
     return ["var"] + blines
 
 
+def _mixed_var_lines(members: List[VarSym]) -> Optional[List[str]]:
+    """Typed `var` lines for mixed predefined members, else None.
+
+    $D- external path only: every member spells its recorded
+    kind on its own line (gaps stay implicit - default
+    alignment reproduces them, verified by diff). Members
+    arrive offset-sorted; slot kinds decline to the caller,
+    which keeps the anonymous array.
+    """
+    if not members:
+        return None
+    lines = []
+    for v in members:
+        if not v.kind:
+            return None
+        lines.append(f"  {v.name}: {v.kind};")
+    return lines
+
+
 def _sliced_block(t: Tpu, p: ProcSym) -> Tuple[Optional[Block], int]:
     """Code-only slice of a proc's block plus its literal prefix length.
 
@@ -760,37 +948,102 @@ def _var_type_text(size: int, kind: str) -> str:
     return f"array[0..{size - 1}] of Byte"
 
 
+def _signature_text(name: str, sig: ProcSig, is_function: bool) -> str:
+    """Interface declaration with conventional P1..Pn param names.
+
+    Consecutive same-(passing, kind) params group (grouping is
+    checksum-free (probe GR/SP)); names are placeholders ($D-
+    keeps none - only their lengths steer the checksum, which
+    the rebuild cannot derive).
+    """
+    groups: List[str] = []
+    run: List[str] = []
+    key = None
+    counter = 0
+
+    def flush() -> None:
+        if run:
+            passing, kind = key
+            head = "var " if passing == "var" else (
+                "const " if passing == "const" else "")
+            groups.append(f"{head}{', '.join(run)}: {kind}")
+
+    for param in sig.params:
+        counter += 1
+        now = (param.passing, param.kind)
+        if now != key:
+            flush()
+            key, run = now, []
+        run.append(f"P{counter}")
+    flush()
+    head = "function" if is_function else "procedure"
+    decl = f"{head} {name}"
+    if groups:
+        decl += f"({'; '.join(groups)})"
+    if is_function:
+        decl += f": {sig.result_kind}"
+    return decl + ";"
+
+
+def _file_records(data: bytes, hdr: Dict[str, int]) -> List[Tuple[int, str, Optional[datetime.datetime]]]:
+    """(kind, name, mtime) file records of the src_name section.
+
+    Each record is a kind byte, two header bytes, the DOS
+    time/date TPC read off the file (zero when unstamped),
+    and a Pascal-string name. Kind 0x04 is the compiled
+    source, 0x05 a $L object (probe PEXT); anything else
+    ($I includes) parses structurally but carries no
+    rebuild rule. Malformed sections decline to [].
+    """
+    base, end = hdr["src_name"], hdr["line_count"]
+    raw = data[base:end]
+    out: List[Tuple[int, str, Optional[datetime.datetime]]] = []
+    pos = 0
+    while pos < len(raw):
+        if pos + 8 > len(raw):
+            return []
+        kind = raw[pos]
+        time_w, date_w = struct.unpack("<HH", raw[pos + 3:pos + 7])
+        ln = raw[pos + 7]
+        if pos + 8 + ln > len(raw):
+            return []
+        try:
+            name = raw[pos + 8:pos + 8 + ln].decode("ascii")
+        except UnicodeDecodeError:
+            return []
+        moment: Optional[datetime.datetime] = None
+        if time_w or date_w:
+            sec, minute, hour = (time_w & 31) * 2, (time_w >> 5) & 63, \
+                time_w >> 11
+            day, mon, year = date_w & 31, (date_w >> 5) & 15, \
+                (date_w >> 9) + 1980
+            try:
+                moment = datetime.datetime(year, mon, day, hour, minute, sec)
+            except ValueError:
+                return []
+        out.append((kind, name, moment))
+        pos += 8 + ln
+    return out
+
+
 def _file_record_time(data: bytes, hdr: Dict[str, int],
                       unit: Optional[str]) -> Optional[datetime.datetime]:
-    """Recorded source mtime, else None (single-file shape only).
+    """Recorded source mtime, else None.
 
-    The src_name section carries the primary file record: three
-    header bytes, the DOS time/date TPC read off the source file,
-    and its Pascal-string name. TPC restamps it from the source
-    mtime on every build (touch-proven), so reproducing the TPU
-    byte-perfect means touching the source to this moment first.
-    Multi-record sections ($I includes) stay unparsed.
+    The src_name section carries one file record per input:
+    the compiled source (kind 0x04, stamped) plus a record
+    per $L object (kind 0x05, unstamped). TPC restamps the
+    source record from the source mtime on every build
+    (touch-proven), so reproducing the TPU byte-perfect
+    means touching the source to this moment first.
     """
     if not unit:
         return None
-    base, end = hdr["src_name"], hdr["line_count"]
-    raw = data[base:end]
     want = f"{unit.upper()}.PAS"
-    if len(raw) < 8 or raw[7] != len(raw) - 8:
-        return None
-    try:
-        filename = raw[8:].decode("ascii")
-    except UnicodeDecodeError:
-        return None
-    if filename.upper() != want or len(raw) != 8 + len(want):
-        return None
-    time_w, date_w = struct.unpack("<HH", raw[3:7])
-    sec, minute, hour = (time_w & 31) * 2, (time_w >> 5) & 63, time_w >> 11
-    day, mon, year = date_w & 31, (date_w >> 5) & 15, (date_w >> 9) + 1980
-    try:
-        return datetime.datetime(year, mon, day, hour, minute, sec)
-    except ValueError:
-        return None
+    for kind, name, moment in _file_records(data, hdr):
+        if kind == 0x04 and name.upper() == want:
+            return moment
+    return None
 
 
 def _sibling_tpus(path: str) -> Tuple[Dict[str, Tpu], List[Tuple[str, str]]]:
@@ -830,6 +1083,7 @@ def _sibling_tpus(path: str) -> Tuple[Dict[str, Tpu], List[Tuple[str, str]]]:
 
 def verify_unit_rebuild(data: bytes, path: str, text: str,
                         progress: Optional[Callable[[str], None]] = None,
+                        objects: Optional[Dict[str, bytes]] = None,
                         ) -> Tuple[Optional[bytes], Optional[str],
                                    Optional[str]]:
     """Fresh TPU bytes for decompiled text, else the reason it stayed unverified.
@@ -839,7 +1093,8 @@ def verify_unit_rebuild(data: bytes, path: str, text: str,
     version the toolchain used, note why a None fresh came back.
     The declared unit compiles against its stock TPL plus the
     input directory's sibling TPUs, shipped precompiled so only
-    the target's own text is judged; the source mtime pins the
+    the target's own text is judged; `objects` stages synthesized
+    $L companions the same way; the source mtime pins the
     input's recorded build stamp, so an exact text match compares
     byte-equal. The unit's own detected build verifies first (see
     ledger.link_ledger_with_image); 5.5 never falls back across
@@ -884,7 +1139,8 @@ def verify_unit_rebuild(data: bytes, path: str, text: str,
         progress(f"verify: rebuilding {name} (TPC {version})")
     try:
         out = dosbox.compile_all(version, {name: text},
-                                 extra_units=units, mtimes=mtimes)
+                                 extra_units=units, mtimes=mtimes,
+                                 objects=objects)
     except FileNotFoundError:
         return None, None, "no Turbo Pascal toolchain or DOSBox-X"
     fresh = out.get(name + ".TPU")
@@ -893,11 +1149,774 @@ def verify_unit_rebuild(data: bytes, path: str, text: str,
     return fresh, version, None
 
 
+@dataclass
+class _ObjSpec:
+    """One synthesized $L object: block bytes plus fixup plan."""
+
+    filename: str
+    block: int
+    main_public: Tuple[str, int]
+    extra_publics: Dict[str, int]
+    segment_relocations: Dict[int, Optional[str]]
+    offset_relocations: Dict[int, Optional[str]]
+    relative_relocations: Dict[int, Optional[str]]
+    data_size: int
+    data_offsets: List[int]
+    data_segments: List[int]
+    fixup_order: List[int]
+    built: Optional[bytes] = None
+
+
+@dataclass
+class _ExternalPlan:
+    """Validated $D- external reconstruction, or nothing (decline)."""
+
+    objects: List[_ObjSpec]
+    standins: Dict[int, str]          # entry -> P{entry} impl-only name
+    standin_external: Set[int]        # stand-in entries living in OBJ blocks
+    lifted: Dict[int, List[str]]      # entry (-1 init) -> statements
+    directives: List[str]             # header directives ($D- first)
+    i_minus: bool
+
+
+_KIND_WORDS = {"ShortInt": 1, "Byte": 1, "Char": 1, "Boolean": 1,
+               "Word": 1, "Integer": 1, "LongInt": 2, "Pointer": 2}
+
+
+def _callee_arity(t: Tpu, entry: int, names: Dict[int, str],
+                  sysrefs: SystemRefs, unit_is_system: bool,
+                  ) -> Optional[List[Tuple[str, int]]]:
+    """[(passing, words)] per arg, else None (decline cleanly).
+
+    Own procs use recovered signatures (bare decls decline
+    unless arg-less); stand-ins take none; System procs use
+    the committed probe shapes.
+    """
+    if unit_is_system:
+        from .sysentries import SYSTEM_ARITY
+        shape = SYSTEM_ARITY.get(sysrefs.version, {}).get(entry)
+        if shape is None:
+            return None
+        out = []
+        for passing, kind in shape:
+            if passing == "var":
+                out.append(("var", 2))
+            elif passing == "value" and _KIND_WORDS.get(kind, 9) <= 1:
+                out.append(("value", 1))
+            else:
+                return None
+        return out
+    by_entry = t.proc_by_entry()
+    if entry in by_entry:
+        proc = by_entry[entry]
+        if proc.sig is None:
+            return [] if proc.num_args == 0 else None
+        out = []
+        for param in proc.sig.params:
+            words = _KIND_WORDS.get(param.kind, 9)
+            if param.passing == "var":
+                out.append(("var", 2))
+            elif param.passing == "value" and words <= 1:
+                out.append(("value", 1))
+            else:
+                return None
+        return out
+    if entry in names:
+        return []
+    return None
+
+
+def _lift_calls_70(t: Tpu, code: bytes, relocs: List[Reloc],
+                   names: Dict[int, str], sysrefs: SystemRefs,
+                   is_init: bool) -> Optional[Tuple[List[str], bool]]:
+    """Straight-line Pascal call sequence, else None (decline cleanly).
+
+    $D- init and impl-Pascal bodies that are exactly framed
+    call sequences lift statement per call: at most one arg
+    (a var address triple, a const push, or the Break
+    `mov ax, imm` form), `push cs` drops as the near-to-far
+    protocol (probe NC1), near calls resolve to own entries
+    and far calls to mapped System entries (near-to-System
+    or far-to-own would need $F+ handling, unprobed).
+    Branches, arithmetic, multi-arg calls, unresolvable
+    targets, or an unverified stack check decline; the
+    caller keeps its asm path. Returns the statements plus
+    whether a verified stack check opened the body.
+    """
+    from .sysentries import SYSTEM_STACKCHECK
+    insns = _block_insns(t, Block(-1, len(code), code, list(relocs)))
+    if len(insns) < 3 or insns[0].text != "push bp" \
+            or insns[1].text != "mov bp, sp" \
+            or insns[-2].text != "pop bp":
+        return None
+    if is_init:
+        if insns[-1].text != "retf":
+            return None
+    elif insns[-1].text != "ret":
+        return None
+    at = {r.offset: r for r in relocs}
+    es = ENTRY_SIZE["7.0"]
+    sys_unit = next((o for o, n in t.units.items()
+                     if n.lower() == "system"), None)
+    stackcheck = SYSTEM_STACKCHECK.get(sysrefs.version)
+    middle = list(insns[2:-2])
+    had_check = False
+    if len(middle) >= 2 and middle[1].mnemonic == "lcall" \
+            and (middle[0].text == "xor ax, ax"
+                 or (middle[0].mnemonic == "mov"
+                     and middle[0].op_str.startswith("ax, ")
+                     and at.get(middle[0].addr + 1) is None)):
+        reloc = at.get(middle[1].addr + 1)
+        if reloc is not None and reloc.ref == "pointer" \
+                and reloc.target == "code" and reloc.roffset == 0 \
+                and sys_unit is not None \
+                and reloc.unit_num == sys_unit \
+                and reloc.rblock // es == stackcheck:
+            had_check = True
+            middle = middle[2:]
+
+    def var_name(reloc: Reloc) -> Optional[str]:
+        if reloc.unit_num == t.self_unit_num and reloc.rblock == 0:
+            hit = _var_name_at(t, 0, reloc.roffset)
+            if hit is not None and hit[1] == 0:
+                return hit[0]
+            return None
+        if sys_unit is not None and reloc.unit_num == sys_unit \
+                and reloc.target == "var" and reloc.rblock == 0:
+            return sysrefs.data_names.get((0, reloc.roffset))
+        if sys_unit is not None and reloc.unit_num == sys_unit \
+                and reloc.target == "ds_const":
+            return sysrefs.data_names.get((1, reloc.roffset))
+        return None
+
+    def call_target(insn: Insn) -> Optional[Tuple[str, str, int, bool]]:
+        """(name, model, entry, is_system) for a call, else None."""
+        reloc = at.get(insn.addr + 1)
+        if reloc is None or reloc.target != "code" \
+                or reloc.roffset != 0:
+            return None
+        entry = reloc.rblock // es
+        if reloc.unit_num == t.self_unit_num:
+            if reloc.ref == "relative" and entry in names:
+                return names[entry], "near", entry, False
+            return None
+        if sys_unit is None or reloc.unit_num != sys_unit:
+            return None
+        if reloc.ref == "pointer" and entry in sysrefs.entries:
+            return sysrefs.entries[entry], "far", entry, True
+        return None
+
+    def imm_value(op_str: str) -> Optional[int]:
+        text = op_str.strip()
+        try:
+            if text.lower().endswith("h"):
+                return int(text[:-1], 16)
+            return int(text, 0)
+        except ValueError:
+            return None
+
+    def reg_of(text: str, which: int) -> Optional[str]:
+        parts = [part.strip().lower() for part in text.split(",")]
+        if len(parts) != 2 or parts[which] in ("bp", "sp"):
+            return None
+        if parts[which] not in ("ax", "bx", "cx", "dx", "si", "di"):
+            return None
+        return parts[which]
+
+    out: List[str] = []
+    pending: List[Insn] = []
+    idx = 0
+    while idx < len(middle):
+        insn = middle[idx]
+        if insn.branch_target is not None \
+                and insn.mnemonic not in ("call", "lcall"):
+            return None
+        if insn.mnemonic not in ("call", "lcall"):
+            pending.append(insn)
+            idx += 1
+            continue
+        resolved = call_target(insn)
+        if resolved is None:
+            return None
+        target, model, entry, is_system = resolved
+        if insn.mnemonic == "call" and model != "near":
+            return None
+        if insn.mnemonic == "lcall" and model != "far":
+            return None
+        strokes = list(pending)
+        if strokes and strokes[-1].text == "push cs":
+            if insn.mnemonic != "call":
+                return None
+            strokes.pop()
+        arity = _callee_arity(t, entry, names, sysrefs, is_system)
+        if arity is None or len(arity) > 1:
+            return None
+        args: List[str] = []
+        if not arity:
+            if strokes:
+                return None
+        else:
+            passing, words = arity[0]
+            if (passing, words) not in (("var", 2), ("value", 1)):
+                return None
+            if passing == "var":
+                if len(strokes) != 3 or strokes[0].mnemonic != "mov" \
+                        or strokes[1].mnemonic != "push" \
+                        or strokes[2].mnemonic != "push":
+                    return None
+                reg = reg_of(strokes[0].op_str, 0)
+                seg = strokes[1].op_str.strip().lower()
+                if reg is None or seg not in ("ds", "es", "ss") \
+                        or strokes[2].op_str.strip().lower() != reg:
+                    return None
+                reloc = at.get(strokes[0].addr + 1)
+                name = var_name(reloc) if reloc is not None else None
+                if name is None:
+                    return None
+                args.append(name)
+            elif len(strokes) == 1 and strokes[0].mnemonic == "push" \
+                    and at.get(strokes[0].addr + 1) is None:
+                value = imm_value(strokes[0].op_str)
+                if value is None:
+                    return None
+                args.append(_const_text(t, entry, is_system, value, sysrefs))
+                if args[-1] is None:
+                    return None
+            elif len(strokes) == 2 and strokes[0].mnemonic == "mov" \
+                    and strokes[1].mnemonic == "push" \
+                    and at.get(strokes[0].addr + 1) is None:
+                reg = reg_of(strokes[0].op_str, 0)
+                value = imm_value(strokes[0].op_str.split(",", 1)[1])
+                if reg is None or value is None \
+                        or strokes[1].op_str.strip().lower() != reg:
+                    return None
+                args.append(_const_text(t, entry, is_system, value, sysrefs))
+                if args[-1] is None:
+                    return None
+            elif len(strokes) == 1 and strokes[0].mnemonic == "mov" \
+                    and strokes[0].op_str.lower().startswith("ax, ") \
+                    and at.get(strokes[0].addr + 1) is None:
+                value = imm_value(strokes[0].op_str.split(",", 1)[1])
+                if value is None:
+                    return None
+                args.append(_const_text(t, entry, is_system, value, sysrefs))
+                if args[-1] is None:
+                    return None
+            else:
+                return None
+        out.append(f"{target}({', '.join(args)});"
+                   if args else f"{target};")
+        pending = []
+        idx += 1
+    if pending:
+        return None
+    return out, had_check
+
+
+def _const_text(t: Tpu, entry: int, is_system: bool,
+                value: int, sysrefs: SystemRefs) -> Optional[str]:
+    """Pascal literal fitting the callee's value param, else None."""
+    if is_system:
+        from .sysentries import SYSTEM_ARITY
+        shape = SYSTEM_ARITY.get(sysrefs.version, {}).get(entry, [])
+        if len(shape) != 1 or shape[0][0] != "value":
+            return None
+        kind = shape[0][1]
+    else:
+        proc = t.proc_by_entry().get(entry)
+        if proc is None or proc.sig is None or len(proc.sig.params) != 1:
+            return None
+        param = proc.sig.params[0]
+        if param.passing != "value":
+            return None
+        kind = param.kind
+    if kind == "Boolean":
+        if value == 0:
+            return "False"
+        if value == 1:
+            return "True"
+        return None
+    if kind == "Char":
+        if 0 <= value <= 255:
+            return f"#{value}"
+        return None
+    ranges = {"Byte": (0, 255), "ShortInt": (-128, 127),
+              "Word": (0, 65535), "Integer": (-32768, 32767)}
+    if kind in ranges and ranges[kind][0] <= value <= ranges[kind][1]:
+        return str(value)
+    return None
+
+
+def _standin_name(entry: int, taken: Set[str]) -> str:
+    base = f"P{entry}"
+    name, k = base, 2
+    while name.lower() in taken:
+        name, k = f"{base}_{k}", k + 1
+    taken.add(name.lower())
+    return name
+
+
+def _var_name_at(t: Tpu, rblock: int, roffset: int) -> Optional[Tuple[str, int]]:
+    """(name, delta) own var covering a var reloc, else None."""
+    idx = rblock // 8
+    for v in t.vars:
+        if v.block == idx and v.offset <= roffset < v.offset + v.size:
+            return v.name, roffset - v.offset
+    return None
+
+
+def _unit_is_system(t: Tpu, unit_num: int) -> bool:
+    for off, name in t.units.items():
+        if off == unit_num:
+            return name.lower() == "system"
+    return False
+
+
+def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
+                           standins: Dict[int, str]
+                           ) -> Optional[List[_ObjSpec]]:
+    """Per-block $L synthesis specs, else None (decline cleanly).
+
+    Every reloc in an external block maps by the probe rules
+    (tpufixup): own vars by offset (mid-var deltas ride
+    on-disk), System data via the toolchain's System unit,
+    self literals verbatim, calls by entry name; fixups emit
+    in TPU-reloc order (order-preserving, probe-proven).
+    """
+    externals = [p for p in t.procs
+                 if p.code_type & 0x08 and t.block_of(p) is not None]
+    if not externals:
+        return None
+    obj_blocks = sorted({t.block_of(p).index for p in externals})
+    obj_names = [name for kind, name, _ in _file_records(data, t.hdr)
+                 if kind == 0x05]
+    if len(obj_names) != len(obj_blocks):
+        return None
+    by_entry = t.proc_by_entry()
+    specs = []
+    es = ENTRY_SIZE["7.0"]
+    sys_unit = next((o for o, n in t.units.items()
+                     if n.lower() == "system"), None)
+    data_block: Optional[int] = None
+    for vb_index, vb in enumerate(t.var_blocks):
+        members = [v for v in t.vars if v.block == vb_index]
+        if vb.in_interface or members:
+            continue
+        if vb.size == 0:
+            return None
+        if data_block is not None:
+            return None
+        data_block = vb_index
+    for filename, blk_index in zip(obj_names, obj_blocks):
+        block = t.blocks[blk_index]
+        seg: Dict[int, Optional[str]] = {}
+        off: Dict[int, Optional[str]] = {}
+        rel: Dict[int, Optional[str]] = {}
+        d_off: List[int] = []
+        d_seg: List[int] = []
+        pubs: Dict[str, int] = {}
+        for e in t.entries:
+            if e.block != blk_index:
+                continue
+            if e.index in by_entry:
+                pubs[by_entry[e.index].name] = e.offset
+            elif e.index in standins:
+                pubs[standins[e.index]] = e.offset
+            else:
+                return None
+        for r in block.relocs:
+            disk = int.from_bytes(block.code[r.offset:r.offset + 2], "little") \
+                if 0 <= r.offset + 2 <= len(block.code) else None
+            if disk is None:
+                return None
+            if r.ref == "offset" and r.target == "var":
+                if r.unit_num == t.self_unit_num and r.rblock == 0:
+                    hit = _var_name_at(t, 0, r.roffset)
+                    if hit is None or disk != hit[1]:
+                        return None
+                    off[r.offset] = hit[0]
+                elif data_block is not None \
+                        and r.unit_num == t.self_unit_num \
+                        and r.rblock == data_block * 8 \
+                        and r.roffset < t.var_blocks[data_block].size \
+                        and disk == r.roffset:
+                    d_off.append(r.offset)
+                elif sys_unit is not None and r.unit_num == sys_unit \
+                        and r.rblock == 0:
+                    name = sysrefs.data_names.get((0, r.roffset))
+                    if name is None:
+                        return None
+                    off[r.offset] = name
+                else:
+                    return None
+            elif r.ref == "segment" and r.target == "var":
+                if data_block is not None \
+                        and r.unit_num == t.self_unit_num \
+                        and r.rblock == data_block * 8 \
+                        and r.roffset < t.var_blocks[data_block].size \
+                        and disk == r.roffset:
+                    d_seg.append(r.offset)
+                elif r.unit_num == t.self_unit_num and r.rblock == 0:
+                    hit = _var_name_at(t, 0, r.roffset)
+                    if hit is None or disk != hit[1]:
+                        return None
+                    seg[r.offset] = hit[0]
+                else:
+                    return None
+            elif r.ref == "offset" and r.target == "cs_const":
+                if r.rblock != blk_index * 8 or disk != r.roffset:
+                    return None
+                off[r.offset] = None
+            elif r.ref == "offset" and r.target == "ds_const":
+                if r.rblock != 0 or disk != 0:
+                    return None
+                if sys_unit is None or r.unit_num != sys_unit:
+                    return None
+                name = sysrefs.data_names.get((1, r.roffset))
+                if name is None:
+                    return None
+                off[r.offset] = name
+            elif r.ref == "relative" and r.target == "code" \
+                    and r.roffset == 0:
+                entry = r.rblock // es
+                if r.unit_num == t.self_unit_num:
+                    if entry in by_entry:
+                        rel[r.offset] = by_entry[entry].name
+                    elif entry in standins:
+                        rel[r.offset] = standins[entry]
+                    else:
+                        return None
+                else:
+                    return None
+            else:
+                return None
+        specs.append(_ObjSpec(filename, blk_index, ("", 0), dict(pubs),
+                              seg, off, rel,
+                              t.var_blocks[data_block].size
+                              if data_block is not None else 0,
+                              d_off, d_seg,
+                              [r.offset for r in block.relocs]))
+    # The OBJ's own-segment public is the lowest-offset entry;
+    # every public is declared, so none leaks as 0x8 (probe PEXT).
+    # Building here (not later) keeps plan and bytes inseparable:
+    # a builder rejection declines the plan, never ships half.
+    from .omf import make_binary_object
+    for spec in specs:
+        if not spec.extra_publics:
+            return None
+        first, at = min(spec.extra_publics.items(), key=lambda kv: kv[1])
+        spec.main_public = (first, at)
+        del spec.extra_publics[first]
+        block = t.blocks[spec.block]
+        try:
+            spec.built = make_binary_object(
+                bytes(block.code), first, public_offset=at,
+                segment_relocations=spec.segment_relocations or None,
+                extra_publics=spec.extra_publics or None,
+                offset_relocations=spec.offset_relocations or None,
+                relative_relocations=spec.relative_relocations or None,
+                data_size=spec.data_size,
+                data_offsets=spec.data_offsets,
+                data_segments=spec.data_segments,
+                fixup_order=spec.fixup_order)
+        except ValueError:
+            return None
+    return specs
+
+
+def _external_plan(t: Tpu, data: bytes, sysrefs: Optional[SystemRefs],
+                   ) -> Optional[_ExternalPlan]:
+    """Validated $D- external reconstruction, else None (decline cleanly).
+
+    $D- external units ($L OBJ blocks plus Pascal init and
+    helpers) reconstruct when every piece resolves: OBJ
+    fixups map (see _plan_external_objects), impl-only
+    entries take P{entry} stand-ins, init and Pascal bodies
+    lift as call sequences, and $I/$S read off verified
+    checks. Anything unmapped declines to the asm path.
+    """
+    if t.version != "7.0" or t.debug_info or sysrefs is None:
+        return None
+    by_entry = t.proc_by_entry()
+    taken = {p.name.lower() for p in t.procs} \
+        | {v.name.lower() for v in t.vars} \
+        | {c.name.lower() for c in t.const_syms}
+    standins: Dict[int, str] = {}
+    for e in t.entries:
+        if e.index == 0 or e.index in by_entry:
+            continue
+        if e.block is None:
+            return None
+        standins[e.index] = _standin_name(e.index, taken)
+    specs = _plan_external_objects(t, data, sysrefs, standins)
+    if specs is None:
+        return None
+    obj_blocks = {s.block for s in specs}
+    names = {p.entry: p.name for p in t.procs}
+    names.update(standins)
+    lifted: Dict[int, List[str]] = {}
+    saw_check = False
+    ranges: Dict[int, List[Tuple[int, int]]] = {}
+    for e in t.entries:
+        if e.block is not None:
+            ranges.setdefault(e.block, []).append((e.offset, e.index))
+    for block in ranges.values():
+        block.sort()
+
+    def body_range(entry: int) -> Optional[Tuple[bytes, List[Reloc]]]:
+        blk = t.entries[entry].block
+        if blk is None or blk >= len(t.blocks):
+            return None
+        code = t.blocks[blk].code
+        offs = ranges.get(blk, [])
+        starts = [o for o, _ in offs]
+        if t.entries[entry].offset not in starts:
+            return None
+        at = starts.index(t.entries[entry].offset)
+        end = offs[at + 1][0] if at + 1 < len(offs) else len(code)
+        start = t.entries[entry].offset
+        if start > end:
+            return None
+        out = []
+        for r in t.blocks[blk].relocs:
+            if r.offset < start or r.offset + 2 > end:
+                if start <= r.offset < end:
+                    return None
+                continue
+            out.append(Reloc(r.unit_num, r.rtype, r.rblock, r.roffset,
+                             r.offset - start))
+        return code[start:end], out
+
+    init_lifted = False
+    if t.entries and t.entries[0].block is not None:
+        if t.entries[0].offset != 0:
+            return None
+        block = t.blocks[t.entries[0].block]
+        res = _lift_calls_70(t, block.code, block.relocs, names,
+                             sysrefs, True)
+        if res is None:
+            return None
+        lifted[-1], checked = res
+        saw_check = saw_check or checked
+        init_lifted = True
+    for entry in sorted(standins):
+        blk = t.entries[entry].block
+        if blk is None:
+            return None
+        if blk in obj_blocks:
+            continue
+        sliced = body_range(entry)
+        if sliced is None:
+            return None
+        res = _lift_calls_70(t, sliced[0], sliced[1], names, sysrefs, False)
+        if res is None:
+            return None
+        lifted[entry], checked = res
+        saw_check = saw_check or checked
+    for proc in t.procs:
+        block = t.block_of(proc)
+        if block is None or block.index in obj_blocks:
+            continue
+        if proc.code_type & 0x08:
+            return None
+        sliced = body_range(proc.entry)
+        if sliced is None:
+            return None
+        res = _lift_calls_70(t, sliced[0], sliced[1], names, sysrefs, False)
+        if res is None:
+            return None
+        lifted[proc.entry], checked = res
+        saw_check = saw_check or checked
+    sys_unit = next((o for o, n in t.units.items()
+                     if n.lower() == "system"), None)
+    syscalls = iocheck = False
+    HOLDERS = [(-1, t.entries[0].block)] if init_lifted else []
+    HOLDERS += [(e, t.entries[e].block) for e in standins
+                if t.entries[e].block not in obj_blocks]
+    HOLDERS += [(p.entry, t.block_of(p).index) for p in t.procs
+                if t.block_of(p) is not None
+                and t.block_of(p).index not in obj_blocks]
+    for _, blk in HOLDERS:
+        if blk is None:
+            continue
+        for r in t.blocks[blk].relocs:
+            if r.ref != "pointer" or r.target != "code" \
+                    or sys_unit is None or r.unit_num != sys_unit:
+                continue
+            syscalls = True
+            if sysrefs.iocheck is not None \
+                    and r.rblock // ENTRY_SIZE["7.0"] == sysrefs.iocheck:
+                iocheck = True
+    if syscalls and sysrefs.iocheck is None:
+        return None
+    i_minus = syscalls and not iocheck
+    framed = init_lifted or any(e >= 0 for e in lifted)
+    # No $G+: lifted bodies are push-bp framed by construction
+    # (enter/leave decline in the lifter), so 286 codegen never
+    # triggers; $G+ bodies keep the asm path with its own rule.
+    directives = ["{$D-}"]
+    if i_minus and framed and not saw_check:
+        directives.append("{$I-,S-}")
+    elif framed and not saw_check:
+        directives.append("{$S-}")
+    elif i_minus:
+        directives.append("{$I-}")
+    return _ExternalPlan(specs, standins,
+                         {e for e in standins
+                          if t.entries[e].block in obj_blocks},
+                         lifted, directives, i_minus)
+
+
+def unit_objects(data: bytes) -> Dict[str, bytes]:
+    """Synthesized $L objects for a $D- external unit, else {}.
+
+    Pure committed-data planning (no toolchain, no emulator):
+    parses, plans, and builds every object the reconstructed
+    source $Ls. Empty on any decline.
+    """
+    try:
+        t = parse_tpu(data)
+    except (ValueError, struct.error):
+        return {}
+    plan = _external_plan(t, data, system_refs_for("7.0"))
+    if plan is None:
+        return {}
+    out = {}
+    for spec in plan.objects:
+        if spec.built is None:
+            return {}
+        out[spec.filename] = spec.built
+    return out
+
+
+
+def _reconstruct_external(t: Tpu, data: bytes, uname: str,
+                          plan: _ExternalPlan) -> str:
+    """Source for a planned $D- external unit (see _external_plan).
+
+    Interface decls spell recovered signatures; the $L
+    objects carry every external body verbatim; init and
+    helpers render as the lifted call sequences. Anything
+    the plan could not cover stays out with a note (the
+    rebuild diff, not the reader, arbitrates bytes).
+    """
+    out: List[str] = list(plan.directives)
+    out += [f"unit {uname};", "interface"]
+    used = _stored_uses(data, t)
+    if used:
+        out.append(f"uses {', '.join(used)};")
+    iface_consts = [c for c in t.const_syms if c.in_interface]
+    if iface_consts:
+        out.append("const")
+        out += [f"  {c.name} = {c.value};" for c in iface_consts]
+    by_block: Dict[int, List[VarSym]] = {}
+    for v in t.vars:
+        by_block.setdefault(v.block, []).append(v)
+    for idx, vb in enumerate(t.var_blocks):
+        if not vb.in_interface:
+            continue
+        members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
+        mixed = _mixed_var_lines(members)
+        if mixed is not None:
+            out.extend(["var"] + mixed)
+        else:
+            out.extend(_var_block_decl(idx, vb, members, False))
+    by_entry = t.proc_by_entry()
+    for p in t.procs:
+        if not p.in_interface or t.block_of(p) is None:
+            continue
+        if p.sig is not None and (p.sig.params or p.sig.result_tag):
+            out.append(_signature_text(
+                p.name, p.sig, bool(p.sig.result_tag)))
+        else:
+            out.append(f"procedure {p.name};")
+    n_skipped = sum(1 for _, typ, _, _ in _hash_objects(
+        data, t.hdr["full_hash"] or t.hdr["hashtable"])
+        if typ not in (0x4F, 0x51, 0x52, 0x53))
+    if n_skipped:
+        out.append(f"{{ {n_skipped} symbol record(s) unrecovered "
+                   "(see 0x50 types / slots) }")
+    out.append("implementation")
+    for spec in plan.objects:
+        out.append(f"{{$L {spec.filename}}}")
+    for entry in sorted(e for e in plan.standins
+                        if e in plan.standin_external):
+        out.append(f"procedure {plan.standins[entry]}; external;")
+    for p in t.procs:
+        if not p.in_interface or t.block_of(p) is None:
+            continue
+        if not p.external:
+            continue
+        if p.sig is not None and p.sig.result_tag:
+            out.append(f"function {p.name}; external;")
+        else:
+            out.append(f"procedure {p.name}; external;")
+    impl_consts = [c for c in t.const_syms if not c.in_interface]
+    if impl_consts:
+        out.append("const")
+        out += [f"  {c.name} = {c.value};" for c in impl_consts]
+    for idx, vb in enumerate(t.var_blocks):
+        if vb.in_interface or vb.size == 0:
+            continue
+        members = [v for v in t.vars if v.block == idx]
+        if members:
+            out.extend(_var_block_decl(idx, vb, sorted(
+                members, key=lambda v: v.offset), False))
+        else:
+            out.append(f"{{ impl var block {idx} ({vb.size} bytes) "
+                       "imported from $L DATA }")
+    holders = sorted(e for e in plan.lifted if e >= 0)
+    # Forwards only where a Pascal body calls a later one (CRT:
+    # none; the OBJ links by name regardless of position).
+    pos = {entry: k for k, entry in enumerate(holders)}
+    need_fwd: Set[str] = set()
+    for entry in holders:
+        blk = t.entries[entry].block
+        if blk is None:
+            continue
+        for r in t.blocks[blk].relocs:
+            if r.ref != "relative" or r.target != "code":
+                continue
+            target = r.rblock // ENTRY_SIZE["7.0"]
+            if target in pos and pos[target] > pos[entry]:
+                if target in plan.standins:
+                    need_fwd.add(plan.standins[target])
+                elif target in by_entry:
+                    need_fwd.add(by_entry[target].name)
+    for name in sorted(need_fwd):
+        out.append(f"procedure {name}; forward;")
+    for entry in holders:
+        if entry in plan.standins:
+            out.append(f"procedure {plan.standins[entry]};")
+        else:
+            proc = by_entry[entry]
+            kind = "function" \
+                if proc.sig is not None and proc.sig.result_tag \
+                else "procedure"
+            out.append(f"{kind} {proc.name};")
+        out.append("begin")
+        out += [f"  {line}" for line in plan.lifted[entry]]
+        out.append("end;")
+    if -1 in plan.lifted:
+        out.append("begin")
+        out += [f"  {line}" for line in plan.lifted[-1]]
+        out.append("end.")
+    else:
+        out.append("end.")
+    if t.source_lines is not None and len(out) < t.source_lines:
+        need = t.source_lines - len(out)
+        out = out[:-1] + [""] * need + out[-1:]
+    return "\n".join(out) + "\n"
+
+
 def reconstruct_unit(data: bytes, name: str,
                      siblings: Optional[Dict[str, Tpu]] = None) -> str:
     t = parse_tpu(data)
     prof = PROFILES[t.version]
     uname = t.name or _ident(name)
+    plan = _external_plan(t, data, system_refs_for("7.0"))
+    if plan is not None:
+        return _reconstruct_external(t, data, uname, plan)
     # No provenance header: every leading line shifts the
     # absolute $D+ line numbers the table below must hit.
     out: List[str] = []
@@ -992,6 +2011,10 @@ def reconstruct_unit(data: bytes, name: str,
                 if nm.lower() not in (uname.lower(), "system")]
     if used:
         out.append(f"uses {', '.join(used)};")
+    iface_consts = [c for c in t.const_syms if c.in_interface]
+    if iface_consts:
+        out.append("const")
+        out += [f"  {c.name} = {c.value};" for c in iface_consts]
     by_block: Dict[int, List[VarSym]] = {}
     for v in t.vars:
         by_block.setdefault(v.block, []).append(v)
@@ -1001,8 +2024,14 @@ def reconstruct_unit(data: bytes, name: str,
             continue
         members = sorted(by_block.get(idx, []), key=lambda v: v.offset)
         out.extend(_var_block_decl(idx, vb, members, compact))
-    out += [f"procedure {p.name};"
-            for p in t.procs if p.in_interface and t.block_of(p)]
+    for p in t.procs:
+        if not p.in_interface or t.block_of(p) is None:
+            continue
+        if p.sig is not None and (p.sig.params or p.sig.result_tag):
+            out.append(_signature_text(
+                p.name, p.sig, bool(p.sig.result_tag)))
+        else:
+            out.append(f"procedure {p.name};")
     out.append("implementation")
     for idx, vb in enumerate(t.var_blocks):
         if vb.in_interface:

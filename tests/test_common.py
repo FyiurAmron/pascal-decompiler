@@ -11232,6 +11232,36 @@ def test_make_binary_object_segment_variants():
     assert b"\x98\x07\x00\x28" not in para
 
 
+def test_make_binary_object_offset_fixups():
+    """Offset fixups keep on-disk bytes and match assembler encoding.
+
+    The FIXUPP bytes equal what a compatible assembler emits
+    for `mov ax, offset` (C4) beside `mov ax, seg` (C8),
+    ascending by position; segment sites still zero.
+    """
+    from tpdecomp.omf import make_binary_object
+    data = b"\xb8\x0e\x00\xbb\x00\x00"
+    obj = make_binary_object(data, "PPROBE",
+                             segment_relocations={4: None},
+                             offset_relocations={1: None})
+    assert b"\xc4\x01\x54\x01\xc8\x04\x54\x01" in obj
+    assert b"\xb8\x0e\x00\xbb\x00\x00" in obj
+    ext = make_binary_object(data, "PPROBE",
+                             offset_relocations={1: "SomeVar"})
+    assert b"\xc4\x01\x56\x01" in ext
+    assert b"\x07SOMEVAR\x00" in ext
+    rel = make_binary_object(b"\xe8\x00\x00\xc3", "PPROBE",
+                             relative_relocations={1: "SomeProc"})
+    assert b"\x84\x01\x56\x01" in rel
+    two = make_binary_object(b"\xb8\x04\x00\xbb\x00\x00\xc3", "PPROBE",
+                             data_size=8, data_offsets=[1],
+                             data_segments=[4])
+    assert b"\x04DATA" in two
+    assert b"\x98\x07\x00\x48\x08\x00\x03\x01\x01" in two
+    assert b"\xc4\x01\x54\x02\xc8\x04\x54\x02" in two
+    assert b"\xb8\x04\x00\xbb\x00\x00\xc3" in two
+
+
 def _init_call(seg, addr=0x100):
     from tpdecomp.disasm import Insn
     return Insn(addr, bytes.fromhex("9a00000000"), "lcall", "x",
@@ -11379,3 +11409,149 @@ def test_bombki_main_uses_follows_evidence_order(bombki_bundle):
     green on a real input.
     """
     assert "uses Crt, TPD1BC4, TPD129D, TPD0F5D;" in bombki_bundle["BOMBKI.PAS"]
+
+
+def test_crt_signatures_recover_from_records():
+    """CRT proc records decode to the published signatures.
+
+    Params carry (type, passing), functions a result kind;
+    names stay unrecovered ($D- keeps none), so emission
+    invents them (lengths steer the interface checksum).
+    """
+    from tpdecomp.tpu import parse_tpu
+    t = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "CRT.TPU"))
+    got = {p.name: ([(q.kind, q.passing) for q in p.sig.params],
+                    p.sig.result_kind)
+           for p in t.procs if p.sig is not None}
+    assert got["AssignCrt"] == ([("Text", "var")], "")
+    assert got["KeyPressed"] == ([], "Boolean")
+    assert got["ReadKey"] == ([], "Char")
+    assert got["TextMode"] == ([("Integer", "value")], "")
+    assert got["Window"] == ([("Byte", "value")] * 4, "")
+    assert got["GotoXY"] == ([("Byte", "value")] * 2, "")
+    assert got["WhereX"] == ([], "Byte")
+    assert got["TextColor"] == ([("Byte", "value")], "")
+    assert got["Delay"] == ([("Word", "value")], "")
+    assert got["NoSound"] == ([], "")
+    assert len(got) == 20
+
+
+def test_crt_consts_recover_values_in_order():
+    """CRT const records decode to values in decl order.
+
+    Aliases arrive pre-folded (C40 reads 1); the rebuild
+    spells literals back (verified by diff).
+    """
+    from tpdecomp.tpu import parse_tpu
+    t = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "CRT.TPU"))
+    assert [(c.name, c.value) for c in t.const_syms] == [
+        ("BW40", 0), ("CO40", 1), ("BW80", 2), ("CO80", 3),
+        ("Mono", 7), ("Font8x8", 256), ("C40", 1), ("C80", 3),
+        ("Black", 0), ("Blue", 1), ("Green", 2), ("Cyan", 3),
+        ("Red", 4), ("Magenta", 5), ("Brown", 6), ("LightGray", 7),
+        ("DarkGray", 8), ("LightBlue", 9), ("LightGreen", 10),
+        ("LightCyan", 11), ("LightRed", 12), ("LightMagenta", 13),
+        ("Yellow", 14), ("White", 15), ("Blink", 128)]
+
+
+def test_crt_file_records_carry_pas_stamp_and_obj_name():
+    """The src_name section parses to PAS mtime plus $L names."""
+    import datetime
+    from tpdecomp.tpu import _file_records, parse_tpu
+    data = corpus_bytes("TP70", "TURBO.TPL", "CRT.TPU")
+    t = parse_tpu(data)
+    assert _file_records(data, t.hdr) == [
+        (0x04, "CRT.PAS", datetime.datetime(1992, 8, 8, 17, 0, 26)),
+        (0x05, "CRT.OBJ", None)]
+    assert t.build_time == datetime.datetime(1992, 8, 8, 17, 0, 26)
+    assert t.source_lines == 138
+    assert t.debug_info is False
+
+
+def test_sig_parser_declines_unknown_shapes():
+    """Undecodable signatures decline to bare decls, never guess."""
+    from tpdecomp.tpu import _parse_const, _parse_sig_70
+    good = bytes.fromhex(
+        "09 00 20 00 00 00 00 00 00 00 06 0d 04 00 00 00 00 00"
+        "00 00 00 00 01 00 2a 01 fc 00 02 00 00")
+    assert _parse_sig_70(good, 0, 1, False).params[0].kind == "Integer"
+    bad = bytearray(good)
+    bad[24] = 0xFF
+    assert _parse_sig_70(bytes(bad), 0, 1, False) is None
+    bad = bytearray(good)
+    bad[28] = 0x09
+    assert _parse_sig_70(bytes(bad), 0, 1, False) is None
+    bad = bytearray(good)
+    bad[26] = 0xFE
+    assert _parse_sig_70(bytes(bad), 0, 1, False) is None
+    assert _parse_sig_70(good, 0, 1, True) is None
+    assert _parse_sig_70(good[:20], 0, 1, False) is None
+    assert _parse_const(bytes.fromhex("52 01 fc 00 06 00 00 00"), 0) == 6
+    assert _parse_const(bytes.fromhex("52 01 fc 00 ff ff ff ff"), 0) == -1
+    assert _parse_const(bytes.fromhex("53 01 fc 00 06 00 00 00"), 0) is None
+    assert _parse_const(b"\x52\x01\xfc", 0) is None
+
+
+def test_crt_external_reconstruction_text():
+    """CRT renders the external shape: sigs, consts, $L, lifted bodies."""
+    from tpdecomp.tpu import reconstruct_unit
+    text = reconstruct_unit(corpus_bytes("TP70", "TURBO.TPL", "CRT.TPU"),
+                            "CRT.TPU")
+    assert text.count("\n") == 138
+    assert "procedure AssignCrt(var P1: Text);" in text
+    assert "function KeyPressed: Boolean;" in text
+    assert "procedure Window(P1, P2, P3, P4: Byte);" in text
+    assert "  Blink = 128;" in text
+    assert "  WindMax: Word;" in text
+    assert "{$L CRT.OBJ}" in text
+    assert "procedure P21; external;" in text
+    assert "function ReadKey; external;" in text
+    assert "procedure P22;\nbegin\n  Halt(255);\nend;" in text
+    assert "  P21;\n  AssignCrt(Input);\n  Reset(Input);\n" in text
+    assert "imported from $L DATA" in text
+
+
+def test_crt_unit_objects_synthesize_obj():
+    """CRT's OBJ block synthesizes with publics and fixups intact."""
+    from tpdecomp.tpu import unit_objects
+    objs = unit_objects(corpus_bytes("TP70", "TURBO.TPL", "CRT.TPU"))
+    assert sorted(objs) == ["CRT.OBJ"]
+    obj = objs["CRT.OBJ"]
+    assert b"\x03P21" in obj and b"\x09ASSIGNCRT" in obj
+    assert b"\x04DATA" in obj
+
+
+def test_external_plan_staging_per_unit():
+    """DOS plans multi-object, OVERLAY/PRINTER decline honestly."""
+    from tpdecomp.tpu import system_refs_for, unit_objects
+    sysrefs = system_refs_for("7.0")
+    assert sysrefs is not None
+    dos = unit_objects(corpus_bytes("TP70", "TURBO.TPL", "DOS.TPU"))
+    assert len(dos) == 19 and "VERS.OBJ" in dos and "SWAP.OBJ" in dos
+    assert unit_objects(
+        corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU")) == {}
+    assert unit_objects(
+        corpus_bytes("TP701", "TURBO.TPL", "PRINTER.TPU")) == {}
+    assert unit_objects(corpus_bytes("BOMBKI", "MONSTRA.TPU")) == {}
+    assert system_refs_for("5.5") is None
+
+
+def test_lifter_renders_crt_bodies_and_declines():
+    """Init/Break lift statement per call; anything else declines."""
+    from tpdecomp.tpu import _lift_calls_70, parse_tpu, system_refs_for
+    t = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "CRT.TPU"))
+    sysrefs = system_refs_for("7.0")
+    names = {p.entry: p.name for p in t.procs}
+    names[21] = "P21"
+    init = t.blocks[1]
+    assert _lift_calls_70(t, init.code, init.relocs, names, sysrefs,
+                          True)[0] == [
+        "P21;", "AssignCrt(Input);", "Reset(Input);",
+        "AssignCrt(Output);", "Rewrite(Output);"]
+    body = t.blocks[0]
+    assert _lift_calls_70(t, body.code, body.relocs, names, sysrefs,
+                          False)[0] == ["Halt(255);"]
+    assert _lift_calls_70(t, b"\x90\x90\x90", [], names, sysrefs,
+                          False) is None
+    assert _lift_calls_70(t, bytes.fromhex("55 89 e5 eb 00 5d c3"), [],
+                          names, sysrefs, False) is None

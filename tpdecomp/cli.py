@@ -18,7 +18,8 @@ from .ledger import (doc_only_name, link_ledger_with_image, stdlib_shim,
 from .project import (build_verified_bundle, main_program_file,
                       reconstruct_bundle)
 from .reconstruct import code_ratio, reconstruct
-from .tpu import _sibling_tpus, load_system_symbols, verify_unit_rebuild
+from .tpu import (_sibling_tpus, load_system_symbols, unit_objects,
+                  verify_unit_rebuild)
 
 
 #: Hue step between consecutive terse-mode progress dots, in degrees.
@@ -857,15 +858,23 @@ def main(argv=None) -> int:
         print(f"tpdecomp: {e}", file=sys.stderr)
         return 2
     verified = None
+    side_objects: Dict[str, bytes] = {}
     if is_tpu_input:
+        # Synthesized $L companions ($D- external units) stage
+        # for the verify below and ship beside -o output.
+        side_objects = unit_objects(data)
         # The rebuild judges the text just emitted; reporting
         # waits for the summary below, EXE order (table first,
         # verdict last).
         verified = verify_unit_rebuild(data, a.input, text,
-                                       progress=log)
+                                       progress=log,
+                                       objects=side_objects or None)
     if a.output:
         with open(a.output, "w", encoding="latin1", newline="\n") as stream:
             stream.write(text)
+        for obj_name, obj_bytes in side_objects.items():
+            with open(Path(a.output).parent / obj_name, "wb") as stream:
+                stream.write(obj_bytes)
         elapsed = f"{time.monotonic() - start:.1f}"
         done(f"{white(name)}: {yellow(len(text.splitlines()))} PAS lines in "
              f"{white(a.output)} in {yellow(elapsed)}s")
