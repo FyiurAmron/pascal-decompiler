@@ -12,7 +12,8 @@ arrays), TYREC (grouped fields, nested array, string
 field), TYREC2 (same fields split), TYFILE (untyped/file
 var params), TYPTR (named/anonymous ^array), TYVAR
 (variant tag type/labels bytes-free across Integer,
-Byte, relabeled forms).
+Byte, relabeled forms), TYPROC (procedural kind 0d06:
+result/nargs/5-byte params).
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/tputype_probe.py
 """
@@ -73,6 +74,14 @@ CASES = {
               "implementation\n"
               "procedure Q(var X: R; var Y: R2; var Z: R3);\n"
               "begin\nend;\nend.\n"),
+    "TYPROC": ("{$D-}\nunit TYPROC;\ninterface\n"
+               "type F1 = function(X: Word): Integer;\n"
+               "F2 = function(var X: Word; Y: Byte): LongInt;\n"
+               "P3 = procedure(X: Word);\n"
+               "procedure Q(A: F1; B: F2; C: P3);\n"
+               "implementation\n"
+               "procedure Q(A: F1; B: F2; C: P3);\n"
+               "begin\nend;\nend.\n"),
 }
 
 
@@ -249,4 +258,38 @@ assert flat["R"] == flat["R2"] == flat["R3"], \
 print("variant verdict: tag type and labels bytes-free is True")
 assert [f[1] for f in chains["R"]] == [0, 2, 4, 2]
 print("TYVAR overlap preserved (L@2 over X@2), tag type bytes-free")
+
+# TYPROC: procedural type records (kind, result, nargs, params).
+data = out["TYPROC.TPU"]
+t = parse_tpu(data)
+objs, syslink, ownlink = scopes(data, t, "TYPROC")
+offs = sorted({o for o, _, _, _ in
+               _hash_objects(data, t.hdr["full_hash"]
+                             or t.hdr["hashtable"])})
+want = {"F1": (0x012A, 1, [(0x013E, 0x02)]),
+        "F2": (0x0152, 2, [(0x013E, 0x06), (0x0116, 0x02)]),
+        "P3": (0, 1, [(0x013E, 0x02)])}
+for name, (res, nargs, params) in want.items():
+    o, y, info = objs[name]
+    assert y == 0x50, (name, hex(y))
+    selfp, link, kind = typerec(data, info)
+    assert (link, kind) == (ownlink, 0x0D06), (name, hex(kind))
+    assert struct.unpack_from("<H", data, info + 6)[0] == 4
+    assert struct.unpack_from("<H", data, info + 8)[0] == o, \
+        (name, hex(o))
+    rtag, rscope = struct.unpack_from("<HH", data, info + 12)
+    if res == 0:
+        assert (rtag, rscope) == (0, 0), name
+    else:
+        assert (rtag, rscope) == (res, syslink), (name, hex(rtag))
+    assert struct.unpack_from("<H", data, info + 16)[0] == nargs, name
+    for k, (ptag, passing) in enumerate(params):
+        base = info + 18 + 5 * k
+        tag, scope = struct.unpack_from("<HH", data, base)
+        assert (tag, scope, data[base + 4]) == \
+            (ptag, syslink, passing), (name, k)
+    bound = next(x for x in offs if x > info)
+    assert bound - info == 18 + 5 * nargs, (name, bound - info)
+    print("TYPROC %s: procedural result=%04x nargs=%d" %
+          (name, res, nargs))
 print("tputype: OK")

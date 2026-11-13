@@ -13,8 +13,8 @@ from typing import Dict
 
 #: Routine name -> System entry index, per toolchain build.
 SYSTEM_ENTRIES: Dict[str, Dict[str, int]] = {
-    "7.0": {"Halt": 3, "Reset": 70, "Rewrite": 71},
-    "7.01": {"Halt": 3, "Reset": 70, "Rewrite": 71},
+    "7.0": {"Halt": 3, "Reset": 70, "Rewrite": 71, "RunError": 2},
+    "7.01": {"Halt": 3, "Reset": 70, "Rewrite": 71, "RunError": 2},
 }
 
 #: Entry of the $I+ I/O-check helper call (nameless internal).
@@ -26,9 +26,9 @@ SYSTEM_STACKCHECK: Dict[str, int] = {"7.0": 52, "7.01": 52}
 #: System entry -> [(passing, kind)] per arg, from the probe shapes.
 SYSTEM_ARITY: Dict[str, Dict[int, list]] = {
     "7.0": {3: [("value", "Word")], 70: [("var", "Text")],
-            71: [("var", "Text")]},
+            71: [("var", "Text")], 2: [("value", "Word")]},
     "7.01": {3: [("value", "Word")], 70: [("var", "Text")],
-             71: [("var", "Text")]},
+             71: [("var", "Text")], 2: [("value", "Word")]},
 }
 
 #: (block, offset) -> System var/const name, per toolchain build.

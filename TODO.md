@@ -58,8 +58,6 @@ entries in shared blocks link from synthesized $L; Pascal and
 assembler bodies decompile to source). OBJ only where the
 original linked OBJ; Pascal-originated bodies never ride it.
 - Handle reconstructing the pending TURBO.TPL component TPUs:
-  - [ ] OVERLAY (entry 8 decompiles; planner gaps: self
-    ds_const fixups, System entry 2 mapping)
   - [ ] SYSTEM : note it's a stretch goal. It uses hacks. Not handling it is OK.
 
 ## Future work (parked)

@@ -11522,14 +11522,15 @@ def test_crt_unit_objects_synthesize_obj():
 
 
 def test_unit_objects_staging_per_unit():
-    """DOS plans multi-object; OVERLAY/PRINTER/MONSTRA stage none."""
+    """DOS plans multi-object, OVERLAY a pair; PRINTER/MONSTRA none."""
     from tpdecomp.tpu import system_refs_for, unit_objects
     sysrefs = system_refs_for("7.0")
     assert sysrefs is not None
     dos = unit_objects(corpus_bytes("TP70", "TURBO.TPL", "DOS.TPU"))
     assert len(dos) == 19 and "VERS.OBJ" in dos and "SWAP.OBJ" in dos
-    assert unit_objects(
-        corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU")) == {}
+    assert sorted(unit_objects(
+        corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU"))) == [
+            "OVEREMS.OBJ", "OVERLAY.OBJ"]
     assert unit_objects(
         corpus_bytes("TP701", "TURBO.TPL", "PRINTER.TPU")) == {}
     assert unit_objects(corpus_bytes("BOMBKI", "MONSTRA.TPU")) == {}
@@ -11738,4 +11739,81 @@ def test_dos_mixed_reconstruction_text():
     assert "function FSearch(P1: PathStr; P2: string): PathStr;" \
         in text
     assert text.count("{$L ") == 19
+    assert "unrecovered" not in text
+
+
+def test_overlay_proctype_recovers_signature():
+    """OvrReadFunc decodes as function(Word): Integer."""
+    from tpdecomp.tpu import parse_tpu
+    t = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU"))
+    assert [(ty.name, ty.kind) for ty in t.types] == [
+        ("OvrReadFunc", "proc")]
+    sig = t.types[0].sig
+    assert (sig.result_kind,
+            [(q.kind, q.passing) for q in sig.params]) == (
+                "Integer", [("Word", "value")])
+    assert [v.name for v in t.vars] == ["OvrReadBuf"]
+    assert t.vars[0].kind == "OvrReadFunc"
+
+
+def test_overlay_consts_name_blocks_and_gaps():
+    """Const symbols parse; the stripped block infers from fixups."""
+    from tpdecomp.tpu import parse_tpu
+    t = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU"))
+    got = [(c.name, c.block, c.offset, c.size, c.kind, c.value,
+            c.inferred) for c in t.tconsts]
+    assert got == [
+        ("OvrResult", 0, 0, 2, "Integer", 0, False),
+        ("OvrEmsPages", 0, 2, 2, "Word", 0, False),
+        ("OvrTrapCount", 0, 4, 2, "Word", 0, False),
+        ("OvrLoadCount", 0, 6, 2, "Word", 0, False),
+        ("OvrFileMode", 0, 8, 1, "Byte", 0, False),
+        ("C1_0", 1, 0, 2, "Word", 0, True),
+        ("C1_1", 1, 2, 4, "LongInt", 0, True),
+    ]
+
+
+def test_overlay_entry8_lifts_runerror():
+    """Entry 8 (mov ax, 0D1h + System entry 2) lifts to RunError."""
+    from tpdecomp.sysentries import SYSTEM_ARITY, SYSTEM_ENTRIES
+    from tpdecomp.tpu import _pascal_sequence, _sliced_entry, \
+        _standins, parse_tpu, system_refs_for
+    assert SYSTEM_ENTRIES["7.0"]["RunError"] == 2
+    assert SYSTEM_ARITY["7.0"][2] == [("value", "Word")]
+    t = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU"))
+    names = {p.entry: p.name for p in t.procs}
+    names.update(_standins(t))
+    sb, _ = _sliced_entry(t, 8)
+    lifted, _ = _pascal_sequence(t, sb.code, sb.relocs, names,
+                                 system_refs_for("7.0"), False)
+    assert lifted == ["RunError(209);"]
+
+
+def test_overlay_objects_split_data_per_obj():
+    """Each OBJ absorbs its own DATA block, empty ones included."""
+    from tpdecomp.tpu import _plan_external_objects, _standins, \
+        parse_tpu, system_refs_for
+    data = corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU")
+    t = parse_tpu(data)
+    specs = _plan_external_objects(t, data, system_refs_for("7.0"),
+                                   _standins(t))
+    assert specs is not None
+    assert [(s.filename, s.block, s.data_size) for s in specs] == [
+        ("OVERLAY.OBJ", 1, 0), ("OVEREMS.OBJ", 2, 6)]
+    assert specs[0].data_segments == [741]
+    assert all(s.built is not None for s in specs)
+
+
+def test_overlay_mixed_reconstruction_text():
+    """OVERLAY renders consts, proctype, $L pair, lifted entry 8."""
+    from tpdecomp.tpu import reconstruct_unit
+    text = reconstruct_unit(
+        corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU"), "OVERLAY.TPU")
+    assert "  OvrResult: Integer = 0;" in text
+    assert "  OvrReadFunc = function(P1: Word): Integer;" in text
+    assert "  OvrReadBuf: OvrReadFunc;" in text
+    assert "{$L OVERLAY.OBJ}\n{$L OVEREMS.OBJ}" in text
+    assert "procedure OvrInitEMS; external;" in text
+    assert "  C1_0: Word = 0;\n  C1_1: LongInt = 0;" in text
+    assert "procedure P8;\nbegin\n  RunError(209);\nend;" in text
     assert "unrecovered" not in text

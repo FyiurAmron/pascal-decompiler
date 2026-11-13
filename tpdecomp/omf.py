@@ -39,6 +39,8 @@ def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
     `data_size` adds a second, BSS-style DATA segment (WORD PUBLIC, no
     LEDATA records) behind the code; `data_offsets`/`data_segments`
     list word offsets with offset/segment fixups to it (SEGDEF 2).
+    The SEGDEF emits whenever the size is nonzero or fixups name
+    it, so segment-only references keep their empty block.
     `fixup_order` lists every fixup word offset in emission order
     (TPC preserves it into the TPU reloc section); default ascending.
     `extra_publics` names
@@ -98,8 +100,8 @@ def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
                                        sorted(relocations + offsets + relatives
                                               + data_offs + data_segs)[1:])):
         raise ValueError("relocation words must not overlap")
-    if (data_offs or data_segs) and not data_size:
-        raise ValueError("data relocations need a nonzero data_size")
+    has_data_refs = bool(data_offs or data_segs)
+    emit_data = bool(data_size or has_data_refs)
     all_sites = relocations + offsets + relatives + data_offs + data_segs
     if fixup_order is None:
         order = sorted(all_sites)
@@ -136,7 +138,7 @@ def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
             + extra[symbol].to_bytes(2, "little") + b"\x00"
     seg_name = segment_name.encode("ascii")
     lnames = b"\x00" + bytes((len(seg_name),)) + seg_name
-    if data_size:
+    if emit_data:
         lnames += b"\x04DATA"
     lnames += b"\x00"
     records = [
@@ -147,10 +149,12 @@ def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
                + struct.pack("<H", len(data)) + b"\x02\x01\x01"),
         _record(0x90, b"\x00\x01" + public_blob),
     ]
-    if data_size:
+    if emit_data:
         # WORD PUBLIC DATA segment (SEGDEF 2), BSS-style: no
         # LEDATA, so TPC imports it as an uninitialised var
-        # block behind the unit's own (see tpufixup_probe.py).
+        # block behind the unit's own (see tpufixup_probe.py);
+        # a zero length still emits (an empty block carrying
+        # segment-only fixups, OVERLAY block 1).
         records.insert(3, _record(0x98, b"\x48"
                                     + struct.pack("<H", data_size)
                                     + b"\x03\x01\x01"))

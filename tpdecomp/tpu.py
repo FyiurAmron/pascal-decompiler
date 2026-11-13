@@ -149,6 +149,7 @@ class TypeSym:
     fixed: List[FieldSym] = field(default_factory=list)  # variant fixed part
     arms: List[List[FieldSym]] = field(default_factory=list)  # [] iff flat
     target: str = ""                 # pointer target spelling
+    sig: Optional[ProcSig] = None    # procedural result/params
     rec_off: int = 0                 # symbol-record file offset (decl order)
     self_ptr: int = 0                # slot value naming this type
 
@@ -159,6 +160,20 @@ class ConstSym:
     value: int                       # signed 32-bit const value
     in_interface: bool
     rec_off: int = 0                 # symbol-record file offset (decl order)
+
+
+@dataclass
+class ConstVarSym:
+    """Typed const: 0x51 record plus value read from its block."""
+    name: str
+    block: int                       # const-block index
+    offset: int
+    size: int
+    kind: str                        # TPC type name (slots spell the type)
+    value: int                       # sized read, scalars only
+    in_interface: bool
+    rec_off: int = 0                 # symbol-record file offset (decl order)
+    inferred: bool = False           # no record ($D- stripped the symbol)
 
 
 @dataclass
@@ -213,6 +228,7 @@ class Tpu:
     var_blocks: List[DataBlock] = field(default_factory=list)
     vars: List[VarSym] = field(default_factory=list)
     const_syms: List[ConstSym] = field(default_factory=list)
+    tconsts: List[ConstVarSym] = field(default_factory=list)
     types: List[TypeSym] = field(default_factory=list)
     public_offsets: Dict[int, str] = field(default_factory=dict)
     source_lines: Optional[int] = None
@@ -381,6 +397,8 @@ def parse_tpu(data: bytes) -> Tpu:
     # in_unit is the byte offset of the owning record in the var/const block array. One block
     # record holds every variable of one declaration, each symbol carrying its own offset.
     syms = []
+    csyms = []
+    tsizes = {ty.name: ty.size for ty in types}
     for off, typ, name, info in objs:
         if typ != VAR_ID[v] or data[info] & ~1:
             continue
@@ -388,12 +406,24 @@ def parse_tpu(data: bytes) -> Tpu:
         blocks_ = t.const_blocks if data[info] & 1 else t.var_blocks
         if idx < len(blocks_):
             blocks_[idx].name, blocks_[idx].in_interface = name, off in iface
-        if not data[info] & 1 and idx < len(t.var_blocks):
-            tag = data[info + 7] if v == "7.0" else None
-            syms.append((idx, _r16(data, info + 1), name, off in iface, tag))
+        if v != "7.0" or info + 11 > len(data):
+            if not data[info] & 1 and idx < len(t.var_blocks):
+                syms.append((idx, _r16(data, info + 1), name,
+                             off in iface, None, None))
+            continue
+        tag16, scope16 = _r16(data, info + 7), _r16(data, info + 9)
+        pre = _elem_spell(tag16, scope16, syslink, ownlink, typemap,
+                              tsizes) if syslink is not None else None
+        if data[info] & 1:
+            if idx < len(t.const_blocks):
+                csyms.append((idx, _r16(data, info + 1), name,
+                              off in iface, off, pre))
+        elif idx < len(t.var_blocks):
+            syms.append((idx, _r16(data, info + 1), name, off in iface,
+                         tag16 & 0xFF, pre))
     per: Dict[int, list] = {}
-    for idx, at, name, iface_, tag in syms:
-        per.setdefault(idx, []).append((at, name, iface_, tag))
+    for idx, at, name, iface_, tag, pre in syms:
+        per.setdefault(idx, []).append((at, name, iface_, tag, pre))
     for idx, members in per.items():
         members.sort()
         size = t.var_blocks[idx].size
@@ -401,9 +431,10 @@ def parse_tpu(data: bytes) -> Tpu:
             continue
         spans = []
         ok = True
-        for (at, name, iface_, tag), nxt in zip(
+        for (at, name, iface_, tag, pre), nxt in zip(
                 members, [m[0] for m in members[1:]] + [size]):
-            fixed = TAG_KINDS.get(tag) if tag is not None else None
+            fixed = pre if pre is not None else (
+                TAG_KINDS.get(tag) if tag is not None else None)
             vsz = fixed[1] if fixed is not None else nxt - at
             if vsz <= 0 or at + vsz > nxt:
                 ok = False
@@ -417,6 +448,30 @@ def parse_tpu(data: bytes) -> Tpu:
             t.vars.append(VarSym(name, idx, at, vsz, iface_, kind, tag))
     t.vars.sort(key=lambda s: (s.block, s.offset))
     t.name = _own_name(data, hdr)
+    if v == "7.0":
+        t.tconsts.extend(_parse_const_vars(t, csyms))
+        t.tconsts.extend(
+            _infer_consts(t, {idx for idx, *_ in csyms}))
+        t.tconsts.sort(key=lambda c: (c.rec_off, c.block, c.offset))
+        kept: List[ConstVarSym] = []
+        by_blk: Dict[int, List[ConstVarSym]] = {}
+        for c in t.tconsts:
+            by_blk.setdefault(c.block, []).append(c)
+        for idx in sorted(by_blk):
+            members = sorted(by_blk[idx], key=lambda c: c.offset)
+            prev = 0
+            tiles = True
+            for c in members:
+                if c.offset != prev:
+                    tiles = False
+                    break
+                prev = c.offset + c.size
+            if tiles and members and \
+                    members[-1].offset + members[-1].size \
+                    <= t.const_blocks[idx].size:
+                kept.extend(members)
+        t.tconsts = sorted(kept,
+                           key=lambda c: (c.rec_off, c.block, c.offset))
     if v == "7.0":
         # Debug info shows as a non-empty line_lengths section
         # ($D+ builds; $D- leaves it empty). The $D- single-file
@@ -549,21 +604,28 @@ def _parse_const(data: bytes, info: int,
 
 
 def _elem_spell(tagval: int, scope: int, syslink: int,
-                typemap: Dict[int, str],
+                ownlink: Optional[int], typemap: Dict[int, str],
                 sizes: Dict[str, int]) -> Optional[Tuple[str, int]]:
-    """(spelling, bytes) for an array element ref, else None."""
+    """(spelling, bytes) for a type ref, else None.
+
+    System-scoped tags spell predefined kinds, own-scoped
+    slots spell earlier-named types; anything else (garbage
+    scopes, forward refs) declines.
+    """
     if scope == syslink and tagval & 0xFF00 in (0x0000, 0x0100):
         fixed = TAG_KINDS.get(tagval & 0xFF)
         if fixed is not None:
             return fixed
         return None
-    if typemap is not None and tagval in typemap \
+    if ownlink is not None and scope == ownlink \
+            and typemap is not None and tagval in typemap \
             and typemap[tagval] in sizes:
         return typemap[tagval], sizes[typemap[tagval]]
     return None
 
 
 def _parse_array_desc(data: bytes, base: int, syslink: int,
+                      ownlink: Optional[int],
                       typemap: Dict[int, str], sizes: Dict[str, int],
                       bound: Optional[int] = None
                       ) -> Optional[Tuple[int, int, str, int]]:
@@ -579,7 +641,7 @@ def _parse_array_desc(data: bytes, base: int, syslink: int,
     low, high = _r16(data, base + 12), _r16(data, base + 16)
     size = _r16(data, base + 26)
     elem = _elem_spell(_r16(data, base + 32), _r16(data, base + 34),
-                       syslink, typemap, sizes)
+                       syslink, ownlink, typemap, sizes)
     if elem is None or high < low:
         return None
     if size != (high - low + 1) * elem[1]:
@@ -622,7 +684,7 @@ def _parse_types_70(data: bytes,
             maxlen, size = _r16(data, info + 16), _r16(data, info + 26)
             elem = _elem_spell(_r16(data, info + 32),
                                _r16(data, info + 34), syslink,
-                               typemap, sizes)
+                               ownlink, typemap, sizes)
             if size != maxlen + 1 or self != info + 24 \
                     or _r16(data, self) != 0x09 or elem is None:
                 continue
@@ -632,7 +694,7 @@ def _parse_types_70(data: bytes,
         elif kindw == 0x000C:
             if self != info + 24 or _r16(data, self) != 0x01:
                 continue
-            desc = _parse_array_desc(data, info, syslink, typemap,
+            desc = _parse_array_desc(data, info, syslink, ownlink, typemap,
                                      sizes, bound)
             if desc is None:
                 continue
@@ -645,12 +707,46 @@ def _parse_types_70(data: bytes,
             size = _r16(data, info + 6)
             target = _elem_spell(_r16(data, info + 12),
                                  _r16(data, info + 14), syslink,
-                                 typemap, sizes)
+                                 ownlink, typemap, sizes)
             if size != 4 or target is None:
                 continue
             types.append(TypeSym(name, "pointer", size,
                                  target=target[0], rec_off=off,
                                  self_ptr=self))
+            typemap[self], sizes[name] = name, size
+        elif kindw == 0x0D06:
+            size = _r16(data, info + 6)
+            nargs = _r16(data, info + 16)
+            if size != 4 or _r16(data, info + 8) != off \
+                    or info + 18 + 5 * nargs > bound:
+                continue
+            rtag, rscope = _r16(data, info + 12), _r16(data, info + 14)
+            if (rtag, rscope) == (0, 0):
+                result_tag, result_kind = 0, ""
+            else:
+                resolved = _elem_spell(rtag, rscope, syslink,
+                                       ownlink, typemap, sizes)
+                if resolved is None:
+                    continue
+                result_tag, result_kind = rtag, resolved[0]
+            params = []
+            okp = True
+            for k in range(nargs):
+                base = info + 18 + 5 * k
+                ptag, pscope = _r16(data, base), _r16(data, base + 2)
+                passing = _PASSING.get(data[base + 4])
+                presolved = _elem_spell(ptag, pscope, syslink,
+                                        ownlink, typemap, sizes)
+                if presolved is None or passing is None:
+                    okp = False
+                    break
+                params.append(ProcParam(ptag, presolved[0], passing))
+            if not okp:
+                continue
+            types.append(TypeSym(name, "proc", size, rec_off=off,
+                                 self_ptr=self,
+                                 sig=ProcSig(result_tag, result_kind,
+                                             params)))
             typemap[self], sizes[name] = name, size
         elif kindw == 0x0002:
             size = _r16(data, info + 6)
@@ -698,8 +794,8 @@ def _parse_types_70(data: bytes,
                         spell, fsize = f"string[{maxlen}]", maxlen + 1
                     elif sub == 0x000C:
                         desc = _parse_array_desc(
-                            data, base, syslink, typemap, sizes,
-                            bound)
+                            data, base, syslink, ownlink, typemap,
+                            sizes, bound)
                         if desc is None:
                             ok = False
                             break
@@ -713,7 +809,8 @@ def _parse_types_70(data: bytes,
                             break
                         target = _elem_spell(_r16(data, base + 12),
                                              _r16(data, base + 14),
-                                             syslink, typemap, sizes)
+                                             syslink, ownlink, typemap,
+                                             sizes)
                         if target is None:
                             ok = False
                             break
@@ -785,6 +882,128 @@ def _parse_types_70(data: bytes,
                                  self_ptr=self))
             typemap[self], sizes[name] = name, size
     return types, typemap
+
+
+def _parse_const_vars(t: Tpu, csyms: list) -> List[ConstVarSym]:
+    """Typed consts with spellable scalar kinds, else skipped.
+
+    Each 0x51 const record names its block/offset; the value
+    reads sized from the block data (signed for ShortInt /
+    Integer / LongInt). Slot-typed, float, and nonzero
+    pointer consts decline (their blocks keep the byte-array
+    spelling); a block decodes only when every member does.
+    """
+    by_block: Dict[int, list] = {}
+    for idx, at, name, iface_, off, pre in csyms:
+        by_block.setdefault(idx, []).append((at, name, iface_, off,
+                                             pre))
+    out: List[ConstVarSym] = []
+    for idx, members in sorted(by_block.items()):
+        if idx >= len(t.const_blocks):
+            continue
+        blob = t.const_blocks[idx].data
+        cur: List[ConstVarSym] = []
+        ok = True
+        for at, name, iface_, off, pre in sorted(members):
+            if pre is None:
+                ok = False
+                break
+            kind, size = pre
+            if kind not in ("Byte", "ShortInt", "Word", "Integer",
+                            "LongInt", "Char", "Boolean", "Pointer") \
+                    or at + size > len(blob):
+                ok = False
+                break
+            signed = kind in ("ShortInt", "Integer", "LongInt")
+            value = int.from_bytes(blob[at:at + size], "little",
+                                   signed=signed)
+            if kind == "Boolean" and value not in (0, 1):
+                ok = False
+                break
+            if kind == "Pointer" and value != 0:
+                ok = False
+                break
+            cur.append(ConstVarSym(name, idx, at, size, kind, value,
+                                   iface_, off))
+        if ok and cur:
+            out.extend(cur)
+    return out
+
+
+def _infer_consts(t: Tpu, csym_blocks: set) -> List[ConstVarSym]:
+    """Consts for recordless const blocks from ds_const fixups.
+
+    A $D- impl const block carries bytes but no 0x51 records
+    (probe tpustrip: $D- strips implementation symbols), so
+    member starts come from fixup (roffset - on-disk) pairs
+    plus block bounds; kinds follow spans (1/2/4-byte words
+    else byte arrays) with values from the block data. Names
+    are invented (implementation names never steer the
+    checksum). Blocks with records keep them (parsed or
+    array fallback); memberless interface blocks decline
+    (their names would leak into the symbol table).
+    """
+    if t.version != "7.0":
+        return []
+    taken = {p.name.lower() for p in t.procs} \
+        | {v.name.lower() for v in t.vars} \
+        | {c.name.lower() for c in t.const_syms} \
+        | {c.name.lower() for c in t.tconsts} \
+        | {ty.name.lower() for ty in t.types}
+    out: List[ConstVarSym] = []
+    for idx, cb in enumerate(t.const_blocks):
+        if idx in csym_blocks or cb.in_interface:
+            continue
+        starts = {0}
+        ok = True
+        for b in t.blocks:
+            for r in b.relocs:
+                if r.unit_num != t.self_unit_num \
+                        or r.target != "ds_const" \
+                        or r.rblock // 8 != idx:
+                    continue
+                if r.offset + 2 > len(b.code):
+                    ok = False
+                    break
+                disk = int.from_bytes(
+                    b.code[r.offset:r.offset + 2], "little")
+                if disk > r.roffset or r.roffset >= cb.size:
+                    ok = False
+                    break
+                starts.add(r.roffset - disk)
+            if not ok:
+                break
+        if not ok:
+            continue
+        pts = sorted(starts) + [cb.size]
+        cur: List[ConstVarSym] = []
+        for k, (s, e) in enumerate(zip(pts, pts[1:])):
+            n = e - s
+            if n <= 0:
+                ok = False
+                break
+            base = f"C{idx}_{k}"
+            name, j = base, 2
+            while name.lower() in taken:
+                name, j = f"{base}_{j}", j + 1
+            taken.add(name.lower())
+            if n == 1:
+                kind = "Byte"
+            elif n == 2:
+                kind = "Word"
+            elif n == 4:
+                kind = "LongInt"
+            else:
+                kind = f"array[1..{n}] of Byte"
+            value = int.from_bytes(cb.data[s:e], "little") \
+                if n in (1, 2, 4) else 0
+            cur.append(ConstVarSym(name, idx, s, n, kind, value,
+                                   cb.in_interface,
+                                   10 ** 9 + len(out) + len(cur),
+                                   True))
+        if ok:
+            out.extend(cur)
+    return out
 
 
 def repoint_init(data: bytes, proc_name: str) -> Optional[bytes]:
@@ -1842,14 +2061,8 @@ def _var_type_text(size: int, kind: str) -> str:
     return f"array[0..{size - 1}] of Byte"
 
 
-def _signature_text(name: str, sig: ProcSig, is_function: bool) -> str:
-    """Interface declaration with conventional P1..Pn param names.
-
-    Consecutive same-(passing, kind) params group (grouping is
-    checksum-free (probe GR/SP)); names are placeholders ($D-
-    keeps none - only their lengths steer the checksum, which
-    the rebuild cannot derive).
-    """
+def _param_groups(params: List[ProcParam]) -> List[str]:
+    """`var P1: T` groups with conventional P1..Pn param names."""
     groups: List[str] = []
     run: List[str] = []
     key = None
@@ -1865,7 +2078,7 @@ def _signature_text(name: str, sig: ProcSig, is_function: bool) -> str:
             else:
                 groups.append(f"{head}{', '.join(run)}")
 
-    for param in sig.params:
+    for param in params:
         counter += 1
         now = (param.passing, param.kind)
         if now != key:
@@ -1873,6 +2086,18 @@ def _signature_text(name: str, sig: ProcSig, is_function: bool) -> str:
             key, run = now, []
         run.append(f"P{counter}")
     flush()
+    return groups
+
+
+def _signature_text(name: str, sig: ProcSig, is_function: bool) -> str:
+    """Interface declaration with conventional P1..Pn param names.
+
+    Consecutive same-(passing, kind) params group (grouping is
+    checksum-free (probe GR/SP)); names are placeholders ($D-
+    keeps none - only their lengths steer the checksum, which
+    the rebuild cannot derive).
+    """
+    groups = _param_groups(sig.params)
     head = "function" if is_function else "procedure"
     decl = f"{head} {name}"
     if groups:
@@ -1899,6 +2124,21 @@ def _grouped(spells: List[Tuple[str, str]]) -> List[str]:
     return out
 
 
+def _const_value_text(t: Tpu, c: ConstVarSym) -> str:
+    """Source spelling for a typed const's stored value."""
+    if c.kind == "Char":
+        return f"#{c.value}"
+    if c.kind == "Boolean":
+        return ("False", "True")[c.value]
+    if c.kind == "Pointer":
+        return "nil"
+    if c.kind.startswith("array["):
+        blob = t.const_blocks[c.block].data
+        return "(%s)" % ",".join(
+            str(b) for b in blob[c.offset:c.offset + c.size])
+    return str(c.value)
+
+
 def _type_decl_lines(ty: TypeSym) -> List[str]:
     """Source lines for one parsed type (records group fields)."""
     if ty.kind == "string":
@@ -1908,6 +2148,16 @@ def _type_decl_lines(ty: TypeSym) -> List[str]:
                 f"of {ty.elem};"]
     if ty.kind == "pointer":
         return [f"  {ty.name} = ^{ty.target};"]
+    if ty.kind == "proc":
+        assert ty.sig is not None
+        groups = _param_groups(ty.sig.params)
+        head = "function" if ty.sig.result_kind else "procedure"
+        decl = f"  {ty.name} = {head}"
+        if groups:
+            decl += f"({'; '.join(groups)})"
+        if ty.sig.result_kind:
+            decl += f": {ty.sig.result_kind}"
+        return [decl + ";"]
     lines = [f"  {ty.name} = record"]
     if not ty.arms:
         for g in _grouped([(f.name, f.spell) for f in ty.fields]):
@@ -2123,6 +2373,36 @@ def _var_name_at(t: Tpu, rblock: int, roffset: int) -> Optional[Tuple[str, int]]
     return None
 
 
+def _const_name_at(consts: list, roffset: int) -> Optional[Tuple[str, int]]:
+    """(name, delta) const covering a ds_const reloc, else None."""
+    best = None
+    for c in consts:
+        if c.offset <= roffset < c.offset + c.size and (
+                best is None or c.offset > best[1]):
+            best = (c.name, c.offset)
+    if best is None:
+        return None
+    return best[0], roffset - best[1]
+
+
+def _sys_data_at(sysrefs: SystemRefs, space: int,
+                 roffset: int) -> Optional[Tuple[str, int]]:
+    """(name, delta) System datum covering a data reloc, else None.
+
+    Mid-symbol deltas ride on-disk (segment words of far
+    pointers: OvrDebugPtr+2); EXTDEF absorption adds them
+    back (probes FXVARNZ/FXTCNZ).
+    """
+    best = None
+    for (sp, off), name in sysrefs.data_names.items():
+        if sp == space and off <= roffset and (
+                best is None or off > best[1]):
+            best = (name, off)
+    if best is None:
+        return None
+    return best[0], roffset - best[1]
+
+
 @dataclass
 class _ObjSpec:
     """One synthesized $L object: block bytes plus fixup plan."""
@@ -2147,10 +2427,13 @@ def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
     """Per-block $L synthesis specs, else None (decline cleanly).
 
     Every reloc in an external block maps by the probe rules
-    (tpufixup): own vars by offset (mid-var deltas ride
-    on-disk), System data via the toolchain's System unit,
-    self literals verbatim, calls by entry name; fixups emit
-    in TPU-reloc order (order-preserving, probe-proven).
+    (tpufixup): own vars and typed consts by name (mid-symbol
+    deltas ride on-disk), own DATA segment-relative per OBJ
+    (each DATA-carrying OBJ absorbs its var block in $L
+    order, empty ones included), System data via the
+    toolchain's System unit, self literals verbatim, calls
+    by entry name; fixups emit in TPU-reloc order
+    (order-preserving, probe-proven).
     """
     externals = [p for p in t.procs
                  if p.code_type & 0x08 and t.block_of(p) is not None]
@@ -2169,14 +2452,22 @@ def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
     es = ENTRY_SIZE["7.0"]
     sys_unit = next((o for o, n in t.units.items()
                      if n.lower() == "system"), None)
-    data_block: Optional[int] = None
-    for vb_index, vb in enumerate(t.var_blocks):
-        members = [v for v in t.vars if v.block == vb_index]
-        if vb.in_interface or members or vb.size == 0:
-            continue
-        if data_block is not None:
-            return None
-        data_block = vb_index
+    membered_var = {v.block for v in t.vars}
+    data_blocks = [i for i, vb in enumerate(t.var_blocks)
+                   if not vb.in_interface and i not in membered_var]
+
+    def _carries(blk_index: int) -> bool:
+        return any(r.unit_num == t.self_unit_num and r.target == "var"
+                   and r.rblock // 8 in data_blocks
+                   for r in t.blocks[blk_index].relocs)
+
+    carrying = [b for b in obj_blocks if _carries(b)]
+    if len(carrying) != len(data_blocks):
+        return None
+    own_data = dict(zip(carrying, sorted(data_blocks)))
+    consts_by_block: Dict[int, list] = {}
+    for c in t.tconsts:
+        consts_by_block.setdefault(c.block, []).append(c)
     for filename, blk_index in zip(obj_names, obj_blocks):
         block = t.blocks[blk_index]
         seg: Dict[int, Optional[str]] = {}
@@ -2200,34 +2491,36 @@ def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
             if disk is None:
                 return None
             if r.ref == "offset" and r.target == "var":
-                if r.unit_num == t.self_unit_num and r.rblock == 0:
-                    hit = _var_name_at(t, 0, r.roffset)
+                if r.unit_num == t.self_unit_num \
+                        and r.rblock // 8 in membered_var:
+                    hit = _var_name_at(t, r.rblock, r.roffset)
                     if hit is None or disk != hit[1]:
                         return None
                     off[r.offset] = hit[0]
-                elif data_block is not None \
-                        and r.unit_num == t.self_unit_num \
-                        and r.rblock == data_block * 8 \
-                        and r.roffset < t.var_blocks[data_block].size \
+                elif r.unit_num == t.self_unit_num \
+                        and own_data.get(blk_index) is not None \
+                        and r.rblock // 8 == own_data[blk_index] \
+                        and r.roffset < t.var_blocks[
+                            own_data[blk_index]].size \
                         and disk == r.roffset:
                     d_off.append(r.offset)
                 elif sys_unit is not None and r.unit_num == sys_unit \
                         and r.rblock == 0:
-                    name = sysrefs.data_names.get((0, r.roffset))
-                    if name is None:
+                    hit = _sys_data_at(sysrefs, 0, r.roffset)
+                    if hit is None or disk != hit[1]:
                         return None
-                    off[r.offset] = name
+                    off[r.offset] = hit[0]
                 else:
                     return None
             elif r.ref == "segment" and r.target == "var":
-                if data_block is not None \
-                        and r.unit_num == t.self_unit_num \
-                        and r.rblock == data_block * 8 \
-                        and r.roffset < t.var_blocks[data_block].size \
-                        and disk == r.roffset:
+                if r.unit_num == t.self_unit_num \
+                        and own_data.get(blk_index) is not None \
+                        and r.rblock // 8 == own_data[blk_index] \
+                        and r.roffset == 0 and disk == 0:
                     d_seg.append(r.offset)
-                elif r.unit_num == t.self_unit_num and r.rblock == 0:
-                    hit = _var_name_at(t, 0, r.roffset)
+                elif r.unit_num == t.self_unit_num \
+                        and r.rblock // 8 in membered_var:
+                    hit = _var_name_at(t, r.rblock, r.roffset)
                     if hit is None or disk != hit[1]:
                         return None
                     seg[r.offset] = hit[0]
@@ -2238,14 +2531,29 @@ def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
                     return None
                 off[r.offset] = None
             elif r.ref == "offset" and r.target == "ds_const":
-                if r.rblock != 0 or disk != 0:
+                if r.unit_num == t.self_unit_num:
+                    hit = _const_name_at(
+                        consts_by_block.get(r.rblock // 8, []),
+                        r.roffset)
+                    if hit is None or disk != hit[1]:
+                        return None
+                    off[r.offset] = hit[0]
+                else:
+                    if sys_unit is None or r.unit_num != sys_unit \
+                            or r.rblock != 0:
+                        return None
+                    hit = _sys_data_at(sysrefs, 1, r.roffset)
+                    if hit is None or disk != hit[1]:
+                        return None
+                    off[r.offset] = hit[0]
+            elif r.ref == "segment" and r.target == "ds_const":
+                if r.unit_num != t.self_unit_num:
                     return None
-                if sys_unit is None or r.unit_num != sys_unit:
+                hit = _const_name_at(
+                    consts_by_block.get(r.rblock // 8, []), r.roffset)
+                if hit is None or disk != hit[1]:
                     return None
-                name = sysrefs.data_names.get((1, r.roffset))
-                if name is None:
-                    return None
-                off[r.offset] = name
+                seg[r.offset] = hit[0]
             elif r.ref == "relative" and r.target == "code" \
                     and r.roffset == 0:
                 entry = r.rblock // es
@@ -2260,16 +2568,13 @@ def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
                     return None
             else:
                 return None
+        own_idx = own_data.get(blk_index)
         specs.append(_ObjSpec(filename, blk_index, ("", 0), dict(pubs),
                               seg, off, rel,
-                              t.var_blocks[data_block].size
-                              if data_block is not None
-                              and (d_off or d_seg) else 0,
+                              t.var_blocks[own_idx].size
+                              if own_idx is not None else 0,
                               d_off, d_seg,
                               [r.offset for r in block.relocs]))
-    if data_block is not None \
-            and not any(s.data_size for s in specs):
-        return None
     # The OBJ's own-segment public is the lowest-offset entry;
     # every public is declared, so none leaks as 0x8 (probe PEXT).
     # Building here (not later) keeps plan and bytes inseparable:
@@ -2573,9 +2878,16 @@ def reconstruct_unit(data: bytes, name: str,
     if used:
         out.append(f"uses {', '.join(used)};")
     iface_consts = [c for c in t.const_syms if c.in_interface]
-    if iface_consts:
+    iface_typed = [c for c in t.tconsts if c.in_interface]
+    if iface_consts or iface_typed:
         out.append("const")
-        out += [f"  {c.name} = {c.value};" for c in iface_consts]
+        for c in sorted(iface_consts + iface_typed,
+                        key=lambda x: x.rec_off):
+            if isinstance(c, ConstSym):
+                out.append(f"  {c.name} = {c.value};")
+            else:
+                out.append(f"  {c.name}: {c.kind} = "
+                           f"{_const_value_text(t, c)};")
     if t.types:
         out.append("type")
         for ty in sorted(t.types, key=lambda x: x.rec_off):
@@ -2642,11 +2954,21 @@ def reconstruct_unit(data: bytes, name: str,
                 continue
         out.extend(_var_block_decl(idx, vb, members, compact))
     impl_consts = [c for c in t.const_syms if not c.in_interface]
-    if impl_consts or t.const_blocks:
+    impl_typed = [c for c in t.tconsts if not c.in_interface]
+    covered = {c.block for c in t.tconsts}
+    arrays = [c for i, c in enumerate(t.const_blocks)
+              if i not in covered]
+    if impl_consts or impl_typed or arrays:
         out.append("const")
-        out += [f"  {c.name} = {c.value};" for c in impl_consts]
+        for c in sorted(impl_consts + impl_typed,
+                        key=lambda x: x.rec_off):
+            if isinstance(c, ConstSym):
+                out.append(f"  {c.name} = {c.value};")
+            else:
+                out.append(f"  {c.name}: {c.kind} = "
+                           f"{_const_value_text(t, c)};")
         out += [f"  {c.name}: array[0..{c.size - 1}] of byte = ({','.join(str(b) for b in c.data)});"
-                for c in t.const_blocks]
+                for c in arrays]
     fwd = [p for p in t.procs
            if not p.in_interface and t.block_of(p)
            and p.entry not in obj_entries]

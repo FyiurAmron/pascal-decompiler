@@ -10948,3 +10948,18 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   canonical `case Integer of` regenerates Registers.
   Gates: fast green, tputype/tpuoflag green, DOS slow pin
   green.
+- OVERLAY landed at the checksum gap (3886/3888, {0xEF,0xF0}
+  pinned): OvrReadFunc decodes as procedural kind 0d06
+  (result/nargs/5-byte params, probe TYPROC), OvrReadBuf
+  takes its type through the own-unit var slot, the five
+  interface typed consts spell from block data, and the
+  memberless 6-byte const block rebuilds from fixup-derived
+  starts with invented checksum-free names ($D- strips impl
+  symbols with identical code, probe tpustrip). Each OBJ
+  absorbs its own DATA block in $L order (OVERLAY.OBJ an
+  empty one via a zero-length SEGDEF (probe FXEMPTY),
+  OVEREMS.OBJ 6 bytes); own and System ds_const fixups
+  take mid-symbol deltas riding on-disk (probe FXTCNZ).
+  System entry 2 is RunError, Word formal (40000 compiles,
+  -1 is Error 76; probe SERUNERR), so entry 8 lifts to
+  RunError(209). Gates: fast green, slow TPU 3 green.

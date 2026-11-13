@@ -7,9 +7,11 @@ case calls one System routine from a Pascal body; the report
 is the bound entry index per call site.
 
 Cases: SE-HALT, SE-RESET, SE-REWRITE (entry per call),
-SE-IOCH ($I+ Reset: proc entry plus check entry), SE-IODEF
-(default directives: must match SE-IOCH code bytes, proving
-$I+ default).
+SE-RUNERR (RunError binds entry 2), SE-RUNERR-BIG (40000
+compiles: formal is Word), SE-RUNERR-NEG (must fail: -1
+is Error 76), SE-IOCH ($I+ Reset: proc entry plus check
+entry), SE-IODEF (default directives: must match SE-IOCH
+code bytes, proving $I+ default).
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/tpusysmap_probe.py
 """
@@ -33,14 +35,22 @@ CASES = {
     "SEHALT": mkbody(["Halt(1)"]),
     "SERESET": mkbody(["Reset(F)"]),
     "SEREWR": mkbody(["Rewrite(F)"]),
+    "SERUNERR": mkbody(["RunError(209)"]),
+    "SERUNBIG": mkbody(["RunError(40000)"]),
     "SEIOCH": mkbody(["{$I+} Reset(F)"]),
     "SEIODEF": mkbody(["Reset(F)"]),
+}
+
+MUSTFAIL = {
+    "SERUNNEG": mkbody(["RunError(-1)"]),
 }
 
 EXPECTED = {
     "SEHALT": [3, 52],
     "SERESET": [50, 52, 70],
     "SEREWR": [50, 52, 71],
+    "SERUNERR": [2, 52],
+    "SERUNBIG": [2, 52],
     "SEIOCH": [50, 52, 70],
 }
 
@@ -49,6 +59,12 @@ for version in ("7.01", "7.0"):
     for uname in CASES:
         assert uname + ".TPU" in out, (version, uname,
                                        out.get(uname + ".LOG", b"")[-300:])
+    good = out
+    out = dosbox.compile_all(version, MUSTFAIL, timeout=600)
+    assert "SERUNNEG.TPU" not in out, version
+    assert b"Error 76" in out.get("SERUNNEG.LOG", b""), version
+    print(version, "SERUNNEG rejected (Error 76: formal is Word)")
+    out = good
     for uname, want in EXPECTED.items():
         t = parse_tpu(out[uname + ".TPU"])
         ents = sorted({r.rblock // 8 for b in t.blocks for r in b.relocs
