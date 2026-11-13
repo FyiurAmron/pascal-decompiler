@@ -116,16 +116,41 @@ class ProcSym:
 
 @dataclass
 class ProcParam:
-    tag: int                         # raw type tag byte
-    kind: str                        # TPC type name
+    tag: int                         # raw tag (u16; slots are self-ptrs)
+    kind: str                        # TPC type name (slots spell the type)
     passing: str                     # "value" | "var" | "const"
 
 
 @dataclass
 class ProcSig:
-    result_tag: int                  # 0 = procedure
+    result_tag: int                  # 0 = procedure (u16; slots are self-ptrs)
     result_kind: str                 # "" for procedures
     params: List[ProcParam]
+
+
+@dataclass
+class FieldSym:
+    name: str
+    offset: int
+    spell: str                       # "Word" | "array[1..21] of Byte" | type
+    size: int = 0
+
+
+@dataclass
+class TypeSym:
+    name: str
+    kind: str                        # "string" | "array" | "record" | "pointer"
+    size: int
+    maxlen: int = 0                  # strings
+    low: int = 0                     # arrays
+    high: int = 0
+    elem: str = ""                   # array element spelling
+    fields: List[FieldSym] = field(default_factory=list)
+    fixed: List[FieldSym] = field(default_factory=list)  # variant fixed part
+    arms: List[List[FieldSym]] = field(default_factory=list)  # [] iff flat
+    target: str = ""                 # pointer target spelling
+    rec_off: int = 0                 # symbol-record file offset (decl order)
+    self_ptr: int = 0                # slot value naming this type
 
 
 @dataclass
@@ -188,10 +213,12 @@ class Tpu:
     var_blocks: List[DataBlock] = field(default_factory=list)
     vars: List[VarSym] = field(default_factory=list)
     const_syms: List[ConstSym] = field(default_factory=list)
+    types: List[TypeSym] = field(default_factory=list)
     public_offsets: Dict[int, str] = field(default_factory=dict)
     source_lines: Optional[int] = None
     debug_info: bool = True
     build_time: Optional[datetime.datetime] = None
+    overlay: bool = False            # header word 0x2e bit1 ($O+ unit)
 
     @property
     def code(self) -> bytes:
@@ -287,6 +314,17 @@ def parse_tpu(data: bytes) -> Tpu:
         # it: $D+ carries line tables past line_lengths, $D- ends
         # the symbol section there.
         debug = hdr["line_lengths"] != hdr["sym_size"]
+    syslink = ownlink = None
+    if v == "7.0":
+        for off, typ, name, info in objs:
+            if typ != 0x53:
+                continue
+            if name.lower() == "system":
+                syslink = info
+            elif unit_name and name.lower() == unit_name.lower():
+                ownlink = info
+    types, typemap = _parse_types_70(data, objs, syslink, ownlink) \
+        if v == "7.0" else ([], {})
     for off, typ, name, info in objs:
         if v == "7.0" and unit_name.lower() == "system" and typ in (0x56, 0x57):
             code_offset = _r16(data, info + 2)
@@ -294,7 +332,7 @@ def parse_tpu(data: bytes) -> Tpu:
                 public_offsets[code_offset] = name
             continue
         if v == "7.0" and typ == 0x4F:
-            sig = _parse_const(data, info)
+            sig = _parse_const(data, info, syslink)
             if sig is not None:
                 const_syms.append(ConstSym(name, sig, off in iface, off))
             continue
@@ -303,7 +341,8 @@ def parse_tpu(data: bytes) -> Tpu:
         code_type = data[info]
         if v == "7.0":
             entry_ofs, nargs = _r16(data, info + 2), _r16(data, info + 22)
-            sig = _parse_sig_70(data, info, nargs, debug)
+            sig = _parse_sig_70(data, info, nargs, debug, syslink,
+                                ownlink, typemap)
         else:
             entry_ofs, nargs = _r16(data, info + 1), _r16(data, info + 19)
             sig = None
@@ -317,6 +356,11 @@ def parse_tpu(data: bytes) -> Tpu:
             sum(len(b.relocs) for b in blocks), code_start)
     t.public_offsets = public_offsets
     t.const_syms = const_syms
+    t.types = types
+    if v == "7.0" and len(data) >= 0x30:
+        # Flag word past the parsed header (probe tpuoflag):
+        # bit1 marks $O+ units (DOS), bit0 8087 code (MATH).
+        t.overlay = bool(_r16(data, 0x2E) & 2)
 
     def owner_name(o: int, fallback: str) -> str:
         if 0 < o < len(data) - 4 and data[o + 3] and o + 4 + data[o + 3] <= len(data):
@@ -391,6 +435,10 @@ def parse_tpu(data: bytes) -> Tpu:
 #: Parameter passing bytes (probe SARGS: value/var/const).
 _PASSING = {0x02: "value", 0x06: "var", 0x42: "const"}
 
+#: Sig-only predefined tags (probe tputype): untyped var params
+#: spell bare (`var F`), open string spells `string`.
+SIG_KINDS: Dict[int, str] = {0x82: "", 0xBA: "string"}
+
 
 def _tag_kind(tag: int) -> Optional[str]:
     """TPC type name for a predefined tag, else None (per-TPU slot)."""
@@ -399,59 +447,344 @@ def _tag_kind(tag: int) -> Optional[str]:
 
 
 def _parse_sig_70(data: bytes, info: int, nargs: int,
-                  debug: bool) -> Optional[ProcSig]:
+                  debug: bool, syslink: Optional[int] = None,
+                  ownlink: Optional[int] = None,
+                  typemap: Optional[Dict[int, str]] = None
+                  ) -> Optional[ProcSig]:
     """Signature from a 7.0 proc record, else None (decline to bare).
 
-    $D- layout (CRT.TPU): result u16 at +18 (0 = procedure),
-    flags at +20 (`fc 00` with a result), nargs at +22, then 5
-    bytes per param (tag, class, flags, passing). $D+ shares
-    the offsets with `fe` flags (probe SARGS).
-    Only predefined-type tags decode; anything else (slots,
-    unknown passing/flags, short records) declines.
+    Layout: result u16 at +18 (0 = procedure), scope link at
+    +20, nargs at +22, then 5 bytes per param (tag u16, scope
+    u16, passing). The scope link names the owning unit's
+    0x53 record (System for predefined tags, own unit for
+    per-TPU slots, probe tputype); a slot value is the
+    referenced 0x50 record's self-pointer. Without resolved
+    links the legacy fc/fe want-byte applies; anything else
+    (unknown tags, passing, scopes, short records) declines.
     """
     if nargs < 0 or info + 24 + 5 * nargs > len(data):
         return None
     roff, foff = 18, 20
-    want = 0xFE if debug else 0xFC
+    if syslink is None or ownlink is None:
+        want = 0xFE if debug else 0xFC
+        result = _r16(data, info + roff)
+        flags = data[info + foff:info + foff + 2]
+        if result == 0:
+            if flags != b"\x00\x00":
+                return None
+            result_tag, result_kind = 0, ""
+        else:
+            if bytes(flags) != bytes((want, 0x00)):
+                return None
+            kind = _tag_kind(result & 0xFF)
+            if kind is None or result > 0x1FF:
+                return None
+            result_tag, result_kind = result & 0xFF, kind
+        params = []
+        for k in range(nargs):
+            base = info + 24 + 5 * k
+            tag, high = data[base], data[base + 1]
+            kind = _tag_kind(tag)
+            passing = _PASSING.get(data[base + 4])
+            if kind is None or passing is None \
+                    or data[base + 2:base + 4] != bytes((want, 0x00)) \
+                    or high not in (0x00, 0x01):
+                return None
+            params.append(ProcParam(tag, kind, passing))
+        return ProcSig(result_tag, result_kind, params)
+
+    def kind_of(tagval: int, scope: int) -> Optional[str]:
+        if scope == syslink:
+            if tagval & 0xFF00 not in (0x0000, 0x0100):
+                return None
+            got = _tag_kind(tagval & 0xFF)
+            if got is not None:
+                return got
+            return SIG_KINDS.get(tagval & 0xFF)
+        if scope == ownlink and typemap is not None:
+            return typemap.get(tagval)
+        return None
+
     result = _r16(data, info + roff)
-    flags = data[info + foff:info + foff + 2]
+    rscope = _r16(data, info + foff)
     if result == 0:
-        if flags != b"\x00\x00":
+        if rscope != 0:
             return None
         result_tag, result_kind = 0, ""
     else:
-        if bytes(flags) != bytes((want, 0x00)):
+        kind = kind_of(result, rscope)
+        if kind is None:
             return None
-        kind = _tag_kind(result & 0xFF)
-        if kind is None or result > 0x1FF:
-            return None
-        result_tag, result_kind = result & 0xFF, kind
+        result_tag, result_kind = result, kind
     params = []
     for k in range(nargs):
         base = info + 24 + 5 * k
-        tag, high = data[base], data[base + 1]
-        kind = _tag_kind(tag)
+        tagval = _r16(data, base)
+        scope = _r16(data, base + 2)
         passing = _PASSING.get(data[base + 4])
-        if kind is None or passing is None \
-                or data[base + 2:base + 4] != bytes((want, 0x00)) \
-                or high not in (0x00, 0x01):
+        kind = kind_of(tagval, scope)
+        if kind is None or passing is None:
             return None
-        params.append(ProcParam(tag, kind, passing))
+        params.append(ProcParam(tagval, kind, passing))
     return ProcSig(result_tag, result_kind, params)
 
 
-def _parse_const(data: bytes, info: int) -> Optional[int]:
+def _parse_const(data: bytes, info: int,
+                 syslink: Optional[int] = None) -> Optional[int]:
     """Untyped integer const value, else None (only the proven shape).
 
-    CRT.TPU carries all 25 interface consts as `52 01 fc 00`
+    Integer consts read `52 01` plus the System scope link
     plus a u32 value (aliases pre-folded: C40 reads 1); the
     rebuild spells them back as literals (verified by diff).
+    Without a resolved link the $D- stock `fc` applies.
     """
     if info + 8 > len(data):
         return None
-    if data[info:info + 4] != b"\x52\x01\xfc\x00":
+    if data[info:info + 2] != b"\x52\x01":
+        return None
+    want = syslink if syslink is not None else 0xFC
+    if _r16(data, info + 2) != want:
         return None
     return struct.unpack("<i", data[info + 4:info + 8])[0]
+
+
+def _elem_spell(tagval: int, scope: int, syslink: int,
+                typemap: Dict[int, str],
+                sizes: Dict[str, int]) -> Optional[Tuple[str, int]]:
+    """(spelling, bytes) for an array element ref, else None."""
+    if scope == syslink and tagval & 0xFF00 in (0x0000, 0x0100):
+        fixed = TAG_KINDS.get(tagval & 0xFF)
+        if fixed is not None:
+            return fixed
+        return None
+    if typemap is not None and tagval in typemap \
+            and typemap[tagval] in sizes:
+        return typemap[tagval], sizes[typemap[tagval]]
+    return None
+
+
+def _parse_array_desc(data: bytes, base: int, syslink: int,
+                      typemap: Dict[int, str], sizes: Dict[str, int],
+                      bound: Optional[int] = None
+                      ) -> Optional[Tuple[int, int, str, int]]:
+    """(low, high, elem-spell, bytes) of an array descriptor, else None.
+
+    Bounds read low at +12, high at +16 (probe tputype);
+    only predefined or earlier-named element types decode.
+    """
+    if base + 40 > (bound if bound is not None else len(data)):
+        return None
+    if _r16(data, base) == 0:
+        return None
+    low, high = _r16(data, base + 12), _r16(data, base + 16)
+    size = _r16(data, base + 26)
+    elem = _elem_spell(_r16(data, base + 32), _r16(data, base + 34),
+                       syslink, typemap, sizes)
+    if elem is None or high < low:
+        return None
+    if size != (high - low + 1) * elem[1]:
+        return None
+    return low, high, elem[0], size
+
+
+def _parse_types_70(data: bytes,
+                    objs: List[Tuple[int, int, str, int]],
+                    syslink: Optional[int], ownlink: Optional[int]
+                    ) -> Tuple[List[TypeSym], Dict[int, str]]:
+    """Interface types plus the slot self-pointer map (7.0).
+
+    String, array, and record 0x50 records decode by the
+    probe-tputype layout (self-pointer, scope link, kind
+    word, bounds at +12/+16, record fields at +28 as
+    `51 len name 08 ...` chains ending at the next symbol);
+    every size cross-checks, and anything else (unknown
+    kinds, procedural types, unverified sizes) skips the
+    type, leaving its slots bare downstream.
+    """
+    types: List[TypeSym] = []
+    typemap: Dict[int, str] = {}
+    sizes: Dict[str, int] = {}
+    if syslink is None or ownlink is None:
+        return types, typemap
+    fifties = sorted((off, name, info) for off, typ, name, info in objs
+                     if typ == 0x50)
+    offs = sorted({off for off, _, _, _ in objs})
+    for off, name, info in fifties:
+        if info + 40 > len(data):
+            continue
+        bound = next((o for o in offs if o > info), len(data))
+        self = _r16(data, info)
+        scope = _r16(data, info + 2)
+        kindw = _r16(data, info + 4)
+        if scope != ownlink or self in typemap:
+            continue
+        if kindw == 0x020C:
+            maxlen, size = _r16(data, info + 16), _r16(data, info + 26)
+            elem = _elem_spell(_r16(data, info + 32),
+                               _r16(data, info + 34), syslink,
+                               typemap, sizes)
+            if size != maxlen + 1 or self != info + 24 \
+                    or _r16(data, self) != 0x09 or elem is None:
+                continue
+            types.append(TypeSym(name, "string", size, maxlen=maxlen,
+                                 rec_off=off, self_ptr=self))
+            typemap[self], sizes[name] = name, size
+        elif kindw == 0x000C:
+            if self != info + 24 or _r16(data, self) != 0x01:
+                continue
+            desc = _parse_array_desc(data, info, syslink, typemap,
+                                     sizes, bound)
+            if desc is None:
+                continue
+            low, high, elem, size = desc
+            types.append(TypeSym(name, "array", size, low=low,
+                                 high=high, elem=elem, rec_off=off,
+                                 self_ptr=self))
+            typemap[self], sizes[name] = name, size
+        elif kindw == 0x0D08:
+            size = _r16(data, info + 6)
+            target = _elem_spell(_r16(data, info + 12),
+                                 _r16(data, info + 14), syslink,
+                                 typemap, sizes)
+            if size != 4 or target is None:
+                continue
+            types.append(TypeSym(name, "pointer", size,
+                                 target=target[0], rec_off=off,
+                                 self_ptr=self))
+            typemap[self], sizes[name] = name, size
+        elif kindw == 0x0002:
+            size = _r16(data, info + 6)
+            if self != info + 4:
+                continue
+            fields: List[FieldSym] = []
+            pos, ok = info + 28, True
+            while pos < bound and data[pos] == 0x51:
+                ln = data[pos + 1]
+                if pos + 2 + ln + 11 > bound \
+                        or data[pos + 2 + ln] != 0x08:
+                    break
+                fname = data[pos + 2:pos + 2 + ln].decode("latin1")
+                foff = _r16(data, pos + 3 + ln)
+                back = _r16(data, pos + 5 + ln)
+                fself = _r16(data, pos + 7 + ln)
+                ftag = _r16(data, pos + 9 + ln)
+                fscope = _r16(data, pos + 11 + ln)
+                if back != self:
+                    ok = False
+                    break
+                spell: Optional[str] = None
+                fsize = 0
+                if fscope == syslink \
+                        and ftag & 0xFF00 in (0x0000, 0x0100):
+                    fixed = TAG_KINDS.get(ftag & 0xFF)
+                    if fixed is not None:
+                        spell, fsize = fixed
+                elif fscope == ownlink and ftag in typemap \
+                        and typemap[ftag] in sizes:
+                    spell = typemap[ftag]
+                    fsize = sizes[spell]
+                elif fscope == ownlink:
+                    base = pos + 9 + ln
+                    if _r16(data, base) != ftag \
+                            or _r16(data, base + 2) != ownlink:
+                        ok = False
+                        break
+                    sub = _r16(data, base + 4)
+                    if sub == 0x020C:
+                        maxlen = _r16(data, base + 16)
+                        if _r16(data, base + 26) != maxlen + 1:
+                            ok = False
+                            break
+                        spell, fsize = f"string[{maxlen}]", maxlen + 1
+                    elif sub == 0x000C:
+                        desc = _parse_array_desc(
+                            data, base, syslink, typemap, sizes,
+                            bound)
+                        if desc is None:
+                            ok = False
+                            break
+                        spell = f"array[{desc[0]}..{desc[1]}] " \
+                            f"of {desc[2]}"
+                        fsize = desc[3]
+                    elif sub == 0x0D08:
+                        if base + 16 > bound \
+                                or _r16(data, base + 6) != 4:
+                            ok = False
+                            break
+                        target = _elem_spell(_r16(data, base + 12),
+                                             _r16(data, base + 14),
+                                             syslink, typemap, sizes)
+                        if target is None:
+                            ok = False
+                            break
+                        spell, fsize = f"^{target[0]}", 4
+                    else:
+                        ok = False
+                        break
+                if spell is None:
+                    ok = False
+                    break
+                fields.append(FieldSym(fname, foff, spell, fsize))
+                if fself == 0:
+                    break
+                nxt = fself + 2
+                if nxt <= pos:
+                    ok = False
+                    break
+                pos = nxt
+            if not ok or not fields:
+                continue
+            runs: List[List[FieldSym]] = [[fields[0]]]
+            for f in fields[1:]:
+                if f.offset > runs[-1][-1].offset:
+                    runs[-1].append(f)
+                else:
+                    runs.append([f])
+            fixed: List[FieldSym] = []
+            arms: List[List[FieldSym]] = []
+            if len(runs) == 1:
+                ends = [f.offset for f in fields[1:]] + [size]
+                spans_ok = fields[0].offset == 0
+                for f, end in zip(fields, ends):
+                    if end - f.offset < f.size:
+                        spans_ok = False
+                if not spans_ok:
+                    continue
+            else:
+                base = runs[1][0].offset
+                if any(r[0].offset != base for r in runs[1:]):
+                    continue
+                fixed = [f for f in runs[0] if f.offset < base]
+                arm0 = [f for f in runs[0] if f.offset >= base]
+                arms = ([arm0] if arm0 else []) + runs[1:]
+
+                def _tiles(group: List[FieldSym], start: int) -> bool:
+                    if not group or group[0].offset != start:
+                        return False
+                    ends = [f.offset for f in group[1:]]
+                    prev = start
+                    for f, end in zip(group, ends + [10 ** 9]):
+                        if f.offset < prev or end - f.offset < f.size:
+                            return False
+                        prev = end
+                    return True
+
+                if fixed and not _tiles(fixed, 0):
+                    continue
+                if fixed and fixed[-1].offset + fixed[-1].size > base:
+                    continue
+                if any(not _tiles(a, base) for a in arms):
+                    continue
+                maxend = 0
+                for f in fields:
+                    maxend = max(maxend, f.offset + f.size)
+                if size < maxend:
+                    continue
+            types.append(TypeSym(name, "record", size, fields=fields,
+                                 fixed=fixed, arms=arms, rec_off=off,
+                                 self_ptr=self))
+            typemap[self], sizes[name] = name, size
+    return types, typemap
 
 
 def repoint_init(data: bytes, proc_name: str) -> Optional[bytes]:
@@ -1527,7 +1860,10 @@ def _signature_text(name: str, sig: ProcSig, is_function: bool) -> str:
             passing, kind = key
             head = "var " if passing == "var" else (
                 "const " if passing == "const" else "")
-            groups.append(f"{head}{', '.join(run)}: {kind}")
+            if kind:
+                groups.append(f"{head}{', '.join(run)}: {kind}")
+            else:
+                groups.append(f"{head}{', '.join(run)}")
 
     for param in sig.params:
         counter += 1
@@ -1544,6 +1880,49 @@ def _signature_text(name: str, sig: ProcSig, is_function: bool) -> str:
     if is_function:
         decl += f": {sig.result_kind}"
     return decl + ";"
+
+
+def _grouped(spells: List[Tuple[str, str]]) -> List[str]:
+    """`A, B: T` groups for consecutive same-spell fields."""
+    out, run, key = [], [], None
+
+    def flush() -> None:
+        if run:
+            out.append(f"{', '.join(run)}: {key}")
+
+    for name, spell in spells:
+        if spell != key:
+            flush()
+            key, run = spell, []
+        run.append(name)
+    flush()
+    return out
+
+
+def _type_decl_lines(ty: TypeSym) -> List[str]:
+    """Source lines for one parsed type (records group fields)."""
+    if ty.kind == "string":
+        return [f"  {ty.name} = string[{ty.maxlen}];"]
+    if ty.kind == "array":
+        return [f"  {ty.name} = array[{ty.low}..{ty.high}] "
+                f"of {ty.elem};"]
+    if ty.kind == "pointer":
+        return [f"  {ty.name} = ^{ty.target};"]
+    lines = [f"  {ty.name} = record"]
+    if not ty.arms:
+        for g in _grouped([(f.name, f.spell) for f in ty.fields]):
+            lines.append(f"    {g};")
+        lines.append("  end;")
+        return lines
+    for g in _grouped([(f.name, f.spell) for f in ty.fixed]):
+        lines.append(f"    {g};")
+    lines.append("    case Integer of")
+    for i, arm in enumerate(ty.arms):
+        inner = "; ".join(
+            _grouped([(f.name, f.spell) for f in arm]))
+        lines.append(f"      {i}: ({inner});")
+    lines.append("  end;")
+    return lines
 
 
 def _file_records(data: bytes, hdr: Dict[str, int]) -> List[Tuple[int, str, Optional[datetime.datetime]]]:
@@ -1884,9 +2263,13 @@ def _plan_external_objects(t: Tpu, data: bytes, sysrefs: SystemRefs,
         specs.append(_ObjSpec(filename, blk_index, ("", 0), dict(pubs),
                               seg, off, rel,
                               t.var_blocks[data_block].size
-                              if data_block is not None else 0,
+                              if data_block is not None
+                              and (d_off or d_seg) else 0,
                               d_off, d_seg,
                               [r.offset for r in block.relocs]))
+    if data_block is not None \
+            and not any(s.data_size for s in specs):
+        return None
     # The OBJ's own-segment public is the lowest-offset entry;
     # every public is declared, so none leaks as 0x8 (probe PEXT).
     # Building here (not later) keeps plan and bytes inseparable:
@@ -2128,6 +2511,19 @@ def reconstruct_unit(data: bytes, name: str,
         return lines
     if not t.debug_info:
         out.append("{$D-}")
+    if t.overlay:
+        out.append("{$O+}")
+    needs_packed = False
+    for ty in t.types:
+        if ty.kind != "record":
+            continue
+        prev_end = 0
+        for f in ty.fields:
+            if f.size >= 2 and f.offset % 2 and prev_end == f.offset:
+                needs_packed = True
+            prev_end = f.offset + f.size
+    if needs_packed:
+        out.append("{$A-}")
     if engine_result is not None:
         # The engine carries its own header directives and
         # transitions; the asm-path facts below stay out so
@@ -2180,6 +2576,10 @@ def reconstruct_unit(data: bytes, name: str,
     if iface_consts:
         out.append("const")
         out += [f"  {c.name} = {c.value};" for c in iface_consts]
+    if t.types:
+        out.append("type")
+        for ty in sorted(t.types, key=lambda x: x.rec_off):
+            out.extend(_type_decl_lines(ty))
     by_block: Dict[int, List[VarSym]] = {}
     for v in t.vars:
         by_block.setdefault(v.block, []).append(v)
@@ -2202,6 +2602,13 @@ def reconstruct_unit(data: bytes, name: str,
                 p.name, p.sig, bool(p.sig.result_tag)))
         else:
             out.append(f"procedure {p.name};")
+    parsed_types = {ty.rec_off for ty in t.types}
+    n_skipped = sum(1 for off, typ, _, _ in _hash_objects(
+        data, t.hdr["full_hash"] or t.hdr["hashtable"])
+        if typ not in (0x4F, 0x51, 0x52, 0x53)
+        and not (typ == 0x50 and off in parsed_types))
+    if n_skipped:
+        out.append(f"{{ {n_skipped} symbol record(s) unrecovered }}")
     out.append("implementation")
     if has_externals:
         if specs is not None:

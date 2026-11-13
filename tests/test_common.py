@@ -11619,3 +11619,123 @@ def test_body_items_ctx_resolution():
                       {1: True, 2: True, 3: False}, None)
     items_b, _, _ = body_items(t, blk_b, False, ctx_b)
     assert items_b[0].kind == "relcall" and items_b[0].text == "$-55"
+
+
+def test_dos_types_recover_from_records():
+    """DOS 0x50 records decode to the 11 interface types.
+
+    Strings carry maxlen, arrays bounds plus element, records
+    offset-ordered fields with inline nested types; TextRec
+    names a ^TextBuf pointer and a TextBuf field, Registers
+    splits into fixed part plus two variant arms.
+    """
+    from tpdecomp.tpu import parse_tpu
+    t = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "DOS.TPU"))
+    got = {ty.name: ty for ty in t.types}
+    assert sorted(got) == ["ComStr", "DateTime", "DirStr", "ExtStr",
+                            "FileRec", "NameStr", "PathStr",
+                            "Registers", "SearchRec", "TextBuf",
+                            "TextRec"]
+    assert [(got[n].kind, got[n].size) for n in
+            ("ComStr", "PathStr", "TextBuf")] == [
+                ("string", 128), ("string", 80), ("array", 128)]
+    assert got["PathStr"].maxlen == 79
+    assert (got["TextBuf"].low, got["TextBuf"].high,
+            got["TextBuf"].elem) == (0, 127, "Char")
+    assert [(f.name, f.offset, f.spell) for f in
+            got["SearchRec"].fields] == [
+                ("Fill", 0, "array[1..21] of Byte"),
+                ("Attr", 21, "Byte"), ("Time", 22, "LongInt"),
+                ("Size", 26, "LongInt"), ("Name", 30, "string[12]")]
+    assert [f.name for f in got["DateTime"].fields] == [
+        "Year", "Month", "Day", "Hour", "Min", "Sec"]
+    assert [(f.name, f.spell) for f in got["TextRec"].fields] == [
+        ("Handle", "Word"), ("Mode", "Word"), ("BufSize", "Word"),
+        ("Private", "Word"), ("BufPos", "Word"), ("BufEnd", "Word"),
+        ("BufPtr", "^TextBuf"), ("OpenFunc", "Pointer"),
+        ("InOutFunc", "Pointer"), ("FlushFunc", "Pointer"),
+        ("CloseFunc", "Pointer"),
+        ("UserData", "array[1..16] of Byte"),
+        ("Name", "array[0..79] of Char"), ("Buffer", "TextBuf")]
+    reg = got["Registers"]
+    assert reg.fixed == []
+    assert [[f.name for f in arm] for arm in reg.arms] == [
+        ["AX", "BX", "CX", "DX", "BP", "SI", "DI", "DS", "ES",
+         "Flags"],
+        ["AL", "AH", "BL", "BH", "CL", "CH", "DL", "DH"]]
+
+
+def test_dos_signatures_resolve_slots():
+    """DOS sigs resolve slots, untyped var, and open string.
+
+    Slot values are the referenced 0x50 self-pointer scoped
+    to the own unit (probe tputype); tag 0x82 is an untyped
+    var param, 0xBA an open string.
+    """
+    from tpdecomp.tpu import parse_tpu
+    t = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "DOS.TPU"))
+    got = {p.name: ([(q.kind, q.passing) for q in p.sig.params],
+                    p.sig.result_kind)
+           for p in t.procs if p.sig is not None}
+    assert len(got) == 33
+    assert got["Intr"] == ([("Byte", "value"),
+                             ("Registers", "var")], "")
+    assert got["MsDos"] == ([("Registers", "var")], "")
+    assert got["FindFirst"] == ([("PathStr", "value"),
+                                 ("Word", "value"),
+                                 ("SearchRec", "var")], "")
+    assert got["GetFAttr"] == ([("", "var"), ("Word", "var")], "")
+    assert got["FSearch"] == ([("PathStr", "value"),
+                               ("string", "value")], "PathStr")
+    assert got["FSplit"] == ([("PathStr", "value"),
+                              ("DirStr", "var"), ("NameStr", "var"),
+                              ("ExtStr", "var")], "")
+    assert got["Exec"] == ([("PathStr", "value"),
+                            ("ComStr", "value")], "")
+    assert got["GetEnv"] == ([("string", "value")], "string")
+    assert got["PackTime"] == ([("DateTime", "var"),
+                                ("LongInt", "var")], "")
+
+
+def test_dos_overlay_flag_and_data_scoping():
+    """DOS reads $O+ from its header word; DATA rides one OBJ.
+
+    Header word 0x2e bit1 marks overlay units (probe
+    tpuoflag; CRT reads clear). Each synthesized OBJ carries
+    a DATA SEGDEF only when its own fixups target the DATA
+    block, so DOS absorbs exactly one 4-byte var block.
+    """
+    from tpdecomp.tpu import _plan_external_objects, _standins, \
+        parse_tpu, system_refs_for
+    t = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "DOS.TPU"))
+    assert t.overlay is True
+    c = parse_tpu(corpus_bytes("TP70", "TURBO.TPL", "CRT.TPU"))
+    assert c.overlay is False
+    specs = _plan_external_objects(
+        t, corpus_bytes("TP70", "TURBO.TPL", "DOS.TPU"),
+        system_refs_for("7.0"), _standins(t))
+    assert specs is not None and len(specs) == 19
+    with_data = [s for s in specs if s.data_size]
+    assert len(with_data) == 1 and with_data[0].data_size == 4
+    assert with_data[0].block == 16
+
+
+def test_dos_mixed_reconstruction_text():
+    """DOS renders types, resolved sigs, $O+, and 19 $L OBJs."""
+    from tpdecomp.tpu import reconstruct_unit
+    text = reconstruct_unit(corpus_bytes("TP70", "TURBO.TPL", "DOS.TPU"),
+                            "DOS.TPU")
+    assert text.startswith("{$D-}\n{$O+}\nunit Dos;\ninterface\n")
+    assert "  PathStr = string[79];" in text
+    assert "  TextBuf = array[0..127] of Char;" in text
+    assert "  Registers = record\n    case Integer of\n" in text
+    assert "      0: (AX, BX, CX, DX, BP, SI, DI, DS, ES, " in text
+    assert "      1: (AL, AH, BL, BH, CL, CH, DL, DH: Byte);" in text
+    assert "    BufPtr: ^TextBuf;" in text
+    assert "    Buffer: TextBuf;" in text
+    assert "procedure Intr(P1: Byte; var P2: Registers);" in text
+    assert "procedure GetFAttr(var P1; var P2: Word);" in text
+    assert "function FSearch(P1: PathStr; P2: string): PathStr;" \
+        in text
+    assert text.count("{$L ") == 19
+    assert "unrecovered" not in text

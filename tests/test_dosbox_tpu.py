@@ -8,7 +8,8 @@ partition by provenance (universal rule): external procs
 assembler bodies decompile to source. CRT pins the 2-byte
 interface-checksum gap (param-name lengths are absent from
 $D- records (probe tpucksum), so only those bytes may
-differ); DOS pins compile-ok with its loud 0x50/slot gaps.
+differ); DOS pins the same 2-byte gap (all 11
+interface types plus slot sigs recovered, $O+ flag kept).
 """
 
 import dosbox
@@ -48,9 +49,11 @@ def test_crt_rebuild_matches_except_checksum():
     assert set(diffs) <= {0xEB, 0xEC}, diffs[:8]
 
 
-def test_dos_rebuild_compiles():
-    """DOS rebuilds compile; 0x50/slot gaps stay loud diffs."""
+def test_dos_rebuild_matches_except_checksum():
+    """DOS rebuilds byte-perfect except the interface checksum."""
     _require_70()
     data = corpus_bytes("TP70", "TURBO.TPL", "DOS.TPU")
     fresh = _rebuild("Dos", data)
-    assert fresh is not None
+    assert len(fresh) == len(data)
+    diffs = [i for i, (x, y) in enumerate(zip(data, fresh)) if x != y]
+    assert set(diffs) <= {0xEB, 0xEC}, diffs[:8]

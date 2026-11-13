@@ -10,7 +10,9 @@ every assert resolves the two unit records first.
 Cases: TYSTR (string[79], open string), TYARR (char/byte
 arrays), TYREC (grouped fields, nested array, string
 field), TYREC2 (same fields split), TYFILE (untyped/file
-var params).
+var params), TYPTR (named/anonymous ^array), TYVAR
+(variant tag type/labels bytes-free across Integer,
+Byte, relabeled forms).
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/tputype_probe.py
 """
@@ -54,6 +56,23 @@ CASES = {
                "implementation\nprocedure P(var F; X: Word);\n"
                "begin\nend;\nprocedure Q(var G: file; var T: Text);\n"
                "begin\nend;\nend.\n"),
+    "TYPTR": ("{$D-}\nunit TYPTR;\ninterface\n"
+              "type TB = array[0..7] of Char;\nP = ^TB;\n"
+              "R = record\nB: ^TB;\nend;\n"
+              "procedure Q(var X: P; var Y: R);\n"
+              "implementation\nprocedure Q(var X: P; var Y: R);\n"
+              "begin\nend;\nend.\n"),
+    "TYVAR": ("{$D-}\nunit TYVAR;\ninterface\n"
+              "type R = record\nA: Word;\ncase Integer of\n"
+              "0: (X, Y: Word);\n1: (L: LongInt);\nend;\n"
+              "R2 = record\nA: Word;\ncase Byte of\n"
+              "0: (X, Y: Word);\n1: (L: LongInt);\nend;\n"
+              "R3 = record\nA: Word;\ncase Integer of\n"
+              "5: (X, Y: Word);\n7: (L: LongInt);\nend;\n"
+              "procedure Q(var X: R; var Y: R2; var Z: R3);\n"
+              "implementation\n"
+              "procedure Q(var X: R; var Y: R2; var Z: R3);\n"
+              "begin\nend;\nend.\n"),
 }
 
 
@@ -88,7 +107,7 @@ assert y == 0x50, hex(y)
 selfp, link, kind = typerec(data, info)
 assert (link, kind) == (ownlink, 0x020C), \
     (hex(link), hex(ownlink), hex(kind))
-assert struct.unpack_from("<H", data, info + 24)[0] == 79
+assert struct.unpack_from("<H", data, info + 16)[0] == 79
 print("TYSTR S79: self=%04x scope=own(%04x) maxlen=79 kind=0c02" %
       (selfp, ownlink))
 o, y, info = objs["P"]
@@ -112,7 +131,8 @@ for name, want in (("B", (127, 0)), ("C", (21, 1))):
     selfp, link, kind = typerec(data, info)
     assert (link, kind) == (ownlink, 0x000C), \
         (name, hex(link), hex(kind))
-    hi, lo = struct.unpack_from("<HH", data, info + 24)
+    lo = struct.unpack_from("<H", data, info + 12)[0]
+    hi = struct.unpack_from("<H", data, info + 16)[0]
     assert (hi, lo) == (want[0], want[1]), (name, hi, lo)
     print("TYARR %s: self=%04x scope=own bounds %d..%d kind=0c00" %
           (name, selfp, lo, hi))
@@ -135,11 +155,12 @@ for uname in ("TYREC", "TYREC2"):
         pos = data.index(key, info + 28)
         assert data[pos + 2 + len(nm)] == 0x08, (uname, nm)
         off = struct.unpack_from("<H", data, pos + 3 + len(nm))[0]
-        tag, scope = struct.unpack_from("<HH", data, pos + 7 + len(nm))
-        flds.append((nm, off, tag, scope == ownlink))
+        tag, scope = struct.unpack_from("<HH", data, pos + 9 + len(nm))
+        flds.append((nm, off, tag, scope == syslink))
     fields[uname] = flds
     print(uname, "R: size=%d fields=%s" % (size, flds))
-norm = {u: [(n, o, g) for n, o, g, _ in f] for u, f in fields.items()}
+norm = {u: [(n, o, g if s else "slot") for n, o, g, s in f]
+        for u, f in fields.items()}
 print("grouping verdict: grouped == split is",
       norm["TYREC"] == norm["TYREC2"])
 for nm in ("AX", "BX", "C", "T"):
@@ -163,4 +184,69 @@ for k, want in enumerate((0x8A, 0x96)):
     assert (tag, scope, data[info + 28 + 5 * k]) == (want, syslink, 0x06), \
         (k, hex(tag), hex(scope))
     print("TYFILE Q param%d tag=%02x scope=sys passing=var" % (k, want))
+
+# TYPTR: named vs anonymous pointer-to-array descriptors.
+data = out["TYPTR.TPU"]
+t = parse_tpu(data)
+objs, syslink, ownlink = scopes(data, t, "TYPTR")
+o, y, info = objs["TB"]
+tbself = struct.unpack_from("<H", data, info)[0]
+o, y, info = objs["P"]
+assert y == 0x50, hex(y)
+selfp, link, kind = typerec(data, info)
+assert (link, kind) == (ownlink, 0x0D08), \
+    (hex(link), hex(kind))
+assert struct.unpack_from("<H", data, info + 6)[0] == 4
+tself, tscope = struct.unpack_from("<HH", data, info + 12)
+assert (tself, tscope) == (tbself, ownlink), \
+    (hex(tself), hex(tbself))
+print("TYPTR P: self=%04x kind=0d08 size=4 target=TB(%04x)" %
+      (selfp, tbself))
+o, y, info = objs["R"]
+rsize = struct.unpack_from("<H", data, info + 6)[0]
+assert rsize == 4
+key = b"\x51\x01B"
+pos = data.index(key, info + 28)
+ln = data[pos + 1]
+tag, scope = struct.unpack_from("<HH", data, pos + 9 + ln)
+assert scope == ownlink, hex(scope)
+base = pos + 9 + ln
+assert struct.unpack_from("<H", data, base + 4)[0] == 0x0D08
+assert struct.unpack_from("<H", data, base + 6)[0] == 4
+tself, tscope = struct.unpack_from("<HH", data, base + 12)
+assert (tself, tscope) == (tbself, ownlink)
+print("TYPTR R.B: slot=%04x embedded ^TB kind=0d08 size=4" % tag)
+
+# TYVAR: what a variant case keeps in the 0x50 (tag type?
+# labels? arm grouping?) across an Integer vs Byte tag.
+data = out["TYVAR.TPU"]
+t = parse_tpu(data)
+objs, syslink, ownlink = scopes(data, t, "TYVAR")
+chains = {}
+for nm in ("R", "R2", "R3"):
+    o, y, info = objs[nm]
+    assert y == 0x50, (nm, hex(y))
+    selfp, link, kind = typerec(data, info)
+    size = struct.unpack_from("<H", data, info + 6)[0]
+    print("TYVAR %s: self=%04x kind=%04x size=%d hdr=%s" % (
+        nm, selfp, kind, size, data[info:info + 28].hex(" ")))
+    flds = []
+    for fnm in ("A", "X", "Y", "L"):
+        key = bytes((0x51, len(fnm))) + fnm.encode("latin1")
+        pos = data.index(key, info + 28)
+        ln = data[pos + 1]
+        off = struct.unpack_from("<H", data, pos + 3 + ln)[0]
+        tag, scope = struct.unpack_from("<HH", data, pos + 9 + ln)
+        fself = struct.unpack_from("<H", data, pos + 7 + ln)[0]
+        trail = struct.unpack_from("<H", data, pos + 13 + ln)[0]
+        flds.append((fnm, off, tag, scope == syslink, fself, trail))
+    chains[nm] = flds
+    print("TYVAR %s fields=%s" % (nm, [(n, o, hex(g), s) for n, o, g, s, _, _ in flds]))
+flat = {u: [(n, o, g if s else "slot") for n, o, g, s, _, _ in f]
+        for u, f in chains.items()}
+assert flat["R"] == flat["R2"] == flat["R3"], \
+    (flat["R"], flat["R2"], flat["R3"])
+print("variant verdict: tag type and labels bytes-free is True")
+assert [f[1] for f in chains["R"]] == [0, 2, 4, 2]
+print("TYVAR overlap preserved (L@2 over X@2), tag type bytes-free")
 print("tputype: OK")

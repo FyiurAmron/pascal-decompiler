@@ -10932,3 +10932,19 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   continues in the interface (11 type records, slot tags
   as scope links to the owning unit record). Gates: fast
   642 green, tpuentry green 7.01+7.0, CRT slow pin green.
+- DOS landed at the checksum gap too (6318/6320, {0xEB,0xEC}
+  pinned): all 11 interface types decode (strings, arrays,
+  records with inline nested types, ^TextBuf pointer kind
+  0d08, Registers as tag-free variant arms split at offset
+  runs) and all 33 sigs resolve (slots are own-scoped
+  self-ptrs; 0x82 untyped var, 0xBA open string). Three
+  structural rules fell out: header word 0x2e bit1 is $O+
+  (probe tpuoflag; bit0 is 8087 code, MATH witness), each
+  synthesized OBJ carries DATA only when its own fixups
+  target it (DOS absorbs exactly one 4-byte var block),
+  and record fields step by SELF+2 with zero-SELF
+  termination (last field omits the trailer). Variant tag
+  type and case labels leave no bytes (probe TYVAR), so a
+  canonical `case Integer of` regenerates Registers.
+  Gates: fast green, tputype/tpuoflag green, DOS slow pin
+  green.
