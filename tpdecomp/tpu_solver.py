@@ -212,13 +212,28 @@ def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
         return o.ask(list(vec)) == target
 
     if n <= 4:
-        domain = [1, 4, 8, 12]
         import itertools
-        per_var = [[d for d in domain if d >= mins[i]] for i in range(n)]
-        vecs = [list(c) for c in itertools.product(*per_var)]
-        for ck, v in zip(bat.run(vecs), vecs):
-            if ck == target and verify(v):
-                return v
+
+        def scan(domain):
+            per_var = [[d for d in domain if d >= mins[i]]
+                       for i in range(n)]
+            vecs = [list(c) for c in itertools.product(*per_var)]
+            for ck, v in zip(bat.run(vecs), vecs):
+                if expired():
+                    raise TimeoutError("exhaustive found nothing in %ds"
+                                       % budget_s)
+                if ck == target and verify(v):
+                    return v
+            return None
+
+        hit = scan([1, 4, 8, 12])
+        if hit is not None:
+            return hit
+        if progress is not None:
+            progress("  cksolve lucky-miss: falling back to full 1..8")
+        hit = scan(range(1, 9))
+        if hit is not None:
+            return hit
         raise TimeoutError("exhaustive found nothing in %ds" % budget_s)
 
     rng = random.Random(seed)

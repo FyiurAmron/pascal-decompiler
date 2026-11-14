@@ -1329,6 +1329,31 @@ def test_config_solve_checksums_reaches_reconstruct(tmp_path):
         apply_config(load_config())
 
 
+def test_solver_falls_back_to_full_domain(monkeypatch):
+    """n<=4 solver scans full 1..8 after the lucky domain misses.
+
+    No DOSBox: both evaluators mocked, OVERLAY bytes only parsed.
+    """
+    import tpdecomp.tpu_solver as S
+    from helpers import corpus_bytes
+    data = corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU")
+    o = S.Oracle(data, "OVERLAY.TPU", "OVERLAY", [0xEF, 0xF0])
+    calls = []
+
+    def fake_run(self, vectors):
+        calls.append(list(vectors))
+        if len(calls) == 1:
+            return [0x1234] * len(vectors)
+        return [o.target if v == [2, 3, 5] else 0x1234
+                for v in vectors]
+
+    monkeypatch.setattr(S.Batched, "run", fake_run)
+    monkeypatch.setattr(S.Oracle, "ask", lambda self, v: o.target)
+    assert S.solve_unit_lengths(data, "OVERLAY.TPU", "OVERLAY",
+                                [0xEF, 0xF0]) == [2, 3, 5]
+    assert len(calls) == 2 and len(calls[0]) == 64
+
+
 def test_try_read_checksum_tolerates_corrupt():
     """Corrupt compiler output reads as None, never raises."""
     from tpdecomp.tpu_solver import read_checksum, try_read_checksum
