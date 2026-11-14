@@ -1329,6 +1329,17 @@ def test_config_solve_checksums_reaches_reconstruct(tmp_path):
         apply_config(load_config())
 
 
+def test_try_read_checksum_tolerates_corrupt():
+    """Corrupt compiler output reads as None, never raises."""
+    from tpdecomp.tpu_solver import read_checksum, try_read_checksum
+    from helpers import corpus_bytes
+    data = corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU")
+    assert (try_read_checksum(data, "OVERLAY")
+            == read_checksum(data, "OVERLAY"))
+    assert try_read_checksum(data[:1024], "OVERLAY") is None
+    assert try_read_checksum(b"\x00" * 100, "OVERLAY") is None
+
+
 def test_cli_config_override_drives_the_render(tmp_path, capsys):
     """--config feeds the render; the decisions left the CLI.
 

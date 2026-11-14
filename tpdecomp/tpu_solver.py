@@ -42,6 +42,19 @@ def read_checksum(blob: bytes, uname: str) -> int:
     raise AssertionError("no unit record for %s" % uname)
 
 
+def try_read_checksum(blob: bytes, uname: str) -> Optional[int]:
+    """read_checksum, None on truncated/unparseable compiler output.
+
+    Batched sampling must skip corrupt products, never die on
+    them; the Oracle path stays strict (its asserts are the
+    bug signal).
+    """
+    try:
+        return read_checksum(blob, uname)
+    except Exception:
+        return None
+
+
 def checksum_offsets(data: bytes, uname: str) -> List[int]:
     """File offsets of the $D checksum word (generic ck_offs)."""
     t = parse_tpu(data)
@@ -118,6 +131,9 @@ class Oracle:
         return read_checksum(blob, self.uname)
 
 
+WORKERS = 4  # parallel DOSBox chunks (each self-contained)
+
+
 class Batched:
     """Fast batched evaluator (checksums only; header bytes carry a
     filename artifact, so candidates must be Oracle-verified)."""
@@ -125,28 +141,37 @@ class Batched:
     def __init__(self, oracle: Oracle):
         self.o = oracle
         self.evals = 0
+        import threading
+        self._lock = threading.Lock()
+
+    def _chunk(self, chunk: List[List[int]]) -> List[Optional[int]]:
+        CASES = {
+            "V%03d" % k: reconstruct_unit(
+                self.o.data, self.o.tpl_name, self.o.siblings,
+                param_names=spellings(self.o.vars, v))
+            for k, v in enumerate(chunk)}
+        res = _dosbox.compile_all(
+            "7.0", CASES, objects=self.o.objs or None,
+            mtimes={self.o.uname: self.o.mtime}
+            if self.o.mtime is not None else None, timeout=600)
+        got = []
+        for k, v in enumerate(chunk):
+            blob = res.get("V%03d.TPU" % k)
+            got.append(try_read_checksum(blob, self.o.uname)
+                       if blob is not None else None)
+        with self._lock:
+            self.evals += sum(1 for c in got if c is not None)
+        return got
 
     def run(self, vectors: List[List[int]]) -> List[Optional[int]]:
-        out: List[Optional[int]] = []
-        for bi in range(0, len(vectors), BATCH):
-            chunk = vectors[bi:bi + BATCH]
-            CASES = {
-                "V%03d" % k: reconstruct_unit(
-                    self.o.data, self.o.tpl_name, self.o.siblings,
-                    param_names=spellings(self.o.vars, v))
-                for k, v in enumerate(chunk)}
-            res = _dosbox.compile_all(
-                "7.0", CASES, objects=self.o.objs or None,
-                mtimes={self.o.uname: self.o.mtime}
-                if self.o.mtime is not None else None, timeout=600)
-            for k, v in enumerate(chunk):
-                blob = res.get("V%03d.TPU" % k)
-                if blob is None:
-                    out.append(None)
-                else:
-                    self.evals += 1
-                    out.append(read_checksum(blob, self.o.uname))
-        return out
+        from concurrent.futures import ThreadPoolExecutor
+        chunks = [vectors[bi:bi + BATCH]
+                  for bi in range(0, len(vectors), BATCH)]
+        if len(chunks) <= 1:
+            return self._chunk(chunks[0]) if chunks else []
+        with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+            parts = list(ex.map(self._chunk, chunks))
+        return [c for part in parts for c in part]
 
 
 def _circ(a: int, b: int) -> int:

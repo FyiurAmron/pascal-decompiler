@@ -112,6 +112,21 @@ def test_solved_reconstruct_is_byte_perfect():
     assert [i for i, (x, y) in enumerate(zip(data, fresh)) if x != y] == []
 
 
+def test_batched_parallel_maps_full():
+    """Multi-chunk parallel run maps every vector (250, OVERLAY)."""
+    _require_70()
+    import random
+    from tpdecomp.tpu_solver import Batched, Oracle
+    data = corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU")
+    o = Oracle(data, "OVERLAY.TPU", "OVERLAY", [0xEF, 0xF0])
+    bat = Batched(o)
+    rng = random.Random(7)
+    vecs = [[rng.randint(1, 12) for _ in o.vars] for _ in range(250)]
+    cks = bat.run(vecs)
+    assert len(cks) == 250 and all(c is not None for c in cks)
+    assert bat.evals == 250
+
+
 def test_batched_matches_oracle():
     """Batched checksums equal single-rebuild checksums (absolute)."""
     _require_70()
