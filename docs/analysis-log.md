@@ -11374,6 +11374,21 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   vary with len on real units, triples need 343-cell
   tables, prefixes explode. Sampling floor stands;
   10x+ needs the formula.
+- Order ladder (ANOVA to deg 5): N7 triples nonzero iff
+  max<=n-3; N7 quad-0123 res4=-16384 but N6 quad-0123 0
+  (quad fencepost max<=n-4); N6 quintuple res5 =
+  -2048 exactly negating triple-014 (+2048); higher
+  orders exist but shrink (16K/16K/0-16K/2K).
+- 2-char extraction: T(XY)=R+S+G_X[lo] universal lo-gating
+  (10 X-rows); lo=F splits (_ vs letters); Q/q break
+  lo-1 gating (hi-odd + lo-1); X-bit trend low-full,
+  bit4 weak, bit5 tiny. G_X not separable (91/91 cross
+  fails). L3 keeps lo-1 gating, hi-splits +-16.
+- Synth deaths: full degree-25 Lagrange, GF2 to quad,
+  ROL/MUL/ADD/XOR/nibble/DAA/MULhi/DIV comps, XLAT
+  chains, ADD-permute, nibble-ADD (46/53, misses all
+  +0x10 carry kills -> nibble-splice model 53/53).
+  B16 zlib = random median (no compact form exists).
 - 64K global distance histogram (CRT, stat_disthist.json):
   chi2 68.3 on 63df, bin-0 at mean - uniform, no basin.
   Descent/pairs stripped (center useless, DOS saves ~20%);
