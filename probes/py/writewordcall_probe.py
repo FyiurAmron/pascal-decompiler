@@ -8,7 +8,7 @@ same source as a unit and check that sequence.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.tpu import parse_tpu
 
@@ -30,7 +30,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"WCall": SRC})
+    out = emu.compile_all("7.01", {"WCall": SRC})
     if "WCall.TPU" not in out:
         print("FAILED", out.get("WCall.LOG", b"").decode("latin1"))
         raise SystemExit

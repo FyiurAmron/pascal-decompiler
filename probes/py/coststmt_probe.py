@@ -9,7 +9,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/coststmt_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 
 def prog(n):
@@ -20,7 +20,7 @@ def prog(n):
 
 
 def compiles(n):
-    out = dosbox.compile_all("7.01", {"COSTSTMT": prog(n)}, timeout=600)
+    out = emu.compile_all("7.01", {"COSTSTMT": prog(n)}, timeout=600)
     return "COSTSTMT.EXE" in out
 
 

@@ -12,7 +12,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/gout_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 GOUT = """program GOUT;
 label Lend;
@@ -41,7 +41,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"GOUT": GOUT, "GOUT2": GOUT2})
+    out = emu.compile_all("7.01", {"GOUT": GOUT, "GOUT2": GOUT2})
     for name in ("GOUT", "GOUT2"):
         if f"{name}.EXE" in out:
             print(f"{name}: COMPILES")

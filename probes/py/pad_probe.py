@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 
 SRC = """program PAD;
@@ -121,7 +121,7 @@ def _stores(code: bytes) -> tuple:
 
 
 def _dump(version: str) -> None:
-    out = dosbox.compile_make(version, {"PAD": SRC}, "PAD", timeout=600)
+    out = emu.compile_make(version, {"PAD": SRC}, "PAD", timeout=600)
     if "PAD.EXE" not in out:
         raise SystemExit(f"{version}: PAD rejected: "
                          + out.get("PAD.LOG", b"")[-400:].decode(
@@ -143,7 +143,7 @@ def _neutral(version: str) -> None:
         "PADF1": WITH, "PADF0": WITHOUT,
         "PADU1": UNIT_MAIN_WITH, "PADU0": UNIT_MAIN_WITHOUT,
     }
-    out = dosbox.compile_all(version, sources)
+    out = emu.compile_all(version, sources)
     for name in sources:
         suffix = ".TPU" if name.startswith("U") else ".EXE"
         if name + suffix not in out:
@@ -161,6 +161,6 @@ if __name__ == "__main__":
     for ver in ("7.01", "7.0"):
         _dump(ver)
         _neutral(ver)
-    if dosbox.compiler_dir("5.5") is not None \
-            and dosbox.dosbox_cmd() is not None:
+    if emu.compiler_dir("5.5") is not None \
+            and emu.dosbox_cmd() is not None:
         _neutral("5.5")

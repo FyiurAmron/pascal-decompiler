@@ -2,7 +2,7 @@ import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 from collections import Counter
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 decls = "var B: ShortInt; IB: Integer; W1, W2, W: Word; L: LongInt;"
@@ -26,7 +26,7 @@ for k, e in exprs.items():
     d = decls + (" var I2: Integer;" if k == "EC" else "")
     body = (f"  {e}" if e else "  W := W;") + "\n  W1 := W;"
     srcs[k] = f"program {k};\n{d}\nbegin\n{body}\nend.\n"
-out = dosbox.compile_all("7.0", srcs, timeout=600)
+out = emu.compile_all("7.0", srcs, timeout=600)
 forms = ("8bd0", "89c2", "03c2", "01d0", "8bc8", "8bc1", "8bda", "8bd3", "8bca")
 for k in srcs:
     exe = out.get(k + ".EXE")

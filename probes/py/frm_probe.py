@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu, _block_insns
 
 UNIT = """unit FRMU;
@@ -153,7 +153,7 @@ def frames(tpu: bytes) -> None:
                                  "-" if frame is None else hex(frame)))
 
 
-out = dosbox.compile_all("7.01", {"FRMU": UNIT, "FRMP": PROG},
+out = emu.compile_all("7.01", {"FRMU": UNIT, "FRMP": PROG},
                          timeout=600)
 for k in ("FRMU.TPU", "FRMP.EXE"):
     if out.get(k):
@@ -164,7 +164,7 @@ for k in ("FRMU.TPU", "FRMP.EXE"):
 if out.get("FRMU.TPU"):
     frames(out["FRMU.TPU"])
 
-out2 = dosbox.compile_all("7.01", {"FRMV": UNIT2, "FRMPV": PROG2},
+out2 = emu.compile_all("7.01", {"FRMV": UNIT2, "FRMPV": PROG2},
                           timeout=600)
 for k in ("FRMV.TPU", "FRMPV.EXE"):
     if out2.get(k):

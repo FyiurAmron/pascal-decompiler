@@ -13,7 +13,7 @@ the destination.
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -26,7 +26,7 @@ CANDS = {
     "EXPR9": "program EXPR9;\ntype R = record A, B, C: Word; S: string[8]; end;\nvar KA: array[0..97] of string[1];\n    KB: array[0..74] of string[1];\n    KC: array[0..34] of string[2];\n    T: array[1..210] of R;\n    I, J, K: Word;\n    M: string;\nprocedure F; far;\nvar L: string;\nbegin\n  L := KA[I] + KB[J] + M + KC[K] + ';';\n  T[I].S := L;\nend;\nbegin\n  I := 1;\n  J := 1;\n  K := 1;\n  F;\nend.\n",
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

@@ -12,7 +12,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/bool_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 ORN = """unit ORN;
@@ -56,7 +56,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"ORN": ORN, "ORE": ORE, "EMT": EMT})
+    out = emu.compile_all("7.01", {"ORN": ORN, "ORE": ORE, "EMT": EMT})
     for name in ("ORN", "ORE", "EMT"):
         if name + ".TPU" not in out:
             log = out.get(name + ".LOG", b"").decode("latin1")

@@ -30,7 +30,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/chainargmixed_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp import dosbox
+from tpdecomp import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
@@ -191,10 +191,10 @@ if __name__ == "__main__":
     srcs = {name: TEMPLATE % (name, stmt)
             for name, stmt in CASES.items()
             if name not in VERSION_70}
-    out = dosbox.compile_all("7.01", srcs, timeout=240)
+    out = emu.compile_all("7.01", srcs, timeout=240)
     srcs70 = {name: TEMPLATE % (name, CASES[name])
               for name in VERSION_70}
-    out.update(dosbox.compile_all("7.0", srcs70, timeout=240))
+    out.update(emu.compile_all("7.0", srcs70, timeout=240))
     good = True
     for name in CASES:
         if name + ".EXE" not in out:

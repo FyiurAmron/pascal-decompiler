@@ -1,6 +1,6 @@
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -21,5 +21,5 @@ def dump(tag, out):
         print("---")
 if __name__ == "__main__":
     for ver in ("7.0", "7.01"):
-        out = dosbox.compile_all(ver, CANDS)
+        out = emu.compile_all(ver, CANDS)
         dump(ver, out)

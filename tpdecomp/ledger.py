@@ -452,7 +452,7 @@ def link_ledger_with_image(
     """link_ledger plus the linked EXE image (None when no link)."""
 
     from .detect import detect_build
-    from .dosbox import compile_all, compile_make, compiler_dir, dosbox_cmd
+    from .emu import compile_all, compile_make, compiler_dir, dosbox_cmd
     from .mapfile import parse_map
     from .project import apply_minted_tpus, workdir_files
     detected = detect_build(data)

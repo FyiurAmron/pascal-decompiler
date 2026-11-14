@@ -21,7 +21,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/varsign_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp import dosbox
+from tpdecomp import emu
 
 HDR = "program %s;\n"
 Q = ("procedure Q(var X: %s);\nbegin\n  X := 0;\nend;\n")
@@ -41,7 +41,7 @@ EXPECTED = {"S1": "mismatch", "S2": "mismatch", "S3": "mismatch",
 
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CASES, timeout=240)
+    out = emu.compile_all("7.01", CASES, timeout=240)
     good = True
     for name in CASES:
         got = "ok" if name + ".EXE" in out else "mismatch"

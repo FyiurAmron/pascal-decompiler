@@ -1,7 +1,7 @@
 import sys, itertools
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 regs16 = ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di"]
@@ -23,7 +23,7 @@ for i in range(0, len(stmts), per):
     name = f"ALU{i//per}"
     body = "\n".join("    " + s for s in chunk)
     srcs[name] = f"program {name};\nprocedure P;\nbegin\n  asm\n{body}\n  end;\nend;\nbegin\n  P;\nend.\n"
-out = dosbox.compile_all("7.0", srcs, timeout=600)
+out = emu.compile_all("7.0", srcs, timeout=600)
 table = {}
 for name in srcs:
     exe = out.get(name + ".EXE")

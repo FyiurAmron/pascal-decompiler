@@ -1,6 +1,6 @@
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 variants = {
  # A: db with string literal in assembler proc
  "ASMP1": "program ASMP1;\nprocedure P; assembler;\nasm\ndb 0Fh, 'NOSISZ ZE SOBA:'\nend;\nend.\n",
@@ -11,7 +11,7 @@ variants = {
  # D: label + db literal in assembler proc
  "ASMP4": "program ASMP4;\nprocedure P; assembler;\nasm\n@L0001:\ndb 0Fh, 'AB'\nret\nend;\nend.\n",
 }
-out = dosbox.compile_all("7.0", variants)
+out = emu.compile_all("7.0", variants)
 for name in variants:
     if name + ".EXE" in out:
         print(name, "OK")

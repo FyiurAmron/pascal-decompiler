@@ -14,7 +14,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/deadstrip_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.tpu import parse_tpu, _hash_objects, _r16
 
@@ -157,7 +157,7 @@ def _exe_image(out, version, name):
 
 
 def check_d2(version):
-    out = dosbox.compile_all(
+    out = emu.compile_all(
         version, {"U2A": U2A, "U2B": U2B, "U2AM": U2AM, "U2BM": U2BM,
                   "U3": U3, "U4": U4, "DA": DA, "DB": DB, "DAM": DAM,
                   "DBM": DBM, "U1T": U1T})
@@ -194,7 +194,7 @@ def check_d2(version):
 
 if __name__ == "__main__":
     for version in ("7.01", "7.0"):
-        out = dosbox.compile_all(version, {"U1": UNIT, "D1": PROG})
+        out = emu.compile_all(version, {"U1": UNIT, "D1": PROG})
         if "D1.EXE" not in out:
             print(version, "FAILED:",
                   out.get("D1.LOG", b"").decode("latin1").splitlines()[:3])

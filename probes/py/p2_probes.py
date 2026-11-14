@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz
 
@@ -48,7 +48,7 @@ begin
 end.
 """
 
-out = dosbox.compile_all("7.0", {"P2APRB": P2A, "P2BPRB": P2B})
+out = emu.compile_all("7.0", {"P2APRB": P2A, "P2BPRB": P2B})
 for name in ("P2APRB", "P2BPRB"):
     exe = out.get(name + ".EXE")
     log = out.get(name + ".LOG", b"")

@@ -22,7 +22,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/randdiscard_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp import dosbox
+from tpdecomp import emu
 
 PROG = """program %s;
 var W: Word;
@@ -45,7 +45,7 @@ CASES = {
 
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CASES, timeout=240)
+    out = emu.compile_all("7.01", CASES, timeout=240)
     good = True
     for name in ("D1", "D2", "D3"):
         failed = name + ".EXE" not in out

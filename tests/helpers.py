@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-import dosbox
+import emu
 
 
 FIX = Path(__file__).parent / "fixtures"
@@ -27,7 +27,7 @@ def corpus_bytes(*parts):
 
 
 def _require_toolchain(version):
-    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+    if emu.compiler_dir(version) is None or emu.dosbox_cmd() is None:
         pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
 
 
@@ -71,12 +71,12 @@ def assert_byte_perfect(exe_name, tpu_dir=None):
     from tpdecomp.project import build_verified_bundle
     data = game_data(exe_name)
     version = detect_build(data)
-    if version is None or dosbox.compiler_dir(version) is None:
+    if version is None or emu.compiler_dir(version) is None:
         # No usable evidence (unknown layout, no shift helpers,
         # ambiguous build tag): first installed toolchain wins,
         # as in the link path.
         version = next((v for v in DEFAULT_TOOLCHAINS
-                        if dosbox.compiler_dir(v) is not None), None)
+                        if emu.compiler_dir(v) is not None), None)
     assert version is not None, f"unknown toolchain for {exe_name}"
     _require_toolchain(version)
     rows, used, note, files, exe, report = build_verified_bundle(

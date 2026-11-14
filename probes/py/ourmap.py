@@ -2,7 +2,7 @@ import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 from collections import Counter
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 src = {"HELPERS": (
@@ -20,7 +20,7 @@ src = {"HELPERS": (
     "  P;\n"
     "  Close(t);\n"
     "end.\n")}
-out = dosbox.compile_all("7.0", src, timeout=300)
+out = emu.compile_all("7.0", src, timeout=300)
 mz = parse_mz(out["HELPERS.EXE"])
 insns = disassemble(mz.image, 0, set(mz.reloc_linear()))
 calls = Counter()

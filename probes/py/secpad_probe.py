@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 TEMPLATE = """unit USEC;
@@ -41,7 +41,7 @@ if __name__ == "__main__":
         for tag, directive in (("default", ""), ("A+", "{$A+}"),
                                ("A-", "{$A-}")):
             src = TEMPLATE % directive
-            out = dosbox.compile_all(version, {"USEC": src})
+            out = emu.compile_all(version, {"USEC": src})
             assert "USEC.TPU" in out, (version, tag,
                                        out.get("USEC.LOG", b"")[:300])
             print(version, tag, block_sizes(out["USEC.TPU"]))

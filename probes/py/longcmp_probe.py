@@ -31,7 +31,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/longcmp_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble, long_cond
 BIG = "\n".join("  W := W + %d;" % (100 + i) for i in range(40))
@@ -79,7 +79,7 @@ def mnems(insns):
 
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:
@@ -96,7 +96,7 @@ if __name__ == "__main__":
             print("---")
 
     for version in ("7.01", "7.0"):
-        out = dosbox.compile_all(version, CASES, timeout=300)
+        out = emu.compile_all(version, CASES, timeout=300)
         for name in CASES:
             exe = out.get(name + ".EXE")
             assert exe is not None, (version, name,

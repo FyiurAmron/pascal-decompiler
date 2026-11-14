@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
-from tests.dosbox import compile_all
+from tests.emu import compile_all
 
 PROBES = {
     # string literals inside two procedures

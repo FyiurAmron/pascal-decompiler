@@ -14,7 +14,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/crtcall_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 CRT = """unit CRTU;
@@ -48,7 +48,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"CRTU": CRT})
+    out = emu.compile_all("7.01", {"CRTU": CRT})
     if "CRTU.TPU" not in out:
         print("FAILED", out.get("CRTU.LOG", b"").decode("latin1"))
     else:

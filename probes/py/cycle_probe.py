@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 
 IMPL_CYCLE = {
     "UA": "unit UA;\ninterface\nprocedure PA;\nimplementation\n"
@@ -49,7 +49,7 @@ def _run(version):
     good = True
     for label, sources, main in (("impl", IMPL_CYCLE, "UMAIN"),
                                   ("iface", IFACE_CYCLE, "VMAIN")):
-        out = dosbox.compile_make(version, sources, main, timeout=600)
+        out = emu.compile_make(version, sources, main, timeout=600)
         built = sorted(k for k in out if k.endswith(".TPU"))
         exe = main + ".EXE" in out
         print(f"{version} {label}: tpus {built} exe {exe}"

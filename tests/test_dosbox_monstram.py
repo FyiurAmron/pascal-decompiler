@@ -2,14 +2,14 @@
 
 import pytest
 
-import dosbox
+import emu
 from helpers import corpus, game_data
 
 pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
 
 
 def _assert_monstram_byte_perfect(tpu_dir=None):
-    if dosbox.compiler_dir("7.01") is None or dosbox.dosbox_cmd() is None:
+    if emu.compiler_dir("7.01") is None or emu.dosbox_cmd() is None:
         pytest.skip("DOSBox-X and/or Turbo Pascal 7.01 compiler not available")
     from tpdecomp.project import link_objects, reconstruct_bundle
     raw = game_data("MONSTRAM.EXE")
@@ -17,7 +17,7 @@ def _assert_monstram_byte_perfect(tpu_dir=None):
     sources = {filename[:-4]: contents
                for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
-    output = dosbox.compile_make("7.01", sources, "MONSTRAM",
+    output = emu.compile_make("7.01", sources, "MONSTRAM",
                                  objects=link_objects(bundle))
     assert "MONSTRAM.EXE" in output, (
         f"MONSTRAM.EXE did not compile with TP 7.01: "

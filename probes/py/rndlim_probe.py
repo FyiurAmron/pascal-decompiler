@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import main_segment, parse_mz
 
@@ -57,7 +57,7 @@ def show(name, exe):
 def main():
     srcs = {name: TEMPLATE % (name, body)
             for name, body in CASES.items()}
-    out = dosbox.compile_all("7.01", srcs, timeout=600)
+    out = emu.compile_all("7.01", srcs, timeout=600)
     good = True
     for name in CASES:
         if name + ".EXE" not in out:

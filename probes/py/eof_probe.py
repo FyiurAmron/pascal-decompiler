@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.mz import main_segment, parse_mz
@@ -93,7 +93,7 @@ def _target(exe):
 
 
 def _run(version):
-    out = dosbox.compile_all(version, CASES, timeout=600)
+    out = emu.compile_all(version, CASES, timeout=600)
     tpl = ROOT / ("tools/tp70/TURBO.TPL" if version == "7.0"
                   else "tools/tp701/TURBO.TPL")
     unit = parse_tpu(tpl.read_bytes())

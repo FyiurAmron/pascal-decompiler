@@ -3,7 +3,7 @@ range-overflow checks. Compiles once, dumps verified-code shapes."""
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import analyse, _verified_code
 
@@ -37,7 +37,7 @@ begin
 end.
 """
 
-out = dosbox.compile_all("7.0", {"SHLMAT": SHLMAT, "RNGCHK": RNGCHK}, timeout=600)
+out = emu.compile_all("7.0", {"SHLMAT": SHLMAT, "RNGCHK": RNGCHK}, timeout=600)
 for name in ("SHLMAT", "RNGCHK"):
     exe = out.get(name + ".EXE")
     if exe is None:

@@ -9,7 +9,7 @@ TPC picks per distance, byte-exact.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 PADS = ["X%03d" % i for i in range(40)]
@@ -30,7 +30,7 @@ SRC = ("\r\n".join(
      "end.",
     ]) + "\r\n")
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"GOTOP2": SRC}, timeout=240)
+    out = emu.compile_all("7.01", {"GOTOP2": SRC}, timeout=240)
     print("keys:", sorted(out.keys()))
     if "GOTOP2.EXE" not in out:
         log = out.get("GOTOP2.LOG", b"").decode("latin1")

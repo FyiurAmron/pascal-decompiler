@@ -9,7 +9,7 @@ form, and the two-statement ladder. Raw bytes printed verbatim.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -47,7 +47,7 @@ if __name__ == "__main__":
     versions = sys.argv[1:] or ["7.01", "7.0"]
     for ver in versions:
         try:
-            out = dosbox.compile_all(ver, CASES, timeout=300)
+            out = emu.compile_all(ver, CASES, timeout=300)
         except FileNotFoundError as exc:
             print(ver, "UNAVAILABLE:", exc)
             continue

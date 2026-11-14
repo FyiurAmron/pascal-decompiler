@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mapfile import parse_map
 from tpdecomp.mz import parse_mz
@@ -33,7 +33,7 @@ SRC = {
 }
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, SRC, timeout=300, objects={})
+    out = emu.compile_all(version, SRC, timeout=300, objects={})
     assert out.get("OFU.TPU") is not None, out.get("OFU.LOG", b"")[-2000:]
     assert out.get("OFP.EXE") is not None, out.get("OFP.LOG", b"")[-2000:]
     assert out.get("OFP.MAP") is not None

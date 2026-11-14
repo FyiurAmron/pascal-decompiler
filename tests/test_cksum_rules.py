@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, "tests")
 import pytest
 
-import dosbox
+import emu
 from tpdecomp.tpu import _hash_objects, parse_tpu
 
 pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
@@ -59,7 +59,7 @@ CASES = {
 
 
 def _run():
-    out = dosbox.compile_all("7.0", CASES, timeout=600)
+    out = emu.compile_all("7.0", CASES, timeout=600)
     ck = {}
     for t in CASES:
         blob = out.get("%s.TPU" % t)

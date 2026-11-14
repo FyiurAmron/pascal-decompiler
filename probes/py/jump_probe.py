@@ -15,7 +15,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/jump_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp.dosbox import compile_all
+from tpdecomp.emu import compile_all
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 

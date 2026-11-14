@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 SRC = """unit PUF;
@@ -41,7 +41,7 @@ end;
 end.
 """
 
-out = dosbox.compile_all("7.01", {"PUF": SRC}, timeout=600)
+out = emu.compile_all("7.01", {"PUF": SRC}, timeout=600)
 if out.get("PUF.TPU") is None:
     log = out.get("PUF.LOG", b"").decode("latin1", "replace")
     print("REJECTED", [line.strip() for line in log.splitlines()

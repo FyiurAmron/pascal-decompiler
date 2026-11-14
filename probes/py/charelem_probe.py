@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.mz import parse_mz
@@ -224,7 +224,7 @@ def show(tag, hits):
 
 
 def main():
-    out = dosbox.compile_all("7.01", {"C1": C1, "C2": C2, "C3": C3,
+    out = emu.compile_all("7.01", {"C1": C1, "C2": C2, "C3": C3,
                                       "C4": C4, "C5": C5, "C6": C6,
                                       "H1": H1}, timeout=600)
     rc = 0

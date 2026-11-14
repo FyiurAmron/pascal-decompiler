@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.reconstruct import analyse, _procedure_spans
 
@@ -70,7 +70,7 @@ def dump(name, exe):
         print(f"    {' ; '.join(i.text for i in disassemble(raw, s, set(relocs)))}")
 
 
-out = dosbox.compile_all("7.0", {"DATAONLY": DATAONLY, "ASMTHENJMP": ASMTHENJMP},
+out = emu.compile_all("7.0", {"DATAONLY": DATAONLY, "ASMTHENJMP": ASMTHENJMP},
                          timeout=600)
 for name, src in (("DATAONLY", DATAONLY), ("ASMTHENJMP", ASMTHENJMP)):
     exe = out.get(f"{name}.EXE")

@@ -12,7 +12,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/random_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 from tpdecomp.segments import qualify_segments
@@ -50,7 +50,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"RND1": RND1, "RNDF": RND_FORMS,
+    out = emu.compile_all("7.01", {"RND1": RND1, "RNDF": RND_FORMS,
                                       "RNDB": RNDB})
     if "RND1.EXE" not in out:
         print("FAILED", out.get("RND1.LOG", b"").decode("latin1"))

@@ -1,7 +1,7 @@
 """Decisive stdlib-scope probe: does pristine stock Crt qualify as stdlib?"""
 import sys
 sys.path.insert(0, ".")
-from tpdecomp.dosbox import compile_all
+from tpdecomp.emu import compile_all
 from tpdecomp.mz import parse_mz
 from tpdecomp.segments import qualify_segments
 

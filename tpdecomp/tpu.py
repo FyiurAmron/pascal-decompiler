@@ -2295,7 +2295,7 @@ def verify_unit_rebuild(data: bytes, path: str, text: str,
     ledger.link_ledger_with_image); 5.5 never falls back across
     the format break.
     """
-    from . import dosbox
+    from . import emu
     try:
         t = parse_tpu(data)
     except Exception as err:
@@ -2305,8 +2305,8 @@ def verify_unit_rebuild(data: bytes, path: str, text: str,
     else:
         candidates = list(dict.fromkeys([t.version, "7.01", "7.0"]))
     version = next((v for v in candidates
-                    if dosbox.compiler_dir(v) is not None), None)
-    if version is None or dosbox.dosbox_cmd() is None:
+                    if emu.compiler_dir(v) is not None), None)
+    if version is None or emu.dosbox_cmd() is None:
         return None, None, "no Turbo Pascal toolchain or DOSBox-X"
     name = t.name or os.path.splitext(os.path.basename(path))[0]
     units: Dict[str, bytes] = {}
@@ -2333,7 +2333,7 @@ def verify_unit_rebuild(data: bytes, path: str, text: str,
     if progress is not None:
         progress(f"verify: rebuilding {name} (TPC {version})")
     try:
-        out = dosbox.compile_all(version, {name: text},
+        out = emu.compile_all(version, {name: text},
                                  extra_units=units, mtimes=mtimes,
                                  objects=objects)
     except FileNotFoundError:

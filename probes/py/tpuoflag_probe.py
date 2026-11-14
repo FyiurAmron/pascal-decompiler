@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 
 BODY = "unit %s;\ninterface\nprocedure Q;\nimplementation\nprocedure Q;\nbegin\nend;\nend.\n"
 FBODY = ("unit %s;\ninterface\nvar X, Y: Extended;\nprocedure Q;\n"
@@ -29,7 +29,7 @@ CASES = {
 }
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, CASES, timeout=600)
+    out = emu.compile_all(version, CASES, timeout=600)
     for uname in CASES:
         assert uname + ".TPU" in out, (version, uname,
                                        out.get(uname + ".LOG", b"")[-300:])

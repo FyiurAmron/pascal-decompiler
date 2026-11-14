@@ -11,7 +11,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/unit_multi_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.mapfile import parse_map
 from tpdecomp.disasm import disassemble
@@ -54,7 +54,7 @@ if __name__ == "__main__":
     # A dummy object forces /GD, so the linker MAP is produced.
     from tpdecomp.omf import make_binary_object
     obj = {"DUMMY.OBJ": make_binary_object(b"\x90", "DUMMY")}
-    out = dosbox.compile_make("7.01", {"MU": MU, "MUD": DRIVER}, "MUD",
+    out = emu.compile_make("7.01", {"MU": MU, "MUD": DRIVER}, "MUD",
                               objects=obj, timeout=600)
     if "MUD.EXE" not in out:
         print("FAILED", out.get("MUD.LOG", b"").decode("latin1"))

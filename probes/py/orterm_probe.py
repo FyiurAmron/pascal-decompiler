@@ -7,7 +7,7 @@ OTNEG: `if (X = 0) or (Y <= -10) then G := 1` (Y Word, near)
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -15,7 +15,7 @@ CANDS = {
     "OTNEG": "program OTNEG;\nvar X: Integer;\nvar Y, G: Word;\nbegin\n  if (X = 0) or (Y <= -10) then G := 1;\n  G := G + 1;\nend.\n",
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

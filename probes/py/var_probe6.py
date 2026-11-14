@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, "tests")
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
-from dosbox import compile_all
+from emu import compile_all
 
 COMMON_HEAD = """program %s;
 var

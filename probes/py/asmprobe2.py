@@ -1,12 +1,12 @@
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 variants = {
  "CALLED": "program CALLED;\nprocedure P; assembler;\nasm\nret\nend;\nbegin\nP;\nend.\n",
  "FRAMED": "program FRAMED;\nprocedure P;\nbegin\nasm\nret\nend;\nend;\nbegin\nP;\nend.\n",
  "UNCALLED": "program UNCALLED;\nprocedure P; assembler;\nasm\nret\nend;\nbegin\nend.\n",
 }
-out = dosbox.compile_all("7.0", variants)
+out = emu.compile_all("7.0", variants)
 for name in variants:
     if name + ".EXE" in out:
         print(name, "OK")

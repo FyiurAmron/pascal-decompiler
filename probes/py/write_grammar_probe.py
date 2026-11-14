@@ -16,7 +16,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/write_grammar_probe.p
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 WT = """unit WT;
@@ -50,7 +50,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"WT": WT, "SP": SP})
+    out = emu.compile_all("7.01", {"WT": WT, "SP": SP})
     for name in ("WT", "SP"):
         if name + ".TPU" not in out:
             print(name, "FAILED", out.get(name + ".LOG", b"").decode("latin1"))

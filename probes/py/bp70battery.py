@@ -10,12 +10,12 @@ import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 os.environ["TP70_DIR"] = "tools/tp70"
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import _verified_code, analyse
 
-print("compiler:", dosbox.compiler_dir("7.0"))
+print("compiler:", emu.compiler_dir("7.0"))
 srcs = {
     "GSCK": ("program GSCK;\nprocedure P(a: Integer);\nvar x, y: Integer;\n"
              "begin\n  x := a + 1;\n  y := x * 2;\n  if y > 100 then x := y;\nend;\n"
@@ -30,7 +30,7 @@ srcs = {
              "begin\n  I := 128; B := I;\n  I := 128; S := I;\n  B := B + 1;\n"
              "  W := 65535; I := W;\nend.\n"),
 }
-out = dosbox.compile_all("7.0", srcs, timeout=600)
+out = emu.compile_all("7.0", srcs, timeout=600)
 for name in srcs:
     exe = out.get(name + ".EXE")
     if exe is None:

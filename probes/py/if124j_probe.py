@@ -8,7 +8,7 @@ model-32700).
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 def prog(n):
     names = [f"L{k}" for k in range(n + 1)]
@@ -31,7 +31,7 @@ def prog(n):
 
 if __name__ == "__main__":
     def compiles(n):
-        out = dosbox.compile_all("7.01", {"IF124J": prog(n)})
+        out = emu.compile_all("7.01", {"IF124J": prog(n)})
         return "IF124J.EXE" in out
     grid = [50, 100, 200, 400]
     prev = None

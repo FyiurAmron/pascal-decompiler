@@ -11,7 +11,7 @@ from pathlib import Path
 
 import sys
 sys.path.insert(0, ".")
-from tpdecomp.dosbox import dosbox_cmd
+from tpdecomp.emu import dosbox_cmd
 
 
 def run_dos(files: dict, commands: list, timeout: int = 120,

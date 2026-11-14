@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
@@ -28,7 +28,7 @@ PROGRAMS = {
 }
 
 for prog, (src, what) in PROGRAMS.items():
-    out = dosbox.compile_all("7.01", {prog: src}, timeout=600)
+    out = emu.compile_all("7.01", {prog: src}, timeout=600)
     exe = out.get(prog + ".EXE")
     if exe is None:
         log = out.get(prog + ".LOG", b"").decode("latin1", "replace")

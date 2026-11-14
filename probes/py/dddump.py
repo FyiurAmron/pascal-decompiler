@@ -1,7 +1,7 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 DECDD = ("program DECDD;\nfunction GetDD46: Longint; assembler;\nasm\n"
@@ -9,7 +9,7 @@ DECDD = ("program DECDD;\nfunction GetDD46: Longint; assembler;\nasm\n"
          "  MOV AX, WORD PTR @Val\n  MOV DX, WORD PTR @Val+2\nend;\n"
          "var L: LongInt;\nbegin\n  L := GetDD46;\nend.\n")
 for ver in ("7.0", "7.01"):
-    out = dosbox.compile_all(ver, {"DECDD": DECDD}, timeout=600)
+    out = emu.compile_all(ver, {"DECDD": DECDD}, timeout=600)
     exe = out.get("DECDD.EXE")
     mz = parse_mz(exe)
     print(f"== {ver}:")

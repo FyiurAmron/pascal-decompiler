@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.mapfile import parse_map
 from tpdecomp.disasm import disassemble
@@ -48,7 +48,7 @@ UNITS = {
 }
 
 
-out = dosbox.compile_all("7.01", UNITS, objects={
+out = emu.compile_all("7.01", UNITS, objects={
     "DUMMY.OBJ": make_binary_object(b"\x90", "DUMMY"),
 }, timeout=600)
 if out.get("PP.EXE") is None:

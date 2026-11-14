@@ -12,7 +12,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/arrlo1_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -33,7 +33,7 @@ CASES = {
 
 if __name__ == "__main__":
     srcs = {n: HEAD % (n, t, e) for n, (t, e) in CASES.items()}
-    out = dosbox.compile_all("7.01", srcs)
+    out = emu.compile_all("7.01", srcs)
     for name in CASES:
         if name + ".EXE" not in out:
             print("FAILED", name, out.get(name + ".LOG", b"").decode("latin1"))

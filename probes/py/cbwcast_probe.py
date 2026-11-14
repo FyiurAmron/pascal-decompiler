@@ -10,7 +10,7 @@ the cast spelling; anything else keeps it raw.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 SRC = ("\r\n".join([
@@ -26,7 +26,7 @@ SRC = ("\r\n".join([
 ]) + "\r\n")
 if __name__ == "__main__":
     for ver in ("7.0", "7.01"):
-        out = dosbox.compile_all(ver, {"CBWCAST": SRC}, timeout=240)
+        out = emu.compile_all(ver, {"CBWCAST": SRC}, timeout=240)
         print("=" * 20, ver)
         if "CBWCAST.EXE" not in out:
             log = out.get("CBWCAST.LOG", b"").decode("latin1")

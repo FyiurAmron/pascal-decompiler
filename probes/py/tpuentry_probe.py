@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import _hash_objects, parse_tpu
 
 CASES = {
@@ -174,7 +174,7 @@ def check(version, uname, blob):
 
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, CASES, timeout=600)
+    out = emu.compile_all(version, CASES, timeout=600)
     for uname in CASES:
         blob = out.get(uname + ".TPU")
         if blob is None:

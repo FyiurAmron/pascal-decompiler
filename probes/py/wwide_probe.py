@@ -1,7 +1,7 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 
@@ -20,7 +20,7 @@ src = "\r\n".join([
     "  WriteLn(F, U);",
     "end.",
 ]) + "\r\n"
-out = dosbox.compile_all("7.01", {"WWIDE": src}, timeout=240)
+out = emu.compile_all("7.01", {"WWIDE": src}, timeout=240)
 print("keys:", sorted(out.keys()))
 if "WWIDE.LOG" in out:
     print([l.strip() for l in out["WWIDE.LOG"].decode("latin1").splitlines()

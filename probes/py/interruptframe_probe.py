@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 import re
 from tpdecomp.disasm import disassemble
 from tpdecomp.mapfile import parse_map
@@ -42,7 +42,7 @@ SRC = {
 }
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, SRC, timeout=300, objects={})
+    out = emu.compile_all(version, SRC, timeout=300, objects={})
     assert out.get("IIP.EXE") is not None, out.get("IIP.LOG", b"")[-400:]
     assert out.get("IIP.MAP") is not None, sorted(out)
     text = out["IIP.MAP"].decode("latin1")

@@ -9,7 +9,7 @@ the family without deliberate gaps.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 SRC = ("\r\n".join([
@@ -33,7 +33,7 @@ SRC = ("\r\n".join([
     "end.",
 ]) + "\r\n")
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"SIGCAL2": SRC}, timeout=240)
+    out = emu.compile_all("7.01", {"SIGCAL2": SRC}, timeout=240)
     print("keys:", sorted(out.keys()))
     if "SIGCAL2.EXE" not in out:
         log = out.get("SIGCAL2.LOG", b"").decode("latin1")

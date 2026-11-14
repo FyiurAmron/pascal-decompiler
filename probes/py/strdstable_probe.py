@@ -25,7 +25,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests
 import struct
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp import dosbox
+from tpdecomp import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -131,7 +131,7 @@ if __name__ == "__main__":
     failed = False
     for ver in ("7.01", "7.0"):
         names = [n for n in CANDS if only is None or n == only]
-        out = dosbox.compile_all(ver, {n: CANDS[n] for n in names})
+        out = emu.compile_all(ver, {n: CANDS[n] for n in names})
         for name in names:
             tag = ver + "/" + name
             if name + ".EXE" not in out:

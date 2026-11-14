@@ -7,7 +7,7 @@ the signed skip against Integer (BFZGI).
 """
 import sys
 sys.path.insert(0, ".")
-from tpdecomp.dosbox import compile_all
+from tpdecomp.emu import compile_all
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble, bytefed_cond
 

@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tests'))
-import dosbox
+import emu
 
 def prog(name, body):
     return '\n'.join([
@@ -28,7 +28,7 @@ variants = {
     'LBLDBRET': prog('LBLDBRET', '  @L0001:\n    db 0Fh, 4Eh\nret'),
     'STRLIT': prog('STRLIT', "{ note }\n    db 0Fh, 'NOSISZ ZE SOBA:'\nret"),
 }
-out = dosbox.compile_all('7.0', variants, timeout=300)
+out = emu.compile_all('7.0', variants, timeout=300)
 for name in variants:
     if f'{name}.EXE' in out:
         print(f'{name}: OK')

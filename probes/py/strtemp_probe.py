@@ -21,7 +21,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/strtemp_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -55,7 +55,7 @@ if __name__ == "__main__":
     srcs = {n: (HEAD % n) + body + "\nbegin\n  P;\nend.\n"
             for n, body in CASES.items()}
     for version in ("7.0", "7.01"):
-      out = dosbox.compile_all(version, srcs)
+      out = emu.compile_all(version, srcs)
       for name in CASES:
         if name + ".EXE" not in out:
             log = out.get(name + ".LOG", b"").decode("latin1").strip()

@@ -6,7 +6,7 @@ overhead the splitter must reserve.
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 def prog(n):
     lines = ["program IF124;", "var I: Integer;", "begin"]
@@ -23,7 +23,7 @@ if __name__ == "__main__":
     # exponential search for the failing count (one compile per step is
     # slow; bracket first with a coarse grid, then bisect)
     def compiles(n):
-        out = dosbox.compile_all("7.01", {"IF124": prog(n)})
+        out = emu.compile_all("7.01", {"IF124": prog(n)})
         return "IF124.EXE" in out
     grid = [50, 200, 500, 1000, 2000, 4000]
     prev = None

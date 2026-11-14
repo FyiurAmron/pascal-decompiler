@@ -11,7 +11,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/ptrfield_probe.py
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.tpu import parse_tpu
 
@@ -58,7 +58,7 @@ end.
 
 if __name__ == "__main__":
     sources = {"PT1": PT1, "PT2": PT2}
-    out = dosbox.compile_all("7.0", sources)
+    out = emu.compile_all("7.0", sources)
     for name in sources:
         if name + ".TPU" not in out:
             print("FAILED", name, out.get(name + ".LOG", b"").decode("latin1"))

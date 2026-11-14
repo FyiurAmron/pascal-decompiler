@@ -6,7 +6,7 @@ accept the edge, and do the addresses come out (M@50, VB@52, VA@54)?
 import sys, re
 from pathlib import Path
 sys.path.insert(0, ".")
-from tpdecomp.dosbox import compile_make
+from tpdecomp.emu import compile_make
 
 work = Path("/tmp/opencode/bvep")
 work.mkdir(parents=True, exist_ok=True)

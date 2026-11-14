@@ -21,7 +21,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/width_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 W5 = """unit W5;
@@ -37,7 +37,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"W5": W5})
+    out = emu.compile_all("7.01", {"W5": W5})
     if "W5.TPU" not in out:
         print("FAILED", out.get("W5.LOG", b"").decode("latin1"))
     else:

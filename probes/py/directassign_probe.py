@@ -26,7 +26,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/directassign_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp import dosbox
+from tpdecomp import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -72,7 +72,7 @@ EXPECTED_MAXLEN = {"D1": 0x0A, "D2": 0x64, "D3": 0x64,
 if __name__ == "__main__":
     srcs = {name: HDR % (name, stmt)
             for name, stmt in CASES.items()}
-    out = dosbox.compile_all("7.01", srcs, timeout=240)
+    out = emu.compile_all("7.01", srcs, timeout=240)
     good = True
     for name in CASES:
         if name + ".EXE" not in out:

@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import main_segment, parse_mz
 
@@ -160,7 +160,7 @@ def main():
     only = _sys.argv[2] if len(_sys.argv) > 2 else None
     cases = {k: v for k, v in CASES.items()
              if only is None or k == only}
-    out = dosbox.compile_all(ver, cases, timeout=600)
+    out = emu.compile_all(ver, cases, timeout=600)
     for name in cases:
         exe = out.get(name + ".EXE")
         if exe is None:

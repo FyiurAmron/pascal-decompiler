@@ -1,12 +1,12 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import analyse, _verified_code
 from tpdecomp.disasm import disassemble
 srcs = {"E1": "program E1;\nvar B: ShortInt; IB: Integer; W1, W2, W: Word; L: LongInt;\nbegin\n  W := B + ($2DF - W2);\n  W1 := W;\nend.\n"}
-out = dosbox.compile_all("7.0", srcs, timeout=600)
+out = emu.compile_all("7.0", srcs, timeout=600)
 exe = out["E1.EXE"]
 mz = parse_mz(exe)
 art, split, _, _, relocs = analyse(exe)

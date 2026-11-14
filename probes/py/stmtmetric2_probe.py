@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 
 HEAD = "program {key};\n{{$S-}}\nvar G: Word;\n    GL: LongInt;\nprocedure P;\nbegin\n"
 
@@ -46,7 +46,7 @@ SRCS = {
     "B13100": asm_blocks("B13100", 13100),
 }
 
-out = dosbox.compile_all("7.0", SRCS, timeout=1800)
+out = emu.compile_all("7.0", SRCS, timeout=1800)
 for key in SRCS:
     exe = out.get(f"{key}.EXE")
     if exe is None:

@@ -9,7 +9,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/farorder_probe.py
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 
@@ -38,7 +38,7 @@ puf = "\r\n".join([
     "  T9F(G, G); T9D(G, G);",
     "end.",
 ]) + "\r\n"
-out = dosbox.compile_all("7.01", {"FU": fu, "PUF": puf}, timeout=240)
+out = emu.compile_all("7.01", {"FU": fu, "PUF": puf}, timeout=240)
 print("keys:", sorted(out.keys()))
 if "PUF.EXE" not in out:
     print(out.get("PUF.LOG", b"").decode("latin1")[:500])

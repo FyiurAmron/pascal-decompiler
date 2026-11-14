@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import main_segment, parse_mz
 
@@ -80,7 +80,7 @@ def _chains(exe):
 
 
 def _run(version, source, form):
-    out = dosbox.compile_all(version, {"IDXP": source}, timeout=600)
+    out = emu.compile_all(version, {"IDXP": source}, timeout=600)
     exe = out.get("IDXP.EXE")
     if exe is None:
         log = out.get("IDXP.LOG", b"").decode("latin1", "replace")

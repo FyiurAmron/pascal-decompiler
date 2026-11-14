@@ -18,7 +18,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/ifbody_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 IFB = """unit IFB;
@@ -69,7 +69,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"IFB": IFB, "IFG": IFG})
+    out = emu.compile_all("7.01", {"IFB": IFB, "IFG": IFG})
     for name in ("IFB", "IFG"):
         if name + ".TPU" not in out:
             print(name, "FAILED", out.get(name + ".LOG", b"").decode("latin1"))

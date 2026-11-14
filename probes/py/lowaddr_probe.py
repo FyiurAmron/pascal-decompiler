@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from tpdecomp import dosbox
+from tpdecomp import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz
 from tpdecomp.unit_reconstruct import low_data_unit_source
@@ -156,7 +156,7 @@ def arm_text(insns, start, count):
 def main():
     srcs = {"U": U, "R1": R1, "R2": R2, "R3": R3, "V": V,
             "P": P, "N": N, "A": A, "UG": UG, "G": G}
-    out = dosbox.compile_all("7.01", srcs, timeout=600)
+    out = emu.compile_all("7.01", srcs, timeout=600)
     for n in srcs:
         if f"{n}.EXE" not in out and f"{n}.TPU" not in out:
             log = out.get(f"{n}.LOG", b"").decode("latin1", "replace")

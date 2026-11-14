@@ -9,7 +9,7 @@ above-64K constants - one mov-pair shape for all?
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 SRC = ("\r\n".join([
@@ -24,7 +24,7 @@ SRC = ("\r\n".join([
 if __name__ == "__main__":
     import sys as _sys
     ver = _sys.argv[1] if len(_sys.argv) > 1 else "7.01"
-    out = dosbox.compile_all(ver, {"LCONST": SRC}, timeout=240)
+    out = emu.compile_all(ver, {"LCONST": SRC}, timeout=240)
     print("keys:", sorted(out.keys()))
     if "LCONST.EXE" not in out:
         log = out.get("LCONST.LOG", b"").decode("latin1")

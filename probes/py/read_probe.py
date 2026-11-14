@@ -13,7 +13,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/read_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 RD = """unit RD;
@@ -32,7 +32,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"RD": RD})
+    out = emu.compile_all("7.01", {"RD": RD})
     if "RD.TPU" not in out:
         print("FAILED", out.get("RD.LOG", b"").decode("latin1"))
     else:

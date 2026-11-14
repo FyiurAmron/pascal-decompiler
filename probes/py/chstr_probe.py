@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 PROG = """program CHSTR;
 var s: string; c: Char; b: Byte;
 begin
@@ -18,7 +18,7 @@ begin
   b := 66; s := Chr(b);
 end.
 """
-out = dosbox.compile_all("7.01", {"CHSTR": PROG}, timeout=600)
+out = emu.compile_all("7.01", {"CHSTR": PROG}, timeout=600)
 for k in ("CHSTR.EXE",):
     if out.get(k):
         Path(f"build/tmp/{k}").write_bytes(out[k])

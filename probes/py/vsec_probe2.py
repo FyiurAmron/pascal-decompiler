@@ -2,10 +2,10 @@ import sys, re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from _vsec_src import SRC
-out = dosbox.compile_make("7.01", {"VS": SRC}, "VS", timeout=600)
+out = emu.compile_make("7.01", {"VS": SRC}, "VS", timeout=600)
 if "VS.EXE" not in out:
     print("REJECTED", out.get("VS.LOG", b"")[-600:].decode("latin1", "replace"))
     raise SystemExit(1)

@@ -13,7 +13,7 @@ string-compare pairs, and a triple chain.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -48,7 +48,7 @@ SRC = "\r\n".join([
 
 if __name__ == "__main__":
     ver = sys.argv[1] if len(sys.argv) > 1 else "7.01"
-    out = dosbox.compile_all(ver, {"ANDPAIR": SRC}, timeout=240)
+    out = emu.compile_all(ver, {"ANDPAIR": SRC}, timeout=240)
     if "ANDPAIR.EXE" not in out:
         log = out.get("ANDPAIR.LOG", b"").decode("latin1")
         print("COMPILE-FAIL",

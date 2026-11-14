@@ -8,7 +8,7 @@ the body. Pins the exact threading on both toolchains.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -34,7 +34,7 @@ def _body(exe):
 
 if __name__ == "__main__":
     for version in ("7.01", "7.0"):
-        out = dosbox.compile_all(version, {"FARSTR": SRC}, timeout=240)
+        out = emu.compile_all(version, {"FARSTR": SRC}, timeout=240)
         assert "FARSTR.EXE" in out, \
             (version, out.get("FARSTR.LOG", b"")[-300:])
         ins = _body(out["FARSTR.EXE"])

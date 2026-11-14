@@ -1,7 +1,7 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 shapes = {
@@ -17,7 +17,7 @@ decls = {"S1": "var B: ShortInt; W1, W2, W: Word;",
          "S4": "var IB: Integer; W1, W2, W: Word;",
          "S5": "var B: ShortInt; W1, W2: Word; L: LongInt;"}
 srcs = {k: f"program {k};\n{decls[k]}\nbegin\n  {v}\nend.\n" for k, v in shapes.items()}
-out = dosbox.compile_all("7.0", srcs, timeout=300)
+out = emu.compile_all("7.0", srcs, timeout=300)
 for k in srcs:
     exe = out.get(k + ".EXE")
     if exe is None:

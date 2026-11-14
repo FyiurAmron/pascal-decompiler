@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import main_segment, parse_mz
 
@@ -72,7 +72,7 @@ def call_arm(exe):
 
 
 def main():
-    out = dosbox.compile_all("7.01", CANDS, timeout=600)
+    out = emu.compile_all("7.01", CANDS, timeout=600)
     for name in CANDS:
         if name + ".EXE" in out:
             print(name, "ok")

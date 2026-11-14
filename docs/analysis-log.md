@@ -11397,3 +11397,12 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   throughput equals parallel-100 (TPC-CPU-bound), so the
   bypass was reverted; sampling floor is ~100-180/s on
   4 workers. 10x needs the formula.
+- DOSEMU2 backend for the TPC harness (tpdecomp/emu.py):
+  JIT (`$_cpu_vm="jit"`), no KVM needed; self-contained runs
+  (--Flocal_dir + -o inside the temp work dir, exitemu exit).
+  Byte-identical to DOSBox-X on TPU/EXE/MAP/LOG/mixed-case//M/
+  mtime-pinned shapes (only delta: unpinned run-second stamps).
+  Measured slower though: dosbox 64/s vs dosemu 13/s per
+  100-batch, 0.2s vs 1.3s single - so dosbox stays the auto
+  default, dosemu is fallback/override (TPDECOMP_EMU).
+  tests/test_dosemu_parity.py pins the parity (slow).

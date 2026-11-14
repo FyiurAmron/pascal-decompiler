@@ -1,7 +1,7 @@
 """Nested-if vs and-if codegen equivalence probe (fresh, TPC 7.01)."""
 import sys
 sys.path.insert(0, ".")
-from tpdecomp.dosbox import compile_all
+from tpdecomp.emu import compile_all
 
 NESTED = """program Nested;
 var

@@ -1,4 +1,8 @@
-"""Compile PAS sources with a real Turbo Pascal compiler running in headless DOSBox-X."""
+"""Compile PAS sources with a real Turbo Pascal compiler running headless.
+
+Two DOS backends: DOSBox-X preferred (fastest here), DOSEMU2 as fallback
+(JIT, no KVM needed). `TPDECOMP_EMU=dosemu|dosbox` forces one.
+"""
 from __future__ import annotations
 
 import datetime
@@ -7,12 +11,12 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 
 __all__ = ["ROOT", "compile_all", "compile_make", "compiler_dir",
-           "compiler_units_dir", "dosbox_cmd"]
+           "compiler_units_dir", "dosbox_cmd", "dosemu_cmd"]
 
 
 def compiler_dir(version: str) -> Optional[Path]:
@@ -48,6 +52,75 @@ def dosbox_cmd() -> Optional[list]:
     return [exe]
 
 
+def dosemu_cmd() -> Optional[list]:
+    exe = shutil.which("dosemu")
+    return [exe] if exe else None
+
+
+def _emu_flavor() -> str:
+    """Backend to use: env override, else dosbox when present, else dosemu."""
+    force = os.environ.get("TPDECOMP_EMU", "").strip().lower()
+    if force in ("dosemu", "dosbox"):
+        return force
+    if force:
+        raise ValueError("TPDECOMP_EMU must be dosemu or dosbox, got %r" % force)
+    if dosbox_cmd() is not None:
+        return "dosbox"
+    return "dosemu"
+
+
+def _run_dosbox(work: Path, lines: List[str], timeout: int) -> None:
+    conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n" \
+           f"mount c {work}\nc:\n" + "\n".join(lines) + "\nexit\n"
+    (work / "run.conf").write_text(conf)
+    env = dict(os.environ, SDL_VIDEODRIVER="dummy")
+    cmd = dosbox_cmd()
+    assert cmd is not None
+    subprocess.run(cmd + ["-conf", str(work / "run.conf"), "-nogui", "-silent", "-exit"],
+                   env=env, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _run_dosemu(work: Path, lines: List[str], timeout: int) -> None:
+    (work / "local").mkdir(exist_ok=True)
+    (work / "BUILD.BAT").write_bytes(("\r\n".join(lines + ["exitemu"]) + "\r\n").encode("latin1"))
+    env = dict(os.environ, TERM="dumb")
+    cmd = dosemu_cmd()
+    if cmd is None:
+        raise FileNotFoundError("dosemu backend selected but dosemu is not installed")
+    subprocess.run(cmd + ["-o", str(work / "dosemu.log"),
+                          "--Flocal_dir", str(work / "local"),
+                          "-t", "-K", str(work), "-E", "BUILD.BAT",
+                          "-I", '$_cpu_vm="jit"'],
+                   env=env, timeout=timeout, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _run_session(work: Path, lines: List[str], timeout: int) -> None:
+    flavor = _emu_flavor()
+    if flavor == "dosemu":
+        if dosemu_cmd() is None:
+            if os.environ.get("TPDECOMP_EMU", "").strip():
+                raise FileNotFoundError("dosemu backend selected but dosemu is not installed")
+            raise FileNotFoundError("no DOS emulator available (need dosbox-x or dosemu)")
+        _run_dosemu(work, lines, timeout)
+    else:
+        if dosbox_cmd() is None:
+            raise FileNotFoundError("dosbox backend selected but dosbox-x is not installed")
+        _run_dosbox(work, lines, timeout)
+
+
+def _find(work: Path, name: str, ext: str) -> Optional[Path]:
+    # DOSBox-X uppercases outputs on the case-sensitive host
+    # filesystem, DOSEMU2 lowercases them, so a mixed-case source
+    # name never matches its own products without a
+    # case-insensitive scan.
+    want = f"{name}{ext}".upper()
+    for p in work.iterdir():
+        if p.is_file() and p.name.upper() == want:
+            return p
+    return None
+
+
 def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
                 objects: Optional[Dict[str, bytes]] = None,
                 mtimes: Optional[Dict[str, datetime.datetime]] = None,
@@ -69,9 +142,8 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
     Recorded toolchain files that mismatch their SHA pin fail loudly.
     """
     tp = compiler_dir(version)
-    cmd = dosbox_cmd()
-    if tp is None or cmd is None:
-        raise FileNotFoundError("DOSBox-X or the Turbo Pascal compiler is not available")
+    if tp is None:
+        raise FileNotFoundError("the Turbo Pascal compiler is not available")
     from tpdecomp.toolchain import check_recorded
     for required in ("TPC.EXE", "TURBO.TPL"):
         candidate = tp / required
@@ -98,29 +170,17 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
                 os.utime(work / f"{name}.PAS", (stamp, stamp))
             lines.append(f"tpc{' /GD' if objects is not None else ''} "
                          f"{name}.PAS > {name}.LOG")
-        conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n" \
-               f"mount c {work}\nc:\n" + "\n".join(lines) + "\nexit\n"
-        (work / "run.conf").write_text(conf)
-        env = dict(os.environ, SDL_VIDEODRIVER="dummy")
-        subprocess.run(cmd + ["-conf", str(work / "run.conf"), "-nogui", "-silent", "-exit"],
-                       env=env, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _run_session(work, lines, timeout)
         out: Dict[str, bytes] = {}
         for name in sources:
             produced = False
             for ext in (".EXE", ".TPU", ".MAP"):
-                # DOS uppercases outputs on the case-sensitive host
-                # filesystem, so a mixed-case source name never
-                # matches its own products without this fallback.
-                for cand in (f"{name}{ext}", f"{name.upper()}{ext}"):
-                    p = work / cand
-                    if p.exists():
-                        out[f"{name}{ext}"] = p.read_bytes()
-                        produced = True
-                        break
-            log = work / f"{name}.LOG"
-            if not log.exists():
-                log = work / f"{name.upper()}.LOG"
-            if not produced and log.exists():
+                p = _find(work, name, ext)
+                if p is not None:
+                    out[f"{name}{ext}"] = p.read_bytes()
+                    produced = True
+            log = _find(work, name, ".LOG")
+            if not produced and log is not None:
                 out[f"{name}.LOG"] = log.read_bytes()
         return out
 
@@ -141,9 +201,8 @@ def compile_make(version: str, sources: Dict[str, str], main: str,
     intermediate TPUs carry stamps; the linked EXE has none).
     """
     tp = compiler_dir(version)
-    cmd = dosbox_cmd()
-    if tp is None or cmd is None:
-        raise FileNotFoundError("DOSBox-X or the Turbo Pascal compiler is not available")
+    if tp is None:
+        raise FileNotFoundError("the Turbo Pascal compiler is not available")
     from tpdecomp.toolchain import check_recorded
     for required in ("TPC.EXE", "TURBO.TPL"):
         candidate = tp / required
@@ -166,26 +225,16 @@ def compile_make(version: str, sources: Dict[str, str], main: str,
                 stamp = mtimes[name].timestamp()
                 os.utime(work / f"{name}.PAS", (stamp, stamp))
         flag = " /GD" if objects is not None else ""
-        conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n" \
-               f"mount c {work}\nc:\ntpc /M{flag} {main}.PAS > {main}.LOG\nexit\n"
-        (work / "run.conf").write_text(conf)
-        env = dict(os.environ, SDL_VIDEODRIVER="dummy")
-        subprocess.run(cmd + ["-conf", str(work / "run.conf"), "-nogui", "-silent", "-exit"],
-                       env=env, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _run_session(work, [f"tpc /M{flag} {main}.PAS > {main}.LOG"], timeout)
         out: Dict[str, bytes] = {}
         for name in sources:
-            for ext in (".TPU",):
-                for cand in (f"{name}{ext}", f"{name.upper()}{ext}"):
-                    p = work / cand
-                    if p.exists():
-                        out[f"{name}{ext}"] = p.read_bytes()
-                        break
+            p = _find(work, name, ".TPU")
+            if p is not None:
+                out[f"{name}.TPU"] = p.read_bytes()
         for ext in (".EXE", ".MAP"):
-            for cand in (f"{main}{ext}", f"{main.upper()}{ext}"):
-                p = work / cand
-                if p.exists():
-                    out[f"{main}{ext}"] = p.read_bytes()
-                    break
+            p = _find(work, main, ext)
+            if p is not None:
+                out[f"{main}{ext}"] = p.read_bytes()
         if not any(name.endswith(".EXE") for name in out):
             for p in work.iterdir():
                 if p.suffix.upper() == ".LOG":

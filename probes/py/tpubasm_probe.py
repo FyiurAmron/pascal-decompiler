@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 SRC = """unit BAUNIT;
@@ -42,7 +42,7 @@ end.
 """
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, {"BAUNIT": SRC}, timeout=600)
+    out = emu.compile_all(version, {"BAUNIT": SRC}, timeout=600)
     assert "BAUNIT.TPU" in out, (version,
                                  out.get("BAUNIT.LOG", b"")[-500:])
     t = parse_tpu(out["BAUNIT.TPU"])

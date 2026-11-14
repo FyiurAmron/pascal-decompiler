@@ -13,7 +13,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/wlcost_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 
 def prog_assign(n):
@@ -35,7 +35,7 @@ def prog_wl(n, width, distinct):
 
 
 def compiles(src):
-    out = dosbox.compile_all("7.01", {"WLCOST": src}, timeout=900)
+    out = emu.compile_all("7.01", {"WLCOST": src}, timeout=900)
     return "WLCOST.EXE" in out
 
 

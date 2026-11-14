@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import main_segment, parse_mz
 
@@ -235,7 +235,7 @@ def show_exe(tag, exe):
 
 
 def _run_cases(cases, tag, depths_want=None):
-    out = dosbox.compile_all("7.01", cases, timeout=600)
+    out = emu.compile_all("7.01", cases, timeout=600)
     rc = 0
     for name in sorted(cases):
         if name + ".EXE" not in out:
@@ -268,7 +268,7 @@ def main():
         return _run_cases(CASES, "7.01", {"V1": [(74, 146)]})
     if "--only-g" in sys.argv:
         for ver in ("7.01", "7.0"):
-            gout = dosbox.compile_all(ver, GCASES, timeout=600)
+            gout = emu.compile_all(ver, GCASES, timeout=600)
             for name in ("G1U", "G1P"):
                 ext = ".TPU" if name == "G1U" else ".EXE"
                 if name + ext not in gout:
@@ -287,7 +287,7 @@ def main():
     if "--only-p2" in sys.argv:
         p2cases = dict(P2)
         p2cases["V1"] = V1
-        p2out = dosbox.compile_all("7.01", p2cases, timeout=600)
+        p2out = emu.compile_all("7.01", p2cases, timeout=600)
         for name in sorted(p2cases):
             if name + ".EXE" not in p2out:
                 print(name, "COMPILE-FAILED")
@@ -299,7 +299,7 @@ def main():
             if name == "V1" and depths != [(74, 146)]:
                 print("V1-7.01 DEPTH-MISMATCH, want [(74, 146)]")
                 rc = 1
-        v70 = dosbox.compile_all("7.0", {"V1": V1}, timeout=600)
+        v70 = emu.compile_all("7.0", {"V1": V1}, timeout=600)
         if "V1.EXE" not in v70:
             print("V1-7.0 COMPILE-FAILED")
             rc = 1
@@ -312,7 +312,7 @@ def main():
     if "--only-m" not in sys.argv:
         rc |= _run_cases(CASES, "7.01", {"V1": [(74, 146)]})
         for ver in ("7.01", "7.0"):
-            gout = dosbox.compile_all(ver, GCASES, timeout=600)
+            gout = emu.compile_all(ver, GCASES, timeout=600)
             for name in ("G1U", "G1P"):
                 ext = ".TPU" if name == "G1U" else ".EXE"
                 if name + ext not in gout:
@@ -329,7 +329,7 @@ def main():
                         rc = 1
     p2cases = dict(P2)
     p2cases["V1"] = V1
-    p2out = dosbox.compile_all("7.01", p2cases, timeout=600)
+    p2out = emu.compile_all("7.01", p2cases, timeout=600)
     for name in sorted(p2cases):
         if name + ".EXE" not in p2out:
             print(name, "COMPILE-FAILED")
@@ -344,7 +344,7 @@ def main():
                 rc = 1
             else:
                 print("V1-7.01 depths pin (74, 146)")
-    v70 = dosbox.compile_all("7.0", {"V1": V1}, timeout=600)
+    v70 = emu.compile_all("7.0", {"V1": V1}, timeout=600)
     if "V1.EXE" not in v70:
         print("V1-7.0 COMPILE-FAILED")
         print(v70.get("V1.LOG", b"").decode("latin1", "replace"))
@@ -357,7 +357,7 @@ def main():
         else:
             print("V1-7.0 depths pin (74, 146)")
     for ver in ("7.01", "7.0"):
-        mout = dosbox.compile_all(ver, MCASES, timeout=600)
+        mout = emu.compile_all(ver, MCASES, timeout=600)
         for name in sorted(MCASES):
             if name + ".EXE" not in mout:
                 log = mout.get(name + ".LOG", b"").decode("latin1",

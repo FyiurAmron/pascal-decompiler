@@ -8,7 +8,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/label_bisect_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 TMPL = """unit %s;
@@ -61,7 +61,7 @@ Tgt:
 if __name__ == "__main__":
     srcs = {"V1": TMPL % ("V1", V1), "V2": TMPL % ("V2", V2),
             "V3": TMPL % ("V3", V3)}
-    out = dosbox.compile_all("7.01", srcs)
+    out = emu.compile_all("7.01", srcs)
     for name in ("V1", "V2", "V3"):
         if name + ".TPU" not in out:
             log = out.get(name + ".LOG", b"").decode("latin1")

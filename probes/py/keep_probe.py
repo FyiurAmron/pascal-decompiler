@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import analyse
 from tpdecomp.disasm import disassemble
@@ -41,7 +41,7 @@ begin
 end.
 """
 
-out = dosbox.compile_all("7.0", {"KEEP": K, "CALLL": L}, timeout=600)
+out = emu.compile_all("7.0", {"KEEP": K, "CALLL": L}, timeout=600)
 for name in ("KEEP", "CALLL"):
     exe = out.get(f"{name}.EXE")
     if exe is None:

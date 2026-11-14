@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.omf import make_binary_object
 from tpdecomp.tpu import _hash_objects, parse_tpu
 
@@ -84,7 +84,7 @@ EXT_OBJ = make_binary_object(b"\x90" * 32, "P",
                              extra_publics={"F": 16})
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, CASES, timeout=600,
+    out = emu.compile_all(version, CASES, timeout=600,
                              objects={"E.OBJ": EXT_OBJ})
     for uname, want in (("PPLAIN", "P"), ("PPBODY", "P"), ("PPASM", "P"),
                         ("PFARPL", "P"), ("PFARAB", "P"), ("PFARAS", "P"),

@@ -36,7 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz, main_segment
 
@@ -288,7 +288,7 @@ def decode_fill(body, pos):
 
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, CASES, timeout=600)
+    out = emu.compile_all(version, CASES, timeout=600)
     img = bytes(parse_mz(out["M1.EXE"]).image)
     for skel, rx in SKELS.items():
         hits = [m.start() for m in rx.finditer(img)]

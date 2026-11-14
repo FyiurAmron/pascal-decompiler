@@ -118,4 +118,4 @@ library they stand for (`[PAS+OBJ == Crt equiv]`).
 * `tools/extract_bpo70.sh`, `tools/extract_bpo701.sh` (from the vendored
   `tools/bpo70.all`, `tools/bpo701.all` floppy archives) and `tools/fetch_tp55.sh`
   install the compilers; `tools/make_fixtures.py`
-  regenerates fixtures. Env: `TP70_DIR`, `TP701_DIR`, `TP55_DIR`. Needs `dosbox-x` (+ `xvfb-run` headless).
+  regenerates fixtures. Env: `TP70_DIR`, `TP701_DIR`, `TP55_DIR`. Needs `dosbox-x` (+ `xvfb-run` headless), or `dosemu` as fallback (JIT, no KVM); `TPDECOMP_EMU=dosemu|dosbox` forces one.

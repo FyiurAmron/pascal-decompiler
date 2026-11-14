@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.reconstruct import analyse, _procedure_spans
 from tpdecomp.disasm import disassemble
 
@@ -80,7 +80,7 @@ def dump(name, exe):
                   f"{' [reloc]' if x.reloc else ''}")
 
 
-out = dosbox.compile_all("7.0", {"ASG1": SRC, "ASG2": SRC_MAIN,
+out = emu.compile_all("7.0", {"ASG1": SRC, "ASG2": SRC_MAIN,
                                  "ASG3": SRC_ARG}, timeout=600)
 for name in ("ASG1", "ASG2", "ASG3"):
     exe = out.get(f"{name}.EXE")

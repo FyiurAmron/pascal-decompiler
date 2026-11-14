@@ -18,7 +18,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/strrepeat_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -61,7 +61,7 @@ end.
 
 if __name__ == "__main__":
     srcs = {n: TEMPLATE % (n, body) for n, body in CASES.items()}
-    out = dosbox.compile_all("7.01", srcs)
+    out = emu.compile_all("7.01", srcs)
     for name in CASES:
         if name + ".EXE" not in out:
             log = out.get(name + ".LOG", b"").decode("latin1").strip()
@@ -76,7 +76,7 @@ if __name__ == "__main__":
         for i in disassemble(seg[frame:end], frame, set()):
             print("    %04X %-18s %s" % (i.addr, i.raw.hex(" "), i.text))
     for version in ("7.01", "7.0"):
-        out = dosbox.compile_all(version, {"SRPFAR": FAR_SRC}, timeout=240)
+        out = emu.compile_all(version, {"SRPFAR": FAR_SRC}, timeout=240)
         assert "SRPFAR.EXE" in out, \
             (version, out.get("SRPFAR.LOG", b"")[-300:])
         mz = parse_mz(out["SRPFAR.EXE"])

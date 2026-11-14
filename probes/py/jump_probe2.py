@@ -8,7 +8,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/jump_probe2.py
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp.dosbox import compile_all
+from tpdecomp.emu import compile_all
 
 PAD22 = "\n".join(f"  W := W + {200 + i};" for i in range(22))
 PAD24 = "\n".join(f"  W := W + {300 + i};" for i in range(24))

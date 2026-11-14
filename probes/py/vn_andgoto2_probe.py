@@ -11,7 +11,7 @@ ANDGOTO record.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 PADS = ["  H := H + 1;" for _ in range(70)]
@@ -39,7 +39,7 @@ CASES = {
          "L1:", "  H := H + 3;", "end."]),
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CASES, timeout=300)
+    out = emu.compile_all("7.01", CASES, timeout=300)
     for name in sorted(CASES):
         exe = out.get(name + ".EXE")
         if exe is None:

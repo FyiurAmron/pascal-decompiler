@@ -12,7 +12,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/label_xblock_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 LP2 = """unit LP2;
@@ -55,7 +55,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"LP2": LP2})
+    out = emu.compile_all("7.01", {"LP2": LP2})
     if "LP2.TPU" not in out:
         print("FAILED", out.get("LP2.LOG", b"").decode("latin1"))
     else:

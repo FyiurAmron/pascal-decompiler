@@ -13,7 +13,7 @@ probes/py/condorder_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 
 TEMPLATE = """program %s;
@@ -50,7 +50,7 @@ def masked(exe):
 
 def main():
     srcs = {n: TEMPLATE % (n, body) for n, body in CASES.items()}
-    out = dosbox.compile_all("7.01", srcs, timeout=240)
+    out = emu.compile_all("7.01", srcs, timeout=240)
     imgs = {}
     for name in CASES:
         exe = out.get(name + ".EXE")

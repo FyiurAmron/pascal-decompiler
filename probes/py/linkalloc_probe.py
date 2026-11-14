@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 
 UBASE = """unit UORD;
 interface
@@ -158,7 +158,7 @@ end.
 
 
 def build(version, unit_src, prog_src, tag):
-    out = dosbox.compile_all(version, {"UORD": unit_src, "PORD": prog_src})
+    out = emu.compile_all(version, {"UORD": unit_src, "PORD": prog_src})
     assert "PORD.EXE" in out, (version, tag,
                                out.get("PORD.LOG", b"")[:300])
     return out["PORD.EXE"]

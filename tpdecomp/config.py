@@ -33,7 +33,7 @@ from .reconstruct import (set_comments, set_conservative_bytes,
                           set_scalar_bytes, set_solve_checksums)
 
 #: Repository root (`de.py`'s directory); the default config sits
-#: beside the package, mirroring how dosbox.py finds `tools/`.
+#: beside the package, mirroring how emu.py finds `tools/`.
 ROOT = Path(__file__).resolve().parent.parent
 
 #: Default configuration file. A checkout without it runs on the
@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = ROOT / "tpdecomp.ini"
 
 #: Toolchains `[compiler] toolchains` may name (see
-#: `dosbox.compiler_dir` for where their compilers are found).
+#: `emu.compiler_dir` for where their compilers are found).
 KNOWN_TOOLCHAINS = ("7.01", "7.0", "5.5")
 
 #: Sections and `[output]` keys the file may carry; anything else

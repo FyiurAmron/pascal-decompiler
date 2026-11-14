@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from tpdecomp.dosbox import compile_make
+from tpdecomp.emu import compile_make
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz
 from tpdecomp.unit_reconstruct import low_data_unit_source

@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.tpu import _hash_objects, parse_tpu
 
 
@@ -99,7 +99,7 @@ ck = {}
 tags = sorted(CASES)
 for bi in range(0, len(tags), 100):
     chunk = {t: CASES[t] for t in tags[bi:bi + 100]}
-    out = dosbox.compile_all("7.0", chunk, timeout=600)
+    out = emu.compile_all("7.0", chunk, timeout=600)
     for t in chunk:
         blob = out.get("%s.TPU" % t)
         ck[t] = cksum(blob) if blob else None

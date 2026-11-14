@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.tpu import _hash_objects, parse_tpu
 
 
@@ -141,7 +141,7 @@ CASES["C_AA"] = procs("procedure P(AA: Byte)", "procedure Q(B: Byte)")
 CASES["C_ZZ"] = procs("procedure P(ZZ: Byte)", "procedure Q(B: Byte)")
 CASES["C_MN"] = procs("procedure P(MN: Byte)", "procedure Q(B: Byte)")
 
-out = dosbox.compile_all("7.0", CASES, timeout=600)
+out = emu.compile_all("7.0", CASES, timeout=600)
 ck = {}
 for t in CASES:
     blob = out.get("%s.TPU" % t)

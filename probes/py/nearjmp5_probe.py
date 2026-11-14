@@ -8,7 +8,7 @@ python3 probes/py/nearjmp5_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 CASES = {
     "NJR": "label L1; var W: Word; begin asm jmp near L1 end; W := 1; L1: W := 2; end.",
@@ -17,7 +17,7 @@ CASES = {
 }
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {name: "program %s; %s" % (name, src)
+    out = emu.compile_all("7.01", {name: "program %s; %s" % (name, src)
                                       for name, src in CASES.items()})
     for name in CASES:
         ok = name + ".EXE" in out

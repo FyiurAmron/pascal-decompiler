@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -62,7 +62,7 @@ sources["R6DEMORGAN"] = (HEAD % "R6DEMORGAN") + FORMS["R6DEMORGAN"] % (BODY, JOI
 head7 = "program R7BOOLVAR;\nvar S: string; A, B: Word; T: Boolean;\nbegin\n  S := 'x';\n"
 sources["R7BOOLVAR"] = head7 + FORMS["R7BOOLVAR"] % (BODY, JOIN) + TAIL
 
-out = dosbox.compile_all("7.01", sources, timeout=900)
+out = emu.compile_all("7.01", sources, timeout=900)
 for name in sources:
     exe = out.get(name + ".EXE")
     if exe is None:

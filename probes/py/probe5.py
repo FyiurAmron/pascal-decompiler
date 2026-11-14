@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox  # noqa: E402
+import emu  # noqa: E402
 
 FORMS = [
     ("t01", "  @T equ 0B189h\n", "je @T"),
@@ -26,7 +26,7 @@ def main():
             f"program {name.upper()};\nbegin\n  asm\n{decl}"
             f"    nop\n    {insn}\n    nop\n  end;\nend.\n"
         )
-    out = dosbox.compile_all("7.0", srcs, timeout=300)
+    out = emu.compile_all("7.0", srcs, timeout=300)
     for name, decl, insn in FORMS:
         key = name.upper()
         if f"{key}.EXE" in out:

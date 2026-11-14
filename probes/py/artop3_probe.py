@@ -12,7 +12,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/artop3_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -43,7 +43,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"ARTOP3": ARTOP3})
+    out = emu.compile_all("7.01", {"ARTOP3": ARTOP3})
     if "ARTOP3.EXE" not in out:
         print("FAILED", out.get("ARTOP3.LOG", b"").decode("latin1"))
         raise SystemExit(1)

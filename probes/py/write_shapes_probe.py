@@ -15,7 +15,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/write_shapes_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 W678 = """unit W678;
@@ -33,7 +33,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"W678": W678})
+    out = emu.compile_all("7.01", {"W678": W678})
     if "W678.TPU" not in out:
         print("FAILED", out.get("W678.LOG", b"").decode("latin1"))
     else:

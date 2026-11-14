@@ -1,12 +1,12 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 from probes import HIBYTE_SRC
 for ver in ("7.0", "7.01"):
-    out = dosbox.compile_all(ver, {"HIBYTE": HIBYTE_SRC}, timeout=600)
+    out = emu.compile_all(ver, {"HIBYTE": HIBYTE_SRC}, timeout=600)
     exe = out.get("HIBYTE.EXE")
     mz = parse_mz(exe)
     print(f"== {ver}:")

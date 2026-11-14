@@ -13,7 +13,7 @@ callee and frame-local Byte addresses (`lea` plus
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -23,7 +23,7 @@ CANDS = {
     "V4": "program V4;\nprocedure F(S: string; var B1, B2: Byte); far;\nbegin\n  B1 := 1;\n  B2 := 2;\nend;\nprocedure G; far;\nvar S: string; B1, B2: Byte;\nbegin\n  S := 'x';\n  F(S, B1, B2);\nend;\nbegin\n  G;\nend.\n",
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

@@ -12,7 +12,7 @@ shape row EQB consumes in 17C6:1AD0.
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -25,7 +25,7 @@ CANDS = {
     "EQB": "program EQB;\ntype R = record A, B, C: Word; S: string[8]; end;\nvar T: array[1..210] of R;\nvar I: Word;\nprocedure F; far;\nbegin\n  if T[I].S = 'le345;' then T[I].S := 'ld345;';\nend;\nbegin\n  I := 3;\n  F;\nend.\n",
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

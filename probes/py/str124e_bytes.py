@@ -1,7 +1,7 @@
 """Dump Str-core helper bytes (head 16 + retf) for fingerprinting."""
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 from tpdecomp.reconstruct import analyse
@@ -11,7 +11,7 @@ CANDS = {
           "begin\n  L := 12345;\n  F;\nend.\n",
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     print("keys:", sorted(out))
     if "S1.EXE" not in out:
         print("LOG:", out.get("S1.LOG", b"")[:500])

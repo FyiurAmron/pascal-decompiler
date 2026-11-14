@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 from tpdecomp.mz import parse_mz
-from tests.dosbox import compile_all
+from tests.emu import compile_all
 
 PROBES = {
     # two short constants, both used

@@ -3,14 +3,14 @@ import sys, re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 
 from _shortstr_src import SRC
 
 open("build/tmp/ss_src_check.pas", "w").write(SRC)
-out = dosbox.compile_make("7.01", {"SS": SRC}, "SS", timeout=600)
+out = emu.compile_make("7.01", {"SS": SRC}, "SS", timeout=600)
 if "SS.EXE" not in out:
     print("REJECTED", out.get("SS.LOG", b"")[-400:].decode("latin1", "replace"))
     raise SystemExit(1)

@@ -10,7 +10,7 @@ exact helper shape and direction bits, byte-exact?
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 SRC = ("\r\n".join([
@@ -26,7 +26,7 @@ SRC = ("\r\n".join([
     "end.",
 ]) + "\r\n")
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"MONSTR": SRC}, timeout=240)
+    out = emu.compile_all("7.01", {"MONSTR": SRC}, timeout=240)
     print("keys:", sorted(out.keys()))
     if "MONSTR.EXE" not in out:
         log = out.get("MONSTR.LOG", b"").decode("latin1")

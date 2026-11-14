@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-import dosbox
+import emu
 import pytest
 
 from tpdecomp.disasm import disassemble
@@ -46,7 +46,7 @@ def test_otchlan_bundle_links_split_units():
     bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
-    rebuilt = dosbox.compile_make("7.01", sources, "OTCHLAN",
+    rebuilt = emu.compile_make("7.01", sources, "OTCHLAN",
                                   objects=workdir_files(bundle, "7.01"))
     assert "OTCHLAN.EXE" in rebuilt, rebuilt.get("OTCHLAN.LOG", b"").decode("latin1")
     assert "TPD0D57.TPU" in rebuilt
@@ -301,7 +301,7 @@ def test_linked_crt_carries_the_patched_code():
     work = workdir_files(bundle, "7.01")
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
-    rebuilt = dosbox.compile_make("7.01", sources, "OTCHLAN", objects=work)
+    rebuilt = emu.compile_make("7.01", sources, "OTCHLAN", objects=work)
     assert "OTCHLAN.EXE" in rebuilt, rebuilt.get("OTCHLAN.LOG", b"").decode("latin1")
     baked = _tpu.parse_tpu(bundle["Crt.TPU"])
     baked_block = baked.blocks[2]
@@ -373,7 +373,7 @@ def test_otchlan_minted_tpu_links_standalone():
     bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
-    ref = dosbox.compile_make("7.01", sources, "OTCHLAN",
+    ref = emu.compile_make("7.01", sources, "OTCHLAN",
                               objects=workdir_files(bundle, "7.01"))
     assert "OTCHLAN.EXE" in ref, ref.get("OTCHLAN.LOG", b"").decode("latin1")
     assert "Crt.TPU" in ref
@@ -384,7 +384,7 @@ def test_otchlan_minted_tpu_links_standalone():
     obj2 = {fn: blob for fn, blob in workdir_files(bundle, "7.01").items()
             if fn != "Crt.OBJ"}
     obj2["Crt.TPU"] = tpu
-    again = dosbox.compile_make("7.01", src2, "OTCHLAN", objects=obj2)
+    again = emu.compile_make("7.01", src2, "OTCHLAN", objects=obj2)
     assert "OTCHLAN.EXE" in again, again.get("OTCHLAN.LOG", b"").decode("latin1")
     assert again["OTCHLAN.EXE"] == ref["OTCHLAN.EXE"]
 
@@ -427,11 +427,11 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     assert row.orig_size == 1568 and row.linked_size == 1568
     sources = {fn[:-4]: c for fn, c in bundle.items()
                if fn.endswith(".PAS")}
-    ref = dosbox.compile_make("7.01", sources, "OTCHLAN",
+    ref = emu.compile_make("7.01", sources, "OTCHLAN",
                               objects=workdir_files(bundle, "7.01"))
     from tpdecomp.ledger import _link_sources
     sources2 = _link_sources(files)
     assert "Crt1" not in sources2 and "_Crt1" not in sources2
-    again = dosbox.compile_make("7.01", sources2, "OTCHLAN",
+    again = emu.compile_make("7.01", sources2, "OTCHLAN",
                                 objects=workdir_files(files, "7.01"))
     assert again["OTCHLAN.EXE"] == ref["OTCHLAN.EXE"]

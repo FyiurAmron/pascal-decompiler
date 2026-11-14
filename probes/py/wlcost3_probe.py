@@ -11,7 +11,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/wlcost3_probe.py
 import sys
 sys.path.insert(0, "tests")
 sys.path.insert(0, ".")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -43,7 +43,7 @@ def prog(name, n):
 
 
 def compiles(name, n):
-    out = dosbox.compile_all("7.01", {"WLCOST": prog(name, n)},
+    out = emu.compile_all("7.01", {"WLCOST": prog(name, n)},
                              timeout=900)
     return "WLCOST.EXE" in out
 
@@ -65,7 +65,7 @@ def max_count(name, lo=1, hi=2000):
 
 def shape_of(name):
     """Full instruction stream of the first statement."""
-    out = dosbox.compile_all("7.01", {"WLCOST": prog(name, 1)},
+    out = emu.compile_all("7.01", {"WLCOST": prog(name, 1)},
                              timeout=900)
     exe = out.get("WLCOST.EXE")
     if exe is None:
@@ -97,7 +97,7 @@ def shape_of(name):
 def compiles_assign(n):
     src = ("program WLCOST;\nvar\n  I: Integer;\nbegin\n"
            + "".join("  I := 1;\n" for _ in range(n)) + "end.\n")
-    out = dosbox.compile_all("7.01", {"WLCOST": src}, timeout=900)
+    out = emu.compile_all("7.01", {"WLCOST": src}, timeout=900)
     return "WLCOST.EXE" in out
 
 

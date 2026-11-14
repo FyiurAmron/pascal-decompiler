@@ -19,7 +19,7 @@ probes/py/poolplace_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 
 TEMPLATE = """program %s;
@@ -77,7 +77,7 @@ def main():
             "PP2": TEMPLATE % ("PP2", filler(120)),
             "PP3": TEMPLATE3 % "PP3",
             "PP4": TEMPLATE4 % "PP4"}
-    out = dosbox.compile_all("7.01", srcs, timeout=240)
+    out = emu.compile_all("7.01", srcs, timeout=240)
     for name in ("PP1", "PP2", "PP3", "PP4"):
         exe = out.get(name + ".EXE")
         if exe is None:

@@ -3,7 +3,7 @@ import sys, re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 
 CASES = {
@@ -60,7 +60,7 @@ end.
 """,
 }
 for name, src in CASES.items():
-    out = dosbox.compile_make("7.01", {"T": src}, "T", timeout=600)
+    out = emu.compile_make("7.01", {"T": src}, "T", timeout=600)
     if "T.EXE" not in out:
         print(name, "REJECTED",
               out.get("T.LOG", b"")[-200:].decode("latin1", "replace"))

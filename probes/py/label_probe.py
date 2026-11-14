@@ -9,7 +9,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/label_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 LP = """unit LPU;
@@ -31,7 +31,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"LPU": LP})
+    out = emu.compile_all("7.01", {"LPU": LP})
     if "LPU.TPU" not in out:
         print("FAILED", out.get("LPU.LOG", b"").decode("latin1"))
     else:

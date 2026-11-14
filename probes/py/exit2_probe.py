@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 
@@ -85,7 +85,7 @@ end.
 
 
 def show(ver, name, text, upto=0x200):
-    out = dosbox.compile_make(ver, {name: text}, name, timeout=600)
+    out = emu.compile_make(ver, {name: text}, name, timeout=600)
     if name + ".EXE" not in out:
         print(ver, name, "REJECTED",
               out.get(name + ".LOG", b"")[-300:].decode("latin1", "replace"))

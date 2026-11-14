@@ -1,12 +1,12 @@
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 variants = {
  "JN1": "program JN1;\nprocedure P; assembler;\nasm\n  jmp near @L01\n  nop\n@L01:\n  ret\nend;\nbegin\nP;\nend.\n",
  "JN2": "program JN2;\nprocedure P; assembler;\nasm\n  je near @L01\n  nop\n@L01:\n  ret\nend;\nbegin\nP;\nend.\n",
  "JN3": "program JN3;\nprocedure P; assembler;\nasm\n  jmp short @L01\n  nop\n@L01:\n  ret\nend;\nbegin\nP;\nend.\n",
 }
-out = dosbox.compile_all("7.0", variants, timeout=300)
+out = emu.compile_all("7.0", variants, timeout=300)
 for name in variants:
     if f"{name}.EXE" in out:
         exe = out[f"{name}.EXE"]

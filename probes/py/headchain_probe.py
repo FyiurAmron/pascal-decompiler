@@ -10,7 +10,7 @@ buffer past the first operand.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -60,6 +60,6 @@ def show(name, out):
         if n == 3 and insn.mnemonic == "retf" and insn.addr > 4:
             break
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.0", CANDS)
+    out = emu.compile_all("7.0", CANDS)
     for name in CANDS:
         show(name, out)

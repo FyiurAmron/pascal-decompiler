@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -32,7 +32,7 @@ TPL = "program %s;\nvar S: string; B: Byte;\nbegin\n  %s\nend.\n"
 
 for version in ("7.01", "7.0"):
     src = {n: TPL % (n, body) for n, body in CASES.items()}
-    out = dosbox.compile_all(version, src, timeout=300)
+    out = emu.compile_all(version, src, timeout=300)
     for name in CASES:
         exe = out.get(name + ".EXE")
         assert exe is not None, (version, name,

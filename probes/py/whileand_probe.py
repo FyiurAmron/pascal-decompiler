@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.tpu import parse_tpu
 
@@ -275,7 +275,7 @@ def check_case(name, blob):
 
 
 def _run_batch(cases, tag, version="7.01", dump=False):
-    out = dosbox.compile_all(version, cases, timeout=600)
+    out = emu.compile_all(version, cases, timeout=600)
     rc = 0
     for name in sorted(cases):
         key = name + ".TPU"

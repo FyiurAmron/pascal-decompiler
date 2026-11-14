@@ -11,7 +11,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/linelen_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 PROCS = []
@@ -30,7 +30,7 @@ end.
        "\n".join(PROCS))
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"LL": LL})
+    out = emu.compile_all("7.01", {"LL": LL})
     if "LL.TPU" not in out:
         log = out.get("LL.LOG", b"").decode("latin1")
         err = [l for l in log.splitlines() if "Error" in l]

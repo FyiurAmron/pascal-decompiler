@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.omf import make_binary_object
 
@@ -116,7 +116,7 @@ for version in ("7.01", "7.0"):
         "O1W.OBJ": make_binary_object(O1, "PO1W",
                                       segment_acbp=0x48),
     }
-    out = dosbox.compile_all(version, sources, timeout=600,
+    out = emu.compile_all(version, sources, timeout=600,
                              objects=objects)
     unit_order = {}
     for name in CASES:

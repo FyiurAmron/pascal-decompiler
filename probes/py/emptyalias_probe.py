@@ -15,7 +15,7 @@ import re
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.omf import make_binary_object
 
 SHIM = """unit SHIM;
@@ -90,7 +90,7 @@ def _check_ea1(exe, map_text):
 
 if __name__ == "__main__":
     for version in ("7.01", "7.0"):
-        out = dosbox.compile_all(
+        out = emu.compile_all(
             version, {"SHIM": SHIM, "USER": USER, "MAIN": MAIN,
                       "USER2": USER2, "MAIN2": MAIN2},
             objects={"EMPTY.OBJ": make_binary_object(b"", "PSHIM")},

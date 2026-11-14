@@ -25,7 +25,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/parrel_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.tpu import parse_tpu
 
@@ -127,7 +127,7 @@ def check_pargoto(blob):
     print("PARGOTO holds: je-over plus EB-near and E9-far")
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".TPU" not in out:

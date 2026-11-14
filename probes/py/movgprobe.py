@@ -1,7 +1,7 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 src = {"MOVG": ("program MOVG;\n"
@@ -10,7 +10,7 @@ src = {"MOVG": ("program MOVG;\n"
                 "  W := B + ($2DF - W2);\n"
                 "  W1 := W;\n"
                 "end.\n")}
-out = dosbox.compile_all("7.0", src, timeout=300)
+out = emu.compile_all("7.0", src, timeout=300)
 exe = out.get("MOVG.EXE")
 if exe is None:
     print("FAILED:", out.get("MOVG.LOG", b"")[:400]); sys.exit()

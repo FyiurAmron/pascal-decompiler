@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
 from tpdecomp.mz import parse_mz  # noqa: E402
 from tpdecomp.disasm import disassemble  # noqa: E402
-from tests.dosbox import compile_all  # noqa: E402
+from tests.emu import compile_all  # noqa: E402
 
 PROBES = {
     "P1": (  # string constants, used

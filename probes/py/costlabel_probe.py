@@ -9,7 +9,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/costlabel_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 
 def prog(n, labeled):
@@ -24,7 +24,7 @@ def prog(n, labeled):
 
 def maxn(labeled, name):
     def compiles(n):
-        out = dosbox.compile_all("7.01", {name: prog(n, labeled)}, timeout=600)
+        out = emu.compile_all("7.01", {name: prog(n, labeled)}, timeout=600)
         return name + ".EXE" in out
     grid = [1000, 4000, 12000, 30000]
     lo, hi = 1, None

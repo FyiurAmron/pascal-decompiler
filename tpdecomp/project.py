@@ -275,7 +275,7 @@ def workdir_files(files: Dict[str, Union[str, bytes]],
     inside the toolchain's TURBO.TPL copy. A unit the library does
     not hold (a game's own unit) needs no splice.
     """
-    from .dosbox import compiler_dir
+    from .emu import compiler_dir
     from .stockunits import splice_unit_tpu
     from .tpu import parse_tpu
     out = link_objects(files)

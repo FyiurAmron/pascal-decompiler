@@ -11,7 +11,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/fold_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 FLD = """unit FLD;
@@ -33,7 +33,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"FLD": FLD})
+    out = emu.compile_all("7.01", {"FLD": FLD})
     if "FLD.TPU" not in out:
         print("FAILED", out.get("FLD.LOG", b"").decode("latin1"))
     else:

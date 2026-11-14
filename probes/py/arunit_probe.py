@@ -7,7 +7,7 @@ game unit sites.
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 
@@ -58,7 +58,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"ARUNIT": ARUNIT})
+    out = emu.compile_all("7.01", {"ARUNIT": ARUNIT})
     if "ARUNIT.TPU" not in out:
         print("FAILED", out.get("ARUNIT.LOG", b"").decode("latin1"))
         raise SystemExit(1)

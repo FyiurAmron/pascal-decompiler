@@ -3,10 +3,10 @@ sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 import os
 os.environ["TP70_DIR"] = "tools/tp70"
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import analyse, _verified_code
-print("compiler:", dosbox.compiler_dir("7.0"))
+print("compiler:", emu.compiler_dir("7.0"))
 srcs = {
  "QCMP": ("program QCMP;\nvar G0564: string;\nprocedure P;\nconst C0 = 'ZABIJ OWCZAREK';\n"
           "begin\n  if G0564 = C0 then G0564 := '';\nend;\nbegin\n  P;\nend.\n"),
@@ -15,7 +15,7 @@ srcs = {
  "QWRT2": ("program QWRT2;\nvar G07A2: Text; GW: Word; GB: ShortInt;\nprocedure P;\nconst C1 = 'GDY NAGLE MESSAGE HERE';\n"
            "begin\n  writeln(G07A2, C1, $2DF - GW + GB, 'tail');\nend;\nbegin\n  P;\nend.\n"),
 }
-out = dosbox.compile_all("7.0", srcs, timeout=600)
+out = emu.compile_all("7.0", srcs, timeout=600)
 for k in srcs:
     exe = out.get(k + ".EXE")
     if exe is None:

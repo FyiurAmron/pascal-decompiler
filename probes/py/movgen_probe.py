@@ -14,7 +14,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/movgen_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 
 MGI = """program MGI;
@@ -45,7 +45,7 @@ end.
 
 if __name__ == "__main__":
     for version in ("7.0", "7.01"):
-        out = dosbox.compile_all(version, {"MGI": MGI, "MGB": MGB})
+        out = emu.compile_all(version, {"MGI": MGI, "MGB": MGB})
         for name in ("MGI.EXE", "MGB.EXE"):
             if name not in out:
                 print(version, name, "FAILED",

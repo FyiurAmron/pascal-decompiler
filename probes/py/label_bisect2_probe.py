@@ -1,7 +1,7 @@
 """Bisect LP2 further: two forward refs to one label (W1) vs one (W2)."""
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 TMPL = """unit %s;
@@ -44,7 +44,7 @@ Far:
 
 if __name__ == "__main__":
     srcs = {"W1": TMPL % ("W1", W1), "W2": TMPL % ("W2", W2)}
-    out = dosbox.compile_all("7.01", srcs)
+    out = emu.compile_all("7.01", srcs)
     for name in ("W1", "W2"):
         if name + ".TPU" not in out:
             log = out.get(name + ".LOG", b"").decode("latin1")

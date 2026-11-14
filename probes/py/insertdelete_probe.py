@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.mz import main_segment, parse_mz
@@ -126,7 +126,7 @@ def dump_proc(exe):
 
 
 def main():
-    out = dosbox.compile_all("7.01", {"IN1": SOURCE, "IN2": SOURCE2},
+    out = emu.compile_all("7.01", {"IN1": SOURCE, "IN2": SOURCE2},
                              timeout=600)
     if "IN1.EXE" not in out:
         print(out.get("IN1.LOG", b"").decode("latin1", "replace"))

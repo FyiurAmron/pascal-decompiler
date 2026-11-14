@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -56,7 +56,7 @@ for name, template in FORMS.items():
     else:
         sources[name] = (HEAD % name) + template % args + TAIL
 
-out = dosbox.compile_all("7.01", sources, timeout=900)
+out = emu.compile_all("7.01", sources, timeout=900)
 for name in FORMS:
     exe = out.get(name + ".EXE")
     if exe is None:

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import main_segment, parse_mz
 
@@ -49,7 +49,7 @@ CORE = bytes.fromhex("558becc47e0a268a0d32ed47e3092680")
 
 def main() -> int:
     for version in ("7.0", "7.01"):
-        out = dosbox.compile_all(version, {"VP": SRC})
+        out = emu.compile_all(version, {"VP": SRC})
         exe = out.get("VP.EXE")
         if exe is None:
             print("FAILED", version,

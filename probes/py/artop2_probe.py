@@ -1,7 +1,7 @@
 """Probe 7.01 edge spellings: +/-2, long-plus-integer (cwd vs xor)."""
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -19,7 +19,7 @@ begin
 end.
 """
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"ARTOP2": ARTOP2})
+    out = emu.compile_all("7.01", {"ARTOP2": ARTOP2})
     if "ARTOP2.EXE" not in out:
         print("FAILED", out.get("ARTOP2.LOG", b"").decode("latin1"))
         raise SystemExit(1)

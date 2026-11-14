@@ -2,7 +2,7 @@ import sys, re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 SRC = """program HA;
 var
@@ -19,7 +19,7 @@ begin
   P;
 end.
 """
-out = dosbox.compile_make("7.01", {"HA": SRC}, "HA", timeout=600)
+out = emu.compile_make("7.01", {"HA": SRC}, "HA", timeout=600)
 if "HA.EXE" not in out:
     print("REJECTED", out.get("HA.LOG", b"")[-400:].decode("latin1", "replace"))
     raise SystemExit(1)

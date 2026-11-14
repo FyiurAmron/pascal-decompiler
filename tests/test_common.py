@@ -843,10 +843,10 @@ def test_cli_project_dir_is_shorthand_for_tpu(tmp_path, capsys):
 
 def _require_tpu_verify():
     """Skip unless a TP 7.x rebuild can run under DOSBox-X."""
-    from tpdecomp import dosbox
-    if dosbox.dosbox_cmd() is None or \
-            (dosbox.compiler_dir("7.0") is None
-             and dosbox.compiler_dir("7.01") is None):
+    from tpdecomp import emu
+    if emu.dosbox_cmd() is None or \
+            (emu.compiler_dir("7.0") is None
+             and emu.compiler_dir("7.01") is None):
         pytest.skip("DOSBox-X and/or a TP 7.x compiler not available")
 
 
@@ -885,9 +885,9 @@ def test_cli_tpu_stays_silent_unless_exact(tmp_path, capsys):
 def test_cli_tpu_skips_verify_without_toolchain(tmp_path, capsys,
                                                 monkeypatch):
     """Without DOSBox the TPU path still decompiles, noting the skip."""
-    import tpdecomp.dosbox as dosbox
+    import tpdecomp.emu as emu
     from tpdecomp.cli import main
-    monkeypatch.setattr(dosbox, "dosbox_cmd", lambda: None)
+    monkeypatch.setattr(emu, "dosbox_cmd", lambda: None)
     t = tmp_path / "u.tpu"
     t.write_bytes(fx("tp70", "UNIT1.TPU"))
     assert main([str(t), "-p", str(tmp_path / "proj")]) == 0
@@ -1418,7 +1418,7 @@ def test_code_ratio_counts_blocks():
     anywhere: comment-only lines inside and outside `asm` blocks
     are ignored, and trailing comments change nothing. Comment
     stripping is string-aware, so `'{'` stays code. The example is
-    a complete unit TPC 7.01 accepts (verified via dosbox
+    a complete unit TPC 7.01 accepts (verified via emu
     compile in this session); everything else with content counts
     as decompiled.
     """
@@ -1563,9 +1563,9 @@ def test_toolchain_live_pins():
 
 
 def test_toolchain_mismatch_fails_compile(tmp_path, monkeypatch):
-    import dosbox
+    import emu
     import tpdecomp.toolchain as toolchain
-    if dosbox.dosbox_cmd() is None:
+    if emu.dosbox_cmd() is None:
         pytest.skip("DOSBox-X unavailable")
     fake = tmp_path / "tp70x"
     fake.mkdir()
@@ -1574,7 +1574,7 @@ def test_toolchain_mismatch_fails_compile(tmp_path, monkeypatch):
     monkeypatch.setattr(toolchain, "expected_hashes",
                         lambda: {str(fake / "TPC.EXE"): "0" * 64})
     with pytest.raises(ValueError, match="recorded SHA"):
-        dosbox.compile_all("7.0", {"X": "program X;\nbegin\nend.\n"})
+        emu.compile_all("7.0", {"X": "program X;\nbegin\nend.\n"})
 
 
 def test_chunk_bounds_align_on_ret_bytes():
@@ -11007,13 +11007,13 @@ def test_partition_leaves_arg_only_byte_uncarved():
 
 def _ledger_version(monkeypatch, exe_name, toolchains=None):
     """link_ledger_with_image's picked version (link mocked)."""
-    import tpdecomp.dosbox as dosbox
+    import tpdecomp.emu as emu
     from tpdecomp.ledger import link_ledger_with_image
     installed = {"7.0", "7.01"}
-    monkeypatch.setattr(dosbox, "compiler_dir",
+    monkeypatch.setattr(emu, "compiler_dir",
                         lambda v: Path("/fake") if v in installed else None)
-    monkeypatch.setattr(dosbox, "dosbox_cmd", lambda: "/fake/dosbox")
-    monkeypatch.setattr(dosbox, "compile_make", lambda *a, **k: {})
+    monkeypatch.setattr(emu, "dosbox_cmd", lambda: "/fake/dosbox")
+    monkeypatch.setattr(emu, "compile_make", lambda *a, **k: {})
     if toolchains is not None:
         monkeypatch.setattr("tpdecomp.ledger._TOOLCHAINS", toolchains)
     data = game_data(exe_name)

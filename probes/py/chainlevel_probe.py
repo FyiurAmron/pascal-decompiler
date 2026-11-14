@@ -9,7 +9,7 @@ chain-level rule banks `S + c` at two and lone `c` at one.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -62,6 +62,6 @@ def show(name, out):
             print("  FRAME:", ins[n-2].text, "/", insn.text)
             break
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.0", CANDS)
+    out = emu.compile_all("7.0", CANDS)
     for name in CANDS:
         show(name, out)

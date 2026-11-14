@@ -6,7 +6,7 @@ the shortening rule and it stays db.
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp.dosbox import compile_all
+from tpdecomp.emu import compile_all
 
 PAD = "\n".join(f"  W := W + {400 + i};" for i in range(12))
 # 12 assigns x 9B = 108B; plus label line: tune per case below.

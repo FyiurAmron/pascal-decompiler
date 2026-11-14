@@ -7,7 +7,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/nearjmp4_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -36,7 +36,7 @@ end.
 
 
 def build(k1: str, k2: str):
-    out = dosbox.compile_all("7.01", {"NJF": SRC.format(K1=k1, K2=k2)})
+    out = emu.compile_all("7.01", {"NJF": SRC.format(K1=k1, K2=k2)})
     if "NJF.EXE" not in out:
         print("FAILED", out.get("NJF.LOG", b"").decode("latin1"))
         raise SystemExit(1)

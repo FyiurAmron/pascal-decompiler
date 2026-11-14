@@ -25,7 +25,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/dsfixup_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.omf import make_binary_object
 from tpdecomp.mz import parse_mz
 
@@ -127,28 +127,28 @@ if __name__ == "__main__":
     for label, name, fix in (("PROG", "W", True), ("PLAIN", None, False)):
         obj = make_binary_object(CODE, "Ld", segment_relocations=(
             {1: name} if fix else None))
-        out = dosbox.compile_make("7.01", {"DSP": PROG}, "DSP",
+        out = emu.compile_make("7.01", {"DSP": PROG}, "DSP",
                                   objects={"LD.OBJ": obj})
         report(label, out, "DSP")
     obj = make_binary_object(CODE, "Ld", segment_relocations={1: "W"})
-    out = dosbox.compile_make(
+    out = emu.compile_make(
         "7.01", {"DSA": UNIT_A, "DSB": UNIT_B, "DSU": UNIT_MAIN}, "DSU",
         objects={"LD.OBJ": obj})
     report("UNIT", out, "DSU")
-    out = dosbox.compile_make(
+    out = emu.compile_make(
         "7.01", {"DSA": UNIT_A, "DSB": UNIT_B2, "DSN": UNIT_MAIN2}, "DSN",
         objects={"LD.OBJ": obj})
     report("NOUSES", out, "DSN")
     ucst = UNIT_A.replace("var W: Word;", "const W: Word = 5;").replace(
         "begin\n  W := 0;\nend.", "end.")
     main_c = UNIT_MAIN.replace("  W := 1;\n", "")
-    out = dosbox.compile_make(
+    out = emu.compile_make(
         "7.01", {"DSA": ucst, "DSB": UNIT_B, "DSU": main_c}, "DSU",
         objects={"LD.OBJ": obj})
     report("CONST", out, "DSU")
     obj_in = make_binary_object(CODE, "Ld",
                                 segment_relocations={1: "Input"})
-    out = dosbox.compile_make(
+    out = emu.compile_make(
         "7.01", {"DSB": UNIT_B2, "DSI": UNIT_MAIN3}, "DSI",
         objects={"LD.OBJ": obj_in})
     report("INPUT", out, "DSI")

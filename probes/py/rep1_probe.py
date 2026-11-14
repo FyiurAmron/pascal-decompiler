@@ -17,7 +17,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/rep1_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble, repeat_bool_end
 
@@ -55,7 +55,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"REP1": REP1, "REP2": REP2})
+    out = emu.compile_all("7.01", {"REP1": REP1, "REP2": REP2})
     if "REP1.EXE" not in out:
         print("FAILED", out.get("REP1.LOG", b"").decode("latin1"))
         raise SystemExit(1)

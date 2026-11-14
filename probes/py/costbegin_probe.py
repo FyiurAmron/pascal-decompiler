@@ -8,7 +8,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/costbegin_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 
 def prog(n):
@@ -24,7 +24,7 @@ results = {}
 def compiles(n):
     if n in results:
         return results[n][0]
-    out = dosbox.compile_all("7.01", {"CBEG": prog(n)}, timeout=600)
+    out = emu.compile_all("7.01", {"CBEG": prog(n)}, timeout=600)
     ok = "CBEG.EXE" in out
     err = ""
     if not ok:
@@ -38,7 +38,7 @@ def compiles(n):
         # A missing EXE with no log is a harness flake, not a result.
         pass
     if not ok:
-        out2 = dosbox.compile_all("7.01", {"CBEG": prog(n)}, timeout=600)
+        out2 = emu.compile_all("7.01", {"CBEG": prog(n)}, timeout=600)
         ok2 = "CBEG.EXE" in out2
         print(f"  n={n}: FAIL {err} retry={'OK' if ok2 else 'FAIL'}", flush=True)
         ok = ok2

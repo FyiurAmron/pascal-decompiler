@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.mz import parse_mz
@@ -109,7 +109,7 @@ def show(tag, code):
 
 
 def main():
-    out = dosbox.compile_all("7.01", {"T1": T1, "T2": T2, "T3": T3,
+    out = emu.compile_all("7.01", {"T1": T1, "T2": T2, "T3": T3,
                                       "H1": H1}, timeout=600)
     rc = 0
     for name in ("T1", "T2", "T3"):

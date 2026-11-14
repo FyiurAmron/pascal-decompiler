@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tests'))
-import dosbox
+import emu
 six = ["{ Pascal short string at 0000h }",
  "    db 0Fh, 'NOSISZ ZE SOBA:'",
  "{ code-referenced Pascal short string at 0010h }",
@@ -12,7 +12,7 @@ variants = {
  # with instructions, labels too
  "ONEEND2": "program ONEEND2;\n{$S-}\nprocedure TPD_CODE_PREFIX_00;\nassembler;\nasm\n  @L0001:\n    db 9Ah, 01h\n    pop bp\nend;\nbegin\n  TPD_CODE_PREFIX_00;\nend.\n",
 }
-out = dosbox.compile_all('7.0', variants, timeout=300)
+out = emu.compile_all('7.0', variants, timeout=300)
 for name in variants:
     print(name, 'OK' if f'{name}.EXE' in out else 'FAIL')
     if f'{name}.EXE' not in out:

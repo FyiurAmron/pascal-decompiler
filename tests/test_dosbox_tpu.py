@@ -14,7 +14,7 @@ OVERLAY pins it too (procedural type, named consts, two
 OBJs, entry 8 lifted).
 """
 
-import dosbox
+import emu
 import pytest
 
 from tpdecomp.tpu import parse_tpu, reconstruct_unit, unit_objects
@@ -24,7 +24,7 @@ pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
 
 
 def _require_70():
-    if dosbox.compiler_dir("7.0") is None or dosbox.dosbox_cmd() is None:
+    if emu.compiler_dir("7.0") is None or emu.dosbox_cmd() is None:
         pytest.skip("DOSBox-X and/or Turbo Pascal 7.0 compiler not available")
 
 
@@ -32,7 +32,7 @@ def _rebuild(name, data, param_names=None):
     text = reconstruct_unit(data, name + ".TPU", param_names=param_names)
     objs = unit_objects(data)
     t = parse_tpu(data)
-    out = dosbox.compile_all(
+    out = emu.compile_all(
         "7.0", {name: text}, objects=objs or None,
         mtimes={name: t.build_time} if t.build_time is not None else None,
         timeout=600)
@@ -102,7 +102,7 @@ def test_solved_reconstruct_is_byte_perfect():
         R.set_solve_checksums(False)
     objs = unit_objects(data)
     t = parse_tpu(data)
-    out = dosbox.compile_all(
+    out = emu.compile_all(
         "7.0", {"Overlay": text}, objects=objs or None,
         mtimes={"Overlay": t.build_time}
         if t.build_time is not None else None, timeout=600)

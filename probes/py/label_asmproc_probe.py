@@ -9,7 +9,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/label_asmproc_probe.p
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 ASM = """unit ASM;
@@ -31,7 +31,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"ASM": ASM})
+    out = emu.compile_all("7.01", {"ASM": ASM})
     if "ASM.TPU" not in out:
         log = out.get("ASM.LOG", b"").decode("latin1")
         err = [l for l in log.splitlines() if "Error" in l]

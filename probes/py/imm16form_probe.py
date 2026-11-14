@@ -15,7 +15,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/imm16form_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -39,7 +39,7 @@ CASES = {
 
 if __name__ == "__main__":
     srcs = {n: TEMPLATE % (n, t) for n, t in CASES.items()}
-    out = dosbox.compile_all("7.01", srcs)
+    out = emu.compile_all("7.01", srcs)
     for name, text in CASES.items():
         if name + ".EXE" not in out:
             print(name, "FAILED:", out.get(name + ".LOG", b"").decode("latin1").strip().splitlines()[-3:])

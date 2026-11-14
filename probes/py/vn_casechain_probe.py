@@ -8,7 +8,7 @@ and what `exit` lowers to.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -47,7 +47,7 @@ CASES = {
 if __name__ == "__main__":
     versions = sys.argv[1:] or ["7.01", "7.0"]
     for ver in versions:
-        out = dosbox.compile_all(ver, CASES, timeout=300)
+        out = emu.compile_all(ver, CASES, timeout=300)
         for name in sorted(CASES):
             exe = out.get(name + ".EXE")
             if exe is None:

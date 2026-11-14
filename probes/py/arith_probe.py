@@ -15,7 +15,7 @@ add-compare skip (game portal site 2)?
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -38,7 +38,7 @@ def _body(exe):
 
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:
@@ -53,7 +53,7 @@ if __name__ == "__main__":
                 print("  %04X %-14s %s" % (c.addr, c.raw.hex(" "), c.text))
             print("---")
     for version in ("7.01", "7.0"):
-        both = dosbox.compile_all(version, {k: CANDS[k] for k in ("ADDAND", "ADDSKIP")})
+        both = emu.compile_all(version, {k: CANDS[k] for k in ("ADDAND", "ADDSKIP")})
         andins = _body(both["ADDAND.EXE"])
         k = next(n for n, i in enumerate(andins)
                  if i.mnemonic == "cmp" and i.raw[:1] == b"\x3b"

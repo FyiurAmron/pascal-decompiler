@@ -6,7 +6,7 @@ add di,9` as an assign destination (Insert-shaped, maxlen
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -15,7 +15,7 @@ CANDS = {
     "N3": "program N3;\ntype Rec = record\n  X: Byte;\n  S: string[28];\nend;\ntype PR = ^Rec;\nvar T: array[0..3] of PR;\nvar I: Byte;\nprocedure F; far;\nbegin\n  T[I]^.S := 'lit';\nend;\nbegin\n  I := 1;\n  F;\nend.\n",
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

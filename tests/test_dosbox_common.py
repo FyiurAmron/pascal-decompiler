@@ -5,7 +5,7 @@ Runs once per compiler (7.0, 5.5); a compiler that is not installed is skipped."
 import re
 from pathlib import Path
 
-import dosbox
+import emu
 import pytest
 
 from samples import (PROGRAMS, ROUNDTRIPPABLE, ROUNDTRIP_UNITS, UNITS)
@@ -56,7 +56,7 @@ def _run_exe(exe: bytes, name: str, stdin_text: bytes, timeout: int = 90):
     import subprocess
     import tempfile
     from pathlib import Path as _Path
-    from dosbox import dosbox_cmd as _dosbox_cmd
+    from emu import dosbox_cmd as _dosbox_cmd
     cmd = _dosbox_cmd()
     assert cmd is not None, "DOSBox-X is not available"
     import os as _os
@@ -183,7 +183,7 @@ def test_pascal_shortstring_data_literal_compiles(tp):
         block = "\n".join(render_data_inline(raw, "  "))
     source = "program StringDb;\nbegin\n" + block + "\nend.\n"
     assert max(map(len, source.splitlines())) <= 120
-    output = dosbox.compile_all(tp[0], {"STRINGDB": source})
+    output = emu.compile_all(tp[0], {"STRINGDB": source})
     assert "STRINGDB.EXE" in output, output.get("STRINGDB.LOG", b"").decode("latin1")
     assert raw in parse_mz(output["STRINGDB.EXE"]).image
 
@@ -197,7 +197,7 @@ def test_pascal_writeln_literal_character_codes_compile(tp):
     """
     source = ("program LITESC;\nvar T: Text;\nbegin\n"
               "  WriteLn(T, 'A'#1'B'#128#255);\nend.\n")
-    output = dosbox.compile_all(tp[0], {"LITESC": source})
+    output = emu.compile_all(tp[0], {"LITESC": source})
     assert "LITESC.EXE" in output, output.get("LITESC.LOG", b"").decode("latin1")
     # TPC hoists one length-prefixed code-segment record, preserving all
     # control and high bytes used by the source literal.
@@ -208,7 +208,7 @@ def test_pascal_writeln_literal_character_codes_compile(tp):
 @pytest.mark.parametrize("version", ["7.0", "7.01"])
 def test_common_unreferenced_gap_scalar_types_compile(version):
     """The conventional scalar spellings selected for size-only gaps are TP-valid."""
-    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+    if emu.compiler_dir(version) is None or emu.dosbox_cmd() is None:
         pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
     from tpdecomp.reconstruct import _emit_var_section
     from tpdecomp.unit_reconstruct import _global_record
@@ -223,7 +223,7 @@ def test_common_unreferenced_gap_scalar_types_compile(version):
     unit = ("unit GapTypes;\ninterface\n"
             "type TGap = packed record\n" + "\n".join(fields)
             + "\nend;\nvar G: TGap;\nimplementation\nend.\n")
-    output = dosbox.compile_all(version, {"GAPVARS": program,
+    output = emu.compile_all(version, {"GAPVARS": program,
                                           "GAPTYPES": unit})
     assert "GAPVARS.EXE" in output, output.get("GAPVARS.LOG", b"").decode("latin1")
     assert "GAPTYPES.TPU" in output, output.get("GAPTYPES.LOG", b"").decode("latin1")
@@ -242,7 +242,7 @@ def test_dropped_alignment_filler_is_byte_neutral(version):
     EXEs must match byte for byte, which is the safety gate for
     `[output] drop_padding` in fully-Pascal output.
     """
-    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+    if emu.compiler_dir(version) is None or emu.dosbox_cmd() is None:
         pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
     sources = {
         "U1": ("unit U1;\ninterface\nvar\n  B: Byte;\n  F: ShortInt;\n"
@@ -263,7 +263,7 @@ def test_dropped_alignment_filler_is_byte_neutral(version):
         "PADU0": ("program PADU0;\nuses U0;\nbegin\n  B := 1;\n"
                   "  S := 'abc';\nend.\n"),
     }
-    output = dosbox.compile_all(version, sources)
+    output = emu.compile_all(version, sources)
     for name in sources:
         suffix = ".TPU" if name.startswith("U") else ".EXE"
         assert name + suffix in output, (
@@ -283,17 +283,17 @@ def test_alignment_filler_drop_end_to_end(version):
     original EXE. `drop_padding = no` keeps the annotated field and
     compiles to the same bytes.
     """
-    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+    if emu.compiler_dir(version) is None or emu.dosbox_cmd() is None:
         pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
     source = ("program PADW1;\nvar\n  B: Byte;\n  F: ShortInt;\n"
               "  W: Word;\nbegin\n  B := 1;\n  W := 2;\nend.\n")
-    original = dosbox.compile_all(version, {"PADW1": source})
+    original = emu.compile_all(version, {"PADW1": source})
     assert "PADW1.EXE" in original, (
         original.get("PADW1.LOG", b"").decode("latin1"))
     text = reconstruct(original["PADW1.EXE"], "PADW1.EXE")
     assert "F0051" not in text
     assert code_ratio(text)[1] == 0
-    rebuilt = dosbox.compile_all(version, {"PADW1": text})
+    rebuilt = emu.compile_all(version, {"PADW1": text})
     assert rebuilt["PADW1.EXE"] == original["PADW1.EXE"]
     try:
         set_drop_padding(False)
@@ -302,14 +302,14 @@ def test_alignment_filler_drop_end_to_end(version):
         set_drop_padding(True)
     assert ("  F0051: ShortInt; { unreferenced gap at ds:0051h;"
             " possibly padding }") in kept
-    rebuilt = dosbox.compile_all(version, {"PADW1": kept})
+    rebuilt = emu.compile_all(version, {"PADW1": kept})
     assert rebuilt["PADW1.EXE"] == original["PADW1.EXE"]
 
 
 @pytest.mark.parametrize("version", ["7.0", "7.01"])
 def test_far_assembler_routines_append_plain_far_return(version):
     """TPC appends RETF even when BASM code already ends with RETF N."""
-    if dosbox.compiler_dir(version) is None or dosbox.dosbox_cmd() is None:
+    if emu.compiler_dir(version) is None or emu.dosbox_cmd() is None:
         pytest.skip(f"DOSBox-X and/or Turbo Pascal {version} compiler not available")
     source = """unit RETTEST;
 interface
@@ -327,7 +327,7 @@ asm
 end;
 end.
 """
-    output = dosbox.compile_all(version, {"RETTEST": source})
+    output = emu.compile_all(version, {"RETTEST": source})
     assert "RETTEST.TPU" in output, output.get("RETTEST.LOG", b"").decode("latin1")
     unit = parse_tpu(output["RETTEST.TPU"])
     assert [block.code for block in unit.blocks] == [
@@ -387,7 +387,7 @@ def test_interface_vs_implementation_symbols(tp):
 def test_reconstruction_is_stable_across_recompiles(tp):
     """Compiling the same source twice gives the same reconstruction."""
     version, out = tp
-    again = dosbox.compile_all(version, {k: d[version] for k, d in {**PROGRAMS, **UNITS}.items()})
+    again = emu.compile_all(version, {k: d[version] for k, d in {**PROGRAMS, **UNITS}.items()})
     for f, data in out.items():
         assert stable_text(reconstruct(data, f)) == stable_text(reconstruct(again[f], f))
 
@@ -396,7 +396,7 @@ def test_programs_round_trip(tp):
     """EXE -> reconstructed PAS -> EXE': identical main-block bytes; PAS is a fixed point."""
     version, out = tp
     recon = {f"R{n}": reconstruct(out[f"{n}.EXE"], f"{n}.EXE") for n in ROUNDTRIPPABLE}
-    again = dosbox.compile_all(version, recon)
+    again = emu.compile_all(version, recon)
     for n in ROUNDTRIPPABLE:
         key = f"R{n}.EXE"
         assert key in again, f"reconstructed {n} does not compile:\n{recon['R' + n]}\n{again.get('R' + n + '.LOG')}"
@@ -412,7 +412,7 @@ def test_units_round_trip(tp):
         text = reconstruct(out[f"{n}.TPU"], f"{n}.TPU")
         recon[n] = text.replace(f"unit {parse_tpu(out[f'{n}.TPU']).name};", f"unit {n};", 1) \
             if False else text
-    again = dosbox.compile_all(version, recon)
+    again = emu.compile_all(version, recon)
     for n in ROUNDTRIP_UNITS:
         key = f"{n}.TPU"
         assert key in again, f"reconstructed {n} does not compile:\n{recon[n]}\n{again.get(n + '.LOG')}"
@@ -431,7 +431,7 @@ def test_dos_unit_bundle_annotates_code_match():
     which the rebuild links with the block byte-identical.
     """
     _require_toolchain("7.01")
-    output = dosbox.compile_all("7.01", {"DU": (
+    output = emu.compile_all("7.01", {"DU": (
         "program DU;\nuses Dos;\nvar H, M, S, C: Word;\n"
         "begin\n  GetTime(H, M, S, C);\nend.\n")})
     assert "DU.EXE" in output, output.get("DU.LOG", b"").decode("latin1")
@@ -456,7 +456,7 @@ def test_dos_unit_bundle_annotates_code_match():
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
     objects = link_objects(bundle)
-    rebuilt = dosbox.compile_all("7.01", sources, objects=objects)
+    rebuilt = emu.compile_all("7.01", sources, objects=objects)
     assert "DU.EXE" in rebuilt, rebuilt.get("DU.LOG", b"").decode("latin1")
     original = parse_mz(original_data)
     new = parse_mz(rebuilt["DU.EXE"])
@@ -492,13 +492,13 @@ def test_cyclic_pair_roundtrip():
         "MAINP": ("program MainP;\nuses UA, UB;\nbegin\n"
                   "  PA(3);\nend.\n"),
     }
-    built = dosbox.compile_make("7.01", sources, "MAINP")
+    built = emu.compile_make("7.01", sources, "MAINP")
     assert "MAINP.EXE" in built, built.get("MAINP.LOG", b"").decode("latin1")
     original = built["MAINP.EXE"]
     bundle = reconstruct_bundle(original, "MAINP.EXE")
     names = sorted(bundle)
     assert "TPD0002.PAS" in names and "TPD0004.PAS" in names
-    relinked = dosbox.compile_make(
+    relinked = emu.compile_make(
         "7.01", {fn[:-4]: c for fn, c in bundle.items()
                  if fn.endswith(".PAS")},
         "MAINP", objects=link_objects(bundle))
@@ -524,7 +524,7 @@ def test_implicit_file_io_runs_clean():
     error 103/105, stdin flows through, stdout matches exactly.
     """
     _require_toolchain("7.01")
-    output = dosbox.compile_all("7.01", {"IOTEST": (
+    output = emu.compile_all("7.01", {"IOTEST": (
         "program IOTEST;\nvar S: string;\nbegin\n"
         "  WriteLn('hello-title');\n"
         "  WriteLn('num=', 42);\n"
@@ -544,7 +544,7 @@ def test_implicit_integer_read_runs_clean():
     end alongside the byte gate: stdin parses as a number.
     """
     _require_toolchain("7.01")
-    output = dosbox.compile_all("7.01", {"INTTEST": (
+    output = emu.compile_all("7.01", {"INTTEST": (
         "program INTTEST;\nvar I: Integer;\nbegin\n"
         "  ReadLn(I);\n"
         "  WriteLn(I + 1);\nend.\n")})
@@ -563,7 +563,7 @@ def test_arithmetic_statements_run_clean():
     inc/dec spellings of `+/-1` and `+/-2`.
     """
     _require_toolchain("7.01")
-    output = dosbox.compile_all("7.01", {"ARTRUN": (
+    output = emu.compile_all("7.01", {"ARTRUN": (
         "program ARTRUN;\nvar W, A, B: Word;\nvar L: LongInt;\nbegin\n"
         "  W := 0;\n"
         "  A := 20;\n"
@@ -611,7 +611,7 @@ def test_numeric_ifs_run_clean():
     for k in range(40):
         big.append("    W := 61;")
     big.append("  end;")
-    output = dosbox.compile_all("7.01", {"CONDRUN": (
+    output = emu.compile_all("7.01", {"CONDRUN": (
         "program CONDRUN;\nvar W: Word;\nvar I: Integer;\nbegin\n"
         "  W := 14;\n"
         "  if W = 14 then WriteLn('eq');\n"
@@ -648,7 +648,7 @@ def test_repeat_loops_run_clean():
     for k in range(29):
         big.append("    W := W + 1;")
     big.append("  until W = 40;")
-    output = dosbox.compile_all("7.01", {"REPRUN": (
+    output = emu.compile_all("7.01", {"REPRUN": (
         "program REPRUN;\nvar W: Word;\nvar I: Integer;\nbegin\n"
         "  W := 0;\n"
         "  repeat\n"
@@ -686,7 +686,7 @@ def test_string_ifs_run_clean():
     for k in range(40):
         big.append("    W := W + 1;")
     big.append("  end;")
-    output = dosbox.compile_all("7.01", {"STRIF": (
+    output = emu.compile_all("7.01", {"STRIF": (
         "program STRIF;\nvar S: string;\nvar W: Word;\nbegin\n"
         "  S := 'akwa';\n"
         "  if S = 'akwa' then WriteLn('eq');\n"
@@ -706,7 +706,7 @@ def test_bundled_toolchain_helper_fingerprint_70():
     """Behavioral fingerprint of the default (7.0) toolchain."""
     from probes import DECDD_SRC, HIBYTE_SRC, RNGCHK_SRC, SHLMAT_SRC
     _require_toolchain("7.0")
-    out = dosbox.compile_all("7.0", {"SHLMAT": SHLMAT_SRC,
+    out = emu.compile_all("7.0", {"SHLMAT": SHLMAT_SRC,
                                       "RNGCHK": RNGCHK_SRC,
                                       "HIBYTE": HIBYTE_SRC,
                                       "DECDD": DECDD_SRC})
@@ -720,7 +720,7 @@ def test_bundled_toolchain_helper_fingerprint_701():
     """Same fingerprint against the 7.01 toolchain."""
     from probes import ASNSHF_SRC, DECDD_SRC, HIBYTE_SRC, RNGCHK_SRC, SHLMAT_SRC
     _require_toolchain("7.01")
-    out = dosbox.compile_all("7.01", {"SHLMAT": SHLMAT_SRC,
+    out = emu.compile_all("7.01", {"SHLMAT": SHLMAT_SRC,
                                        "RNGCHK": RNGCHK_SRC,
                                        "ASNSHF": ASNSHF_SRC,
                                        "HIBYTE": HIBYTE_SRC,
@@ -747,7 +747,7 @@ def test_shift_form_identifies_genuine_70():
            "procedure P(a: Integer);\nvar X, Y: Integer;\n"
            "begin\n  X := a + 1;\n  Y := X * 2;\n  if Y > 100 then X := Y;\nend;\n"
            "begin\n  L := $12345678;\n  R := L shl 17;\n  R := L shr 17;\n  P(5);\nend.\n")
-    out = dosbox.compile_all("7.0", {"SHF70": src})
+    out = emu.compile_all("7.0", {"SHF70": src})
     exe = out.get("SHF70.EXE")
     assert exe is not None, "SHF70 did not compile"
     assert detect_build(exe) == "7.0"
@@ -759,7 +759,7 @@ def test_frame_recovery_matches_declared_signatures():
     from tpdecomp.disasm import disassemble
     from tpdecomp.reconstruct import _procedure_spans, frame_of
     _require_toolchain("7.0")
-    out = dosbox.compile_all("7.0", {"FRAME": FRAME_SRC})
+    out = emu.compile_all("7.0", {"FRAME": FRAME_SRC})
     exe = out.get("FRAME.EXE")
     assert exe is not None, "FRAME did not compile"
     art, split, _, _, relocs = analyse(exe)
@@ -801,7 +801,7 @@ def test_param_corpus_pins_prologue_epilogue_call_bytes():
     from probes import PARAM_SRC
     from tpdecomp.disasm import disassemble
     from tpdecomp.mz import parse_mz
-    out = dosbox.compile_make("7.01", {"PARAM": PARAM_SRC}, "PARAM",
+    out = emu.compile_make("7.01", {"PARAM": PARAM_SRC}, "PARAM",
                               timeout=600)
     exe = out.get("PARAM.EXE")
     assert exe is not None, "PARAM did not compile"
@@ -937,7 +937,7 @@ def test_param_recovery_matches_declared_signatures():
     from tpdecomp.mz import parse_mz
     from tpdecomp.reconstruct import analyse, recover_params
     from tpdecomp.helpers import shape_offsets
-    out = dosbox.compile_make("7.01", {"PARAM": PARAM_SRC}, "PARAM",
+    out = emu.compile_make("7.01", {"PARAM": PARAM_SRC}, "PARAM",
                               timeout=600)
     exe = out.get("PARAM.EXE")
     assert exe is not None, "PARAM did not compile"

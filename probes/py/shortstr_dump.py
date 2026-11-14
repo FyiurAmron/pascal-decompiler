@@ -3,12 +3,12 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 
 from _shortstr_src import SRC
-out = dosbox.compile_make("7.01", {"SS": SRC}, "SS", timeout=600)
+out = emu.compile_make("7.01", {"SS": SRC}, "SS", timeout=600)
 mz = parse_mz(out["SS.EXE"])
 img = mz.image
 lo = mz.cs * 16

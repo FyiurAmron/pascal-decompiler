@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 UNIT = """unit LOCU;
 interface
 type S20 = string[20];
@@ -56,7 +56,7 @@ begin
   LWW; LWB; LBW; LBB; LS; LSC; LSW; LARR;
 end.
 """
-out = dosbox.compile_all("7.01", {"LOCU": UNIT, "LOCP": PROG},
+out = emu.compile_all("7.01", {"LOCU": UNIT, "LOCP": PROG},
                          timeout=600)
 for k in ("LOCU.TPU", "LOCP.EXE"):
     if out.get(k):

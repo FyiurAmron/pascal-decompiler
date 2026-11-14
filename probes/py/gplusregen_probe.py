@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 from tpdecomp.omf import make_binary_object
@@ -96,7 +96,7 @@ def load(out, name):
 
 
 def check_frames(version):
-    out = dosbox.compile_all(version, FRAMES, timeout=300)
+    out = emu.compile_all(version, FRAMES, timeout=300)
     for name in FRAMES:
         mz, seg, insns = load(out, name)
         head = [i.text for i in insns[:3]]
@@ -118,7 +118,7 @@ def check_frames(version):
 
 
 def check_pads(version):
-    out = dosbox.compile_all(version, PADS, timeout=300)
+    out = emu.compile_all(version, PADS, timeout=300)
     for name, want in (("GPG", 130), ("GPH", 4)):
         mz, seg, insns = load(out, name)
         assert insns[0].mnemonic == "enter" \
@@ -130,7 +130,7 @@ def check_pads(version):
 
 
 def check_args(version):
-    out = dosbox.compile_all(version, ARGS, timeout=300)
+    out = emu.compile_all(version, ARGS, timeout=300)
     texts = {}
     for name in ARGS:
         mz, seg, insns = load(out, name)
@@ -162,7 +162,7 @@ GPOS = {
 
 
 def check_gpos(version):
-    out = dosbox.compile_all(version, GPOS, timeout=300)
+    out = emu.compile_all(version, GPOS, timeout=300)
     for name, ok in (("GUA", True), ("GUB", True),
                      ("GUC", False), ("GUD", False)):
         got = out.get(name + ".TPU") is not None
@@ -176,7 +176,7 @@ def check_gpos(version):
 def check_wrap(version):
     obj = make_binary_object(MARKER, "GWU0",
                              extra_publics={"GWOBJ": 0})
-    out = dosbox.compile_all(version, WRAP, timeout=300,
+    out = emu.compile_all(version, WRAP, timeout=300,
                              objects={"GWU.OBJ": obj})
     exe = out.get("GWP.EXE")
     if exe is None:

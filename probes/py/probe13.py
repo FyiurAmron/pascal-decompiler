@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox  # noqa: E402
+import emu  # noqa: E402
 
 
 def packed_db(total_bytes: int) -> str:
@@ -38,7 +38,7 @@ SRCS = {
 
 
 def main():
-    out = dosbox.compile_all("7.0", SRCS, timeout=900)
+    out = emu.compile_all("7.0", SRCS, timeout=900)
     for key in SRCS:
         if f"{key}.EXE" in out:
             print(f"OK   {key}")

@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 CASES = {
@@ -27,7 +27,7 @@ CASES = {
           "procedure X;\nbegin\n  asm nop end;\nend;\nend.\n",
 }
 
-out = dosbox.compile_all("7.0", CASES)
+out = emu.compile_all("7.0", CASES)
 for name, _ in CASES.items():
     raw = out[name + ".TPU"]
     t = parse_tpu(raw)

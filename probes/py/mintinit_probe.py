@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 from tpdecomp.tpu import parse_tpu
@@ -43,7 +43,7 @@ SRC = {
 }
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, SRC, timeout=300)
+    out = emu.compile_all(version, SRC, timeout=300)
     assert out.get("MUP.EXE") is not None, out.get("MUP.LOG", b"")[-400:]
     for stem in ("MU", "IU1"):
         raw = out[stem + ".TPU"]
@@ -63,7 +63,7 @@ for version in ("7.01", "7.0"):
     t2 = parse_tpu(bytes(raw))
     print(version, "patched init block:",
           t2.init_block().code.hex() if t2.init_block() else None)
-    out2 = dosbox.compile_all(version, {"MUP": SRC["MUP"]}, timeout=300,
+    out2 = emu.compile_all(version, {"MUP": SRC["MUP"]}, timeout=300,
                               objects={"MU.TPU": bytes(raw),
                                        "IU1.TPU": out["IU1.TPU"]})
     exe = out2.get("MUP.EXE")

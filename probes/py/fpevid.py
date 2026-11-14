@@ -2,12 +2,12 @@ import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 from collections import Counter
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import analyse, _verified_code
 sys.path.insert(0, "probes")
 from fingerprint import SHLMAT, RNGCHK
-out = dosbox.compile_all("7.0", {"SHLMAT": SHLMAT, "RNGCHK": RNGCHK}, timeout=600)
+out = emu.compile_all("7.0", {"SHLMAT": SHLMAT, "RNGCHK": RNGCHK}, timeout=600)
 for name, src in (("SHLMAT", SHLMAT), ("RNGCHK", RNGCHK)):
     exe = out.get(name + ".EXE")
     art, split, sys_seg, _, relocs = analyse(exe)

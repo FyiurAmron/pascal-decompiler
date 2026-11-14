@@ -1,7 +1,7 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import analyse, _verified_code
 stmts = {
@@ -15,7 +15,7 @@ srcs = {
  "BB": ("program BB;\n" + decls["BB"] + "\nbegin\n  Assign(T, '');\n  Rewrite(T);\n  " + stmts["BB"] + "\n  Close(T);\nend.\n"),
  "BC": ("program BC;\n" + decls["BC"] + "\nbegin\n  Assign(T, chr(0));\n  Rewrite(T);\n  writeln(T, $2DF - W2 + B);\n  Close(T);\nend.\n"),
 }
-out = dosbox.compile_all("7.0", srcs, timeout=600)
+out = emu.compile_all("7.0", srcs, timeout=600)
 for k in srcs:
     exe = out.get(k + ".EXE")
     if exe is None:

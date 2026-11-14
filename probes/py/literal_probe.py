@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.reconstruct import analyse, _procedure_spans
 
@@ -80,7 +80,7 @@ def dump(name, exe, limit=0x240):
     print(f"  tail {pre[max(0, len(pre) - limit):].hex()}")
 
 
-out = dosbox.compile_all("7.0", {"TWO": TWO, "ONE": ONE, "LITONLY": LITONLY},
+out = emu.compile_all("7.0", {"TWO": TWO, "ONE": ONE, "LITONLY": LITONLY},
                          timeout=600)
 for name in ("TWO", "ONE", "LITONLY"):
     exe = out.get(f"{name}.EXE")

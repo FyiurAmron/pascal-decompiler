@@ -3,7 +3,7 @@ import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "probes")
 from rte200_dosrun import run_dos
-from tpdecomp.dosbox import compile_all
+from tpdecomp.emu import compile_all
 import _rte200
 
 R = "build/tmp/rte200"

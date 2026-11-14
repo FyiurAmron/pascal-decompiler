@@ -8,7 +8,7 @@ ANDGOTO: `if (X <= -1) and (Y <= 246) then goto L` (near join)?
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -18,7 +18,7 @@ CANDS = {
     "ANDGOTO": "program ANDGOTO;\nlabel L1;\nvar X: Integer;\nvar Y: Word;\nbegin\n  if (X <= -1) and (Y <= 246) then goto L1;\n  X := X + 1;\nL1:\n  X := X + 2;\nend.\n",
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

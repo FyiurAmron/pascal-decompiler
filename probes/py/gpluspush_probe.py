@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -43,7 +43,7 @@ CASES = {
 }
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, CASES, timeout=300)
+    out = emu.compile_all(version, CASES, timeout=300)
     seqs = {}
     for name in CASES:
         exe = out.get(name + ".EXE")

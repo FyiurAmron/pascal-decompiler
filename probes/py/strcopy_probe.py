@@ -7,7 +7,7 @@ StrCopy, Copy-function, and Append spellings in a far proc.
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -16,7 +16,7 @@ CANDS = {
     "S3": "program S3;\nvar S1, S2: string;\nprocedure F; far;\nbegin\n  Append(S1, S2);\n  Append(S1, 'lit');\nend;\nbegin\n  S1 := 'a';\n  S2 := 'b';\n  F;\nend.\n",
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

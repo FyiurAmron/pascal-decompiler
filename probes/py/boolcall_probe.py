@@ -17,7 +17,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/boolcall_probe.py
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.tpu import parse_tpu
 
@@ -144,7 +144,7 @@ def _check_break_tail(code, skip_op):
 
 if __name__ == "__main__":
     sources = {"BCT": SRC, "BCT2": SRC2}
-    out = dosbox.compile_all("7.01", sources, timeout=600)
+    out = emu.compile_all("7.01", sources, timeout=600)
     for name in sources:
         if name + ".TPU" not in out:
             print("FAILED", name, out.get(name + ".LOG", b"").decode("latin1"))
@@ -156,7 +156,7 @@ if __name__ == "__main__":
                 print("  %04X %-14s %s" % (ins.addr, ins.raw.hex(" "),
                                            ins.text))
     for version in ("7.01", "7.0"):
-        out = dosbox.compile_all(version, {"BCT3": SRC3, "BCT4": SRC4},
+        out = emu.compile_all(version, {"BCT3": SRC3, "BCT4": SRC4},
                                  timeout=600)
         for name in ("BCT3", "BCT4"):
             if name + ".TPU" not in out:

@@ -14,7 +14,7 @@ Battery, each near and far:
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 PADS = ["Q%03d" % i for i in range(60)]
@@ -62,7 +62,7 @@ SRC = ("\r\n".join(
      "end.",
     ]) + "\r\n")
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"ELSEGOTO": SRC}, timeout=240)
+    out = emu.compile_all("7.01", {"ELSEGOTO": SRC}, timeout=240)
     print("keys:", sorted(out.keys()))
     if "ELSEGOTO.EXE" not in out:
         log = out.get("ELSEGOTO.LOG", b"").decode("latin1")

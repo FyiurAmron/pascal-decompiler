@@ -16,7 +16,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/tempsplit_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp import dosbox
+from tpdecomp import emu
 from tpdecomp.mz import parse_mz, main_segment
 
 TEMPLATE = """program %s;
@@ -151,10 +151,10 @@ def main():
     srcs["F9"] = FLOW % ("F9", "\n  ".join(SEQ[:6]),
                          "\n  ".join(SEQ[6:8]), SEQ[8].rstrip(";"))
     srcs["R9"] = FARTMPL % ("R9", full)
-    out = dosbox.compile_all("7.01", srcs, timeout=240)
-    out70 = dosbox.compile_all("7.0", {"V70": TEMPLATE % ("V70", full)},
+    out = emu.compile_all("7.01", srcs, timeout=240)
+    out70 = emu.compile_all("7.0", {"V70": TEMPLATE % ("V70", full)},
                                timeout=240)
-    out55 = dosbox.compile_all("5.5", {"V55": TEMPLATE % ("V55", full)},
+    out55 = emu.compile_all("5.5", {"V55": TEMPLATE % ("V55", full)},
                                timeout=240)
     out.update(out70)
     out.update(out55)

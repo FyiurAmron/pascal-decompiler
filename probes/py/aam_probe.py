@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 
 BODY = ("program %s;\nprocedure P; assembler;\nasm\n%s\nret\n"
         "end;\nbegin\nP;\nend.\n")
@@ -23,7 +23,7 @@ variants = {
     "AADFE": BODY % ("AADFE", "aad 0FEh"),
     "AADDB": BODY % ("AADDB", "db 0D5h, 0FEh"),
 }
-out = dosbox.compile_all("7.0", variants, timeout=600)
+out = emu.compile_all("7.0", variants, timeout=600)
 for name in variants:
     exe = out.get(f"{name}.EXE")
     if exe is None:

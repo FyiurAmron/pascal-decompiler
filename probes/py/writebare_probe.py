@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 SRC = """unit WB;
@@ -44,7 +44,7 @@ WORD_LONG = bytes.fromhex("a1 00 00 31 d2 52 50 31 c0 50")
 
 def main() -> int:
     for version in ("7.0", "7.01"):
-        out = dosbox.compile_all(version, {"WB": SRC})
+        out = emu.compile_all(version, {"WB": SRC})
         if "WB.TPU" not in out:
             print("FAILED", version,
                   out.get("WB.LOG", b"").decode("latin1", "replace"))

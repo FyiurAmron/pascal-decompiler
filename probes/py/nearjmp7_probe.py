@@ -7,7 +7,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/nearjmp7_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -25,7 +25,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"NJ7": SRC})
+    out = emu.compile_all("7.01", {"NJ7": SRC})
     if "NJ7.EXE" not in out:
         log = out.get("NJ7.LOG", b"").decode("latin1")
         print("FAILED", log)

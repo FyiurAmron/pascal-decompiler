@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 
 UA = """unit UTA;
@@ -100,8 +100,8 @@ def stack_end(exe):
 
 
 def shift(version, with_src, with_prog, base_src, base_prog, tag):
-    a = dosbox.compile_all(version, with_src)
-    b = dosbox.compile_all(version, base_src)
+    a = emu.compile_all(version, with_src)
+    b = emu.compile_all(version, base_src)
     pa, pb = with_prog + ".EXE", base_prog + ".EXE"
     assert pa in a, (version, tag, a.get(with_prog + ".LOG", b"")[:300])
     assert pb in b, (version, tag, b.get(base_prog + ".LOG", b"")[:300])

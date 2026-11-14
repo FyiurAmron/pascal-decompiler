@@ -8,7 +8,7 @@ probes/py/nearjmp2_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -43,7 +43,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"NEARJMP2": NEARJMP2})
+    out = emu.compile_all("7.01", {"NEARJMP2": NEARJMP2})
     if "NEARJMP2.EXE" not in out:
         log = out.get("NEARJMP2.LOG", b"").decode("latin1")
         print("FAILED", log)

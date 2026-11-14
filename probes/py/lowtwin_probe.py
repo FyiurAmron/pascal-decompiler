@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from tpdecomp import dosbox
+from tpdecomp import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz
 from tpdecomp.unit_reconstruct import low_data_unit_source
@@ -136,7 +136,7 @@ def arm_blob(exe):
 
 
 def main():
-    out = dosbox.compile_all("7.01", {"U1": U1, "U0": U0, **MAINS},
+    out = emu.compile_all("7.01", {"U1": U1, "U0": U0, **MAINS},
                              timeout=600)
     for n in ("U1", "U0", *MAINS):
         if f"{n}.EXE" not in out and f"{n}.TPU" not in out:

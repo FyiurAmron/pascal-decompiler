@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 
@@ -55,12 +55,12 @@ EXPECTED = {
 }
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, CASES, timeout=600)
+    out = emu.compile_all(version, CASES, timeout=600)
     for uname in CASES:
         assert uname + ".TPU" in out, (version, uname,
                                        out.get(uname + ".LOG", b"")[-300:])
     good = out
-    out = dosbox.compile_all(version, MUSTFAIL, timeout=600)
+    out = emu.compile_all(version, MUSTFAIL, timeout=600)
     assert "SERUNNEG.TPU" not in out, version
     assert b"Error 76" in out.get("SERUNNEG.LOG", b""), version
     print(version, "SERUNNEG rejected (Error 76: formal is Word)")

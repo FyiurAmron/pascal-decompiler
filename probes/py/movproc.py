@@ -1,7 +1,7 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import analyse, _verified_code
 exprs = {
@@ -18,7 +18,7 @@ for k, e in exprs.items():
     srcs[k + "P"] = (f"program {k}P;\nvar B: ShortInt; IB: Integer; W1, W2, W: Word; L: LongInt;\n"
                      f"procedure P;\nvar X, Y: Integer;\nbegin\n  X := Y + 1;\n  {e}\n  W1 := W;\nend;\n"
                      f"begin\n  P;\nend.\n")
-out = dosbox.compile_all("7.0", srcs, timeout=600)
+out = emu.compile_all("7.0", srcs, timeout=600)
 for k in srcs:
     exe = out.get(k + ".EXE")
     if exe is None:

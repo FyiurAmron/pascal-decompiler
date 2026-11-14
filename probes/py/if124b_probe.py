@@ -6,7 +6,7 @@ from per-if costs.
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 def prog(n):
     lines = ["program IF124B;", "var I: Integer;", "begin"]
@@ -19,7 +19,7 @@ def prog(n):
 
 if __name__ == "__main__":
     def compiles(n):
-        out = dosbox.compile_all("7.01", {"IF124B": prog(n)})
+        out = emu.compile_all("7.01", {"IF124B": prog(n)})
         return "IF124B.EXE" in out
     grid = [200, 500, 1000, 2000]
     lo, hi = 1, None

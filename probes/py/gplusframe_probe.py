@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -121,7 +121,7 @@ def heads(insns):
 
 
 def check_frames(version):
-    out = dosbox.compile_all(version, CASES, timeout=300)
+    out = emu.compile_all(version, CASES, timeout=300)
     # Layout order: NL N0 FL F0 INP OUTP, then main above ip.
     expect = {
         "GPSM": ["enter", "push", "enter", "push", "enter", "enter"],
@@ -163,7 +163,7 @@ def check_frames(version):
 
 
 def check_units(version):
-    out = dosbox.compile_all(version, GU, timeout=300)
+    out = emu.compile_all(version, GU, timeout=300)
     mz, insns = load(out, "GUP")
     entry = [i for i in insns if i.addr >= mz.ip]
     # Startup: System init + one call per init-bearing unit
@@ -202,7 +202,7 @@ def check_units(version):
 
 
 def check_basm(version):
-    out = dosbox.compile_all(version, GB, timeout=300)
+    out = emu.compile_all(version, GB, timeout=300)
     exe = out.get("GBP.EXE")
     assert exe is not None, out.get("GBP.LOG", b"")[-200:]
     mz = parse_mz(exe)

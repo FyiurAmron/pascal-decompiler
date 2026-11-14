@@ -1,8 +1,8 @@
 import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, "tests")
-import dosbox
-tp = dosbox.compiler_dir("7.0"); cmd = dosbox.dosbox_cmd()
+import emu
+tp = emu.compiler_dir("7.0"); cmd = emu.dosbox_cmd()
 print("tp:", tp, "cmd:", cmd)
 with tempfile.TemporaryDirectory() as td:
     work = Path(td)

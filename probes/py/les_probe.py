@@ -8,7 +8,7 @@ a far procedure?
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -18,7 +18,7 @@ CANDS = {
     "L4": "program L4;\nvar T: array[0..3] of Pointer;\nprocedure G(Q: Pointer); far;\nbegin\nend;\nprocedure F; far;\nvar I: Byte;\nbegin\n  I := 2;\n  G(T[I]);\nend;\nbegin\n  F;\nend.\n",
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

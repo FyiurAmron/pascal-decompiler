@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import (assign_variable_call, close_call,
                              disassemble, reset_rewrite_call,
                              string_ptr_arm, text_file_arm)
@@ -54,7 +54,7 @@ def _name(helpers, ins):
 
 
 def _run(version):
-    out = dosbox.compile_all(version, {"FL": SRC}, timeout=600)
+    out = emu.compile_all(version, {"FL": SRC}, timeout=600)
     exe = out.get("FL.EXE")
     if exe is None:
         print(version, "REJECTED",

@@ -36,7 +36,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/sysname_probe.py
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import main_segment, parse_mz
 
@@ -148,7 +148,7 @@ if __name__ == "__main__":
             srcs[name] = INL_TEMPLATE % (name, body)
         for name, (first, second) in INL_CTL.items():
             srcs[name] = INL_CTL_TEMPLATE % (name, first, second)
-        out = dosbox.compile_all(version, srcs, timeout=600)
+        out = emu.compile_all(version, srcs, timeout=600)
         for name in list(CASES) + list(TWINS) + list(INL) \
                 + list(INL_CTL):
             if name + ".EXE" in out:

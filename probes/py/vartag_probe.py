@@ -8,7 +8,7 @@ python3 probes/py/vartag_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu, _hash_objects, _r16
 
 UNIT = """unit U1;
@@ -68,7 +68,7 @@ end.
 
 
 def dump(version, name, src):
-    out = dosbox.compile_all(version, {name: src})
+    out = emu.compile_all(version, {name: src})
     if name + ".TPU" not in out:
         print(version, name, "FAILED:",
               out.get(name + ".LOG", b"").decode("latin1").splitlines()[:3])

@@ -22,7 +22,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/crtreloc_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from pathlib import Path
 from dataclasses import replace
 from tpdecomp.mz import parse_mz
@@ -44,7 +44,7 @@ if __name__ == "__main__":
     gwin = bytes(gmz.image[0x1B4C * 16 + 0x3B + 0x27:0x1B4C * 16 + 0x3B + 0x5B])
     for label, tpu in (("OLD", old_tpu), ("NEW", new_tpu)):
         lib = splice_unit_tpu(tpl, "Crt", tpu)
-        out = dosbox.compile_make("7.01", {"CR": SRC}, "CR",
+        out = emu.compile_make("7.01", {"CR": SRC}, "CR",
                                   objects={"TURBO.TPL": lib})
         if "CR.EXE" not in out:
             print(label, "FAILED", out.get("CR.LOG", b"")[-200:])

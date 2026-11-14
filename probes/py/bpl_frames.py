@@ -3,7 +3,7 @@ sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 import os
 os.environ["TP70_DIR"] = "tools/tp70"
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 src = {"SCK2": ("program SCK2;\n"
                 "procedure P(a: Integer);\n"
@@ -16,7 +16,7 @@ src = {"SCK2": ("program SCK2;\n"
                 "begin\n"
                 "  P(5);\n"
                 "end.\n")}
-out = dosbox.compile_all("7.0", src, timeout=300)
+out = emu.compile_all("7.0", src, timeout=300)
 exe = out.get("SCK2.EXE")
 print("exe:", len(exe) if exe else None)
 if exe is None:

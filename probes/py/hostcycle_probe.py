@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 
 HOST = "unit HA;\ninterface\n%sprocedure PA;\nimplementation\n%s" \
        "procedure PA; begin PB; end;\nend.\n"
@@ -44,7 +44,7 @@ SHAPES = {
 def _run(version):
     good = True
     for label, (host, guest) in SHAPES.items():
-        out = dosbox.compile_make(version, {"HA": host, "HB": guest,
+        out = emu.compile_make(version, {"HA": host, "HB": guest,
                                              "HMAIN": MAIN},
                                   "HMAIN", timeout=600)
         built = sorted(k for k in out if k.endswith(".TPU"))

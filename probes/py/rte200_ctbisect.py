@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, ".")
-from tpdecomp.dosbox import dosbox_cmd
+from tpdecomp.emu import dosbox_cmd
 
 R = Path("build/tmp/rte200")
 

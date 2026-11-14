@@ -11,7 +11,7 @@ falsifies the relaxation; offset temps bank it.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -26,7 +26,7 @@ CANDS = {
            "end.\n"),
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.0", CANDS)
+    out = emu.compile_all("7.0", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

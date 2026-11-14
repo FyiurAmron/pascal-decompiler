@@ -10,7 +10,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/recpack_probe.py
 import re
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 
 UNIT = """unit U1;
@@ -51,7 +51,7 @@ def word_moves(image, imm):
 
 if __name__ == "__main__":
     for version in ("7.01", "7.0"):
-        out = dosbox.compile_all(version, {"U1": UNIT, "R1": PROG})
+        out = emu.compile_all(version, {"U1": UNIT, "R1": PROG})
         if "R1.EXE" not in out:
             print(version, "COMPILE-FAIL:",
                   out.get("R1.LOG", b"").decode("latin1").splitlines()[:3])

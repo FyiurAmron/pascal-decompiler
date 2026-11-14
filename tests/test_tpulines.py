@@ -248,11 +248,11 @@ def test_direct_tpu_rebuild_matches_modulo_build_stamp():
     full-byte compare then pins the whole TPU modulo the DOS
     file-record stamp TPC takes from the source mtime.
     """
-    from tpdecomp import dosbox
+    from tpdecomp import emu
     from tpdecomp.tpu import _sibling_tpus, parse_tpu, reconstruct_unit
     from tpdecomp.tpulines import decode_tables
-    if dosbox.dosbox_cmd() is None or \
-            dosbox.compiler_dir("7.01") is None:
+    if emu.dosbox_cmd() is None or \
+            emu.compiler_dir("7.01") is None:
         pytest.skip("DOSBox-X and/or Turbo Pascal 7.01 unavailable")
     units = ("MONSTRA", "PRZEDM", "SWIAT")
     texts = {}
@@ -261,7 +261,7 @@ def test_direct_tpu_rebuild_matches_modulo_build_stamp():
         sibs, _ = _sibling_tpus(str(path))
         texts[unit] = reconstruct_unit(path.read_bytes(),
                                        unit + ".TPU", siblings=sibs)
-    out = dosbox.compile_all("7.01", texts, timeout=300)
+    out = emu.compile_all("7.01", texts, timeout=300)
     for unit in units:
         raw = corpus("BOMBKI", unit + ".TPU").read_bytes()
         assert unit + ".TPU" in out, \

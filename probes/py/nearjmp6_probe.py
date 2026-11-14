@@ -8,7 +8,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/nearjmp6_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -33,7 +33,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"NJ6": SRC})
+    out = emu.compile_all("7.01", {"NJ6": SRC})
     if "NJ6.EXE" not in out:
         print("FAILED", out.get("NJ6.LOG", b"").decode("latin1"))
         raise SystemExit(1)

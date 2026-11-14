@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 HDR = "unit ULI;\ninterface\nvar A, B, C: Integer;\nprocedure P;\nimplementation\n"
@@ -29,7 +29,7 @@ def dump(tag, src):
     print(f"===== {tag} ({len(src.splitlines())} src lines) =====")
     for n, line in enumerate(src.splitlines(), 1):
         print(f"  {n:>3}: {line}")
-    out = dosbox.compile_all("7.01", {"ULI": src})
+    out = emu.compile_all("7.01", {"ULI": src})
     assert "ULI.TPU" in out, out.get("ULI.LOG", b"")[:300]
     raw = out["ULI.TPU"]
     t = parse_tpu(raw)

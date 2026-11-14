@@ -9,7 +9,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/costdb30_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 
 def prog(n):
@@ -21,7 +21,7 @@ def prog(n):
 
 
 def compiles(n):
-    out = dosbox.compile_all("7.01", {"COSTDB30": prog(n)}, timeout=600)
+    out = emu.compile_all("7.01", {"COSTDB30": prog(n)}, timeout=600)
     return "COSTDB30.EXE" in out
 
 

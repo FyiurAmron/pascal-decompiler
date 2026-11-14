@@ -17,7 +17,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp import dosbox
+from tpdecomp import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -52,7 +52,7 @@ if __name__ == "__main__":
     only = sys.argv[1] if len(sys.argv) > 1 else None
     for ver in ("7.01", "7.0"):
         names = [n for n in CANDS if only is None or n == only]
-        out = dosbox.compile_all(ver, {n: CANDS[n] for n in names})
+        out = emu.compile_all(ver, {n: CANDS[n] for n in names})
         for name in names:
             if name + ".EXE" not in out:
                 log = out.get(name + ".LOG", b"").decode("latin1")

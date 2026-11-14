@@ -7,7 +7,7 @@ controls for distance effects.
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 BIG = "\n".join("  W := W + %d;" % (100 + i) for i in range(40))
@@ -20,7 +20,7 @@ CANDS = {
     "YF_WN": "program YF_WN;\nvar Y: Word;\nvar G: Word;\nbegin\n  if Y <= -10 then begin\n%s\n  end;\n  G := 0;\nend.\n" % BIG,
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 from tpdecomp.disasm import disassemble
 
@@ -102,7 +102,7 @@ def epilogue(tpu_bytes: bytes, name: str) -> bytes:
 
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, {"FWU": FWU, "FWG": FWG,
+    out = emu.compile_all(version, {"FWU": FWU, "FWG": FWG,
                                        "FWN": FWN}, timeout=300)
     assert "FWU.TPU" in out, (version, out.get("FWU.LOG", b"")[-500:])
     epi = epilogue(out["FWU.TPU"], "CalleeFP")

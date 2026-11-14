@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 
 CASES = {
@@ -214,7 +214,7 @@ def result_disp(body, word):
 def main():
     failed = False
     for version in ("7.0", "7.01"):
-        out = dosbox.compile_all(version, CASES)
+        out = emu.compile_all(version, CASES)
         for name in sorted(CASES):
             exe = f"{name}.EXE"
             if exe not in out:

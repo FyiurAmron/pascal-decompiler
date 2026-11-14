@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, ".")
-from tpdecomp.dosbox import dosbox_cmd
+from tpdecomp.emu import dosbox_cmd
 
 R = Path("build/tmp/rte200")
 
@@ -29,7 +29,7 @@ u_path = R / "ctbppat_U_orig.exe"
 if not u_path.is_file():
     # rte200_ctbppat_run.py saves this scratch EXE; build it here
     # when that probe has not run yet.
-    from tpdecomp.dosbox import compile_all
+    from tpdecomp.emu import compile_all
     PROG = ("program T;\nuses Crt;\nbegin\n  TextColor(7);\n"
             "  Delay(1);\n  Sound(440);\n  Delay(1);\n"
             "  NoSound;\nend.\n")

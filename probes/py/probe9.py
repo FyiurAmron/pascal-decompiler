@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox  # noqa: E402
+import emu  # noqa: E402
 
 SRCS = {
     # trailing label: last line of the asm block, target of a forward jmp
@@ -40,7 +40,7 @@ EXPECT_OK = [k for k in SRCS if k != "Y08"]
 
 
 def main():
-    out = dosbox.compile_all("7.0", SRCS, timeout=300)
+    out = emu.compile_all("7.0", SRCS, timeout=300)
     for key in SRCS:
         ok = f"{key}.EXE" in out
         verdict = "OK  " if ok else "FAIL"

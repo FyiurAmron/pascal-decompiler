@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -69,7 +69,7 @@ def main() -> None:
     srcs = {name: "\r\n".join([HEAD[0] % name] + HEAD[1:] + body + TAIL)
             + "\r\n"
             for name, body in BODIES.items()}
-    out = dosbox.compile_all(ver, srcs, timeout=300)
+    out = emu.compile_all(ver, srcs, timeout=300)
     for name in srcs:
         print("=" * 12, name, ver)
         if name + ".EXE" not in out:

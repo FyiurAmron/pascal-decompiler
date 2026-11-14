@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mapfile import parse_map
 from tpdecomp.mz import parse_mz
@@ -44,7 +44,7 @@ SRC = {
 }
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, SRC, timeout=300, objects={})
+    out = emu.compile_all(version, SRC, timeout=300, objects={})
     assert out.get("ARP.EXE") is not None, out.get("ARP.LOG", b"")[-400:]
     assert out.get("ARP.MAP") is not None, sorted(out)
     text = out["ARP.MAP"].decode("latin1")

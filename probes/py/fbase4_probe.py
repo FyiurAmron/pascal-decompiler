@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.reconstruct import analyse
 
@@ -39,7 +39,7 @@ begin
 end.
 """
 
-out = dosbox.compile_all("7.01", {"FBASE5": PURE_ASM, "FBASE6": ONE_STMT},
+out = emu.compile_all("7.01", {"FBASE5": PURE_ASM, "FBASE6": ONE_STMT},
                          timeout=600)
 for n in ("FBASE5", "FBASE6"):
     exe = out.get(n + ".EXE")

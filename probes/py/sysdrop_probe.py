@@ -8,7 +8,7 @@ quoted.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 PROG_DUP = """program Dup;
 uses System;
@@ -52,7 +52,7 @@ sources = {
     "EXTNOOBJ": EXT_NO_OBJ,
     "POSITIV": POSITIVE,
 }
-out = dosbox.compile_all("7.0", sources, timeout=300)
+out = emu.compile_all("7.0", sources, timeout=300)
 for name in sources:
     exe = f"{name}.EXE"
     log = out.get(f"{name}.LOG", b"").decode("latin-1", "replace")
@@ -62,7 +62,7 @@ for name in sources:
           f"errors={errlines[:4] if errlines else None}")
 
 # `unit System` must compile as its own file named SYSTEM.
-out2 = dosbox.compile_all("7.0", {"SYSTEM": UNIT_SYSTEM}, timeout=300)
+out2 = emu.compile_all("7.0", {"SYSTEM": UNIT_SYSTEM}, timeout=300)
 log = out2.get("SYSTEM.LOG", b"").decode("latin-1", "replace")
 errlines = [l.strip() for l in log.splitlines() if "rror" in l or "atal" in l]
 print(f"SYSTEM unit: TPU={'SYSTEM.TPU' in out2} errors={errlines[:4] if errlines else None}")

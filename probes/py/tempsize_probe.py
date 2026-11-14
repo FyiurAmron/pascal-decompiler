@@ -11,7 +11,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/tempsize_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp import dosbox
+from tpdecomp import emu
 from tpdecomp.mz import parse_mz, main_segment
 
 TEMPLATE = """program %s;
@@ -80,7 +80,7 @@ def frame_of(exe):
 def main():
     srcs = {n: TEMPLATE % (n, extra, stmt)
             for n, (extra, stmt) in CASES.items()}
-    out = dosbox.compile_all("7.01", srcs, timeout=240)
+    out = emu.compile_all("7.01", srcs, timeout=240)
     base = None
     if "Z0.EXE" in out:
         base = frame_of(out["Z0.EXE"])

@@ -173,13 +173,13 @@ def test_printer_roundtrip_is_byte_perfect():
     rebuild touches the recorded moment first (parsed from the
     original and carried in the output header comment).
     """
-    import dosbox
+    import emu
     from tpdecomp.tpu import parse_tpu
     _require_toolchain("7.01")
     orig = corpus("TP701", "TURBO.TPL", "PRINTER.TPU").read_bytes()
     moment = parse_tpu(orig).build_time
     assert moment is not None
-    out = dosbox.compile_all("7.01", {"PRINTER": _printer_text()},
+    out = emu.compile_all("7.01", {"PRINTER": _printer_text()},
                              mtimes={"PRINTER": moment})
     assert "PRINTER.TPU" in out, out.get("PRINTER.LOG", b"")[:500]
     rebuilt = out["PRINTER.TPU"]

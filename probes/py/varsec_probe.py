@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 VSEC1 = """unit V1;
@@ -51,7 +51,7 @@ end.
 
 
 def blocks(version, name, src):
-    out = dosbox.compile_all(version, {name: src})
+    out = emu.compile_all(version, {name: src})
     assert name + ".TPU" in out, (version, out.get(name + ".LOG", b"")[:300])
     t = parse_tpu(out[name + ".TPU"])
     return [v.size for v in t.var_blocks]

@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 SRC = """program POOL5;
 var F: Text;
 procedure P;
@@ -21,7 +21,7 @@ begin
   Close(F);
 end.
 """
-out = dosbox.compile_all("7.01", {"POOL5": SRC}, timeout=600)
+out = emu.compile_all("7.01", {"POOL5": SRC}, timeout=600)
 exe = out.get("POOL5.EXE")
 if exe is None:
     print("REJECTED", out.get("POOL5.LOG", b"")[-200:])

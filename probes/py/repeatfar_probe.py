@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -52,7 +52,7 @@ begin
 end.
 """
 
-out = dosbox.compile_all("7.01", {"RPTFAR": RPTFAR, "RPTFARNE": RPTFARNE},
+out = emu.compile_all("7.01", {"RPTFAR": RPTFAR, "RPTFARNE": RPTFARNE},
                          timeout=600)
 for _prog, _over in (("RPTFAR", "jne"), ("RPTFARNE", "je")):
     exe = out.get(_prog + ".EXE")

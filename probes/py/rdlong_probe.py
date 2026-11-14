@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
@@ -32,7 +32,7 @@ begin
 end.
 """
 
-out = dosbox.compile_all("7.01", {"RDL": SRC}, timeout=600)
+out = emu.compile_all("7.01", {"RDL": SRC}, timeout=600)
 exe = out.get("RDL.EXE")
 if exe is None:
     log = out.get("RDL.LOG", b"").decode("latin1", "replace")

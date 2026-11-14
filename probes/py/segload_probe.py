@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz
 
@@ -32,7 +32,7 @@ SRC = {
 }
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, SRC, timeout=300, objects={})
+    out = emu.compile_all(version, SRC, timeout=300, objects={})
     for name, kind in (("SGDP", "data"), ("SGCP", "code")):
         exe = name + ".EXE"
         assert out.get(exe) is not None, out.get(name + ".LOG", b"")[-2000:]

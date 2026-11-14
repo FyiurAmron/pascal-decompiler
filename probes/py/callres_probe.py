@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import main_segment, parse_mz
 from tpdecomp.tpu import parse_tpu
@@ -129,7 +129,7 @@ def show_exe(tag, exe):
 
 
 def main():
-    out = dosbox.compile_all("7.01", CASES, timeout=600)
+    out = emu.compile_all("7.01", CASES, timeout=600)
     rc = 0
     for name in sorted(CASES):
         key = name + ".TPU"
@@ -146,7 +146,7 @@ def main():
                 print("   %04x %-28s %s" % (i.addr, i.raw.hex(" "),
                                             i.text))
     for ver in ("7.01", "7.0"):
-        prog = dosbox.compile_all(ver, {"K1": PROG}, timeout=600)
+        prog = emu.compile_all(ver, {"K1": PROG}, timeout=600)
         if "K1.EXE" not in prog:
             print("K1-%s COMPILE-FAILED" % ver)
             print(prog.get("K1.LOG", b"").decode("latin1", "replace"))

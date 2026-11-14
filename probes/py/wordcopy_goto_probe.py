@@ -15,7 +15,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/wordcopy_goto_probe.p
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 WC = """unit WC;
@@ -71,7 +71,7 @@ end.
 
 if __name__ == "__main__":
     import re
-    out = dosbox.compile_all("7.01", {"WC": WC, "GO": GO, "WC2": WC2})
+    out = emu.compile_all("7.01", {"WC": WC, "GO": GO, "WC2": WC2})
     for name in ("WC", "GO", "WC2"):
         if name + ".TPU" not in out:
             print("FAILED", out.get(name + ".LOG", b"").decode("latin1"))

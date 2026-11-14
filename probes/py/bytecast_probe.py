@@ -1,7 +1,7 @@
 """ShortInt-cast lowering (TPC 7.01): can a cast reproduce signed jumps?"""
 import sys
 sys.path.insert(0, ".")
-from tpdecomp.dosbox import compile_all
+from tpdecomp.emu import compile_all
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 

@@ -9,7 +9,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/costdb_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 
 def prog(n, per):
@@ -22,7 +22,7 @@ def prog(n, per):
 
 def maxn(per, name):
     def compiles(n):
-        out = dosbox.compile_all("7.01", {name: prog(n, per)}, timeout=600)
+        out = emu.compile_all("7.01", {name: prog(n, per)}, timeout=600)
         return name + ".EXE" in out
     grid = [200, 1000, 4000, 12000]
     lo, hi = 1, None

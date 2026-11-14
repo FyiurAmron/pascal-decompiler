@@ -5,7 +5,7 @@ Y246: `if Y <= 246 then <~360B body>` with Y Word - mem-direct
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -14,7 +14,7 @@ CANDS = {
     "Y246": "program Y246;\nvar W: Word;\nvar Y: Word;\nbegin\n  if Y <= 246 then begin\n%s\n  end;\n  W := 0;\nend.\n" % BIG,
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

@@ -1,7 +1,7 @@
 """What TPC 7.01 emits for Read/ReadLn(Input, intvar): shape + length check."""
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
@@ -17,7 +17,7 @@ begin
 end.
 """
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"RDINT": SRC})
+    out = emu.compile_all("7.01", {"RDINT": SRC})
     if "RDINT.EXE" not in out:
         print("FAILED", out.get("RDINT.LOG", b"").decode("latin1"))
         raise SystemExit(1)

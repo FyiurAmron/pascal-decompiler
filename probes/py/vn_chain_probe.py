@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 import importlib
-dosbox = importlib.import_module("dosbox")
+emu = importlib.import_module("emu")
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -61,7 +61,7 @@ def main():
             name = "V%02d%s" % (pads, "N" if nested else "F")
             sources[name] = source(name, pads, nested)
             names[name] = (pads, nested)
-    out = dosbox.compile_all("7.01", sources, timeout=300)
+    out = emu.compile_all("7.01", sources, timeout=300)
     for name in sorted(sources):
         pads, nested = names[name]
         exe = out.get(name + ".EXE")

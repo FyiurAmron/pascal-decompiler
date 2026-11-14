@@ -3,7 +3,7 @@ import sys, re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 
 SRC = """program LO;
@@ -20,7 +20,7 @@ begin
   W2 := 3;
 end.
 """
-out = dosbox.compile_make("7.01", {"LO": SRC}, "LO", timeout=600)
+out = emu.compile_make("7.01", {"LO": SRC}, "LO", timeout=600)
 if "LO.EXE" not in out:
     print("REJECTED", out.get("LO.LOG", b"")[-400:].decode("latin1", "replace"))
     raise SystemExit(1)

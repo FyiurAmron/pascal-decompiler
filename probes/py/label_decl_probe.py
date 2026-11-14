@@ -12,7 +12,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/label_decl_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 NAMES = [f"L{i:04X}" for i in range(0x1000, 0x1000 + 50)]
@@ -67,7 +67,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"DEC": DEC, "DANGL": DANGL})
+    out = emu.compile_all("7.01", {"DEC": DEC, "DANGL": DANGL})
     for name in ("DEC", "DANGL"):
         if name + ".TPU" not in out:
             log = out.get(name + ".LOG", b"").decode("latin1")

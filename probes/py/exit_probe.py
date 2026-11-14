@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 
@@ -71,7 +71,7 @@ end.
 
 def main(versions):
     for ver in versions:
-        out = dosbox.compile_make(ver, {"XP": SRC}, "XP", timeout=600)
+        out = emu.compile_make(ver, {"XP": SRC}, "XP", timeout=600)
         if "XP.EXE" not in out:
             print(ver, "REJECTED",
                   out.get("XP.LOG", b"")[-300:].decode("latin1", "replace"))

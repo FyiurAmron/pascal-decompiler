@@ -18,7 +18,7 @@ shape respectively, byte-exact on 7.01.
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 SRC = ("\r\n".join([
@@ -35,7 +35,7 @@ SRC = ("\r\n".join([
     "end.",
 ]) + "\r\n")
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"MONFREE": SRC}, timeout=240)
+    out = emu.compile_all("7.01", {"MONFREE": SRC}, timeout=240)
     print("keys:", sorted(out.keys()))
     if "MONFREE.EXE" not in out:
         log = out.get("MONFREE.LOG", b"").decode("latin1")

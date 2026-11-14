@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.reconstruct import analyse, _procedure_spans
 from tpdecomp.disasm import disassemble
 
@@ -95,7 +95,7 @@ def show(tag, exe):
             print(f"       {i.addr:#07x} {i.raw.hex():12} {i.text}{extra}")
 
 
-out = dosbox.compile_all("7.0", {"CALLA": A, "CALLB": B, "CALLC": C}, timeout=600)
+out = emu.compile_all("7.0", {"CALLA": A, "CALLB": B, "CALLC": C}, timeout=600)
 for name in ("CALLA", "CALLB", "CALLC"):
     exe = out.get(f"{name}.EXE")
     if exe is None:

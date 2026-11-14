@@ -2,11 +2,11 @@ import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 sys.path.insert(0, "build/tmp")
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz
 from p2_src2 import P2C
-out = dosbox.compile_all("7.0", {"P2CPRB": P2C})
+out = emu.compile_all("7.0", {"P2CPRB": P2C})
 exe = out.get("P2CPRB.EXE")
 if exe is None:
     print("FAILED:", out.get("P2CPRB.LOG", b"")[:500])

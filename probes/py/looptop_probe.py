@@ -46,7 +46,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/looptop_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp import dosbox
+from tpdecomp import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -2072,7 +2072,7 @@ def show(name, exe):
 if __name__ == "__main__":
     srcs = {name: TEMPLATE % (name, PREFIX + proc, MAIN)
             for name, proc in CASES.items()}
-    out = dosbox.compile_all("7.01", srcs)
+    out = emu.compile_all("7.01", srcs)
     good = True
     for name in CASES:
         if name + ".EXE" not in out:

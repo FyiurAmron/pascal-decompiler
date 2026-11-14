@@ -3,7 +3,7 @@ sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 import os
 os.environ["TP70_DIR"] = "tools/tp70"
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 counts = [0, 1, 7, 8, 15, 16, 17, 23, 24, 31]
@@ -12,7 +12,7 @@ for n in counts:
     lines.append(f"  Writeln(x shl {n});")
     lines.append(f"  Writeln(x shr {n});")
 lines += ["  c := 17;", "  Writeln(x shl c);", "  Writeln(x shr c);", "end."]
-out = dosbox.compile_all("7.0", {"BSH": "\n".join(lines) + "\n"}, timeout=600)
+out = emu.compile_all("7.0", {"BSH": "\n".join(lines) + "\n"}, timeout=600)
 exe = out.get("BSH.EXE")
 if exe is None:
     print("FAILED"); sys.exit()

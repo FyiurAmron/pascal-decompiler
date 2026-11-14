@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.detect import stackcheck_offset
 
 
@@ -38,7 +38,7 @@ SOURCES = {
                  "  Randomize;\n  I := Random(100);\n  WriteLn(I);"),
 }
 
-out = dosbox.compile_all("7.01", SOURCES, timeout=600)
+out = emu.compile_all("7.01", SOURCES, timeout=600)
 for name in SOURCES:
     exe = out.get(name + ".EXE")
     if exe is None:

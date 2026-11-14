@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from test_dosbox import parse_map
 
@@ -56,7 +56,7 @@ for case, (units, uses) in CASES.items():
     prog = case.upper()[:8]
     sources = dict(units)
     sources[prog] = mkprog(prog, uses, body)
-    out = dosbox.compile_all("7.01", sources, timeout=600,
+    out = emu.compile_all("7.01", sources, timeout=600,
                                objects={"DUMMY.OBJ": b"\x00"})
     exe = out.get(prog + ".EXE")
     if exe is None:

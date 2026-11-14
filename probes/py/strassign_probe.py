@@ -14,7 +14,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/strassign_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 ASGSTR = """unit ASGSTR;
@@ -49,7 +49,7 @@ end.
 """
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", {"ASGSTR": ASGSTR, "MIXU": MIXU})
+    out = emu.compile_all("7.01", {"ASGSTR": ASGSTR, "MIXU": MIXU})
     for name in ("ASGSTR", "MIXU"):
         if name + ".TPU" not in out:
             print(name, "FAILED", out.get(name + ".LOG", b"").decode("latin1"))

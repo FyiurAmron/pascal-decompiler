@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 BODY = """procedure Q;
@@ -40,7 +40,7 @@ UNITS = {
             + "{$S+}\nend.\n"),
 }
 
-out = dosbox.compile_all("7.01", UNITS, timeout=600)
+out = emu.compile_all("7.01", UNITS, timeout=600)
 for name in ("PUS.TPU", "PUC.TPU"):
     if out.get(name) is None:
         log = out.get(name.replace(".TPU", ".LOG"), b"").decode(

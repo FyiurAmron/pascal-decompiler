@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.reconstruct import analyse, _procedure_spans
 
@@ -90,7 +90,7 @@ def recover(insns):
 
 
 def main():
-    out = dosbox.compile_all("7.0", {"FR": SRC}, timeout=600)
+    out = emu.compile_all("7.0", {"FR": SRC}, timeout=600)
     exe = out.get("FR.EXE")
     if exe is None:
         print("COMPILE FAILED:")

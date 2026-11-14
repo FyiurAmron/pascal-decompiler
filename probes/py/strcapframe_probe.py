@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.reconstruct import _number
 from tpdecomp.tpu import _block_insns, parse_tpu
 
@@ -70,7 +70,7 @@ def copy_shape(insns, cap, temp):
 
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, SRC, timeout=300, objects={})
+    out = emu.compile_all(version, SRC, timeout=300, objects={})
     assert out.get("SCU.TPU") is not None, out.get("SCU.LOG", b"")[-2000:]
     unit = parse_tpu(out["SCU.TPU"])
     by_entry = unit.proc_by_entry()

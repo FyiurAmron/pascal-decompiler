@@ -11,7 +11,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/costasm_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 
 def prog(n, body):
@@ -23,7 +23,7 @@ def prog(n, body):
 
 def maxn(body, name, grid):
     def compiles(n):
-        out = dosbox.compile_all("7.01", {name: prog(n, body)}, timeout=600)
+        out = emu.compile_all("7.01", {name: prog(n, body)}, timeout=600)
         return name + ".EXE" in out
     lo, hi, best = grid[0], None, grid[0]
     prev = None

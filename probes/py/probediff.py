@@ -1,11 +1,11 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from probes import SHLMAT_SRC
 def build(ver):
-    return dosbox.compile_all(ver, {"SHLMAT": SHLMAT_SRC}, timeout=600)["SHLMAT.EXE"]
+    return emu.compile_all(ver, {"SHLMAT": SHLMAT_SRC}, timeout=600)["SHLMAT.EXE"]
 def norm(exe):
     from tpdecomp.mz import parse_mz as mz
     m = mz(exe)

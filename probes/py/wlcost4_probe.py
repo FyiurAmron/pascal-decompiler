@@ -9,7 +9,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/wlcost4_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 
 CAP = 32759.0
 COST_ASSIGN = 12.05
@@ -48,7 +48,7 @@ def prog(name, n):
 
 
 def compiles(name, n):
-    out = dosbox.compile_all("7.01", {"WLCOST": prog(name, n)},
+    out = emu.compile_all("7.01", {"WLCOST": prog(name, n)},
                              timeout=900)
     return "WLCOST.EXE" in out
 
@@ -71,7 +71,7 @@ def max_count(name, lo=1, hi=2000):
 def compiles_assign(n):
     src = ("program WLCOST;\nvar\n  I: Integer;\nbegin\n"
            + "".join("  I := 1;\n" for _ in range(n)) + "end.\n")
-    out = dosbox.compile_all("7.01", {"WLCOST": src}, timeout=900)
+    out = emu.compile_all("7.01", {"WLCOST": src}, timeout=900)
     return "WLCOST.EXE" in out
 
 

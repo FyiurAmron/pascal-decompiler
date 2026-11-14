@@ -3,7 +3,7 @@ import sys, re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 
 SRC = """program OA;
@@ -21,7 +21,7 @@ begin
 end.
 """
 for ver in ("7.01", "7.0"):
-    out = dosbox.compile_make(ver, {"OA": SRC}, "OA", timeout=600)
+    out = emu.compile_make(ver, {"OA": SRC}, "OA", timeout=600)
     if "OA.EXE" not in out:
         print(ver, "REJECTED")
         continue

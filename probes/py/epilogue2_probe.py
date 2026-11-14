@@ -2,7 +2,7 @@ import sys, re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 
@@ -27,7 +27,7 @@ begin
   P4; P5;
 end.
 """
-out = dosbox.compile_make("7.01", {"EP": SRC}, "EP", timeout=600)
+out = emu.compile_make("7.01", {"EP": SRC}, "EP", timeout=600)
 if "EP.EXE" not in out:
     print("REJECTED", out.get("EP.LOG", b"")[-500:].decode("latin1", "replace"))
     raise SystemExit(1)

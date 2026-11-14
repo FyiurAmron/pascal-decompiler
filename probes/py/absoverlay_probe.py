@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.mz import parse_mz
 from tpdecomp.tpu import parse_tpu
@@ -217,7 +217,7 @@ def show(tag, code):
 def main():
     rc = 0
     for version in ("7.01", "7.0"):
-        out = dosbox.compile_all(version, {"R1": R1, "A3": A3,
+        out = emu.compile_all(version, {"R1": R1, "A3": A3,
                                            "N1": N1, "A2": A2,
                                            "A4": A4, "H1": H1,
                                            "U1A": U1A, "U1B": U1B,

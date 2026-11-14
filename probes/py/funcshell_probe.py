@@ -23,7 +23,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=. python3 probes/py/funcshell_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp import dosbox
+from tpdecomp import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -84,7 +84,7 @@ def show(name, exe):
 
 if __name__ == "__main__":
     srcs = {name: src % name for name, src in CASES.items()}
-    out = dosbox.compile_all("7.01", srcs, timeout=240)
+    out = emu.compile_all("7.01", srcs, timeout=240)
     good = True
     for name in CASES:
         if name + ".EXE" not in out:

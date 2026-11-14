@@ -1,6 +1,6 @@
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 six = ["{ Pascal short string at 0000h }",
  "    db 0Fh, 'NOSISZ ZE SOBA:'",
  "{ code-referenced Pascal short string at 0010h }",
@@ -15,7 +15,7 @@ variants = {
  # six db lines without comments, no ret
  "F3": "program F3;\nprocedure P; assembler;\nasm\n" + "\n".join(six[1::2]) + "\nend;\nbegin\nP;\nend.\n",
 }
-out = dosbox.compile_all("7.0", variants)
+out = emu.compile_all("7.0", variants)
 for name in variants:
     if name + ".EXE" in out:
         print(name, "OK")

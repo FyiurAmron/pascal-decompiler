@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 UNIT = """unit FARU2;
 interface
 procedure P0;
@@ -20,7 +20,7 @@ begin
   P0;
 end.
 """
-out = dosbox.compile_all("7.01", {"FARU2": UNIT, "FARFR2": PROG}, timeout=600)
+out = emu.compile_all("7.01", {"FARU2": UNIT, "FARFR2": PROG}, timeout=600)
 for k in ("FARU2.TPU", "FARFR2.EXE"):
     if out.get(k):
         Path(f"build/tmp/{k}").write_bytes(out[k])

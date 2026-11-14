@@ -7,7 +7,7 @@ LW2b: same under 7.01 (re-confirm).
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -32,7 +32,7 @@ def dump(tag, out, name):
 if __name__ == "__main__":
     for ver in ("7.0", "7.01"):
         try:
-            out = dosbox.compile_all(ver, CANDS)
+            out = emu.compile_all(ver, CANDS)
         except Exception as e:
             print("=" * 20, ver, "HARNESS-EXC %r" % e)
             continue

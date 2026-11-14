@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.mapfile import parse_map
 
 SRC = {
@@ -40,7 +40,7 @@ SRC = {
 }
 
 for version in ("7.01", "7.0"):
-    out = dosbox.compile_all(version, SRC, timeout=300, objects={})
+    out = emu.compile_all(version, SRC, timeout=300, objects={})
     for stem in ("DBP", "DBT", "DBA", "DBW", "DBR", "DBU", "DBX", "DBF", "DBI"):
         assert out.get(stem + ".EXE") is not None, \
             (stem, out.get(stem + ".LOG", b"")[-300:])

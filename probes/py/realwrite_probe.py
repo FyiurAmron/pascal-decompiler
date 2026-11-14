@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.mz import main_segment, parse_mz
@@ -70,7 +70,7 @@ def _const(helpers, window):
 
 
 def _run(version):
-    out = dosbox.compile_all(version, {"RW": SRC}, timeout=600)
+    out = emu.compile_all(version, {"RW": SRC}, timeout=600)
     exe = out.get("RW.EXE")
     if exe is None:
         print(version, "REJECTED",

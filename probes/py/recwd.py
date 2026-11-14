@@ -1,13 +1,13 @@
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
     "PI": "program PI;\nvar G: Integer;\nbegin\n  G := G - Random(3) - 3;\nend.\n",
     "F1": "program F1;\nvar G: Integer;\nbegin\n  G := LongInt(G) - LongInt(Random(3)) - 3;\nend.\n",
 }
-out = dosbox.compile_all("7.01", CANDS)
+out = emu.compile_all("7.01", CANDS)
 for name in CANDS:
     print("=" * 20, name)
     mz = parse_mz(out[name + ".EXE"])

@@ -8,7 +8,7 @@ F5: `G := G - LongInt(Random(3) + 3);` (cast around sum).
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -32,6 +32,6 @@ def dump(tag, out, name):
             print("  %04X %-14s %s" % (i.addr, i.raw.hex(" "), i.text))
     print("---")
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         dump("7.01", out, name)

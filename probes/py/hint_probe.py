@@ -9,7 +9,7 @@
 """
 import sys
 sys.path.insert(0, "tests")
-from tpdecomp.dosbox import compile_all
+from tpdecomp.emu import compile_all
 
 PAD125 = "\n".join(f"  W := W + {500 + i};" for i in range(13))
 # 13 assigns x 9B = 117B; jmp-end -> target = 117 + slack.

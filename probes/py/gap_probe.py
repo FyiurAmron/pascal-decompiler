@@ -9,7 +9,7 @@ no transfer at all): which sizes thread skip-only, EB, E9?
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -23,7 +23,7 @@ for tag, nstmt, zero in (("G117", 13, False), ("G122", 13, True),
     CANDS[tag] = "program %s;\nvar W, G: Word;\nbegin\n  if W = 0 then begin\n%s\n  end;\n  G := 0;\nend.\n" % (tag, big)
 
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

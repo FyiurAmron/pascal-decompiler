@@ -26,7 +26,7 @@ import datetime
 import random
 from typing import Dict, List, Optional, Tuple
 
-from tpdecomp import dosbox as _dosbox
+from tpdecomp import emu as _emu
 from tpdecomp.tpu import (_hash_objects, parse_tpu, reconstruct_unit,
                           unit_objects)
 
@@ -118,7 +118,7 @@ class Oracle:
     def ask(self, lengths: List[int]) -> int:
         text = reconstruct_unit(self.data, self.tpl_name, self.siblings,
                                 param_names=spellings(self.vars, lengths))
-        out = _dosbox.compile_all(
+        out = _emu.compile_all(
             "7.0", {self.uname: text}, objects=self.objs or None,
             mtimes={self.uname: self.mtime}
             if self.mtime is not None else None, timeout=600)
@@ -199,7 +199,7 @@ class Batched:
                     got[k] = self._memo[keys[k]]
         if missing:
             CASES = {"V%03d" % k: texts[k] for k in missing}
-            res = _dosbox.compile_all(
+            res = _emu.compile_all(
                 "7.0", CASES, objects=self.o.objs or None,
                 mtimes={self.o.uname: self.o.mtime}
                 if self.o.mtime is not None else None, timeout=600)

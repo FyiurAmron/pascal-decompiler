@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.disasm import disassemble
 from tpdecomp.helpers import shape_offsets
 from tpdecomp.mz import main_segment, parse_mz
@@ -69,7 +69,7 @@ def _locate(starts, blocks, target):
 
 
 def _run(version):
-    out = dosbox.compile_all(version, {"RTR": SRC}, timeout=600)
+    out = emu.compile_all(version, {"RTR": SRC}, timeout=600)
     exe = out.get("RTR.EXE")
     if exe is None:
         log = out.get("RTR.LOG", b"").decode("latin1", "replace")

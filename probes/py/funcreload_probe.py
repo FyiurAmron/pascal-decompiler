@@ -20,7 +20,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/funcreload_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -59,7 +59,7 @@ end.
 if __name__ == "__main__":
     srcs = {n: TEMPLATE % (n, t, body) for n, (t, body) in CASES.items()}
     srcs["FRBT"] = ONESIDED
-    out = dosbox.compile_all("7.01", srcs)
+    out = emu.compile_all("7.01", srcs)
     for name in list(CASES) + ["FRBT"]:
         if name + ".EXE" not in out:
             log = out.get(name + ".LOG", b"").decode("latin1").strip()

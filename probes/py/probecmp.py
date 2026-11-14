@@ -1,13 +1,13 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from probes import RNGCHK_SRC, SHLMAT_SRC
 import hashlib
 
 def build(version):
-    out = dosbox.compile_all(version, {"SHLMAT": SHLMAT_SRC, "RNGCHK": RNGCHK_SRC}, timeout=600)
+    out = emu.compile_all(version, {"SHLMAT": SHLMAT_SRC, "RNGCHK": RNGCHK_SRC}, timeout=600)
     return {k: out[k + ".EXE"] for k in ("SHLMAT", "RNGCHK")}
 
 def norm_user_code(exe):
@@ -44,7 +44,7 @@ for name in ("SHLMAT", "RNGCHK"):
     a, b = results[("7.0", name)], results[("7.01", name)]
     print(name, "IDENTICAL" if a[0] == b[0] else f"DIFFER (lengths {a[1]} vs {b[1]})")
 
-import dosbox as _d
+import emu as _d
 from probes import SHLMAT_SRC as _S
 def _rebuild(ver):
     return _d.compile_all(ver, {"SHLMAT": _S}, timeout=600)["SHLMAT.EXE"]

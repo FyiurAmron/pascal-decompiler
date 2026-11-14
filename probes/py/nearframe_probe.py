@@ -24,7 +24,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/nearframe_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -58,7 +58,7 @@ if __name__ == "__main__":
         arg = "('x')" if "string" in header else (
             "(5)" if header else "")
         srcs[name] = TEMPLATE % (name, sw, header, var, body, arg)
-    out = dosbox.compile_all("7.0", srcs)
+    out = emu.compile_all("7.0", srcs)
     for name in CASES:
         if name + ".EXE" not in out:
             log = out.get(name + ".LOG", b"").decode("latin1").strip()

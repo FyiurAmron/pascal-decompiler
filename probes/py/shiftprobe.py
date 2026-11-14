@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox  # noqa: E402
+import emu  # noqa: E402
 
 WORK = Path(__file__).resolve().parents[2] / "build" / "tmp" / "shiftwork"
 SRC = """program SHIFT;
@@ -46,8 +46,8 @@ def expected(value, op, count):
 
 
 def main():
-    tp = dosbox.compiler_dir("7.0")
-    cmd = dosbox.dosbox_cmd()
+    tp = emu.compiler_dir("7.0")
+    cmd = emu.dosbox_cmd()
     if tp is None or cmd is None:
         print("toolchain/DOSBox unavailable")
         return 2

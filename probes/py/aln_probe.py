@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 UNIT = """unit ALNU;
 interface
 type A10 = array[0..9] of Byte;
@@ -26,7 +26,7 @@ begin
   PA;
 end.
 """
-out = dosbox.compile_all("7.01", {"ALNU": UNIT, "ALNP": PROG},
+out = emu.compile_all("7.01", {"ALNU": UNIT, "ALNP": PROG},
                          timeout=600)
 for k in ("ALNU.TPU", "ALNP.EXE"):
     if out.get(k):

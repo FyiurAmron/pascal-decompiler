@@ -3,13 +3,13 @@ sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
 import os
 os.environ["TP70_DIR"] = "tools/tp70"
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 from tpdecomp.reconstruct import analyse
-assert str(dosbox.compiler_dir("7.0")) == "tools/tp70", dosbox.compiler_dir("7.0")
+assert str(emu.compiler_dir("7.0")) == "tools/tp70", emu.compiler_dir("7.0")
 srcs = {"BVSH": "program BVSH;\nvar x: LongInt;\nbegin\n  x := 1;\n  Writeln(x shl 17);\n  Writeln(x shr 17);\nend.\n"}
-out = dosbox.compile_all("7.0", srcs, timeout=600)
+out = emu.compile_all("7.0", srcs, timeout=600)
 open("build/tmp/BVSH.EXE", "wb").write(out["BVSH.EXE"])
 mz = parse_mz(out["BVSH.EXE"])
 art, split, sys_seg, _, _ = analyse(out["BVSH.EXE"])

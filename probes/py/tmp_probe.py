@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 UNIT = """unit TMPU;
 interface
 procedure PT(S: string; X: Word);
@@ -26,7 +26,7 @@ begin
   G := 'q'; PT(G, 7);
 end.
 """
-out = dosbox.compile_all("7.01", {"TMPU": UNIT, "TMPP": PROG},
+out = emu.compile_all("7.01", {"TMPU": UNIT, "TMPP": PROG},
                          timeout=600)
 for k in ("TMPU.TPU", "TMPP.EXE"):
     if out.get(k):

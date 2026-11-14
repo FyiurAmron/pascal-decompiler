@@ -1,7 +1,7 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 
@@ -21,7 +21,7 @@ src = "\r\n".join([
     "  WriteLn(F, (I + J) * 4);",
     "end.",
 ]) + "\r\n"
-out = dosbox.compile_all("7.01", {"WWIDE2": src}, timeout=240)
+out = emu.compile_all("7.01", {"WWIDE2": src}, timeout=240)
 print("keys:", sorted(out.keys()))
 if "WWIDE2.EXE" not in out:
     print(out.get("WWIDE2.LOG", b"").decode("latin1")[:500])

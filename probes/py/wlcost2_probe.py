@@ -11,7 +11,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/wlcost2_probe.py
 import sys
 sys.path.insert(0, "tests")
 sys.path.insert(0, ".")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 
@@ -55,7 +55,7 @@ def prog_strlongstr_wl(n):
 
 
 def compiles(src):
-    out = dosbox.compile_all("7.01", {"WLCOST": src}, timeout=900)
+    out = emu.compile_all("7.01", {"WLCOST": src}, timeout=900)
     return "WLCOST.EXE" in out
 
 
@@ -77,7 +77,7 @@ def max_count(prog_fn, lo=1, hi=2000):
 def shape_of(src):
     """Disassemble the probe's main segment, return the instruction
     bytes of its first statement (past the startup call)."""
-    out = dosbox.compile_all("7.01", {"WLCOST": src}, timeout=900)
+    out = emu.compile_all("7.01", {"WLCOST": src}, timeout=900)
     exe = out.get("WLCOST.EXE")
     if exe is None:
         return None

@@ -1,7 +1,7 @@
 """Byte vs ShortInt lowering dump (TPC 7.01): full sequences."""
 import sys
 sys.path.insert(0, ".")
-from tpdecomp.dosbox import compile_all
+from tpdecomp.emu import compile_all
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 

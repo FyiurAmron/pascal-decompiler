@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.tpu import _hash_objects, parse_tpu
 
 
@@ -75,7 +75,7 @@ CASES["L_ABCD1"] = U("const ABCD = 1;")
 CASES["L_A0"] = U("const A0 = 0;")
 CASES["L_AU"] = U("const A_ = 0;")
 
-out = dosbox.compile_all("7.0", CASES, timeout=600)
+out = emu.compile_all("7.0", CASES, timeout=600)
 ck = {}
 for t in CASES:
     blob = out.get("%s.TPU" % t)

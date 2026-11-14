@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.disasm import disassemble
 
@@ -38,7 +38,7 @@ CASES = {
 
 if __name__ == "__main__":
     for ver in sys.argv[1:] or ["7.01", "7.0"]:
-        out = dosbox.compile_all(ver, CASES, timeout=600)
+        out = emu.compile_all(ver, CASES, timeout=600)
         for name in sorted(CASES):
             exe = out.get(name + ".EXE")
             if exe is None:

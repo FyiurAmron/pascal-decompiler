@@ -8,7 +8,7 @@ Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/wraplit_probe.py
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import _pool_statement_lines
 
@@ -26,7 +26,7 @@ if __name__ == "__main__":
     assert wrapped is not None and len(wrapped) > 1, wrapped
     assert all(len(line) <= 120 for line in wrapped), wrapped
     for version in ("7.01", "7.0"):
-        out = dosbox.compile_all(version, {"W1": program(wrapped)})
+        out = emu.compile_all(version, {"W1": program(wrapped)})
         if "W1.EXE" not in out:
             print(version, "FAILED:",
                   out.get("W1.LOG", b"").decode("latin1").splitlines()[:3])

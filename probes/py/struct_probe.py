@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, "tests")
 sys.path.insert(0, "build/tmp")
-from dosbox import compile_all
+from emu import compile_all
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 from var_gen import (build_layout, emit_var_section,

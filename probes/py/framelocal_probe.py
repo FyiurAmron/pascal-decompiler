@@ -8,7 +8,7 @@ bytes for counter compares.
 """
 import sys
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz, main_segment
 from tpdecomp.disasm import disassemble
 CANDS = {
@@ -17,7 +17,7 @@ CANDS = {
     "F3": "program F3;\nprocedure F; far;\nvar B: Byte;\nvar S: string;\nbegin\n  B := 1;\n  S := '';\nend;\nbegin\n  F;\nend.\n",
 }
 if __name__ == "__main__":
-    out = dosbox.compile_all("7.01", CANDS)
+    out = emu.compile_all("7.01", CANDS)
     for name in CANDS:
         print("=" * 20, name)
         if name + ".EXE" not in out:

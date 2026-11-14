@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 VARLESS = """unit VL;
@@ -102,7 +102,7 @@ def dump(name, tpu_bytes):
 
 
 def main():
-    out = dosbox.compile_all("7.0", {"VL": VARLESS, "WV": WITHVARS,
+    out = emu.compile_all("7.0", {"VL": VARLESS, "WV": WITHVARS,
                                "AB": ABSOLUTE, "AS_": ABSCREEN,
                                "OT": OWNTEXT})
     for name, tpu_bytes in sorted(out.items()):

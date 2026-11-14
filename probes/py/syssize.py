@@ -1,11 +1,11 @@
 import sys
 sys.path.insert(0, ".")
 sys.path.insert(0, "tests")
-import dosbox
+import emu
 from tpdecomp.mz import parse_mz
 src = {"HELLO": "program HELLO;\nbegin\n  WriteLn('Hi');\nend.\n",
        "EMPTY": "program EMPTY;\nbegin\nend.\n"}
-out = dosbox.compile_all("7.0", src, timeout=300)
+out = emu.compile_all("7.0", src, timeout=300)
 for name in src:
     exe = out.get(name + ".EXE")
     if exe is None:

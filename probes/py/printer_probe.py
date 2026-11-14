@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
-import dosbox
+import emu
 from tpdecomp.tpu import parse_tpu
 
 OFFIMM = """unit OI;
@@ -150,7 +150,7 @@ end.
 
 
 def tpu(version, name, src):
-    out = dosbox.compile_all(version, {name: src})
+    out = emu.compile_all(version, {name: src})
     assert name + ".TPU" in out, (version, out.get(name + ".LOG", b"")[:300])
     return parse_tpu(out[name + ".TPU"])
 
@@ -163,7 +163,7 @@ def show(t, block=0):
 
 if __name__ == "__main__":
     versions = [v for v in ("7.01", "7.0")
-                if dosbox.compiler_dir(v) is not None]
+                if emu.compiler_dir(v) is not None]
     assert versions, "no toolchain installed"
     for version in versions:
         code, rel = show(tpu(version, "OI", OFFIMM))
