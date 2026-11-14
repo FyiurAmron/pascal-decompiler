@@ -1354,6 +1354,27 @@ def test_solver_falls_back_to_full_domain(monkeypatch):
     assert len(calls) == 2 and len(calls[0]) == 64
 
 
+def test_kept_vars_drops_last_interface_proc():
+    """kept_vars drops the trailing tunable iff it is last declared."""
+    from types import SimpleNamespace
+    from tpdecomp.tpu_solver import kept_vars
+
+    def proc(name, off, iface=True):
+        return SimpleNamespace(name=name, rec_off=off,
+                               in_interface=iface)
+
+    o = SimpleNamespace(
+        vars=[("P", 1), ("Q", 1), ("R", 1)],
+        t=SimpleNamespace(procs=[proc("P", 1), proc("Q", 2),
+                                   proc("R", 3)]))
+    assert kept_vars(o) == [0, 1]
+    o.t.procs.append(proc("S", 4))
+    assert kept_vars(o) == [0, 1, 2]
+    o2 = SimpleNamespace(vars=[("P", 1)],
+                         t=SimpleNamespace(procs=[proc("P", 1)]))
+    assert kept_vars(o2) == [0]
+
+
 def test_try_read_checksum_tolerates_corrupt():
     """Corrupt compiler output reads as None, never raises."""
     from tpdecomp.tpu_solver import read_checksum, try_read_checksum

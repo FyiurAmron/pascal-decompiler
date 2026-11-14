@@ -135,6 +135,38 @@ class Oracle:
 WORKERS = 4  # parallel DOSBox chunks (each self-contained)
 
 
+def _memo_path():
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    (root / "build").mkdir(exist_ok=True)
+    return root / "build" / "ck_memo.json"
+
+
+def _memo_load() -> dict:
+    try:
+        import json
+        return json.load(open(_memo_path()))
+    except (OSError, ValueError):
+        return {}
+
+
+_MEMO_CAP = 200000
+
+
+def _memo_save(memo: dict) -> None:
+    import json
+    import os
+    try:
+        path = _memo_path()
+        trimmed = memo if len(memo) <= _MEMO_CAP else dict(
+            list(memo.items())[-_MEMO_CAP:])
+        tmp = path.with_suffix(".tmp")
+        json.dump(trimmed, open(tmp, "w"))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 class Batched:
     """Fast batched evaluator (checksums only; header bytes carry a
     filename artifact, so candidates must be Oracle-verified)."""
@@ -144,40 +176,82 @@ class Batched:
         self.evals = 0
         import threading
         self._lock = threading.Lock()
+        self._memo = _memo_load()
+        self.hits = 0
+
+    def _key(self, text: str) -> str:
+        import hashlib
+        return hashlib.sha256(
+            (self.o.uname + "\0" + text).encode("latin1")).hexdigest()
 
     def _chunk(self, chunk: List[List[int]]) -> List[Optional[int]]:
-        CASES = {
-            "V%03d" % k: reconstruct_unit(
-                self.o.data, self.o.tpl_name, self.o.siblings,
-                param_names=spellings(self.o.vars, v))
-            for k, v in enumerate(chunk)}
-        res = _dosbox.compile_all(
-            "7.0", CASES, objects=self.o.objs or None,
-            mtimes={self.o.uname: self.o.mtime}
-            if self.o.mtime is not None else None, timeout=600)
-        got = []
-        for k, v in enumerate(chunk):
-            blob = res.get("V%03d.TPU" % k)
-            got.append(try_read_checksum(blob, self.o.uname)
-                       if blob is not None else None)
+        texts = [reconstruct_unit(
+            self.o.data, self.o.tpl_name, self.o.siblings,
+            param_names=spellings(self.o.vars, v)) for v in chunk]
+        keys = [self._key(t) for t in texts]
+        got: List[Optional[int]] = [None] * len(chunk)
+        missing = [k for k, key in enumerate(keys)
+                   if key not in self._memo]
         with self._lock:
-            self.evals += sum(1 for c in got if c is not None)
+            self.hits += len(chunk) - len(missing)
+            for k in range(len(chunk)):
+                if k not in missing:
+                    got[k] = self._memo[keys[k]]
+        if missing:
+            CASES = {"V%03d" % k: texts[k] for k in missing}
+            res = _dosbox.compile_all(
+                "7.0", CASES, objects=self.o.objs or None,
+                mtimes={self.o.uname: self.o.mtime}
+                if self.o.mtime is not None else None, timeout=600)
+            fresh = {}
+            for k in missing:
+                blob = res.get("V%03d.TPU" % k)
+                ck = (try_read_checksum(blob, self.o.uname)
+                      if blob is not None else None)
+                got[k] = ck
+                if ck is not None:
+                    fresh[keys[k]] = ck
+            with self._lock:
+                self._memo.update(fresh)
+                self.evals += len(fresh)
         return got
 
     def run(self, vectors: List[List[int]]) -> List[Optional[int]]:
         from concurrent.futures import ThreadPoolExecutor
         chunks = [vectors[bi:bi + BATCH]
                   for bi in range(0, len(vectors), BATCH)]
-        if len(chunks) <= 1:
-            return self._chunk(chunks[0]) if chunks else []
-        with ThreadPoolExecutor(max_workers=WORKERS) as ex:
-            parts = list(ex.map(self._chunk, chunks))
-        return [c for part in parts for c in part]
+        try:
+            if len(chunks) <= 1:
+                return self._chunk(chunks[0]) if chunks else []
+            with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+                parts = list(ex.map(self._chunk, chunks))
+            return [c for part in parts for c in part]
+        finally:
+            with self._lock:
+                _memo_save(self._memo)
 
 
 def _circ(a: int, b: int) -> int:
     d = abs(a - b) & 0xFFFF
     return min(d, 0x10000 - d)
+
+
+def kept_vars(o: Oracle) -> List[int]:
+    """Tunable indices to search (last interface proc is inert).
+
+    Its params never reach the checksum (visibility rule), so it
+    stays fixed at minimum and out of the search entirely.
+    """
+    n = len(o.vars)
+    if n < 2:
+        return list(range(n))
+    iface = [p for p in o.t.procs if p.in_interface]
+    if not iface:
+        return list(range(n))
+    last = max(iface, key=lambda p: p.rec_off).name.lower()
+    if o.vars[-1][0].lower() == last:
+        return list(range(n - 1))
+    return list(range(n))
 
 
 def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
@@ -212,19 +286,25 @@ def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
     def verify(vec: List[int]) -> bool:
         return o.ask(list(vec)) == target
 
+    kept = kept_vars(o)
+    if len(kept) < n and progress is not None:
+        progress("  cksolve last var inert: dropped")
     if n <= 4:
         import itertools
 
         def scan(domain):
             per_var = [[d for d in domain if d >= mins[i]]
-                       for i in range(n)]
+                       for i in kept]
             vecs = [list(c) for c in itertools.product(*per_var)]
             for ck, v in zip(bat.run(vecs), vecs):
                 if expired():
                     raise TimeoutError("exhaustive found nothing in %ds"
                                        % budget_s)
-                if ck == target and verify(v):
-                    return v
+                full = list(mins)
+                for i, val in zip(kept, v):
+                    full[i] = val
+                if ck == target and verify(full):
+                    return full
             return None
 
         hit = scan([1, 4, 8, 12])
@@ -238,20 +318,29 @@ def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
         raise TimeoutError("exhaustive found nothing in %ds" % budget_s)
 
     rng = random.Random(seed)
-    best = [rng.randint(max(mins[i], 1), max(mins[i], 12))
-            for i in range(n)]
+
+    # Sums run to 8 per param (stdlib truth-shaped); needles
+    # are uniform anywhere, so keep hits human-plausible.
+    def fresh():
+        v = list(mins)
+        for i in kept:
+            v[i] = rng.randint(mins[i], 8 * mins[i])
+        return v
+
+    def near(center):
+        v = list(mins)
+        for i in kept:
+            v[i] = rng.randint(max(mins[i], center[i] - 10),
+                               min(8 * mins[i], center[i] + 10))
+        return v
+
+    best = fresh()
     best_ck = o.ask(best)
     if best_ck == target:
         return best
     emit("seed", best_ck)
     while not expired():
-        span = 10
-        vecs = []
-        for _ in range(2000):
-            vecs.append([
-                rng.randint(max(mins[i], 1, best[i] - span),
-                            max(mins[i], min(12, best[i] + span)))
-                for i in range(n)])
+        vecs = [near(best) for _ in range(2000)]
         for ck, v in zip(bat.run(vecs), vecs):
             if ck is None:
                 continue

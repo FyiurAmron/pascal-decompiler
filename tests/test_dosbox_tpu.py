@@ -124,7 +124,7 @@ def test_batched_parallel_maps_full():
     vecs = [[rng.randint(1, 12) for _ in o.vars] for _ in range(350)]
     cks = bat.run(vecs)
     assert len(cks) == 350 and all(c is not None for c in cks)
-    assert bat.evals == 350
+    assert bat.evals + bat.hits == 350
 
 
 def test_batched_matches_oracle():
