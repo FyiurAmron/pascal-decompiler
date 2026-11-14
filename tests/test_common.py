@@ -1313,6 +1313,22 @@ def test_config_toolchains_reach_the_ledger(tmp_path):
         apply_config(load_config())
 
 
+def test_config_solve_checksums_reaches_reconstruct(tmp_path):
+    """`[output] solve_checksums` lands in the reconstruct flag."""
+    import sys
+    import tpdecomp.reconstruct
+    rec = sys.modules["tpdecomp.reconstruct"]
+    from tpdecomp.config import apply_config, load_config
+    path = tmp_path / "custom.ini"
+    path.write_text("[output]\nsolve_checksums = yes\n")
+    try:
+        assert rec._SOLVE_CHECKSUMS is False
+        apply_config(load_config(path))
+        assert rec._SOLVE_CHECKSUMS is True
+    finally:
+        apply_config(load_config())
+
+
 def test_cli_config_override_drives_the_render(tmp_path, capsys):
     """--config feeds the render; the decisions left the CLI.
 

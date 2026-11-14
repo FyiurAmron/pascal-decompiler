@@ -311,6 +311,22 @@ def comments_enabled() -> bool:
     return _COMMENTS
 
 
+_SOLVE_CHECKSUMS = False
+
+
+def set_solve_checksums(enabled: bool) -> None:
+    """Solve TPU interface checksums during reconstruct (default off).
+
+    The config `[output] solve_checksums` key turns it on: TPU
+    inputs then ship solver-closed param names (byte-identical
+    rebuilds) instead of the conventional 2-byte-gap
+    placeholders. Needs DOSBox plus the pinned toolchain; a
+    budget overrun falls back to the plain reconstruction.
+    """
+    global _SOLVE_CHECKSUMS
+    _SOLVE_CHECKSUMS = bool(enabled)
+
+
 _SOURCE_CONTEXT: Tuple[str, str] = ("", "")
 
 
@@ -12541,6 +12557,14 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     art = detect(data)
     if art.kind == "tpu":
         from .tpu import reconstruct_unit
+        if _SOLVE_CHECKSUMS:
+            from . import tpu_solver
+            try:
+                return tpu_solver.reconstruct_solved(data, name,
+                                                     siblings,
+                                                     progress=progress)
+            except TimeoutError:
+                pass
         return reconstruct_unit(data, name, siblings)
     if far_names is not None and (art.version != "7.0" or not far_names):
         far_names = None

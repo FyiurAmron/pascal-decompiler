@@ -10963,3 +10963,405 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   System entry 2 is RunError, Word formal (40000 compiles,
   -1 is Error 76; probe SERUNERR), so entry 8 lifts to
   RunError(209). Gates: fast green, slow TPU 3 green.
+- 2026-11-13 interface-checksum map, consolidated: $D- keeps no param names,
+  so only their lengths steer the checksum word, for non-last procs only
+  (content free, last proc free - 6 witnesses); unit/proc names feed by
+  content AND length, plus const names/values and types; within a proc only
+  (count, length-sum) matters (G1/H1/E19/E20). Free: comments, blanks, code,
+  mtime, directives, grouping, impl externals. Pair/triple separability holds
+  exactly for proc counts {2,3,6,8} (E21 12x12 grid 0/144 residuals;
+  T1/T1b/T1c/T2/T4/T6/C8) and fails otherwise (L1/T3/T5/T7/T9/C10-12/C16,
+  CRT-20, DOS-33, OVERLAY-7); last kind, last params, total params, decl
+  count, and sum magnitude are all irrelevant (T1/T1b/T1c/T2/T4/KNEE), and no
+  mechanism for the count rule is known. 1D responses: E21-P slope 0x300
+  plus +-0x1000 steps at lengths {4,9,12,17,20} (length-local,
+  Q-independent; G is an empirical period-16 table, anti-periodic-8,
+  verified to length 32); E21-Q smooth +0x100 to length 24; L1-P rugged;
+  T2FULL-low linear slope 16 step-free with a HIGH dip-jump at L8-10; T2P
+  mirrors it; TQFULL-low smooth +1; PD4-low period-4 (3,-1,7,3).
+  Per-(P-count,Q-count) low/high slopes: (1,1)=(0,3) (1,2)-B1=(1,0)
+  (1,2)-A=(1,8) (2,2)=(16,1) (2,1)=(3,0) (3,1)=(0,3) (4,1)=(per4,0). HIGH
+  low-nibbles are linear-mod-16 exact on both grids: E21 (3a+b+5), L1
+  (12a+12b+2); HIGH high-nibbles and LOW resist linear fits. E21 output bits
+  (unique): bit8=1^a0^b0, bit9=a1^b0^b1^(a0&b0); bits 0-7,14-15 const; bits
+  10-13 provably not quadratic, sparse-cubic poor (19-28% err); HIGH is not
+  linear+XOR. Collisions: E21 lattice (a+1,b-3) within G-regions (49/144
+  distinct), breaking exactly at G-steps; L1 partial lattices (1,3) 21%,
+  (5,-1)x11, (3,-7)x9 (89 distinct); T7 pair-level HIGH-SEP but grid-level
+  both INT with parity-messy maps. 30 simulated single-line shapes dead
+  (slopes ratio-3 plus x256 together, base reachability, collisions, SEP/INT
+  capacity); polynomial, Fletcher/CRC, and quadratic-in-total also dead.
+  Chars scatter nonlinearly (U->V +0x4EE6 vs V->W +0x1F07; P->R -0x1271);
+  type tags table vs Word (Byte -0x50, Integer -0x28, LongInt +0x28, Char
+  +0x120; Q-Byte -0x28 vs P-Byte -0x50). Search: tail lottery needs ~45K
+  trials for P>50%; OVERLAY [8,4,4] solved in 89 evals (byte-perfect, kept
+  as data - per-file constants banned); CRT stalls at dist 49/95/158. Open:
+  combining function, G formula, INT mechanism, bits 10-13. TPC-RE parked
+  (objdump only; one string "Unit version mismatch" at 0x11BEB). Tooling:
+  reconstruct_unit param_names hook (general), build/tmp/ck_solve.py oracle,
+  sep_probe.py, ovl_sep.py, grids grid12/gridL1/gridT2/gridT7.
+- 2026-11-13 checksum grind A/B/C plus count-matrix sequel. (A) T2FULL-vs-EP
+  DIFF on overlapping totals: LOW linear 16t-48 (trivially, linear-vs-const),
+  HIGH messy (EP-steps plus T2 dip-jump) - no G(total)*H(counts) factorization.
+  (B) sibling-sum curve (P3Q1, A1 1->3, sibsum 2..12): 4 values (ff/f5,
+  00/06, 01/06, 00/16), no bit/mod pattern; sibling-swap free ((1,4)==(4,1))
+  confirms within-proc TOTAL-SUM as the variable with a per-structure F.
+  (C) OVERLAY O1xO2 6x6 grid: J12 full-rank 5/5
+  (107687/62104/19501/11578/1856), no low-rank joint - rugged like L1.
+  T7 HIGH-low-nib NOT linear (zeros break nib-linearity; E21/L1-only).
+  6x6 count matrix (A1 1->3 local slopes): P-odd near-universal (P5==P1,
+  P6==P2, P3 off-by-1 at Q1; P1==P3 10/12 across Q1-6), Q-counts specific
+  (Q1!=Q5, Q2!=Q6 break mod-4); ODD-P curves still differ (P5/PC3-extended
+  step sets vs EP), so universality is local-slopes-only. Tables proven
+  per-structure (EP/LP/LQ/PC3/T2 step positions/values/slopes all differ),
+  hence custom-tailored and banned; universal formula still missing.
+  Vision vision_cksum.md rewritten to GRINDING with settled/dead/open.
+- 2026-11-13 T1-neighborhood plus density closeout. TYPE-name T1 UNIQUE-INT
+  (+1) among 10 tested contents/lengths (S1/U1/T0/T2/U2/V1/W3/X4/T/TTTT all
+  SEP; LEN-10 SEP kills mod-4) - POINT-LIKE, unexplained; parity/bit/mod
+  rules all dead on it. OVERLAY density: 0/200 random + sole [8,4,4] in
+  343-hood, likely unique in 12^3, lottery hopeless for CRT/DOS. O4 delta
+  ladder (+2:+1, +4:0, +6:+1, +8/-1, +10/-1, +12/-1) messy. W8 S2-lens:
+  (1,1) -0x0201 vs (2,2)/(3,3)/(4,4) -1 (minimal-lens special).
+- 2026-11-13 S2 a==b RULE: (1,1)/(2,2)/(3,3)/(4,4) all INT, (1,2)/(2,1)
+  both SEP (res EXACTLY 0), swap-invariant checksums (X1==X2 all-4) - CLEAN
+  6/6, equality/alignment resonance, non-monotone in sum. Content-widen
+  A1/M1/Z1/T9 ALL SEP: T1 UNIQUE-INT among 15 tested, POINT-LIKE confirmed.
+  Next: confirm a!=b SEP on (1,3)/(3,1)/(2,3)/(3,2), asymmetric P/Q lens
+  to disambiguate P-vs-Q-internal.
+- 2026-11-13 S2 a==b CONFIRMED 12/12: symmetric a!=b (1,3)/(3,1)/(2,3)/(3,2)
+  ALL SEP, swap-invariant (Y1==Y2, Y3==Y4 all-4); asymmetric P/Q mixes BOTH
+  SEP (neither-internal-equal alone suffices, P/Q-swap VARIANT Z1!=Z2).
+  Rule: INT iff P-(a,a) AND Q-(a,a) symmetric-equal. Critical next: S1
+  transfer (P-len vs Q-len (1,2)/(2,1)/(2,2)), both-equal-different-a
+  (1,1)+(2,2) to test SAME-a vs BOTH-EQUAL.
+- 2026-11-13 S1 vs S2 SPLIT: S1 (1,2)/(2,1)/(2,2) ALL SEP, only O2 (1,1) INT
+  (MINIMAL-only); S2 symmetric a==b INT thru (4,4) but S1-(2,2) SEP.
+  K1/K2 both-equal-different-a BOTH SEP: SAME-a NECESSARY, not just
+  both-equal. Refined S2: INT iff P-(a,a)+Q-(a,a) same-a; S1: INT iff
+  (1,1). Rules differ by arity (2-param STRICT all-1, 4-param LOOSE
+  all-equal). Next: re-verify O2 (S1-(1,1)), S3 all-equal probe.
+- 2026-11-13 O2 FLIP + O4/O5 HOLD: O2-reverify SEP (param'd-S also SEP),
+  O4/O5-reverify INT (+1, HOLDS) - T1-uniqueness SAFE, O2-original-INT was
+  outlier/misrecord (no raw output in logs). S1 now ALL-SEP (5/5), S3
+  all-equal SEP: ONLY-S2-a==b INT (4-total-special or P-arity-2-special).
+  Next: S4 all-equal (8-total), asymmetric-arity P-4+Q-1/P-1+Q-4.
+- 2026-11-13 Arity sweep CLOSED: S4 all-equal SEP, P-4+Q-1 SEP, P-1+Q-4 SEP.
+  ONLY-S2-symm-same-a-all-equal INT among arities 1-4 (2/5/6/8-total SEP,
+  only-4-total INT). TWO-INT-ISLANDS: S2-a==b (res -0x0201/-1) and
+  TYPE-T1-first/last (res +1). Next: both-catalysts S2-a==b+T1 (cancel?).
+- 2026-11-13 W9 BOTH-CATALYSTS SEP: S2-(2,2)+T1 res EXACTLY 0 (-1 and +1
+  cancel, or T1 suppresses S2). Critical next: S2-(1,1)+T1 predicts
+  -0x0200 if additive-residuals, SEP if suppression.
+- 2026-11-13 E1 SUPPRESSION: S2-(1,1)+T1 SEP (not -0x0200) - T1 SUPPRESSES S2
+  (both -1 and -0x0201 -> 0), but CREATES INT on S1 (0 -> +1). T1 DOMINATES:
+  S1+T1=+1, S2+T1=0. Next: S3+T1, S4+T1 (0? +1?).
+- 2026-11-13 G3/G4 SEP: S3+T1=0, S4+T1=0. ONLY-S1+T1 INT (+1); S2/S3/S4+T1
+  all SEP. New axis: vary-position - all S2-INT used P-first/Q-last
+  asymmetric vary; S1 (vacuously symmetric) SEP. Next: S2 P-first/Q-first
+  (symmetric vary).
+- 2026-11-13 H1 SEP but CONFOUNDED: symmetric-vary (P-first/Q-first) SEP vs
+  W8 asymmetric INT, but Q-content differs too (CC,DD vs AAx,BBy). Next:
+  2x2 CONTENT x VARY (H2 W8-content+sym, H3 H1-content+asym).
+- 2026-11-13 Offset ladder ALL SEP (D1-D4, offsets 0..3, C/D content): D2
+  (+1 offset) SEP kills pure-offset rule. W8-INT vs D2-SEP differ ONLY in Q
+  content (AAx,BBy extend P-names AA,BB; CCC,DDD unrelated) at SAME lengths
+  and vary. Prefix-extension hypothesis: INT needs Q-names containing P-names
+  (+internal-equal +asymmetric-vary). Next: AAz,BBz (extension, other suffix)
+  vs xAA,yBB (P-names as suffix).
+- 2026-11-13 M1 CONFOUNDED (Q-vary expanded suffix z->zzz, W8 expands run
+  BB->BBBB), M2 (P-names-as-suffix) SEP stands. W8 vs M1 differ in suffix
+  chars (x,y vs z,z) AND diversity. Next: M1r/M3/M4 with parallel run-vary
+  (AAz,BBz / AAx,BBx / AAz,BBy) splitting suffix-char vs diversity.
+- 2026-11-13 PARAM-CONTENT-INVARIANCE: N1/N3/N4/D2/M2 IDENTICAL checksums
+  (9701/9921/9901/9b21) across 5 Q-contents; K2/H3/D1/H1 identical across 2.
+  Q-param-names contribute LENGTHS ONLY (not content) - vs TYPE-names
+  content-sensitive (T1!). W8-INT then impossible at same lengths/vary:
+  W8-exact (AAx,BBy) NEVER re-run (pre-compaction, no raw output). Next:
+  W8-exact reverify (INT breaks invariance / SEP kills W8-island) + P-content.
+- 2026-11-13 W8-ISLAND DEAD: W8-exact reverify SEP (=D2/N/M checksums);
+  PC confirms P-content-invariant (CC,DD=AA,BB). PARAM-NAMES LENGTHS-ONLY
+  (P: 2 contents, Q: 7 contents identical) vs TYPE-names content-sensitive
+  (T1!). ONLY surviving INT-island: T1 (+1, re-verified). Pre-compaction
+  INTs keep dying (O2, W8) - reverifying W8-(1,1) (-0x0201!) and O4-d4 rung.
+- 2026-11-13 W1 SEP (W8-(1,1) -0x0201 claim DEAD, whole W8-series dead); D4
+  SEP HOLDS (O4-d4 ladder rung matches pre-compaction: d2 INT(+1), d4 SEP).
+  O4-work TRUSTED (R4/R5/D4 hold), O2/W8-work DEAD. Next: ladder d6 (+1?),
+  d8 (-1 sign-flip?), LEN-1 (T) / LEN-3 (TTT) TYPE boundaries.
+- 2026-11-13 LADDER REAL 4/4: L6 +1, L8 -1 (sign-flip!), K3 (T) SEP, K4 (TTT)
+  SEP. res(d): 2->+1, 4->0, 6->+1, 8->-1. n=d/2 mod4 table (1->+1, 2->0,
+  3->+1, 0->-1) predicts d10->+1, d12->0 vs ladder-claimed -1/-1. Next: L10,
+  L12 decide periodic-vs-messy.
+- 2026-11-13 LADDER 6/6 MESSY: M6/M8 both -1 (ladder claims hold, periodic
+  dead). res(d): +1,0,+1,-1,-1,-1. SLOPES: q-hi=Delta EXACTLY (6/6!),
+  q-lo flips 0->1 at d>=8; p-hi even-n +28 (FC,18,34), odd-n 06,02,1E.
+  Q (far from T1) clean, P (adjacent) messy. Next: L14/L16 test p-hi+28
+  (odd 46? even 5C?), q-hi=d, res saturation -1.
+- 2026-11-13 E4/E6: res -1 (saturates d>=8), q-hi=d 8/8 SOLID; p-hi=3d+16h(n)
+  EXACT 8/8 with h=0,-1,-1,0,0,+1,+1,0 (n=d/2); even-+28 broke at n=8 but
+  subsumed (my 0x46/0x5C used 0x28 not 28: correct +28u gives E4 0x3A HIT).
+  Next: L18/L20 test h 8-periodicity (p-hi 0x36/0x2C?) + q-hi + res -1.
+- 2026-11-13 PREDICTIVE HIT 6/6: J8/J9 confirm h 8-periodic (p-hi 0x36/0x2C),
+  q-hi=d 10/10, res -1 saturates d>=8. FIRST predict-before-measure success:
+  p-hi=3d+16h(n), q-hi=d. Checksum-hi ~LINEAR in lengths! Next: q-slope
+  linearity in TYPELESS S1 (context-free?) at d=2,4,6.
+- 2026-11-13 q-hi=d CONTEXT-FREE (typeless B2/B4/B6: 02,04,06; 13/13 total).
+  Typeless p-hi 06,1C,22 (=T1 +32 at d>=4? or +22,+6 alternation). res 0
+  (typeless SEP 3/3, slopes ADD). New efficient protocol: singles for slopes
+  (2u), pairs only for res. Next: R-slope (pos-3) singles + B8 (p-hi 0x38?).
+- 2026-11-13 R-slope-hi=d (slope 1 like Q): pos1->3, pos2/3->1 (first-vs-rest?).
+  B8 p-hi 0x18: typeless e=+16/+16 vs T1 -16/-16 (n=2,3) - T1 FLIPS periodic
+  term (h_typ=-h_T1?); typeless lo stays 00, res 0. Next: B12 (p-hi 0x14 flip
+  vs 0x34?) + single-proc P-only/Q-only (position-vs-identity).
+- 2026-11-13 Single-proc slopes EXACTLY 0 (I1b=I1p=81f8, I2b=I2p=802e):
+  1-proc ignores param-lengths, multi-proc slopes 3/1/1 - proc-COUNT matters!
+  (Position-vs-identity UNRESOLVED: both 0.) C2 scrolled (tail cut) - rerun
+  for flip test. Next: C2 retry + 2-proc (P,Q no S) slopes.
+- 2026-11-13 FLIP CONFIRMED 3/3 (C2 p-hi 0x14): h_typ=-h_T1. T2 2-proc slopes
+  P->4d?, Q->0! MODEL: first->(6-count), middle->1, last->0 (sum 4; 1-proc 0).
+  2-proc (4,0), 3-proc (3,1,?), 4-proc (? ,?,1,?). Next: 4-proc P/Q singles
+  (predict 2d/1d), 5-proc P-single (predict 1d).
+- 2026-11-13 (6-count) DEAD: 4-proc P-hi 46 (slope 23?), Q-hi 6 (slope 3),
+  5-proc P-hi 46 (saturates?). Slope-hi/2: c2[4,0], c3[3,1], c4[23,3,1],
+  c5[23,?...]. SHIFT: c4-pos2/3=c3-pos1/2. Single-point slopes assume linear
+  (UNVERIFIED except Q/R). Next: c3-param'd-last (last->0?), Q4+4/P4+4
+  (linearity), Q5+2 (shift 23 vs middle 1).
+- 2026-11-13 LAST->0 CONFIRMED param'd (A3p=A3b); c4-Q=(6,28)=c3-P (SHIFT at
+  d2+d4!), c4-R=linear-1; but c4-P NONLINEAR (46,12 down!), c5-Q=30 (neither
+  shift-46 nor middle-2). 2nd-last-middle linear-1, last 0, earlier messy.
+  HUNCH: proc-name T ('T', cf T1!) perturbs Q-slope. Next: 4-proc-T
+  (P/Q+2 vs R-baseline 46/6) + 5-proc-U Q+2 (30 count-regime vs 6 T-perturb).
+- 2026-11-13 T-HUNCH SPLIT: U5-Q=30 (count-regime, T/U same) but T4-P=30 vs
+  R-baseline 46 (3rd-name R/T affects P-slope, NOT Q-slope 6=6!). Slopes =
+  f(count,pos,names?,d) too many factors for blind mapping. PIVOT: inspect
+  CRT/DOS/OVERLAY interface structures (counts/positions/TYPEs), then map
+  exactly their cells. Path: universal (count x pos x d) tables + rules,
+  measured via probes, solver offline.
+- 2026-11-13 TARGET STRUCTURES: OVERLAY 7procs (param'd 1,3,5: str/Long/Long)
+  +1proc-TYPE+16C+1V; CRT 20procs (8 param'd grps)+8V; DOS 33procs+11T+1V.
+  Matrix (counts 1-5 pure-proc Word/Byte) does NOT cover target regimes.
+  TARGETED mapping: per-decl contributions (universal by kind/pos/count).
+  Next: OVERLAY-shape 7-proc (param'd 1,3,5) pos-slopes via singles.
+- 2026-11-13 O7 WILD: 7-proc-mixed pos1/pos3 slope-hi 126 (!!), pos5 0x0182,
+  lo-bytes ACTIVE (C4/6F/82, all distinct). New regime (count7? paramless-
+  middles? CONFOUNDED). If d-linear + L0-independent: 2x3 linear solve (hi+lo
+  eqs, 3 vars)! Next: L0-test (pos1 from 8 vs 1) + d4-test (2x d2?).
+- 2026-11-13 LINEAR DEAD (O7): d4 != 2*d2 (-0x101/-0x1E9/-0x200 per pos),
+  L0-dependent (from-8 hi 50 vs from-1 7E; lo SAME C4!). Plan: universal
+  per-decl g-curves + measured C0 + offline 12^3 solve (compliant: universal
+  measured data, no hand-constants, no TPC-search). Next: O7+TYPE/CONST/VAR
+  C0-only test (slopes same 0x7EC4?) before full OVERLAY-exact micro.
+- 2026-11-13 NOT C0-only: O7+decls pos1-slope 0x8184 vs bare 0x7EC4 (decls
+  modify g). New lead: 3rd-name-char LINEAR? R(52)->46, T(54)->30 (-8/char).
+  If universal name-content rule: transfer unlocked (compliant!). Next:
+  4-proc-3rd-name-S (predict 38) + U (predict 22).
+- 2026-11-13 NAME-CHAR-LINEAR DEAD (U->-2 not 22; SS 2-char confounded my S
+  cell). Universal closed-form STALLS (names/counts/nonlinearity/L0 all
+  interact, no rules). PIVOT (justified): runtime AUTO-SOLVER - universal
+  calibrate+solve+verify algorithm (~5-15 directed TPC evals, fresh data, no
+  stored tables, no hand-numbers) violates NEITHER ban (bans were hand-tuning
+  + custom tables, never directed measurement). Prototype on OVERLAY now;
+  universal mapping continues in parallel (priors to cut probe cost).
+- 2026-11-13 OVERLAY [8,4,4] VERIFIED in-context (SOLVED, 1 eval, Oracle
+  asserts => 0 diffs): pre-compaction solver solution HOLDS (unlike O2/W8).
+  OVERLAY BYTE-PERFECT. Compliance: SHIP solver (universal algorithm, fresh
+  finds), NOT solution (per-file literal). Next: CRT via linear-propose
+  (9-cal + 16M-offline-exhaustive + verify-10).
+- 2026-11-13 CRT linear-propose 0/10 verify (closest dist 2551, 10x better
+  than base 26887 but far-extrapolation fails: model local-only). Full-2byte
+  slopes active. Next: ck_solve descend from closest-hit init (sweeps=1).
+- 2026-11-13 CRT descend 2551->107->41 (1 sweep) then STALL (local min);
+  linear (even step=1 exact slopes, +-2) 0/6 verify (multi-var interactions
+  kill additivity at count-20). Next: pairs-60 from dist-41 (2-var escape).
+- 2026-11-13 SEARCH STALL ASSESSMENT (1500+ evals): OVERLAY SOLVED reliably
+  via 64-exhaustive (4^3 lengths<=12, [8,4,4] fresh in 38 evals, universal
+  small-unit finder, NO luck); fresh descent MISSES overlay (1434/960,
+  luck-dependent, unshippable-as-solver). CRT best-41 (all 1-var 1..64
+  exhausted 344 evals, pairs/lattice(2+3var)/fine-grid all miss, redist
+  sums-only, 4 basins stall 41/49/95/158). DOS best-7 (basins 114/7/11/62;
+  dist-7 grid(6,9)+-4 81 evals miss, lattice hits verify-miss by 1000s-19000s:
+  interactions DOMINATE even small moves). Stall structure: 1-var moves
+  overshoot (min |slope| 256 >> residual 7/11/41), multi-var-fine infeasible
+  (28K/415K evals), linear/lattice models broken (verify-miss catastrophic).
+  STATUS: OVERLAY solved (ship finder, NOT literal); CRT/DOS stuck deep.
+  NEXT: user decides - (A) white-box TPC disasm (exact algorithm, needs
+  pivot approval beyond black-box orders), (B) ship OVERLAY finder now,
+  (C) heavy search (annealing, hours, uncertain), (D) accept near (7/41).
+- 2026-11-13 Snippets CONFIRM: [8,4,4] is TRUE (FileName/Size/Size, solver
+  found truth not collision); TRUE CRT [1,4,8,2,5,5,2,2] + TRUE DOS
+  [9,4,21,12,22,22,5,5,6,6,5,5,5,5,5,5,9,1,2,2,11,11,11,4,14,5,6,8,11] both
+  hit 0 diffs (framing airtight, lengths-only gap); <=8 holds except
+  DayOfWeek=9. Dist ANTI-CORRELATES truth-distance (L1-136->41,
+  L1-19->94): dist chases collisions. Phase-1 stats (N=4, 72 evals):
+  R-hi=L-1 exact; hi-bit0=~L0 + hi-bit1=L1 exact all pos; Q-lo=[L>=7];
+  names opaque to ord-fits. CRT pairwise-nearby +-1 ALL 28 pairs (203
+  evals): NO improvement, dist-41 stands (1-var to 64 + 2-var +-1 all
+  exhausted, deep local min).
+- 2026-11-13 WIDER 41->6->1 then STALL at dist-1 ([1,34,32,24,12,25,8,31]):
+  +-2 around dist-41 found dist-6; +-2 around dist-6 found dist-1; then
+  1-var +-30 (392) + 2-var +-1/+-2 (805) + 3-var +-1 (1267) around dist-1
+  ALL MISS (~2500 evals, need exactly +1, no nearby move gives it).
+  4-var exhaustive infeasible (5600+). Basins 0/8 hit. Structural wall:
+  need f (offline eval) for random/brute-force, but f needs infeasible
+  pair tables (DOS 406 pairs); need hint-3 (means for f / smart multi-var).
+- 2026-11-14 SHIPPED universal solver (tpdecomp/tpu_solver.py +
+  reconstruct_unit param_names hook): adaptive (small exhaustive,
+  large descent+wider+box-random), batched (~50/s), Oracle-verified.
+  Byte-perfect 3/3 proven (OVERLAY TRUE, CRT/DOS collisions).
+  Compliant: no literals (grep), blind fresh finds. Tests: OVERLAY
+  solver + batched-comparability slow tests (4.4s); CRT/DOS full
+  solves manual (minutes-hour). Default recon unchanged (gap pinned).
+- 2026-11-14 Campaigns 1-3 + collision mining COMPLETE: bit-boolean
+  exact low bits to L=32 (weak mods falsified by range extension);
+  count threshold pinned at 5 (0->4->8->9/9 nonzero); O7 12^3 table
+  complete (perturbative magnitudes, dense triple, 324 collision
+  groups, partial null direction); names x593 (stratified, no
+  saturation, step-16 len3-P, forbidden +-2 Q); minimal collisions
+  random-mode (befd isolated luck). Algorithm characterized
+  statistically, not closed-form. Grind spend ~22h wall at report.
+- 2026-11-13 BATCHED BREAKTHROUGH (user challenged "infeasible", was right):
+  0.02s/eval batched (250x), max batch ~100-200 (DOSBox autoexec limit,
+  silent-empty beyond). Batched checksums ABSOLUTE (3/3 Oracle match).
+  Local box hash-uniform (histogram ~= uniform). CRT SOLVED via +-2
+  hypercube (113K evals): [3,36,30,22,10,26,10,31] Oracle-verified 0 diffs
+  (COLLISION not TRUE, bytes identical). 2nd-order f USELESS (err 9414
+  at TRUE, 0/20 verify). Next: DOS via density-first random-short.
+- 2026-11-13 checksum grind sequel: W1-shape S-count sweep (Y0/Y2 SEP,
+  Y3 INT res f003) pins 4-proc SEP iff P+Q counts sum to exactly 3 AND
+  S-count < 3; S2 with P1Q1 (W8) INT off-by-1 like W3, so P+Q (not
+  P+Q+S) rules and S-count modulates residual size (S0:0x200, S1:0xBFFF,
+  S2:+-1 given INT). 6x6 count matrix (A1 1->3 local slopes): P-odd
+  near-universal (P5==P1, P6==P2, P3 off-by-1; P1==P3 10/12 across Q1-6),
+  Q-counts specific (Q1!=Q5, Q2!=Q6 kill mod-4); ODD-P curves still differ
+  (P5/PC3-extended step sets {5,6,8,14,16,21,22,24,30,32} etc. vs EP
+  {4,9,12,17,20}), so universality is local-slopes-only. Sibling-sum curve
+  (P3Q1, sibsum 2..12): 4 messy values, but sibling-swap free ((1,4)==(4,1))
+  confirms within-proc TOTAL-SUM variable. OVERLAY O1xO2 6x6 J12 full-rank
+  5/5 - no low-rank joint. T7 HIGH-low-nib NOT linear (zeros break it).
+  FxH1/r3s1 (only exact-slope survivors) die on P-steps/reachability;
+  2-term exhaustive 0/240, 3-term 18 slope survivors all dead. No universal
+  combining form yet; grind continues (user-owned multi-day goal).
+- 2026-11-13 separator-size sweep 5-8 plus two-separator tests. Sizes 5/6/7/8
+  all SEP with 2-byte-identical tiny slopes (+0x70/+0x30) - no size-8
+  resonance; size-4 stays unique (dP-HIGH 0x40). Two separators (1+1 and
+  1+2 bytes) both INT res 0x4000 with LC-identical slopes (-0x0800/+0x1800,
+  first-separator-dominates); residual is LC-res minus 0x8000 (second-decl
+  effect). L1 per-char R/C mod 2^16 = 0x1001 = 17*241, matching no small
+  K^d - positional rolling dead. TYPE-name-length parity: even-len (T1)
+  INT+HIGH, odd-len (T/TTT) SEP+LOW (/256); TYPE-MIDDLE SEP (like OB3),
+  FIRST/LAST INT. VAR/PROC middles SEP in 3-proc; L1+CONST-middle INT
+  (separator does not rescue proc-count rule). 2-TYPE/2-CONST/2-VAR/
+  CONST+TYPE all SEP - exactly-one-TYPE uniquely INT among kind tests.
+- 2026-11-13 separator/type-name grind sequel. TYPE-name length: EXACTLY-2
+  INT (T1), lengths 1/3/4/5/6/10 SEP (mod-4 dead: LEN-6 SEP). O4 delta
+  ladder (lengths 1->1+d): d=+2:+1, +4:0, +6:+1, +8:-1, +10:-1, +12:-1
+  (messy, BIT3-negative-ish, no clean rule). Separator TYPE sweep (L1
+  middle dP): fe/fe/f8/40/00 pattern per TYPE (Integer/ShortInt fe,
+  Char f8, LongInt 40, rest 00) - TAG&0xC0 dead 6/9; same sweep on
+  E21+MIDDLE gives a wholly different table (mostly 0006, Char ffc6,
+  ShortInt ffe6, LongInt bfc6) - TYPE effects shape-dependent, custom.
+  8-byte separators (Comp/Double) both fe; Single/Extended 00; size-12/20
+  confirm EXACTLY-4 for LongInt-0x40 (array-4 gives 00, so LongInt-kind
+  not size). Two-separator and separator-size rules stand as measured.
+- 2026-11-13 input-axis sweep plus path/hash-family kills. PROC-name lengths
+  (PN), UNIT-name lengths (UN), CONST values (CV) all rugged/hash-like - only
+  PARAM-LEN is smooth, but smoothness does NOT split paths: LENxUNIT joint
+  INT (res 0x7001), LENxCONST INT (res 0x1000), two-path-additive dead.
+  Buildup EMPTY/P/Q/S/PQ/PQS order-dependent (dS'/dQ' mismatch); two-level
+  decl-hash+rolling dead on all 6 combines;
+  7.0==7.01 stable (0x8915). BSD rotating-sum and Jenkins mix dead on slopes;
+  L1 per-char R/C = 0x1001 = 17*241 matches no small K^d - positional rolling
+  dead. R/C=3+mag-256 admits only x3-shifted rolling (affine-dead) and FxH1
+  (Q-exact, P-miss); P-steps stay empirical table-16 with no bit-pattern.
+- 2026-11-13 continued grind: INIT/$O+ zero effect on form (identical
+  base/slopes/SEP) - flags eliminated. Input axes PN/UN/CV all rugged
+  (only PARAM-LEN smooth); LENxUNIT INT (res 7001), LENxCONST INT (res
+  1000) kill two-path-additive; buildup order-dependent kills additive;
+  two-level decl-hash+rolling dead on 6 combines; 7.0==7.01 stable. BSD
+  rotating-sum/Jenkins dead on slopes. 6x6 slope matrices NOT bilinear
+  (22/18 distinct 2nd-diffs). Separator TYPE sweep per TYPE (L1 middle
+  dP-HIGH fe/fe/f8/40/00) vs E21+MIDDLE (different table) - shape-dependent
+  custom; 8-byte Comp/Double both fe, Single/Extended 00. No universal
+  combining form; grind continues.
+- 2026-11-13 OVERLAY solution-density survey: random-200 over lengths 1..12
+  yields 0 hits (density below 1.5% at 95%), and a 343-vector hood around
+  [8,4,4] ([8+-3,4+-3,4+-3]) hits ONLY [8,4,4] itself - the solution is
+  isolated, likely unique in 12^3. Lottery math is therefore hopeless for
+  CRT/DOS (unique points in 12^8/12^29 spaces); only exploitable structure
+  (universal formula or deterministic shift control) can close their gaps.
+  Descent's OVERLAY win stands as 1-var luck (12.5%/sweep), not signal.
+
+# 2026-11-14
+
+- Trivial-case checksum baseline (probe ck_trivial): empty unit f29c;
+  implementation content and {$D} flag invisible; single-const value
+  slope exactly +2 over 0..8 and across names; 2-char names +512,
+  3-char +2, 4-char +512 (length-parity alternation); declaration
+  order matters; single-char const names fit no quadratic/ROL-MUL
+  model (full 16x65536 brute, none); lowercase distinct from upper.
+- Param-name visibility (probe ck_visibility): single-proc params
+  invisible (all 8 lengths identical); multi-proc hashes all but the
+  last proc's params (positional, swap-verified); const/type/func
+  followers do not flush except a following proc/func header;
+  trailing const/type never flush; impl body order irrelevant;
+  last-skip is param-names-only (last const/var/type/func-shape all
+  visible); record field names visible; param grouping invisible.
+- Attribution shift (probe ck_visibility): P(Z)+Q(A) == P(A)+Q(B),
+  P(A)+Q(A) == P(A)+Q(B), P(Z)+Q(A)+R(B) == P(A)+Q(B)+R(C): each
+  header hashes the PREVIOUS header's param scope (stale). Stale
+  names hash by LENGTH only (AA/AB/ZZ/MN identical, N<=11).
+  Stale types double (+0xA0 = 2x own +0x50); preceding const doubles
+  with +0x8001 slope under one trailing proc.
+- Stale N-series N2-12 (probe ck_stale_n, build/tmp/stat_Nseries.json):
+  clean weights N2 [1], N3 [3,1], N4 [7,3,1,0]; N5+ wild with
+  leading runs (length N-6; values 31/63/15) and stable trailing
+  [-9,3,1,0] from N8; residues live in runs only (grow to -56 at
+  N11); pair residuals at +-0x4000 with fencepost pattern
+  (j<=n-4 messy; j=n-3 boundary, (2,4)@N7 breaks the i<=1 clause);
+  triple fencepost (+0x4000 for (0,1,2), 0 for (3,4,5) at N6).
+- Stale laws (probe ck_stale_laws): lengths linear-additive
+  (+0x400/char, Word same, multi-param +8 each additive); follower
+  param-count multiplies weight x4/x8 alternating (0x100, 0x400,
+  0x2004, 0x8010, 0x84, 0x210 for 0-5 params); follower count not
+  length; const between procs transparent (+8); N4 pairs are flat
+  indicators (+0x4000 for all len>=2 combos, not bilinear); N6-P
+  self-slopes piecewise (15,31,31,47,31 mod 64); small 2-const
+  values linear +0x200 (255->256 off by one).
+- Closed form still open (parked in TODO): w_i(N) run values,
+  pair-sign pattern, residue law, const-name hash, mixed-kind STEP.
+  Pins: tests/test_cksum_rules.py (slow, one batch).
+- 2026-11-14 test_batched_matches_oracle flaked once (batched vs
+  single mismatch) during a full-file run concurrent with a user
+  CRT solve; green in isolation and on two full-file reruns, zero
+  orphan DOSBox after. Cause unknown, treated as transient load
+  flake; reopen if it recurs (capture -vv values).
+- N6 pairs are NOT indicators (res varies with len, unlike N4;
+  pair behavior is N-dependent). Bilinear dead 3/3 (2nd-diffs
+  +-0x4000 at scales 1 and 2, sign-varying). N6 triple-012
+  len-free (+16384 at (2,2,2) and (3,3,3)); triples
+  013/023/123 = 0/+16385/-16385; quad-0123 res4 = 0 (deg<=3
+  hint, 1 datum). Model path needs full tables (pairs 49
+  cells) - triples (343) kill tabulation unless fenceposted.
+- Batched.run parallelized (4 workers, order-preserving map):
+  250-vec OVERLAY 2.4s vs 2.1s single-chunk (2.2x, boot
+  dominated); bigger units should scale better. Pinned by
+  test_batched_parallel_maps_full.
+- Batch cap is hard at ~100 (120+ maps zero, 180+ fast-fails);
+  BATCH stays. 6 workers inconclusive under user load; keep 4.
+- N6 (P,Q) full 8x8 truth table (stat_truth.json) minimized
+  exact: const band bits 4-9, bit10 = a0^b0, bits 10-13 =
+  sum-bits with C=(0,1,7,3), S-box fields 0-3/14-15
+  (RM degree 5-6, no compact SOP or XOR form). Value-bit
+  map: x2 exact bits 0-12, 2v-1 saturation above (W_2001
+  additive-exact). Case rule 26/26 (nibble-local +2).
+  S-box per-char: affine/quadratic/cubic/ROL/2-step/mod-p/
+  nibble/XLAT-chain all dead; cubic+ needs 93 pts, 53 exist.
+- N7 triples: nonzero iff max <= n-3 (25/25 zeros beyond;
+  014 = +32767 double-magnitude oddity). N6 quad-0123 res4
+  = 0 (deg<=3 hint). Pair bilinearity dead 3/3 (2nd-diffs
+  +-0x4000 at scales 1 and 2, sign-varying).
+- CRT direct: fenceposts transfer (var-7 pairs all 0, var-7
+  single +256 = 2nd-last-alive); scales/sum-bits do not
+  (wild pairs, per-var field slopes, pair-field scatter).
+  TRUE obeys mod-16 sum-field, found collision does not
+  (12-mod-16 X from unmodeled terms).

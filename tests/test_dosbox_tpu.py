@@ -28,8 +28,8 @@ def _require_70():
         pytest.skip("DOSBox-X and/or Turbo Pascal 7.0 compiler not available")
 
 
-def _rebuild(name, data):
-    text = reconstruct_unit(data, name + ".TPU")
+def _rebuild(name, data, param_names=None):
+    text = reconstruct_unit(data, name + ".TPU", param_names=param_names)
     objs = unit_objects(data)
     t = parse_tpu(data)
     out = dosbox.compile_all(
@@ -69,3 +69,58 @@ def test_overlay_rebuild_matches_except_checksum():
     assert len(fresh) == len(data)
     diffs = [i for i, (x, y) in enumerate(zip(data, fresh)) if x != y]
     assert set(diffs) <= {0xEF, 0xF0}, diffs[:8]
+
+
+def test_overlay_solver_finds_byte_perfect():
+    """Universal solver finds fresh OVERLAY lengths with zero diffs."""
+    _require_70()
+    from tpdecomp.tpu_solver import (read_checksum, solve_unit_lengths,
+                                     spellings, tunable_vars)
+    data = corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU")
+    found = solve_unit_lengths(data, "OVERLAY.TPU", "OVERLAY",
+                               [0xEF, 0xF0], budget_s=300)
+    assert read_checksum(data, "OVERLAY") != read_checksum(
+        _rebuild("Overlay", data), "OVERLAY")
+    fresh = _rebuild(
+        "Overlay", data,
+        param_names=spellings(tunable_vars(data), found))
+    assert len(fresh) == len(data)
+    assert [i for i, (x, y) in enumerate(zip(data, fresh)) if x != y] == []
+
+
+def test_solved_reconstruct_is_byte_perfect():
+    """Integrated path: reconstruct() with the flag closes OVERLAY."""
+    _require_70()
+    import sys
+    import tpdecomp.reconstruct
+    R = sys.modules["tpdecomp.reconstruct"]
+    data = corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU")
+    R.set_solve_checksums(True)
+    try:
+        text = R.reconstruct(data, "OVERLAY.TPU")
+    finally:
+        R.set_solve_checksums(False)
+    objs = unit_objects(data)
+    t = parse_tpu(data)
+    out = dosbox.compile_all(
+        "7.0", {"Overlay": text}, objects=objs or None,
+        mtimes={"Overlay": t.build_time}
+        if t.build_time is not None else None, timeout=600)
+    fresh = out.get("Overlay.TPU")
+    assert fresh is not None, out.get("Overlay.LOG", b"")[-400:]
+    assert len(fresh) == len(data)
+    assert [i for i, (x, y) in enumerate(zip(data, fresh)) if x != y] == []
+
+
+def test_batched_matches_oracle():
+    """Batched checksums equal single-rebuild checksums (absolute)."""
+    _require_70()
+    import random
+    from tpdecomp.tpu_solver import Batched, Oracle
+    data = corpus_bytes("TP70", "TURBO.TPL", "CRT.TPU")
+    o = Oracle(data, "CRT.TPU", "CRT", [0xEB, 0xEC])
+    bat = Batched(o)
+    rng = random.Random(11)
+    vecs = [[rng.choice([d for d in range(1, 9) if d >= n])
+             for _, n in o.vars] for _ in range(6)]
+    assert bat.run(vecs) == [o.ask(v) for v in vecs]

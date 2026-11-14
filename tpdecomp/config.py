@@ -30,7 +30,7 @@ from .data_layout import set_unused_byte_type
 from .ledger import DEFAULT_TOOLCHAINS, set_toolchains
 from .reconstruct import (set_comments, set_conservative_bytes,
                           set_drop_padding, set_elide_begin_end,
-                          set_scalar_bytes)
+                          set_scalar_bytes, set_solve_checksums)
 
 #: Repository root (`de.py`'s directory); the default config sits
 #: beside the package, mirroring how dosbox.py finds `tools/`.
@@ -49,7 +49,7 @@ KNOWN_TOOLCHAINS = ("7.01", "7.0", "5.5")
 _SECTIONS = ("output", "compiler")
 _OUTPUT_KEYS = ("comments", "system_names", "scalar_bytes",
                 "conservative_bytes", "unused_byte_type",
-                "drop_padding", "elide_begin_end")
+                "drop_padding", "elide_begin_end", "solve_checksums")
 
 #: `[output] unused_byte_type` choices: `shortint` selects
 #: ShortInt (the default), `byte` selects Byte.
@@ -87,6 +87,10 @@ class Config:
     block, `next-line` drops it and keeps the statement on its
     own line, `same-line` (the default) joins it onto the header
     when the line still fits (no bytes change either way);
+    `solve_checksums` runs the universal length solver on TPU
+    inputs so rebuilds come out byte-identical instead of
+    carrying the 2-byte checksum gap (needs DOSBox plus the
+    pinned toolchain; budget overruns fall back to plain);
     `toolchains` lists the compilers the bundle ledger tries,
     best first.
     """
@@ -98,6 +102,7 @@ class Config:
     unused_byte_type: str = "shortint"
     drop_padding: bool = True
     elide_begin_end: str = "same-line"
+    solve_checksums: bool = False
     toolchains: Tuple[str, ...] = DEFAULT_TOOLCHAINS
 
 
@@ -204,4 +209,5 @@ def apply_config(cfg: Config) -> None:
     set_unused_byte_type(cfg.unused_byte_type)
     set_drop_padding(cfg.drop_padding)
     set_elide_begin_end(cfg.elide_begin_end)
+    set_solve_checksums(cfg.solve_checksums)
     set_toolchains(cfg.toolchains)

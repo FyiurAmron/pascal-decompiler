@@ -2061,8 +2061,11 @@ def _var_type_text(size: int, kind: str) -> str:
     return f"array[0..{size - 1}] of Byte"
 
 
-def _param_groups(params: List[ProcParam]) -> List[str]:
+def _param_groups(params: List[ProcParam],
+                  names: Optional[List[str]] = None) -> List[str]:
     """`var P1: T` groups with conventional P1..Pn param names."""
+    if names is not None:
+        assert len(names) == len(params), (len(names), len(params))
     groups: List[str] = []
     run: List[str] = []
     key = None
@@ -2084,20 +2087,22 @@ def _param_groups(params: List[ProcParam]) -> List[str]:
         if now != key:
             flush()
             key, run = now, []
-        run.append(f"P{counter}")
+        run.append(names[counter - 1] if names is not None
+                   else f"P{counter}")
     flush()
     return groups
 
 
-def _signature_text(name: str, sig: ProcSig, is_function: bool) -> str:
+def _signature_text(name: str, sig: ProcSig, is_function: bool,
+                    names: Optional[List[str]] = None) -> str:
     """Interface declaration with conventional P1..Pn param names.
 
     Consecutive same-(passing, kind) params group (grouping is
     checksum-free (probe GR/SP)); names are placeholders ($D-
     keeps none - only their lengths steer the checksum, which
-    the rebuild cannot derive).
+    the rebuild tunes through `names`).
     """
-    groups = _param_groups(sig.params)
+    groups = _param_groups(sig.params, names)
     head = "function" if is_function else "procedure"
     decl = f"{head} {name}"
     if groups:
@@ -2633,7 +2638,9 @@ def unit_objects(data: bytes) -> Dict[str, bytes]:
 
 
 def reconstruct_unit(data: bytes, name: str,
-                     siblings: Optional[Dict[str, Tpu]] = None) -> str:
+                     siblings: Optional[Dict[str, Tpu]] = None,
+                     param_names: Optional[Dict[str, List[str]]] = None
+                     ) -> str:
     t = parse_tpu(data)
     prof = PROFILES[t.version]
     uname = t.name or _ident(name)
@@ -2910,8 +2917,9 @@ def reconstruct_unit(data: bytes, name: str,
         if not p.in_interface or t.block_of(p) is None:
             continue
         if p.sig is not None and (p.sig.params or p.sig.result_tag):
+            spells = param_names.get(p.name) if param_names else None
             out.append(_signature_text(
-                p.name, p.sig, bool(p.sig.result_tag)))
+                p.name, p.sig, bool(p.sig.result_tag), spells))
         else:
             out.append(f"procedure {p.name};")
     parsed_types = {ty.rec_off for ty in t.types}
@@ -3031,8 +3039,9 @@ def reconstruct_unit(data: bytes, name: str,
                 model = " far;"
         if is_proc and proc is not None and proc.sig is not None \
                 and (proc.sig.params or proc.sig.result_tag):
+            spells = param_names.get(bname) if param_names else None
             header = _signature_text(bname, proc.sig,
-                                     bool(proc.sig.result_tag))
+                                     bool(proc.sig.result_tag), spells)
         else:
             header = f"procedure {bname};"
         if lifted is not None:

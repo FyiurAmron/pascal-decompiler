@@ -62,6 +62,10 @@ original linked OBJ; Pascal-originated bodies never ride it.
 
 ## Future work (parked)
 
+- Close the checksum closed form: w_i(N) run values (N13+),
+  pair-sign pattern, tiny-residue law, const-name hash,
+  mixed-kind sequential STEP (rules + N2-12 data shipped;
+  probes ck_trivial/ck_visibility/ck_stale_n/ck_stale_laws).
 - Handle TP 5.5 inputs (separate toolchain, separate System layout).
 - Lift cross-unit calls with arguments through callee TPU param decls
   (rows decline them to asm; zero cases in BOMBKI units).

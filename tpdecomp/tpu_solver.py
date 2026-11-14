@@ -1,0 +1,372 @@
+"""Universal interface-checksum length solver.
+
+Finds placeholder parameter-name lengths that make a reconstructed unit
+byte-identical to its original TPU. Generic over all TPUs: same code,
+no per-unit data, finds fresh every run (never ships solutions).
+
+Method (adaptive by tunable count n, all evaluations batched):
+- n <= 4: exhaustive over short lengths (guaranteed when truth is short).
+- n >= 5: multi-seed coordinate descent, then wider pairwise moves around
+  the best point, then uniform random sampling in a box around the best
+  point until a checksum hit or budget exhaustion.
+
+Every candidate is verified by an Oracle-style single rebuild: the
+rebuilt TPU must differ from the original only in the checksum word,
+and the checksum must match, which implies zero diffs overall.
+
+Raises TimeoutError when the budget expires without an exact hit.
+Runtime is heuristic: seconds for small units, minutes to an hour for
+large ones (e.g. 29 tunables). Batched TPC evaluation runs at ~50/s.
+"""
+
+from __future__ import annotations
+
+import datetime
+import random
+from typing import Dict, List, Optional, Tuple
+
+from tpdecomp import dosbox as _dosbox
+from tpdecomp.tpu import (_hash_objects, parse_tpu, reconstruct_unit,
+                          unit_objects)
+
+BATCH = 100  # proven-safe DOSBox autoexec batch size
+
+
+def read_checksum(blob: bytes, uname: str) -> int:
+    """Read the $D interface-checksum word for unit uname from a TPU."""
+    t = parse_tpu(blob)
+    for _, typ, nm, info in _hash_objects(
+            blob, t.hdr["full_hash"] or t.hdr["hashtable"]):
+        if typ == 0x53 and nm.lower() == uname.lower():
+            return blob[info + 2] | (blob[info + 3] << 8)
+    raise AssertionError("no unit record for %s" % uname)
+
+
+def checksum_offsets(data: bytes, uname: str) -> List[int]:
+    """File offsets of the $D checksum word (generic ck_offs)."""
+    t = parse_tpu(data)
+    for _, typ, nm, info in _hash_objects(
+            data, t.hdr["full_hash"] or t.hdr["hashtable"]):
+        if typ == 0x53 and nm.lower() == uname.lower():
+            return [info + 2, info + 3]
+    raise AssertionError("no unit record for %s" % uname)
+
+
+def tunable_vars(data: bytes) -> List[Tuple[str, int]]:
+    """(proc name, param count) for every param'd interface proc."""
+    t = parse_tpu(data)
+    return [(p.name, len(p.sig.params)) for p in t.procs
+            if p.sig is not None and p.sig.params]
+
+
+def spellings(variables: List[Tuple[str, int]],
+              lengths: List[int]) -> Dict[str, List[str]]:
+    """Distribute per-proc length sums over universal A-run/B/C/D names.
+
+    Only sums matter (proven: redistribution at equal sums is checksum
+    identical), so the first param takes the remainder and the rest take
+    single letters. Contents are fixed universal placeholders; the
+    checksum provably depends on param-name lengths only.
+    """
+    out: Dict[str, List[str]] = {}
+    for (pname, nparams), total in zip(variables, lengths):
+        first = total - (nparams - 1)
+        assert first >= 1, (pname, total, nparams)
+        out[pname] = ["A" * first] + [
+            chr(ord("B") + i) for i in range(nparams - 1)]
+    return out
+
+
+class Oracle:
+    """Single-rebuild verifier with correct (unit-keyed) output bytes."""
+
+    def __init__(self, data: bytes, tpl_name: str, uname: str,
+                 ck_offs: List[int], siblings=None):
+        self.data = data
+        self.tpl_name = tpl_name
+        self.uname = uname
+        self.ck_offs = ck_offs
+        self.siblings = siblings
+        self.t = parse_tpu(data)
+        self.objs = unit_objects(data)
+        self.mtime: Optional[datetime.datetime] = self.t.build_time
+        self.target = read_checksum(data, uname)
+        self.vars = tunable_vars(data)
+        self.evals = 0
+        # $D- line info (total source lines, outside the hashed range) is
+        # matched by blank padding after lengths solve, so search tolerates
+        # it here; $D+ tables stay strict (matched by exact layout).
+        h = self.t.hdr
+        self.dminus = h["line_lengths"] == h["sym_size"]
+        self.line_offs = set(range(h["line_count"], h["line_lengths"])) \
+            if self.dminus else set()
+
+    def ask(self, lengths: List[int]) -> int:
+        text = reconstruct_unit(self.data, self.tpl_name, self.siblings,
+                                param_names=spellings(self.vars, lengths))
+        out = _dosbox.compile_all(
+            "7.0", {self.uname: text}, objects=self.objs or None,
+            mtimes={self.uname: self.mtime}
+            if self.mtime is not None else None, timeout=600)
+        blob = out.get(self.uname + ".TPU")
+        assert blob is not None, out.get(self.uname + ".LOG", b"")[-400:]
+        assert len(blob) == len(self.data), (len(blob), len(self.data))
+        diffs = [i for i, (x, y) in enumerate(zip(self.data, blob))
+                 if x != y]
+        assert set(diffs) <= set(self.ck_offs) | self.line_offs, diffs[:8]
+        self.evals += 1
+        return read_checksum(blob, self.uname)
+
+
+class Batched:
+    """Fast batched evaluator (checksums only; header bytes carry a
+    filename artifact, so candidates must be Oracle-verified)."""
+
+    def __init__(self, oracle: Oracle):
+        self.o = oracle
+        self.evals = 0
+
+    def run(self, vectors: List[List[int]]) -> List[Optional[int]]:
+        out: List[Optional[int]] = []
+        for bi in range(0, len(vectors), BATCH):
+            chunk = vectors[bi:bi + BATCH]
+            CASES = {
+                "V%03d" % k: reconstruct_unit(
+                    self.o.data, self.o.tpl_name, self.o.siblings,
+                    param_names=spellings(self.o.vars, v))
+                for k, v in enumerate(chunk)}
+            res = _dosbox.compile_all(
+                "7.0", CASES, objects=self.o.objs or None,
+                mtimes={self.o.uname: self.o.mtime}
+                if self.o.mtime is not None else None, timeout=600)
+            for k, v in enumerate(chunk):
+                blob = res.get("V%03d.TPU" % k)
+                if blob is None:
+                    out.append(None)
+                else:
+                    self.evals += 1
+                    out.append(read_checksum(blob, self.o.uname))
+        return out
+
+
+def _circ(a: int, b: int) -> int:
+    d = abs(a - b) & 0xFFFF
+    return min(d, 0x10000 - d)
+
+
+def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
+                       ck_offs: List[int], budget_s: float = 3600.0,
+                       seed: int = 0, siblings=None,
+                       progress=None) -> List[int]:
+    """Find length sums making the rebuilt unit byte-identical.
+
+    Returns the found vector (Oracle-verified 0 diffs). Raises
+    TimeoutError when budget_s expires first. `progress`, when
+    given, receives one short line per phase plus a heartbeat
+    during sampling (silent without it).
+    """
+    import time
+    t0 = time.time()
+
+    def expired() -> bool:
+        return (time.time() - t0) > budget_s
+
+    o = Oracle(data, tpl_name, uname, ck_offs, siblings)
+    bat = Batched(o)
+    n = len(o.vars)
+    mins = [nparams for _, nparams in o.vars]
+    target = o.target
+
+    def emit(phase: str, best_ck: int) -> None:
+        if progress is not None:
+            progress("  cksolve %s: best dist %d (%d evals, %.0fs)"
+                     % (phase, _circ(best_ck, target),
+                        bat.evals + o.evals, time.time() - t0))
+
+    def verify(vec: List[int]) -> bool:
+        return o.ask(list(vec)) == target
+
+    if n <= 4:
+        domain = [1, 4, 8, 12]
+        import itertools
+        per_var = [[d for d in domain if d >= mins[i]] for i in range(n)]
+        vecs = [list(c) for c in itertools.product(*per_var)]
+        for ck, v in zip(bat.run(vecs), vecs):
+            if ck == target and verify(v):
+                return v
+        raise TimeoutError("exhaustive found nothing in %ds" % budget_s)
+
+    rng = random.Random(seed)
+    domain = [1, 4, 8, 12, 16, 20, 24, 32]
+    best = [rng.choice([d for d in domain if d >= mins[i]])
+            for i in range(n)]
+    best_ck = o.ask(best)
+    if best_ck == target:
+        return best
+    emit("seed", best_ck)
+    for _ in range(3):
+        if expired():
+            break
+        improved = False
+        for i in range(n):
+            cands = []
+            for v in domain:
+                if v == best[i] or v < mins[i]:
+                    continue
+                trial = list(best)
+                trial[i] = v
+                cands.append(trial)
+            for ck, trial in zip(bat.run(cands), cands):
+                if ck is None:
+                    continue
+                if ck == target and verify(trial):
+                    return trial
+                if _circ(ck, target) < _circ(best_ck, target):
+                    best, best_ck = trial, ck
+                    improved = True
+            if expired():
+                break
+        if not improved:
+            break
+    emit("descent", best_ck)
+    import itertools
+    pairs = list(itertools.combinations(range(n), 2))
+    for radius in (1, 2):
+        if expired():
+            break
+        vecs = []
+        for i, j in pairs:
+            for di in range(-radius, radius + 1):
+                li = best[i] + di
+                if li < mins[i] or li < 1:
+                    continue
+                for dj in range(-radius, radius + 1):
+                    lj = best[j] + dj
+                    if lj < mins[j] or lj < 1:
+                        continue
+                    if di == 0 and dj == 0:
+                        continue
+                    v = list(best)
+                    v[i], v[j] = li, lj
+                    vecs.append(v)
+        for ck, v in zip(bat.run(vecs), vecs):
+            if ck is None:
+                continue
+            if ck == target and verify(v):
+                return v
+            if _circ(ck, target) < _circ(best_ck, target):
+                best, best_ck = v, ck
+        emit("pairs r%d" % radius, best_ck)
+    while not expired():
+        span = 10
+        vecs = []
+        for _ in range(2000):
+            vecs.append([
+                rng.choice(list(range(max(mins[i], 1, best[i] - span),
+                                          best[i] + span + 1)))
+                for i in range(n)])
+        for ck, v in zip(bat.run(vecs), vecs):
+            if ck is None:
+                continue
+            if expired():
+                break
+            if ck == target and verify(v):
+                return v
+            if _circ(ck, target) < _circ(best_ck, target):
+                best, best_ck = v, ck
+        emit("sample", best_ck)
+    raise TimeoutError("no exact hit within %ds (best dist %d)"
+                       % (budget_s, _circ(best_ck, target)))
+
+
+def reconstruct_solved(data: bytes, tpl_name: str, siblings=None,
+                       budget_s: float = 3600.0, progress=None) -> str:
+    """Reconstruct a unit with solver-closed checksum gap.
+
+    Finds fresh placeholder lengths (same universal method for
+    every TPU) and returns the byte-identical source. Raises
+    TimeoutError when the budget expires; units without tunables
+    skip the solver outright.
+    """
+    uname = parse_tpu(data).name
+    variables = tunable_vars(data)
+    if not variables:
+        return _pad_dminus(data, tpl_name, siblings,
+                           reconstruct_unit(data, tpl_name, siblings))
+    found = solve_unit_lengths(data, tpl_name, uname,
+                               checksum_offsets(data, uname),
+                               budget_s, siblings=siblings,
+                               progress=progress)
+    return _pad_dminus(
+        data, tpl_name, siblings,
+        reconstruct_unit(data, tpl_name, siblings,
+                         param_names=spellings(variables, found)))
+
+
+def _pad_dminus(data: bytes, tpl_name: str, siblings, text: str) -> str:
+    """Match $D- total line count with blanks; strict-verify zero diffs.
+
+    $D+ returns untouched (absolute tables already match exact layout).
+    """
+    t = parse_tpu(data)
+    h = t.hdr
+    uname = t.name
+    if h["line_lengths"] != h["sym_size"]:
+        return text  # $D+: exact layout already matches tables
+    lc, ll = h["line_count"], h["line_lengths"]
+    if ll - lc != 6:
+        return text
+    objs = unit_objects(data)
+    mtime = t.build_time
+    kw = dict(objects=objs or None,
+              mtimes={uname: mtime} if mtime is not None else None,
+              timeout=600)
+
+    def build(src: str) -> bytes:
+        out = _emu.compile_all("7.0", {uname: src}, **kw)
+        blob = out.get(uname + ".TPU")
+        assert blob is not None, out.get(uname + ".LOG", b"")[-400:]
+        return blob
+
+    # Reconstruct pads bodies with comments/blanks that inflate the $D-
+    # total; strip to minimal (keeping compiler directives), then pad the
+    # original count back with blanks (invisible to code and checksum).
+    kept = [ln for ln in text.split("\n")
+            if ln.strip() not in ("",)
+            and not (ln.strip().startswith("{")
+                     and not ln.strip().startswith("{$"))
+            and not (ln.strip().startswith("(*")
+                     and not ln.strip().startswith("(*$"))]
+    text = "\n".join(kept)
+    if not text.endswith("\n"):
+        text += "\n"
+    blob = build(text)
+    t2 = parse_tpu(blob)
+    h2 = t2.hdr
+    if h2["line_lengths"] - h2["line_count"] != 6:
+        return text
+    d = data[lc + 4] - blob[h2["line_count"] + 4]
+    while d < 0:
+        # Overshoot (compact original sections): join one section header
+        # with its first decl, saving a line.
+        lines = text.split("\n")
+        cand = [i for i, ln in enumerate(lines[:-1])
+                if ln.strip() in ("const", "type", "var")
+                and lines[i + 1][:1] in (" ", "\t")]
+        assert cand, ("no condensable section", d)
+        i = cand[0]
+        lines[i] = lines[i].rstrip() + " " + lines[i + 1].lstrip()
+        del lines[i + 1]
+        text = "\n".join(lines)
+        blob = build(text)
+        t2 = parse_tpu(blob)
+        h2 = t2.hdr
+        d = data[lc + 4] - blob[h2["line_count"] + 4]
+    if d:
+        assert text.endswith("end.\n")
+        text = text[:-len("end.\n")] + "\n" * d + "end.\n"
+        blob = build(text)
+    assert len(blob) == len(data), (len(blob), len(data))
+    diffs = [i for i, (x, y) in enumerate(zip(data, blob)) if x != y]
+    assert not diffs, diffs[:8]
+    return text

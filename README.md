@@ -41,6 +41,7 @@ conservative_bytes = no      # all-Byte cells instead of the evidence kinds
 unused_byte_type = shortint  # ShortInt default; byte selects Byte
 drop_padding = yes           # drop exact alignment fillers in pure-PAS output
 elide_begin_end = same-line  # none | next-line | same-line
+solve_checksums = no         # byte-identical TPU rebuilds via solver
 
 [compiler]
 toolchains = 7.01, 7.0       # what the bundle ledger links with, best first

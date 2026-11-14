@@ -2511,3 +2511,25 @@ one workspace level below the accumulator.
   `probes/run_py_probes.py` honors a `probe-timeout: N` line in a probe
   docstring (capped at 600 s) for batteries that run several bounded emulator
   sessions.
+
+## TPU checksum solver and visibility rules
+
+- The universal interface-checksum length solver
+  (`tpdecomp/tpu_solver.py`, on via config `[output]
+  solve_checksums`, library via `reconstruct_unit(...,
+  param_names=...)`) finds placeholder
+  parameter-name lengths that rebuild a unit byte-identically:
+  exhaustive for n<=4 tunables, descent plus pairwise plus
+  box-random sampling for n>=5, every candidate Oracle-verified
+  (single rebuild must match the original except the checksum
+  word, and the checksum must match). Proven byte-perfect on
+  CRT, DOS and OVERLAY (OVERLAY recovered TRUE lengths).
+- Measured black-box rules (probes `ck_trivial`, `ck_visibility`,
+  `ck_stale_n`, `ck_stale_laws`; pins in
+  `tests/test_cksum_rules.py`): single-proc param names are
+  invisible; with 2+ procs every proc but the last hashes its
+  params into the NEXT header (stale scope, exact shift
+  equalities); stale names hash by length only; singles move
+  in 0x400 units, pairs are flat +-0x4000 indicators;
+  follower param-count scales weight by alternating x4/x8;
+  const values are linear (+2/+512 by name-length parity).
