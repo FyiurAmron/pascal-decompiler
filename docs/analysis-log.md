@@ -11365,3 +11365,20 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   (wild pairs, per-var field slopes, pair-field scatter).
   TRUE obeys mod-16 sum-field, found collision does not
   (12-mod-16 X from unmodeled terms).
+- Pure-sampling solver closes DOS in 430s (38.8K evals,
+  all lengths <= 12 via truth-shaped box, Oracle-verified
+  0 diffs): strip caused no regression on the hard case.
+- Model lift measured dead: singles+pair field model over
+  4K CRT vectors gives near-miss 2.38% vs 1.60% uniform
+  (p=0.21, noise). Tables cannot guide sampling: pairs
+  vary with len on real units, triples need 343-cell
+  tables, prefixes explode. Sampling floor stands;
+  10x+ needs the formula.
+- 64K global distance histogram (CRT, stat_disthist.json):
+  chi2 68.3 on 63df, bin-0 at mean - uniform, no basin.
+  Descent/pairs stripped (center useless, DOS saves ~20%);
+  solver is pure sampling now. Skip rate 0.24% corrupt
+  under load (tolerated). .BAT batches map 500/500 but
+  throughput equals parallel-100 (TPC-CPU-bound), so the
+  bypass was reverted; sampling floor is ~100-180/s on
+  4 workers. 10x needs the formula.

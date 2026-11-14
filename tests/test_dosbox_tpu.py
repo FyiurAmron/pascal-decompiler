@@ -113,7 +113,7 @@ def test_solved_reconstruct_is_byte_perfect():
 
 
 def test_batched_parallel_maps_full():
-    """Multi-chunk parallel run maps every vector (250, OVERLAY)."""
+    """Multi-chunk parallel run maps every vector (350, OVERLAY)."""
     _require_70()
     import random
     from tpdecomp.tpu_solver import Batched, Oracle
@@ -121,10 +121,10 @@ def test_batched_parallel_maps_full():
     o = Oracle(data, "OVERLAY.TPU", "OVERLAY", [0xEF, 0xF0])
     bat = Batched(o)
     rng = random.Random(7)
-    vecs = [[rng.randint(1, 12) for _ in o.vars] for _ in range(250)]
+    vecs = [[rng.randint(1, 12) for _ in o.vars] for _ in range(350)]
     cks = bat.run(vecs)
-    assert len(cks) == 250 and all(c is not None for c in cks)
-    assert bat.evals == 250
+    assert len(cks) == 350 and all(c is not None for c in cks)
+    assert bat.evals == 350
 
 
 def test_batched_matches_oracle():

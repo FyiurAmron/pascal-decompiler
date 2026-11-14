@@ -5,10 +5,11 @@ byte-identical to its original TPU. Generic over all TPUs: same code,
 no per-unit data, finds fresh every run (never ships solutions).
 
 Method (adaptive by tunable count n, all evaluations batched):
-- n <= 4: exhaustive over short lengths (guaranteed when truth is short).
-- n >= 5: multi-seed coordinate descent, then wider pairwise moves around
-  the best point, then uniform random sampling in a box around the best
-  point until a checksum hit or budget exhaustion.
+- n <= 4: lucky short domain first, then full 1..8 exhaustive
+  (guaranteed when truth is short).
+- n >= 5: uniform random sampling in a sane-length box until a
+  checksum hit or budget exhaustion (global distance histogram
+  is uniform: no basin, center is useless, so no descent).
 
 Every candidate is verified by an Oracle-style single rebuild: the
 rebuilt TPU must differ from the original only in the checksum word,
@@ -237,73 +238,19 @@ def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
         raise TimeoutError("exhaustive found nothing in %ds" % budget_s)
 
     rng = random.Random(seed)
-    domain = [1, 4, 8, 12, 16, 20, 24, 32]
-    best = [rng.choice([d for d in domain if d >= mins[i]])
+    best = [rng.randint(max(mins[i], 1), max(mins[i], 12))
             for i in range(n)]
     best_ck = o.ask(best)
     if best_ck == target:
         return best
     emit("seed", best_ck)
-    for _ in range(3):
-        if expired():
-            break
-        improved = False
-        for i in range(n):
-            cands = []
-            for v in domain:
-                if v == best[i] or v < mins[i]:
-                    continue
-                trial = list(best)
-                trial[i] = v
-                cands.append(trial)
-            for ck, trial in zip(bat.run(cands), cands):
-                if ck is None:
-                    continue
-                if ck == target and verify(trial):
-                    return trial
-                if _circ(ck, target) < _circ(best_ck, target):
-                    best, best_ck = trial, ck
-                    improved = True
-            if expired():
-                break
-        if not improved:
-            break
-    emit("descent", best_ck)
-    import itertools
-    pairs = list(itertools.combinations(range(n), 2))
-    for radius in (1, 2):
-        if expired():
-            break
-        vecs = []
-        for i, j in pairs:
-            for di in range(-radius, radius + 1):
-                li = best[i] + di
-                if li < mins[i] or li < 1:
-                    continue
-                for dj in range(-radius, radius + 1):
-                    lj = best[j] + dj
-                    if lj < mins[j] or lj < 1:
-                        continue
-                    if di == 0 and dj == 0:
-                        continue
-                    v = list(best)
-                    v[i], v[j] = li, lj
-                    vecs.append(v)
-        for ck, v in zip(bat.run(vecs), vecs):
-            if ck is None:
-                continue
-            if ck == target and verify(v):
-                return v
-            if _circ(ck, target) < _circ(best_ck, target):
-                best, best_ck = v, ck
-        emit("pairs r%d" % radius, best_ck)
     while not expired():
         span = 10
         vecs = []
         for _ in range(2000):
             vecs.append([
-                rng.choice(list(range(max(mins[i], 1, best[i] - span),
-                                          best[i] + span + 1)))
+                rng.randint(max(mins[i], 1, best[i] - span),
+                            max(mins[i], min(12, best[i] + span)))
                 for i in range(n)])
         for ck, v in zip(bat.run(vecs), vecs):
             if ck is None:
