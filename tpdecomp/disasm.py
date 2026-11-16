@@ -81,6 +81,45 @@ _MD.skipdata = True
 _BRANCH_FIRST = frozenset(
     [0xE8, 0xE9, 0xEB, 0xE0, 0xE1, 0xE2, 0xE3, 0x9A, 0xEA])
 
+_BRANCH_PREFIXES = frozenset(
+    [0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0x66, 0x67])
+
+
+def is_branch_bytes(raw: bytes) -> bool:
+    """True when raw bytes encode a branch, prefixes skipped."""
+    i = 0
+    while i < len(raw) and raw[i] in _BRANCH_PREFIXES:
+        i += 1
+    if i >= len(raw):
+        return False
+    op = raw[i]
+    return op in _BRANCH_FIRST or 0x70 <= op <= 0x7F
+
+
+_286_FIRST = frozenset(
+    [0x0F, 0x60, 0x61, 0x62, 0x63, 0x68, 0x69, 0x6A, 0x6B,
+     0x6C, 0x6D, 0x6E, 0x6F, 0xC8, 0xC9])
+
+
+def is_286_only_encoding(raw: bytes) -> bool:
+    """True when raw needs 286+ (unrepresentable under {$G-}).
+
+    Every 286+ encoding starts with one of these bytes (past
+    prefixes), except C0/C1 shifts, which are 8086 iff the
+    count byte is 1. A 66/67 prefix is 386 by itself.
+    """
+    i = 0
+    while i < len(raw) and raw[i] in _BRANCH_PREFIXES:
+        if raw[i] in (0x66, 0x67):
+            return True
+        i += 1
+    if i >= len(raw):
+        return False
+    op = raw[i]
+    if op in (0xC0, 0xC1):
+        return len(raw) - i < 3 or raw[-1] != 1
+    return op in _286_FIRST
+
 
 @lru_cache(maxsize=512)
 def _disassemble_cached(code: bytes, base: int,

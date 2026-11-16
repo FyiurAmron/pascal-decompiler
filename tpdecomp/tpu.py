@@ -33,7 +33,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import detect
-from .disasm import Insn, basm, disassemble
+from .disasm import (Insn, basm, disassemble, is_286_only_encoding,
+                     is_branch_bytes)
 from .reconstruct import PROFILES, render_inline
 
 # ---- per-version header layouts (u16 fields, offsets from file start) -------------------
@@ -1553,6 +1554,14 @@ def _block_insns(t: Tpu, b: Block) -> List[Insn]:
     return disassemble(b.code, 0, marks)
 
 
+def _block_shows_gplus(t: Tpu, b: Block) -> bool:
+    ins = _block_insns(t, b)
+    return bool(ins) and (ins[0].mnemonic == "enter"
+                          or (len(ins) >= 2
+                              and ins[-2].text == "leave"
+                              and _is_ret(ins[-1])))
+
+
 def _reloc_at(b: Block) -> Dict[int, Reloc]:
     return {r.offset: r for r in b.relocs}
 
@@ -2001,7 +2010,8 @@ def body_items(t: Tpu, b: Block, frame: bool = True,
     return items, had_frame, had_check
 
 
-def _render_items(t: Tpu, items: List[Item], dialect: str, indent: str) -> List[str]:
+def _render_items(t: Tpu, items: List[Item], dialect: str, indent: str,
+                  allow_286: bool = True) -> List[str]:
     if dialect == "asm":
         addrs = {it.insn.addr for it in items if it.insn}
         labels = {it.insn.branch_target: f"@L{it.insn.branch_target:04X}" for it in items
@@ -2010,6 +2020,11 @@ def _render_items(t: Tpu, items: List[Item], dialect: str, indent: str) -> List[
             return []
         out = [f"{indent}asm"]
         for it in items:
+            # Label defs precede every item kind: a branch onto a
+            # call/jmp item (tail-shared exit jumps) otherwise
+            # references a label that is never emitted.
+            if it.insn is not None and it.insn.addr in labels:
+                out.append(f"{indent} {labels[it.insn.addr]}:")
             if it.kind == "call":
                 out.append(f"{indent}  call {it.target}")
                 continue
@@ -2028,8 +2043,36 @@ def _render_items(t: Tpu, items: List[Item], dialect: str, indent: str) -> List[
             if it.kind == "far":
                 out.append(f"{indent}  {{ call far {it.target}: not assemblable as-is }}")
                 continue
-            if it.insn.addr in labels:
-                out.append(f"{indent} {labels[it.insn.addr]}:")
+            insn = it.insn
+            unnameable = insn is not None and (
+                (insn.branch_target is not None
+                 and insn.branch_target not in labels)
+                or (insn.branch_target is None
+                    and is_branch_bytes(insn.raw)
+                    and re.search(r"0x[0-9a-fA-F]+\s*$",
+                                  insn.op_str) is not None))
+            if unnameable:
+                # Unspellable branch (unnameable target, or an
+                # encoding TPC cannot take as text like a prefixed
+                # jcc): TPC rejects jumping to a numeric address,
+                # so keep the exact bytes as db (tail-shared exits).
+                raw = ", ".join("$%02X" % b for b in insn.raw)
+                if insn.branch_target is not None:
+                    why = f"{insn.mnemonic} " \
+                        f"{insn.branch_target:04X}h: target outside " \
+                        "reconstructed block"
+                else:
+                    why = f"{insn.mnemonic} {insn.op_str}: " \
+                        "unspellable branch encoding"
+                out.append(f"{indent}  db {raw} {{ {why} }}")
+                continue
+            if not allow_286 and insn is not None \
+                    and is_286_only_encoding(insn.raw):
+                raw = ", ".join("$%02X" % b for b in insn.raw)
+                out.append(f"{indent}  db {raw} "
+                           f"{{ {insn.mnemonic} {insn.op_str}: 286-only, "
+                           "unit is not $G+ }")
+                continue
             out.append(f"{indent}  " + basm(it.insn, labels, None))
         out.append(f"{indent}end;")
         return out
@@ -2616,6 +2659,10 @@ def verify_unit_rebuild(data: bytes, path: str, text: str,
     if version is None or emu.dosbox_cmd() is None:
         return None, None, "no Turbo Pascal toolchain or DOSBox-X"
     name = t.name or os.path.splitext(os.path.basename(path))[0]
+    if is_system_unit(name):
+        build_name, build_src = SYSTEM_UNIT_ALIAS, alias_system_header(text)
+    else:
+        build_name, build_src = name, text
     units: Dict[str, bytes] = {}
     try:
         here = os.path.dirname(os.path.abspath(path))
@@ -2636,18 +2683,23 @@ def verify_unit_rebuild(data: bytes, path: str, text: str,
         except Exception:
             continue
         units[os.path.splitext(fn)[0].upper() + ".TPU"] = blob
-    mtimes = {name: t.build_time} if t.build_time is not None else None
+    mtimes = {build_name: t.build_time} \
+        if t.build_time is not None else None
     if progress is not None:
         progress(f"verify: rebuilding {name} (TPC {version})")
     try:
-        out = emu.compile_all(version, {name: text},
+        out = emu.compile_all(version, {build_name: build_src},
                                  extra_units=units, mtimes=mtimes,
                                  objects=objects)
     except FileNotFoundError:
         return None, None, "no Turbo Pascal toolchain or DOSBox-X"
-    fresh = out.get(name + ".TPU")
+    fresh = out.get(build_name + ".TPU")
     if fresh is None:
         return None, version, "rebuilt source does not compile"
+    if is_system_unit(name):
+        return None, version, ("System is a reserved unit name "
+                               "(compile-checked as Systex, "
+                               "no byte-compare)")
     return fresh, version, None
 
 
@@ -2674,6 +2726,70 @@ def _standins(t: Tpu) -> Dict[int, str]:
             continue
         out[e.index] = _standin_name(e.index, taken)
     return out
+
+
+def _stub_dangling_standins(t: Tpu, out: List[str],
+                            standins: Dict[int, str], at: int) -> None:
+    """Insert asm bodies for referenced but undeclared standins.
+
+    The renderer names standin call targets unconditionally, but
+    nothing declares them when the $L path declines (System's
+    proc-less blocks): the emission then dangles. Fires only where
+    the output would otherwise not compile, so units whose
+    references all resolve keep byte-identical text. Bodies carve
+    the entry's byte range (to the next entry in its block, else
+    block end) as db lines; fixups inside show raw. Near model:
+    every observed standin target is a near call/jmp.
+    """
+    if not standins:
+        return
+    text = "\n".join(out)
+    code = re.sub(r"\{.*?\}", "", text, flags=re.S)
+    code = re.sub(r"\(\*.*?\*\)", "", code, flags=re.S)
+    code = re.sub(r"'(?:''|[^'])*'", "", code)
+    missing = [e for e, nm in sorted(standins.items())
+               if re.search(r"\b%s\b" % re.escape(nm), code)
+               and not re.search(r"(?im)^(procedure|function)\s+%s\b"
+                                 % re.escape(nm), code)]
+    if not missing:
+        return
+    by_block: Dict[int, list] = {}
+    for e in t.entries:
+        if e.block is not None:
+            by_block.setdefault(e.block, []).append(e.offset)
+    for offs in by_block.values():
+        offs.sort()
+    by_index = {e.index: e for e in t.entries}
+    stub: List[str] = []
+    for entry in missing:
+        ent = by_index[entry]
+        block = t.blocks[ent.block]
+        offs = by_block[ent.block]
+        start = ent.offset
+        following = [o for o in offs if o > start]
+        end = min(following) if following else len(block.code)
+        raw = bytes(block.code[start:end])
+        nfix = sum(1 for r in block.relocs
+                   if start <= r.offset < end)
+        stub.append(f"{{ standin entry {entry}: {len(raw)} bytes, "
+                    f"{nfix} fixups shown raw }}")
+        stub.append(f"procedure {standins[entry]}; assembler;")
+        stub.append("asm")
+        if raw:
+            line = "  db"
+            for b in raw:
+                addition = (" " if line.endswith("db") else ", ") \
+                    + "$%02X" % b
+                if len(line) + len(addition) > 78:
+                    stub.append(line)
+                    line = "  db $%02X" % b
+                else:
+                    line += addition
+            stub.append(line)
+        else:
+            stub.append("  ret  { empty entry range }")
+        stub.append("end;")
+    out[at:at] = stub
 
 
 def _var_name_at(t: Tpu, rblock: int, roffset: int) -> Optional[Tuple[str, int]]:
@@ -2944,6 +3060,30 @@ def unit_objects(data: bytes) -> Dict[str, bytes]:
     return out
 
 
+# TPC cannot compile a unit named System (reserved: it demands a
+# SYSTEM.TPS file that was never shipped), so System rebuilds run
+# under this alias. Same length as "System", so column spans in
+# line tables are unaffected.
+SYSTEM_UNIT_ALIAS = "Systex"
+
+SYSTEM_UNIT_NOTE = ("{ NOTE: exceptional case - TPC cannot compile a unit "
+                    "named System }\n"
+                    "{ (reserved name); rebuild checks run against unit "
+                    "Systex instead. }")
+
+
+def is_system_unit(name: Optional[str]) -> bool:
+    return (name or "").lower() == "system"
+
+
+def alias_system_header(src: str) -> str:
+    """Respell the `unit System;` header to the compilable alias."""
+    out, n = re.subn(r"(?im)^(\s*unit\s+)system(\s*;)",
+                     r"\1" + SYSTEM_UNIT_ALIAS + r"\2", src, count=1)
+    assert n == 1, "System emission lacks its unit header"
+    return out
+
+
 def reconstruct_unit(data: bytes, name: str,
                      siblings: Optional[Dict[str, Tpu]] = None,
                      param_names: Optional[Dict[str, List[str]]] = None
@@ -3051,6 +3191,14 @@ def reconstruct_unit(data: bytes, name: str,
         rendered.append((entry, bname, is_proc, None, items, hf,
                          litlen))
     init = t.init_block()
+    # Units without 286-frame evidence render 286-only encodings
+    # as db: under {$G-} they are definitionally misdecoded data.
+    # The gate only skips the fallback, never changes text that
+    # compiles today.
+    gplus_blocks = [b for b in (t.block_of(p) for p in t.procs) if b]
+    if init is not None:
+        gplus_blocks.append(init)
+    allow_286 = any(_block_shows_gplus(t, b) for b in gplus_blocks)
     init_items = None
     init_lifted: Optional[List[str]] = None
     init_litlen = 0
@@ -3169,15 +3317,7 @@ def reconstruct_unit(data: bytes, name: str,
                       if b]
             if init is not None:
                 framed.append(init)
-
-            def _g_plus_block(b) -> bool:
-                ins = _block_insns(t, b)
-                return bool(ins) and (ins[0].mnemonic == "enter"
-                                      or (len(ins) >= 2
-                                          and ins[-2].text == "leave"
-                                          and _is_ret(ins[-1])))
-
-            if any(_g_plus_block(b) for b in framed):
+            if any(_block_shows_gplus(t, b) for b in framed):
                 out.append("{$G+}")
             if saw_frame and not saw_check:
                 out.append("{$S-}")
@@ -3273,6 +3413,11 @@ def reconstruct_unit(data: bytes, name: str,
     covered = {c.block for c in t.tconsts}
     arrays = [c for i, c in enumerate(t.const_blocks)
               if i not in covered]
+    # A 0-byte block has no representable declaration (TPC rejects
+    # `array[0..-1]`); note it as a floating comment instead of
+    # emitting an uncompilable decl or an empty const section.
+    empties = [c for c in arrays if not c.size]
+    arrays = [c for c in arrays if c.size]
     if impl_consts or impl_typed or arrays:
         out.append("const")
         for c in sorted(impl_consts + impl_typed,
@@ -3284,6 +3429,8 @@ def reconstruct_unit(data: bytes, name: str,
                            f"{_const_value_text(t, c)};")
         out += [f"  {c.name}: array[0..{c.size - 1}] of byte = ({','.join(str(b) for b in c.data)});"
                 for c in arrays]
+    out += [f"{{ {c.name}: empty const block (0 bytes) }}"
+            for c in empties]
     fwd = [p for p in t.procs
            if not p.in_interface and t.block_of(p)
            and p.entry not in obj_entries]
@@ -3296,6 +3443,7 @@ def reconstruct_unit(data: bytes, name: str,
     # Routines only visible in the implementation get a forward declaration so order never matters.
     for p in fwd:
         out.append(f"procedure {p.name}; forward;")
+    stub_at = len(out)
     if engine_result is not None:
         # Init-less 7.0 units lift through the row engine over a
         # forged in-memory link; anything unresolved keeps asm.
@@ -3359,11 +3507,13 @@ def reconstruct_unit(data: bytes, name: str,
         elif hf or t.version == "5.5":
             out.append(f"{header}{model}")
             out.append("begin")
-            out += _render_items(t, items, prof.dialect, "  ")
+            out += _render_items(t, items, prof.dialect, "  ",
+                                 allow_286)
             out.append("end;")
         else:
             out.append(f"{header}{model} assembler;")
-            out += _render_items(t, items, "asm", "") or ["asm", "end;"]
+            out += _render_items(t, items, "asm", "", allow_286) \
+                or ["asm", "end;"]
     out.append("")
     if init_lifted is not None:
         out.append("begin")
@@ -3372,6 +3522,13 @@ def reconstruct_unit(data: bytes, name: str,
         out.append("begin")
         if init_litlen:
             out.append(f"  {{ {init_litlen} literal byte(s) before init code }}")
-        out += _render_items(t, init_items, prof.dialect, "  ")
+        out += _render_items(t, init_items, prof.dialect, "  ",
+                             allow_286)
     out.append("end.")
-    return "\n".join(_pad(out)) + "\n"
+    _stub_dangling_standins(t, out, standins, stub_at)
+    text = "\n".join(_pad(out)) + "\n"
+    if is_system_unit(t.name):
+        # Trailing note: a leading line would shift absolute $D+
+        # line numbers (see the provenance-header comment above).
+        text += SYSTEM_UNIT_NOTE + "\n"
+    return text

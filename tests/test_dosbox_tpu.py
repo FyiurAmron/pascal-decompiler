@@ -17,7 +17,9 @@ OBJs, entry 8 lifted).
 import emu
 import pytest
 
-from tpdecomp.tpu import parse_tpu, reconstruct_unit, unit_objects
+from tpdecomp.tpu import (SYSTEM_UNIT_NOTE, parse_tpu, reconstruct_unit,
+                         unit_objects)
+from tpdecomp.tpu_solver import reconstruct_solved
 from helpers import corpus_bytes
 
 pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
@@ -154,3 +156,39 @@ def test_cli_tpu_defaults_to_byte_perfect(tmp_path):
     assert main([str(src), "--only-main", "-o", str(out),
                  "--no-solve"]) == 0
     assert not (tmp_path / "byte-perfect.txt").exists()
+
+
+def test_system_unit_verifies_through_alias():
+    """System TPU decompiles with an exceptional-case note.
+
+    TPC cannot compile a unit named System (reserved name: Error 15
+    needs SYSTEM.TPS, and the name feeds the interface checksum so
+    no renamed build can verify either), so the solver path checks
+    compilability on the Systex alias and the emission keeps its
+    real header plus the note.
+    """
+    _require_70()
+    data = corpus_bytes("TP70", "TURBO.TPL", "SYSTEM.TPU")
+    text = reconstruct_solved(data, "SYSTEM.TPU", budget_s=300)
+    assert "unit System;" in text
+    assert "unit Systex;" not in text
+    assert SYSTEM_UNIT_NOTE in text
+    plain = reconstruct_unit(data, "SYSTEM.TPU")
+    assert SYSTEM_UNIT_NOTE in plain
+
+
+def test_cli_system_reports_alias_note(tmp_path, capsys):
+    """CLI decompiles System.TPU with the note and no byte claim."""
+    _require_70()
+    from tpdecomp.cli import main
+    src = tmp_path / "SYSTEM.TPU"
+    src.write_bytes(corpus_bytes("TP70", "TURBO.TPL", "SYSTEM.TPU"))
+    out = tmp_path / "SYSTEM.PAS"
+    assert main([str(src), "--only-main", "-o", str(out)]) == 0
+    text = out.read_bytes().decode("latin1")
+    assert "unit System;" in text
+    assert SYSTEM_UNIT_NOTE in text
+    assert not (tmp_path / "byte-perfect.txt").exists()
+    assert "System is a reserved unit name " \
+        "(compile-checked as Systex, no byte-compare)" \
+        in capsys.readouterr().err

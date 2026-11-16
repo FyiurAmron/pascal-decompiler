@@ -18,8 +18,8 @@ from .ledger import (doc_only_name, link_ledger_with_image, stdlib_shim,
 from .project import (build_verified_bundle, main_program_file,
                       reconstruct_bundle)
 from .reconstruct import code_ratio, reconstruct
-from .tpu import (_sibling_tpus, load_system_symbols, unit_objects,
-                  verify_unit_rebuild)
+from .tpu import (_sibling_tpus, is_system_unit, load_system_symbols,
+                  parse_tpu, unit_objects, verify_unit_rebuild)
 
 
 #: Hue step between consecutive terse-mode progress dots, in degrees.
@@ -925,6 +925,8 @@ def main(argv=None) -> int:
                 record.unlink()
             if version is None:
                 print(f"  verify skipped: {note}", file=sys.stderr)
+            elif is_system_unit(parse_tpu(data).name):
+                print(note, file=sys.stderr)
             elif a.verbose:
                 if note is not None:
                     log(f"  verify: {note} (TPC {version})")

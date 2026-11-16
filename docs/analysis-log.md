@@ -11348,3 +11348,36 @@ at (8, 0) and (25, 0) throughout and are omitted.
   about 350 s); core still 731 green in 2:18. Untouched heavies stay
   inherent: ratchet builds three verified bundles, CLI tests run
   distinct flags, DIGIWARR analyse is one 160 s call (TODO).
+- Why de.py breaks on System.TPU (same session): reconstruction is
+  fine (--no-solve emits 505 sane lines in 0.2 s); the crash is the
+  solver path's TPC rebuild. _pad_dminus compiles the emission to
+  strict-verify the checksum, but TPC reserves the unit name System:
+  a trivial `unit System;` fails Error 15 File not found
+  (SYSTEM.TPS) while identical `unit Systex;` compiles, and a
+  staged empty SYSTEM.TPS only moves it to Error 72 Unit file
+  format error. No genuine .TPS exists in tools/ or corpus/, so the
+  rebuild can never succeed and `assert blob is not None`
+  (tpu_solver.py build) kills the CLI with exit 1. Blast radius is
+  direct System.TPU input with default flags only (EXE path and
+  heldout never call the solver with that name); build() also
+  hardcodes the 7.0 toolchain. Fix direction, not implemented: skip
+  the TPC rebuild for uname System and return plain emission.
+- System.TPU decompiles via the Systex alias (same session): the
+  solver path verifies compilability on unit Systex (same length,
+  line tables unaffected) and skips every compare (measured: the
+  name feeds the interface checksum, SYSTEX 0x5c30 vs SYSTEY 0x350,
+  so no renamed build can verify); the solver itself is skipped
+  for System (target unreachable). Emission keeps `unit System;`
+  plus a trailing exceptional-case note (trailing: a leading line
+  would shift $D+ numbers); verify reports the alias instead of
+  "does not compile". The alias check then caught four genuine
+  emission bugs, each fixed where only failing output changes:
+  0-byte const blocks (`array[0..-1]`) became floating comments,
+  referenced-but-undeclared standins (P164/P165, proc-less block 7)
+  get carved db-stub bodies, branch labels now precede call/jmp
+  items (tail-shared exits), and unspellable branches (numeric
+  targets, prefixed jcc, 286-only encodings in non-$G+ units) fall
+  back to db. de.py SYSTEM.TPU exits 0 on TP70 and TP701 with no
+  byte claim; pins: test_system_unit_verifies_through_alias,
+  test_cli_system_reports_alias_note. Core 733 green in 3:00 under
+  load (sibling session's emulator/compiler; gate paths unchanged).

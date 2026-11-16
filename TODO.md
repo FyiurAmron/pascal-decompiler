@@ -49,16 +49,6 @@ No explanations, finished items or narration shall be placed here.
   (measured 2026-11-16, full-suite durations; the DIGIWARR suite tier
   carries the cost until this lands).
 
-### 4. TPU decompilation
-
-Contract: faithful-mixed reconstruction under the universal
-provenance partition (external procs, bit 0x08, plus impl-only
-entries in shared blocks link from synthesized $L; Pascal and
-assembler bodies decompile to source). OBJ only where the
-original linked OBJ; Pascal-originated bodies never ride it.
-- Handle reconstructing the pending TURBO.TPL component TPUs:
-  - [ ] SYSTEM : note it's a stretch goal. It uses hacks. Not handling it is OK.
-
 ## Future work (parked)
 
 - Match $D+ absolute line tables in reconstruction (TRUE debug param names

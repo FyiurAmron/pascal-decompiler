@@ -34,9 +34,10 @@ import random
 from typing import Dict, List, Optional, Tuple
 
 from tpdecomp import emu as _emu
-from tpdecomp.tpu import (_hash_objects, ChecksumDeclined, CkScorer, parse_tpu,
-                          read_debug_param_names, reconstruct_unit,
-                          unit_objects)
+from tpdecomp.tpu import (_hash_objects, ChecksumDeclined, CkScorer,
+                          SYSTEM_UNIT_ALIAS, alias_system_header,
+                          is_system_unit, parse_tpu, read_debug_param_names,
+                          reconstruct_unit, unit_objects)
 
 BATCH = 100  # proven-safe DOSBox autoexec batch size
 
@@ -401,7 +402,11 @@ def reconstruct_solved(data: bytes, tpl_name: str, siblings=None,
     skip the solver outright.
     """
     uname = parse_tpu(data).name
-    variables = tunable_vars(data)
+    # System skips the solver: the name feeds the interface
+    # checksum, so no alias build can hit the recorded target and
+    # any lengths found would be unverifiable (this also keeps the
+    # trailing System note out of oracle builds).
+    variables = [] if is_system_unit(uname) else tunable_vars(data)
     if not variables:
         return _pad_dminus(data, tpl_name, siblings,
                            reconstruct_unit(
@@ -432,11 +437,20 @@ def _pad_dminus(data: bytes, tpl_name: str, siblings, text: str) -> str:
               mtimes={uname: mtime} if mtime is not None else None,
               timeout=600)
 
-    def build(src: str) -> bytes:
-        out = _emu.compile_all("7.0", {uname: src}, **kw)
-        blob = out.get(uname + ".TPU")
-        assert blob is not None, out.get(uname + ".LOG", b"")[-400:]
+    def build(src: str, name: str = uname) -> bytes:
+        stunt_kw = dict(kw, mtimes={name: mtime}
+                        if mtime is not None else None)
+        out = _emu.compile_all("7.0", {name: src}, **stunt_kw)
+        blob = out.get(name + ".TPU")
+        assert blob is not None, out.get(name + ".LOG", b"")[-400:]
         return blob
+
+    if is_system_unit(uname):
+        # Reserved name with no genuine SYSTEM.TPS anywhere: verify
+        # compilability on the alias and skip every compare (neither
+        # checksum nor byte equality is reachable renamed).
+        build(alias_system_header(text), SYSTEM_UNIT_ALIAS)
+        return text
 
     if h["line_lengths"] != h["sym_size"]:
         blob = build(text)
