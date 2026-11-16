@@ -18,14 +18,13 @@ def test_bombki_tpu_names_stay_byte_perfect():
                         tpu_dir=corpus("BOMBKI"))
 
 
-def test_bombki_tpu_units_list_segment_rows():
+@pytest.mark.extra
+def test_bombki_tpu_units_list_segment_rows(bombki_tpu_bundle):
     """TPU-named units duplicate their linked segments as bare-stem rows."""
     from tpdecomp.ledger import link_ledger_with_image
-    from tpdecomp.project import reconstruct_bundle
     from helpers import game_data
     data = game_data("BOMBKI.EXE")
-    bundle = reconstruct_bundle(data, "BOMBKI.EXE",
-                                tpu_dir=corpus("BOMBKI"))
+    bundle = bombki_tpu_bundle
     rows, _, note, _, _ = link_ledger_with_image(data, bundle)
     if rows is None:
         pytest.skip(note)

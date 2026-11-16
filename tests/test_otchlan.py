@@ -2892,7 +2892,10 @@ def test_main_strpair_or_until_fuses_rungs(otchlan_bundle):
     assert "L9D45" not in main
 
 
-def test_parked_wrappers_carry_audit_reconstruction():
+@pytest.mark.slow
+@pytest.mark.extra
+def test_parked_wrappers_carry_audit_reconstruction(
+        otchlan_census_bundle):
     """The demand units compile; none stays OBJ-backed.
 
     13ED (15/15) compiles: its host edge rides the
@@ -2903,10 +2906,7 @@ def test_parked_wrappers_carry_audit_reconstruction():
     come from the shared low unit (TPDLOW) instead of a
     local absolute view.
     """
-    from tpdecomp.project import reconstruct_bundle
-    data = game_data("OTCHLAN.EXE")
-    census: dict = {}
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
+    bundle, census = otchlan_census_bundle
     for name, converted, total in (("TPD0D57.PAS", 49, 49),
                                    ("TPD13ED.PAS", 15, 15),
                                    ("TPD17C6.PAS", 11, 11)):
@@ -2936,7 +2936,8 @@ def test_parked_wrappers_carry_audit_reconstruction():
 
 
 @pytest.mark.slow
-def test_bundle_resolves_p_calls():
+@pytest.mark.extra
+def test_bundle_resolves_p_calls(otchlan_bundle):
     """End-to-end P-call resolution through the bundle driver.
 
     396E's `P30E2` sites resolve into piece calls (see
@@ -2946,9 +2947,7 @@ def test_bundle_resolves_p_calls():
     directly and no `+ 31h` offset survives. Slow: full
     reconstruct_bundle without linking.
     """
-    from tpdecomp.project import reconstruct_bundle
-    data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
+    bundle = otchlan_bundle
     text = bundle["OTCHLAN.PAS"]
     text = text.decode("latin1") if isinstance(text, bytes) else text
     assert "P30E2(" not in text
@@ -3259,7 +3258,10 @@ def test_reset_rewrite_unchecked_shape():
         insns, at[0x2F], real_helpers) == (0x5A02, True, 10)
 
 
-def test_standard_pair_drops_even_when_the_crt_opens_it():
+@pytest.mark.slow
+@pytest.mark.extra
+def test_standard_pair_drops_even_when_the_crt_opens_it(
+        otchlan_bundle):
     """The runtime's Input/Output pair leaves the record.
 
     OTCHLAN's Crt init opens both cells through unchecked cores,
@@ -3270,10 +3272,8 @@ def test_standard_pair_drops_even_when_the_crt_opens_it():
     implicitly: 13ED carries no Text declaration and its WriteLn
     names no file.
     """
-    from tpdecomp.project import reconstruct_bundle
     from tpdecomp.reconstruct import STANDARD_FILES
-    data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE")
+    bundle = otchlan_bundle
     assert STANDARD_FILES == {0x5902, 0x5A02}
     src = bundle["TPD13ED.PAS"]
     assert "  G5902: Text;" not in src.splitlines()
@@ -3636,7 +3636,8 @@ def test_callarg_depths_evidence_strings():
 
 
 @pytest.mark.slow
-def test_p66a7_declares_word_function():
+@pytest.mark.extra
+def test_p66a7_declares_word_function(otchlan_census_bundle):
     """OTCHLAN 0D57:66A7 declares `function P66A7(A0: Word): Word`.
 
     Structural signature: one Word param (retf 2), AX loaded
@@ -3646,9 +3647,7 @@ def test_p66a7_declares_word_function():
     probes/py/sigcall_probe.py). Full bundle build (census
     mode skips param recovery).
     """
-    from tpdecomp.project import reconstruct_bundle
-    data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    bundle, census = otchlan_census_bundle
     assert "function P66A7(A0: Word): Word;" in \
         bundle["TPD0D57.PAS"]
     assert "G31DC := P66A7(7) + 80;" in \
@@ -3656,7 +3655,8 @@ def test_p66a7_declares_word_function():
 
 
 @pytest.mark.slow
-def test_unit_string_chain_game_sites():
+@pytest.mark.extra
+def test_unit_string_chain_game_sites(otchlan_census_bundle):
     """OTCHLAN 0D57 chains with call results, tables, and scratch reuse.
 
     0D57:5A1A copies G15DA to a temp, calls the string
@@ -3676,9 +3676,7 @@ def test_unit_string_chain_game_sites():
     6779's loop-separated result reload declares it a Word
     function.
     """
-    from tpdecomp.project import reconstruct_bundle
-    data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    bundle, census = otchlan_census_bundle
     text = bundle["TPD0D57.PAS"]
     assert "function P6912(A1: Word): string;" in text
     assert ("G15DA := Concat(G15DA, "
@@ -3715,7 +3713,9 @@ def test_unit_string_chain_game_sites():
 
 
 @pytest.mark.slow
-def test_55ca_pointer_table_and_far_params():
+@pytest.mark.extra
+def test_55ca_pointer_table_and_far_params(
+        otchlan_census_bundle):
     """OTCHLAN 0D57:55CA walks a 101-element far-pointer table.
 
     The pointer array at ds:3048h is carved as one table (its
@@ -3728,10 +3728,9 @@ def test_55ca_pointer_table_and_far_params():
     OBJ-backed on its absolute data view.
     """
     from pathlib import Path
-    from tpdecomp.project import reconstruct_bundle
     from tpdecomp.unit_reconstruct import sweep_data_tables
     data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    bundle, census = otchlan_census_bundle
     text = bundle["TPD0D57.PAS"]
     host = bundle["TPD0D57.PAS"]
     assert "G3048: array[0..100] of ^T304C;" in host
@@ -3760,7 +3759,9 @@ def test_55ca_pointer_table_and_far_params():
 
 
 @pytest.mark.slow
-def test_boolean_call_condition_game_sites():
+@pytest.mark.extra
+def test_boolean_call_condition_game_sites(
+        otchlan_census_bundle):
     """OTCHLAN 17C6:273F conditions call the Boolean function P3645.
 
     The second site passes the scaled `G457B[L514 - 200]`
@@ -3772,9 +3773,7 @@ def test_boolean_call_condition_game_sites():
     setup, and result test. The unit now converts whole (the
     complete source is parked in the OBJ-backed audit comment).
     """
-    from tpdecomp.project import reconstruct_bundle
-    data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    bundle, census = otchlan_census_bundle
     text = bundle["TPD17C6.PAS"]
     assert "Partial reconstruction" not in text
     assert ("if TPD13ED.P3645('a', "
@@ -3784,7 +3783,8 @@ def test_boolean_call_condition_game_sites():
 
 
 @pytest.mark.slow
-def test_folded_record_table_game_site():
+@pytest.mark.extra
+def test_folded_record_table_game_site(otchlan_census_bundle):
     """OTCHLAN 17C6:0721 uses the 0x46D0 record table.
 
     The initialization loop and direct field writes address
@@ -3798,9 +3798,7 @@ def test_folded_record_table_game_site():
     the unit converts whole (parked full on its absolute data
     view).
     """
-    from tpdecomp.project import reconstruct_bundle
-    data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    bundle, census = otchlan_census_bundle
     text = bundle["TPD17C6.PAS"]
     assert "Partial reconstruction" not in text
     assert "G46D0[L1].F0006 := 'ks332;';" in text
@@ -3817,7 +3815,9 @@ def test_folded_record_table_game_site():
 
 
 @pytest.mark.slow
-def test_unit_1ad0_expression_chain_game_site():
+@pytest.mark.extra
+def test_unit_1ad0_expression_chain_game_site(
+        otchlan_census_bundle):
     """OTCHLAN 17C6:1AD0 converts whole and compiles.
 
     The span builds a keyboard map string from three linked
@@ -3830,10 +3830,7 @@ def test_unit_1ad0_expression_chain_game_site():
     EXPR9 in probes/py/strexpr_probe.py pins the three-arm
     chain lowering.
     """
-    from tpdecomp.project import reconstruct_bundle
-    data = game_data("OTCHLAN.EXE")
-    census: dict = {}
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
+    bundle, census = otchlan_census_bundle
     assert census["TPD17C6.PAS"] == (11, 11, None)
     text = bundle["TPD17C6.PAS"]
     assert "Full reconstruction parked" not in text
@@ -3884,7 +3881,9 @@ def test_word_refinement_declares_index():
     assert ("word", 0x586E, 2) in refined
 
 
-def test_word_refinement_declares_shared():
+@pytest.mark.slow
+@pytest.mark.extra
+def test_word_refinement_declares_shared(otchlan_census_bundle):
     """Generic word evidence declares shared Integer cells once.
 
     The shared index and counters carry only the generic
@@ -3895,10 +3894,7 @@ def test_word_refinement_declares_shared():
     gates fail. The host is 0D57: the guests' byte accesses
     name cells it owns, so it hosts the shared record.
     """
-    from tpdecomp.project import reconstruct_bundle
-    data = game_data("OTCHLAN.EXE")
-    census = {}
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census=census)
+    bundle, census = otchlan_census_bundle
     src = bundle["TPD0D57.PAS"]
     assert "  G31E4: Integer;" in src
     assert "  G586A: Integer;" in src

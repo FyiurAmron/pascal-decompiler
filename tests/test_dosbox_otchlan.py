@@ -8,7 +8,7 @@ import pytest
 from tpdecomp.disasm import disassemble
 from tpdecomp.mapfile import parse_map
 from tpdecomp.mz import parse_mz
-from tpdecomp.project import (reconstruct_bundle, workdir_files)
+from tpdecomp.project import workdir_files
 from tpdecomp.reconstruct import frame_of
 from tpdecomp.segments import analyse_unit
 from tpdecomp.tpu import parse_tpu
@@ -28,7 +28,8 @@ def test_otchlan_cracked_bundle_is_byte_perfect():
     assert_byte_perfect("OTCHLAN.CRACKED.EXE")
 
 
-def test_otchlan_bundle_links_split_units():
+@pytest.mark.extra
+def test_otchlan_bundle_links_split_units(otchlan_bundle):
     """The OTCHLAN bundle compiles and links under stock TPC 7.01.
 
     Its 0xD57 and 0x13ED segments call each other, so the bundle
@@ -43,7 +44,7 @@ def test_otchlan_bundle_links_split_units():
     """
     _require_toolchain("7.01")
     original_data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
+    bundle = otchlan_bundle
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
     rebuilt = emu.compile_make("7.01", sources, "OTCHLAN",
@@ -161,7 +162,9 @@ def test_otchlan_bundle_links_split_units():
         == original_segment
 
 
-def test_otchlan_per_owner_13ed_links(monkeypatch):
+@pytest.mark.extra
+def test_otchlan_per_owner_13ed_links(monkeypatch,
+                                     otchlan_census_bundle):
     """The per-owner carve source-emits 13ED, 0D57 and 17C6.
 
     The 13ED source TPU exports `TPDR13ED` by renaming the P3A1E
@@ -185,7 +188,7 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
 
     monkeypatch.setattr(project, "_PER_OWNER_LINK", True)
     data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(data, "OTCHLAN.EXE", census={})
+    bundle, census = otchlan_census_bundle
     assert "TPDLOW.PAS" in bundle
     src = bundle["TPD13ED.PAS"]
     assert "Full reconstruction parked" not in src
@@ -245,7 +248,8 @@ def test_otchlan_per_owner_13ed_links(monkeypatch):
     assert data_segment(exe)[:len(original_data)] == original_data
 
 
-def test_library_carries_the_provided_crt_unit():
+@pytest.mark.extra
+def test_library_carries_the_provided_crt_unit(otchlan_bundle):
     """The provided Crt.TPU is the unit the link consumes.
 
     TPC resolves a standard unit from the library, not from a
@@ -257,8 +261,7 @@ def test_library_carries_the_provided_crt_unit():
     """
     _require_toolchain("7.01")
     from tpdecomp.stockunits import _iter_tpus
-    original_data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
+    bundle = otchlan_bundle
     work = workdir_files(bundle, "7.01")
     assert "TURBO.TPL" in work
     patched = work["TURBO.TPL"]
@@ -283,7 +286,8 @@ def test_library_carries_the_provided_crt_unit():
             assert patched[offset:end] == stock[stock_offset:stock_end]
 
 
-def test_linked_crt_carries_the_patched_code():
+@pytest.mark.extra
+def test_linked_crt_carries_the_patched_code(otchlan_bundle):
     """The linked Crt unit is the patched one, patch bytes included.
 
     The game's own Crt differs from the stock 7.01 unit in the
@@ -297,7 +301,7 @@ def test_linked_crt_carries_the_patched_code():
     from tpdecomp.ledger import origin_paragraph
     from tpdecomp.stockunits import parse_patch_file
     original_data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
+    bundle = otchlan_bundle
     work = workdir_files(bundle, "7.01")
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
@@ -357,7 +361,8 @@ def test_linked_crt_carries_the_patched_code():
             and not any(0 <= pos - r < 2 for r in game_relocs)] == []
 
 
-def test_otchlan_minted_tpu_links_standalone():
+@pytest.mark.extra
+def test_otchlan_minted_tpu_links_standalone(otchlan_bundle):
     """The provided Crt.TPU links without its PAS+OBJ sources.
 
     The full build absorbs the verbatim OBJ into the unit TPU;
@@ -369,8 +374,7 @@ def test_otchlan_minted_tpu_links_standalone():
     so cross-build TPU equality is not pinned - EXE equality is.
     """
     _require_toolchain("7.01")
-    original_data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
+    bundle = otchlan_bundle
     sources = {filename[:-4]: contents for filename, contents in bundle.items()
                if filename.endswith(".PAS")}
     ref = emu.compile_make("7.01", sources, "OTCHLAN",
@@ -389,7 +393,8 @@ def test_otchlan_minted_tpu_links_standalone():
     assert again["OTCHLAN.EXE"] == ref["OTCHLAN.EXE"]
 
 
-def test_otchlan_link_ledger_applies_tpu_bundle():
+@pytest.mark.extra
+def test_otchlan_link_ledger_applies_tpu_bundle(otchlan_bundle):
     """link_ledger harvests the TPU, underscores the wrapper, rows the TPU.
 
     End to end on the real bundle: the returned files carry
@@ -402,7 +407,7 @@ def test_otchlan_link_ledger_applies_tpu_bundle():
     _require_toolchain("7.01")
     from tpdecomp.ledger import link_ledger
     original_data = game_data("OTCHLAN.EXE")
-    bundle = reconstruct_bundle(original_data, "OTCHLAN.EXE")
+    bundle = otchlan_bundle
     rows, version, note, files = link_ledger(original_data, bundle)
     assert note is None, note
     assert version == "7.01"

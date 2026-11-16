@@ -34,6 +34,18 @@ def bombki_bundle(bombki_data):
 
 
 @pytest.fixture(scope="session")
+def bombki_tpu_bundle(bombki_data):
+    """BOMBKI bundle with TPU names applied, built once per session.
+
+    Read-only sharing: no test mutates it.
+    """
+    from helpers import corpus
+    from tpdecomp.project import reconstruct_bundle
+    return reconstruct_bundle(bombki_data, "BOMBKI.EXE",
+                              tpu_dir=corpus("BOMBKI"))
+
+
+@pytest.fixture(scope="session")
 def bombki_text(bombki_bundle):
     """BOMBKI's main program as the bundle reconstructs it.
 
@@ -115,6 +127,21 @@ def otchlan_bundle(otchlan_data):
     """
     from tpdecomp.project import reconstruct_bundle
     return reconstruct_bundle(otchlan_data, "OTCHLAN.EXE")
+
+
+@pytest.fixture(scope="session")
+def otchlan_census_bundle(otchlan_data):
+    """OTCHLAN bundle plus its span census, built once per session.
+
+    Read-only sharing: no test mutates either object. The census
+    drive stays serial, so this is a separate build from the
+    parallel otchlan_bundle, not a second view of it.
+    """
+    from tpdecomp.project import reconstruct_bundle
+    census: dict = {}
+    bundle = reconstruct_bundle(otchlan_data, "OTCHLAN.EXE",
+                                census=census)
+    return bundle, census
 
 
 @pytest.fixture(scope="session")

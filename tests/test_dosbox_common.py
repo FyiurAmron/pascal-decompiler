@@ -1056,6 +1056,7 @@ def test_param_recovery_matches_declared_signatures():
         assert flat == want, (name, flat, reason)
 
 
+@pytest.mark.extra
 def test_link_ratchet_only_improves():
     """Per-segment size delta and masked diffs may only go down."""
     _require_toolchain("7.01")

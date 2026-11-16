@@ -11327,3 +11327,24 @@ at (8, 0) and (25, 0) throughout and are omitted.
   actual); both contradictions resolved toward the green side with
   byte-perfect links intact. Suite: 790 passed, only pre-existing
   test_dos_unit_bundle_annotates_code_match red (fails on base).
+- Suite tiers plus MAP harvest fix (same session): compile_all dropped
+  DU.MAP (91d32ed kept a break that now exits the ext loop; TPC emits
+  the MAP, the collector never read it) - one-line fix, and it also
+  re-enables ledger init-repoint relink (mmap2 was always None).
+  Timed full run (792 green, 18:17) showed the cost is bundle rebuilds,
+  not emulation: link_ratchet 379 s, digiwarr analyse 160 s, OTCHLAN
+  game-site pins about 15 s each. New tiers: default pytest is the core
+  gate (731 tests, 2:14, `-m "not extra"`), heavy tests carry `extra`
+  (61 tests, `-m extra`), `-m ""` runs everything. Byte-perfect game
+  pins stay core; the DIGIWARR file goes extra pending the 160 s
+  analyse investigation (TODO).
+- Shared bundle fixtures kill the repeated rebuilds (same session):
+  22 tests rebuilt identical bundles locally (OTCHLAN plain 7x and
+  census-path 9x at 15 s each, BOMBKI tpu_dir 5x at 8-13 s). Two new
+  session fixtures (otchlan_census_bundle, bombki_tpu_bundle) plus
+  the existing otchlan_bundle cover all 22; census users keep the
+  serial census path, plain users the parallel one, pins keep local
+  verified builds by design. Converted set: 22 passed in 68 s (was
+  about 350 s); core still 731 green in 2:18. Untouched heavies stay
+  inherent: ratchet builds three verified bundles, CLI tests run
+  distinct flags, DIGIWARR analyse is one 160 s call (TODO).

@@ -45,6 +45,9 @@ No explanations, finished items or narration shall be placed here.
   relocation backs it): the artifact edge defeats init-order prediction, so
   the evidence declines there. Gate on a byte-identical link; the main uses
   order stays data-pinned, only synthetic unit edges go (vision_uses_order).
+- Find why analyse(DIGIWARR.EXE) costs 160 s while BOMBKI costs 10 s
+  (measured 2026-11-16, full-suite durations; the DIGIWARR suite tier
+  carries the cost until this lands).
 
 ### 4. TPU decompilation
 

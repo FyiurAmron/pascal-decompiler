@@ -1104,7 +1104,8 @@ def test_first_crossed_matches_convert_crossed():
 
 
 @pytest.mark.slow
-def test_unit_span_census_reports_progress():
+@pytest.mark.extra
+def test_unit_span_census_reports_progress(otchlan_census_bundle):
     """Span census distinguishes 99% from 0% PAS+OBJ units.
     reconstruct_bundle fills converted/total spans plus the
     first blocking gate per decoded-candidate unit (driven
@@ -1123,9 +1124,7 @@ def test_unit_span_census_reports_progress():
     assert census["TPD0F5D.PAS"][0] == census["TPD0F5D.PAS"][1]
     assert census["TPD129D.PAS"][2] is None
     assert census["TPD129D.PAS"][0] == census["TPD129D.PAS"][1]
-    other = game_data("OTCHLAN.EXE")
-    census = {}
-    reconstruct_bundle(other, "OTCHLAN.EXE", census=census)
+    census = otchlan_census_bundle[1]
     assert census["TPD0CFB.PAS"] == (1, 1, None)
     assert census["TPD0D57.PAS"] == (49, 49, None)
     assert census["TPD13ED.PAS"] == (15, 15, None)
@@ -1850,6 +1849,7 @@ def test_large_executable_chunk_procedures_fit_metric(name):
 
 
 @pytest.mark.slow
+@pytest.mark.extra
 def test_far_names_name_system_calls():
     """System routine names are comments only (library render).
 
@@ -7021,6 +7021,7 @@ def test_signature_cache_reuse(tmp_path, monkeypatch):
 
 
 @pytest.mark.slow
+@pytest.mark.extra
 def test_cli_force_extract_signatures(tmp_path):
     """de.py --force-extract-signatures re-extracts the bundle."""
     from tpdecomp.cli import main
@@ -7467,6 +7468,7 @@ def test_bundle_progress_callback_reports_kinds(bombki_bundle):
 
 
 @pytest.mark.slow
+@pytest.mark.extra
 def test_cli_project_dir_writes_bundle(tmp_path):
     """`de.py --project-dir` writes the same bundle the API returns.
 
@@ -7746,6 +7748,7 @@ def test_entry_renames_unique_link_wide():
                                    4: {1: "P0001"}}) == {}
 
 
+@pytest.mark.slow
 def test_no_comments_render_is_code_identical(bombki_bundle):
     """`comments = no` strips notes without touching any code line.
 
@@ -7794,6 +7797,7 @@ def test_no_comments_render_is_code_identical(bombki_bundle):
 
 
 @pytest.mark.slow
+@pytest.mark.extra
 def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     """The per-unit metric flags OMF-backed stubs as binary objects.
 
@@ -7866,6 +7870,7 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
 
 
 @pytest.mark.slow
+@pytest.mark.extra
 def test_cli_table_without_link_has_dashes(tmp_path, capsys):
     """--no-ledger prints the same table with dashed link columns.
 
@@ -11082,7 +11087,10 @@ def test_tpu_units_match_bombki_segments(bombki_data):
     assert by_name["JAKABRON"].size == 256
 
 
-def test_tpu_names_apply_to_bombki_bundle(bombki_data, bombki_bundle):
+@pytest.mark.slow
+@pytest.mark.extra
+def test_tpu_names_apply_to_bombki_bundle(bombki_bundle,
+                                          bombki_tpu_bundle):
     """A tpu_dir renames units, procedures, and globals from matched TPUs.
 
     Units take TPU names (files, headers, uses entries); procedures
@@ -11090,10 +11098,8 @@ def test_tpu_names_apply_to_bombki_bundle(bombki_data, bombki_bundle):
     names of TPU variables at their addresses. Unmatched code
     (SMIERC) applies nothing, and the default bundle stays unnamed.
     """
-    from tpdecomp.project import reconstruct_bundle
     assert "TPD129D.PAS" in bombki_bundle
-    named = reconstruct_bundle(bombki_data, "BOMBKI.EXE",
-                               tpu_dir=corpus("BOMBKI"))
+    named = bombki_tpu_bundle
     assert "PRZEDM.PAS" in named and "TPD129D.PAS" not in named
     assert "MONSTRA.PAS" in named and "SWIAT.PAS" in named
     assert named["PRZEDM.PAS"].startswith("{ TPU symbols from PRZEDM.TPU }\n")
@@ -11130,7 +11136,8 @@ def test_tpu_names_apply_to_bombki_bundle(bombki_data, bombki_bundle):
     assert "G067C" not in main
 
 
-def test_tpu_line_tables_relay_bundle_bodies(bombki_data):
+@pytest.mark.slow
+def test_tpu_line_tables_relay_bundle_bodies(bombki_tpu_bundle):
     """A tpu_dir relays unit bodies onto $D+ line tables.
 
     Procedures whose TPU carries a line-table record come out laid
@@ -11138,15 +11145,15 @@ def test_tpu_line_tables_relay_bundle_bodies(bombki_data):
     below is relay-only (the plain engine never packs `begin` with
     two statements, and elide handles singles only).
     """
-    from tpdecomp.project import reconstruct_bundle
-    named = reconstruct_bundle(bombki_data, "BOMBKI.EXE",
-                               tpu_dir=corpus("BOMBKI"))
+    named = bombki_tpu_bundle
     assert "    if FUKS < 5 then begin SERCE := MIECHO; " \
         "WriteLn('WYCIAGASZ ZAKRWAWIONE SERCE Z CIALA PSA');" \
         in named["PRZEDM.PAS"]
 
 
-def test_tpu_bundle_matches_tpu_layout(bombki_data):
+@pytest.mark.slow
+@pytest.mark.extra
+def test_tpu_bundle_matches_tpu_layout(bombki_tpu_bundle):
     """A tpu_dir splits vars, orders procs, and spells uses per TPU.
 
     Interface var sections split per TPU var block (MONSTRA 3,
@@ -11159,9 +11166,7 @@ def test_tpu_bundle_matches_tpu_layout(bombki_data):
     `crt, monstra, przedm`, all interface). Layout never moves:
     declaration order and DS comments stay identical.
     """
-    from tpdecomp.project import reconstruct_bundle
-    named = reconstruct_bundle(bombki_data, "BOMBKI.EXE",
-                               tpu_dir=corpus("BOMBKI"))
+    named = bombki_tpu_bundle
     mon = named["MONSTRA.PAS"].splitlines()
     iface, impl = mon.index("interface"), mon.index("implementation")
     assert sum(1 for l in mon[iface:impl] if l == "var") == 3
@@ -11186,7 +11191,9 @@ def test_tpu_bundle_matches_tpu_layout(bombki_data):
     assert not any(l.startswith("uses ") for l in swiat[impl:])
 
 
-def test_link_drops_unreferenced_var_section(bombki_data):
+@pytest.mark.slow
+@pytest.mark.extra
+def test_link_drops_unreferenced_var_section(bombki_tpu_bundle):
     """Bundle PRZEDM declares dropped plik as source-only.
 
     The linker drops entirely-unreferenced var sections (probe D4:
@@ -11197,10 +11204,8 @@ def test_link_drops_unreferenced_var_section(bombki_data):
     cumulative ds comment. The main-owned Text at ds:007Eh stays
     anonymous (no TPU names a main variable).
     """
-    from tpdecomp.project import reconstruct_bundle
     from tpdecomp.tpu import reconstruct_unit
-    named = reconstruct_bundle(bombki_data, "BOMBKI.EXE",
-                               tpu_dir=corpus("BOMBKI"))
+    named = bombki_tpu_bundle
     assert "  plik: Text; { ds:0564h, link-dropped }" in named["PRZEDM.PAS"]
     assert "  G007E: Text; { ds:007Eh }" in named["BOMBKI.PAS"]
     solo = reconstruct_unit(corpus_bytes("BOMBKI", "PRZEDM.TPU"),
