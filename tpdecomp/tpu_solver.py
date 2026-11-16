@@ -4,20 +4,27 @@ Finds placeholder parameter-name lengths that make a reconstructed unit
 byte-identical to its original TPU. Generic over all TPUs: same code,
 no per-unit data, finds fresh every run (never ships solutions).
 
-Method (adaptive by tunable count n, all evaluations batched):
+Method (closed-form fast path, Oracle-verified):
+- one baseline rebuild fixes the interface bytes (length-free
+  under $D-); candidates then score through predict_interface_ck
+  with no further compiles (follower = preceding param
+  (namelen+3) plus preceding ^T (targetlen+3), F_0 live).
 - n <= 4: lucky short domain first, then full 1..8 exhaustive
   (guaranteed when truth is short).
 - n >= 5: uniform random sampling in a sane-length box until a
   checksum hit or budget exhaustion (global distance histogram
   is uniform: no basin, center is useless, so no descent).
+- shapes the closed form declines ($D+, 5.5, unhandled) fall
+  back to batched Oracle sampling.
 
 Every candidate is verified by an Oracle-style single rebuild: the
 rebuilt TPU must differ from the original only in the checksum word,
 and the checksum must match, which implies zero diffs overall.
 
 Raises TimeoutError when the budget expires without an exact hit.
-Runtime is heuristic: seconds for small units, minutes to an hour for
-large ones (e.g. 29 tunables). Batched TPC evaluation runs at ~50/s.
+Runtime is heuristic: seconds for small units through the closed
+form; the legacy Oracle path takes minutes to an hour for large
+ones (e.g. 29 tunables, batched TPC at ~50/s).
 """
 
 from __future__ import annotations
@@ -27,8 +34,9 @@ import random
 from typing import Dict, List, Optional, Tuple
 
 from tpdecomp import emu as _emu
-from tpdecomp.tpu import (_hash_objects, parse_tpu, read_debug_param_names,
-                          reconstruct_unit, unit_objects)
+from tpdecomp.tpu import (_hash_objects, ChecksumDeclined, CkScorer, parse_tpu,
+                          read_debug_param_names, reconstruct_unit,
+                          unit_objects)
 
 BATCH = 100  # proven-safe DOSBox autoexec batch size
 
@@ -117,7 +125,7 @@ class Oracle:
         self.line_offs = set(range(h["line_count"], h["line_lengths"])) \
             if self.dminus else set()
 
-    def ask(self, lengths: List[int]) -> int:
+    def build(self, lengths: List[int]) -> bytes:
         text = reconstruct_unit(self.data, self.tpl_name, self.siblings,
                                 param_names=spellings(self.vars, lengths))
         out = _emu.compile_all(
@@ -131,7 +139,10 @@ class Oracle:
                  if x != y]
         assert set(diffs) <= set(self.ck_offs) | self.line_offs, diffs[:8]
         self.evals += 1
-        return read_checksum(blob, self.uname)
+        return blob
+
+    def ask(self, lengths: List[int]) -> int:
+        return read_checksum(self.build(lengths), self.uname)
 
 
 WORKERS = 4  # parallel DOSBox chunks (each self-contained)
@@ -281,9 +292,10 @@ def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
 
     def emit(phase: str, best_ck: int) -> None:
         if progress is not None:
+            n = bat.evals + o.evals + (scorer.evals if fast else 0)
             progress("  cksolve %s: best dist %d (%d evals, %.0fs)"
-                     % (phase, _circ(best_ck, target),
-                        bat.evals + o.evals, time.time() - t0))
+                     % (phase, _circ(best_ck, target), n,
+                        time.time() - t0))
 
     def verify(vec: List[int]) -> bool:
         return o.ask(list(vec)) == target
@@ -291,20 +303,41 @@ def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
     kept = kept_vars(o)
     if len(kept) < n and progress is not None:
         progress("  cksolve last var inert: dropped")
+    names = [nm.lower() for nm, _ in o.vars]
+
+    def expand(sub):
+        full = list(mins)
+        for i, val in zip(kept, sub):
+            full[i] = val
+        return full
+
+    try:
+        base = o.build(list(mins))
+        scorer = CkScorer(base, names)
+        scorer.score([list(mins)])
+        fast = True
+        if progress is not None:
+            progress("  cksolve closed-form fast path")
+    except ChecksumDeclined:
+        fast = False
+
+    def score(subs, fulls):
+        if fast:
+            return scorer.score(fulls)
+        return bat.run(subs)
+
     if n <= 4:
         import itertools
 
         def scan(domain):
             per_var = [[d for d in domain if d >= mins[i]]
                        for i in kept]
-            vecs = [list(c) for c in itertools.product(*per_var)]
-            for ck, v in zip(bat.run(vecs), vecs):
+            subs = [list(c) for c in itertools.product(*per_var)]
+            fulls = [expand(v) for v in subs]
+            for ck, full in zip(score(subs, fulls), fulls):
                 if expired():
                     raise TimeoutError("exhaustive found nothing in %ds"
                                        % budget_s)
-                full = list(mins)
-                for i, val in zip(kept, v):
-                    full[i] = val
                 if ck == target and verify(full):
                     return full
             return None
@@ -343,7 +376,8 @@ def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
     emit("seed", best_ck)
     while not expired():
         vecs = [near(best) for _ in range(2000)]
-        for ck, v in zip(bat.run(vecs), vecs):
+        subs = [[v[i] for i in kept] for v in vecs]
+        for ck, v in zip(score(subs, vecs), vecs):
             if ck is None:
                 continue
             if expired():

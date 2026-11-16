@@ -11493,3 +11493,49 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   search ($D+ tunables empty), and asserts checksum-correctness (H6
   synthetic: ck matches, 5 absolute-table bytes differ). $D+ table layout
   stays open (TODO); all real TPL units are $D-.
+- Checksum CLOSED FORM complete (same session): follower word = run over
+  source-preceding decls - each proc param adds (namelen+3), each ^T
+  anon-type in types/var sections adds (target-namelen+3); F_0 live (sum
+  of ^Ts before first proc, else 0); strips obj/ct-external-bit/ck hold;
+  rol16 stream unchanged. External procs (all real-unit bodies, $L
+  linked) hash code_type with bit 0x08 cleared (else live); inline asm
+  and assembler bodies need no handling. Proof chain: OVERLAY hit via
+  ct-strip (7 procs); CRT hit (20); DOS missed until TextRec.BufPtr ^T
+  isolated via DOSCOPY clone bisection (DTR miss, FileRec/consts/var
+  live) and C=10 induced in situ (DP2 joint map, DOSCOPY + DOS exact).
+  ^T law: targetlen+3 each, additive (V5 19=10+9), positional-cumulative
+  (BPTRMID (0,14) hit; types-after-procs F_Q=4); ^T params/results and
+  ^anon-target illegal syntax (no rule needed); predefined targets count
+  (V10B 7=len(Byte)+3). Method scars: Fp=0 slices are weak-hash aliases
+  (slope-(-2) sum lines, +384 echoes); single-search hits need joint-map
+  replication; Namer L=3 bug faked a scale breakpoint (L15 off-by-one).
+  Absolute predictions: DOS e727, CRT d5e2, OVERLAY 553a all exact.
+  Open: wire into solver (TODO); $D+ followers are debug offsets
+  (BPTRD 574/600, separate mode); TP 5.5 untested.
+- Closed form wired (same session): tpu.caret_sites enumerates ^T
+  spellings (record field, array elem, var, typed const, named
+  P = ^T, file of ^T; anon-desc signature scan plus 0x0d08 branch;
+  declines unresolvable/out-of-record shapes) and
+  tpu.predict_interface_ck scores any length vector with zero
+  compiles; solver tries one baseline build then the closed form,
+  falling back to batched Oracle sampling on decline, and still
+  Oracle-verifies every hit. Proved: 135/135 saved cells plus
+  DOS/CRT/OVERLAY absolute; ^T edges closed (^T in proctype
+  params illegal, anon-record fields 0, file of ^T aliases pointer
+  kind (FILEOF C=7) while file of named-pointer stays file kind
+  (FILEOF3 C=7, use-vs-spelling), forward targets count, impl ^T
+  out of range, $D+ live-follower miss keeps $D+ parked).
+  Tests: test_cksum_closed (fast pins), K_PTR* absolute batch,
+  heldout H7 (^T e2e, 0.9s). Scars: selfmap keys are self-ptrs
+  not infos; K_PTRCONST broke DOS 8.3; _pad_dminus cannot condense
+  multi-line records (H7X needed pad-friendly blanks).
+- Solver now batched plus CLI byte-perfect default (same session):
+  tpu.CkScorer scores thousands of length vectors per numpy batch
+  (~60us/vec, scalar fallback without numpy); solver sampling runs
+  through it (DOS byte-perfect in 5.5s, was 430s Oracle). CLI TPU
+  input sets the existing solve_checksums flag by default (gated
+  to 7.0 with toolchain present, 120s budget threaded through
+  reconstruct(); --no-solve forces the plain path); test_cli_tpu
+  pins OVERLAY byte-perfect.txt plus the flag. Usage: de.py U.TPU
+  -o U.PAS (byte-perfect) or --no-solve for plain; API:
+  reconstruct_solved(data, name) or solve flag plus reconstruct().

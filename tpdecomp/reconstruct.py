@@ -12530,6 +12530,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 vote_sink: Optional[List[Tuple]] = None,
                 span_cache: Optional[Dict] = None,
                 uses_order: Optional[Sequence[int]] = None,
+                solve_budget_s: float = 3600.0,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -12560,9 +12561,9 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
         if _SOLVE_CHECKSUMS:
             from . import tpu_solver
             try:
-                return tpu_solver.reconstruct_solved(data, name,
-                                                     siblings,
-                                                     progress=progress)
+                return tpu_solver.reconstruct_solved(
+                    data, name, siblings, budget_s=solve_budget_s,
+                    progress=progress)
             except TimeoutError:
                 pass
         return reconstruct_unit(data, name, siblings)

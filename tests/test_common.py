@@ -1333,6 +1333,7 @@ def test_solver_falls_back_to_full_domain(monkeypatch):
     """n<=4 solver scans full 1..8 after the lucky domain misses.
 
     No DOSBox: both evaluators mocked, OVERLAY bytes only parsed.
+    Forces the legacy path (closed form declined).
     """
     import tpdecomp.tpu_solver as S
     from helpers import corpus_bytes
@@ -1347,8 +1348,14 @@ def test_solver_falls_back_to_full_domain(monkeypatch):
         return [o.target if v == [2, 3, 5] else 0x1234
                 for v in vectors]
 
+    class FakeScorer:
+        def __init__(self, *a):
+            raise S.ChecksumDeclined("mocked")
+
     monkeypatch.setattr(S.Batched, "run", fake_run)
     monkeypatch.setattr(S.Oracle, "ask", lambda self, v: o.target)
+    monkeypatch.setattr(S.Oracle, "build", lambda self, v: data)
+    monkeypatch.setattr(S, "CkScorer", FakeScorer)
     assert S.solve_unit_lengths(data, "OVERLAY.TPU", "OVERLAY",
                                 [0xEF, 0xF0]) == [2, 3, 5]
     assert len(calls) == 2 and len(calls[0]) == 64

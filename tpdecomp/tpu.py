@@ -533,6 +533,267 @@ def read_debug_param_names(data: bytes) -> Optional[Dict[str, List[str]]]:
     return out
 
 
+class ChecksumDeclined(Exception):
+    """predict_interface_ck cannot prove this TPU (caller: Oracle fallback)."""
+
+
+def _rol16(h: int) -> int:
+    return ((h << 1) | (h >> 15)) & 0xFFFF
+
+
+def _hash_stream(bs: bytes) -> int:
+    """rol16 checksum walk over LE words (trailing odd byte dropped)."""
+    if len(bs) % 2 == 1:
+        bs = bs[:-1]
+    h = 0
+    for i in range(0, len(bs), 2):
+        h = (_rol16(h) + (bs[i] | (bs[i + 1] << 8))) & 0xFFFF
+    return h
+
+
+#: Anonymous ^T descriptor head: 12 bytes, target (self-ptr,
+#: scope) at +8/+10. Named P = ^T decls carry the target at
+#: +12/+14 instead (plain shape, no signature); file of ^T
+#: inlines the descriptor after its kind word (signature present).
+_ANON_SIG = bytes((8, 13, 4, 0, 0, 0, 0, 0))
+
+
+def _caret_target(tlink: int, tscope: int, syslink: Optional[int],
+                  ownlink: Optional[int],
+                  selfmap: Dict[int, str]) -> Optional[str]:
+    """Target type name for a ^T descriptor link, else None."""
+    if syslink is not None and tscope == syslink \
+            and tlink & 0xFF00 in (0x0000, 0x0100):
+        return _tag_kind(tlink & 0xFF)
+    if ownlink is not None and tscope == ownlink:
+        return selfmap.get(tlink)
+    return None
+
+
+def caret_sites(data: bytes) -> List[Tuple[int, str]]:
+    """(record off, target name) per ^T spelling in source order (7.0).
+
+    Every ^T spelling (record field, array elem, var, typed const,
+    named P = ^T, file of ^T) contributes (target-namelen+3) to each
+    later proc follower. ^T in params/results/proctype params and ^T
+    to anonymous targets are illegal syntax (no rule needed);
+    procedural-type params contribute 0 (OVERLAY proof); impl-section
+    types sit outside the hashed range. Raises ChecksumDeclined when
+    any descriptor is unresolvable or an anon signature sits outside
+    a 0x50/0x51 record (unhandled shape).
+    """
+    t = parse_tpu(data)
+    if t.version != "7.0":
+        raise ChecksumDeclined("TP 5.5 checksum not modeled")
+    fh, ht = t.hdr["full_hash"], t.hdr["hashtable"]
+    s = ht
+    e = fh if (fh and fh != ht) else t.hdr["entry_pts"]
+    objs = _hash_objects(data, fh or ht)
+    syslink = ownlink = None
+    for _, typ, name, info in objs:
+        if typ != 0x53:
+            continue
+        if name.lower() == "system":
+            syslink = info
+        elif t.name and name.lower() == t.name.lower():
+            ownlink = info
+    selfmap = {_r16(data, info): name for _, typ, name, info in objs
+               if typ == 0x50}
+    recs = sorted((off, typ, info) for off, typ, _, info in objs
+                  if typ in (0x50, 0x51))
+    offs = sorted(off for off, _, _, _ in objs)
+    sites: List[Tuple[int, str]] = []
+    sigged: List[int] = []
+
+    def resolve(tlink: int, tscope: int) -> str:
+        target = _caret_target(tlink, tscope, syslink, ownlink, selfmap)
+        if target is None:
+            raise ChecksumDeclined(
+                "unresolvable ^T target %04x/%04x" % (tlink, tscope))
+        return target
+
+    for off, typ, info in recs:
+        end = next((o for o in offs if o > off), e)
+        span = data[off:min(end, e)]
+        hits = []
+        k = span.find(_ANON_SIG)
+        while k >= 0:
+            hits.append(off + k)
+            k = span.find(_ANON_SIG, k + 1)
+        sigged.extend(hits)
+        for h in hits:
+            sites.append((off, resolve(_r16(data, h + 8),
+                                       _r16(data, h + 10))))
+        if typ == 0x50 and _r16(data, info + 4) == 0x0D08 and not hits:
+            if _r16(data, info + 6) != 4:
+                raise ChecksumDeclined("non-4 pointer record at %d" % off)
+            sites.append((off, resolve(_r16(data, info + 12),
+                                       _r16(data, info + 14))))
+    bare = [i for i in range(s, e) if data[i:i + 8] == _ANON_SIG
+            and i not in sigged]
+    if bare:
+        raise ChecksumDeclined("unclaimed anon signature at %s" % bare)
+    sites.sort(key=lambda st: st[0])
+    return sites
+
+
+def predict_interface_ck(data: bytes, sums: Dict[str, int]) -> int:
+    """Absolute $D- interface checksum from TPU bytes + param-name sums.
+
+    sums maps proc name (any case) to its param-name length sum; ^T
+    parts are read from the TPU itself. The follower of proc j is the
+    run over source-preceding decls (params add namelen+3 each, ^Ts
+    add targetlen+3 each); the message is the interface range with
+    the own ck word zeroed, proc obj bytes zeroed and external bits
+    cleared. Raises ChecksumDeclined on $D+, 5.5, missing sums and
+    unhandled shapes (caller falls back to the Oracle).
+    """
+    try:
+        art = detect(data)
+    except ValueError as err:
+        raise ChecksumDeclined("not a TPU file") from err
+    if art.kind != "tpu" or art.version != "7.0":
+        raise ChecksumDeclined("not a TP 7.0 TPU")
+    hdr = {n: _r16(data, 4 + 2 * i)
+           for i, n in enumerate(FIELDS["7.0"])}
+    if hdr["full_hash"] and hdr["full_hash"] != hdr["hashtable"]:
+        raise ChecksumDeclined("$D+ followers are debug offsets")
+    t = parse_tpu(data)
+    s = t.hdr["hashtable"]
+    e = t.hdr["entry_pts"]
+    objs = _hash_objects(data, t.hdr["full_hash"] or t.hdr["hashtable"])
+    ckoff = None
+    for _, typ, nm, info in objs:
+        if typ == 0x53 and t.name and nm.lower() == t.name.lower():
+            ckoff = info + 2
+    if ckoff is None:
+        raise ChecksumDeclined("no own unit record")
+    procs = sorted((off, nm, info) for off, typ, nm, info in objs
+                   if typ == 0x52)
+    low = {k.lower(): v for k, v in sums.items()}
+    counts = []
+    for _, nm, info in procs:
+        nargs = _r16(data, info + 22)
+        if nargs and nm.lower() not in low:
+            raise ChecksumDeclined("no lengths for %s" % nm)
+        counts.append(nargs)
+    sites = caret_sites(data)
+    msg = bytearray(data[s:e])
+    msg[ckoff - s] = 0
+    msg[ckoff + 1 - s] = 0
+    run = 0
+    for j, (off, nm, info) in enumerate(procs):
+        if j:
+            psum = low.get(procs[j - 1][1].lower(), 0)
+            run += psum + 3 * counts[j - 1]
+        fv = run + sum(len(tgt) + 3 for soff, tgt in sites if soff < off)
+        msg[info - s] = data[info] & ~0x08
+        msg[info + 1 - s] = 0
+        msg[info + 6 - s] = fv & 0xFF
+        msg[info + 7 - s] = (fv >> 8) & 0xFF
+    return _hash_stream(bytes(msg))
+
+
+class CkScorer:
+    """Batched closed-form checksum scorer (one parse, many vectors).
+
+    data holds baseline $D- 7.0 TPU bytes (any lengths; interface
+    bytes are length-free); names carries tunable proc names
+    (lowercase) aligned with scored vectors. score(vecs) returns one
+    ck per full vector, through numpy when present (thousands per
+    batch) else the scalar predictor. Raises ChecksumDeclined
+    exactly like predict_interface_ck.
+    """
+
+    def __init__(self, data: bytes, names: List[str]):
+        art = detect(data)
+        if art.kind != "tpu" or art.version != "7.0":
+            raise ChecksumDeclined("not a TP 7.0 TPU")
+        hdr = {n: _r16(data, 4 + 2 * i)
+               for i, n in enumerate(FIELDS["7.0"])}
+        if hdr["full_hash"] and hdr["full_hash"] != hdr["hashtable"]:
+            raise ChecksumDeclined("$D+ followers are debug offsets")
+        self._data = data
+        self._names = list(names)
+        self.evals = 0
+        t = parse_tpu(data)
+        s = t.hdr["hashtable"]
+        e = t.hdr["entry_pts"]
+        objs = _hash_objects(data, t.hdr["full_hash"] or t.hdr["hashtable"])
+        ckoff = None
+        for _, typ, nm, info in objs:
+            if typ == 0x53 and t.name and nm.lower() == t.name.lower():
+                ckoff = info + 2
+        if ckoff is None:
+            raise ChecksumDeclined("no own unit record")
+        procs = sorted((off, nm, info) for off, typ, nm, info in objs
+                       if typ == 0x52)
+        self._counts = []
+        for _, nm, info in procs:
+            nargs = _r16(data, info + 22)
+            if nargs and nm.lower() not in names:
+                raise ChecksumDeclined("no lengths for %s" % nm)
+            self._counts.append(nargs)
+        self._var_of = [names.index(nm.lower()) if nm.lower() in names
+                        else None for _, nm, _ in procs]
+        sites = caret_sites(data)
+        self._caret = [sum(len(tgt) + 3 for soff, tgt in sites if soff < off)
+                       for off, _, _ in procs]
+        msg = bytearray(data[s:e])
+        msg[ckoff - s] = 0
+        msg[ckoff + 1 - s] = 0
+        self._slots = []
+        for _, _, info in procs:
+            msg[info - s] = data[info] & ~0x08
+            msg[info + 1 - s] = 0
+            msg[info + 6 - s] = 0
+            msg[info + 7 - s] = 0
+            p = info + 6 - s
+            if p % 2 == 0:
+                self._slots.append((p // 2, -1))
+            else:
+                self._slots.append(((p - 1) // 2, (p + 1) // 2))
+        if len(msg) % 2 == 1:
+            msg = msg[:-1]
+        self._words = [msg[i] | (msg[i + 1] << 8)
+                       for i in range(0, len(msg), 2)]
+
+    def score(self, vecs: List[List[int]]) -> List[int]:
+        """One interface checksum per full length vector."""
+        if not vecs:
+            return []
+        self.evals += len(vecs)
+        try:
+            import numpy as _np
+        except ImportError:
+            return [predict_interface_ck(
+                self._data, dict(zip(self._names, v))) for v in vecs]
+        nprocs = len(self._counts)
+        mat = _np.array(vecs, dtype=_np.uint16)
+        delta = _np.zeros((len(vecs), nprocs), dtype=_np.uint16)
+        for i, v in enumerate(self._var_of):
+            if v is not None:
+                delta[:, i] = mat[:, v] + 3 * self._counts[i]
+            else:
+                delta[:, i] = 3 * self._counts[i]
+        runs = _np.zeros((len(vecs), nprocs), dtype=_np.uint16)
+        if nprocs > 1:
+            runs[:, 1:] = _np.cumsum(delta[:, :-1], axis=1)
+        foll = runs + _np.array(self._caret, dtype=_np.uint16)
+        words = _np.tile(_np.array(self._words, dtype=_np.uint16),
+                         (len(vecs), 1))
+        for j, (ka, kb) in enumerate(self._slots):
+            if kb < 0:
+                words[:, ka] = foll[:, j]
+            else:
+                words[:, ka] |= ((foll[:, j] & 0xFF) << 8)
+                words[:, kb] |= ((foll[:, j] >> 8) & 0xFF)
+        h = _np.zeros(len(vecs), dtype=_np.uint16)
+        for k in range(words.shape[1]):
+            h = (((h << 1) | (h >> 15)) + words[:, k])
+        return [int(x) for x in h]
+
+
 #: Parameter passing bytes (probe SARGS: value/var/const).
 _PASSING = {0x02: "value", 0x06: "var", 0x42: "const"}
 

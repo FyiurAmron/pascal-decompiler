@@ -5,7 +5,8 @@ multi-param, mixed const+proc, empty with blank): reconstruct_solved must
 return byte-identical sources (strict zero diffs, asserted inside). Covers
 $D- blank padding, section condense, length collisions, and the
 no-tunables path. H6 ($D+) asserts checksum-correctness only (absolute
-line tables stay open per TODO).
+line tables stay open per TODO). H7 pins a ^T type through the
+closed-form fast path.
 """
 import emu
 import pytest
@@ -43,6 +44,12 @@ CASES = {
            "procedure Y(ABC: Byte);\nimplementation\n"
            "procedure X(ABCDE: Byte);\nbegin\nend;\n"
            "procedure Y(ABC: Byte);\nbegin\nend;\nend.\n"),
+    "H7": ("unit H7;\n{$D-}\ninterface\ntype\n"
+           "TextBuf = array[0..127] of Char;\n"
+           "R = record\n BufPtr: ^TextBuf;\nend;\n\n"
+           "procedure P(ABCDE: Byte);\nprocedure Q(FG: Byte);\n\n"
+           "implementation\nprocedure P(ABCDE: Byte);\nbegin\nend;\n"
+           "procedure Q(FG: Byte);\nbegin\nend;\nend.\n"),
 }
 
 

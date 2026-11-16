@@ -2,14 +2,15 @@
 
 Small batched pin of the headline laws: single-proc invisibility,
 all-but-last, shift attribution, length-only stale, const value
-slope, N4 weights, N4 pair indicator, follower count law.
+slope, N4 weights, N4 pair indicator, follower count law, plus the
+closed-form ^T law (predictor exact on caret cells).
 """
 import sys
 sys.path.insert(0, "tests")
 import pytest
 
 import emu
-from tpdecomp.tpu import _hash_objects, parse_tpu
+from tpdecomp.tpu import (_hash_objects, parse_tpu, predict_interface_ck)
 
 pytestmark = [pytest.mark.dosbox, pytest.mark.slow]
 
@@ -75,6 +76,38 @@ def test_visibility_rules():
     assert ck["R_2P3"] == ck["R_2P1"]
     assert ck["R_S1"] == ck["R_2P1"]
     assert ck["R_AA"] == ck["R_2P2"]
+
+
+K_PQ = ("procedure P(A: Byte);\nprocedure Q(B: Byte);",
+        "procedure P(A: Byte);\nbegin\nend;\n"
+        "procedure Q(B: Byte);\nbegin\nend;")
+
+K_CASES = {
+    "K_PTR7": U("type\nTextBuf = array[0..127] of Char;\n"
+               "R = record BufPtr: ^TextBuf; end;\n" + K_PQ[0], K_PQ[1]),
+    "K_PTR8": U("type\nTextBufS = array[0..127] of Char;\n"
+               "R = record BufPtr: ^TextBufS; end;\n" + K_PQ[0], K_PQ[1]),
+    "K_PTRADD": U("type\nTextBuf = array[0..127] of Char;\n"
+                 "ComStr = String[127];\n"
+                 "R = record B1: ^TextBuf; B2: ^ComStr; end;\n"
+                 + K_PQ[0], K_PQ[1]),
+    "K_PTRMID": U("procedure P(A: Byte);\ntype\n"
+                 "TextBuf = array[0..127] of Char;\n"
+                 "R = record BufPtr: ^TextBuf; end;\n"
+                 "procedure Q(B: Byte);", K_PQ[1]),
+    "K_PTRVAR": U("type\nTextBuf = array[0..127] of Char;\n"
+                 "var V: ^TextBuf;\n" + K_PQ[0], K_PQ[1]),
+    "K_PTRARR": U("type\nA = array[0..3] of ^Byte;\n" + K_PQ[0], K_PQ[1]),
+    "K_PTCON": U("const C: ^Byte = nil;\n" + K_PQ[0], K_PQ[1]),
+}
+
+
+def test_caret_law_absolute():
+    out = emu.compile_all("7.0", K_CASES, timeout=600)
+    for t in K_CASES:
+        blob = out.get("%s.TPU" % t)
+        assert blob is not None, t
+        assert predict_interface_ck(blob, {"p": 1, "q": 1}) == cksum(blob)
 
 
 def test_const_slope_and_n4():

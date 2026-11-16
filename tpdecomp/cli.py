@@ -621,7 +621,8 @@ def _offer_stock_patches(data: bytes, accept: Optional[bool]) -> float:
     return waited
 
 
-def _main_program_text(data: bytes, path: str, symbols, log) -> str:
+def _main_program_text(data: bytes, path: str, symbols, log,
+                       solve_budget_s: float = 3600.0) -> str:
     """The main program's source as the bundle reconstructs it.
 
     One path: the whole bundle is built (unit models, far-call
@@ -637,7 +638,8 @@ def _main_program_text(data: bytes, path: str, symbols, log) -> str:
                 print(f"tpdecomp: skipping sibling {fn}: {reason}",
                       file=sys.stderr)
             return reconstruct(data, path, far_names=symbols,
-                               progress=log, siblings=sibs)
+                               progress=log, siblings=sibs,
+                               solve_budget_s=solve_budget_s)
         return reconstruct(data, path, far_names=symbols, progress=log)
     files = reconstruct_bundle(data, path, far_names=symbols, progress=log)
     return files[main_program_file(path)]
@@ -675,6 +677,9 @@ def main(argv=None) -> int:
                     help="record detected stock-unit patches without asking")
     ap.add_argument("-n", "--no", action="store_true",
                     help="refuse detected stock-unit patches without asking")
+    ap.add_argument("--no-solve", action="store_true",
+                    help="skip the checksum solver for TPU input (emit the "
+                         "plain reconstruction instead of byte-perfect)")
     a = ap.parse_args(argv)
     try:
         cfg = load_config(a.config)
@@ -722,6 +727,27 @@ def main(argv=None) -> int:
         is_tpu_input = detect(data).kind == "tpu"
     except ValueError:
         is_tpu_input = False
+    if is_tpu_input:
+        # Byte-perfect TPU output by default (the checksum solver
+        # closes the 2-byte gap); --no-solve keeps the plain
+        # reconstruction. Gated to 7.0 with a toolchain present -
+        # anything else falls back silently to the plain path.
+        from . import emu
+        from .reconstruct import set_solve_checksums
+        from .tpu import parse_tpu
+        try:
+            gated = parse_tpu(data).version == "7.0"
+        except Exception:
+            gated = False
+        if not a.no_solve and gated \
+                and emu.compiler_dir("7.0") is not None \
+                and emu.dosbox_cmd() is not None:
+            set_solve_checksums(True)
+        else:
+            set_solve_checksums(False)
+            if not a.no_solve and gated:
+                print("tpdecomp: solver skipped (no emulator)",
+                      file=sys.stderr)
     if a.only_main and a.project_dir and not is_tpu_input:
         ap.error("--only-main and --project-dir cannot be combined")
     if a.yes and a.no:
@@ -851,7 +877,8 @@ def main(argv=None) -> int:
             elif record.exists():
                 record.unlink()
             return 0
-        text = _main_program_text(data, a.input, symbols, log)
+        text = _main_program_text(data, a.input, symbols, log,
+                                     solve_budget_s=120)
     except (NotImplementedError, ValueError) as e:
         if not a.verbose:
             print(file=sys.stderr)

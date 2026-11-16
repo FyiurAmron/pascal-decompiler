@@ -139,3 +139,18 @@ def test_batched_matches_oracle():
     vecs = [[rng.choice([d for d in range(1, 9) if d >= n])
              for _, n in o.vars] for _ in range(6)]
     assert bat.run(vecs) == [o.ask(v) for v in vecs]
+
+
+def test_cli_tpu_defaults_to_byte_perfect(tmp_path):
+    """CLI solves TPU checksums by default; --no-solve skips it."""
+    _require_70()
+    from tpdecomp.cli import main
+    src = tmp_path / "OVERLAY.TPU"
+    src.write_bytes(corpus_bytes("TP70", "TURBO.TPL", "OVERLAY.TPU"))
+    out = tmp_path / "OVERLAY.PAS"
+    assert main([str(src), "--only-main", "-o", str(out)]) == 0
+    assert (tmp_path / "byte-perfect.txt").exists()
+    (tmp_path / "byte-perfect.txt").unlink()
+    assert main([str(src), "--only-main", "-o", str(out),
+                 "--no-solve"]) == 0
+    assert not (tmp_path / "byte-perfect.txt").exists()
