@@ -11406,3 +11406,59 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   100-batch, 0.2s vs 1.3s single - so dosbox stays the auto
   default, dosemu is fallback/override (TPDECOMP_EMU).
   tests/test_dosemu_parity.py pins the parity (slow).
+
+# 2026-11-16
+
+- Handover: a new agent session owns the checksum task from this entry on;
+  earlier grind history above stays as record. Interface-checksum closed
+  form FOUND for stored const-only interface: ck is rol-word-sequential
+  over TPU bytes [hashtable..entry_pts) with the own 0x53 checksum word
+  zeroed (h=0; LE words from range start; trailing odd byte dropped;
+  h=rol16(h,1)+w mod 0x10000). Verified 72/72 single-const uppercase fits
+  (36 names, 1/2/3/4-char, values 0/1; scratch build/tmp/fit_data.json)
+  and 115/115 saved const-only TPUs (adds empty f29c, 2-const order pairs
+  AB/BA, renamed-unit CKV cases; all $D-, CKU/CKV, uppercase). Rationale
+  (extended). Clue 1: single-const value weights were exactly 2 for the low
+  word and 1 for the high word - the signature of a multiply-by-2
+  sequential walk over LE words, each earlier word doubled once more than
+  the one after it. Clue 2: in 3-const units the middle value's +512 (bit
+  9) became +1 (bit 0) once a follower was present, an even-to-odd mapping
+  a plain shift-multiply can never produce (even times anything stays even
+  mod 2^16); rol16 by 1 can, and bit 9 plus 7 rols lands on bit 0 with 7
+  the exact follower-record word count - so the step had to be rol with
+  word adds. Brute force of that step over TPU ranges then hit 56/72 (all
+  odd lengths) on [hashtable..entry_pts) LE, and every even-length miss
+  shared one trait (range length odd), so dropping the trailing odd byte
+  instead of padding closed all 72 (this also explains len2 b3
+  invisibility: b3 is the dropped byte). The maintainer's standing brief
+  (relayed after the find) expected a simple bitwise formula for
+  era/application reasons - 8086-compatible, fast staleness hash against
+  outdated TPUs - which is exactly this shape (rol+add loop, no tables, no
+  multiplies); the earlier grind ignored that constraint. Consequences:
+  value parity is word alignment; filename/mtime/src/header invisible
+  (outside range); order sensitivity and unit-name interaction are
+  sequential-prefix effects; hash buckets are in-range so they contribute.
+  Still open: lowercase/case term, digits, types, vars, procs/params ($D-
+  stripped lengths vs stored bytes), $D+ param storage, uses clause,
+  real-unit verification, held-out probes. Method note: prior grind fit
+  source text directly (45 families dead); message-first fit over TPU bytes
+  closed the stored part in under an hour.
+- Stored closure extended (same session; closes the case/digit/type/var
+  items left open above): interface range ends at full_hash when $D+
+  splits tables (else entry_pts); per-7.0-proc zero obj_type (info+1) plus
+  debug link (info+6,7). Generalization hits: case 11/11 incl lowercase,
+  digits/underscore 8/8, types 6/6 and vars 5/5 incl $D+ pairs, no-param
+  procs 4/4 incl order swap, single-proc params 3/3 incl func, $D+ single
+  2/2, $F pair same (interface far). Param lengths isolated as residual R
+  = actual - H_stored: $D- stripped params leave no TPU trace
+  (length-only pairs byte-identical outside src filename); $D+ param names
+  live outside the interface range so $D+ residuals equal $D-. Clean laws
+  (fixed names): 2-proc +0x400/char to len8, last invisible, content-free;
+  N3 [3,1], N4 [7,3,1,0] (x0x400); N4 pair +0x4000; count2 +8/char with
+  redistribution identical and swap-free; follower slopes k=0..4 reproduce
+  prior values; N3 third-name R/S no effect. Open: N5+ early singles
+  messy; Q5 slope 0x1D0 here vs 0x210 prior (re-measure pending); N4
+  third-name R/T small effect vs N3 last-name none (controls pending);
+  length-entry serialization (plain insertions 63/63 miss, word-addition
+  splits slope/base - minimal hint requested); uses clause; real-unit
+  verification; held-out probes.
