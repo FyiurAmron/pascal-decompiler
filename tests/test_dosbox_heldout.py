@@ -1,10 +1,11 @@
 """Held-out synthetic solver proof ($D- line counts included).
 
-Five fresh units the checksum fit never saw (new names, unseen
-combinations, multi-param, mixed const+proc, empty with blank):
-reconstruct_solved must return byte-identical sources (strict zero
-diffs, asserted inside). Covers $D- blank padding, section condense,
-length collisions, and the no-tunables path.
+Fresh units the checksum fit never saw (new names, unseen combinations,
+multi-param, mixed const+proc, empty with blank): reconstruct_solved must
+return byte-identical sources (strict zero diffs, asserted inside). Covers
+$D- blank padding, section condense, length collisions, and the
+no-tunables path. H6 ($D+) asserts checksum-correctness only (absolute
+line tables stay open per TODO).
 """
 import emu
 import pytest
@@ -38,6 +39,10 @@ CASES = {
              "procedure P(ABCDE: Byte);\nbegin\nend;\n"
              "procedure Q(FG: Byte);\nbegin\nend;"),
     "H5": _u("H5", "", ""),
+    "H6": ("unit H6;\n{$D+}\ninterface\nprocedure X(ABCDE: Byte);\n"
+           "procedure Y(ABC: Byte);\nimplementation\n"
+           "procedure X(ABCDE: Byte);\nbegin\nend;\n"
+           "procedure Y(ABC: Byte);\nbegin\nend;\nend.\n"),
 }
 
 

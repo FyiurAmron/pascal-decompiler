@@ -487,6 +487,52 @@ def parse_tpu(data: bytes) -> Tpu:
     return t
 
 
+def _is_ident(bs: bytes) -> bool:
+    if not 1 <= len(bs) <= 32:
+        return False
+    if not (bs[0] == 95 or 65 <= bs[0] <= 90 or 97 <= bs[0] <= 122):
+        return False
+    return all(c == 95 or 48 <= c <= 57 or 65 <= c <= 90 or 97 <= c <= 122
+               for c in bs)
+
+
+def read_debug_param_names(data: bytes) -> Optional[Dict[str, List[str]]]:
+    """TRUE param names from $D+ debug records, else None.
+
+    $D+ stores unchained 0x51 records (next/type/len/name;
+    probes/py/dbgparam_probe.py: exact, zero false positives) in the full
+    region past the interface range, in file order; assign sequentially to
+    interface procs by nargs. $D- (shared table) has none.
+    """
+    t = parse_tpu(data)
+    fh, ht = t.hdr["full_hash"], t.hdr["hashtable"]
+    if not fh or fh == ht:
+        return None
+    e = t.hdr["entry_pts"]
+    found: List[str] = []
+    i = fh
+    while i + 4 <= e:
+        ln = data[i + 3]
+        if data[i + 2] == 0x51 and 1 <= ln <= 32 and i + 4 + ln <= e:
+            nm = data[i + 4:i + 4 + ln]
+            if _is_ident(nm):
+                found.append(nm.decode("latin1"))
+                i += 4 + ln
+                continue
+        i += 1
+    procs = [p for p in t.procs if p.in_interface and p.sig is not None
+             and p.sig.params]
+    if sum(len(p.sig.params) for p in procs) > len(found):  # type: ignore[union-attr]
+        return None
+    out: Dict[str, List[str]] = {}
+    k = 0
+    for p in procs:
+        n = len(p.sig.params)  # type: ignore[union-attr]
+        out[p.name] = found[k:k + n]
+        k += n
+    return out
+
+
 #: Parameter passing bytes (probe SARGS: value/var/const).
 _PASSING = {0x02: "value", 0x06: "var", 0x42: "const"}
 

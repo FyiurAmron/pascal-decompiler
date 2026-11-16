@@ -11486,3 +11486,10 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   serialization (R laws plus near-miss evidence banked; N=33 needs the
   exact rule, cell mapping is infeasible), $D+ debug reading (TODO
   parked), uses clause.
+- $D+ TRUE names read, not solved (same session): $D+ stores unchained
+  0x51 param records in file order past the interface range
+  (probes/py/dbgparam_probe.py green: D1/D2 exact, zero false positives);
+  the solver now reads them (tpu.read_debug_param_names), skips length
+  search ($D+ tunables empty), and asserts checksum-correctness (H6
+  synthetic: ck matches, 5 absolute-table bytes differ). $D+ table layout
+  stays open (TODO); all real TPL units are $D-.

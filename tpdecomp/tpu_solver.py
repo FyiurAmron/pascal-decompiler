@@ -27,8 +27,8 @@ import random
 from typing import Dict, List, Optional, Tuple
 
 from tpdecomp import emu as _emu
-from tpdecomp.tpu import (_hash_objects, parse_tpu, reconstruct_unit,
-                          unit_objects)
+from tpdecomp.tpu import (_hash_objects, parse_tpu, read_debug_param_names,
+                          reconstruct_unit, unit_objects)
 
 BATCH = 100  # proven-safe DOSBox autoexec batch size
 
@@ -68,6 +68,8 @@ def checksum_offsets(data: bytes, uname: str) -> List[int]:
 
 def tunable_vars(data: bytes) -> List[Tuple[str, int]]:
     """(proc name, param count) for every param'd interface proc."""
+    if read_debug_param_names(data):
+        return []  # $D+: TRUE names known, nothing to search
     t = parse_tpu(data)
     return [(p.name, len(p.sig.params)) for p in t.procs
             if p.sig is not None and p.sig.params]
@@ -368,7 +370,9 @@ def reconstruct_solved(data: bytes, tpl_name: str, siblings=None,
     variables = tunable_vars(data)
     if not variables:
         return _pad_dminus(data, tpl_name, siblings,
-                           reconstruct_unit(data, tpl_name, siblings))
+                           reconstruct_unit(
+                               data, tpl_name, siblings,
+                               param_names=read_debug_param_names(data)))
     found = solve_unit_lengths(data, tpl_name, uname,
                                checksum_offsets(data, uname),
                                budget_s, siblings=siblings,
@@ -382,16 +386,12 @@ def reconstruct_solved(data: bytes, tpl_name: str, siblings=None,
 def _pad_dminus(data: bytes, tpl_name: str, siblings, text: str) -> str:
     """Match $D- total line count with blanks; strict-verify zero diffs.
 
-    $D+ returns untouched (absolute tables already match exact layout).
+    $D+ carries TRUE debug names already (ck-correct); absolute line
+    tables stay open (TODO), so verify checksum only there.
     """
     t = parse_tpu(data)
     h = t.hdr
     uname = t.name
-    if h["line_lengths"] != h["sym_size"]:
-        return text  # $D+: exact layout already matches tables
-    lc, ll = h["line_count"], h["line_lengths"]
-    if ll - lc != 6:
-        return text
     objs = unit_objects(data)
     mtime = t.build_time
     kw = dict(objects=objs or None,
@@ -403,6 +403,14 @@ def _pad_dminus(data: bytes, tpl_name: str, siblings, text: str) -> str:
         blob = out.get(uname + ".TPU")
         assert blob is not None, out.get(uname + ".LOG", b"")[-400:]
         return blob
+
+    if h["line_lengths"] != h["sym_size"]:
+        blob = build(text)
+        assert read_checksum(blob, uname) == read_checksum(data, uname)
+        return text
+    lc, ll = h["line_count"], h["line_lengths"]
+    if ll - lc != 6:
+        return text
 
     # Reconstruct pads bodies with comments/blanks that inflate the $D-
     # total; strip to minimal (keeping compiler directives), then pad the
@@ -421,7 +429,10 @@ def _pad_dminus(data: bytes, tpl_name: str, siblings, text: str) -> str:
     h2 = t2.hdr
     if h2["line_lengths"] - h2["line_count"] != 6:
         return text
-    d = data[lc + 4] - blob[h2["line_count"] + 4]
+    c0 = t.source_lines if t.source_lines is not None else data[lc + 4]
+    c1 = t2.source_lines \
+        if t2.source_lines is not None else blob[h2["line_count"] + 4]
+    d = c0 - c1
     while d < 0:
         # Overshoot (compact original sections): join one section header
         # with its first decl, saving a line.
@@ -437,7 +448,9 @@ def _pad_dminus(data: bytes, tpl_name: str, siblings, text: str) -> str:
         blob = build(text)
         t2 = parse_tpu(blob)
         h2 = t2.hdr
-        d = data[lc + 4] - blob[h2["line_count"] + 4]
+        c1 = t2.source_lines \
+            if t2.source_lines is not None else blob[h2["line_count"] + 4]
+        d = c0 - c1
     if d:
         assert text.endswith("end.\n")
         text = text[:-len("end.\n")] + "\n" * d + "end.\n"
