@@ -2403,6 +2403,18 @@ window embeds a link-dependent segment word, so its fingerprint masks that word;
 the unit `halt` row matches the setup and call and renders `Halt;` for zero,
 `Halt(N);` otherwise. OTCHLAN error paths convert through the unit row.
 
+## Lone Inc/Dec statements (TP 7.0)
+
+A lone `inc`/`dec` on a directly addressed byte or word cell (`FE/FF /0`
+and `/1`, `[bp-N]` frame local or `[disp16]` global) spells `Inc(V)` /
+`Dec(V)` when V names a var of the operand width (`W := W +/- 1`
+instead takes the 3-insn load/op/store, probes ARTOP/ARTOPB). The unit
+`incdec` row sits last in the chain, so specific multi-insn shapes
+(for-rows included) win first; indexed forms, params above bp,
+unnamed scratch, relocated operands, and width-mismatched names
+stay BASM. The main block has no twin yet (its only candidates
+are for-fuse steps).
+
 ## Randomize statements (TP 7.0)
 
 `Randomize;` is one bare far call to the DOS-clock seed core (probe

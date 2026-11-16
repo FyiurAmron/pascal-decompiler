@@ -3702,10 +3702,11 @@ def test_unit_string_chain_game_sites():
     # Table-source and table-dest assigns resolve through the
     # carved layouts (17C6's message and record tables).
     assert "  G457B[L257] := L770;" in bundle["TPD17C6.PAS"]
-    # 13ED's 40-element record table declares naturally 1-based
-    # at ds:31EA (the code's own element numbering), so indexed
-    # arms use the index unchanged.
-    assert "G31EA: array[1..40] of T31EA;" in bundle["TPD0D57.PAS"]
+    # 13ED's record table carves 40 cells 1-based at ds:31EA (the
+    # code's own element numbering), truncated to [1..39] under the
+    # 0x3732 overlay anchor (vision_absoverlay.md); indexed arms use
+    # the index unchanged.
+    assert "G31EA: array[1..39] of T31EA;" in bundle["TPD0D57.PAS"]
     assert "G31EA[L257].F0002" in bundle["TPD13ED.PAS"]
     assert "G31EA[L259].F0002" in bundle["TPD13ED.PAS"]
     assert ("G31EA[1].F0002 := 'miecze';"
@@ -3735,8 +3736,11 @@ def test_55ca_pointer_table_and_far_params():
     host = bundle["TPD0D57.PAS"]
     assert "G3048: array[0..100] of ^T304C;" in host
     assert "T304C = record" in host
+    # Integer per the kind-vote flip (see
+    # test_char_arg_call_with_kind_votes): the measured-Integer
+    # actual forces the default-Word slot, never the reverse.
     assert "procedure P55CA(A0: string; var A1: Byte; " \
-        "var A2: Word);" in text
+        "var A2: Integer);" in text
     assert ("G3048[G31E4]^.F0000 := "
             "L802;") in text
     assert ("G3048[G31E4]^.F0009 := "
@@ -4112,6 +4116,20 @@ def test_word_table_shapes_convert(otchlan_bundle):
     assert text.count("cmp word ptr [di + 3732h], 0") == 1
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert main.count("G3F82[L2] := L2;") == 1
+
+
+def test_lone_inc_spells_inc_call(otchlan_bundle):
+    """Lone mem inc/dec on named cells spells Inc()/Dec().
+
+    The zerofill head increment converts ahead of its label
+    while the store it feeds converts through the table
+    layout; a global-cell increment converts bare (probe
+    ARTOP/ARTOPB, vision_incdec.md).
+    """
+    text = otchlan_bundle["TPD13ED.PAS"]
+    assert ("    Inc(L257);\n    L0499:\n"
+            "    G3732[L257] := 0;") in text
+    assert "Inc(G31E4);" in otchlan_bundle["TPD0D57.PAS"]
 
 
 def test_byte_table_shapes_convert(otchlan_bundle):

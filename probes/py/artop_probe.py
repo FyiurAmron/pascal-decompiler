@@ -7,6 +7,10 @@ the long forms `L := 0`, `L := L +/- C`, `L := L + W`. The game
 sites stay bytes iff TPC emits the identical instruction
 sequence; only matching spellings become recognizers.
 
+ARTOPB pins byte/boolean `Inc`/`Dec`: each must compile to one
+memory inc/dec (`FE /0` byte, `/1` for Dec), the shape the
+lone-inc row recognizer converts.
+
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/artop_probe.py
 """
 import sys
@@ -47,6 +51,18 @@ begin
 end.
 """
 
+ARTOPB = """program ARTOPB;
+var
+  B2: Byte;
+  Bl: Boolean;
+begin
+  Inc(B2);
+  Dec(B2);
+  Inc(Bl);
+  Dec(Bl);
+end.
+"""
+
 if __name__ == "__main__":
     out = emu.compile_all("7.01", {"ARTOP": ARTOP})
     if "ARTOP.EXE" not in out:
@@ -67,3 +83,25 @@ if __name__ == "__main__":
             else:
                 continue
         print("  %04X %-22s %s" % (i.addr, i.raw.hex(" "), i.text))
+    for ver in ("7.01", "7.0"):
+        out = emu.compile_all(ver, {"ARTOPB": ARTOPB}, timeout=240)
+        if "ARTOPB.EXE" not in out:
+            print("FAILED", ver,
+                  out.get("ARTOPB.LOG", b"").decode("latin1"))
+            raise SystemExit(1)
+        mz = parse_mz(out["ARTOPB.EXE"])
+        lo, hi = main_segment(mz)
+        body = disassemble(bytes(mz.image[lo:hi]), 0, set())
+        incs = [i for i in body if i.mnemonic == "inc"
+                and i.raw[:1] == b"\xfe"]
+        decs = [i for i in body if i.mnemonic == "dec"
+                and i.raw[:1] == b"\xfe"]
+        assert len(incs) == 2 and len(decs) == 2, \
+            (ver, [i.text for i in body])
+        for i in incs:
+            assert (i.raw[1] >> 3) & 7 == 0, i.raw.hex()
+            assert "byte ptr" in i.text, i.text
+        for i in decs:
+            assert (i.raw[1] >> 3) & 7 == 1, i.raw.hex()
+            assert "byte ptr" in i.text, i.text
+        print("ARTOPB %s: byte/boolean Inc/Dec are lone mem inc/dec" % ver)

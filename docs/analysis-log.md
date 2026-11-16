@@ -11314,3 +11314,16 @@ at (8, 0) and (25, 0) throughout and are omitted.
   plus rename expansion tripped _wrap_long_lines' hardcoded 120
   search cap on a legal 127-col literal line; the window now runs
   to the limit. Pins: test_tpu_line_tables_relay_bundle_bodies.
+- OTCHLAN grind: lone mem inc/dec row plus two stale pins retired (same
+  session). attempt_incdec (unit engine, last in chain) spells lone
+  `FE/FF /0//1` on width-matched named cells as Inc()/Dec() (probe
+  ARTOPB green both toolchains, vision_incdec.md); 110 sites convert
+  (OTCHLAN 47.8/50.4/45.8/53.2%), for-counts unchanged, link still 0
+  diffs. Main-block twin deferred (its only candidates are for-fuse
+  steps; guard design kept in the vision Gap). Stale pins: [1..40]
+  yields to the probed [1..39]+absolute vision_absoverlay layout,
+  and P55CA A2: Word yields to the measured-Integer kind vote (TPC
+  identity S3/S4 would reject a Word slot against an Integer
+  actual); both contradictions resolved toward the green side with
+  byte-perfect links intact. Suite: 790 passed, only pre-existing
+  test_dos_unit_bundle_annotates_code_match red (fails on base).

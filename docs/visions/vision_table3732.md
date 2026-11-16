@@ -17,12 +17,13 @@ rows decline.
   [di+3732h], ax` is `G3732[L1538] := L1540`
   - a word-indexed store of a frame Word
   through a frame Word counter.
-- ZEROFILL (LANDED, inc stays): `mov al,
-  [bp-101h] ; xor ah, ah ; mov di, ax ;
-  shl di, 1 ; xor ax, ax ; mov [di+3732h],
-  ax` is `G3732[L257] := 0` (TPC emits the 8B
-  F8 direction). The leading inc stays BASM:
-  loop head-jumps land past it.
+- ZEROFILL (LANDED): `mov al, [bp-101h] ;
+  xor ah, ah ; mov di, ax ; shl di, 1 ;
+  xor ax, ax ; mov [di+3732h], ax` is
+  `G3732[L257] := 0` (TPC emits the 8B F8
+  direction). The leading inc converts
+  separately via the lone-inc row
+  (vision_incdec.md).
 - RMW (LANDED, guards park): `L4 :=
   G3732[L2]`, `G3732[L2] := G3732[L2] - A0`,
   `G3732[L2] := 0`, and `if G3732[L2] < 0

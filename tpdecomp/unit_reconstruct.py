@@ -13963,6 +13963,60 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return ("commit", stop)
         return "next"
 
+    def attempt_incdec(pos):
+        # Lone `inc`/`dec` on a named byte/word cell spells
+        # `Inc(V)`/`Dec(V)` (probe ARTOP/ARTOPB: TPC emits
+        # exactly the mem op; `V := V +/- 1` instead takes the
+        # 3-insn load/op/store). Last in the chain, so any
+        # specific multi-insn shape (for-rows included) wins
+        # first; unnameable operands stay BASM.
+        ins = instructions[pos]
+        if ins.reloc or ins.mnemonic not in ("inc", "dec"):
+            return "next"
+        raw = ins.raw
+        if len(raw) < 3 or raw[0] not in (0xFE, 0xFF):
+            return "next"
+        modrm = raw[1]
+        want = 0 if ins.mnemonic == "inc" else 1
+        if (modrm >> 3) & 7 != want or modrm & 7 != 6:
+            return "next"
+        mod = modrm >> 6
+        if mod == 0 and len(raw) == 4:
+            width = 1 if raw[0] == 0xFE else 2
+            addr = int.from_bytes(raw[2:4], "little")
+            entry = ctx.variables.get(addr)
+            if entry is None:
+                return "skip"
+            name = _var_text(ctx, addr, entry)
+            kind = entry[1]
+        elif mod in (1, 2) and len(raw) == mod + 2:
+            disp = int.from_bytes(raw[2:], "little", signed=True)
+            if disp >= 0:
+                return "skip"
+            width = 1 if raw[0] == 0xFE else 2
+            entry = ctx.frame_locals.get(-disp)
+            if entry is None:
+                return "skip"
+            name, kind = entry
+        else:
+            return "next"
+        ok = ({"byte", "shortint", "char", "boolean"} if width == 1
+              else {"word", "integer"})
+        if kind not in ok:
+            return "skip"
+        first = instructions[pos]
+        stop = take(pos, len(raw))
+        if stop is None:
+            return "abort"
+        verb = "Inc" if ins.mnemonic == "inc" else "Dec"
+        statement = f"  {verb}({name});"
+        if len(statement) > _STATEMENT_CAP:
+            return "skip"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     # Shape attempts in scan order. Rows that commit return the
     # stop position; "next" falls through to the next row,
     # "skip" advances one instruction, "abort" fails the span.
@@ -14114,6 +14168,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("near_call", attempt_near_call),
         ("char_arg_call", attempt_char_arg_call),
         ("param_call", attempt_param_call),
+        ("incdec", attempt_incdec),
     ]
     if soft_abort:
         table = [(name, _soften_abort(attempt))
