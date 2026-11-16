@@ -2515,15 +2515,20 @@ one workspace level below the accumulator.
 ## TPU checksum solver and visibility rules
 
 - The universal interface-checksum length solver
-  (`tpdecomp/tpu_solver.py`, on via config `[output]
-  solve_checksums`, library via `reconstruct_unit(...,
-  param_names=...)`) finds placeholder
-  parameter-name lengths that rebuild a unit byte-identically:
-  exhaustive for n<=4 tunables, descent plus pairwise plus
-  box-random sampling for n>=5, every candidate Oracle-verified
-  (single rebuild must match the original except the checksum
-  word, and the checksum must match). Proven byte-perfect on
-  CRT, DOS and OVERLAY (OVERLAY recovered TRUE lengths).
+  (`tpdecomp/tpu_solver.py`; CLI TPU input solves by default
+  with `--no-solve` opting out, library via config `[output]
+  solve_checksums` or `reconstruct_solved(...)`) finds
+  placeholder parameter-name lengths that rebuild a unit
+  byte-identically: one baseline rebuild fixes the
+  length-free interface bytes, then the closed form
+  (`tpu.predict_interface_ck`: rol16 stream over the
+  interface range, follower words rebuilt from length sums)
+  scores candidates with zero compiles (numpy-batched when
+  present), exhaustive for n<=4 tunables and box-random
+  sampling beyond, every hit Oracle-verified and unhandled
+  shapes falling back to batched Oracle sampling. Proven
+  byte-perfect on CRT, DOS and OVERLAY (OVERLAY recovered
+  TRUE lengths).
 - Measured black-box rules (probes `ck_trivial`, `ck_visibility`,
   `ck_stale_n`, `ck_stale_laws`; pins in
   `tests/test_cksum_rules.py`): single-proc param names are
@@ -2533,3 +2538,21 @@ one workspace level below the accumulator.
   in 0x400 units, pairs are flat +-0x4000 indicators;
   follower param-count scales weight by alternating x4/x8;
   const values are linear (+2/+512 by name-length parity).
+
+## Bundle bodies relay onto TPU line tables (TP 7.0)
+
+- When the input directory holds TPUs matching linked units,
+  bundle unit emission relays each body onto its $D+ line
+  table exactly like standalone TPU emission does
+  (`tpdecomp/tpulines.py`, layout fixed by probes
+  LINEINFO/LINEINFO2): statements keep their bytes on the
+  table's nonzero lines (packing and folding only where
+  entries demand it), structural lines take zeros, and every
+  leftover zero goes blank. Each TPU entry maps through its
+  matched-block offset to the name unit emission uses for
+  that span (entries map, else PXXXX); undecodable tables,
+  unmapped entries, and ambiguous mappings decline silently,
+  and any declined body keeps its emitted lines, so relay
+  never regresses a procedure it cannot place. Pins in
+  `tests/test_common.py`
+  (`test_tpu_line_tables_relay_bundle_bodies`).

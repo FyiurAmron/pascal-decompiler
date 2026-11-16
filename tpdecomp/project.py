@@ -3171,6 +3171,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     if low_tables_by_para.get(paragraph) else None,
                     extra_entries=source_extras(paragraph) or None,
                     slot_votes=slot_flip,
+                    line_tables=para_line_tables.get(paragraph),
                     span_cache=_span_direct(
                         ("collect", paragraph, host_name, tuple(deps))))
                 _span_merge(("collect", paragraph, host_name,
@@ -3320,6 +3321,15 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             # them over the pool and merge in paragraph order. The
             # census drive (in-place span census) and the legacy
             # host-edge walk stay serial - both mutate loop state.
+            para_line_tables = {}
+            if tpu_dir is not None:
+                from .tpunames import tpu_line_tables
+                unit_segs = {para: segment_bounds[para]
+                             for para in code_units
+                             if para in segment_bounds}
+                para_line_tables = tpu_line_tables(
+                    tpu_dir, mz.image, mz.reloc_linear(), unit_segs,
+                    unit_entries)
             note("  units: decoding")
             decode_parallel = census is None and var_carve is not None
             emissions: Dict[int, Optional[UnitSource]] = {}
@@ -3359,6 +3369,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             rtl_safe=paragraph not in rtl_unsafe,
                             absolute_cells=sys_cells or None,
                             absolute_lines=sys_lines,
+                            line_tables=para_line_tables.get(paragraph),
                             slot_votes=slot_flip)))
                 emissions = _run_unit_jobs(jobs,
                                            span_cache_bag=span_bag["units"])
@@ -3411,6 +3422,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             fields_range=_fields_range(paragraph),
                             dep_paras=frozenset(dependencies.get(paragraph, ())),
                             slot_votes=slot_flip,
+                            line_tables=para_line_tables.get(paragraph),
                             span_cache=_span_direct(
                                 ("merged", paragraph)))
                         _span_merge(("merged", paragraph),
@@ -3461,6 +3473,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         absolute_cells=sys_cells or None,
                         absolute_lines=sys_lines,
                         slot_votes=slot_flip,
+                        line_tables=para_line_tables.get(paragraph),
                         span_cache=_span_direct(_serial_key)
                         if hits is None else None)
                     if hits is None:
@@ -4074,6 +4087,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     absolute_lines=sys_lines,
                     rtl_safe=para not in rtl_unsafe,
                     pad_base=True, slot_votes=slot_flip,
+                    line_tables=para_line_tables.get(para),
                     span_cache=_span_direct(
                         ("pad", para,
                          None if prefix_parts is not None else host_name,

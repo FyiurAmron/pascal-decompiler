@@ -11301,3 +11301,16 @@ at (8, 0) and (25, 0) throughout and are omitted.
   byte-perfect.txt plus the flag. Usage: de.py U.TPU -o U.PAS (byte-perfect) or
   --no-solve for plain; API: reconstruct_solved(data, name) or solve flag plus
   reconstruct().
+- Bundle units relay onto TPU line tables (same session, exigent
+  TODO done): tpunames.tpu_line_tables matches neighbour TPUs to
+  unit paragraphs and keys each decodable $D+ record by the name
+  unit emission uses for its span (entries map, else PXXXX, no
+  guessing on ambiguity); project.py threads it through all five
+  reconstruct_linked_unit emission sites (jobs, serial, merged,
+  padded, partial), so bundle bodies reflow exactly like standalone
+  TPU emission. BOMBKI: 12+33+1 records map (PRZEDM/SWIAT reflow,
+  MONSTRA's single declines), byte-perfection proof still green.
+  Scar: relay-packed lines
+  plus rename expansion tripped _wrap_long_lines' hardcoded 120
+  search cap on a legal 127-col literal line; the window now runs
+  to the limit. Pins: test_tpu_line_tables_relay_bundle_bodies.

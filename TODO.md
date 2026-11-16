@@ -3,10 +3,6 @@
 Only actionable items may be placed or remain here.
 No explanations, finished items or narration shall be placed here.
 
-### Exigent
-- Emit line-numer based code if TPUs are available (similar to current
-  TPU emission which respects it)
-
 ### 1. OTCHLAN disasm
 
 - Grind until byte-perfect 100% Pascal, or <100% with strongly-proven

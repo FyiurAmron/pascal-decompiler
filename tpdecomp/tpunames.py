@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple, Union
 
 from .tpu import Tpu, parse_tpu
+from .tpulines import ProcLines, decode_tables, tables_by_name
 
 MATCH_MIN_COVERAGE = 0.90
 MATCH_MIN_SEGMENT = 0.50
@@ -189,6 +190,60 @@ def match_tpu_units(image: bytes, reloc_linear: Set[int],
                                  coverage, tpu)
         used_tpus.add(fname)
     return matches
+
+
+def tpu_line_tables(tpu_dir, image: bytes, reloc_linear: Set[int],
+                    unit_segs: Dict[int, Tuple[int, int]],
+                    unit_entries: Dict[int, Dict[int, str]]
+                    ) -> Dict[int, Dict[str, ProcLines]]:
+    """Per-paragraph {emitted proc name: $D+ record} from neighbour TPUs.
+
+    Each unit paragraph matched to a TPU with decodable line tables
+    contributes one record per TPU entry, keyed by the name unit
+    emission will use for its span (the entries map, else PXXXX).
+    Undecodable tables and unmapped entries decline silently; relay
+    downstream is best-effort per body, so a miss never regresses.
+    """
+    matches = match_tpu_units(image, reloc_linear, unit_segs, tpu_dir)
+    if not matches:
+        return {}
+    try:
+        tpu_path = Path(os.fspath(tpu_dir))
+    except (TypeError, ValueError):
+        return {}
+    out: Dict[int, Dict[str, ProcLines]] = {}
+    for para, match in matches.items():
+        if match.tpu is None:
+            continue
+        try:
+            raw = (tpu_path / match.tpu_file).read_bytes()
+        except OSError:
+            continue
+        try:
+            _, recs = decode_tables(match.tpu, raw)
+            by_name = tables_by_name(raw, recs)
+        except ValueError:
+            continue
+        if not by_name:
+            continue
+        emitted = unit_entries.get(para, {})
+        tab = {}
+        dropped = set()
+        for off, pname in tpu_proc_names(match.tpu, match.hits).items():
+            rec = by_name.get(pname)
+            if rec is None:
+                continue
+            key = emitted.get(off, "P%04X" % off)
+            if key in dropped:
+                continue
+            if key in tab:
+                del tab[key]
+                dropped.add(key)
+            else:
+                tab[key] = rec
+        if tab:
+            out[para] = tab
+    return out
 
 
 def tpu_proc_names(tpu: Tpu, hits: Dict[int, int]) -> Dict[int, str]:
@@ -890,7 +945,7 @@ def _wrap_long_lines(text: str, limit: int = 126) -> str:
             mask = _code_mask(body)
             indent = len(body) - len(body.lstrip(" "))
             cut = -1
-            for i in range(min(len(body) - 2, 120), indent, -1):
+            for i in range(min(len(body) - 2, limit), indent, -1):
                 if body[i] == " " and mask[i] and mask[i - 1] \
                         and mask[i + 1]:
                     cut = i
