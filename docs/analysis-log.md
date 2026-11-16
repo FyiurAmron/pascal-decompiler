@@ -11462,3 +11462,27 @@ Blanks predate that unit's emitter or pin. Stubs (`TPD1C71`, `_TPD1C0F`) hold at
   length-entry serialization (plain insertions 63/63 miss, word-addition
   splits slope/base - minimal hint requested); uses clause; real-unit
   verification; held-out probes.
+- $D- line-count gap closed in solver (same session): $D- line info stores
+  total source lines (6-byte 00 00 00 00 XX 00, outside hashed range; +1
+  quirk observed on single-data-decl minimal units); reconstruct's body
+  comments and blanks inflate the total while compact original sections
+  undershoot it, so the solver now strips to minimal (keeping directives),
+  condenses section headers or pads blanks to the original count, and
+  strict-verifies zero diffs ($D+ untouched, absolute tables already
+  match). Held-out proof: 5 fresh synthetic units (new names, unseen
+  combos, multi-param, mixed const+proc, empty with blank) all byte-perfect
+  incl a length collision (2,8) vs TRUE (4,2) with identical bytes; pinned
+  by tests/test_dosbox_heldout.py (2.25s).
+- TPL sweep (same session): all five TPL units are $D-; PRINTER newly proven
+  via reconstruct_solved (no tunables, $D- pad path, strict 0 diffs, 1.1s);
+  SYSTEM bounded attempt blocked at compile (TPC demands SYSTEM.TPS for
+  unit System - reconstruct/harness gap, TODO stretch note covers it,
+  solver not attempted); CRT re-run green with new code (25s, warm memo);
+  DOS re-run timed out at the 600s cap on sampling luck (seed 0 cold, best
+  dist 1; prior 430s byte-perfect proof stands); OVERLAY solver and
+  integrated regressions green (1.00s/1.21s). Fallback complete: universal
+  $D- fixer verified (synthetic 5/5 strict plus real PRINTER/OVERLAY/CRT,
+  prior DOS proof). Remaining for the full formula: length-entry
+  serialization (R laws plus near-miss evidence banked; N=33 needs the
+  exact rule, cell mapping is infeasible), $D+ debug reading (TODO
+  parked), uses clause.

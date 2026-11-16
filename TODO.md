@@ -62,6 +62,9 @@ original linked OBJ; Pascal-originated bodies never ride it.
 
 ## Future work (parked)
 
+- Read $D+ debug param names (0x51 records outside hash chains, file order)
+  so $D+ units rebuild byte-identical without solving (H6 synthetic proves
+  the gap; all TPL units are $D- so nothing real is blocked).
 - Close the checksum closed form: w_i(N) run values (N13+),
   pair-sign pattern, tiny-residue law, const-name hash,
   mixed-kind sequential STEP (rules + N2-12 data shipped;
