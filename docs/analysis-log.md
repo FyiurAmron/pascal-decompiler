@@ -11406,3 +11406,21 @@ at (8, 0) and (25, 0) throughout and are omitted.
   stock demotion). Pre-existing flake (not this work):
   test_direct_tpu_rebuild_matches_modulo_build_stamp fails ~1/30
   runs on a stamp-byte collision; rerun green.
+- OTCHLAN grind: ifield record-field rows. Index setup plus
+  a scaled-record consumer spells `T[i].F` forms (T581/T582
+  pin the word battery, T583/T584 the byte one): zero-store
+  (15 sites, stride-4 and stride-15 incl. an adjust
+  counter), word if/goto twins (2 ifs convert; the goto
+  twin's 11 commits prune on BASM targets until targets
+  convert), word read (2 param-counter sites), and byte
+  if/goto/const (15 statements on stride-34 G31EA, incl.
+  and-chain folds and body cascades). +55 Pascal, -262 asm
+  overall. Converted targets let db-jumps resolve to Pascal
+  labels and nested ifs fold into and-chains; goto ratchet
+  92->98. One transient wart: splitting a run over a
+  forward edge strands two `jne @L65AB` to db (bytes
+  identical). For-counts identical, ledger all rows 0
+  diffs. Pins: test_ifield_zero_store_spells_zero,
+  test_ifield_word_if_spells_if,
+  test_ifield_word_read_spells_read,
+  test_ifield_byte_field_spells_byte. Core 743 green.

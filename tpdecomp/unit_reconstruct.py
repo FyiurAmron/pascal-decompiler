@@ -75,7 +75,8 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _byte_counter_load, 
                       repeat_exit_text,
                       shortenable_jump,
                       str_chain_arm, str_const_assign, indexed_str_assign,
-                      _scaled_index,
+                      _scaled_index, _ifield_scaled,
+                      _index_counter_load,
                       str_table_arm, str_table_eq_cmp,
                       str_eq_cmp, str_expr_append, str_expr_calldef,
                       str_expr_chain, str_expr_threaded_append,
@@ -1337,6 +1338,34 @@ def _table_field_text(ctx: _SpanCtx, group: Tuple) -> Optional[str]:
                    else f"{counter} + {adjust}")
     return _record_field_ref(ctx, counter, factor,
                              fd + (addbase or 0), width)
+
+
+def _counter_kind(ctx: _SpanCtx, counter: Tuple) -> Optional[str]:
+    """Lowercase kind of a flat ("counter", ...) tuple, else None.
+
+    Mirrors _ifield_counter_text's cell lookup (frame
+    local, value-param slot, global); var/link/result
+    slots decline, since a plain bp-relative read cannot
+    feed from them.
+    """
+    if counter[0] != "counter":
+        return None
+    _, space, ident, _ = counter
+    if space == "local":
+        entry = (ctx.frame_locals or {}).get(ident)
+        if entry is None:
+            return None
+        return entry[1]
+    if space == "param":
+        for slot in ctx.slots:
+            if slot.offset == ident and not slot.is_var \
+                    and not slot.is_link and not slot.is_result:
+                return str(slot.typename).lower()
+        return None
+    var = ctx.variables.get(ident)
+    if var is None:
+        return None
+    return var[1]
 
 
 def _ifield_counter_text(ctx: _SpanCtx, counter: Tuple) -> Optional[str]:
@@ -4674,6 +4703,402 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         stop = commit_cond(got, pos, cond_text=cond_text)
         if stop is None:
             return "next"
+        return ("commit", stop)
+
+    def attempt_ifield_zero_store(pos):
+        # `T[i].F := 0` over a scaled record word field
+        # (probes T581/T582 in probes/py/idxscale_probe.py:
+        # the shared index setup - byte counter widened,
+        # word counter direct or imm-first, shl/mul scaled
+        # through di - then `xor ax, ax` and the folded
+        # `mov [di+D], ax`). The counter width must match
+        # the setup (widened iff byte, like the table
+        # rows); nested counters stay out. Weak: failures
+        # fall through.
+        first = instructions[pos]
+        try:
+            got = _ifield_scaled(instructions, pos,
+                                 len(instructions))
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        (counter, factor), end = got
+        if counter[0] != "counter":
+            return "next"
+        if end + 2 > len(instructions):
+            return "next"
+        zero, store = instructions[end:end + 2]
+        if zero.reloc or zero.raw != b"\x31\xc0":
+            return "next"
+        if store.reloc or store.mnemonic != "mov" \
+                or store.raw[:2] != b"\x89\x85" \
+                or len(store.raw) != 4:
+            return "next"
+        base = int.from_bytes(store.raw[2:4], "little")
+        load = _index_counter_load(first)
+        widened = load is not None and load[2] == 1
+        kind = _counter_kind(ctx, counter)
+        if kind not in ("byte", "word", "integer") \
+                or (kind == "byte") != widened:
+            return "next"
+        text = _ifield_counter_text(ctx, counter)
+        if text is None:
+            return "next"
+        ref = _record_field_ref(ctx, text, factor, base, 2)
+        if ref is None:
+            return "next"
+        byte_length = sum(len(i.raw)
+                          for i in instructions[pos:end + 2])
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        statement = f"  {ref} := 0;"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def _ifield_cmp_head(pos, width=2):
+        # (ref, field kind, imm, jcc pos) for an ifield
+        # compare head, else None: the shared index setup
+        # (flat counter, width agreement, nested out) plus
+        # `cmp [di+D], imm8` (word 83 BD, byte 80 BD)
+        # against a carved record layout. The branch shape
+        # is the caller's.
+        first = instructions[pos]
+        try:
+            got = _ifield_scaled(instructions, pos,
+                                 len(instructions))
+        except Exception:
+            got = None
+        if got is None:
+            return None
+        (counter, factor), end = got
+        if counter[0] != "counter":
+            return None
+        if end >= len(instructions):
+            return None
+        load = _index_counter_load(first)
+        widened = load is not None and load[2] == 1
+        kind = _counter_kind(ctx, counter)
+        if kind not in ("byte", "word", "integer") \
+                or (kind == "byte") != widened:
+            return None
+        want = b"\x83\xbd" if width == 2 else b"\x80\xbd"
+        cmp_ = instructions[end]
+        if cmp_.reloc or len(cmp_.raw) != 5 \
+                or cmp_.raw[:2] != want:
+            return None
+        base = int.from_bytes(cmp_.raw[2:4], "little")
+        text = _ifield_counter_text(ctx, counter)
+        if text is None:
+            return None
+        ref = _record_field_ref(ctx, text, factor, base, width)
+        if ref is None:
+            return None
+        fkind = _ifield_kind(
+            ctx, ("ifield", counter, factor, base, width))
+        if fkind is None:
+            return None
+        imm = cmp_.raw[4]
+        if width == 2 and imm >= 0x80:
+            imm -= 0x100
+        return (ref, fkind, imm, end)
+
+    def attempt_ifield_word_goto(pos):
+        # `if T[i].F <op> K then goto L` (probes T581/T582
+        # in probes/py/idxscale_probe.py pin the setup and
+        # the compare; the branch twins word_table_idx_cmp):
+        # index setup, `cmp word [di+D], imm8`, jcc-over,
+        # jmp-out. The jump's signedness must match the
+        # field kind. Weak: failures fall through.
+        first = instructions[pos]
+        try:
+            head = _ifield_cmp_head(pos)
+        except Exception:
+            head = None
+        if head is None:
+            return "next"
+        ref, fkind, imm, jcpos = head
+        if jcpos + 2 >= len(instructions):
+            return "next"
+        jcc, jump = instructions[jcpos + 1:jcpos + 3]
+        if jump.reloc or jump.mnemonic != "jmp" \
+                or len(jump.raw) not in (2, 3) \
+                or jump.branch_target is None:
+            return "next"
+        cond = {"jne": "=", "je": "<>", "jl": ">=", "jge": "<",
+                "jle": ">", "jg": "<=", "jb": ">=", "jae": "<",
+                "jbe": ">", "ja": "<="}.get(jcc.mnemonic)
+        if cond is None or len(jcc.raw) != 2 or jcc.reloc \
+                or jcc.branch_target is None:
+            return "next"
+        if jcc.branch_target != jump.end \
+                or jump.branch_target == jump.end:
+            return "next"
+        if fkind == "integer":
+            if jcc.mnemonic in ("jb", "jae", "jbe", "ja"):
+                return "next"
+        elif jcc.mnemonic in ("jl", "jge", "jle", "jg"):
+            return "next"
+        target = jump.branch_target
+        byte_length = sum(len(i.raw)
+                          for i in instructions[pos:jcpos + 3])
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        if target != ctx.body_end and target not in by_addr:
+            return "next"
+        if any(instructions[m].addr in jumpers
+               for m in range(pos + 1, stop)):
+            return "next"
+        statement = (f"  if {ref} {cond} {imm} "
+                     f"then goto L{target:04X};")
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.gotos[first.addr] = (
+            target, statement, instructions[stop - 1].end)
+        return ("commit", stop)
+
+    def attempt_ifield_word_if(pos):
+        # `if T[i].F <op> K then` (probes T581/T582 in
+        # probes/py/idxscale_probe.py): index setup, `cmp
+        # word [di+D], imm8`, jcc-direct-to-join. The
+        # jump's signedness must match the field kind.
+        # Weak: failures fall through.
+        first = instructions[pos]
+        try:
+            head = _ifield_cmp_head(pos)
+        except Exception:
+            head = None
+        if head is None:
+            return "next"
+        ref, fkind, imm, jcpos = head
+        if jcpos + 1 >= len(instructions):
+            return "next"
+        jcc = instructions[jcpos + 1]
+        cond = {"jne": "=", "je": "<>", "jl": ">=", "jge": "<",
+                "jle": ">", "jg": "<=", "jb": ">=", "jae": "<",
+                "jbe": ">", "ja": "<="}.get(jcc.mnemonic)
+        if cond is None or len(jcc.raw) != 2 or jcc.reloc \
+                or jcc.branch_target is None:
+            return "next"
+        if fkind == "integer":
+            if jcc.mnemonic in ("jb", "jae", "jbe", "ja"):
+                return "next"
+        elif jcc.mnemonic in ("jl", "jge", "jle", "jg"):
+            return "next"
+        cond_text = f"{ref} {cond} {imm}"
+        length = sum(len(i.raw)
+                     for i in instructions[pos:jcpos + 2])
+        got = ("table", 0, 0, True, 2, jcc.mnemonic,
+               jcc.branch_target, length)
+        stop = commit_cond(got, pos, cond_text=cond_text)
+        if stop is None:
+            return "next"
+        return ("commit", stop)
+
+    def attempt_ifield_word_read(pos):
+        # `W := T[i].F` over a scaled record word field
+        # (probes T581/T582 in probes/py/idxscale_probe.py:
+        # the shared index setup, `mov ax, [di+D]`, a
+        # plain word store into a frame local or global).
+        # Raw copy at this width, so any word/integer mix
+        # reads; param dests stay out (unprobed). Weak:
+        # failures fall through.
+        first = instructions[pos]
+        try:
+            got = _ifield_scaled(instructions, pos,
+                                 len(instructions))
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        (counter, factor), end = got
+        if counter[0] != "counter":
+            return "next"
+        if end + 2 > len(instructions):
+            return "next"
+        read, dest = instructions[end:end + 2]
+        if read.reloc or read.mnemonic != "mov" \
+                or read.raw[:2] != b"\x8b\x85" \
+                or len(read.raw) != 4:
+            return "next"
+        base = int.from_bytes(read.raw[2:4], "little")
+        if dest.reloc or dest.mnemonic != "mov":
+            return "next"
+        dst = _widen_operand(dest.raw, False)
+        if dst is None or dst[0] == "param":
+            return "next"
+        load = _index_counter_load(first)
+        widened = load is not None and load[2] == 1
+        kind = _counter_kind(ctx, counter)
+        if kind not in ("byte", "word", "integer") \
+                or (kind == "byte") != widened:
+            return "next"
+        text = _ifield_counter_text(ctx, counter)
+        if text is None:
+            return "next"
+        ref = _record_field_ref(ctx, text, factor, base, 2)
+        if ref is None:
+            return "next"
+        dname = _widen_name(ctx, dst, ("word", "integer"))
+        if dname is None:
+            return "next"
+        byte_length = sum(len(i.raw)
+                          for i in instructions[pos:end + 2])
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        statement = f"  {dname} := {ref};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_ifield_byte_goto(pos):
+        # `if T[i].B <op> K then goto L` (probes T583/T584
+        # in probes/py/idxscale_probe.py pin the setup and
+        # the compare; the branch twins word_table_idx_cmp):
+        # index setup, `cmp byte [di+D], imm8`, jcc-over,
+        # jmp-out. The jump must be unsigned or equality
+        # (a Byte field never takes a signed jump). Weak:
+        # failures fall through.
+        first = instructions[pos]
+        try:
+            head = _ifield_cmp_head(pos, 1)
+        except Exception:
+            head = None
+        if head is None:
+            return "next"
+        ref, fkind, imm, jcpos = head
+        if jcpos + 2 >= len(instructions):
+            return "next"
+        jcc, jump = instructions[jcpos + 1:jcpos + 3]
+        if jump.reloc or jump.mnemonic != "jmp" \
+                or len(jump.raw) not in (2, 3) \
+                or jump.branch_target is None:
+            return "next"
+        cond = {"jne": "=", "je": "<>", "jl": ">=", "jge": "<",
+                "jle": ">", "jg": "<=", "jb": ">=", "jae": "<",
+                "jbe": ">", "ja": "<="}.get(jcc.mnemonic)
+        if cond is None or len(jcc.raw) != 2 or jcc.reloc \
+                or jcc.branch_target is None:
+            return "next"
+        if jcc.branch_target != jump.end \
+                or jump.branch_target == jump.end:
+            return "next"
+        if fkind != "byte" \
+                or jcc.mnemonic in ("jl", "jge", "jle", "jg"):
+            return "next"
+        target = jump.branch_target
+        byte_length = sum(len(i.raw)
+                          for i in instructions[pos:jcpos + 3])
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        if target != ctx.body_end and target not in by_addr:
+            return "next"
+        if any(instructions[m].addr in jumpers
+               for m in range(pos + 1, stop)):
+            return "next"
+        statement = (f"  if {ref} {cond} {imm} "
+                     f"then goto L{target:04X};")
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.gotos[first.addr] = (
+            target, statement, instructions[stop - 1].end)
+        return ("commit", stop)
+
+    def attempt_ifield_byte_if(pos):
+        # `if T[i].B <op> K then` (probes T583/T584 in
+        # probes/py/idxscale_probe.py): index setup, `cmp
+        # byte [di+D], imm8`, jcc-direct-to-join. The
+        # jump must be unsigned or equality. Weak:
+        # failures fall through.
+        first = instructions[pos]
+        try:
+            head = _ifield_cmp_head(pos, 1)
+        except Exception:
+            head = None
+        if head is None:
+            return "next"
+        ref, fkind, imm, jcpos = head
+        if jcpos + 1 >= len(instructions):
+            return "next"
+        jcc = instructions[jcpos + 1]
+        cond = {"jne": "=", "je": "<>", "jb": ">=", "jae": "<",
+                "jbe": ">", "ja": "<="}.get(jcc.mnemonic)
+        if cond is None or len(jcc.raw) != 2 or jcc.reloc \
+                or jcc.branch_target is None:
+            return "next"
+        if fkind != "byte":
+            return "next"
+        cond_text = f"{ref} {cond} {imm}"
+        length = sum(len(i.raw)
+                     for i in instructions[pos:jcpos + 2])
+        got = ("table", 0, 0, True, 1, jcc.mnemonic,
+               jcc.branch_target, length)
+        stop = commit_cond(got, pos, cond_text=cond_text)
+        if stop is None:
+            return "next"
+        return ("commit", stop)
+
+    def attempt_ifield_byte_const(pos):
+        # `T[i].B := K` over a scaled record byte field
+        # (probes T583/T584 in probes/py/idxscale_probe.py:
+        # the shared index setup, then `mov byte [di+D],
+        # K` - const and zero alike spell C6). Weak:
+        # failures fall through.
+        first = instructions[pos]
+        try:
+            got = _ifield_scaled(instructions, pos,
+                                 len(instructions))
+        except Exception:
+            got = None
+        if got is None:
+            return "next"
+        (counter, factor), end = got
+        if counter[0] != "counter":
+            return "next"
+        if end >= len(instructions):
+            return "next"
+        load = _index_counter_load(first)
+        widened = load is not None and load[2] == 1
+        kind = _counter_kind(ctx, counter)
+        if kind not in ("byte", "word", "integer") \
+                or (kind == "byte") != widened:
+            return "next"
+        store = instructions[end]
+        if store.reloc or store.mnemonic != "mov" \
+                or store.raw[:2] != b"\xc6\x85" \
+                or len(store.raw) != 5:
+            return "next"
+        base = int.from_bytes(store.raw[2:4], "little")
+        text = _ifield_counter_text(ctx, counter)
+        if text is None:
+            return "next"
+        ref = _record_field_ref(ctx, text, factor, base, 1)
+        if ref is None:
+            return "next"
+        byte_length = sum(len(i.raw)
+                          for i in instructions[pos:end + 1])
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "next"
+        statement = f"  {ref} := {store.raw[4]};"
+        if len(statement) > _STATEMENT_CAP:
+            return "next"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
         return ("commit", stop)
 
     def attempt_ptr_empty(pos):
@@ -14347,6 +14772,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("str_idx_cmp", attempt_str_idx_cmp),
         ("word_table_goto", attempt_word_table_goto),
         ("word_table_if", attempt_word_table_if),
+        ("ifield_zero_store", attempt_ifield_zero_store),
+        ("ifield_word_goto", attempt_ifield_word_goto),
+        ("ifield_word_if", attempt_ifield_word_if),
+        ("ifield_word_read", attempt_ifield_word_read),
+        ("ifield_byte_goto", attempt_ifield_byte_goto),
+        ("ifield_byte_if", attempt_ifield_byte_if),
+        ("ifield_byte_const", attempt_ifield_byte_const),
         ("ptr_empty", attempt_ptr_empty),
         ("bool_call_if", attempt_bool_call_if),
         ("bool_call_or", attempt_bool_call_or),

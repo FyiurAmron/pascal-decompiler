@@ -3,6 +3,15 @@
 T581: 1-based array[1..8] of record{A, B: Word} with a Byte
 counter (game PREFIX_17 L1566): reads, compares, stores on
 both fields - pins the shl-scaled folded-base form.
+T582: the T581 battery with a frame-local Byte counter -
+pins the local spelling of the read, the compare, and
+the zero and const stores.
+T583: stride-4 record{A: Word; B, C: Byte} with a Byte
+counter - pins the byte-field read, compare, and zero
+and const stores (shl scale).
+T584: stride-34 record{B0, B1: Byte; W: array[0..15]
+of Word} with a Byte counter - pins the same over a
+mul scale (game 31C9 family).
 T461: 1-based array[1..210] of the 15-byte record with a Word
 counter: word-field read/store/compare/mul-read - pins the
 folded `[di + D]` word form (EQB in tableidx_probe pins the
@@ -43,6 +52,29 @@ CANDS = {
              "  if T[K].A = 5 then T[K].A := 6;\n"
              "  if T[K].B <> 0 then T[K].B := 0;\n"
              "  T[K].A := W + 1000;\n"
+             "end;\nbegin\n  K := 3;\n  F;\nend.\n"),
+    "T582": ("program T582;\ntype R = record A, B: Word; end;\n"
+             "var T: array[1..8] of R;\n"
+             "procedure F; far;\nvar K: Byte;\nvar W: Word;\nbegin\n"
+             "  K := 3;\n"
+             "  W := T[K].A;\n"
+             "  if T[K].A = 5 then T[K].A := 6;\n"
+             "  if T[K].B <> 0 then T[K].B := 0;\n"
+             "end;\nbegin\n  F;\nend.\n"),
+    "T583": ("program T583;\ntype R = record A: Word; B, C: Byte; end;\n"
+             "var T: array[1..8] of R;\nvar K: Byte;\nvar W: Word;\nvar V: Byte;\n"
+             "procedure F; far;\nbegin\n"
+             "  W := T[K].B;\n"
+             "  V := T[K].C;\n"
+             "  if T[K].B = 5 then T[K].B := 6;\n"
+             "  if T[K].C <> 0 then T[K].C := 0;\n"
+             "end;\nbegin\n  K := 3;\n  F;\nend.\n"),
+    "T584": ("program T584;\ntype R = record B0, B1: Byte; W: array[0..15] of Word; end;\n"
+             "var T: array[1..8] of R;\nvar K: Byte;\nvar V: Byte;\n"
+             "procedure F; far;\nbegin\n"
+             "  V := T[K].B0;\n"
+             "  if T[K].B0 = 5 then T[K].B0 := 6;\n"
+             "  if T[K].B1 <> 0 then T[K].B1 := 0;\n"
              "end;\nbegin\n  K := 3;\n  F;\nend.\n"),
     "T461": ("program T461;\ntype R = record A, B, C: Word; S: string[8]; end;\n"
              "var T: array[1..210] of R;\nvar I: Word;\nvar W: Word;\n"

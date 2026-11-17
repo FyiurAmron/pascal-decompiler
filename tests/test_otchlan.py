@@ -761,7 +761,13 @@ def test_no_bare_gotos_in_reconstruction(otchlan_text):
     # The word-table store row converts the G3F82 loop body,
     # whose new Pascal label turns the loop-entry jump into
     # `goto L7F5C` (one back).
-    assert count(otchlan_text) == 92
+    # The ifield zero-store row converts the G58CA loop body,
+    # whose new Pascal label turns the loop-entry jump into
+    # `goto L673B` (one back).
+    # The ifield word-if row converts two G46D0 guards, and
+    # five loop-entry EB jumps resolve to bare gotos
+    # (L50BB/L5426/L5AC0/L5EE4/L663E, five back).
+    assert count(otchlan_text) == 98
 
 
 def test_prefix_24_boolean_param_gotos(otchlan_text):
@@ -4174,6 +4180,52 @@ def test_word_copy_frame_spells_copy(otchlan_bundle):
     assert "  L1640 := L518;\n" in unit
     assert unit.count("      G587C := L514;\n") == 2
     assert "  goto L290B;\n" in unit
+
+
+def test_ifield_zero_store_spells_zero(otchlan_bundle):
+    """Scaled record-field zero stores spell T[i].F := 0 (T581/T582)."""
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("  G58CA[L1567].F0002 := 0;\n"
+            "  G58CA[L1566].F0000 := 0;\n"
+            "  G58CA[L1567].F0000 := 0;\n"
+            "  G58CA[L1566].F0002 := 0;\n") in text
+    assert text.count("G58CA[L1566].F0000 := 0;") == 5
+    assert text.count("G58CA[L1566].F0002 := 0;") == 4
+    unit = otchlan_bundle["TPD17C6.PAS"]
+    assert "  G46D0[L257 + 200].F0002 := 0;\n" in unit
+    assert "  G46D0[L257 + 200].F0000 := 0;\n" in unit
+    assert "    G46D0[L1].F0004 := 0;\n" in unit
+    assert "  G58CA[L1].F0002 := 0;\n" in unit
+
+
+def test_ifield_word_if_spells_if(otchlan_bundle):
+    """Scaled record-field word compares spell ifs (T581/T582)."""
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("  if G46D0[A0].F0004 <> 0 then begin\n"
+            "    L520 := '';\n"
+            "    Str(G46D0[A0].F0004, L2094);\n"
+            "  end;\n") in text
+    assert ("  if G46D0[A0].F0004 <> 0 then "
+            "TPD0D57.P595B(L264, G01B0);\n") in text
+    assert "  goto L36FC;\n" in otchlan_bundle["TPD17C6.PAS"]
+
+
+def test_ifield_word_read_spells_read(otchlan_bundle):
+    """Scaled record-field reads spell W := T[i].F (T581/T582)."""
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert "  L1554 := G46D0[A0].F0002;\n" in text
+    assert "  L1564 := G46D0[A0].F0000;\n" in text
+
+
+def test_ifield_byte_field_spells_byte(otchlan_bundle):
+    """Scaled record byte fields spell compares/stores (T583/T584)."""
+    text = otchlan_bundle["TPD13ED.PAS"]
+    assert "    if G31EA[L259].F0001 > 100 then begin\n" in text
+    assert ("    if (G31EA[L259].F0001 < 100) and (L261 = 1) "
+            "then begin\n") in text
+    assert "    if G31EA[L516].F0001 >= 75 then goto L33F0;\n" in text
+    assert "    G31EA[L257].F0001 := 1;\n" in text
+    assert "    G31EA[L1].F0021 := 0;\n" in text
 
 
 def test_byte_table_shapes_convert(otchlan_bundle):
