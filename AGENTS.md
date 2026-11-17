@@ -48,6 +48,13 @@ instead, except when reproducing a direct quotation verbatim.
   (`extra`-marked heavy tests stay out; core is 731 tests in
   about 2 min); the heavy tier runs with `pytest -m extra`,
   and full verification of everything is `pytest -m ""`.
+  Tiering lives in `tests/conftest.py` (sweep-name rule
+  plus explicit slow list); new slow suites must tier
+  themselves there instead of inflating core. Heavy tier
+  runs parallel, emulator tests separately and serial:
+  `pytest -m "extra and not dosbox" -n 4 --dist loadgroup`
+  (xdist file-group pins keep each bundle/capture built
+  once); `pytest -m "extra and dosbox"` runs serially.
 - Verify the worktree, then commit and push when the current task is complete.
 
 ## Working practices

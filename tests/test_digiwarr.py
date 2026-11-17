@@ -10,7 +10,7 @@ from tpdecomp.helpers import shape_offsets
 from tpdecomp.mz import parse_mz
 from tpdecomp.reconstruct import (_procedure_spans, frame_of)
 
-pytestmark = [pytest.mark.slow, pytest.mark.extra]
+pytestmark = [pytest.mark.xdist_group("digiwarr"), pytest.mark.slow, pytest.mark.extra]
 
 
 def test_digiwarr_startup_glue_is_recognised(digiwarr_analysis):

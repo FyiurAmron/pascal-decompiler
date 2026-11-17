@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.xdist_group("otchlan")
+
 from helpers import game_data
 from tpdecomp.disasm import (Insn, disassemble, lea_str_arm, lea_str_assign,
                              param_copy_sequence, ptr_str_assign)

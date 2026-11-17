@@ -1,0 +1,2107 @@
+//! S1b: the unit span engine (`unit_reconstruct._span_shapes`).
+//!
+//! The span engine is the second vertical slice: one bridge call
+//! per span drives all 156 shape rows plus the scan loop and the
+//! post-scan tail in Rust, with no per-row Python round trips.
+//! This module mirrors the engine state exactly:
+//!
+//! * `Found` twins `_SpanShapes` (13 sinks, insertion-ordered);
+//! * `SpanCtx` twins `_SpanCtx` (50 fields, converted once);
+//! * `Engine` owns instructions, ctx, found, and the consumed
+//!   set, and steps rows by table name for the lockstep tests.
+//!
+//! Row verdicts twin the `_drive_scan` protocol: `Next` falls
+//! through, `Skip` advances one position, `Abort` fails the
+//! scan, `Commit(stop)` claims through stop. The `_rolled_back`
+//! wrapper (truncate `found.order` on any non-commit) lives in
+//! the engine step path, exactly once per row call.
+
+use std::collections::{HashMap, HashSet};
+
+use indexmap::IndexMap;
+use pyo3::prelude::*;
+use pyo3::types::{PyAny, PyDict, PyList, PySet};
+
+use crate::model::{HelperMirror, ParamSlotMirror, RecordLayoutMirror,
+                         SigMirror};
+use crate::s1b_nest::{StrOperand, TablePart};
+use crate::s1a;
+use crate::span::MInsn;
+
+/// One `case` arm: (test addr, body addr, body end, exit jmp
+/// addr or None, label text).
+pub type CaseArm = (i64, i64, i64, Option<i64>, String);
+
+/// Twin of `unit_reconstruct._SpanShapes`: converted statements
+/// of one span body, keyed by start address. Every map is
+/// insertion-ordered: rows and the tail iterate sinks in commit
+/// order (`list(found.gotos)`, `found.flats.items()`), so a
+/// hash map would scramble the scan.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    /// addr -> (stop, statement lines).
+    pub flats: IndexMap<i64, (i64, Vec<String>)>,
+    /// addr -> (target, statement, header stop).
+    pub conds: IndexMap<i64, (i64, String, i64)>,
+    /// addr -> (else_start, join, tail_start).
+    pub elses: IndexMap<i64, (i64, i64, i64)>,
+    /// addr -> (head, t, statement lines).
+    pub ors: IndexMap<i64, (i64, i64, Vec<String>)>,
+    /// addr -> (top, rep_stop, statement).
+    pub repeats: IndexMap<i64, (i64, i64, String)>,
+    /// addr -> (target, statement, end).
+    pub gotos: IndexMap<i64, (i64, String, i64)>,
+    /// head -> (body start, tail start, end, header text,
+    /// counter depth, signed, limit depth).
+    pub fors: IndexMap<i64, (i64, i64, i64, String, Option<i64>, bool, Option<i64>)>,
+    /// selector -> (first test, end, header, arms, else or None).
+    pub cases: IndexMap<i64, (i64, i64, String, Vec<CaseArm>, Option<i64>)>,
+    pub eof_targets: HashSet<i64>,
+    pub dropped: HashSet<i64>,
+    pub order: Vec<i64>,
+    pub pool: Vec<String>,
+    pub crossed: HashSet<(i64, i64)>,
+}
+
+/// Extract one `(stop, lines)` flat entry.
+fn flat_from_py(value: &Bound<PyAny>) -> PyResult<(i64, Vec<String>)> {
+    let tuple: (i64, Vec<String>) = value.extract()?;
+    Ok(tuple)
+}
+
+/// Convert a live `_SpanShapes` into the mirror (lockstep state
+/// injection; every sink converts in iteration order).
+pub fn found_from_py(obj: &Bound<PyAny>) -> PyResult<Found> {
+    let get = |name: &str| obj.getattr(name);
+    let mut found = Found::default();
+    let flats: Bound<PyDict> = get("flats")?.extract()?;
+    for (key, value) in flats.iter() {
+        let addr: i64 = key.extract()?;
+        found.flats.insert(addr, flat_from_py(&value)?);
+    }
+    let conds: Bound<PyDict> = get("conds")?.extract()?;
+    for (key, value) in conds.iter() {
+        let addr: i64 = key.extract()?;
+        let entry: (i64, String, i64) = value.extract()?;
+        found.conds.insert(addr, entry);
+    }
+    let elses: Bound<PyDict> = get("elses")?.extract()?;
+    for (key, value) in elses.iter() {
+        let addr: i64 = key.extract()?;
+        let entry: (i64, i64, i64) = value.extract()?;
+        found.elses.insert(addr, entry);
+    }
+    let ors: Bound<PyDict> = get("ors")?.extract()?;
+    for (key, value) in ors.iter() {
+        let addr: i64 = key.extract()?;
+        let entry: (i64, i64, Vec<String>) = value.extract()?;
+        found.ors.insert(addr, entry);
+    }
+    let repeats: Bound<PyDict> = get("repeats")?.extract()?;
+    for (key, value) in repeats.iter() {
+        let addr: i64 = key.extract()?;
+        let entry: (i64, i64, String) = value.extract()?;
+        found.repeats.insert(addr, entry);
+    }
+    let gotos: Bound<PyDict> = get("gotos")?.extract()?;
+    for (key, value) in gotos.iter() {
+        let addr: i64 = key.extract()?;
+        let entry: (i64, String, i64) = value.extract()?;
+        found.gotos.insert(addr, entry);
+    }
+    let fors: Bound<PyDict> = get("fors")?.extract()?;
+    for (key, value) in fors.iter() {
+        let addr: i64 = key.extract()?;
+        let entry: (i64, i64, i64, String, Option<i64>, bool, Option<i64>) =
+            value.extract()?;
+        found.fors.insert(addr, entry);
+    }
+    let cases: Bound<PyDict> = get("cases")?.extract()?;
+    for (key, value) in cases.iter() {
+        let addr: i64 = key.extract()?;
+        let entry: (i64, i64, String, Vec<CaseArm>, Option<i64>) =
+            value.extract()?;
+        found.cases.insert(addr, entry);
+    }
+    let eof_targets: HashSet<i64> = get("eof_targets")?.extract()?;
+    found.eof_targets = eof_targets;
+    let dropped: HashSet<i64> = get("dropped")?.extract()?;
+    found.dropped = dropped;
+    found.order = get("order")?.extract()?;
+    found.pool = get("pool")?.extract()?;
+    let crossed: HashSet<(i64, i64)> = get("crossed")?.extract()?;
+    found.crossed = crossed;
+    Ok(found)
+}
+
+/// Build a live `_SpanShapes` from the mirror (lockstep compare
+/// and the final bridge return; dicts fill in mirror order so
+/// insertion order survives the round trip).
+pub fn found_to_py(py: Python<'_>, found: &Found) -> PyResult<Py<PyAny>> {
+    let module = py.import("tpdecomp.unit_reconstruct")?;
+    let cls = module.getattr("_SpanShapes")?;
+    let obj = cls.call0()?;
+    let flats = PyDict::new(py);
+    for (addr, (stop, lines)) in found.flats.iter() {
+        flats.set_item(addr, (stop, lines))?;
+    }
+    obj.setattr("flats", flats)?;
+    let conds = PyDict::new(py);
+    for (addr, entry) in found.conds.iter() {
+        conds.set_item(addr, entry)?;
+    }
+    obj.setattr("conds", conds)?;
+    let elses = PyDict::new(py);
+    for (addr, entry) in found.elses.iter() {
+        elses.set_item(addr, entry)?;
+    }
+    obj.setattr("elses", elses)?;
+    let ors = PyDict::new(py);
+    for (addr, entry) in found.ors.iter() {
+        ors.set_item(addr, entry)?;
+    }
+    obj.setattr("ors", ors)?;
+    let repeats = PyDict::new(py);
+    for (addr, entry) in found.repeats.iter() {
+        repeats.set_item(addr, entry)?;
+    }
+    obj.setattr("repeats", repeats)?;
+    let gotos = PyDict::new(py);
+    for (addr, entry) in found.gotos.iter() {
+        gotos.set_item(addr, entry)?;
+    }
+    obj.setattr("gotos", gotos)?;
+    let fors = PyDict::new(py);
+    for (addr, entry) in found.fors.iter() {
+        fors.set_item(addr, entry)?;
+    }
+    obj.setattr("fors", fors)?;
+    let cases = PyDict::new(py);
+    for (addr, entry) in found.cases.iter() {
+        let (chain, end, header, arms, else_addr) = entry;
+        let arms = pyo3::types::PyTuple::new(
+            py,
+            arms.iter().map(|arm| {
+                (arm.0, arm.1, arm.2, arm.3, arm.4.clone())
+            }),
+        )?;
+        cases.set_item(
+            addr,
+            (chain, end, header.clone(), arms, *else_addr),
+        )?;
+    }
+    obj.setattr("cases", cases)?;
+    let eof_targets = PySet::new(py, found.eof_targets.iter())?;
+    obj.setattr("eof_targets", eof_targets)?;
+    let dropped = PySet::new(py, found.dropped.iter())?;
+    obj.setattr("dropped", dropped)?;
+    obj.setattr("order", PyList::new(py, found.order.iter())?)?;
+    obj.setattr("pool", PyList::new(py, found.pool.iter())?)?;
+    let crossed = PySet::new(py, found.crossed.iter())?;
+    obj.setattr("crossed", crossed)?;
+    Ok(obj.into())
+}
+
+/// One `vsink` kind vote: `("var", offset, kind)` cast by
+/// argument rendering, or `("slot", seg, off, slot offset,
+/// kind, var)` recorded for a flippable slot (see
+/// `_record_slot_vote`). Any other shape is a converter error:
+/// the corpus fixtures pin the covered shapes.
+#[derive(Clone, Debug)]
+pub enum VsinkVote {
+    Var(i64, String),
+    Slot(i64, i64, i64, String, i64),
+}
+
+impl VsinkVote {
+    /// Convert one vote tuple (the tag decides the shape).
+    pub fn from_py(value: &Bound<PyAny>) -> PyResult<Self> {
+        let tag: String = value.get_item(0)?.extract()?;
+        match tag.as_str() {
+            "var" => {
+                let vote: (String, i64, String) = value.extract()?;
+                Ok(VsinkVote::Var(vote.1, vote.2))
+            }
+            "slot" => {
+                let vote: (String, i64, i64, i64, String, i64) =
+                    value.extract()?;
+                Ok(VsinkVote::Slot(
+                    vote.1, vote.2, vote.3, vote.4, vote.5,
+                ))
+            }
+            other => Err(pyo3::exceptions::PyValueError::new_err(
+                format!("unknown vsink vote tag {other:?}"),
+            )),
+        }
+    }
+
+    /// Render one vote back to its tuple shape.
+    pub fn to_py(&self, py: Python<'_>) -> Py<PyAny> {
+        match self {
+            VsinkVote::Var(offset, kind) => {
+                ("var", offset, kind).into_pyobject(py).unwrap().into_any().unbind()
+            }
+            VsinkVote::Slot(seg, off, slot, kind, var) => {
+                ("slot", seg, off, slot, kind, var)
+                    .into_pyobject(py)
+                    .unwrap()
+                    .into_any()
+                    .unbind()
+            }
+        }
+    }
+}
+
+/// Twin of `unit_reconstruct._SpanCtx`: everything one span
+/// scan consults. Converted once per span at the bridge; rows
+/// read through shared refs, and the six write-back sinks
+/// (`frame_ws`, `param_temps`, `chain_temps`, `vrelax`,
+/// `vsink`, `i_minus`, plus copy-local `allow_for`) flow back
+/// after the scan. Every map is insertion-ordered: rows
+/// iterate `frame_locals`, `record_layouts`, `table_layouts`,
+/// `param_temps`, and `variables` in definition order.
+#[derive(Clone, Debug, Default)]
+pub struct SpanCtx {
+    pub helpers: IndexMap<i64, HelperMirror>,
+    pub variables: IndexMap<i64, (String, String)>,
+    pub prefix: String,
+    pub record_text: IndexMap<i64, Vec<u8>>,
+    pub run_order: Vec<i64>,
+    pub run_ranges: Vec<(i64, i64)>,
+    pub spans: Vec<i64>,
+    pub entries: IndexMap<i64, IndexMap<i64, String>>,
+    pub own_entries: IndexMap<i64, IndexMap<i64, String>>,
+    pub code_units: IndexMap<i64, (String, String)>,
+    pub system_seg: Option<i64>,
+    pub paragraph: i64,
+    pub body_start: i64,
+    pub body_end: i64,
+    pub sigs: IndexMap<i64, IndexMap<i64, SigMirror>>,
+    pub arrays: IndexMap<i64, (String, i64)>,
+    pub params: IndexMap<i64, Vec<ParamSlotMirror>>,
+    pub slots: Vec<ParamSlotMirror>,
+    pub frame_locals: IndexMap<i64, (String, String)>,
+    pub frame_caps: IndexMap<i64, i64>,
+    pub table_layouts: IndexMap<i64, (i64, i64, String, Option<i64>)>,
+    pub local_tables: HashSet<i64>,
+    pub local_names: HashSet<i64>,
+    pub record_layouts: IndexMap<i64, RecordLayoutMirror>,
+    pub pointer_layouts:
+        IndexMap<i64, IndexMap<i64, (String, Option<i64>)>>,
+    pub string_caps: IndexMap<i64, i64>,
+    pub param_temps: IndexMap<i64, String>,
+    pub far_arity: Option<IndexMap<(i64, i64), i64>>,
+    pub far_funcs: IndexMap<(i64, i64), String>,
+    pub data_syms: IndexMap<i64, i64>,
+    pub cross_bytes: IndexMap<i64, i64>,
+    pub cross_slots: IndexMap<(i64, i64), Vec<ParamSlotMirror>>,
+    pub cross_names: IndexMap<(i64, i64), String>,
+    pub cross_results: IndexMap<(i64, i64), String>,
+    pub results: IndexMap<i64, String>,
+    pub allow_for: bool,
+    pub allow_temps: bool,
+    pub funct: Option<String>,
+    pub frame_ws: Vec<i64>,
+    pub chain_temps: Vec<(i64, i64)>,
+    pub sub_sp: i64,
+    pub vrelax: Vec<bool>,
+    pub vsink: Vec<VsinkVote>,
+    pub i_minus: Vec<bool>,
+    pub io_bare: bool,
+    pub rtl_safe: bool,
+    pub declined_calls: IndexMap<i64, i64>,
+    pub expr_names_memo: Option<IndexMap<i64, (String, String)>>,
+    pub span_set_memo: Option<HashSet<i64>>,
+    pub ret_of_memo: Option<IndexMap<i64, i64>>,
+}
+
+/// `Dict[int, int]` in iteration order.
+fn int_map(dict: &Bound<PyDict>) -> PyResult<IndexMap<i64, i64>> {
+    let mut out = IndexMap::with_capacity(dict.len());
+    for (key, value) in dict.iter() {
+        out.insert(key.extract()?, value.extract()?);
+    }
+    Ok(out)
+}
+
+/// `Dict[int, str]` in iteration order.
+fn str_map(dict: &Bound<PyDict>) -> PyResult<IndexMap<i64, String>> {
+    let mut out = IndexMap::with_capacity(dict.len());
+    for (key, value) in dict.iter() {
+        out.insert(key.extract()?, value.extract()?);
+    }
+    Ok(out)
+}
+
+/// `Dict[int, (str, str)]` in iteration order.
+fn pair_map(
+    dict: &Bound<PyDict>,
+) -> PyResult<IndexMap<i64, (String, String)>> {
+    let mut out = IndexMap::with_capacity(dict.len());
+    for (key, value) in dict.iter() {
+        out.insert(key.extract()?, value.extract()?);
+    }
+    Ok(out)
+}
+
+/// `Dict[int, Dict[int, str]]` in iteration order, both levels.
+fn nested_str_map(
+    dict: &Bound<PyDict>,
+) -> PyResult<IndexMap<i64, IndexMap<i64, String>>> {
+    let mut out = IndexMap::with_capacity(dict.len());
+    for (key, value) in dict.iter() {
+        let inner: Bound<PyDict> = value.extract()?;
+        out.insert(key.extract()?, str_map(&inner)?);
+    }
+    Ok(out)
+}
+
+/// Convert a live `_SpanCtx` into the mirror (one bridge call
+/// per span; every map converts in iteration order).
+pub fn span_ctx_from_py(obj: &Bound<PyAny>) -> PyResult<SpanCtx> {
+    let get = |name: &str| obj.getattr(name);
+    let get_dict = |name: &str| -> PyResult<Bound<PyDict>> {
+        let value = get(name)?;
+        Ok(value.cast::<PyDict>()?.to_owned())
+    };
+    let get_opt_dict =
+        |name: &str| -> PyResult<Option<Bound<PyDict>>> {
+            let value = get(name)?;
+            if value.is_none() {
+                Ok(None)
+            } else {
+                Ok(Some(value.cast::<PyDict>()?.to_owned()))
+            }
+        };
+    let mut ctx = SpanCtx::default();
+    let helpers = get_dict("helpers")?;
+    ctx.helpers.reserve(helpers.len());
+    for (key, value) in helpers.iter() {
+        ctx.helpers.insert(
+            key.extract()?,
+            HelperMirror::from_py(&value)?,
+        );
+    }
+    ctx.variables = pair_map(&get_dict("variables")?)?;
+    ctx.prefix = get("prefix")?.extract()?;
+    let record_text = get_dict("record_text")?;
+    ctx.record_text.reserve(record_text.len());
+    for (key, value) in record_text.iter() {
+        let bytes: Vec<u8> = value.extract()?;
+        ctx.record_text.insert(key.extract()?, bytes);
+    }
+    ctx.run_order = get("run_order")?.extract()?;
+    ctx.run_ranges = get("run_ranges")?.extract()?;
+    ctx.spans = get("spans")?.extract()?;
+    ctx.entries = nested_str_map(&get_dict("entries")?)?;
+    ctx.own_entries = nested_str_map(&get_dict("own_entries")?)?;
+    let code_units = get_dict("code_units")?;
+    ctx.code_units.reserve(code_units.len());
+    for (key, value) in code_units.iter() {
+        let entry: (String, String) = value.extract()?;
+        ctx.code_units.insert(key.extract()?, entry);
+    }
+    ctx.system_seg = get("system_seg")?.extract()?;
+    ctx.paragraph = get("paragraph")?.extract()?;
+    ctx.body_start = get("body_start")?.extract()?;
+    ctx.body_end = get("body_end")?.extract()?;
+    let sigs = get_dict("sigs")?;
+    ctx.sigs.reserve(sigs.len());
+    for (key, value) in sigs.iter() {
+        let inner: Bound<PyDict> = value.extract()?;
+        let mut group = IndexMap::with_capacity(inner.len());
+        for (off, sig) in inner.iter() {
+            group.insert(off.extract()?, SigMirror::from_py(&sig)?);
+        }
+        ctx.sigs.insert(key.extract()?, group);
+    }
+    let arrays = get_dict("arrays")?;
+    ctx.arrays.reserve(arrays.len());
+    for (key, value) in arrays.iter() {
+        let entry: (String, i64) = value.extract()?;
+        ctx.arrays.insert(key.extract()?, entry);
+    }
+    let params = get_dict("params")?;
+    ctx.params.reserve(params.len());
+    for (key, value) in params.iter() {
+        let raw: Vec<Bound<PyAny>> = value.extract()?;
+        let mut slots = Vec::with_capacity(raw.len());
+        for slot in raw.iter() {
+            slots.push(ParamSlotMirror::from_py(slot)?);
+        }
+        ctx.params.insert(key.extract()?, slots);
+    }
+    let slots: Vec<Bound<PyAny>> = get("slots")?.extract()?;
+    for slot in slots.iter() {
+        ctx.slots.push(ParamSlotMirror::from_py(slot)?);
+    }
+    ctx.frame_locals = pair_map(&get_dict("frame_locals")?)?;
+    ctx.frame_caps = int_map(&get_dict("frame_caps")?)?;
+    let table_layouts = get_dict("table_layouts")?;
+    ctx.table_layouts.reserve(table_layouts.len());
+    for (key, value) in table_layouts.iter() {
+        let entry: (i64, i64, String, Option<i64>) = value.extract()?;
+        ctx.table_layouts.insert(key.extract()?, entry);
+    }
+    let local_tables = get("local_tables")?;
+    ctx.local_tables = local_tables
+        .try_iter()?
+        .map(|v| v?.extract::<i64>())
+        .collect::<PyResult<HashSet<i64>>>()?;
+    let local_names = get("local_names")?;
+    ctx.local_names = local_names
+        .try_iter()?
+        .map(|v| v?.extract::<i64>())
+        .collect::<PyResult<HashSet<i64>>>()?;
+    let record_layouts = get_dict("record_layouts")?;
+    ctx.record_layouts.reserve(record_layouts.len());
+    for (key, value) in record_layouts.iter() {
+        ctx.record_layouts.insert(
+            key.extract()?,
+            RecordLayoutMirror::from_py(&value)?,
+        );
+    }
+    let pointer_layouts = get_dict("pointer_layouts")?;
+    ctx.pointer_layouts.reserve(pointer_layouts.len());
+    for (key, value) in pointer_layouts.iter() {
+        let inner: Bound<PyDict> = value.extract()?;
+        let mut group = IndexMap::with_capacity(inner.len());
+        for (off, entry) in inner.iter() {
+            let pair: (String, Option<i64>) = entry.extract()?;
+            group.insert(off.extract()?, pair);
+        }
+        ctx.pointer_layouts.insert(key.extract()?, group);
+    }
+    ctx.string_caps = int_map(&get_dict("string_caps")?)?;
+    ctx.param_temps = str_map(&get_dict("param_temps")?)?;
+    let far_arity = get_opt_dict("far_arity")?;
+    if let Some(dict) = far_arity {
+        let mut out = IndexMap::with_capacity(dict.len());
+        for (key, value) in dict.iter() {
+            let pair: (i64, i64) = key.extract()?;
+            out.insert(pair, value.extract()?);
+        }
+        ctx.far_arity = Some(out);
+    }
+    let far_funcs = get_dict("far_funcs")?;
+    ctx.far_funcs.reserve(far_funcs.len());
+    for (key, value) in far_funcs.iter() {
+        let pair: (i64, i64) = key.extract()?;
+        ctx.far_funcs.insert(pair, value.extract()?);
+    }
+    ctx.data_syms = int_map(&get_dict("data_syms")?)?;
+    ctx.cross_bytes = int_map(&get_dict("cross_bytes")?)?;
+    let cross_slots = get_dict("cross_slots")?;
+    ctx.cross_slots.reserve(cross_slots.len());
+    for (key, value) in cross_slots.iter() {
+        let pair: (i64, i64) = key.extract()?;
+        let raw: Vec<Bound<PyAny>> = value.extract()?;
+        let mut slots = Vec::with_capacity(raw.len());
+        for slot in raw.iter() {
+            slots.push(ParamSlotMirror::from_py(slot)?);
+        }
+        ctx.cross_slots.insert(pair, slots);
+    }
+    let cross_names = get_dict("cross_names")?;
+    ctx.cross_names.reserve(cross_names.len());
+    for (key, value) in cross_names.iter() {
+        let pair: (i64, i64) = key.extract()?;
+        ctx.cross_names.insert(pair, value.extract()?);
+    }
+    let cross_results = get_dict("cross_results")?;
+    ctx.cross_results.reserve(cross_results.len());
+    for (key, value) in cross_results.iter() {
+        let pair: (i64, i64) = key.extract()?;
+        ctx.cross_results.insert(pair, value.extract()?);
+    }
+    ctx.results = str_map(&get_dict("results")?)?;
+    ctx.allow_for = get("allow_for")?.extract()?;
+    ctx.allow_temps = get("allow_temps")?.extract()?;
+    ctx.funct = get("funct")?.extract()?;
+    ctx.frame_ws = get("frame_ws")?.extract()?;
+    ctx.chain_temps = get("chain_temps")?.extract()?;
+    ctx.sub_sp = get("sub_sp")?.extract()?;
+    ctx.vrelax = get("vrelax")?.extract()?;
+    let vsink: Vec<Bound<PyAny>> = get("vsink")?.extract()?;
+    for vote in vsink.iter() {
+        ctx.vsink.push(VsinkVote::from_py(vote)?);
+    }
+    ctx.i_minus = get("i_minus")?.extract()?;
+    ctx.io_bare = get("io_bare")?.extract()?;
+    ctx.rtl_safe = get("rtl_safe")?.extract()?;
+    ctx.declined_calls = int_map(&get_dict("declined_calls")?)?;
+    let expr_names_memo = get_opt_dict("expr_names_memo")?;
+    if let Some(dict) = expr_names_memo {
+        ctx.expr_names_memo = Some(pair_map(&dict)?);
+    }
+    let span_set_memo = get("span_set_memo")?;
+    if !span_set_memo.is_none() {
+        ctx.span_set_memo = Some(
+            span_set_memo
+                .try_iter()?
+                .map(|v| v?.extract::<i64>())
+                .collect::<PyResult<HashSet<i64>>>()?,
+        );
+    }
+    let ret_of_memo = get_opt_dict("ret_of_memo")?;
+    if let Some(dict) = ret_of_memo {
+        ctx.ret_of_memo = Some(int_map(&dict)?);
+    }
+    Ok(ctx)
+}
+
+/// One row verdict in the `_drive_scan` protocol.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowVerdict {
+    /// Fall through to the next row.
+    Next,
+    /// Advance one position.
+    Skip,
+    /// Fail the whole scan (demoted to `Next` under soft abort).
+    Abort,
+    /// Claim through stop (exclusive end position).
+    Commit(i64),
+}
+
+/// The span scan state: instructions plus everything the rows
+/// close over in `_span_shapes` (ctx, found, consumed, addr
+/// maps). Prebuilt hash views (`variables_hm`, `label_addrs`)
+/// serve the S1a twins' native signatures; the underlying maps
+/// never mutate mid-span, so one build per engine is exact.
+/// The prologue hoists (`span_set`, `ret_of`, `ret_plus`,
+/// `helper_names`) build eagerly like `_span_shapes`; the
+/// Real-parse cache fills lazily through `real_parses_cached`.
+pub struct Engine {
+    pub insns: Vec<MInsn>,
+    pub ctx: SpanCtx,
+    pub found: Found,
+    pub consumed: HashSet<i64>,
+    pub by_addr: HashMap<i64, i64>,
+    pub jumpers: HashMap<i64, Vec<i64>>,
+    pub label_addrs: HashSet<i64>,
+    pub variables_hm: HashMap<i64, (String, String)>,
+    pub entries_hm: HashMap<i64, HashMap<i64, String>>,
+    pub sigs_hm: HashMap<i64, HashMap<i64, (i64, Option<i64>)>>,
+    pub span_set: HashSet<i64>,
+    pub ret_of: IndexMap<i64, i64>,
+    pub ret_plus: HashMap<i64, i64>,
+    pub helper_names: HashMap<i64, String>,
+    pub parses_cache: HashMap<i64, Vec<(String, i64, i64)>>,
+    pub probe_ctx: crate::span::ProbeCtx,
+    pub fctx: crate::s1a::FunccallCtx,
+    pub standard_files: HashSet<i64>,
+    pub expr_names: IndexMap<i64, (String, String)>,
+    pub soft: bool,
+}
+
+/// Twin of `_walk_stop`: index just past the instructions
+/// covering `byte_length` bytes from pos, else None.
+pub fn walk_stop(insns: &[MInsn], pos: i64, byte_length: i64) -> Option<i64> {
+    let mut total = 0i64;
+    let mut stop = pos;
+    while stop < insns.len() as i64 && total < byte_length {
+        total += insns[stop as usize].raw.len() as i64;
+        stop += 1;
+    }
+    if total == byte_length {
+        Some(stop)
+    } else {
+        None
+    }
+}
+
+/// Statement length cap (`unit_reconstruct._STATEMENT_CAP`).
+pub const STATEMENT_CAP: usize = 127;
+
+impl Engine {
+    /// Build the engine over converted instructions and ctx
+    /// (prologue maps derive exactly like `_span_shapes`).
+    pub fn new(insns: Vec<MInsn>, mut ctx: SpanCtx, soft: bool) -> Self {
+        if !ctx.rtl_safe && !ctx.helpers.is_empty() {
+            // No RTL-naming conversion may fire: the prologue
+            // swaps in an empty fingerprint map while the rest
+            // of ctx keeps the full map.
+            ctx.helpers.clear();
+        }
+        let mut by_addr = HashMap::with_capacity(insns.len());
+        for (pos, ins) in insns.iter().enumerate() {
+            by_addr.insert(ins.addr, pos as i64);
+        }
+        let mut jumpers: HashMap<i64, Vec<i64>> = HashMap::new();
+        for ins in insns.iter() {
+            if let Some(target) = ins.branch_target {
+                if ins.mnemonic != "call" {
+                    jumpers.entry(target).or_default().push(ins.addr);
+                }
+            }
+        }
+        let label_addrs: HashSet<i64> =
+            jumpers.keys().copied().collect();
+        let mut variables_hm = HashMap::with_capacity(ctx.variables.len());
+        for (off, pair) in ctx.variables.iter() {
+            variables_hm.insert(*off, pair.clone());
+        }
+        let mut entries_hm = HashMap::with_capacity(ctx.entries.len());
+        for (seg, group) in ctx.entries.iter() {
+            let mut inner = HashMap::with_capacity(group.len());
+            for (off, name) in group.iter() {
+                inner.insert(*off, name.clone());
+            }
+            entries_hm.insert(*seg, inner);
+        }
+        let mut sigs_hm = HashMap::with_capacity(ctx.sigs.len());
+        for (seg, group) in ctx.sigs.iter() {
+            let mut inner = HashMap::with_capacity(group.len());
+            for (off, sig) in group.iter() {
+                inner.insert(*off, (sig.nargs, sig.arg_bytes));
+            }
+            sigs_hm.insert(*seg, inner);
+        }
+        // Prologue hoists, through the memo twins so presets
+        // survive exactly like the original's eager build.
+        let span_set = crate::s1b_help::ctx_span_set(&mut ctx);
+        let ret_of = crate::s1b_help::ctx_ret_of(&mut ctx);
+        let mut ret_plus = HashMap::new();
+        for (target, ret) in ret_of.iter() {
+            let string_result = ctx.params.get(target).is_some_and(|slots| {
+                slots.iter().any(|s| s.is_result && s.typename == "string")
+            });
+            if string_result {
+                ret_plus.insert(*target, ret + 4);
+            }
+        }
+        let mut helper_names = HashMap::with_capacity(ctx.helpers.len());
+        for (off, shape) in ctx.helpers.iter() {
+            helper_names.insert(*off, shape.name.clone());
+        }
+        // The M1 twins' context, built once: every input is
+        // span-fixed, so one build serves all scans.
+        let mut ret_bytes = HashMap::with_capacity(ret_of.len());
+        for (target, bytes) in ret_of.iter() {
+            ret_bytes.insert(*target, *bytes);
+        }
+        let mut cross_map = HashMap::with_capacity(ctx.cross_bytes.len());
+        for (key, bytes) in ctx.cross_bytes.iter() {
+            cross_map.insert(*key, *bytes);
+        }
+        let probe_ctx = crate::span::ProbeCtx {
+            helper_names: helper_names.clone(),
+            span_starts: span_set.clone(),
+            ret_bytes,
+            cross_bytes: Some(cross_map),
+            helpers_id: 0,
+            starts_id: 0,
+            ret_id: 0,
+            cross_id: None,
+        };
+        // The longexpr-funccall context, built once: every
+        // input is span-fixed, like the probe context.
+        let mut params = HashMap::with_capacity(ctx.params.len());
+        for (target, slots) in ctx.params.iter() {
+            params.insert(*target, slots.clone());
+        }
+        let mut results = HashMap::with_capacity(ctx.results.len());
+        for (target, result) in ctx.results.iter() {
+            results.insert(*target, result.clone());
+        }
+        let mut entries = HashMap::with_capacity(ctx.entries.len());
+        for (seg, group) in ctx.entries.iter() {
+            let mut inner = HashMap::with_capacity(group.len());
+            for (off, name) in group.iter() {
+                inner.insert(*off, name.clone());
+            }
+            entries.insert(*seg, inner);
+        }
+        let mut fcross = HashMap::with_capacity(ctx.cross_bytes.len());
+        for (key, bytes) in ctx.cross_bytes.iter() {
+            fcross.insert(*key, *bytes);
+        }
+        let mut fret_of = HashMap::with_capacity(ret_of.len());
+        for (target, bytes) in ret_of.iter() {
+            fret_of.insert(*target, *bytes);
+        }
+        let fctx = crate::s1a::FunccallCtx {
+            span_set: span_set.clone(),
+            ret_of: fret_of,
+            params,
+            results,
+            entries,
+            paragraph: ctx.paragraph,
+            body_start: ctx.body_start,
+            cross_bytes: Some(fcross),
+        };
+        Engine {
+            insns,
+            ctx,
+            found: Found::default(),
+            consumed: HashSet::new(),
+            by_addr,
+            jumpers,
+            label_addrs,
+            variables_hm,
+            entries_hm,
+            sigs_hm,
+            span_set,
+            ret_of,
+            ret_plus,
+            helper_names,
+            parses_cache: HashMap::new(),
+            probe_ctx,
+            fctx,
+            standard_files: HashSet::new(),
+            expr_names: IndexMap::new(),
+            soft,
+        }
+    }
+
+    /// Twin of the nested `real_parses`: `_real_parses` shared
+    /// across rows within this scan (per-position cache).
+    pub fn real_parses_cached(
+        &mut self,
+        pos: i64,
+    ) -> Vec<(String, i64, i64)> {
+        if let Some(hit) = self.parses_cache.get(&pos) {
+            return hit.clone();
+        }
+        let hit = crate::s1b_help::real_parses(
+            &mut self.ctx,
+            &self.insns,
+            pos,
+            &self.helper_names,
+        );
+        self.parses_cache.insert(pos, hit.clone());
+        hit
+    }
+
+    /// Whether a [first, target) cond would strictly cross
+    /// a committed range (shared by `commit_cond` and the
+    /// computed-compare row).
+    pub fn cond_crossed(&self, first: i64, target: i64) -> bool {
+        for (addr, (stop, _)) in self.found.flats.iter() {
+            let (lo, hi) = (*addr, *stop);
+            if first < lo && lo < target && target < hi
+                || lo < first && first < hi && hi < target
+            {
+                return true;
+            }
+        }
+        for (addr, (t, _, _)) in self.found.conds.iter() {
+            let (lo, hi) = (*addr, *t);
+            if first < lo && lo < target && target < hi
+                || lo < first && first < hi && hi < target
+            {
+                return true;
+            }
+        }
+        for (addr, (_, t, _)) in self.found.ors.iter() {
+            let (lo, hi) = (*addr, *t);
+            if first < lo && lo < target && target < hi
+                || lo < first && first < hi && hi < target
+            {
+                return true;
+            }
+        }
+        for (_, (t2, s2, _)) in self.found.repeats.iter() {
+            let (lo, hi) = (*t2, *s2);
+            if first < lo && lo < target && target < hi
+                || lo < first && first < hi && hi < target
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Twin of the nested `take`: end position past
+    /// `byte_length` bytes, unconsumed, or None.
+    pub fn take(&self, pos: i64, byte_length: i64) -> Option<i64> {
+        let stop = walk_stop(&self.insns, pos, byte_length)?;
+        if (pos..stop).any(|n| self.consumed.contains(&n)) {
+            return None;
+        }
+        Some(stop)
+    }
+
+    /// Twin of the nested `commit_cond`: commit a then-block
+    /// if for a recognized header, returning the new stop.
+    /// `got` is the 8-tuple the `*_cond` twins return.
+    pub fn commit_cond(
+        &mut self,
+        got: Option<(String, i64, i64, bool, i64, String, i64, i64)>,
+        pos: i64,
+        cond_text: Option<&str>,
+    ) -> Option<i64> {
+        let got = got?;
+        if got.5.ends_with("-over") {
+            return None;
+        }
+        let (_, _, _, _, _, _, target, length) = &got;
+        let target = *target;
+        let length = *length;
+        let first_addr = self.insns[pos as usize].addr;
+        let stop = self.take(pos, length);
+        let cond = match cond_text {
+            Some(text) => stop.map(|_| text.to_string()),
+            None => stop.and_then(|_| {
+                s1a::if_cond_text(got, &self.variables_hm, &self.ctx.prefix)
+            }),
+        };
+        let header_stop = stop.map(|s| {
+            let last = &self.insns[(s - 1) as usize];
+            last.addr + last.raw.len() as i64
+        });
+        let mut ok = stop.is_some() && cond.is_some();
+        if ok {
+            let stop = stop.unwrap();
+            let scoped = s1a::check_then_body(
+                &self.insns,
+                pos,
+                stop - pos,
+                target,
+                self.ctx.body_end,
+                &self.by_addr,
+                &self.label_addrs,
+                &self.jumpers,
+                false,
+                false,
+            );
+            ok = scoped.is_some();
+        }
+        let statement =
+            cond.map(|text| format!("  if {text} then")).unwrap_or_default();
+        if ok && statement.len() > STATEMENT_CAP {
+            ok = false;
+        }
+        if ok {
+            ok = !self.cond_crossed(first_addr, target);
+        }
+        if ok {
+            let stop = stop.unwrap();
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            self.found.conds.insert(
+                first_addr,
+                (target, statement, header_stop.unwrap()),
+            );
+            return Some(stop);
+        }
+        None
+    }
+
+    /// Twin of `attempt_bytefed_if`: weak byte-fed if header.
+    pub fn attempt_bytefed_if(&mut self, pos: i64) -> RowVerdict {
+        let got = s1a::bytefed_cond(&self.insns, pos).map(
+            |(form, a, b, is_imm, width, jcc, target, length)| {
+                (
+                    form.to_string(),
+                    a,
+                    b,
+                    is_imm,
+                    width,
+                    jcc,
+                    target,
+                    length,
+                )
+            },
+        );
+        match self.commit_cond(got, pos, None) {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Twin of `attempt_len_if`: length-byte header if.
+    pub fn attempt_len_if(&mut self, pos: i64) -> RowVerdict {
+        let got = s1a::len_cond(&self.insns, pos).map(
+            |(form, a, b, is_imm, width, jcc, target, length)| {
+                (
+                    form.to_string(),
+                    a,
+                    b,
+                    is_imm,
+                    width,
+                    jcc,
+                    target,
+                    length,
+                )
+            },
+        );
+        match self.commit_cond(got, pos, None) {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Twin of `attempt_long_if`: LongInt relational header if.
+    pub fn attempt_long_if(&mut self, pos: i64) -> RowVerdict {
+        let got = s1a::long_cond(&self.insns, pos);
+        match self.commit_cond(got, pos, None) {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Step one row by table name, with the `_rolled_back`
+    /// wrapper (truncate `found.order` on any non-commit) and
+    /// the `_soften_abort` wrapper (abort demotes to next)
+    /// applied exactly like the table build.
+    pub fn step(&mut self, name: &str, pos: i64) -> RowVerdict {
+        let mark = self.found.order.len();
+        let mut verdict = match name {
+            "bytefed_if" => self.attempt_bytefed_if(pos),
+            "len_if" => self.attempt_len_if(pos),
+            "long_if" => self.attempt_long_if(pos),
+            "new" => self.attempt_new(pos),
+            "dispose" => self.attempt_dispose(pos),
+            "num_if" => self.attempt_num_if(pos),
+            "randomize" => self.attempt_randomize(pos),
+            "dword_copy" => self.attempt_dword_copy(pos),
+            "byte_copy" => self.attempt_byte_copy(pos),
+            "word_copy" => self.attempt_word_copy(pos),
+            "word_zero" => self.attempt_word_zero(pos),
+            "long_div" => self.attempt_long_div(pos),
+            "move" => self.attempt_move(pos),
+            "real_if" => self.attempt_real_if(pos),
+            "write" => self.attempt_write(pos),
+            "byte_self_arith" => self.attempt_byte_self_arith(pos),
+            "fillchar" => self.attempt_fillchar(pos),
+            "word_mod" => self.attempt_word_mod(pos),
+            "expr_store" => self.attempt_expr_store(pos),
+            "local_if" => self.attempt_local_if(pos),
+            "real_trunc_callarg" => self.attempt_real_trunc_callarg(pos),
+            "word_shr_div" => self.attempt_word_shr_div(pos),
+            "word_div" => self.attempt_word_div(pos),
+            "read_str_local" => self.attempt_read_str_local(pos),
+            "repeat_bool_far" => self.attempt_repeat_bool_far(pos),
+            "seek" => self.attempt_seek(pos),
+            "repeat_cond" => self.attempt_repeat_cond(pos),
+            "param_cond" => self.attempt_param_cond(pos),
+            "random_int_self" => self.attempt_random_int_self(pos),
+            "random_sub" => self.attempt_random_sub(pos),
+            "close" => self.attempt_close(pos),
+            "random_byte_self" => self.attempt_random_byte_self(pos),
+            "byte_add_word" => self.attempt_byte_add_word(pos),
+            "far_store" => self.attempt_far_store(pos),
+            "halt" => self.attempt_halt(pos),
+            "long_arith" => self.attempt_long_arith(pos),
+            "near_call" => self.attempt_near_call(pos),
+            "ifield_byte_if" => self.attempt_ifield_byte_if(pos),
+            "read_int" => self.attempt_read_int(pos),
+            "read_str_farfield" => self.attempt_read_str_farfield(pos),
+            "ptr_assign" => self.attempt_ptr_assign(pos),
+            "read_str_tablecell" => self.attempt_read_str_tablecell(pos),
+            "str_eq_repeat" => self.attempt_str_eq_repeat(pos),
+            "str_eq_table" => self.attempt_str_eq_table(pos),
+            "local_repeat" => self.attempt_local_repeat(pos),
+            "ptr_source" => self.attempt_ptr_source(pos),
+            "read_int_wordcell" => self.attempt_read_int_wordcell(pos),
+            "word_copy_frame" => self.attempt_word_copy_frame(pos),
+            "ioresult_nonzero" => self.attempt_ioresult_nonzero(pos),
+            "ifield_word_if" => self.attempt_ifield_word_if(pos),
+            "ioresult_zero" => self.attempt_ioresult_zero(pos),
+            "ptr_store" => self.attempt_ptr_store(pos),
+            "random_cond" => self.attempt_random_cond(pos),
+            "read_int_plaintable" => self.attempt_read_int_plaintable(pos),
+            "read_int_tablecell" => self.attempt_read_int_tablecell(pos),
+            "word_arith" => self.attempt_word_arith(pos),
+            "random_add" => self.attempt_random_add(pos),
+            "record_str_assign" => self.attempt_record_str_assign(pos),
+            "assign" => self.attempt_assign(pos),
+            "long_expr" => self.attempt_long_expr(pos),
+            "long_sub_call" => self.attempt_long_sub_call(pos),
+            "or_ands" => self.attempt_or_ands(pos),
+            "str_repeat" => self.attempt_str_repeat(pos),
+            "byte_widen" => self.attempt_byte_widen(pos),
+            "delete" => self.attempt_delete(pos),
+            "repeat_or" => self.attempt_repeat_or(pos),
+            "upcase" => self.attempt_upcase(pos),
+            "long_far" => self.attempt_long_far(pos),
+            "random_two" => self.attempt_random_two(pos),
+            "read_char" => self.attempt_read_char(pos),
+            "read_str" => self.attempt_read_str(pos),
+            "str_eq_local_far" => self.attempt_str_eq_local_far(pos),
+            "str_assign" => self.attempt_str_assign(pos),
+            "random" => self.attempt_random(pos),
+            "random_divmod" => self.attempt_random_divmod(pos),
+            "write_int_plaintable" => self.attempt_write_int_plaintable(pos),
+            "or" => self.attempt_or(pos),
+            "arith_if" => self.attempt_arith_if(pos),
+            "eof_goto" => self.attempt_eof_goto(pos),
+            "num_or" => self.attempt_num_or(pos),
+            "str_eq_local" => self.attempt_str_eq_local(pos),
+            "str_charelem" => self.attempt_str_charelem(pos),
+            "word_table_goto" => self.attempt_word_table_goto(pos),
+            "ifield_zero_store" => self.attempt_ifield_zero_store(pos),
+            "ifield_word_goto" => self.attempt_ifield_word_goto(pos),
+            "ifield_byte_goto" => self.attempt_ifield_byte_goto(pos),
+            "ifield_byte_const" => self.attempt_ifield_byte_const(pos),
+            "param_goto" => self.attempt_param_goto(pos),
+            "str_far_assign" => self.attempt_str_far_assign(pos),
+            "byte_table_store" => self.attempt_byte_table_store(pos),
+            "repeat_near" => self.attempt_repeat_near(pos),
+            "word_self_arith" => self.attempt_word_self_arith(pos),
+            "word_zero_local" => self.attempt_word_zero_local(pos),
+            "byte_table_if" => self.attempt_byte_table_if(pos),
+            "open" => self.attempt_open(pos),
+            "ifield_word_read" => self.attempt_ifield_word_read(pos),
+            "ptr_empty" => self.attempt_ptr_empty(pos),
+            "repeat_arith" => self.attempt_repeat_arith(pos),
+            "byte_const" => self.attempt_byte_const(pos),
+            "local_repeat_or" => self.attempt_local_repeat_or(pos),
+            "bool_call_if" => self.attempt_bool_call_if(pos),
+            "if_delete" => self.attempt_if_delete(pos),
+            "arith_far" => self.attempt_arith_far(pos),
+            "word_table_if" => self.attempt_word_table_if(pos),
+            "call_result" => self.attempt_call_result(pos),
+            "random_pushed_trunc" => self.attempt_random_pushed_trunc(pos),
+            "word_table_read" => self.attempt_word_table_read(pos),
+            "str_repeat_or" => self.attempt_str_repeat_or(pos),
+            "bare_goto" => self.attempt_bare_goto(pos),
+            "indexed_ptr_store" => self.attempt_indexed_ptr_store(pos),
+            "blockrw" => self.attempt_blockrw(pos),
+            "real_trunc" => self.attempt_real_trunc(pos),
+            "indexed_assign" => self.attempt_indexed_assign(pos),
+            "ioresult_check" => self.attempt_ioresult_check(pos),
+            "str_pair_repeat" => self.attempt_str_pair_repeat(pos),
+            "word_table_store" => self.attempt_word_table_store(pos),
+            "byte_table_goto" => self.attempt_byte_table_goto(pos),
+            "far_call_result" => self.attempt_far_call_result(pos),
+            "str_empty_or" => self.attempt_str_empty_or(pos),
+            "bool_call_or" => self.attempt_bool_call_or(pos),
+            "real_trunc_store" => self.attempt_real_trunc_store(pos),
+            "if_else_near" => self.attempt_if_else_near(pos),
+            "random_frame" => self.attempt_random_frame(pos),
+            "random_index" => self.attempt_random_index(pos),
+            "real_trunc_selfop" => self.attempt_real_trunc_selfop(pos),
+            "trivial" => self.attempt_trivial(pos),
+            "val" => self.attempt_val(pos),
+            "str_idx_cmp" => self.attempt_str_idx_cmp(pos),
+            "str_pair_repeat_or" => self.attempt_str_pair_repeat_or(pos),
+            "ioresult_near" => self.attempt_ioresult_near(pos),
+            "random_call_arg" => self.attempt_random_call_arg(pos),
+            "str_callres" => self.attempt_str_callres(pos),
+            "word_table_sub" => self.attempt_word_table_sub(pos),
+            "far_and" => self.attempt_far_and(pos),
+            "real_trunc_pushleaf" => self.attempt_real_trunc_pushleaf(pos),
+            "str_pair" => self.attempt_str_pair(pos),
+            "str_eq" => self.attempt_str_eq(pos),
+            "for_global" => self.attempt_for_global(pos),
+            "lea_assign" => self.attempt_lea_assign(pos),
+            "param_call" => self.attempt_param_call(pos),
+            "real_trunc_arith" => self.attempt_real_trunc_arith(pos),
+            "random_arith" => self.attempt_random_arith(pos),
+            "readln" => self.attempt_readln(pos),
+            "param_copy" => self.attempt_param_copy(pos),
+            "chain_arg_call" => self.attempt_chain_arg_call(pos),
+            "real_trunc_pushop" => self.attempt_real_trunc_pushop(pos),
+            "goto" => self.attempt_goto(pos),
+            "case" => self.attempt_case(pos),
+            "char_arg_call" => self.attempt_char_arg_call(pos),
+            "str_num" => self.attempt_str_num(pos),
+            "word_const" => self.attempt_word_const(pos),
+            "for_local" => self.attempt_for_local(pos),
+            "expr_call" => self.attempt_expr_call(pos),
+            "incdec" => self.attempt_incdec(pos),
+            "expr_chain" => self.attempt_expr_chain(pos),
+            "for_byte" => self.attempt_for_byte(pos),
+            _ => panic!("s1b covers only landed rows: {name}"),
+        };
+        if self.soft && verdict == RowVerdict::Abort {
+            verdict = RowVerdict::Next;
+        }
+        if !matches!(verdict, RowVerdict::Commit(_)) {
+            self.found.order.truncate(mark);
+        }
+        verdict
+    }
+}
+
+/// Convert instruction rows from the 7-tuple layout the tests
+/// assemble (`addr, raw, mnemonic, op_str, reloc,
+/// branch_target, far_call`), the same layout `SpanView` takes.
+pub fn insns_from_rows(rows: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
+    let mut insns = Vec::new();
+    for row in rows.try_iter()? {
+        let row = row?;
+        let far: Option<(i64, i64)> = row.get_item(6)?.extract()?;
+        insns.push(MInsn {
+            addr: row.get_item(0)?.extract()?,
+            raw: row.get_item(1)?.extract::<Vec<u8>>()?,
+            mnemonic: row.get_item(2)?.extract()?,
+            op_str: row.get_item(3)?.extract()?,
+            reloc: row.get_item(4)?.extract()?,
+            branch_target: row.get_item(5)?.extract()?,
+            far_call: far,
+        });
+    }
+    Ok(insns)
+}
+
+/// Parse a longexpr node tuple (unknown tags decline,
+/// exactly like the original's final None).
+fn long_node_from_py(
+    obj: &Bound<PyAny>,
+) -> PyResult<Option<crate::s1a::LongNode>> {
+    use crate::s1a::LongNode;
+    let items: Vec<Bound<PyAny>> = obj.extract()?;
+    if items.is_empty() {
+        return Err(pyo3::exceptions::PyIndexError::new_err(
+            "empty node",
+        ));
+    }
+    let tag: String = items[0].extract()?;
+    let arity = |n: usize| {
+        if items.len() != n {
+            Err(pyo3::exceptions::PyValueError::new_err(
+                "bad longexpr node",
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match tag.as_str() {
+        "mem" => {
+            arity(5)?;
+            Ok(Some(LongNode::Mem(
+                items[1].extract()?,
+                items[2].extract()?,
+                items[3].extract()?,
+                items[4].extract()?,
+            )))
+        }
+        "param" => {
+            arity(4)?;
+            Ok(Some(LongNode::Param(
+                items[1].extract()?,
+                items[2].extract()?,
+                items[3].extract()?,
+            )))
+        }
+        "const" => {
+            arity(2)?;
+            Ok(Some(LongNode::Const(items[1].extract()?)))
+        }
+        "byteprod" => {
+            arity(4)?;
+            Ok(Some(LongNode::ByteProd(
+                items[1].extract()?,
+                items[2].extract()?,
+                items[3].is_truthy()?,
+            )))
+        }
+        "random" => {
+            arity(6)?;
+            Ok(Some(LongNode::Random(
+                items[1].extract()?,
+                items[2].extract()?,
+                items[3].extract()?,
+                items[4].extract()?,
+                items[5].extract()?,
+            )))
+        }
+        "bin" => {
+            arity(4)?;
+            let Some(left) = long_node_from_py(&items[2])? else {
+                return Ok(None);
+            };
+            let Some(right) = long_node_from_py(&items[3])? else {
+                return Ok(None);
+            };
+            Ok(Some(LongNode::Bin(
+                items[1].extract()?,
+                Box::new(left),
+                Box::new(right),
+            )))
+        }
+        "helpercall" => {
+            arity(2)?;
+            Ok(Some(LongNode::HelperCall(items[1].extract()?)))
+        }
+        "fmem" => {
+            arity(2)?;
+            Ok(Some(LongNode::FMem(items[1].extract()?)))
+        }
+        "adj" => {
+            arity(4)?;
+            let Some(sub) = long_node_from_py(&items[3])? else {
+                return Ok(None);
+            };
+            Ok(Some(LongNode::Adj(
+                items[1].extract()?,
+                items[2].extract()?,
+                Box::new(sub),
+            )))
+        }
+        "funccall" => {
+            arity(3)?;
+            let args: Vec<(String, i64, i64)> = items[2].extract()?;
+            Ok(Some(LongNode::FuncCall(items[1].extract()?, args)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Render a longexpr node as tag-headed tuples.
+fn long_node_to_val(node: &crate::s1a::LongNode) -> crate::span::Val {
+    use crate::s1a::LongNode;
+    use crate::span::Val;
+    match node {
+        LongNode::Mem(off, op, konst, widen) => Val::Tuple(vec![
+            Val::Str("mem".to_string()),
+            Val::Int(*off),
+            Val::Str(op.clone()),
+            Val::Int(*konst),
+            Val::Str(widen.clone()),
+        ]),
+        LongNode::Param(disp, op, konst) => Val::Tuple(vec![
+            Val::Str("param".to_string()),
+            Val::Int(*disp),
+            Val::Str(op.clone()),
+            Val::Int(*konst),
+        ]),
+        LongNode::Const(value) => Val::Tuple(vec![
+            Val::Str("const".to_string()),
+            Val::Int(*value),
+        ]),
+        LongNode::ByteProd(off, factor, signed) => Val::Tuple(vec![
+            Val::Str("byteprod".to_string()),
+            Val::Int(*off),
+            Val::Int(*factor),
+            Val::Bool(*signed),
+        ]),
+        LongNode::Random(kind, value, shl, computed, addend) => {
+            Val::Tuple(vec![
+                Val::Str("random".to_string()),
+                Val::Str(kind.clone()),
+                Val::Int(*value),
+                Val::Int(*shl),
+                Val::Int(*computed),
+                Val::Int(*addend),
+            ])
+        }
+        LongNode::Bin(op, left, right) => Val::Tuple(vec![
+            Val::Str("bin".to_string()),
+            Val::Str(op.clone()),
+            long_node_to_val(left),
+            long_node_to_val(right),
+        ]),
+        LongNode::HelperCall(name) => Val::Tuple(vec![
+            Val::Str("helpercall".to_string()),
+            Val::Str(name.clone()),
+        ]),
+        LongNode::FMem(off) => Val::Tuple(vec![
+            Val::Str("fmem".to_string()),
+            Val::Int(*off),
+        ]),
+        LongNode::Adj(op, konst, sub) => Val::Tuple(vec![
+            Val::Str("adj".to_string()),
+            Val::Str(op.clone()),
+            Val::Int(*konst),
+            long_node_to_val(sub),
+        ]),
+        LongNode::FuncCall(target, args) => Val::Tuple(vec![
+            Val::Str("funccall".to_string()),
+            Val::Int(*target),
+            Val::List(
+                args.iter()
+                    .map(|(kind, pushes, start)| {
+                        Val::Tuple(vec![
+                            Val::Str(kind.clone()),
+                            Val::Int(*pushes),
+                            Val::Int(*start),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ]),
+    }
+}
+
+/// A replicated Python NameError: latent upstream name bugs
+/// the port preserves bit-exact (see `frame_upcase_text`).
+/// Twins panic with this marker; the probe and the bridge map
+/// it back to a NameError with CPython's message.
+#[derive(Debug)]
+pub struct SpanNameError(pub &'static str);
+
+/// Guard a probe position the way direct indexing does
+/// (negatives wrap, anything else out of range fails).
+pub(crate) fn check_pos(total: i64, pos: i64) -> PyResult<()> {
+    if pos < -total || pos >= total {
+        return Err(pyo3::exceptions::PyIndexError::new_err(
+            "position out of range",
+        ));
+    }
+    Ok(())
+}
+
+/// Guard a probe position for twins that decline (rather
+/// than index) past the end: only deep negatives fail.
+pub(crate) fn check_pos_lo(total: i64, pos: i64) -> PyResult<()> {
+    if pos < -total {
+        return Err(pyo3::exceptions::PyIndexError::new_err(
+            "position out of range",
+        ));
+    }
+    Ok(())
+}
+
+/// Render a row verdict in Python shape.
+fn verdict_to_py(py: Python<'_>, verdict: &RowVerdict) -> Py<PyAny> {
+    match verdict {
+        RowVerdict::Next => "next".into_pyobject(py).unwrap().into_any().unbind(),
+        RowVerdict::Skip => "skip".into_pyobject(py).unwrap().into_any().unbind(),
+        RowVerdict::Abort => {
+            "abort".into_pyobject(py).unwrap().into_any().unbind()
+        }
+        RowVerdict::Commit(stop) => ("commit", stop)
+            .into_pyobject(py)
+            .unwrap()
+            .into_any()
+            .unbind(),
+    }
+}
+
+/// Map a span NameError marker back to the Python exception.
+pub fn map_name_error(payload: Box<dyn std::any::Any + Send>) -> PyErr {
+    if let Some(marker) = payload.downcast_ref::<SpanNameError>() {
+        return pyo3::exceptions::PyNameError::new_err(format!(
+            "name '{}' is not defined",
+            marker.0
+        ));
+    }
+    std::panic::resume_unwind(payload)
+}
+
+/// Convert a string-operand probe value: ints pass through,
+/// table/ptable arms take 6/7-tuples (tag plus fields).
+fn str_operand_of(
+    kind: &str,
+    val: &Bound<PyAny>,
+) -> PyResult<Option<StrOperand>> {
+    if kind == "table" || kind == "ptable" {
+        let items: Vec<Bound<PyAny>> = val.extract()?;
+        if kind == "table" && items.len() != 6 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "bad table part",
+            ));
+        }
+        if kind == "ptable" && items.len() < 7 {
+            // Short ptable parts decline (the twin's own
+            // length gate), exactly like the original.
+            return Ok(None);
+        }
+        let field = if kind == "ptable" {
+            Some(items[6].extract()?)
+        } else {
+            None
+        };
+        return Ok(Some(StrOperand::Part(TablePart {
+            space: items[1].extract()?,
+            ident: items[2].extract()?,
+            adjust: items[3].extract()?,
+            factor: items[4].extract()?,
+            base: items[5].extract()?,
+            field,
+        })));
+    }
+    Ok(Some(StrOperand::Int(val.extract()?)))
+}
+
+/// Test-only lockstep engine: the harness injects the Python
+/// scan state before each ported row and compares the verdict
+/// plus the resulting state after.
+#[pyclass]
+pub struct LockstepEngine {
+    engine: Engine,
+}
+
+#[pymethods]
+impl LockstepEngine {
+    /// Build over instruction rows plus a live `_SpanCtx`.
+    #[new]
+    fn new(
+        rows: &Bound<PyAny>,
+        ctx: &Bound<PyAny>,
+        soft: bool,
+    ) -> PyResult<Self> {
+        let insns = insns_from_rows(rows)?;
+        let ctx = span_ctx_from_py(ctx)?;
+        let mut engine = Engine::new(insns, ctx, soft);
+        // The standard-file set is bundle-global mutable;
+        // snapshot it per engine like the bridge will.
+        let py = rows.py();
+        let standard = py
+            .import("tpdecomp.reconstruct")?
+            .getattr("STANDARD_FILES")?;
+        engine.standard_files = standard
+            .try_iter()?
+            .map(|v| v?.extract::<i64>())
+            .collect::<PyResult<HashSet<i64>>>()?;
+        Ok(LockstepEngine { engine })
+    }
+
+    /// Replace found/consumed/ctx sinks with the live Python
+    /// scan state (injection before a ported row).
+    fn sync(
+        &mut self,
+        found: &Bound<PyAny>,
+        consumed: Vec<i64>,
+        ctx: &Bound<PyAny>,
+    ) -> PyResult<()> {
+        self.engine.found = found_from_py(found)?;
+        self.engine.consumed = consumed.into_iter().collect();
+        // Only the write-back sinks can differ mid-span; the
+        // rest of ctx is span-fixed (converted at build).
+        self.engine.ctx.frame_ws = ctx.getattr("frame_ws")?.extract()?;
+        let param_temps = ctx.getattr("param_temps")?;
+        let param_temps = param_temps.cast::<PyDict>()?;
+        self.engine.ctx.param_temps = str_map(&param_temps)?;
+        self.engine.ctx.chain_temps =
+            ctx.getattr("chain_temps")?.extract()?;
+        self.engine.ctx.vrelax = ctx.getattr("vrelax")?.extract()?;
+        let vsink: Vec<Bound<PyAny>> = ctx.getattr("vsink")?.extract()?;
+        self.engine.ctx.vsink.clear();
+        for vote in vsink.iter() {
+            self.engine.ctx.vsink.push(VsinkVote::from_py(vote)?);
+        }
+        self.engine.ctx.i_minus = ctx.getattr("i_minus")?.extract()?;
+        self.engine.ctx.allow_for = ctx.getattr("allow_for")?.extract()?;
+        Ok(())
+    }
+
+    /// Step one row, returning its verdict in Python shape.
+    /// Span NameError markers (latent upstream bugs like the
+    /// `mark` quirk) map back to NameError; other panics
+    /// propagate like the original's exceptions.
+    fn step(&mut self, name: &str, pos: i64) -> PyResult<Py<PyAny>> {
+        let verdict = match std::panic::catch_unwind(
+            std::panic::AssertUnwindSafe(|| self.engine.step(name, pos)),
+        ) {
+            Ok(verdict) => verdict,
+            Err(payload) => return Err(map_name_error(payload)),
+        };
+        Ok(Python::attach(|py| verdict_to_py(py, &verdict)))
+    }
+
+    /// The current found as a live `_SpanShapes`.
+    fn found(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        found_to_py(py, &self.engine.found)
+    }
+
+    /// The current consumed positions, sorted.
+    fn consumed(&self) -> Vec<i64> {
+        let mut out: Vec<i64> =
+            self.engine.consumed.iter().copied().collect();
+        out.sort();
+        out
+    }
+
+    /// Twin of the nested `_helper_named`.
+    fn nest_helper_named(
+        &self,
+        pos: i64,
+        name: &str,
+    ) -> PyResult<bool> {
+        check_pos(self.engine.insns.len() as i64, pos)?;
+        Ok(self.engine.helper_named(pos, name))
+    }
+
+    /// Twin of the nested `note_literal`.
+    fn nest_note_literal(&mut self, offset: i64) -> bool {
+        self.engine.note_literal(offset)
+    }
+
+    /// Twin of the nested `slot_of`.
+    fn nest_slot_of(&self, param: i64) -> Option<(String, Option<i64>)> {
+        self.engine.slot_of(param)
+    }
+
+    /// Twin of the nested `want_depth`.
+    fn nest_want_depth(&self, capacity: i64) -> i64 {
+        self.engine.want_depth(capacity)
+    }
+
+    /// Twin of the nested `_frame_string`.
+    fn nest_frame_string(&self, depth: i64) -> Option<(String, String)> {
+        self.engine.frame_string(depth)
+    }
+
+    /// Twin of the nested `_counter_text`.
+    fn nest_counter_text(
+        &self,
+        space: &str,
+        ident: i64,
+    ) -> Option<String> {
+        self.engine.counter_text(space, ident)
+    }
+
+    /// Twin of the nested `_pointer_dest`.
+    fn nest_pointer_dest(
+        &self,
+        pointer: &str,
+        layout: &Bound<PyDict>,
+        field: i64,
+    ) -> PyResult<Option<String>> {
+        let mut map = IndexMap::with_capacity(layout.len());
+        for (key, value) in layout.iter() {
+            let pair: (String, Option<i64>) = value.extract()?;
+            map.insert(key.extract()?, pair);
+        }
+        Ok(self.engine.pointer_dest(pointer, &map, field))
+    }
+
+    /// Twin of the nested `frame_disp`.
+    fn nest_frame_disp(
+        &self,
+        pos: i64,
+        opcode: i64,
+        reg: i64,
+    ) -> PyResult<Option<i64>> {
+        check_pos(self.engine.insns.len() as i64, pos)?;
+        Ok(self.engine.frame_disp(pos, opcode, reg))
+    }
+
+    /// Twin of the nested `real_parses` (cached).
+    fn nest_real_parses(
+        &mut self,
+        pos: i64,
+    ) -> PyResult<Vec<(String, i64, i64)>> {
+        check_pos_lo(self.engine.insns.len() as i64, pos)?;
+        Ok(self.engine.real_parses_cached(pos))
+    }
+
+    /// Twin of the nested `_random_self_acc`.
+    fn nest_random_self_acc(
+        &self,
+        space: &str,
+        ident: i64,
+        kind: &str,
+    ) -> Option<String> {
+        self.engine.random_self_acc(space, ident, kind)
+    }
+
+    /// Twin of the nested `_str_dst_text`.
+    fn nest_str_dst_text(
+        &self,
+        kind: &str,
+        val: i64,
+        maxlen: i64,
+    ) -> Option<String> {
+        self.engine.str_dst_text(kind, val, maxlen)
+    }
+
+    /// Twin of the nested `_frame_file_arm`.
+    fn nest_frame_file_arm(
+        &self,
+        pos: i64,
+    ) -> PyResult<Option<(i64, i64)>> {
+        check_pos(self.engine.insns.len() as i64, pos)?;
+        Ok(self.engine.frame_file_arm(pos))
+    }
+
+    /// Twin of the nested `_temp_scratch_free`.
+    fn nest_temp_scratch_free(
+        &self,
+        depth: i64,
+        stop: Option<i64>,
+    ) -> bool {
+        self.engine.temp_scratch_free(depth, stop)
+    }
+
+    /// Twin of the nested `_str_src_text`.
+    fn nest_str_src_text(
+        &mut self,
+        kind: &str,
+        val: &Bound<PyAny>,
+    ) -> PyResult<Option<String>> {
+        let operand = str_operand_of(kind, val)?;
+        let Some(operand) = operand else {
+            return Ok(None);
+        };
+        Ok(self.engine.str_src_text(kind, &operand))
+    }
+
+    /// Twin of the nested `_str_side_text`.
+    fn nest_str_side_text(
+        &self,
+        kind: &str,
+        val: &Bound<PyAny>,
+    ) -> PyResult<Option<String>> {
+        let operand = str_operand_of(kind, val)?;
+        let Some(operand) = operand else {
+            return Ok(None);
+        };
+        Ok(self.engine.str_side_text(kind, &operand))
+    }
+
+    /// Twin of the nested `render_bool_call`.
+    fn nest_render_bool_call(
+        &mut self,
+        callee: &str,
+        args: Vec<(String, i64, i64)>,
+        declarable: Vec<(i64, i64, bool, String, Option<i64>, bool, bool)>,
+    ) -> Option<String> {
+        let declarable: Vec<ParamSlotMirror> = declarable
+            .iter()
+            .map(|s| ParamSlotMirror {
+                offset: s.0,
+                size: s.1,
+                is_var: s.2,
+                typename: s.3.clone(),
+                capacity: s.4,
+                is_link: s.5,
+                is_result: s.6,
+            })
+            .collect();
+        let refs: Vec<(&str, i64, i64)> = args
+            .iter()
+            .map(|(k, p, s)| (k.as_str(), *p, *s))
+            .collect();
+        self.engine.render_bool_call(callee, &refs, &declarable)
+    }
+
+    /// Twin of the nested `_frame_upcase_text`.
+    fn nest_frame_upcase_text(
+        &self,
+        depth: i64,
+    ) -> PyResult<Option<String>> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || self.engine.frame_upcase_text(depth),
+        )) {
+            Ok(got) => Ok(got),
+            Err(payload) => Err(map_name_error(payload)),
+        }
+    }
+
+    /// Twin of the nested `_temp_slot_write`.
+    fn nest_temp_slot_write(
+        &self,
+        n: i64,
+        depth: i64,
+    ) -> PyResult<bool> {
+        check_pos(self.engine.insns.len() as i64, n)?;
+        Ok(self.engine.temp_slot_write(n, depth))
+    }
+
+    /// Twin of the nested `_temp_dead_slot`.
+    fn nest_temp_dead_slot(
+        &self,
+        depth: i64,
+        pos: i64,
+        stop: i64,
+    ) -> bool {
+        self.engine.temp_dead_slot(depth, pos, stop)
+    }
+
+    /// Twin of the nested `_pointer_cell` (layout in map
+    /// order for compare).
+    fn nest_pointer_cell(
+        &self,
+        addr: i64,
+    ) -> Option<(String, Vec<(i64, String, Option<i64>)>)> {
+        self.engine.pointer_cell(addr).map(|(text, layout)| {
+            (
+                text,
+                layout
+                    .iter()
+                    .map(|(off, (kind, cap))| {
+                        (*off, kind.clone(), *cap)
+                    })
+                    .collect(),
+            )
+        })
+    }
+
+    /// Twin of the nested `_commit_upcase_indexed`.
+    fn nest_commit_upcase_indexed(
+        &mut self,
+        pos: i64,
+        got: (String, i64, i64, i64),
+        py: Python<'_>,
+    ) -> PyResult<Py<PyAny>> {
+        check_pos(self.engine.insns.len() as i64, pos)?;
+        let verdict = self.engine.commit_upcase_indexed(pos, got);
+        Ok(verdict_to_py(py, &verdict))
+    }
+
+    /// Twin of the nested `_ifield_cmp_head`.
+    fn nest_ifield_cmp_head(
+        &self,
+        pos: i64,
+        width: i64,
+    ) -> PyResult<Option<(String, String, i64, i64)>> {
+        check_pos(self.engine.insns.len() as i64, pos)?;
+        Ok(self.engine.ifield_cmp_head(pos, width))
+    }
+
+    /// Twin of the nested `_random_limit_text`.
+    fn nest_random_limit_text(
+        &self,
+        kind: &str,
+        value: i64,
+        addend: i64,
+        computed: i64,
+    ) -> Option<String> {
+        self.engine.random_limit_text(kind, value, addend, computed)
+    }
+
+    /// Twin of the nested `_random_tail_text`.
+    fn nest_random_tail_text(
+        &self,
+        ops: Vec<Bound<PyAny>>,
+        dest_kind: Option<String>,
+    ) -> PyResult<Option<String>> {
+        let mut parsed = Vec::with_capacity(ops.len());
+        for op in ops.iter() {
+            let items: Vec<Bound<PyAny>> = op.extract()?;
+            if items.is_empty() {
+                return Err(pyo3::exceptions::PyIndexError::new_err(
+                    "empty op",
+                ));
+            }
+            let tag: String = items[0].extract()?;
+            let need = |i: usize| {
+                items.get(i).ok_or_else(|| {
+                    pyo3::exceptions::PyIndexError::new_err("short op")
+                })
+            };
+            let parsed_op = match tag.as_str() {
+                "inc" => crate::s1a::ArithOp::Inc,
+                "dec" => crate::s1a::ArithOp::Dec,
+                "shl" => crate::s1a::ArithOp::Shl,
+                "shr" => crate::s1a::ArithOp::Shr,
+                "add" | "sub" => {
+                    let mid: Option<i64> = need(1)?.extract()?;
+                    if let Some(val) = mid {
+                        if tag == "add" {
+                            crate::s1a::ArithOp::AddImm(val)
+                        } else {
+                            crate::s1a::ArithOp::SubImm(val)
+                        }
+                    } else {
+                        let off: i64 = need(2)?.extract()?;
+                        if tag == "add" {
+                            crate::s1a::ArithOp::AddMem(off)
+                        } else {
+                            crate::s1a::ArithOp::SubMem(off)
+                        }
+                    }
+                }
+                "mul" => {
+                    let off: i64 = need(1)?.extract()?;
+                    crate::s1a::ArithOp::Mul(off)
+                }
+                // Unknown tags decline without further reads,
+                // exactly like the original's else.
+                _ => return Ok(None),
+            };
+            parsed.push(parsed_op);
+        }
+        Ok(self
+            .engine
+            .random_tail_text(&parsed, dest_kind.as_deref()))
+    }
+
+    /// Twin of the nested `_random_sink_text`.
+    fn nest_random_sink_text(
+        &self,
+        sink: &Bound<PyAny>,
+    ) -> PyResult<Option<(String, String)>> {
+        let items: Vec<Bound<PyAny>> = sink.extract()?;
+        if items.len() < 3 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "short sink",
+            ));
+        }
+        Ok(self.engine.random_sink_text(
+            items[0].extract()?,
+            items[1].extract()?,
+            items[2].extract()?,
+        ))
+    }
+
+    /// Twin of the nested `_alloc_element` (counter as a
+    /// 3-tuple, tag ignored like the unpack).
+    fn nest_alloc_element(
+        &self,
+        counter: &Bound<PyAny>,
+        factor: i64,
+        base: i64,
+        size: i64,
+    ) -> PyResult<Option<String>> {
+        let items: Vec<Bound<PyAny>> = counter.extract()?;
+        if items.len() != 3 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "bad alloc counter",
+            ));
+        }
+        Ok(self.engine.alloc_element(
+            items[1].extract()?,
+            items[2].extract()?,
+            factor,
+            base,
+            size,
+        ))
+    }
+
+    /// Twin of the nested `_alloc_shape`.
+    fn nest_alloc_shape(
+        &self,
+        pos: i64,
+        dispose: bool,
+    ) -> PyResult<Option<(String, i64)>> {
+        check_pos_lo(self.engine.insns.len() as i64, pos)?;
+        Ok(self.engine.alloc_shape(pos, dispose))
+    }
+
+    /// Twin of the nested `loop_ok`.
+    fn nest_loop_ok(
+        &self,
+        top: i64,
+        test_pos: i64,
+        stop_addr: i64,
+    ) -> PyResult<bool> {
+        if test_pos > self.engine.insns.len() as i64 {
+            return Err(pyo3::exceptions::PyIndexError::new_err(
+                "position out of range",
+            ));
+        }
+        Ok(self.engine.loop_ok(top, test_pos, stop_addr))
+    }
+
+    /// Twin of the nested `_param_cond_text`.
+    fn nest_param_cond_text(
+        &self,
+        first_pos: i64,
+        jump_pos: i64,
+    ) -> PyResult<Option<String>> {
+        let total = self.engine.insns.len() as i64;
+        check_pos(total, first_pos)?;
+        check_pos(total, jump_pos)?;
+        Ok(self.engine.param_cond_text(first_pos, jump_pos))
+    }
+
+    /// Twin of the nested `_real_store_at`.
+    fn nest_real_store_at(
+        &self,
+        pos: i64,
+    ) -> PyResult<Option<((String, i64), String, i64)>> {
+        check_pos_lo(self.engine.insns.len() as i64, pos)?;
+        Ok(self.engine.real_store_at(pos))
+    }
+
+    /// Twin of the nested `else_tail_ok`.
+    fn nest_else_tail_ok(
+        &self,
+        first_addr: i64,
+        body_start: i64,
+        else_start: i64,
+    ) -> Option<(i64, i64, i64)> {
+        self.engine.else_tail_ok(first_addr, body_start, else_start)
+    }
+
+    /// Twin of the nested `or_chain_ok`.
+    fn nest_or_chain_ok(
+        &self,
+        pos: i64,
+        stop: i64,
+        body: i64,
+        join: i64,
+        header_stop: i64,
+    ) -> PyResult<bool> {
+        check_pos(self.engine.insns.len() as i64, pos)?;
+        if stop > self.engine.insns.len() as i64 {
+            return Err(pyo3::exceptions::PyIndexError::new_err(
+                "position out of range",
+            ));
+        }
+        Ok(self.engine.or_chain_ok(pos, stop, body, join, header_stop))
+    }
+
+    /// Twin of the nested `_calldef_chain` (parts as
+    /// tag-headed tuples, exactly like the original).
+    fn nest_calldef_chain(
+        &mut self,
+        pos: i64,
+        py: Python<'_>,
+    ) -> PyResult<Py<PyAny>> {
+        use crate::span::Val;
+        let got = self.engine.calldef_chain(pos);
+        let none = py.None();
+        match got {
+            None => Ok(none),
+            Some((temp, parts, dst_kind, dst, maxlen, length)) => {
+                let out = Val::Tuple(vec![
+                    Val::Int(temp),
+                    parts,
+                    Val::Str(dst_kind),
+                    dst,
+                    Val::Int(maxlen),
+                    Val::Int(length),
+                ]);
+                Ok(out
+                    .into_pyobject(py)
+                    .unwrap()
+                    .into_any()
+                    .unbind())
+            }
+        }
+    }
+
+    /// Twin of the nested `_index_text` (values as Val
+    /// trees; malformed shapes decline).
+    fn nest_index_text(
+        &self,
+        kind: &str,
+        val: &Bound<PyAny>,
+        length_ok: bool,
+    ) -> PyResult<Option<String>> {
+        let val = crate::span::val_from_py(val)?;
+        Ok(self.engine.index_text(kind, &val, length_ok))
+    }
+
+    /// Twin of the nested `far_then_body_ok`.
+    fn nest_far_then_body_ok(
+        &self,
+        first_addr: i64,
+        body_start: i64,
+        join: i64,
+    ) -> bool {
+        self.engine.far_then_body_ok(first_addr, body_start, join)
+    }
+
+    /// Twin of the nested `_longexpr_text`.
+    fn nest_longexpr_text(
+        &mut self,
+        node: &Bound<PyAny>,
+    ) -> PyResult<Option<String>> {
+        let node = long_node_from_py(node)?;
+        let Some(node) = node else {
+            return Ok(None);
+        };
+        Ok(self.engine.longexpr_text(&node))
+    }
+
+    /// Twin of the nested `_longexpr_funccall`, via the S1a
+    /// twin over the engine's cached context.
+    fn nest_longexpr_funccall(
+        &self,
+        pos: i64,
+        py: Python<'_>,
+    ) -> PyResult<Py<PyAny>> {
+        check_pos(self.engine.insns.len() as i64, pos)?;
+        let got = crate::s1a::longexpr_funccall(
+            &self.engine.insns,
+            pos,
+            &self.engine.helper_names,
+            &self.engine.fctx,
+        );
+        let none = py.None();
+        match got {
+            None => Ok(none),
+            Some((node, length)) => {
+                use crate::span::Val;
+                let out = Val::Tuple(vec![
+                    long_node_to_val(&node),
+                    Val::Int(length),
+                ]);
+                Ok(out
+                    .into_pyobject(py)
+                    .unwrap()
+                    .into_any()
+                    .unbind())
+            }
+        }
+    }
+
+    /// Twin of the nested `resolve_bool_call`.
+    fn nest_resolve_bool_call(
+        &self,
+        pos: i64,
+    ) -> Option<(
+        i64,
+        Vec<(String, i64, i64)>,
+        i64,
+        Vec<(i64, i64, bool, String, Option<i64>, bool, bool)>,
+        String,
+        Option<(i64, i64)>,
+    )> {
+        self.engine.resolve_bool_call(pos).map(
+            |(target, args, byte_length, declarable, callee, crossed)| {
+                (
+                    target,
+                    args,
+                    byte_length,
+                    declarable
+                        .iter()
+                        .map(|s| {
+                            (
+                                s.offset,
+                                s.size,
+                                s.is_var,
+                                s.typename.clone(),
+                                s.capacity,
+                                s.is_link,
+                                s.is_result,
+                            )
+                        })
+                        .collect(),
+                    callee,
+                    crossed,
+                )
+            },
+        )
+    }
+
+    /// The write-back sinks for compare (frame_ws, param_temps
+    /// items, chain_temps, vrelax, vsink votes, i_minus).
+    fn sinks(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let ctx = &self.engine.ctx;
+        let param_temps = PyDict::new(py);
+        for (depth, name) in ctx.param_temps.iter() {
+            param_temps.set_item(depth, name)?;
+        }
+        let vsink = PyList::empty(py);
+        for vote in ctx.vsink.iter() {
+            vsink.append(vote.to_py(py))?;
+        }
+        let out = (
+            ctx.frame_ws.clone(),
+            param_temps,
+            ctx.chain_temps.clone(),
+            ctx.vrelax.clone(),
+            vsink,
+            ctx.i_minus.clone(),
+        );
+        Ok(out.into_pyobject(py).unwrap().into_any().unbind())
+    }
+}
+
+/// Test-only probes: converters plus the lockstep engine.
+pub mod probe {
+    use super::*;
+
+    /// Round-trip one `_SpanCtx` through the mirror (field
+    /// counts plus a canonical re-render for compare).
+    #[pyfunction]
+    fn ctx_shape(ctx: &Bound<PyAny>) -> PyResult<(usize, usize, usize)> {
+        let ctx = span_ctx_from_py(ctx)?;
+        Ok((ctx.variables.len(), ctx.helpers.len(), ctx.slots.len()))
+    }
+
+    /// Round-trip one `_SpanShapes` through the mirror.
+    #[pyfunction]
+    fn found_roundtrip(found: &Bound<PyAny>) -> PyResult<Py<PyAny>> {
+        let found = found_from_py(found)?;
+        Python::attach(|py| found_to_py(py, &found))
+    }
+
+    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(ctx_shape, m)?)?;
+        m.add_function(wrap_pyfunction!(found_roundtrip, m)?)?;
+        m.add_class::<LockstepEngine>()?;
+        Ok(())
+    }
+}

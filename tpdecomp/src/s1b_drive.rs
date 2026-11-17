@@ -1,0 +1,651 @@
+//! Twin of the `_span_shapes` scan driver: the row table in
+//! scan order, the `_drive_scan` loop with the soft-abort and
+//! literal-rollback wrappers, and the post-scan tail (goto-loop
+//! rewrite, forward-goto fixup, pool gate, for-closure retry,
+//! landing gate).
+
+use crate::s1a;
+use crate::s1b::{Engine, RowVerdict};
+use crate::s1b_help;
+
+/// The row table in scan order (`unit_reconstruct._span_shapes`).
+pub const TABLE: [&str; 156] = [
+    "for_local",
+    "for_byte",
+    "for_global",
+    "case",
+    "write",
+    "write_int_plaintable",
+    "new",
+    "dispose",
+    "eof_goto",
+    "real_if",
+    "real_trunc_store",
+    "real_trunc_arith",
+    "real_trunc",
+    "real_trunc_pushleaf",
+    "real_trunc_callarg",
+    "real_trunc_pushop",
+    "real_trunc_selfop",
+    "str_repeat_or",
+    "or",
+    "str_empty_or",
+    "or_ands",
+    "num_or",
+    "far_and",
+    "str_eq",
+    "str_eq_local_far",
+    "str_eq_local",
+    "str_eq_table",
+    "str_pair",
+    "str_callres",
+    "str_charelem",
+    "str_idx_cmp",
+    "word_table_goto",
+    "word_table_if",
+    "ifield_zero_store",
+    "ifield_word_goto",
+    "ifield_word_if",
+    "ifield_word_read",
+    "ifield_byte_goto",
+    "ifield_byte_if",
+    "ifield_byte_const",
+    "ptr_empty",
+    "bool_call_if",
+    "bool_call_or",
+    "param_goto",
+    "param_cond",
+    "num_if",
+    "local_if",
+    "local_repeat",
+    "local_repeat_or",
+    "str_repeat",
+    "str_eq_repeat",
+    "str_pair_repeat",
+    "str_pair_repeat_or",
+    "param_copy",
+    "bytefed_if",
+    "len_if",
+    "arith_if",
+    "long_if",
+    "long_far",
+    "str_assign",
+    "if_delete",
+    "delete",
+    "str_far_assign",
+    "lea_assign",
+    "indexed_assign",
+    "word_table_store",
+    "word_table_read",
+    "word_table_sub",
+    "byte_table_store",
+    "byte_table_goto",
+    "byte_table_if",
+    "record_str_assign",
+    "str_num",
+    "expr_call",
+    "expr_chain",
+    "chain_arg_call",
+    "ptr_assign",
+    "ptr_source",
+    "indexed_ptr_store",
+    "ptr_store",
+    "far_store",
+    "far_call_result",
+    "call_result",
+    "halt",
+    "randomize",
+    "ioresult_check",
+    "ioresult_near",
+    "ioresult_zero",
+    "ioresult_nonzero",
+    "random",
+    "random_frame",
+    "random_add",
+    "random_sub",
+    "random_byte_self",
+    "random_int_self",
+    "random_arith",
+    "random_divmod",
+    "random_two",
+    "long_expr",
+    "random_pushed_trunc",
+    "random_index",
+    "random_cond",
+    "long_sub_call",
+    "readln",
+    "read_int",
+    "read_int_tablecell",
+    "read_int_wordcell",
+    "read_int_plaintable",
+    "read_char",
+    "val",
+    "read_str",
+    "read_str_local",
+    "read_str_tablecell",
+    "read_str_farfield",
+    "long_div",
+    "close",
+    "open",
+    "assign",
+    "seek",
+    "blockrw",
+    "move",
+    "fillchar",
+    "repeat_bool_far",
+    "repeat_cond",
+    "repeat_near",
+    "repeat_or",
+    "repeat_arith",
+    "goto",
+    "arith_far",
+    "if_else_near",
+    "bare_goto",
+    "trivial",
+    "random_call_arg",
+    "long_arith",
+    "word_div",
+    "word_mod",
+    "word_shr_div",
+    "word_zero",
+    "word_arith",
+    "word_const",
+    "byte_const",
+    "byte_self_arith",
+    "byte_add_word",
+    "word_copy",
+    "byte_copy",
+    "dword_copy",
+    "upcase",
+    "expr_store",
+    "near_call",
+    "char_arg_call",
+    "param_call",
+    "word_self_arith",
+    "word_zero_local",
+    "byte_widen",
+    "word_copy_frame",
+    "incdec",
+];
+
+/// Twin of `_drive_scan` over the row table: position-major
+/// single pass. `soft` demotes row vetoes to fall-through
+/// (`_soften_abort`); every row runs under the literal
+/// rollback (`_rolled_back`). True on a clean pass, None on
+/// abort.
+pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
+    let count = engine.insns.len() as i64;
+    let mut pos = 0;
+    while pos < count {
+        if engine.consumed.contains(&pos) {
+            pos += 1;
+            continue;
+        }
+        let mut advanced = false;
+        for name in TABLE.iter() {
+            let mark = engine.found.order.len();
+            let mut verdict = engine.step(name, pos);
+            if soft && verdict == RowVerdict::Abort {
+                verdict = RowVerdict::Next;
+            }
+            if !matches!(verdict, RowVerdict::Commit(_)) {
+                engine.found.order.truncate(mark);
+            }
+            match verdict {
+                RowVerdict::Next => continue,
+                RowVerdict::Skip => {
+                    pos += 1;
+                }
+                RowVerdict::Abort => return None,
+                RowVerdict::Commit(stop) => {
+                    pos = stop;
+                }
+            }
+            advanced = true;
+            break;
+        }
+        if !advanced {
+            pos += 1;
+        }
+    }
+    Some(true)
+}
+
+/// Twin of the `_span_shapes` post-scan tail: goto-loop
+/// rewrite, forward-goto fixup, stray-literal and pool
+/// gates, for-closure retry, and the landing gate. Returns
+/// None when the span keeps the OMF path; `retry` reports
+/// whether the for-closure retry fired (the caller reruns
+/// the scan with a fresh found/consumed).
+pub fn tail(engine: &mut Engine) -> Option<bool> {
+    use std::collections::HashSet;
+    let mut starts: HashSet<i64> = HashSet::new();
+    for addr in engine.found.flats.keys() {
+        starts.insert(*addr);
+    }
+    for addr in engine.found.conds.keys() {
+        starts.insert(*addr);
+    }
+    for addr in engine.found.ors.keys() {
+        starts.insert(*addr);
+    }
+    // Goto-loop rewrite: a skip landing on a loop test
+    // forces goto-loop form.
+    let repeats: Vec<(i64, (i64, i64, String))> = engine
+        .found
+        .repeats
+        .iter()
+        .map(|(addr, entry)| (*addr, entry.clone()))
+        .collect();
+    for (test_addr, (top, rep_stop, _)) in repeats.iter() {
+        let test_addr = *test_addr;
+        let top = *top;
+        let rep_stop = *rep_stop;
+        let targeted = engine
+            .found
+            .gotos
+            .values()
+            .any(|(t, _, _)| *t == test_addr);
+        if !targeted {
+            continue;
+        }
+        let testpos = match engine.by_addr.get(&test_addr).copied() {
+            Some(testpos) => testpos,
+            None => continue,
+        };
+        let goif = std::panic::catch_unwind(|| {
+            s1a::goto_cond(&engine.insns, testpos, false, true)
+        })
+        .ok()
+        .flatten();
+        let Some(goif) = goif else {
+            continue;
+        };
+        let target = goif.6;
+        let length = goif.7;
+        if target != top || !starts.contains(&top) {
+            continue;
+        }
+        let total = engine.insns.len() as i64;
+        let stop_pos =
+            engine.by_addr.get(&rep_stop).copied().unwrap_or(total);
+        let freed: Vec<i64> = (testpos..stop_pos)
+            .filter(|k| engine.consumed.contains(k))
+            .collect();
+        for k in freed.iter() {
+            engine.consumed.remove(k);
+        }
+        let stop = engine.take(testpos, length);
+        let cond = match stop {
+            Some(_) => s1a::if_cond_text(
+                goif,
+                &engine.variables_hm,
+                &engine.ctx.prefix,
+            ),
+            None => None,
+        };
+        let mut ok = stop.is_some() && cond.is_some();
+        if ok {
+            let stop = stop.unwrap();
+            let jmp = &engine.insns[(stop - 1) as usize];
+            let disp = target - (jmp.addr + jmp.raw.len() as i64);
+            if jmp.raw.first() == Some(&0xeb) {
+                ok = disp.abs() <= 127;
+            } else {
+                ok = disp.abs() > 127;
+            }
+        }
+        if ok {
+            let stop = stop.unwrap();
+            let taken: Vec<i64> = (testpos..stop)
+                .map(|k| engine.insns[k as usize].addr)
+                .collect();
+            if taken.iter().skip(1).any(|addr| engine.jumpers.contains_key(addr))
+            {
+                ok = false;
+            }
+        }
+        let mut statement = String::new();
+        if ok {
+            let tail = if target == engine.ctx.body_end {
+                "Exit;".to_string()
+            } else {
+                format!("goto L{target:04X};")
+            };
+            statement = format!("  if {} then {tail}", cond.unwrap());
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                ok = false;
+            }
+        }
+        if !ok {
+            for k in freed.iter() {
+                engine.consumed.insert(*k);
+            }
+            continue;
+        }
+        let stop = stop.unwrap();
+        for k in freed.iter() {
+            if *k >= stop {
+                engine.consumed.insert(*k);
+            }
+        }
+        engine.found.repeats.shift_remove(&test_addr);
+        for n in testpos..stop {
+            engine.consumed.insert(n);
+        }
+        let end = engine.insns[(stop - 1) as usize].addr
+            + engine.insns[(stop - 1) as usize].raw.len() as i64;
+        engine.found.gotos.insert(test_addr, (target, statement, end));
+    }
+    // Forward-goto fixup: drop gotos whose target never
+    // converted (except the epilogue, fellow gotos, and
+    // eof targets), returning the transfer to the pool.
+    let gotos: Vec<i64> = engine.found.gotos.keys().copied().collect();
+    for addr in gotos {
+        let (target, _, end) = engine.found.gotos[&addr].clone();
+        if target != engine.ctx.body_end
+            && !starts.contains(&target)
+            && !engine.found.gotos.contains_key(&target)
+            && !engine.found.eof_targets.contains(&target)
+        {
+            let total = engine.insns.len() as i64;
+            let pos0 =
+                engine.by_addr.get(&addr).copied().unwrap_or(total);
+            let mut jpos = pos0;
+            while jpos < total && engine.insns[jpos as usize].addr < end {
+                jpos += 1;
+            }
+            if jpos > pos0 {
+                let prev = &engine.insns[jpos as usize - 1];
+                if prev.addr + prev.raw.len() as i64 == end
+                    && prev.mnemonic == "jmp"
+                {
+                    engine.consumed.remove(&(jpos - 1));
+                }
+            }
+            engine.found.gotos.shift_remove(&addr);
+        }
+    }
+    // Stray-literal gate: every foreign code-segment
+    // literal reference must sit inside a converted
+    // statement.
+    let own_run: HashSet<i64> =
+        engine.ctx.run_order.iter().copied().collect();
+    let total = engine.insns.len() as i64;
+    for (n, ins) in engine.insns.iter().enumerate() {
+        let n = n as i64;
+        if ins.mnemonic == "mov"
+            && ins.raw.first() == Some(&0xbf)
+            && ins.raw.len() == 3
+            && n + 2 < total
+            && engine.insns[n as usize + 1].raw == [0x0e]
+            && engine.insns[n as usize + 2].raw == [0x57]
+        {
+            let literal = i64::from(ins.raw[1])
+                | (i64::from(ins.raw[2]) << 8);
+            if engine.consumed.contains(&n) || own_run.contains(&literal) {
+                continue;
+            }
+            if engine
+                .ctx
+                .run_ranges
+                .iter()
+                .any(|(lo, hi)| *lo <= literal && literal < *hi)
+            {
+                return None;
+            }
+        }
+    }
+    // Pool gate: a run the statements do not name in
+    // exactly its order pools through dead statements.
+    if engine.found.order != engine.ctx.run_order {
+        match s1b_help::run_pool_lines(&engine.ctx) {
+            Some(pool) => engine.found.pool = pool,
+            None => return None,
+        }
+    }
+    // For-closure retry: a statement inside the loop must
+    // close inside the body, else the span runs again
+    // without the `for` row.
+    let mut inner: Vec<(i64, i64)> = Vec::new();
+    for (a, (stop, _)) in engine.found.flats.iter() {
+        inner.push((*a, *stop));
+    }
+    for (a, (t, _, _)) in engine.found.conds.iter() {
+        inner.push((*a, *t));
+    }
+    for (a, (_, t, _)) in engine.found.ors.iter() {
+        inner.push((*a, *t));
+    }
+    for (a, (_, _, e)) in engine.found.gotos.iter() {
+        inner.push((*a, *e));
+    }
+    for (a, (_, st, _)) in engine.found.repeats.iter() {
+        inner.push((*a, *st));
+    }
+    for (_, (top, st, _)) in engine.found.repeats.iter() {
+        inner.push((*top, *st));
+    }
+    for (a, (_, _, e, _, _, _, _)) in engine.found.fors.iter() {
+        inner.push((*a, *e));
+    }
+    for (a, (_, e, _, _, _)) in engine.found.cases.iter() {
+        inner.push((*a, *e));
+    }
+    // NOTE: `inner` is hoisted out of the per-row loop:
+    // nothing mutates the maps between checks, so one
+    // build decides every row exactly like the rebuild.
+    let for_rows: Vec<(i64, i64)> = engine
+        .found
+        .fors
+        .iter()
+        .map(|(_, row)| (row.0, row.1))
+        .collect();
+    for (body_start, tail_start) in for_rows.iter() {
+        let body_start = *body_start;
+        let tail_start = *tail_start;
+        for (a, stop) in inner.iter() {
+            if body_start <= *a && *a < tail_start && *stop > tail_start {
+                engine.ctx.allow_for = false;
+                return Some(true);
+            }
+        }
+    }
+    // Landing gate: no branch may land inside a converted
+    // statement middle.
+    let mut converted: Vec<(i64, i64)> = Vec::new();
+    for (addr, (stop, _)) in engine.found.flats.iter() {
+        converted.push((*addr, *stop));
+    }
+    for (addr, (_, _, stop)) in engine.found.conds.iter() {
+        converted.push((*addr, *stop));
+    }
+    for (addr, (head, _, _)) in engine.found.ors.iter() {
+        converted.push((*addr, *head));
+    }
+    let for_zones: Vec<(i64, i64, i64, i64)> = engine
+        .found
+        .fors
+        .iter()
+        .map(|(head, row)| (*head, row.0, row.1, row.2))
+        .collect();
+    let case_zones: Vec<Vec<(i64, i64)>> = engine
+        .found
+        .cases
+        .iter()
+        .map(|(start, row)| {
+            let mut zones = vec![(*start, row.0)];
+            for arm in row.3.iter() {
+                zones.push((arm.0, arm.1));
+            }
+            zones
+        })
+        .collect();
+    for ins in engine.insns.iter() {
+        let Some(target) = ins.branch_target else {
+            continue;
+        };
+        for (start, stop) in converted.iter() {
+            if *start < target
+                && target < *stop
+                && !(*start <= ins.addr && ins.addr < *stop)
+            {
+                return None;
+            }
+        }
+        for (head, body_start, tail_start, end) in for_zones.iter() {
+            let own = (*head <= ins.addr && ins.addr < *body_start)
+                || (*tail_start <= ins.addr && ins.addr < *end);
+            if !own
+                && ((*head < target && target < *body_start)
+                    || (*tail_start < target && target < *end))
+            {
+                return None;
+            }
+        }
+        for zones in case_zones.iter() {
+            let own =
+                zones.iter().any(|(lo, hi)| *lo <= ins.addr && ins.addr < *hi);
+            if !own
+                && zones.iter().any(|(lo, hi)| *lo < target && target < *hi)
+            {
+                return None;
+            }
+        }
+    }
+    Some(false)
+}
+
+/// One full `_span_shapes` scan: drive, tail, and the
+/// for-closure retry (fresh found/consumed/parses over the
+/// accumulated ctx). Returns the converted shapes, or None
+/// when the span keeps the OMF path.
+pub fn shapes(engine: &mut Engine, soft: bool) -> bool {
+    use crate::s1b::Found;
+    loop {
+        engine.found = Found::default();
+        engine.consumed.clear();
+        engine.parses_cache.clear();
+        if drive_scan(engine, soft).is_none() {
+            return false;
+        }
+        match tail(engine) {
+            None => return false,
+            Some(true) => continue,
+            Some(false) => return true,
+        }
+    }
+}
+
+/// The S1 subsystem bridge: one call per span.
+pub mod bridge {
+    use super::*;
+    use crate::s1b::{found_to_py, span_ctx_from_py};
+    use crate::span::insns_from_list;
+    use pyo3::prelude::*;
+    use pyo3::types::{PyDict, PyList};
+
+    /// Write the span's ctx sinks back onto the live ctx.
+    /// `replaced` mirrors the `replace(ctx, helpers={})`
+    /// copy: only the copy-local attributes (helpers,
+    /// allow_for, memos) stay out of the write-back.
+    fn write_back(
+        py: Python<'_>,
+        ctx: &Bound<PyAny>,
+        engine: &Engine,
+        replaced: bool,
+    ) -> PyResult<()> {
+        let frame_ws = ctx.getattr("frame_ws")?.cast_into::<PyList>()?;
+        for (i, value) in engine.ctx.frame_ws.iter().enumerate() {
+            if i < frame_ws.len() {
+                frame_ws.set_item(i, value)?;
+            } else {
+                frame_ws.append(value)?;
+            }
+        }
+        let param_temps = ctx.getattr("param_temps")?.cast_into::<PyDict>()?;
+        for (depth, name) in engine.ctx.param_temps.iter() {
+            param_temps.set_item(depth, name)?;
+        }
+        let chain_temps =
+            ctx.getattr("chain_temps")?.cast_into::<PyList>()?;
+        let have_chain = chain_temps.len();
+        for (depth, level) in engine.ctx.chain_temps.iter().skip(have_chain) {
+            chain_temps.append((depth, level))?;
+        }
+        let vrelax = ctx.getattr("vrelax")?.cast_into::<PyList>()?;
+        let have_vrelax = vrelax.len();
+        for vote in engine.ctx.vrelax.iter().skip(have_vrelax) {
+            vrelax.append(vote.clone())?;
+        }
+        let vsink = ctx.getattr("vsink")?.cast_into::<PyList>()?;
+        let have_vsink = vsink.len();
+        for vote in engine.ctx.vsink.iter().skip(have_vsink) {
+            vsink.append(vote.to_py(py))?;
+        }
+        let i_minus = ctx.getattr("i_minus")?.cast_into::<PyList>()?;
+        let have_iminus = i_minus.len();
+        for flag in engine.ctx.i_minus.iter().skip(have_iminus) {
+            i_minus.append(flag)?;
+        }
+        if !replaced {
+            ctx.setattr("allow_for", engine.ctx.allow_for)?;
+            let span_set =
+                pyo3::types::PySet::new(py, engine.span_set.iter())?;
+            ctx.setattr("span_set_memo", span_set)?;
+            let ret_of = PyDict::new(py);
+            for (target, bytes) in engine.ret_of.iter() {
+                ret_of.set_item(target, bytes)?;
+            }
+            ctx.setattr("ret_of_memo", ret_of)?;
+        }
+        Ok(())
+    }
+
+    /// Twin of `unit_reconstruct._span_shapes`: convert one
+    /// span body, mutating the live ctx sinks in place.
+    /// Span NameError markers map back to NameError; other
+    /// panics propagate like the original's exceptions.
+    #[pyfunction]
+    fn span_shapes(
+        py: Python<'_>,
+        insns: &Bound<PyAny>,
+        ctx: &Bound<PyAny>,
+        soft_abort: bool,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let insns = insns_from_list(insns)?;
+        let mut ctxm = span_ctx_from_py(ctx)?;
+        let replaced = !ctxm.rtl_safe && !ctxm.helpers.is_empty();
+        if replaced {
+            ctxm.helpers.clear();
+        }
+        let standard = py
+            .import("tpdecomp.reconstruct")?
+            .getattr("STANDARD_FILES")?;
+        let mut engine = Engine::new(insns, ctxm, soft_abort);
+        let mut standard_files = std::collections::HashSet::new();
+        for value in standard.try_iter()? {
+            standard_files.insert(value?.extract()?);
+        }
+        engine.standard_files = standard_files;
+        let ok = match std::panic::catch_unwind(
+            std::panic::AssertUnwindSafe(|| shapes(&mut engine, soft_abort)),
+        ) {
+            Ok(ok) => ok,
+            Err(payload) => {
+                return Err(crate::s1b::map_name_error(payload));
+            }
+        };
+        write_back(py, ctx, &engine, replaced)?;
+        if !ok {
+            return Ok(None);
+        }
+        Ok(Some(found_to_py(py, &engine.found)?))
+    }
+
+    /// Register the bridge function.
+    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(span_shapes, m)?)?;
+        Ok(())
+    }
+}

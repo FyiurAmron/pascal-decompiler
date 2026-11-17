@@ -1,0 +1,14824 @@
+//! S1b-3: shape-row twins (`_span_shapes` table rows).
+//!
+//! Each row twins one table entry as an `Engine` method,
+//! driven by table name through `Engine::step` (dispatch
+//! keeps table priority; porting order runs small to
+//! large). Matcher-side S1a shapes convert to the
+//! render-side twins through small `From` maps.
+
+use std::collections::HashMap;
+
+use crate::s1a;
+use crate::s1b::{Engine, RowVerdict};
+use crate::s1b_help::{self, ComputedGroup, ComputedOperand, MoveBufTarget};
+use crate::s1b_nest::{StrOperand, TablePart};
+use crate::span::MInsn;
+
+impl From<&s1a::MoveBufTarget> for MoveBufTarget {
+    /// Matcher buffer targets spell render-side (absolute
+    /// offsets render numerically, exactly like `{}`).
+    fn from(target: &s1a::MoveBufTarget) -> Self {
+        match target {
+            s1a::MoveBufTarget::Addr(off) => MoveBufTarget::Int(*off),
+            s1a::MoveBufTarget::Abs(seg, off) => {
+                MoveBufTarget::Pair(*seg, off.to_string())
+            }
+        }
+    }
+}
+
+impl From<&s1a::ComputedOperand> for ComputedOperand {
+    /// Matcher operands: immediates stay immediates, every
+    /// other tag reads as a variable lookup.
+    fn from(op: &s1a::ComputedOperand) -> Self {
+        match op {
+            s1a::ComputedOperand::Imm(val) => ComputedOperand::Imm(*val),
+            s1a::ComputedOperand::Mem(off) => ComputedOperand::Var(*off),
+            s1a::ComputedOperand::Byte(off) => ComputedOperand::Var(*off),
+        }
+    }
+}
+
+impl From<&s1a::ComputedValue> for ComputedGroup {
+    /// Matcher computed values spell render-side groups.
+    fn from(value: &s1a::ComputedValue) -> Self {
+        match value {
+            s1a::ComputedValue::Shl(off) => ComputedGroup::Shl(*off, 0),
+            s1a::ComputedValue::Shl4(off) => ComputedGroup::Shl4(*off, 0),
+            s1a::ComputedValue::Inc2(off) => ComputedGroup::Inc2(*off, 0),
+            s1a::ComputedValue::Sub(left, right) => ComputedGroup::Sub(
+                left.into(),
+                right.into(),
+                0,
+            ),
+            s1a::ComputedValue::Mul(left, right, mult) => {
+                ComputedGroup::Mul(
+                    left.into(),
+                    right.into(),
+                    *mult,
+                    0,
+                )
+            }
+            s1a::ComputedValue::Div(left, right) => ComputedGroup::Div(
+                left.into(),
+                right.into(),
+                0,
+            ),
+            s1a::ComputedValue::Div1(left, right) => ComputedGroup::Div1(
+                left.into(),
+                right.into(),
+                0,
+            ),
+            s1a::ComputedValue::Add(left, right) => ComputedGroup::Add(
+                left.into(),
+                right.into(),
+                0,
+            ),
+            s1a::ComputedValue::Add4(left, right) => ComputedGroup::Add4(
+                left.into(),
+                right.into(),
+                0,
+            ),
+            s1a::ComputedValue::DxSub(first, second, third) => {
+                ComputedGroup::DxSub(
+                    first.into(),
+                    second.into(),
+                    third.into(),
+                    0,
+                )
+            }
+            s1a::ComputedValue::DxShl(first, second, third) => {
+                ComputedGroup::DxShl(
+                    first.into(),
+                    second.into(),
+                    third.into(),
+                    0,
+                )
+            }
+        }
+    }
+}
+
+/// Set the width on a converted computed group (the matcher
+/// carries widths beside the value).
+fn with_width(group: ComputedGroup, width: i64) -> ComputedGroup {
+    match group {
+        ComputedGroup::Shl(off, _) => ComputedGroup::Shl(off, width),
+        ComputedGroup::Shl4(off, _) => ComputedGroup::Shl4(off, width),
+        ComputedGroup::Inc2(off, _) => ComputedGroup::Inc2(off, width),
+        ComputedGroup::Sub(left, right, _) => {
+            ComputedGroup::Sub(left, right, width)
+        }
+        ComputedGroup::Mul(left, right, mult, _) => {
+            ComputedGroup::Mul(left, right, mult, width)
+        }
+        ComputedGroup::Div(left, right, _) => {
+            ComputedGroup::Div(left, right, width)
+        }
+        ComputedGroup::Div1(left, right, _) => {
+            ComputedGroup::Div1(left, right, width)
+        }
+        ComputedGroup::Add(left, right, _) => {
+            ComputedGroup::Add(left, right, width)
+        }
+        ComputedGroup::Add4(left, right, _) => {
+            ComputedGroup::Add4(left, right, width)
+        }
+        ComputedGroup::DxSub(first, second, third, _) => {
+            ComputedGroup::DxSub(first, second, third, width)
+        }
+        ComputedGroup::DxShl(first, second, third, _) => {
+            ComputedGroup::DxShl(first, second, third, width)
+        }
+        ComputedGroup::RandSub(off, imm, _) => {
+            ComputedGroup::RandSub(off, imm, width)
+        }
+        ComputedGroup::LMul(int_off, long_off, _) => {
+            ComputedGroup::LMul(int_off, long_off, width)
+        }
+        ComputedGroup::IncMulSub(int_off, mult, long_off, _) => {
+            ComputedGroup::IncMulSub(int_off, mult, long_off, width)
+        }
+    }
+}
+
+impl From<&s1a::WriteGroup> for s1b_help::WriteGroup {
+    /// Matcher write groups spell render-side groups. A
+    /// `LongStar` has no renderer arm (the original falls
+    /// through to None), so it maps to `Unknown`.
+    fn from(group: &s1a::WriteGroup) -> Self {
+        match group {
+            s1a::WriteGroup::WordCall(target, args, width) => {
+                s1b_help::WriteGroup::WordCall {
+                    target: *target,
+                    raw_args: args
+                        .iter()
+                        .map(|(kind, pushes, start)| {
+                            (kind.to_string(), *pushes, *start)
+                        })
+                        .collect(),
+                    width: *width,
+                }
+            }
+            s1a::WriteGroup::FarParam(depth) => {
+                s1b_help::WriteGroup::FarParam(*depth)
+            }
+            s1a::WriteGroup::StrTable(space, ident, adjust, factor, base) => {
+                s1b_help::WriteGroup::Table(
+                    space.to_string(),
+                    *ident,
+                    *adjust,
+                    *factor,
+                    *base,
+                )
+            }
+            s1a::WriteGroup::RealTrunc(_, source, op, literal, width) => {
+                s1b_help::WriteGroup::RealTrunc {
+                    source_tag: source.0.clone(),
+                    source_val: source.1,
+                    operator: op.clone(),
+                    raw: literal.clone(),
+                    width: *width,
+                }
+            }
+            s1a::WriteGroup::Str(seg, off) => {
+                s1b_help::WriteGroup::Str(seg.clone(), *off)
+            }
+            s1a::WriteGroup::FarStr(
+                space,
+                ident,
+                adjust,
+                factor,
+                base,
+                field,
+                width,
+            ) => s1b_help::WriteGroup::FarStr {
+                space: space.to_string(),
+                ident: *ident,
+                adjust: *adjust,
+                factor: *factor,
+                base: *base,
+                field: *field,
+                width: *width,
+            },
+            s1a::WriteGroup::TableField(
+                space,
+                ident,
+                adjust,
+                factor,
+                addbase,
+                fd,
+                width,
+                explicit,
+            ) => s1b_help::WriteGroup::TableField {
+                space: space.to_string(),
+                ident: *ident,
+                adjust: *adjust,
+                factor: *factor,
+                addbase: *addbase,
+                fd: *fd,
+                width: *width,
+                explicit: *explicit != 0,
+            },
+            s1a::WriteGroup::RecField(
+                signed,
+                inner,
+                factor,
+                disp,
+                width,
+                mult,
+                wide,
+            ) => s1b_help::WriteGroup::RecField {
+                signed: *signed,
+                part: s1b_help::IfieldPart {
+                    counter: s1b_help::IfieldCounter::from_scaled(inner),
+                    factor: *factor,
+                    disp: *disp,
+                    width: *width,
+                },
+                mult: *mult,
+                width: *wide,
+            },
+            s1a::WriteGroup::CharAt(space, ident, adjust) => {
+                s1b_help::WriteGroup::CharAt(
+                    space.to_string(),
+                    *ident,
+                    *adjust,
+                )
+            }
+            s1a::WriteGroup::Char(byte) => {
+                // Matcher-built bytes; anything else is
+                // unreachable (the original raises there).
+                let byte: u8 = (*byte).try_into().unwrap_or_else(
+                    |_| panic!("char group byte out of range"),
+                );
+                s1b_help::WriteGroup::Char(byte)
+            }
+            s1a::WriteGroup::Long(off, width) => {
+                s1b_help::WriteGroup::Long(*off, *width)
+            }
+            s1a::WriteGroup::WordLong(off, width) => {
+                s1b_help::WriteGroup::WordLong(*off, *width)
+            }
+            s1a::WriteGroup::ByteLong(space, ident, width) => {
+                s1b_help::WriteGroup::ByteLong(
+                    space.clone(),
+                    *ident,
+                    *width,
+                )
+            }
+            s1a::WriteGroup::Cbw(off, width) => {
+                s1b_help::WriteGroup::Cbw(*off, *width)
+            }
+            s1a::WriteGroup::Lmul(int_off, long_off, width) => {
+                s1b_help::WriteGroup::Computed(ComputedGroup::LMul(
+                    *int_off, *long_off, *width,
+                ))
+            }
+            s1a::WriteGroup::RandSub(off, imm, width) => {
+                s1b_help::WriteGroup::Computed(ComputedGroup::RandSub(
+                    *off, *imm, *width,
+                ))
+            }
+            s1a::WriteGroup::Llocal(depth, extra) => {
+                s1b_help::WriteGroup::LLocal(*depth, *extra != 0)
+            }
+            s1a::WriteGroup::WordLocal(depth, width) => {
+                s1b_help::WriteGroup::WordLocal(*depth, *width)
+            }
+            s1a::WriteGroup::IncMulSub(mem, mult, long, width) => {
+                s1b_help::WriteGroup::Computed(
+                    ComputedGroup::IncMulSub(*mem, *mult, *long, *width),
+                )
+            }
+            s1a::WriteGroup::Computed(value, width) => {
+                s1b_help::WriteGroup::Computed(with_width(
+                    value.into(),
+                    *width,
+                ))
+            }
+            s1a::WriteGroup::LongStar(_) => s1b_help::WriteGroup::Unknown,
+            s1a::WriteGroup::RealTruncX(start, end, width) => {
+                s1b_help::WriteGroup::RealTruncX(*start, *end, *width)
+            }
+        }
+    }
+}
+
+/// The end address of one instruction (`Insn.end`).
+fn insn_end(ins: &MInsn) -> i64 {
+    ins.addr + ins.raw.len() as i64
+}
+
+/// A push-arg hit as the (kind, value) `_index_text` takes
+/// (the hit's own length/count ride along unused).
+fn push_arg_kind_val(
+    arg: &crate::m1::PushArg,
+) -> (&'static str, crate::span::Val) {
+    use crate::m1::{Minu, PushArg};
+    use crate::span::Val;
+    fn minu_val(minu: &Minu) -> Val {
+        match minu {
+            Minu::Adj((space, ident, val, kind)) => Val::Tuple(vec![
+                Val::Str("adj".to_string()),
+                Val::Tuple(vec![
+                    Val::Str(space.to_string()),
+                    Val::Int(*ident),
+                    Val::Int(*val),
+                    Val::Str(kind.to_string()),
+                ]),
+            ]),
+            Minu::Adj2((space, ident, imm, steps, kind)) => {
+                Val::Tuple(vec![
+                    Val::Str("adj2".to_string()),
+                    Val::Tuple(vec![
+                        Val::Str(space.to_string()),
+                        Val::Int(*ident),
+                        Val::Int(*imm),
+                        Val::Int(*steps),
+                        Val::Str(kind.to_string()),
+                    ]),
+                ])
+            }
+        }
+    }
+    match arg {
+        PushArg::Imm(v) => ("imm", Val::Int(*v)),
+        PushArg::Local(depth, _) => ("local", Val::Int(*depth)),
+        PushArg::MovGlobal(v, _, _) => ("mov", Val::Int(*v)),
+        PushArg::LenArg(folded, stride, (space, ident), _, _) => (
+            "adj",
+            Val::Tuple(vec![
+                Val::Str("farray".to_string()),
+                Val::Tuple(vec![
+                    Val::Int(*folded),
+                    Val::Int(*stride),
+                    Val::Tuple(vec![
+                        Val::Str(space.to_string()),
+                        Val::Int(*ident),
+                    ]),
+                ]),
+                Val::Int(0),
+                Val::Str("byte".to_string()),
+            ]),
+        ),
+        PushArg::Adj((space, ident, val, kind), _, _) => (
+            "adj",
+            Val::Tuple(vec![
+                Val::Str(space.to_string()),
+                Val::Int(*ident),
+                Val::Int(*val),
+                Val::Str(kind.to_string()),
+            ]),
+        ),
+        PushArg::Adj2((space, ident, imm, steps, kind), _, _) => (
+            "adj2",
+            Val::Tuple(vec![
+                Val::Str(space.to_string()),
+                Val::Int(*ident),
+                Val::Int(*imm),
+                Val::Int(*steps),
+                Val::Str(kind.to_string()),
+            ]),
+        ),
+        PushArg::Sub2(minu, (space, ident), _, _) => (
+            "sub2",
+            Val::Tuple(vec![
+                minu_val(minu),
+                Val::Tuple(vec![
+                    Val::Str(space.to_string()),
+                    Val::Int(*ident),
+                ]),
+            ]),
+        ),
+        PushArg::Sub2a(minu, (space, ident), asteps, _, _) => (
+            "sub2a",
+            Val::Tuple(vec![
+                minu_val(minu),
+                Val::Tuple(vec![
+                    Val::Str(space.to_string()),
+                    Val::Int(*ident),
+                ]),
+                Val::Int(*asteps),
+            ]),
+        ),
+    }
+}
+
+impl Engine {
+    /// Commit one flat statement over [pos, stop).
+    fn commit_flat(&mut self, pos: i64, stop: i64, line: String) {
+        let first_addr = self.insns[pos as usize].addr;
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.flats.insert(first_addr, (end, vec![line]));
+    }
+
+    /// Record a slot-vote for the just-cast var-vote, if flippable.
+    ///
+    /// VsinkVote twin of `_record_slot_vote`: `provisional`
+    /// carries only param_arg_text's own Var pushes (i64
+    /// offsets, never bools), so the general Val twin's
+    /// bool-offset arm cannot fire here.
+    fn record_slot_vote(
+        provisional: &mut Vec<crate::s1b::VsinkVote>,
+        variables: &indexmap::IndexMap<i64, (String, String)>,
+        ckey: (i64, i64),
+        slot: &crate::model::ParamSlotMirror,
+    ) {
+        let Some(crate::s1b::VsinkVote::Var(off, kind)) = provisional.last()
+        else {
+            return;
+        };
+        if kind != "word" {
+            return;
+        }
+        let off = *off;
+        match variables.get(&off) {
+            Some((_, entry_kind)) if entry_kind == "integer" => {}
+            _ => return,
+        }
+        if !slot.is_var || slot.typename != "Word" {
+            return;
+        }
+        provisional.push(crate::s1b::VsinkVote::Slot(
+            ckey.0,
+            ckey.1,
+            slot.offset,
+            "Integer".to_string(),
+            off,
+        ));
+    }
+
+    /// Render one chain-definer source operand (table, ptable,
+    /// or plain source triple) through the string models.
+    fn chain_src_text(&mut self, src: &crate::span::Val) -> Option<String> {
+        use crate::span::Val;
+        let items = match src {
+            Val::Tuple(items) => items,
+            _ => return None,
+        };
+        let tag = match items.first() {
+            Some(Val::Str(tag)) => tag.as_str(),
+            _ => return None,
+        };
+        if tag == "table" {
+            let (space, ident, adjust, factor, base) = match &items[..] {
+                [_, Val::Str(space), Val::Int(ident), Val::Int(adjust), Val::Int(factor), Val::Int(base)] => {
+                    (space.as_str(), *ident, *adjust, *factor, *base)
+                }
+                _ => return None,
+            };
+            return s1b_help::table_source_text(
+                &self.ctx,
+                space,
+                ident,
+                adjust,
+                factor,
+                base,
+                None,
+            );
+        }
+        if tag == "ptable" {
+            let (space, ident, adjust, factor, base, field) = match &items[..]
+            {
+                [_, Val::Str(space), Val::Int(ident), Val::Int(adjust), Val::Int(factor), Val::Int(base), Val::Int(field)] => {
+                    (
+                        space.as_str(),
+                        *ident,
+                        *adjust,
+                        *factor,
+                        *base,
+                        *field,
+                    )
+                }
+                _ => return None,
+            };
+            return s1b_help::ptr_table_text(
+                &self.ctx,
+                space,
+                ident,
+                adjust,
+                factor,
+                base,
+                field,
+                None,
+            );
+        }
+        if tag == "farray" {
+            let (folded, stride, space, ident) = match &items[..] {
+                [_, Val::Tuple(inner)] => match &inner[..] {
+                    [
+                        Val::Int(folded),
+                        Val::Int(stride),
+                        Val::Tuple(counter),
+                    ] => match &counter[..] {
+                        [Val::Str(space), Val::Int(ident)] => {
+                            (*folded, *stride, space.as_str(), *ident)
+                        }
+                        _ => return None,
+                    },
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            return s1b_help::frame_array_element(
+                &self.ctx,
+                folded,
+                stride,
+                space,
+                ident,
+            );
+        }
+        let (kind, val) = match &items[..] {
+            [Val::Str(kind), Val::Int(val), ..] => (kind.as_str(), *val),
+            _ => return None,
+        };
+        self.str_src_text(kind, &StrOperand::Int(val))
+    }
+
+    /// Render one chain argument's parts to `a + b` text.
+    fn render_chain_parts(
+        &mut self,
+        parts: &[crate::span::Val],
+    ) -> Option<String> {
+        use crate::span::Val;
+        let mut rendered = Vec::new();
+        for part in parts.iter() {
+            let items = match part {
+                Val::Tuple(items) => items,
+                _ => return None,
+            };
+            let tag = match items.first() {
+                Some(Val::Str(tag)) => tag.as_str(),
+                _ => return None,
+            };
+            if tag == "def" {
+                let (core, inputs) = match &items[..] {
+                    [_, Val::Str(core), Val::Tuple(inputs)] => {
+                        (core.as_str(), inputs)
+                    }
+                    _ => return None,
+                };
+                if core == "char" {
+                    let (space, ident, adjust) = match &inputs[..] {
+                        [Val::Str(space), Val::Int(ident), Val::Int(adjust)] => {
+                            (space.as_str(), *ident, *adjust)
+                        }
+                        _ => return None,
+                    };
+                    let ctext = if space == "indexed" {
+                        s1b_help::char_src_text(
+                            &self.ctx,
+                            space,
+                            ident,
+                            0,
+                            Some(adjust),
+                        )
+                    } else {
+                        s1b_help::char_src_text(
+                            &self.ctx,
+                            space,
+                            ident,
+                            0,
+                            None,
+                        )
+                    };
+                    if ctext.is_none() {
+                        return None;
+                    }
+                    rendered.push(ctext.unwrap());
+                    continue;
+                }
+                if core != "copy" && core != "copyfn" {
+                    return None;
+                }
+                let src_text = if core == "copy" {
+                    let src = inputs.first()?;
+                    self.chain_src_text(src)
+                } else {
+                    let (src, idx, cnt) = match &inputs[..] {
+                        [src, idx, cnt] => (src, idx, cnt),
+                        _ => return None,
+                    };
+                    let src_text = self.chain_src_text(src);
+                    let (ikind, ival) = match idx {
+                        Val::Tuple(items) => match &items[..] {
+                            [Val::Str(kind), val, ..] => (kind.as_str(), val),
+                            _ => return None,
+                        },
+                        _ => return None,
+                    };
+                    let (ckind, cval) = match cnt {
+                        Val::Tuple(items) => match &items[..] {
+                            [Val::Str(kind), val, ..] => (kind.as_str(), val),
+                            _ => return None,
+                        },
+                        _ => return None,
+                    };
+                    let idx_text = self.index_text(ikind, ival, true);
+                    let cnt_text = self.index_text(ckind, cval, true);
+                    if src_text.is_none()
+                        || idx_text.is_none()
+                        || cnt_text.is_none()
+                    {
+                        return None;
+                    }
+                    Some(format!(
+                        "Copy({}, {}, {})",
+                        src_text.unwrap(),
+                        idx_text.unwrap(),
+                        cnt_text.unwrap()
+                    ))
+                };
+                if src_text.is_none() {
+                    return None;
+                }
+                rendered.push(src_text.unwrap());
+            } else if tag == "src" {
+                let (kind, val) = match &items[..] {
+                    [_, Val::Str(kind), Val::Int(val), ..] => (kind.as_str(), *val),
+                    _ => return None,
+                };
+                match self.str_src_text(kind, &StrOperand::Int(val)) {
+                    Some(text) => rendered.push(text),
+                    None => return None,
+                }
+            } else if tag == "table" {
+                let text = self.chain_src_text(part);
+                if text.is_none() {
+                    return None;
+                }
+                rendered.push(text.unwrap());
+            } else if tag == "ptable" {
+                let text = self.chain_src_text(part);
+                if text.is_none() {
+                    return None;
+                }
+                rendered.push(text.unwrap());
+            } else {
+                return None;
+            }
+        }
+        if rendered.is_empty() {
+            return None;
+        }
+        let mut expr = rendered[0].clone();
+        for add in rendered.iter().skip(1) {
+            expr = format!("{expr} + {add}");
+        }
+        Some(expr)
+    }
+
+    /// Render one `str_operand_arm` side through str_side_text.
+    fn operand_side_text(&self, arm: &crate::m1::OperandArm) -> Option<String> {
+        match arm {
+            crate::m1::OperandArm::Chain(kind, value) => {
+                self.str_side_text(kind, &StrOperand::Int(*value))
+            }
+            crate::m1::OperandArm::Table(part, _) => {
+                self.str_side_text(
+                    "table",
+                    &StrOperand::Part(TablePart {
+                        space: part.0.to_string(),
+                        ident: part.1,
+                        adjust: part.2,
+                        factor: part.3,
+                        base: part.4,
+                        field: None,
+                    }),
+                )
+            }
+            crate::m1::OperandArm::Ptable(part, _) => {
+                self.str_side_text(
+                    "ptable",
+                    &StrOperand::Part(TablePart {
+                        space: part.0.to_string(),
+                        ident: part.1,
+                        adjust: part.2,
+                        factor: part.3,
+                        base: part.4,
+                        field: Some(part.5),
+                    }),
+                )
+            }
+        }
+    }
+
+    /// Twin of `attempt_new`: `New(P[i])` over a pointer table.
+    pub fn attempt_new(&mut self, pos: i64) -> RowVerdict {
+        let Some((element, stop)) = self.alloc_shape(pos, false) else {
+            return RowVerdict::Next;
+        };
+        let statement = format!("  New({element});");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_dispose`.
+    pub fn attempt_dispose(&mut self, pos: i64) -> RowVerdict {
+        let Some((element, stop)) = self.alloc_shape(pos, true) else {
+            return RowVerdict::Next;
+        };
+        let statement = format!("  Dispose({element});");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_num_if`: weak numeric if header.
+    pub fn attempt_num_if(&mut self, pos: i64) -> RowVerdict {
+        let got = std::panic::catch_unwind(|| {
+            s1a::num_cond(&self.insns, pos, false)
+        })
+        .ok()
+        .flatten()
+        .map(
+            |(form, a, b, is_imm, width, jcc, target, length)| {
+                (
+                    form.to_string(),
+                    a,
+                    b,
+                    is_imm,
+                    width,
+                    jcc,
+                    target,
+                    length,
+                )
+            },
+        );
+        match self.commit_cond(got, pos, None) {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Twin of `attempt_randomize`: bare `Randomize;`.
+    pub fn attempt_randomize(&mut self, pos: i64) -> RowVerdict {
+        if s1a::randomize_call(&self.insns, pos, &self.helper_names)
+            .is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let stop = pos + 1;
+        self.commit_flat(pos, stop, "  Randomize;".to_string());
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_dword_copy`.
+    pub fn attempt_dword_copy(&mut self, pos: i64) -> RowVerdict {
+        let Some((dst, src, _)) = s1a::dword_copy(&self.insns, pos) else {
+            return RowVerdict::Next;
+        };
+        let dst_var = self.ctx.variables.get(&dst);
+        let src_var = self.ctx.variables.get(&src);
+        if dst_var.is_none_or(|entry| entry.1 != "longint")
+            || src_var.is_none_or(|entry| entry.1 != "longint")
+        {
+            return RowVerdict::Abort;
+        }
+        let line = format!(
+            "  {}{} := {}{};",
+            self.ctx.prefix,
+            dst_var.unwrap().0,
+            self.ctx.prefix,
+            src_var.unwrap().0
+        );
+        self.commit_flat(pos, pos + 4, line);
+        RowVerdict::Commit(pos + 4)
+    }
+
+    /// Twin of `attempt_byte_copy`.
+    pub fn attempt_byte_copy(&mut self, pos: i64) -> RowVerdict {
+        let Some((dst, src, _)) = s1a::byte_copy(&self.insns, pos) else {
+            return RowVerdict::Next;
+        };
+        let dst_var = self.ctx.variables.get(&dst);
+        let src_var = self.ctx.variables.get(&src);
+        if dst_var.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "shortint"
+        }) || src_var.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "shortint"
+        }) {
+            return RowVerdict::Abort;
+        }
+        let line = format!(
+            "  {}{} := {}{};",
+            self.ctx.prefix,
+            dst_var.unwrap().0,
+            self.ctx.prefix,
+            src_var.unwrap().0
+        );
+        self.commit_flat(pos, pos + 2, line);
+        RowVerdict::Commit(pos + 2)
+    }
+
+    /// Twin of `attempt_word_copy`.
+    pub fn attempt_word_copy(&mut self, pos: i64) -> RowVerdict {
+        let Some((dst, src, _)) = s1a::word_copy(&self.insns, pos) else {
+            return RowVerdict::Next;
+        };
+        let dst_var = self.ctx.variables.get(&dst);
+        let src_var = self.ctx.variables.get(&src);
+        if dst_var.is_none_or(|entry| {
+            entry.1 != "word" && entry.1 != "integer"
+        }) || src_var.is_none_or(|entry| {
+            entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Abort;
+        }
+        let line = format!(
+            "  {}{} := {}{};",
+            self.ctx.prefix,
+            dst_var.unwrap().0,
+            self.ctx.prefix,
+            src_var.unwrap().0
+        );
+        self.commit_flat(pos, pos + 2, line);
+        RowVerdict::Commit(pos + 2)
+    }
+
+    /// Twin of `attempt_word_zero`.
+    pub fn attempt_word_zero(&mut self, pos: i64) -> RowVerdict {
+        let Some((offset, byte_length)) =
+            s1a::word_zero_assign(&self.insns, pos)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let variable = self.ctx.variables.get(&offset);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        if variable.is_none_or(|entry| {
+            entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Skip;
+        }
+        let stop = stop.unwrap();
+        let line = format!(
+            "  {} := 0;",
+            s1b_help::var_text(&self.ctx, offset, variable.unwrap())
+        );
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_long_div`.
+    pub fn attempt_long_div(&mut self, pos: i64) -> RowVerdict {
+        let Some((dst, src, byte_length)) =
+            s1a::long_div_assign(&self.insns, pos, &self.helper_names)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let dentry = self.ctx.variables.get(&dst);
+        let sentry = self.ctx.variables.get(&src);
+        if stop.is_none()
+            || dentry.is_none_or(|entry| entry.1 != "longint")
+            || sentry.is_none_or(|entry| entry.1 != "integer")
+        {
+            return RowVerdict::Skip;
+        }
+        let stop = stop.unwrap();
+        let dst_text =
+            s1b_help::var_text(&self.ctx, dst, dentry.unwrap());
+        let src_text =
+            s1b_help::var_text(&self.ctx, src, sentry.unwrap());
+        self.commit_flat(
+            pos,
+            stop,
+            format!("  {dst_text} := {dst_text} div {src_text};"),
+        );
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_move`.
+    pub fn attempt_move(&mut self, pos: i64) -> RowVerdict {
+        let Some((src_kind, src_target, dst_kind, dst_target, count, byte_length)) =
+            s1a::move_call(&self.insns, pos, &self.helper_names)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let src_text = s1b_help::move_buf_text(
+            &self.ctx,
+            src_kind,
+            &MoveBufTarget::from(&src_target),
+        );
+        let dst_text = s1b_help::move_buf_text(
+            &self.ctx,
+            dst_kind,
+            &MoveBufTarget::from(&dst_target),
+        );
+        if src_text.is_none() || dst_text.is_none() {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(
+            pos,
+            stop,
+            format!(
+                "  Move({}, {}, {count});",
+                src_text.unwrap(),
+                dst_text.unwrap()
+            ),
+        );
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_real_if`.
+    pub fn attempt_real_if(&mut self, pos: i64) -> RowVerdict {
+        let Some((left, right, relation, stop, header_stop)) =
+            s1b_help::real_cmp_at(
+                &mut self.ctx,
+                &self.insns,
+                pos,
+                &self.helper_names,
+            )
+        else {
+            return RowVerdict::Next;
+        };
+        let target =
+            crate::span::at(&self.insns, stop - 1).branch_target;
+        if target.is_none_or(|t| t <= header_stop) {
+            return RowVerdict::Next;
+        }
+        let target = target.unwrap();
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Abort;
+        }
+        let statement = format!("  if {left} {relation} {right} then");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        let first_addr = self.insns[pos as usize].addr;
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found
+            .conds
+            .insert(first_addr, (target, statement, header_stop));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_write`.
+    pub fn attempt_write(&mut self, pos: i64) -> RowVerdict {
+        let Some((file_off, groups, is_writeln, byte_length)) =
+            s1a::write_stmt(
+                &self.insns,
+                pos,
+                &self.helper_names,
+                Some(&self.span_set),
+                Some(&self.probe_ctx.ret_bytes),
+                Some(self.ctx.paragraph),
+                self.probe_ctx.cross_bytes.as_ref(),
+            )
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let rendered: Vec<s1b_help::WriteGroup> =
+            groups.iter().map(s1b_help::WriteGroup::from).collect();
+        let statement = match stop {
+            Some(_) => s1b_help::render_write(
+                &mut self.ctx,
+                file_off,
+                &rendered,
+                is_writeln,
+                &self.insns,
+                &mut self.found.order,
+                &self.standard_files,
+                &self.helper_names,
+            ),
+            None => None,
+        };
+        if statement.is_none() {
+            return RowVerdict::Abort;
+        }
+        for group in groups.iter() {
+            if let s1a::WriteGroup::Str(seg, off) = group {
+                if seg == "cs" && !self.note_literal(*off) {
+                    return RowVerdict::Abort;
+                }
+            }
+        }
+        let stop = stop.unwrap();
+        let first_addr = self.insns[pos as usize].addr;
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.flats.insert(first_addr, (end, statement.unwrap()));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_byte_self_arith`.
+    pub fn attempt_byte_self_arith(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::byte_self_arith(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((offset, oper, arg, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let target = match stop {
+            Some(_) => s1b_help::byte_target(&self.ctx, offset),
+            None => None,
+        };
+        if stop.is_none() || target.is_none() {
+            return RowVerdict::Skip;
+        }
+        let stop = stop.unwrap();
+        let target = target.unwrap();
+        let entry = self.ctx.variables.get(&offset);
+        let cast =
+            if entry.is_some_and(|entry| entry.1 == "shortint") {
+                ""
+            } else {
+                "ShortInt("
+            };
+        let close = if cast.is_empty() { "" } else { ")" };
+        self.commit_flat(
+            pos,
+            stop,
+            format!("  {target} := {cast}{target}{close} {oper} {arg};"),
+        );
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_fillchar`.
+    pub fn attempt_fillchar(&mut self, pos: i64) -> RowVerdict {
+        let Some((dst_kind, dst_target, count, value, byte_length)) =
+            s1a::fillchar_call(&self.insns, pos, &self.helper_names)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let dst_text = s1b_help::move_buf_text(
+            &self.ctx,
+            dst_kind,
+            &MoveBufTarget::from(&dst_target),
+        );
+        if dst_text.is_none() {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(
+            pos,
+            stop,
+            format!("  FillChar({}, {count}, {value});", dst_text.unwrap()),
+        );
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_expr_store`: the main rows'
+    /// expression stores.
+    pub fn attempt_expr_store(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        if first.mnemonic != "mov" || first.reloc {
+            return RowVerdict::Next;
+        }
+        // The unit memo wins; otherwise the span-local names
+        // build once (refilled while empty, like `if not`).
+        // Borrowed, never cloned: the original passes the
+        // dict by reference, and per-attempt full-map String
+        // clones dominated big-span wall time (DIGIWARR).
+        if self.ctx.expr_names_memo.is_none() && self.expr_names.is_empty() {
+            for (off, entry) in self.ctx.variables.iter() {
+                let text = s1b_help::var_text(&self.ctx, *off, entry);
+                let kind = entry.1.clone();
+                self.expr_names.insert(*off, (text, kind));
+            }
+        }
+        let names: &indexmap::IndexMap<i64, (String, String)> =
+            if let Some(memo) = self.ctx.expr_names_memo.as_ref() {
+                memo
+            } else {
+                &self.expr_names
+            };
+        let Some((statement, byte_length)) =
+            s1b_help::expr_stmt(&self.insns, pos, &names)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() || statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Skip;
+        }
+        let stop = stop.unwrap();
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_local_if`: frame-local compare-skip.
+    pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
+        let got = std::panic::catch_unwind(|| {
+            s1a::local_cmp_cond(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some(got) = got else {
+            return RowVerdict::Next;
+        };
+        let depth = got.1;
+        let entry = match self.ctx.frame_locals.get(&depth) {
+            Some(entry) => entry.clone(),
+            None => return RowVerdict::Next,
+        };
+        let owned = (
+            got.0.to_string(),
+            got.1,
+            got.2,
+            got.3,
+            got.4,
+            got.5,
+            got.6,
+            got.7,
+        );
+        let mut single = HashMap::with_capacity(1);
+        single.insert(depth, entry);
+        let cond = s1a::if_cond_text(owned.clone(), &single, "");
+        let stop = self.commit_cond(Some(owned), pos, cond.as_deref());
+        match stop {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Twin of `attempt_real_trunc_callarg`.
+    pub fn attempt_real_trunc_callarg(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        for (text, mid, _) in self.real_parses_cached(pos) {
+            let got = s1b_help::trunccall_at(
+                &self.ctx,
+                &self.insns,
+                mid,
+                &text,
+                &self.span_set,
+                &self.ret_of,
+            );
+            let Some((calltext, stop, _)) = got else {
+                continue;
+            };
+            let statement = format!("  {calltext};");
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                continue;
+            }
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_word_shr_div`.
+    pub fn attempt_word_shr_div(&mut self, pos: i64) -> RowVerdict {
+        let Some((dst, src, divisor, byte_length)) =
+            s1a::word_shr_div_assign(&self.insns, pos)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let entry = self.ctx.variables.get(&dst);
+        let sentry = self.ctx.variables.get(&src);
+        if entry.is_none_or(|entry| entry.1 != "word")
+            || sentry.is_none_or(|entry| entry.1 != "word")
+        {
+            return RowVerdict::Skip;
+        }
+        let dst_text =
+            s1b_help::var_text(&self.ctx, dst, entry.unwrap());
+        let src_text =
+            s1b_help::var_text(&self.ctx, src, sentry.unwrap());
+        self.commit_flat(
+            pos,
+            stop,
+            format!("  {dst_text} := {src_text} div {divisor};"),
+        );
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_word_div`.
+    pub fn attempt_word_div(&mut self, pos: i64) -> RowVerdict {
+        let Some((dst, src, divisor, byte_length)) =
+            s1a::word_div_assign(&self.insns, pos)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let entry = self.ctx.variables.get(&dst);
+        let sentry = self.ctx.variables.get(&src);
+        if entry.is_none_or(|entry| entry.1 != "integer")
+            || sentry.is_none_or(|entry| entry.1 != "integer")
+        {
+            return RowVerdict::Skip;
+        }
+        let dst_text =
+            s1b_help::var_text(&self.ctx, dst, entry.unwrap());
+        let src_text =
+            s1b_help::var_text(&self.ctx, src, sentry.unwrap());
+        self.commit_flat(
+            pos,
+            stop,
+            format!("  {dst_text} := {src_text} div {divisor};"),
+        );
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_read_str_local`.
+    pub fn attempt_read_str_local(&mut self, pos: i64) -> RowVerdict {
+        let Some((file_off, depth, maxlen, byte_length)) =
+            s1a::read_str_local_call(&self.insns, pos, &self.helper_names)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        if stop.is_none() || file_name.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        if self.ctx.frame_caps.get(&depth).copied().unwrap_or(0xff) != maxlen
+        {
+            return RowVerdict::Skip;
+        }
+        let resolved = match self.frame_string(depth) {
+            Some(resolved) => resolved,
+            None => return RowVerdict::Abort,
+        };
+        let file_name = file_name.unwrap();
+        let statement = format!(
+            "  Read({}{});",
+            s1a::file_argument(&self.standard_files, &file_name, file_off),
+            resolved.1
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_repeat_bool_far`.
+    pub fn attempt_repeat_bool_far(&mut self, pos: i64) -> RowVerdict {
+        let Some((seg, off, top, byte_length, bjcc)) =
+            s1a::repeat_bool_far_end(&self.insns, pos)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let mut sigs_min = HashMap::with_capacity(self.ctx.sigs.len());
+        for (seg, group) in self.ctx.sigs.iter() {
+            let mut inner = HashMap::with_capacity(group.len());
+            for (off, sig) in group.iter() {
+                inner.insert(
+                    *off,
+                    crate::model::SigMin {
+                        name: sig.name.clone(),
+                        returns_bool: sig.returns_bool,
+                    },
+                );
+            }
+            sigs_min.insert(*seg, inner);
+        }
+        let name = s1a::boolean_call(&sigs_min, seg, off);
+        if stop.is_none() || name.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        if !self.loop_ok(top, pos, end) {
+            return RowVerdict::Next;
+        }
+        let name = name.unwrap();
+        let cond = if bjcc == "jne" {
+            name
+        } else {
+            format!("not {name}")
+        };
+        let first_addr = self.insns[pos as usize].addr;
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.repeats.insert(
+            first_addr,
+            (top, end, format!("  until {cond};")),
+        );
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_seek`.
+    pub fn attempt_seek(&mut self, pos: i64) -> RowVerdict {
+        let Some((file_off, position, byte_length)) =
+            s1a::seek_const_call(&self.insns, pos, &self.helper_names)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::untyped_file_name(&self.ctx, file_off);
+        if stop.is_none()
+            || file_name.is_none()
+            || self.standard_files.contains(&file_off)
+        {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let statement =
+            format!("  Seek({}, {position});", file_name.unwrap());
+        self.ctx.i_minus.push(true);
+        let body = if self.ctx.io_bare {
+            vec![statement]
+        } else {
+            vec![
+                "  {$I-}".to_string(),
+                statement,
+                "  {$I+}".to_string(),
+            ]
+        };
+        let first_addr = self.insns[pos as usize].addr;
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.flats.insert(first_addr, (end, body));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_repeat_cond`.
+    pub fn attempt_repeat_cond(&mut self, pos: i64) -> RowVerdict {
+        let Some(got) = s1a::repeat_cond_end(&self.insns, pos) else {
+            return RowVerdict::Next;
+        };
+        let endlen = got.7;
+        let top = got.5;
+        let exit = got.6;
+        let stop = self.take(pos, endlen);
+        let back = stop.map(|stop| stop - 1);
+        let cond =
+            s1a::repeat_exit_text(got, &self.variables_hm, &self.ctx.prefix);
+        if stop.is_none() || cond.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let back = &self.insns[back.unwrap() as usize];
+        if s1a::shortenable_jump(back) {
+            return RowVerdict::Next;
+        }
+        if exit != self.ctx.body_end && !self.by_addr.contains_key(&exit) {
+            return RowVerdict::Next;
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        if !self.loop_ok(top, pos, end) {
+            return RowVerdict::Next;
+        }
+        let first_addr = self.insns[pos as usize].addr;
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.repeats.insert(
+            first_addr,
+            (top, end, format!("  until {};", cond.unwrap())),
+        );
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_param_cond`.
+    pub fn attempt_param_cond(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.slots.is_empty() || pos + 1 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let first = crate::span::at(&self.insns, pos);
+        let jump = crate::span::at(&self.insns, pos + 1);
+        if first.mnemonic != "cmp" || jump.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        if jump.raw.len() != 2 {
+            return RowVerdict::Next;
+        }
+        let cond = match self.param_cond_text(pos, pos + 1) {
+            Some(cond) => cond,
+            None => return RowVerdict::Next,
+        };
+        let length = first.raw.len() as i64 + jump.raw.len() as i64;
+        let text = format!("{} {}", first.mnemonic, first.op_str);
+        let width = if text.starts_with("cmp byte") { 1 } else { 2 };
+        let got = (
+            "param".to_string(),
+            0,
+            0,
+            true,
+            width,
+            jump.mnemonic.clone(),
+            jump.branch_target.unwrap(),
+            length,
+        );
+        match self.commit_cond(Some(got), pos, Some(&cond)) {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Twin of `attempt_random_int_self`.
+    pub fn attempt_random_int_self(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::random_int_self_op(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((space, ident, limit, op, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let acc = match stop {
+            Some(_) => self.random_self_acc(space, ident, "integer"),
+            None => None,
+        };
+        if stop.is_none() || acc.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let acc = acc.unwrap();
+        let statement = format!("  {acc} := {acc} {op} Random({limit});");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random_sub`.
+    pub fn attempt_random_sub(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::random_sub_call(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((dst_off, limit, sub, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let entry = self.ctx.variables.get(&dst_off);
+        if entry.is_none_or(|entry| entry.1 != "integer") {
+            return RowVerdict::Abort;
+        }
+        let name = format!("{}{}", self.ctx.prefix, entry.unwrap().0);
+        let statement =
+            format!("  {name} := {name} - Random({limit}) - {sub};");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_close`.
+    pub fn attempt_close(&mut self, pos: i64) -> RowVerdict {
+        let mut hit =
+            s1a::close_call(&self.insns, pos, &self.helper_names);
+        let mut unchecked = false;
+        if hit.is_none() {
+            hit = s1a::close_call_unchecked(
+                &self.insns,
+                pos,
+                &self.helper_names,
+            );
+            unchecked = hit.is_some();
+        }
+        let Some((file_off, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let mut file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        if file_name.is_none() {
+            file_name = s1b_help::untyped_file_name(&self.ctx, file_off);
+        }
+        if stop.is_none()
+            || file_name.is_none()
+            || self.standard_files.contains(&file_off)
+        {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let statement = format!("  Close({});", file_name.unwrap());
+        let lines;
+        if unchecked {
+            self.ctx.i_minus.push(true);
+            lines = if self.ctx.io_bare {
+                vec![statement]
+            } else {
+                vec![
+                    "  {$I-}".to_string(),
+                    statement,
+                    "  {$I+}".to_string(),
+                ]
+            };
+        } else {
+            lines = vec![statement];
+        }
+        let first_addr = self.insns[pos as usize].addr;
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.flats.insert(first_addr, (end, lines));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random_byte_self`.
+    pub fn attempt_random_byte_self(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::random_byte_self_op(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((space, ident, limit, op, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let acc = match stop {
+            Some(_) => self.random_self_acc(space, ident, "byte"),
+            None => None,
+        };
+        if stop.is_none() || acc.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let acc = acc.unwrap();
+        let statement = format!("  {acc} := {acc} {op} Random({limit});");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_byte_add_word`.
+    pub fn attempt_byte_add_word(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::byte_add_word(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((store_addr, word_addr, byte_addr, byte_length)) = hit
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let variable = stop
+            .map(|_| self.ctx.variables.get(&word_addr))
+            .flatten();
+        let stored = stop
+            .map(|_| self.ctx.variables.get(&store_addr))
+            .flatten();
+        let target = match stop {
+            Some(_) => s1b_help::byte_target(&self.ctx, byte_addr),
+            None => None,
+        };
+        let bentry = self.ctx.variables.get(&byte_addr);
+        if stop.is_none()
+            || target.is_none()
+            || variable.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            })
+            || stored.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            })
+        {
+            return RowVerdict::Skip;
+        }
+        let target = target.unwrap();
+        let source = if bentry.is_some_and(|entry| entry.1 == "shortint") {
+            target.clone()
+        } else {
+            format!("ShortInt({target})")
+        };
+        let stop = stop.unwrap();
+        let line = format!(
+            "  {}{} := {}{} + {};",
+            self.ctx.prefix,
+            stored.unwrap().0,
+            self.ctx.prefix,
+            variable.unwrap().0,
+            source
+        );
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_far_param_store`.
+    pub fn attempt_far_store(&mut self, pos: i64) -> RowVerdict {
+        let got = std::panic::catch_unwind(|| {
+            s1a::far_slot_store(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((depth, kind, value, byte_length)) = got else {
+            return RowVerdict::Next;
+        };
+        let name = s1b_help::far_param_name(&self.ctx, depth);
+        let stop = self.take(pos, byte_length);
+        if name.is_none() || stop.is_none() {
+            return RowVerdict::Next;
+        }
+        let name = name.unwrap();
+        let stop = stop.unwrap();
+        let slot = self
+            .ctx
+            .slots
+            .iter()
+            .find(|slot| slot.offset == depth && slot.is_var);
+        let statement = if slot.is_some_and(|slot| {
+            slot.typename == "string"
+        }) && kind == "byte"
+            && value == 0
+        {
+            format!("  {name} := '';")
+        } else {
+            format!("  {name} := {value};")
+        };
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_halt`.
+    pub fn attempt_halt(&mut self, pos: i64) -> RowVerdict {
+        if pos + 2 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let setup = crate::span::at(&self.insns, pos);
+        let call = crate::span::at(&self.insns, pos + 1);
+        if call.mnemonic != "lcall" || call.far_call.is_none() {
+            return RowVerdict::Next;
+        }
+        let shape = self.ctx.helpers.get(&call.far_call.unwrap().1);
+        if shape.is_none_or(|shape| shape.name != "halt") {
+            return RowVerdict::Next;
+        }
+        let code;
+        if (setup.raw == [0x31, 0xc0] || setup.raw == [0x33, 0xc0])
+            && !setup.reloc
+        {
+            code = 0;
+        } else if setup.raw.first() == Some(&0xb8)
+            && setup.raw.len() == 3
+            && !setup.reloc
+        {
+            code = u16::from_le_bytes([setup.raw[1], setup.raw[2]]) as i64;
+        } else {
+            return RowVerdict::Next;
+        }
+        let statement = if code == 0 {
+            "  Halt;".to_string()
+        } else {
+            format!("  Halt({code});")
+        };
+        let length = setup.raw.len() as i64 + call.raw.len() as i64;
+        let Some(stop) = self.take(pos, length) else {
+            return RowVerdict::Next;
+        };
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_long_arith`.
+    pub fn attempt_long_arith(&mut self, pos: i64) -> RowVerdict {
+        let Some((lo, src, op, arg, is_imm, sext, byte_length)) =
+            s1a::long_arith_assign(&self.insns, pos)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let entry = self.ctx.variables.get(&lo);
+        if entry.is_none_or(|entry| entry.1 != "longint") {
+            return RowVerdict::Skip;
+        }
+        let entry = entry.unwrap();
+        let rhs;
+        if op == "=" {
+            rhs = "0".to_string();
+        } else if is_imm && arg.is_some() {
+            rhs = format!(
+                "{}{} {op} {}",
+                self.ctx.prefix, entry.0, arg.unwrap()
+            );
+        } else if !is_imm {
+            let ventry = self.ctx.variables.get(&src);
+            if ventry.is_none_or(|ventry| ventry.1 != sext.unwrap_or("")) {
+                return RowVerdict::Skip;
+            }
+            rhs = format!(
+                "{}{} + {}{}",
+                self.ctx.prefix, entry.0, self.ctx.prefix, ventry.unwrap().0
+            );
+        } else {
+            return RowVerdict::Abort;
+        }
+        let line = format!("  {}{} := {rhs};", self.ctx.prefix, entry.0);
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_near_call`.
+    pub fn attempt_near_call(&mut self, pos: i64) -> RowVerdict {
+        let mut declined = HashMap::with_capacity(self.ctx.declined_calls.len());
+        for (key, val) in self.ctx.declined_calls.iter() {
+            declined.insert(*key, *val);
+        }
+        let hit = s1a::near_call_pair(
+            &self.insns,
+            pos,
+            &self.span_set,
+            &declined,
+        );
+        let Some((target, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let mut back = pos - 1;
+        while back >= 0
+            && crate::span::at(&self.insns, back).mnemonic == "push"
+            && !self.consumed.contains(&back)
+        {
+            back -= 1;
+        }
+        if back != pos - 1 {
+            return RowVerdict::Next;
+        }
+        let observed = self.ctx.entries.get(&self.ctx.paragraph);
+        let seen =
+            observed.is_some_and(|group| group.contains_key(&target));
+        if !seen && target >= self.ctx.body_start - 3 {
+            return RowVerdict::Abort;
+        }
+        let line = format!("  {};", s1b_help::own_name(&self.ctx, target));
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_ifield_byte_if`.
+    pub fn attempt_ifield_byte_if(&mut self, pos: i64) -> RowVerdict {
+        let head = self.ifield_cmp_head(pos, 1);
+        let Some((field_ref, fkind, imm, jcpos)) = head else {
+            return RowVerdict::Next;
+        };
+        if jcpos + 1 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let jcc = crate::span::at(&self.insns, jcpos + 1);
+        let cond = match jcc.mnemonic.as_str() {
+            "jne" => "=",
+            "je" => "<>",
+            "jb" => ">=",
+            "jae" => "<",
+            "jbe" => ">",
+            "ja" => "<=",
+            _ => return RowVerdict::Next,
+        };
+        if jcc.raw.len() != 2 || jcc.reloc || jcc.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        if fkind != "byte" {
+            return RowVerdict::Next;
+        }
+        let cond_text = format!("{field_ref} {cond} {imm}");
+        let length: i64 = self.insns[pos as usize..(jcpos + 2) as usize]
+            .iter()
+            .map(|ins| ins.raw.len() as i64)
+            .sum();
+        let got = (
+            "table".to_string(),
+            0,
+            0,
+            true,
+            1,
+            jcc.mnemonic.clone(),
+            jcc.branch_target.unwrap(),
+            length,
+        );
+        match self.commit_cond(Some(got), pos, Some(&cond_text)) {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Twin of `attempt_read_int`.
+    pub fn attempt_read_int(&mut self, pos: i64) -> RowVerdict {
+        let Some((file_off, dest, terminator, byte_length)) =
+            s1a::read_int_call(&self.insns, pos, &self.helper_names)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        if stop.is_none() || file_name.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let entry = self.ctx.variables.get(&dest.1);
+        let ok = match dest.0 {
+            "word" => {
+                entry.is_some_and(|entry| {
+                    entry.1 == "word" || entry.1 == "integer"
+                })
+            }
+            "long" => {
+                entry.is_some_and(|entry| entry.1 == "longint")
+            }
+            "byte" => {
+                entry.is_some_and(|entry| {
+                    entry.1 == "byte" || entry.1 == "shortint"
+                })
+            }
+            _ => false,
+        };
+        if !ok {
+            return RowVerdict::Abort;
+        }
+        let entry = entry.unwrap();
+        let name = if terminator { "ReadLn" } else { "Read" };
+        let line = format!(
+            "  {name}({}{});",
+            s1a::file_argument(
+                &self.standard_files,
+                &file_name.unwrap(),
+                file_off
+            ),
+            format!("{}{}", self.ctx.prefix, entry.0)
+        );
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_read_str_farfield`.
+    pub fn attempt_read_str_farfield(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::read_str_farfield_call(
+                &self.insns,
+                pos,
+                &self.helper_names,
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((file_off, part, maxlen, terminator, byte_length)) = hit
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        if stop.is_none() || file_name.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let dest = s1b_help::ptr_table_text(
+            &self.ctx,
+            part.0,
+            part.1,
+            part.2,
+            part.3,
+            part.4,
+            part.5,
+            Some(maxlen),
+        );
+        if dest.is_none() {
+            return RowVerdict::Next;
+        }
+        let name = if terminator { "ReadLn" } else { "Read" };
+        let line = format!(
+            "  {name}({}{});",
+            s1a::file_argument(
+                &self.standard_files,
+                &file_name.unwrap(),
+                file_off
+            ),
+            dest.unwrap()
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_ptr_assign`.
+    pub fn attempt_ptr_assign(&mut self, pos: i64) -> RowVerdict {
+        let got = std::panic::catch_unwind(|| {
+            s1a::ptr_str_assign(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((ptr, field, literal, maxlen, byte_length)) = got else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let cell = self.pointer_cell(ptr);
+        if stop.is_none() || cell.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let (pointer, layout) = cell.unwrap();
+        let dest = self.pointer_dest(&pointer, &layout, field);
+        let entry = layout.get(&field);
+        if dest.is_none()
+            || entry.is_none_or(|entry| entry.0 != "string")
+            || entry.is_some_and(|entry| entry.1 != Some(maxlen))
+            || !self.note_literal(literal)
+        {
+            return RowVerdict::Next;
+        }
+        let line = format!(
+            "  {} := {};",
+            dest.unwrap(),
+            s1b_help::pas_string_literal(
+                self.ctx.record_text.get(&literal).unwrap()
+            )
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_read_str_tablecell`.
+    pub fn attempt_read_str_tablecell(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::read_str_tablecell_call(
+                &self.insns,
+                pos,
+                &self.helper_names,
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((file_off, part, maxlen, terminator, byte_length)) = hit
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        if stop.is_none() || file_name.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let dest = s1b_help::table_source_text(
+            &self.ctx,
+            part.0,
+            part.1,
+            part.2,
+            part.3,
+            part.4,
+            Some(maxlen),
+        );
+        if dest.is_none() {
+            return RowVerdict::Next;
+        }
+        let name = if terminator { "ReadLn" } else { "Read" };
+        let line = format!(
+            "  {name}({}{});",
+            s1a::file_argument(
+                &self.standard_files,
+                &file_name.unwrap(),
+                file_off
+            ),
+            dest.unwrap()
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_eq_repeat`.
+    pub fn attempt_str_eq_repeat(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let cond = std::panic::catch_unwind(|| {
+            s1a::str_eq_cmp(&self.insns, pos, &self.helper_names, false, None)
+        })
+        .ok()
+        .flatten();
+        let Some((var_off, literal, target, byte_length, text)) = cond
+        else {
+            return RowVerdict::Next;
+        };
+        if target >= first_addr {
+            return RowVerdict::Next;
+        }
+        let vname = match self.ctx.variables.get(&var_off) {
+            Some(entry) if entry.1 == "string" => entry.0.clone(),
+            _ => return RowVerdict::Next,
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() || !self.note_literal(literal) {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let line = format!(
+            "  until {}{} {text} {};",
+            self.ctx.prefix,
+            vname,
+            s1b_help::pas_string_literal(
+                self.ctx.record_text.get(&literal).unwrap()
+            )
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        if !self.loop_ok(target, pos, end) {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.repeats.insert(first_addr, (target, end, line));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_eq_table`.
+    pub fn attempt_str_eq_table(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let cond = std::panic::catch_unwind(|| {
+            crate::m1::str_table_eq_cmp(&self.insns, &self.probe_ctx, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((part, literal, target, byte_length, text)) = cond else {
+            return RowVerdict::Next;
+        };
+        let side = s1b_help::table_source_text(
+            &self.ctx,
+            part.0,
+            part.1,
+            part.2,
+            part.3,
+            part.4,
+            None,
+        );
+        if side.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() || !self.note_literal(literal) {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+        if target <= header_stop {
+            return RowVerdict::Next;
+        }
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Abort;
+        }
+        let line = format!(
+            "  if {} {text} {} then",
+            side.unwrap(),
+            s1b_help::pas_string_literal(
+                self.ctx.record_text.get(&literal).unwrap()
+            )
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found
+            .conds
+            .insert(first_addr, (target, line, header_stop));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_local_repeat`.
+    pub fn attempt_local_repeat(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        let got = std::panic::catch_unwind(|| {
+            s1a::local_cmp_cond(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some(got) = got else {
+            return RowVerdict::Next;
+        };
+        let target = got.6;
+        if target >= first.addr {
+            return RowVerdict::Next;
+        }
+        let depth = got.1;
+        let entry = match self.ctx.frame_locals.get(&depth) {
+            Some(entry) => entry.clone(),
+            None => return RowVerdict::Next,
+        };
+        let mut single = HashMap::with_capacity(1);
+        single.insert(depth, entry);
+        let owned = (
+            got.0.to_string(),
+            got.1,
+            got.2,
+            got.3,
+            got.4,
+            got.5,
+            got.6,
+            got.7,
+        );
+        let text = s1a::if_cond_text(owned, &single, "");
+        if text.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, got.7);
+        if stop.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let line = format!("  until {};", text.unwrap());
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        if !self.loop_ok(target, pos, end) {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.repeats.insert(first.addr, (target, end, line));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_ptr_source`.
+    pub fn attempt_ptr_source(&mut self, pos: i64) -> RowVerdict {
+        let got = std::panic::catch_unwind(|| {
+            s1a::ptr_str_source(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((ptr, var_off, maxlen, byte_length)) = got else {
+            return RowVerdict::Next;
+        };
+        if maxlen != 0xff {
+            return RowVerdict::Skip;
+        }
+        let stop = self.take(pos, byte_length);
+        let cell = self.pointer_cell(ptr);
+        let target = self.ctx.variables.get(&var_off);
+        if stop.is_none()
+            || cell.is_none()
+            || target.is_none_or(|entry| entry.1 != "string")
+        {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let target = target.unwrap();
+        let (pointer, layout) = cell.unwrap();
+        let dest = self.pointer_dest(&pointer, &layout, 0);
+        if dest.is_none()
+            || layout.get(&0).is_none_or(|entry| entry.0 != "string")
+        {
+            return RowVerdict::Next;
+        }
+        let line = format!(
+            "  {}{} := {};",
+            self.ctx.prefix,
+            target.0,
+            dest.unwrap()
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_read_int_wordcell`.
+    pub fn attempt_read_int_wordcell(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::read_int_wordcell_call(
+                &self.insns,
+                pos,
+                &self.helper_names,
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((file_off, part, terminator, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        if stop.is_none() || file_name.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let part = s1b_help::IfieldPart {
+            counter: s1b_help::IfieldCounter::from_scaled(&part.0),
+            factor: part.1,
+            disp: part.2,
+            width: part.3,
+        };
+        let dest = s1b_help::indexed_field_text(&self.ctx, &part);
+        let kind = s1b_help::ifield_kind(
+            &self.ctx,
+            part.factor,
+            part.disp,
+            part.width,
+        );
+        if dest.is_none() || kind.as_deref() != Some("word") && kind.as_deref() != Some("integer")
+        {
+            return RowVerdict::Next;
+        }
+        let name = if terminator { "ReadLn" } else { "Read" };
+        let line = format!(
+            "  {name}({}{});",
+            s1a::file_argument(
+                &self.standard_files,
+                &file_name.unwrap(),
+                file_off
+            ),
+            dest.unwrap()
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_word_copy_frame`.
+    pub fn attempt_word_copy_frame(&mut self, pos: i64) -> RowVerdict {
+        if pos + 2 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let first = crate::span::at(&self.insns, pos);
+        let second = crate::span::at(&self.insns, pos + 1);
+        if first.reloc || second.reloc {
+            return RowVerdict::Next;
+        }
+        if first.mnemonic != "mov" || second.mnemonic != "mov" {
+            return RowVerdict::Next;
+        }
+        let src = s1a::widen_operand(&first.raw, true, true);
+        let dst = s1a::widen_operand(&second.raw, false, false);
+        if src.is_none() || dst.is_none() {
+            return RowVerdict::Next;
+        }
+        let src = src.unwrap();
+        let dst = dst.unwrap();
+        if src.0 == "global" && dst.0 == "global" {
+            return RowVerdict::Next;
+        }
+        let kinds = ["word", "integer"];
+        let sname = s1b_help::widen_name(&self.ctx, src.0, src.1, &kinds);
+        let dname = s1b_help::widen_name(&self.ctx, dst.0, dst.1, &kinds);
+        if sname.is_none() || dname.is_none() {
+            return RowVerdict::Skip;
+        }
+        let byte_length = first.raw.len() as i64 + second.raw.len() as i64;
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let line = format!("  {} := {};", dname.unwrap(), sname.unwrap());
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Skip;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_ioresult_nonzero`.
+    pub fn attempt_ioresult_nonzero(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        if first.mnemonic != "lcall" || first.far_call.is_none() {
+            return RowVerdict::Next;
+        }
+        let shape = self.ctx.helpers.get(&first.far_call.unwrap().1);
+        if shape.is_none_or(|shape| shape.name != "ioresult") {
+            return RowVerdict::Next;
+        }
+        if pos + 2 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let test = crate::span::at(&self.insns, pos + 1);
+        let jump = crate::span::at(&self.insns, pos + 2);
+        if test.reloc || test.raw != [0x09, 0xc0] {
+            return RowVerdict::Next;
+        }
+        if jump.reloc
+            || jump.mnemonic != "je"
+            || jump.raw.len() != 2
+            || jump.branch_target.is_none_or(|t| t <= insn_end(jump))
+        {
+            return RowVerdict::Next;
+        }
+        let target = jump.branch_target.unwrap();
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Next;
+        }
+        if (target - insn_end(jump)).abs() > 127 {
+            return RowVerdict::Next;
+        }
+        let statement = "  if IOResult <> 0 then".to_string();
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let header_stop = insn_end(jump);
+        for n in pos..pos + 3 {
+            self.consumed.insert(n);
+        }
+        self.found
+            .conds
+            .insert(first.addr, (target, statement, header_stop));
+        RowVerdict::Commit(pos + 3)
+    }
+
+    /// Twin of `attempt_ifield_word_if`.
+    pub fn attempt_ifield_word_if(&mut self, pos: i64) -> RowVerdict {
+        let head = self.ifield_cmp_head(pos, 2);
+        let Some((field_ref, fkind, imm, jcpos)) = head else {
+            return RowVerdict::Next;
+        };
+        if jcpos + 1 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let jcc = crate::span::at(&self.insns, jcpos + 1);
+        let cond = match jcc.mnemonic.as_str() {
+            "jne" => "=",
+            "je" => "<>",
+            "jl" => ">=",
+            "jge" => "<",
+            "jle" => ">",
+            "jg" => "<=",
+            "jb" => ">=",
+            "jae" => "<",
+            "jbe" => ">",
+            "ja" => "<=",
+            _ => return RowVerdict::Next,
+        };
+        if jcc.raw.len() != 2 || jcc.reloc || jcc.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        if fkind == "integer" {
+            if matches!(
+                jcc.mnemonic.as_str(),
+                "jb" | "jae" | "jbe" | "ja"
+            ) {
+                return RowVerdict::Next;
+            }
+        } else if matches!(
+            jcc.mnemonic.as_str(),
+            "jl" | "jge" | "jle" | "jg"
+        ) {
+            return RowVerdict::Next;
+        }
+        let cond_text = format!("{field_ref} {cond} {imm}");
+        let length: i64 = self.insns[pos as usize..(jcpos + 2) as usize]
+            .iter()
+            .map(|ins| ins.raw.len() as i64)
+            .sum();
+        let got = (
+            "table".to_string(),
+            0,
+            0,
+            true,
+            2,
+            jcc.mnemonic.clone(),
+            jcc.branch_target.unwrap(),
+            length,
+        );
+        match self.commit_cond(Some(got), pos, Some(&cond_text)) {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Twin of `attempt_ioresult_zero`.
+    pub fn attempt_ioresult_zero(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        if first.mnemonic != "lcall" || first.far_call.is_none() {
+            return RowVerdict::Next;
+        }
+        let shape = self.ctx.helpers.get(&first.far_call.unwrap().1);
+        if shape.is_none_or(|shape| shape.name != "ioresult") {
+            return RowVerdict::Next;
+        }
+        if pos + 2 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let test = crate::span::at(&self.insns, pos + 1);
+        let jump = crate::span::at(&self.insns, pos + 2);
+        if test.reloc || test.raw != [0x09, 0xc0] {
+            return RowVerdict::Next;
+        }
+        if jump.reloc
+            || jump.mnemonic != "jne"
+            || jump.raw.len() != 2
+            || jump.branch_target.is_none_or(|t| t <= insn_end(jump))
+        {
+            return RowVerdict::Next;
+        }
+        let target = jump.branch_target.unwrap();
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Next;
+        }
+        if (target - insn_end(jump)).abs() > 127 {
+            return RowVerdict::Next;
+        }
+        let statement = "  if IOResult = 0 then".to_string();
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let header_stop = insn_end(jump);
+        for n in pos..pos + 3 {
+            self.consumed.insert(n);
+        }
+        self.found
+            .conds
+            .insert(first.addr, (target, statement, header_stop));
+        RowVerdict::Commit(pos + 3)
+    }
+
+    /// Twin of `attempt_ptr_store`.
+    pub fn attempt_ptr_store(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        let got = std::panic::catch_unwind(|| {
+            s1a::ptr_byte_store(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((ptr, field, disp, value, byte_length)) = got else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let cell = self.pointer_cell(ptr);
+        if stop.is_none() || cell.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let (pointer, layout) = cell.unwrap();
+        let at = field + disp;
+        let dest = self.pointer_dest(&pointer, &layout, at);
+        let entry = layout.get(&at);
+        if dest.is_none() || entry.is_none() {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        let statement;
+        if entry.0 == "string" {
+            if value != 0 {
+                return RowVerdict::Next;
+            }
+            statement = format!("  {} := '';", dest.unwrap());
+        } else if entry.0 == "byte" {
+            statement = format!("  {} := {value};", dest.unwrap());
+        } else {
+            return RowVerdict::Next;
+        }
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random_cond`.
+    pub fn attempt_random_cond(&mut self, pos: i64) -> RowVerdict {
+        let got = std::panic::catch_unwind(|| {
+            s1a::random_cond_cmp(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((lkind, limit, addend, konst, head_len)) = got else {
+            return RowVerdict::Next;
+        };
+        let base = self.random_limit_text(lkind, limit, addend, 0);
+        if base.is_none() {
+            return RowVerdict::Next;
+        }
+        let end = crate::s1b::walk_stop(&self.insns, pos, head_len);
+        if end.is_none_or(|end| end >= self.insns.len() as i64) {
+            return RowVerdict::Next;
+        }
+        let end = end.unwrap();
+        let jump = crate::span::at(&self.insns, end);
+        if jump.reloc || jump.branch_target.is_none() || jump.raw.len() != 2
+        {
+            return RowVerdict::Next;
+        }
+        let (rel, signed) = match s1b_help::jcc_skip(&jump.mnemonic) {
+            Some(pair) => pair,
+            None => return RowVerdict::Next,
+        };
+        if signed == Some("s") {
+            return RowVerdict::Next;
+        }
+        let cond = format!("{} {rel} {konst}", base.unwrap());
+        let got_tuple = (
+            "mem".to_string(),
+            0,
+            0,
+            true,
+            2,
+            jump.mnemonic.clone(),
+            jump.branch_target.unwrap(),
+            head_len + 2,
+        );
+        let statement = format!("  if {cond} then");
+        match self.commit_cond(Some(got_tuple), pos, Some(&statement)) {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Twin of `attempt_read_int_plaintable`.
+    pub fn attempt_read_int_plaintable(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::read_int_plaintable_call(
+                &self.insns,
+                pos,
+                &self.helper_names,
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((file_off, part, terminator, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        if stop.is_none() || file_name.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let got = s1b_help::word_table_text(
+            &self.ctx,
+            part.0,
+            part.1,
+            part.2,
+            part.3,
+            part.4,
+        );
+        if got.is_none() {
+            return RowVerdict::Next;
+        }
+        let name = if terminator { "ReadLn" } else { "Read" };
+        let line = format!(
+            "  {name}({}{});",
+            s1a::file_argument(
+                &self.standard_files,
+                &file_name.unwrap(),
+                file_off
+            ),
+            got.unwrap().0
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_read_int_tablecell`.
+    pub fn attempt_read_int_tablecell(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::read_int_tablecell_call(
+                &self.insns,
+                pos,
+                &self.helper_names,
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((file_off, part, terminator, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        if stop.is_none() || file_name.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let dest = s1b_help::table_field_text(
+            &self.ctx,
+            part.0,
+            part.1,
+            part.2,
+            part.3,
+            Some(0),
+            part.4,
+            1,
+            false,
+        );
+        if dest.is_none() {
+            return RowVerdict::Next;
+        }
+        let name = if terminator { "ReadLn" } else { "Read" };
+        let line = format!(
+            "  {name}({}{});",
+            s1a::file_argument(
+                &self.standard_files,
+                &file_name.unwrap(),
+                file_off
+            ),
+            dest.unwrap()
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_word_arith`.
+    pub fn attempt_word_arith(&mut self, pos: i64) -> RowVerdict {
+        let hit = s1a::word_arith_assign(&self.insns, pos);
+        let Some((dst, src, op, arg, is_imm, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let entry = self.ctx.variables.get(&dst);
+        let sentry = self.ctx.variables.get(&src);
+        if entry.is_none_or(|entry| {
+            entry.1 != "word" && entry.1 != "integer"
+        }) || sentry.is_none_or(|entry| {
+            entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Skip;
+        }
+        let entry = entry.unwrap();
+        let sentry = sentry.unwrap();
+        let rhs;
+        if is_imm {
+            let mut value = arg;
+            if entry.1 == "integer" && value >= 0x8000 {
+                value -= 0x10000;
+            }
+            rhs = format!(
+                "{} {op} {value}",
+                s1b_help::var_text(&self.ctx, src, sentry)
+            );
+        } else {
+            let aentry = self.ctx.variables.get(&arg);
+            if aentry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Skip;
+            }
+            let aentry = aentry.unwrap();
+            if aentry.1 != sentry.1 {
+                return RowVerdict::Skip;
+            }
+            rhs = format!(
+                "{} {op} {}",
+                s1b_help::var_text(&self.ctx, src, sentry),
+                s1b_help::var_text(&self.ctx, arg, aentry)
+            );
+        }
+        let line = format!(
+            "  {} := {rhs};",
+            s1b_help::var_text(&self.ctx, dst, entry)
+        );
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random_add`.
+    pub fn attempt_random_add(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::random_add_call(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((dst_off, byte_off, konst, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let entry = self.ctx.variables.get(&dst_off);
+        let target;
+        if let Some(entry) = entry {
+            if entry.1 == "word" || entry.1 == "integer" {
+                target = format!("{}{}", self.ctx.prefix, entry.0);
+            } else {
+                target = match s1b_help::byte_target(&self.ctx, dst_off) {
+                    Some(target) => target,
+                    None => return RowVerdict::Abort,
+                };
+            }
+        } else {
+            target = match s1b_help::byte_target(&self.ctx, dst_off) {
+                Some(target) => target,
+                None => return RowVerdict::Abort,
+            };
+        }
+        let bentry = self.ctx.variables.get(&byte_off);
+        if bentry.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "shortint"
+        }) {
+            return RowVerdict::Abort;
+        }
+        let bentry = bentry.unwrap();
+        let source = if bentry.1 == "shortint" {
+            format!("{}{}", self.ctx.prefix, bentry.0)
+        } else {
+            format!("ShortInt({}{})", self.ctx.prefix, bentry.0)
+        };
+        let line = format!(
+            "  {target} := Random({konst}) + Random({source});"
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_record_str_assign`.
+    pub fn attempt_record_str_assign(&mut self, pos: i64) -> RowVerdict {
+        let lit = std::panic::catch_unwind(|| {
+            crate::m1::str_chain_arm(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let dest = std::panic::catch_unwind(|| {
+            crate::m1::str_chain_arm(&self.insns, pos + 3)
+        })
+        .ok()
+        .flatten();
+        if lit.is_none_or(|(kind, _, _)| kind != "lit")
+            || dest.is_none_or(|(kind, _, _)| kind != "mov")
+        {
+            return RowVerdict::Next;
+        }
+        let stop = pos + 6;
+        if stop + 3 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let mov_ax = crate::span::at(&self.insns, stop);
+        let push_ax = crate::span::at(&self.insns, stop + 1);
+        let call = crate::span::at(&self.insns, stop + 2);
+        if mov_ax.raw.first() != Some(&0xb8)
+            || mov_ax.raw.len() != 3
+            || mov_ax.reloc
+            || push_ax.raw != [0x50]
+            || push_ax.reloc
+            || call.mnemonic != "lcall"
+            || call.far_call.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let shape = self.ctx.helpers.get(&call.far_call.unwrap().1);
+        if shape.is_none_or(|shape| shape.name != "str_insert") {
+            return RowVerdict::Next;
+        }
+        let maxlen =
+            u16::from_le_bytes([mov_ax.raw[1], mov_ax.raw[2]]) as i64;
+        let field = s1b_help::record_field_at(&self.ctx, dest.unwrap().1);
+        if field.is_none() {
+            return RowVerdict::Next;
+        }
+        let (target, kind, capacity) = field.unwrap();
+        if kind != "string" || capacity != Some(maxlen) {
+            return RowVerdict::Next;
+        }
+        let literal = lit.unwrap().1;
+        let text = match self.ctx.record_text.get(&literal) {
+            Some(text) => text.clone(),
+            None => return RowVerdict::Next,
+        };
+        if !self.note_literal(literal) {
+            return RowVerdict::Next;
+        }
+        let line = format!(
+            "  {target} := {};",
+            s1b_help::pas_string_literal(&text)
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop + 3 {
+            self.consumed.insert(n);
+        }
+        let first_addr = self.insns[pos as usize].addr;
+        let end = insn_end(&self.insns[(stop + 2) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![line]));
+        RowVerdict::Commit(stop + 3)
+    }
+
+    /// Twin of `attempt_assign`.
+    pub fn attempt_assign(&mut self, pos: i64) -> RowVerdict {
+        let hit = s1a::assign_variable_call(
+            &self.insns,
+            pos,
+            &self.helper_names,
+        );
+        let Some((file_off, space, value, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let mut file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        let mut untyped = false;
+        if file_name.is_none() {
+            file_name = s1b_help::untyped_file_name(&self.ctx, file_off);
+            untyped = file_name.is_some();
+        }
+        if stop.is_none() || file_name.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let name_text;
+        if space == "cs" {
+            if !self.note_literal(value) {
+                return RowVerdict::Abort;
+            }
+            name_text = s1b_help::pas_string_literal(
+                self.ctx.record_text.get(&value).unwrap(),
+            );
+        } else if space == "ds" {
+            let entry = self.ctx.variables.get(&value);
+            if entry.is_none_or(|entry| entry.1 != "string") {
+                return RowVerdict::Abort;
+            }
+            name_text =
+                format!("{}{}", self.ctx.prefix, entry.unwrap().0);
+        } else {
+            let resolved = self.frame_string(value);
+            if resolved.is_none() {
+                return RowVerdict::Abort;
+            }
+            name_text = resolved.unwrap().1;
+        }
+        let _ = untyped;
+        let line = format!(
+            "  Assign({}, {name_text});",
+            file_name.unwrap()
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_long_expr`.
+    pub fn attempt_long_expr(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        let got = std::panic::catch_unwind(|| {
+            s1a::long_expr_chain(
+                &self.insns,
+                pos,
+                &self.helper_names,
+                Some(&self.fctx),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((dst, tree, byte_length)) = got else {
+            return RowVerdict::Next;
+        };
+        let target;
+        if let s1a::LongDst::Far(off) = dst {
+            let named = self.random_sink_text("far", off, 2);
+            if named.is_none() {
+                return RowVerdict::Next;
+            }
+            target = named.unwrap().0;
+        } else {
+            let s1a::LongDst::Global(off) = dst else {
+                return RowVerdict::Next;
+            };
+            let dentry = self.ctx.variables.get(&off);
+            if dentry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            target = s1b_help::var_text(&self.ctx, off, dentry.unwrap());
+        }
+        let text = self.longexpr_text(&tree);
+        if text.is_none() {
+            return RowVerdict::Next;
+        }
+        let line = format!("  {target} := {};", text.unwrap());
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_long_sub_call`.
+    pub fn attempt_long_sub_call(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::long_sub_call_assign(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((dst, kind, value, callee, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let fname;
+        if let s1a::RandomCallee::Helper(name) = &callee {
+            if name != "random_limit" {
+                return RowVerdict::Next;
+            }
+            fname = "Random".to_string();
+        } else if let s1a::RandomCallee::Far(seg, off) = callee {
+            match self.ctx.far_funcs.get(&(seg, off)) {
+                Some(name) => fname = name.clone(),
+                None => return RowVerdict::Next,
+            }
+        } else {
+            return RowVerdict::Next;
+        }
+        let dentry = self.ctx.variables.get(&dst);
+        if dentry.is_none_or(|entry| entry.1 != "longint") {
+            return RowVerdict::Next;
+        }
+        let limit_text;
+        if kind == "imm" {
+            limit_text = value.to_string();
+        } else if kind == "varpush" {
+            let lentry = self.ctx.variables.get(&value);
+            if lentry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            limit_text =
+                s1b_help::var_text(&self.ctx, value, lentry.unwrap());
+        } else {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let name = s1b_help::var_text(&self.ctx, dst, dentry.unwrap());
+        let line = format!("  {name} := {name} - {fname}({limit_text});");
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_or_ands`.
+    pub fn attempt_or_ands(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let site = std::panic::catch_unwind(|| {
+            s1a::or_ands_chain(
+                &self.insns,
+                pos,
+                Some(&self.helper_names),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((runs, body, join, byte_length)) = site else {
+            return RowVerdict::Next;
+        };
+        if runs.iter().all(|run| run.len() == 1) {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        for run in runs.iter() {
+            for (kind, got, _, _) in run.iter() {
+                if *kind == "str" {
+                    let s1a::OrGuard::Str((_, literal, _, _, _)) = got
+                    else {
+                        return RowVerdict::Next;
+                    };
+                    if !self.note_literal(*literal) {
+                        return RowVerdict::Next;
+                    }
+                }
+            }
+        }
+        let owned: Vec<Vec<(String, s1a::OrGuard, String, i64)>> = runs
+            .iter()
+            .map(|run| {
+                run.iter()
+                    .map(|(kind, got, role, len)| {
+                        (
+                            kind.to_string(),
+                            got.clone(),
+                            role.to_string(),
+                            *len,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut var_names = HashMap::with_capacity(self.ctx.variables.len());
+        for (off, pair) in self.ctx.variables.iter() {
+            var_names.insert(*off, pair.clone());
+        }
+        let lines = s1b_help::or_ands_text(
+            &owned,
+            &var_names,
+            &self.ctx.record_text,
+            &self.ctx.prefix,
+        );
+        if lines.is_none() {
+            return RowVerdict::Next;
+        }
+        let header: Vec<String> =
+            lines.unwrap().iter().map(|line| format!("  {line}")).collect();
+        if header.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            return RowVerdict::Next;
+        }
+        let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+        if body < header_stop
+            || join <= header_stop
+            || !self.by_addr.contains_key(&body)
+            || (join != self.ctx.body_end && !self.by_addr.contains_key(&join))
+        {
+            return RowVerdict::Next;
+        }
+        if !self.or_chain_ok(pos, stop, body, join, header_stop) {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.ors.insert(first_addr, (body, join, header));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_repeat`.
+    pub fn attempt_str_repeat(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let cond = std::panic::catch_unwind(|| {
+            s1a::str_eq_cmp(&self.insns, pos, &self.helper_names, true, None)
+        })
+        .ok()
+        .flatten();
+        let Some((depth, literal, target, byte_length, text)) = cond else {
+            return RowVerdict::Next;
+        };
+        if target >= first_addr {
+            return RowVerdict::Next;
+        }
+        let variable = match self.ctx.frame_locals.get(&depth) {
+            Some(entry) => entry.clone(),
+            None => match self.ctx.param_temps.get(&depth) {
+                Some(temp) => (temp.clone(), "string".to_string()),
+                None => return RowVerdict::Next,
+            },
+        };
+        if variable.1 != "string" {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() || !self.note_literal(literal) {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let line = format!(
+            "  until {} {text} {};",
+            variable.0,
+            s1b_help::pas_string_literal(
+                self.ctx.record_text.get(&literal).unwrap()
+            )
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        if !self.loop_ok(target, pos, end) {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.repeats.insert(first_addr, (target, end, line));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_byte_widen`.
+    pub fn attempt_byte_widen(&mut self, pos: i64) -> RowVerdict {
+        if pos + 3 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let first = crate::span::at(&self.insns, pos);
+        let middle = crate::span::at(&self.insns, pos + 1);
+        let last = crate::span::at(&self.insns, pos + 2);
+        if first.reloc || middle.reloc || last.reloc {
+            return RowVerdict::Next;
+        }
+        if middle.mnemonic != "xor" || middle.raw != [0x30, 0xe4] {
+            return RowVerdict::Next;
+        }
+        if first.mnemonic != "mov" || last.mnemonic != "mov" {
+            return RowVerdict::Next;
+        }
+        let src = s1a::widen_operand(&first.raw, true, false);
+        let dst = s1a::widen_operand(&last.raw, false, false);
+        if src.is_none() || dst.is_none() {
+            return RowVerdict::Next;
+        }
+        let (src_scope, src_key) = src.unwrap();
+        let (dst_scope, dst_key) = dst.unwrap();
+        if dst_scope == "param" {
+            return RowVerdict::Next;
+        }
+        let kinds = ["byte"];
+        let sname =
+            s1b_help::widen_name(&self.ctx, src_scope, src_key, &kinds);
+        let kinds = ["word", "integer"];
+        let dname =
+            s1b_help::widen_name(&self.ctx, dst_scope, dst_key, &kinds);
+        if sname.is_none() || dname.is_none() {
+            return RowVerdict::Skip;
+        }
+        let byte_length =
+            first.raw.len() as i64 + 2 + last.raw.len() as i64;
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let line =
+            format!("  {} := {};", dname.unwrap(), sname.unwrap());
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Skip;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_delete`.
+    pub fn attempt_delete(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::delete_call(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((dst_kind, dst, iarg, carg, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        if dst_kind == "split" {
+            return RowVerdict::Next;
+        }
+        let dst_text = if dst_kind == "ptr" {
+            s1b_help::far_string_param(&self.ctx, dst, true)
+        } else {
+            // Non-ptr dests are plain offsets (the caller's
+            // shapes never carry table parts).
+            self.str_src_text(
+                dst_kind,
+                &crate::s1b_nest::StrOperand::Int(dst),
+            )
+        };
+        let (ikind, ival) = push_arg_kind_val(&iarg);
+        let (ckind, cval) = push_arg_kind_val(&carg);
+        let index_text = self.index_text(ikind, &ival, true);
+        let count_text = self.index_text(ckind, &cval, true);
+        if dst_text.is_none() || index_text.is_none() || count_text.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let line = format!(
+            "  Delete({}, {}, {});",
+            dst_text.unwrap(),
+            index_text.unwrap(),
+            count_text.unwrap()
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_repeat_or`.
+    pub fn attempt_repeat_or(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = s1a::repeat_cond_or_end(&self.insns, pos);
+        let Some((tests, top, exit, byte_length)) = got else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let mut conds = Vec::new();
+        if stop.is_some() {
+            for (form, a, b, is_imm, width, jcc, _, _) in tests.iter() {
+                let text = s1a::or_rung_text(
+                    (
+                        form.to_string(),
+                        *a,
+                        *b,
+                        *is_imm,
+                        *width,
+                        jcc.to_string(),
+                        exit,
+                        0,
+                    ),
+                    &self.variables_hm,
+                    &self.ctx.prefix,
+                );
+                if text.is_none() {
+                    break;
+                }
+                conds.push(text.unwrap());
+            }
+        }
+        let mut ok = stop.is_some() && conds.len() == tests.len();
+        let mut statement = String::new();
+        if ok {
+            if conds.len() == 1 {
+                statement = format!("  until {};", conds[0]);
+            } else {
+                let header = s1a::fold_call(
+                    "  until ",
+                    &conds
+                        .iter()
+                        .map(|text| format!("({text})"))
+                        .collect::<Vec<_>>(),
+                    ";",
+                    " or",
+                    100,
+                    crate::s1b::STATEMENT_CAP as i64,
+                );
+                if header.iter().any(|line| {
+                    line.len() > crate::s1b::STATEMENT_CAP
+                }) {
+                    ok = false;
+                } else {
+                    statement = header.join("\n");
+                }
+            }
+        }
+        if ok && exit != self.ctx.body_end && !self.by_addr.contains_key(&exit)
+        {
+            ok = false;
+        }
+        if ok {
+            let stop = stop.unwrap();
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            if self.loop_ok(top, pos, end) {
+                for n in pos..stop {
+                    self.consumed.insert(n);
+                }
+                self.found.repeats.insert(first_addr, (top, end, statement));
+                return RowVerdict::Commit(stop);
+            }
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_upcase`.
+    pub fn attempt_upcase(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        if first.mnemonic != "mov" || first.reloc {
+            return RowVerdict::Next;
+        }
+        let hit = std::panic::catch_unwind(|| {
+            s1a::upcase_assign(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        if hit.is_none() {
+            let got = std::panic::catch_unwind(|| {
+                s1a::upcase_indexed_assign(
+                    &self.insns,
+                    pos,
+                    &self.helper_names,
+                )
+            })
+            .ok()
+            .flatten();
+            if let Some((kind, operand, base, length)) = got {
+                return self.commit_upcase_indexed(
+                    pos,
+                    (kind.to_string(), operand, base, length),
+                );
+            }
+            return RowVerdict::Next;
+        }
+        let (tag, off, length) = hit.unwrap();
+        let statement = if tag == "mem" {
+            let entry = self.ctx.variables.get(&off);
+            s1a::upcase_text(entry.map(|entry| {
+                (
+                    s1b_help::var_text(&self.ctx, off, entry),
+                    entry.1.clone(),
+                )
+            }))
+        } else if tag == "frame" {
+            self.frame_upcase_text(off)
+        } else {
+            return RowVerdict::Next;
+        };
+        if statement.is_none()
+            || statement.as_ref().is_some_and(|text| {
+                text.len() > crate::s1b::STATEMENT_CAP
+            })
+        {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, length);
+        if stop.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let first_addr = first.addr;
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found
+            .flats
+            .insert(first_addr, (end, vec![statement.unwrap()]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_long_far`.
+    pub fn attempt_long_far(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::long_cond(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some(got) = got else {
+            return RowVerdict::Next;
+        };
+        if got.0 != "long" {
+            return RowVerdict::Next;
+        }
+        let target = got.6;
+        let stop = self.take(pos, got.7);
+        if stop.is_none() || stop.is_some_and(|stop| stop <= pos + 5) {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        if !(pos..stop).any(|k| {
+            crate::span::at(&self.insns, k).raw.first() == Some(&0xe9)
+        }) {
+            return RowVerdict::Next;
+        }
+        let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+        let text = s1a::if_cond_text(got, &self.variables_hm, &self.ctx.prefix);
+        if text.is_none() {
+            return RowVerdict::Next;
+        }
+        let header = format!("  if {} then", text.unwrap());
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let tail = self.else_tail_ok(first_addr, header_stop, target);
+        let join = tail.map(|(_, join, _)| join).unwrap_or(target);
+        if !self.far_then_body_ok(first_addr, header_stop, join) {
+            return RowVerdict::Next;
+        }
+        if let Some((else_start, join, tail_start)) = tail {
+            if let Some(tpos) = self.by_addr.get(&tail_start) {
+                self.consumed.insert(*tpos);
+            }
+            let _ = (else_start, join);
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found
+            .conds
+            .insert(first_addr, (join, header, header_stop));
+        if let Some(tail) = tail {
+            self.found.elses.insert(first_addr, tail);
+        }
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random_two`.
+    pub fn attempt_random_two(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::random_two_call(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some(((k1, v1, a1), (k2, v2, a2), op, byte_length)) = got
+        else {
+            return RowVerdict::Next;
+        };
+        let right = self.random_limit_text(k1, v1, a1, 0);
+        let left = self.random_limit_text(k2, v2, a2, 0);
+        if right.is_none() || left.is_none() {
+            return RowVerdict::Next;
+        }
+        let end = crate::s1b::walk_stop(&self.insns, pos, byte_length);
+        if end.is_none() {
+            return RowVerdict::Next;
+        }
+        let end = end.unwrap();
+        let sink = std::panic::catch_unwind(|| {
+            s1a::random_word_sink(&self.insns, end)
+        })
+        .ok()
+        .flatten();
+        if sink.is_none_or(|(kind, _, _, _)| kind == "push") {
+            return RowVerdict::Next;
+        }
+        let (kind, value, width, sink_len) = sink.unwrap();
+        let named = self.random_sink_text(kind, value, width);
+        if named.is_none() {
+            return RowVerdict::Next;
+        }
+        let symbol = match op {
+            "add" => "+",
+            "sub" => "-",
+            "mul" => "*",
+            _ => return RowVerdict::Next,
+        };
+        let line = format!(
+            "  {} := {} {symbol} {};",
+            named.unwrap().0,
+            left.unwrap(),
+            right.unwrap()
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length + sink_len);
+        if stop.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_read_char`.
+    pub fn attempt_read_char(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::read_char_call(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((file_off, dest, terminator, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        if stop.is_none() || file_name.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let dest_text;
+        if dest.0 == "frame" {
+            let entry = self.ctx.frame_locals.get(&dest.1);
+            if entry.is_none_or(|entry| entry.1 != "char") {
+                return RowVerdict::Next;
+            }
+            dest_text = entry.unwrap().0.clone();
+        } else {
+            let variable = self.ctx.variables.get(&dest.1);
+            if variable.is_none_or(|entry| entry.1 != "char") {
+                return RowVerdict::Next;
+            }
+            dest_text =
+                format!("{}{}", self.ctx.prefix, variable.unwrap().0);
+        }
+        let name = if terminator { "ReadLn" } else { "Read" };
+        let line = format!(
+            "  {name}({}{dest_text});",
+            s1a::file_argument(
+                &self.standard_files,
+                &file_name.unwrap(),
+                file_off
+            )
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_read_str`.
+    pub fn attempt_read_str(&mut self, pos: i64) -> RowVerdict {
+        let hit = s1a::read_str_call(&self.insns, pos, &self.helper_names);
+        if hit.is_none() {
+            let names = [
+                "text_read_str".to_string(),
+                "text_write_close".to_string(),
+                "io_check".to_string(),
+            ];
+            let elem = std::panic::catch_unwind(|| {
+                s1a::read_frame_array_call(
+                    &self.insns,
+                    pos,
+                    &self.helper_names,
+                    &names,
+                )
+            })
+            .ok()
+            .flatten();
+            let Some((file_off, folded, stride, counter, maxlen, byte_length)) =
+                elem
+            else {
+                return RowVerdict::Next;
+            };
+            let stop = self.take(pos, byte_length);
+            let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+            let element = s1b_help::frame_array_element(
+                &self.ctx,
+                folded,
+                stride,
+                counter.0,
+                counter.1,
+            );
+            if stop.is_none()
+                || file_name.is_none()
+                || element.is_none()
+                || maxlen != stride - 1
+            {
+                return RowVerdict::Abort;
+            }
+            let stop = stop.unwrap();
+            let line = format!(
+                "  Read({}{});",
+                s1a::file_argument(
+                    &self.standard_files,
+                    &file_name.unwrap(),
+                    file_off
+                ),
+                element.unwrap()
+            );
+            if line.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Abort;
+            }
+            self.commit_flat(pos, stop, line);
+            return RowVerdict::Commit(stop);
+        }
+        let (file_off, str_off, maxlen, byte_length) = hit.unwrap();
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        let target = self.ctx.variables.get(&str_off);
+        if stop.is_none()
+            || file_name.is_none()
+            || target.is_none()
+            || target.is_some_and(|entry| entry.1 != "string")
+        {
+            return RowVerdict::Abort;
+        }
+        if self.ctx.string_caps.get(&str_off).copied().unwrap_or(0xff)
+            != maxlen
+        {
+            return RowVerdict::Skip;
+        }
+        let stop = stop.unwrap();
+        let line = format!(
+            "  Read({}{});",
+            s1a::file_argument(
+                &self.standard_files,
+                &file_name.unwrap(),
+                file_off
+            ),
+            s1b_help::var_text(&self.ctx, str_off, target.unwrap())
+        );
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_eq_local_far`.
+    pub fn attempt_str_eq_local_far(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.frame_locals.is_empty() && self.ctx.param_temps.is_empty()
+        {
+            return RowVerdict::Next;
+        }
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let cond = std::panic::catch_unwind(|| {
+            s1a::str_eq_cmp(&self.insns, pos, &self.helper_names, true, None)
+        })
+        .ok()
+        .flatten();
+        let Some((depth, literal, target, byte_length, text)) = cond else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let variable = match self.ctx.frame_locals.get(&depth) {
+            Some(entry) => Some(entry.clone()),
+            None => self.ctx.param_temps.get(&depth).map(|temp| {
+                (temp.clone(), "string".to_string())
+            }),
+        };
+        if variable.as_ref().is_none_or(|entry| entry.1 != "string")
+            || stop.is_none()
+            || !self.note_literal(literal)
+        {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        if stop >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let jmp = crate::span::at(&self.insns, stop);
+        if jmp.reloc || jmp.mnemonic != "jmp" || jmp.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        let join = jmp.branch_target.unwrap();
+        if target != insn_end(jmp) || join <= insn_end(jmp) {
+            return RowVerdict::Next;
+        }
+        let taken_rel = if text == "<>" { "=" } else { "<>" };
+        let variable = variable.unwrap();
+        let line = format!(
+            "  if {} {taken_rel} {} then",
+            variable.0,
+            s1b_help::pas_string_literal(
+                self.ctx.record_text.get(&literal).unwrap()
+            )
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP
+            || !self.far_then_body_ok(first_addr, insn_end(jmp), join)
+        {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop + 1 {
+            self.consumed.insert(n);
+        }
+        self.found
+            .conds
+            .insert(first_addr, (join, line, insn_end(jmp)));
+        RowVerdict::Commit(stop + 1)
+    }
+
+    /// Twin of `attempt_str_assign`.
+    pub fn attempt_str_assign(&mut self, pos: i64) -> RowVerdict {
+        let assign = std::panic::catch_unwind(|| {
+            s1a::str_const_assign(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((var_off, literal, maxlen, byte_length)) = assign else {
+            return RowVerdict::Next;
+        };
+        if let Some((target, kind, capacity)) =
+            s1b_help::record_field_at(&self.ctx, var_off)
+        {
+            if kind != "string" || capacity != Some(maxlen) {
+                return RowVerdict::Skip;
+            }
+            let stop = self.take(pos, byte_length);
+            let literal_text = match self.ctx.record_text.get(&literal) {
+                Some(text) => text.clone(),
+                None => return RowVerdict::Abort,
+            };
+            if stop.is_none() || !self.note_literal(literal) {
+                return RowVerdict::Abort;
+            }
+            let stop = stop.unwrap();
+            let line = format!(
+                "  {target} := {};",
+                s1b_help::pas_string_literal(&literal_text)
+            );
+            if line.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Abort;
+            }
+            self.commit_flat(pos, stop, line);
+            return RowVerdict::Commit(stop);
+        }
+        if self.ctx.string_caps.get(&var_off).copied().unwrap_or(0xff)
+            != maxlen
+        {
+            return RowVerdict::Skip;
+        }
+        let stop = self.take(pos, byte_length);
+        let vname = match self.ctx.variables.get(&var_off) {
+            Some(entry) if entry.1 == "string" => entry.0.clone(),
+            _ => return RowVerdict::Abort,
+        };
+        let literal_text = match self.ctx.record_text.get(&literal) {
+            Some(text) => text.clone(),
+            None => return RowVerdict::Abort,
+        };
+        if stop.is_none() || !self.note_literal(literal) {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let line = format!(
+            "  {}{} := {};",
+            self.ctx.prefix,
+            vname,
+            s1b_help::pas_string_literal(&literal_text)
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random`.
+    pub fn attempt_random(&mut self, pos: i64) -> RowVerdict {
+        let hit =
+            s1a::random_call(&self.insns, pos, &self.helper_names);
+        let Some((var_off, limit, is_var, addend, callee, byte_length)) =
+            hit
+        else {
+            return RowVerdict::Next;
+        };
+        let mut fname = "Random".to_string();
+        match &callee {
+            s1a::RandomCallee::Far(seg, off) => {
+                match self.ctx.far_funcs.get(&(*seg, *off)) {
+                    Some(name) => fname = name.clone(),
+                    None => return RowVerdict::Abort,
+                }
+            }
+            s1a::RandomCallee::Helper(name) if name == "random_limit" => {}
+            _ => return RowVerdict::Abort,
+        }
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let target;
+        if let Some(entry) = self.ctx.variables.get(&var_off) {
+            if entry.1 == "word" || entry.1 == "integer" {
+                target = format!("{}{}", self.ctx.prefix, entry.0);
+            } else {
+                target = match s1b_help::byte_target(&self.ctx, var_off) {
+                    Some(target) => target,
+                    None => return RowVerdict::Abort,
+                };
+            }
+        } else {
+            target = match s1b_help::byte_target(&self.ctx, var_off) {
+                Some(target) => target,
+                None => return RowVerdict::Abort,
+            };
+        }
+        let limit_text;
+        if is_var {
+            let lentry = self.ctx.variables.get(&limit);
+            if lentry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Abort;
+            }
+            limit_text =
+                format!("{}{}", self.ctx.prefix, lentry.unwrap().0);
+        } else {
+            limit_text = limit.to_string();
+        }
+        let plus = if addend != 0 {
+            format!(" + {addend}")
+        } else {
+            String::new()
+        };
+        let line = format!("  {target} := {fname}({limit_text}){plus};");
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random_divmod`.
+    pub fn attempt_random_divmod(&mut self, pos: i64) -> RowVerdict {
+        let got = std::panic::catch_unwind(|| {
+            s1a::random_divmod(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((lkind, limit, addend, form, divisor, div_len)) = got
+        else {
+            return RowVerdict::Next;
+        };
+        let end = crate::s1b::walk_stop(&self.insns, pos, div_len);
+        if end.is_none() {
+            return RowVerdict::Next;
+        }
+        let end = end.unwrap();
+        let sink = std::panic::catch_unwind(|| {
+            s1a::random_word_sink(&self.insns, end)
+        })
+        .ok()
+        .flatten();
+        if sink.is_none_or(|(kind, _, _, _)| kind == "push") {
+            return RowVerdict::Next;
+        }
+        let (kind, value, width, sink_len) = sink.unwrap();
+        let base = self.random_limit_text(lkind, limit, addend, 0);
+        if base.is_none() {
+            return RowVerdict::Next;
+        }
+        let dtext;
+        if divisor.0 == "imm" {
+            dtext = divisor.1.to_string();
+        } else {
+            let entry = self.ctx.variables.get(&divisor.1);
+            if entry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            dtext = s1b_help::var_text(&self.ctx, divisor.1, entry.unwrap());
+        }
+        let named = self.random_sink_text(kind, value, width);
+        if named.is_none() {
+            return RowVerdict::Next;
+        }
+        let line = format!(
+            "  {} := {} {form} {dtext};",
+            named.unwrap().0,
+            base.unwrap()
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, div_len + sink_len);
+        if stop.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_write_int_plaintable`.
+    pub fn attempt_write_int_plaintable(&mut self, pos: i64) -> RowVerdict {
+        let hit = std::panic::catch_unwind(|| {
+            s1a::write_int_plaintable_call(
+                &self.insns,
+                pos,
+                &self.helper_names,
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((file_off, part, signed, terminator, width, byte_length)) =
+            hit
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        if stop.is_none() || file_name.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let got = s1b_help::word_table_text(
+            &self.ctx,
+            part.0,
+            part.1,
+            part.2,
+            part.3,
+            part.4,
+        );
+        if got.is_none() {
+            return RowVerdict::Next;
+        }
+        let (mut text, kind) = got.unwrap();
+        if signed && kind == "word" {
+            text = format!("Integer({text})");
+        } else if signed && kind != "integer" {
+            return RowVerdict::Next;
+        } else if !signed && kind != "word" {
+            return RowVerdict::Next;
+        }
+        let name = if terminator { "WriteLn" } else { "Write" };
+        let line = format!(
+            "  {name}({}{text}{});",
+            s1a::file_argument(
+                &self.standard_files,
+                &file_name.unwrap(),
+                file_off
+            ),
+            if width != 0 { format!(":{width}") } else { String::new() }
+        );
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, line);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_or`.
+    pub fn attempt_or(&mut self, pos: i64) -> RowVerdict {
+        for local in [false, true] {
+            if local
+                && self.ctx.frame_locals.is_empty()
+                && self.ctx.param_temps.is_empty()
+            {
+                return RowVerdict::Next;
+            }
+            let chain = std::panic::catch_unwind(|| {
+                s1a::or_chain(&self.insns, pos, &self.helper_names, local)
+            })
+            .ok()
+            .flatten();
+            if chain.is_none() {
+                continue;
+            }
+            let (disjuncts, head, target, byte_length) = chain.unwrap();
+            let stop = self.take(pos, byte_length);
+            if stop.is_none() {
+                return RowVerdict::Abort;
+            }
+            let stop = stop.unwrap();
+            let mut parts = Vec::new();
+            for (var_off, literal) in disjuncts.iter() {
+                let variable;
+                let name;
+                if local {
+                    variable = match self.ctx.frame_locals.get(var_off) {
+                        Some(entry) => entry.clone(),
+                        None => match self.ctx.param_temps.get(var_off) {
+                            Some(temp) => {
+                                (temp.clone(), "string".to_string())
+                            }
+                            None => return RowVerdict::Abort,
+                        },
+                    };
+                    name = variable.0.clone();
+                } else {
+                    variable = match self.ctx.variables.get(var_off) {
+                        Some(entry) => entry.clone(),
+                        None => return RowVerdict::Abort,
+                    };
+                    name = format!("{}{}", self.ctx.prefix, variable.0);
+                }
+                if variable.1 != "string" || !self.note_literal(*literal) {
+                    return RowVerdict::Abort;
+                }
+                parts.push(format!(
+                    "({name} = {})",
+                    s1b_help::pas_string_literal(
+                        self.ctx.record_text.get(literal).unwrap()
+                    )
+                ));
+            }
+            let header = s1a::fold_call(
+                "  if ",
+                &parts,
+                " then",
+                " or",
+                100,
+                crate::s1b::STATEMENT_CAP as i64,
+            );
+            if header.iter().any(|line| {
+                line.len() > crate::s1b::STATEMENT_CAP
+            }) {
+                return RowVerdict::Abort;
+            }
+            if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+            {
+                return RowVerdict::Abort;
+            }
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            let first_addr = self.insns[pos as usize].addr;
+            self.found.ors.insert(first_addr, (head, target, header));
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_arith_if`.
+    pub fn attempt_arith_if(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::arith_test(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some(got) = got else {
+            return RowVerdict::Next;
+        };
+        let target = got.5;
+        let stop = self.take(pos, got.6);
+        let cond = match stop {
+            Some(_) => s1a::arith_cond_text(
+                (
+                    got.0.clone(),
+                    got.1,
+                    got.2,
+                    got.3,
+                    got.4.clone(),
+                    got.5,
+                    got.6,
+                ),
+                &self.variables_hm,
+                &self.ctx.prefix,
+                false,
+            ),
+            None => None,
+        };
+        let header_stop =
+            stop.map(|stop| insn_end(&self.insns[(stop - 1) as usize]));
+        let mut ok = stop.is_some() && cond.is_some();
+        if ok {
+            let stop = stop.unwrap();
+            let scoped = s1a::check_then_body(
+                &self.insns,
+                pos,
+                stop - pos,
+                target,
+                self.ctx.body_end,
+                &self.by_addr,
+                &self.label_addrs,
+                &self.jumpers,
+                false,
+                false,
+            );
+            ok = scoped.is_some();
+        }
+        let mut statement = String::new();
+        if ok {
+            statement = format!("  if {} then", cond.unwrap());
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                ok = false;
+            }
+        }
+        if ok {
+            let crossed = self.cond_crossed(first_addr, target);
+            ok = !crossed;
+        }
+        if ok {
+            let stop = stop.unwrap();
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            self.found.conds.insert(
+                first_addr,
+                (target, statement, header_stop.unwrap()),
+            );
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_word_mod`.
+    pub fn attempt_word_mod(&mut self, pos: i64) -> RowVerdict {
+        let Some((dst, src, divisor, byte_length)) =
+            s1a::word_mod_assign(&self.insns, pos)
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let entry = self.ctx.variables.get(&dst);
+        let sentry = self.ctx.variables.get(&src);
+        if entry.is_none_or(|entry| entry.1 != "integer")
+            || sentry.is_none_or(|entry| entry.1 != "integer")
+        {
+            return RowVerdict::Skip;
+        }
+        let dst_text =
+            s1b_help::var_text(&self.ctx, dst, entry.unwrap());
+        let src_text =
+            s1b_help::var_text(&self.ctx, src, sentry.unwrap());
+        self.commit_flat(
+            pos,
+            stop,
+            format!("  {dst_text} := {src_text} mod {divisor};"),
+        );
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_eof_goto`: `if Eof(F) then goto L;`.
+    pub fn attempt_eof_goto(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let Some((depth, cursor)) = self.frame_file_arm(pos) else {
+            return RowVerdict::Next;
+        };
+        if cursor + 5 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let eof_call = cursor;
+        let check = cursor + 1;
+        let test = &self.insns[cursor as usize + 2];
+        let skip = &self.insns[cursor as usize + 3];
+        let jump = &self.insns[cursor as usize + 4];
+        if !self.helper_named(eof_call, "eof")
+            || !self.helper_named(check, "io_check")
+        {
+            return RowVerdict::Next;
+        }
+        if test.reloc || test.raw != [0x08, 0xc0] {
+            return RowVerdict::Next;
+        }
+        if skip.reloc
+            || skip.raw.len() != 2
+            || skip.mnemonic != "je"
+            || skip.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        if jump.reloc
+            || jump.mnemonic != "jmp"
+            || jump.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let jump_end = insn_end(jump);
+        if skip.branch_target != Some(jump_end) {
+            return RowVerdict::Next;
+        }
+        let target = jump.branch_target.unwrap();
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Next;
+        }
+        let entry = self.ctx.frame_locals.get(&depth);
+        if entry.is_none_or(|entry| entry.1 != "text") {
+            return RowVerdict::Next;
+        }
+        let disp = target - jump_end;
+        if jump.raw.len() == 3 && disp.abs() <= 127 {
+            return RowVerdict::Next;
+        }
+        if jump.raw.len() == 2 && disp.abs() > 127 {
+            return RowVerdict::Next;
+        }
+        let tail = if target == self.ctx.body_end {
+            "Exit;".to_string()
+        } else {
+            format!("goto L{target:04X};")
+        };
+        let statement =
+            format!("  if Eof({}) then {tail}", entry.unwrap().0);
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let stop = cursor + 5;
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.gotos.insert(first_addr, (target, statement, jump_end));
+        self.found.eof_targets.insert(target);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_repeat_near`: near repeat terminator.
+    pub fn attempt_repeat_near(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = s1a::repeat_cond_near_end(&self.insns, pos);
+        let Some((tests, top, byte_length, xfer_term)) = got else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let mut conds = Vec::new();
+        if stop.is_some() {
+            for (num, (form, a, b, is_imm, width, jcc, _, _)) in
+                tests.iter().enumerate()
+            {
+                let owned = (
+                    form.to_string(),
+                    *a,
+                    *b,
+                    *is_imm,
+                    *width,
+                    (*jcc).clone(),
+                    top,
+                    0,
+                );
+                let text = if num < tests.len() - 1 || !xfer_term {
+                    s1a::if_cond_text(
+                        owned,
+                        &self.variables_hm,
+                        &self.ctx.prefix,
+                    )
+                } else {
+                    s1a::or_rung_text(
+                        owned,
+                        &self.variables_hm,
+                        &self.ctx.prefix,
+                    )
+                };
+                if text.is_none() {
+                    break;
+                }
+                conds.push(text.unwrap());
+            }
+        }
+        let mut ok = stop.is_some() && conds.len() == tests.len();
+        let mut statement = String::new();
+        if ok {
+            if conds.len() == 1 {
+                statement = format!("  until {};", conds[0]);
+            } else {
+                let header = s1a::fold_call(
+                    "  until ",
+                    &conds
+                        .iter()
+                        .map(|text| format!("({text})"))
+                        .collect::<Vec<_>>(),
+                    ";",
+                    " and",
+                    100,
+                    crate::s1b::STATEMENT_CAP as i64,
+                );
+                if header.iter().any(|line| {
+                    line.len() > crate::s1b::STATEMENT_CAP
+                }) {
+                    ok = false;
+                } else {
+                    statement = header.join("\n");
+                }
+            }
+        }
+        if ok {
+            let stop = stop.unwrap();
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            if self.loop_ok(top, pos, end) {
+                for n in pos..stop {
+                    self.consumed.insert(n);
+                }
+                self.found.repeats.insert(first_addr, (top, end, statement));
+                return RowVerdict::Commit(stop);
+            }
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_ifield_byte_const`: `T[i].B := K`.
+    pub fn attempt_ifield_byte_const(&mut self, pos: i64) -> RowVerdict {
+        let total = self.insns.len() as i64;
+        let got = std::panic::catch_unwind(|| {
+            crate::m1::ifield_scaled(&self.insns, pos, total)
+        })
+        .ok()
+        .flatten();
+        let Some((inner, factor, end)) = got else {
+            return RowVerdict::Next;
+        };
+        let crate::m1::ScaledInner::Counter(counter) = inner else {
+            return RowVerdict::Next;
+        };
+        if counter.0 != "counter" {
+            return RowVerdict::Next;
+        }
+        if end >= total {
+            return RowVerdict::Next;
+        }
+        let load = s1a::index_counter_load(crate::span::at(&self.insns, pos));
+        let widened = load.is_some_and(|load| load.2 == 1);
+        let kind = s1b_help::counter_kind(
+            &self.ctx,
+            counter.0,
+            counter.1,
+            counter.2,
+        );
+        let kind = match kind {
+            Some(kind)
+                if kind == "byte"
+                    || kind == "word"
+                    || kind == "integer" =>
+            {
+                kind
+            }
+            _ => return RowVerdict::Next,
+        };
+        if (kind == "byte") != widened {
+            return RowVerdict::Next;
+        }
+        let store = &self.insns[end as usize];
+        if store.reloc
+            || store.mnemonic != "mov"
+            || store.raw.len() != 5
+            || store.raw[0] != 0xc6
+            || store.raw[1] != 0x85
+        {
+            return RowVerdict::Next;
+        }
+        let base = i64::from(store.raw[2]) | (i64::from(store.raw[3]) << 8);
+        let text = s1b_help::ifield_counter_text(
+            &self.ctx,
+            &s1b_help::IfieldCounter::Flat(
+                counter.0.to_string(),
+                counter.1.to_string(),
+                counter.2,
+                counter.3,
+            ),
+        );
+        let Some(text) = text else {
+            return RowVerdict::Next;
+        };
+        let reference =
+            s1b_help::record_field_ref(&self.ctx, &text, factor, base, 1);
+        let Some(reference) = reference else {
+            return RowVerdict::Next;
+        };
+        let byte_length: i64 = self.insns[pos as usize..=end as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let statement = format!("  {reference} := {};", store.raw[4]);
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_eq_local`: frame-local string if.
+    pub fn attempt_str_eq_local(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.frame_locals.is_empty() && self.ctx.param_temps.is_empty()
+        {
+            return RowVerdict::Next;
+        }
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let cond = std::panic::catch_unwind(|| {
+            s1a::str_eq_cmp(&self.insns, pos, &self.helper_names, true, None)
+        })
+        .ok()
+        .flatten();
+        let Some((depth, literal, target, byte_length, text)) = cond else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let variable = match self.ctx.frame_locals.get(&depth) {
+            Some(entry) if entry.1 != "string" => {
+                return RowVerdict::Abort;
+            }
+            Some(entry) => Some(entry.clone()),
+            None => match self.ctx.param_temps.get(&depth) {
+                Some(temp) => {
+                    Some((temp.clone(), "string".to_string()))
+                }
+                None => return RowVerdict::Abort,
+            },
+        };
+        if stop.is_none() || !self.note_literal(literal) {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+        if target <= header_stop {
+            return RowVerdict::Next;
+        }
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Abort;
+        }
+        let statement = format!(
+            "  if {} {text} {} then",
+            variable.unwrap().0,
+            s1b_help::pas_string_literal(
+                self.ctx.record_text.get(&literal).unwrap()
+            )
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.conds.insert(first_addr, (target, statement, header_stop));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_param_goto`: param `if` goto.
+    pub fn attempt_param_goto(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.slots.is_empty()
+            || pos + 2 >= self.insns.len() as i64
+        {
+            return RowVerdict::Next;
+        }
+        let first = crate::span::at(&self.insns, pos);
+        let jump = crate::span::at(&self.insns, pos + 1);
+        let jmp = crate::span::at(&self.insns, pos + 2);
+        if first.mnemonic != "cmp" || jump.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        if jump.raw.len() != 2
+            || jmp.mnemonic != "jmp"
+            || jmp.reloc
+            || jmp.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let jmp_end = insn_end(jmp);
+        if jump.branch_target != Some(jmp_end) {
+            return RowVerdict::Next;
+        }
+        let cond = self.param_cond_text(pos, pos + 1);
+        if cond.is_none() {
+            return RowVerdict::Next;
+        }
+        let gtarget = jmp.branch_target.unwrap();
+        let first_addr = first.addr;
+        let tail = if gtarget == self.ctx.body_end {
+            "Exit;".to_string()
+        } else {
+            if gtarget <= first_addr || !self.by_addr.contains_key(&gtarget)
+            {
+                return RowVerdict::Next;
+            }
+            format!("goto L{gtarget:04X};")
+        };
+        let disp = gtarget - jmp_end;
+        match jmp.raw.first() {
+            Some(0xeb) => {
+                if disp.abs() > 127 {
+                    return RowVerdict::Next;
+                }
+            }
+            Some(0xe9) => {
+                if disp.abs() <= 127 {
+                    return RowVerdict::Next;
+                }
+            }
+            _ => return RowVerdict::Next,
+        }
+        let total = self.take(
+            pos,
+            first.raw.len() as i64
+                + jump.raw.len() as i64
+                + jmp.raw.len() as i64,
+        );
+        let Some(total) = total else {
+            return RowVerdict::Next;
+        };
+        if (pos + 1..total)
+            .any(|k| self.jumpers.contains_key(&self.insns[k as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
+        let statement = format!("  if {} then {tail}", cond.unwrap());
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..total {
+            self.consumed.insert(n);
+        }
+        self.found.gotos.insert(first_addr, (gtarget, statement, jmp_end));
+        RowVerdict::Commit(total)
+    }
+
+    /// Twin of `attempt_str_far_assign`: far string param assign.
+    pub fn attempt_str_far_assign(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let src = std::panic::catch_unwind(|| {
+            crate::m1::str_chain_arm(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        if src.is_none_or(|(kind, _, _)| kind != "lit") {
+            return RowVerdict::Next;
+        }
+        let mut stop = pos + 3;
+        if stop + 5 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let les = crate::span::at(&self.insns, stop);
+        let push_es = crate::span::at(&self.insns, stop + 1);
+        let push_di = crate::span::at(&self.insns, stop + 2);
+        let mov_ax = crate::span::at(&self.insns, stop + 3);
+        let push_ax = crate::span::at(&self.insns, stop + 4);
+        if les.reloc
+            || les.raw.len() != 3
+            || les.raw[0] != 0xc4
+            || les.raw[1] != 0x7e
+            || push_es.raw != [0x06]
+            || push_es.reloc
+            || push_di.raw != [0x57]
+            || push_di.reloc
+            || mov_ax.raw.first() != Some(&0xb8)
+            || mov_ax.raw.len() != 3
+            || mov_ax.reloc
+            || push_ax.raw != [0x50]
+            || push_ax.reloc
+        {
+            return RowVerdict::Next;
+        }
+        stop += 5;
+        if stop >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let call = crate::span::at(&self.insns, stop);
+        if call.mnemonic != "lcall" || call.far_call.is_none() {
+            return RowVerdict::Next;
+        }
+        let shape = self.ctx.helpers.get(&call.far_call.unwrap().1);
+        if shape.is_none_or(|shape| shape.name != "str_insert") {
+            return RowVerdict::Next;
+        }
+        let maxlen =
+            u16::from_le_bytes([mov_ax.raw[1], mov_ax.raw[2]]) as i64;
+        if maxlen != 0xff {
+            return RowVerdict::Next;
+        }
+        let depth = i64::from(les.raw[2] as i8);
+        let slot = self.ctx.slots.iter().find(|s| {
+            s.offset == depth && s.is_var
+        });
+        let name = s1b_help::far_param_name(&self.ctx, depth);
+        if slot.is_none_or(|slot| slot.typename != "string")
+            || name.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let literal = match self.ctx.record_text.get(&src.unwrap().1) {
+            Some(text) => text.clone(),
+            None => return RowVerdict::Next,
+        };
+        if !self.note_literal(src.unwrap().1) {
+            return RowVerdict::Next;
+        }
+        let statement = format!(
+            "  {} := {};",
+            name.unwrap(),
+            s1b_help::pas_string_literal(&literal)
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop + 1 {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[stop as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop + 1)
+    }
+
+    /// Twin of `attempt_byte_table_store`: `T[C] := K`.
+    pub fn attempt_byte_table_store(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::byte_counter_load_adjust(
+                &self.insns,
+                pos,
+                Some("unit".to_string()),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((counter, widened, adjust, endpos)) = got else {
+            return RowVerdict::Next;
+        };
+        let depth = counter.2;
+        let entry = self.ctx.frame_locals.get(&depth);
+        if entry.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        if (entry.1 == "byte") != widened {
+            return RowVerdict::Next;
+        }
+        if endpos >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let store = &self.insns[endpos as usize];
+        if store.reloc
+            || store.mnemonic != "mov"
+            || store.raw.len() != 5
+            || store.raw[0] != 0xc6
+            || store.raw[1] != 0x85
+        {
+            return RowVerdict::Next;
+        }
+        let base = i64::from(store.raw[2]) | (i64::from(store.raw[3]) << 8);
+        let layout = self.ctx.table_layouts.get(&base);
+        let var = self.ctx.variables.get(&base);
+        if layout.is_none_or(|layout| layout.1 != 1 || layout.2 != "byte")
+            || var.is_none_or(|var| var.1 != "table")
+        {
+            return RowVerdict::Next;
+        }
+        let var = var.unwrap();
+        let name = if self.ctx.local_tables.contains(&base) {
+            var.0.clone()
+        } else {
+            format!("{}{}", self.ctx.prefix, var.0)
+        };
+        let index = if adjust == 0 {
+            entry.0.clone()
+        } else {
+            format!("{} + {adjust}", entry.0)
+        };
+        let statement =
+            format!("  {name}[{index}] := {};", store.raw[4]);
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let byte_length: i64 = self.insns[pos as usize..=endpos as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[endpos as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_ifield_byte_goto`: byte field if-goto.
+    pub fn attempt_ifield_byte_goto(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let head = self.ifield_cmp_head(pos, 1);
+        let Some((field_ref, fkind, imm, jcpos)) = head else {
+            return RowVerdict::Next;
+        };
+        if jcpos + 2 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let jcc = crate::span::at(&self.insns, jcpos + 1);
+        let jump = crate::span::at(&self.insns, jcpos + 2);
+        if jump.reloc
+            || jump.mnemonic != "jmp"
+            || (jump.raw.len() != 2 && jump.raw.len() != 3)
+            || jump.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let cond = match jcc.mnemonic.as_str() {
+            "jne" => "=",
+            "je" => "<>",
+            "jl" => ">=",
+            "jge" => "<",
+            "jle" => ">",
+            "jg" => "<=",
+            "jb" => ">=",
+            "jae" => "<",
+            "jbe" => ">",
+            "ja" => "<=",
+            _ => return RowVerdict::Next,
+        };
+        if jcc.raw.len() != 2 || jcc.reloc || jcc.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        let jump_end = insn_end(jump);
+        if jcc.branch_target != Some(jump_end)
+            || jump.branch_target == Some(jump_end)
+        {
+            return RowVerdict::Next;
+        }
+        if fkind != "byte"
+            || matches!(
+                jcc.mnemonic.as_str(),
+                "jl" | "jge" | "jle" | "jg"
+            )
+        {
+            return RowVerdict::Next;
+        }
+        let target = jump.branch_target.unwrap();
+        let byte_length: i64 = self.insns[pos as usize..(jcpos + 3) as usize]
+            .iter()
+            .map(|ins| ins.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Next;
+        }
+        if (pos + 1..stop)
+            .any(|m| self.jumpers.contains_key(&self.insns[m as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
+        let statement = format!(
+            "  if {field_ref} {cond} {imm} then goto L{target:04X};"
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.gotos.insert(first_addr, (target, statement, end));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_ifield_word_goto`: word field if-goto.
+    pub fn attempt_ifield_word_goto(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let head = self.ifield_cmp_head(pos, 2);
+        let Some((field_ref, fkind, imm, jcpos)) = head else {
+            return RowVerdict::Next;
+        };
+        if jcpos + 2 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let jcc = crate::span::at(&self.insns, jcpos + 1);
+        let jump = crate::span::at(&self.insns, jcpos + 2);
+        if jump.reloc
+            || jump.mnemonic != "jmp"
+            || (jump.raw.len() != 2 && jump.raw.len() != 3)
+            || jump.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let cond = match jcc.mnemonic.as_str() {
+            "jne" => "=",
+            "je" => "<>",
+            "jl" => ">=",
+            "jge" => "<",
+            "jle" => ">",
+            "jg" => "<=",
+            "jb" => ">=",
+            "jae" => "<",
+            "jbe" => ">",
+            "ja" => "<=",
+            _ => return RowVerdict::Next,
+        };
+        if jcc.raw.len() != 2 || jcc.reloc || jcc.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        let jump_end = insn_end(jump);
+        if jcc.branch_target != Some(jump_end)
+            || jump.branch_target == Some(jump_end)
+        {
+            return RowVerdict::Next;
+        }
+        if fkind == "integer" {
+            if matches!(jcc.mnemonic.as_str(), "jb" | "jae" | "jbe" | "ja")
+            {
+                return RowVerdict::Next;
+            }
+        } else if matches!(
+            jcc.mnemonic.as_str(),
+            "jl" | "jge" | "jle" | "jg"
+        ) {
+            return RowVerdict::Next;
+        }
+        let target = jump.branch_target.unwrap();
+        let byte_length: i64 = self.insns[pos as usize..(jcpos + 3) as usize]
+            .iter()
+            .map(|ins| ins.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Next;
+        }
+        if (pos + 1..stop)
+            .any(|m| self.jumpers.contains_key(&self.insns[m as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
+        let statement = format!(
+            "  if {field_ref} {cond} {imm} then goto L{target:04X};"
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.gotos.insert(first_addr, (target, statement, end));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_ifield_zero_store`: `T[i].F := 0`.
+    pub fn attempt_ifield_zero_store(&mut self, pos: i64) -> RowVerdict {
+        let total = self.insns.len() as i64;
+        let got = std::panic::catch_unwind(|| {
+            crate::m1::ifield_scaled(&self.insns, pos, total)
+        })
+        .ok()
+        .flatten();
+        let Some((inner, factor, end)) = got else {
+            return RowVerdict::Next;
+        };
+        let crate::m1::ScaledInner::Counter(counter) = inner else {
+            return RowVerdict::Next;
+        };
+        if counter.0 != "counter" {
+            return RowVerdict::Next;
+        }
+        if end + 2 > total {
+            return RowVerdict::Next;
+        }
+        let zero = &self.insns[end as usize];
+        let store = &self.insns[end as usize + 1];
+        if zero.reloc || zero.raw != [0x31, 0xc0] {
+            return RowVerdict::Next;
+        }
+        if store.reloc
+            || store.mnemonic != "mov"
+            || store.raw.len() != 4
+            || store.raw[0] != 0x89
+            || store.raw[1] != 0x85
+        {
+            return RowVerdict::Next;
+        }
+        let base = i64::from(store.raw[2]) | (i64::from(store.raw[3]) << 8);
+        let load = s1a::index_counter_load(crate::span::at(&self.insns, pos));
+        let widened = load.is_some_and(|load| load.2 == 1);
+        let kind = s1b_help::counter_kind(
+            &self.ctx,
+            counter.0,
+            counter.1,
+            counter.2,
+        );
+        let kind = match kind {
+            Some(kind)
+                if kind == "byte"
+                    || kind == "word"
+                    || kind == "integer" =>
+            {
+                kind
+            }
+            _ => return RowVerdict::Next,
+        };
+        if (kind == "byte") != widened {
+            return RowVerdict::Next;
+        }
+        let text = s1b_help::ifield_counter_text(
+            &self.ctx,
+            &s1b_help::IfieldCounter::Flat(
+                counter.0.to_string(),
+                counter.1.to_string(),
+                counter.2,
+                counter.3,
+            ),
+        );
+        let Some(text) = text else {
+            return RowVerdict::Next;
+        };
+        let reference =
+            s1b_help::record_field_ref(&self.ctx, &text, factor, base, 2);
+        let Some(reference) = reference else {
+            return RowVerdict::Next;
+        };
+        let byte_length: i64 = self.insns[pos as usize..(end + 2) as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let statement = format!("  {reference} := 0;");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_word_zero_local`: `V := 0` frame word.
+    pub fn attempt_word_zero_local(&mut self, pos: i64) -> RowVerdict {
+        if pos + 2 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let first = crate::span::at(&self.insns, pos);
+        let second = crate::span::at(&self.insns, pos + 1);
+        if first.reloc || second.reloc {
+            return RowVerdict::Next;
+        }
+        if first.mnemonic != "xor" || first.raw != [0x31, 0xc0] {
+            return RowVerdict::Next;
+        }
+        if second.mnemonic != "mov" {
+            return RowVerdict::Next;
+        }
+        let raw = &second.raw;
+        let disp = if raw.len() == 3 && raw[0] == 0x89 && raw[1] == 0x46 {
+            i64::from(raw[2] as i8)
+        } else if raw.len() == 4 && raw[0] == 0x89 && raw[1] == 0x86 {
+            i64::from(i16::from_le_bytes([raw[2], raw[3]]))
+        } else {
+            return RowVerdict::Next;
+        };
+        if disp >= 0 {
+            return RowVerdict::Next;
+        }
+        if pos + 2 < self.insns.len() as i64 {
+            let nxt = crate::span::at(&self.insns, pos + 2);
+            if !nxt.reloc && nxt.mnemonic == "mov" {
+                let nraw = &nxt.raw;
+                let ndisp = if nraw.len() == 3
+                    && nraw[0] == 0x89
+                    && nraw[1] == 0x46
+                {
+                    Some(i64::from(nraw[2] as i8))
+                } else if nraw.len() == 4
+                    && nraw[0] == 0x89
+                    && nraw[1] == 0x86
+                {
+                    Some(i64::from(i16::from_le_bytes([
+                        nraw[2], nraw[3],
+                    ])))
+                } else {
+                    None
+                };
+                if ndisp.is_some_and(|ndisp| (ndisp - disp).abs() == 2) {
+                    return RowVerdict::Next;
+                }
+            }
+        }
+        let entry = self.ctx.frame_locals.get(&-disp);
+        if entry.is_none_or(|entry| {
+            entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Skip;
+        }
+        let byte_length = 2 + raw.len() as i64;
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Abort;
+        };
+        let statement = format!("  {} := 0;", entry.unwrap().0);
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Skip;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_num_or`: numeric or-chain if.
+    pub fn attempt_num_or(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let chain = std::panic::catch_unwind(|| {
+            s1a::num_or_chain(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((disjuncts, body, join, byte_length)) = chain else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let mut parts = Vec::new();
+        if stop.is_some() {
+            for (num, got) in disjuncts.iter().enumerate() {
+                let owned = (
+                    got.0.clone(),
+                    got.1,
+                    got.2,
+                    got.3,
+                    got.4,
+                    got.5.clone(),
+                    got.6,
+                    got.7,
+                );
+                let text = if num < disjuncts.len() - 1 || got.6 == body {
+                    s1a::or_rung_text(
+                        owned,
+                        &self.variables_hm,
+                        &self.ctx.prefix,
+                    )
+                } else {
+                    s1a::if_cond_text(
+                        owned,
+                        &self.variables_hm,
+                        &self.ctx.prefix,
+                    )
+                };
+                if text.is_none() {
+                    break;
+                }
+                parts.push(format!("({})", text.unwrap()));
+            }
+        }
+        let mut ok = stop.is_some() && parts.len() == disjuncts.len();
+        let header_stop = if ok {
+            Some(insn_end(&self.insns[(stop.unwrap() - 1) as usize]))
+        } else {
+            None
+        };
+        if ok {
+            let header_stop = header_stop.unwrap();
+            if body < header_stop
+                || join <= header_stop
+                || !self.by_addr.contains_key(&body)
+                || (join != self.ctx.body_end
+                    && !self.by_addr.contains_key(&join))
+            {
+                ok = false;
+            }
+        }
+        let mut header = Vec::new();
+        if ok {
+            header = s1a::fold_call(
+                "  if ",
+                &parts,
+                " then",
+                " or",
+                100,
+                crate::s1b::STATEMENT_CAP as i64,
+            );
+            if header.iter().any(|line| {
+                line.len() > crate::s1b::STATEMENT_CAP
+            }) {
+                ok = false;
+            }
+        }
+        if ok {
+            let stop = stop.unwrap();
+            ok = self.or_chain_ok(
+                pos,
+                stop,
+                body,
+                join,
+                header_stop.unwrap(),
+            );
+        }
+        if ok {
+            let stop = stop.unwrap();
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            self.found.ors.insert(first_addr, (body, join, header));
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_str_charelem`: char-element string if.
+    pub fn attempt_str_charelem(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::str_charelem_cmp(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((temp, cpart, arm, join, byte_length, text)) = got else {
+            return RowVerdict::Next;
+        };
+        let (ckind, cbase, cidx) = cpart;
+        let left = if ckind == "indexed" {
+            s1b_help::char_src_text(
+                &self.ctx,
+                ckind,
+                cbase,
+                0,
+                Some(cidx),
+            )
+        } else {
+            s1b_help::char_src_text(&self.ctx, ckind, cbase, 0, None)
+        };
+        if left.is_none() {
+            return RowVerdict::Next;
+        }
+        let right = self.operand_side_text(&arm);
+        if right.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+        if join <= header_stop {
+            return RowVerdict::Next;
+        }
+        if join != self.ctx.body_end && !self.by_addr.contains_key(&join) {
+            return RowVerdict::Next;
+        }
+        let end_pos = self
+            .by_addr
+            .get(&join)
+            .copied()
+            .unwrap_or(self.insns.len() as i64);
+        if (stop..end_pos).any(|mid| {
+            let ins = &self.insns[mid as usize];
+            ins.branch_target.is_some_and(|target| {
+                ins.mnemonic != "call" && target <= first_addr
+            })
+        }) {
+            return RowVerdict::Next;
+        }
+        if !self.temp_scratch_free(temp, Some(stop))
+            && !self.temp_dead_slot(temp, pos, stop)
+        {
+            return RowVerdict::Next;
+        }
+        if !self.ctx.allow_temps {
+            return RowVerdict::Next;
+        }
+        let statement = format!(
+            "  if {} {text} {} then",
+            left.unwrap(),
+            right.unwrap()
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        let level = s1a::string_chain_levels(&[crate::span::Val::Tuple(
+            vec![
+                crate::span::Val::Str("char".to_string()),
+                crate::span::Val::Str(ckind.to_string()),
+                crate::span::Val::Int(cbase),
+                crate::span::Val::Int(cidx),
+            ],
+        )]);
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let head = &mut self.ctx.frame_ws[0];
+        *head = (*head).max(level);
+        self.ctx.chain_temps.push((temp, level));
+        self.found.conds.insert(first_addr, (join, statement, header_stop));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_word_self_arith`: `V := V +/- 1`.
+    pub fn attempt_word_self_arith(&mut self, pos: i64) -> RowVerdict {
+        if pos + 3 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let first = crate::span::at(&self.insns, pos);
+        let middle = crate::span::at(&self.insns, pos + 1);
+        let last = crate::span::at(&self.insns, pos + 2);
+        if first.reloc || middle.reloc || last.reloc {
+            return RowVerdict::Next;
+        }
+        if first.mnemonic != "mov" || last.mnemonic != "mov" {
+            return RowVerdict::Next;
+        }
+        let op = if middle.mnemonic == "inc" && middle.raw == [0x40] {
+            "+"
+        } else if middle.mnemonic == "dec" && middle.raw == [0x48] {
+            "-"
+        } else {
+            return RowVerdict::Next;
+        };
+        let (load, store) = (&first.raw, &last.raw);
+        let disp = if load.len() == 3
+            && load[0] == 0x8b
+            && load[1] == 0x46
+            && store.len() == 3
+            && store[0] == 0x89
+            && store[1] == 0x46
+            && load[2] == store[2]
+        {
+            i64::from(load[2] as i8)
+        } else if load.len() == 4
+            && load[0] == 0x8b
+            && load[1] == 0x86
+            && store.len() == 4
+            && store[0] == 0x89
+            && store[1] == 0x86
+            && load[2] == store[2]
+            && load[3] == store[3]
+        {
+            i64::from(i16::from_le_bytes([load[2], load[3]]))
+        } else {
+            return RowVerdict::Next;
+        };
+        let name = if disp > 0 {
+            let got = s1b_help::value_param(&self.ctx, disp);
+            if got.as_ref().is_none_or(|got| {
+                got.1.typename != "Word" && got.1.typename != "Integer"
+            }) {
+                return RowVerdict::Skip;
+            }
+            got.unwrap().0
+        } else {
+            let entry = self.ctx.frame_locals.get(&-disp);
+            if entry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Skip;
+            }
+            entry.unwrap().0.clone()
+        };
+        let byte_length =
+            first.raw.len() as i64 + 1 + last.raw.len() as i64;
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Abort;
+        };
+        let statement = format!("  {name} := {name} {op} 1;");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Skip;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_word_table_goto`: table element if-goto.
+    pub fn attempt_word_table_goto(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::word_table_idx_cmp(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((depth, widened, width, base, imm, target, cond, jcc, byte_length)) =
+            got
+        else {
+            return RowVerdict::Next;
+        };
+        if width != "word" {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let entry = self.ctx.frame_locals.get(&depth);
+        if entry.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        if (entry.1 == "byte") != widened {
+            return RowVerdict::Next;
+        }
+        let layout = self.ctx.table_layouts.get(&base);
+        let var = self.ctx.variables.get(&base);
+        if layout.is_none_or(|layout| {
+            layout.1 != 2 || (layout.2 != "word" && layout.2 != "integer")
+        }) || var.is_none_or(|var| var.1 != "table")
+        {
+            return RowVerdict::Next;
+        }
+        let layout = layout.unwrap();
+        if layout.2 == "integer" {
+            if matches!(jcc.as_str(), "jb" | "jae" | "jbe" | "ja") {
+                return RowVerdict::Next;
+            }
+        } else if matches!(jcc.as_str(), "jl" | "jge" | "jle" | "jg") {
+            return RowVerdict::Next;
+        }
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Next;
+        }
+        if (pos + 1..stop)
+            .any(|m| self.jumpers.contains_key(&self.insns[m as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
+        let var = var.unwrap();
+        let name = if self.ctx.local_tables.contains(&base) {
+            var.0.clone()
+        } else {
+            format!("{}{}", self.ctx.prefix, var.0)
+        };
+        let statement = format!(
+            "  if {name}[{}] {cond} {imm} then goto L{target:04X};",
+            entry.0
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.gotos.insert(first_addr, (target, statement, end));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_byte_table_if`: `if T[C] = K then`.
+    pub fn attempt_byte_table_if(&mut self, pos: i64) -> RowVerdict {
+        let got = std::panic::catch_unwind(|| {
+            s1a::byte_counter_load_adjust(
+                &self.insns,
+                pos,
+                Some("unit".to_string()),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((counter, widened, adjust, loadpos)) = got else {
+            return RowVerdict::Next;
+        };
+        let depth = counter.2;
+        let entry = self.ctx.frame_locals.get(&depth);
+        if entry.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        if (entry.1 == "byte") != widened {
+            return RowVerdict::Next;
+        }
+        if loadpos + 1 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let cmp_ins = &self.insns[loadpos as usize];
+        if cmp_ins.reloc
+            || cmp_ins.raw.len() != 5
+            || cmp_ins.raw[0] != 0x80
+            || cmp_ins.raw[1] != 0xbd
+        {
+            return RowVerdict::Next;
+        }
+        let base =
+            i64::from(cmp_ins.raw[2]) | (i64::from(cmp_ins.raw[3]) << 8);
+        let jcc = &self.insns[loadpos as usize + 1];
+        let cond = match jcc.mnemonic.as_str() {
+            "jne" => "=",
+            "je" => "<>",
+            "jb" => ">=",
+            "jae" => "<",
+            "jbe" => ">",
+            "ja" => "<=",
+            _ => return RowVerdict::Next,
+        };
+        if jcc.raw.len() != 2 || jcc.reloc || jcc.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        let layout = self.ctx.table_layouts.get(&base);
+        let var = self.ctx.variables.get(&base);
+        if layout.is_none_or(|layout| layout.1 != 1 || layout.2 != "byte")
+            || var.is_none_or(|var| var.1 != "table")
+        {
+            return RowVerdict::Next;
+        }
+        let var = var.unwrap();
+        let name = if self.ctx.local_tables.contains(&base) {
+            var.0.clone()
+        } else {
+            format!("{}{}", self.ctx.prefix, var.0)
+        };
+        let index = if adjust == 0 {
+            entry.0.clone()
+        } else {
+            format!("{} + {adjust}", entry.0)
+        };
+        let cond_text =
+            format!("{name}[{index}] {cond} {}", cmp_ins.raw[4]);
+        let length: i64 = self.insns[pos as usize..(loadpos + 2) as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let got = (
+            "table".to_string(),
+            0,
+            0,
+            true,
+            1,
+            jcc.mnemonic.clone(),
+            jcc.branch_target.unwrap(),
+            length,
+        );
+        match self.commit_cond(Some(got), pos, Some(&cond_text)) {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Twin of `attempt_open`: Reset/Rewrite(f).
+    pub fn attempt_open(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let mut size = None;
+        let mut iminus = false;
+        let mut hit =
+            s1a::reset_rewrite_call(&self.insns, pos, &self.helper_names);
+        if hit.is_none() {
+            let sized = s1a::reset_rewrite_sized_call(
+                &self.insns,
+                pos,
+                &self.helper_names,
+            );
+            if let Some((file_off, is_rewrite, size_out, byte_length)) =
+                sized
+            {
+                size = Some(size_out);
+                hit = Some((file_off, is_rewrite, byte_length));
+            }
+        }
+        if hit.is_none() {
+            let unchecked = s1a::reset_rewrite_unchecked(
+                &self.insns,
+                pos,
+                &self.helper_names,
+            );
+            if let Some((file_off, is_rewrite, byte_length)) = unchecked {
+                hit = Some((file_off, is_rewrite, byte_length));
+                iminus = true;
+            }
+        }
+        let Some((file_off, is_rewrite, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let mut file_name =
+            s1b_help::text_file_name(&self.ctx, file_off);
+        if file_name.is_none() {
+            file_name = s1b_help::untyped_file_name(&self.ctx, file_off);
+        }
+        if stop.is_none()
+            || file_name.is_none()
+            || self.standard_files.contains(&file_off)
+        {
+            return RowVerdict::Abort;
+        }
+        let name = if is_rewrite { "Rewrite" } else { "Reset" };
+        let statement = match size {
+            None => format!("  {name}({});", file_name.unwrap()),
+            Some(size) => {
+                format!("  {name}({}, {size});", file_name.unwrap())
+            }
+        };
+        let lines = if size.is_some() || iminus {
+            self.ctx.i_minus.push(true);
+            if self.ctx.io_bare {
+                vec![statement]
+            } else {
+                vec![
+                    "  {$I-}".to_string(),
+                    statement,
+                    "  {$I+}".to_string(),
+                ]
+            }
+        } else {
+            vec![statement]
+        };
+        let stop = stop.unwrap();
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, lines));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_ifield_word_read`: `W := T[i].F`.
+    pub fn attempt_ifield_word_read(&mut self, pos: i64) -> RowVerdict {
+        let total = self.insns.len() as i64;
+        let got = std::panic::catch_unwind(|| {
+            crate::m1::ifield_scaled(&self.insns, pos, total)
+        })
+        .ok()
+        .flatten();
+        let Some((inner, factor, end)) = got else {
+            return RowVerdict::Next;
+        };
+        let crate::m1::ScaledInner::Counter(counter) = inner else {
+            return RowVerdict::Next;
+        };
+        if counter.0 != "counter" {
+            return RowVerdict::Next;
+        }
+        if end + 2 > total {
+            return RowVerdict::Next;
+        }
+        let read = &self.insns[end as usize];
+        let dest = &self.insns[end as usize + 1];
+        if read.reloc
+            || read.mnemonic != "mov"
+            || read.raw.len() != 4
+            || read.raw[0] != 0x8b
+            || read.raw[1] != 0x85
+        {
+            return RowVerdict::Next;
+        }
+        let base = i64::from(read.raw[2]) | (i64::from(read.raw[3]) << 8);
+        if dest.reloc || dest.mnemonic != "mov" {
+            return RowVerdict::Next;
+        }
+        let dst = s1a::widen_operand(&dest.raw, false, false);
+        if dst.is_none_or(|dst| dst.0 == "param") {
+            return RowVerdict::Next;
+        }
+        let dst = dst.unwrap();
+        let load = s1a::index_counter_load(crate::span::at(&self.insns, pos));
+        let widened = load.is_some_and(|load| load.2 == 1);
+        let kind = s1b_help::counter_kind(
+            &self.ctx,
+            counter.0,
+            counter.1,
+            counter.2,
+        );
+        let kind = match kind {
+            Some(kind)
+                if kind == "byte"
+                    || kind == "word"
+                    || kind == "integer" =>
+            {
+                kind
+            }
+            _ => return RowVerdict::Next,
+        };
+        if (kind == "byte") != widened {
+            return RowVerdict::Next;
+        }
+        let text = s1b_help::ifield_counter_text(
+            &self.ctx,
+            &s1b_help::IfieldCounter::Flat(
+                counter.0.to_string(),
+                counter.1.to_string(),
+                counter.2,
+                counter.3,
+            ),
+        );
+        let Some(text) = text else {
+            return RowVerdict::Next;
+        };
+        let reference =
+            s1b_help::record_field_ref(&self.ctx, &text, factor, base, 2);
+        let Some(reference) = reference else {
+            return RowVerdict::Next;
+        };
+        let kinds = ["word", "integer"];
+        let dname = s1b_help::widen_name(&self.ctx, dst.0, dst.1, &kinds);
+        let Some(dname) = dname else {
+            return RowVerdict::Next;
+        };
+        let byte_length: i64 = self.insns[pos as usize..(end + 2) as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let statement = format!("  {dname} := {reference};");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_ptr_empty`: pointer field empty test.
+    pub fn attempt_ptr_empty(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let cond = std::panic::catch_unwind(|| {
+            s1a::ptr_table_empty_cmp(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((part, field, value, byte_length)) = cond else {
+            return RowVerdict::Next;
+        };
+        if value != 0 {
+            return RowVerdict::Next;
+        }
+        let side = s1b_help::ptr_table_field(
+            &self.ctx,
+            part.0,
+            part.1,
+            part.2,
+            part.3,
+            part.4,
+            field,
+        );
+        if side.as_ref().is_none_or(|side| side.1 != "string") {
+            return RowVerdict::Next;
+        }
+        let text = side.unwrap().0;
+        let stop = self.take(pos, byte_length);
+        if stop.is_none_or(|stop| stop >= self.insns.len() as i64) {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        let jcc = crate::span::at(&self.insns, stop);
+        if jcc.reloc
+            || (jcc.mnemonic != "je" && jcc.mnemonic != "jne")
+            || jcc.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let then_start = insn_end(jcc);
+        if stop + 1 < self.insns.len() as i64
+            && self.insns[stop as usize + 1].mnemonic == "jmp"
+            && !self.insns[stop as usize + 1].reloc
+        {
+            let jump = &self.insns[stop as usize + 1];
+            let join = jump.branch_target;
+            let jump_end = insn_end(jump);
+            if join.is_none()
+                || jcc.branch_target != Some(jump_end)
+                || join.is_some_and(|join| join <= jump_end)
+            {
+                return RowVerdict::Next;
+            }
+            let join = join.unwrap();
+            let rel = if jcc.mnemonic == "je" { "=" } else { "<>" };
+            let header = format!("  if {text} {rel} '' then");
+            if header.len() > crate::s1b::STATEMENT_CAP
+                || !self.far_then_body_ok(first_addr, jump_end, join)
+            {
+                return RowVerdict::Next;
+            }
+            for n in pos..stop + 2 {
+                self.consumed.insert(n);
+            }
+            self.found.conds.insert(first_addr, (join, header, jump_end));
+            return RowVerdict::Commit(stop + 2);
+        }
+        if jcc.mnemonic != "jne" {
+            return RowVerdict::Next;
+        }
+        let join = jcc.branch_target.unwrap();
+        if join <= then_start
+            || (join != self.ctx.body_end && !self.by_addr.contains_key(&join))
+        {
+            return RowVerdict::Next;
+        }
+        let header = format!("  if {text} = '' then");
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop + 1 {
+            self.consumed.insert(n);
+        }
+        let jcc_end = insn_end(&self.insns[stop as usize]);
+        self.found.conds.insert(first_addr, (join, header, jcc_end));
+        RowVerdict::Commit(stop + 1)
+    }
+
+    /// Twin of `attempt_repeat_arith`: computed repeat exit.
+    pub fn attempt_repeat_arith(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let total = self.insns.len() as i64;
+        let mut tests = Vec::new();
+        let mut top = -1;
+        let mut nbytes = 0;
+        let mut p = pos;
+        loop {
+            if p + 3 >= total {
+                break;
+            }
+            let got = std::panic::catch_unwind(|| {
+                s1a::arith_test(&self.insns, p)
+            })
+            .ok()
+            .flatten();
+            let Some(got) = got else {
+                break;
+            };
+            let target = got.5;
+            let length = got.6;
+            let jins = &self.insns[(p + 3) as usize];
+            if jins.raw.len() != 2 || target >= jins.addr {
+                break;
+            }
+            if top < 0 {
+                top = target;
+            } else if target != top {
+                break;
+            }
+            let text = s1a::arith_cond_text(
+                got,
+                &self.variables_hm,
+                &self.ctx.prefix,
+                false,
+            );
+            if text.is_none() {
+                break;
+            }
+            tests.push(text.unwrap());
+            nbytes += length;
+            p += 4;
+        }
+        if tests.is_empty() {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, nbytes);
+        let mut ok = stop.is_some();
+        let mut statement = String::new();
+        if ok {
+            if tests.len() == 1 {
+                statement = format!("  until {};", tests[0]);
+            } else {
+                let header = s1a::fold_call(
+                    "  until ",
+                    &tests
+                        .iter()
+                        .map(|text| format!("({text})"))
+                        .collect::<Vec<_>>(),
+                    ";",
+                    " and",
+                    100,
+                    crate::s1b::STATEMENT_CAP as i64,
+                );
+                if header.iter().any(|line| {
+                    line.len() > crate::s1b::STATEMENT_CAP
+                }) {
+                    ok = false;
+                } else {
+                    statement = header.join("\n");
+                }
+            }
+        }
+        if ok {
+            let stop = stop.unwrap();
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            if self.loop_ok(top, pos, end) {
+                for n in pos..stop {
+                    self.consumed.insert(n);
+                }
+                self.found.repeats.insert(first_addr, (top, end, statement));
+                return RowVerdict::Commit(stop);
+            }
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_byte_const`: byte constant stores.
+    pub fn attempt_byte_const(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        let bhit = std::panic::catch_unwind(|| {
+            s1a::byte_const_assign(first)
+        })
+        .ok()
+        .flatten();
+        if bhit.is_none() {
+            let frame_hit = std::panic::catch_unwind(|| {
+                s1a::frame_byte_const(first)
+            })
+            .ok()
+            .flatten();
+            let Some((depth, value, _)) = frame_hit else {
+                return RowVerdict::Next;
+            };
+            let entry = self.ctx.frame_locals.get(&depth);
+            if entry.is_none() {
+                return RowVerdict::Skip;
+            }
+            let entry = entry.unwrap();
+            let statement = if entry.1 == "string" && value == 0 {
+                format!("  {} := '';", entry.0)
+            } else if entry.1 == "byte" || entry.1 == "boolean" {
+                let text = if entry.1 == "boolean" {
+                    if value != 0 { "True" } else { "False" }.to_string()
+                } else {
+                    format!("{value}")
+                };
+                format!("  {} := {text};", entry.0)
+            } else {
+                return RowVerdict::Skip;
+            };
+            let first_addr = first.addr;
+            let end = insn_end(first);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            self.consumed.insert(pos);
+            return RowVerdict::Commit(pos + 1);
+        }
+        let (offset, value) = bhit.unwrap();
+        let record = s1b_help::record_field_at(&self.ctx, offset);
+        if let Some((target, kind, _)) = record {
+            let statement = if kind == "string" && value == 0 {
+                format!("  {target} := '';")
+            } else if kind == "byte" {
+                format!("  {target} := {value};")
+            } else {
+                return RowVerdict::Skip;
+            };
+            let first_addr = first.addr;
+            let end = insn_end(first);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            self.consumed.insert(pos);
+            return RowVerdict::Commit(pos + 1);
+        }
+        let variable = self.ctx.variables.get(&offset).cloned();
+        if value == 0
+            && variable.as_ref().is_some_and(|entry| entry.1 == "string")
+        {
+            let statement = format!(
+                "  {} := '';",
+                s1b_help::var_text(&self.ctx, offset, &variable.unwrap())
+            );
+            let first_addr = first.addr;
+            let end = insn_end(first);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            self.consumed.insert(pos);
+            return RowVerdict::Commit(pos + 1);
+        }
+        let target = s1b_help::byte_target(&self.ctx, offset);
+        if target.is_none() {
+            return RowVerdict::Skip;
+        }
+        let statement = format!("  {} := {value};", target.unwrap());
+        let first_addr = first.addr;
+        let end = insn_end(first);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        self.consumed.insert(pos);
+        RowVerdict::Commit(pos + 1)
+    }
+
+    /// Twin of `attempt_local_repeat_or`: local or-repeat exit.
+    pub fn attempt_local_repeat_or(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let total = self.insns.len() as i64;
+        let mut rungs = Vec::new();
+        let mut cur = pos;
+        let mut top = None;
+        while cur < total && rungs.len() <= 16 {
+            let got = std::panic::catch_unwind(|| {
+                s1a::local_cmp_cond(&self.insns, cur)
+            })
+            .ok()
+            .flatten();
+            let Some(got) = got else {
+                break;
+            };
+            let stop_i = self.take(cur, got.7);
+            let Some(stop_i) = stop_i else {
+                return RowVerdict::Next;
+            };
+            let owned = (
+                got.0.to_string(),
+                got.1,
+                got.2,
+                got.3,
+                got.4,
+                got.5,
+                got.6,
+                got.7,
+            );
+            if got.6 < first_addr {
+                top = Some(got.6);
+                rungs.push((owned, stop_i));
+                break;
+            }
+            rungs.push((owned, stop_i));
+            cur = stop_i;
+        }
+        if top.is_none() || rungs.len() < 2 {
+            return RowVerdict::Next;
+        }
+        let top = top.unwrap();
+        let stop = rungs[rungs.len() - 1].1;
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        if rungs[..rungs.len() - 1].iter().any(|(got, _)| got.6 != end) {
+            return RowVerdict::Next;
+        }
+        let mut parts = Vec::new();
+        for (got, _) in rungs.iter().take(rungs.len() - 1) {
+            let entry = match self.ctx.frame_locals.get(&got.1) {
+                Some(entry) => entry.clone(),
+                None => return RowVerdict::Next,
+            };
+            let mut single = HashMap::with_capacity(1);
+            single.insert(got.1, entry);
+            let text = s1a::or_rung_text(got.clone(), &single, "");
+            if text.is_none() {
+                return RowVerdict::Next;
+            }
+            parts.push(format!("({})", text.unwrap()));
+        }
+        let got = &rungs[rungs.len() - 1].0;
+        let entry = match self.ctx.frame_locals.get(&got.1) {
+            Some(entry) => entry.clone(),
+            None => return RowVerdict::Next,
+        };
+        let mut single = HashMap::with_capacity(1);
+        single.insert(got.1, entry);
+        let text = s1a::if_cond_text(got.clone(), &single, "");
+        if text.is_none() {
+            return RowVerdict::Next;
+        }
+        parts.push(format!("({})", text.unwrap()));
+        let header = s1a::fold_call(
+            "  until ",
+            &parts,
+            ";",
+            " or",
+            100,
+            crate::s1b::STATEMENT_CAP as i64,
+        );
+        if header.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            return RowVerdict::Next;
+        }
+        if !self.loop_ok(top, pos, end) {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.repeats.insert(first_addr, (top, end, header.join("\n")));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_bool_call_if`: `if F(args) then`.
+    pub fn attempt_bool_call_if(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = self.resolve_bool_call(pos);
+        let Some((_, args, byte_length, declarable, callee, crossed)) =
+            got
+        else {
+            return RowVerdict::Next;
+        };
+        let call_stop = self.take(pos, byte_length);
+        if call_stop.is_none_or(|stop| stop + 1 >= self.insns.len() as i64)
+        {
+            return RowVerdict::Next;
+        }
+        let call_stop = call_stop.unwrap();
+        let test = &self.insns[call_stop as usize];
+        let jump = &self.insns[call_stop as usize + 1];
+        if test.raw != [0x08, 0xc0]
+            || test.reloc
+            || jump.reloc
+            || jump.raw.len() != 2
+            || (jump.mnemonic != "je" && jump.mnemonic != "jne")
+            || jump.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let total = byte_length
+            + test.raw.len() as i64
+            + jump.raw.len() as i64;
+        let stop = self.take(pos, total);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let join = jump.branch_target.unwrap();
+        let is_jne = jump.mnemonic == "jne";
+        let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+        if join <= header_stop {
+            return RowVerdict::Next;
+        }
+        let scoped = s1a::check_then_body(
+            &self.insns,
+            pos,
+            stop - pos,
+            join,
+            self.ctx.body_end,
+            &self.by_addr,
+            &self.label_addrs,
+            &self.jumpers,
+            false,
+            true,
+        );
+        if scoped.is_none() {
+            return RowVerdict::Next;
+        }
+        let arg_refs: Vec<(&str, i64, i64)> = args
+            .iter()
+            .map(|(kind, pushes, start)| {
+                (kind.as_str(), *pushes, *start)
+            })
+            .collect();
+        let call_text =
+            self.render_bool_call(&callee, &arg_refs, &declarable);
+        if call_text.is_none() {
+            return RowVerdict::Next;
+        }
+        let mut call_text = call_text.unwrap();
+        if is_jne {
+            call_text = format!("not {call_text}");
+        }
+        let statement = format!("  if {call_text} then");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        if self.cond_crossed(first_addr, join) {
+            // Latent upstream NameError, preserved
+            // bit-exact: the original deletes
+            // `found.order[mark:]` with a `mark` that is
+            // only defined inside the sibling helpers, so a
+            // crossing span always raises. The twin panics
+            // with a marker the bridge maps to NameError.
+            std::panic::panic_any(crate::s1b::SpanNameError("mark"));
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.conds.insert(first_addr, (join, statement, header_stop));
+        if let Some(crossed) = crossed {
+            self.found.crossed.insert(crossed);
+        }
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_if_delete`: char-test Delete combo.
+    pub fn attempt_if_delete(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        if first.mnemonic != "les"
+            || first.reloc
+            || pos + 3 >= self.insns.len() as i64
+        {
+            return RowVerdict::Next;
+        }
+        let mut slot = None;
+        if first.raw.len() == 3
+            && first.raw[0] == 0xc4
+            && first.raw[1] == 0x7e
+        {
+            let disp = i64::from(first.raw[2] as i8);
+            if disp > 0 {
+                slot = Some(disp);
+            }
+        } else if first.raw.len() == 4
+            && first.raw[0] == 0xc4
+            && first.raw[1] == 0xbe
+        {
+            let disp = i64::from(i16::from_le_bytes([
+                first.raw[2],
+                first.raw[3],
+            ]));
+            if disp > 0 {
+                slot = Some(disp);
+            }
+        }
+        let Some(slot) = slot else {
+            return RowVerdict::Next;
+        };
+        let cmp_ins = &self.insns[pos as usize + 1];
+        let jne = &self.insns[pos as usize + 2];
+        if cmp_ins.reloc
+            || jne.reloc
+            || jne.mnemonic != "jne"
+            || jne.raw.len() != 2
+            || jne.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        if cmp_ins.raw.len() != 5
+            || cmp_ins.raw[0] != 0x26
+            || cmp_ins.raw[1] != 0x80
+            || cmp_ins.raw[2] != 0x7d
+        {
+            return RowVerdict::Next;
+        }
+        let index = cmp_ins.raw[3];
+        if index < 1 {
+            return RowVerdict::Next;
+        }
+        let hit = std::panic::catch_unwind(|| {
+            s1a::delete_call(&self.insns, pos + 3, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((dst_kind, _, iarg, carg, length)) = hit else {
+            return RowVerdict::Next;
+        };
+        if dst_kind != "split" {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos + 3, length);
+        if stop.is_none_or(|stop| {
+            jne.branch_target != Some(insn_end(&self.insns[stop as usize - 1]))
+        }) {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        if (pos + 1..stop)
+            .any(|m| self.jumpers.contains_key(&self.insns[m as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
+        let dst_text = s1b_help::far_string_param(&self.ctx, slot, true);
+        let (ikind, ival) = push_arg_kind_val(&iarg);
+        let (ckind, cval) = push_arg_kind_val(&carg);
+        let index_text = self.index_text(ikind, &ival, true);
+        let count_text = self.index_text(ckind, &cval, true);
+        if dst_text.is_none() || index_text.is_none() || count_text.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let literal = s1b_help::pas_string_literal(&[cmp_ins.raw[4]]);
+        let dst_text = dst_text.unwrap();
+        let statement = format!(
+            "  if {dst_text}[{index}] = {literal} then \
+             Delete({dst_text}, {}, {});",
+            index_text.unwrap(),
+            count_text.unwrap()
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let first_addr = first.addr;
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_arith_far`: far computed if.
+    pub fn attempt_arith_far(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::arith_test(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some(got) = got else {
+            return RowVerdict::Next;
+        };
+        if pos + 4 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let tr = crate::span::at(&self.insns, pos + 4);
+        if tr.reloc
+            || tr.mnemonic != "jmp"
+            || tr.raw.first() != Some(&0xe9)
+            || tr.raw.len() != 3
+            || tr.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let tr_end = insn_end(tr);
+        if got.5 != tr_end {
+            return RowVerdict::Next;
+        }
+        let join = tr.branch_target.unwrap();
+        if join == tr_end || join <= first_addr {
+            return RowVerdict::Next;
+        }
+        let disp = join - tr_end;
+        if disp.abs() <= 127 {
+            return RowVerdict::Next;
+        }
+        let taken_text = s1a::arith_cond_text(
+            got.clone(),
+            &self.variables_hm,
+            &self.ctx.prefix,
+            true,
+        );
+        if taken_text.is_none() {
+            return RowVerdict::Next;
+        }
+        let header = format!("  if {} then", taken_text.unwrap());
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        if !self.far_then_body_ok(first_addr, tr_end, join) {
+            let skip_text = s1a::arith_cond_text(
+                got,
+                &self.variables_hm,
+                &self.ctx.prefix,
+                false,
+            );
+            if skip_text.is_none() {
+                return RowVerdict::Next;
+            }
+            let statement =
+                format!("  if {} then goto L{join:04X};", skip_text.unwrap());
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Next;
+            }
+            if join != self.ctx.body_end && !self.by_addr.contains_key(&join)
+            {
+                return RowVerdict::Next;
+            }
+            for n in pos..pos + 5 {
+                self.consumed.insert(n);
+            }
+            let end = insn_end(&self.insns[pos as usize + 4]);
+            self.found.gotos.insert(first_addr, (join, statement, end));
+            return RowVerdict::Commit(pos + 5);
+        }
+        let tail = self.else_tail_ok(first_addr, tr_end, join);
+        let mut final_join = join;
+        if let Some((_, final_, tail_start)) = tail {
+            final_join = final_;
+            if let Some(tpos) = self.by_addr.get(&tail_start) {
+                self.consumed.insert(*tpos);
+            }
+        }
+        for n in pos..pos + 5 {
+            self.consumed.insert(n);
+        }
+        self.found.conds.insert(first_addr, (final_join, header, tr_end));
+        if let Some(tail) = tail {
+            self.found.elses.insert(first_addr, tail);
+        }
+        RowVerdict::Commit(pos + 5)
+    }
+
+    /// Twin of `attempt_word_table_if`: `if T[C] < K then`.
+    pub fn attempt_word_table_if(&mut self, pos: i64) -> RowVerdict {
+        let scaled = std::panic::catch_unwind(|| {
+            s1b_help::deep_scaled_index(
+                &self.insns,
+                pos,
+                Some("unit".to_string()),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((counter, factor, loadpos)) = scaled else {
+            return RowVerdict::Next;
+        };
+        if factor != 2 || counter.1 != "local" {
+            return RowVerdict::Next;
+        }
+        let depth = counter.2;
+        let entry = self.ctx.frame_locals.get(&depth);
+        if entry.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        if (entry.1 == "byte") != (loadpos - pos - 1 == 3) {
+            return RowVerdict::Next;
+        }
+        if loadpos + 1 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let cmp_ins = &self.insns[loadpos as usize];
+        if cmp_ins.reloc
+            || cmp_ins.raw.len() != 5
+            || cmp_ins.raw[0] != 0x83
+            || cmp_ins.raw[1] != 0xbd
+        {
+            return RowVerdict::Next;
+        }
+        let base =
+            i64::from(cmp_ins.raw[2]) | (i64::from(cmp_ins.raw[3]) << 8);
+        let jcc = &self.insns[loadpos as usize + 1];
+        let cond = match jcc.mnemonic.as_str() {
+            "jne" => "=",
+            "je" => "<>",
+            "jl" => ">=",
+            "jge" => "<",
+            "jle" => ">",
+            "jg" => "<=",
+            "jb" => ">=",
+            "jae" => "<",
+            "jbe" => ">",
+            "ja" => "<=",
+            _ => return RowVerdict::Next,
+        };
+        if jcc.raw.len() != 2 || jcc.reloc || jcc.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        let layout = self.ctx.table_layouts.get(&base);
+        let var = self.ctx.variables.get(&base);
+        if layout.is_none_or(|layout| {
+            layout.1 != 2 || (layout.2 != "word" && layout.2 != "integer")
+        }) || var.is_none_or(|var| var.1 != "table")
+        {
+            return RowVerdict::Next;
+        }
+        let layout = layout.unwrap();
+        if layout.2 == "integer" {
+            if matches!(jcc.mnemonic.as_str(), "jb" | "jae" | "jbe" | "ja")
+            {
+                return RowVerdict::Next;
+            }
+        } else if matches!(
+            jcc.mnemonic.as_str(),
+            "jl" | "jge" | "jle" | "jg"
+        ) {
+            return RowVerdict::Next;
+        }
+        let var = var.unwrap();
+        let name = if self.ctx.local_tables.contains(&base) {
+            var.0.clone()
+        } else {
+            format!("{}{}", self.ctx.prefix, var.0)
+        };
+        let mut imm = i64::from(cmp_ins.raw[4]);
+        if imm >= 0x80 {
+            imm -= 0x100;
+        }
+        let cond_text = format!("{name}[{}] {cond} {imm}", entry.0);
+        let length: i64 = self.insns[pos as usize..(loadpos + 2) as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let got = (
+            "table".to_string(),
+            0,
+            0,
+            true,
+            2,
+            jcc.mnemonic.clone(),
+            jcc.branch_target.unwrap(),
+            length,
+        );
+        match self.commit_cond(Some(got), pos, Some(&cond_text)) {
+            Some(stop) => RowVerdict::Commit(stop),
+            None => RowVerdict::Next,
+        }
+    }
+
+    /// Twin of `attempt_call_result`: user function result store.
+    pub fn attempt_call_result(&mut self, pos: i64) -> RowVerdict {
+        let hit = s1a::random_call(&self.insns, pos, &self.helper_names);
+        let Some((var_off, limit, is_var, addend, callee, byte_length)) =
+            hit
+        else {
+            return RowVerdict::Next;
+        };
+        let slots;
+        let name;
+        let result;
+        match &callee {
+            s1a::RandomCallee::Helper(_) => return RowVerdict::Next,
+            s1a::RandomCallee::Manual(target)
+            | s1a::RandomCallee::Near(target) => {
+                let Some(target) = target else {
+                    return RowVerdict::Next;
+                };
+                slots = self.ctx.params.get(target).cloned();
+                result = self.ctx.results.get(target).cloned();
+                let seen = self
+                    .ctx
+                    .entries
+                    .get(&self.ctx.paragraph)
+                    .is_some_and(|observed| observed.contains_key(target));
+                if !seen && *target >= self.ctx.body_start - 3 {
+                    return RowVerdict::Next;
+                }
+                name = Some(s1b_help::own_name(&self.ctx, *target));
+            }
+            s1a::RandomCallee::Far(seg, off) => {
+                if *seg == self.ctx.paragraph {
+                    slots = self.ctx.params.get(off).cloned();
+                    result = self.ctx.results.get(off).cloned();
+                    let seen = self
+                        .ctx
+                        .entries
+                        .get(&self.ctx.paragraph)
+                        .is_some_and(|observed| observed.contains_key(off));
+                    if !seen && *off >= self.ctx.body_start - 3 {
+                        return RowVerdict::Next;
+                    }
+                    name = Some(s1b_help::own_name(&self.ctx, *off));
+                } else {
+                    let key = (*seg, *off);
+                    slots = self.ctx.cross_slots.get(&key).cloned();
+                    result = self.ctx.cross_results.get(&key).cloned();
+                    name = self.ctx.cross_names.get(&key).cloned();
+                    let seen = self
+                        .ctx
+                        .entries
+                        .get(seg)
+                        .is_some_and(|observed| observed.contains_key(off));
+                    if !seen {
+                        return RowVerdict::Next;
+                    }
+                }
+            }
+        }
+        if slots.is_none() || name.is_none() || result.as_deref() != Some("Word")
+        {
+            return RowVerdict::Next;
+        }
+        let declarable: Vec<_> = slots
+            .unwrap()
+            .iter()
+            .filter(|s| !s.is_link && !s.is_result)
+            .cloned()
+            .collect();
+        if declarable.len() != 1 || declarable[0].size != 2 {
+            return RowVerdict::Next;
+        }
+        let entry = self.ctx.variables.get(&var_off);
+        if entry.is_none_or(|entry| {
+            entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        let argument = if is_var {
+            let arg = self.ctx.variables.get(&limit);
+            if arg.is_none_or(|arg| {
+                arg.1 != "word" && arg.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            format!("{}{}", self.ctx.prefix, arg.unwrap().0)
+        } else {
+            format!("{limit}")
+        };
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Abort;
+        };
+        let suffix = if addend != 0 {
+            format!(" + {addend}")
+        } else {
+            String::new()
+        };
+        let statement = format!(
+            "  {}{} := {}({argument}){suffix};",
+            self.ctx.prefix,
+            entry.0,
+            name.unwrap()
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random_pushed_trunc`: pushed-trunc long.
+    pub fn attempt_random_pushed_trunc(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::random_pushed_trunc_long(
+                &self.insns,
+                pos,
+                &self.helper_names,
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((reference, signed, const0, const1, addend, is_add, push_len)) =
+            got
+        else {
+            return RowVerdict::Next;
+        };
+        let side_text = match reference {
+            s1a::TruncRef::Mem(off) => {
+                let side = self.ctx.variables.get(&off);
+                if side.is_none_or(|side| {
+                    side.1 != "word" && side.1 != "integer"
+                }) {
+                    return RowVerdict::Next;
+                }
+                s1b_help::var_text(&self.ctx, off, side.unwrap())
+            }
+            s1a::TruncRef::FramePlus(depth) => {
+                let got_param = s1b_help::value_param(&self.ctx, depth);
+                if got_param.as_ref().is_none_or(|got| got.1.size != 2) {
+                    return RowVerdict::Next;
+                }
+                let (name, slot) = got_param.unwrap();
+                if slot.typename == "Word" {
+                    format!("Integer({name})")
+                } else if !signed {
+                    format!("Word({name})")
+                } else {
+                    name
+                }
+            }
+        };
+        let lit0 = std::panic::catch_unwind(|| {
+            s1b_help::real_literal(&const0)
+        })
+        .ok();
+        let lit1 = std::panic::catch_unwind(|| {
+            s1b_help::real_literal(&const1)
+        })
+        .ok();
+        if lit0.is_none() || lit1.is_none() {
+            return RowVerdict::Next;
+        }
+        let (lit0, lit1) = (lit0.unwrap(), lit1.unwrap());
+        let mut base =
+            format!("Random(Trunc({side_text} * {lit0}))");
+        if addend != 0 {
+            base = format!("({base} + {addend})");
+        }
+        let symbol = if is_add { "+" } else { "-" };
+        let statement = format!(
+            "{side_text} + Trunc({side_text} * {lit1}) {symbol} {base}"
+        );
+        let end = crate::s1b::walk_stop(&self.insns, pos, push_len);
+        if end.is_none() {
+            return RowVerdict::Next;
+        }
+        let sink = std::panic::catch_unwind(|| {
+            s1a::random_word_sink(&self.insns, end.unwrap())
+        })
+        .ok()
+        .flatten();
+        if sink.is_none_or(|(kind, _, _, _)| {
+            kind != "global" && kind != "far"
+        }) {
+            return RowVerdict::Next;
+        }
+        let (kind, value, width, sink_len) = sink.unwrap();
+        let named = self.random_sink_text(kind, value, width);
+        if named.is_none() {
+            return RowVerdict::Next;
+        }
+        let target = named.unwrap().0;
+        let statement = format!("  {target} := {statement};");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, push_len + sink_len);
+        if stop.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_word_table_read`: `L := T[C]`.
+    pub fn attempt_word_table_read(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let scaled = std::panic::catch_unwind(|| {
+            s1b_help::deep_scaled_index(
+                &self.insns,
+                pos,
+                Some("unit".to_string()),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((counter, factor, loadpos)) = scaled else {
+            return RowVerdict::Next;
+        };
+        if factor != 2 || counter.1 != "local" {
+            return RowVerdict::Next;
+        }
+        let depth = counter.2;
+        let entry = self.ctx.frame_locals.get(&depth);
+        if entry.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        let widened = loadpos - pos - 1 == 3;
+        if (entry.1 == "byte") != widened {
+            return RowVerdict::Next;
+        }
+        if loadpos + 1 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let read = &self.insns[loadpos as usize];
+        if read.reloc
+            || read.mnemonic != "mov"
+            || read.raw.len() != 4
+            || read.raw[0] != 0x8b
+            || read.raw[1] != 0x85
+        {
+            return RowVerdict::Next;
+        }
+        let base = i64::from(read.raw[2]) | (i64::from(read.raw[3]) << 8);
+        let dest = &self.insns[loadpos as usize + 1];
+        if dest.reloc
+            || dest.mnemonic != "mov"
+            || dest.raw[0] != 0x89
+            || !((dest.raw.len() == 3 && dest.raw[1] == 0x46)
+                || (dest.raw.len() == 4 && dest.raw[1] == 0x86))
+        {
+            return RowVerdict::Next;
+        }
+        let disp = if dest.raw.len() == 3 {
+            i64::from(dest.raw[2] as i8)
+        } else {
+            i64::from(i16::from_le_bytes([dest.raw[2], dest.raw[3]]))
+        };
+        if disp >= 0 {
+            return RowVerdict::Next;
+        }
+        let target = self.ctx.frame_locals.get(&-disp);
+        if target.is_none_or(|target| {
+            target.1 != "word" && target.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let target = target.unwrap();
+        let layout = self.ctx.table_layouts.get(&base);
+        let var = self.ctx.variables.get(&base);
+        if layout.is_none_or(|layout| {
+            layout.1 != 2 || (layout.2 != "word" && layout.2 != "integer")
+        }) || var.is_none_or(|var| var.1 != "table")
+        {
+            return RowVerdict::Next;
+        }
+        let var = var.unwrap();
+        let name = if self.ctx.local_tables.contains(&base) {
+            var.0.clone()
+        } else {
+            format!("{}{}", self.ctx.prefix, var.0)
+        };
+        let statement =
+            format!("  {} := {name}[{}];", target.0, entry.0);
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let byte_length: i64 = self.insns[pos as usize..(loadpos + 2) as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[loadpos as usize + 1]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_repeat_or`: string or-repeat exit.
+    pub fn attempt_str_repeat_or(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let total = self.insns.len() as i64;
+        let mut rungs = Vec::new();
+        let mut early = Vec::new();
+        let mut length = 0;
+        let mut cur = pos;
+        let mut top = None;
+        while cur + 8 <= total {
+            let got = std::panic::catch_unwind(|| {
+                s1a::str_eq_cmp(
+                    &self.insns,
+                    cur,
+                    &self.helper_names,
+                    false,
+                    None,
+                )
+            })
+            .ok()
+            .flatten();
+            let Some((var_off, literal, target, nbytes, cond)) = got
+            else {
+                break;
+            };
+            rungs.push((var_off, literal));
+            length += nbytes;
+            if cond == "<>" {
+                early.push(target);
+                cur += 8;
+                continue;
+            }
+            let chain_end = self.insns[cur as usize].addr + nbytes;
+            if target < first_addr
+                && early.iter().all(|t| *t == chain_end)
+            {
+                top = Some(target);
+            }
+            break;
+        }
+        if top.is_none()
+            && rungs.len() >= 2
+            && early.len() == rungs.len()
+            && cur < total
+        {
+            let jmp = &self.insns[cur as usize];
+            if jmp.mnemonic == "jmp"
+                && !jmp.reloc
+                && jmp.raw.first() == Some(&0xe9)
+                && jmp.raw.len() == 3
+                && jmp.branch_target.is_some_and(|target| {
+                    target < first_addr
+                })
+                && early.iter().all(|t| *t == insn_end(jmp))
+            {
+                top = jmp.branch_target;
+                length += jmp.raw.len() as i64;
+            }
+        }
+        if top.is_none() || rungs.len() < 2 {
+            return RowVerdict::Next;
+        }
+        let top = top.unwrap();
+        let stop = self.take(pos, length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let mut parts = Vec::new();
+        for (var_off, literal) in rungs.iter() {
+            let name = match self.ctx.variables.get(var_off) {
+                Some(entry) if entry.1 == "string" => entry.0.clone(),
+                _ => return RowVerdict::Next,
+            };
+            if !self.note_literal(*literal) {
+                return RowVerdict::Next;
+            }
+            parts.push(format!(
+                "({}{} = {})",
+                self.ctx.prefix,
+                name,
+                s1b_help::pas_string_literal(
+                    self.ctx.record_text.get(literal).unwrap()
+                )
+            ));
+        }
+        let header = s1a::fold_call(
+            "  until ",
+            &parts,
+            ";",
+            " or",
+            100,
+            crate::s1b::STATEMENT_CAP as i64,
+        );
+        if header.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            return RowVerdict::Next;
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        if end != self.ctx.body_end && !self.by_addr.contains_key(&end) {
+            return RowVerdict::Next;
+        }
+        if !self.loop_ok(top, pos, end) {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.repeats.insert(first_addr, (top, end, header.join("\n")));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_bare_goto`: source-level goto.
+    pub fn attempt_bare_goto(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        if first.reloc
+            || first.mnemonic != "jmp"
+            || first.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        if pos > 0 {
+            let prev = crate::span::at(&self.insns, pos - 1);
+            if !prev.reloc
+                && prev.mnemonic != "call"
+                && prev.mnemonic != "lcall"
+                && prev.branch_target.is_some()
+            {
+                return RowVerdict::Next;
+            }
+        }
+        let target = first.branch_target.unwrap();
+        let first_addr = first.addr;
+        let first_end = insn_end(first);
+        let first_short = first.raw.first() == Some(&0xeb);
+        let length = first.raw.len() as i64;
+        let stop = self.take(pos, length);
+        let fwd = target > first_addr;
+        let mut ok = stop.is_some();
+        if ok {
+            if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+            {
+                ok = false;
+            } else if !fwd && target >= first_addr {
+                ok = false;
+            } else if fwd && target <= first_addr {
+                ok = false;
+            }
+        }
+        if ok && !fwd {
+            let starts = self.found.flats.contains_key(&target)
+                || self.found.conds.contains_key(&target)
+                || self.found.ors.contains_key(&target);
+            if !starts {
+                ok = false;
+            }
+        }
+        let mut statement = String::new();
+        if ok {
+            let tail = if target == self.ctx.body_end {
+                "Exit;".to_string()
+            } else {
+                format!("goto L{target:04X};")
+            };
+            statement = format!("  {tail}");
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                ok = false;
+            }
+        }
+        if ok {
+            let disp = target - first_end;
+            if first_short {
+                if disp.abs() > 127 {
+                    ok = false;
+                }
+            } else if disp.abs() <= 127 {
+                ok = false;
+            }
+        }
+        if ok {
+            let stop = stop.unwrap();
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            self.found.gotos.insert(first_addr, (target, statement, first_end));
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_indexed_ptr_store`: ptable field store.
+    pub fn attempt_indexed_ptr_store(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let scaled = std::panic::catch_unwind(|| {
+            s1b_help::deep_scaled_index(
+                &self.insns,
+                pos,
+                Some("unit".to_string()),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((counter, factor, loadpos)) = scaled else {
+            return RowVerdict::Next;
+        };
+        if loadpos >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let les = &self.insns[loadpos as usize];
+        if les.reloc
+            || les.mnemonic != "les"
+            || les.raw.len() != 4
+            || les.raw[0] != 0xc4
+            || les.raw[1] != 0xbd
+        {
+            return RowVerdict::Next;
+        }
+        let base = i64::from(les.raw[2]) | (i64::from(les.raw[3]) << 8);
+        let mut cursor = loadpos + 1;
+        let mut field = 0;
+        if cursor < self.insns.len() as i64 {
+            let add = &self.insns[cursor as usize];
+            if !add.reloc
+                && add.mnemonic == "add"
+                && add.raw.len() == 4
+                && add.raw[0] == 0x81
+                && add.raw[1] == 0xc7
+            {
+                field =
+                    i64::from(add.raw[2]) | (i64::from(add.raw[3]) << 8);
+                cursor += 1;
+            }
+        }
+        if cursor >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let store = &self.insns[cursor as usize];
+        let raw = &store.raw;
+        if store.reloc
+            || store.mnemonic != "mov"
+            || raw.len() < 2
+            || raw[0] != 0x26
+            || raw[1] != 0xc6
+        {
+            return RowVerdict::Next;
+        }
+        let (disp, value) = if raw[2] == 0x45 && raw.len() == 5 {
+            (i64::from(raw[3]), i64::from(raw[4]))
+        } else if raw[2] == 0x05 && raw.len() == 4 {
+            (0, i64::from(raw[3]))
+        } else if raw[2] == 0x85 && raw.len() == 6 {
+            (
+                i64::from(raw[3]) | (i64::from(raw[4]) << 8),
+                i64::from(raw[5]),
+            )
+        } else {
+            return RowVerdict::Next;
+        };
+        let got = s1b_help::ptr_table_field(
+            &self.ctx,
+            counter.1,
+            counter.2,
+            0,
+            factor,
+            base,
+            0,
+        );
+        if got.is_none() {
+            return RowVerdict::Next;
+        }
+        let pointer = got.unwrap().0;
+        let pointer = pointer.split('^').next().unwrap_or("");
+        let cell = self.pointer_cell(base);
+        if cell.is_none() {
+            return RowVerdict::Next;
+        }
+        let (_, layout) = cell.unwrap();
+        let dest = self.pointer_dest(pointer, &layout, field + disp);
+        let entry = layout.get(&(field + disp));
+        if dest.is_none() || entry.is_none() {
+            return RowVerdict::Next;
+        }
+        let statement = if entry.unwrap().0 == "string" {
+            if value != 0 {
+                return RowVerdict::Next;
+            }
+            format!("  {} := '';", dest.unwrap())
+        } else if entry.unwrap().0 == "byte" {
+            format!("  {} := {value};", dest.unwrap())
+        } else {
+            return RowVerdict::Next;
+        };
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let stop = cursor + 1;
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[cursor as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_blockrw`: BlockRead/BlockWrite.
+    pub fn attempt_blockrw(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let hit = s1a::block_transfer_call(
+            &self.insns,
+            pos,
+            &self.helper_names,
+        );
+        let Some(hit) = hit else {
+            return RowVerdict::Next;
+        };
+        let (
+            file_off,
+            is_write,
+            buf_kind,
+            buf_target,
+            count,
+            res_kind,
+            res_target,
+            byte_length,
+        ) = hit;
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::untyped_file_name(&self.ctx, file_off);
+        if stop.is_none()
+            || file_name.is_none()
+            || self.standard_files.contains(&file_off)
+        {
+            return RowVerdict::Abort;
+        }
+        let buf_text = match (buf_kind, buf_target) {
+            ("global", s1a::MoveBufTarget::Addr(target)) => {
+                self.ctx.arrays.get(&target).map(|entry| entry.0.clone())
+            }
+            ("frame", s1a::MoveBufTarget::Addr(target)) => {
+                self.ctx.frame_locals.get(&-target).and_then(|entry| {
+                    if entry.1 == "buf" {
+                        Some(entry.0.clone())
+                    } else {
+                        None
+                    }
+                })
+            }
+            ("gles", s1a::MoveBufTarget::Addr(target)) => {
+                self.ctx.variables.get(&target).and_then(|variable| {
+                    if variable.1 == "pointer" {
+                        Some(format!("{}{}^", self.ctx.prefix, variable.0))
+                    } else {
+                        None
+                    }
+                })
+            }
+            ("fles", s1a::MoveBufTarget::Addr(target)) => {
+                self.ctx.frame_locals.get(&-target).and_then(|entry| {
+                    if entry.1 == "pointer" {
+                        Some(format!("{}^", entry.0))
+                    } else {
+                        None
+                    }
+                })
+            }
+            ("abs", s1a::MoveBufTarget::Abs(seg, off)) => {
+                Some(format!("Ptr(${seg:X}, {off})^"))
+            }
+            ("mem", s1a::MoveBufTarget::Abs(seg, off)) => {
+                Some(format!("Mem[${seg:X}:{off}]"))
+            }
+            _ => None,
+        };
+        let Some(buf_text) = buf_text else {
+            return RowVerdict::Abort;
+        };
+        let name = if is_write { "BlockWrite" } else { "BlockRead" };
+        let file_name = file_name.unwrap();
+        let statement = match (res_kind, res_target) {
+            (None, _) => {
+                format!("  {name}({file_name}, {buf_text}, {count});")
+            }
+            (Some("global"), Some(target)) => {
+                let variable = self.ctx.variables.get(&target);
+                if variable.is_none_or(|entry| entry.1 != "word") {
+                    return RowVerdict::Abort;
+                }
+                format!(
+                    "  {name}({file_name}, {buf_text}, {count}, {}{});",
+                    self.ctx.prefix,
+                    variable.unwrap().0
+                )
+            }
+            (Some("frame"), Some(target)) => {
+                let entry = self.ctx.frame_locals.get(&-target);
+                if entry.is_none_or(|entry| entry.1 != "word") {
+                    return RowVerdict::Abort;
+                }
+                format!(
+                    "  {name}({file_name}, {buf_text}, {count}, {});",
+                    entry.unwrap().0
+                )
+            }
+            _ => return RowVerdict::Abort,
+        };
+        self.ctx.i_minus.push(true);
+        let body = if self.ctx.io_bare {
+            vec![statement]
+        } else {
+            vec![
+                "  {$I-}".to_string(),
+                statement,
+                "  {$I+}".to_string(),
+            ]
+        };
+        let stop = stop.unwrap();
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, body));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_real_trunc`: far Trunc div store.
+    pub fn attempt_real_trunc(&mut self, pos: i64) -> RowVerdict {
+        if pos + 10 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let load = &self.insns[pos as usize];
+        if load.reloc
+            || load.mnemonic != "mov"
+            || (load.raw.len() != 3 && load.raw.len() != 4)
+            || load.raw.first() != Some(&0x8b)
+        {
+            return RowVerdict::Next;
+        }
+        let modrm = load.raw[1];
+        if modrm & 0xc7 != 0x46 {
+            return RowVerdict::Next;
+        }
+        let src_depth = if load.raw.len() == 3 {
+            i64::from(load.raw[2] as i8)
+        } else {
+            i64::from(i16::from_le_bytes([load.raw[2], load.raw[3]]))
+        };
+        if src_depth <= 0 {
+            return RowVerdict::Next;
+        }
+        let extend = &self.insns[pos as usize + 1];
+        if extend.reloc || extend.raw != [0x99] {
+            return RowVerdict::Next;
+        }
+        if !self.helper_named(pos + 2, "int_to_real") {
+            return RowVerdict::Next;
+        }
+        let mantissa = &self.insns[pos as usize + 3];
+        if mantissa.reloc || mantissa.raw != [0xb9, 0x82, 0x00] {
+            return RowVerdict::Next;
+        }
+        let zero_si = &self.insns[pos as usize + 4];
+        let zero_di = &self.insns[pos as usize + 5];
+        if zero_si.reloc
+            || zero_si.raw != [0x31, 0xf6]
+            || zero_di.reloc
+            || zero_di.raw != [0x31, 0xff]
+        {
+            return RowVerdict::Next;
+        }
+        if !self.helper_named(pos + 6, "real_div")
+            || !self.helper_named(pos + 7, "real_trunc")
+        {
+            return RowVerdict::Next;
+        }
+        let les = &self.insns[pos as usize + 8];
+        if les.reloc
+            || les.mnemonic != "les"
+            || (les.raw.len() != 3 && les.raw.len() != 4)
+            || les.raw.first() != Some(&0xc4)
+            || les.raw[1] & 0xc7 != 0x46
+        {
+            return RowVerdict::Next;
+        }
+        let dst_depth = if les.raw.len() == 3 {
+            i64::from(les.raw[2] as i8)
+        } else {
+            i64::from(i16::from_le_bytes([les.raw[2], les.raw[3]]))
+        };
+        if dst_depth <= 0 {
+            return RowVerdict::Next;
+        }
+        let store = &self.insns[pos as usize + 9];
+        if store.reloc || store.raw != [0x26, 0x89, 0x05] {
+            return RowVerdict::Next;
+        }
+        let source = match s1b_help::value_param(&self.ctx, src_depth) {
+            Some(source) => Some(source),
+            None => {
+                let var_slot = self.ctx.slots.iter().find(|slot| {
+                    slot.offset == src_depth
+                        && slot.is_var
+                        && !slot.is_link
+                        && !slot.is_result
+                });
+                if var_slot.is_none_or(|slot| slot.size != 2) {
+                    return RowVerdict::Next;
+                }
+                let index = self
+                    .ctx
+                    .slots
+                    .iter()
+                    .position(|slot| slot.offset == src_depth)
+                    .unwrap();
+                Some((
+                    s1b_help::param_slot_name(index as i64),
+                    var_slot.unwrap().clone(),
+                ))
+            }
+        };
+        let destination = s1b_help::far_param_name(&self.ctx, dst_depth);
+        let dst_slot = self
+            .ctx
+            .slots
+            .iter()
+            .find(|slot| slot.offset == dst_depth && slot.is_var);
+        if source.is_none() || destination.is_none() || dst_slot.is_none() {
+            return RowVerdict::Next;
+        }
+        let (source_name, source_slot) = source.unwrap();
+        let dst_slot = dst_slot.unwrap();
+        if source_slot.size != 2
+            || (source_slot.typename != "Integer"
+                && source_slot.typename != "Word")
+            || (dst_slot.typename != "Integer" && dst_slot.typename != "Word")
+        {
+            return RowVerdict::Next;
+        }
+        let argument = if source_slot.typename == "Integer" {
+            source_name
+        } else {
+            format!("Integer({source_name})")
+        };
+        let statement = format!(
+            "  {} := Trunc({argument} / 2.0);",
+            destination.unwrap()
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..pos + 10 {
+            self.consumed.insert(n);
+        }
+        let first_addr = self.insns[pos as usize].addr;
+        let end = insn_end(&self.insns[pos as usize + 9]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(pos + 10)
+    }
+
+    /// Twin of `attempt_indexed_assign`: `T[C] := 'lit'`.
+    pub fn attempt_indexed_assign(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::indexed_str_assign(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((literal, counter, factor, base, maxlen, byte_length)) =
+            got
+        else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let index_text = self.counter_text(counter.0, counter.1);
+        if index_text.is_none() {
+            return RowVerdict::Next;
+        }
+        let index_text = index_text.unwrap();
+        if let Some(layout) = self.ctx.table_layouts.get(&base) {
+            if layout.1 == factor {
+                if layout.2 != "string" || layout.3 != Some(maxlen) {
+                    return RowVerdict::Next;
+                }
+                let name = match self.ctx.variables.get(&base) {
+                    Some(entry) if entry.1 == "table" => entry.0.clone(),
+                    _ => return RowVerdict::Next,
+                };
+                if !self.note_literal(literal) {
+                    return RowVerdict::Next;
+                }
+                let statement = format!(
+                    "  {}{}[{index_text}] := {};",
+                    self.ctx.prefix,
+                    name,
+                    s1b_help::pas_string_literal(
+                        self.ctx.record_text.get(&literal).unwrap()
+                    )
+                );
+                if statement.len() > crate::s1b::STATEMENT_CAP {
+                    return RowVerdict::Next;
+                }
+                for n in pos..stop {
+                    self.consumed.insert(n);
+                }
+                let end = insn_end(&self.insns[(stop - 1) as usize]);
+                self.found.flats.insert(first_addr, (end, vec![statement]));
+                return RowVerdict::Commit(stop);
+            }
+        }
+        let rec_bases: Vec<(i64, i64, i64, Vec<(i64, String, Option<i64>)>)> =
+            self.ctx.record_layouts.iter().map(|(base, layout)| {
+                (*base, layout.stride, layout.lo, layout.fields.clone())
+            }).collect();
+        for (rec_base, stride, lo, fields) in rec_bases.iter() {
+            if *stride != factor {
+                continue;
+            }
+            let name = s1b_help::record_name(&self.ctx, *rec_base);
+            if name.is_none() {
+                continue;
+            }
+            let name = name.unwrap();
+            for (off, kind, capacity) in fields.iter() {
+                if kind != "string" || *capacity != Some(maxlen) {
+                    continue;
+                }
+                let folded = base == *rec_base + *off - *stride;
+                if !(folded || (base == *rec_base + *off && *lo == 0)) {
+                    continue;
+                }
+                let mut target = index_text.clone();
+                if folded && *lo == 0 {
+                    target = if target.contains(' ')
+                        || target.contains('+')
+                        || target.contains('-')
+                    {
+                        format!("({target}) - 1")
+                    } else {
+                        format!("{target} - 1")
+                    };
+                }
+                if !self.note_literal(literal) {
+                    return RowVerdict::Next;
+                }
+                let statement = format!(
+                    "  {name}[{target}].F{off:04X} := {};",
+                    s1b_help::pas_string_literal(
+                        self.ctx.record_text.get(&literal).unwrap()
+                    )
+                );
+                if statement.len() > crate::s1b::STATEMENT_CAP {
+                    return RowVerdict::Next;
+                }
+                for n in pos..stop {
+                    self.consumed.insert(n);
+                }
+                let end = insn_end(&self.insns[(stop - 1) as usize]);
+                self.found.flats.insert(first_addr, (end, vec![statement]));
+                return RowVerdict::Commit(stop);
+            }
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_ioresult_check`: IOResult error call.
+    pub fn attempt_ioresult_check(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        if first.mnemonic != "lcall" || first.far_call.is_none() {
+            return RowVerdict::Next;
+        }
+        let shape = self.ctx.helpers.get(&first.far_call.unwrap().1);
+        if shape.is_none_or(|shape| shape.name != "ioresult") {
+            return RowVerdict::Next;
+        }
+        if pos + 4 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let first_addr = first.addr;
+        let test = &self.insns[pos as usize + 1];
+        let jump = &self.insns[pos as usize + 2];
+        let push = &self.insns[pos as usize + 3];
+        let mut call_pos = pos + 4;
+        if test.reloc || test.raw != [0x09, 0xc0] {
+            return RowVerdict::Next;
+        }
+        if jump.reloc
+            || jump.mnemonic != "je"
+            || jump.raw.len() != 2
+            || jump.branch_target.is_none()
+            || jump.branch_target.is_some_and(|target| {
+                target <= insn_end(jump)
+            })
+        {
+            return RowVerdict::Next;
+        }
+        if push.reloc {
+            return RowVerdict::Next;
+        }
+        let arg;
+        if push.raw.first() == Some(&0x6a)
+            && push.raw.len() == 2
+            && push.raw[1] < 0x80
+        {
+            arg = i64::from(push.raw[1]);
+        } else if push.raw.first() == Some(&0x68) && push.raw.len() == 3 {
+            arg = i64::from(push.raw[1]) | (i64::from(push.raw[2]) << 8);
+            if arg <= 0x7f {
+                return RowVerdict::Next;
+            }
+        } else if push.raw.first() == Some(&0xb8)
+            && push.raw.len() == 3
+            && pos + 5 < self.insns.len() as i64
+        {
+            let nxt = &self.insns[pos as usize + 4];
+            if nxt.reloc || nxt.raw != [0x50] {
+                return RowVerdict::Next;
+            }
+            arg = i64::from(push.raw[1]) | (i64::from(push.raw[2]) << 8);
+            call_pos = pos + 5;
+        } else {
+            return RowVerdict::Next;
+        }
+        let call = &self.insns[call_pos as usize];
+        if call.mnemonic != "lcall" || call.far_call.is_none() {
+            return RowVerdict::Next;
+        }
+        let (seg, off) = call.far_call.unwrap();
+        if seg == self.ctx.paragraph || !self.ctx.code_units.contains_key(&seg)
+        {
+            return RowVerdict::Next;
+        }
+        let entry = self
+            .ctx
+            .entries
+            .get(&seg)
+            .and_then(|group| group.get(&off));
+        if entry.is_none() {
+            return RowVerdict::Next;
+        }
+        if self.ctx.far_arity.as_ref().is_some_and(|arity| {
+            arity.get(&(seg, off)) != Some(&1)
+        }) {
+            return RowVerdict::Next;
+        }
+        let mut lname = entry.unwrap().clone();
+        if self.ctx.spans.iter().any(|s| {
+            s1b_help::own_name(&self.ctx, *s) == lname
+        }) {
+            match self.ctx.cross_names.get(&(seg, off)) {
+                Some(qualified) => lname = qualified.clone(),
+                None => return RowVerdict::Next,
+            }
+        }
+        let byte_length = insn_end(call) - first_addr;
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let statement =
+            format!("  if IOResult <> 0 then {lname}({arg});");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        self.found.crossed.insert((seg, off));
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_pair_repeat`: `until A = B`.
+    pub fn attempt_str_pair_repeat(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::str_pair_cmp(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((left_arm, right_arm, target, byte_length, text)) = got
+        else {
+            return RowVerdict::Next;
+        };
+        if target < first_addr {
+            let left = self.operand_side_text(&left_arm);
+            if left.is_none() {
+                return RowVerdict::Next;
+            }
+            let right = self.operand_side_text(&right_arm);
+            if right.is_none() {
+                return RowVerdict::Next;
+            }
+            let stop = self.take(pos, byte_length);
+            let Some(stop) = stop else {
+                return RowVerdict::Next;
+            };
+            let statement = format!(
+                "  until {} {text} {};",
+                left.unwrap(),
+                right.unwrap()
+            );
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Next;
+            }
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            if !self.loop_ok(target, pos, end) {
+                return RowVerdict::Next;
+            }
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            self.found.repeats.insert(first_addr, (target, end, statement));
+            return RowVerdict::Commit(stop);
+        }
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Next;
+        }
+        let fstop = self.take(pos, byte_length);
+        if fstop.is_none_or(|fstop| fstop >= self.insns.len() as i64) {
+            return RowVerdict::Next;
+        }
+        let fstop = fstop.unwrap();
+        let jmp = &self.insns[fstop as usize];
+        let top = if jmp.mnemonic == "jmp" && !jmp.reloc {
+            jmp.branch_target
+        } else {
+            None
+        };
+        let total = match top {
+            Some(_) => {
+                self.take(pos, byte_length + jmp.raw.len() as i64)
+            }
+            None => None,
+        };
+        let mut fok = total.is_some()
+            && top.is_some_and(|top| {
+                self.by_addr.contains_key(&top) && top < first_addr
+            });
+        if fok && top.is_some() {
+            let top = top.unwrap();
+            let disp = top - insn_end(jmp);
+            if jmp.raw.first() == Some(&0xeb) {
+                fok = disp.abs() <= 127;
+            } else {
+                fok = disp.abs() > 127;
+            }
+        }
+        if !fok || top.is_none() {
+            return RowVerdict::Next;
+        }
+        let top = top.unwrap();
+        let total = total.unwrap();
+        if (pos + 1..total)
+            .any(|k| self.jumpers.contains_key(&self.insns[k as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
+        let left = self.operand_side_text(&left_arm);
+        if left.is_none() {
+            return RowVerdict::Next;
+        }
+        let right = self.operand_side_text(&right_arm);
+        if right.is_none() {
+            return RowVerdict::Next;
+        }
+        let taken_rel = if text == "<>" { "=" } else { "<>" };
+        let statement = format!(
+            "  until {} {taken_rel} {};",
+            left.unwrap(),
+            right.unwrap()
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let end = insn_end(&self.insns[(total - 1) as usize]);
+        if !self.loop_ok(top, pos, end) {
+            return RowVerdict::Next;
+        }
+        for n in pos..total {
+            self.consumed.insert(n);
+        }
+        self.found.repeats.insert(first_addr, (top, end, statement));
+        RowVerdict::Commit(total)
+    }
+
+    /// Twin of `attempt_word_table_store`: `T[C] := V`.
+    pub fn attempt_word_table_store(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let mut value = None;
+        let mut chain = pos;
+        let load = crate::span::at(&self.insns, pos);
+        if !load.reloc
+            && load.mnemonic == "mov"
+            && load.raw[0] == 0x8b
+            && ((load.raw.len() == 3 && load.raw[1] == 0x46)
+                || (load.raw.len() == 4 && load.raw[1] == 0x86))
+        {
+            let disp = if load.raw.len() == 3 {
+                i64::from(load.raw[2] as i8)
+            } else {
+                i64::from(i16::from_le_bytes([load.raw[2], load.raw[3]]))
+            };
+            if disp < 0 {
+                let entry = self.ctx.frame_locals.get(&-disp);
+                if entry.is_some_and(|entry| {
+                    entry.1 == "word" || entry.1 == "integer"
+                }) {
+                    value = Some(entry.unwrap().0.clone());
+                    chain = pos + 1;
+                }
+            }
+        }
+        let scaled = std::panic::catch_unwind(|| {
+            s1b_help::deep_scaled_index(
+                &self.insns,
+                chain,
+                Some("unit".to_string()),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((counter, factor, mut loadpos)) = scaled else {
+            return RowVerdict::Next;
+        };
+        if factor != 2 || counter.1 != "local" {
+            return RowVerdict::Next;
+        }
+        let depth = counter.2;
+        let entry = self.ctx.frame_locals.get(&depth);
+        if entry.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        let widened = loadpos - chain - 1 == 3;
+        if (entry.1 == "byte") != widened {
+            return RowVerdict::Next;
+        }
+        if value.is_none() {
+            if loadpos >= self.insns.len() as i64
+                || self.insns[loadpos as usize].raw != [0x31, 0xc0]
+                || self.insns[loadpos as usize].reloc
+            {
+                return RowVerdict::Next;
+            }
+            value = Some("0".to_string());
+            loadpos += 1;
+        }
+        if loadpos >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let store = &self.insns[loadpos as usize];
+        if store.reloc
+            || store.mnemonic != "mov"
+            || store.raw.len() != 4
+            || store.raw[0] != 0x89
+            || store.raw[1] != 0x85
+        {
+            return RowVerdict::Next;
+        }
+        let base = i64::from(store.raw[2]) | (i64::from(store.raw[3]) << 8);
+        let layout = self.ctx.table_layouts.get(&base);
+        let var = self.ctx.variables.get(&base);
+        if layout.is_none_or(|layout| {
+            layout.1 != 2 || (layout.2 != "word" && layout.2 != "integer")
+        }) || var.is_none_or(|var| var.1 != "table")
+        {
+            return RowVerdict::Next;
+        }
+        let var = var.unwrap();
+        let name = if self.ctx.local_tables.contains(&base) {
+            var.0.clone()
+        } else {
+            format!("{}{}", self.ctx.prefix, var.0)
+        };
+        let statement =
+            format!("  {name}[{}] := {};", entry.0, value.unwrap());
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let byte_length: i64 = self.insns[pos as usize..(loadpos + 1) as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[loadpos as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_byte_table_goto`: table if-goto.
+    pub fn attempt_byte_table_goto(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::byte_counter_load_adjust(
+                &self.insns,
+                pos,
+                Some("unit".to_string()),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((counter, widened, adjust, loadpos)) = got else {
+            return RowVerdict::Next;
+        };
+        if loadpos + 3 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let cmp_ins = &self.insns[loadpos as usize];
+        let jcc = &self.insns[loadpos as usize + 1];
+        let jump = &self.insns[loadpos as usize + 2];
+        if cmp_ins.reloc
+            || cmp_ins.raw.len() != 5
+            || cmp_ins.raw[0] != 0x80
+            || cmp_ins.raw[1] != 0xbd
+        {
+            return RowVerdict::Next;
+        }
+        if jump.reloc
+            || jump.mnemonic != "jmp"
+            || (jump.raw.len() != 2 && jump.raw.len() != 3)
+            || jump.branch_target.is_none()
+        {
+            return RowVerdict::Next;
+        }
+        let cond = match jcc.mnemonic.as_str() {
+            "jne" => "=",
+            "je" => "<>",
+            "jl" => ">=",
+            "jge" => "<",
+            "jle" => ">",
+            "jg" => "<=",
+            "jb" => ">=",
+            "jae" => "<",
+            "jbe" => ">",
+            "ja" => "<=",
+            _ => return RowVerdict::Next,
+        };
+        if jcc.raw.len() != 2 || jcc.reloc || jcc.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        let jump_end = insn_end(jump);
+        if jcc.branch_target != Some(jump_end)
+            || jump.branch_target == Some(jump_end)
+        {
+            return RowVerdict::Next;
+        }
+        let base =
+            i64::from(cmp_ins.raw[2]) | (i64::from(cmp_ins.raw[3]) << 8);
+        let imm = cmp_ins.raw[4];
+        let target = jump.branch_target.unwrap();
+        let byte_length: i64 = self.insns[pos as usize..(loadpos + 3) as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let depth = counter.2;
+        let entry = self.ctx.frame_locals.get(&depth);
+        if entry.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        if (entry.1 == "byte") != widened {
+            return RowVerdict::Next;
+        }
+        let layout = self.ctx.table_layouts.get(&base);
+        let var = self.ctx.variables.get(&base);
+        if layout.is_none_or(|layout| layout.1 != 1 || layout.2 != "byte")
+            || var.is_none_or(|var| var.1 != "table")
+        {
+            return RowVerdict::Next;
+        }
+        if matches!(jcc.mnemonic.as_str(), "jl" | "jge" | "jle" | "jg") {
+            return RowVerdict::Next;
+        }
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Next;
+        }
+        if (pos + 1..stop)
+            .any(|m| self.jumpers.contains_key(&self.insns[m as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
+        let var = var.unwrap();
+        let name = if self.ctx.local_tables.contains(&base) {
+            var.0.clone()
+        } else {
+            format!("{}{}", self.ctx.prefix, var.0)
+        };
+        let index = if adjust == 0 {
+            entry.0.clone()
+        } else {
+            format!("{} + {adjust}", entry.0)
+        };
+        let statement = format!(
+            "  if {name}[{index}] {cond} {imm} then goto L{target:04X};"
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.gotos.insert(first_addr, (target, statement, end));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_far_call_result`: far result store.
+    pub fn attempt_far_call_result(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let hit = std::panic::catch_unwind(|| {
+            s1a::far_slot_random(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((depth, _, limit, is_var, addend, callee, byte_length)) =
+            hit
+        else {
+            return RowVerdict::Next;
+        };
+        let name = s1b_help::far_param_name(&self.ctx, depth);
+        if name.is_none() {
+            return RowVerdict::Next;
+        }
+        let name = name.unwrap();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Abort;
+        };
+        let argument = if is_var {
+            let entry = self.ctx.variables.get(&limit);
+            if entry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            format!("{}{}", self.ctx.prefix, entry.unwrap().0)
+        } else {
+            format!("{limit}")
+        };
+        let suffix = if addend != 0 {
+            format!(" + {addend}")
+        } else {
+            String::new()
+        };
+        let statement = match &callee {
+            s1a::RandomCallee::Helper(helper)
+                if helper == "random_limit" =>
+            {
+                format!("  {name} := Random({argument}){suffix};")
+            }
+            s1a::RandomCallee::Helper(_) => return RowVerdict::Next,
+            _ => {
+                let slots;
+                let call_name;
+                let result;
+                match &callee {
+                    s1a::RandomCallee::Manual(target)
+                    | s1a::RandomCallee::Near(target) => {
+                        let Some(target) = target else {
+                            return RowVerdict::Next;
+                        };
+                        slots = self.ctx.params.get(target).cloned();
+                        result = self.ctx.results.get(target).cloned();
+                        let seen = self
+                            .ctx
+                            .entries
+                            .get(&self.ctx.paragraph)
+                            .is_some_and(|observed| {
+                                observed.contains_key(target)
+                            });
+                        if !seen && *target >= self.ctx.body_start - 3 {
+                            return RowVerdict::Next;
+                        }
+                        call_name = Some(s1b_help::own_name(
+                            &self.ctx,
+                            *target,
+                        ));
+                    }
+                    s1a::RandomCallee::Far(seg, off) => {
+                        if *seg == self.ctx.paragraph {
+                            slots = self.ctx.params.get(off).cloned();
+                            result = self.ctx.results.get(off).cloned();
+                            let seen = self
+                                .ctx
+                                .entries
+                                .get(&self.ctx.paragraph)
+                                .is_some_and(|observed| {
+                                    observed.contains_key(off)
+                                });
+                            if !seen && *off >= self.ctx.body_start - 3 {
+                                return RowVerdict::Next;
+                            }
+                            call_name = Some(s1b_help::own_name(
+                                &self.ctx,
+                                *off,
+                            ));
+                        } else {
+                            let key = (*seg, *off);
+                            slots =
+                                self.ctx.cross_slots.get(&key).cloned();
+                            result =
+                                self.ctx.cross_results.get(&key).cloned();
+                            call_name =
+                                self.ctx.cross_names.get(&key).cloned();
+                            let seen = self
+                                .ctx
+                                .entries
+                                .get(seg)
+                                .is_some_and(|observed| {
+                                    observed.contains_key(off)
+                                });
+                            if !seen {
+                                return RowVerdict::Next;
+                            }
+                        }
+                    }
+                    s1a::RandomCallee::Helper(_) => {
+                        return RowVerdict::Next;
+                    }
+                }
+                if slots.is_none()
+                    || call_name.is_none()
+                    || result.as_deref() != Some("Word")
+                {
+                    return RowVerdict::Next;
+                }
+                let declarable: Vec<_> = slots
+                    .unwrap()
+                    .iter()
+                    .filter(|s| !s.is_link && !s.is_result)
+                    .cloned()
+                    .collect();
+                if declarable.len() != 1 || declarable[0].size != 2 {
+                    return RowVerdict::Next;
+                }
+                format!(
+                    "  {name} := {}({argument}){suffix};",
+                    call_name.unwrap()
+                )
+            }
+        };
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_empty_or`: empty-or-pair or-if.
+    pub fn attempt_str_empty_or(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        if pos + 5 > self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let mov = &self.insns[pos as usize];
+        let mul = &self.insns[pos as usize + 1];
+        let todi = &self.insns[pos as usize + 2];
+        let cmp_ins = &self.insns[pos as usize + 3];
+        let je = &self.insns[pos as usize + 4];
+        if mov.reloc
+            || mov.raw.first() != Some(&0xb8)
+            || mov.raw.len() != 3
+        {
+            return RowVerdict::Next;
+        }
+        let factor = i64::from(mov.raw[1]) | (i64::from(mov.raw[2]) << 8);
+        if factor == 0
+            || mul.reloc
+            || mul.raw.len() != 4
+            || mul.raw[0] != 0xf7
+            || mul.raw[1] != 0xa6
+        {
+            return RowVerdict::Next;
+        }
+        let disp = i64::from(i16::from_le_bytes([mul.raw[2], mul.raw[3]]));
+        if disp >= 0 {
+            return RowVerdict::Next;
+        }
+        if todi.reloc || todi.raw != [0x8b, 0xf8] {
+            return RowVerdict::Next;
+        }
+        if cmp_ins.reloc
+            || cmp_ins.raw.len() != 5
+            || cmp_ins.raw[0] != 0x80
+            || cmp_ins.raw[1] != 0xbd
+            || cmp_ins.raw[4] != 0
+        {
+            return RowVerdict::Next;
+        }
+        let base =
+            i64::from(cmp_ins.raw[2]) | (i64::from(cmp_ins.raw[3]) << 8);
+        if je.reloc
+            || je.raw.first() != Some(&0x74)
+            || je.raw.len() != 2
+            || je.branch_target.is_none()
+            || je.branch_target.is_some_and(|target| target <= first_addr)
+        {
+            return RowVerdict::Next;
+        }
+        let head = je.branch_target.unwrap();
+        let cur = pos + 5;
+        let got = std::panic::catch_unwind(|| {
+            s1a::str_pair_cmp(&self.insns, cur, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((left_arm, right_arm, target, nbytes, text)) = got
+        else {
+            return RowVerdict::Next;
+        };
+        if text != "<>" || target != head {
+            return RowVerdict::Next;
+        }
+        let table_ok = match &left_arm {
+            crate::m1::OperandArm::Table(part, _) => {
+                part.0 == "local"
+                    && part.1 == -disp
+                    && part.2 == 0
+                    && part.3 == factor
+                    && part.4 == base
+            }
+            _ => false,
+        };
+        if !table_ok {
+            return RowVerdict::Next;
+        }
+        let nstop = self.take(cur, nbytes);
+        if nstop.is_none_or(|nstop| nstop >= self.insns.len() as i64) {
+            return RowVerdict::Next;
+        }
+        let nstop = nstop.unwrap();
+        let jmp = &self.insns[nstop as usize];
+        if jmp.reloc
+            || jmp.mnemonic != "jmp"
+            || jmp.raw.first() != Some(&0xe9)
+            || jmp.raw.len() != 3
+            || jmp.branch_target.is_none()
+            || jmp.branch_target.is_some_and(|join| {
+                join - insn_end(jmp) <= 127
+            })
+            || insn_end(jmp) != head
+        {
+            return RowVerdict::Next;
+        }
+        let join = jmp.branch_target.unwrap();
+        let field = self.operand_side_text(&left_arm);
+        let side = self.operand_side_text(&right_arm);
+        if field.is_none() || side.is_none() {
+            return RowVerdict::Next;
+        }
+        let field = field.unwrap();
+        let parts = vec![
+            format!("({field} = '')"),
+            format!("({field} = {})", side.unwrap()),
+        ];
+        let header = s1a::fold_call(
+            "  if ",
+            &parts,
+            " then",
+            " or",
+            100,
+            crate::s1b::STATEMENT_CAP as i64,
+        );
+        if header.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            return RowVerdict::Next;
+        }
+        let length: i64 = self.insns[pos as usize..(nstop + 1) as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        if (pos + 1..stop)
+            .any(|k| self.jumpers.contains_key(&self.insns[k as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
+        if join != self.ctx.body_end && !self.by_addr.contains_key(&join) {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.ors.insert(first_addr, (head, join, header));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_bool_call_or`: `if F1 or F2 then`.
+    pub fn attempt_bool_call_or(&mut self, pos: i64) -> RowVerdict {
+        if pos >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let mark = self.found.order.len();
+        let mut calls = Vec::new();
+        let mut crossed_all = Vec::new();
+        let mut cur = pos;
+        let mut body = None;
+        let (join, stop) = loop {
+            let got = self.resolve_bool_call(cur);
+            let Some((_, args, byte_length, declarable, callee, crossed)) =
+                got
+            else {
+                self.found.order.truncate(mark);
+                return RowVerdict::Next;
+            };
+            let call_stop = self.take(cur, byte_length);
+            if call_stop
+                .is_none_or(|stop| stop + 1 >= self.insns.len() as i64)
+            {
+                self.found.order.truncate(mark);
+                return RowVerdict::Next;
+            }
+            let call_stop = call_stop.unwrap();
+            let jump_mnemonic =
+                self.insns[call_stop as usize + 1].mnemonic.clone();
+            let jump_target =
+                self.insns[call_stop as usize + 1].branch_target;
+            let test = &self.insns[call_stop as usize];
+            let jump = &self.insns[call_stop as usize + 1];
+            if test.raw != [0x08, 0xc0]
+                || test.reloc
+                || jump.reloc
+                || jump.raw.len() != 2
+                || (jump.mnemonic != "je" && jump.mnemonic != "jne")
+                || jump.branch_target.is_none()
+            {
+                self.found.order.truncate(mark);
+                return RowVerdict::Next;
+            }
+            let arg_refs: Vec<(&str, i64, i64)> = args
+                .iter()
+                .map(|(kind, pushes, start)| {
+                    (kind.as_str(), *pushes, *start)
+                })
+                .collect();
+            let text =
+                self.render_bool_call(&callee, &arg_refs, &declarable);
+            if text.is_none() {
+                self.found.order.truncate(mark);
+                return RowVerdict::Next;
+            }
+            calls.push(text.unwrap());
+            if let Some(crossed) = crossed {
+                crossed_all.push(crossed);
+            }
+            let stop_slot = call_stop + 2;
+            if jump_mnemonic == "jne" {
+                if body.is_none() {
+                    body = jump_target;
+                } else if jump_target != body {
+                    self.found.order.truncate(mark);
+                    return RowVerdict::Next;
+                }
+                cur = stop_slot;
+                continue;
+            }
+            break (jump_target, stop_slot);
+        };
+        if calls.len() < 2 || body.is_none() || join.is_none() {
+            self.found.order.truncate(mark);
+            return RowVerdict::Next;
+        }
+        let body = body.unwrap();
+        let join = join.unwrap();
+        let body_start = if stop >= self.insns.len() as i64 {
+            self.ctx.body_end
+        } else {
+            self.insns[stop as usize].addr
+        };
+        if body != body_start {
+            self.found.order.truncate(mark);
+            return RowVerdict::Next;
+        }
+        let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+        if join <= header_stop {
+            self.found.order.truncate(mark);
+            return RowVerdict::Next;
+        }
+        if join != self.ctx.body_end && !self.by_addr.contains_key(&join) {
+            self.found.order.truncate(mark);
+            return RowVerdict::Next;
+        }
+        let scoped = s1a::check_then_body(
+            &self.insns,
+            pos,
+            stop - pos,
+            join,
+            self.ctx.body_end,
+            &self.by_addr,
+            &self.label_addrs,
+            &self.jumpers,
+            false,
+            false,
+        );
+        if scoped.is_none() {
+            self.found.order.truncate(mark);
+            return RowVerdict::Next;
+        }
+        let header = s1a::fold_call(
+            "  if ",
+            &calls,
+            " then",
+            " or",
+            100,
+            crate::s1b::STATEMENT_CAP as i64,
+        );
+        if header.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            self.found.order.truncate(mark);
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.conds.insert(
+            first_addr,
+            (join, header.join("\n"), header_stop),
+        );
+        for crossed in crossed_all {
+            self.found.crossed.insert(crossed);
+        }
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_real_trunc_store`: Trunc store.
+    pub fn attempt_real_trunc_store(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let total = self.insns.len() as i64;
+        let mut fed = std::panic::catch_unwind(|| {
+            s1a::random_feed_trunc(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let mut fed_text = None;
+        if let Some((limit, is_var, addend, _)) = fed {
+            let text =
+                s1b_help::fed_numer_text(&self.ctx, limit, is_var, addend);
+            if text.is_none() {
+                fed = None;
+            } else {
+                fed_text = text;
+            }
+        }
+        let mut fed_end = match fed {
+            Some((_, _, _, length)) => {
+                crate::s1b::walk_stop(&self.insns, pos, length)
+            }
+            None => None,
+        };
+        if let Some(end) = fed_end {
+            fed_end = Some(end + 1);
+        }
+        let mut parses = self.real_parses_cached(pos);
+        if fed.is_some() {
+            let direct = match fed_end {
+                Some(end) if end < total => {
+                    s1b_help::real_helper(&self.ctx, &self.insns[end as usize])
+                        == Some("real_trunc".to_string())
+                }
+                _ => false,
+            };
+            if direct {
+                parses = vec![(fed_text.unwrap(), fed_end.unwrap(), 0)];
+            }
+        }
+        for (text, mid, _) in parses {
+            if mid >= total {
+                continue;
+            }
+            if s1b_help::real_helper(&self.ctx, &self.insns[mid as usize])
+                != Some("real_trunc".to_string())
+            {
+                continue;
+            }
+            let mut stop = mid + 1;
+            let mut delta = String::new();
+            if stop + 2 <= total {
+                let a = &self.insns[stop as usize];
+                let b = &self.insns[stop as usize + 1];
+                if a.raw == [0x05, 0x01, 0x00] && b.raw == [0x83, 0xd2, 0x00]
+                {
+                    delta = " + 1".to_string();
+                    stop += 2;
+                } else if a.raw == [0x2d, 0x01, 0x00]
+                    && b.raw == [0x83, 0xda, 0x00]
+                {
+                    delta = " - 1".to_string();
+                    stop += 2;
+                }
+            }
+            let store = self.real_store_at(stop);
+            let Some(((tag, val), kind, length)) = store else {
+                continue;
+            };
+            let dest = if kind == "longint" {
+                s1b_help::word_ref_text(&self.ctx, &tag, val, "longint")
+            } else if kind == "word" {
+                s1b_help::word_ref_text(&self.ctx, &tag, val, "word")
+                    .or_else(|| {
+                        s1b_help::word_ref_text(
+                            &self.ctx,
+                            &tag,
+                            val,
+                            "integer",
+                        )
+                    })
+            } else {
+                s1b_help::word_ref_text(&self.ctx, &tag, val, "byte")
+                    .or_else(|| {
+                        s1b_help::word_ref_text(
+                            &self.ctx,
+                            &tag,
+                            val,
+                            "shortint",
+                        )
+                    })
+            };
+            let Some(dest) = dest else {
+                continue;
+            };
+            let statement = format!("  {dest} := Trunc({text}){delta};");
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                continue;
+            }
+            stop += length;
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_if_else_near`: near then-else.
+    pub fn attempt_if_else_near(&mut self, pos: i64) -> RowVerdict {
+        fn taken_ok(jcc: &str) -> bool {
+            matches!(
+                jcc,
+                "je" | "jne"
+                    | "ja"
+                    | "jae"
+                    | "jb"
+                    | "jbe"
+                    | "jg"
+                    | "jge"
+                    | "jl"
+                    | "jle"
+            )
+        }
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let cond = std::panic::catch_unwind(|| {
+            s1a::num_cond(&self.insns, pos, false)
+        })
+        .ok()
+        .flatten();
+        let Some(cond) = cond else {
+            return RowVerdict::Next;
+        };
+        if cond.5.ends_with("-over") || !taken_ok(&cond.5) {
+            return RowVerdict::Next;
+        }
+        let target = cond.6;
+        let stop = self.take(pos, cond.7);
+        if stop.is_none_or(|stop| stop <= pos) {
+            return RowVerdict::Next;
+        }
+        let stop0 = stop.unwrap();
+        let jmp = &self.insns[(stop0 - 1) as usize];
+        if jmp.raw.len() != 2 || jmp.reloc {
+            return RowVerdict::Next;
+        }
+        let mut header_stop = insn_end(&self.insns[(stop0 - 1) as usize]);
+        let disp = target - header_stop;
+        if target <= first_addr || disp.abs() > 127 {
+            return RowVerdict::Next;
+        }
+        let text = s1a::if_cond_text(
+            cond,
+            &self.variables_hm,
+            &self.ctx.prefix,
+        );
+        if text.is_none() {
+            return RowVerdict::Next;
+        }
+        let mut texts = vec![text.unwrap()];
+        let mut stop = stop0;
+        while stop < self.insns.len() as i64 {
+            let leg = std::panic::catch_unwind(|| {
+                s1a::num_cond(&self.insns, stop, false)
+            })
+            .ok()
+            .flatten();
+            let Some(leg) = leg else {
+                break;
+            };
+            if leg.6 != target
+                || leg.5.ends_with("-over")
+                || !taken_ok(&leg.5)
+            {
+                break;
+            }
+            let leg_stop = self.take(stop, leg.7);
+            if leg_stop.is_none_or(|leg_stop| leg_stop <= stop) {
+                break;
+            }
+            let leg_stop = leg_stop.unwrap();
+            let ljmp = &self.insns[(leg_stop - 1) as usize];
+            if ljmp.raw.len() != 2 || ljmp.reloc {
+                break;
+            }
+            if (stop..leg_stop).any(|k| {
+                self.jumpers.contains_key(&self.insns[k as usize].addr)
+            }) {
+                break;
+            }
+            let text2 = s1a::if_cond_text(
+                leg,
+                &self.variables_hm,
+                &self.ctx.prefix,
+            );
+            if text2.is_none() {
+                break;
+            }
+            texts.push(text2.unwrap());
+            stop = leg_stop;
+        }
+        let cond_text = if texts.len() > 1 {
+            header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+            texts
+                .iter()
+                .map(|leg| format!("({leg})"))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        } else {
+            texts[0].clone()
+        };
+        let header = format!("  if {cond_text} then");
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let tail = self.else_tail_ok(first_addr, header_stop, target);
+        let Some(tail) = tail else {
+            return RowVerdict::Next;
+        };
+        let (_, join, tail_start) = tail;
+        if !self.far_then_body_ok(first_addr, header_stop, join) {
+            return RowVerdict::Next;
+        }
+        if let Some(tpos) = self.by_addr.get(&tail_start) {
+            self.consumed.insert(*tpos);
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.conds.insert(first_addr, (join, header, header_stop));
+        self.found.elses.insert(first_addr, tail);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random_frame`: frame Random store.
+    pub fn attempt_random_frame(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let hit = std::panic::catch_unwind(|| {
+            s1a::random_frame_call(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((depth, width, lkind, limit, addend, byte_length)) = hit
+        else {
+            return RowVerdict::Next;
+        };
+        let entry = match self.ctx.frame_locals.get(&depth) {
+            Some(entry) => Some(entry.clone()),
+            None => {
+                let temps = s1a::frame_temp_bytes(&self.ctx.slots);
+                let result = s1a::result_temp_bytes(
+                    self.ctx.funct.clone(),
+                    &self.ctx.slots,
+                );
+                let Some(result) = result else {
+                    return RowVerdict::Next;
+                };
+                let temps = temps + result;
+                if self.ctx.funct.as_deref() != Some("Word")
+                    && self.ctx.funct.as_deref() != Some("Boolean")
+                    || depth != temps
+                    || width != 2
+                {
+                    return RowVerdict::Next;
+                }
+                let span = self
+                    .ctx
+                    .spans
+                    .iter()
+                    .filter(|s| **s <= first_addr)
+                    .max();
+                let name = match span {
+                    Some(span) => self
+                        .ctx
+                        .entries
+                        .get(&self.ctx.paragraph)
+                        .and_then(|group| group.get(span)),
+                    None => None,
+                };
+                let Some(name) = name else {
+                    return RowVerdict::Next;
+                };
+                Some((name.clone(), "word".to_string()))
+            }
+        };
+        let entry = entry.unwrap();
+        if width == 2 {
+            if entry.1 != "word" && entry.1 != "integer" {
+                return RowVerdict::Next;
+            }
+        } else if entry.1 != "byte" && entry.1 != "shortint" {
+            return RowVerdict::Next;
+        }
+        let argument = if lkind == "imm" {
+            format!("{limit}")
+        } else if lkind == "local" {
+            let got = s1b_help::value_param(&self.ctx, limit);
+            if got.as_ref().is_none_or(|got| got.1.size != 2) {
+                return RowVerdict::Next;
+            }
+            got.unwrap().0
+        } else if lkind == "byte" || lkind == "cbwbyte" {
+            let var = self.ctx.variables.get(&limit);
+            if var.is_none_or(|var| {
+                var.1 != "byte" && var.1 != "shortint"
+            }) {
+                return RowVerdict::Next;
+            }
+            let var = var.unwrap();
+            let text = s1b_help::var_text(&self.ctx, limit, var);
+            if lkind == "cbwbyte" || var.1 == "shortint" {
+                format!("ShortInt({text})")
+            } else {
+                text
+            }
+        } else if lkind == "frame" {
+            let fentry = self.ctx.frame_locals.get(&limit);
+            if fentry.is_none_or(|entry| {
+                entry.1 != "byte"
+                    && entry.1 != "shortint"
+                    && entry.1 != "word"
+                    && entry.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            fentry.unwrap().0.clone()
+        } else {
+            let var = self.ctx.variables.get(&limit);
+            if var.is_none_or(|var| {
+                var.1 != "word" && var.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            format!("{}{}", self.ctx.prefix, var.unwrap().0)
+        };
+        let suffix = if addend != 0 {
+            format!(" + {addend}")
+        } else {
+            String::new()
+        };
+        let statement =
+            format!("  {} := Random({argument}){suffix};", entry.0);
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random_index`: Random table index.
+    ///
+    /// Latent upstream defect, preserved bit-exact: the row
+    /// calls `_random_head`, which unit_reconstruct never
+    /// imports, so the NameError lands in the row's own
+    /// try/except and the row always answers "next". The
+    /// twin returns Next without running the (correct)
+    /// parser the original never reaches.
+    pub fn attempt_random_index(&mut self, _pos: i64) -> RowVerdict {
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_real_trunc_selfop`: indexed Trunc self-op.
+    pub fn attempt_real_trunc_selfop(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let total = self.insns.len() as i64;
+        for (text, mid, _) in self.real_parses_cached(pos) {
+            if mid + 3 >= total
+                || s1b_help::real_helper(&self.ctx, &self.insns[mid as usize])
+                    != Some("real_trunc".to_string())
+            {
+                continue;
+            }
+            let stash0 = &self.insns[mid as usize + 1];
+            let stash1 = &self.insns[mid as usize + 2];
+            if stash0.reloc
+                || stash1.reloc
+                || stash0.raw != [0x8b, 0xc8]
+                || stash1.raw != [0x8b, 0xda]
+            {
+                continue;
+            }
+            let leaf = std::panic::catch_unwind(
+                std::panic::AssertUnwindSafe(|| {
+                    s1b_help::int_leaf_load(&mut self.ctx, &self.insns, mid + 3)
+                }),
+            )
+            .ok()
+            .flatten();
+            let Some((ltext, _, stop)) = leaf else {
+                continue;
+            };
+            if stop < mid + 5 {
+                continue;
+            }
+            let load = &self.insns[(stop - 2) as usize];
+            let wide = &self.insns[(stop - 1) as usize];
+            if load.reloc
+                || wide.reloc
+                || load.raw.first() != Some(&0x8b)
+                || (load.raw[1] != 0x45 && load.raw[1] != 0x85)
+                || load.raw.len() != (if load.raw[1] == 0x45 { 3 } else { 4 })
+                || (wide.raw != [0x99] && wide.raw != [0x31, 0xd2])
+            {
+                continue;
+            }
+            let disp = if load.raw.len() == 3 {
+                i64::from(load.raw[2] as i8)
+            } else {
+                i64::from(i16::from_le_bytes([load.raw[2], load.raw[3]]))
+            };
+            if stop - 2 <= mid + 3 {
+                continue;
+            }
+            let idx_lo = (mid + 3) as usize;
+            let idx_hi = (stop - 2) as usize;
+            if stop + 2 >= total {
+                continue;
+            }
+            let low = &self.insns[stop as usize];
+            let high = &self.insns[stop as usize + 1];
+            if low.reloc
+                || high.reloc
+                || low.raw != [0x03, 0xc1]
+                || high.raw != [0x13, 0xd3]
+            {
+                continue;
+            }
+            let save_at = stop + 2;
+            if save_at >= total {
+                continue;
+            }
+            let save = &self.insns[save_at as usize];
+            if save.reloc || save.raw != [0x8b, 0xc8] {
+                continue;
+            }
+            let recomp_at = save_at + 1;
+            let idx_len = idx_hi - idx_lo;
+            if recomp_at + idx_len as i64 > total {
+                continue;
+            }
+            let recomp_ok = (0..idx_len).all(|k| {
+                let mine = &self.insns[recomp_at as usize + k];
+                let theirs = &self.insns[idx_lo + k];
+                mine.raw == theirs.raw && !mine.reloc && !theirs.reloc
+            });
+            if !recomp_ok {
+                continue;
+            }
+            let store_at = recomp_at + idx_len as i64;
+            if store_at >= total {
+                continue;
+            }
+            let store = &self.insns[store_at as usize];
+            if store.reloc
+                || store.raw.first() != Some(&0x89)
+                || (store.raw[1] != 0x4d && store.raw[1] != 0x8d)
+                || store.raw.len()
+                    != (if store.raw[1] == 0x4d { 3 } else { 4 })
+            {
+                continue;
+            }
+            let store_disp = if store.raw.len() == 3 {
+                i64::from(store.raw[2] as i8)
+            } else {
+                i64::from(i16::from_le_bytes([
+                    store.raw[2],
+                    store.raw[3],
+                ]))
+            };
+            if store_disp != disp {
+                continue;
+            }
+            let stop = store_at + 1;
+            let statement =
+                format!("  {ltext} := {ltext} + Trunc({text});");
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                continue;
+            }
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_trivial`: signature-less call.
+    pub fn attempt_trivial(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let hit = s1a::trivial_call(
+            &self.insns,
+            pos,
+            &self.entries_hm,
+            &self.sigs_hm,
+            true,
+        );
+        let Some((name, args, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        if self.ctx.far_arity.is_some() {
+            let callee = (pos..self.insns.len() as i64).find_map(|k| {
+                self.insns[k as usize].far_call
+            });
+            let sig = match callee {
+                Some((seg, off)) => self
+                    .ctx
+                    .sigs
+                    .get(&seg)
+                    .and_then(|group| group.get(&off)),
+                None => None,
+            };
+            if sig.is_none() {
+                let want: i64 = args
+                    .iter()
+                    .map(|(kind, _)| if kind == "longvar" { 2 } else { 1 })
+                    .sum();
+                let arity_ok = match callee {
+                    Some(key) => self
+                        .ctx
+                        .far_arity
+                        .as_ref()
+                        .is_some_and(|arity| arity.get(&key) == Some(&want)),
+                    None => false,
+                };
+                if !arity_ok {
+                    return RowVerdict::Next;
+                }
+            }
+        }
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Abort;
+        };
+        let mut back = pos - 1;
+        while back >= 0
+            && self.insns[back as usize].mnemonic == "push"
+            && !self.consumed.contains(&back)
+        {
+            back -= 1;
+        }
+        if back != pos - 1 {
+            return RowVerdict::Next;
+        }
+        let mut lname = name.clone();
+        let fars: Vec<(i64, i64)> = self.insns[pos as usize..stop as usize]
+            .iter()
+            .filter_map(|ins| ins.far_call)
+            .collect();
+        if fars.len() == 1 {
+            let (seg, off) = fars[0];
+            let shadowed = seg != self.ctx.paragraph
+                && self.ctx.code_units.contains_key(&seg)
+                && self
+                    .ctx
+                    .sigs
+                    .get(&seg)
+                    .and_then(|group| group.get(&off))
+                    .is_none()
+                && self.ctx.spans.iter().any(|s| {
+                    s1b_help::own_name(&self.ctx, *s) == name
+                });
+            if shadowed {
+                match self.ctx.cross_names.get(&(seg, off)) {
+                    Some(qualified) => lname = qualified.clone(),
+                    None => return RowVerdict::Next,
+                }
+            }
+        }
+        let text = if args.is_empty() {
+            format!("  {lname};")
+        } else if args[0].0 == "imm" {
+            format!("  {lname}({});", args[0].1)
+        } else {
+            let variable = self.ctx.variables.get(&args[0].1);
+            if variable.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Abort;
+            }
+            format!(
+                "  {lname}({}{});",
+                self.ctx.prefix,
+                variable.unwrap().0
+            )
+        };
+        if !args.is_empty() && fars.len() == 1 && fars[0].0 != self.ctx.paragraph
+        {
+            self.found.crossed.insert(fars[0]);
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![text]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_val`: `Val(S, V, Code)`.
+    pub fn attempt_val(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let hit = std::panic::catch_unwind(|| {
+            s1a::val_call(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((dest, code, src, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Abort;
+        };
+        let mut temp = None;
+        let mut part = None;
+        let source = match &src {
+            s1a::ValSource::Char(t, space, ident, adjust) => {
+                temp = Some(*t);
+                part = Some(("char", *space, *ident, *adjust));
+                if *space == "indexed" {
+                    s1b_help::char_src_text(
+                        &self.ctx,
+                        space,
+                        *ident,
+                        0,
+                        Some(*adjust),
+                    )
+                } else {
+                    s1b_help::char_src_text(
+                        &self.ctx,
+                        space,
+                        *ident,
+                        0,
+                        None,
+                    )
+                }
+            }
+            s1a::ValSource::Arm(kind, val) => {
+                self.str_src_text(kind, &StrOperand::Int(*val))
+            }
+        };
+        if source.is_none() {
+            return RowVerdict::Next;
+        }
+        let source = source.unwrap();
+        if let Some(temp) = temp {
+            if !self.temp_scratch_free(temp, Some(stop))
+                && !self.temp_dead_slot(temp, pos, stop)
+            {
+                return RowVerdict::Next;
+            }
+            if !self.ctx.allow_temps {
+                return RowVerdict::Next;
+            }
+        }
+        let name;
+        if dest.0 == "fword" || dest.0 == "fbyte" || dest.0 == "flong" {
+            let param_name = s1b_help::far_param_name(&self.ctx, dest.1);
+            let slot = self
+                .ctx
+                .slots
+                .iter()
+                .find(|s| s.offset == dest.1 && s.is_var);
+            let wanted: &[&str] = match dest.0.as_str() {
+                "fword" => &["Word", "Integer"],
+                "fbyte" => &["Byte", "ShortInt"],
+                _ => &["LongInt"],
+            };
+            if param_name.is_none()
+                || slot.is_none_or(|slot| {
+                    !wanted.contains(&slot.typename.as_str())
+                })
+            {
+                return RowVerdict::Next;
+            }
+            name = param_name.unwrap();
+        } else {
+            let kinds: &[&str] = match dest.0.as_str() {
+                "word" | "lword" => &["word", "integer"],
+                "byte" | "lbyte" => &["byte", "shortint"],
+                "long" | "llong" => &["longint"],
+                _ => return RowVerdict::Next,
+            };
+            if dest.0 == "word" || dest.0 == "byte" || dest.0 == "long" {
+                let entry = self.ctx.variables.get(&dest.1);
+                if entry
+                    .is_none_or(|entry| !kinds.contains(&entry.1.as_str()))
+                {
+                    return RowVerdict::Next;
+                }
+                name = s1b_help::var_text(&self.ctx, dest.1, entry.unwrap());
+            } else {
+                let entry = self.ctx.frame_locals.get(&dest.1);
+                if entry
+                    .is_none_or(|entry| !kinds.contains(&entry.1.as_str()))
+                {
+                    return RowVerdict::Next;
+                }
+                name = entry.unwrap().0.clone();
+            }
+        }
+        let code_name;
+        if code.0 == "global" {
+            let entry = self.ctx.variables.get(&code.1);
+            if entry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            code_name =
+                s1b_help::var_text(&self.ctx, code.1, entry.unwrap());
+        } else {
+            let entry = self.ctx.frame_locals.get(&code.1);
+            if entry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            code_name = entry.unwrap().0.clone();
+        }
+        let statement = format!("  Val({source}, {name}, {code_name});");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        if let (Some(temp), Some((_, space, ident, adjust))) = (temp, part) {
+            let level = s1a::string_chain_levels(&[
+                crate::span::Val::Tuple(vec![
+                    crate::span::Val::Str("char".to_string()),
+                    crate::span::Val::Str(space.to_string()),
+                    crate::span::Val::Int(ident),
+                    crate::span::Val::Int(adjust),
+                ]),
+            ]);
+            let head = &mut self.ctx.frame_ws[0];
+            *head = (*head).max(level);
+            self.ctx.chain_temps.push((temp, level));
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_idx_cmp`: indexed char if-goto.
+    pub fn attempt_str_idx_cmp(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::str_idx_char_cmp(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some(hit) = got else {
+            return RowVerdict::Next;
+        };
+        let (
+            temp,
+            idxtype,
+            idxval,
+            basekind,
+            baseval,
+            imm,
+            target,
+            cond,
+            byte_length,
+        ) = hit;
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let idx_text = if idxtype == "var" {
+            let s1a::IdxVal::Var(space, ident) = idxval else {
+                return RowVerdict::Next;
+            };
+            if space == "frame" {
+                let entry = self.ctx.frame_locals.get(&ident);
+                if entry.is_none_or(|entry| entry.1 != "byte") {
+                    return RowVerdict::Next;
+                }
+                entry.unwrap().0.clone()
+            } else {
+                let var = self.ctx.variables.get(&ident);
+                if var.is_none_or(|var| var.1 != "byte") {
+                    return RowVerdict::Next;
+                }
+                format!("{}{}", self.ctx.prefix, var.unwrap().0)
+            }
+        } else {
+            let s1a::IdxVal::CopyFn(src, idx, cnt) = idxval else {
+                return RowVerdict::Next;
+            };
+            let src_text = match &src {
+                crate::m1::DefSrc::Table(part) => {
+                    s1b_help::table_source_text(
+                        &self.ctx,
+                        part.0,
+                        part.1,
+                        part.2,
+                        part.3,
+                        part.4,
+                        None,
+                    )
+                }
+                crate::m1::DefSrc::Ptable(part) => {
+                    s1b_help::ptr_table_text(
+                        &self.ctx,
+                        part.0,
+                        part.1,
+                        part.2,
+                        part.3,
+                        part.4,
+                        part.5,
+                        None,
+                    )
+                }
+                crate::m1::DefSrc::Chain(kind, val, _) => {
+                    self.str_src_text(kind, &StrOperand::Int(*val))
+                }
+                // A farray source falls through to
+                // _frame_string(tuple) in the original,
+                // which never resolves (locals key ints),
+                // so the row always declines it.
+                crate::m1::DefSrc::Farray(_, _, _) => None,
+            };
+            let (ikind, ival) = push_arg_kind_val(&idx);
+            let (ckind, cval) = push_arg_kind_val(&cnt);
+            let idx_text = self.index_text(ikind, &ival, true);
+            let cnt_text = self.index_text(ckind, &cval, true);
+            if src_text.is_none() || idx_text.is_none() || cnt_text.is_none()
+            {
+                return RowVerdict::Next;
+            }
+            format!(
+                "Length(Copy({}, {}, {}))",
+                src_text.unwrap(),
+                idx_text.unwrap(),
+                cnt_text.unwrap()
+            )
+        };
+        let base_text = if basekind == "frame" {
+            let resolved = self.frame_string(baseval);
+            if resolved.is_none() {
+                return RowVerdict::Next;
+            }
+            resolved.unwrap().1
+        } else {
+            let var = self.ctx.variables.get(&baseval);
+            if var.is_none_or(|var| var.1 != "string") {
+                return RowVerdict::Next;
+            }
+            format!("{}{}", self.ctx.prefix, var.unwrap().0)
+        };
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Next;
+        }
+        if (pos + 1..stop)
+            .any(|m| self.jumpers.contains_key(&self.insns[m as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
+        if let Some(temp) = temp {
+            if !self.temp_scratch_free(temp, Some(stop))
+                && !self.temp_dead_slot(temp, pos, stop)
+            {
+                return RowVerdict::Next;
+            }
+            if !self.ctx.allow_temps {
+                return RowVerdict::Next;
+            }
+        }
+        let literal = s1b_help::pas_string_literal(&[imm as u8]);
+        let statement = format!(
+            "  if {base_text}[{idx_text}] {cond} {literal} \
+             then goto L{target:04X};"
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        if let Some(temp) = temp {
+            let level = s1a::string_chain_levels(&[
+                crate::span::Val::Tuple(vec![crate::span::Val::Str(
+                    "copyfn".to_string(),
+                )]),
+            ]);
+            let head = &mut self.ctx.frame_ws[0];
+            *head = (*head).max(level);
+            self.ctx.chain_temps.push((temp, level));
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.gotos.insert(first_addr, (target, statement, end));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_pair_repeat_or`: pair or-repeat.
+    pub fn attempt_str_pair_repeat_or(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let total = self.insns.len() as i64;
+        let mut rungs = Vec::new();
+        let mut early = Vec::new();
+        let mut length = 0;
+        let mut cur = pos;
+        let mut top = None;
+        let mut end = None;
+        loop {
+            let got = std::panic::catch_unwind(|| {
+                s1a::str_pair_cmp(&self.insns, cur, &self.helper_names)
+            })
+            .ok()
+            .flatten();
+            let Some((left_arm, right_arm, target, nbytes, text)) = got
+            else {
+                break;
+            };
+            let nstop = self.take(cur, nbytes);
+            if nstop.is_none() {
+                break;
+            }
+            let nstop = nstop.unwrap();
+            if text == "<>" && target > first_addr {
+                let rung_end = self.insns[cur as usize].addr + nbytes;
+                let nxt = if nstop < total {
+                    Some(&self.insns[nstop as usize])
+                } else {
+                    None
+                };
+                if let Some(nxt) = nxt {
+                    if nxt.mnemonic == "jmp"
+                        && !nxt.reloc
+                        && nxt.branch_target.is_some_and(|top| {
+                            top < first_addr
+                        })
+                        && rung_end + nxt.raw.len() as i64 == target
+                        && !rungs.is_empty()
+                    {
+                        let top_addr = nxt.branch_target.unwrap();
+                        top = Some(top_addr);
+                        let disp = top_addr - insn_end(nxt);
+                        let fok = if nxt.raw.first() == Some(&0xeb) {
+                            disp.abs() <= 127
+                        } else {
+                            disp.abs() > 127
+                        };
+                        if fok && early.iter().all(|t| *t == target) {
+                            rungs.push((left_arm, right_arm));
+                            length += nbytes + nxt.raw.len() as i64;
+                            end = Some(target);
+                        }
+                        break;
+                    }
+                }
+                rungs.push((left_arm, right_arm));
+                early.push(target);
+                length += nbytes;
+                cur = nstop;
+                continue;
+            }
+            if text == "=" && target < first_addr && rungs.len() >= 1 {
+                let chain_end = self.insns[cur as usize].addr + nbytes;
+                if early.iter().all(|t| *t == chain_end) {
+                    rungs.push((left_arm, right_arm));
+                    length += nbytes;
+                    top = Some(target);
+                    end = Some(chain_end);
+                }
+                break;
+            }
+            break;
+        }
+        if top.is_none() || end.is_none() || rungs.len() < 2 {
+            return RowVerdict::Next;
+        }
+        let top = top.unwrap();
+        let end = end.unwrap();
+        let stop = self.take(pos, length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        if (pos + 1..stop)
+            .any(|k| self.jumpers.contains_key(&self.insns[k as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
+        let mut parts = Vec::new();
+        for (left_arm, right_arm) in rungs.iter() {
+            let left = self.operand_side_text(left_arm);
+            let right = self.operand_side_text(right_arm);
+            if left.is_none() || right.is_none() {
+                return RowVerdict::Next;
+            }
+            parts.push(format!(
+                "({} = {})",
+                left.unwrap(),
+                right.unwrap()
+            ));
+        }
+        let header = s1a::fold_call(
+            "  until ",
+            &parts,
+            ";",
+            " or",
+            100,
+            crate::s1b::STATEMENT_CAP as i64,
+        );
+        if header.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            return RowVerdict::Next;
+        }
+        if end != self.ctx.body_end && !self.by_addr.contains_key(&end) {
+            return RowVerdict::Next;
+        }
+        if !self.loop_ok(top, pos, end) {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.repeats.insert(first_addr, (top, end, header.join("\n")));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_ioresult_near`: near IOResult call.
+    pub fn attempt_ioresult_near(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        if first.mnemonic != "lcall" || first.far_call.is_none() {
+            return RowVerdict::Next;
+        }
+        let shape = self.ctx.helpers.get(&first.far_call.unwrap().1);
+        if shape.is_none_or(|shape| shape.name != "ioresult") {
+            return RowVerdict::Next;
+        }
+        if pos + 4 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let first_addr = first.addr;
+        let test = &self.insns[pos as usize + 1];
+        let jump = &self.insns[pos as usize + 2];
+        let push = &self.insns[pos as usize + 3];
+        if test.reloc || test.raw != [0x09, 0xc0] {
+            return RowVerdict::Next;
+        }
+        if jump.reloc
+            || jump.mnemonic != "je"
+            || jump.raw.len() != 2
+            || jump.branch_target.is_none()
+            || jump.branch_target.is_some_and(|target| {
+                target <= insn_end(jump)
+            })
+        {
+            return RowVerdict::Next;
+        }
+        if push.reloc {
+            return RowVerdict::Next;
+        }
+        let mut call_at = pos + 4;
+        let arg;
+        if push.raw.first() == Some(&0x6a)
+            && push.raw.len() == 2
+            && push.raw[1] < 0x80
+        {
+            arg = i64::from(push.raw[1]);
+        } else if push.raw.first() == Some(&0x68) && push.raw.len() == 3 {
+            arg = i64::from(push.raw[1]) | (i64::from(push.raw[2]) << 8);
+            if arg <= 0x7f {
+                return RowVerdict::Next;
+            }
+        } else if push.raw.first() == Some(&0xb8)
+            && push.raw.len() == 3
+            && pos + 5 < self.insns.len() as i64
+        {
+            let nxt = &self.insns[pos as usize + 4];
+            if nxt.reloc || nxt.raw != [0x50] {
+                return RowVerdict::Next;
+            }
+            arg = i64::from(push.raw[1]) | (i64::from(push.raw[2]) << 8);
+            call_at = pos + 5;
+        } else {
+            return RowVerdict::Next;
+        }
+        let call = &self.insns[call_at as usize];
+        if call.mnemonic != "call"
+            || call.raw.first() != Some(&0xe8)
+            || call.raw.len() != 3
+            || call.branch_target.is_none()
+            || call
+                .branch_target
+                .is_some_and(|target| !self.span_set.contains(&target))
+        {
+            return RowVerdict::Next;
+        }
+        let target = call.branch_target.unwrap();
+        if self.ret_of.get(&target) != Some(&2) {
+            return RowVerdict::Next;
+        }
+        let declarable: Vec<_> = match self.ctx.params.get(&target) {
+            Some(slots) => slots
+                .iter()
+                .filter(|s| !s.is_link && !s.is_result)
+                .collect(),
+            None => Vec::new(),
+        };
+        if declarable.len() != 1 || declarable[0].size != 2 {
+            return RowVerdict::Next;
+        }
+        let text = match declarable[0].typename.as_str() {
+            "Boolean" => {
+                if arg != 0 && arg != 1 {
+                    return RowVerdict::Next;
+                }
+                if arg != 0 {
+                    "True".to_string()
+                } else {
+                    "False".to_string()
+                }
+            }
+            "Word" => format!("{arg}"),
+            "Integer" => {
+                if arg > 0x7fff {
+                    return RowVerdict::Next;
+                }
+                format!("{arg}")
+            }
+            _ => return RowVerdict::Next,
+        };
+        let seen = self
+            .ctx
+            .entries
+            .get(&self.ctx.paragraph)
+            .is_some_and(|observed| observed.contains_key(&target));
+        if !seen && target >= self.ctx.body_start - 3 {
+            return RowVerdict::Next;
+        }
+        let byte_length = insn_end(call) - first_addr;
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let callee = s1b_help::own_name(&self.ctx, target);
+        let statement =
+            format!("  if IOResult <> 0 then {callee}({text});");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_random_call_arg`: Random call argument.
+    pub fn attempt_random_call_arg(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::random_call_push(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((lkind, limit, addend, push_len)) = got else {
+            return RowVerdict::Next;
+        };
+        let call_at = crate::s1b::walk_stop(&self.insns, pos, push_len);
+        if call_at.is_none_or(|at| at >= self.insns.len() as i64) {
+            return RowVerdict::Next;
+        }
+        let call_at = call_at.unwrap();
+        let call = &self.insns[call_at as usize];
+        let base = self.random_limit_text(lkind, limit, addend, 0);
+        if base.is_none() {
+            return RowVerdict::Next;
+        }
+        let base = base.unwrap();
+        if call.mnemonic == "lcall"
+            && call.far_call.is_some()
+            && call_at + 1 <= self.insns.len() as i64
+        {
+            let (seg, off) = call.far_call.unwrap();
+            let mut name =
+                self.ctx.entries.get(&seg).and_then(|group| group.get(&off));
+            if name.is_some() {
+                let sig = self
+                    .ctx
+                    .sigs
+                    .get(&seg)
+                    .and_then(|group| group.get(&off));
+                if sig.is_some_and(|sig| {
+                    sig.nargs != 1
+                        || (sig.arg_bytes.is_some() && sig.arg_bytes != Some(2))
+                }) {
+                    name = None;
+                }
+            }
+            let Some(name) = name else {
+                return RowVerdict::Next;
+            };
+            let mut back = pos - 1;
+            while back >= 0
+                && self.insns[back as usize].mnemonic == "push"
+                && !self.consumed.contains(&back)
+            {
+                back -= 1;
+            }
+            if back != pos - 1 {
+                return RowVerdict::Next;
+            }
+            let statement = format!("  {name}({base});");
+            let stop = self.take(pos, push_len + call.raw.len() as i64);
+            if stop.is_none() {
+                return RowVerdict::Next;
+            }
+            let stop = stop.unwrap();
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            return RowVerdict::Commit(stop);
+        }
+        if call.mnemonic == "call"
+            && !call.reloc
+            && call.raw.first() == Some(&0xe8)
+            && call.raw.len() == 3
+            && call.branch_target.is_some()
+        {
+            let target = call.branch_target.unwrap();
+            let slots = self.ctx.params.get(&target);
+            let result = self.ctx.results.get(&target);
+            let observed = self.ctx.entries.get(&self.ctx.paragraph);
+            let seen = observed
+                .is_some_and(|group| group.contains_key(&target));
+            if slots.is_none() || result.is_some() {
+                return RowVerdict::Next;
+            }
+            if !seen && target >= self.ctx.body_start - 3 {
+                return RowVerdict::Next;
+            }
+            let declarable: Vec<_> = slots
+                .unwrap()
+                .iter()
+                .filter(|s| !s.is_link && !s.is_result)
+                .collect();
+            if declarable.len() != 1
+                || declarable[0].size != 2
+                || (declarable[0].typename != "Word"
+                    && declarable[0].typename != "Integer")
+            {
+                return RowVerdict::Next;
+            }
+            let mut back = pos - 1;
+            while back >= 0
+                && self.insns[back as usize].mnemonic == "push"
+                && !self.consumed.contains(&back)
+            {
+                back -= 1;
+            }
+            if back != pos - 1 {
+                return RowVerdict::Next;
+            }
+            let statement = format!(
+                "  {}({base});",
+                s1b_help::own_name(&self.ctx, target)
+            );
+            let stop = self.take(pos, push_len + call.raw.len() as i64);
+            if stop.is_none() {
+                return RowVerdict::Next;
+            }
+            let stop = stop.unwrap();
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_str_callres`: `if S = F(args) then`.
+    pub fn attempt_str_callres(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        if self.ret_plus.is_empty() {
+            return RowVerdict::Next;
+        }
+        let got = std::panic::catch_unwind(|| {
+            s1a::str_callres_cmp(
+                &self.insns,
+                pos,
+                &self.span_set,
+                &self.ret_plus,
+                &self.helper_names,
+                Some(self.ctx.paragraph),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((arm, temp, target, args, call_pos, join, byte_length, text)) =
+            got
+        else {
+            return RowVerdict::Next;
+        };
+        let left = self.operand_side_text(&arm);
+        if left.is_none() {
+            return RowVerdict::Next;
+        }
+        let left = left.unwrap();
+        let slots = self.ctx.params.get(&target);
+        if slots.is_none() {
+            return RowVerdict::Next;
+        }
+        let slots = slots.unwrap();
+        let result = slots.iter().find(|s| s.is_result);
+        if result.is_none_or(|slot| slot.typename != "string") {
+            return RowVerdict::Next;
+        }
+        let declarable: Vec<_> = slots
+            .iter()
+            .filter(|s| !s.is_link && !s.is_result)
+            .collect();
+        if args.len() as i64 - 1 != declarable.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let mut texts = Vec::new();
+        let mut cursor = call_pos + 3;
+        for (slot, (kind, pushes, _)) in
+            declarable.iter().zip(args.iter().skip(1))
+        {
+            if (slot.size == 2 && (*kind, *pushes) != ("word", 1))
+                || ((slot.size == 4 || slot.size == 6)
+                    && (*kind, *pushes) != ("far", 2)
+                    && (*kind, *pushes) != ("long", 2))
+            {
+                return RowVerdict::Next;
+            }
+            let arg = s1b_help::param_arg_text(
+                &self.insns,
+                cursor,
+                slot,
+                &self.ctx.variables,
+                &self.ctx.record_text,
+                &self.ctx.prefix,
+                &mut self.found.order,
+                Some(&self.ctx.frame_locals),
+                &self.ctx.slots,
+                Some(&self.ctx.table_layouts),
+                Some(&self.ctx.frame_caps),
+                Some(&self.ctx.string_caps),
+                Some(&mut self.ctx.vrelax),
+                None,
+                None,
+            );
+            if arg.is_none() {
+                return RowVerdict::Next;
+            }
+            texts.push(arg.unwrap());
+            if *kind == "word" {
+                cursor += if self.insns[cursor as usize].mnemonic == "mov" {
+                    2
+                } else {
+                    1
+                };
+            } else {
+                cursor += 3;
+            }
+        }
+        let right = format!(
+            "{}({})",
+            s1b_help::own_name(&self.ctx, target),
+            texts.join(", ")
+        );
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+        if join <= header_stop {
+            return RowVerdict::Next;
+        }
+        if join != self.ctx.body_end && !self.by_addr.contains_key(&join) {
+            return RowVerdict::Next;
+        }
+        let end_pos = self
+            .by_addr
+            .get(&join)
+            .copied()
+            .unwrap_or(self.insns.len() as i64);
+        if (stop..end_pos).any(|mid| {
+            let ins = &self.insns[mid as usize];
+            ins.branch_target.is_some()
+                && ins.mnemonic != "call"
+                && ins.branch_target.is_some_and(|target| target <= first_addr)
+        }) {
+            return RowVerdict::Next;
+        }
+        if !self.temp_scratch_free(temp, Some(stop))
+            && !self.temp_dead_slot(temp, pos, stop)
+        {
+            return RowVerdict::Next;
+        }
+        if !self.ctx.allow_temps {
+            return RowVerdict::Next;
+        }
+        let statement = format!("  if {left} {text} {right} then");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        let level = s1a::string_chain_levels(&[
+            crate::span::Val::Tuple(vec![
+                crate::span::Val::Str("call".to_string()),
+                crate::span::Val::Int(target),
+                crate::span::Val::Tuple(
+                    texts
+                        .iter()
+                        .map(|text| {
+                            crate::span::Val::Str(text.clone())
+                        })
+                        .collect(),
+                ),
+            ]),
+        ]);
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let head = &mut self.ctx.frame_ws[0];
+        *head = (*head).max(level);
+        self.ctx.chain_temps.push((temp, level));
+        self.found.conds.insert(first_addr, (join, statement, header_stop));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_word_table_sub`: `T[C] -= A`.
+    pub fn attempt_word_table_sub(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        if pos + 2 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let load = &self.insns[pos as usize];
+        let clear = &self.insns[pos as usize + 1];
+        let park = &self.insns[pos as usize + 2];
+        if load.reloc
+            || load.mnemonic != "mov"
+            || load.raw[0] != 0x8a
+            || !((load.raw.len() == 3 && load.raw[1] == 0x46)
+                || (load.raw.len() == 4 && load.raw[1] == 0x86))
+            || clear.raw != [0x30, 0xe4]
+            || clear.reloc
+            || park.raw != [0x8b, 0xd0]
+            || park.reloc
+        {
+            return RowVerdict::Next;
+        }
+        let disp = if load.raw.len() == 3 {
+            i64::from(load.raw[2] as i8)
+        } else {
+            i64::from(i16::from_le_bytes([load.raw[2], load.raw[3]]))
+        };
+        if disp <= 0 {
+            return RowVerdict::Next;
+        }
+        let got_param = s1b_help::value_param(&self.ctx, disp);
+        if got_param.as_ref().is_none_or(|got| {
+            got.1.size != 2 || got.1.typename != "Byte"
+        }) {
+            return RowVerdict::Next;
+        }
+        let arg = got_param.unwrap().0;
+        let scaled = std::panic::catch_unwind(|| {
+            s1b_help::deep_scaled_index(
+                &self.insns,
+                pos + 3,
+                Some("unit".to_string()),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((counter, factor, loadpos)) = scaled else {
+            return RowVerdict::Next;
+        };
+        if factor != 2 || counter.1 != "local" {
+            return RowVerdict::Next;
+        }
+        let depth = counter.2;
+        let entry = self.ctx.frame_locals.get(&depth);
+        if entry.is_none_or(|entry| {
+            entry.1 != "byte" && entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        if (entry.1 == "byte") != (loadpos - pos - 4 == 3) {
+            return RowVerdict::Next;
+        }
+        if loadpos + 1 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let read = &self.insns[loadpos as usize];
+        if read.reloc
+            || read.mnemonic != "mov"
+            || read.raw.len() != 4
+            || read.raw[0] != 0x8b
+            || read.raw[1] != 0x85
+        {
+            return RowVerdict::Next;
+        }
+        let base = i64::from(read.raw[2]) | (i64::from(read.raw[3]) << 8);
+        let sub = &self.insns[loadpos as usize + 1];
+        if sub.reloc || sub.raw != [0x2b, 0xc2] {
+            return RowVerdict::Next;
+        }
+        let rescaled = std::panic::catch_unwind(|| {
+            s1b_help::deep_scaled_index(
+                &self.insns,
+                loadpos + 2,
+                Some("unit".to_string()),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((counter2, factor2, loadpos2)) = rescaled else {
+            return RowVerdict::Next;
+        };
+        if factor2 != 2 || counter2 != counter {
+            return RowVerdict::Next;
+        }
+        if loadpos2 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let store = &self.insns[loadpos2 as usize];
+        if store.reloc
+            || store.mnemonic != "mov"
+            || store.raw.len() != 4
+            || store.raw[0] != 0x89
+            || store.raw[1] != 0x85
+        {
+            return RowVerdict::Next;
+        }
+        if i64::from(store.raw[2]) | (i64::from(store.raw[3]) << 8) != base {
+            return RowVerdict::Next;
+        }
+        let layout = self.ctx.table_layouts.get(&base);
+        let var = self.ctx.variables.get(&base);
+        if layout.is_none_or(|layout| {
+            layout.1 != 2 || (layout.2 != "word" && layout.2 != "integer")
+        }) || var.is_none_or(|var| var.1 != "table")
+        {
+            return RowVerdict::Next;
+        }
+        let var = var.unwrap();
+        let name = if self.ctx.local_tables.contains(&base) {
+            var.0.clone()
+        } else {
+            format!("{}{}", self.ctx.prefix, var.0)
+        };
+        let statement = format!(
+            "  {name}[{}] := {name}[{}] - {arg};",
+            entry.0, entry.0
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let byte_length: i64 = self.insns[pos as usize..(loadpos2 + 1) as usize]
+            .iter()
+            .map(|i| i.raw.len() as i64)
+            .sum();
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[loadpos2 as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_far_and`: far and-chain if.
+    pub fn attempt_far_and(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let chain = std::panic::catch_unwind(|| {
+            s1a::and_chain(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((disjuncts, body, join, byte_length)) = chain else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let mut parts = Vec::new();
+        if stop.is_some() {
+            for got in disjuncts.iter() {
+                let owned = (
+                    got.0.to_string(),
+                    got.1,
+                    got.2,
+                    got.3,
+                    got.4,
+                    got.5.clone(),
+                    got.6,
+                    got.7,
+                );
+                let text = s1a::or_rung_text(
+                    owned,
+                    &self.variables_hm,
+                    &self.ctx.prefix,
+                );
+                if text.is_none() {
+                    break;
+                }
+                parts.push(format!("({})", text.unwrap()));
+            }
+        }
+        let mut ok = stop.is_some() && parts.len() == disjuncts.len();
+        let header_stop = if ok {
+            Some(insn_end(&self.insns[(stop.unwrap() - 1) as usize]))
+        } else {
+            None
+        };
+        if ok {
+            let header_stop = header_stop.unwrap();
+            if body < header_stop
+                || join <= header_stop
+                || !self.by_addr.contains_key(&body)
+                || (join != self.ctx.body_end
+                    && !self.by_addr.contains_key(&join))
+            {
+                ok = false;
+            }
+        }
+        let mut header = Vec::new();
+        if ok {
+            header = s1a::fold_call(
+                "  if ",
+                &parts,
+                " then",
+                " and",
+                100,
+                crate::s1b::STATEMENT_CAP as i64,
+            );
+            if header.iter().any(|line| {
+                line.len() > crate::s1b::STATEMENT_CAP
+            }) {
+                ok = false;
+            }
+        }
+        if ok {
+            let stop = stop.unwrap();
+            let own: std::collections::HashSet<i64> = (pos + 1..stop)
+                .step_by(3)
+                .map(|k| self.insns[k as usize].addr)
+                .collect();
+            for k in pos + 1..stop {
+                if !ok {
+                    break;
+                }
+                let addr = self.insns[k as usize].addr;
+                if let Some(origins) = self.jumpers.get(&addr) {
+                    for origin in origins.iter() {
+                        if own.contains(origin) {
+                            continue;
+                        }
+                        if self
+                            .by_addr
+                            .get(origin)
+                            .is_some_and(|pos| self.consumed.contains(pos))
+                        {
+                            continue;
+                        }
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if ok {
+            let stop = stop.unwrap();
+            let header_stop = header_stop.unwrap();
+            let end_at = self
+                .by_addr
+                .get(&join)
+                .copied()
+                .unwrap_or(self.insns.len() as i64);
+            for m in stop..end_at {
+                if m >= self.insns.len() as i64
+                    || self.insns[m as usize].addr >= join
+                {
+                    break;
+                }
+                let ins = &self.insns[m as usize];
+                if ins.branch_target.is_some()
+                    && ins.mnemonic != "call"
+                    && ins.branch_target.is_some_and(|target| {
+                        !(header_stop <= target && target <= join)
+                    })
+                {
+                    ok = false;
+                    break;
+                }
+                if let Some(origins) = self.jumpers.get(&ins.addr) {
+                    for origin in origins.iter() {
+                        if *origin < first_addr || *origin >= join {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        break;
+                    }
+                }
+            }
+        }
+        if ok {
+            ok = !self.cond_crossed(first_addr, join);
+        }
+        if ok {
+            let stop = stop.unwrap();
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            self.found.ors.insert(first_addr, (body, join, header));
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_real_trunc_pushleaf`: Trunc pushleaf op.
+    pub fn attempt_real_trunc_pushleaf(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let total = self.insns.len() as i64;
+        let mut cands = Vec::new();
+        let leaf = std::panic::catch_unwind(
+            std::panic::AssertUnwindSafe(|| {
+                s1b_help::int_leaf_load(&mut self.ctx, &self.insns, pos)
+            }),
+        )
+        .ok()
+        .flatten();
+        if let Some((ltext, _, stop)) = leaf {
+            cands.push((ltext, stop));
+        }
+        for (text, mid, _) in self.real_parses_cached(pos) {
+            let got = s1b_help::trunccall_at(
+                &self.ctx,
+                &self.insns,
+                mid,
+                &text,
+                &self.span_set,
+                &self.ret_of,
+            );
+            let Some((calltext, call_stop, result)) = got else {
+                continue;
+            };
+            if result.as_deref() == Some("Word") && call_stop < total {
+                let wide = &self.insns[call_stop as usize];
+                if !wide.reloc && wide.raw == [0x31, 0xd2] {
+                    cands.push((calltext, call_stop + 1));
+                }
+            } else if result.as_deref() == Some("Integer") && call_stop < total
+            {
+                let wide = &self.insns[call_stop as usize];
+                if !wide.reloc && wide.raw == [0x99] {
+                    cands.push((calltext, call_stop + 1));
+                }
+            }
+        }
+        for (ltext, cur) in cands {
+            if cur + 1 >= total {
+                continue;
+            }
+            let stash0 = &self.insns[cur as usize];
+            let stash1 = &self.insns[cur as usize + 1];
+            if stash0.reloc
+                || stash1.reloc
+                || stash0.raw != [0x52]
+                || stash1.raw != [0x50]
+            {
+                continue;
+            }
+            for (rtext, mid, _) in self.real_parses_cached(cur + 2) {
+                if mid + 4 >= total
+                    || s1b_help::real_helper(
+                        &self.ctx,
+                        &self.insns[mid as usize],
+                    ) != Some("real_trunc".to_string())
+                {
+                    continue;
+                }
+                let pop0 = &self.insns[mid as usize + 1];
+                let pop1 = &self.insns[mid as usize + 2];
+                if pop0.reloc
+                    || pop1.reloc
+                    || pop0.raw != [0x59]
+                    || pop1.raw != [0x5b]
+                {
+                    continue;
+                }
+                let low = &self.insns[mid as usize + 3];
+                let high = &self.insns[mid as usize + 4];
+                if low.reloc || high.reloc {
+                    continue;
+                }
+                let op = if low.raw == [0x03, 0xc1]
+                    && high.raw == [0x13, 0xd3]
+                {
+                    "+"
+                } else if low.raw == [0x2b, 0xc1]
+                    && high.raw == [0x1b, 0xd3]
+                {
+                    "-"
+                } else {
+                    continue;
+                };
+                let dest_at = mid + 5;
+                if dest_at >= total {
+                    continue;
+                }
+                let store = &self.insns[dest_at as usize];
+                let mut dest = None;
+                if !store.reloc
+                    && store.raw.first() == Some(&0x88)
+                    && (store.raw.len() == 3 || store.raw.len() == 4)
+                    && (store.raw[1] == 0x46 || store.raw[1] == 0x86)
+                {
+                    let depth = if store.raw.len() == 3 {
+                        i64::from(store.raw[2] as i8)
+                    } else {
+                        i64::from(i16::from_le_bytes([
+                            store.raw[2],
+                            store.raw[3],
+                        ]))
+                    };
+                    if depth < 0 {
+                        let entry = self.ctx.frame_locals.get(&-depth);
+                        if entry.is_some_and(|entry| {
+                            entry.1 == "byte" || entry.1 == "shortint"
+                        }) {
+                            dest = Some(entry.unwrap().0.clone());
+                        }
+                    }
+                } else if !store.reloc
+                    && store.raw.first() == Some(&0x89)
+                    && (store.raw.len() == 3 || store.raw.len() == 4)
+                    && (store.raw[1] == 0x46 || store.raw[1] == 0x86)
+                {
+                    let depth = if store.raw.len() == 3 {
+                        i64::from(store.raw[2] as i8)
+                    } else {
+                        i64::from(i16::from_le_bytes([
+                            store.raw[2],
+                            store.raw[3],
+                        ]))
+                    };
+                    if depth < 0 {
+                        let entry = self.ctx.frame_locals.get(&-depth);
+                        if entry.is_some_and(|entry| {
+                            entry.1 == "word" || entry.1 == "integer"
+                        }) {
+                            dest = Some(entry.unwrap().0.clone());
+                        }
+                    }
+                }
+                let Some(dest) = dest else {
+                    continue;
+                };
+                let stop = dest_at + 1;
+                let statement =
+                    format!("  {dest} := Trunc({rtext}) {op} {ltext};");
+                if statement.len() > crate::s1b::STATEMENT_CAP {
+                    continue;
+                }
+                for n in pos..stop {
+                    self.consumed.insert(n);
+                }
+                let end = insn_end(&self.insns[(stop - 1) as usize]);
+                self.found.flats.insert(first_addr, (end, vec![statement]));
+                return RowVerdict::Commit(stop);
+            }
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_str_pair`: `if A = B then`.
+    pub fn attempt_str_pair(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::str_pair_cmp(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((left_arm, right_arm, target, byte_length, text)) = got
+        else {
+            return RowVerdict::Next;
+        };
+        let left = self.operand_side_text(&left_arm);
+        if left.is_none() {
+            return RowVerdict::Next;
+        }
+        let right = self.operand_side_text(&right_arm);
+        if right.is_none() {
+            return RowVerdict::Next;
+        }
+        let (left, right) = (left.unwrap(), right.unwrap());
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+        if target <= header_stop {
+            return RowVerdict::Next;
+        }
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Next;
+        }
+        let end_pos = self
+            .by_addr
+            .get(&target)
+            .copied()
+            .unwrap_or(self.insns.len() as i64);
+        if (stop..end_pos).any(|mid| {
+            let ins = &self.insns[mid as usize];
+            ins.branch_target.is_some()
+                && ins.mnemonic != "call"
+                && ins.branch_target.is_some_and(|target| target <= first_addr)
+        }) {
+            return RowVerdict::Next;
+        }
+        if stop < self.insns.len() as i64 {
+            let jmp = &self.insns[stop as usize];
+            let gtarget = if jmp.mnemonic == "jmp" && !jmp.reloc {
+                jmp.branch_target
+            } else {
+                None
+            };
+            let total = match gtarget {
+                Some(_) => self.take(pos, byte_length + jmp.raw.len() as i64),
+                None => None,
+            };
+            let mut gok = total.is_some()
+                && gtarget.is_some_and(|gtarget| {
+                    gtarget == self.ctx.body_end
+                        || self.by_addr.contains_key(&gtarget)
+                });
+            if gok && gtarget.is_some_and(|gtarget| gtarget <= first_addr) {
+                gok = false;
+            }
+            if gok {
+                let gtarget = gtarget.unwrap();
+                let disp = gtarget - insn_end(jmp);
+                if jmp.raw.first() == Some(&0xeb) {
+                    gok = disp.abs() <= 127;
+                } else {
+                    gok = disp.abs() > 127;
+                }
+            }
+            if gok {
+                let total = total.unwrap();
+                if (pos + 1..total).any(|k| {
+                    self.jumpers.contains_key(&self.insns[k as usize].addr)
+                }) {
+                    gok = false;
+                }
+            }
+            if gok {
+                let gtarget = gtarget.unwrap();
+                let total = total.unwrap();
+                let tail = if gtarget == self.ctx.body_end {
+                    "Exit;".to_string()
+                } else {
+                    format!("goto L{gtarget:04X};")
+                };
+                let statement =
+                    format!("  if {left} {text} {right} then {tail}");
+                if statement.len() <= crate::s1b::STATEMENT_CAP {
+                    let mut flipped = None;
+                    if gtarget != self.ctx.body_end {
+                        let jmp = &self.insns[(total - 1) as usize];
+                        let taken_rel =
+                            if text == "<>" { "=" } else { "<>" };
+                        let header = format!(
+                            "  if {left} {taken_rel} {right} then"
+                        );
+                        if jmp.raw.first() == Some(&0xe9)
+                            && gtarget - jmp.addr > 122
+                            && header.len() <= crate::s1b::STATEMENT_CAP
+                            && self.far_then_body_ok(
+                                first_addr,
+                                insn_end(jmp),
+                                gtarget,
+                            )
+                        {
+                            flipped = Some(header);
+                        }
+                    }
+                    if let Some(flipped) = flipped {
+                        for n in pos..total {
+                            self.consumed.insert(n);
+                        }
+                        let end =
+                            insn_end(&self.insns[(total - 1) as usize]);
+                        self.found.conds.insert(
+                            first_addr,
+                            (gtarget, flipped, end),
+                        );
+                        return RowVerdict::Commit(total);
+                    }
+                    for n in pos..total {
+                        self.consumed.insert(n);
+                    }
+                    let end = insn_end(&self.insns[(total - 1) as usize]);
+                    self.found.gotos.insert(
+                        first_addr,
+                        (gtarget, statement, end),
+                    );
+                    return RowVerdict::Commit(total);
+                }
+            }
+        }
+        let statement = format!("  if {left} {text} {right} then");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.conds.insert(first_addr, (target, statement, header_stop));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_eq`: `if S = 'lit' then`.
+    pub fn attempt_str_eq(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let cond = std::panic::catch_unwind(|| {
+            s1a::str_eq_cmp(&self.insns, pos, &self.helper_names, false, None)
+        })
+        .ok()
+        .flatten();
+        let Some((var_off, literal, target, byte_length, text)) = cond else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let variable = self.ctx.variables.get(&var_off).cloned();
+        if stop.is_none()
+            || variable.as_ref().is_none_or(|entry| entry.1 != "string")
+            || !self.note_literal(literal)
+        {
+            return RowVerdict::Abort;
+        }
+        let stop = stop.unwrap();
+        let variable = variable.unwrap();
+        let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
+        if target <= header_stop {
+            return RowVerdict::Next;
+        }
+        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        {
+            return RowVerdict::Abort;
+        }
+        if stop < self.insns.len() as i64 {
+            let mut jmp_pos = stop;
+            let jmp = &self.insns[stop as usize];
+            let gtarget = if jmp.mnemonic == "jmp" && !jmp.reloc {
+                jmp.branch_target
+            } else {
+                None
+            };
+            let total = match gtarget {
+                Some(_) => self.take(pos, byte_length + jmp.raw.len() as i64),
+                None => None,
+            };
+            let mut gok = total.is_some()
+                && gtarget.is_some_and(|gtarget| {
+                    gtarget == self.ctx.body_end
+                        || self.by_addr.contains_key(&gtarget)
+                });
+            if gok && gtarget.is_some_and(|gtarget| gtarget <= first_addr) {
+                gok = false;
+            }
+            if total.is_some()
+                && gtarget.is_some_and(|gtarget| {
+                    gtarget != self.ctx.body_end
+                        && self.by_addr.contains_key(&gtarget)
+                        && gtarget > first_addr
+                })
+            {
+                let total = total.unwrap();
+                let gtarget = gtarget.unwrap();
+                if !(pos + 1..total).any(|k| {
+                    self.jumpers.contains_key(&self.insns[k as usize].addr)
+                }) {
+                    jmp_pos = total - 1;
+                    let jmp = &self.insns[(total - 1) as usize];
+                    let taken_rel = if text == "<>" { "=" } else { "<>" };
+                    let header = format!(
+                        "  if {}{} {taken_rel} {} then",
+                        self.ctx.prefix,
+                        variable.0,
+                        s1b_help::pas_string_literal(
+                            self.ctx.record_text.get(&literal).unwrap()
+                        )
+                    );
+                    if jmp.raw.first() == Some(&0xe9)
+                        && gtarget - jmp.addr > 122
+                        && header.len() <= crate::s1b::STATEMENT_CAP
+                        && self.far_then_body_ok(
+                            first_addr,
+                            insn_end(jmp),
+                            gtarget,
+                        )
+                    {
+                        for n in pos..total {
+                            self.consumed.insert(n);
+                        }
+                        let end = insn_end(&self.insns[(total - 1) as usize]);
+                        self.found.conds.insert(
+                            first_addr,
+                            (gtarget, header, end),
+                        );
+                        return RowVerdict::Commit(total);
+                    }
+                }
+            }
+            if gok {
+                let gtarget = gtarget.unwrap();
+                let jmp = &self.insns[jmp_pos as usize];
+                let disp = gtarget - insn_end(jmp);
+                if jmp.raw.first() == Some(&0xeb) {
+                    gok = disp.abs() <= 127;
+                } else {
+                    gok = disp.abs() > 127;
+                }
+            }
+            if gok {
+                let total = total.unwrap();
+                if (pos + 1..total).any(|k| {
+                    self.jumpers.contains_key(&self.insns[k as usize].addr)
+                }) {
+                    gok = false;
+                }
+            }
+            if gok {
+                let gtarget = gtarget.unwrap();
+                let total = total.unwrap();
+                let tail = if gtarget == self.ctx.body_end {
+                    "Exit;".to_string()
+                } else {
+                    format!("goto L{gtarget:04X};")
+                };
+                let statement = format!(
+                    "  if {}{} {text} {} then {tail}",
+                    self.ctx.prefix,
+                    variable.0,
+                    s1b_help::pas_string_literal(
+                        self.ctx.record_text.get(&literal).unwrap()
+                    )
+                );
+                if statement.len() <= crate::s1b::STATEMENT_CAP {
+                    for n in pos..total {
+                        self.consumed.insert(n);
+                    }
+                    let end = insn_end(&self.insns[jmp_pos as usize]);
+                    self.found.gotos.insert(
+                        first_addr,
+                        (gtarget, statement, end),
+                    );
+                    return RowVerdict::Commit(total);
+                }
+            }
+        }
+        let statement = format!(
+            "  if {}{} {text} {} then",
+            self.ctx.prefix,
+            variable.0,
+            s1b_help::pas_string_literal(
+                self.ctx.record_text.get(&literal).unwrap()
+            )
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.conds.insert(first_addr, (target, statement, header_stop));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_for_global`: global-counter for loop.
+    pub fn attempt_for_global(&mut self, pos: i64) -> RowVerdict {
+        let total = self.insns.len() as i64;
+        if pos + 3 > total {
+            return RowVerdict::Next;
+        }
+        let init = &self.insns[pos as usize];
+        let skip = &self.insns[pos as usize + 1];
+        let step = &self.insns[pos as usize + 2];
+        if init.reloc || skip.reloc || step.reloc {
+            return RowVerdict::Next;
+        }
+        let (width, mut start_val) = if init.raw.len() == 6
+            && init.raw[0] == 0xc7
+            && init.raw[1] == 0x06
+        {
+            (
+                2,
+                i64::from(init.raw[4]) | (i64::from(init.raw[5]) << 8),
+            )
+        } else if init.raw.len() == 5
+            && init.raw[0] == 0xc6
+            && init.raw[1] == 0x06
+        {
+            (1, i64::from(init.raw[4]))
+        } else {
+            return RowVerdict::Next;
+        };
+        let var_off = i64::from(init.raw[2]) | (i64::from(init.raw[3]) << 8);
+        if skip.raw != [0xeb, 0x04]
+            || step.raw.len() != 4
+            || step.addr != insn_end(skip)
+            || i64::from(step.raw[2]) | (i64::from(step.raw[3]) << 8)
+                != var_off
+        {
+            return RowVerdict::Next;
+        }
+        let op = if width == 2 { 0xff } else { 0xfe };
+        let direction = if step.raw[0] == op && step.raw[1] == 0x06 {
+            "to"
+        } else if step.raw[0] == op && step.raw[1] == 0x0e {
+            "downto"
+        } else {
+            return RowVerdict::Next;
+        };
+        let loop_top = step.addr;
+        let body_start = insn_end(step);
+        let mut tail_pos = None;
+        for k in pos + 3..total {
+            let ins = &self.insns[k as usize];
+            if ins.mnemonic == "jne"
+                && ins.raw.len() == 2
+                && ins.branch_target == Some(loop_top)
+            {
+                tail_pos = Some(k - 1);
+                break;
+            }
+        }
+        let Some(tail_pos) = tail_pos else {
+            return RowVerdict::Next;
+        };
+        if tail_pos < pos + 3 {
+            return RowVerdict::Next;
+        }
+        let tcmp = &self.insns[tail_pos as usize];
+        let tcmp_off = {
+            let slice = if tcmp.raw.len() > 2 {
+                &tcmp.raw[2..tcmp.raw.len().min(4)]
+            } else {
+                &[][..]
+            };
+            let mut buf = [0u8; 2];
+            buf[..slice.len()].copy_from_slice(slice);
+            u16::from_le_bytes(buf) as i64
+        };
+        if tcmp.reloc || tcmp_off != var_off {
+            return RowVerdict::Next;
+        }
+        let mut limit = if width == 2
+            && tcmp.raw.len() == 6
+            && tcmp.raw[0] == 0x81
+            && tcmp.raw[1] == 0x3e
+        {
+            i64::from(tcmp.raw[4]) | (i64::from(tcmp.raw[5]) << 8)
+        } else if width == 2
+            && tcmp.raw.len() == 5
+            && tcmp.raw[0] == 0x83
+            && tcmp.raw[1] == 0x3e
+        {
+            if tcmp.raw[4] >= 0x80 {
+                i64::from(tcmp.raw[4]) - 0x100
+            } else {
+                i64::from(tcmp.raw[4])
+            }
+        } else if width == 1
+            && tcmp.raw.len() == 5
+            && tcmp.raw[0] == 0x80
+            && tcmp.raw[1] == 0x3e
+        {
+            i64::from(tcmp.raw[4])
+        } else {
+            return RowVerdict::Next;
+        };
+        let end_pos = tail_pos + 2;
+        let end = if end_pos < total {
+            self.insns[end_pos as usize].addr
+        } else {
+            self.ctx.body_end
+        };
+        let tail_start = tcmp.addr;
+        if (pos..pos + 3).any(|k| self.consumed.contains(&k))
+            || (tail_pos..end_pos).any(|k| self.consumed.contains(&k))
+        {
+            return RowVerdict::Next;
+        }
+        let mut own = std::collections::HashSet::new();
+        for k in pos..pos + 3 {
+            own.insert(self.insns[k as usize].addr);
+        }
+        for k in tail_pos..end_pos {
+            if k < total {
+                own.insert(self.insns[k as usize].addr);
+            }
+        }
+        for (target, origins) in self.jumpers.iter() {
+            for origin in origins.iter() {
+                if own.contains(target)
+                    && *target != init.addr
+                    && !own.contains(origin)
+                {
+                    if !(*target == tail_start
+                        && body_start <= *origin
+                        && *origin < tail_start)
+                    {
+                        return RowVerdict::Next;
+                    }
+                }
+                if body_start < *target
+                    && *target < tail_start
+                    && !(body_start <= *origin && *origin < tail_start)
+                {
+                    return RowVerdict::Next;
+                }
+            }
+        }
+        for k in pos + 3..tail_pos {
+            let ins = &self.insns[k as usize];
+            let target = ins.branch_target;
+            if target.is_none()
+                || ins.mnemonic == "call"
+                || ins.mnemonic == "lcall"
+            {
+                continue;
+            }
+            let target = target.unwrap();
+            if !((body_start <= target && target <= tail_start)
+                || target == end
+                || target == self.ctx.body_end)
+            {
+                return RowVerdict::Next;
+            }
+        }
+        let entry = self.ctx.variables.get(&var_off);
+        if width == 2 {
+            if entry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+        } else if entry.is_none_or(|entry| entry.1 != "byte") {
+            return RowVerdict::Next;
+        }
+        let entry = entry.unwrap();
+        if entry.1 == "integer" {
+            if start_val >= 0x8000 {
+                start_val -= 0x10000;
+            }
+            if limit >= 0x8000 {
+                limit -= 0x10000;
+            }
+        } else if limit < 0 {
+            return RowVerdict::Next;
+        }
+        if (direction == "to" && start_val > limit)
+            || (direction == "downto" && start_val < limit)
+        {
+            return RowVerdict::Next;
+        }
+        let header = format!(
+            "  for {} := {start_val} {direction} {limit} do",
+            s1b_help::var_text(&self.ctx, var_off, entry)
+        );
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let init_addr = init.addr;
+        let is_integer = entry.1 == "integer";
+        for n in pos..pos + 3 {
+            self.consumed.insert(n);
+        }
+        for n in tail_pos..end_pos {
+            self.consumed.insert(n);
+        }
+        self.found.fors.insert(
+            init_addr,
+            (body_start, tail_start, end, header, None, is_integer, None),
+        );
+        RowVerdict::Commit(pos + 3)
+    }
+
+    /// Twin of `attempt_lea_assign`: frame string assign.
+    pub fn attempt_lea_assign(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            crate::m1::lea_str_assign(&self.insns, &self.probe_ctx, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((src_arm, dst_arm, maxlen, byte_length)) = got else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let source = match &src_arm {
+            crate::m1::AsgArm::Lit(val) => {
+                if !self.note_literal(*val) {
+                    return RowVerdict::Next;
+                }
+                s1b_help::pas_string_literal(
+                    self.ctx.record_text.get(val).unwrap(),
+                )
+            }
+            crate::m1::AsgArm::Mov(val) => {
+                let var = self.ctx.variables.get(val);
+                if var.is_none_or(|var| var.1 != "string") {
+                    return RowVerdict::Next;
+                }
+                format!("{}{}", self.ctx.prefix, var.unwrap().0)
+            }
+            crate::m1::AsgArm::Ptable(part) => {
+                match s1b_help::ptr_table_text(
+                    &self.ctx,
+                    part.0,
+                    part.1,
+                    part.2,
+                    part.3,
+                    part.4,
+                    part.5,
+                    None,
+                ) {
+                    Some(text) => text,
+                    None => return RowVerdict::Next,
+                }
+            }
+            crate::m1::AsgArm::Table(part) => {
+                match s1b_help::table_source_text(
+                    &self.ctx,
+                    part.0,
+                    part.1,
+                    part.2,
+                    part.3,
+                    part.4,
+                    None,
+                ) {
+                    Some(text) => text,
+                    None => return RowVerdict::Next,
+                }
+            }
+            crate::m1::AsgArm::Ptr(depth) => {
+                match s1b_help::far_string_param(&self.ctx, *depth, false) {
+                    Some(text) => text,
+                    None => return RowVerdict::Next,
+                }
+            }
+            crate::m1::AsgArm::Farray(folded, stride, (space, ident)) => {
+                match s1b_help::frame_array_element(
+                    &self.ctx,
+                    *folded,
+                    *stride,
+                    space,
+                    *ident,
+                ) {
+                    Some(text) => text,
+                    None => return RowVerdict::Next,
+                }
+            }
+            crate::m1::AsgArm::Lea(depth) => {
+                match self.frame_string(*depth) {
+                    Some(resolved) => resolved.1,
+                    None => return RowVerdict::Next,
+                }
+            }
+        };
+        let dest = match &dst_arm {
+            crate::m1::AsgArm::Mov(val) => {
+                let var = self.ctx.variables.get(val);
+                if var.is_none_or(|var| var.1 != "string")
+                    || self.ctx.string_caps.get(val).copied().unwrap_or(0xff)
+                        != maxlen
+                {
+                    return RowVerdict::Next;
+                }
+                format!("{}{}", self.ctx.prefix, var.unwrap().0)
+            }
+            crate::m1::AsgArm::Ptable(part) => {
+                match s1b_help::ptr_table_text(
+                    &self.ctx,
+                    part.0,
+                    part.1,
+                    part.2,
+                    part.3,
+                    part.4,
+                    part.5,
+                    Some(maxlen),
+                ) {
+                    Some(text) => text,
+                    None => return RowVerdict::Next,
+                }
+            }
+            crate::m1::AsgArm::Table(part) => {
+                match s1b_help::table_source_text(
+                    &self.ctx,
+                    part.0,
+                    part.1,
+                    part.2,
+                    part.3,
+                    part.4,
+                    Some(maxlen),
+                ) {
+                    Some(text) => text,
+                    None => return RowVerdict::Next,
+                }
+            }
+            crate::m1::AsgArm::Ptr(depth) => {
+                if maxlen != 0xff {
+                    return RowVerdict::Next;
+                }
+                match s1b_help::far_string_param(&self.ctx, *depth, true) {
+                    Some(text) => text,
+                    None => {
+                        if self.ctx.funct.as_deref() != Some("string") {
+                            return RowVerdict::Next;
+                        }
+                        let span = self
+                            .ctx
+                            .spans
+                            .iter()
+                            .filter(|s| **s <= first_addr)
+                            .max();
+                        let Some(span) = span else {
+                            return RowVerdict::Next;
+                        };
+                        let found = self.ctx.slots.iter().any(|slot| {
+                            slot.offset == *depth
+                                && slot.is_result
+                                && slot.typename == "string"
+                        });
+                        if !found {
+                            return RowVerdict::Next;
+                        }
+                        s1b_help::own_name(&self.ctx, *span)
+                    }
+                }
+            }
+            crate::m1::AsgArm::Lea(depth) => {
+                match self.frame_string(*depth) {
+                    Some(resolved) => {
+                        if self
+                            .ctx
+                            .frame_caps
+                            .get(depth)
+                            .copied()
+                            .unwrap_or(0xff)
+                            != maxlen
+                        {
+                            return RowVerdict::Next;
+                        }
+                        resolved.1
+                    }
+                    None => return RowVerdict::Next,
+                }
+            }
+            // A literal destination falls into the same
+            // frame_string else-branch in the original; a
+            // farray tuple never resolves there.
+            crate::m1::AsgArm::Lit(val) => {
+                match self.frame_string(*val) {
+                    Some(resolved) => {
+                        if self
+                            .ctx
+                            .frame_caps
+                            .get(val)
+                            .copied()
+                            .unwrap_or(0xff)
+                            != maxlen
+                        {
+                            return RowVerdict::Next;
+                        }
+                        resolved.1
+                    }
+                    None => return RowVerdict::Next,
+                }
+            }
+            _ => return RowVerdict::Next,
+        };
+        let statement = format!("  {dest} := {source};");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_param_call`: recovered-signature call.
+    pub fn attempt_param_call(&mut self, pos: i64) -> RowVerdict {
+        if (self.ctx.params.is_empty() && self.ctx.cross_slots.is_empty())
+            || pos >= self.insns.len() as i64
+        {
+            return RowVerdict::Next;
+        }
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let hit = std::panic::catch_unwind(|| {
+            crate::m1::call_with_args(
+                &self.insns,
+                &self.probe_ctx,
+                pos,
+                Some(self.ctx.paragraph),
+                false,
+                0,
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((target, args, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let slots;
+        let callee;
+        if target >= 1 << 16 {
+            let key = (target >> 16, target & 0xffff);
+            slots = self.ctx.cross_slots.get(&key);
+            callee = self.ctx.cross_names.get(&key).cloned();
+            if slots.is_none() || callee.is_none() {
+                return RowVerdict::Next;
+            }
+        } else {
+            slots = self.ctx.params.get(&target);
+            if slots.is_none() {
+                return RowVerdict::Next;
+            }
+            callee = Some(s1b_help::own_name(&self.ctx, target));
+        }
+        let callee = callee.unwrap();
+        let declarable: Vec<_> = slots
+            .unwrap()
+            .iter()
+            .filter(|s| !s.is_link && !s.is_result)
+            .collect();
+        let ckey = if target >= 1 << 16 {
+            (target >> 16, target & 0xffff)
+        } else {
+            (self.ctx.paragraph, target)
+        };
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let mut items = Vec::new();
+        let mut ok = true;
+        let mut kind_only = true;
+        let mut provisional = Vec::new();
+        for (slot, (kind, pushes, start)) in
+            declarable.iter().zip(args.iter())
+        {
+            if (slot.size == 2 && (*kind, *pushes) != ("word", 1))
+                || ((slot.size == 4 || slot.size == 6)
+                    && (*kind, *pushes) != ("far", 2)
+                    && (*kind, *pushes) != ("frame", 2)
+                    && (*kind, *pushes) != ("table", 2)
+                    && (*kind, *pushes) != ("long", 2))
+            {
+                ok = false;
+                kind_only = false;
+                break;
+            }
+            let before = provisional.len();
+            let text = s1b_help::param_arg_text(
+                &self.insns,
+                *start,
+                slot,
+                &self.ctx.variables,
+                &self.ctx.record_text,
+                &self.ctx.prefix,
+                &mut self.found.order,
+                Some(&self.ctx.frame_locals),
+                &self.ctx.slots,
+                Some(&self.ctx.table_layouts),
+                Some(&self.ctx.frame_caps),
+                Some(&self.ctx.string_caps),
+                Some(&mut self.ctx.vrelax),
+                Some(&mut provisional),
+                Some(&self.ctx.param_temps),
+            );
+            if text.is_none() {
+                ok = false;
+                if provisional.len() == before {
+                    kind_only = false;
+                    break;
+                }
+                Self::record_slot_vote(
+                    &mut provisional,
+                    &self.ctx.variables,
+                    ckey,
+                    slot,
+                );
+                continue;
+            }
+            items.push(text.unwrap());
+        }
+        if !ok {
+            if kind_only {
+                self.ctx.vsink.extend(provisional);
+            }
+            return RowVerdict::Next;
+        }
+        if items.len() != declarable.len() {
+            return RowVerdict::Next;
+        }
+        if target >= 1 << 16 {
+            if !self
+                .ctx
+                .entries
+                .get(&(target >> 16))
+                .is_some_and(|group| group.contains_key(&(target & 0xffff)))
+            {
+                return RowVerdict::Next;
+            }
+        } else {
+            let seen = self
+                .ctx
+                .entries
+                .get(&self.ctx.paragraph)
+                .is_some_and(|observed| observed.contains_key(&target));
+            if !seen && target >= self.ctx.body_start - 3 {
+                return RowVerdict::Next;
+            }
+        }
+        let lines = s1a::fold_call(
+            &format!("  {callee}("),
+            &items,
+            ");",
+            ",",
+            100,
+            crate::s1b::STATEMENT_CAP as i64,
+        );
+        if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            return RowVerdict::Next;
+        }
+        if target >= 1 << 16 {
+            self.found.crossed.insert((target >> 16, target & 0xffff));
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, lines));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_real_trunc_arith`: Trunc arith store.
+    pub fn attempt_real_trunc_arith(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let total = self.insns.len() as i64;
+        let mut fed = std::panic::catch_unwind(|| {
+            s1a::random_feed_trunc(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let mut fed_text = None;
+        if let Some((limit, is_var, addend, _)) = fed {
+            let text =
+                s1b_help::fed_numer_text(&self.ctx, limit, is_var, addend);
+            if text.is_none() {
+                fed = None;
+            } else {
+                fed_text = text;
+            }
+        }
+        let mut fed_end = match fed {
+            Some((_, _, _, length)) => {
+                crate::s1b::walk_stop(&self.insns, pos, length)
+            }
+            None => None,
+        };
+        if let Some(end) = fed_end {
+            fed_end = Some(end + 1);
+        }
+        let mut parses = self.real_parses_cached(pos);
+        if fed.is_some() {
+            let direct = match fed_end {
+                Some(end) if end < total => {
+                    s1b_help::real_helper(&self.ctx, &self.insns[end as usize])
+                        == Some("real_trunc".to_string())
+                }
+                _ => false,
+            };
+            if direct {
+                parses = vec![(fed_text.unwrap(), fed_end.unwrap(), 0)];
+            }
+        }
+        for (text, mid, _) in parses {
+            if mid >= total {
+                continue;
+            }
+            if s1b_help::real_helper(&self.ctx, &self.insns[mid as usize])
+                != Some("real_trunc".to_string())
+            {
+                continue;
+            }
+            let mut stop = mid + 1;
+            if stop + 2 > total
+                || (self.insns[stop as usize].raw != [0x8b, 0xc8]
+                    && self.insns[stop as usize].raw != [0x89, 0xc1])
+                || (self.insns[stop as usize + 1].raw != [0x8b, 0xda]
+                    && self.insns[stop as usize + 1].raw != [0x89, 0xd3])
+            {
+                continue;
+            }
+            stop += 2;
+            let source =
+                s1b_help::long_leaf(&mut self.ctx, &self.insns, stop);
+            let Some((source_text, _, stop)) = source else {
+                continue;
+            };
+            if stop + 2 > total {
+                continue;
+            }
+            let a = &self.insns[stop as usize];
+            let b = &self.insns[stop as usize + 1];
+            let operator = if a.raw == [0x03, 0xc1] && b.raw == [0x13, 0xd3]
+            {
+                "+"
+            } else if a.raw == [0x2b, 0xc1] && b.raw == [0x1b, 0xd3] {
+                "-"
+            } else {
+                continue;
+            };
+            let mut stop = stop + 2;
+            let mut tail = String::new();
+            if stop + 2 <= total {
+                let a = &self.insns[stop as usize];
+                let b = &self.insns[stop as usize + 1];
+                if a.raw.first() == Some(&0x05)
+                    && a.raw.len() == 3
+                    && b.raw == [0x83, 0xd2, 0x00]
+                {
+                    let mut delta = i64::from(a.raw[1])
+                        | (i64::from(a.raw[2]) << 8);
+                    if delta >= 0x8000 {
+                        delta -= 0x10000;
+                    }
+                    tail = format!(" + {delta}");
+                } else if a.raw.first() == Some(&0x2d)
+                    && a.raw.len() == 3
+                    && b.raw == [0x83, 0xda, 0x00]
+                {
+                    let mut delta = i64::from(a.raw[1])
+                        | (i64::from(a.raw[2]) << 8);
+                    if delta >= 0x8000 {
+                        delta -= 0x10000;
+                    }
+                    tail = format!(" - {delta}");
+                }
+                if !tail.is_empty() {
+                    stop += 2;
+                }
+            }
+            let store = self.real_store_at(stop);
+            let Some(((tag, val), kind, length)) = store else {
+                continue;
+            };
+            let dest = if tag == "far" {
+                let name = s1b_help::far_param_name(&self.ctx, val);
+                let want = match kind.as_str() {
+                    "longint" => "LongInt",
+                    "word" => "Word",
+                    "integer" => "Integer",
+                    _ => panic!("unknown far dest kind"),
+                };
+                let slot = self
+                    .ctx
+                    .slots
+                    .iter()
+                    .find(|s| s.offset == val && s.is_var);
+                if name.is_none()
+                    || slot.is_none_or(|slot| slot.typename != want)
+                {
+                    None
+                } else {
+                    name
+                }
+            } else if kind == "longint" {
+                s1b_help::word_ref_text(&self.ctx, &tag, val, "longint")
+            } else if kind == "word" {
+                s1b_help::word_ref_text(&self.ctx, &tag, val, "word")
+                    .or_else(|| {
+                        s1b_help::word_ref_text(
+                            &self.ctx,
+                            &tag,
+                            val,
+                            "integer",
+                        )
+                    })
+            } else {
+                s1b_help::word_ref_text(&self.ctx, &tag, val, "byte")
+                    .or_else(|| {
+                        s1b_help::word_ref_text(
+                            &self.ctx,
+                            &tag,
+                            val,
+                            "shortint",
+                        )
+                    })
+            };
+            let Some(dest) = dest else {
+                continue;
+            };
+            let statement = format!(
+                "  {dest} := {source_text} {operator} Trunc({text}){tail};"
+            );
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                continue;
+            }
+            stop += length;
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_random_arith`: Random arith store.
+    ///
+    /// The plain-head half is dead upstream (it calls the
+    /// never-imported `_random_head` inside its own
+    /// try/except, like `attempt_random_index`): only the
+    /// rev-sub head can reach the shared tail, so the
+    /// twin answers Next unless rev-sub parses.
+    pub fn attempt_random_arith(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let first = crate::span::at(&self.insns, pos);
+        if first.reloc || first.raw == [0x50] || first.raw == [0x31, 0xd2] {
+            return RowVerdict::Next;
+        }
+        let got = std::panic::catch_unwind(|| {
+            s1a::random_rev_sub(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((lkind, limit, subtr, op, rev_len)) = got else {
+            return RowVerdict::Next;
+        };
+        let left = if subtr.0 == "imm" {
+            subtr.1.to_string()
+        } else {
+            let entry = self.ctx.variables.get(&subtr.1);
+            if entry.is_none_or(|entry| {
+                entry.1 != "word" && entry.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            s1b_help::var_text(&self.ctx, subtr.1, entry.unwrap())
+        };
+        let base = self.random_limit_text(lkind, limit, 0, 0);
+        if base.is_none() {
+            return RowVerdict::Next;
+        }
+        let base = format!("{left} {op} {}", base.unwrap());
+        let mid = crate::s1b::walk_stop(&self.insns, pos, rev_len);
+        if mid.is_none() {
+            return RowVerdict::Next;
+        }
+        let mid = mid.unwrap();
+        let head_len = rev_len;
+        let stop_at =
+            if mid < self.insns.len() as i64 && self.insns[mid as usize].raw
+                == [0x31, 0xd2]
+            {
+                Some(mid)
+            } else {
+                None
+            };
+        let tail = std::panic::catch_unwind(|| {
+            s1a::random_arith_tail(&self.insns, mid, stop_at, true)
+        })
+        .ok()
+        .flatten();
+        let Some((ops, tail_len)) = tail else {
+            return RowVerdict::Next;
+        };
+        if ops.is_empty() {
+            return RowVerdict::Next;
+        }
+        let end = crate::s1b::walk_stop(&self.insns, mid, tail_len);
+        if end.is_none() {
+            return RowVerdict::Next;
+        }
+        let end = end.unwrap();
+        let sink = std::panic::catch_unwind(|| {
+            s1a::random_word_sink(&self.insns, end)
+        })
+        .ok()
+        .flatten();
+        if sink.is_none_or(|(kind, _, _, _)| kind == "push") {
+            return RowVerdict::Next;
+        }
+        let (kind, value, width, sink_len) = sink.unwrap();
+        let named = self.random_sink_text(kind, value, width);
+        if named.is_none() {
+            return RowVerdict::Next;
+        }
+        let (target, dest_kind) = named.unwrap();
+        let tail_text = self.random_tail_text(&ops, Some(&dest_kind));
+        if tail_text.is_none() {
+            return RowVerdict::Next;
+        }
+        let byte_length = head_len + tail_len + sink_len;
+        let statement = format!("  {target} := {base}{};", tail_text.unwrap());
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        if stop.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = stop.unwrap();
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_readln`: ReadLn forms.
+    pub fn attempt_readln(&mut self, pos: i64) -> RowVerdict {
+        let hit = s1a::readln_call(&self.insns, pos, &self.helper_names);
+        if hit.is_none() {
+            let local = std::panic::catch_unwind(|| {
+                s1a::readln_local_call(&self.insns, pos, &self.helper_names)
+            })
+            .ok()
+            .flatten();
+            if local.is_none() {
+                let elem = std::panic::catch_unwind(|| {
+                    s1a::readln_frame_array_call(
+                        &self.insns,
+                        pos,
+                        &self.helper_names,
+                    )
+                })
+                .ok()
+                .flatten();
+                if elem.is_none() {
+                    let far = std::panic::catch_unwind(|| {
+                        s1a::readln_farparam_call(
+                            &self.insns,
+                            pos,
+                            &self.helper_names,
+                        )
+                    })
+                    .ok()
+                    .flatten();
+                    if far.is_none() {
+                        let bare = std::panic::catch_unwind(|| {
+                            s1a::read_bare_call(
+                                &self.insns,
+                                pos,
+                                &self.helper_names,
+                            )
+                        })
+                        .ok()
+                        .flatten();
+                        let Some((file_off, byte_length)) = bare else {
+                            return RowVerdict::Next;
+                        };
+                        let stop = self.take(pos, byte_length);
+                        let file_name = s1b_help::text_file_name(
+                            &self.ctx,
+                            file_off,
+                        );
+                        if stop.is_none() || file_name.is_none() {
+                            return RowVerdict::Abort;
+                        }
+                        let file_name = file_name.unwrap();
+                        let arg = s1a::file_argument(
+                            &self.standard_files,
+                            &file_name,
+                            file_off,
+                        );
+                        let statement = if arg.is_empty() {
+                            "  ReadLn;".to_string()
+                        } else {
+                            format!("  ReadLn({file_name});")
+                        };
+                        if statement.len() > crate::s1b::STATEMENT_CAP {
+                            return RowVerdict::Abort;
+                        }
+                        self.commit_flat(pos, stop.unwrap(), statement);
+                        return RowVerdict::Commit(stop.unwrap());
+                    }
+                    let (file_off, depth, maxlen, byte_length) =
+                        far.unwrap();
+                    let stop = self.take(pos, byte_length);
+                    let file_name = s1b_help::text_file_name(
+                        &self.ctx,
+                        file_off,
+                    );
+                    let name =
+                        s1b_help::far_string_param(&self.ctx, depth, true);
+                    let slot = self.ctx.slots.iter().find(|s| {
+                        s.offset == depth
+                            && s.is_var
+                            && s.typename == "string"
+                            && !s.is_link
+                            && !s.is_result
+                    });
+                    let cap = match slot {
+                        Some(slot) if slot.capacity.is_some() => {
+                            slot.capacity.unwrap()
+                        }
+                        _ => 0xff,
+                    };
+                    if stop.is_none()
+                        || file_name.is_none()
+                        || name.is_none()
+                        || slot.is_none()
+                        || cap != maxlen
+                    {
+                        return RowVerdict::Abort;
+                    }
+                    let line = format!(
+                        "  ReadLn({}{});",
+                        s1a::file_argument(
+                            &self.standard_files,
+                            &file_name.unwrap(),
+                            file_off
+                        ),
+                        name.unwrap()
+                    );
+                    if line.len() > crate::s1b::STATEMENT_CAP {
+                        return RowVerdict::Abort;
+                    }
+                    self.commit_flat(pos, stop.unwrap(), line);
+                    return RowVerdict::Commit(stop.unwrap());
+                }
+                let (file_off, folded, stride, counter, maxlen, byte_length) =
+                    elem.unwrap();
+                let stop = self.take(pos, byte_length);
+                let file_name =
+                    s1b_help::text_file_name(&self.ctx, file_off);
+                let element = s1b_help::frame_array_element(
+                    &self.ctx,
+                    folded,
+                    stride,
+                    counter.0,
+                    counter.1,
+                );
+                if stop.is_none()
+                    || file_name.is_none()
+                    || element.is_none()
+                    || maxlen != stride - 1
+                {
+                    return RowVerdict::Abort;
+                }
+                let line = format!(
+                    "  ReadLn({}{});",
+                    s1a::file_argument(
+                        &self.standard_files,
+                        &file_name.unwrap(),
+                        file_off
+                    ),
+                    element.unwrap()
+                );
+                if line.len() > crate::s1b::STATEMENT_CAP {
+                    return RowVerdict::Abort;
+                }
+                self.commit_flat(pos, stop.unwrap(), line);
+                return RowVerdict::Commit(stop.unwrap());
+            }
+            let (file_off, depth, maxlen, byte_length) = local.unwrap();
+            let stop = self.take(pos, byte_length);
+            let file_name =
+                s1b_help::text_file_name(&self.ctx, file_off);
+            if stop.is_none() || file_name.is_none() {
+                return RowVerdict::Abort;
+            }
+            if self.ctx.frame_caps.get(&depth).copied().unwrap_or(0xff)
+                != maxlen
+            {
+                return RowVerdict::Skip;
+            }
+            let resolved = self.frame_string(depth);
+            if resolved.is_none() {
+                return RowVerdict::Abort;
+            }
+            let line = format!(
+                "  ReadLn({}{});",
+                s1a::file_argument(
+                    &self.standard_files,
+                    &file_name.unwrap(),
+                    file_off
+                ),
+                resolved.unwrap().1
+            );
+            if line.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Abort;
+            }
+            self.commit_flat(pos, stop.unwrap(), line);
+            return RowVerdict::Commit(stop.unwrap());
+        }
+        let (file_off, str_off, maxlen, byte_length) = hit.unwrap();
+        let stop = self.take(pos, byte_length);
+        let file_name = s1b_help::text_file_name(&self.ctx, file_off);
+        let target = self.ctx.variables.get(&str_off);
+        if stop.is_none()
+            || file_name.is_none()
+            || target.is_none_or(|entry| entry.1 != "string")
+        {
+            return RowVerdict::Abort;
+        }
+        if self.ctx.string_caps.get(&str_off).copied().unwrap_or(0xff)
+            != maxlen
+        {
+            return RowVerdict::Skip;
+        }
+        let line = format!(
+            "  ReadLn({}{});",
+            s1a::file_argument(
+                &self.standard_files,
+                &file_name.unwrap(),
+                file_off
+            ),
+            format!("{}{}", self.ctx.prefix, target.unwrap().0)
+        );
+        self.commit_flat(pos, stop.unwrap(), line);
+        RowVerdict::Commit(stop.unwrap())
+    }
+
+    /// Twin of `attempt_param_copy`: value-string prologue.
+    pub fn attempt_param_copy(&mut self, pos: i64) -> RowVerdict {
+        fn slot_of(
+            ctx: &crate::s1b::SpanCtx,
+            param: i64,
+        ) -> Option<(String, Option<i64>)> {
+            for (n, slot) in ctx.slots.iter().enumerate() {
+                if slot.offset == param
+                    && !slot.is_var
+                    && slot.typename == "string"
+                    && !slot.is_link
+                    && !slot.is_result
+                {
+                    return Some((
+                        s1b_help::param_slot_name(n as i64),
+                        slot.capacity,
+                    ));
+                }
+            }
+            None
+        }
+        fn want_depth(ctx: &crate::s1b::SpanCtx, capacity: i64) -> i64 {
+            let mut temp = (capacity + 2).div_euclid(2) * 2;
+            if ctx.funct.as_deref() == Some("Word") {
+                temp += 2;
+            }
+            temp
+        }
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let strings = self.ctx.slots.iter().filter(|slot| {
+            !slot.is_var
+                && slot.typename == "string"
+                && slot.capacity.is_none()
+                && !slot.is_link
+                && !slot.is_result
+        }).count() as i64;
+        let capped = self.ctx.slots.iter().filter(|slot| {
+            !slot.is_var
+                && slot.typename == "string"
+                && slot.capacity.is_some()
+                && !slot.is_link
+                && !slot.is_result
+        }).count() as i64;
+        if first_addr == self.ctx.body_start {
+            let prologue = std::panic::catch_unwind(|| {
+                s1a::param_copy_prologue(&self.insns, pos)
+            })
+            .ok()
+            .flatten();
+            if let Some((copies, byte_length)) = prologue {
+                let pure_open =
+                    capped == 0 && copies.len() as i64 == strings;
+                let lone_capped = strings == 0
+                    && capped == 1
+                    && copies.len() == 1;
+                if pure_open || lone_capped {
+                    let stop = self.take(pos, byte_length);
+                    let mut names = Vec::new();
+                    let mut broken = false;
+                    for (param, depth, clamp) in copies.iter() {
+                        let hit = slot_of(&self.ctx, *param);
+                        let Some((name, capacity)) = hit else {
+                            broken = true;
+                            break;
+                        };
+                        match capacity {
+                            None => {
+                                if clamp.is_some()
+                                    || depth.div_euclid(0x100) < 1
+                                    || depth.div_euclid(0x100) > strings
+                                {
+                                    broken = true;
+                                    break;
+                                }
+                            }
+                            Some(capacity) => {
+                                if *clamp != Some(capacity) {
+                                    broken = true;
+                                    break;
+                                }
+                                let want = want_depth(&self.ctx, capacity);
+                                if *depth != want || *depth > self.ctx.sub_sp
+                                {
+                                    broken = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if self.ctx.param_temps.get(depth).is_some_and(
+                            |prior| prior != &name,
+                        ) {
+                            broken = true;
+                            break;
+                        }
+                        names.push((*depth, name));
+                    }
+                    if broken {
+                        names.clear();
+                    }
+                    if !names.is_empty() && stop.is_some() {
+                        let stop = stop.unwrap();
+                        for n in pos..stop {
+                            self.consumed.insert(n);
+                        }
+                        for (depth, name) in names {
+                            self.ctx.param_temps.insert(depth, name);
+                        }
+                        for n in pos..stop {
+                            self.found.dropped.insert(n);
+                        }
+                        return RowVerdict::Commit(stop);
+                    }
+                }
+            }
+        }
+        let got = std::panic::catch_unwind(|| {
+            s1a::param_copy_sequence(&self.insns, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((param, depth, byte_length, _, clamp)) = got else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let hit = slot_of(&self.ctx, param);
+        let Some((name, capacity)) = hit else {
+            return RowVerdict::Next;
+        };
+        match capacity {
+            None => {
+                if clamp.is_some()
+                    || depth.div_euclid(0x100) < 1
+                    || depth.div_euclid(0x100) > strings
+                {
+                    return RowVerdict::Next;
+                }
+            }
+            Some(capacity) => {
+                if clamp != Some(capacity) {
+                    return RowVerdict::Next;
+                }
+                let want = want_depth(&self.ctx, capacity);
+                if depth != want || depth > self.ctx.sub_sp {
+                    return RowVerdict::Next;
+                }
+            }
+        }
+        if self.ctx.param_temps.get(&depth).is_some_and(|prior| prior != &name)
+        {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.ctx.param_temps.insert(depth, name);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_chain_arg_call`: chain-arg call.
+    pub fn attempt_chain_arg_call(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let hit = std::panic::catch_unwind(|| {
+            crate::m1::str_chain_arg_call(
+                &self.insns,
+                &self.probe_ctx,
+                pos,
+                Some(self.ctx.paragraph),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((target, args, byte_length)) = hit else {
+            return self.attempt_mixed_chain_call(pos);
+        };
+        let slots;
+        let callee;
+        if target >= 1 << 16 {
+            let key = (target >> 16, target & 0xffff);
+            slots = self.ctx.cross_slots.get(&key);
+            callee = self.ctx.cross_names.get(&key).cloned();
+        } else {
+            slots = self.ctx.params.get(&target);
+            callee = Some(s1b_help::own_name(&self.ctx, target));
+        }
+        if slots.is_none() || callee.is_none() {
+            return RowVerdict::Next;
+        }
+        let callee = callee.unwrap();
+        let declarable: Vec<_> = slots
+            .unwrap()
+            .iter()
+            .filter(|s| !s.is_link && !s.is_result)
+            .cloned()
+            .collect();
+        if declarable.len() != args.len() {
+            return RowVerdict::Next;
+        }
+        if declarable.iter().any(|s| {
+            s.size != 4 || s.typename != "string" || s.is_var
+        }) {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        for mid in pos..stop {
+            let addr = self.insns[mid as usize].addr;
+            if let Some(origins) = self.jumpers.get(&addr) {
+                for origin in origins.iter() {
+                    let opos = self.by_addr.get(origin).copied();
+                    if opos.is_none()
+                        || (opos.is_some_and(|opos| opos < pos) && mid > pos)
+                    {
+                        return RowVerdict::Next;
+                    }
+                }
+            }
+        }
+        let mut texts = Vec::new();
+        let mut level = 0;
+        for (temp, parts) in args.iter() {
+            if !self.temp_scratch_free(*temp, Some(stop))
+                && !self.temp_dead_slot(*temp, pos, stop)
+            {
+                return RowVerdict::Next;
+            }
+            let expr = self.render_chain_parts(parts);
+            if expr.is_none() {
+                return RowVerdict::Next;
+            }
+            texts.push(expr.unwrap());
+            level += 1.max(s1a::string_chain_levels(parts));
+        }
+        let statement = format!("  {callee}({});", texts.join(", "));
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        if !self.ctx.allow_temps {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let head = &mut self.ctx.frame_ws[0];
+        *head = (*head).max(level);
+        let mut at = 0;
+        for (temp, parts) in args.iter() {
+            at += 1.max(s1a::string_chain_levels(parts));
+            self.ctx.chain_temps.push((*temp, at));
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_mixed_chain_call`: mixed-arg call.
+    pub fn attempt_mixed_chain_call(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let hit = std::panic::catch_unwind(|| {
+            crate::m1::str_mixed_arg_call(
+                &self.insns,
+                &self.probe_ctx,
+                pos,
+                Some(self.ctx.paragraph),
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((target, items, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let slots;
+        let callee;
+        if target >= 1 << 16 {
+            let key = (target >> 16, target & 0xffff);
+            slots = self.ctx.cross_slots.get(&key);
+            callee = self.ctx.cross_names.get(&key).cloned();
+        } else {
+            slots = self.ctx.params.get(&target);
+            callee = Some(s1b_help::own_name(&self.ctx, target));
+        }
+        if slots.is_none() || callee.is_none() {
+            return RowVerdict::Next;
+        }
+        let callee = callee.unwrap();
+        let declarable: Vec<_> = slots
+            .unwrap()
+            .iter()
+            .filter(|s| !s.is_link && !s.is_result)
+            .cloned()
+            .collect();
+        if declarable.len() != items.len() {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        for mid in pos..stop {
+            let addr = self.insns[mid as usize].addr;
+            if let Some(origins) = self.jumpers.get(&addr) {
+                for origin in origins.iter() {
+                    let opos = self.by_addr.get(origin).copied();
+                    if opos.is_none()
+                        || (opos.is_some_and(|opos| opos < pos) && mid > pos)
+                    {
+                        return RowVerdict::Next;
+                    }
+                }
+            }
+        }
+        let mut texts = Vec::new();
+        let mut level = 0;
+        for (item, slot) in items.iter().zip(declarable.iter()) {
+            if let crate::m1::MixedItem::Chain(temp, parts) = item {
+                if slot.size != 4
+                    || slot.typename != "string"
+                    || slot.is_var
+                {
+                    return RowVerdict::Next;
+                }
+                if !self.temp_scratch_free(*temp, Some(stop))
+                    && !self.temp_dead_slot(*temp, pos, stop)
+                {
+                    return RowVerdict::Next;
+                }
+                let expr = self.render_chain_parts(parts);
+                if expr.is_none() {
+                    return RowVerdict::Next;
+                }
+                texts.push(expr.unwrap());
+                level += 1.max(s1a::string_chain_levels(parts));
+                continue;
+            }
+            let crate::m1::MixedItem::Plain(kind, pushes, start) = item
+            else {
+                return RowVerdict::Next;
+            };
+            if (slot.size == 2 && (*kind, *pushes) != ("word", 1))
+                || ((slot.size == 4 || slot.size == 6)
+                    && (*kind, *pushes) != ("far", 2)
+                    && (*kind, *pushes) != ("frame", 2)
+                    && (*kind, *pushes) != ("table", 2)
+                    && (*kind, *pushes) != ("long", 2))
+            {
+                return RowVerdict::Next;
+            }
+            let text = s1b_help::param_arg_text(
+                &self.insns,
+                *start,
+                slot,
+                &self.ctx.variables,
+                &self.ctx.record_text,
+                &self.ctx.prefix,
+                &mut self.found.order,
+                Some(&self.ctx.frame_locals),
+                &self.ctx.slots,
+                Some(&self.ctx.table_layouts),
+                Some(&self.ctx.frame_caps),
+                Some(&self.ctx.string_caps),
+                Some(&mut self.ctx.vrelax),
+                None,
+                None,
+            );
+            if text.is_none() {
+                return RowVerdict::Next;
+            }
+            texts.push(text.unwrap());
+        }
+        let statement = format!("  {callee}({});", texts.join(", "));
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        if !self.ctx.allow_temps {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let head = &mut self.ctx.frame_ws[0];
+        *head = (*head).max(level);
+        let mut at = 0;
+        for item in items.iter() {
+            let crate::m1::MixedItem::Chain(temp, parts) = item else {
+                continue;
+            };
+            at += 1.max(s1a::string_chain_levels(parts));
+            self.ctx.chain_temps.push((*temp, at));
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_real_trunc_pushop`: Trunc pushop store.
+    pub fn attempt_real_trunc_pushop(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let total = self.insns.len() as i64;
+        for (text, mid, _) in self.real_parses_cached(pos) {
+            if mid + 6 >= total
+                || s1b_help::real_helper(&self.ctx, &self.insns[mid as usize])
+                    != Some("real_trunc".to_string())
+            {
+                continue;
+            }
+            let mut cur = mid + 1;
+            let mut ttext = format!("Trunc({text})");
+            if cur + 1 < total {
+                let add = &self.insns[cur as usize];
+                let adc = &self.insns[cur as usize + 1];
+                if !add.reloc
+                    && !adc.reloc
+                    && add.raw.len() == 3
+                    && add.raw.first() == Some(&0x05)
+                    && adc.raw == [0x83, 0xd2, 0x00]
+                {
+                    let imm = i64::from(add.raw[1])
+                        | (i64::from(add.raw[2]) << 8);
+                    if imm >= 0x8000 {
+                        continue;
+                    }
+                    ttext = format!("({ttext} + {imm})");
+                    cur += 2;
+                }
+            }
+            if cur + 1 >= total {
+                continue;
+            }
+            let stash0 = &self.insns[cur as usize];
+            let stash1 = &self.insns[cur as usize + 1];
+            if stash0.reloc || stash1.reloc {
+                continue;
+            }
+            let stacked = if stash0.raw == [0x52] && stash1.raw == [0x50] {
+                true
+            } else if stash0.raw == [0x8b, 0xc8]
+                && stash1.raw == [0x8b, 0xda]
+            {
+                false
+            } else {
+                continue;
+            };
+            let leaf = std::panic::catch_unwind(
+                std::panic::AssertUnwindSafe(|| {
+                    s1b_help::int_leaf_load(&mut self.ctx, &self.insns, cur + 2)
+                }),
+            )
+            .ok()
+            .flatten();
+            let Some((ltext, _, mut stop)) = leaf else {
+                continue;
+            };
+            if stacked {
+                if stop + 1 >= total {
+                    continue;
+                }
+                let pop0 = &self.insns[stop as usize];
+                let pop1 = &self.insns[stop as usize + 1];
+                if pop0.reloc
+                    || pop1.reloc
+                    || pop0.raw != [0x59]
+                    || pop1.raw != [0x5b]
+                {
+                    continue;
+                }
+                stop += 2;
+            }
+            if stop + 3 >= total {
+                continue;
+            }
+            let low = &self.insns[stop as usize];
+            let high = &self.insns[stop as usize + 1];
+            if low.reloc || high.reloc {
+                continue;
+            }
+            let op = if low.raw == [0x03, 0xc1] && high.raw == [0x13, 0xd3] {
+                "+"
+            } else if low.raw == [0x2b, 0xc1] && high.raw == [0x1b, 0xd3] {
+                "-"
+            } else {
+                continue;
+            };
+            let mut dest_at = stop + 2;
+            if dest_at >= total {
+                continue;
+            }
+            let store = &self.insns[dest_at as usize];
+            let mut dest = None;
+            if !store.reloc
+                && store.raw.first() == Some(&0xa3)
+                && store.raw.len() == 3
+            {
+                let off = i64::from(store.raw[1])
+                    | (i64::from(store.raw[2]) << 8);
+                let entry = self.ctx.variables.get(&off);
+                if entry.is_some_and(|entry| {
+                    entry.1 == "word" || entry.1 == "integer"
+                }) {
+                    dest = Some(format!(
+                        "{}{}",
+                        self.ctx.prefix,
+                        entry.unwrap().0
+                    ));
+                }
+            } else if !store.reloc
+                && (store.raw.len() == 3 || store.raw.len() == 4)
+                && store.raw.first() == Some(&0x89)
+                && (store.raw[1] == 0x46 || store.raw[1] == 0x86)
+            {
+                let depth = if store.raw.len() == 3 {
+                    i64::from(store.raw[2] as i8)
+                } else {
+                    i64::from(i16::from_le_bytes([
+                        store.raw[2],
+                        store.raw[3],
+                    ]))
+                };
+                if depth < 0 {
+                    let entry = self.ctx.frame_locals.get(&-depth);
+                    if entry.is_some_and(|entry| {
+                        entry.1 == "word" || entry.1 == "integer"
+                    }) {
+                        dest = Some(entry.unwrap().0.clone());
+                    }
+                }
+            } else if dest_at + 1 < total {
+                let les = store;
+                let esta = &self.insns[dest_at as usize + 1];
+                if !les.reloc
+                    && !esta.reloc
+                    && les.mnemonic == "les"
+                    && (les.raw.len() == 3 || les.raw.len() == 4)
+                    && les.raw.first() == Some(&0xc4)
+                    && les.raw[1] & 0xc7 == 0x46
+                    && esta.raw == [0x26, 0x89, 0x05]
+                {
+                    let far_depth = if les.raw.len() == 3 {
+                        i64::from(les.raw[2] as i8)
+                    } else {
+                        i64::from(i16::from_le_bytes([
+                            les.raw[2],
+                            les.raw[3],
+                        ]))
+                    };
+                    if far_depth > 0 {
+                        let dst_slot = self.ctx.slots.iter().find(|slot| {
+                            slot.offset == far_depth && slot.is_var
+                        });
+                        if dst_slot.is_some_and(|slot| {
+                            slot.typename == "Integer" || slot.typename == "Word"
+                        }) {
+                            dest = s1b_help::far_param_name(
+                                &self.ctx,
+                                far_depth,
+                            );
+                            dest_at += 1;
+                        }
+                    }
+                }
+            }
+            let Some(dest) = dest else {
+                continue;
+            };
+            let stop = dest_at + 1;
+            let statement = format!("  {dest} := {ltext} {op} {ttext};");
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                continue;
+            }
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_goto`: `if C then goto L`.
+    pub fn attempt_goto(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let mut goif = std::panic::catch_unwind(|| {
+            s1a::goto_cond(&self.insns, pos, false, true)
+        })
+        .ok()
+        .flatten();
+        let mut fwd = false;
+        if goif.is_none() {
+            goif = std::panic::catch_unwind(|| {
+                s1a::goto_cond(&self.insns, pos, true, true)
+            })
+            .ok()
+            .flatten();
+            fwd = true;
+        }
+        let Some(goif) = goif else {
+            return RowVerdict::Next;
+        };
+        let target = goif.6;
+        let length = goif.7;
+        let stop = self.take(pos, length);
+        let cond = match stop {
+            Some(_) => s1a::if_cond_text(
+                goif.clone(),
+                &self.variables_hm,
+                &self.ctx.prefix,
+            ),
+            None => None,
+        };
+        let header_stop =
+            stop.map(|stop| insn_end(&self.insns[(stop - 1) as usize]));
+        let mut ok = stop.is_some() && cond.is_some();
+        if ok {
+            if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+            {
+                ok = false;
+            } else if !fwd && target >= first_addr {
+                ok = false;
+            } else if fwd && target <= first_addr {
+                ok = false;
+            }
+        }
+        if ok && !fwd {
+            let starts = self.found.flats.contains_key(&target)
+                || self.found.conds.contains_key(&target)
+                || self.found.ors.contains_key(&target);
+            if !starts {
+                ok = false;
+            }
+        }
+        let mut statement = String::new();
+        if ok {
+            let tail = if target == self.ctx.body_end {
+                "Exit;".to_string()
+            } else {
+                format!("goto L{target:04X};")
+            };
+            statement = format!("  if {} then {tail}", cond.unwrap());
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                ok = false;
+            }
+        }
+        let mut mirror_ok = true;
+        if ok {
+            let stop = stop.unwrap();
+            let jmp = &self.insns[(stop - 1) as usize];
+            let disp = target - insn_end(jmp);
+            if jmp.raw.first() == Some(&0xeb) {
+                if disp.abs() > 127 {
+                    mirror_ok = false;
+                }
+            } else if jmp.raw.first() == Some(&0xe9) {
+                if disp.abs() <= 127 {
+                    mirror_ok = false;
+                }
+            } else if disp.abs() > 127 {
+                mirror_ok = false;
+            }
+        }
+        if ok {
+            let stop = stop.unwrap();
+            if (pos + 1..stop).any(|k| {
+                self.jumpers.contains_key(&self.insns[k as usize].addr)
+            }) {
+                ok = false;
+            }
+        }
+        if ok && fwd && target != self.ctx.body_end {
+            let stop = stop.unwrap();
+            let jmp = &self.insns[(stop - 1) as usize];
+            let mut flipped = None;
+            let mut tail = None;
+            if jmp.raw.first() == Some(&0xe9) && target - jmp.addr > 122 {
+                let taken_text = s1a::or_rung_text(
+                    goif,
+                    &self.variables_hm,
+                    &self.ctx.prefix,
+                );
+                if let Some(taken_text) = taken_text {
+                    let header = format!("  if {taken_text} then");
+                    if header.len() <= crate::s1b::STATEMENT_CAP {
+                        tail = self.else_tail_ok(
+                            first_addr,
+                            insn_end(jmp),
+                            target,
+                        );
+                        let join =
+                            tail.map(|(_, join, _)| join).unwrap_or(target);
+                        if self.far_then_body_ok(
+                            first_addr,
+                            insn_end(jmp),
+                            join,
+                        ) {
+                            flipped = Some(header);
+                        }
+                    }
+                }
+            }
+            if let Some(flipped) = flipped {
+                if let Some((_, join, tail_start)) = tail {
+                    if let Some(tpos) = self.by_addr.get(&tail_start) {
+                        self.consumed.insert(*tpos);
+                    }
+                    for n in pos..stop {
+                        self.consumed.insert(n);
+                    }
+                    let end = insn_end(&self.insns[(stop - 1) as usize]);
+                    self.found.conds.insert(first_addr, (join, flipped, end));
+                    self.found.elses.insert(first_addr, tail.unwrap());
+                    return RowVerdict::Commit(stop);
+                }
+                for n in pos..stop {
+                    self.consumed.insert(n);
+                }
+                let end = insn_end(&self.insns[(stop - 1) as usize]);
+                self.found.conds.insert(first_addr, (target, flipped, end));
+                return RowVerdict::Commit(stop);
+            }
+        }
+        if ok && mirror_ok {
+            let stop = stop.unwrap();
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            self.found.gotos.insert(
+                first_addr,
+                (target, statement, header_stop.unwrap()),
+            );
+            return RowVerdict::Commit(stop);
+        }
+        RowVerdict::Next
+    }
+
+    /// Twin of `attempt_case`: `case SEL of` dispatch.
+    pub fn attempt_case(&mut self, pos: i64) -> RowVerdict {
+        if pos >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let mut sel_text = None;
+        let mut sel_kind = None;
+        let mut chain_pos = None;
+        let ins = crate::span::at(&self.insns, pos);
+        if !ins.reloc && ins.mnemonic == "mov" {
+            let raw = &ins.raw;
+            if raw.first() == Some(&0xa1) && raw.len() == 3 {
+                let off = i64::from(raw[1]) | (i64::from(raw[2]) << 8);
+                let var = self.ctx.variables.get(&off);
+                if var.is_some_and(|var| {
+                    var.1 == "word" || var.1 == "integer"
+                }) {
+                    let var = var.unwrap();
+                    sel_text =
+                        Some(format!("{}{}", self.ctx.prefix, var.0));
+                    sel_kind = Some(var.1.clone());
+                    chain_pos = Some(pos + 1);
+                }
+            } else if raw.first() == Some(&0xa0) && raw.len() == 3 {
+                let off = i64::from(raw[1]) | (i64::from(raw[2]) << 8);
+                let var = self.ctx.variables.get(&off);
+                if var.is_some_and(|var| var.1 == "char") {
+                    sel_text = Some(format!(
+                        "{}{}",
+                        self.ctx.prefix,
+                        var.unwrap().0
+                    ));
+                    sel_kind = Some("char".to_string());
+                    chain_pos = Some(pos + 1);
+                }
+            } else if (raw.first() == Some(&0x8b)
+                || raw.first() == Some(&0x8a))
+                && (raw.len() == 3 || raw.len() == 4)
+                && (raw[1] & 0xc7 == 0x46 || raw[1] & 0xc7 == 0x86)
+                && (raw[1] >> 3) & 7 == 0
+            {
+                let size = if raw[1] & 0xc0 == 0x40 { 3 } else { 4 };
+                if raw.len() == size {
+                    let disp = if size == 3 {
+                        i64::from(raw[2] as i8)
+                    } else {
+                        i64::from(i16::from_le_bytes([raw[2], raw[3]]))
+                    };
+                    let entry = if disp < 0 {
+                        self.ctx.frame_locals.get(&-disp)
+                    } else {
+                        None
+                    };
+                    let wanted: &[&str] = if raw.first() == Some(&0x8b) {
+                        &["word", "integer"]
+                    } else {
+                        &["char"]
+                    };
+                    if entry.is_some_and(|entry| {
+                        wanted.contains(&entry.1.as_str())
+                    }) {
+                        let entry = entry.unwrap();
+                        sel_text = Some(entry.0.clone());
+                        sel_kind = Some(entry.1.clone());
+                        chain_pos = Some(pos + 1);
+                    }
+                }
+            }
+        }
+        let mut got = None;
+        if let Some(chain_pos) = chain_pos {
+            got = std::panic::catch_unwind(|| {
+                s1a::case_chain(&self.insns, chain_pos)
+            })
+            .ok()
+            .flatten();
+        }
+        if got.is_none() {
+            let total = self.insns.len() as i64;
+            let mut probe_pos = pos + 1;
+            while probe_pos < total.min(pos + 65) {
+                let prev = &self.insns[probe_pos as usize - 1];
+                if prev.mnemonic != "lcall"
+                    || s1b_help::real_helper(&self.ctx, prev)
+                        != Some("real_trunc".to_string())
+                {
+                    probe_pos += 1;
+                    continue;
+                }
+                let cand = std::panic::catch_unwind(|| {
+                    s1a::case_chain(&self.insns, probe_pos)
+                })
+                .ok()
+                .flatten();
+                if cand.is_none() {
+                    probe_pos += 1;
+                    continue;
+                }
+                let text = s1b_help::realtruncx_text(
+                    &mut self.ctx,
+                    &self.insns,
+                    pos,
+                    probe_pos - 1,
+                    &self.helper_names,
+                );
+                if text.is_none() {
+                    probe_pos += 1;
+                    continue;
+                }
+                sel_text = text;
+                sel_kind = Some("integer".to_string());
+                chain_pos = Some(probe_pos);
+                got = cand;
+                break;
+            }
+        }
+        let (Some(got), Some(sel_text), Some(sel_kind), Some(chain_pos)) =
+            (got, sel_text, sel_kind, chain_pos)
+        else {
+            return RowVerdict::Next;
+        };
+        let (arms_raw, end, else_addr, _) = got;
+        if end > self.ctx.body_end {
+            return RowVerdict::Next;
+        }
+        let mut arms = Vec::new();
+        for (value, form, test_addr, body_addr, body_end, exit_addr) in
+            arms_raw.iter()
+        {
+            if *form != (sel_kind == "char") {
+                return RowVerdict::Next;
+            }
+            let label = if sel_kind == "char" {
+                s1a::char_literal(*value)
+            } else if sel_kind == "integer" && *value >= 0x8000 {
+                (*value - 0x10000).to_string()
+            } else if sel_kind == "word" && *value < 0 {
+                return RowVerdict::Next;
+            } else {
+                value.to_string()
+            };
+            arms.push((*test_addr, *body_addr, *body_end, *exit_addr, label));
+        }
+        let mut labels: Vec<&str> =
+            arms.iter().map(|arm| arm.4.as_str()).collect();
+        labels.sort();
+        labels.dedup();
+        if labels.len() != arms.len() {
+            return RowVerdict::Next;
+        }
+        let start = first_addr;
+        let end_pos = self
+            .by_addr
+            .get(&end)
+            .copied()
+            .unwrap_or(self.insns.len() as i64);
+        for m in pos..end_pos {
+            let addr = self.insns[m as usize].addr;
+            if let Some(origins) = self.jumpers.get(&addr) {
+                for origin in origins.iter() {
+                    if (*origin < start || *origin >= end)
+                        && self
+                            .by_addr
+                            .get(origin)
+                            .is_none_or(|opos| !self.consumed.contains(opos))
+                    {
+                        return RowVerdict::Next;
+                    }
+                }
+            }
+        }
+        let mut claim = std::collections::HashSet::new();
+        for n in pos..chain_pos {
+            claim.insert(n);
+        }
+        for (test_addr, _, _, exit_addr, _) in arms.iter() {
+            let tpos = self.by_addr.get(test_addr).copied();
+            if tpos.is_none() {
+                return RowVerdict::Next;
+            }
+            let tpos = tpos.unwrap();
+            claim.insert(tpos);
+            claim.insert(tpos + 1);
+            if let Some(exit_addr) = exit_addr {
+                let epos = self.by_addr.get(exit_addr).copied();
+                if epos.is_none() {
+                    return RowVerdict::Next;
+                }
+                claim.insert(epos.unwrap());
+            }
+        }
+        if claim.iter().any(|k| self.consumed.contains(k)) {
+            return RowVerdict::Next;
+        }
+        let header = format!("  case {sel_text} of");
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in claim.iter() {
+            self.consumed.insert(*n);
+        }
+        let chain_addr = self.insns[chain_pos as usize].addr;
+        self.found.cases.insert(
+            start,
+            (chain_addr, end, header, arms, else_addr),
+        );
+        RowVerdict::Commit(chain_pos)
+    }
+
+    /// Twin of `attempt_char_arg_call`: coerced-char call.
+    pub fn attempt_char_arg_call(&mut self, pos: i64) -> RowVerdict {
+        if (self.ctx.params.is_empty() && self.ctx.cross_slots.is_empty())
+            || pos >= self.insns.len() as i64
+        {
+            return RowVerdict::Next;
+        }
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let defin = std::panic::catch_unwind(|| {
+            crate::m1::str_expr_def(&self.insns, &self.probe_ctx, pos)
+        })
+        .ok()
+        .flatten();
+        let Some(crate::m1::DefHit::Char(temp, operand, deflen)) = defin
+        else {
+            return RowVerdict::Next;
+        };
+        let call_pos = self.take(pos, deflen);
+        let Some(call_pos) = call_pos else {
+            return RowVerdict::Next;
+        };
+        let hit = std::panic::catch_unwind(|| {
+            crate::m1::call_with_args(
+                &self.insns,
+                &self.probe_ctx,
+                call_pos,
+                Some(self.ctx.paragraph),
+                false,
+                4,
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((target, args, byte_length)) = hit else {
+            return RowVerdict::Next;
+        };
+        let slots;
+        let callee;
+        if target >= 1 << 16 {
+            let key = (target >> 16, target & 0xffff);
+            slots = self.ctx.cross_slots.get(&key);
+            callee = self.ctx.cross_names.get(&key).cloned();
+            if slots.is_none() || callee.is_none() {
+                return RowVerdict::Next;
+            }
+        } else {
+            slots = self.ctx.params.get(&target);
+            if slots.is_none() {
+                return RowVerdict::Next;
+            }
+            callee = Some(s1b_help::own_name(&self.ctx, target));
+        }
+        let callee = callee.unwrap();
+        let declarable: Vec<_> = slots
+            .unwrap()
+            .iter()
+            .filter(|s| !s.is_link && !s.is_result)
+            .collect();
+        if declarable.is_empty() {
+            return RowVerdict::Next;
+        }
+        let head = declarable[0];
+        if head.size != 4 || head.is_var || head.typename != "string" {
+            return RowVerdict::Next;
+        }
+        let (space, ident, adjust) = operand;
+        let arg0 = if space == "indexed" {
+            s1b_help::char_src_text(&self.ctx, space, ident, 0, Some(adjust))
+        } else {
+            s1b_help::char_src_text(&self.ctx, space, ident, 0, None)
+        };
+        if arg0.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop = self.take(call_pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let mut items = vec![arg0.unwrap()];
+        let mut ok = true;
+        let mut kind_only = true;
+        let ckey = if target >= 1 << 16 {
+            (target >> 16, target & 0xffff)
+        } else {
+            (self.ctx.paragraph, target)
+        };
+        let mut provisional = Vec::new();
+        for (slot, (akind, apushes, astart)) in
+            declarable.iter().skip(1).zip(args.iter())
+        {
+            if (slot.size == 2 && (*akind, *apushes) != ("word", 1))
+                || ((slot.size == 4 || slot.size == 6)
+                    && (*akind, *apushes) != ("far", 2)
+                    && (*akind, *apushes) != ("frame", 2)
+                    && (*akind, *apushes) != ("table", 2)
+                    && (*akind, *apushes) != ("long", 2))
+            {
+                ok = false;
+                kind_only = false;
+                break;
+            }
+            let before = provisional.len();
+            let text = s1b_help::param_arg_text(
+                &self.insns,
+                *astart,
+                slot,
+                &self.ctx.variables,
+                &self.ctx.record_text,
+                &self.ctx.prefix,
+                &mut self.found.order,
+                Some(&self.ctx.frame_locals),
+                &self.ctx.slots,
+                Some(&self.ctx.table_layouts),
+                Some(&self.ctx.frame_caps),
+                Some(&self.ctx.string_caps),
+                Some(&mut self.ctx.vrelax),
+                Some(&mut provisional),
+                None,
+            );
+            if text.is_none() {
+                ok = false;
+                if provisional.len() == before {
+                    kind_only = false;
+                    break;
+                }
+                Self::record_slot_vote(
+                    &mut provisional,
+                    &self.ctx.variables,
+                    ckey,
+                    slot,
+                );
+                continue;
+            }
+            items.push(text.unwrap());
+        }
+        if !ok {
+            if kind_only {
+                self.ctx.vsink.extend(provisional);
+            }
+            return RowVerdict::Next;
+        }
+        if items.len() != declarable.len() {
+            return RowVerdict::Next;
+        }
+        if target >= 1 << 16 {
+            if !self
+                .ctx
+                .entries
+                .get(&(target >> 16))
+                .is_some_and(|group| group.contains_key(&(target & 0xffff)))
+            {
+                return RowVerdict::Next;
+            }
+        } else {
+            let seen = self
+                .ctx
+                .entries
+                .get(&self.ctx.paragraph)
+                .is_some_and(|observed| observed.contains_key(&target));
+            if !seen && target >= self.ctx.body_start - 3 {
+                return RowVerdict::Next;
+            }
+        }
+        if !self.temp_scratch_free(temp, Some(stop))
+            && !self.temp_dead_slot(temp, pos, stop)
+        {
+            return RowVerdict::Next;
+        }
+        if !self.ctx.allow_temps {
+            return RowVerdict::Next;
+        }
+        let lines = s1a::fold_call(
+            &format!("  {callee}("),
+            &items,
+            ");",
+            ",",
+            100,
+            crate::s1b::STATEMENT_CAP as i64,
+        );
+        if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            return RowVerdict::Next;
+        }
+        if target >= 1 << 16 {
+            self.found.crossed.insert((target >> 16, target & 0xffff));
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let head_ws = &mut self.ctx.frame_ws[0];
+        *head_ws = (*head_ws).max(1);
+        self.ctx.chain_temps.push((temp, 1));
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, lines));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_str_num`: `Str(v, s)`.
+    pub fn attempt_str_num(&mut self, pos: i64) -> RowVerdict {
+        let got = std::panic::catch_unwind(|| {
+            crate::m1::str_num_call(&self.insns, &self.probe_ctx, pos)
+        })
+        .ok()
+        .flatten();
+        let Some((value, dest, maxlen, byte_length)) = got else {
+            return RowVerdict::Next;
+        };
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        let mut value_text = None;
+        match &value {
+            crate::m1::NumValue::Long(hi, lo) => {
+                let var = self.ctx.variables.get(lo);
+                if var.is_some_and(|var| var.1 == "longint") && *hi == lo + 2
+                {
+                    value_text = Some(format!(
+                        "{}{}",
+                        self.ctx.prefix,
+                        var.unwrap().0
+                    ));
+                }
+            }
+            crate::m1::NumValue::Indexed(signed, base, slot) => {
+                let layout = self.ctx.table_layouts.get(base);
+                let var = self.ctx.variables.get(base);
+                let entry = self.ctx.frame_locals.get(slot);
+                if *signed
+                    && layout.is_some_and(|layout| {
+                        layout.1 == 2 && layout.2 == "word"
+                    })
+                    && var.is_some_and(|var| var.1 == "table")
+                    && entry.is_some_and(|entry| {
+                        entry.1 == "byte"
+                            || entry.1 == "word"
+                            || entry.1 == "integer"
+                    })
+                {
+                    let var = var.unwrap();
+                    let name = if self.ctx.local_tables.contains(base) {
+                        var.0.clone()
+                    } else {
+                        format!("{}{}", self.ctx.prefix, var.0)
+                    };
+                    value_text = Some(format!(
+                        "Integer({name}[{}])",
+                        entry.unwrap().0
+                    ));
+                }
+            }
+            crate::m1::NumValue::Recfield(signed, inner, factor, disp, width) => {
+                let part = s1b_help::IfieldPart {
+                    counter:
+                        s1b_help::IfieldCounter::from_scaled(inner),
+                    factor: *factor,
+                    disp: *disp,
+                    width: *width,
+                };
+                let text = s1b_help::indexed_field_text(&self.ctx, &part);
+                let kind =
+                    s1b_help::ifield_kind(&self.ctx, *factor, *disp, *width);
+                match (text, kind) {
+                    (Some(text), Some(kind)) => {
+                        if *signed && kind == "word" {
+                            value_text = Some(format!("Integer({text})"));
+                        } else if *signed || kind == "word" {
+                            value_text = Some(text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            crate::m1::NumValue::Mem(signed, space, ident, size) => {
+                if *signed && *size == 1 {
+                    if *space == "global" {
+                        let var = self.ctx.variables.get(ident);
+                        match var {
+                            Some(var) if var.1 == "shortint" => {
+                                value_text = Some(format!(
+                                    "{}{}",
+                                    self.ctx.prefix, var.0
+                                ));
+                            }
+                            Some(var) if var.1 == "byte" => {
+                                value_text = Some(format!(
+                                    "ShortInt({}{})",
+                                    self.ctx.prefix, var.0
+                                ));
+                            }
+                            _ => {}
+                        }
+                    } else if *space == "local" {
+                        let entry = self.ctx.frame_locals.get(ident);
+                        match entry {
+                            Some(entry) if entry.1 == "shortint" => {
+                                value_text = Some(entry.0.clone());
+                            }
+                            Some(entry) if entry.1 == "byte" => {
+                                value_text = Some(format!(
+                                    "ShortInt({})",
+                                    entry.0
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                } else {
+                    let want = if *signed {
+                        "integer"
+                    } else if *size == 1 {
+                        "byte"
+                    } else {
+                        "word"
+                    };
+                    if *space == "global" {
+                        let var = self.ctx.variables.get(ident);
+                        if var.is_some_and(|var| var.1 == want) {
+                            value_text = Some(format!(
+                                "{}{}",
+                                self.ctx.prefix,
+                                var.unwrap().0
+                            ));
+                        }
+                    } else if *space == "param" {
+                        let got_param =
+                            s1b_help::value_param(&self.ctx, *ident);
+                        if got_param.as_ref().is_some_and(|got| {
+                            got.1.typename.to_lowercase() == want
+                        }) {
+                            value_text = Some(got_param.unwrap().0);
+                        }
+                    } else {
+                        let entry = self.ctx.frame_locals.get(ident);
+                        if entry.is_some_and(|entry| entry.1 == want) {
+                            value_text = Some(entry.unwrap().0.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let Some(value_text) = value_text else {
+            return RowVerdict::Next;
+        };
+        let (dest_kind, dest_val) = dest;
+        let dest_text = if dest_kind == "mov" {
+            if self.ctx.string_caps.get(&dest_val).copied().unwrap_or(0xff)
+                != maxlen
+            {
+                return RowVerdict::Skip;
+            }
+            let var = self.ctx.variables.get(&dest_val);
+            if var.is_none_or(|var| var.1 != "string") {
+                return RowVerdict::Abort;
+            }
+            format!("{}{}", self.ctx.prefix, var.unwrap().0)
+        } else {
+            if self.ctx.frame_caps.get(&dest_val).copied().unwrap_or(0xff)
+                != maxlen
+            {
+                return RowVerdict::Skip;
+            }
+            let resolved = self.frame_string(dest_val);
+            if resolved.is_none() {
+                return RowVerdict::Abort;
+            }
+            resolved.unwrap().1
+        };
+        let statement = format!("  Str({value_text}, {dest_text});");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Abort;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_word_const`: word constant stores.
+    pub fn attempt_word_const(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        let hit = s1a::word_const_assign(first);
+        if hit.is_none() {
+            let seed = std::panic::catch_unwind(|| {
+                s1a::random_seed_store(&self.insns, pos, &self.helper_names)
+            })
+            .ok()
+            .flatten();
+            if seed.is_none() {
+                let frame_hit = std::panic::catch_unwind(|| {
+                    s1a::frame_word_const(first)
+                })
+                .ok()
+                .flatten();
+                let Some((depth, mut value, _)) = frame_hit else {
+                    return RowVerdict::Next;
+                };
+                let entry = self.ctx.frame_locals.get(&depth);
+                if entry.is_none_or(|entry| {
+                    entry.1 != "word" && entry.1 != "integer"
+                }) {
+                    return RowVerdict::Skip;
+                }
+                if value == 0 {
+                    return RowVerdict::Next;
+                }
+                let entry = entry.unwrap();
+                if entry.1 == "integer" && value >= 0x8000 {
+                    value -= 0x10000;
+                }
+                let first_addr = first.addr;
+                let end = insn_end(first);
+                self.found.flats.insert(
+                    first_addr,
+                    (end, vec![format!("  {} := {value};", entry.0)]),
+                );
+                self.consumed.insert(pos);
+                return RowVerdict::Commit(pos + 1);
+            }
+            let (off, lkind, limit, addend, seed_len) = seed.unwrap();
+            let base_text = self.random_limit_text(lkind, limit, addend, 0);
+            if base_text.is_none() {
+                return RowVerdict::Next;
+            }
+            let low = self.ctx.variables.get(&off).cloned();
+            let high = self.ctx.variables.get(&(off + 2)).cloned();
+            if low.as_ref().is_none_or(|low| {
+                !low.0.ends_with("[0]")
+                    || (low.1 != "word" && low.1 != "integer")
+            }) || high.as_ref().is_none_or(|high| {
+                !high.0.ends_with("[1]")
+                    || high.1
+                        != low.as_ref().map(|low| low.1.clone()).unwrap_or_default()
+            }) || low.as_ref().map(|low| low.0[..low.0.len() - 3].to_string())
+                != high.as_ref().map(|high| high.0[..high.0.len() - 3].to_string())
+            {
+                return RowVerdict::Next;
+            }
+            let low = low.unwrap();
+            let mut base = s1b_help::var_text(&self.ctx, off, &low);
+            base.truncate(base.len() - 3);
+            let stop = self.take(pos, seed_len);
+            let Some(stop) = stop else {
+                return RowVerdict::Next;
+            };
+            let first_addr = first.addr;
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            self.found.flats.insert(
+                first_addr,
+                (
+                    end,
+                    vec![format!(
+                        "  LongInt({base}) := {};",
+                        base_text.unwrap()
+                    )],
+                ),
+            );
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            return RowVerdict::Commit(stop);
+        }
+        let (offset, value) = hit.unwrap();
+        let pair = s1a::long_const_assign(&self.insns, pos);
+        let low = self.ctx.variables.get(&offset).cloned();
+        let high = self.ctx.variables.get(&(offset + 2)).cloned();
+        if pair.is_some()
+            && low.as_ref().is_some_and(|low| {
+                low.0.ends_with("[0]")
+                    && (low.1 == "word" || low.1 == "integer")
+            })
+            && high.as_ref().is_some_and(|high| {
+                high.0.ends_with("[1]")
+                    && high.1
+                        == low.as_ref().map(|low| low.1.clone()).unwrap_or_default()
+            })
+            && low.as_ref().map(|low| low.0[..low.0.len() - 3].to_string())
+                == high.as_ref().map(|high| {
+                    high.0[..high.0.len() - 3].to_string()
+                })
+        {
+            let low = low.unwrap();
+            let mut base = s1b_help::var_text(&self.ctx, offset, &low);
+            base.truncate(base.len() - 3);
+            let stop = pos + 2;
+            let first_addr = first.addr;
+            let end = insn_end(&self.insns[pos as usize + 1]);
+            self.found.flats.insert(
+                first_addr,
+                (
+                    end,
+                    vec![format!(
+                        "  LongInt({base}) := {};",
+                        pair.unwrap().1
+                    )],
+                ),
+            );
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            return RowVerdict::Commit(stop);
+        }
+        let record = s1b_help::record_field_at(&self.ctx, offset);
+        if let Some((target, kind, _)) = record {
+            if kind != "word" && kind != "integer" {
+                return RowVerdict::Skip;
+            }
+            if value == 0 {
+                return RowVerdict::Next;
+            }
+            let first_addr = first.addr;
+            let end = insn_end(first);
+            self.found.flats.insert(
+                first_addr,
+                (end, vec![format!("  {target} := {value};")]),
+            );
+            self.consumed.insert(pos);
+            return RowVerdict::Commit(pos + 1);
+        }
+        let variable = self.ctx.variables.get(&offset).cloned();
+        if pair.is_some()
+            && variable.as_ref().is_some_and(|entry| entry.1 == "longint")
+            && pair.as_ref().is_some_and(|pair| pair.0 == offset)
+        {
+            let variable = variable.unwrap();
+            let name = s1b_help::var_text(&self.ctx, offset, &variable);
+            let statement = format!("  {name} := {};", pair.unwrap().1);
+            let stop = pos + 2;
+            let first_addr = first.addr;
+            let end = insn_end(&self.insns[pos as usize + 1]);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            return RowVerdict::Commit(stop);
+        }
+        if variable.as_ref().is_some_and(|entry| entry.1 == "longint") {
+            if value == 0 {
+                return RowVerdict::Next;
+            }
+            let variable = variable.unwrap();
+            let first_addr = first.addr;
+            let end = insn_end(first);
+            self.found.flats.insert(
+                first_addr,
+                (
+                    end,
+                    vec![format!(
+                        "  Word({}) := {value};",
+                        s1b_help::var_text(&self.ctx, offset, &variable)
+                    )],
+                ),
+            );
+            self.consumed.insert(pos);
+            return RowVerdict::Commit(pos + 1);
+        }
+        if value == 0 {
+            return RowVerdict::Next;
+        }
+        let variable = variable.as_ref();
+        if variable.is_none_or(|entry| {
+            entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Abort;
+        }
+        let variable = variable.unwrap();
+        let mut value = value;
+        if variable.1 == "integer" && value >= 0x8000 {
+            value -= 0x10000;
+        }
+        let first_addr = first.addr;
+        let end = insn_end(first);
+        self.found.flats.insert(
+            first_addr,
+            (
+                end,
+                vec![format!(
+                    "  {} := {value};",
+                    s1b_help::var_text(&self.ctx, offset, variable)
+                )],
+            ),
+        );
+        self.consumed.insert(pos);
+        RowVerdict::Commit(pos + 1)
+    }
+
+    /// Twin of `attempt_for_local`: frame-local for loop.
+    pub fn attempt_for_local(&mut self, pos: i64) -> RowVerdict {
+        if !self.ctx.allow_for {
+            return RowVerdict::Next;
+        }
+        let n = self.insns.len() as i64;
+        let mut cur = pos;
+        let load = crate::span::at(&self.insns, cur);
+        let limit: Option<String>;
+        if load.raw.first() == Some(&0xa0)
+            && load.raw.len() == 3
+            && !load.reloc
+            && cur + 1 < n
+            && self.insns[cur as usize + 1].raw == [0x30, 0xe4]
+        {
+            let off = i64::from(load.raw[1]) | (i64::from(load.raw[2]) << 8);
+            let var = self.ctx.variables.get(&off);
+            if var.is_none_or(|var| var.1 != "string") {
+                return RowVerdict::Next;
+            }
+            limit = Some(format!(
+                "Length({}{})",
+                self.ctx.prefix,
+                var.unwrap().0
+            ));
+            cur += 2;
+        } else if self.frame_disp(cur, 0x8a, 0).is_some()
+            && cur + 1 < n
+            && self.insns[cur as usize + 1].raw == [0x30, 0xe4]
+        {
+            let resolved =
+                self.frame_string(self.frame_disp(cur, 0x8a, 0).unwrap());
+            if resolved.is_none() {
+                return RowVerdict::Next;
+            }
+            limit = Some(format!("Length({})", resolved.unwrap().1));
+            cur += 2;
+        } else if load.raw.first() == Some(&0xa1)
+            && load.raw.len() == 3
+            && !load.reloc
+        {
+            let off = i64::from(load.raw[1]) | (i64::from(load.raw[2]) << 8);
+            let var = self.ctx.variables.get(&off);
+            if var.is_none_or(|var| {
+                var.1 != "word" && var.1 != "integer"
+            }) {
+                return RowVerdict::Next;
+            }
+            limit = Some(format!("{}{}", self.ctx.prefix, var.unwrap().0));
+            cur += 1;
+        } else {
+            return RowVerdict::Next;
+        }
+        if cur + 6 > n {
+            return RowVerdict::Next;
+        }
+        let ldepth = self.frame_disp(cur, 0x89, 0);
+        let start_ins = &self.insns[cur as usize + 1];
+        if ldepth.is_none()
+            || start_ins.reloc
+            || start_ins.raw.first() != Some(&0xb8)
+            || start_ins.raw.len() != 3
+            || self.frame_disp(cur + 2, 0x3b, 0) != ldepth
+        {
+            return RowVerdict::Next;
+        }
+        let ldepth = ldepth.unwrap();
+        let start_val = i64::from(start_ins.raw[1])
+            | (i64::from(start_ins.raw[2]) << 8);
+        let jcc = &self.insns[cur as usize + 3];
+        cur += 4;
+        if jcc.reloc || jcc.raw.len() != 2 || jcc.branch_target.is_none() {
+            return RowVerdict::Next;
+        }
+        let (direction, signed, end) = match jcc.mnemonic.as_str() {
+            "ja" => ("to", false, jcc.branch_target.unwrap()),
+            "jg" => ("to", true, jcc.branch_target.unwrap()),
+            "jb" => ("downto", false, jcc.branch_target.unwrap()),
+            "jl" => ("downto", true, jcc.branch_target.unwrap()),
+            "jbe" | "jle" | "jae" | "jge" => {
+                if cur >= n {
+                    return RowVerdict::Next;
+                }
+                let far = &self.insns[cur as usize];
+                if far.reloc
+                    || far.mnemonic != "jmp"
+                    || far.raw.first() != Some(&0xe9)
+                    || jcc.branch_target != Some(insn_end(far))
+                    || far.branch_target.is_none()
+                {
+                    return RowVerdict::Next;
+                }
+                let (direction, signed) = match jcc.mnemonic.as_str() {
+                    "jbe" => ("to", false),
+                    "jle" => ("to", true),
+                    "jae" => ("downto", false),
+                    _ => ("downto", true),
+                };
+                let end = far.branch_target.unwrap();
+                cur += 1;
+                (direction, signed, end)
+            }
+            _ => return RowVerdict::Next,
+        };
+        if cur + 3 > n {
+            return RowVerdict::Next;
+        }
+        let op = if direction == "to" { 0 } else { 1 };
+        let idepth = self.frame_disp(cur, 0x89, 0);
+        let skip = &self.insns[cur as usize + 1];
+        let step = &self.insns[cur as usize + 2];
+        if idepth.is_none()
+            || idepth == Some(ldepth)
+            || self.frame_disp(cur + 2, 0xff, op) != idepth
+            || skip.reloc
+            || skip.raw.first() != Some(&0xeb)
+            || skip.raw.len() != 2
+            || skip.branch_target != Some(insn_end(step))
+        {
+            return RowVerdict::Next;
+        }
+        let idepth = idepth.unwrap();
+        let loop_top = step.addr;
+        let body_start = insn_end(step);
+        let head_stop = cur + 3;
+        let end_pos = self.by_addr.get(&end).copied();
+        if end_pos.is_none_or(|end_pos| end_pos < head_stop + 3) {
+            return RowVerdict::Next;
+        }
+        let end_pos = end_pos.unwrap();
+        let last = &self.insns[end_pos as usize - 1];
+        let tail_pos = if last.mnemonic == "jmp"
+            && last.raw.first() == Some(&0xe9)
+            && !last.reloc
+            && last.branch_target == Some(loop_top)
+            && end_pos >= head_stop + 4
+        {
+            let back = &self.insns[end_pos as usize - 2];
+            if back.mnemonic != "je"
+                || back.raw.len() != 2
+                || back.branch_target != Some(insn_end(last))
+            {
+                return RowVerdict::Next;
+            }
+            end_pos - 4
+        } else if last.mnemonic == "jne"
+            && last.raw.len() == 2
+            && last.branch_target == Some(loop_top)
+        {
+            end_pos - 3
+        } else {
+            return RowVerdict::Next;
+        };
+        if tail_pos < head_stop {
+            return RowVerdict::Next;
+        }
+        if self.frame_disp(tail_pos, 0x8b, 0) != Some(idepth)
+            || self.frame_disp(tail_pos + 1, 0x3b, 0) != Some(ldepth)
+        {
+            return RowVerdict::Next;
+        }
+        let tail_start = self.insns[tail_pos as usize].addr;
+        if (pos..head_stop).any(|k| self.consumed.contains(&k))
+            || (tail_pos..end_pos).any(|k| self.consumed.contains(&k))
+        {
+            return RowVerdict::Next;
+        }
+        let mut own = std::collections::HashSet::new();
+        for k in pos..head_stop {
+            own.insert(self.insns[k as usize].addr);
+        }
+        for k in tail_pos..end_pos {
+            own.insert(self.insns[k as usize].addr);
+        }
+        for (target, origins) in self.jumpers.iter() {
+            for origin in origins.iter() {
+                if own.contains(target)
+                    && *target != pos
+                    && !own.contains(origin)
+                    && !(*target == tail_start
+                        && body_start <= *origin
+                        && *origin < tail_start)
+                {
+                    return RowVerdict::Next;
+                }
+                if body_start < *target
+                    && *target < tail_start
+                    && !(body_start <= *origin && *origin < tail_start)
+                {
+                    return RowVerdict::Next;
+                }
+            }
+        }
+        for k in head_stop..tail_pos {
+            let ins = &self.insns[k as usize];
+            let target = ins.branch_target;
+            if target.is_none()
+                || ins.mnemonic == "call"
+                || ins.mnemonic == "lcall"
+            {
+                continue;
+            }
+            let target = target.unwrap();
+            if !((body_start <= target && target <= tail_start)
+                || target == end
+                || target == self.ctx.body_end)
+            {
+                return RowVerdict::Next;
+            }
+        }
+        let counter = self.ctx.frame_locals.get(&idepth);
+        if counter.is_none_or(|counter| {
+            counter.1 != "word" && counter.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let counter = counter.unwrap();
+        let value = if signed && start_val >= 0x8000 {
+            start_val - 0x10000
+        } else {
+            start_val
+        };
+        let header = format!(
+            "  for {} := {value} {direction} {} do",
+            counter.0,
+            limit.unwrap()
+        );
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..head_stop {
+            self.consumed.insert(n);
+        }
+        for n in tail_pos..end_pos {
+            self.consumed.insert(n);
+        }
+        let load_addr = self.insns[pos as usize].addr;
+        self.found.fors.insert(
+            load_addr,
+            (
+                body_start,
+                tail_start,
+                end,
+                header,
+                Some(idepth),
+                signed,
+                Some(ldepth),
+            ),
+        );
+        RowVerdict::Commit(head_stop)
+    }
+
+    /// Twin of `attempt_expr_call`: expression-arg call.
+    pub fn attempt_expr_call(&mut self, pos: i64) -> RowVerdict {
+        use crate::span::Val;
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let mut parts: Vec<Val> = Vec::new();
+        let defn = std::panic::catch_unwind(|| {
+            crate::m1::str_expr_def(&self.insns, &self.probe_ctx, pos)
+        })
+        .ok()
+        .flatten();
+        let (temp, call_pos) = if let Some(defn) = defn {
+            let temp = defn.temp();
+            let deflen = defn.deflen();
+            let cursor =
+                crate::m1::adv_chain(&self.insns, pos, deflen);
+            if cursor.is_none() {
+                return RowVerdict::Next;
+            }
+            let mut cursor = cursor.unwrap();
+            match &defn {
+                crate::m1::DefHit::CopyFn(src, idx, cnt, _, _) => {
+                    parts.push(Val::Tuple(vec![
+                        Val::Str("copyfn".to_string()),
+                        src.val(),
+                        idx.val(),
+                        cnt.val(),
+                    ]));
+                }
+                crate::m1::DefHit::Char(_, counter, _) => {
+                    parts.push(Val::Tuple(vec![
+                        Val::Str("char".to_string()),
+                        Val::Str(counter.0.to_string()),
+                        Val::Int(counter.1),
+                        Val::Int(counter.2),
+                    ]));
+                }
+                crate::m1::DefHit::Copy(src, _, _) => {
+                    let first = src.val();
+                    let is_table = match &first {
+                        Val::Tuple(items) => matches!(
+                            items.first(),
+                            Some(Val::Str(tag))
+                                if tag == "table" || tag == "ptable"
+                        ),
+                        _ => false,
+                    };
+                    if is_table {
+                        parts.push(first);
+                    } else {
+                        let mut items =
+                            vec![Val::Str("src".to_string())];
+                        match first {
+                            Val::Tuple(inner) => items.extend(inner),
+                            other => items.push(other),
+                        }
+                        parts.push(Val::Tuple(items));
+                    }
+                }
+            }
+            loop {
+                let got = std::panic::catch_unwind(|| {
+                    crate::m1::str_expr_append(
+                        &self.insns,
+                        &self.probe_ctx,
+                        cursor,
+                    )
+                })
+                .ok()
+                .flatten();
+                if let Some((part, alen)) = got {
+                    let next =
+                        crate::m1::adv_chain(&self.insns, cursor, alen);
+                    if next.is_none() {
+                        return RowVerdict::Next;
+                    }
+                    cursor = next.unwrap();
+                    match part {
+                        crate::m1::AppendPart::Src(kind, val) => {
+                            parts.push(Val::Tuple(vec![
+                                Val::Str("src".to_string()),
+                                Val::Str(kind.to_string()),
+                                Val::Int(val),
+                            ]));
+                        }
+                        crate::m1::AppendPart::Table(part) => {
+                            parts.push(Val::Tuple(vec![
+                                Val::Str("table".to_string()),
+                                Val::Str(part.0.to_string()),
+                                Val::Int(part.1),
+                                Val::Int(part.2),
+                                Val::Int(part.3),
+                                Val::Int(part.4),
+                            ]));
+                        }
+                        crate::m1::AppendPart::Ptable(part) => {
+                            parts.push(Val::Tuple(vec![
+                                Val::Str("ptable".to_string()),
+                                Val::Str(part.0.to_string()),
+                                Val::Int(part.1),
+                                Val::Int(part.2),
+                                Val::Int(part.3),
+                                Val::Int(part.4),
+                                Val::Int(part.5),
+                            ]));
+                        }
+                    }
+                    continue;
+                }
+                if self.ret_plus.is_empty() {
+                    break;
+                }
+                let cgot = std::panic::catch_unwind(|| {
+                    s1a::str_expr_append_calldef(
+                        &self.insns,
+                        cursor,
+                        &self.span_set,
+                        &self.ret_plus,
+                        &self.helper_names,
+                        Some(self.ctx.paragraph),
+                    )
+                })
+                .ok()
+                .flatten();
+                let Some(((_, target, args), alen)) = cgot else {
+                    break;
+                };
+                let next =
+                    crate::m1::adv_chain(&self.insns, cursor, alen);
+                if next.is_none() {
+                    return RowVerdict::Next;
+                }
+                cursor = next.unwrap();
+                parts.push(Val::Tuple(vec![
+                    Val::Str("callsrc".to_string()),
+                    Val::Int(target),
+                    Val::Tuple(
+                        args.iter()
+                            .map(|(kind, pushes, start)| {
+                                Val::Tuple(vec![
+                                    Val::Str(kind.to_string()),
+                                    Val::Int(*pushes),
+                                    Val::Int(*start),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ]));
+            }
+            (temp, cursor)
+        } else {
+            if self.ret_plus.is_empty() {
+                return RowVerdict::Next;
+            }
+            let cgot = std::panic::catch_unwind(|| {
+                s1a::str_expr_calldef(
+                    &self.insns,
+                    pos,
+                    &self.span_set,
+                    &self.ret_plus,
+                    &self.helper_names,
+                    Some(self.ctx.paragraph),
+                )
+            })
+            .ok()
+            .flatten();
+            let Some((temp, target, args, deflen)) = cgot else {
+                return RowVerdict::Next;
+            };
+            parts.push(Val::Tuple(vec![
+                Val::Str("callsrc".to_string()),
+                Val::Int(target),
+                Val::Tuple(
+                    args.iter()
+                        .map(|(kind, pushes, start)| {
+                            Val::Tuple(vec![
+                                Val::Str(kind.to_string()),
+                                Val::Int(*pushes),
+                                Val::Int(*start),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ]));
+            let call_pos = crate::m1::adv_chain(&self.insns, pos, deflen);
+            if call_pos.is_none() {
+                return RowVerdict::Next;
+            }
+            (temp, call_pos.unwrap())
+        };
+        let hit = std::panic::catch_unwind(|| {
+            crate::m1::call_with_args(
+                &self.insns,
+                &self.probe_ctx,
+                call_pos,
+                Some(self.ctx.paragraph),
+                false,
+                4,
+            )
+        })
+        .ok()
+        .flatten();
+        let Some((target, args, call_len)) = hit else {
+            return RowVerdict::Next;
+        };
+        let slots = self.ctx.params.get(&target);
+        if slots.is_none() {
+            return RowVerdict::Next;
+        }
+        let declarable: Vec<_> = slots
+            .unwrap()
+            .iter()
+            .filter(|s| !s.is_link && !s.is_result)
+            .cloned()
+            .collect();
+        if declarable.is_empty()
+            || declarable[0].size != 4
+            || declarable[0].typename != "string"
+            || declarable.len() != args.len() + 1
+        {
+            return RowVerdict::Next;
+        }
+        let mut rendered: Vec<String> = Vec::new();
+        for part in parts.iter() {
+            let items = match part {
+                Val::Tuple(items) => items,
+                _ => return RowVerdict::Next,
+            };
+            let tag = match items.first() {
+                Some(Val::Str(tag)) => tag.as_str(),
+                _ => return RowVerdict::Next,
+            };
+            if tag == "char" {
+                let (space, ident, adjust) = match &items[..] {
+                    [_, Val::Str(space), Val::Int(ident), Val::Int(adjust)] => {
+                        (space.as_str(), *ident, *adjust)
+                    }
+                    _ => return RowVerdict::Next,
+                };
+                let text = if space == "indexed" {
+                    s1b_help::char_src_text(
+                        &self.ctx,
+                        space,
+                        ident,
+                        0,
+                        Some(adjust),
+                    )
+                } else {
+                    s1b_help::char_src_text(&self.ctx, space, ident, 0, None)
+                };
+                if text.is_none() {
+                    return RowVerdict::Next;
+                }
+                rendered.push(text.unwrap());
+            } else if tag == "copyfn" {
+                let (src, idx, cnt) = match &items[..] {
+                    [_, src, idx, cnt] => (src, idx, cnt),
+                    _ => return RowVerdict::Next,
+                };
+                let src_text = self.chain_src_text(src);
+                let (ikind, ival) = match idx {
+                    Val::Tuple(items) => match &items[..] {
+                        [Val::Str(kind), val, ..] => (kind.as_str(), val),
+                        _ => return RowVerdict::Next,
+                    },
+                    _ => return RowVerdict::Next,
+                };
+                let (ckind, cval) = match cnt {
+                    Val::Tuple(items) => match &items[..] {
+                        [Val::Str(kind), val, ..] => (kind.as_str(), val),
+                        _ => return RowVerdict::Next,
+                    },
+                    _ => return RowVerdict::Next,
+                };
+                let idx_text = self.index_text(ikind, ival, true);
+                let cnt_text = self.index_text(ckind, cval, true);
+                if src_text.is_none()
+                    || idx_text.is_none()
+                    || cnt_text.is_none()
+                {
+                    return RowVerdict::Next;
+                }
+                rendered.push(format!(
+                    "Copy({}, {}, {})",
+                    src_text.unwrap(),
+                    idx_text.unwrap(),
+                    cnt_text.unwrap()
+                ));
+            } else if tag == "callsrc" {
+                let (callee, cargs) = match &items[..] {
+                    [_, Val::Int(callee), Val::Tuple(cargs)] => {
+                        (callee, cargs)
+                    }
+                    _ => return RowVerdict::Next,
+                };
+                let cslots = self.ctx.params.get(callee);
+                if cslots.is_none() {
+                    return RowVerdict::Next;
+                }
+                let cdecl: Vec<_> = cslots
+                    .unwrap()
+                    .iter()
+                    .filter(|s| !s.is_link && !s.is_result)
+                    .collect();
+                if cdecl.len() as i64 != cargs.len() as i64 - 1 {
+                    return RowVerdict::Next;
+                }
+                let mut texts = Vec::new();
+                for (slot, arg) in cdecl.iter().zip(cargs.iter().skip(1)) {
+                    let (kind, pushes, start) = match arg {
+                        Val::Tuple(items) => match &items[..] {
+                            [Val::Str(kind), Val::Int(pushes), Val::Int(start)] => {
+                                (
+                                    kind.as_str(),
+                                    *pushes,
+                                    *start,
+                                )
+                            }
+                            _ => return RowVerdict::Next,
+                        },
+                        _ => return RowVerdict::Next,
+                    };
+                    if (slot.size == 2 && (kind, pushes) != ("word", 1))
+                        || ((slot.size == 4 || slot.size == 6)
+                            && (kind, pushes) != ("far", 2)
+                            && (kind, pushes) != ("frame", 2)
+                            && (kind, pushes) != ("table", 2)
+                            && (kind, pushes) != ("long", 2))
+                    {
+                        return RowVerdict::Next;
+                    }
+                    let text = s1b_help::param_arg_text(
+                        &self.insns,
+                        start,
+                        slot,
+                        &self.ctx.variables,
+                        &self.ctx.record_text,
+                        &self.ctx.prefix,
+                        &mut self.found.order,
+                        Some(&self.ctx.frame_locals),
+                        &self.ctx.slots,
+                        Some(&self.ctx.table_layouts),
+                        Some(&self.ctx.frame_caps),
+                        Some(&self.ctx.string_caps),
+                        Some(&mut self.ctx.vrelax),
+                        None,
+                        None,
+                    );
+                    if text.is_none() {
+                        return RowVerdict::Next;
+                    }
+                    texts.push(text.unwrap());
+                }
+                rendered.push(format!(
+                    "{}({})",
+                    s1b_help::own_name(&self.ctx, *callee),
+                    texts.join(", ")
+                ));
+            } else if tag == "table" || tag == "ptable" {
+                let text = self.chain_src_text(part);
+                if text.is_none() {
+                    return RowVerdict::Next;
+                }
+                rendered.push(text.unwrap());
+            } else {
+                let (kind, val) = match &items[..] {
+                    [_, Val::Str(kind), Val::Int(val), ..] => {
+                        (kind.as_str(), *val)
+                    }
+                    _ => return RowVerdict::Next,
+                };
+                match self.str_src_text(kind, &StrOperand::Int(val)) {
+                    Some(text) => rendered.push(text),
+                    None => return RowVerdict::Next,
+                }
+            }
+        }
+        let mut expr = rendered[0].clone();
+        for add in rendered.iter().skip(1) {
+            expr = format!("{expr} + {add}");
+        }
+        let mut texts = vec![expr];
+        for (slot, (kind, pushes, start)) in
+            declarable.iter().skip(1).zip(args.iter())
+        {
+            if (slot.size == 2 && (*kind, *pushes) != ("word", 1))
+                || ((slot.size == 4 || slot.size == 6)
+                    && (*kind, *pushes) != ("far", 2)
+                    && (*kind, *pushes) != ("frame", 2)
+                    && (*kind, *pushes) != ("table", 2)
+                    && (*kind, *pushes) != ("long", 2))
+            {
+                return RowVerdict::Next;
+            }
+            let text = s1b_help::param_arg_text(
+                &self.insns,
+                *start,
+                slot,
+                &self.ctx.variables,
+                &self.ctx.record_text,
+                &self.ctx.prefix,
+                &mut self.found.order,
+                Some(&self.ctx.frame_locals),
+                &self.ctx.slots,
+                Some(&self.ctx.table_layouts),
+                Some(&self.ctx.frame_caps),
+                Some(&self.ctx.string_caps),
+                Some(&mut self.ctx.vrelax),
+                None,
+                None,
+            );
+            if text.is_none() {
+                return RowVerdict::Next;
+            }
+            texts.push(text.unwrap());
+        }
+        let statement = format!(
+            "  {}({});",
+            s1b_help::own_name(&self.ctx, target),
+            texts.join(", ")
+        );
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        let stop_pos = crate::m1::adv_chain(&self.insns, call_pos, call_len);
+        if stop_pos.is_none() {
+            return RowVerdict::Next;
+        }
+        let stop_pos = stop_pos.unwrap();
+        let byte_length =
+            insn_end(&self.insns[(stop_pos - 1) as usize]) - first_addr;
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        for mid in pos..stop {
+            let addr = self.insns[mid as usize].addr;
+            if let Some(origins) = self.jumpers.get(&addr) {
+                for origin in origins.iter() {
+                    let opos = self.by_addr.get(origin).copied();
+                    if opos.is_none()
+                        || (opos.is_some_and(|opos| opos < pos) && mid > pos)
+                    {
+                        return RowVerdict::Next;
+                    }
+                }
+            }
+        }
+        if !self.temp_scratch_free(temp, Some(stop))
+            && !self.temp_dead_slot(temp, pos, stop)
+        {
+            return RowVerdict::Next;
+        }
+        if !self.ctx.allow_temps {
+            return RowVerdict::Next;
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let level = s1a::string_chain_levels(&parts);
+        let head = &mut self.ctx.frame_ws[0];
+        *head = (*head).max(level);
+        self.ctx.chain_temps.push((temp, level));
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_incdec`: lone `Inc`/`Dec`.
+    pub fn attempt_incdec(&mut self, pos: i64) -> RowVerdict {
+        let ins = crate::span::at(&self.insns, pos);
+        if ins.reloc || (ins.mnemonic != "inc" && ins.mnemonic != "dec") {
+            return RowVerdict::Next;
+        }
+        let raw = &ins.raw;
+        if raw.len() < 3 || (raw[0] != 0xfe && raw[0] != 0xff) {
+            return RowVerdict::Next;
+        }
+        let modrm = raw[1];
+        let want = if ins.mnemonic == "inc" { 0 } else { 1 };
+        if (modrm >> 3) & 7 != want || modrm & 7 != 6 {
+            return RowVerdict::Next;
+        }
+        let is_inc = ins.mnemonic == "inc";
+        let name = match modrm >> 6 {
+            0 if raw.len() == 4 => {
+                let width = if raw[0] == 0xfe { 1 } else { 2 };
+                let addr =
+                    i64::from(raw[2]) | (i64::from(raw[3]) << 8);
+                let entry = self.ctx.variables.get(&addr);
+                if entry.is_none() {
+                    return RowVerdict::Skip;
+                }
+                let entry = entry.unwrap();
+                let ok = if width == 1 {
+                    entry.1 == "byte"
+                        || entry.1 == "shortint"
+                        || entry.1 == "char"
+                        || entry.1 == "boolean"
+                } else {
+                    entry.1 == "word" || entry.1 == "integer"
+                };
+                if !ok {
+                    return RowVerdict::Skip;
+                }
+                s1b_help::var_text(&self.ctx, addr, entry)
+            }
+            mode @ (1 | 2) if raw.len() == mode as usize + 2 => {
+                let disp = if raw.len() == 3 {
+                    i64::from(raw[2] as i8)
+                } else {
+                    i64::from(i16::from_le_bytes([raw[2], raw[3]]))
+                };
+                if disp >= 0 {
+                    return RowVerdict::Skip;
+                }
+                let width = if raw[0] == 0xfe { 1 } else { 2 };
+                let entry = self.ctx.frame_locals.get(&-disp);
+                if entry.is_none() {
+                    return RowVerdict::Skip;
+                }
+                let entry = entry.unwrap();
+                let ok = if width == 1 {
+                    entry.1 == "byte"
+                        || entry.1 == "shortint"
+                        || entry.1 == "char"
+                        || entry.1 == "boolean"
+                } else {
+                    entry.1 == "word" || entry.1 == "integer"
+                };
+                if !ok {
+                    return RowVerdict::Skip;
+                }
+                entry.0.clone()
+            }
+            _ => return RowVerdict::Next,
+        };
+        let byte_length = ins.raw.len() as i64;
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Abort;
+        };
+        let verb = if is_inc { "Inc" } else { "Dec" };
+        let statement = format!("  {verb}({name});");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Skip;
+        }
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_expr_chain`: string chain assign.
+    pub fn attempt_expr_chain(&mut self, pos: i64) -> RowVerdict {
+        use crate::span::Val;
+        fn part_val(part: s1a::ChainPart) -> Val {
+            match part {
+                s1a::ChainPart::CopyFn(src, idx, cnt) => Val::Tuple(vec![
+                    Val::Str("copyfn".to_string()),
+                    src.val(),
+                    idx.val(),
+                    cnt.val(),
+                ]),
+                s1a::ChainPart::Char(space, ident, adjust) => {
+                    Val::Tuple(vec![
+                        Val::Str("char".to_string()),
+                        Val::Str(space.to_string()),
+                        Val::Int(ident),
+                        Val::Int(adjust),
+                    ])
+                }
+                s1a::ChainPart::Bare(src) => src.val(),
+                s1a::ChainPart::Src(src) => {
+                    let mut items = vec![Val::Str("src".to_string())];
+                    match src.val() {
+                        Val::Tuple(inner) => items.extend(inner),
+                        other => items.push(other),
+                    }
+                    Val::Tuple(items)
+                }
+                s1a::ChainPart::Append(part) => part.val(),
+                s1a::ChainPart::Threaded(kind, ident, adjust, temp) => {
+                    Val::Tuple(vec![
+                        Val::Str("threaded".to_string()),
+                        Val::Str("char".to_string()),
+                        Val::Str(kind.to_string()),
+                        Val::Int(ident),
+                        Val::Int(adjust),
+                        Val::Int(temp),
+                    ])
+                }
+                s1a::ChainPart::TCopyFn(src, idx, cnt, temp) => {
+                    Val::Tuple(vec![
+                        Val::Str("tcopyfn".to_string()),
+                        src.val(),
+                        idx.val(),
+                        cnt.val(),
+                        Val::Int(temp),
+                    ])
+                }
+                s1a::ChainPart::CallSrc(target, args) => Val::Tuple(vec![
+                    Val::Str("callsrc".to_string()),
+                    Val::Int(target),
+                    Val::Tuple(
+                        args.into_iter()
+                            .map(|(kind, pushes, start)| {
+                                Val::Tuple(vec![
+                                    Val::Str(kind.to_string()),
+                                    Val::Int(pushes),
+                                    Val::Int(start),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ]),
+            }
+        }
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let chain = std::panic::catch_unwind(|| {
+            s1a::str_expr_chain(
+                &self.insns,
+                pos,
+                &self.helper_names,
+                Some(&self.span_set),
+                Some(&self.ret_plus),
+                Some(self.ctx.paragraph),
+            )
+        })
+        .ok()
+        .flatten();
+        let (temp, parts, dst_kind, dst, maxlen, byte_length) = match chain {
+            Some((temp, parts, dst, maxlen, length)) => {
+                let parts =
+                    parts.into_iter().map(part_val).collect::<Vec<_>>();
+                let (dst_kind, dst) = match dst {
+                    crate::m1::TailDst::Chain(kind, value) => {
+                        (kind.to_string(), Val::Int(value))
+                    }
+                    crate::m1::TailDst::Table(part) => (
+                        "table".to_string(),
+                        crate::m1::table_part_val("table", part),
+                    ),
+                    crate::m1::TailDst::Farray(
+                        folded,
+                        stride,
+                        (space, ident),
+                    ) => (
+                        "farray".to_string(),
+                        Val::Tuple(vec![
+                            Val::Int(folded),
+                            Val::Int(stride),
+                            Val::Tuple(vec![
+                                Val::Str(space.to_string()),
+                                Val::Int(ident),
+                            ]),
+                        ]),
+                    ),
+                    crate::m1::TailDst::Ptable(part) => (
+                        "ptable".to_string(),
+                        crate::m1::ptable7_val(part),
+                    ),
+                };
+                (temp, parts, dst_kind, dst, maxlen, length)
+            }
+            None => {
+                let got = self.calldef_chain(pos);
+                let Some((temp, parts, dst_kind, dst, maxlen, length)) = got
+                else {
+                    return RowVerdict::Next;
+                };
+                let parts = match parts {
+                    Val::List(parts) => parts,
+                    Val::Tuple(parts) => parts,
+                    _ => return RowVerdict::Next,
+                };
+                (temp, parts, dst_kind, dst, maxlen, length)
+            }
+        };
+        let stop = self.take(pos, byte_length);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        for mid in pos..stop {
+            let addr = self.insns[mid as usize].addr;
+            if let Some(origins) = self.jumpers.get(&addr) {
+                for origin in origins.iter() {
+                    let opos = self.by_addr.get(origin).copied();
+                    if opos.is_none() {
+                        return RowVerdict::Next;
+                    }
+                    let opos = opos.unwrap();
+                    if (opos >= stop || opos < pos) && mid > pos {
+                        return RowVerdict::Next;
+                    }
+                }
+            }
+        }
+        let dest = if dst_kind == "mov" {
+            let dst = match dst {
+                Val::Int(dst) => dst,
+                _ => return RowVerdict::Next,
+            };
+            let record = s1b_help::record_field_at(&self.ctx, dst);
+            if let Some((target, kind, capacity)) = record {
+                if kind != "string" || capacity != Some(maxlen) {
+                    return RowVerdict::Next;
+                }
+                target
+            } else {
+                let var = self.ctx.variables.get(&dst);
+                if var.is_none_or(|var| var.1 != "string")
+                    || self.ctx.string_caps.get(&dst).copied().unwrap_or(0xff)
+                        != maxlen
+                {
+                    return RowVerdict::Next;
+                }
+                format!("{}{}", self.ctx.prefix, var.unwrap().0)
+            }
+        } else if dst_kind == "table" {
+            match s1b_help::table_source_text_full(&self.ctx, &dst, Some(maxlen))
+            {
+                Some(text) => text,
+                None => return RowVerdict::Next,
+            }
+        } else if dst_kind == "farray" {
+            let (folded, stride, space, ident) = match dst {
+                Val::Tuple(items) => match &items[..] {
+                    [Val::Int(folded), Val::Int(stride), Val::Tuple(counter)] => {
+                        match &counter[..] {
+                            [Val::Str(space), Val::Int(ident)] => {
+                                (*folded, *stride, space.clone(), *ident)
+                            }
+                            _ => return RowVerdict::Next,
+                        }
+                    }
+                    _ => return RowVerdict::Next,
+                },
+                _ => return RowVerdict::Next,
+            };
+            if maxlen != stride - 1 {
+                return RowVerdict::Next;
+            }
+            match s1b_help::frame_array_element(
+                &self.ctx,
+                folded,
+                stride,
+                &space,
+                ident,
+            ) {
+                Some(text) => text,
+                None => return RowVerdict::Next,
+            }
+        } else if dst_kind == "ptable" {
+            match s1b_help::ptr_table_text_full(&self.ctx, &dst, Some(maxlen)) {
+                Some(text) => text,
+                None => return RowVerdict::Next,
+            }
+        } else if dst_kind == "ptr" {
+            let dst = match dst {
+                Val::Int(dst) => dst,
+                _ => return RowVerdict::Next,
+            };
+            if maxlen != 0xff {
+                return RowVerdict::Next;
+            }
+            match s1b_help::far_string_param(&self.ctx, dst, true) {
+                Some(text) => text,
+                None => return RowVerdict::Next,
+            }
+        } else {
+            let dst = match dst {
+                Val::Int(dst) => dst,
+                _ => return RowVerdict::Next,
+            };
+            let resolved = self.frame_string(dst);
+            if resolved.is_none() {
+                return RowVerdict::Next;
+            }
+            if self.ctx.frame_caps.get(&dst).copied().unwrap_or(0xff)
+                != maxlen
+            {
+                return RowVerdict::Next;
+            }
+            resolved.unwrap().1
+        };
+        let mut rendered: Vec<String> = Vec::new();
+        for part in parts.iter() {
+            let items = match part {
+                Val::Tuple(items) => items,
+                _ => return RowVerdict::Next,
+            };
+            let tag = match items.first() {
+                Some(Val::Str(tag)) => tag.as_str(),
+                _ => return RowVerdict::Next,
+            };
+            if tag == "threaded" {
+                let (space, ident, adjust) = match &items[..] {
+                    [_, _, Val::Str(space), Val::Int(ident), Val::Int(adjust), _] => {
+                        (space.as_str(), *ident, *adjust)
+                    }
+                    _ => return RowVerdict::Next,
+                };
+                let text = if space == "indexed" {
+                    s1b_help::char_src_text(
+                        &self.ctx,
+                        space,
+                        ident,
+                        0,
+                        Some(adjust),
+                    )
+                } else {
+                    s1b_help::char_src_text(&self.ctx, space, ident, 0, None)
+                };
+                if text.is_none() {
+                    return RowVerdict::Next;
+                }
+                rendered.push(text.unwrap());
+            } else if tag == "char" {
+                let (space, ident, adjust) = match &items[..] {
+                    [_, Val::Str(space), Val::Int(ident), Val::Int(adjust)] => {
+                        (space.as_str(), *ident, *adjust)
+                    }
+                    _ => return RowVerdict::Next,
+                };
+                let text = if space == "indexed" {
+                    s1b_help::char_src_text(
+                        &self.ctx,
+                        space,
+                        ident,
+                        0,
+                        Some(adjust),
+                    )
+                } else {
+                    s1b_help::char_src_text(&self.ctx, space, ident, 0, None)
+                };
+                if text.is_none() {
+                    return RowVerdict::Next;
+                }
+                rendered.push(text.unwrap());
+            } else if tag == "copyfn" || tag == "tcopyfn" {
+                let (src, idx, cnt) = if tag == "copyfn" {
+                    match &items[..] {
+                        [_, src, idx, cnt] => (src, idx, cnt),
+                        _ => return RowVerdict::Next,
+                    }
+                } else {
+                    match &items[..] {
+                        [_, src, idx, cnt, _] => (src, idx, cnt),
+                        _ => return RowVerdict::Next,
+                    }
+                };
+                let src_text = self.chain_src_text(src);
+                let (ikind, ival) = match idx {
+                    Val::Tuple(items) => match &items[..] {
+                        [Val::Str(kind), val, ..] => (kind.as_str(), val),
+                        _ => return RowVerdict::Next,
+                    },
+                    _ => return RowVerdict::Next,
+                };
+                let (ckind, cval) = match cnt {
+                    Val::Tuple(items) => match &items[..] {
+                        [Val::Str(kind), val, ..] => (kind.as_str(), val),
+                        _ => return RowVerdict::Next,
+                    },
+                    _ => return RowVerdict::Next,
+                };
+                let idx_text = self.index_text(ikind, ival, true);
+                let cnt_text = self.index_text(ckind, cval, true);
+                if src_text.is_none()
+                    || idx_text.is_none()
+                    || cnt_text.is_none()
+                {
+                    return RowVerdict::Next;
+                }
+                rendered.push(format!(
+                    "Copy({}, {}, {})",
+                    src_text.unwrap(),
+                    idx_text.unwrap(),
+                    cnt_text.unwrap()
+                ));
+            } else if tag == "callsrc" {
+                let (callee, cargs) = match &items[..] {
+                    [_, Val::Int(callee), Val::Tuple(cargs)] => {
+                        (callee, cargs)
+                    }
+                    [_, Val::Int(callee), Val::List(cargs)] => {
+                        (callee, cargs)
+                    }
+                    _ => return RowVerdict::Next,
+                };
+                let cslots = self.ctx.params.get(callee);
+                if cslots.is_none() {
+                    return RowVerdict::Next;
+                }
+                let cdecl: Vec<_> = cslots
+                    .unwrap()
+                    .iter()
+                    .filter(|s| !s.is_link && !s.is_result)
+                    .collect();
+                if cdecl.len() as i64 != cargs.len() as i64 - 1 {
+                    return RowVerdict::Next;
+                }
+                let mut texts = Vec::new();
+                for (slot, arg) in cdecl.iter().zip(cargs.iter().skip(1)) {
+                    let (kind, pushes, start) = match arg {
+                        Val::Tuple(items) => match &items[..] {
+                            [Val::Str(kind), Val::Int(pushes), Val::Int(start)] => {
+                                (
+                                    kind.as_str(),
+                                    *pushes,
+                                    *start,
+                                )
+                            }
+                            _ => return RowVerdict::Next,
+                        },
+                        _ => return RowVerdict::Next,
+                    };
+                    if (slot.size == 2 && (kind, pushes) != ("word", 1))
+                        || ((slot.size == 4 || slot.size == 6)
+                            && (kind, pushes) != ("far", 2)
+                            && (kind, pushes) != ("frame", 2)
+                            && (kind, pushes) != ("table", 2)
+                            && (kind, pushes) != ("long", 2))
+                    {
+                        return RowVerdict::Next;
+                    }
+                    let text = s1b_help::param_arg_text(
+                        &self.insns,
+                        start,
+                        slot,
+                        &self.ctx.variables,
+                        &self.ctx.record_text,
+                        &self.ctx.prefix,
+                        &mut self.found.order,
+                        Some(&self.ctx.frame_locals),
+                        &self.ctx.slots,
+                        Some(&self.ctx.table_layouts),
+                        Some(&self.ctx.frame_caps),
+                        Some(&self.ctx.string_caps),
+                        Some(&mut self.ctx.vrelax),
+                        None,
+                        None,
+                    );
+                    if text.is_none() {
+                        return RowVerdict::Next;
+                    }
+                    texts.push(text.unwrap());
+                }
+                rendered.push(format!(
+                    "{}({})",
+                    s1b_help::own_name(&self.ctx, *callee),
+                    texts.join(", ")
+                ));
+            } else if tag == "call" {
+                let (target, texts) = match &items[..] {
+                    [_, Val::Int(target), Val::Tuple(texts)] => {
+                        (target, texts)
+                    }
+                    [_, Val::Int(target), Val::List(texts)] => {
+                        (target, texts)
+                    }
+                    _ => return RowVerdict::Next,
+                };
+                let mut names = Vec::new();
+                for text in texts.iter() {
+                    match text {
+                        Val::Str(text) => names.push(text.clone()),
+                        _ => return RowVerdict::Next,
+                    }
+                }
+                rendered.push(format!(
+                    "{}({})",
+                    s1b_help::own_name(&self.ctx, *target),
+                    names.join(", ")
+                ));
+            } else if tag == "table" || tag == "ptable" {
+                let text = self.chain_src_text(part);
+                if text.is_none() {
+                    return RowVerdict::Next;
+                }
+                rendered.push(text.unwrap());
+            } else {
+                let (kind, val) = match &items[..] {
+                    [_, Val::Str(kind), Val::Int(val), ..] => {
+                        (kind.as_str(), *val)
+                    }
+                    _ => return RowVerdict::Next,
+                };
+                match self.str_src_text(kind, &StrOperand::Int(val)) {
+                    Some(text) => rendered.push(text),
+                    None => return RowVerdict::Next,
+                }
+            }
+        }
+        let mut expr = rendered[0].clone();
+        for add in rendered.iter().skip(1) {
+            expr = format!("{expr} + {add}");
+        }
+        let mut deeper = false;
+        for part in parts.iter() {
+            let (is_callsrc, args) = match part {
+                Val::Tuple(items) => match &items[..] {
+                    [Val::Str(tag), _, Val::Tuple(args)]
+                        if tag == "callsrc" =>
+                    {
+                        (true, args)
+                    }
+                    [Val::Str(tag), _, Val::List(args)]
+                        if tag == "callsrc" =>
+                    {
+                        (true, args)
+                    }
+                    _ => (false, &vec![] as &Vec<Val>),
+                },
+                _ => (false, &vec![] as &Vec<Val>),
+            };
+            if is_callsrc && !args.is_empty() {
+                let start = match &args[0] {
+                    Val::Tuple(items) => match &items[..] {
+                        [_, _, Val::Int(start)] => Some(*start),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(start) = start {
+                    let arm = crate::m1::lea_str_arm(&self.insns, start);
+                    if arm.is_some_and(|(depth, _)| depth > temp) {
+                        deeper = true;
+                    }
+                }
+            }
+        }
+        let threaded_concat = parts.iter().any(|part| match part {
+            Val::Tuple(items) => match &items[..] {
+                [Val::Str(tag), _, _, _, _, Val::Int(otemp)]
+                    if tag == "threaded" =>
+                {
+                    *otemp > temp
+                }
+                _ => false,
+            },
+            _ => false,
+        });
+        let tcopy_concat = parts.iter().any(|part| match part {
+            Val::Tuple(items) => match &items[..] {
+                [Val::Str(tag), _, _, _, Val::Int(otemp)]
+                    if tag == "tcopyfn" =>
+                {
+                    *otemp > temp
+                }
+                _ => false,
+            },
+            _ => false,
+        });
+        if deeper && rendered.len() > 1 {
+            expr = format!("Concat({})", rendered.join(", "));
+        } else if threaded_concat || tcopy_concat {
+            expr = format!("Concat({})", rendered.join(", "));
+        }
+        let statement = format!("  {dest} := {expr};");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        if !self.temp_scratch_free(temp, Some(stop))
+            && !self.temp_dead_slot(temp, pos, stop)
+        {
+            return RowVerdict::Next;
+        }
+        if !self.ctx.allow_temps {
+            return RowVerdict::Next;
+        }
+        let level = s1a::string_chain_levels(&parts);
+        for part in parts.iter() {
+            let otemp = match part {
+                Val::Tuple(items) => match &items[..] {
+                    [Val::Str(tag), _, _, _, _, Val::Int(otemp)]
+                        if tag == "threaded" =>
+                    {
+                        Some(*otemp)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(otemp) = otemp else {
+                continue;
+            };
+            if otemp <= temp {
+                return RowVerdict::Next;
+            }
+            if !self.temp_scratch_free(otemp, Some(stop))
+                && !self.temp_dead_slot(otemp, pos, stop)
+            {
+                return RowVerdict::Next;
+            }
+            if otemp != self.ctx.sub_sp - 256 * (level - 2) - 2
+                && otemp != self.ctx.sub_sp - 256 * (level - 2)
+            {
+                return RowVerdict::Next;
+            }
+            self.ctx.chain_temps.push((otemp, level - 1));
+        }
+        for part in parts.iter() {
+            let otemp = match part {
+                Val::Tuple(items) => match &items[..] {
+                    [Val::Str(tag), _, _, _, Val::Int(otemp)]
+                        if tag == "tcopyfn" =>
+                    {
+                        Some(*otemp)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(otemp) = otemp else {
+                continue;
+            };
+            if otemp <= temp {
+                return RowVerdict::Next;
+            }
+            if !self.temp_scratch_free(otemp, Some(stop))
+                && !self.temp_dead_slot(otemp, pos, stop)
+            {
+                return RowVerdict::Next;
+            }
+            if otemp != self.ctx.sub_sp - 256 * (level - 2) - 2
+                && otemp != self.ctx.sub_sp - 256 * (level - 2)
+            {
+                return RowVerdict::Next;
+            }
+            self.ctx.chain_temps.push((otemp, level - 1));
+        }
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let head = &mut self.ctx.frame_ws[0];
+        *head = (*head).max(level);
+        self.ctx.chain_temps.push((temp, level));
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_for_byte`: frame Byte for loop.
+    pub fn attempt_for_byte(&mut self, pos: i64) -> RowVerdict {
+        if !self.ctx.allow_for {
+            return RowVerdict::Next;
+        }
+        let n = self.insns.len() as i64;
+        let mut cur = pos;
+        let load_addr = crate::span::at(&self.insns, cur).addr;
+        let load = crate::span::at(&self.insns, cur);
+        let mut limit = None;
+        if cur + 4 <= n
+            && !load.reloc
+            && load.mnemonic == "mov"
+            && load.raw.first() == Some(&0xb8)
+            && load.raw.len() == 3
+        {
+            let mul = &self.insns[cur as usize + 1];
+            let mov_di = &self.insns[cur as usize + 2];
+            let moval = &self.insns[cur as usize + 3];
+            let mut space = None;
+            let mut ident = 0;
+            if mul.raw.len() == 4
+                && mul.raw[0] == 0xf7
+                && mul.raw[1] == 0xa6
+                && !mul.reloc
+            {
+                let disp = i64::from(i16::from_le_bytes([
+                    mul.raw[2],
+                    mul.raw[3],
+                ]));
+                if disp < 0 {
+                    space = Some("local");
+                    ident = -disp;
+                }
+            } else if mul.raw.len() == 4
+                && mul.raw[0] == 0xf7
+                && mul.raw[1] == 0x26
+                && !mul.reloc
+            {
+                space = Some("global");
+                ident = i64::from(mul.raw[2])
+                    | (i64::from(mul.raw[3]) << 8);
+            } else if mul.raw.len() == 3
+                && mul.raw[0] == 0xf7
+                && mul.raw[1] == 0x66
+                && !mul.reloc
+            {
+                let disp = i64::from(mul.raw[2] as i8);
+                if disp < 0 {
+                    space = Some("local");
+                    ident = -disp;
+                }
+            }
+            let factor =
+                i64::from(load.raw[1]) | (i64::from(load.raw[2]) << 8);
+            let mut field = None;
+            if space.is_some()
+                && !mov_di.reloc
+                && mov_di.raw == [0x8b, 0xf8]
+                && !moval.reloc
+                && moval.raw.len() == 4
+                && moval.raw[0] == 0x8a
+                && moval.raw[1] == 0x85
+            {
+                let base = i64::from(moval.raw[2])
+                    | (i64::from(moval.raw[3]) << 8);
+                field = s1b_help::table_source_text(
+                    &self.ctx,
+                    space.unwrap(),
+                    ident,
+                    0,
+                    factor,
+                    base,
+                    None,
+                );
+            }
+            if field.is_none() {
+                return RowVerdict::Next;
+            }
+            limit = Some(format!("Length({})", field.unwrap()));
+            cur += 4;
+        } else if !load.reloc
+            && load.mnemonic == "les"
+            && cur + 1 < n
+            && (load.raw.len() == 3 || load.raw.len() == 4)
+        {
+            let modrm = load.raw[1];
+            let size = if modrm & 0xc0 == 0x40 { 3 } else { 4 };
+            let moval = &self.insns[cur as usize + 1];
+            if (modrm >> 3) & 7 != 7
+                || (modrm & 0xc7 != 0x46 && modrm & 0xc7 != 0x86)
+                || load.raw.len() != size
+                || moval.reloc
+                || moval.raw != [0x26, 0x8a, 0x05]
+            {
+                return RowVerdict::Next;
+            }
+            let disp = if size == 3 {
+                i64::from(load.raw[2] as i8)
+            } else {
+                i64::from(i16::from_le_bytes([load.raw[2], load.raw[3]]))
+            };
+            let pname = if disp > 0 {
+                s1b_help::far_string_param(&self.ctx, disp, false)
+            } else {
+                None
+            };
+            if pname.is_none() {
+                return RowVerdict::Next;
+            }
+            limit = Some(format!("Length({})", pname.unwrap()));
+            cur += 2;
+        } else if load.reloc
+            || (load.raw.len() != 3 && load.raw.len() != 4)
+            || (load.raw.first() != Some(&0x8a)
+                && load.raw.first() != Some(&0xa0))
+        {
+            return RowVerdict::Next;
+        }
+        if limit.is_none() {
+            let load = crate::span::at(&self.insns, pos);
+            let modrm = load.raw[1];
+            if load.raw.first() == Some(&0x8a)
+                && (modrm & 0xc7 == 0x46 || modrm & 0xc7 == 0x86)
+            {
+                let lboff = if load.raw.len() == 3 {
+                    i64::from(load.raw[2] as i8)
+                } else {
+                    i64::from(i16::from_le_bytes([
+                        load.raw[2],
+                        load.raw[3],
+                    ]))
+                };
+                if lboff >= 0 {
+                    return RowVerdict::Next;
+                }
+                let resolved = self.frame_string(-lboff);
+                if resolved.is_none() {
+                    return RowVerdict::Next;
+                }
+                limit = Some(format!("Length({})", resolved.unwrap().1));
+                cur += 1;
+            } else if load.raw.len() == 3
+                && load.raw.first() == Some(&0xa0)
+            {
+                let off = i64::from(load.raw[1])
+                    | (i64::from(load.raw[2]) << 8);
+                let var = self.ctx.variables.get(&off);
+                if var.is_none() {
+                    return RowVerdict::Next;
+                }
+                let var = var.unwrap();
+                if var.1 == "byte" {
+                    limit = Some(format!("{}{}", self.ctx.prefix, var.0));
+                } else if var.1 == "string"
+                    || var.1.starts_with("string[")
+                {
+                    limit = Some(format!(
+                        "Length({}{})",
+                        self.ctx.prefix, var.0
+                    ));
+                } else {
+                    return RowVerdict::Next;
+                }
+                cur += 1;
+            } else {
+                return RowVerdict::Next;
+            }
+        }
+        let mut direction = None;
+        let mut start_val = None;
+        let mut end = None;
+        let mut ldepth = None;
+        if cur + 7 <= n {
+            let sdepth = self.frame_disp(cur, 0x88, 0);
+            let start_ins = &self.insns[cur as usize + 1];
+            let jcc = &self.insns[cur as usize + 3];
+            if sdepth.is_some()
+                && !start_ins.reloc
+                && start_ins.raw.first() == Some(&0xb0)
+                && start_ins.raw.len() == 2
+                && self.frame_disp(cur + 2, 0x3a, 0) == sdepth
+                && !jcc.reloc
+                && jcc.raw.len() == 2
+                && jcc.branch_target.is_some()
+                && (jcc.mnemonic == "ja" || jcc.mnemonic == "jb")
+            {
+                let dir = if jcc.mnemonic == "ja" { "to" } else { "downto" };
+                if dir == "to" {
+                    ldepth = Some(sdepth.unwrap() + 1);
+                    start_val = Some(i64::from(start_ins.raw[1]));
+                    direction = Some(dir);
+                    end = jcc.branch_target;
+                    cur += 4;
+                }
+            }
+        }
+        if direction.is_none() && cur + 8 <= n {
+            let sdepth = self.frame_disp(cur, 0x88, 0);
+            let start_ins = &self.insns[cur as usize + 1];
+            let jcc = &self.insns[cur as usize + 3];
+            let far = &self.insns[cur as usize + 4];
+            if sdepth.is_some()
+                && !start_ins.reloc
+                && start_ins.raw.first() == Some(&0xb0)
+                && start_ins.raw.len() == 2
+                && self.frame_disp(cur + 2, 0x3a, 0) == sdepth
+                && !jcc.reloc
+                && jcc.raw.len() == 2
+                && jcc.branch_target.is_some()
+                && jcc.mnemonic == "jbe"
+                && !far.reloc
+                && far.mnemonic == "jmp"
+                && far.raw.first() == Some(&0xe9)
+                && far.branch_target.is_some()
+                && jcc.branch_target == Some(insn_end(far))
+            {
+                ldepth = Some(sdepth.unwrap() + 1);
+                start_val = Some(i64::from(start_ins.raw[1]));
+                direction = Some("to");
+                end = far.branch_target;
+                cur += 5;
+            }
+        }
+        if direction.is_none() && cur + 5 <= n {
+            let cmp_ins = &self.insns[cur as usize];
+            let jcc = &self.insns[cur as usize + 1];
+            if !cmp_ins.reloc
+                && cmp_ins.raw.first() == Some(&0x3c)
+                && cmp_ins.raw.len() == 2
+                && !jcc.reloc
+                && jcc.raw.len() == 2
+                && jcc.branch_target.is_some()
+                && (jcc.mnemonic == "ja" || jcc.mnemonic == "jb")
+            {
+                let dir = if jcc.mnemonic == "ja" { "to" } else { "downto" };
+                if dir == "downto" {
+                    start_val = Some(i64::from(cmp_ins.raw[1]));
+                    direction = Some(dir);
+                    end = jcc.branch_target;
+                    cur += 2;
+                }
+            }
+        }
+        let (Some(direction), Some(start_val), Some(end)) =
+            (direction, start_val, end)
+        else {
+            return RowVerdict::Next;
+        };
+        if cur + 3 > n {
+            return RowVerdict::Next;
+        }
+        let op = if direction == "to" { 0 } else { 1 };
+        let idepth = self.frame_disp(cur, 0x88, 0);
+        let skip = &self.insns[cur as usize + 1];
+        let step = &self.insns[cur as usize + 2];
+        if idepth.is_none()
+            || (ldepth.is_some_and(|ldepth| idepth == Some(ldepth - 1)))
+            || self.frame_disp(cur + 2, 0xfe, op) != idepth
+            || skip.reloc
+            || skip.raw.first() != Some(&0xeb)
+            || skip.raw.len() != 2
+            || skip.branch_target != Some(insn_end(step))
+        {
+            return RowVerdict::Next;
+        }
+        let idepth = idepth.unwrap();
+        let loop_top = step.addr;
+        let body_start = insn_end(step);
+        let head_stop = cur + 3;
+        let end_pos = match self.by_addr.get(&end).copied() {
+            Some(end_pos) => end_pos,
+            None => {
+                if end != self.ctx.body_end {
+                    return RowVerdict::Next;
+                }
+                n
+            }
+        };
+        if end_pos < head_stop + 2 {
+            return RowVerdict::Next;
+        }
+        let last = &self.insns[end_pos as usize - 1];
+        let mut tail_pos = if last.mnemonic == "jmp"
+            && last.raw.first() == Some(&0xe9)
+            && !last.reloc
+            && last.branch_target == Some(loop_top)
+            && end_pos >= head_stop + 4
+        {
+            let back = &self.insns[end_pos as usize - 2];
+            if back.mnemonic != "je"
+                || back.raw.len() != 2
+                || back.branch_target != Some(insn_end(last))
+            {
+                return RowVerdict::Next;
+            }
+            end_pos - 4
+        } else if last.mnemonic == "jne"
+            && last.raw.len() == 2
+            && last.branch_target == Some(loop_top)
+        {
+            end_pos - 3
+        } else {
+            return RowVerdict::Next;
+        };
+        if direction == "to" {
+            if tail_pos < head_stop {
+                return RowVerdict::Next;
+            }
+            if self.frame_disp(tail_pos, 0x8a, 0) != Some(idepth)
+                || self.frame_disp(tail_pos + 1, 0x3a, 0)
+                    != ldepth.map(|ldepth| ldepth - 1)
+            {
+                return RowVerdict::Next;
+            }
+        } else {
+            tail_pos = end_pos - 2;
+            let tcmp = &self.insns[tail_pos as usize];
+            if tcmp.reloc
+                || tcmp.raw.first() != Some(&0x80)
+                || (tcmp.raw.len() != 4 && tcmp.raw.len() != 5)
+            {
+                return RowVerdict::Next;
+            }
+            let modrm = tcmp.raw[1];
+            if (modrm >> 3) & 7 != 7
+                || (modrm & 0xc7 != 0x7e && modrm & 0xc7 != 0xbe)
+            {
+                return RowVerdict::Next;
+            }
+            let size = if modrm & 0xc0 == 0x40 { 4 } else { 5 };
+            if tcmp.raw.len() != size {
+                return RowVerdict::Next;
+            }
+            let disp = if size == 4 {
+                i64::from(tcmp.raw[2] as i8)
+            } else {
+                i64::from(i16::from_le_bytes([tcmp.raw[2], tcmp.raw[3]]))
+            };
+            if disp != -idepth || tcmp.raw[size - 1] != start_val as u8 {
+                return RowVerdict::Next;
+            }
+        }
+        let tail_start = self.insns[tail_pos as usize].addr;
+        if (pos..head_stop).any(|k| self.consumed.contains(&k))
+            || (tail_pos..end_pos).any(|k| self.consumed.contains(&k))
+        {
+            return RowVerdict::Next;
+        }
+        let mut own = std::collections::HashSet::new();
+        for k in pos..head_stop {
+            own.insert(self.insns[k as usize].addr);
+        }
+        for k in tail_pos..end_pos {
+            own.insert(self.insns[k as usize].addr);
+        }
+        for (target, origins) in self.jumpers.iter() {
+            for origin in origins.iter() {
+                if own.contains(target)
+                    && *target != load_addr
+                    && !own.contains(origin)
+                    && !(*target == tail_start
+                        && body_start <= *origin
+                        && *origin < tail_start)
+                {
+                    return RowVerdict::Next;
+                }
+                if body_start < *target
+                    && *target < tail_start
+                    && !(body_start <= *origin && *origin < tail_start)
+                {
+                    return RowVerdict::Next;
+                }
+            }
+        }
+        for k in head_stop..tail_pos {
+            let ins = &self.insns[k as usize];
+            let target = ins.branch_target;
+            if target.is_none()
+                || ins.mnemonic == "call"
+                || ins.mnemonic == "lcall"
+            {
+                continue;
+            }
+            let target = target.unwrap();
+            if !((body_start <= target && target <= tail_start)
+                || target == end
+                || target == self.ctx.body_end
+                || target >= end)
+            {
+                return RowVerdict::Next;
+            }
+        }
+        let counter = self.ctx.frame_locals.get(&idepth);
+        if counter.is_none_or(|counter| counter.1 != "byte") {
+            return RowVerdict::Next;
+        }
+        let counter = counter.unwrap();
+        let header = format!(
+            "  for {} := {start_val} {direction} {} do",
+            counter.0,
+            limit.unwrap()
+        );
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        for n in pos..head_stop {
+            self.consumed.insert(n);
+        }
+        for n in tail_pos..end_pos {
+            self.consumed.insert(n);
+        }
+        self.found.fors.insert(
+            load_addr,
+            (body_start, tail_start, end, header, Some(idepth), false, ldepth),
+        );
+        RowVerdict::Commit(head_stop)
+    }
+}

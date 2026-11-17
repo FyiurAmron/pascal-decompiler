@@ -49,11 +49,10 @@ No explanations, finished items or narration shall be placed here.
   record gate (single dropped Text item at ds:C92Ah empties its
   per-owner block, forcing host-lump retry). Output-changing
   grind work; gate on the ledger. Expected ~1.6x further.
-- REWRITE VERDICT 2026-11-17: not recommended now. PyPy measured
-  4x slower (224s vs 56s, identical bytes). Full-port ceiling is
-  ~4x further (Amdahl: emulator/Capstone fixed, retry persists
-  in any language) at extreme port risk for byte-exact output;
-  finish the algorithmic program first, then re-evaluate.
+- LATENT-UPSTREAM (fix separately, port preserves it): _frame_upcase_text
+  calls a global upcase_text that does not exist (byte-cell path always
+  raises; same class for mark quirk and _random_head in rows, at row
+  time).
 
 ## Future work (parked)
 
@@ -68,3 +67,6 @@ No explanations, finished items or narration shall be placed here.
   (rows decline them to asm; zero cases in BOMBKI units).
 - Place kept-but-clusterless TPU sections (main-only-referenced sit at cum per
   D4; zero BOMBKI cases).
+- Thin TPC emulation layer to replace the DOSBox-X/DOSEMU dependency.
+- Custom thin project/machine-targeted decoder.
+- Rayon intra-process parallelism to replace fork workers.

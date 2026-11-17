@@ -1760,7 +1760,7 @@ def lea_str_assign(insns: List[Insn], index: int,
                         # and counter name resolve at the row
                         # (probe tablesrc_probe.py: the dest-first
                         # TPC order puts the element second).
-                        table = str_table_arm(insns[pos:], 0)
+                        table = str_table_arm(insns, pos)
                         if table is None:
                             return None
                         part, armlen = table
@@ -2240,7 +2240,7 @@ def str_charelem_cmp(insns: List[Insn], index: int,
         return None
     _, temp, _ = arm
     pos = index + 3
-    chit = str_char_operand(insns[pos:], 0)
+    chit = str_char_operand(insns, pos)
     if chit is None:
         return None
     (kind, ident, adjust), used = chit
@@ -4015,7 +4015,7 @@ def str_expr_threaded_append(insns: List[Insn], index: int,
         return None
     _, temp, armlen = got
     pos = index + 3
-    chit = str_char_operand(insns[pos:], 0)
+    chit = str_char_operand(insns, pos)
     if chit is None:
         return None
     (kind, ident, adjust), used = chit
@@ -11369,7 +11369,7 @@ def val_call(insns: List[Insn], index: int,
     source: Tuple = (src_kind, src_val)
     code_arm = text_file_arm(insns, pos)
     if code_arm is None and src_kind == "lea":
-        chit = str_char_operand(insns[pos:], 0)
+        chit = str_char_operand(insns, pos)
         if chit is not None:
             (space, ident, adjust), used = chit
             cpos = pos + used

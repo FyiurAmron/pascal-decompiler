@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.xdist_group("common")
+
 from samples import (PROGRAMS, UNITS)
 from tpdecomp import (detect, reconstruct)
 from tpdecomp.cli import main

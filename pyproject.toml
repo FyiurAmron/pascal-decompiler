@@ -1,3 +1,7 @@
+[build-system]
+requires = ["maturin>=1,<2"]
+build-backend = "maturin"
+
 [project]
 name = "tpdecomp"
 version = "0.1.0"
@@ -6,7 +10,7 @@ requires-python = ">=3.9"
 dependencies = ["capstone>=5"]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "pytest-xdist"]
 
 [project.scripts]
 tpdecomp = "tpdecomp.cli:main"
@@ -14,9 +18,22 @@ tpdecomp = "tpdecomp.cli:main"
 [tool.setuptools]
 packages = ["tpdecomp"]
 
+[tool.maturin]
+bindings = "pyo3"
+module-name = "tpdecomp.tpdecomp_rs"
+exclude = ["tpdecomp/bench/**", "tpdecomp/target/**"]
+# Mixed Rust/Python layout (see docs/rust-porting-todo.md): `maturin develop
+# --release` builds the Rust crate into the checkout for local
+# use (release is the default profile: debug costs ~40%
+# wall). The maturin backend only affects future packaging
+# flows (nothing pip-installs this repo today); running from
+# a checkout stays backend-free, and the _accel shim keeps
+# pure Python working with no Rust toolchain installed.
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["-m", "not extra"]
 markers = ["dosbox: needs DOSBox-X plus a Turbo Pascal compiler (skipped if unavailable)",
            "slow: full rebuilds, links or emulator runs (descriptive; tier selection uses extra)",
-           "extra: heavy tests outside the default core gate (run them with -m extra, everything with -m '')"]
+           "extra: heavy tests outside the default core gate (run them with -m extra, everything with -m '')",
+           "xdist_group: pins heavy files to one xdist worker (no-op without xdist)"]

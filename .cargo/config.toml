@@ -1,0 +1,3 @@
+[build]
+# Keep Rust artifacts inside the package dir (root stays clean).
+target-dir = "tpdecomp/target"

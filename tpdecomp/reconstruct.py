@@ -4603,6 +4603,41 @@ class _BlockedByFarGoto(Exception):
         self.addrs = addrs
 
 
+def _apply_split_tape(items: List[_Line], ops) -> None:
+    """Replay a splitter op tape with the existing constructors.
+
+    The S4 twin records fixpoint decisions (db splices,
+    plabel inserts, text edits, defs appends) in record
+    order; replaying in the same order with the same
+    constructors reaches the identical list, so untouched
+    lines keep their identity and new lines match the
+    pure path exactly.
+    """
+    for op in ops:
+        kind, x, y, s, t = op
+        if kind == "db":
+            items[x:x + 1] = _data_fallback(
+                items[x].insn, span=items[x].span,
+                stmt=items[x].stmt)
+        elif kind == "text":
+            items[x].text = items[x].text.replace(s, t)
+        elif kind == "drop":
+            items[:] = [other for other in items
+                        if not (other.insn is None
+                                and not other.stmt
+                                and other.call_to is None
+                                and not other.is_comment
+                                and not other.plabel
+                                and other.defs == (x,))]
+        elif kind == "plabel":
+            name = _pascal_label_name(y)
+            items[x:x] = [_Line(f"  {name}:", defs=(y,),
+                                refs=(y,), plabel=True)]
+            items[x + 1].defs = items[x + 1].defs + (y,)
+        else:
+            raise AssertionError("bad split op %r" % (op,))
+
+
 def _split_statements(items: List[_Line],
                       progress: Optional[Callable[[str], None]] = None,
                       block_extra: float = 0.0,
@@ -4629,6 +4664,26 @@ def _split_statements(items: List[_Line],
     whose envelope was measured on merged-body content (see there).
     `progress` hears about slow passes (one line per second at most).
     """
+    from . import _accel
+    stmt_cap = _STMT_TARGET if cap is None else cap
+    routed, tape = _accel.try_split_bundle(
+        items, block_extra, stmt_cap,
+        {"def_extra": _DEF_EXTRA, "stmt_extra": _STMT_EXTRA,
+         "if_extra": _IF_EXTRA, "numif_extra": _NUMIF_EXTRA},
+        progress is not None)
+    if routed:
+        ops, outcome, notes = tape
+        _apply_split_tape(items, ops)
+        if progress is not None:
+            for note in notes:
+                progress(note)
+        kind, ranges, pins = outcome
+        if kind == "groups":
+            return [items[start:end] for start, end in ranges]
+        if kind == "far":
+            raise _BlockedByFarGoto(pins)
+        raise RuntimeError(
+            "statement split blocked by an irreducible label edge")
     tick = [time.monotonic()]
     passes = [0]
     converted: Set[int] = set()
@@ -11937,6 +11992,27 @@ def _streq_var_operands(data: bytes, streams: Sequence[Sequence[Insn]]
     return found
 
 
+def _var_sweep_helpers(data: bytes) -> Dict[int, str]:
+    """Helper names for the var-census sweeps, or {} ungated.
+
+    The shared preamble of _string_caps/_streq_var_operands
+    (analyse plus mz bounds plus System fingerprints); empty
+    when no System segment fingerprints, which empties the
+    sweeps exactly like their early-outs (every matcher in
+    them needs a helper-linked call).
+    """
+    from .helpers import shape_offsets
+    art, _, system_seg, _, _ = analyse(data)
+    if system_seg is None:
+        return {}
+    mz = parse_mz(data)
+    bounds = dict(mz.relocation_segment_ranges())
+    if system_seg not in bounds:
+        return {}
+    return {off: shape.name for off, shape in shape_offsets(
+        mz.image[system_seg * 16:bounds[system_seg] * 16]).items()}
+
+
 def _var_items(data: bytes, split: Split,
                pre_relocs: Set[int],
                kind_code: Sequence[Insn] = ()):
@@ -11958,6 +12034,13 @@ def _var_items(data: bytes, split: Split,
     data_size = _data_segment_size(mz)
     if data_size <= 0:
         return None
+    from . import _accel
+    routed, items = _accel.try_var_bundle(
+        code, kind_code, data_size,
+        _var_sweep_helpers(data), _CONSERVATIVE_BYTES,
+        _SCALAR_BYTES, _SCALAR_RUN_MAX)
+    if routed:
+        return items
     base = 0x52 if _native_file_io(code) else 0x50
     word_refs, byte_refs, sites = _collect_ds_refs(code)
     push_offs = {off for off, _ in sites}
@@ -12020,6 +12103,13 @@ def _var_items_unit_anchored(data: bytes,
     data_size = _data_segment_size(mz)
     if data_size <= 0:
         return None
+    from . import _accel
+    routed, items = _accel.try_var_bundle(
+        unit_list, [], data_size,
+        _var_sweep_helpers(data), _CONSERVATIVE_BYTES,
+        _SCALAR_BYTES, _SCALAR_RUN_MAX)
+    if routed:
+        return items
     base = 0x52 if _native_file_io(unit_list) else 0x50
     word_refs, byte_refs, sites = _collect_ds_refs(unit_list)
     push_offs = {off for off, _ in sites}

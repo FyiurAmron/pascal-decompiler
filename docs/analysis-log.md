@@ -11455,3 +11455,693 @@ at (8, 0) and (25, 0) throughout and are omitted.
   record block) and parked as grind. Rewrite evaluated: PyPy
   4x slower; full-port ceiling ~4x further; verdict: stay in
   Python (see TODO).
+- Rust rewrite approved, M0 landed. Incremental PyO3 port,
+  hot-first, oracle-gated per slice (docs/rust-porting-todo.md): PyPy
+  rejected (measured 4x slower), C kept for narrow kernels.
+  M0 is Cargo/maturin scaffolding, the _accel shim with its
+  TPDECOMP_RUST kill switch, differential accel tests,
+  bench/ (reconstruct wall + sha, per-call microbench),
+  and a CI dual-mode core gate. The first twin
+  (word_const) stays unrouted: the microbench proves
+  sub-us bodies lose to FFI (~1.5us per Rust call vs
+  ~0.23us Python), so it serves as canary/pattern only;
+  production routing starts with M1 batched matchers.
+  Core 747 green both modes, bundle sha
+  7c87b814c15d8f69 both modes, wall unchanged.
+- M1 string/arm family: 34 twins ported behind SpanView +
+  ProbeCtx with 70+ differential tests (corpus sweeps over
+  all three games plus hand hit/miss/edge batteries and
+  crash-equivalence pins); audit proved the closure pure
+  (no stores/raises/globals, HelperShape.name only, no map
+  iteration, integer-only). Per-function microbenches
+  routed 5 entries, but the wall measured routing at
+  -8..-14% (Rust 33.3-36.6s vs pure 30.7-32.1s medians):
+  per-call FFI (~0.9us) plus per-span view build (~1.6us
+  per insn) cannot amortize against sub-microsecond
+  bodies, so all call sites were reverted to Python and
+  the twins stay tested-but-unrouted for batch/vertical
+  consumers. The porting read exposed `insns[pos:]`
+  slice copies in lea_str_assign plus 3 char-operand
+  sites; fixing them in Python gained ~10% wall both
+  modes (40.9s to ~36s medians), landed as its own perf
+  commit. Stop rule fires on the M1 Rust delta (~0%).
+  Core 820 green both modes, sha 7c87b814c15d8f69.
+
+# 2026-11-19
+
+- S1a landed: disasm.py fully ported to Rust (223 nested
+  twins in src/s1a.rs, test-only probes, no call-site
+  routing). Seventeen batches, each differential-tested
+  against the corpus (three-game sweeps plus hand hit/miss
+  batteries, crash-equivalence pins, raise-behavior pins);
+  full suite 471 green. Landed as one subject commit on
+  dev and pushed. Remaining disasm surface is decode
+  infrastructure only (_disassemble_cached, sweep_until,
+  disassemble), deferred to S1b bridges. Next: S1b (156
+  unit span rows in table order + _drive_scan loop +
+  subsystem bridges, atomic flip under the ledger/oracle).
+
+- S1b row audit (unit span engine): S1 is unit_reconstruct
+  ._span_shapes (lines 3374-15183) driven by _drive_scan
+  over a 156-row (name, attempt) table (reconstruct.py
+  holds a separate 12-row main loop: later slice). 158
+  attempt_ fns (9.6K LOC), 43 nested helpers (1.7K), ~35
+  module-level unit helpers plus a reconstruct text
+  subset. Bridge is one call per span: read-only
+  instructions plus 42-field ctx in; Option[_SpanShapes]
+  (13 sink fields) plus 6 ctx write-backs out (frame_ws
+  and param_temps subscripts, allow_for flag, and the
+  order-sensitive chain_temps/i_minus/vsink appends, so
+  spans sharing a ctx stay sequential). Rows read found
+  heavily, so row tests use lockstep replay: rebound
+  Python row closures versus Rust rows with verdict plus
+  found comparison after every commit step, then span and
+  bundle-sha gates for the atomic flip.
+
+- S1b-0 landed (span-engine models plus lockstep harness
+  plus 3 pilot rows, all green). Corrections to the audit
+  note above: _SpanCtx carries 50 fields (not 42), and the
+  write-backs are 6 order-sensitive sinks (frame_ws[0] and
+  param_temps[k] subscripts plus chain_temps, vrelax,
+  vsink, i_minus appends/extends); allow_for is copy-local
+  under the rtl-unsafe prologue replace and writes back
+  only on the plain path. Row verdicts are next, skip,
+  abort, or (commit, stop) (no None/False protocol);
+  _soften_abort demotes vetoes inside, _rolled_back
+  truncates found.order outside, and the tail can recurse
+  the whole scan once (allow_for retry). The harness
+  captures 62 live span calls (47 plain plus 15 soft
+  retries) from 3 BOMBKI TPUs, replays each through an
+  AST-instrumented _span_shapes that returns its live row
+  closures, injects the pre-row Python state into the Rust
+  LockstepEngine, and compares verdict, full found (values
+  plus per-sink key order), consumed, and all 6 sinks
+  after every ported row: bytefed_if (2940 steps, 15
+  commits), long_if (2924 steps, 4 commits), len_if (2925
+  steps, 0 corpus commits, pinned by a hand span instead).
+  S1a twins take native types, so rows call them with no
+  Val tax; span-fixed maps are prebuilt once per engine.
+
+- S1b-1a landed (16 L0 leaf helper twins plus
+  param_slot_name, 23/23 green with the lockstep suite).
+  _real_literal runs over exact big rationals (num crate
+  f64-exact target, exact decimal parses, exact
+  power-of-two unit) with a re-spelled Python .g format;
+  20K seeded fuzz plus targeted extremes match, including
+  the longest-digit .f winners. Twin bugs the
+  differentials caught: a 2**43-for-2**39 divisor typo,
+  the abs-only unpack crash scope in _move_buf_text (plus
+  its ValueError/TypeError split by segment type and the
+  infallible {} offset), and retry-carried entry memos
+  (later span calls reuse the earlier call's memos, so
+  the memo twins cover preset and fresh paths).
+
+- S1b-1b landed (_param_arg_text plus _pas_string_literal,
+  29/29 green with the S1b suites). Arm mining over 203K
+  corpus calls showed bytecell/frmart/lea/longint/pushmem/
+  wordimm/pushds-value/pushcs live but zero sink appends,
+  zero kind votes, and no push-bp/word-mem/str-table
+  reaches, so 8 hand fixtures pin those (V- relax both
+  arms, the var vote, push-bp, word-mem, LongInt imm,
+  Boolean, and a DIGIWARR-mined str-table shape) plus 2
+  real-span pins (push-cs order noting with dedup, push-ds
+  value). Twin bugs caught: Rust from_str_radix rejects
+  the 0x prefix Python int() accepts (all bracket parses),
+  and a raw-string line-continuation silently poisoned two
+  text patterns.
+
+- S1b-1c landed (14 L1 helpers plus _array_element and
+  own_name, 45/45 green with the S1b suites). Corpus
+  spans carry no record/table/pointer layouts, arrays,
+  slots, or frame locals, so a hand layout battery (lo 0
+  and 1 record tables, word/pointer/string table
+  layouts, pointer cells, array kinds) pins every twin;
+  real_const/real_reg_leaf also sweep the span code.
+  Model fix: record_layouts values are RecordLayout
+  (tuple plus lo), and the mirror dropped lo - now a
+  RecordLayoutMirror converting the tuple plus a
+  default-0 lo attribute. Twin notes: str_table parts
+  drop their tag (twin takes the five live fields),
+  frame_array int() garbage and ptr_table zero strides
+  decline instead of raising (both unreachable from the
+  carver/arms), and non-string word_ref tags miss both
+  branches exactly.
+
+- S1b-1d landed (L2 plus the ifield cycle pair plus the
+  int/long/real leaf cluster plus _computed_text and
+  _render_write, 62/62 green with the S1b suites; the
+  S1b-1 module-helper closure is done). Corpus spans
+  carry no Real-helper calls, so hand Real programs pin
+  the parse fixpoint (leaf, fed splice, const combos,
+  compare, truncx blade) and a 20-kind write-group
+  battery pins the renderer; STANDARD_FILES is
+  bundle-global mutable (reconstruct_unit rewrites it),
+  so the bridge reads it live per span and the test pins
+  it. Twin notes: nested ifield parts hardcode width 2,
+  malformed array: kinds and zero strides decline
+  instead of raising (both unreachable from the
+  carver/arms), and panics inside matcher calls map to
+  the original's except-None arms.
+
+- S1b-2a landed (17 small nested helpers as engine
+  methods with nest lockstep tests, 21/21 green with the
+  row suite). The capture now also returns every
+  span-level nested closure; row-nested fns (slot_of,
+  want_depth) test through their extracted source.
+  Prologue hoists (span_set, ret_of, ret_plus,
+  helper_names) build eagerly in Engine::new through
+  the memo twins, and the Real-parse cache fills lazily.
+  FINDING (latent upstream, port preserves it):
+  _frame_upcase_text calls a global upcase_text that
+  does not exist (only the upcase row imports it
+  locally), so its byte-cell path always raises
+  NameError; a global-load audit found the same class
+  in two row paths (the mark quirk, _random_head).
+  Unreached on corpus spans (no frame byte cells), but
+  fatal where reached (no guard at the span callers).
+  The twin panics with a SpanNameError marker the probe
+  and bridge map back to NameError with CPython's
+  message. Suggested upstream fix: a module-level
+  upcase_text import (behavior-changing: crash becomes
+  converted output, so it lands separately, gated).
+
+- S1b-2b landed (8 medium nested helpers: temp slot
+  honesty, pointer cells, indexed upcase commit, ifield
+  compare heads, random limit/tail/sink texts,
+  bool-call resolution; 86/86 S1b green). The engine
+  caches one M1 ProbeCtx at build (all inputs
+  span-fixed) for the str-expr twins; every pos-taking
+  probe now guards its range (IndexError parity, split
+  by whether the twin declines or indexes past the
+  end). The random tail twin takes the ArithOp enum
+  directly (producer shapes are 1-3 tuples, parsed
+  leniently in the probe).
+
+- S1b-2c landed (alloc element/shape, loop_ok, param
+  cond text, real stores, else tails, or chains; 37/37
+  nest+rows green). Twin notes: the new-shape lcall
+  precedes its stores (GetMem returns the pointer, then
+  the table element stores it); param immediates ride
+  BigInt (unbounded like int(), with the negative-Char
+  ValueError documented unreachable since Capstone
+  renders immediates unsigned); or_chain_ok takes its
+  stop unclamped with a probe-side IndexError past the
+  end.
+
+- S1b-2d landed (calldef chains, index text over Val
+  trees, far-then bodies, longexpr text over native
+  LongNode, funccall delegated to the S1a twin over a
+  cached FunccallCtx; 495/495 S1b+S1a green, closing
+  S1b-2). The S1a twin already covered
+  _longexpr_funccall, so the engine reuses it instead
+  of duplicating 91 lines; its FuncCall args went from
+  &'static to owned Strings for probe construction
+  (S1a suite re-greened). Rows port small-to-large
+  from here (dispatch keeps table priority); the write
+  row will need small From converters between S1a's
+  matcher-side WriteGroup/MoveBufTarget enums and the
+  render-side ones.
+
+- S1b-3a landed (first 15 rows by size, 18/156 with the
+  pilots; 7/7 rows green). Corpus lockstep commits 7 of
+  the 15 (num_if, write, word_zero, word_copy,
+  byte_self_arith heavy; bytefed/long_if light); 10
+  hand commit fixtures pin the rest (alloc shapes,
+  matcher-battery copies/div/mod/move/fillchar,
+  randomize, a Real compare). Matcher-to-render
+  conversion lives in From maps (S1a WriteGroup and
+  MoveBufTarget to the render twins).
+
+- S1b-3b landed (next 15 rows, 33/156; 7/7 rows green).
+  Corpus commits only repeat_bool_far and random_sub of
+  the batch, so 13 hand commit fixtures pin the rest
+  (matcher-battery shapes plus a padded long-body
+  repeat for the shortenable gate). Fixture lesson:
+  hand spans must use contiguous addresses (one
+  matcher derives byte length from address spans, so
+  gapped test addresses corrupt it); branch raws must
+  encode the branch_target the test claims. The
+  expr_stmt dispatcher bridges native-to-Val for its
+  expr_store text twin only.
+
+- S1b-3c landed (next 15 rows, 48/156; 7/7 rows green).
+  Corpus commits long_arith, near_call, and read_int of
+  the batch; 12 hand commit fixtures pin the rest
+  (alloc/halt shapes, ifield and str-eq compares, read
+  arms, pointer assign/source, repeats, frame copies).
+  Process note: bulk regex edits must apply in reverse
+  offset order (one forward pass spliced lines and cost
+  a repair cycle); twin notes: str_eq_cmp passes its
+  defaults (local False, no segment) exactly, and the
+  str_table_eq_cmp twin reads names only from the
+  cached probe context.
+
+- S1b-3d landed (next 15 rows, 63/156; 7/7 rows green).
+  Corpus commits word_arith, or_ands, random_add, and
+  long_expr of the batch; 10 hand commit fixtures pin
+  the rest (ioresult pairs, ifield-word, ptr store,
+  random cond, read arms, word arith, assign, long
+  sub-call, str repeat). or_ands_text and its guard
+  maps are new S1b twins over the native OrGuard site
+  (OrGuard grew Clone); str_eq target and ifield
+  lengths come from matcher-decoded raws, so fixture
+  branch bytes must encode the claimed targets.
+
+- S1b-3e landed (next 15 rows, 78/156; 7/7 rows green).
+  Corpus commits repeat_or, random, or, and arith_if;
+  11 hand commit fixtures pin the rest (byte widen,
+  delete, upcase, long far-then from probe bytes, the
+  random pair, read arms, string eq/assign, divmod,
+  plaintable write). Row twins reuse the S1a
+  _longexpr_funccall twin through a cached FunccallCtx.
+
+- S1b-3f landed (next 15 rows, 93/156; 7/7 rows green).
+  Corpus commits num_or and repeat_near only; 13 hand
+  commit fixtures pin the rest (param goto, eof goto,
+  frame string compare, char-element compare, ifield
+  const/zero/goto rows, far string assign, byte/word
+  table store and goto, word zero/self). The landed
+  repeat_or twin carried an unfaithful failed-flag
+  hack in its cond loop (a lone unrenderable test
+  committed instead of falling through); fixed to the
+  plain break. Table names can differ from attempt
+  function names (far_store row), so batch counting
+  now keys on the dispatched table names.
+
+- S1b-3g landed (next 15 rows, 108/156; 9/9 rows green).
+  Corpus commits repeat_arith, byte_const, and
+  arith_far; 11 hand commit fixtures pin the rest
+  (byte/word table if and read, open, ifield word
+  read, local or-repeat, bool call if, if-delete,
+  call result, pushed-trunc long, string or-repeat).
+  Two latent upstream defects found and pinned:
+  attempt_ptr_empty never commits (the matcher
+  reports an instruction count but take walks bytes,
+  so stop always lands mid-arm), and
+  attempt_bool_call_if raises NameError on a crossing
+  span (mark is defined only in sibling helpers); the
+  twins preserve both bit-exact, and the lockstep
+  step bridge now maps span NameError markers back
+  to NameError. Twin convention recorded: parser
+  calls wrap in catch_unwind exactly when the
+  original wraps in try/except; raw[0] indexing
+  stays a direct index (never first()) to preserve
+  the empty-raw crash.
+
+- S1b-3h landed (next 15 rows, 123/156; 9/9 rows green).
+  Corpus commits bare_goto and if_else_near; 13 hand
+  commit fixtures pin the rest (indexed ptr store,
+  blockrw, real trunc, indexed assign, ioresult
+  check, pair repeat, word table store, byte table
+  goto, far call result, empty-or, bool call or,
+  trunc store, frame random). StrOperandArm bridging
+  factors into an operand_side_text helper shared by
+  the pair rows.
+
+- S1b-3i landed (next 15 rows, 138/156; 10/10 rows
+  green). Corpus commits trivial, far_and, and
+  str_eq; 11 hand commit fixtures pin the rest
+  (ioresult near, word table sub, str pair, val,
+  for global, random call arg, indexed char
+  compare, pair or-repeat, callres, trunc selfop,
+  trunc pushleaf). Third latent upstream defect:
+  attempt_random_index never commits (it calls the
+  never-imported _random_head inside its own
+  try/except); the twin returns Next outright, with
+  a dead-shape pin. Engine grows prebuilt
+  entries_hm/sigs_hm views for trivial_call, and
+  the Found.fors mirror takes Option slots so the
+  for row's Nones round-trip.
+
+- S1b-3j landed (next 8 rows, 146/156; rows green).
+  lea_assign, param_call, real_trunc_arith,
+  random_arith, readln, param_copy, chain_arg_call,
+  real_trunc_pushop; 7 hand commit fixtures pin the
+  corpus-silent ones.
+
+- S1b-3k landed (final 10 rows, 156/156; rows
+  green). goto, case, char_arg_call, str_num,
+  word_const, for_local, expr_call, incdec,
+  expr_chain, for_byte; 8 hand commit fixtures pin
+  the corpus-silent ones. The cases converter moves
+  to the 5-tuple (chain, end, header, arms tuple,
+  else) shape so case arms round-trip as tuples.
+  All 156 table rows are dispatched (plus the
+  non-table attempt_mixed_chain_call helper).
+
+- S1b-F1 landed (pool_statement_lines plus
+  run_pool_lines twins with differential tests).
+
+- S1b-F grind (loop, tail, bridge, atomic flip,
+  ledger; drive/tail/bridge written, flip on). The
+  scan loop ports as a TABLE-order table scan plus
+  the post-scan tail gates in src/s1b_drive.rs; the
+  bridge crosses once per span (ctx in, shapes plus
+  sink write-backs out) and _span_shapes_fast
+  routes the three convert_span call sites through
+  _accel.try_span_shapes. The span ledger
+  (tests/test_s1b_flip.py) replays the 62 BOMBKI
+  spans in both soft modes through the Python
+  driver and the Rust bridge and requires
+  identical shapes plus ctx sinks. OTCHLAN
+  bisection (TPDECOMP_JOBS=1; fork workers
+  otherwise swallow hook state) found two twin
+  bugs past the ledger: from_str_radix rejects
+  the 0x prefix that Python int(x, 16) accepts, so
+  a 0x-prefixed frame disp missed where the
+  original hits (param_call miss; fixed by
+  stripping the prefix, with a regression
+  fixture), and chain_src_text had no
+  farray arm so a Copy threaded through a bare
+  append over a scaled frame-array element stayed
+  Next (fixed with an expr_chain hand fixture
+  sliced from OTCHLAN span 178). Span 170's repr
+  digest wobble is the known benign crossed-set
+  order artifact (== passes). BOMBKI and OTCHLAN
+  --only-main outputs are byte-identical Rust vs
+  pure (TPDECOMP_RUST=0; note a bare TPDECOMP_PURE
+  var toggles nothing). Suite cost note: the
+  lockstep pilot loop runs ~1ms per row-position
+  (~212K iterations over the corpus spans, almost
+  all in per-row full-model sync/found
+  conversions), so test_s1b_rows.py takes ~219s;
+  the bridge itself is fast (the 124-span ledger
+  runs in ~7s). Gates: core suite green in both
+  modes (Rust 1323 passed in 22:02, pure 1321
+  passed plus 2 by-design Rust-required skips in
+  19:03; 62 heavy-tier deselected each way).
+  Wall (median-of-3 back-to-back --only-main):
+  BOMBKI Rust-debug 5.31s vs pure 5.54s, OTCHLAN
+  Rust-debug 17.04s vs pure 13.82s; release
+  closes it (OTCHLAN 13.29s vs 13.82s, BOMBKI
+  4.7s vs 5.54s), outputs byte-identical in all
+  profiles. The debug gap is profile overhead,
+  not algorithmic: per-span bridge cost is ~ms
+  against a seconds-scale decompile.
+
+- S2 audit (2026-11-20): the planned main-body engine
+  slice is cold - _body_items measures 0.17s cum over
+  4 calls in a 35.8s serial OTCHLAN --only-main profile
+  (0.5%), 0.37s on BOMBKI - so S2 redirects to the
+  per-span sweep family by the profile-order rule. Heat
+  ranking (OTCHLAN cum): span_shapes S1 bridge 10.6s,
+  _scan_span_job/convert_span 6.8s (all inside
+  convert_span), _split_statements 3.0s,
+  _pre_entry_items 2.7s, Capstone disassemble 2.3s,
+  _var_items 2.2s, _unit_caller_shapes 1.7s. Inside
+  convert_span (15.3s over 306 calls) past the 10.6s
+  bridge: sweep_frame_caps 0.95s,
+  sweep_string_op_depths 0.96s, sweep_frame_bufs 0.52s,
+  sweep_callarg_strings 0.42s, sweep_val_word_depths
+  0.16s, sweep_frame_chars/files/untyped/arrays the
+  rest (~3.2s total; BOMBKI sweeps total 3.0s vs 0.37s
+  body). The 9 instruction sweeps (~430 lines) share
+  one call site (the convert_span sweep block), take
+  small inputs (insns plus helper/starts/rets/paragraph
+  maps), return small maps/sets, and call only S1a/M1
+  twins plus _block_file_key/_block_recsize_span/
+  nested note closures - so the slice is one bridge
+  call per span with heavy twin reuse and no ctx
+  behemoth. Per-unit data sweeps (string_capacities,
+  record_tables, buf_offsets: 1000s of lines, ~1.5s)
+  stay a later slice; _body_items is deferred
+  indefinitely as cold.
+
+- S2 landed (2026-11-20): the 9 per-span sweeps plus
+  _block_file_key/_block_recsize_span as nested twins
+  over S1a/M1 matchers (src/s2.rs), test-only per-sweep
+  probes, and the sweep_bundle bridge (one FFI crossing
+  per span, SWEEPS-order 9-tuple) flipped into
+  convert_span behind _accel.try_sweep_bundle (clash and
+  block-result lines stay shared in Python). Epoch
+  differentials capture 316 convert_span sweep inputs
+  across BOMBKI/OTCHLAN --only-main runs (serial,
+  pure-mode capture since the flip starves the oracle
+  hooks) and replay all 9 plus the bundle (11/11
+  green). Twin notes: str_expr_tail/lea_str_assign
+  native enums destructure by Chain/Lea kind for the
+  lea-only gates; the string_op assign arm is the
+  SOURCE (pair[0]); MoveBufTarget::Addr only (Abs is
+  the non-int case); count*size rides checked_mul with
+  overflow-is-skip (huge fails the 65520 gate);
+  sweep_table_bounds scope threads as a Main/Other tag
+  (the tuple tag never equals "main"); the caps
+  closing re-pop loop is dead (bad entries pop at
+  note time). _partition_frame_locals sorts every
+  sweep input, so HashMap/HashSet outputs are safe.
+  Identity: BOMBKI/OTCHLAN byte-identical Rust(S1+S2)
+  vs pure, pure output stable across the edit. Core
+  gate green both modes (Rust 1334 in 24:18, pure
+  1332+2skip in 21:54).
+  Release wall (loaded host, wide spread): BOMBKI
+  4.45 vs 5.54s pure, OTCHLAN ~14.0 vs ~15s pure;
+  debug shows the double insns conversion (S1 and S2
+  bridges each convert per span) - a shared span
+  mirror or a fused sweeps+shapes bridge is the
+  known next optimization.
+
+- S3 audit (2026-11-20): per-unit _unit_caller_shapes
+  slice. Tail ranking by value ratio: caller_shapes
+  (~180-line closure incl. _chain_push_total,
+  _skip_pushed_args, _walk_stop for ~0.7s) beats the
+  splitter (~675 lines plus in-place _Line mutation
+  and a progress callback for ~1.4s), _var_items
+  (~1300 lines, single call, ~1s), and _pre_entry_items
+  (~1950 lines, ~1.1s - rejected as oversized). The
+  slice is one bridge call per unit over bodies plus
+  caller streams; the pops closure inlines as maps
+  (unit_rets, pre_rets, helper pops, paragraph,
+  system_seg), so no callback crosses FFI. Caveat:
+  bodies re-convert every span's insns (third
+  conversion per span after S1/S2) - the shared span
+  mirror keeps growing in value.
+
+- S3 landed (2026-11-20): _unit_caller_shapes plus
+  _chain_push_total/_skip_pushed_args/_walk_stop as
+  nested twins (src/s3.rs) over the call_with_args
+  twin, with the driver's pops closure inlined as
+  maps (unit_rets, pre_rets, helper pops, paragraph,
+  system_seg) - no callback crosses FFI. One bridge
+  call per unit, flipped at the reconstruct driver
+  behind _accel.try_unit_caller_shapes. Epoch
+  ledger captures per-unit inputs across
+  BOMBKI/OTCHLAN runs (serial, pure-mode capture)
+  including pops closure cells plus call/lcall
+  result pins; the rebuilt closure is pinned to
+  the driver's before the bridge differential runs
+  (3/3 green). Twin notes: tuple-of-tuples return
+  shape (lists would fail ==); direct ret_of index
+  (missing key panics like the KeyError - never on
+  corpus); budget/need ints mirror exactly.
+  Identity: BOMBKI/OTCHLAN byte-identical Rust vs
+  pure in debug and release. Core gate green both
+  modes (Rust 1337 in 22:41, pure 1335+2skip in
+  22:06). Wall unusable for
+  slice credit (host load 8+, OTCHLAN spread
+  14-34s); release bests pure ~20% in-window.
+
+- S4 audit (2026-11-20): _split_statements slice. The
+  15-fn closure (~640 lines: fixpoint, marks/severed
+  phases, forbid/pref/ranges, cost accumulation,
+  cutpos walk, blocked_at recovery) mutates the
+  caller's line list (emit_db splices, plabel text
+  edits/inserts/drops, defs appends), returns slices
+  of it (identity-preserving), raises
+  _BlockedByFarGoto(pins)/RuntimeError, and calls a
+  1/sec progress callback. Full _Line conversion is
+  rejected (17 fields incl. opaque frame plus Insn
+  tuples; identity would break): the bridge takes a
+  READ mirror (text, nbytes, is_comment, defs, refs,
+  insn, span, call_to, stmt, plabel, site,
+  extra_cost - frame/cont/and_parts/shape/twin/
+  jump_target unread) plus block_extra, resolved
+  cap, metric constants, and _COMMENTS (all inputs,
+  monkeypatch-proof); the twin runs the fixpoint
+  with float ops in identical order and returns an
+  op tape plus cut ranges plus progress notes plus
+  an exception marker; Python applies splices with
+  the existing constructors (_data_fallback replay,
+  1-line plabel build, text replace, defs append),
+  slices groups, re-raises, replays notes. shortenable
+  twin exists; _trailing_note ports as a nested
+  text twin; ledger compares mutated items plus
+  groups (notes excluded as timing-driven).
+
+- S4a-leaves landed (2026-11-20): data_byte_text,
+  db_nbytes_split (wrap replicated, sizes only),
+  cond_extra, pascal_label_name, line_cost (f64 ops
+  in identical order, py_space strip) with corpus
+  differentials over the 103-epoch splitter capture
+  (BOMBKI/OTCHLAN runs; 1 far-raise, 2 progress
+  notes pinned; 6/6 green). span.rs py_space goes
+  pub(crate) for the shared strip.
+
+- S4b landed (2026-11-20): the splitter fixpoint as
+  an op-tape twin (src/s4.rs: first_crossed via
+  partition_point, severed_asm_pairs with an
+  anchored fullmatch regex, try_pascal_label with
+  text edits plus def drops plus plabel inserts,
+  convert_crossed, forbid/pref/ranges, cost
+  accumulation, cutpos walk, blocked recovery),
+  flipped behind _accel.try_split_bundle with the
+  _apply_split_tape Python applier (existing
+  constructors, identity-preserving slices,
+  re-raised markers, replayed notes). Twin notes:
+  db mirror lines carry fake "db " text (only the
+  prefix is ever observed - proven per predicate),
+  plabel lines their exact text; the lookbehind
+  regex becomes \b matches filtered on the
+  preceding byte; cut is i64 (line-0 overflow
+  yields -1, never a usize underflow); write-only
+  `pending` skipped; tail-expression Matches needs
+  a let binding (drop order); one real bug caught
+  by the ledger (unrecorded DropDef drifted all
+  later indices). Ledger replays 103 epochs
+  (mutated items plus ranges plus markers; notes
+  format-checked only). Identity: both games
+  byte-identical Rust vs pure in debug and
+  release. Core gate green both modes (Rust 1344
+  in 34:14, pure 1342+2skip in 32:51).
+
+- S5 audit (2026-11-20): _var_items plus the
+  _var_items_unit_anchored twin entry (identical core
+  with code/unit_list swapped, no kind_code). Heat
+  5.0s single-call (top unported). Closure is pure
+  insn scanners (regex/string: native_file_io,
+  collect_ds_refs, longint_pairs, integer_refs,
+  unsigned_word_refs, site_is_string, classify_256,
+  shortstring_cmps, byte_kind_weights, element_refs,
+  mem/reg stores) plus the pure deterministic
+  _var_layout combiner (int-only; set iteration is
+  decision-free, outputs re-sorted) plus two
+  matcher sweeps over S1a twins (string_caps,
+  streq_var_operands). Hoisted to Python (cached or
+  shared): _verified_code (Capstone inside),
+  parse_mz/_data_segment_size, the
+  analyse/parse/shape helpers preamble (identical in
+  both sweeps - one helper), and the three module
+  flags. Bridge takes code, kind_code, data_size,
+  helper names, flags; returns the item list or
+  None. Hex offsets parse i64 after 0x-strip (S1b-F
+  lesson); regexes compile per call in Python, so
+  OnceLock statics match; Python re.match/fullmatch
+  anchor as ^ / ^..\z.
+
+- S5 landed (2026-11-20): the var census as nested
+  twins (src/s5.rs: 11 regex/string scanners, the
+  string_caps/streq matcher sweeps over S1a twins,
+  the _var_layout combiner with bitflag longints,
+  the var_core orchestration) plus one bridge per
+  entry, flipped in both entries behind
+  _accel.try_var_bundle (preamble/early-outs stay
+  Python). Differentials: prefix sweeps over three
+  game images per scanner, harvested _var_layout
+  args replay, seeded 300-case layout fuzz, and the
+  per-epoch bundle ledger (16/16 green). Twin
+  notes: hex offsets strip 0x (from_str_radix
+  rejects); compiled-per-call regexes become
+  OnceLock statics; re.match/fullmatch anchor as
+  ^ / ^..\z; the ja-branch reloc asymmetry and the
+  bare-"jmp" exclusion mirror verbatim; pyo3 Vec
+  extraction takes sequences only, so every
+  iterable-typed bridge input iterates (this also
+  fixed a latent S2 gap - recorded starts were
+  tuples/lists, never sets - with a regression
+  test). Identity: both games byte-identical Rust
+  vs pure in debug and release; pure stable. Core
+  gate green both modes (Rust 1360 in 25:30, pure 1358+2skip in 23:32).
+  Release wall (quiet host): OTCHLAN 9.14 vs ~14s
+  pure, BOMBKI ~4.0 vs 5.54s pure - the 5.0s census
+  ported away, best slice yet.
+
+- S6 audit (2026-11-20): tail ranking with S1-S5
+  flips on (OTCHLAN serial, 30.6s profiled):
+  span_shapes S1 debug 10.5s (34%, profile
+  artifact), _pre_entry_items 2.66s over a 32-fn
+  ~1950-line closure with ~15 map params and mass
+  _Line output, split_bundle S4 2.15s, Capstone
+  2.11s, _var_items residual 1.54s (hoisted
+  preamble), _verified_code 1.27s (Capstone
+  inside - porting without the decoder ports
+  plumbing for ~0s), then a flat tail
+  (emit_one, label_placeable, fusions, data
+  sweeps, all under 1.1s). Nothing left combines
+  heat with a sane boundary: _pre_entry_items
+  pays ~0.06%/100 lines (10x worse than S5) with
+  the worst boundary yet, per-unit data sweeps
+  ~1.5s over ~2000 lines, emitters are per-line
+  loops needing their drivers. The program stops
+  here per the stop rule (~10%/slice bar). Way
+  forward is structural, human's pick: release
+  profile switch (debug costs ~40% wall;
+  one-line CI change with slower builds),
+  shared span mirror (one conversion per span
+  feeding S1/S2/S3/S5), Capstone replacement
+  (planned S7, removes 2.1s plus unlocks
+  _verified_code and all re-disassembly), or
+  grinding the tail slice by slice.
+
+- Release profile switch (2026-11-20, human
+  approved): CI plus local default move from
+  `maturin develop` to `maturin develop --release`
+  (stock release profile, no [profile] tuning).
+  Profile bake-off on OTCHLAN --only-main, quiet
+  host: debug ~16.4s, plain release ~9.9s (28s
+  full build), thin-LTO plus codegen-units=1
+  ~9.0s (71s full, 58s incremental). LTO's +9%
+  wall was declined for the iteration tax;
+  panic=abort is forbidden (catch_unwind models
+  try/except); target-cpu stays generic for
+  portable artifacts (RUSTFLAGS locally for
+  benches only). FxHashMap/allocator/PGO stay
+  queued behind future evidence. Core gate green
+  both modes under release (Rust 1053 in 1:44,
+  pure 1051+2skip in 1:53); both games
+  byte-identical.
+
+- Test-tier speedup (2026-11-20): the port suites
+  had pushed plain pytest past 25 min; core is
+  back to ~2 min and heavy (`extra and not
+  dosbox`, parallel) to 2:52 against the 5 min
+  budget. Moves: conftest auto-tiers corpus
+  sweeps/lockstep/capture suites to extra (fast
+  hand/edge/ledger tests stay in core); one
+  shared instrumented run feeds S2-S5 (was four);
+  lockstep pilots compare per position and
+  bisect on failure (215s to 5s, mutation
+  verified); _capture_fn memoizes the 11K-line
+  driver parse (nest suite 162s to 4s);
+  content-keyed bundle cache cures the 190s
+  DIGIWARR fixture (determinism pinned across
+  processes first; direct builds bypass it so
+  the determinism test stays honest); heavy runs
+  `-n 4 --dist loadgroup` with file-group pins
+  (emulator tests stay serial). Two extra-tier
+  failures reproduce identically at the pre-port
+  base - pre-existing grind failures, not port
+  regressions.
+
+- Expr-store map clone fix (2026-11-20): full-project
+  DIGIWARR ran 690s Rust vs 129s pure with identical
+  output; native profiling pinned 91% of samples in
+  span_shapes, leafing in allocator churn from
+  attempt_expr_store cloning the whole var-names map
+  (HashMap of Strings) on every row attempt. The
+  original passes the dict by reference; the twin now
+  borrows (memo or span-local IndexMap), with the
+  expr/byteexpr/wordmul/wordsub text chain switched
+  from &HashMap to &IndexMap (lookups-only, so the
+  type is behavior-free). Isolated 2616-insn span:
+  7.05s to 0.26s (pure 0.85s); full DIGIWARR to
+  ~150s. Siblings audited: or_ands/render_write map
+  builds are commit-gated (kept); drive loop clean.
+
+- Layout move (2026-11-20, human asked): Rust
+  sources, cargo artifacts, and bench scripts live
+  under `tpdecomp/` now (`tpdecomp/src/` via
+  `[lib] path`, `tpdecomp/target/` via
+  `.cargo/config.toml`, `tpdecomp/bench/` plain
+  dir), root clean. Packaging excludes bench and
+  target; old root `target/` deleted (clean
+  release rebuild verified). No code changes:
+  OTCHLAN byte-identical, core gate green.

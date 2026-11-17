@@ -1,0 +1,195 @@
+# Rust + PyO3 vertical-slice port plan
+
+## Goal
+
+Port the entire tpdecomp application to Rust in vertical hot
+slices with minimal glue, keeping every intermediate state
+byte-identical to today as proven by the ledger and test
+suite. Baseline: DIGIWARR `reconstruct_bundle` 56.5s wall
+(8 workers), full CLI ~265s, bundle sha `7c87b814c15d8f69`,
+core suite green, all ledgers 0 diffs.
+
+## Success Criteria
+
+- Each landed slice keeps all three game bundles
+  byte-identical and all ledgers at 0 diffs, with the core
+  suite green in both Rust-enabled and Rust-disabled modes.
+- A committed benchmark shows a measured wall-time
+  improvement per slice; the program stops expanding scope
+  when a slice measures under ~10% gain.
+- Contributors without Rust installed can still run the full
+  suite (pure-Python fallback, no new hard build requirement
+  for the default path).
+
+## Approach
+
+Mixed Rust/Python package via PyO3 + maturin. The Rust
+sources live at `tpdecomp/src/` (`[lib] path` in
+`Cargo.toml`), cargo artifacts in `tpdecomp/target/` (via
+`.cargo/config.toml`), bench scripts in `tpdecomp/bench/` -
+root stays clean. Rust 1.85+ MSRV; Python floor stays 3.9,
+matching `requires-python`. A `TPDECOMP_RUST` env toggle
+(default on, `=0` forces pure Python) selects per slice
+through one compat shim, so every step bisects. The
+default profile is release (`maturin develop --release`).
+
+FFI boundary rule (from the M1 measurement): no per-call or
+per-position FFI anywhere. Boundaries enclose
+millisecond-scale subsystems and are crossed O(1) times per
+unit of work: one bridge call converts the inputs, runs the
+whole subsystem in Rust, and converts the outputs back.
+Per-function probes measured net-negative (FFI floor plus
+per-span view build beats sub-microsecond bodies, -8% to
+-14% at the wall) and are forbidden; ported functions serve
+only as nested calls inside a slice.
+
+Each slice lands in two phases: first the reachable library
+bottom-up with differential tests (twins as nested calls, no
+routing), then the rows, loop, and bridges with an atomic
+flip. Row twins are tested by lockstep replay: the harness
+injects the live Python scan state into the Rust engine
+before each row and compares the verdict plus the full
+state after. Fixtures regenerate live from the corpus (no
+pickles); rows the corpus never fires get hand fixtures.
+
+Rejected alternatives: full big-bang rewrite (no incremental
+verification, months without payoff); Cython (unannotated
+gains ~0-15% on call-heavy code, annotated costs nearly as
+much as Rust for less); PyPy (measured 4x slower); C
+(simplest build via setuptools Extension and same speed
+ceiling, but manual strings/tables/lifetimes in string-heavy
+code plus mandatory ASan/UBSan CI - the ledger cannot catch
+UB; stays an option for narrow allocation-free kernels);
+C++ (pybind11 is fine but memory bugs are a real port risk
+in string-heavy code); C# NativeAOT (fits background
+experience but has no clean incremental story against
+CPython).
+
+History: M0 scaffolding and M1 (34 tested-but-unrouted
+twins plus a 10% Python slice-copy perf fix) landed first;
+per-call routing was measured and fully reverted.
+
+## Steps
+
+- S1 - unit span engine: `unit_reconstruct._span_shapes`
+  (156-row table, scan loop, post-scan tail) with one bridge
+  call per span.
+  - S1a - library: the reachable `disasm.py` bottom-up as
+    nested twins with corpus differentials. LANDED.
+  - S1b-0 - models: `Found`/`SpanCtx` mirrors plus
+    converters, the lockstep replay harness over 62 live
+    corpus spans, and 3 pilot rows. LANDED.
+  - S1b-1 - module helpers: the 60-function closure plus
+    reconstruct/data-layout deps, with differentials.
+    LANDED (S1b-1a..1d).
+  - S1b-2 - nested helpers: the 60 nested functions with
+    differentials. LANDED (S1b-2a..2d).
+  - S1b-3..12 - rows in table order (~15 per batch) with
+    lockstep plus hand fixtures for rows the corpus never
+    fires (only 38 of 156 fire on corpus spans).
+    LANDED (S1b-3a..3k, 156/156 dispatched).
+  - S1b-F - loop, tail, bridge, atomic flip, ledger, wall.
+    LANDED (flip on, ledger green, both games
+    byte-identical, core gate green both modes).
+- S2 - per-span sweep slice: the 9 instruction sweeps of
+  `convert_span` with one bridge call per span (same
+  two-phase shape as S1). Redirected 2026-11-20: profile
+  shows `_body_items` at 0.17s/35.8s OTCHLAN and
+  0.37s/BOMBKI (cold, deferred), while the sweeps cost
+  3.2s OTCHLAN / 3.0s BOMBKI with a 9-pure-function
+  shape over already-ported S1a matchers. LANDED
+  (flip on, ledger green, both games byte-identical,
+  core gate green both modes).
+- S3 - per-unit caller-shapes slice:
+  `_unit_caller_shapes` (one bridge call per unit;
+  the `pops` callback inlines as maps). Audited
+  2026-11-20: ~180-line closure for ~0.7s, best
+  value ratio of the tail; the splitter (~675
+  lines, mutation plus progress callback) and
+  `_var_items` (~1300 lines, single call) follow.
+  LANDED (flip on, ledger green, both games
+  byte-identical, core gate green both modes).
+- S4 - statement-splitter slice:
+  `_split_statements` (one bridge call per line list;
+  the twin records an op tape - db splices, plabel
+  inserts, text edits, defs appends, cut ranges -
+  and Python applies it with the existing
+  constructors, so line identity survives and no
+  `_Line` write conversion exists). Audited
+  2026-11-20: 15-fn closure (~640 lines incl. the
+  fixpoint, `_try_pascal_label`, `_line_cost`,
+  `_trailing_note`); float ops mirrored in order;
+  metric constants plus `_COMMENTS` cross as inputs
+  (monkeypatch-proof); `_BlockedByFarGoto` and the
+  RuntimeError re-raise in Python from markers;
+  progress notes collect and replay.
+  S4a-leaves LANDED (cost/text leaves green).
+  S4b LANDED (fixpoint core, op-tape bridge, flip on,
+  ledger green, both games byte-identical, core gate
+  green both modes).
+- S5 - var-census slice: `_var_items` plus the
+  `_var_items_unit_anchored` twin entry (one bridge
+  call per entry). Audited 2026-11-20: ~700-line
+  closure of pure insn scanners (regex/string, all
+  S1a matcher deps present) plus the pure
+  deterministic `_var_layout` combiner; hoisted to
+  Python (cached/shared): `_verified_code`
+  (Capstone inside), `parse_mz`/`_data_segment_size`,
+  the analyse/parse/shape helpers preamble, and the
+  three module flags. Bridge takes code, kind_code,
+  data_size, helper names, flags; returns the item
+  list or None. LANDED (flip on, ledger green, both
+  games byte-identical, core gate green both modes).
+- S6 - NEXT GOAL (human set, 2026-11-20): Capstone
+  optimization. Capstone is fast C used wrongly
+  today: thin Rust glue (capstone-rs),
+  `cs_disasm_iter` over batch `disasm`, detail
+  mode stays off on the hot path (already the
+  case; the rare non-canonical-branch fallback
+  keeps it), numeric insn id/operands instead of
+  mnemonic/op_str strings throughout the matchers
+  (the big migration), plus measured
+  handle/allocation/parallelism tuning as needed.
+- S7 - DECISION REQUIRED (audited 2026-11-20, see
+  log): the remaining tail fails the stop rule
+  individually (_pre_entry_items 2.7s over ~1950
+  lines with mass `_Line` output; per-unit data
+  sweeps ~1.5s over ~2000 lines; scattered emitter
+  loops under 1s each). Release switch done;
+  remaining options: shared span mirror (kills
+  the 3-4x per-span conversion overhead) or grind
+  the tail slice by slice. Human picks the
+  direction.
+
+Out of scope for this program: behavior changes of any
+kind, public API changes.
+
+## Validation Plan
+
+- Per batch: the batch's differential or lockstep tests
+  green, plus `pytest -q` (core gate) green.
+- Per slice: `pytest -q` green with `TPDECOMP_RUST=1` and
+  `=0`; reconstruct wall faster, bundle sha preserved; full
+  CLI links of all three game EXEs with ledgers at 0 diffs;
+  `pytest -m ""` (all tiers) green once.
+- Highest-risk validation: row-priority equivalence (every
+  row meets real mid-scan states through injection; the
+  flip keeps bundles byte-identical).
+
+## Risks / Open Questions
+
+- Exactness risks per slice: float `str()` rendering,
+  dataclass equality, dict-order scans (mirrored with
+  insertion-ordered maps), unhashable/garbage inputs, and
+  crash-input reachability triage.
+- Wall measurements are noisy (observed +-15%); sub-3%
+  effects need many repeats, and all claims need
+  back-to-back runs; bench scripts record median-of-3.
+- Build friction for contributors without Rust: mitigated
+  by the pure-Python fallback and by keeping maturin out of
+  the default install path.
+
+## Sources
+
+- https://pyo3.rs/main/getting-started
+- https://www.maturin.rs/project_layout.html

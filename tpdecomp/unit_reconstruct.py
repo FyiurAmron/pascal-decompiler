@@ -20718,6 +20718,23 @@ def conv_insns(instructions: Sequence[Insn], slots) -> Sequence[Insn]:
     return instructions
 
 
+def _span_shapes_fast(instructions: Sequence[Insn], ctx: _SpanCtx,
+                      soft_abort: bool = False
+                      ) -> Optional[_SpanShapes]:
+    """One span body through the fastest span driver.
+
+    Routes through the Rust S1 slice when built (one FFI
+    crossing per span, no per-row calls); the pure-Python
+    driver stays for builds without the extension.
+    """
+    from . import _accel
+    routed, shapes = _accel.try_span_shapes(instructions, ctx,
+                                            soft_abort)
+    if routed:
+        return shapes
+    return _span_shapes(instructions, ctx, soft_abort)
+
+
 def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                  body_start: int, body_end: int, helper_map,
                  starts, callee_rets, code_units, paragraph,
@@ -20832,24 +20849,36 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                 _copy_span_lines(hit_ids), list(hit_lines),
                 dict(hit_labels), _copy_span_shapes(hit_shapes),
                 probe, instructions)
-    frame_caps = sweep_frame_caps(instructions, helper_map)
-    op_depths = sweep_string_op_depths(instructions, helper_map)
-    file_depths = sweep_frame_files(instructions, helper_map)
-    untyped_depths = sweep_frame_untyped(instructions, helper_map)
+    from . import _accel
+    routed, bundle = _accel.try_sweep_bundle(
+        instructions, helper_map, starts, callee_rets, paragraph,
+        (paragraph, body_start), cross_bytes)
+    if routed:
+        (word_depths, char_depths, frame_caps, file_depths,
+         untyped_depths, buf_out, array_depths, arg_depths,
+         op_depths) = bundle
+        buf_depths, ptr_depths, block_results = buf_out
+    else:
+        frame_caps = sweep_frame_caps(instructions, helper_map)
+        op_depths = sweep_string_op_depths(instructions, helper_map)
+        file_depths = sweep_frame_files(instructions, helper_map)
+        untyped_depths = sweep_frame_untyped(instructions,
+                                             helper_map)
+        arg_depths = sweep_callarg_strings(
+            instructions, starts, callee_rets, paragraph,
+            cross_bytes=cross_bytes)
+        word_depths = sweep_val_word_depths(instructions,
+                                            helper_map)
+        char_depths = sweep_frame_chars(instructions, helper_map)
+        array_depths = sweep_frame_arrays(instructions,
+                                          (paragraph, body_start))
+        buf_depths, ptr_depths, block_results = sweep_frame_bufs(
+            instructions, helper_map)
     # A depth claimed by both file sweeps declines both
     # kinds (conflicting evidence never declares).
     clash = file_depths & untyped_depths
     file_depths -= clash
     untyped_depths -= clash
-    arg_depths = sweep_callarg_strings(instructions, starts,
-                                       callee_rets, paragraph,
-                                       cross_bytes=cross_bytes)
-    word_depths = sweep_val_word_depths(instructions, helper_map)
-    char_depths = sweep_frame_chars(instructions, helper_map)
-    array_depths = sweep_frame_arrays(instructions,
-                                      (paragraph, body_start))
-    buf_depths, ptr_depths, block_results = sweep_frame_bufs(
-        instructions, helper_map)
     word_depths |= block_results
     part = _partition_frame_locals(instructions, sub_sp, temps,
                                    caps=frame_caps,
@@ -20894,7 +20923,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     ctx.allow_temps = allow_temps
     ctx.funct = funct
     ctx.sub_sp = sub_sp
-    shapes = _span_shapes(instructions, ctx)
+    shapes = _span_shapes_fast(instructions, ctx)
     if shapes is not None and _frame_fors(shapes):
         # A `for` limit is a compiler temp at the frame bottom,
         # and the statement temps sit 100h per level below the
@@ -20915,7 +20944,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                           deepest + 256 * ws):
             ctx.allow_for = False
             ctx.frame_ws[0] = 0
-            shapes = _span_shapes(instructions, ctx)
+            shapes = _span_shapes_fast(instructions, ctx)
     if shapes is None:
         # BASM fallback: vetoes demoted to pooling. Every
         # veto guards Pascal naming, never bytes, while the
@@ -20923,7 +20952,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
         # still decide - so a vetoed shape renders verbatim
         # where a named one would have guessed, and an
         # unhoisted run still keeps OMF.
-        shapes = _span_shapes(instructions, ctx, soft_abort=True)
+        shapes = _span_shapes_fast(instructions, ctx, soft_abort=True)
         if shapes is None:
             cache_store(snapshot, ("decline", "shapes", ()))
             return "shapes"
@@ -21772,9 +21801,18 @@ def reconstruct_linked_unit(
                         else None
                 return unit_rets.get((seg, off))
             return None
-        caller_map = _unit_caller_shapes(paragraph, bodies_map,
-                                         ret_of, far_of, streams,
-                                         pops)
+        from . import _accel
+        routed, bridged = _accel.try_unit_caller_shapes(
+            paragraph, bodies_map, ret_of, far_of, streams,
+            unit_rets, pre_rets,
+            {off: shape.pops for off, shape in helper_map.items()},
+            system_seg)
+        if routed:
+            caller_map = bridged
+        else:
+            caller_map = _unit_caller_shapes(paragraph, bodies_map,
+                                             ret_of, far_of, streams,
+                                             pops)
     sig_info: Dict[int, tuple] = {}
 
     # Callee interfaces for caller rows: recover every

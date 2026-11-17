@@ -1,0 +1,27 @@
+[package]
+name = "tpdecomp-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+
+[lib]
+name = "tpdecomp_rs"
+crate-type = ["cdylib"]
+path = "tpdecomp/src/lib.rs"
+
+# No [profile.release] tuning: measured 2026-11-20, thin
+# LTO plus codegen-units=1 gain ~9% wall (9.0s vs 9.9s
+# OTCHLAN) for 71s full / 58s incremental rebuilds -
+# declined for the iteration tax (see analysis log).
+# panic=abort is forbidden (catch_unwind models Python
+# try/except); target-cpu stays generic (portable CI
+# artifacts - pass RUSTFLAGS=-Ctarget-cpu=native locally
+# for benchmarking only).
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["extension-module"] }
+regex = "1"
+indexmap = "2"
+num-bigint = "0.4"
+num-rational = "0.4.2"
+num-traits = "0.2.19"
