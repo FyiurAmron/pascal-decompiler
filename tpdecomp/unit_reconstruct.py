@@ -950,6 +950,17 @@ class _SpanCtx:
     # zero displacement): the near-call row rescues these
     # under its span-start rule. Empty outside the TPU path,
     # where no reloc ground truth survives the link.
+    expr_names_memo: Optional[Dict[int, Tuple[str, str]]] = None
+    # (off -> (text, kind)) names for the expression rows,
+    # precomputed once per unit (see make_span_ctx): the
+    # content derives from unit-invariant inputs only, so
+    # all spans of one unit share it. None builds per span
+    # as before (main-file path, tests).
+    span_set_memo: Optional[Set[int]] = None
+    ret_of_memo: Optional[Dict[int, int]] = None
+    # Lazily built caller-row maps (see _call_fed_leaf):
+    # per-span memo of unit-invariant inputs, so helpers
+    # probing every position do not rebuild them per call.
 
     def own_name(self, target: int) -> str:
         """Declared name of a same-unit span start.
@@ -1782,6 +1793,33 @@ def _byte_load(ins: Insn) -> Optional[Tuple]:
     return None
 
 
+def _ctx_span_set(ctx: _SpanCtx) -> Set[int]:
+    """This span's located-span set, memoized on the ctx.
+
+    Contents derive from unit-invariant inputs, so all
+    probes of one span share one build instead of
+    rebuilding per call (see _call_fed_leaf).
+    """
+    got = ctx.span_set_memo
+    if got is None:
+        got = set(ctx.spans)
+        ctx.span_set_memo = got
+    return got
+
+
+def _ctx_ret_of(ctx: _SpanCtx) -> Dict[int, int]:
+    """This span's callee argwords map, memoized on the ctx.
+
+    Same memo rule as _ctx_span_set (see _call_fed_leaf).
+    """
+    got = ctx.ret_of_memo
+    if got is None:
+        got = {t: sum(s.size for s in slots if not s.is_result)
+               for t, slots in ctx.params.items()}
+        ctx.ret_of_memo = got
+    return got
+
+
 def _call_fed_leaf(ctx: _SpanCtx, insns: Sequence[Insn],
                    pos: int) -> Optional[Tuple[str, str, int]]:
     """(text, kind, stop) for a call result widened into dx:ax.
@@ -1799,9 +1837,8 @@ def _call_fed_leaf(ctx: _SpanCtx, insns: Sequence[Insn],
     if first.mnemonic not in ("push", "call", "lcall", "mov", "lea",
                               "les", "lds", "xor"):
         return None
-    span_set = set(ctx.spans)
-    ret_of = {t: sum(s.size for s in slots if not s.is_result)
-              for t, slots in ctx.params.items()}
+    span_set = _ctx_span_set(ctx)
+    ret_of = _ctx_ret_of(ctx)
     seq = insns if isinstance(insns, list) else list(insns)
     try:
         hit = call_with_args(seq, pos, span_set, ret_of,
@@ -3366,10 +3403,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             jumpers.setdefault(ins2.branch_target, []).append(ins2.addr)
     # Caller-row maps, hoisted: rebuilding per position
     # dominated profiles (ret_plus/ret_of/span_set on every
-    # row attempt). Contents derive from ctx alone.
-    span_set = set(ctx.spans)
-    ret_of = {t: sum(s.size for s in slots if not s.is_result)
-              for t, slots in ctx.params.items()}
+    # row attempt). Contents derive from ctx alone; the
+    # memo shares one build with the helpers below.
+    span_set = _ctx_span_set(ctx)
+    ret_of = _ctx_ret_of(ctx)
     ret_plus = {t: ret + 4 for t, ret in ret_of.items()
                 if any(s.is_result and s.typename == "string"
                        for s in ctx.params[t])}
@@ -12026,11 +12063,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         first = instructions[pos]
         if first.mnemonic != "mov" or first.reloc:
             return "next"
-        if not expr_names:
-            expr_names.update(
-                (off, (_var_text(ctx, off, entry), entry[1]))
-                for off, entry in ctx.variables.items())
-        hit = expr_stmt(insn_list, pos, expr_names)
+        names = ctx.expr_names_memo
+        if names is None:
+            if not expr_names:
+                expr_names.update(
+                    (off, (_var_text(ctx, off, entry), entry[1]))
+                    for off, entry in ctx.variables.items())
+            names = expr_names
+        hit = expr_stmt(insn_list, pos, names)
         if hit is None:
             return "next"
         statement, byte_length = hit
@@ -15182,6 +15222,13 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     repeat_tops = {top: (test, stop)
                    for test, (top, stop, _)
                    in shapes.repeats.items()}
+    # Loop-invariant render maps, hoisted: rebuilding them per
+    # asm run dominated profiles (one 32K-entry dict build
+    # per flush). Contents derive from ctx alone, which the
+    # emitter never mutates.
+    data_names = {off: ctx.prefix + name
+                  for off, (name, _) in ctx.variables.items()}
+    span_starts = frozenset(ctx.spans)
 
     def flush() -> None:
         if asm_run:
@@ -15190,15 +15237,13 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
                         and ins.mnemonic not in ("call", "lcall") \
                         and ins.branch_target in pascal_labels:
                     used.add(ins.branch_target)
-            names = {off: ctx.prefix + name
-                     for off, (name, _) in ctx.variables.items()}
             source_ids.extend(_asm_block(asm_run, ctx.code_units,
                                             ctx.own_entries, ctx.system_seg,
                                             pascal_labels,
-                                            frozenset(ctx.spans),
+                                            span_starts,
                                             own_para=ctx.paragraph,
                                             data_syms=ctx.data_syms,
-                                            data_names=names))
+                                            data_names=data_names))
             asm_run.clear()
 
     def emit_range(lo: int, hi: int) -> bool:
@@ -20624,9 +20669,9 @@ def _span_cache_snapshot(ctx, instructions, callee_rets):
                 and ins.branch_target is not None:
             near.add(ins.branch_target)
     variables = ctx.variables
-    strings = tuple((off, entry[0]) for off, entry in
-                    sorted(variables.items())
-                    if entry[1] == "string")
+    strings = tuple(sorted(
+        (off, entry[0]) for off, entry in variables.items()
+        if entry[1] == "string"))
     return (
         ctx.prefix,
         tuple((off, variables.get(off)) for off in sorted(refs)),
@@ -21536,6 +21581,11 @@ def reconstruct_linked_unit(
     functs: List[Optional[str]] = []
     var_sections: List[List[Tuple[str, str, int]]] = []
     gplus_of: Dict[int, bool] = {}
+    unit_expr_names: Optional[Dict[int, Tuple[str, str]]] = None
+    # (off -> (text, kind)) expression-row names, built once
+    # per unit on first span ctx (unit-invariant inputs
+    # only): every span of one unit shares the build
+    # instead of re-rendering all variables per span.
 
     def partial_fallback(procedure: str, insns: Sequence[Insn],
                          needs: bool = False,
@@ -21866,7 +21916,8 @@ def reconstruct_linked_unit(
                     <= record.offset < start)
         def make_span_ctx(locals_map, frame_caps, body_start,
                           body_end, slots):
-            return _SpanCtx(helper_map, unit_variables,
+            nonlocal unit_expr_names
+            ctx = _SpanCtx(helper_map, unit_variables,
                             "" if name_prefix is not None else prefix,
                             {off: record_text[off] for off in run}, run,
                             run_ranges, tuple(starts), unit_entries,
@@ -21891,6 +21942,12 @@ def reconstruct_linked_unit(
                             declined_calls=dict(
                                 declined_calls or {}),
                             io_bare=not unit_checked)
+            if unit_expr_names is None:
+                unit_expr_names = {
+                    off: (_var_text(ctx, off, entry), entry[1])
+                    for off, entry in unit_variables.items()}
+            ctx.expr_names_memo = unit_expr_names
+            return ctx
 
         # NOTE (parked): the callarg sweep takes cross_bytes
         # (see convert_span), but threading the unit loop's

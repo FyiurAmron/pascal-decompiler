@@ -2107,6 +2107,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        _carry_votes: Optional[Dict[int, str]] = None,
                        _carry_slot_votes: Optional[
                            Dict[Tuple[int, int, int], str]] = None,
+                       _carry_ifaces: Optional[Dict[Tuple[int, int], tuple]] = None,
                        _carry_span_cache: Optional[Dict] = None,
                        try_system_alias: bool = False,
                        no_alias: FrozenSet[str] = frozenset(),
@@ -3243,28 +3244,39 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             # converted span's recovered slots, which census mode
             # never assembles (it returns None on any failure).
             if _attempt == 0:
-                note("units: harvesting interfaces")
-                harvest_jobs = [
-                    (paragraph,
-                     (data, paragraph, code_units[paragraph][0], [],
-                      code_units, unit_entries, refined_items),
-                     dict(sigs=seg_sigs, skip_vars=unit_skip_vars,
-                          pointer_layouts=pointer_layouts,
-                          string_caps=string_caps,
-                          table_layouts=table_layouts,
-                          record_layouts=record_layouts,
-                          overlay_layouts=overlay_layouts,
-                          file_offsets=file_offsets,
-                          untyped_offsets=untyped_offsets,
-                          buf_arrays=buf_arrays,
-                          buf_pointers=buf_pointers,
-                          partial=True,
-                          rtl_safe=paragraph not in rtl_unsafe))
-                    for paragraph in ordered]
-                harvested = _run_unit_jobs(harvest_jobs,
-                                           span_cache_bag=span_bag["units"])
-                for paragraph in ordered:
-                    _harvest_ifaces(paragraph, harvested[paragraph])
+                if _carry_ifaces is not None:
+                    # Retry-invariant harvest: the harvest jobs
+                    # take no carve shape (no host, prefix, or
+                    # fields range), and every other input is
+                    # rebuilt identically, so the first pass's
+                    # harvest still holds - reuse it instead of
+                    # re-running (see _carry_ifaces).
+                    recovered_ifaces.update(_carry_ifaces)
+                    note("units: harvesting interfaces (reused)")
+                else:
+                    note("units: harvesting interfaces")
+                    harvest_jobs = [
+                        (paragraph,
+                         (data, paragraph, code_units[paragraph][0], [],
+                          code_units, unit_entries, refined_items),
+                         dict(sigs=seg_sigs, skip_vars=unit_skip_vars,
+                              pointer_layouts=pointer_layouts,
+                              string_caps=string_caps,
+                              table_layouts=table_layouts,
+                              record_layouts=record_layouts,
+                              overlay_layouts=overlay_layouts,
+                              file_offsets=file_offsets,
+                              untyped_offsets=untyped_offsets,
+                              buf_arrays=buf_arrays,
+                              buf_pointers=buf_pointers,
+                              partial=True,
+                              rtl_safe=paragraph not in rtl_unsafe))
+                        for paragraph in ordered]
+                    harvested = _run_unit_jobs(
+                        harvest_jobs,
+                        span_cache_bag=span_bag["units"])
+                    for paragraph in ordered:
+                        _harvest_ifaces(paragraph, harvested[paragraph])
                 _snap_harvest_ifaces = dict(recovered_ifaces)
             else:
                 # Retry-invariant harvest: recover_params reads
@@ -3553,6 +3565,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     patch_dirs=patch_dirs, census=census, _no_carve=True,
                     _carry_partial=partial_sources,
                     _carry_parked_reason=parked_reason,
+                    _carry_ifaces=dict(_snap_harvest_ifaces),
                     rtl_unsafe=rtl_unsafe, tpu_dir=tpu_dir,
                     try_system_alias=try_system_alias,
                     no_alias=no_alias)
@@ -4058,6 +4071,11 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                 stem = code_units[para][0] + ".PAS"
                 deps, ideps, prefix_parts, sys_cells, sys_lines = \
                     preps[para] if para in preps else _decode_prep(para)
+                # The pad re-decode rents the main emission's span
+                # outcomes: the pad only adds one declaration, so
+                # spans outside it re-validate identically (see
+                # _span_cache_snapshot) instead of re-converting.
+                pad_cache_in = dict(decoded_units[para].span_cache)
                 padded = reconstruct_linked_unit(
                     data, para, code_units[para][0], deps,
                     code_units, unit_entries, refined_items,
@@ -4088,7 +4106,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     rtl_safe=para not in rtl_unsafe,
                     pad_base=True, slot_votes=slot_flip,
                     line_tables=para_line_tables.get(para),
-                    span_cache=_span_direct(
+                    span_cache=pad_cache_in or _span_direct(
                         ("pad", para,
                          None if prefix_parts is not None else host_name,
                          tuple(deps), tuple(ideps),

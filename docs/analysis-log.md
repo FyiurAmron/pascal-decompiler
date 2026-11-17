@@ -11438,3 +11438,20 @@ at (8, 0) and (25, 0) throughout and are omitted.
   loop-entry jump), four goto sites prune (BASM
   targets). Pin: test_byte_table_adjust_spells_adjust.
   Core 742 green, BOMBKI smoke 9.2 s (100.0% pas).
+- DIGIWARR perf: reconstruct 5.6x faster. cProfile ranked
+  per-call rebuilds first: expr_names rebuilt per span (12.8M
+  _var_text) and span_set/ret_of rebuilt per helper call went
+  to unit-scope memos (318.7s -> 105.6s); _emit_span's per-flush
+  32K-entry names dict got hoisted and the _no_carve retry
+  reuses pass 1's harvest (inputs verified carve-independent)
+  (-> 76.8s); the pad re-decode rents the main emission's span
+  outcomes and the span snapshot sorts strings after filtering
+  (-> 56.5s). Bundle bytes identical throughout
+  (sha 7c87b814c15d8f69), core 743 green. Sampling (py-spy,
+  subprocess-aware) shows a flat top post-opts (nothing above
+  6%). Killed in passing: parallel-census restructure (no gain
+  - census cost is collect_partial). 1A2A's retry trigger
+  root-caused (lone skipped Text cell empties its per-owner
+  record block) and parked as grind. Rewrite evaluated: PyPy
+  4x slower; full-port ceiling ~4x further; verdict: stay in
+  Python (see TODO).

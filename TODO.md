@@ -45,9 +45,15 @@ No explanations, finished items or narration shall be placed here.
   relocation backs it): the artifact edge defeats init-order prediction, so
   the evidence declines there. Gate on a byte-identical link; the main uses
   order stays data-pinned, only synthetic unit edges go (vision_uses_order).
-- Find why analyse(DIGIWARR.EXE) costs 160 s while BOMBKI costs 10 s
-  (measured 2026-11-16, full-suite durations; the DIGIWARR suite tier
-  carries the cost until this lands).
+- NEXT (perf): eliminate the _no_carve retry by fixing 1A2A's
+  record gate (single dropped Text item at ds:C92Ah empties its
+  per-owner block, forcing host-lump retry). Output-changing
+  grind work; gate on the ledger. Expected ~1.6x further.
+- REWRITE VERDICT 2026-11-17: not recommended now. PyPy measured
+  4x slower (224s vs 56s, identical bytes). Full-port ceiling is
+  ~4x further (Amdahl: emulator/Capstone fixed, retry persists
+  in any language) at extreme port risk for byte-exact output;
+  finish the algorithmic program first, then re-evaluate.
 
 ## Future work (parked)
 
