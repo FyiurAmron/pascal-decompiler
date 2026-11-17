@@ -515,6 +515,39 @@ def frame_byte_const(ins: Insn) -> Optional[Tuple[int, int, int]]:
     return (-disp, value, len(ins.raw))
 
 
+def frame_word_const(ins: Insn) -> Optional[Tuple[int, int, int]]:
+    """(frame depth, value, byte length) for `mov word [bp-N], imm`.
+
+    A source-local word/Integer initializer, twin of
+    frame_byte_const (probe ARTOPL: locals take C7 /0 like
+    globals, Integer negatives two's-complement). The frame
+    model names the depth; unclaimed depths stay BASM at
+    the row. Params take the same bytes but have zero
+    corpus sites, so the row declines them for now.
+    """
+    if ins.reloc or ins.mnemonic != "mov" or ins.raw[:1] != b"\xC7":
+        return None
+    modrm = ins.raw[1] if len(ins.raw) > 1 else 0
+    if modrm & 0xC7 not in (0x46, 0x86) \
+            or (modrm >> 3) & 7 != 0:
+        return None
+    if modrm & 0xC0 == 0x40:
+        if len(ins.raw) != 5:
+            return None
+        disp = int.from_bytes(ins.raw[2:3], "little", signed=True)
+        value = int.from_bytes(ins.raw[3:5], "little")
+    elif modrm & 0xC0 == 0x80:
+        if len(ins.raw) != 6:
+            return None
+        disp = int.from_bytes(ins.raw[2:4], "little", signed=True)
+        value = int.from_bytes(ins.raw[4:6], "little")
+    else:
+        return None
+    if disp >= 0:
+        return None
+    return (-disp, value, len(ins.raw))
+
+
 def byte_self_arith(insns: List[Insn], index: int
                     ) -> Optional[Tuple[int, str, int, int]]:
     """(data offset, op, arg, byte length) for `B[i] := ShortInt(B[i]) op N`.

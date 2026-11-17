@@ -9983,7 +9983,11 @@ def _body_items(split: Split, labels: Dict[int, str],
             # `_var_name_map` also carries Text entries (for WriteLn);
             # a word store never targets one, and rendering against it
             # would be wrong, so the kind is checked here.
-            if hit is not None and var_names.get(hit[0], ("", ""))[1] \
+            # TPC never spells `G := 0` as C7 (probe LZGLOB in
+            # probes/py/longzero_probe.py); a C7 imm0 is hand asm
+            # and stays bytes.
+            if hit is not None and hit[1] != 0 \
+                    and var_names.get(hit[0], ("", ""))[1] \
                     in ("word", "integer"):
                 name, kind = var_names[hit[0]]
                 value = hit[1]

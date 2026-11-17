@@ -25,7 +25,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _byte_counter_load, 
                       assign_variable_call, basm, block_transfer_call,
                       boolean_call,
                       byte_add_word, byte_const_assign, byte_self_arith,
-                      frame_byte_const,
+                      frame_byte_const, frame_word_const,
                       far_slot_ptr_load, far_slot_random, far_slot_store,
                       far_slot_write_group,
                       bytefed_cond, call_with_args, case_chain,
@@ -1453,6 +1453,66 @@ def _value_param(ctx: _SpanCtx, depth: int) -> Optional[Tuple[str, object]]:
             # names the shared data only, never a parameter.
             return param_slot_name(index), slot
     return None
+
+
+def _widen_operand(raw: bytes, is_load: bool, word_load: bool = False
+                   ) -> Optional[Tuple[str, int]]:
+    """(scope, key) of a plain byte/word cell move, else None.
+
+    Scope is global (absolute address), local (frame depth)
+    or param (positive bp displacement); indexed, far and
+    prefixed forms decline. Load expects al (A0/8A), store
+    expects ax (A3/89); word_load selects ax (A1/8B) loads
+    for word copies.
+    """
+    if is_load:
+        opc = 0xA1 if word_load else 0xA0
+    else:
+        opc = 0xA3
+    if len(raw) == 3 and raw[:1] == bytes((opc,)):
+        return ("global", int.from_bytes(raw[1:3], "little"))
+    if is_load:
+        opc = 0x8B if word_load else 0x8A
+    else:
+        opc = 0x89
+    if len(raw) not in (3, 4) or raw[0] != opc:
+        return None
+    modrm = raw[1]
+    if (modrm >> 3) & 7 != 0 or modrm & 0xC7 not in (0x46, 0x86):
+        return None
+    if modrm & 0xC0 == 0x40:
+        if len(raw) != 3:
+            return None
+        disp = int.from_bytes(raw[2:3], "little", signed=True)
+    else:
+        if len(raw) != 4:
+            return None
+        disp = int.from_bytes(raw[2:4], "little", signed=True)
+    if disp == 0:
+        return None
+    if disp > 0:
+        return ("param", disp)
+    return ("local", -disp)
+
+
+def _widen_name(ctx: _SpanCtx, parsed: Tuple[str, int],
+                kinds: Tuple[str, ...]) -> Optional[str]:
+    """Pascal name for a widened cell of one of `kinds` (lower)."""
+    scope, key = parsed
+    if scope == "global":
+        entry = ctx.variables.get(key)
+        if entry is None or entry[1] not in kinds:
+            return None
+        return _var_text(ctx, key, entry)
+    if scope == "local":
+        entry = ctx.frame_locals.get(key)
+        if entry is None or entry[1] not in kinds:
+            return None
+        return entry[0]
+    got = _value_param(ctx, key)
+    if got is None or got[1].typename.lower() not in kinds:
+        return None
+    return got[0]
 
 
 # System block 34 wrapper offsets relative to real_mul (probe
@@ -12127,7 +12187,32 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             except Exception:
                 seed = None
             if seed is None:
-                return "next"
+                try:
+                    frame_hit = frame_word_const(first)
+                except Exception:
+                    frame_hit = None
+                if frame_hit is None:
+                    return "next"
+                depth, value, _ = frame_hit
+                entry = ctx.frame_locals.get(depth)
+                if entry is None \
+                        or entry[1] not in ("word", "integer"):
+                    return "skip"
+                if value == 0:
+                    # TPC never spells a single-word zero
+                    # store as C7 (probe LZ in
+                    # probes/py/longzero_probe.py: word
+                    # zeros take `xor; mov` on both
+                    # toolchains, G+ or not); a C7 imm0 is
+                    # hand asm or a LongInt half, so it
+                    # stays bytes for the BASM fallback.
+                    return "next"
+                if entry[1] == "integer" and value >= 0x8000:
+                    value -= 0x10000
+                found.flats[first.addr] = (
+                    first.end, [f"  {entry[0]} := {value};"])
+                consumed.add(pos)
+                return ("commit", pos + 1)
             off, lkind, limit, addend, seed_len = seed
             base_text = _random_limit_text(lkind, limit, addend)
             if base_text is None:
@@ -12177,6 +12262,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             target, kind, _ = record
             if kind not in ("word", "integer"):
                 return "skip"
+            if value == 0:
+                # Record zeros take `xor; mov` too (probe
+                # LZREC); a C7 imm0 is hand asm.
+                return "next"
             found.flats[first.addr] = (
                 first.end, [f"  {target} := {value};"])
             consumed.add(pos)
@@ -12203,12 +12292,22 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             # exactly `mov word ptr [V], N` (probe HALFSTORE:
             # both the cast store and the absolute-var form
             # compile to C7 /0); halves hold raw values, so no
-            # Integer sign adjustment applies.
+            # Integer sign adjustment applies. Zero takes
+            # `xor; mov` instead (probe LZPRES), so it stays
+            # bytes.
+            if value == 0:
+                return "next"
             found.flats[first.addr] = (
                 first.end, [f"  Word({_var_text(ctx, offset, variable)}) := "
                             f"{value};"])
             consumed.add(pos)
             return ("commit", pos + 1)
+        if value == 0:
+            # TPC never spells `G := 0` as C7 (probe LZGLOB:
+            # `xor; mov` on both toolchains); a C7 imm0 is
+            # hand asm, so it stays bytes for the BASM
+            # fallback instead of failing the span below.
+            return "next"
         if variable is None or variable[1] not in ("word", "integer"):
             return "abort"
         if variable[1] == "integer" and value >= 0x8000:
@@ -13963,6 +14062,197 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return ("commit", stop)
         return "next"
 
+    def attempt_byte_widen(pos):
+        # `mov al, S; xor ah, ah; mov W, ax` spells `W := B`
+        # for a Byte source and word/integer destination cell
+        # (probe ARTOPL; ShortInt takes cbw and Char/Boolean
+        # mismatch instead, so xor means Byte; string length
+        # bytes take the same shape but stay out - a first
+        # reference to an undeclared slot triggers a bad pad,
+        # see vision_bytewiden.md). Sits with the arithmetic
+        # fallbacks; unnameable operands stay BASM.
+        if pos + 3 > len(instructions):
+            return "next"
+        first = instructions[pos]
+        middle = instructions[pos + 1]
+        last = instructions[pos + 2]
+        if first.reloc or middle.reloc or last.reloc:
+            return "next"
+        if middle.mnemonic != "xor" or middle.raw != b"\x30\xe4":
+            return "next"
+        if first.mnemonic != "mov" or last.mnemonic != "mov":
+            return "next"
+        src = _widen_operand(first.raw, True)
+        dst = _widen_operand(last.raw, False)
+        if src is None or dst is None:
+            return "next"
+        if dst[0] == "param":
+            return "next"
+        sname = _widen_name(ctx, src, ("byte",))
+        dname = _widen_name(ctx, dst, ("word", "integer"))
+        if sname is None or dname is None:
+            return "skip"
+        byte_length = len(first.raw) + 2 + len(last.raw)
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        statement = f"  {dname} := {sname};"
+        if len(statement) > _STATEMENT_CAP:
+            return "skip"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_word_zero_local(pos):
+        # `xor ax, ax; mov [bp-N], ax` spells `V := 0` for a
+        # named frame word local (probe ARTOPL; globals
+        # convert through word_zero_assign). A following
+        # zero-store to the adjacent slot declines the pair
+        # (LongInt halves belong to the long rows). Sits with
+        # the arithmetic fallbacks; unnameable operands stay
+        # BASM.
+        if pos + 2 > len(instructions):
+            return "next"
+        first = instructions[pos]
+        second = instructions[pos + 1]
+        if first.reloc or second.reloc:
+            return "next"
+        if first.mnemonic != "xor" or first.raw != b"\x31\xc0":
+            return "next"
+        if second.mnemonic != "mov":
+            return "next"
+        raw = second.raw
+        if len(raw) == 3 and raw[:2] == b"\x89\x46":
+            disp = int.from_bytes(raw[2:3], "little", signed=True)
+        elif len(raw) == 4 and raw[:2] == b"\x89\x86":
+            disp = int.from_bytes(raw[2:4], "little", signed=True)
+        else:
+            return "next"
+        if disp >= 0:
+            return "next"
+        if pos + 2 < len(instructions):
+            nxt = instructions[pos + 2]
+            if not nxt.reloc and nxt.mnemonic == "mov":
+                nraw = nxt.raw
+                if len(nraw) == 3 and nraw[:2] == b"\x89\x46":
+                    ndisp = int.from_bytes(nraw[2:3], "little",
+                                           signed=True)
+                elif len(nraw) == 4 and nraw[:2] == b"\x89\x86":
+                    ndisp = int.from_bytes(nraw[2:4], "little",
+                                           signed=True)
+                else:
+                    ndisp = None
+                if ndisp is not None and abs(ndisp - disp) == 2:
+                    return "next"
+        entry = ctx.frame_locals.get(-disp)
+        if entry is None or entry[1] not in ("word", "integer"):
+            return "skip"
+        byte_length = 2 + len(raw)
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        statement = f"  {entry[0]} := 0;"
+        if len(statement) > _STATEMENT_CAP:
+            return "skip"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_word_self_arith(pos):
+        # `mov ax, M; inc/dec ax; mov M, ax` on a named frame
+        # word cell spells `V := V +/- 1` (probes ARTOP for
+        # globals, ARTOPL for locals/params: `Inc(V)` takes the
+        # lone mem op instead, so the 3-insn form is
+        # unambiguous). Sits with the arithmetic fallbacks, so
+        # specific multi-insn shapes win first; unnameable
+        # operands stay BASM.
+        if pos + 3 > len(instructions):
+            return "next"
+        first = instructions[pos]
+        middle = instructions[pos + 1]
+        last = instructions[pos + 2]
+        if first.reloc or middle.reloc or last.reloc:
+            return "next"
+        if first.mnemonic != "mov" or last.mnemonic != "mov":
+            return "next"
+        if middle.mnemonic == "inc" and middle.raw == b"\x40":
+            op = "+"
+        elif middle.mnemonic == "dec" and middle.raw == b"\x48":
+            op = "-"
+        else:
+            return "next"
+        load, store = first.raw, last.raw
+        if len(load) == 3 and load[:2] == b"\x8b\x46" \
+                and len(store) == 3 and store[:2] == b"\x89\x46" \
+                and load[2:3] == store[2:3]:
+            disp = int.from_bytes(load[2:3], "little", signed=True)
+        elif len(load) == 4 and load[:2] == b"\x8b\x86" \
+                and len(store) == 4 and store[:2] == b"\x89\x86" \
+                and load[2:4] == store[2:4]:
+            disp = int.from_bytes(load[2:4], "little", signed=True)
+        else:
+            return "next"
+        if disp > 0:
+            got = _value_param(ctx, disp)
+            if got is None \
+                    or got[1].typename not in ("Word", "Integer"):
+                return "skip"
+            name = got[0]
+        else:
+            entry = ctx.frame_locals.get(-disp)
+            if entry is None or entry[1] not in ("word", "integer"):
+                return "skip"
+            name = entry[0]
+        byte_length = len(first.raw) + 1 + len(last.raw)
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        statement = f"  {name} := {name} {op} 1;"
+        if len(statement) > _STATEMENT_CAP:
+            return "skip"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
+    def attempt_word_copy_frame(pos):
+        # `mov ax, S; mov D, ax` with a frame side spells `D := S`
+        # for word/integer cells (probe ARTOPL matrix: local,
+        # param and global on either side, A1/A3 absolutes plus
+        # 8B/89 frame moves). Global-global pairs belong to
+        # word_copy earlier; unnameable operands stay BASM.
+        if pos + 2 > len(instructions):
+            return "next"
+        first = instructions[pos]
+        second = instructions[pos + 1]
+        if first.reloc or second.reloc:
+            return "next"
+        if first.mnemonic != "mov" or second.mnemonic != "mov":
+            return "next"
+        src = _widen_operand(first.raw, True, word_load=True)
+        dst = _widen_operand(second.raw, False)
+        if src is None or dst is None:
+            return "next"
+        if src[0] == "global" and dst[0] == "global":
+            return "next"
+        sname = _widen_name(ctx, src, ("word", "integer"))
+        dname = _widen_name(ctx, dst, ("word", "integer"))
+        if sname is None or dname is None:
+            return "skip"
+        byte_length = len(first.raw) + len(second.raw)
+        stop = take(pos, byte_length)
+        if stop is None:
+            return "abort"
+        statement = f"  {dname} := {sname};"
+        if len(statement) > _STATEMENT_CAP:
+            return "skip"
+        consumed.update(range(pos, stop))
+        found.flats[first.addr] = (instructions[stop - 1].end,
+                                   [statement])
+        return ("commit", stop)
+
     def attempt_incdec(pos):
         # Lone `inc`/`dec` on a named byte/word cell spells
         # `Inc(V)`/`Dec(V)` (probe ARTOP/ARTOPB: TPC emits
@@ -14168,6 +14458,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         ("near_call", attempt_near_call),
         ("char_arg_call", attempt_char_arg_call),
         ("param_call", attempt_param_call),
+        ("word_self_arith", attempt_word_self_arith),
+        ("word_zero_local", attempt_word_zero_local),
+        ("byte_widen", attempt_byte_widen),
+        ("word_copy_frame", attempt_word_copy_frame),
         ("incdec", attempt_incdec),
     ]
     if soft_abort:

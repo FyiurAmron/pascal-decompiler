@@ -4128,6 +4128,54 @@ def test_lone_inc_spells_inc_call(otchlan_bundle):
     assert "Inc(G31E4);" in otchlan_bundle["TPD0D57.PAS"]
 
 
+def test_word_self_arith_spells_self_add(otchlan_bundle):
+    """Frame load/inc/store on named words spells V := V +/- 1.
+
+    Adjacent counter bumps convert in place (locals and the
+    A1 value param alike); the direction-key ifs collapse to
+    one-liners (probes ARTOP/ARTOPL, vision_wordselfarith.md).
+    """
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("    L78 := L78 + 1;\n    L90 := L90 + 1;\n") in text
+    assert "  if A0 = 'e' then L260 := L260 + 1;" in text
+    assert "      A1 := A1 + 1;" in otchlan_bundle["TPD0D57.PAS"]
+
+
+def test_word_zero_local_spells_zero(otchlan_bundle):
+    """Frame xor-zero stores spell V := 0 (probe ARTOPL)."""
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("  L90 := 0;\n  L20 := Copy(G01B0, 1, 1);\n") in text
+    assert ("  L1038 := 0;\n  Val(A0, L1038, G2D38);\n") \
+        in otchlan_bundle["TPD0D57.PAS"]
+
+
+def test_word_const_frame_spells_const(otchlan_bundle):
+    """Frame word const stores spell V := C (probe ARTOPL)."""
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("  L292 := 200;\n  goto L0FA3;\n") in text
+
+
+def test_byte_widen_spells_widen(otchlan_bundle):
+    """Byte-to-word widening spells W := B (probe ARTOPL)."""
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert ("  L7 := 0;\n  G58CA[1].F0000 := A0;\n") in text
+    assert ("      WriteLn(L2596, ' rzuca sie na Ciebie!!!');\n"
+            "      G587C := L1281;\n") in otchlan_bundle["TPD17C6.PAS"]
+
+
+def test_word_copy_frame_spells_copy(otchlan_bundle):
+    """Frame word copies spell D := S (probe ARTOPL matrix)."""
+    text = otchlan_bundle["OTCHLAN.PAS"]
+    assert text.count("  L258 := G02FA;\n  L260 := G02FC;\n"
+                     "  L262 := G02FE;\n  L264 := G0300;\n") == 2
+    assert ("    G02FA := L2828;\n    G02FC := L2830;\n"
+            "    G02FE := L2832;\n    G0300 := L2834;\n") in text
+    unit = otchlan_bundle["TPD17C6.PAS"]
+    assert "  L1640 := L518;\n" in unit
+    assert unit.count("      G587C := L514;\n") == 2
+    assert "  goto L290B;\n" in unit
+
+
 def test_byte_table_shapes_convert(otchlan_bundle):
     """37ADh byte-table residuals render through the union layout.
 

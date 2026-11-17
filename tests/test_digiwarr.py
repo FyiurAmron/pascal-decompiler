@@ -807,3 +807,20 @@ def test_bare_piece_call_across_label_declines(digiwarr_bundle):
     assert "call TPD_CODE_PREFIX_01" in text
     assert not any(line.strip() == "TPD_CODE_PREFIX_01;"
                    for line in text.splitlines())
+
+
+def test_c7_zero_word_store_stays_basm(digiwarr_bundle):
+    """C7-imm0 word stores stay BASM (probes/py/longzero_probe.py).
+
+    TPC never spells a single-word `V := 0` as C7 (word
+    zeros take `xor; mov` on both toolchains, G+ or not,
+    globals/locals/records/casts alike; only LongInt
+    const halves spell C7-imm0). 0176's four VGA-loop
+    C7 sites are hand asm and keep their bytes; the
+    converted `L6 := 0` spelling mislinked 20 bytes.
+    """
+    text = digiwarr_bundle["TPD0176.PAS"]
+    assert "    mov word ptr [bp - 6], 0\n" in text
+    assert "    mov word ptr [bp - 8], 0\n" in text
+    assert "    mov word ptr [bp - 0Ah], 0\n" in text
+    assert "    mov word ptr [bp - 0Ch], 0\n" in text

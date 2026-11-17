@@ -11381,3 +11381,28 @@ at (8, 0) and (25, 0) throughout and are omitted.
   byte claim; pins: test_system_unit_verifies_through_alias,
   test_cli_system_reports_alias_note. Core 733 green in 3:00 under
   load (sibling session's emulator/compiler; gate paths unchanged).
+- OTCHLAN grind: frame operand rows. The ARTOPL/ARTOP probe
+  matrix banked frame spellings for word cells, and five
+  unit-chain rows landed on it: self add/sub (`mov ax, M;
+  inc/dec ax; mov M, ax` -> `V := V +/- 1`, 32/32 incl. 2
+  value params), word zero (`xor; mov` -> `V := 0`, 25 sites,
+  adjacent-slot pairs decline for LongInt halves), word const
+  (C7 -> `V := C`, +78 Pascal), byte-to-word widening (xor
+  shape -> `W := B`, byte-only after the Length twin broke
+  the link on an undeclared dst and was reverted), and word
+  copy (`mov ax, S; mov D, ax` with a frame side -> `D := S`,
+  19 sites). DIGIWARR follow-up: C7-imm0 word stores are never
+  compiler output (new longzero_probe.py battery: single-word
+  zeros take `xor; mov` on both toolchains, G+ or not; only
+  LongInt-const halves spell C7-imm0), so all const arms
+  decline imm0 to BASM (20 ledger diffs -> 0). For-counts
+  identical throughout, OTCHLAN link 0 diffs. Pins:
+  test_word_self_arith_spells_self_add,
+  test_word_zero_local_spells_zero,
+  test_word_const_frame_spells_const, test_byte_widen_spells_widen,
+  test_word_copy_frame_spells_copy,
+  test_c7_zero_word_store_stays_basm. Validation hygiene:
+  compare base/new under identical env (missing TP701_DIR flips
+  stock demotion). Pre-existing flake (not this work):
+  test_direct_tpu_rebuild_matches_modulo_build_stamp fails ~1/30
+  runs on a stamp-byte collision; rerun green.
