@@ -4217,6 +4217,21 @@ def test_ifield_word_read_spells_read(otchlan_bundle):
     assert "  L1564 := G46D0[A0].F0000;\n" in text
 
 
+def test_byte_table_adjust_spells_adjust(otchlan_bundle):
+    """Byte tables take single-add counters T[C + K] (BTCA battery)."""
+    unit = otchlan_bundle["TPD17C6.PAS"]
+    assert "    G37AD[L1 + 1000] := 0;\n" in unit
+    assert "    G37AD[L1 + 1000] := 1;\n" in unit
+    assert unit.count("    if (G37AD[L770 + 1000] <> 0) and "
+                     "(not TPD13ED.P3645('w', L768)) then begin\n") == 3
+    assert ("  if (G46D0[L513].F0006 = A1) and "
+            "(G37AD[L513 + 1000] <> 0) then begin\n") in unit
+    text = otchlan_bundle["TPD0D57.PAS"]
+    assert ("  if (G46D0[L1546].F0006 = A4) and "
+            "(G37AD[L1546 + 1000] <> 0) and "
+            "(TPD13ED.P3645('s', L1536)) then begin\n") in text
+
+
 def test_ifield_byte_field_spells_byte(otchlan_bundle):
     """Scaled record byte fields spell compares/stores (T583/T584)."""
     text = otchlan_bundle["TPD13ED.PAS"]

@@ -11424,3 +11424,17 @@ at (8, 0) and (25, 0) throughout and are omitted.
   test_ifield_word_if_spells_if,
   test_ifield_word_read_spells_read,
   test_ifield_byte_field_spells_byte. Core 743 green.
+- OTCHLAN grind: byte-table adjust arms (same session).
+  A single `add ax, K` in the index setup spells
+  `T[C + K]` (BTCA battery in bytetable_probe.py, both
+  toolchains; +1200 folds to one add, so double-adds
+  stay out). Arms on the store/goto/if rows via a new
+  shared loader (plain shapes unchanged). 7 sites
+  convert (0D57's one fusible cmp, 17C6's two stores
+  plus four and-chain folds); +2 Pascal (folds merge
+  nested ifs), -47 asm, for-counts identical, goto
+  count steady at 98, ledger all rows 0 diffs. Two
+  0D57 twins decline in check_then_body (escaping
+  loop-entry jump), four goto sites prune (BASM
+  targets). Pin: test_byte_table_adjust_spells_adjust.
+  Core 742 green, BOMBKI smoke 9.2 s (100.0% pas).

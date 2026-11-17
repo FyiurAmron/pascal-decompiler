@@ -19,7 +19,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tup
 
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
-from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _byte_counter_load, _label_decl,
+from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _byte_counter_load, _byte_counter_load_adjust, _label_decl,
                       and_chain, arith_cond_text,
                       arith_test, assign_call, assign_file_depth, assign_local_call,
                       assign_variable_call, basm, block_transfer_call,
@@ -7085,18 +7085,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # probes/py/bytetable_probe.py): word counter
         # direct or byte counter widened, no shift, `mov
         # byte [di+disp], imm` - a byte-table element
-        # imm store through the carved layout. Dormant
-        # without a stride-1 byte layout naming a table
-        # at the base.
+        # imm store through the carved layout. A single
+        # `add ax, K` adjust spells `T[C + K]` (probes
+        # BSTORWA/BSTORBA). Dormant without a stride-1
+        # byte layout naming a table at the base.
         first = instructions[pos]
         try:
-            got = _byte_counter_load(instructions, pos,
-                                     "unit")
+            got = _byte_counter_load_adjust(instructions, pos,
+                                            "unit")
         except Exception:
             got = None
         if got is None:
             return "next"
-        counter, widened, endpos = got
+        counter, widened, adjust, endpos = got
         depth = counter[2]
         entry = (ctx.frame_locals or {}).get(depth)
         if entry is None \
@@ -7120,7 +7121,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         name = var[0] if base in ctx.local_tables \
             else f"{ctx.prefix}{var[0]}"
-        statement = f"  {name}[{entry[0]}] := {store.raw[4]};"
+        index = entry[0] if not adjust \
+            else f"{entry[0]} + {adjust}"
+        statement = f"  {name}[{index}] := {store.raw[4]};"
         if len(statement) > _STATEMENT_CAP:
             return "next"
         byte_length = sum(len(i.raw)
@@ -7138,24 +7141,49 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # probes/py/bytetable_probe.py): the index is a
         # direct word or a widened byte, the element
         # compares against an immediate byte, and the
-        # jcc-over-jmp pair spells the if-then-goto. The
-        # jump must be unsigned or equality (a Byte
-        # element never takes a signed jump). Weak:
-        # failures fall through.
+        # jcc-over-jmp pair spells the if-then-goto. A
+        # single `add ax, K` adjust spells `T[C + K]`
+        # (probes BCMPWA/BCMPBA). The jump must be
+        # unsigned or equality (a Byte element never
+        # takes a signed jump). Weak: failures fall
+        # through.
         first = instructions[pos]
         try:
-            got = word_table_idx_cmp(instructions, pos)
+            got = _byte_counter_load_adjust(instructions, pos,
+                                            "unit")
         except Exception:
             got = None
         if got is None:
             return "next"
-        depth, widened, width, base, imm, target, cond, jcc, \
-            byte_length = got
-        if width != "byte":
+        counter, widened, adjust, loadpos = got
+        if loadpos + 3 > len(instructions):
             return "next"
+        cmp_, jcc, jump = instructions[loadpos:loadpos + 3]
+        if cmp_.reloc or len(cmp_.raw) != 5 \
+                or cmp_.raw[:2] != b"\x80\xbd":
+            return "next"
+        if jump.reloc or jump.mnemonic != "jmp" \
+                or len(jump.raw) not in (2, 3) \
+                or jump.branch_target is None:
+            return "next"
+        cond = {"jne": "=", "je": "<>", "jl": ">=", "jge": "<",
+                "jle": ">", "jg": "<=", "jb": ">=", "jae": "<",
+                "jbe": ">", "ja": "<="}.get(jcc.mnemonic)
+        if cond is None or len(jcc.raw) != 2 or jcc.reloc \
+                or jcc.branch_target is None:
+            return "next"
+        if jcc.branch_target != jump.end \
+                or jump.branch_target == jump.end:
+            return "next"
+        base = int.from_bytes(cmp_.raw[2:4], "little")
+        imm = cmp_.raw[4]
+        target = jump.branch_target
+        byte_length = sum(len(i.raw)
+                          for i in instructions[pos:loadpos + 3])
         stop = take(pos, byte_length)
         if stop is None:
             return "next"
+        depth = counter[2]
         entry = (ctx.frame_locals or {}).get(depth)
         if entry is None \
                 or entry[1] not in ("byte", "word", "integer"):
@@ -7168,7 +7196,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or layout[2] != "byte" \
                 or var is None or var[1] != "table":
             return "next"
-        if jcc in ("jl", "jge", "jle", "jg"):
+        if jcc.mnemonic in ("jl", "jge", "jle", "jg"):
             return "next"
         if target != ctx.body_end and target not in by_addr:
             return "next"
@@ -7177,7 +7205,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         name = var[0] if base in ctx.local_tables \
             else f"{ctx.prefix}{var[0]}"
-        statement = (f"  if {name}[{entry[0]}] {cond} {imm} "
+        index = entry[0] if not adjust \
+            else f"{entry[0]} + {adjust}"
+        statement = (f"  if {name}[{index}] {cond} {imm} "
                      f"then goto L{target:04X};")
         if len(statement) > _STATEMENT_CAP:
             return "next"
@@ -7192,17 +7222,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # direct or byte counter widened, no shift, `cmp
         # byte [di+disp], imm`, jcc-direct-to-join - a
         # byte-table element short-if through the carved
-        # layout. The jump must be unsigned or equality.
-        # Weak: failures fall through.
+        # layout. A single `add ax, K` adjust spells
+        # `T[C + K]` (probes BCMPWA/BCMPBA). The jump
+        # must be unsigned or equality. Weak: failures
+        # fall through.
         first = instructions[pos]
         try:
-            got = _byte_counter_load(instructions, pos,
-                                     "unit")
+            got = _byte_counter_load_adjust(instructions, pos,
+                                            "unit")
         except Exception:
             got = None
         if got is None:
             return "next"
-        counter, widened, loadpos = got
+        counter, widened, adjust, loadpos = got
         depth = counter[2]
         entry = (ctx.frame_locals or {}).get(depth)
         if entry is None \
@@ -7231,7 +7263,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         name = var[0] if base in ctx.local_tables \
             else f"{ctx.prefix}{var[0]}"
-        cond_text = f"{name}[{entry[0]}] {cond} {cmp_.raw[4]}"
+        index = entry[0] if not adjust \
+            else f"{entry[0]} + {adjust}"
+        cond_text = f"{name}[{index}] {cond} {cmp_.raw[4]}"
         length = sum(len(i.raw)
                      for i in instructions[pos:loadpos + 2])
         got = ("table", 0, 0, True, 1, jcc.mnemonic,

@@ -16,9 +16,24 @@ Cases compile each observed shape against
   BSTOREZ `B[I] := 0;` (Byte index): widened load,
        no shift, zero store.
 
+Adjust counters (game 0D57/17C6 `add ax, 3E8h` sites,
+see docs/visions/vision_bytableadjust.md):
+
+  BCMPWA `if B[W + 1000] = 0 ...`: word load, add-imm,
+       mov di,ax, no shift, cmp-byte, jcc.
+  BCMPBA `if B[I + 1000] = 0 ...`: widened load,
+       add-imm, mov di,ax, no shift, cmp-byte, jcc.
+  BSTORWA `B[W + 1000] := 1;`: word load, add-imm,
+       mov di,ax, no shift, store-byte-imm.
+  BSTORBA `B[I + 1000] := 0;`: widened load, add-imm,
+       mov di,ax, no shift, zero store.
+  BCMPW12 `if B[W + 1200] = 0 ...`: one folded add or
+       two (game 17C6:153/180 spell two adds).
+
 Game references are audited raw bytes from the 13ED
-segment; comparisons wildcard disp/imm bytes but never
-opcodes, shift counts, or jump structure.
+segment (adjust: 0D57/17C6 segments); comparisons
+wildcard disp/imm bytes but never opcodes, shift
+counts, or jump structure.
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/bytetable_probe.py
 """
@@ -42,6 +57,14 @@ GAME = {
     "BCMPW": bytes.fromhex("8bbefef9 80bdad3700"),
     # mov di,[bp-602h]; mov byte [di+37ADh],1
     "BSTOREI": bytes.fromhex("8bbefef9 c685ad3701"),
+    # mov ax,[bp-108h]; add ax,1000; mov di,ax; cmp
+    # byte [di+37ADh],0; je (0D57 segment)
+    "BCMPWA": bytes.fromhex(
+        "8b86f8fe 05e803 8bf8 80bdad3700 7463"),
+    # mov al,[bp-1]; xor ah,ah; add ax,1000; mov
+    # di,ax; mov byte [di+37ADh],0 (17C6 segment)
+    "BSTORBA": bytes.fromhex(
+        "8a46ff 30e4 05e803 8bf8 c685ad3700"),
 }
 
 CASES = {
@@ -75,6 +98,36 @@ CASES = {
                "begin\n  I := 1;\n"
                "  B[I] := 0;\nend;\n"
                "begin\n  P;\nend.\n",
+    "BCMPWA": "program BCMPWA;\n{$S-}{$R-}\n"
+             "var B: array[0..60] of Byte;\n"
+             "procedure P;\nvar W: Word;\n"
+             "begin\n  W := 1;\n"
+             "  if B[W + 1000] = 0 then W := 2;\nend;\n"
+             "begin\n  P;\nend.\n",
+    "BCMPBA": "program BCMPBA;\n{$S-}{$R-}\n"
+             "var B: array[0..60] of Byte;\n"
+             "procedure P;\nvar I: Byte;\n"
+             "begin\n  I := 1;\n"
+             "  if B[I + 1000] = 0 then I := 2;\nend;\n"
+             "begin\n  P;\nend.\n",
+    "BSTORWA": "program BSTORWA;\n{$S-}{$R-}\n"
+              "var B: array[0..60] of Byte;\n"
+              "procedure P;\nvar W: Word;\n"
+              "begin\n  W := 1;\n"
+              "  B[W + 1000] := 1;\nend;\n"
+              "begin\n  P;\nend.\n",
+    "BSTORBA": "program BSTORBA;\n{$S-}{$R-}\n"
+              "var B: array[0..60] of Byte;\n"
+              "procedure P;\nvar I: Byte;\n"
+              "begin\n  I := 1;\n"
+              "  B[I + 1000] := 0;\nend;\n"
+              "begin\n  P;\nend.\n",
+    "BCMPW12": "program BCMPW12;\n{$S-}{$R-}\n"
+              "var B: array[0..60] of Byte;\n"
+              "procedure P;\nvar W: Word;\n"
+              "begin\n  W := 1;\n"
+              "  if B[W + 1200] = 0 then W := 2;\nend;\n"
+              "begin\n  P;\nend.\n",
 }
 
 
@@ -163,11 +216,91 @@ def _check_store_zero(insns, tag):
     raise AssertionError((tag, _skeleton(insns)))
 
 
+def _adjust_run(raws, n):
+    """(adds, start) for 1+ `add ax, imm16` ending at n, else None."""
+    adds = 0
+    m = n
+    while m >= 0 and raws[m][:1] == b"\x05" and len(raws[m]) == 3:
+        adds += 1
+        m -= 1
+    if not adds or raws[n + 1] != b"\x8b\xf8":
+        return None
+    return adds, m + 1
+
+
+def _check_cmp_adjust(insns, tag, widened):
+    """Adjusted index, no shift, cmp-byte, jcc."""
+    raws = [i.raw for i in insns]
+    for n in range(len(raws) - 2):
+        if raws[n][:2] != b"\x80\xbd":
+            continue
+        if raws[n - 1] != b"\x8b\xf8":
+            continue
+        got = _adjust_run(raws, n - 2)
+        if got is None:
+            continue
+        adds, start = got
+        if widened:
+            if start < 2 or raws[start - 2][:1] != b"\x8a" \
+                    or raws[start - 1] != b"\x30\xe4":
+                continue
+            load = start - 2
+        else:
+            if start < 1 or raws[start - 1][:1] != b"\x8b":
+                continue
+            load = start - 1
+        if not _no_shift_between(insns, load, n):
+            continue
+        if raws[n + 1][:1] not in (b"\x74", b"\x75"):
+            continue
+        window = b"".join(raws[load:n + 2])
+        print(f"{tag}: adds={adds} {window.hex(' ')}")
+        return
+    raise AssertionError((tag, _skeleton(insns)))
+
+
+def _check_store_adjust(insns, tag, widened, zero):
+    """Adjusted index, no shift, imm/zero store-byte."""
+    raws = [i.raw for i in insns]
+    for n in range(len(raws)):
+        if zero:
+            if raws[n][:2] not in (b"\xc6\x85", b"\x88\x85"):
+                continue
+        elif raws[n][:2] != b"\xc6\x85":
+            continue
+        if raws[n - 1] != b"\x8b\xf8":
+            continue
+        got = _adjust_run(raws, n - 2)
+        if got is None:
+            continue
+        adds, start = got
+        if widened:
+            if start < 2 or raws[start - 2][:1] != b"\x8a" \
+                    or raws[start - 1] != b"\x30\xe4":
+                continue
+            load = start - 2
+        else:
+            if start < 1 or raws[start - 1][:1] != b"\x8b":
+                continue
+            load = start - 1
+        if not _no_shift_between(insns, load, n):
+            continue
+        window = b"".join(raws[load:n + 1])
+        print(f"{tag}: adds={adds} {window.hex(' ')}")
+        return
+    raise AssertionError((tag, _skeleton(insns)))
+
+
 CHECKS = {"BCMPB": lambda i, t: _check_cmp(i, t, True),
           "BCMPW": lambda i, t: _check_cmp(i, t, False),
           "BSTOREI": _check_store_imm,
           "BSTOREV": _check_store_var,
-          "BSTOREZ": _check_store_zero}
+          "BSTOREZ": _check_store_zero,
+          "BCMPWA": lambda i, t: _check_cmp_adjust(i, t, False),
+          "BCMPBA": lambda i, t: _check_cmp_adjust(i, t, True),
+          "BSTORWA": lambda i, t: _check_store_adjust(i, t, False, False),
+          "BSTORBA": lambda i, t: _check_store_adjust(i, t, True, True),
+          "BCMPW12": lambda i, t: _check_cmp_adjust(i, t, False)}
 
 for version in ("7.01", "7.0"):
     out = emu.compile_all(version, CASES, timeout=300)

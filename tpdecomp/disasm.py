@@ -2443,6 +2443,55 @@ def _byte_counter_load(insns: List[Insn], index: int, scope: object
     return None
 
 
+def _byte_counter_load_adjust(insns: List[Insn], index: int,
+                              scope: object
+                              ) -> Optional[Tuple[Tuple[object, str, int],
+                                                  bool, int, int]]:
+    """(counter, widened, adjust, endpos) for an unscaled index load.
+
+    The plain direct/widened loads (see _byte_counter_load,
+    adjust 0) plus the single-`add ax, K` form (adjust cases
+    in probes/py/bytetable_probe.py): a word counter loads
+    ax (8B, not the di-direct form), a byte counter widens
+    first, then exactly one imm16 add feeds `mov di, ax`.
+    Sub adjusts and double adds are unobserved and stay
+    out; the consumer decides the shift rules.
+    """
+    total = len(insns)
+    if index >= total:
+        return None
+    got = _byte_counter_load(insns, index, scope)
+    if got is not None:
+        counter, widened, end = got
+        return counter, widened, 0, end
+    first = insns[index]
+    if first.reloc or first.mnemonic != "mov":
+        return None
+    load = _index_counter_load(first)
+    if load is None:
+        return None
+    space, ident, size = load
+    if space != "local" or scope == "main":
+        return None
+    pos = index + 1
+    if size == 1:
+        if pos >= total or insns[pos].reloc \
+                or insns[pos].raw != b"\x30\xe4":
+            return None
+        pos += 1
+    if pos + 2 > total:
+        return None
+    add, mov_di = insns[pos], insns[pos + 1]
+    if add.reloc or add.raw[:1] != b"\x05" or len(add.raw) != 3:
+        return None
+    if mov_di.reloc or mov_di.raw != b"\x8b\xf8":
+        return None
+    adjust = int.from_bytes(add.raw[1:3], "little")
+    if not adjust:
+        return None
+    return (scope, "local", ident), size == 1, adjust, pos + 2
+
+
 def word_table_idx_cmp(insns: List[Insn], index: int
                        ) -> Optional[Tuple[int, bool, str, int, int,
                                            int, str, str, int]]:
