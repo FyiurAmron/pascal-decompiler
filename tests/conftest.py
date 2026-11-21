@@ -62,15 +62,25 @@ def cached_bundle(tag, data, name, tpu_dir=None, want_census=False):
     determinism test itself) keep calling
     `reconstruct_bundle` directly.
     """
+    import importlib
     import pickle
     from tpdecomp.project import reconstruct_bundle
+    from tpdecomp.reconstruct import set_standard_files
+    # importlib: tpdecomp/__init__ shadows the submodule name.
+    _reconstruct_mod = importlib.import_module("tpdecomp.reconstruct")
     digest = _bundle_key(tag, bytes(data), name, tpu_dir)
     BUNDLE_CACHE.mkdir(parents=True, exist_ok=True)
     cached = BUNDLE_CACHE / (digest + ".pkl")
     if cached.is_file():
         with open(cached, "rb") as handle:
             found = pickle.load(handle)
-        if found.get("tag") == tag:
+        if found.get("tag") == tag and "standard" in found:
+            # A hit skips the build that sets the standard
+            # pair, so restore it: otherwise global-state
+            # readers see whichever game built last in this
+            # worker (or the import default on a fully warm
+            # cache). Entries predating the field rebuild once.
+            set_standard_files(found["standard"])
             return found["bundle"], found["census"]
     census = {}
     bundle = reconstruct_bundle(bytes(data), name,
@@ -82,8 +92,10 @@ def cached_bundle(tag, data, name, tpu_dir=None, want_census=False):
     tmp = cached.with_suffix(".tmp-%d.pkl" % os.getpid())
     with open(tmp, "wb") as handle:
         pickle.dump({"tag": tag, "bundle": bundle,
-                     "census": census}, handle,
-                    protocol=4)
+                     "census": census,
+                     "standard": sorted(
+                         set(_reconstruct_mod.STANDARD_FILES))},
+                    handle, protocol=4)
     os.replace(tmp, cached)
     return bundle, census
 
