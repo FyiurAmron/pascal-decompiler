@@ -12145,3 +12145,32 @@ at (8, 0) and (25, 0) throughout and are omitted.
   target; old root `target/` deleted (clean
   release rebuild verified). No code changes:
   OTCHLAN byte-identical, core gate green.
+
+- Killed the _no_carve retry (2026-11-21): two bugs,
+  one symptom. 1A2A owns only the skipped standard
+  Text at ds:C92Ah, so its carved block rendered zero
+  fields and _global_record failed it (missing host
+  forces the host-lump re-run). Fix one: blocks owning
+  only skipped standard Texts declare nothing (names
+  intact); all other empty shapes still fail closed,
+  and fieldless units ship no var section. That alone
+  linked with 616 diffs: the System clip had orphaned
+  the [0052..03B8) app prefix to main, whose
+  unreferenced filler vars TPC drops (probed: equal
+  minalloc with and without them; OTCHLAN main carries
+  the same dead filler while green), leaving DGROUP
+  872 short. Fix two: with no low unit to supply the
+  prefix, the first block opens at the carve top over
+  filler spans only. Ledger 10 files 0 diffs, no
+  retry, full project 124s to 87s; BOMBKI/OTCHLAN
+  byte-identical, OTCHLAN still byte-perfect.
+  Follow-up cost found by the tests: tiled foreign
+  names render bare when the owner sits in uses, but
+  file, buffer and byte rows need explicit scope, so
+  six DIGIWARR conversions declined (ledger stayed
+  green throughout - BASM links identically). Those
+  operand kinds now always qualify (scalar names keep
+  the visible rule, so BOMBKI/OTCHLAN output is
+  untouched); a universal flip was tried first and
+  reverted after it churned OTCHLAN (renames plus one
+  cap-yielded span) with no benefit.

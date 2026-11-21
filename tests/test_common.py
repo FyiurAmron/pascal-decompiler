@@ -463,6 +463,35 @@ def test_global_record_pad_item():
     assert size == 4
 
 
+def test_global_record_skipped_standard_text_block():
+    """A block owning only skipped standard Texts declares nothing.
+
+    TPC links standard files itself, so their cells stay out of
+    the record (see _undeclared_data) - but a unit whose whole
+    block is one such cell (DIGIWARR 1A2A's lone C92Ah Text)
+    must still convert instead of failing the block and
+    forcing a host-lump retry. Names stay intact for
+    implicit-file resolution; every other empty shape still
+    fails closed.
+    """
+    from tpdecomp.unit_reconstruct import _global_record
+    got = _global_record(
+        [("text", 0xC92A, 256)], base=0xC92A,
+        skip=frozenset({0xC92A}))
+    assert got is not None
+    fields, names, size = got
+    assert fields == []
+    assert names == {0xC92A: ("GC92A", "text")}
+    assert size == 256
+    assert _global_record(
+        [("filler", 0xC92A, 256)], base=0xC92A,
+        skip=frozenset(range(0xC92A, 0xCA2A))) is None
+    assert _global_record(
+        [("text", 0xC92A, 256), ("filler", 0xCA2A, 2)],
+        base=0xC92A,
+        skip=frozenset({0xC92A} | set(range(0xCA2A, 0xCA2C)))) is None
+
+
 def test_str_const_assign_gplus_push():
     """`S := 'lit'` matches under the {$G+} maxlen push too.
 

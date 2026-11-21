@@ -45,10 +45,6 @@ No explanations, finished items or narration shall be placed here.
   relocation backs it): the artifact edge defeats init-order prediction, so
   the evidence declines there. Gate on a byte-identical link; the main uses
   order stays data-pinned, only synthetic unit edges go (vision_uses_order).
-- NEXT (perf): eliminate the _no_carve retry by fixing 1A2A's
-  record gate (single dropped Text item at ds:C92Ah empties its
-  per-owner block, forcing host-lump retry). Output-changing
-  grind work; gate on the ledger. Expected ~1.6x further.
 - LATENT-UPSTREAM (fix separately, port preserves it): _frame_upcase_text
   calls a global upcase_text that does not exist (byte-cell path always
   raises; same class for mark quirk and _random_head in rows, at row

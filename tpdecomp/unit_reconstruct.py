@@ -504,6 +504,17 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
         fields.append(f"  {name}: array[0..{count - 1}] of "
                       f"{elem_text} absolute F{obase:04X};")
     if cursor == base or not fields:
+        if cursor > base and not fields and all(
+                kind == "text" and off in skip
+                for kind, off, _ in items):
+            # A block owning only standard-file Texts declares
+            # nothing: TPC links those (see _undeclared_data),
+            # so empty fields are correct here, not a failure
+            # (1A2A's lone C92A Text emptied its block and
+            # forced a host-lump retry). Names stay intact for
+            # implicit-file resolution; every other empty shape
+            # still fails closed.
+            return [], names, cursor - base
         return None
     return fields, names, cursor - base
 
@@ -21479,7 +21490,7 @@ def reconstruct_linked_unit(
             _, variables, _ = full_record
             global_size = block_size
         for off, (name, kind) in list(variables.items()):
-            leader = name_prefix(off)
+            leader = name_prefix(off, kind)
             if leader:
                 variables[off] = (leader + name, kind)
         arrays = _byte_arrays(carved_items, prefix_of=name_prefix)
@@ -22181,16 +22192,21 @@ def reconstruct_linked_unit(
             # pointer_type_decl): TPC lays no bytes for them.
             lines.append("type")
             lines.extend(type_lines)
-        lines.append("var")
-        if comments_enabled():
-            lines.extend([
-                "  { Synthetic globals reproduce the original data-segment layout;",
-                "    names encode original ds offsets. TPC 7.0 starts",
-                "    data at ds:0052h with file I/O and ds:0050h otherwise.",
-                "    F names mark unreferenced gaps; their types are layout-only",
-                "    placeholders, not recovered declarations. }",
-            ])
-        lines.extend(fields)
+        if fields:
+            # A block owning only standard-file Texts declares
+            # nothing (see _global_record): TPC links those, so
+            # the unit ships no var section at all - an empty
+            # one would not compile.
+            lines.append("var")
+            if comments_enabled():
+                lines.extend([
+                    "  { Synthetic globals reproduce the original data-segment layout;",
+                    "    names encode original ds offsets. TPC 7.0 starts",
+                    "    data at ds:0052h with file I/O and ds:0050h otherwise.",
+                    "    F names mark unreferenced gaps; their types are layout-only",
+                    "    placeholders, not recovered declarations. }",
+                ])
+            lines.extend(fields)
     order_index = {start: pos for pos, (start, _)
                  in enumerate(analysis.spans)}
     forward_privates: Set[int] = set()

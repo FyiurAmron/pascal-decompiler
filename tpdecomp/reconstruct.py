@@ -12198,7 +12198,7 @@ def _byte_arrays(items, prefix: str = "",
         if kind not in ("bytes", "shbytes"):
             continue
         if prefix_of is not None:
-            owner = prefix_of(off)
+            owner = prefix_of(off, kind)
         else:
             owner = "" if cut is not None and off < cut else prefix
         arrays[off] = (f"{owner}B{off:04X}", size)
@@ -12224,7 +12224,7 @@ def _byte_cell_names(items, prefix: str = "",
     names: Dict[int, Tuple[str, str]] = {}
     for kind, off, size in items:
         if prefix_of is not None:
-            owner = prefix_of(off)
+            owner = prefix_of(off, kind)
         else:
             owner = "" if cut is not None and off < cut else prefix
         if kind in ("byte", "shortint"):

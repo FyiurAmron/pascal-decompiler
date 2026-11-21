@@ -128,10 +128,10 @@ def test_digiwarr_byte_copies_render(digiwarr_bundle):
     TPD174C.PAS, one splitting a main-file asm block).
     """
     main = digiwarr_bundle["DIGIWARR.PAS"]
-    assert "  TPD0176.B85FA := TPD0176.B04A6;" in main.splitlines()
+    assert "  B85FA := B04A6;" in main.splitlines()
     unit = digiwarr_bundle["TPD174C.PAS"]
-    assert "  TPD0176.BA7A6 := TPD0176.B8657;" in unit.splitlines()
-    assert "  TPD0176.BC816 := TPD0176.B8656;" in unit.splitlines()
+    assert "  TPD19FF.BA7A6 := TPD19FF.B8657;" in unit.splitlines()
+    assert "  TPD19FF.BC816 := TPD19FF.B8656;" in unit.splitlines()
     assert "mov byte ptr [85FAh], al" not in main
 
 
@@ -288,17 +288,18 @@ def test_digiwarr_init_spans_become_init_sections(digiwarr_bundle):
 
 
 def test_digiwarr_data_base_pad(digiwarr_bundle):
-    """DIGIWARR's record host declares the ds:0050h pad word.
+    """DIGIWARR's first record owner declares the ds:0050h pad word.
 
     No emitted DIGIWARR source performs a live Read/Write
     (stdio transfers stay BASM helper calls), so TPC would
     link the synthetic record at ds:0050h, 2 bytes below
     every measured cell. The owner whose block opens at
-    0052h re-renders with the pad (bundle MAP: all 221
-    name-encoded cells land on their offsets). The host is
-    0176 now that it decodes (0BB0 while parked).
+    0052h re-renders with the pad (bundle MAP: every
+    name-encoded cell lands on its offset). That owner is
+    0C6B in the tiled shape (0176 hosted the lump while
+    1A2A failed the record gate).
     """
-    unit = digiwarr_bundle["TPD0176.PAS"]
+    unit = digiwarr_bundle["TPD0C6B.PAS"]
     assert "  P0050: Word;" in unit
     assert unit.index("P0050: Word;") < unit.index("F0052:")
 
@@ -340,17 +341,20 @@ def test_digiwarr_link_order_is_paragraph_order(digiwarr_bundle):
 
     TPC emits the startup init calls in reverse link order,
     so segment order shows up byte-for-byte in the main
-    program's glue. The misplaced window contains demoted
-    Dos (no bundle source): its successor edge slides to
-    TPD19FF, the previous sourced unit. 0176 decodes, so it
-    leaves the trailing parked slot for its link slot
-    (second) and hosts the cells 19FF names.
+    program's glue (MAP-identical across carve shapes). The
+    misplaced window contains demoted Dos (no bundle
+    source): its successor edge slides to TPD19FF, the
+    previous sourced unit. Each unit declares its carved
+    block; 0176 hosts nothing, so it trails the uses
+    (second in the lump shape, where it hosted the shared
+    record) and 19FF needs no uses clause at all.
     """
-    assert ("uses TPD1A34, TPD0176, TPD0BB0, TPD0C6B, TPD174C, "
-            "TPD19FF, Dos, TPD1A2A;") in digiwarr_bundle[
+    assert ("uses TPD1A34, TPD1A2A, Dos, TPD19FF, TPD174C, "
+            "TPD0C6B, TPD0BB0, TPD0176;") in digiwarr_bundle[
                 "DIGIWARR.PAS"]
-    assert "uses TPD1A2A, Dos, TPD0176;" in digiwarr_bundle[
-        "TPD19FF.PAS"]
+    assert not any(line.startswith("uses ")
+                   for line in digiwarr_bundle[
+                       "TPD19FF.PAS"].splitlines())
 
 
 def test_digiwarr_var_model_survives_odd_word_field(digiwarr_data,
@@ -400,7 +404,7 @@ def test_untyped_file_rows_convert(digiwarr_bundle):
     assert "  Seek(L1666, 518144);" in other
     assert "{$I-}" in other
     assert "{$I-}" in digiwarr_bundle["TPD174C.PAS"]
-    assert "  Seek(TPD0176.GC612, 1165824);" in \
+    assert "  Seek(TPD19FF.GC612, 1165824);" in \
         digiwarr_bundle["TPD174C.PAS"]
 
 
@@ -413,17 +417,17 @@ def test_block_file_rows_convert(digiwarr_bundle):
     """
     text = digiwarr_bundle["TPD0176.PAS"]
     assert "  BlockRead(L128, L132^, 64000);" in text
-    assert "  BlockRead(L128, B04DA, 9600);" in text
+    assert "  BlockRead(L128, TPD0C6B.B04DA, 9600);" in text
     assert "  BlockRead(L128, L904, 768);" in text
     other = digiwarr_bundle["TPD0BB0.PAS"]
     assert "  BlockRead(L1666, Ptr($A000, 0)^, 64000);" in other
     assert "  BlockRead(L1666, L768, 768);" in other
     assert "  BlockRead(L896, L900^, 64000);" in other
     assert "  BlockRead(L896, L1668, 768);" in other
-    assert "  BlockRead(L896, TPD0176.B04DA, 25600);" in other
+    assert "  BlockRead(L896, TPD0C6B.B04DA, 25600);" in other
     assert "  BlockRead(L1664, Ptr($A000, 0)^, 64000);" in other
     assert "  BlockRead(L1664, L768, 768);" in other
-    assert "  BlockRead(L140, TPD0176.GC60A^, 40000, L2);" in \
+    assert "  BlockRead(L140, TPD19FF.GC60A^, 40000, L2);" in \
         digiwarr_bundle["TPD174C.PAS"]
 
 
@@ -436,7 +440,7 @@ def test_move_fillchar_rows_convert(digiwarr_bundle):
     """
     other = digiwarr_bundle["TPD0BB0.PAS"]
     assert "  Move(L900^, Ptr($A000, 0)^, 64000);" in other
-    assert "  FillChar(TPD0176.G03BC^, 4092, 128);" in other
+    assert "  FillChar(TPD0C6B.G03BC^, 4092, 128);" in other
     assert "  FillChar(Ptr($A000, 0)^, 64000, 0);" in other
 
 
@@ -511,6 +515,25 @@ def test_sweep_untyped_offsets_globals():
     assert 0xC92A not in offs
     text = sweep_file_offsets(data, paras, list(split.body))
     assert not (offs & text)
+
+
+def test_digiwarr_tiled_shape_needs_no_retry(digiwarr_bundle):
+    """The carved shape links without the host-lump fallback.
+
+    1A2A owns only the skipped standard Text at ds:C92Ah, so
+    it decodes with no var section at all instead of failing
+    the record gate; the record prefix below the System
+    boundary stays with the first unit (0C6B opens at the
+    pad word) instead of orphaning. Both shapes link
+    byte-identical (see the link ratchet); this pins the
+    tiled spelling that proves pass one succeeded.
+    """
+    unit = digiwarr_bundle["TPD1A2A.PAS"]
+    assert "0C92Ah" in unit
+    assert not any(line == "var" for line in unit.splitlines())
+    host = digiwarr_bundle["TPD0C6B.PAS"]
+    assert "  P0050: Word;" in host
+    assert "  F0052: array[0..789] of Byte;" in host
 
 
 def test_untyped_text_spans_disjoint():

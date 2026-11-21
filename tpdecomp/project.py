@@ -1738,15 +1738,24 @@ def _unit_jobs_count() -> int:
 
 
 def _make_name_prefix(segments, code_units, visible, paragraph):
-    """The per-owner name qualifier for one unit's references."""
+    """The per-owner name qualifier for one unit's references.
 
-    def name_prefix(off: int) -> str:
+    Cells the unit owns itself render bare. Foreign cells
+    render bare when the owner sits in uses, except file,
+    buffer and byte operands, which always qualify
+    explicitly: rows match on explicit scope there (a bare
+    foreign name declines), and TPC resolves both spellings.
+    """
+
+    def name_prefix(off: int, kind: str) -> str:
         for lo, hi, owner_para in segments:
             if not lo <= off < hi:
                 continue
             if owner_para == paragraph:
                 return ""
             owner = code_units[owner_para][0]
+            if kind in ("file", "bytes", "byte", "pointer"):
+                return f"{owner}."
             return "" if owner in visible else f"{owner}."
         return ""
 
@@ -2758,6 +2767,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     _snap_parked_reason = dict(parked_reason)
     _snap_partial_sources = dict(partial_sources)
     _snap_system_range = system_range
+    _snap_carve = None
+    _snap_first_unit = None
     _votes_now, _slot_votes_now = _carry_votes, _carry_slot_votes
     # The kind-vote retry re-renders only: widths never move,
     # so the evidence, layouts and carve above read identically
@@ -2828,6 +2839,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             (off for _, off, _ in global_items
                              if off >= system_range[1]),
                             default=system_range[1])
+                        _snap_carve, _snap_first_unit = \
+                            var_carve, first_unit
                         clipped = _clip_var_carve(var_carve, first_unit)
                         if clipped is not None:
                             var_carve = clipped
@@ -3120,6 +3133,21 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             raw, low_all, low_unit_name)
                 if low_unit_source is None:
                     low_tables_by_para.clear()
+
+            if _snap_carve is not None and low_unit_source is None:
+                # No low unit will supply the clipped prefix: if it
+                # holds kept filler, the main cannot either (TPC
+                # drops unreferenced program-scope vars), so the
+                # bytes would orphan (DIGIWARR lost [0052..03B8)).
+                # Restore the carve top instead; referenced cells
+                # stay with main, which allocates what it uses.
+                low_kept = [kind for kind, off, _
+                            in global_items if off < _snap_first_unit]
+                if low_kept and all(kind == "filler" for kind in low_kept):
+                    var_carve = _snap_carve
+                    carve_ranges = {paragraph: (lo, hi)
+                                    for lo, hi, paragraph
+                                    in var_carve.segments}
 
             def source_extras(paragraph: int) -> Dict[int, str]:
                 # Span-named extra publics (P6877) that the far-call
