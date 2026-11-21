@@ -4374,6 +4374,12 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
     rows = version = note = files = exe = None
     for turn in range(max_rounds):
         first = turn == 0
+        if progress is not None and not first:
+            # Later rounds re-run the whole bundle plus link
+            # silently (phase spam stays off), but the round
+            # itself must stay visible: silent multi-minute
+            # re-runs are undebuggable.
+            progress(f"verify: round {turn + 1}/{max_rounds}")
         files = reconstruct_bundle(
             data, name, far_names=far_names,
             progress=progress if first else None,
@@ -4388,11 +4394,14 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
                      "rtl_unsafe": sorted(unsafe),
                      "escalated": [note or "no link"],
                      "aliases": [], "alias_reverted": sorted(no_alias)})
-        for _ in range(3):
+        for red_round in range(3):
             red = _red_alias_units(files, rows)
             if not red:
                 break
             no_alias |= red
+            if progress is not None:
+                progress(f"verify: red-alias rebuild "
+                         f"{red_round + 1} ({len(red)} units)")
             files = reconstruct_bundle(
                 data, name, far_names=far_names,
                 progress=None, patch_dirs=patch_dirs, census=census,
