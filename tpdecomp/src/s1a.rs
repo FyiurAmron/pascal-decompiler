@@ -9091,7 +9091,7 @@ pub enum RandomCallee {
 
 impl RandomCallee {
     /// True for the fingerprinted `random_limit` helper.
-    fn is_random_limit(&self) -> bool {
+    pub fn is_random_limit(&self) -> bool {
         matches!(self, RandomCallee::Helper(name) if name == "random_limit")
     }
 }

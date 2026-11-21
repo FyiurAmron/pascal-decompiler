@@ -2048,11 +2048,10 @@ def test_ptr_empty_dead_shape():
 
 
 @NEEDS_S1B
-def test_bool_call_if_mark_quirk():
-    # A crossing span trips the latent `mark` NameError on
-    # both sides: the original deletes found.order[mark:]
-    # with a mark defined only in sibling helpers. The
-    # twin panics with a marker the step bridge maps back.
+def test_bool_call_if_crossing_declines():
+    # A crossing span declines cleanly on both sides: the
+    # original returns "next" (the dead found.order[mark:]
+    # rollback is gone) and the twin answers Next.
     from test_accel_m1 import ins
     from test_s1b_helpers import _hand_ctx
     capture = _capture_fn()
@@ -2077,18 +2076,15 @@ def test_bool_call_if_mark_quirk():
     cap = capture(hit, live, False)
     cap["found"].conds[50] = (200, "  if X then", 60)
     engine.sync(cap["found"], sorted(cap["consumed"]), live)
-    with pytest.raises(NameError, match="mark"):
-        dict(cap["table"])["bool_call_if"](0)
-    with pytest.raises(NameError, match="mark"):
-        engine.step("bool_call_if", 0)
+    assert dict(cap["table"])["bool_call_if"](0) == "next"
+    assert engine.step("bool_call_if", 0) == "next"
 
 
 @NEEDS_S1B
-def test_random_index_dead_shape():
-    # attempt_random_index never commits: it calls
-    # _random_head, which unit_reconstruct never imports,
-    # so the NameError lands in the row's own try/except.
-    # The twin returns Next without running the parser.
+def test_random_index_commits():
+    # attempt_random_index commits the RNDAR B05 shape on
+    # both sides: the _random_head import resolves, so the
+    # head parses and the twin runs the full port.
     from test_accel_m1 import ins
     from test_s1b_helpers import _hand_ctx
     from tpdecomp.helpers import HelperShape
@@ -2115,10 +2111,18 @@ def test_random_index_dead_shape():
     live = copy.deepcopy(ctx)
     engine = _accel._rust.LockstepEngine(_rows_of(hit), live, False)
     cap = capture(hit, live, False)
-    attempt = dict(cap["table"])["random_index"]
-    engine.sync(cap["found"], sorted(cap["consumed"]), live)
-    assert attempt(0) == "next"
-    assert engine.step("random_index", 0) == "next"
+    table, found, consumed = \
+        cap["table"], cap["found"], cap["consumed"]
+    attempt = dict(table)["random_index"]
+    engine.sync(found, sorted(consumed), live)
+    verdict = attempt(0)
+    assert isinstance(verdict, tuple) \
+        and verdict[0] == "commit", verdict
+    where = "hand random_index"
+    assert engine.step("random_index", 0) == verdict, where
+    assert_same_found(engine.found(), found, where)
+    assert engine.consumed() == sorted(consumed), where
+    assert_same_sinks(engine, live, where)
 
 
 @NEEDS_S1B

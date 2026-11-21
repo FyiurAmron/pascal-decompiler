@@ -12174,3 +12174,21 @@ at (8, 0) and (25, 0) throughout and are omitted.
   untouched); a universal flip was tried first and
   reverted after it churned OTCHLAN (renames plus one
   cap-yielded span) with no benefit.
+
+- Fixed the latent missing names (2026-11-21): the
+  _random_head import activates two dead Random rows
+  (their try/except had swallowed the NameError since
+  birth), upcase_text moves to module level, and the
+  dead found.order[mark:] rollback goes. OTCHLAN
+  arbitrated better: same 19 Random texts, now built
+  by the designed rows (no spurious 1BAE cross edge,
+  so 1BAE drops from uses and TPD0D57 refs render
+  bare); BOMBKI/DIGIWARR byte-identical, all links
+  clean. Twins: full index port, arith plain half,
+  direct upcase call, mark declines; the
+  SpanNameError bridge is gone. Core 1054, extra 360
+  plus the 2 known failures, ratchet green, twins
+  byte-identical to Python on all three games,
+  BOMBKI smoke 4.5s. New finding out of scope:
+  tpunames._STRING_DECL is a fourth latent NameError
+  (used unguarded at line 742, never defined).

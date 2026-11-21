@@ -604,8 +604,7 @@ pub mod bridge {
 
     /// Twin of `unit_reconstruct._span_shapes`: convert one
     /// span body, mutating the live ctx sinks in place.
-    /// Span NameError markers map back to NameError; other
-    /// panics propagate like the original's exceptions.
+    /// Panics propagate like the original's exceptions.
     #[pyfunction]
     fn span_shapes(
         py: Python<'_>,
@@ -633,7 +632,7 @@ pub mod bridge {
         ) {
             Ok(ok) => ok,
             Err(payload) => {
-                return Err(crate::s1b::map_name_error(payload));
+                std::panic::resume_unwind(payload);
             }
         };
         write_back(py, ctx, &engine, replaced)?;

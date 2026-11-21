@@ -60,21 +60,8 @@ def test_span_shapes_ledger():
             py_ctx = copy.deepcopy(ctx)
             rs_ctx = copy.deepcopy(ctx)
             py_shapes = U._span_shapes(list(insns), py_ctx, soft)
-            try:
-                rs_shapes = _accel._rust.span_shapes(
-                    list(insns), rs_ctx, soft)
-            except NameError:
-                # A latent upstream NameError (bool_call_if
-                # crossing, upcase byte cell) aborts the span
-                # on both sides alike; the lockstep pins cover
-                # the verdict, the ledger only the fallout.
-                try:
-                    U._span_shapes(list(insns), copy.deepcopy(ctx),
-                                   soft)
-                except NameError:
-                    checked += 1
-                    continue
-                raise
+            rs_shapes = _accel._rust.span_shapes(
+                list(insns), rs_ctx, soft)
             where = "span %d soft=%s" % (pos, soft)
             _same_shapes(rs_shapes, py_shapes, where)
             _same_ctx(rs_ctx, py_ctx, where)

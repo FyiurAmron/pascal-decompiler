@@ -2323,16 +2323,10 @@ impl Engine {
     pub fn frame_upcase_text(&self, depth: i64) -> Option<String> {
         if let Some(entry) = self.ctx.frame_locals.get(&depth) {
             if entry.1 == "byte" || entry.1 == "shortint" {
-                // Latent upstream NameError, preserved
-                // bit-exact: the original calls a global
-                // `upcase_text` that does not exist (only the
-                // upcase row imports it locally), so the
-                // byte-cell path always raises. The twin
-                // panics with a marker the probe and bridge
-                // map back to NameError.
-                std::panic::panic_any(crate::s1b::SpanNameError(
-                    "upcase_text",
-                ));
+                return s1a::upcase_text(Some((
+                    entry.0.clone(),
+                    entry.1.clone(),
+                )));
             }
         }
         let mut best: Option<(i64, String, i64)> = None;

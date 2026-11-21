@@ -1318,13 +1318,6 @@ fn long_node_to_val(node: &crate::s1a::LongNode) -> crate::span::Val {
     }
 }
 
-/// A replicated Python NameError: latent upstream name bugs
-/// the port preserves bit-exact (see `frame_upcase_text`).
-/// Twins panic with this marker; the probe and the bridge map
-/// it back to a NameError with CPython's message.
-#[derive(Debug)]
-pub struct SpanNameError(pub &'static str);
-
 /// Guard a probe position the way direct indexing does
 /// (negatives wrap, anything else out of range fails).
 pub(crate) fn check_pos(total: i64, pos: i64) -> PyResult<()> {
@@ -1361,17 +1354,6 @@ fn verdict_to_py(py: Python<'_>, verdict: &RowVerdict) -> Py<PyAny> {
             .into_any()
             .unbind(),
     }
-}
-
-/// Map a span NameError marker back to the Python exception.
-pub fn map_name_error(payload: Box<dyn std::any::Any + Send>) -> PyErr {
-    if let Some(marker) = payload.downcast_ref::<SpanNameError>() {
-        return pyo3::exceptions::PyNameError::new_err(format!(
-            "name '{}' is not defined",
-            marker.0
-        ));
-    }
-    std::panic::resume_unwind(payload)
 }
 
 /// Convert a string-operand probe value: ints pass through,
@@ -1472,15 +1454,13 @@ impl LockstepEngine {
     }
 
     /// Step one row, returning its verdict in Python shape.
-    /// Span NameError markers (latent upstream bugs like the
-    /// `mark` quirk) map back to NameError; other panics
-    /// propagate like the original's exceptions.
+    /// Panics propagate like the original's exceptions.
     fn step(&mut self, name: &str, pos: i64) -> PyResult<Py<PyAny>> {
         let verdict = match std::panic::catch_unwind(
             std::panic::AssertUnwindSafe(|| self.engine.step(name, pos)),
         ) {
             Ok(verdict) => verdict,
-            Err(payload) => return Err(map_name_error(payload)),
+            Err(payload) => std::panic::resume_unwind(payload),
         };
         Ok(Python::attach(|py| verdict_to_py(py, &verdict)))
     }
@@ -1671,7 +1651,7 @@ impl LockstepEngine {
             || self.engine.frame_upcase_text(depth),
         )) {
             Ok(got) => Ok(got),
-            Err(payload) => Err(map_name_error(payload)),
+            Err(payload) => std::panic::resume_unwind(payload),
         }
     }
 

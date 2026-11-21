@@ -6035,13 +6035,7 @@ impl Engine {
             return RowVerdict::Next;
         }
         if self.cond_crossed(first_addr, join) {
-            // Latent upstream NameError, preserved
-            // bit-exact: the original deletes
-            // `found.order[mark:]` with a `mark` that is
-            // only defined inside the sibling helpers, so a
-            // crossing span always raises. The twin panics
-            // with a marker the bridge maps to NameError.
-            std::panic::panic_any(crate::s1b::SpanNameError("mark"));
+            return RowVerdict::Next;
         }
         for n in pos..stop {
             self.consumed.insert(n);
@@ -8581,15 +8575,120 @@ impl Engine {
     }
 
     /// Twin of `attempt_random_index`: Random table index.
-    ///
-    /// Latent upstream defect, preserved bit-exact: the row
-    /// calls `_random_head`, which unit_reconstruct never
-    /// imports, so the NameError lands in the row's own
-    /// try/except and the row always answers "next". The
-    /// twin returns Next without running the (correct)
-    /// parser the original never reaches.
-    pub fn attempt_random_index(&mut self, _pos: i64) -> RowVerdict {
-        RowVerdict::Next
+    pub fn attempt_random_index(&mut self, pos: i64) -> RowVerdict {
+        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let got = std::panic::catch_unwind(|| {
+            s1a::random_head(&self.insns, pos, &self.helper_names)
+        })
+        .ok()
+        .flatten();
+        let Some((lkind, limit, doublings, computed, addend, callee, head_len)) =
+            got
+        else {
+            return RowVerdict::Next;
+        };
+        if doublings != 0 || computed != 0 || !callee.is_random_limit() {
+            return RowVerdict::Next;
+        }
+        let base = self.random_limit_text(lkind, limit, addend, 0);
+        let Some(base) = base else {
+            return RowVerdict::Next;
+        };
+        let mid = crate::s1b::walk_stop(&self.insns, pos, head_len);
+        let Some(mid) = mid else {
+            return RowVerdict::Next;
+        };
+        let got = std::panic::catch_unwind(|| {
+            s1a::random_index_use(&self.insns, mid)
+        })
+        .ok()
+        .flatten();
+        let Some((form, basis, factor, use_len)) = got else {
+            return RowVerdict::Next;
+        };
+        let end = crate::s1b::walk_stop(&self.insns, mid, use_len);
+        let Some(end) = end else {
+            return RowVerdict::Next;
+        };
+        let layout = self.ctx.table_layouts.get(&basis);
+        let Some(layout) = layout else {
+            return RowVerdict::Next;
+        };
+        if layout.1 != factor {
+            return RowVerdict::Next;
+        }
+        let elem_ok = layout.2 == "word"
+            || (layout.2 == "byte" && form == "bytetab");
+        if !elem_ok {
+            return RowVerdict::Next;
+        }
+        let variable = self.ctx.variables.get(&basis);
+        let Some(variable) = variable else {
+            return RowVerdict::Next;
+        };
+        if variable.1 != "table" {
+            return RowVerdict::Next;
+        }
+        let acc = format!("{}{}[{base}]", self.ctx.prefix, variable.0);
+        if form == "wordtab" || form == "bytetab" {
+            let sink = std::panic::catch_unwind(|| {
+                s1a::random_word_sink(&self.insns, end)
+            })
+            .ok()
+            .flatten();
+            if sink.is_none_or(|(kind, _, _, _)| kind == "push") {
+                return RowVerdict::Next;
+            }
+            let (kind, value, width, sink_len) = sink.unwrap();
+            let named = self.random_sink_text(kind, value, width);
+            let Some((target, _)) = named else {
+                return RowVerdict::Next;
+            };
+            let statement = format!("  {target} := {acc};");
+            let stop = self.take(pos, head_len + use_len + sink_len);
+            let Some(stop) = stop else {
+                return RowVerdict::Next;
+            };
+            for n in pos..stop {
+                self.consumed.insert(n);
+            }
+            let end = insn_end(&self.insns[(stop - 1) as usize]);
+            self.found.flats.insert(first_addr, (end, vec![statement]));
+            return RowVerdict::Commit(stop);
+        }
+        if end >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let store = &self.insns[end as usize];
+        if store.reloc
+            || store.mnemonic != "mov"
+            || store.raw.len() != 3
+            || store.raw[0] != 0xa1
+        {
+            return RowVerdict::Next;
+        }
+        let off =
+            u16::from_le_bytes([store.raw[1], store.raw[2]]) as i64;
+        let entry = self.ctx.variables.get(&off);
+        if entry.is_none_or(|entry| {
+            entry.1 != "word" && entry.1 != "integer"
+        }) {
+            return RowVerdict::Next;
+        }
+        let value =
+            s1b_help::var_text(&self.ctx, off, entry.unwrap());
+        let statement = format!("  {acc} := {value};");
+        let stop =
+            self.take(pos, head_len + use_len + store.raw.len() as i64);
+        let Some(stop) = stop else {
+            return RowVerdict::Next;
+        };
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
     }
 
     /// Twin of `attempt_real_trunc_selfop`: indexed Trunc self-op.
@@ -11173,12 +11272,6 @@ impl Engine {
     }
 
     /// Twin of `attempt_random_arith`: Random arith store.
-    ///
-    /// The plain-head half is dead upstream (it calls the
-    /// never-imported `_random_head` inside its own
-    /// try/except, like `attempt_random_index`): only the
-    /// rev-sub head can reach the shared tail, so the
-    /// twin answers Next unless rev-sub parses.
     pub fn attempt_random_arith(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let first = crate::span::at(&self.insns, pos);
@@ -11190,31 +11283,67 @@ impl Engine {
         })
         .ok()
         .flatten();
-        let Some((lkind, limit, subtr, op, rev_len)) = got else {
-            return RowVerdict::Next;
-        };
-        let left = if subtr.0 == "imm" {
-            subtr.1.to_string()
-        } else {
-            let entry = self.ctx.variables.get(&subtr.1);
-            if entry.is_none_or(|entry| {
-                entry.1 != "word" && entry.1 != "integer"
-            }) {
-                return RowVerdict::Next;
-            }
-            s1b_help::var_text(&self.ctx, subtr.1, entry.unwrap())
-        };
-        let base = self.random_limit_text(lkind, limit, 0, 0);
-        if base.is_none() {
-            return RowVerdict::Next;
-        }
-        let base = format!("{left} {op} {}", base.unwrap());
-        let mid = crate::s1b::walk_stop(&self.insns, pos, rev_len);
-        if mid.is_none() {
-            return RowVerdict::Next;
-        }
-        let mid = mid.unwrap();
-        let head_len = rev_len;
+        let (base, mid, head_len): (String, i64, i64) =
+            if let Some((lkind, limit, subtr, op, rev_len)) = got {
+                let left = if subtr.0 == "imm" {
+                    subtr.1.to_string()
+                } else {
+                    let entry = self.ctx.variables.get(&subtr.1);
+                    if entry.is_none_or(|entry| {
+                        entry.1 != "word" && entry.1 != "integer"
+                    }) {
+                        return RowVerdict::Next;
+                    }
+                    s1b_help::var_text(&self.ctx, subtr.1, entry.unwrap())
+                };
+                let base = self.random_limit_text(lkind, limit, 0, 0);
+                let Some(base) = base else {
+                    return RowVerdict::Next;
+                };
+                let base = format!("{left} {op} {base}");
+                let mid =
+                    crate::s1b::walk_stop(&self.insns, pos, rev_len);
+                let Some(mid) = mid else {
+                    return RowVerdict::Next;
+                };
+                (base, mid, rev_len)
+            } else {
+                let got = std::panic::catch_unwind(|| {
+                    s1a::random_head(
+                        &self.insns,
+                        pos,
+                        &self.helper_names,
+                    )
+                })
+                .ok()
+                .flatten();
+                let Some((
+                    lkind,
+                    limit,
+                    doublings,
+                    computed,
+                    addend,
+                    callee,
+                    head_len,
+                )) = got
+                else {
+                    return RowVerdict::Next;
+                };
+                if doublings != 0 || !callee.is_random_limit() {
+                    return RowVerdict::Next;
+                }
+                let base =
+                    self.random_limit_text(lkind, limit, addend, computed);
+                let Some(base) = base else {
+                    return RowVerdict::Next;
+                };
+                let mid =
+                    crate::s1b::walk_stop(&self.insns, pos, head_len);
+                let Some(mid) = mid else {
+                    return RowVerdict::Next;
+                };
+                (base, mid, head_len)
+            };
         let stop_at =
             if mid < self.insns.len() as i64 && self.insns[mid as usize].raw
                 == [0x31, 0xd2]

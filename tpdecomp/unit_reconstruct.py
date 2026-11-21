@@ -19,7 +19,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tup
 
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
-from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _byte_counter_load, _byte_counter_load_adjust, _label_decl,
+from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _byte_counter_load, _byte_counter_load_adjust, _label_decl, _random_head,
                       and_chain, arith_cond_text,
                       arith_test, assign_call, assign_file_depth, assign_local_call,
                       assign_variable_call, basm, block_transfer_call,
@@ -97,7 +97,7 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _byte_counter_load, 
                       text_file_arm)
 from .helpers import UNTYPED_FILE_HELPERS, shape_offsets
 from .mz import parse_mz
-from .reconstruct import STANDARD_FILES, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _trailing_note, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context, ParamSlot
+from .reconstruct import STANDARD_FILES, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _trailing_note, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context, upcase_text, ParamSlot
 from .reindent import plan as reindent_plan
 from .parallel import run_jobs
 from .segments import UnitAnalysis, analyse_unit, unit_strings
@@ -12032,7 +12032,6 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # reconstruct.upcase_text; the variable-index twin
         # `S[I] := UpCase(S[I])` (probes UC6/UC7) parses through
         # disasm.upcase_indexed_assign.
-        from .reconstruct import upcase_text
         first = instructions[pos]
         if first.mnemonic != "mov" or first.reloc:
             return "next"
@@ -13150,7 +13149,6 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for lo, hi in spans:
             if first.addr < lo < join < hi \
                     or lo < first.addr < hi < join:
-                del found.order[mark:]
                 return "next"
         consumed.update(range(pos, stop))
         found.conds[first.addr] = (join, statement, header_stop)

@@ -380,19 +380,11 @@ def test_nest_frame_upcase():
     insns, _, _ = captured_spans()[0]
     live, engine, cap = _live_pair(insns, _nest_ctx())
     found, consumed = cap["found"], cap["consumed"]
-    for depth in (12, 23, 24, 27, 28, 29, 30, 99):
+    for depth in (8, 12, 23, 24, 27, 28, 29, 30, 99):
         _nest_both(engine, live, found, consumed,
                    cap["nest"]["_frame_upcase_text"],
                    "nest_frame_upcase_text", (depth,),
                    "upcase %d" % depth)
-    # The byte-cell path raises NameError on both sides: the
-    # original calls a global `upcase_text` that does not
-    # exist (latent upstream bug, preserved bit-exact).
-    for depth in (8,):
-        with pytest.raises(NameError, match="upcase_text"):
-            cap["nest"]["_frame_upcase_text"](depth)
-        with pytest.raises(NameError, match="upcase_text"):
-            engine.nest_frame_upcase_text(depth)
 
 
 @NEEDS_S1B_NEST
