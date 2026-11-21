@@ -72,6 +72,23 @@ def try_span_shapes(insns, ctx, soft_abort=False):
     return True, _rust.span_shapes(insns, ctx, soft_abort)
 
 
+_HAVE_S6 = _rust is not None and hasattr(_rust, "disassemble")
+
+
+def try_disassemble(code, base, relocs):
+    """(routed, insns|None) for one buffer through the S6 slice.
+
+    The Rust side runs the Capstone sweep (iter API, detail
+    off except the rare fallback) and returns live Insns.
+    (False, None) when the extension is missing, stale, or
+    Rust is disabled; otherwise the Rust list, with no
+    Python fallback.
+    """
+    if not _HAVE_S6 or os.environ.get("TPDECOMP_RUST", "1") == "0":
+        return False, None
+    return True, _rust.disassemble(code, base, relocs)
+
+
 _HAVE_S2 = _rust is not None and hasattr(_rust, "sweep_bundle")
 
 

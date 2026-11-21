@@ -140,16 +140,19 @@ per-call routing was measured and fully reverted.
   data_size, helper names, flags; returns the item
   list or None. LANDED (flip on, ledger green, both
   games byte-identical, core gate green both modes).
-- S6 - NEXT GOAL (human set, 2026-11-20): Capstone
-  optimization. Capstone is fast C used wrongly
-  today: thin Rust glue (capstone-rs),
-  `cs_disasm_iter` over batch `disasm`, detail
-  mode stays off on the hot path (already the
-  case; the rare non-canonical-branch fallback
-  keeps it), numeric insn id/operands instead of
-  mnemonic/op_str strings throughout the matchers
-  (the big migration), plus measured
-  handle/allocation/parallelism tuning as needed.
+- S6 - Capstone optimization (human set, 2026-11-20).
+  Thin glue LANDED: disassembly runs in Rust via
+  capstone-rs `disasm_iter` (thread-local x86/16
+  handles, detail off except the rare fallback),
+  returning live Insns; differentially pinned plus
+  a comparing full-DIGIWARR run, all three games
+  byte-identical, links clean. Measured: decode
+  body 6.8ms to 1.0ms per ~1k insns, about 1s per
+  DIGIWARR reconstruct. REMAINING: numeric insn
+  id/operands instead of mnemonic/op_str strings
+  throughout the matchers (the big migration),
+  plus measured handle/allocation/parallelism
+  tuning as needed.
 - S7 - DECISION REQUIRED (audited 2026-11-20, see
   log): the remaining tail fails the stop rule
   individually (_pre_entry_items 2.7s over ~1950

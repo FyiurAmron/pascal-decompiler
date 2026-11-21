@@ -28,6 +28,8 @@ from typing import Callable, Dict, List, Optional, Set, Tuple, Union, TYPE_CHECK
 from capstone import CS_ARCH_X86, CS_GRP_BRANCH_RELATIVE, CS_GRP_CALL, CS_GRP_JUMP, CS_MODE_16, Cs
 from capstone.x86 import X86_OP_IMM
 
+from ._accel import try_disassemble
+
 from .helpers import HelperShape
 
 
@@ -121,9 +123,8 @@ def is_286_only_encoding(raw: bytes) -> bool:
     return op in _286_FIRST
 
 
-@lru_cache(maxsize=512)
-def _disassemble_cached(code: bytes, base: int,
-                        relocs: frozenset) -> Tuple[Insn, ...]:
+def _disassemble_py(code: bytes, base: int,
+                    relocs: frozenset) -> Tuple[Insn, ...]:
     md = _MD_NORM
     out: List[Insn] = []
     for i in md.disasm(code, base):
@@ -168,6 +169,15 @@ def _disassemble_cached(code: bytes, base: int,
                         ins.branch_target = detail.operands[0].imm & 0xFFFF
         out.append(ins)
     return tuple(out)
+
+
+@lru_cache(maxsize=512)
+def _disassemble_cached(code: bytes, base: int,
+                        relocs: frozenset) -> Tuple[Insn, ...]:
+    routed, out = try_disassemble(code, base, relocs)
+    if routed:
+        return tuple(out)
+    return _disassemble_py(code, base, relocs)
 
 
 def sweep_until(code: bytes, base: int, is_match) -> Optional[int]:

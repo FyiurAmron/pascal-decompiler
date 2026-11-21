@@ -12192,3 +12192,19 @@ at (8, 0) and (25, 0) throughout and are omitted.
   BOMBKI smoke 4.5s. New finding out of scope:
   tpunames._STRING_DECL is a fourth latent NameError
   (used unguarded at line 742, never defined).
+
+- S6 thin Capstone glue landed (2026-11-21):
+  disassembly runs in Rust (capstone-rs iter,
+  thread-local x86/16 handles, detail off except
+  the rare branch fallback), returning live Insns
+  through an _accel slice; handles were already
+  reused and detail already off in Python, so the
+  win is the ctypes layer going away. Gates:
+  synthetic differentials, a comparing
+  full-DIGIWARR reconstruct, all three games
+  byte-identical, core 1056, extra 361 plus the 2
+  known failures, ratchet green. Measured: decode
+  body 6.8ms to 1.0ms per ~1k insns, about 1s per
+  DIGIWARR reconstruct. The capstone C build needs
+  only a plain C toolchain (cc crate, no cmake).
+  Numerics through the matchers stay next.

@@ -19,6 +19,7 @@ path = "tpdecomp/src/lib.rs"
 # for benchmarking only).
 
 [dependencies]
+capstone = { version = "0.14", default-features = false, features = ["std", "full", "arch_x86"] }
 pyo3 = { version = "0.30", features = ["extension-module"] }
 regex = "1"
 indexmap = "2"

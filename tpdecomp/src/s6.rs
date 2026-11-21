@@ -1,0 +1,197 @@
+//! S6 thin Capstone glue: disassemble one buffer via capstone-rs.
+//!
+//! Twin of `disasm._disassemble_py` (the uncached body): the same
+//! linear sweep over `cs_disasm_iter`, the same db-per-byte
+//! skipdata spelling, the same branch-target resolution
+//! (canonical raw decode plus the rare detail fallback).
+//! Handles live in thread-locals, built once per thread;
+//! detail stays off except on the fallback handle.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+use capstone::arch::x86::{ArchMode, X86OperandType};
+use capstone::arch::ArchDetail;
+use capstone::prelude::*;
+use capstone::{InsnGroupId, InsnGroupType};
+
+use crate::span::MInsn;
+
+thread_local! {
+    static NORM: RefCell<capstone::Capstone> =
+        RefCell::new(make_handle(false));
+    static DETAIL: RefCell<capstone::Capstone> =
+        RefCell::new(make_handle(true));
+}
+
+fn make_handle(detail: bool) -> capstone::Capstone {
+    let mut cs = Capstone::new()
+        .x86()
+        .mode(ArchMode::Mode16)
+        .detail(detail)
+        .build()
+        .expect("capstone x86/16 handle");
+    cs.set_skipdata(true).expect("capstone skipdata");
+    cs
+}
+
+/// The rare non-canonical-branch fallback: re-decode one raw
+/// with detail on and read groups/imm operand like `_MD`.
+fn detail_branch(raw: &[u8], addr: u64) -> (Option<i64>, Option<(i64, i64)>) {
+    DETAIL.with(|cell| {
+        let cs = cell.borrow();
+        let mut iter = match cs.disasm_iter(raw, addr) {
+            Ok(iter) => iter,
+            Err(_) => return (None, None),
+        };
+        let Some(insn) = iter.next() else {
+            return (None, None);
+        };
+        if insn.id().0 == 0 {
+            return (None, None);
+        }
+        let detail = match cs.insn_detail(&insn) {
+            Ok(detail) => detail,
+            Err(_) => return (None, None),
+        };
+        let groups = detail.groups();
+        let jump = InsnGroupId(InsnGroupType::CS_GRP_JUMP as u8);
+        let call = InsnGroupId(InsnGroupType::CS_GRP_CALL as u8);
+        let rel =
+            InsnGroupId(InsnGroupType::CS_GRP_BRANCH_RELATIVE as u8);
+        if !groups.contains(&jump)
+            && !groups.contains(&call)
+            && !groups.contains(&rel)
+        {
+            return (None, None);
+        }
+        let at = |i: usize| raw.get(i).copied().unwrap_or(0);
+        if raw[0] == 0x9A || raw[0] == 0xEA {
+            let off = u16::from_le_bytes([at(1), at(2)]) as i64;
+            let seg = u16::from_le_bytes([at(3), at(4)]) as i64;
+            return (None, Some((seg, off)));
+        }
+        if let ArchDetail::X86Detail(x86) = detail.arch_detail() {
+            if let Some(op) = x86.operands().next() {
+                if let X86OperandType::Imm(imm) = op.op_type {
+                    return (Some(imm & 0xFFFF), None);
+                }
+            }
+        }
+        (None, None)
+    })
+}
+
+/// Twin of `disasm._disassemble_py`: decode one buffer.
+pub fn disassemble_rs(
+    code: &[u8],
+    base: i64,
+    relocs: &HashSet<i64>,
+) -> Vec<MInsn> {
+    NORM.with(|cell| {
+        let cs = cell.borrow();
+        let mut iter = cs
+            .disasm_iter(code, base as u64)
+            .expect("capstone iter");
+        let mut out = Vec::new();
+        while let Some(insn) = iter.next() {
+            let addr = insn.address() as i64;
+            if insn.id().0 == 0 {
+                for k in 0..insn.len() {
+                    let byte = code[(addr - base) as usize + k];
+                    out.push(MInsn {
+                        addr: addr + k as i64,
+                        raw: vec![byte],
+                        mnemonic: "db".to_string(),
+                        op_str: format!("{byte:02X}h"),
+                        reloc: false,
+                        branch_target: None,
+                        far_call: None,
+                    });
+                }
+                continue;
+            }
+            let raw = insn.bytes().to_vec();
+            let mnemonic = insn.mnemonic().unwrap_or("").to_string();
+            let op_str = insn.op_str().unwrap_or("").to_string();
+            let reloc = (0..raw.len().saturating_sub(1))
+                .any(|k| relocs.contains(&(addr + k as i64)));
+            let mut branch_target = None;
+            let mut far_call = None;
+            let first = raw[0];
+            if matches!(first, 0xE8 | 0xE9 | 0xEB | 0xE0..=0xE3 | 0x9A | 0xEA)
+                || (0x70..=0x7F).contains(&first)
+            {
+                if (first == 0x9A || first == 0xEA) && raw.len() == 5 {
+                    let off =
+                        u16::from_le_bytes([raw[1], raw[2]]) as i64;
+                    let seg =
+                        u16::from_le_bytes([raw[3], raw[4]]) as i64;
+                    far_call = Some((seg, off));
+                } else if (first == 0xE8 || first == 0xE9)
+                    && raw.len() == 3
+                {
+                    let disp =
+                        i16::from_le_bytes([raw[1], raw[2]]) as i64;
+                    branch_target = Some((addr + 3 + disp) & 0xFFFF);
+                } else if (first == 0xEB
+                    || (0x70..=0x7F).contains(&first)
+                    || (0xE0..=0xE3).contains(&first))
+                    && raw.len() == 2
+                {
+                    let disp = i8::from_le_bytes([raw[1]]) as i64;
+                    branch_target = Some((addr + 2 + disp) & 0xFFFF);
+                } else {
+                    (branch_target, far_call) =
+                        detail_branch(&raw, addr as u64);
+                }
+            }
+            out.push(MInsn {
+                addr,
+                raw,
+                mnemonic,
+                op_str,
+                reloc,
+                branch_target,
+                far_call,
+            });
+        }
+        out
+    })
+}
+
+pub mod bridge {
+    use pyo3::prelude::*;
+    use pyo3::types::PyBytes;
+
+    /// Twin of `disasm._disassemble_py`, returning live Insns.
+    #[pyfunction]
+    fn disassemble(
+        py: Python<'_>,
+        code: &[u8],
+        base: i64,
+        relocs: std::collections::HashSet<i64>,
+    ) -> PyResult<Vec<Py<PyAny>>> {
+        let cls = py.import("tpdecomp.disasm")?.getattr("Insn")?;
+        let mut out = Vec::new();
+        for m in super::disassemble_rs(code, base, &relocs) {
+            let raw = PyBytes::new(py, &m.raw);
+            let obj = cls.call1((
+                m.addr,
+                raw,
+                m.mnemonic,
+                m.op_str,
+                m.reloc,
+                m.branch_target,
+                m.far_call,
+            ))?;
+            out.push(obj.unbind());
+        }
+        Ok(out)
+    }
+
+    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(disassemble, m)?)?;
+        Ok(())
+    }
+}

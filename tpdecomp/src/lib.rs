@@ -19,6 +19,7 @@ mod s2;
 mod s3;
 mod s4;
 mod s5;
+mod s6;
 mod span;
 
 /// (data offset, value) for `mov word ptr [imm16], imm16`, else None.
@@ -56,5 +57,6 @@ fn tpdecomp_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     s4::bridge::register(m)?;
     s5::probe::register(m)?;
     s5::bridge::register(m)?;
+    s6::bridge::register(m)?;
     Ok(())
 }
