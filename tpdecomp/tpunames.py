@@ -936,7 +936,7 @@ def _code_only(text: str) -> str:
     return "".join(ch if m else " " for ch, m in zip(text, mask))
 
 
-def _wrap_long_lines(text: str, limit: int = 126) -> str:
+def _wrap_long_lines(text: str, limit: int = 127) -> str:
     """Fold lengthened code lines; TPC rejects lines past the limit."""
     out = []
     for line in text.splitlines(keepends=True):
@@ -1003,6 +1003,8 @@ def apply_tpu_names(files: Dict[str, Union[str, bytes]],
                     segment_bounds: Dict[int, Tuple[int, int]],
                     tpu_dir,
                     progress: Optional[Callable[[str], None]] = None,
+                    _swaps_out: Optional[List[Tuple[str, str]]] = None,
+                    _pre_renamed: Optional[Dict[str, str]] = None,
                     ) -> Tuple[Dict[str, Union[str, bytes]], Dict[str, str]]:
     """Rename matched units, procedures, and globals from neighbouring TPUs.
 
@@ -1028,6 +1030,12 @@ def apply_tpu_names(files: Dict[str, Union[str, bytes]],
             declared.setdefault(m.group(1), set()).add(fn)
     present = {name.lower() for text in code.values()
                for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)}
+    if _pre_renamed:
+        # Second-pass presence: finals pre-applied for relay
+        # metering read as absent (the first pass saw only
+        # their placeholders), so collision guards replay
+        # identically.
+        present -= {new.lower() for new in _pre_renamed.values()}
     renamed: Dict[str, str] = {}
     swaps: List[Tuple[str, str]] = []
     claimed: Set[str] = set()
@@ -1116,6 +1124,12 @@ def apply_tpu_names(files: Dict[str, Union[str, bytes]],
             pat = r"\b" + re.escape(name) + r"\b"
             found = sum(len(re.findall(pat, text))
                         for text in code.values())
+            if _pre_renamed and name in _pre_renamed:
+                # Second pass: uses already carry the final, so
+                # both spellings count toward the one variable.
+                final = r"\b" + re.escape(_pre_renamed[name]) + r"\b"
+                found += sum(len(re.findall(final, text))
+                             for text in code.values())
             return found <= 1
         anchored = _anchor_string_tags(tpu, fitted[1], file_decls[owner])
         gaps = _plan_gap_splits(tpu, fitted[1], file_decls[owner],
@@ -1148,6 +1162,8 @@ def apply_tpu_names(files: Dict[str, Union[str, bytes]],
                 for drop in drops:
                     fitted[1][drop.block] = drop.cum
                     present.update(n.lower() for n in drop.names)
+    if _swaps_out is not None:
+        _swaps_out.extend(swaps)
     if progress is not None:
         for para, match in sorted(matches.items()):
             progress(f"tpu: {match.tpu_file} -> "

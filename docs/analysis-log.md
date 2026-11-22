@@ -12208,3 +12208,22 @@ at (8, 0) and (25, 0) throughout and are omitted.
   DIGIWARR reconstruct. The capstone C build needs
   only a plain C toolchain (cc crate, no cmake).
   Numerics through the matchers stay next.
+
+- Aligned EXE/sequential $D+ relay (2026-11-22): the bundle
+  now decodes a second time with TPU names known, so relay
+  meters final spellings exactly like the sequential TPU
+  flow (per-record dumps proved identical bytes, divergent
+  widths before). Spans never see the map, hence the span
+  cache carries over; the harvest re-runs pure. The rename
+  guards replay identically via pre-rename presence
+  exemption (a naive port dropped MAXE). The post-rename
+  wrap aligns to the 127-column hard limit with reflow and
+  reindent. Result: all 46 shared BOMBKI records relay
+  byte-identical bodies; SMIERC stays main-attributed in
+  the EXE decomposition (its block matches no unit seg),
+  with emit_gap padding its C-range by design. BOMBKI
+  7.2s to 9.5s wall (siblings-only cost); OTCHLAN/DIGIWARR
+  cannot trigger (no matches) and the suites agree. Core
+  1056, extra 361 plus the 2 known failures, ratchet
+  green; two CLI table pins updated to ledger-verified
+  counts (1658/434/2277).

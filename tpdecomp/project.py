@@ -2118,6 +2118,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                            Dict[Tuple[int, int, int], str]] = None,
                        _carry_ifaces: Optional[Dict[Tuple[int, int], tuple]] = None,
                        _carry_span_cache: Optional[Dict] = None,
+                       _rename_maps: Optional[Dict[int, Dict[str, str]]] = None,
                        try_system_alias: bool = False,
                        no_alias: FrozenSet[str] = frozenset(),
                        ) -> Dict[str, Union[str, bytes]]:
@@ -3410,6 +3411,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             absolute_cells=sys_cells or None,
                             absolute_lines=sys_lines,
                             line_tables=para_line_tables.get(paragraph),
+                            rename_map=_rename_maps.get(paragraph)
+                            if _rename_maps else None,
                             slot_votes=slot_flip)))
                 emissions = _run_unit_jobs(jobs,
                                            span_cache_bag=span_bag["units"])
@@ -3463,6 +3466,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             dep_paras=frozenset(dependencies.get(paragraph, ())),
                             slot_votes=slot_flip,
                             line_tables=para_line_tables.get(paragraph),
+                            rename_map=_rename_maps.get(paragraph)
+                            if _rename_maps else None,
                             span_cache=_span_direct(
                                 ("merged", paragraph)))
                         _span_merge(("merged", paragraph),
@@ -3514,6 +3519,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         absolute_lines=sys_lines,
                         slot_votes=slot_flip,
                         line_tables=para_line_tables.get(paragraph),
+                        rename_map=_rename_maps.get(paragraph)
+                        if _rename_maps else None,
                         span_cache=_span_direct(_serial_key)
                         if hits is None else None)
                     if hits is None:
@@ -4290,13 +4297,40 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                  f"({', '.join(kind_names)}), {len(files)} files")
     if tpu_dir is not None:
         from .tpunames import apply_tpu_names
+        swaps_out = []
+        pre = next(iter(_rename_maps.values())) \
+            if _rename_maps else None
         files, renamed = apply_tpu_names(
             files, code_units, mz.image, mz.reloc_linear(),
-            segment_bounds, tpu_dir, progress=progress)
+            segment_bounds, tpu_dir, progress=progress,
+            _swaps_out=swaps_out, _pre_renamed=pre)
         if renamed and census is not None:
             for old, new in renamed.items():
                 if old in census:
                     census[new] = census.pop(old)
+        if _rename_maps is None and swaps_out and para_line_tables:
+            # Second pass with TPU names known: relay meters the
+            # final spellings (the sequential TPU flow relays finals
+            # natively), so both flows align. Spans never see the
+            # map (it only retitles relayed lines), hence the span
+            # cache carries over; the harvest re-runs pure.
+            ident = {old: new for old, new in swaps_out
+                     if re.fullmatch(r"[GBP][0-9A-F]{4}", old)}
+            if ident:
+                return reconstruct_bundle(
+                    data, name, far_names=far_names, progress=progress,
+                    patch_dirs=patch_dirs, census=census,
+                    _no_carve=_no_carve,
+                    _carry_partial=partial_sources,
+                    _carry_parked_reason=parked_reason,
+                    _carry_votes=_carry_votes,
+                    _carry_slot_votes=_carry_slot_votes,
+                    _carry_span_cache=span_bag,
+                    rtl_unsafe=rtl_unsafe, tpu_dir=tpu_dir,
+                    try_system_alias=try_system_alias,
+                    no_alias=no_alias,
+                    _rename_maps={para: ident
+                                  for para in para_line_tables})
     return files
 
 

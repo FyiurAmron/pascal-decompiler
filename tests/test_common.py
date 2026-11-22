@@ -7851,18 +7851,18 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             rows[tokens[0]] = tokens[1:]
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
-    # 1665: TPU names add the provenance header, regroup var
+    # 1658: TPU names add the provenance header, regroup var
     # declarations, emit the dropped plik section, and relay bodies
     # onto $D+ line tables (packing statements); the 0263h gap
     # models as implicit alignment padding once the main string-if
     # inversions land.
-    assert rows["PRZEDM.PAS"][:3] == ["1665", "0", "100.0"]
+    assert rows["PRZEDM.PAS"][:3] == ["1658", "0", "100.0"]
     assert rows["PRZEDM.PAS"][3:6] == ["37488", "/", "37488"]
     assert rows["PRZEDM.PAS"][6] == "129D"
     assert rows["PRZEDM.PAS"][7] == "0"
     assert rows["PRZEDM.PAS"][8:11] == ["1288", "/", "1288"]
     assert rows["PRZEDM.PAS"][11:14] == ["33", "/", "33"]
-    assert rows["SWIAT.PAS"][:3] == ["435", "0", "100.0"]
+    assert rows["SWIAT.PAS"][:3] == ["434", "0", "100.0"]
     assert rows["MONSTRA.PAS"][:3] == ["73", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["24", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
@@ -7875,9 +7875,9 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["_TPD1C71.PAS"][10] == "0"
     assert rows["_TPD1C71.PAS"][12:] == [
         "[PAS+OBJ", "==", "System", "equiv]"]
-    # Main is fully converted now (2279 named, was 2274 raw and,
-    # long ago, 2236 Pascal / 551 asm lines).
-    assert rows["BOMBKI.PAS"][:3] == ["2279", "0", "100.0"]
+    # Main is fully converted now (2277 named, was 2279 wrapped,
+    # 2274 raw and, long ago, 2236 Pascal / 551 asm lines).
+    assert rows["BOMBKI.PAS"][:3] == ["2277", "0", "100.0"]
     assert len(rows["BOMBKI.PAS"]) == 12
     assert extra["System"][0:3] == ["-", "-", "-"]
     assert extra["System"][3:6] == ["-", "/", "3456"]
@@ -7923,9 +7923,9 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
         tokens = line.split()
         if tokens and tokens[0].endswith(".PAS"):
             rows[tokens[0]] = tokens[1:]
-    # 1665: TPU names add the provenance header and the dropped
+    # 1658: TPU names add the provenance header and the dropped
     # plik section, and relay bodies onto $D+ line tables.
-    assert rows["PRZEDM.PAS"] == ["1665", "0", "100.0", "-", "-",
+    assert rows["PRZEDM.PAS"] == ["1658", "0", "100.0", "-", "-",
                                    "-", "-", "33", "/", "33",
                                    "[symbol", "names", "from", "TPU]"]
     assert rows["_TPD1C0F.PAS"][8:] == [
