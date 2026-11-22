@@ -18,7 +18,7 @@ from typing import (TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Op
 from .detect import Artifact, detect
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
-from .disasm import (Insn, _adv_chain, _label_decl, _random_head,
+from .disasm import (Insn, _adv_chain, _has_pfx, _label_decl, _random_head,
                      arith_cond_text, arith_test,
                      assign_call, basm, boolean_call,
                      upcase_assign, upcase_indexed_assign,
@@ -58,6 +58,7 @@ from .helpers import HelperShape, UNTYPED_FILE_HELPERS, shape_offsets
 from .mz import main_segment, parse_mz
 from .reindent import plan as reindent_plan
 from .segments import analyse_unit
+from capstone.x86_const import (X86_INS_ADC, X86_INS_ADD, X86_INS_CALL, X86_INS_CMP, X86_INS_DEC, X86_INS_DIV, X86_INS_ENTER, X86_INS_IDIV, X86_INS_IMUL, X86_INS_INC, X86_INS_INSB, X86_INS_INSW, X86_INS_IRET, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_JNO, X86_INS_JNP, X86_INS_JNS, X86_INS_JO, X86_INS_JP, X86_INS_JS, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_LFS, X86_INS_LGS, X86_INS_LODSB, X86_INS_LODSW, X86_INS_LOOP, X86_INS_LOOPE, X86_INS_LOOPNE, X86_INS_LSS, X86_INS_MOV, X86_INS_MOVSB, X86_INS_MOVSW, X86_INS_MUL, X86_INS_OUTSB, X86_INS_OUTSW, X86_INS_PUSH, X86_INS_RET, X86_INS_RETF, X86_INS_SBB, X86_INS_STOSB, X86_INS_STOSW, X86_INS_SUB, X86_INS_TEST, X86_INS_XOR)
 
 if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
@@ -100,7 +101,7 @@ class Split:
 
 
 def _is_far_reloc_call(i: Insn) -> bool:
-    return i.far_call is not None and i.mnemonic == "lcall" and i.reloc
+    return i.far_call is not None and i.id == X86_INS_LCALL and i.reloc
 
 
 def split_main(insns: List[Insn], profile: Profile) -> Split:
@@ -838,7 +839,7 @@ def _trivial_pre_sites(data: bytes, relocs: Set[int],
                                 continue
                         elif declared[0].size > 2:
                             continue
-            if n > 0 and group[n - 1].mnemonic == "push":
+            if n > 0 and group[n - 1].id == X86_INS_PUSH:
                 # A preceding push belongs to this call (argument
                 # setup is adjacent); the shape would strand it.
                 continue
@@ -930,7 +931,7 @@ def _literal_namers(pre_insns) -> Dict[int, List[int]]:
     refs: Dict[int, List[int]] = {}
     for group in pre_insns.values():
         for pos, ins in enumerate(group):
-            if ins.mnemonic == "mov" and ins.raw[:1] == b"\xbf" \
+            if ins.id == X86_INS_MOV and ins.raw[:1] == b"\xbf" \
                     and len(ins.raw) == 3 \
                     and pos + 1 < len(group) \
                     and group[pos + 1].raw == b"\x0e":
@@ -1115,7 +1116,7 @@ def _cond_jump_targets(data: bytes, relocs: Set[int]) -> Dict[int, int]:
     sites: Dict[int, int] = {}
     for _, group in sorted(insns.items()):
         for ins in group:
-            if ins.mnemonic == "jmp" and ins.branch_target is not None:
+            if (ins.id == X86_INS_JMP and not _has_pfx(ins.raw, b"\xf2")) and ins.branch_target is not None:
                 sites[ins.addr] = ins.branch_target
     return sites
 
@@ -1918,7 +1919,7 @@ def _body_write_sites(
     # dangle once the db copy is gone.
     ref_positions: Dict[int, List[int]] = {}
     for n, ins in enumerate(body):
-        if ins.mnemonic == "mov" and ins.raw[:1] == b"\xbf" \
+        if ins.id == X86_INS_MOV and ins.raw[:1] == b"\xbf" \
                 and len(ins.raw) == 3:
             ref_positions.setdefault(
                 int.from_bytes(ins.raw[1:3], "little"), []).append(n)
@@ -2212,9 +2213,9 @@ def _procedure_spans(data: bytes, max_span: int = 0x10000) -> List[Tuple[int, in
         end = sweep_until(
             data[start:min(len(data), i + max_span)], start,
             lambda prev, ins, tails=tails: (prev in tails
-                and ins.mnemonic in ("ret", "retn", "retf"))
-            or (ins.mnemonic == "iret" and prev == "pop ax")
-            or (tails == ("__raw__",) and ins.mnemonic == "ret"
+                and ((ins.id == X86_INS_RET and not _has_pfx(ins.bytes, b"\xf2\xf3")) or (ins.id == X86_INS_RETF and not _has_pfx(ins.bytes, b"\xf2"))))
+            or (ins.id == X86_INS_IRET and prev == "pop ax")
+            or (tails == ("__raw__",) and (ins.id == X86_INS_RET and not _has_pfx(ins.bytes, b"\xf2\xf3"))
                 and prev == "popf"))
         if end is not None:
             spans.append((i, end))
@@ -2258,7 +2259,8 @@ _BP_INDEX_REG = re.compile(r"\b(?:ax|bx|cx|dx|si|di|bp|sp"
 # registers that carry an access width; bp/sp are the frame base, not a size
 _BP_SIZE_REG = re.compile(r"\b(?:ax|bx|cx|dx|si|di"
                           r"|al|ah|bl|bh|cl|ch|dl|dh)\b")
-_FAR_LOADS = ("lds", "les", "lss", "lfs", "lgs")
+_FAR_LOADS = (X86_INS_LDS, X86_INS_LES, X86_INS_LSS, X86_INS_LFS,
+                X86_INS_LGS)
 
 
 def _number(text: str) -> Optional[int]:
@@ -2291,7 +2293,7 @@ def _slot_width(ins: Insn) -> int:
         return 1
     if "dword ptr" in text:
         return 4
-    if ins.mnemonic in _FAR_LOADS:
+    if ins.id in _FAR_LOADS:
         return 4  # a string parameter is passed as a far pointer
     if "word ptr" in text:
         return 2
@@ -2313,20 +2315,23 @@ def frame_of(insns: List[Insn]) -> Frame:
         bank = params if off > 0 else slots
         bank[off] = max(bank.get(off, 0), width)
     size: Optional[int] = None
-    if insns and insns[0].mnemonic == "enter" \
+    if insns and insns[0].id == X86_INS_ENTER \
             and len(insns[0].raw) == 4 and insns[0].raw[3] == 0:
         # `enter N,0` (probe gplusframe GPSM): locals size is
         # the immediate; no StackCheck pair follows.
         size = int.from_bytes(insns[0].raw[1:3], "little")
     elif len(insns) >= 4 and insns[0].text == "push bp" \
             and insns[1].text == "mov bp, sp" \
-            and insns[3].mnemonic == "lcall" and insns[3].far_call is not None:
+            and insns[3].id == X86_INS_LCALL and insns[3].far_call is not None:
         if insns[2].text == "xor ax, ax":
             size = 0
-        elif insns[2].mnemonic == "mov" and insns[2].op_str.startswith("ax, "):
+        elif insns[2].id == X86_INS_MOV and insns[2].op_str.startswith("ax, "):
             size = _number(insns[2].op_str.split("ax, ", 1)[1])
     tail = next((i for i in reversed(insns)
-                 if i.mnemonic in ("ret", "retf")), None)
+                 if (i.id == X86_INS_RET
+                     and not _has_pfx(i.raw, b"\xf2\xf3"))
+                 or (i.id == X86_INS_RETF
+                     and not _has_pfx(i.raw, b"\xf2"))), None)
     param_bytes = _number(tail.op_str) if tail else 0
     return Frame(
         params=[(o, params[o]) for o in sorted(params, reverse=True)],
@@ -2412,11 +2417,11 @@ def _loads_frame_ptr(insns: List[Insn], off: int) -> List[int]:
     """Positions loading `[bp+off]` into si/di (lds/les/mov)."""
     hits = []
     for pos, ins in enumerate(insns):
-        if ins.mnemonic in ("lds", "les"):
+        if ins.id in (X86_INS_LDS, X86_INS_LES):
             for target, width in _bp_operands(ins):
                 if target == off and width == 4:
                     hits.append(pos)
-        elif ins.mnemonic == "mov":
+        elif ins.id == X86_INS_MOV:
             for target, width in _bp_operands(ins):
                 if target != off:
                     continue
@@ -2425,6 +2430,13 @@ def _loads_frame_ptr(insns: List[Insn], off: int) -> List[int]:
                 if any(re.search(r"\b[sd]i\b", p) for p in other):
                     hits.append(pos)
     return hits
+
+
+_REP_MOVES = frozenset((
+    X86_INS_MOVSB, X86_INS_MOVSW, X86_INS_STOSB, X86_INS_STOSW,
+    X86_INS_LODSB, X86_INS_LODSW, X86_INS_INSB, X86_INS_INSW,
+    X86_INS_OUTSB, X86_INS_OUTSW,
+))
 
 
 def _string_copy_at(insns: List[Insn], pos: int, end: int,
@@ -2440,9 +2452,9 @@ def _string_copy_at(insns: List[Insn], pos: int, end: int,
     unclamped full copy. Searches forward to `end`.
     """
     loader = insns[pos]
-    if loader.mnemonic not in ("lds", "les"):
+    if loader.id not in (X86_INS_LDS, X86_INS_LES):
         return None
-    direction = "in" if loader.mnemonic == "lds" else "out"
+    direction = "in" if loader.id == X86_INS_LDS else "out"
     cap: Optional[int] = None
     # A value-string entry copy is length-driven (`lodsb`
     # loads the length byte, `xchg cx, ax` makes it the
@@ -2452,18 +2464,23 @@ def _string_copy_at(insns: List[Insn], pos: int, end: int,
     # tell.
     saw_length = False
     for ins in insns[pos + 1:end]:
-        if ins.mnemonic == "lodsb":
+        if (ins.id == X86_INS_LODSB
+                        and not _has_pfx(ins.raw, b"\xf2\xf3")):
             saw_length = True
-        if ins.mnemonic == "rep" or ins.text.startswith("rep "):
+        # Bare "rep" never renders; "rep " (with the space)
+        # matches only F3-prefixed string moves ("repe"/"repne"
+        # spellings have no space after "rep").
+        if ins.id in _REP_MOVES and _has_pfx(ins.raw, b"\xf3"):
             if direction == "in" and not saw_length:
                 return None
             return direction, cap
-        if ins.mnemonic == "movsb" or ins.mnemonic == "movsw":
+        if ((ins.id == X86_INS_MOVSB or ins.id == X86_INS_MOVSW)
+                        and not _has_pfx(ins.raw, b"\xf2\xf3")):
             if direction == "in" and not saw_length:
                 return None
             return direction, cap
         if direction == "out" and helpers is not None \
-                and ins.mnemonic == "lcall" and ins.far_call is not None:
+                and ins.id == X86_INS_LCALL and ins.far_call is not None:
             found = helpers.get(ins.far_call[1])
             if found is not None and (found.name.startswith("str_")
                                        or found.name in ("str_assign",
@@ -2502,7 +2519,7 @@ def _far_slot_helper(body: List[Insn], load_pos: int,
     for ins in body[load_pos + 1:]:
         if re.search(r"\bes:\[", ins.text):
             return None           # store-through var, not a helper arg
-        if ins.mnemonic == "push":
+        if ins.id == X86_INS_PUSH:
             text = ins.text
             if re.fullmatch(r"push (es|ds|ss|cs)", text):
                 pushed_seg = True
@@ -2510,7 +2527,7 @@ def _far_slot_helper(body: List[Insn], load_pos: int,
                 pushed_off = True
             elif "di" in text or "si" in text:
                 pushed_off = True
-        if ins.mnemonic == "lcall" and ins.far_call is not None:
+        if ins.id == X86_INS_LCALL and ins.far_call is not None:
             if not (pushed_seg and pushed_off):
                 return None
             found = helpers.get(ins.far_call[1])
@@ -2532,9 +2549,12 @@ def _far_slot_helper(body: List[Insn], load_pos: int,
                     "file_rewrite", "io_check"):
                 return "Text"
             return None
-        if ins.mnemonic in ("ret", "retf", "lret", "iret") \
+        if ((ins.id == X86_INS_RET and not _has_pfx(ins.raw, b"\xf2\xf3"))
+                    or (ins.id == X86_INS_RETF
+                        and not _has_pfx(ins.raw, b"\xf2"))
+                    or ins.id == X86_INS_IRET) \
                 or (ins.branch_target is not None
-                    and ins.mnemonic not in ("call", "lcall")):
+                    and not ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL)):
             return None
     return None
 
@@ -2548,7 +2568,7 @@ def _classify_far_slot(body: List[Insn], off: int,
     # A value-string copy reads the slot with `lds` and `rep
     # movsb`s it into a local.
     for pos in loads:
-        if body[pos].mnemonic != "lds":
+        if body[pos].id != X86_INS_LDS:
             continue
         hit = _string_copy_at(body, pos, len(body))
         if hit is not None and hit[0] == "in":
@@ -2562,7 +2582,7 @@ def _classify_far_slot(body: List[Insn], off: int,
     # helper fingerprint; a dword store pair `es:[di]` plus
     # `es:[di+2]` is a LongInt).
     for pos in loads:
-        if body[pos].mnemonic != "les":
+        if body[pos].id != X86_INS_LES:
             continue
         helper_kind = _far_slot_helper(body, pos, helpers)
         if helper_kind == "string":
@@ -2574,14 +2594,14 @@ def _classify_far_slot(body: List[Insn], off: int,
             return ParamSlot(off, 4, True, "Text", None,
                              False, False)
     for pos in loads:
-        if body[pos].mnemonic != "les":
+        if body[pos].id != X86_INS_LES:
             continue
         window = body[pos + 1:pos + 14]
         # Stop at the next `les`: its stores belong to another
         # pointer slot (back-to-back pointers would otherwise
         # share one window and misread a byte var as a word).
         for at, nxt in enumerate(window):
-            if nxt.mnemonic == "les":
+            if nxt.id == X86_INS_LES:
                 window = window[:at]
                 break
         stores = [n for n in window if re.search(r"\bes:\[", n.text)]
@@ -2603,14 +2623,14 @@ def _classify_far_slot(body: List[Insn], off: int,
                          False, False)
     # Read-only through `les` with no helper: a var of the
     # accessed width (const-eligible, but `var` is byte-safe).
-    if loads and any(body[p].mnemonic == "les" for p in loads):
+    if loads and any(body[p].id == X86_INS_LES for p in loads):
         reasons.append(f"var-word@{off}")
         return ParamSlot(off, 4, True, "Word", None, False, False)
     # Passed on to a string helper through `lds` (no entry
     # copy): a const-eligible string, spelled `var` like the
     # read-only `les` arm above.
     for pos in loads:
-        if body[pos].mnemonic != "lds":
+        if body[pos].id != X86_INS_LDS:
             continue
         if _far_slot_helper(body, pos, helpers) == "string":
             reasons.append(f"var-string@{off}")
@@ -2638,7 +2658,7 @@ def _classify_long_pair(body: List[Insn], off: int,
     # their registers this way.
     compared: Dict[int, str] = {}
     for ins in body:
-        if ins.mnemonic != "cmp":
+        if ins.id != X86_INS_CMP:
             continue
         match = re.search(
             r"cmp\s+(ax|dx),\s*(?:word ptr\s*)?\[bp \+ (\d+)\]",
@@ -2649,14 +2669,15 @@ def _classify_long_pair(body: List[Insn], off: int,
         return ParamSlot(off, 4, False, "LongInt", None,
                          False, False)
     for pos, ins in enumerate(body):
-        if ins.mnemonic in ("adc", "sbb"):
+        if ((ins.id == X86_INS_ADC or ins.id == X86_INS_SBB)
+                        and not _has_pfx(ins.raw, b"\xf0")):
             ops = ins.op_str.replace(" ", "")
             if f"[bp+{off}]" in ops or f"[bp+{off + 2}]" in ops:
                 return ParamSlot(off, 4, False, "LongInt", None,
                                  False, False)
-        if ins.mnemonic == "push" and pos + 1 < len(body):
+        if ins.id == X86_INS_PUSH and pos + 1 < len(body):
             nxt = body[pos + 1]
-            if nxt.mnemonic == "push" \
+            if nxt.id == X86_INS_PUSH \
                     and f"[bp + {off}]" in ins.text \
                     and f"[bp + {off + 2}]" in nxt.text:
                 return ParamSlot(off, 4, False, "LongInt", None,
@@ -2668,7 +2689,7 @@ def _classify_long_pair(body: List[Insn], off: int,
     # any consecutive pair the decoder has not typed).
     loads: Dict[str, int] = {}
     for ins in body:
-        if ins.mnemonic != "mov":
+        if ins.id != X86_INS_MOV:
             continue
         sides = ins.op_str.split(",")
         if len(sides) != 2:
@@ -2683,7 +2704,7 @@ def _classify_long_pair(body: List[Insn], off: int,
         return None
     stores: Dict[int, str] = {}
     for ins in body:
-        if ins.mnemonic != "mov":
+        if ins.id != X86_INS_MOV:
             continue
         sides = ins.op_str.split(",")
         if len(sides) != 2:
@@ -2715,7 +2736,7 @@ def _classify_real_slot(body: List[Insn], off: int,
     if re.search(r"\b(fld|fstp|fadd|fsub|fmul|fdiv|fcomp)\b", blob):
         return ParamSlot(off, 6, False, "Real", None, False, False)
     for ins in body:
-        if ins.mnemonic == "lcall" and ins.far_call is not None:
+        if ins.id == X86_INS_LCALL and ins.far_call is not None:
             found = helpers.get(ins.far_call[1])
             # Only a helper that moves a Real *slot* proves the
             # six bytes; operator helpers (real_mul, int_to_real,
@@ -2731,7 +2752,7 @@ def _classify_real_slot(body: List[Insn], off: int,
     # triple itself is the evidence).
     loads: Dict[str, int] = {}
     for ins in body:
-        if ins.mnemonic != "mov":
+        if ins.id != X86_INS_MOV:
             continue
         sides = ins.op_str.split(",")
         if len(sides) != 2:
@@ -2744,7 +2765,7 @@ def _classify_real_slot(body: List[Insn], off: int,
     if len({loads[r] for r in loads}) == 3:
         stores: Dict[int, str] = {}
         for ins in body:
-            if ins.mnemonic != "mov":
+            if ins.id != X86_INS_MOV:
                 continue
             sides = ins.op_str.split(",")
             if len(sides) != 2:
@@ -2784,7 +2805,7 @@ def _classify_scalar_slot(body: List[Insn], off: int,
         seen: Set[int] = set()
         for p in positions:
             probe = body[p]
-            if probe.mnemonic not in ("cmp", "test"):
+            if probe.id not in (X86_INS_CMP, X86_INS_TEST):
                 continue
             probe_match = re.search(r", (0x[0-9a-f]+|\d+)$",
                                     probe.text)
@@ -2797,7 +2818,7 @@ def _classify_scalar_slot(body: List[Insn], off: int,
         boolean_ok = bool(seen) and all(v in (0, 1) for v in seen)
         for p in positions:
             ins = body[p]
-            if ins.mnemonic not in ("cmp", "test"):
+            if ins.id not in (X86_INS_CMP, X86_INS_TEST):
                 continue
             match = re.search(r", (0x[0-9a-f]+|\d+)$", ins.text)
             if not match:
@@ -2805,11 +2826,9 @@ def _classify_scalar_slot(body: List[Insn], off: int,
             text = match.group(1)
             value = int(text, 16) if text[:2] == "0x" else int(text)
             nxt = body[p + 1] if p + 1 < len(body) else None
-            jumps = nxt is not None and nxt.mnemonic in (
-                "je", "jne", "jl", "jle", "jg", "jge", "ja",
-                "jae", "jb", "jbe")
+            jumps = nxt is not None and ((nxt.id == X86_INS_JE and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JNE and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JL and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JLE and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JG and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JGE and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JA and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JAE and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JB and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JBE and not _has_pfx(nxt.raw, b"\xf2")))
             if boolean_ok and value in (0, 1) \
-                    and (jumps or ins.mnemonic == "test"):
+                    and (jumps or ins.id == X86_INS_TEST):
                 return False, "Boolean"
             if 0x20 <= value <= 0x7E and jumps:
                 return False, "Char"
@@ -2825,17 +2844,22 @@ def _classify_scalar_slot(body: List[Insn], off: int,
             prev = body[p - 1] if p > 0 else None
             if prev is not None and f"[bp + {off}]" in prev.text:
                 return False, "Integer"
-        if ins.mnemonic == "mov" and f"[bp + {off}]" in ins.text:
+        if ins.id == X86_INS_MOV and f"[bp + {off}]" in ins.text:
             for nxt in body[p + 1:p + 4]:
                 if nxt.raw == b"\x99":
                     return False, "Integer"
-                if nxt.mnemonic in ("mov", "push", "cmp", "add", "sub",
-                                    "les", "lds", "call", "lcall"):
+                if (nxt.id in (X86_INS_MOV, X86_INS_PUSH, X86_INS_CMP,
+                               X86_INS_LES, X86_INS_LDS, X86_INS_LCALL)
+                        or (nxt.id == X86_INS_ADD
+                            and not _has_pfx(nxt.raw, b"\xf0"))
+                        or (nxt.id == X86_INS_SUB
+                            and not _has_pfx(nxt.raw, b"\xf0"))
+                        or (nxt.id == X86_INS_CALL
+                            and not _has_pfx(nxt.raw, b"\xf2"))):
                     break
-        if ins.mnemonic == "cmp":
+        if ins.id == X86_INS_CMP:
             nxt = body[p + 1] if p + 1 < len(body) else None
-            if nxt is not None and nxt.mnemonic in (
-                    "jl", "jle", "jg", "jge"):
+            if nxt is not None and ((nxt.id == X86_INS_JL and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JLE and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JG and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JGE and not _has_pfx(nxt.raw, b"\xf2"))):
                 return False, "Integer"
     return False, "Word"
 
@@ -3091,7 +3115,7 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
             continue
         _, positions = touched[off]
         for pos in positions:
-            if body[pos].mnemonic not in ("lds", "les"):
+            if body[pos].id not in (X86_INS_LDS, X86_INS_LES):
                 continue
             hit = _string_copy_at(body, pos, len(body), helpers)
             if hit is not None and hit[0] == "out":
@@ -3108,14 +3132,26 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
     return tuple(slots), "; ".join(reasons)
 
 
-_FLOW_OPS = frozenset((
-    "call", "lcall", "jmp", "ja", "jae", "jb", "jbe", "jc",
-    "je", "jg", "jge", "jl", "jle", "jna", "jnae", "jnb",
-    "jnbe", "jnc", "jne", "jng", "jnge", "jnl", "jnle",
-    "jno", "jnp", "jns", "jnz", "jo", "jp", "jpe", "jpo",
-    "js", "jz", "loop", "loope", "loopne", "ret", "retf",
-    "lret", "iret",
+_FLOW_PLAIN = frozenset((
+    X86_INS_LCALL, X86_INS_LOOP, X86_INS_LOOPE, X86_INS_LOOPNE,
+    X86_INS_IRET,
 ))
+_FLOW_BND = frozenset((
+    X86_INS_CALL, X86_INS_JMP, X86_INS_JA, X86_INS_JAE, X86_INS_JB,
+    X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL,
+    X86_INS_JLE, X86_INS_JNE, X86_INS_JNO, X86_INS_JNP, X86_INS_JNS,
+    X86_INS_JO, X86_INS_JP, X86_INS_JS, X86_INS_RETF,
+))
+
+
+def _is_flow_op(ins: Insn) -> bool:
+    """Twin of s3 `is_flow_op`: flow ops by id, prefix-twins out."""
+    if ins.id in _FLOW_PLAIN:
+        return True
+    if ins.id in _FLOW_BND and not _has_pfx(ins.raw, b"\xf2"):
+        return True
+    return ins.id == X86_INS_RET \
+        and not _has_pfx(ins.raw, b"\xf2\xf3")
 
 
 def _call_push_total(code: Sequence[Insn], n: int, far: bool = False) -> int:
@@ -3137,11 +3173,11 @@ def _call_push_total(code: Sequence[Insn], n: int, far: bool = False) -> int:
     """
     total, k, steps = 0, n - 1, 0
     while k >= 0 and steps < 40:
-        if code[k].mnemonic in _FLOW_OPS:
+        if _is_flow_op(code[k]):
             break
         if code[k].raw == b"\x89\xE5":
             break
-        if code[k].mnemonic == "push":
+        if code[k].id == X86_INS_PUSH:
             total += 2
         k -= 1
         steps += 1
@@ -3170,10 +3206,10 @@ def _skip_pushed_args(code: Sequence[Insn], j: int, count: int,
             return None
         budget[0] -= 1
         ins = code[j]
-        if ins.mnemonic == "push":
+        if ins.id == X86_INS_PUSH:
             need -= 2
             j -= 1
-        elif ins.mnemonic in ("call", "lcall"):
+        elif ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL):
             sub = pops(j)
             if sub is None:
                 return None
@@ -3181,7 +3217,7 @@ def _skip_pushed_args(code: Sequence[Insn], j: int, count: int,
             if inner is None:
                 return None
             j = inner
-        elif ins.mnemonic in _FLOW_OPS:
+        elif _is_flow_op(ins):
             return None
         else:
             j -= 1
@@ -3220,10 +3256,10 @@ def _chain_push_total(code: Sequence[Insn], n: int, ret: int,
     while total < ret and k >= 0 and budget[0] > 0:
         budget[0] -= 1
         ins = code[k]
-        if ins.mnemonic == "push":
+        if ins.id == X86_INS_PUSH:
             total += 2
             k -= 1
-        elif ins.mnemonic in ("call", "lcall"):
+        elif ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL):
             sub = pops(k) if pops is not None else None
             if sub is None:
                 break
@@ -3231,7 +3267,7 @@ def _chain_push_total(code: Sequence[Insn], n: int, ret: int,
             if nxt is None:
                 break
             k = nxt
-        elif ins.mnemonic in _FLOW_OPS:
+        elif _is_flow_op(ins):
             break
         else:
             k -= 1
@@ -3323,14 +3359,14 @@ def recover_pre_entry_params(
               for s, t in tails.items() if t is not None}
     for stream in streams:
         for n, ins in enumerate(stream):
-            if ins.mnemonic == "call" and ins.branch_target in bodies:
+            if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) and ins.branch_target in bodies:
                 push_totals.setdefault(ins.branch_target, []).append(
                     _call_push_total(stream, n,
                                      far_of.get(ins.branch_target, False)))
     recovered: Dict[int, Tuple[Tuple[ParamSlot, ...], int]] = {}
     for start, end in located:
         full = bodies[start]
-        enter = bool(full) and full[0].mnemonic == "enter" \
+        enter = bool(full) and full[0].id == X86_INS_ENTER \
             and len(full[0].raw) == 4 and full[0].raw[3] == 0
         if len(full) < 4 \
                 or not (enter or (full[0].raw == b"\x55"
@@ -3539,7 +3575,7 @@ def _code_string_uses(insns: List[Insn]) -> Set[int]:
     """
     out: Set[int] = set()
     for n, ins in enumerate(insns):
-        if ins.mnemonic not in ("mov", "lea") or n + 2 >= len(insns):
+        if ins.id not in (X86_INS_MOV, X86_INS_LEA) or n + 2 >= len(insns):
             continue
         match = re.fullmatch(r"(di|si|bx), (0x[0-9a-f]+|\d+)",
                              ins.op_str)
@@ -3630,10 +3666,10 @@ def _pre_entry_segments_cached(data: bytes,
         whole = disassemble(bytes(data), 0,
                             set(code_offsets) if code_offsets else set())
         for pos, ins in enumerate(whole):
-            if ins.mnemonic == "mov" and ins.raw[:1] == b"\xbf" \
+            if ins.id == X86_INS_MOV and ins.raw[:1] == b"\xbf" \
                     and len(ins.raw) == 3 and not ins.reloc \
                     and pos + 1 < len(whole) \
-                    and whole[pos + 1].mnemonic == "push":
+                    and whole[pos + 1].id == X86_INS_PUSH:
                 preferred.add(int.from_bytes(ins.raw[1:3], "little"))
     except Exception:
         preferred = set()
@@ -4042,7 +4078,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 if entry is not None and head_jmp is not None \
                         and entry[0] in string_names \
                         and entry[1] in literals \
-                        and head_jmp.mnemonic == "jmp" \
+                        and (head_jmp.id == X86_INS_JMP and not _has_pfx(head_jmp.raw, b"\xf2")) \
                         and not head_jmp.reloc \
                         and head_jmp.raw[:1] == b"\xe9" \
                         and len(head_jmp.raw) == 3 \
@@ -4087,8 +4123,11 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                 sub = idx + 8
                 procedural = True
                 while sub < len(insns) and insns[sub].addr < target:
-                    if insns[sub].mnemonic in \
-                            ("ret", "retf", "lret", "iret"):
+                    if ((insns[sub].id == X86_INS_RET
+                             and not _has_pfx(insns[sub].raw, b"\xf2\xf3"))
+                            or (insns[sub].id == X86_INS_RETF
+                                and not _has_pfx(insns[sub].raw, b"\xf2"))
+                            or insns[sub].id == X86_INS_IRET):
                         procedural = False
                         break
                     sub += 1
@@ -4142,10 +4181,12 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                             and insns[sub].addr < target:
                         ins = insns[sub]
                         if (ins.branch_target is not None
-                                and ins.mnemonic not in
-                                ("call", "lcall")) \
-                                or ins.mnemonic in \
-                                ("ret", "retf", "lret", "iret"):
+                                and not ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL)) \
+                                or ((ins.id == X86_INS_RET
+                                     and not _has_pfx(ins.raw, b"\xf2\xf3"))
+                                    or (ins.id == X86_INS_RETF
+                                        and not _has_pfx(ins.raw, b"\xf2"))
+                                    or ins.id == X86_INS_IRET):
                             straight = False
                             break
                         sub += 1
@@ -4209,7 +4250,7 @@ def _pre_entry_items(data: bytes, indent: str = "    ", max_line: int = 120,
                     lines.append(_Line(statement, nbytes=length, stmt=True,
                                        span=(i.addr, i.addr + length)))
                     return advance
-            if i.mnemonic == "db":
+            if i.id == 0:
                 run_db(i.addr, i.end, byte_items)
                 return idx + 1
             tsite = trivial.get(i.addr) if trivial else None
@@ -4410,7 +4451,7 @@ def _line_cost(line: _Line, def_index: Dict[int, int], idx: int) -> float:
     stripped = line.text.strip()
     if stripped.startswith("db "):
         cost = line.nbytes + 1.5
-    elif line.insn is not None and line.insn.mnemonic != "db":
+    elif line.insn is not None and line.insn.id != 0:
         cost = 2.0 + 0.5 * line.nbytes
     elif line.stmt and stripped in ("begin", "end;"):
         cost = 3.5
@@ -4498,7 +4539,7 @@ def _try_pascal_label(items: List[_Line], idx: int,
     ins = line.insn
     if ins is None or ins.branch_target is None:
         return False
-    if ins.mnemonic in ("call", "lcall"):
+    if ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL):
         return False
     if shortenable_jump(ins):
         return False
@@ -4537,7 +4578,7 @@ def _try_pascal_label(items: List[_Line], idx: int,
     plabel_def = False
     for pos, other in enumerate(items):
         if other.insn is not None and target in (other.refs or ()):
-            if other.insn.mnemonic in ("call", "lcall") \
+            if ((other.insn.id == X86_INS_CALL and not _has_pfx(other.insn.raw, b"\xf2")) or other.insn.id == X86_INS_LCALL) \
                     or shortenable_jump(other.insn) \
                     or token not in other.text:
                 return False
@@ -5078,7 +5119,7 @@ def _pushes_before(lines: List[_Line], at: int) -> bool:
                 and prev.call_to is None and not prev.plabel:
             back -= 1
             continue
-        if prev.insn is not None and prev.insn.mnemonic == "push" \
+        if prev.insn is not None and prev.insn.id == X86_INS_PUSH \
                 and not prev.stmt and prev.call_to is None:
             return True
         return False
@@ -5186,7 +5227,7 @@ def _piece_bare_call_span(lines: List[_Line], at: int, target: int,
         break
     if behind is not None:
         if behind.insn is not None \
-                and behind.insn.mnemonic == "push":
+                and behind.insn.id == X86_INS_PUSH:
             return None
         if behind.defs:
             return None
@@ -5331,7 +5372,7 @@ def _convert_cross_chunk(pieces: List[List[_Line]],
             # everything else keeps its bytes as data.
             target = None
             addr = None
-            is_call = (insn is not None and insn.mnemonic == "call"
+            is_call = (insn is not None and (insn.id == X86_INS_CALL and not _has_pfx(insn.raw, b"\xf2"))
                        and insn.raw[:1] == b"\xE8"
                        and insn.branch_target is not None)
             if is_call:
@@ -5884,7 +5925,7 @@ def _asm_groups_once(data: bytes,
             for group in pre_insns.values():
                 for insn in group:
                     if insn.branch_target is not None \
-                            and insn.mnemonic != "call":
+                            and (insn.id != X86_INS_CALL or _has_pfx(insn.raw, b"\xf2")):
                         jumps.setdefault(insn.branch_target,
                                          set()).add(insn.addr)
             # Trivial far calls convert in pre-entry pieces too:
@@ -6268,7 +6309,7 @@ def _fuse_for_loops(group: List[_Line]) -> None:
             continue
         jline = group[i + 1]
         jmp = jline.insn
-        if jmp is None or jline.stmt or jmp.mnemonic != "jmp" \
+        if jmp is None or jline.stmt or (jmp.id != X86_INS_JMP or _has_pfx(jmp.raw, b"\xf2")) \
                 or jmp.reloc or jmp.raw != b"\xEB\x04":
             i += 1
             continue
@@ -6798,7 +6839,7 @@ def _goto_trivial_jumps(group: List[_Line]) -> None:
              if token in local]
     for idx, line in enumerate(group):
         ins = line.insn
-        if ins is None or ins.mnemonic != "jmp" \
+        if ins is None or (ins.id != X86_INS_JMP or _has_pfx(ins.raw, b"\xf2")) \
                 or ins.branch_target is None \
                 or ins.branch_target not in defs \
                 or shortenable_jump(ins):
@@ -7115,7 +7156,7 @@ def _goto_jmp_merge_at(items: List[_Line], idx: int,
         if cand.defs or cand.plabel or cand.stmt or cand.call_to is not None:
             return None
         if cand.insn is not None:
-            if cand.insn.mnemonic != "jmp" or len(cand.refs) != 1:
+            if (cand.insn.id != X86_INS_JMP or _has_pfx(cand.insn.raw, b"\xf2")) or len(cand.refs) != 1:
                 return None
             target = cand.refs[0]
         elif cand.is_comment:
@@ -7984,7 +8025,7 @@ def _body_string_call(body: Sequence[Insn], pos: int,
     if pos < 3 or pos >= len(body):
         return None
     setup, seg, off = body[pos - 3], body[pos - 2], body[pos - 1]
-    if setup.mnemonic != "mov" or setup.reloc \
+    if setup.id != X86_INS_MOV or setup.reloc \
             or len(setup.raw) != 3 or setup.raw[:1] != b"\xBF":
         return None
     match = re.fullmatch(r"mov di, (0x[0-9a-f]+|\d+)", setup.text)
@@ -8362,7 +8403,7 @@ def _body_items(split: Split, labels: Dict[int, str],
     def attempt_call(pos):
         first = split.body[pos].addr
         ins = split.body[pos]
-        if ins.mnemonic != "lcall" or ins.far_call is None:
+        if ins.id != X86_INS_LCALL or ins.far_call is None:
             return "next"
         seg, off = ins.far_call
         if seg == system_seg or seg not in code_units:
@@ -8468,7 +8509,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             return "next"
         first = split.body[pos].addr
         setup, call = split.body[pos:pos + 2]
-        if call.mnemonic != "lcall" or call.far_call is None:
+        if call.id != X86_INS_LCALL or call.far_call is None:
             return "next"
         shape = helpers.get(call.far_call[1])
         if shape is None or shape.name != "halt":
@@ -8865,7 +8906,7 @@ def _body_items(split: Split, labels: Dict[int, str],
         body_end = split.body[-1].end if split.body else 0
         jumpers: Dict[int, List[int]] = {}
         for ins in split.body:
-            if ins.branch_target is not None and ins.mnemonic != "call":
+            if ins.branch_target is not None and (ins.id != X86_INS_CALL or _has_pfx(ins.raw, b"\xf2")):
                 jumpers.setdefault(ins.branch_target, []).append(ins.addr)
         candidates: Dict[int, Tuple[str, int, int, int, int]] = {}
         # If/else side table (see consider_else): header address ->
@@ -9210,7 +9251,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                     if ok:
                         tail = split.body[n + sn] \
                             if n + sn < len(split.body) else None
-                        if tail is not None and tail.mnemonic == "jmp" \
+                        if tail is not None and (tail.id == X86_INS_JMP and not _has_pfx(tail.raw, b"\xf2")) \
                                 and tail.raw[:1] == b"\xe9" \
                                 and len(tail.raw) == 3 \
                                 and not tail.reloc \
@@ -9239,7 +9280,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                         tail = split.body[n + sn] \
                             if n + sn < len(split.body) else None
                         if tail is not None \
-                                and tail.mnemonic == "jmp" \
+                                and (tail.id == X86_INS_JMP and not _has_pfx(tail.raw, b"\xf2")) \
                                 and tail.raw[:1] == b"\xe9" \
                                 and len(tail.raw) == 3 \
                                 and not tail.reloc \
@@ -9297,7 +9338,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                     # COND3 if-fold below.
                     nxt = split.body[n + 8] \
                         if n + 8 < len(split.body) else None
-                    if nxt is not None and nxt.mnemonic == "jmp" \
+                    if nxt is not None and (nxt.id == X86_INS_JMP and not _has_pfx(nxt.raw, b"\xf2")) \
                             and nxt.raw[:1] == b"\xe9" \
                             and len(nxt.raw) == 3 \
                             and not nxt.reloc \
@@ -9328,7 +9369,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                     # goto support and stays bytes.
                     nxt = split.body[n + 8] \
                         if n + 8 < len(split.body) else None
-                    if nxt is not None and nxt.mnemonic == "jmp" \
+                    if nxt is not None and (nxt.id == X86_INS_JMP and not _has_pfx(nxt.raw, b"\xf2")) \
                             and nxt.raw[:1] == b"\xe9" \
                             and len(nxt.raw) == 3 and not nxt.reloc \
                             and nxt.branch_target is not None \
@@ -9349,7 +9390,7 @@ def _body_items(split: Split, labels: Dict[int, str],
                     # yet, so those stay bytes.
                     gnx = split.body[n + 8] \
                         if n + 8 < len(split.body) else None
-                    if (gnx is not None and gnx.mnemonic == "jmp"
+                    if (gnx is not None and (gnx.id == X86_INS_JMP and not _has_pfx(gnx.raw, b"\xf2"))
                             and gnx.raw[:1] == b"\xe9"
                             and len(gnx.raw) == 3
                             and not gnx.reloc
@@ -9708,7 +9749,7 @@ def _body_items(split: Split, labels: Dict[int, str],
             for m in range(top_idx, san_hi):
                 ins = split.body[m]
                 if ins.branch_target is not None \
-                        and ins.mnemonic != "call" \
+                        and (ins.id != X86_INS_CALL or _has_pfx(ins.raw, b"\xf2")) \
                         and not top <= ins.branch_target <= hib \
                         and ins.branch_target != body_end:
                     ok = False
@@ -9993,10 +10034,10 @@ def _body_items(split: Split, labels: Dict[int, str],
             continue
         if i.addr in labels:
             items.append(_Line(f"  {labels[i.addr]}:", defs=(i.addr,)))
-        if i.mnemonic == "db":
+        if i.id == 0:
             items.extend(_db_lines([_data_byte(b) for b in i.raw]))
             continue
-        if entries and i.mnemonic == "call" \
+        if entries and (i.id == X86_INS_CALL and not _has_pfx(i.raw, b"\xf2")) \
                 and i.branch_target in entries:
             target = entries[i.branch_target]
             base = starts.get(target) if starts else None
@@ -10449,13 +10490,13 @@ def _resolve_p_line(data: bytes, line: _Line, target: int,
     if sum(len(i.raw) for i in insns) != hi - lo:
         return None
     *setups, call = insns
-    if call.mnemonic != "call" or call.raw[:1] != b"\xE8" \
+    if (call.id != X86_INS_CALL or _has_pfx(call.raw, b"\xf2")) or call.raw[:1] != b"\xE8" \
             or len(call.raw) != 3 \
             or call.branch_target != target \
             or call.far_call is not None:
         return None
     for ins in setups:
-        if ins.mnemonic not in ("mov", "push", "lea", "les", "lds") \
+        if ins.id not in (X86_INS_MOV, X86_INS_PUSH, X86_INS_LEA, X86_INS_LES, X86_INS_LDS) \
                 or ins.branch_target is not None \
                 or ins.far_call is not None:
             return None
@@ -11075,12 +11116,12 @@ def _native_file_io(code: List[Insn]) -> bool:
     straight into a variable."""
     n = len(code)
     for i in range(n - 2):
-        if (code[i].mnemonic == "lcall"
-                and code[i + 1].mnemonic == "lcall"
-                and code[i + 2].mnemonic == "lcall"):
+        if (code[i].id == X86_INS_LCALL
+                and code[i + 1].id == X86_INS_LCALL
+                and code[i + 2].id == X86_INS_LCALL):
             return True
     for i in range(n - 1):
-        if (code[i].mnemonic == "lcall"
+        if (code[i].id == X86_INS_LCALL
                 and _is_reg_store(code[i + 1])):
             return True
     return False
@@ -11111,13 +11152,13 @@ def _collect_ds_refs(code: List[Insn]):
                     r"|al|ah|bl|bh|cl|ch|dl|dh)\b", text)
                 wide = any(r[1] in "xpsi" for r in regs)
                 narrow = any(r[1] in "lhb" for r in regs)
-                if ins.mnemonic == "push":
+                if ins.id == X86_INS_PUSH:
                     wide, narrow = True, False
                 if wide and not narrow:
                     word_refs.add(off)
                 elif narrow and not wide:
                     byte_refs.add(off)
-        if (ins.mnemonic == "mov"
+        if (ins.id == X86_INS_MOV
                 and text.startswith("mov di, 0x")
                 and i + 2 < n
                 and code[i + 1].text == "push ds"
@@ -11227,12 +11268,12 @@ def _integer_refs(code: List[Insn]) -> Set[int]:
             m = load.match(code[i - 1].text)
             if m:
                 marked.add(int(m.group(2), 16))
-        elif ins.mnemonic in ("jl", "jle", "jg", "jge") \
+        elif ((ins.id == X86_INS_JL and not _has_pfx(ins.raw, b"\xf2")) or (ins.id == X86_INS_JLE and not _has_pfx(ins.raw, b"\xf2")) or (ins.id == X86_INS_JG and not _has_pfx(ins.raw, b"\xf2")) or (ins.id == X86_INS_JGE and not _has_pfx(ins.raw, b"\xf2"))) \
                 and i > 0:
             m = cmp_imm.match(code[i - 1].text)
             if m:
                 marked.add(int(m.group(1), 16))
-        elif ins.mnemonic in ("imul", "idiv"):
+        elif ins.id in (X86_INS_IMUL, X86_INS_IDIV):
             m = mul_mem.match(ins.text)
             if m:
                 marked.add(int(m.group(1), 16))
@@ -11260,17 +11301,17 @@ def _unsigned_word_refs(code: List[Insn]) -> Set[int]:
     mul_mem = re.compile(r"^(?:mul|div) word ptr \[(0x[0-9a-f]+)\]$")
     n = len(code)
     for i, ins in enumerate(code):
-        if ins.mnemonic == "xor" and ins.text == "xor dx, dx" \
+        if (ins.id == X86_INS_XOR and not _has_pfx(ins.raw, b"\xf0")) and ins.text == "xor dx, dx" \
                 and i > 0:
             m = load.match(code[i - 1].text)
             if m:
                 marked.add(int(m.group(2), 16))
-        elif ins.mnemonic in ("ja", "jae", "jb", "jbe") \
+        elif ((ins.id == X86_INS_JA and not _has_pfx(ins.raw, b"\xf2")) or (ins.id == X86_INS_JAE and not _has_pfx(ins.raw, b"\xf2")) or (ins.id == X86_INS_JB and not _has_pfx(ins.raw, b"\xf2")) or (ins.id == X86_INS_JBE and not _has_pfx(ins.raw, b"\xf2"))) \
                 and i > 0 and not ins.reloc:
             m = cmp_imm.match(code[i - 1].text)
             if m:
                 marked.add(int(m.group(1), 16))
-        elif ins.mnemonic in ("mul", "div"):
+        elif ins.id in (X86_INS_MUL, X86_INS_DIV):
             m = mul_mem.match(ins.text)
             if m:
                 marked.add(int(m.group(1), 16))
@@ -11285,17 +11326,17 @@ def _site_is_string(code: List[Insn], i: int) -> bool:
     statement makes this one a value or destination."""
     n = len(code)
     for j in range(i - 1, max(-1, i - 13), -1):
-        if (code[j].mnemonic == "lcall"
+        if (code[j].id == X86_INS_LCALL
                 or code[j].text.startswith("j")
                 or _is_mem_dest(code[j])):
             break
         if (code[j].text in ("push ds", "push cs")
                 and j + 1 < n
-                and code[j + 1].mnemonic == "push"):
+                and code[j + 1].id == X86_INS_PUSH):
             return True
     k = i + 3
     while k < n and k <= i + 48:
-        if code[k].mnemonic == "lcall":
+        if code[k].id == X86_INS_LCALL:
             break
         if code[k].text.startswith("j"):
             return False
@@ -11309,10 +11350,10 @@ def _site_is_string(code: List[Insn], i: int) -> bool:
         return True               # compare result
     if _is_reg_store(follow):
         return False              # Read/FilePos result
-    if code[k].mnemonic == "lcall" and k - 2 > i + 2 \
+    if code[k].id == X86_INS_LCALL and k - 2 > i + 2 \
             and code[k - 2].text == "xor ax, ax" \
             and code[k - 1].text == "push ax" \
-            and any(ins.mnemonic == "push"
+            and any(ins.id == X86_INS_PUSH
                     for ins in code[i + 3:k - 2]):
         # A default-width word as the last argument marks a
         # Write arm (file), not a value statement: Delete and
@@ -11320,11 +11361,11 @@ def _site_is_string(code: List[Insn], i: int) -> bool:
         # arm pushes one (probes W5/WWIDE) after its value
         # (a cs/ss literal pointer, a char, or a long).
         return False
-    if follow.mnemonic == "lcall":
+    if follow.id == X86_INS_LCALL:
         return False              # file operation
-    if ((follow.mnemonic == "mov"
+    if ((follow.id == X86_INS_MOV
             and follow.text.startswith("mov di, 0x"))
-            or follow.mnemonic == "push"):
+            or follow.id == X86_INS_PUSH):
         return False              # first pointer of a
                                   # multi-value write
     for j in range(i + 3, k):
@@ -11332,13 +11373,13 @@ def _site_is_string(code: List[Insn], i: int) -> bool:
         # by what followed the pushed pointer itself
         if (code[j].text == "push cs"
                 and j + 1 < n
-                and code[j + 1].mnemonic == "push"):
+                and code[j + 1].id == X86_INS_PUSH):
             return False              # Assign(f, name)
         if (code[j].text == "push ds"
                 and j + 1 < n
-                and code[j + 1].mnemonic == "push"):
+                and code[j + 1].id == X86_INS_PUSH):
             return True               # second pointer
-        if code[j].mnemonic == "push":
+        if code[j].id == X86_INS_PUSH:
             return True               # word values
     return False                      # sole pointer
 
@@ -11373,16 +11414,16 @@ def _shortstring_cmps(code: List[Insn],
         if i + 7 >= n:
             continue
         window = code[i:i + 8]
-        if window[0].mnemonic != "mov" or window[1].text != "push ds" \
+        if window[0].id != X86_INS_MOV or window[1].text != "push ds" \
                 or window[2].text != "push di" \
-                or window[3].mnemonic != "mov" \
+                or window[3].id != X86_INS_MOV \
                 or window[4].text != "push cs" \
                 or window[5].text != "push di":
             continue
         if any(ins.reloc for ins in window[:6]):
             continue
         call, after = window[6], window[7]
-        if call.mnemonic != "lcall" or call.far_call is None:
+        if call.id != X86_INS_LCALL or call.far_call is None:
             continue
         if after.text == "jmp" or not after.text.startswith("j"):
             continue
@@ -11411,9 +11452,9 @@ def _safe_byte_refs(code: List[Insn]) -> Set[int]:
             continue
         off = int(m.group(1), 16)
         ok = False
-        if ins.mnemonic == "cmp":
+        if ins.id == X86_INS_CMP:
             ok = True
-        elif ins.mnemonic == "mov":
+        elif ins.id == X86_INS_MOV:
             if re.fullmatch(r"mov (al|ax), byte ptr \[0x[0-9a-f]+\]",
                             ins.text):
                 ok = True
@@ -11438,14 +11479,14 @@ def _signed_byte_refs(code: List[Insn]) -> Set[int]:
     """
     out: Set[int] = set()
     for i, ins in enumerate(code):
-        if ins.mnemonic != "cmp" or "byte ptr [" not in ins.text \
+        if ins.id != X86_INS_CMP or "byte ptr [" not in ins.text \
                 or i + 1 >= len(code):
             continue
         m = re.search(r"\[(0x[0-9a-f]+)\]", ins.text)
         if m is None:
             continue
         nxt = code[i + 1]
-        if nxt.mnemonic in ("jg", "jge", "jl", "jle") and not nxt.reloc:
+        if ((nxt.id == X86_INS_JG and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JGE and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JL and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JLE and not _has_pfx(nxt.raw, b"\xf2"))) and not nxt.reloc:
             out.add(int(m.group(1), 16))
     return out
 
@@ -11834,13 +11875,13 @@ def _byte_kind_weights(code: List[Insn]) -> Dict[int, Tuple[int, int, int]]:
         off = int(m.group(1), 16)
         w = weights.setdefault(off, [0, 0, 0])
         nxt = code[i + 1] if i + 1 < len(code) else None
-        if ins.mnemonic == "cmp" and nxt is not None \
+        if ins.id == X86_INS_CMP and nxt is not None \
                 and not nxt.reloc:
-            if nxt.mnemonic in ("jg", "jge", "jl", "jle"):
+            if ((nxt.id == X86_INS_JG and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JGE and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JL and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JLE and not _has_pfx(nxt.raw, b"\xf2"))):
                 w[0] += 1
-            elif nxt.mnemonic in ("ja", "jae", "jb", "jbe"):
+            elif ((nxt.id == X86_INS_JA and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JAE and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JB and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_JBE and not _has_pfx(nxt.raw, b"\xf2"))):
                 w[1] += 1
-        elif ins.mnemonic == "mov" and nxt is not None \
+        elif ins.id == X86_INS_MOV and nxt is not None \
                 and re.fullmatch(
                     r"mov (al|ax), byte ptr \[0x[0-9a-f]+\]",
                     ins.text) and nxt.raw in (b"\x98",):
@@ -11870,7 +11911,7 @@ def _element_refs(streams: Sequence[Sequence[Insn]]) -> Set[int]:
                 continue
             off = int(m.group(1), 16)
             ok = "byte ptr [" in ins.text and (
-                ins.mnemonic in ("cmp", "inc", "dec")
+                (ins.id == X86_INS_CMP or (ins.id == X86_INS_INC and not _has_pfx(ins.raw, b"\xf0")) or (ins.id == X86_INS_DEC and not _has_pfx(ins.raw, b"\xf0")))
                 or re.fullmatch(r"mov (al|ax), byte ptr \[0x[0-9a-f]+\]",
                                 ins.text) is not None
                 or re.fullmatch(r"mov byte ptr \[0x[0-9a-f]+\], "

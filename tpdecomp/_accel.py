@@ -221,7 +221,7 @@ def span_context(insns, helpers=None, span_starts=None, ret_bytes=None,
     if _HAVE_M1 and _enabled():
         try:
             rows = [(i.addr, i.raw, i.mnemonic, i.op_str, i.reloc,
-                     i.branch_target, i.far_call) for i in insns]
+                     i.branch_target, i.far_call, i.id) for i in insns]
             view = _rust.SpanView(rows, id(insns))
             helpers = {} if helpers is None else helpers
             span_starts = set() if span_starts is None else span_starts
@@ -283,7 +283,7 @@ def word_const_assign(ins):
     production routing starts with M1's batched matchers.
     """
     if _enabled():
-        return _rust.word_const_at(ins.reloc, ins.mnemonic, ins.raw)
+        return _rust.word_const_at(ins.reloc, ins.id, ins.raw)
     return _py().word_const_assign(ins)
 
 

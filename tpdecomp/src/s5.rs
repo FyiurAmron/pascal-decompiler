@@ -8,7 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::span::MInsn;
+use crate::span::{MInsn, has_pfx};
+use crate::x86_ids::{X86_INS_CMP, X86_INS_DEC, X86_INS_DIV, X86_INS_IDIV, X86_INS_IMUL, X86_INS_INC, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JCXZ, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_JNO, X86_INS_JNP, X86_INS_JNS, X86_INS_JO, X86_INS_JP, X86_INS_JS, X86_INS_LCALL, X86_INS_MOV, X86_INS_MUL, X86_INS_PUSH, X86_INS_XOR};
 
 /// `int(hex, 16)` over a `0x`-led capture: Python accepts
 /// the prefix, `from_str_radix` does not (S1b-F lesson).
@@ -67,15 +68,15 @@ pub fn is_reg_store(op_str: &str) -> bool {
 pub fn native_file_io(code: &[MInsn]) -> bool {
     let n = code.len();
     for i in 0..n.saturating_sub(2) {
-        if code[i].mnemonic == "lcall"
-            && code[i + 1].mnemonic == "lcall"
-            && code[i + 2].mnemonic == "lcall"
+        if code[i].id == X86_INS_LCALL
+            && code[i + 1].id == X86_INS_LCALL
+            && code[i + 2].id == X86_INS_LCALL
         {
             return true;
         }
     }
     for i in 0..n.saturating_sub(1) {
-        if code[i].mnemonic == "lcall" && is_reg_store(&code[i + 1].op_str) {
+        if code[i].id == X86_INS_LCALL && is_reg_store(&code[i + 1].op_str) {
             return true;
         }
     }
@@ -111,7 +112,7 @@ pub fn collect_ds_refs(
                             narrow = true;
                         }
                     }
-                    if ins.mnemonic == "push" {
+                    if ins.id == X86_INS_PUSH {
                         wide = true;
                         narrow = false;
                     }
@@ -123,7 +124,7 @@ pub fn collect_ds_refs(
                 }
             }
         }
-        if ins.mnemonic == "mov"
+        if ins.id == X86_INS_MOV
             && text.starts_with("mov di, 0x")
             && i + 2 < n
             && code[i + 1].text() == "push ds"
@@ -178,13 +179,13 @@ pub fn integer_refs(code: &[MInsn]) -> HashSet<i64> {
             if let Some(m) = load_word_re().captures(&code[i - 1].text()) {
                 marked.insert(parse_hex0x(&m[2]));
             }
-        } else if matches!(ins.mnemonic.as_str(), "jl" | "jle" | "jg" | "jge")
+        } else if !has_pfx(&ins.raw, &[0xF2]) && matches!(ins.id, X86_INS_JL | X86_INS_JLE | X86_INS_JG | X86_INS_JGE)
             && i > 0
         {
             if let Some(m) = cmp_imm_re().captures(&code[i - 1].text()) {
                 marked.insert(parse_hex0x(&m[1]));
             }
-        } else if ins.mnemonic == "imul" || ins.mnemonic == "idiv" {
+        } else if ins.id == X86_INS_IMUL || ins.id == X86_INS_IDIV {
             if let Some(m) = mul_signed_re().captures(&ins.text()) {
                 marked.insert(parse_hex0x(&m[1]));
             }
@@ -197,18 +198,18 @@ pub fn integer_refs(code: &[MInsn]) -> HashSet<i64> {
 pub fn unsigned_word_refs(code: &[MInsn]) -> HashSet<i64> {
     let mut marked = HashSet::new();
     for (i, ins) in code.iter().enumerate() {
-        if ins.mnemonic == "xor" && ins.text() == "xor dx, dx" && i > 0 {
+        if (ins.id == X86_INS_XOR && !has_pfx(&ins.raw, &[0xF0])) && ins.text() == "xor dx, dx" && i > 0 {
             if let Some(m) = load_word_re().captures(&code[i - 1].text()) {
                 marked.insert(parse_hex0x(&m[2]));
             }
-        } else if matches!(ins.mnemonic.as_str(), "ja" | "jae" | "jb" | "jbe")
+        } else if !has_pfx(&ins.raw, &[0xF2]) && matches!(ins.id, X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE)
             && i > 0
             && !ins.reloc
         {
             if let Some(m) = cmp_imm_re().captures(&code[i - 1].text()) {
                 marked.insert(parse_hex0x(&m[1]));
             }
-        } else if ins.mnemonic == "mul" || ins.mnemonic == "div" {
+        } else if ins.id == X86_INS_MUL || ins.id == X86_INS_DIV {
             if let Some(m) = mul_unsigned_re().captures(&ins.text()) {
                 marked.insert(parse_hex0x(&m[1]));
             }
@@ -234,15 +235,15 @@ pub fn site_is_string(code: &[MInsn], i: i64) -> bool {
     let stop = (i - 12).max(0);
     while j >= stop {
         let prev = &code[j as usize];
-        if prev.mnemonic == "lcall"
-            || prev.text().starts_with('j')
+        if prev.id == X86_INS_LCALL
+            || (!has_pfx(&prev.raw, &[0xF2]) && matches!(prev.id, X86_INS_JMP | X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE | X86_INS_JCXZ | X86_INS_JE | X86_INS_JG | X86_INS_JGE | X86_INS_JL | X86_INS_JLE | X86_INS_JNE | X86_INS_JNO | X86_INS_JNP | X86_INS_JNS | X86_INS_JO | X86_INS_JP | X86_INS_JS))
             || is_mem_dest(&prev.op_str)
         {
             break;
         }
         if (prev.text() == "push ds" || prev.text() == "push cs")
             && j + 1 < n
-            && code[(j + 1) as usize].mnemonic == "push"
+            && code[(j + 1) as usize].id == X86_INS_PUSH
         {
             return true;
         }
@@ -251,11 +252,13 @@ pub fn site_is_string(code: &[MInsn], i: i64) -> bool {
     let mut k = i + 3;
     let mut found_call = false;
     while k < n && k <= i + 48 {
-        if code[k as usize].mnemonic == "lcall" {
+        if code[k as usize].id == X86_INS_LCALL {
             found_call = true;
             break;
         }
-        if code[k as usize].text().starts_with('j') {
+        if !has_pfx(&code[k as usize].raw, &[0xF2])
+            && matches!(code[k as usize].id, X86_INS_JMP | X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE | X86_INS_JCXZ | X86_INS_JE | X86_INS_JG | X86_INS_JGE | X86_INS_JL | X86_INS_JLE | X86_INS_JNE | X86_INS_JNO | X86_INS_JNP | X86_INS_JNS | X86_INS_JO | X86_INS_JP | X86_INS_JS)
+        {
             return false;
         }
         k += 1;
@@ -267,27 +270,27 @@ pub fn site_is_string(code: &[MInsn], i: i64) -> bool {
     let Some(follow) = code.get(ku + 1) else {
         return false;
     };
-    if follow.text().starts_with('j') {
+    if !has_pfx(&follow.raw, &[0xF2]) && matches!(follow.id, X86_INS_JMP | X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE | X86_INS_JCXZ | X86_INS_JE | X86_INS_JG | X86_INS_JGE | X86_INS_JL | X86_INS_JLE | X86_INS_JNE | X86_INS_JNO | X86_INS_JNP | X86_INS_JNS | X86_INS_JO | X86_INS_JP | X86_INS_JS) {
         return true;
     }
     if is_reg_store(&follow.op_str) {
         return false;
     }
-    if code[ku].mnemonic == "lcall"
+    if code[ku].id == X86_INS_LCALL
         && k - 2 > i + 2
         && code[(k - 2) as usize].text() == "xor ax, ax"
         && code[(k - 1) as usize].text() == "push ax"
         && code[i as usize + 3..(k - 2) as usize]
             .iter()
-            .any(|ins| ins.mnemonic == "push")
+            .any(|ins| ins.id == X86_INS_PUSH)
     {
         return false;
     }
-    if follow.mnemonic == "lcall" {
+    if follow.id == X86_INS_LCALL {
         return false;
     }
-    if (follow.mnemonic == "mov" && follow.text().starts_with("mov di, 0x"))
-        || follow.mnemonic == "push"
+    if (follow.id == X86_INS_MOV && follow.text().starts_with("mov di, 0x"))
+        || follow.id == X86_INS_PUSH
     {
         return false;
     }
@@ -296,17 +299,17 @@ pub fn site_is_string(code: &[MInsn], i: i64) -> bool {
         let cur = &code[j as usize];
         if cur.text() == "push cs"
             && j + 1 < n
-            && code[(j + 1) as usize].mnemonic == "push"
+            && code[(j + 1) as usize].id == X86_INS_PUSH
         {
             return false;
         }
         if cur.text() == "push ds"
             && j + 1 < n
-            && code[(j + 1) as usize].mnemonic == "push"
+            && code[(j + 1) as usize].id == X86_INS_PUSH
         {
             return true;
         }
-        if cur.mnemonic == "push" {
+        if cur.id == X86_INS_PUSH {
             return true;
         }
         j += 1;
@@ -338,10 +341,10 @@ pub fn shortstring_cmps(
         }
         let iu = *i as usize;
         let window = &code[iu..iu + 8];
-        if window[0].mnemonic != "mov"
+        if window[0].id != X86_INS_MOV
             || window[1].text() != "push ds"
             || window[2].text() != "push di"
-            || window[3].mnemonic != "mov"
+            || window[3].id != X86_INS_MOV
             || window[4].text() != "push cs"
             || window[5].text() != "push di"
         {
@@ -351,10 +354,14 @@ pub fn shortstring_cmps(
             continue;
         }
         let (call, after) = (&window[6], &window[7]);
-        if call.mnemonic != "lcall" || call.far_call.is_none() {
+        if call.id != X86_INS_LCALL || call.far_call.is_none() {
             continue;
         }
-        if after.text() == "jmp" || !after.text().starts_with('j') {
+        if (after.id == X86_INS_JMP
+            && !has_pfx(&after.raw, &[0xF2])
+            && after.op_str.is_empty())
+            || !(matches!(after.id, X86_INS_JMP | X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE | X86_INS_JCXZ | X86_INS_JE | X86_INS_JG | X86_INS_JGE | X86_INS_JL | X86_INS_JLE | X86_INS_JNE | X86_INS_JNO | X86_INS_JNP | X86_INS_JNS | X86_INS_JO | X86_INS_JP | X86_INS_JS) && !has_pfx(&after.raw, &[0xF2]))
+        {
             continue;
         }
         found.insert(*off);
@@ -377,15 +384,15 @@ pub fn byte_kind_weights(code: &[MInsn]) -> HashMap<i64, (i64, i64, i64)> {
         let off = parse_hex0x(&hit[1]);
         let w = weights.entry(off).or_insert([0, 0, 0]);
         let nxt = code.get(i + 1);
-        if ins.mnemonic == "cmp" && nxt.is_some_and(|nxt| !nxt.reloc) {
+        if ins.id == X86_INS_CMP && nxt.is_some_and(|nxt| !nxt.reloc) {
             let nxt = &code[i + 1];
-            if matches!(nxt.mnemonic.as_str(), "jg" | "jge" | "jl" | "jle") {
+            if !has_pfx(&nxt.raw, &[0xF2]) && matches!(nxt.id, X86_INS_JG | X86_INS_JGE | X86_INS_JL | X86_INS_JLE) {
                 w[0] += 1;
-            } else if matches!(nxt.mnemonic.as_str(), "ja" | "jae" | "jb" | "jbe")
+           } else if !has_pfx(&nxt.raw, &[0xF2]) && matches!(nxt.id, X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE)
             {
                 w[1] += 1;
             }
-        } else if ins.mnemonic == "mov"
+        } else if ins.id == X86_INS_MOV
             && nxt.is_some()
             && mov_al_ax_re().is_match(&ins.text())
             && code[i + 1].raw.as_slice() == b"\x98"
@@ -411,7 +418,7 @@ pub fn element_refs(streams: &[&[MInsn]]) -> HashSet<i64> {
             };
             let off = parse_hex0x(&hit[1]);
             let ok = text.contains("byte ptr [")
-                && (matches!(ins.mnemonic.as_str(), "cmp" | "inc" | "dec")
+                && (ins.id == X86_INS_CMP || (ins.id == X86_INS_INC && !has_pfx(&ins.raw, &[0xF0])) || (ins.id == X86_INS_DEC && !has_pfx(&ins.raw, &[0xF0]))
                     || mov_al_ax_re().is_match(&text)
                     || mov_byte_store_re().is_match(&text));
             if ok {

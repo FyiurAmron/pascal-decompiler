@@ -7,6 +7,8 @@
 use crate::s1a;
 use crate::s1b::{Engine, RowVerdict};
 use crate::s1b_help;
+use crate::span::has_pfx;
+use crate::x86_ids::{X86_INS_JMP, X86_INS_MOV};
 
 /// The row table in scan order (`unit_reconstruct._span_shapes`).
 pub const TABLE: [&str; 156] = [
@@ -358,7 +360,7 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
             if jpos > pos0 {
                 let prev = &engine.insns[jpos as usize - 1];
                 if prev.addr + prev.raw.len() as i64 == end
-                    && prev.mnemonic == "jmp"
+                    && (prev.id == X86_INS_JMP && !has_pfx(&prev.raw, &[0xF2]))
                 {
                     engine.consumed.remove(&(jpos - 1));
                 }
@@ -374,7 +376,7 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
     let total = engine.insns.len() as i64;
     for (n, ins) in engine.insns.iter().enumerate() {
         let n = n as i64;
-        if ins.mnemonic == "mov"
+        if ins.id == X86_INS_MOV
             && ins.raw.first() == Some(&0xbf)
             && ins.raw.len() == 3
             && n + 2 < total

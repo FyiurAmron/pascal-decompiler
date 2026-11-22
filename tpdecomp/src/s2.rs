@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::span::MInsn;
+use crate::x86_ids::{X86_INS_LCALL};
 
 /// Twin of `unit_reconstruct._block_file_key`.
 pub fn block_file_key(file_off: i64) -> (bool, i64) {
@@ -511,7 +512,7 @@ pub fn sweep_frame_untyped(
     for (pos, ins) in v.iter().enumerate() {
         let pos = pos as i64;
         let step = std::panic::catch_unwind(|| {
-            if ins.mnemonic != "lcall" {
+            if ins.id != X86_INS_LCALL {
                 return None;
             }
             let (_seg, off) = ins.far_call?;

@@ -7,7 +7,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::span::MInsn;
+use crate::span::{MInsn, has_pfx};
+use crate::x86_ids::{X86_INS_CALL, X86_INS_IRET, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_JNO, X86_INS_JNP, X86_INS_JNS, X86_INS_JO, X86_INS_JP, X86_INS_JS, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_LOOP, X86_INS_LOOPE, X86_INS_LOOPNE, X86_INS_MOV, X86_INS_PUSH, X86_INS_RET, X86_INS_RETF};
 
 /// The inlined `pops` closure inputs.
 pub struct PopsMaps {
@@ -24,14 +25,14 @@ pub fn pops_resolve(
     ins: &MInsn,
     maps: &PopsMaps,
 ) -> Option<i64> {
-    if ins.mnemonic == "call" && ins.branch_target.is_some() {
+    if (ins.id == X86_INS_CALL && !has_pfx(&ins.raw, &[0xF2])) && ins.branch_target.is_some() {
         let target = ins.branch_target.unwrap();
         if kind == "unit" {
             return maps.unit_rets.get(&(maps.paragraph, target)).copied();
         }
         return maps.pre_rets.get(&target).copied();
     }
-    if ins.mnemonic == "lcall" && ins.far_call.is_some() {
+    if ins.id == X86_INS_LCALL && ins.far_call.is_some() {
         let (seg, off) = ins.far_call.unwrap();
         if seg == maps.system_seg {
             return maps.helper_pops.get(&off).copied();
@@ -42,19 +43,41 @@ pub fn pops_resolve(
 }
 
 /// The `reconstruct._FLOW_OPS` membership.
-fn is_flow_op(mnemonic: &str) -> bool {
+fn is_flow_op(id: i64, raw: &[u8]) -> bool {
+    // First group ignores F2 (renders plain). "lret" and the
+    // jcc aliases never render; "ljmp" was never listed either,
+    // and the migration preserves the set as-is.
     matches!(
-        mnemonic,
-        "call" | "lcall"
-            | "jmp"
-            | "ja" | "jae" | "jb" | "jbe" | "jc" | "je" | "jg"
-            | "jge" | "jl" | "jle" | "jna" | "jnae" | "jnb"
-            | "jnbe" | "jnc" | "jne" | "jng" | "jnge" | "jnl"
-            | "jnle" | "jno" | "jnp" | "jns" | "jnz" | "jo"
-            | "jp" | "jpe" | "jpo" | "js" | "jz"
-            | "loop" | "loope" | "loopne"
-            | "ret" | "retf" | "lret" | "iret"
-    )
+        id,
+        X86_INS_LCALL
+            | X86_INS_LOOP
+            | X86_INS_LOOPE
+            | X86_INS_LOOPNE
+            | X86_INS_IRET
+    ) || (!has_pfx(raw, &[0xF2])
+        && matches!(
+            id,
+            X86_INS_CALL
+                | X86_INS_JMP
+                | X86_INS_JA
+                | X86_INS_JAE
+                | X86_INS_JB
+                | X86_INS_JBE
+                | X86_INS_JE
+                | X86_INS_JG
+                | X86_INS_JGE
+                | X86_INS_JL
+                | X86_INS_JLE
+                | X86_INS_JNE
+                | X86_INS_JNO
+                | X86_INS_JNP
+                | X86_INS_JNS
+                | X86_INS_JO
+                | X86_INS_JP
+                | X86_INS_JS
+                | X86_INS_RETF
+        ))
+        || (id == X86_INS_RET && !has_pfx(raw, &[0xF2, 0xF3]))
 }
 
 /// Twin of `reconstruct._skip_pushed_args`.
@@ -76,14 +99,14 @@ pub fn skip_pushed_args(
         }
         *budget -= 1;
         let ins = &code[j as usize];
-        if ins.mnemonic == "push" {
+        if ins.id == X86_INS_PUSH {
             need -= 2;
             j -= 1;
-        } else if ins.mnemonic == "call" || ins.mnemonic == "lcall" {
+        } else if (ins.id == X86_INS_CALL && !has_pfx(&ins.raw, &[0xF2])) || ins.id == X86_INS_LCALL {
             let sub = pops_resolve(kind, ins, maps)?;
             let inner = skip_pushed_args(code, j - 1, sub, kind, maps, budget)?;
             j = inner;
-        } else if is_flow_op(&ins.mnemonic) {
+        } else if is_flow_op(ins.id, &ins.raw) {
             return None;
         } else {
             j -= 1;
@@ -114,10 +137,10 @@ pub fn chain_push_total(
     while total < ret && k >= 0 && budget > 0 {
         budget -= 1;
         let ins = &code[k as usize];
-        if ins.mnemonic == "push" {
+        if ins.id == X86_INS_PUSH {
             total += 2;
             k -= 1;
-        } else if ins.mnemonic == "call" || ins.mnemonic == "lcall" {
+        } else if (ins.id == X86_INS_CALL && !has_pfx(&ins.raw, &[0xF2])) || ins.id == X86_INS_LCALL {
             let Some(resolver) = kind else {
                 break;
             };
@@ -130,7 +153,7 @@ pub fn chain_push_total(
                 break;
             };
             k = nxt;
-        } else if is_flow_op(&ins.mnemonic) {
+        } else if is_flow_op(ins.id, &ins.raw) {
             break;
         } else {
             k -= 1;
@@ -180,11 +203,11 @@ pub fn unit_caller_shapes(
             let n = n as i64;
             let mut target = None;
             if kind == "unit"
-                && ins.mnemonic == "call"
+                && (ins.id == X86_INS_CALL && !has_pfx(&ins.raw, &[0xF2]))
                 && ins.branch_target.is_some_and(|t| bodies.contains_key(&t))
             {
                 target = ins.branch_target;
-            } else if ins.mnemonic == "lcall"
+            } else if ins.id == X86_INS_LCALL
                 && ins.far_call.is_some_and(|(seg, off)| {
                     seg == paragraph && bodies.contains_key(&off)
                 })
@@ -210,8 +233,8 @@ pub fn unit_caller_shapes(
         for (k, ins) in stream.iter().enumerate() {
             let k = k as i64;
             if !matches!(
-                ins.mnemonic.as_str(),
-                "mov" | "push" | "lea" | "les" | "lds"
+                ins.id,
+                X86_INS_MOV | X86_INS_PUSH | X86_INS_LEA | X86_INS_LES | X86_INS_LDS
             ) {
                 continue;
             }
@@ -238,7 +261,7 @@ pub fn unit_caller_shapes(
                 continue;
             }
             let call_ins = &stream[(stop - 1) as usize];
-            if kind == "main" && call_ins.mnemonic != "lcall" {
+            if kind == "main" && call_ins.id != X86_INS_LCALL {
                 continue;
             }
             matched.entry(target).or_default().push(

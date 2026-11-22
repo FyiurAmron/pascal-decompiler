@@ -19,10 +19,11 @@ from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 from .detect import detect
-from .disasm import Insn, disassemble, str_const_assign, str_eq_cmp, write_stmt
+from .disasm import Insn, _has_pfx, disassemble, str_const_assign, str_eq_cmp, write_stmt
 from .helpers import shape_offsets
 from .mz import parse_mz
 from .toolchain import repo_root
+from capstone.x86_const import (X86_INS_CALL, X86_INS_ENTER, X86_INS_HLT, X86_INS_IRET, X86_INS_JMP, X86_INS_LCALL, X86_INS_LJMP, X86_INS_RET, X86_INS_RETF)
 _TPL_VERSIONS = ("7.0", "7.01")
 _TPL_NAMES = {"7.0": "tools/tp70/TURBO.TPL", "7.01": "tools/tp701/TURBO.TPL"}
 _WINDOW = 128
@@ -175,7 +176,7 @@ def unit_init_entries(data: bytes) -> Dict[int, int]:
     _, split, _, _, _ = analyse(data)
     inits: Dict[int, int] = {}
     for ins in split.prologue:
-        if ins.text == "push bp" or ins.mnemonic == "enter":
+        if ins.text == "push bp" or ins.id == X86_INS_ENTER:
             break
         if ins.far_call is None:
             continue
@@ -203,14 +204,14 @@ def startup_init_order(prologue, system_seg: int) -> Optional[List[int]]:
     if n < 1:
         return None
     first = prologue[0]
-    if first.far_call is None or first.mnemonic != "lcall" \
+    if first.far_call is None or first.id != X86_INS_LCALL \
             or not first.reloc:
         return None
     order: List[int] = []
     pos = 1
     while pos < n:
         ins = prologue[pos]
-        if ins.far_call is not None and ins.mnemonic == "lcall" \
+        if ins.far_call is not None and ins.id == X86_INS_LCALL \
                 and ins.reloc:
             if ins.far_call[0] != system_seg \
                     and ins.far_call[0] not in order:
@@ -221,7 +222,7 @@ def startup_init_order(prologue, system_seg: int) -> Optional[List[int]]:
     if pos >= n:
         return None
     head = prologue[pos]
-    if head.mnemonic == "enter":
+    if head.id == X86_INS_ENTER:
         return order
     if head.text != "push bp" or pos + 1 >= n \
             or prologue[pos + 1].text != "mov bp, sp":
@@ -372,7 +373,7 @@ def unit_reachability(data: bytes, paragraph: int) -> UnitReachability:
         while 0 <= cursor < analysis.size and cursor not in decoded:
             # Fifteen bytes is the maximum x86 instruction length.
             insns = disassemble(segment[cursor:cursor + 15], cursor, relocs)
-            if not insns or insns[0].addr != cursor or insns[0].mnemonic == "db":
+            if not insns or insns[0].addr != cursor or insns[0].id == 0:
                 unresolved.add((cursor, "undecodable byte", None))
                 break
             ins = insns[0]
@@ -390,22 +391,25 @@ def unit_reachability(data: bytes, paragraph: int) -> UnitReachability:
                 if is_far_jump:
                     break
             elif ins.branch_target is not None:
-                if ins.mnemonic == "jmp":
+                if (ins.id == X86_INS_JMP and not _has_pfx(ins.raw, b"\xf2")):
                     schedule(ins.addr, ins.branch_target, "jump target outside unit")
                     break
-                if ins.mnemonic == "call":
+                if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")):
                     schedule(ins.addr, ins.branch_target, "call target outside unit")
                 else:
                     schedule(ins.addr, ins.branch_target,
                              "branch target outside unit")
-            elif ins.mnemonic in ("jmp", "ljmp"):
+            elif ((ins.id == X86_INS_JMP and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LJMP):
                 unresolved.add((ins.addr, "indirect jump", None))
                 break
-            elif ins.mnemonic in ("call", "lcall"):
+            elif ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL):
                 unresolved.add((ins.addr, "indirect call", None))
 
-            if ins.mnemonic in ("ret", "retn", "retf", "lret", "iret",
-                                "iretd", "hlt"):
+            if ((ins.id == X86_INS_RET and not _has_pfx(ins.raw, b"\xf2\xf3"))
+                        or (ins.id == X86_INS_RETF
+                            and not _has_pfx(ins.raw, b"\xf2"))
+                        or ins.id == X86_INS_IRET
+                        or ins.id == X86_INS_HLT):
                 break
             cursor = ins.end
 
@@ -454,7 +458,7 @@ def unit_routines(reachability: UnitReachability) -> UnitRoutineAnalysis:
     instructions = {ins.addr: ins for ins in reachability.instructions}
     entries = set(reachability.roots)
     entries.update(ins.branch_target for ins in reachability.instructions
-                   if ins.mnemonic == "call" and ins.branch_target is not None
+                   if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) and ins.branch_target is not None
                    and 0 <= ins.branch_target < reachability.size)
     entries.update(ins.far_call[1] for ins in reachability.instructions
                    if ins.far_call is not None
@@ -495,11 +499,11 @@ def unit_routines(reachability: UnitReachability) -> UnitRoutineAnalysis:
                     continue
 
                 if ins.branch_target is not None:
-                    if ins.mnemonic == "call":
+                    if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")):
                         calls.add((ins.addr, ins.branch_target))
                         cursor = ins.end
                         continue
-                    if ins.mnemonic == "jmp":
+                    if (ins.id == X86_INS_JMP and not _has_pfx(ins.raw, b"\xf2")):
                         target = ins.branch_target
                         if target in entries and target != entry:
                             exits.add((ins.addr, "tail jump", target))
@@ -514,15 +518,18 @@ def unit_routines(reachability: UnitReachability) -> UnitRoutineAnalysis:
                     else:
                         unresolved.add((ins.addr, "branch target outside unit",
                                         ins.branch_target))
-                elif ins.mnemonic in ("jmp", "ljmp"):
+                elif ((ins.id == X86_INS_JMP and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LJMP):
                     exits.add((ins.addr, "indirect jump", None))
                     unresolved.add((ins.addr, "indirect jump", None))
                     break
-                elif ins.mnemonic in ("call", "lcall"):
+                elif ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL):
                     unresolved.add((ins.addr, "indirect call", None))
 
-                if ins.mnemonic in ("ret", "retn", "retf", "lret", "iret",
-                                    "iretd", "hlt"):
+                if ((ins.id == X86_INS_RET and not _has_pfx(ins.raw, b"\xf2\xf3"))
+                        or (ins.id == X86_INS_RETF
+                            and not _has_pfx(ins.raw, b"\xf2"))
+                        or ins.id == X86_INS_IRET
+                        or ins.id == X86_INS_HLT):
                     exits.add((ins.addr, ins.mnemonic, None))
                     break
                 cursor = ins.end

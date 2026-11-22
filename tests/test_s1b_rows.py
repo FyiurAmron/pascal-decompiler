@@ -127,7 +127,7 @@ def _capture_fn():
 
 def _rows_of(insns):
     return [(i.addr, i.raw, i.mnemonic, i.op_str, i.reloc,
-             i.branch_target, i.far_call) for i in insns]
+             i.branch_target, i.far_call, i.id) for i in insns]
 
 
 _captured = None

@@ -13,6 +13,8 @@ pytestmark = pytest.mark.xdist_group("s1a")
 
 from test_accel_m1 import (GAMES, check, image_of, ins, outcome,
                            positions, same_shape, view_of)
+from capstone.x86_const import (X86_INS_CALL, X86_INS_JE, X86_INS_JMP,
+                                   X86_INS_JNE, X86_INS_MOV)
 from tpdecomp import _accel
 from tpdecomp import disasm
 from tpdecomp import unit_reconstruct as _unit_mod
@@ -33,7 +35,8 @@ def test_long_jcc_sweep():
     for path in GAMES:
         insns = image_of(path)
         view = view_of(insns)
-        for want in ("je", "jne", "jmp", "call", "mov"):
+        for want in (X86_INS_JE, X86_INS_JNE, X86_INS_JMP,
+                       X86_INS_CALL, X86_INS_MOV):
             calls = [(pos,) for pos in positions(len(insns))]
             check(lambda p: disasm._long_jcc(insns[p], want),
                   lambda p: _accel._rust.long_jcc(view, p, want),

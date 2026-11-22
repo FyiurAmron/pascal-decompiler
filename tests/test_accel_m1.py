@@ -39,7 +39,7 @@ def image_of(path):
 def view_of(insns):
     """A SpanView over `insns` (direct probe path)."""
     rows = [(i.addr, i.raw, i.mnemonic, i.op_str, i.reloc,
-             i.branch_target, i.far_call) for i in insns]
+             i.branch_target, i.far_call, i.id) for i in insns]
     return _accel._rust.SpanView(rows, id(insns))
 
 

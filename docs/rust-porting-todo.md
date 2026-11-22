@@ -148,11 +148,15 @@ per-call routing was measured and fully reverted.
   a comparing full-DIGIWARR run, all three games
   byte-identical, links clean. Measured: decode
   body 6.8ms to 1.0ms per ~1k insns, about 1s per
-  DIGIWARR reconstruct. REMAINING: numeric insn
-  id/operands instead of mnemonic/op_str strings
-  throughout the matchers (the big migration),
-  plus measured handle/allocation/parallelism
-  tuning as needed.
+  DIGIWARR reconstruct. Numeric ids MIGRATED:
+  matchers in Python and the Rust twins check capstone
+  ids instead of mnemonic strings (AST/regex rewrites
+  plus audited manuals); prefix twins (lock/rep/bnd
+  spellings) keep exactness through a probed per-id
+  guard table (`_has_pfx`/`has_pfx`, pinned by a
+  live-capstone test), row-data and printer paths stay
+  strings. REMAINING: op_str/operand migration and
+  measured handle/allocation/parallelism tuning.
 - S7 - DECISION REQUIRED (audited 2026-11-20, see
   log): the remaining tail fails the stop rule
   individually (_pre_entry_items 2.7s over ~1950

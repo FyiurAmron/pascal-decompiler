@@ -40,9 +40,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from . import stockunits
-from .disasm import disassemble
+from .disasm import _has_pfx, disassemble
 from .toolchain import repo_root
 from .tpu import PROC_ID, Tpu, _hash_objects
+from capstone.x86_const import (X86_INS_JMP, X86_INS_RETF)
 
 
 # Compiler-assigned scalar type IDs (7.x): tag -> Pascal name.
@@ -122,13 +123,13 @@ def _retf_bytes(tpu: Tpu, entry: int) -> Optional[int]:
     insns = disassemble(bytes(code[slot.offset:slot.offset + 256]),
                         slot.offset, set())
     for ins in insns:
-        if ins.mnemonic == "retf":
+        if (ins.id == X86_INS_RETF and not _has_pfx(ins.raw, b"\xf2")):
             if len(ins.raw) == 1:
                 return 0
             if len(ins.raw) == 3 and ins.raw[:1] == b"\xca":
                 return int.from_bytes(ins.raw[1:3], "little")
             return None
-        if ins.mnemonic == "jmp":
+        if (ins.id == X86_INS_JMP and not _has_pfx(ins.raw, b"\xf2")):
             return None
     return None
 

@@ -41,6 +41,7 @@ from .unit_reconstruct import (UnitSource, code_val_evidence,
                                sweep_string_capacities,
                                sweep_untyped_offsets, unit_data_refs,
                                unit_var_evidence)
+from capstone.x86_const import (X86_INS_CMP, X86_INS_LCALL, X86_INS_MOV, X86_INS_PUSH)
 
 if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
@@ -331,10 +332,10 @@ def _propagate_eq_integers(data: bytes, paragraphs: List[int],
             mov, cmp, jcc = insns[n], insns[n + 1], insns[n + 2]
             if mov.reloc or cmp.reloc or jcc.reloc:
                 continue
-            if not (mov.mnemonic == "mov" and mov.raw[:1] == b"\xa1"
+            if not (mov.id == X86_INS_MOV and mov.raw[:1] == b"\xa1"
                     and len(mov.raw) == 3):
                 continue
-            if not (cmp.mnemonic == "cmp" and cmp.raw[:2] == b"\x3b\x06"
+            if not (cmp.id == X86_INS_CMP and cmp.raw[:2] == b"\x3b\x06"
                     and len(cmp.raw) == 4):
                 continue
             if len(jcc.raw) != 2 \
@@ -3691,14 +3692,14 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         _o for _s, _o in mz.relocs if _s == _hseg)
                     _insns = _census_dis(_code, 0, set(_rel))
                 for _k, _ins in enumerate(_insns):
-                    if _ins.mnemonic != "lcall" \
+                    if _ins.id != X86_INS_LCALL \
                             or _ins.far_call not in _wanted:
                         continue
                     _t = _ins.far_call
                     _seen[_t] = _seen.get(_t, 0) + 1
-                    if _k == 0 or _insns[_k - 1].mnemonic != "push" \
+                    if _k == 0 or _insns[_k - 1].id != X86_INS_PUSH \
                             or (_k >= 2
-                                and _insns[_k - 2].mnemonic == "push"):
+                                and _insns[_k - 2].id == X86_INS_PUSH):
                         _vetoed.add(_t)
             for _t in sorted(_wanted):
                 if _t in _vetoed or not _seen.get(_t):

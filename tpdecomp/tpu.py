@@ -33,9 +33,10 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .detect import detect
-from .disasm import (Insn, basm, disassemble, is_286_only_encoding,
+from .disasm import (Insn, _has_pfx, basm, disassemble, is_286_only_encoding,
                      is_branch_bytes)
 from .reconstruct import PROFILES, render_inline
+from capstone.x86_const import (X86_INS_CALL, X86_INS_ENTER, X86_INS_JMP, X86_INS_LCALL, X86_INS_MOV, X86_INS_PUSH, X86_INS_RET, X86_INS_RETF)
 
 # ---- per-version header layouts (u16 fields, offsets from file start) -------------------
 FIELDS = {
@@ -1507,12 +1508,13 @@ def _ident(name: str) -> str:
 
 
 def _is_ret(i: Insn) -> bool:
-    return i.mnemonic in ("ret", "retf", "lret")
+    return ((i.id == X86_INS_RET and not _has_pfx(i.raw, b"\xf2\xf3"))
+            or (i.id == X86_INS_RETF and not _has_pfx(i.raw, b"\xf2")))
 
 
 def _stack_check_len(ins: List[Insn], k: int) -> int:
-    if k + 1 < len(ins) and ins[k + 1].mnemonic == "lcall" and ins[k + 1].reloc \
-            and (ins[k].text == "xor ax, ax" or (ins[k].mnemonic == "mov" and ins[k].op_str.startswith("ax, "))):
+    if k + 1 < len(ins) and ins[k + 1].id == X86_INS_LCALL and ins[k + 1].reloc \
+            and (ins[k].text == "xor ax, ax" or (ins[k].id == X86_INS_MOV and ins[k].op_str.startswith("ax, "))):
         return 2
     return 0
 
@@ -1530,7 +1532,7 @@ def strip_frame(ins: List[Insn], check_ok=None) -> Tuple[List[Insn], bool, bool]
     entry 8 calls entry 2, not the stack check).
     """
     n = len(ins)
-    if n >= 3 and ins[0].mnemonic == "enter" \
+    if n >= 3 and ins[0].id == X86_INS_ENTER \
             and _is_ret(ins[-1]) and ins[-2].text == "leave":
         return ins[1:n - 2], True, False
     if n >= 4 and ins[0].text == "push bp" and ins[1].text == "mov bp, sp" \
@@ -1556,7 +1558,7 @@ def _block_insns(t: Tpu, b: Block) -> List[Insn]:
 
 def _block_shows_gplus(t: Tpu, b: Block) -> bool:
     ins = _block_insns(t, b)
-    return bool(ins) and (ins[0].mnemonic == "enter"
+    return bool(ins) and (ins[0].id == X86_INS_ENTER
                           or (len(ins) >= 2
                               and ins[-2].text == "leave"
                               and _is_ret(ins[-1])))
@@ -1662,9 +1664,9 @@ def _pascal_sequence(t: Tpu, code: bytes, relocs: List[Reloc],
     stackcheck = SYSTEM_STACKCHECK.get(sysrefs.version)
     middle = list(insns[2:-2])
     had_check = False
-    if len(middle) >= 2 and middle[1].mnemonic == "lcall" \
+    if len(middle) >= 2 and middle[1].id == X86_INS_LCALL \
             and (middle[0].text == "xor ax, ax"
-                 or (middle[0].mnemonic == "mov"
+                 or (middle[0].id == X86_INS_MOV
                      and middle[0].op_str.startswith("ax, ")
                      and at.get(middle[0].addr + 1) is None)):
         reloc = at.get(middle[1].addr + 1)
@@ -1730,9 +1732,9 @@ def _pascal_sequence(t: Tpu, code: bytes, relocs: List[Reloc],
     while idx < len(middle):
         insn = middle[idx]
         if insn.branch_target is not None \
-                and insn.mnemonic not in ("call", "lcall"):
+                and not ((insn.id == X86_INS_CALL and not _has_pfx(insn.raw, b"\xf2")) or insn.id == X86_INS_LCALL):
             return None
-        if insn.mnemonic not in ("call", "lcall"):
+        if not ((insn.id == X86_INS_CALL and not _has_pfx(insn.raw, b"\xf2")) or insn.id == X86_INS_LCALL):
             pending.append(insn)
             idx += 1
             continue
@@ -1740,13 +1742,13 @@ def _pascal_sequence(t: Tpu, code: bytes, relocs: List[Reloc],
         if resolved is None:
             return None
         target, model, entry, is_system = resolved
-        if insn.mnemonic == "call" and model != "near":
+        if (insn.id == X86_INS_CALL and not _has_pfx(insn.raw, b"\xf2")) and model != "near":
             return None
-        if insn.mnemonic == "lcall" and model != "far":
+        if insn.id == X86_INS_LCALL and model != "far":
             return None
         strokes = list(pending)
         if strokes and strokes[-1].text == "push cs":
-            if insn.mnemonic != "call":
+            if (insn.id != X86_INS_CALL or _has_pfx(insn.raw, b"\xf2")):
                 return None
             strokes.pop()
         arity = _callee_arity(t, entry, names, sysrefs, is_system)
@@ -1761,9 +1763,9 @@ def _pascal_sequence(t: Tpu, code: bytes, relocs: List[Reloc],
             if (passing, words) not in (("var", 2), ("value", 1)):
                 return None
             if passing == "var":
-                if len(strokes) != 3 or strokes[0].mnemonic != "mov" \
-                        or strokes[1].mnemonic != "push" \
-                        or strokes[2].mnemonic != "push":
+                if len(strokes) != 3 or strokes[0].id != X86_INS_MOV \
+                        or strokes[1].id != X86_INS_PUSH \
+                        or strokes[2].id != X86_INS_PUSH:
                     return None
                 reg = reg_of(strokes[0].op_str, 0)
                 seg = strokes[1].op_str.strip().lower()
@@ -1775,7 +1777,7 @@ def _pascal_sequence(t: Tpu, code: bytes, relocs: List[Reloc],
                 if name is None:
                     return None
                 args.append(name)
-            elif len(strokes) == 1 and strokes[0].mnemonic == "push" \
+            elif len(strokes) == 1 and strokes[0].id == X86_INS_PUSH \
                     and at.get(strokes[0].addr + 1) is None:
                 value = imm_value(strokes[0].op_str)
                 if value is None:
@@ -1783,8 +1785,8 @@ def _pascal_sequence(t: Tpu, code: bytes, relocs: List[Reloc],
                 args.append(_const_text(t, entry, is_system, value, sysrefs))
                 if args[-1] is None:
                     return None
-            elif len(strokes) == 2 and strokes[0].mnemonic == "mov" \
-                    and strokes[1].mnemonic == "push" \
+            elif len(strokes) == 2 and strokes[0].id == X86_INS_MOV \
+                    and strokes[1].id == X86_INS_PUSH \
                     and at.get(strokes[0].addr + 1) is None:
                 reg = reg_of(strokes[0].op_str, 0)
                 value = imm_value(strokes[0].op_str.split(",", 1)[1])
@@ -1794,7 +1796,7 @@ def _pascal_sequence(t: Tpu, code: bytes, relocs: List[Reloc],
                 args.append(_const_text(t, entry, is_system, value, sysrefs))
                 if args[-1] is None:
                     return None
-            elif len(strokes) == 1 and strokes[0].mnemonic == "mov" \
+            elif len(strokes) == 1 and strokes[0].id == X86_INS_MOV \
                     and strokes[0].op_str.lower().startswith("ax, ") \
                     and at.get(strokes[0].addr + 1) is None:
                 value = imm_value(strokes[0].op_str.split(",", 1)[1])
@@ -1935,13 +1937,13 @@ def body_items(t: Tpu, b: Block, frame: bool = True,
     for i in vis:
         r = at.get(i.addr + 1)
         if ctx is None:
-            if i.mnemonic == "call" and r and r.ref == "relative" \
+            if (i.id == X86_INS_CALL and not _has_pfx(i.raw, b"\xf2")) and r and r.ref == "relative" \
                     and r.target == "code" \
                     and r.unit_num == t.self_unit_num \
                     and r.rblock in names:
                 _pop_push_cs(items, i.addr)
                 items.append(Item("call", i, names[r.rblock]))
-            elif i.mnemonic == "lcall" and r and r.ref == "pointer" \
+            elif i.id == X86_INS_LCALL and r and r.ref == "pointer" \
                     and r.target == "code":
                 unit = t.units.get(r.unit_num, f"unit@{r.unit_num:02X}")
                 items.append(Item("far", i, f"{unit}.entry@{r.rblock:04X}h"))
@@ -1957,7 +1959,7 @@ def body_items(t: Tpu, b: Block, frame: bool = True,
             elif sys_unit is not None and r.unit_num == sys_unit \
                     and ctx.sysrefs is not None:
                 name = ctx.sysrefs.entries.get(entry)
-        if i.mnemonic == "call" and r is not None and name is not None \
+        if (i.id == X86_INS_CALL and not _has_pfx(i.raw, b"\xf2")) and r is not None and name is not None \
                 and r.ref == "relative":
             _pop_push_cs(items, i.addr)
             if r.unit_num == t.self_unit_num \
@@ -1965,7 +1967,7 @@ def body_items(t: Tpu, b: Block, frame: bool = True,
                 items.append(Item("call", i, name))
             else:
                 items.append(Item("ncall", i, name))
-        elif i.mnemonic == "call" and r is None \
+        elif (i.id == X86_INS_CALL and not _has_pfx(i.raw, b"\xf2")) and r is None \
                 and i.branch_target is not None:
             target = _signed_target(i.branch_target, ctx.base)
             owner = None if target is None else _ctx_owner(
@@ -1979,13 +1981,13 @@ def body_items(t: Tpu, b: Block, frame: bool = True,
                                  else f"$-{-delta}"))
             else:
                 items.append(Item("insn", i))
-        elif i.mnemonic == "lcall" and r is not None \
+        elif i.id == X86_INS_LCALL and r is not None \
                 and name is not None and r.ref == "pointer":
             items.append(Item("call", i, name))
-        elif i.mnemonic == "jmp" and r is not None \
+        elif (i.id == X86_INS_JMP and not _has_pfx(i.raw, b"\xf2")) and r is not None \
                 and name is not None and r.ref == "relative":
             items.append(Item("jmp", i, name))
-        elif i.mnemonic == "jmp" and r is None \
+        elif (i.id == X86_INS_JMP and not _has_pfx(i.raw, b"\xf2")) and r is None \
                 and i.branch_target is not None:
             target = _signed_target(i.branch_target, ctx.base)
             owner = None if target is None else _ctx_owner(
@@ -1999,7 +2001,7 @@ def body_items(t: Tpu, b: Block, frame: bool = True,
                                  else f"$-{-delta}"))
             else:
                 items.append(Item("insn", i))
-        elif i.mnemonic == "lcall" and r and r.ref == "pointer" \
+        elif i.id == X86_INS_LCALL and r and r.ref == "pointer" \
                 and r.target == "code":
             unit = t.units.get(r.unit_num, f"unit@{r.unit_num:02X}")
             items.append(Item("far", i, f"{unit}.entry@{r.rblock:04X}h"))
@@ -2201,10 +2203,10 @@ def _needs_forward(t: Tpu, proc: ProcSym, c_of: Dict[str, int]) -> bool:
         except Exception:
             return True
         for ins in insns:
-            if ins.mnemonic == "call" and ins.branch_target is not None:
+            if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) and ins.branch_target is not None:
                 if blk == pblk and ins.branch_target == poff:
                     return True
-            elif ins.mnemonic == "lcall" and ins.far_call is not None:
+            elif ins.id == X86_INS_LCALL and ins.far_call is not None:
                 if ins.far_call[1] == poff:
                     return True
     return False
@@ -2302,7 +2304,7 @@ def _called_entries(t: Tpu, sb: Block, base: int,
     starts = _entry_ranges(t, block_idx)
     end = len(t.blocks[block_idx].code)
     for i in _block_insns(t, sb):
-        if i.mnemonic not in ("call", "jmp") \
+        if not ((i.id == X86_INS_CALL and not _has_pfx(i.raw, b"\xf2")) or (i.id == X86_INS_JMP and not _has_pfx(i.raw, b"\xf2"))) \
                 or at.get(i.addr + 1) is not None \
                 or i.branch_target is None:
             continue
@@ -2390,7 +2392,7 @@ def _slice_gplus(sb: Block, t: Tpu) -> bool:
     ins = _block_insns(t, sb)
     if not ins:
         return False
-    if ins[0].mnemonic == "enter":
+    if ins[0].id == X86_INS_ENTER:
         return True
     return len(ins) >= 2 and ins[-2].text == "leave" \
         and _is_ret(ins[-1])
@@ -3111,7 +3113,7 @@ def reconstruct_unit(data: bytes, name: str,
             prev = None
             for i in _block_insns(t, b):
                 r = at.get(i.addr + 1)
-                if i.mnemonic == "call" and r is not None \
+                if (i.id == X86_INS_CALL and not _has_pfx(i.raw, b"\xf2")) and r is not None \
                         and r.target == "code" and r.roffset == 0 \
                         and r.ref == "relative" \
                         and r.unit_num == t.self_unit_num \

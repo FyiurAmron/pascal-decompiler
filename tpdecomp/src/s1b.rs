@@ -26,7 +26,8 @@ use crate::model::{HelperMirror, ParamSlotMirror, RecordLayoutMirror,
                          SigMirror};
 use crate::s1b_nest::{StrOperand, TablePart};
 use crate::s1a;
-use crate::span::MInsn;
+use crate::span::{MInsn, has_pfx};
+use crate::x86_ids::{X86_INS_CALL};
 
 /// One `case` arm: (test addr, body addr, body end, exit jmp
 /// addr or None, label text).
@@ -630,7 +631,7 @@ impl Engine {
         let mut jumpers: HashMap<i64, Vec<i64>> = HashMap::new();
         for ins in insns.iter() {
             if let Some(target) = ins.branch_target {
-                if ins.mnemonic != "call" {
+                if ins.id != X86_INS_CALL || has_pfx(&ins.raw, &[0xF2]) {
                     jumpers.entry(target).or_default().push(ins.addr);
                 }
             }
@@ -1117,9 +1118,9 @@ impl Engine {
     }
 }
 
-/// Convert instruction rows from the 7-tuple layout the tests
+/// Convert instruction rows from the 8-tuple layout the tests
 /// assemble (`addr, raw, mnemonic, op_str, reloc,
-/// branch_target, far_call`), the same layout `SpanView` takes.
+/// branch_target, far_call, id`), the same layout `SpanView` takes.
 pub fn insns_from_rows(rows: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
     let mut insns = Vec::new();
     for row in rows.try_iter()? {
@@ -1133,6 +1134,7 @@ pub fn insns_from_rows(rows: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
             reloc: row.get_item(4)?.extract()?,
             branch_target: row.get_item(5)?.extract()?,
             far_call: far,
+            id: row.get_item(7)?.extract()?,
         });
     }
     Ok(insns)

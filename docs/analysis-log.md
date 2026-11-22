@@ -12263,3 +12263,53 @@ at (8, 0) and (25, 0) throughout and are omitted.
   main-attributed: its block matches no unit seg). Core 1062,
   extra 361 plus the 2 known failures, ratchet green; CLI and
   layout pins updated to the fitted shapes.
+
+- Numeric insn ids plumbed (2026-11-22): Insn/MInsn carry
+  the capstone id from Python and Rust decode alike, hand
+  fixtures derive it from a 319-entry table observed over
+  the corpus (1:1, self-validated against live capstone),
+  and the row-tuple bridges grew to 8 fields. Zero behavior
+  change (no matcher reads it): core 1066, extra 361 plus
+  the 2 known failures, ratchet green. Found along the way:
+  cbw/cwd/pusha/rep/repne/retn/lret/iretd are never emitted
+  in 16-bit mode (capstone prints cwde/cdq/pushaw/ret/retf/
+  iret/`rep movsb`), so matchers pinning those spellings
+  test dead paths - the migration fixes them for real.
+- 2026-11-22 S6 slice 2: matcher migration from mnemonic
+  strings to numeric ids landed (Python plus Rust twins in
+  lockstep, one commit). AST rewrite for Python (pure
+  ==/!=/in on clean 1:1 literals), regex rewrite for Rust
+  (field compares, match arms, call sites), every skip
+  audited. Prefix twins (F0 lock, F2/F3 rep/bnd) keep
+  exactness via a probed per-id guard table
+  (`disasm._has_pfx`, `span::has_pfx`): a prefix walk,
+  since F0 bytes inside modrm/imm/disp (ADD AL, F0h)
+  defeat membership tests and order-swapped prefixes
+  (26 F0) defeat first-byte checks. Probes nailed the
+  full semantics: lock group (add/adc/sub/sbb/and/or/xor
+  /inc/dec/neg/not/xchg) twins under F0 only; string ops
+  twin under F2+F3 both ways (F3 AE renders "repe
+  scasb", F2 A4 "repne movsb"); call/jmp/17 jcc twin
+  under F2 ("bnd X"); ret twins under F2 ("bnd ret",
+  F2 C2 only) and F3 ("repz ret", unobserved in
+  corpora); retf under F2 only; lcall/ljmp/loop/iret
+  ignore F2; shl/shr/rol never twin (capstone rejects
+  LOCK there); nop changes id under F3 (pause, needs no
+  guard); F3 alone and bare "rep" never emit. Exact-raw
+  and opcode-prefix conjuncts subsume their guards
+  (proven per site, no guard call emitted). Row-data
+  jcc (taken_to_skip/skip_full/skip_cond/taken_full/
+  jcc_rel and the string JCC dicts), printers, and dead
+  spellings (cwd/cbw/lret/aliases) stay strings;
+  insn-direct dicts gained numeric twins (JCC_SKIP_ID,
+  JCC_TAKEN_ID, _TAKEN_TO_SKIP_ID, _REAL_SKIP_JCC_ID);
+  "db" checks became id==0 (synthetic skipdata records).
+  Gates: core 1068 (2 new has_pfx tests), extra 362
+  plus the same 2 pre-existing failures (proven failing
+  at HEAD), ratchet green, all three game bundles
+  byte-identical HEAD-vs-new, BOMBKI --only-main 4.0s.
+  Fixes along the way: maturin is a cargo binary (the
+  `python -m maturin` form silently no-ops - builds
+  must check .so freshness); sweep_until lambdas see
+  detail-less CsInsn (guards take `.bytes` there);
+  x86_ids dedupes shared ids (304 consts).

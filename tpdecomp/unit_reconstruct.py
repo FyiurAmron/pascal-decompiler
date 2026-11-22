@@ -19,7 +19,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tup
 
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
-from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _byte_counter_load, _byte_counter_load_adjust, _label_decl, _random_head,
+from .disasm import (Insn, JCC_SKIP, JCC_SKIP_ID, JCC_TAKEN, _adv_chain, _byte_counter_load, _byte_counter_load_adjust, _has_pfx, _label_decl, _random_head,
                       and_chain, arith_cond_text,
                       arith_test, assign_call, assign_file_depth, assign_local_call,
                       assign_variable_call, basm, block_transfer_call,
@@ -96,12 +96,14 @@ from .disasm import (Insn, JCC_SKIP, JCC_TAKEN, _adv_chain, _byte_counter_load, 
                       word_zero_assign, write_stmt,
                       text_file_arm)
 from .helpers import UNTYPED_FILE_HELPERS, shape_offsets
+from .mnemonic_ids import MNEMONIC_TO_ID
 from .mz import parse_mz
 from .reconstruct import STANDARD_FILES, _array_element, _bp_offset, _bp_operands, _byte_arrays, _byte_cell_names, _call_push_total, _chain_push_total, _comment_line, _drive_scan, _file_argument, _fuse_and_strings, _goto_peephole, _pre_entry_segments, _procedure_spans, _then_begin_merged, _trailing_note, _verified_code, _Line, comments_enabled, frame_of, frame_temp_bytes, param_decl_text, param_slot_name, recover_params, recover_pre_entry_params, source_context, upcase_text, ParamSlot
 from .reindent import plan as reindent_plan
 from .parallel import run_jobs
 from .segments import UnitAnalysis, analyse_unit, unit_strings
 from .tpulines import ProcLines, reflow_body
+from capstone.x86_const import (X86_INS_ADD, X86_INS_CALL, X86_INS_CMP, X86_INS_DEC, X86_INS_DIV, X86_INS_ENTER, X86_INS_IDIV, X86_INS_IMUL, X86_INS_INC, X86_INS_INT, X86_INS_INT3, X86_INS_IRET, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_MOV, X86_INS_MUL, X86_INS_PUSH, X86_INS_RET, X86_INS_RETF, X86_INS_XOR)
 
 if TYPE_CHECKING:
     from .extract_signatures_from_tpus import Signature
@@ -127,7 +129,7 @@ def _deep_scaled_index(instructions: Sequence[Insn], pos: int,
     if pos >= len(instructions):
         return None
     first = instructions[pos]
-    if first.reloc or first.mnemonic != "mov" or len(first.raw) != 4 \
+    if first.reloc or first.id != X86_INS_MOV or len(first.raw) != 4 \
             or first.raw[:2] != b"\x8b\xbe":
         return None
     disp = int.from_bytes(first.raw[2:4], "little", signed=True)
@@ -713,7 +715,7 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
         near form keeps the byte count and still references the
         callee.
         """
-        if ins.mnemonic != "call" or len(ins.raw) != 3 or ins.reloc:
+        if (ins.id != X86_INS_CALL or _has_pfx(ins.raw, b"\xf2")) or len(ins.raw) != 3 or ins.reloc:
             return None
         target = ins.branch_target
         if target is None or target not in proc_starts \
@@ -744,11 +746,11 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
                                nbytes=len(ins.raw), insn=ins,
                                span=(ins.addr, ins.end)))
             continue
-        if ins.mnemonic == "db" or (ins.branch_target is not None
+        if ins.id == 0 or (ins.branch_target is not None
                                      and ins.branch_target not in rendered):
             db_line = _Line(f"    {_raw_db(ins)}", stmt=True,
                             nbytes=len(ins.raw))
-            if ins.mnemonic != "db" and comments_enabled():
+            if ins.id != 0 and comments_enabled():
                 # Undecodable bytes stay silent (see db_note);
                 # a branch out of label range keeps its reason.
                 out_reason = db_note(ins, rendered, system_seg)
@@ -785,7 +787,7 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
             lines.append(db_line)
             continue
         line = rendered_line(ins)
-        if ins.mnemonic in ("int", "int3") and comments_enabled():
+        if ins.id in (X86_INS_INT, X86_INS_INT3) and comments_enabled():
             verdict = (f"{line.text} "
                        "{ non-liftable, no pure Pascal spelling }")
             if len(verdict) <= 120:
@@ -1586,7 +1588,7 @@ _REAL_BINARY = {"real_add": "+", "real_sub": "-",
 
 def _real_helper(ctx: _SpanCtx, ins: Insn) -> Optional[str]:
     """Name of a System block-34 wrapper call, else None."""
-    if ins.mnemonic != "lcall" or ins.far_call is None \
+    if ins.id != X86_INS_LCALL or ins.far_call is None \
             or ins.far_call[0] != ctx.system_seg:
         return None
     off = ins.far_call[1]
@@ -1607,7 +1609,7 @@ def _reg_load(ins: Insn) -> Optional[Tuple[int, Tuple]]:
     ("imm", value). Only the addressing forms TPC uses for scalar
     leaves are accepted.
     """
-    if ins.reloc or ins.mnemonic != "mov":
+    if ins.reloc or ins.id != X86_INS_MOV:
         return None
     raw = ins.raw
     if len(raw) == 3 and raw[0] == 0xA1:
@@ -1781,7 +1783,7 @@ def _word_signed_text(ctx: _SpanCtx, ref: Tuple,
 
 def _byte_load(ins: Insn) -> Optional[Tuple]:
     """(ref) for `mov al, byte [..]`, else None."""
-    if ins.reloc or ins.mnemonic != "mov":
+    if ins.reloc or ins.id != X86_INS_MOV:
         return None
     raw = ins.raw
     if len(raw) == 3 and raw[0] == 0xA0:
@@ -1845,8 +1847,7 @@ def _call_fed_leaf(ctx: _SpanCtx, insns: Sequence[Insn],
     and other result types decline too.
     """
     first = insns[pos]
-    if first.mnemonic not in ("push", "call", "lcall", "mov", "lea",
-                              "les", "lds", "xor"):
+    if not (first.id == X86_INS_PUSH or (first.id == X86_INS_CALL and not _has_pfx(first.raw, b"\xf2")) or first.id == X86_INS_LCALL or first.id == X86_INS_MOV or first.id == X86_INS_LEA or first.id == X86_INS_LES or first.id == X86_INS_LDS or (first.id == X86_INS_XOR and not _has_pfx(first.raw, b"\xf0"))):
         return None
     span_set = _ctx_span_set(ctx)
     ret_of = _ctx_ret_of(ctx)
@@ -2194,7 +2195,7 @@ def _real_parses(ctx: _SpanCtx, insns: Sequence[Insn], pos: int,
     # (probe T7 in probes/py/pushop_probe.py): no conversion,
     # the Real result is already in dx:bx:ax.
     raw = insns[pos]
-    if raw.mnemonic == "lcall" and raw.far_call is not None \
+    if raw.id == X86_INS_LCALL and raw.far_call is not None \
             and raw.far_call[0] == ctx.system_seg \
             and getattr(ctx.helpers.get(raw.far_call[1]),
                         "name", None) == "real_random":
@@ -2299,6 +2300,8 @@ def _pop_arg(insns: Sequence[Insn], pos: int) -> bool:
 # P14..P18: jb is >=, jae is <, jbe is >, ja is <=, jne is =, je is <>).
 _REAL_SKIP_JCC = {"jb": ">=", "jae": "<", "jbe": ">", "ja": "<=",
                   "jne": "=", "je": "<>"}
+_REAL_SKIP_JCC_ID = {MNEMONIC_TO_ID[k]: v
+                      for k, v in _REAL_SKIP_JCC.items()}
 
 
 def _real_cmp_at(ctx: _SpanCtx, insns: Sequence[Insn], pos: int
@@ -2311,8 +2314,8 @@ def _real_cmp_at(ctx: _SpanCtx, insns: Sequence[Insn], pos: int
         if arg is not None and arg[1] < len(insns) \
                 and _real_helper(ctx, insns[arg[1]]) == "real_compare":
             j = arg[1] + 1
-            if j < len(insns) and insns[j].mnemonic in _REAL_SKIP_JCC:
-                return (ltext, arg[0], _REAL_SKIP_JCC[insns[j].mnemonic],
+            if j < len(insns) and (insns[j].id in _REAL_SKIP_JCC_ID and not _has_pfx(insns[j].raw, b"\xf2")):
+                return (ltext, arg[0], _REAL_SKIP_JCC_ID[insns[j].id],
                         j + 1, insns[j].end)
         # Complex right: the first parse is the right operand.
         if not _push_acc(insns, mid):
@@ -2323,9 +2326,9 @@ def _real_cmp_at(ctx: _SpanCtx, insns: Sequence[Insn], pos: int
             if _real_helper(ctx, insns[mid2 + 3]) != "real_compare":
                 continue
             j = mid2 + 4
-            if j < len(insns) and insns[j].mnemonic in _REAL_SKIP_JCC:
+            if j < len(insns) and (insns[j].id in _REAL_SKIP_JCC_ID and not _has_pfx(insns[j].raw, b"\xf2")):
                 return (ltext2, ltext,
-                        _REAL_SKIP_JCC[insns[j].mnemonic],
+                        _REAL_SKIP_JCC_ID[insns[j].id],
                         j + 1, insns[j].end)
     return None
 
@@ -2481,7 +2484,7 @@ def _trunccall_at(ctx: _SpanCtx, instructions: Sequence[Insn], mid: int,
     if call_at + 1 < len(instructions) \
             and instructions[call_at].raw == b"\x0e" \
             and not instructions[call_at].reloc \
-            and instructions[call_at + 1].mnemonic == "call":
+            and (instructions[call_at + 1].id == X86_INS_CALL and not _has_pfx(instructions[call_at + 1].raw, b"\xf2")):
         call_at += 1
     if call_at >= len(instructions):
         return None
@@ -2489,7 +2492,7 @@ def _trunccall_at(ctx: _SpanCtx, instructions: Sequence[Insn], mid: int,
     name = None
     slots = None
     result = None
-    if call.mnemonic == "call" and call.raw[:1] == b"\xe8" \
+    if (call.id == X86_INS_CALL and not _has_pfx(call.raw, b"\xf2")) and call.raw[:1] == b"\xe8" \
             and len(call.raw) == 3 and not call.reloc:
         target = call.branch_target
         if target is None or target not in span_set:
@@ -2503,7 +2506,7 @@ def _trunccall_at(ctx: _SpanCtx, instructions: Sequence[Insn], mid: int,
         slots = ctx.params.get(target)
         name = ctx.own_name(target)
         result = ctx.results.get(target)
-    elif call.mnemonic == "lcall" and len(call.raw) == 5 \
+    elif call.id == X86_INS_LCALL and len(call.raw) == 5 \
             and call.far_call is not None:
         seg, off = call.far_call
         if seg == ctx.paragraph:
@@ -2841,7 +2844,7 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
 
     if slot.size == 2:
         setup = instructions[pos]
-        if setup.mnemonic == "push":
+        if setup.id == X86_INS_PUSH:
             if setup.raw[:2] == b"\xff\x36" \
                     and len(setup.raw) == 4:
                 entry = variables.get(int.from_bytes(setup.raw[2:4],
@@ -2875,7 +2878,7 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
                     "word", "integer", "byte"):
                 return None
             return entry[0]
-        if setup.mnemonic != "mov" or pos + 1 >= len(instructions):
+        if setup.id != X86_INS_MOV or pos + 1 >= len(instructions):
             return None
         vec = re.match(r"^mov (al|bl|cl|dl), byte ptr "
                        r"(\[0x[0-9a-f]+\]|\[bp ([-+]) (0x[0-9a-f]+)\])$",
@@ -3025,11 +3028,11 @@ def _param_arg_text(instructions: Sequence[Insn], pos: int,
         if seg.text not in ("push ds", "push ss", "push cs", "push es") \
                 or off.text != f"push {reg}":
             return None
-        if setup.mnemonic == "lea" or seg.text == "push ss":
+        if setup.id == X86_INS_LEA or seg.text == "push ss":
             # A caller frame local names through frame_locals
             # (string kind only - the address carries no
             # capacity); anything else stays BASM.
-            if setup.mnemonic != "lea" or seg.text != "push ss" \
+            if setup.id != X86_INS_LEA or seg.text != "push ss" \
                     or off.text != f"push {reg}" or setup.reloc \
                     or len(setup.raw) not in (3, 4) \
                     or setup.raw[:1] != b"\x8d" \
@@ -3187,7 +3190,7 @@ def _word_result_idiom(instructions: Sequence[Insn]) -> bool:
     if len(instructions) < 2:
         return False
     load = instructions[-1]
-    if load.reloc or load.mnemonic != "mov":
+    if load.reloc or load.id != X86_INS_MOV:
         return False
     if load.raw[:2] == b"\x8b\x46" and len(load.raw) == 3:
         disp = load.raw[2:3]
@@ -3202,7 +3205,7 @@ def _word_result_idiom(instructions: Sequence[Insn]) -> bool:
     # procedure never ends on a bare reload of a stored
     # local (probe FUNCRES PR ends on a global store).
     for ins in instructions[:-1]:
-        if ins.reloc or ins.mnemonic != "mov":
+        if ins.reloc or ins.id != X86_INS_MOV:
             continue
         if ins.raw[:2] == b"\x89\x46" and len(ins.raw) == 3 \
                 and ins.raw[2:3] == disp:
@@ -3232,7 +3235,7 @@ def _bool_result_idiom(instructions: Sequence[Insn]) -> bool:
     if len(instructions) < 3:
         return False
     load = instructions[-1]
-    if load.reloc or load.mnemonic != "mov":
+    if load.reloc or load.id != X86_INS_MOV:
         return False
     if load.raw[:2] == b"\x8a\x46" and len(load.raw) == 3:
         disp = load.raw[2:3]
@@ -3243,7 +3246,7 @@ def _bool_result_idiom(instructions: Sequence[Insn]) -> bool:
     seen = set()
     kept = False
     for ins in instructions[:-1]:
-        if ins.reloc or ins.mnemonic != "mov":
+        if ins.reloc or ins.id != X86_INS_MOV:
             continue
         if ins.raw[:2] == b"\xc6\x46" and len(ins.raw) == 4 \
                 and ins.raw[2:3] == disp:
@@ -3410,7 +3413,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     by_addr = {ins.addr: pos for pos, ins in enumerate(instructions)}
     jumpers: Dict[int, List[int]] = {}
     for ins2 in instructions:
-        if ins2.branch_target is not None and ins2.mnemonic != "call":
+        if ins2.branch_target is not None and (ins2.id != X86_INS_CALL or _has_pfx(ins2.raw, b"\xf2")):
             jumpers.setdefault(ins2.branch_target, []).append(ins2.addr)
     # Caller-row maps, hoisted: rebuilding per position
     # dominated profiles (ret_plus/ret_of/span_set on every
@@ -3536,10 +3539,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     or instructions[m].addr >= join:
                 break
             ins = instructions[m]
-            if ins.mnemonic in ("ret", "retf", "lret", "iret"):
+            if ((ins.id == X86_INS_RET and not _has_pfx(ins.raw, b"\xf2\xf3"))
+                    or (ins.id == X86_INS_RETF and not _has_pfx(ins.raw, b"\xf2"))
+                    or ins.id == X86_INS_IRET):
                 return False
             if ins.branch_target is not None \
-                    and ins.mnemonic not in ("call", "lcall") \
+                    and not ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL) \
                     and not body_start <= ins.branch_target <= join \
                     and ins.branch_target != ctx.body_end \
                     and not (ins.branch_target > join
@@ -3633,7 +3638,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return None
         tail_pos -= 1
         tail = instructions[tail_pos]
-        if tail.addr < body_start or tail.mnemonic != "jmp" \
+        if tail.addr < body_start or (tail.id != X86_INS_JMP or _has_pfx(tail.raw, b"\xf2")) \
                 or tail.reloc or tail.branch_target is None:
             return None
         join = tail.branch_target
@@ -3665,10 +3670,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return None
         for m in range(epos, jpos):
             ins = instructions[m]
-            if ins.mnemonic in ("ret", "retf", "lret", "iret"):
+            if ((ins.id == X86_INS_RET and not _has_pfx(ins.raw, b"\xf2\xf3"))
+                    or (ins.id == X86_INS_RETF and not _has_pfx(ins.raw, b"\xf2"))
+                    or ins.id == X86_INS_IRET):
                 return None
             if ins.branch_target is not None \
-                    and ins.mnemonic not in ("call", "lcall"):
+                    and not ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL):
                 return None
             if ins.addr != else_start and ins.addr in jumpers:
                 return None
@@ -3713,7 +3720,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for m in range(top_pos, test_pos):
             ins = instructions[m]
             if ins.branch_target is not None \
-                    and ins.mnemonic != "call" \
+                    and (ins.id != X86_INS_CALL or _has_pfx(ins.raw, b"\xf2")) \
                     and not top <= ins.branch_target <= stop_addr \
                     and ins.branch_target != ctx.body_end \
                     and not _loop_exit_ok(ins.branch_target):
@@ -3861,7 +3868,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if nstop is None or nstop >= len(instructions):
             return "next"
         jmp = instructions[nstop]
-        if jmp.reloc or jmp.mnemonic != "jmp" \
+        if jmp.reloc or (jmp.id != X86_INS_JMP or _has_pfx(jmp.raw, b"\xf2")) \
                 or jmp.raw[:1] != b"\xe9" or len(jmp.raw) != 3 \
                 or jmp.branch_target is None \
                 or jmp.branch_target - jmp.end <= 127 \
@@ -3982,10 +3989,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     break
                 ins = instructions[m]
                 if ins.branch_target is not None \
-                        and ins.mnemonic != "call" \
+                        and (ins.id != X86_INS_CALL or _has_pfx(ins.raw, b"\xf2")) \
                         and not header_stop <= ins.branch_target \
                         <= join \
-                        and not (ins.mnemonic == "jmp" and ins.end == join
+                        and not ((ins.id == X86_INS_JMP and not _has_pfx(ins.raw, b"\xf2")) and ins.end == join
                                  and ins.branch_target > join):
                     # (A body-final jump past the join is the then
                     # part's else-skip: the body keeps it as data, and
@@ -4122,7 +4129,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     break
                 ins = instructions[m]
                 if ins.branch_target is not None \
-                        and ins.mnemonic != "call" \
+                        and (ins.id != X86_INS_CALL or _has_pfx(ins.raw, b"\xf2")) \
                         and not header_stop <= ins.branch_target \
                         <= join:
                     ok = False
@@ -4189,7 +4196,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             # (je-past jumps on `<>`, jne-past on `=`).
             jmp = instructions[stop]
             gtarget = jmp.branch_target \
-                if jmp.mnemonic == "jmp" and not jmp.reloc else None
+                if (jmp.id == X86_INS_JMP and not _has_pfx(jmp.raw, b"\xf2")) and not jmp.reloc else None
             total = take(pos, byte_length + len(jmp.raw)) \
                 if gtarget is not None else None
             gok = total is not None and (
@@ -4322,14 +4329,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # never opens and the emit gate would fail the span).
         end_pos = by_addr.get(target, len(instructions))
         if any(instructions[mid].branch_target is not None
-               and instructions[mid].mnemonic != "call"
+               and (instructions[mid].id != X86_INS_CALL or _has_pfx(instructions[mid].raw, b"\xf2"))
                and instructions[mid].branch_target <= first.addr
                for mid in range(stop, end_pos)):
             return "next"
         if stop < len(instructions):
             jmp = instructions[stop]
             gtarget = jmp.branch_target \
-                if jmp.mnemonic == "jmp" and not jmp.reloc else None
+                if (jmp.id == X86_INS_JMP and not _has_pfx(jmp.raw, b"\xf2")) and not jmp.reloc else None
             total = take(pos, byte_length + len(jmp.raw)) \
                 if gtarget is not None else None
             gok = total is not None and (
@@ -4448,7 +4455,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             texts.append(arg)
             if kind == "word":
                 cursor += 2 \
-                    if instructions[cursor].mnemonic == "mov" \
+                    if instructions[cursor].id == X86_INS_MOV \
                     else 1
             else:
                 cursor += 3
@@ -4463,7 +4470,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         end_pos = by_addr.get(join, len(instructions))
         if any(instructions[mid].branch_target is not None
-               and instructions[mid].mnemonic != "call"
+               and (instructions[mid].id != X86_INS_CALL or _has_pfx(instructions[mid].raw, b"\xf2"))
                and instructions[mid].branch_target <= first.addr
                for mid in range(stop, end_pos)):
             return "next"
@@ -4520,7 +4527,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         end_pos = by_addr.get(join, len(instructions))
         if any(instructions[mid].branch_target is not None
-               and instructions[mid].mnemonic != "call"
+               and (instructions[mid].id != X86_INS_CALL or _has_pfx(instructions[mid].raw, b"\xf2"))
                and instructions[mid].branch_target <= first.addr
                for mid in range(stop, end_pos)):
             return "next"
@@ -4734,9 +4741,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or var is None or var[1] != "table":
             return "next"
         if layout[2] == "integer":
-            if jcc.mnemonic in ("jb", "jae", "jbe", "ja"):
+            if ((jcc.id == X86_INS_JB and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JAE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JBE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JA and not _has_pfx(jcc.raw, b"\xf2"))):
                 return "next"
-        elif jcc.mnemonic in ("jl", "jge", "jle", "jg"):
+        elif ((jcc.id == X86_INS_JL and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JGE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JLE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JG and not _has_pfx(jcc.raw, b"\xf2"))):
             return "next"
         name = var[0] if base in ctx.local_tables \
             else f"{ctx.prefix}{var[0]}"
@@ -4779,7 +4786,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         zero, store = instructions[end:end + 2]
         if zero.reloc or zero.raw != b"\x31\xc0":
             return "next"
-        if store.reloc or store.mnemonic != "mov" \
+        if store.reloc or store.id != X86_INS_MOV \
                 or store.raw[:2] != b"\x89\x85" \
                 or len(store.raw) != 4:
             return "next"
@@ -4874,7 +4881,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if jcpos + 2 >= len(instructions):
             return "next"
         jcc, jump = instructions[jcpos + 1:jcpos + 3]
-        if jump.reloc or jump.mnemonic != "jmp" \
+        if jump.reloc or (jump.id != X86_INS_JMP or _has_pfx(jump.raw, b"\xf2")) \
                 or len(jump.raw) not in (2, 3) \
                 or jump.branch_target is None:
             return "next"
@@ -4888,9 +4895,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or jump.branch_target == jump.end:
             return "next"
         if fkind == "integer":
-            if jcc.mnemonic in ("jb", "jae", "jbe", "ja"):
+            if ((jcc.id == X86_INS_JB and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JAE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JBE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JA and not _has_pfx(jcc.raw, b"\xf2"))):
                 return "next"
-        elif jcc.mnemonic in ("jl", "jge", "jle", "jg"):
+        elif ((jcc.id == X86_INS_JL and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JGE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JLE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JG and not _has_pfx(jcc.raw, b"\xf2"))):
             return "next"
         target = jump.branch_target
         byte_length = sum(len(i.raw)
@@ -4936,9 +4943,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or jcc.branch_target is None:
             return "next"
         if fkind == "integer":
-            if jcc.mnemonic in ("jb", "jae", "jbe", "ja"):
+            if ((jcc.id == X86_INS_JB and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JAE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JBE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JA and not _has_pfx(jcc.raw, b"\xf2"))):
                 return "next"
-        elif jcc.mnemonic in ("jl", "jge", "jle", "jg"):
+        elif ((jcc.id == X86_INS_JL and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JGE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JLE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JG and not _has_pfx(jcc.raw, b"\xf2"))):
             return "next"
         cond_text = f"{ref} {cond} {imm}"
         length = sum(len(i.raw)
@@ -4972,12 +4979,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if end + 2 > len(instructions):
             return "next"
         read, dest = instructions[end:end + 2]
-        if read.reloc or read.mnemonic != "mov" \
+        if read.reloc or read.id != X86_INS_MOV \
                 or read.raw[:2] != b"\x8b\x85" \
                 or len(read.raw) != 4:
             return "next"
         base = int.from_bytes(read.raw[2:4], "little")
-        if dest.reloc or dest.mnemonic != "mov":
+        if dest.reloc or dest.id != X86_INS_MOV:
             return "next"
         dst = _widen_operand(dest.raw, False)
         if dst is None or dst[0] == "param":
@@ -5029,7 +5036,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if jcpos + 2 >= len(instructions):
             return "next"
         jcc, jump = instructions[jcpos + 1:jcpos + 3]
-        if jump.reloc or jump.mnemonic != "jmp" \
+        if jump.reloc or (jump.id != X86_INS_JMP or _has_pfx(jump.raw, b"\xf2")) \
                 or len(jump.raw) not in (2, 3) \
                 or jump.branch_target is None:
             return "next"
@@ -5043,7 +5050,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or jump.branch_target == jump.end:
             return "next"
         if fkind != "byte" \
-                or jcc.mnemonic in ("jl", "jge", "jle", "jg"):
+                or ((jcc.id == X86_INS_JL and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JGE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JLE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JG and not _has_pfx(jcc.raw, b"\xf2"))):
             return "next"
         target = jump.branch_target
         byte_length = sum(len(i.raw)
@@ -5125,7 +5132,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or (kind == "byte") != widened:
             return "next"
         store = instructions[end]
-        if store.reloc or store.mnemonic != "mov" \
+        if store.reloc or store.id != X86_INS_MOV \
                 or store.raw[:2] != b"\xc6\x85" \
                 or len(store.raw) != 5:
             return "next"
@@ -5176,19 +5183,19 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if stop is None or stop >= len(instructions):
             return "next"
         jcc = instructions[stop]
-        if jcc.reloc or jcc.mnemonic not in ("je", "jne") \
+        if jcc.reloc or not ((jcc.id == X86_INS_JE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JNE and not _has_pfx(jcc.raw, b"\xf2"))) \
                 or jcc.branch_target is None:
             return "next"
         then_start = jcc.end
         if stop + 1 < len(instructions) \
-                and instructions[stop + 1].mnemonic == "jmp" \
+                and (instructions[stop + 1].id == X86_INS_JMP and not _has_pfx(instructions[stop + 1].raw, b"\xf2")) \
                 and not instructions[stop + 1].reloc:
             jump = instructions[stop + 1]
             join = jump.branch_target
             if join is None or jcc.branch_target != jump.end \
                     or join <= jump.end:
                 return "next"
-            rel = "=" if jcc.mnemonic == "je" else "<>"
+            rel = "=" if (jcc.id == X86_INS_JE and not _has_pfx(jcc.raw, b"\xf2")) else "<>"
             header = f"  if {text} {rel} '' then"
             if len(header) > _STATEMENT_CAP \
                     or not far_then_body_ok(first.addr, jump.end, join):
@@ -5196,7 +5203,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             consumed.update(range(pos, stop + 2))
             found.conds[first.addr] = (join, header, jump.end)
             return ("commit", stop + 2)
-        if jcc.mnemonic != "jne":
+        if (jcc.id != X86_INS_JNE or _has_pfx(jcc.raw, b"\xf2")):
             return "next"
         join = jcc.branch_target
         if join <= then_start or join != ctx.body_end \
@@ -5237,7 +5244,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if stop >= len(instructions):
             return "next"
         jmp = instructions[stop]
-        if jmp.reloc or jmp.mnemonic != "jmp" \
+        if jmp.reloc or (jmp.id != X86_INS_JMP or _has_pfx(jmp.raw, b"\xf2")) \
                 or jmp.branch_target is None:
             return "next"
         join = jmp.branch_target
@@ -5405,7 +5412,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if pos + 4 >= len(instructions):
             return "next"
         tr = instructions[pos + 4]
-        if tr.reloc or tr.mnemonic != "jmp" \
+        if tr.reloc or (tr.id != X86_INS_JMP or _has_pfx(tr.raw, b"\xf2")) \
                 or tr.raw[:1] != b"\xe9" or len(tr.raw) != 3 \
                 or tr.branch_target is None:
             return "next"
@@ -5818,7 +5825,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # row declines (computed pointer fields): count
         # that arm as a redefinition so sibling chains sharing
         # the scratch slot stay convertible.
-        if n > 0 and instructions[n - 1].mnemonic != "push":
+        if n > 0 and instructions[n - 1].id != X86_INS_PUSH:
             try:
                 arm = str_chain_arm(instructions, n)
             except Exception:
@@ -5832,7 +5839,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                             return True
                         break
                     if nxt.mnemonic.startswith("j") \
-                            or nxt.mnemonic in ("call", "retf"):
+                            or ((nxt.id == X86_INS_CALL and not _has_pfx(nxt.raw, b"\xf2")) or (nxt.id == X86_INS_RETF and not _has_pfx(nxt.raw, b"\xf2"))):
                         break
         try:
             tail = str_expr_tail(instructions, n, ctx.helpers)
@@ -5925,7 +5932,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             texts.append(text)
             if kind == "word":
                 cursor += 2 \
-                    if instructions[cursor].mnemonic == "mov" \
+                    if instructions[cursor].id == X86_INS_MOV \
                     else 1
             else:
                 cursor += 3
@@ -6769,7 +6776,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         mov_ax, push_ax, call = instructions[stop:stop + 3]
         if mov_ax.raw[:1] != b"\xb8" or len(mov_ax.raw) != 3 \
                 or mov_ax.reloc or push_ax.raw != b"\x50" \
-                or push_ax.reloc or call.mnemonic != "lcall" \
+                or push_ax.reloc or call.id != X86_INS_LCALL \
                 or call.far_call is None:
             return "next"
         shape = ctx.helpers.get(call.far_call[1])
@@ -6898,7 +6905,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         value = None
         chain = pos
         load = instructions[pos]
-        if not load.reloc and load.mnemonic == "mov" \
+        if not load.reloc and load.id == X86_INS_MOV \
                 and load.raw[0] == 0x8B \
                 and ((len(load.raw) == 3 and load.raw[1] == 0x46)
                      or (len(load.raw) == 4
@@ -6939,7 +6946,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if loadpos >= len(instructions):
             return "next"
         store = instructions[loadpos]
-        if store.reloc or store.mnemonic != "mov" \
+        if store.reloc or store.id != X86_INS_MOV \
                 or len(store.raw) != 4 or store.raw[:2] != b"\x89\x85":
             return "next"
         base = int.from_bytes(store.raw[2:4], "little")
@@ -6993,12 +7000,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if loadpos + 1 >= len(instructions):
             return "next"
         read = instructions[loadpos]
-        if read.reloc or read.mnemonic != "mov" \
+        if read.reloc or read.id != X86_INS_MOV \
                 or len(read.raw) != 4 or read.raw[:2] != b"\x8b\x85":
             return "next"
         base = int.from_bytes(read.raw[2:4], "little")
         dest = instructions[loadpos + 1]
-        if dest.reloc or dest.mnemonic != "mov" \
+        if dest.reloc or dest.id != X86_INS_MOV \
                 or dest.raw[0] != 0x89 \
                 or not ((len(dest.raw) == 3 and dest.raw[1] == 0x46)
                         or (len(dest.raw) == 4
@@ -7044,7 +7051,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if pos + 2 >= len(instructions):
             return "next"
         load, clear, park = instructions[pos:pos + 3]
-        if load.reloc or load.mnemonic != "mov" \
+        if load.reloc or load.id != X86_INS_MOV \
                 or load.raw[0] != 0x8A \
                 or not ((len(load.raw) == 3 and load.raw[1] == 0x46)
                         or (len(load.raw) == 4
@@ -7081,7 +7088,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if loadpos + 1 >= len(instructions):
             return "next"
         read = instructions[loadpos]
-        if read.reloc or read.mnemonic != "mov" \
+        if read.reloc or read.id != X86_INS_MOV \
                 or len(read.raw) != 4 or read.raw[:2] != b"\x8b\x85":
             return "next"
         base = int.from_bytes(read.raw[2:4], "little")
@@ -7101,7 +7108,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if loadpos2 >= len(instructions):
             return "next"
         store = instructions[loadpos2]
-        if store.reloc or store.mnemonic != "mov" \
+        if store.reloc or store.id != X86_INS_MOV \
                 or len(store.raw) != 4 \
                 or store.raw[:2] != b"\x89\x85":
             return "next"
@@ -7156,7 +7163,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if endpos >= len(instructions):
             return "next"
         store = instructions[endpos]
-        if store.reloc or store.mnemonic != "mov" \
+        if store.reloc or store.id != X86_INS_MOV \
                 or len(store.raw) != 5 \
                 or store.raw[:2] != b"\xc6\x85":
             return "next"
@@ -7210,7 +7217,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if cmp_.reloc or len(cmp_.raw) != 5 \
                 or cmp_.raw[:2] != b"\x80\xbd":
             return "next"
-        if jump.reloc or jump.mnemonic != "jmp" \
+        if jump.reloc or (jump.id != X86_INS_JMP or _has_pfx(jump.raw, b"\xf2")) \
                 or len(jump.raw) not in (2, 3) \
                 or jump.branch_target is None:
             return "next"
@@ -7244,7 +7251,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 or layout[2] != "byte" \
                 or var is None or var[1] != "table":
             return "next"
-        if jcc.mnemonic in ("jl", "jge", "jle", "jg"):
+        if ((jcc.id == X86_INS_JL and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JGE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JLE and not _has_pfx(jcc.raw, b"\xf2")) or (jcc.id == X86_INS_JG and not _has_pfx(jcc.raw, b"\xf2"))):
             return "next"
         if target != ctx.body_end and target not in by_addr:
             return "next"
@@ -7578,7 +7585,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         chain_pos = None
         got = None
         ins = first
-        if not ins.reloc and ins.mnemonic == "mov":
+        if not ins.reloc and ins.id == X86_INS_MOV:
             raw = ins.raw
             if raw[:1] == b"\xa1" and len(raw) == 3:
                 var = ctx.variables.get(
@@ -7626,7 +7633,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 # it is one mnemonic test, while the chain
                 # parse behind it is not.
                 prev = instructions[probe_pos - 1]
-                if prev.mnemonic != "lcall" \
+                if prev.id != X86_INS_LCALL \
                         or _real_helper(ctx, prev) != "real_trunc":
                     continue
                 try:
@@ -7771,7 +7778,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 and len(early) == len(rungs) \
                 and cur < len(instructions):
             jmp = instructions[cur]
-            if jmp.mnemonic == "jmp" and not jmp.reloc \
+            if (jmp.id == X86_INS_JMP and not _has_pfx(jmp.raw, b"\xf2")) and not jmp.reloc \
                     and jmp.raw[:1] == b"\xe9" \
                     and len(jmp.raw) == 3 \
                     and jmp.branch_target is not None \
@@ -7886,7 +7893,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         jmp = instructions[fstop]
         top = jmp.branch_target \
-            if jmp.mnemonic == "jmp" and not jmp.reloc else None
+            if (jmp.id == X86_INS_JMP and not _has_pfx(jmp.raw, b"\xf2")) and not jmp.reloc else None
         total = take(pos, byte_length + len(jmp.raw)) \
             if top is not None else None
         fok = total is not None and top in by_addr and top < first.addr
@@ -7950,7 +7957,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 rung_end = instructions[cur].addr + nbytes
                 nxt = instructions[nstop] \
                     if nstop < len(instructions) else None
-                if nxt is not None and nxt.mnemonic == "jmp" \
+                if nxt is not None and (nxt.id == X86_INS_JMP and not _has_pfx(nxt.raw, b"\xf2")) \
                         and not nxt.reloc \
                         and nxt.branch_target is not None \
                         and nxt.branch_target < first.addr \
@@ -8098,7 +8105,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # alone recompiles its own les and shifts the code.
         from .reconstruct import _pas_string_literal
         first = instructions[pos]
-        if first.mnemonic != "les" or first.reloc \
+        if first.id != X86_INS_LES or first.reloc \
                 or pos + 3 >= len(instructions):
             return "next"
         slot = None
@@ -8115,7 +8122,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if slot is None:
             return "next"
         cmp_, jne = instructions[pos + 1:pos + 3]
-        if cmp_.reloc or jne.reloc or jne.mnemonic != "jne" \
+        if cmp_.reloc or jne.reloc or (jne.id != X86_INS_JNE or _has_pfx(jne.raw, b"\xf2")) \
                 or len(jne.raw) != 2 or jne.branch_target is None:
             return "next"
         if len(cmp_.raw) != 5 or cmp_.raw[:3] != b"\x26\x80\x7d":
@@ -8269,7 +8276,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if stop >= len(instructions):
             return "next"
         call = instructions[stop]
-        if call.mnemonic != "lcall" or call.far_call is None:
+        if call.id != X86_INS_LCALL or call.far_call is None:
             return "next"
         shape = ctx.helpers.get(call.far_call[1])
         if shape is None or shape.name != "str_insert":
@@ -8601,7 +8608,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if loadpos >= len(instructions):
             return "next"
         les = instructions[loadpos]
-        if les.reloc or les.mnemonic != "les" or len(les.raw) != 4 \
+        if les.reloc or les.id != X86_INS_LES or len(les.raw) != 4 \
                 or les.raw[:2] != b"\xc4\xbd":
             return "next"
         base = int.from_bytes(les.raw[2:4], "little")
@@ -8609,7 +8616,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         field = 0
         if cursor < len(instructions):
             add = instructions[cursor]
-            if not add.reloc and add.mnemonic == "add" \
+            if not add.reloc and add.id == X86_INS_ADD \
                     and add.raw[:2] == b"\x81\xc7" and len(add.raw) == 4:
                 field = int.from_bytes(add.raw[2:4], "little")
                 cursor += 1
@@ -8617,7 +8624,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         store = instructions[cursor]
         raw = store.raw
-        if store.reloc or store.mnemonic != "mov" or raw[:2] != b"\x26\xc6":
+        if store.reloc or store.id != X86_INS_MOV or raw[:2] != b"\x26\xc6":
             return "next"
         if raw[2] == 0x45 and len(raw) == 5:
             disp, value = raw[3], raw[4]
@@ -8882,7 +8889,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if pos + 2 > len(instructions):
             return "next"
         setup, call = instructions[pos:pos + 2]
-        if call.mnemonic != "lcall" or call.far_call is None:
+        if call.id != X86_INS_LCALL or call.far_call is None:
             return "next"
         shape = ctx.helpers.get(call.far_call[1])
         if shape is None or shape.name != "halt":
@@ -8934,7 +8941,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # row stays dormant on any other argument spelling,
         # test, jump, or unnameable callee.
         first = instructions[pos]
-        if first.mnemonic != "lcall" or first.far_call is None:
+        if first.id != X86_INS_LCALL or first.far_call is None:
             return "next"
         shape = ctx.helpers.get(first.far_call[1])
         if shape is None or shape.name != "ioresult":
@@ -8944,7 +8951,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         test, jump, push, call = instructions[pos + 1:pos + 5]
         if test.reloc or test.raw != b"\x09\xc0":
             return "next"
-        if jump.reloc or jump.mnemonic != "je" \
+        if jump.reloc or (jump.id != X86_INS_JE or _has_pfx(jump.raw, b"\xf2")) \
                 or len(jump.raw) != 2 \
                 or jump.branch_target is None \
                 or jump.branch_target <= jump.end:
@@ -8967,7 +8974,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             call = instructions[pos + 5]
         else:
             return "next"
-        if call.mnemonic != "lcall" or call.far_call is None:
+        if call.id != X86_INS_LCALL or call.far_call is None:
             return "next"
         seg, off = call.far_call
         if seg == ctx.paragraph or seg not in (ctx.code_units or {}):
@@ -9010,7 +9017,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # static-link pushes, and other arities stay
         # dormant.
         first = instructions[pos]
-        if first.mnemonic != "lcall" or first.far_call is None:
+        if first.id != X86_INS_LCALL or first.far_call is None:
             return "next"
         shape = ctx.helpers.get(first.far_call[1])
         if shape is None or shape.name != "ioresult":
@@ -9020,7 +9027,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         test, jump, push = instructions[pos + 1:pos + 4]
         if test.reloc or test.raw != b"\x09\xc0":
             return "next"
-        if jump.reloc or jump.mnemonic != "je" \
+        if jump.reloc or (jump.id != X86_INS_JE or _has_pfx(jump.raw, b"\xf2")) \
                 or len(jump.raw) != 2 \
                 or jump.branch_target is None \
                 or jump.branch_target <= jump.end:
@@ -9045,7 +9052,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         else:
             return "next"
         call = instructions[call_at]
-        if call.mnemonic != "call" or call.raw[:1] != b"\xE8" \
+        if (call.id != X86_INS_CALL or _has_pfx(call.raw, b"\xf2")) or call.raw[:1] != b"\xE8" \
                 or len(call.raw) != 3 \
                 or call.branch_target is None \
                 or call.branch_target not in span_set:
@@ -9099,7 +9106,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # join; near jumps and invalid targets stay
         # dormant.
         first = instructions[pos]
-        if first.mnemonic != "lcall" or first.far_call is None:
+        if first.id != X86_INS_LCALL or first.far_call is None:
             return "next"
         shape = ctx.helpers.get(first.far_call[1])
         if shape is None or shape.name != "ioresult":
@@ -9109,7 +9116,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         test, jump = instructions[pos + 1], instructions[pos + 2]
         if test.reloc or test.raw != b"\x09\xc0":
             return "next"
-        if jump.reloc or jump.mnemonic != "jne" \
+        if jump.reloc or (jump.id != X86_INS_JNE or _has_pfx(jump.raw, b"\xf2")) \
                 or len(jump.raw) != 2 \
                 or jump.branch_target is None \
                 or jump.branch_target <= jump.end:
@@ -9136,7 +9143,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # the block form. Near jumps and invalid targets
         # stay dormant.
         first = instructions[pos]
-        if first.mnemonic != "lcall" or first.far_call is None:
+        if first.id != X86_INS_LCALL or first.far_call is None:
             return "next"
         shape = ctx.helpers.get(first.far_call[1])
         if shape is None or shape.name != "ioresult":
@@ -9146,7 +9153,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         test, jump = instructions[pos + 1], instructions[pos + 2]
         if test.reloc or test.raw != b"\x09\xc0":
             return "next"
-        if jump.reloc or jump.mnemonic != "je" \
+        if jump.reloc or (jump.id != X86_INS_JE or _has_pfx(jump.raw, b"\xf2")) \
                 or len(jump.raw) != 2 \
                 or jump.branch_target is None \
                 or jump.branch_target <= jump.end:
@@ -9764,14 +9771,14 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if ins.reloc:
                 return None
             span_hit = None
-            if ins.mnemonic == "call" \
+            if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) \
                     and ins.raw[:1] == b"\xE8" \
                     and len(ins.raw) == 3:
                 span_hit = (ins.branch_target, len(ins.raw))
-            elif ins.mnemonic == "push" and ins.raw == b"\x0E" \
+            elif ins.id == X86_INS_PUSH and ins.raw == b"\x0E" \
                     and pos + 1 < len(instructions):
                 nxt = instructions[pos + 1]
-                if nxt.mnemonic == "call" \
+                if (nxt.id == X86_INS_CALL and not _has_pfx(nxt.raw, b"\xf2")) \
                         and not nxt.reloc \
                         and nxt.raw[:1] == b"\xE8" \
                         and len(nxt.raw) == 3:
@@ -10139,7 +10146,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if end >= len(instructions):
             return "next"
         store = instructions[end]
-        if store.reloc or store.mnemonic != "mov" \
+        if store.reloc or store.id != X86_INS_MOV \
                 or len(store.raw) != 3 or store.raw[:1] != b"\xa1":
             return "next"
         entry = ctx.variables.get(int.from_bytes(store.raw[1:3],
@@ -10182,7 +10189,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if jump.reloc or jump.branch_target is None \
                 or len(jump.raw) != 2:
             return "next"
-        entry = JCC_SKIP.get(jump.mnemonic or "")
+        entry = (JCC_SKIP_ID.get(jump.id) if not _has_pfx(jump.raw, b"\xf2") else None)
         if entry is None:
             return "next"
         rel, signed = entry
@@ -11569,13 +11576,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # instruction is a source-level goto. A weak shape
         # like the conds: failures fall through to later
         # shapes.
-        if first.reloc or first.mnemonic != "jmp" \
+        if first.reloc or (first.id != X86_INS_JMP or _has_pfx(first.raw, b"\xf2")) \
                 or first.branch_target is None:
             return "next"
         if pos > 0:
             prev = instructions[pos - 1]
             if not prev.reloc \
-                    and prev.mnemonic not in ("call", "lcall") \
+                    and not ((prev.id == X86_INS_CALL and not _has_pfx(prev.raw, b"\xf2")) or prev.id == X86_INS_LCALL) \
                     and prev.branch_target is not None:
                 # Paired with the conditional jump above, not
                 # a source goto (covers every generated
@@ -11670,7 +11677,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # them and unbalance the stack. Claimed (converted)
         # pushes belong to earlier statements.
         back = pos - 1
-        while back >= 0 and instructions[back].mnemonic == "push" \
+        while back >= 0 and instructions[back].id == X86_INS_PUSH \
                 and back not in consumed:
             back -= 1
         if back != pos - 1:
@@ -11741,7 +11748,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if base is None:
             return "next"
         name = None
-        if call.mnemonic == "lcall" and call.far_call is not None \
+        if call.id == X86_INS_LCALL and call.far_call is not None \
                 and call_at + 1 <= len(instructions):
             seg, off = call.far_call
             # The Random head supplies the whole pushed word, so
@@ -11759,7 +11766,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if name is None:
                 return "next"
             back = pos - 1
-            while back >= 0 and instructions[back].mnemonic == "push" \
+            while back >= 0 and instructions[back].id == X86_INS_PUSH \
                     and back not in consumed:
                 back -= 1
             if back != pos - 1:
@@ -11772,7 +11779,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             found.flats[first.addr] = (
                 instructions[stop - 1].end, [statement])
             return ("commit", stop)
-        if call.mnemonic == "call" and not call.reloc \
+        if (call.id == X86_INS_CALL and not _has_pfx(call.raw, b"\xf2")) and not call.reloc \
                 and call.raw[:1] == b"\xE8" \
                 and len(call.raw) == 3 \
                 and call.branch_target is not None:
@@ -11792,7 +11799,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     or declarable[0].typename not in ("Word", "Integer"):
                 return "next"
             back = pos - 1
-            while back >= 0 and instructions[back].mnemonic == "push" \
+            while back >= 0 and instructions[back].id == X86_INS_PUSH \
                     and back not in consumed:
                 back -= 1
             if back != pos - 1:
@@ -12033,7 +12040,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # `S[I] := UpCase(S[I])` (probes UC6/UC7) parses through
         # disasm.upcase_indexed_assign.
         first = instructions[pos]
-        if first.mnemonic != "mov" or first.reloc:
+        if first.id != X86_INS_MOV or first.reloc:
             return "next"
         try:
             hit = upcase_assign(insn_list, pos, ctx.helpers)
@@ -12071,7 +12078,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # The main rows' expression stores (reconstruct.expr_stmt).
         from .reconstruct import expr_stmt
         first = instructions[pos]
-        if first.mnemonic != "mov" or first.reloc:
+        if first.id != X86_INS_MOV or first.reloc:
             return "next"
         names = ctx.expr_names_memo
         if names is None:
@@ -12142,7 +12149,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         limit = None
         ldepth = None
         if cur + 4 <= n and not load.reloc \
-                and load.mnemonic == "mov" \
+                and load.id == X86_INS_MOV \
                 and load.raw[:1] == b"\xB8" \
                 and len(load.raw) == 3:
             # `for I := 1 to Length(TBL[J].F)`: a MUL-form
@@ -12181,7 +12188,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 return "next"
             limit = f"Length({field})"
             cur += 4
-        elif not load.reloc and load.mnemonic == "les" \
+        elif not load.reloc and load.id == X86_INS_LES \
                 and cur + 1 < n and len(load.raw) in (3, 4):
             modrm = load.raw[1]
             size = 3 if modrm & 0xC0 == 0x40 else 4
@@ -12230,7 +12237,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 cur += 1
             else:
                 return "next"
-        past = {"ja": "to", "jb": "downto"}
+        past = {X86_INS_JA: "to", X86_INS_JB: "downto"}
         direction = None
         start_val = None
         if cur + 7 <= n:
@@ -12245,12 +12252,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     and frame_disp(cmp, 0x3A, 0) == sdepth \
                     and not jcc.reloc and len(jcc.raw) == 2 \
                     and jcc.branch_target is not None \
-                    and jcc.mnemonic in past:
+                    and jcc.id in past:
                 # `to`: the limit lands in a 1-byte compiler
                 # temp first, then the start imm is tested.
                 ldepth = sdepth + 1
                 start_val = start_ins.raw[1]
-                direction = past[jcc.mnemonic]
+                direction = past[jcc.id]
                 if direction != "to":
                     direction = None
                 else:
@@ -12269,8 +12276,8 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     and frame_disp(cmp, 0x3A, 0) == sdepth \
                     and not jcc.reloc and len(jcc.raw) == 2 \
                     and jcc.branch_target is not None \
-                    and jcc.mnemonic == "jbe" \
-                    and not far.reloc and far.mnemonic == "jmp" \
+                    and (jcc.id == X86_INS_JBE and not _has_pfx(jcc.raw, b"\xf2")) \
+                    and not far.reloc and (far.id == X86_INS_JMP and not _has_pfx(far.raw, b"\xf2")) \
                     and far.raw[:1] == b"\xE9" \
                     and far.branch_target is not None \
                     and jcc.branch_target == far.end:
@@ -12289,12 +12296,12 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     and len(cmp.raw) == 2 \
                     and not jcc.reloc and len(jcc.raw) == 2 \
                     and jcc.branch_target is not None \
-                    and jcc.mnemonic in past:
+                    and jcc.id in past:
                 # Downto compares the limit against the start
                 # imm with no limit store (probe FBD): the
                 # counter starts at the limit.
                 start_val = cmp.raw[1]
-                direction = past[jcc.mnemonic]
+                direction = past[jcc.id]
                 if direction != "downto":
                     direction = None
                 else:
@@ -12327,15 +12334,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if end_pos < head_stop + 2:
             return "next"
         last = instructions[end_pos - 1]
-        if last.mnemonic == "jmp" and last.raw[:1] == b"\xe9" \
+        if (last.id == X86_INS_JMP and not _has_pfx(last.raw, b"\xf2")) and last.raw[:1] == b"\xe9" \
                 and not last.reloc and last.branch_target == loop_top \
                 and end_pos >= head_stop + 4:
             back = instructions[end_pos - 2]
-            if back.mnemonic != "je" or len(back.raw) != 2 \
+            if (back.id != X86_INS_JE or _has_pfx(back.raw, b"\xf2")) or len(back.raw) != 2 \
                     or back.branch_target != last.end:
                 return "next"
             tail_pos = end_pos - 4
-        elif last.mnemonic == "jne" and len(last.raw) == 2 \
+        elif (last.id == X86_INS_JNE and not _has_pfx(last.raw, b"\xf2")) and len(last.raw) == 2 \
                 and last.branch_target == loop_top:
             tail_pos = end_pos - 3
         else:
@@ -12393,7 +12400,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for k in range(head_stop, tail_pos):
             ins = instructions[k]
             target = ins.branch_target
-            if target is None or ins.mnemonic in ("call", "lcall"):
+            if target is None or ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL):
                 continue
             if not (body_start <= target <= tail_start
                     or target == end or target == ctx.body_end
@@ -12449,7 +12456,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         tail_pos = None
         for k in range(pos + 3, n):
             ins = instructions[k]
-            if ins.mnemonic == "jne" and len(ins.raw) == 2 \
+            if (ins.id == X86_INS_JNE and not _has_pfx(ins.raw, b"\xf2")) and len(ins.raw) == 2 \
                     and ins.branch_target == loop_top:
                 tail_pos = k - 1
                 break
@@ -12494,7 +12501,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for k in range(pos + 3, tail_pos):
             ins = instructions[k]
             target = ins.branch_target
-            if target is None or ins.mnemonic in ("call", "lcall"):
+            if target is None or ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL):
                 continue
             if not (body_start <= target <= tail_start
                     or target == end or target == ctx.body_end):
@@ -12580,22 +12587,23 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         start_val = int.from_bytes(start_ins.raw[1:3], "little")
         jcc = instructions[cur + 3]
         cur += 4
-        past = {"ja": ("to", False), "jg": ("to", True),
-                "jb": ("downto", False), "jl": ("downto", True)}
-        notpast = {"jbe": "ja", "jle": "jg", "jae": "jb", "jge": "jl"}
+        past = {X86_INS_JA: ("to", False), X86_INS_JG: ("to", True),
+                X86_INS_JB: ("downto", False), X86_INS_JL: ("downto", True)}
+        notpast = {X86_INS_JBE: X86_INS_JA, X86_INS_JLE: X86_INS_JG,
+                   X86_INS_JAE: X86_INS_JB, X86_INS_JGE: X86_INS_JL}
         if jcc.reloc or len(jcc.raw) != 2 or jcc.branch_target is None:
             return "next"
-        if jcc.mnemonic in past:
-            direction, signed = past[jcc.mnemonic]
+        if jcc.id in past:
+            direction, signed = past[jcc.id]
             end = jcc.branch_target
-        elif jcc.mnemonic in notpast and cur < n:
+        elif jcc.id in notpast and cur < n:
             far = instructions[cur]
-            if far.reloc or far.mnemonic != "jmp" \
+            if far.reloc or (far.id != X86_INS_JMP or _has_pfx(far.raw, b"\xf2")) \
                     or far.raw[:1] != b"\xe9" \
                     or jcc.branch_target != far.end \
                     or far.branch_target is None:
                 return "next"
-            direction, signed = past[notpast[jcc.mnemonic]]
+            direction, signed = past[notpast[jcc.id]]
             end = far.branch_target
             cur += 1
         else:
@@ -12619,15 +12627,15 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # The tail sits right before END: the near `jne L` or the
         # far `je +3 ; jmp L` form.
         last = instructions[end_pos - 1]
-        if last.mnemonic == "jmp" and last.raw[:1] == b"\xe9" \
+        if (last.id == X86_INS_JMP and not _has_pfx(last.raw, b"\xf2")) and last.raw[:1] == b"\xe9" \
                 and not last.reloc and last.branch_target == loop_top \
                 and end_pos >= head_stop + 4:
             back = instructions[end_pos - 2]
-            if back.mnemonic != "je" or len(back.raw) != 2 \
+            if (back.id != X86_INS_JE or _has_pfx(back.raw, b"\xf2")) or len(back.raw) != 2 \
                     or back.branch_target != last.end:
                 return "next"
             tail_pos = end_pos - 4
-        elif last.mnemonic == "jne" and len(last.raw) == 2 \
+        elif (last.id == X86_INS_JNE and not _has_pfx(last.raw, b"\xf2")) and len(last.raw) == 2 \
                 and last.branch_target == loop_top:
             tail_pos = end_pos - 3
         else:
@@ -12663,7 +12671,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         for k in range(head_stop, tail_pos):
             ins = instructions[k]
             target = ins.branch_target
-            if target is None or ins.mnemonic in ("call", "lcall"):
+            if target is None or ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL):
                 continue
             if not (body_start <= target <= tail_start
                     or target == end or target == ctx.body_end):
@@ -13011,7 +13019,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # Claimed (converted) pushes belong to earlier
         # statements.
         back = pos - 1
-        while back >= 0 and instructions[back].mnemonic == "push" \
+        while back >= 0 and instructions[back].id == X86_INS_PUSH \
                 and back not in consumed:
             back -= 1
         if back != pos - 1:
@@ -13115,7 +13123,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         test, jump = instructions[call_stop], instructions[call_stop + 1]
         if test.raw != b"\x08\xc0" or test.reloc \
                 or jump.reloc or len(jump.raw) != 2 \
-                or jump.mnemonic not in ("je", "jne") \
+                or not ((jump.id == X86_INS_JE and not _has_pfx(jump.raw, b"\xf2")) or (jump.id == X86_INS_JNE and not _has_pfx(jump.raw, b"\xf2"))) \
                 or jump.branch_target is None:
             return "next"
         total = byte_length + len(test.raw) + len(jump.raw)
@@ -13133,7 +13141,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         call_text = render_bool_call(callee, args, declarable)
         if call_text is None:
             return "next"
-        if jump.mnemonic == "jne":
+        if (jump.id == X86_INS_JNE and not _has_pfx(jump.raw, b"\xf2")):
             call_text = f"not {call_text}"
         statement = f"  if {call_text} then"
         if len(statement) > _STATEMENT_CAP:
@@ -13187,7 +13195,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             test, jump = instructions[call_stop], instructions[call_stop + 1]
             if test.raw != b"\x08\xc0" or test.reloc \
                     or jump.reloc or len(jump.raw) != 2 \
-                    or jump.mnemonic not in ("je", "jne") \
+                    or not ((jump.id == X86_INS_JE and not _has_pfx(jump.raw, b"\xf2")) or (jump.id == X86_INS_JNE and not _has_pfx(jump.raw, b"\xf2"))) \
                     or jump.branch_target is None:
                 del found.order[mark:]
                 return "next"
@@ -13199,7 +13207,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             if crossed is not None:
                 crossed_all.append(crossed)
             stop = call_stop + 2
-            if jump.mnemonic == "jne":
+            if (jump.id == X86_INS_JNE and not _has_pfx(jump.raw, b"\xf2")):
                 if body is None:
                     body = jump.branch_target
                 elif jump.branch_target != body:
@@ -13251,7 +13259,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # false condition in both threadings (past the body,
         # past the transfer), so both rows spell it alike.
         from .reconstruct import _pas_string_literal
-        skip = JCC_SKIP.get(jump.mnemonic or "")
+        skip = (JCC_SKIP_ID.get(jump.id) if not _has_pfx(jump.raw, b"\xf2") else None)
         if skip is None:
             return None
         rel, signed = skip
@@ -13280,7 +13288,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return None
         if slot.typename == "Boolean" and imm == 0 \
                 and signed is None:
-            return name if jump.mnemonic == "je" else f"not {name}"
+            return name if (jump.id == X86_INS_JE and not _has_pfx(jump.raw, b"\xf2")) else f"not {name}"
         if slot.typename == "Char" and width_s == "byte":
             if imm > 0xFF or signed == "s":
                 return None
@@ -13316,9 +13324,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if not ctx.slots or pos + 2 >= len(instructions):
             return "next"
         first, jump, jmp = instructions[pos:pos + 3]
-        if first.mnemonic != "cmp" or jump.branch_target is None:
+        if first.id != X86_INS_CMP or jump.branch_target is None:
             return "next"
-        if len(jump.raw) != 2 or jmp.mnemonic != "jmp" \
+        if len(jump.raw) != 2 or (jmp.id != X86_INS_JMP or _has_pfx(jmp.raw, b"\xf2")) \
                 or jmp.reloc or jmp.branch_target is None:
             return "next"
         if jump.branch_target != jmp.end:
@@ -13369,7 +13377,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if not ctx.slots or pos + 1 >= len(instructions):
             return "next"
         first, jump = instructions[pos], instructions[pos + 1]
-        if first.mnemonic != "cmp" or jump.branch_target is None:
+        if first.id != X86_INS_CMP or jump.branch_target is None:
             return "next"
         if len(jump.raw) != 2:
             return "next"
@@ -13746,7 +13754,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return None
         if push_size.reloc or push_size.raw != b"\x50":
             return None
-        if call.mnemonic != "lcall" or call.far_call is None:
+        if call.id != X86_INS_LCALL or call.far_call is None:
             return None
         seg, off = call.far_call
         shape = ctx.helpers.get(off) if seg == ctx.system_seg else None
@@ -13792,7 +13800,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if pos + 3 > len(instructions):
             return None
         lea, push_ss, push_reg = instructions[pos:pos + 3]
-        if lea.mnemonic != "lea" or lea.reloc \
+        if lea.id != X86_INS_LEA or lea.reloc \
                 or len(lea.raw) not in (3, 4) \
                 or lea.raw[:1] != b"\x8d":
             return None
@@ -13809,7 +13817,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         return (depth, pos + 3) if depth > 0 else None
 
     def _helper_named(ins: Insn, name: str) -> bool:
-        return ins.mnemonic == "lcall" and ins.far_call is not None \
+        return ins.id == X86_INS_LCALL and ins.far_call is not None \
             and ins.far_call[0] == ctx.system_seg \
             and getattr(ctx.helpers.get(ins.far_call[1]), "name", None) == name
 
@@ -13832,10 +13840,10 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         if test.reloc or test.raw != b"\x08\xc0":
             return "next"
-        if skip.reloc or len(skip.raw) != 2 or skip.mnemonic != "je" \
+        if skip.reloc or len(skip.raw) != 2 or (skip.id != X86_INS_JE or _has_pfx(skip.raw, b"\xf2")) \
                 or skip.branch_target is None:
             return "next"
-        if jump.reloc or jump.mnemonic != "jmp" \
+        if jump.reloc or (jump.id != X86_INS_JMP or _has_pfx(jump.raw, b"\xf2")) \
                 or jump.branch_target is None:
             return "next"
         if skip.branch_target != jump.end:
@@ -14165,7 +14173,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         load, extend, to_real, mantissa, zero_si, zero_di, divide, \
             trunc, les, store = instructions[pos:pos + 10]
-        if load.reloc or load.mnemonic != "mov" or len(load.raw) not in (3, 4) \
+        if load.reloc or load.id != X86_INS_MOV or len(load.raw) not in (3, 4) \
                 or load.raw[:1] != b"\x8b":
             return "next"
         modrm = load.raw[1]
@@ -14186,7 +14194,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         if not _helper_named(divide, "real_div") \
                 or not _helper_named(trunc, "real_trunc"):
             return "next"
-        if les.reloc or les.mnemonic != "les" or len(les.raw) not in (3, 4) \
+        if les.reloc or les.id != X86_INS_LES or len(les.raw) not in (3, 4) \
                 or les.raw[:1] != b"\xc4" \
                 or les.raw[1] & 0xC7 != 0x46:
             return "next"
@@ -14541,7 +14549,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                 les = store
                 esta = instructions[dest_at + 1]
                 if not les.reloc and not esta.reloc \
-                        and les.mnemonic == "les" \
+                        and les.id == X86_INS_LES \
                         and len(les.raw) in (3, 4) \
                         and les.raw[:1] == b"\xc4" \
                         and les.raw[1] & 0xC7 == 0x46 \
@@ -14586,9 +14594,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         last = instructions[pos + 2]
         if first.reloc or middle.reloc or last.reloc:
             return "next"
-        if middle.mnemonic != "xor" or middle.raw != b"\x30\xe4":
+        if (middle.id != X86_INS_XOR or _has_pfx(middle.raw, b"\xf0")) or middle.raw != b"\x30\xe4":
             return "next"
-        if first.mnemonic != "mov" or last.mnemonic != "mov":
+        if first.id != X86_INS_MOV or last.id != X86_INS_MOV:
             return "next"
         src = _widen_operand(first.raw, True)
         dst = _widen_operand(last.raw, False)
@@ -14626,9 +14634,9 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         second = instructions[pos + 1]
         if first.reloc or second.reloc:
             return "next"
-        if first.mnemonic != "xor" or first.raw != b"\x31\xc0":
+        if (first.id != X86_INS_XOR or _has_pfx(first.raw, b"\xf0")) or first.raw != b"\x31\xc0":
             return "next"
-        if second.mnemonic != "mov":
+        if second.id != X86_INS_MOV:
             return "next"
         raw = second.raw
         if len(raw) == 3 and raw[:2] == b"\x89\x46":
@@ -14641,7 +14649,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
             return "next"
         if pos + 2 < len(instructions):
             nxt = instructions[pos + 2]
-            if not nxt.reloc and nxt.mnemonic == "mov":
+            if not nxt.reloc and nxt.id == X86_INS_MOV:
                 nraw = nxt.raw
                 if len(nraw) == 3 and nraw[:2] == b"\x89\x46":
                     ndisp = int.from_bytes(nraw[2:3], "little",
@@ -14683,11 +14691,11 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         last = instructions[pos + 2]
         if first.reloc or middle.reloc or last.reloc:
             return "next"
-        if first.mnemonic != "mov" or last.mnemonic != "mov":
+        if first.id != X86_INS_MOV or last.id != X86_INS_MOV:
             return "next"
-        if middle.mnemonic == "inc" and middle.raw == b"\x40":
+        if (middle.id == X86_INS_INC and not _has_pfx(middle.raw, b"\xf0")) and middle.raw == b"\x40":
             op = "+"
-        elif middle.mnemonic == "dec" and middle.raw == b"\x48":
+        elif (middle.id == X86_INS_DEC and not _has_pfx(middle.raw, b"\xf0")) and middle.raw == b"\x48":
             op = "-"
         else:
             return "next"
@@ -14737,7 +14745,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         second = instructions[pos + 1]
         if first.reloc or second.reloc:
             return "next"
-        if first.mnemonic != "mov" or second.mnemonic != "mov":
+        if first.id != X86_INS_MOV or second.id != X86_INS_MOV:
             return "next"
         src = _widen_operand(first.raw, True, word_load=True)
         dst = _widen_operand(second.raw, False)
@@ -14769,13 +14777,13 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         # specific multi-insn shape (for-rows included) wins
         # first; unnameable operands stay BASM.
         ins = instructions[pos]
-        if ins.reloc or ins.mnemonic not in ("inc", "dec"):
+        if ins.reloc or not ((ins.id == X86_INS_INC and not _has_pfx(ins.raw, b"\xf0")) or (ins.id == X86_INS_DEC and not _has_pfx(ins.raw, b"\xf0"))):
             return "next"
         raw = ins.raw
         if len(raw) < 3 or raw[0] not in (0xFE, 0xFF):
             return "next"
         modrm = raw[1]
-        want = 0 if ins.mnemonic == "inc" else 1
+        want = 0 if (ins.id == X86_INS_INC and not _has_pfx(ins.raw, b"\xf0")) else 1
         if (modrm >> 3) & 7 != want or modrm & 7 != 6:
             return "next"
         mod = modrm >> 6
@@ -14806,7 +14814,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
         stop = take(pos, len(raw))
         if stop is None:
             return "abort"
-        verb = "Inc" if ins.mnemonic == "inc" else "Dec"
+        verb = "Inc" if (ins.id == X86_INS_INC and not _has_pfx(ins.raw, b"\xf0")) else "Dec"
         statement = f"  {verb}({name});"
         if len(statement) > _STATEMENT_CAP:
             return "skip"
@@ -15095,7 +15103,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
                     and instructions[jpos].addr < end:
                 jpos += 1
             if jpos > pos0 and instructions[jpos - 1].end == end \
-                    and instructions[jpos - 1].mnemonic == "jmp":
+                    and (instructions[jpos - 1].id == X86_INS_JMP and not _has_pfx(instructions[jpos - 1].raw, b"\xf2")):
                 consumed.discard(jpos - 1)
             del found.gotos[addr]
     # TPC pools only the literals statements name, in first-use
@@ -15109,7 +15117,7 @@ def _span_shapes(instructions: Sequence[Insn], ctx: _SpanCtx,
     # _pool_leading_records, rests on the same probes).
     own_run = set(ctx.run_order)
     for n, ins in enumerate(instructions):
-        if ins.mnemonic == "mov" and ins.raw[:1] == b"\xbf" \
+        if ins.id == X86_INS_MOV and ins.raw[:1] == b"\xbf" \
                 and len(ins.raw) == 3 and n + 2 < len(instructions) \
                 and instructions[n + 1].raw == b"\x0e" \
                 and instructions[n + 2].raw == b"\x57":
@@ -15214,7 +15222,7 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     pascal_labels: Dict[int, str] = {}
     for ins in instructions:
         target = ins.branch_target
-        if target is None or ins.mnemonic in ("call", "lcall") \
+        if target is None or ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL) \
                 or target not in converted_starts \
                 or target in pascal_labels or shortenable_jump(ins):
             continue
@@ -15243,7 +15251,7 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
         if asm_run:
             for ins in asm_run:
                 if ins.branch_target is not None \
-                        and ins.mnemonic not in ("call", "lcall") \
+                        and not ((ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) or ins.id == X86_INS_LCALL) \
                         and ins.branch_target in pascal_labels:
                     used.add(ins.branch_target)
             source_ids.extend(_asm_block(asm_run, ctx.code_units,
@@ -15654,7 +15662,7 @@ def _scan_span_job(job):
                         bool(frame.params), check_off is not None,
                         shell_slots, bool(conv.ctx.vrelax),
                         tuple(conv.ctx.vsink), owned, cached())
-    if full and full[0].mnemonic == "enter":
+    if full and full[0].id == X86_INS_ENTER:
         # An `enter` head fuses frame and allocation: only
         # the whole-shell outcome above can regenerate it
         # (from the declared locals). The raw outcome below
@@ -15739,7 +15747,7 @@ def scan_pre_entry_spans(
 
     def near_targets(instructions: Sequence[Insn]) -> Set[int]:
         return {ins.branch_target for ins in instructions
-                if ins.mnemonic == "call" and ins.raw[:1] == b"\xE8"
+                if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) and ins.raw[:1] == b"\xE8"
                 and not ins.reloc and ins.branch_target in starts}
 
     span_insns: Dict[int, List[Insn]] = {}
@@ -15841,7 +15849,7 @@ def scan_pre_entry_spans(
         # the push pair) with a `C9` leave tail instead
         # (probes/py/gplusregen_probe.py GPA/GPB).
         # Anything else declines as before.
-        head_len = 1 if full and full[0].mnemonic == "enter" \
+        head_len = 1 if full and full[0].id == X86_INS_ENTER \
             and len(full[0].raw) == 4 else 2
         framed = len(full) >= 4 and (
             (head_len == 1 and full[0].raw[3] == 0)
@@ -15897,7 +15905,7 @@ def scan_pre_entry_spans(
                 and full[2].raw[:1] == b"\xB8" \
                 and len(full[2].raw) == 3:
             rest = full[3:]
-            if rest and rest[0].mnemonic == "lcall":
+            if rest and rest[0].id == X86_INS_LCALL:
                 rest = rest[1:]
             if rest and ((rest[0].raw[:1] == b"\x83"
                           and rest[0].raw[1:2] == b"\xEC"
@@ -16196,11 +16204,11 @@ def unit_var_evidence(data: bytes, paragraph: int
                 cmp, jump = body[pos], body[pos + 1]
                 if jump.branch_target is not None \
                         and not cmp.reloc and not jump.reloc \
-                        and cmp.mnemonic == "cmp" \
+                        and cmp.id == X86_INS_CMP \
                         and cmp.raw[:2] in (b"\x83\x3e", b"\x81\x3e") \
                         and (len(cmp.raw), cmp.raw[:2]) in (
                             (5, b"\x83\x3e"), (6, b"\x81\x3e")) \
-                        and jump.mnemonic in ("jl", "jge", "jle", "jg") \
+                        and ((jump.id == X86_INS_JL and not _has_pfx(jump.raw, b"\xf2")) or (jump.id == X86_INS_JGE and not _has_pfx(jump.raw, b"\xf2")) or (jump.id == X86_INS_JLE and not _has_pfx(jump.raw, b"\xf2")) or (jump.id == X86_INS_JG and not _has_pfx(jump.raw, b"\xf2"))) \
                         and len(jump.raw) == 2:
                     note(int.from_bytes(cmp.raw[2:4], "little"),
                          "integer")
@@ -17170,7 +17178,7 @@ def sweep_data_tables(
         if len(tail) >= 5 and tail[0].raw == b"\x1e" \
                 and tail[1].raw == b"\x57":
             direct = tail[2]
-            if direct.mnemonic == "lcall" \
+            if direct.id == X86_INS_LCALL \
                     and direct.far_call is not None:
                 found = helpers.get(direct.far_call[1])
                 if found is not None and found.name == "str_eq":
@@ -17183,7 +17191,7 @@ def sweep_data_tables(
             mov, push, call = tail[2:5]
             if mov.raw[:1] == b"\xb8" and len(mov.raw) == 3 \
                     and not mov.reloc and push.raw == b"\x50" \
-                    and not push.reloc and call.mnemonic == "lcall" \
+                    and not push.reloc and call.id == X86_INS_LCALL \
                     and call.far_call is not None:
                 found = helpers.get(call.far_call[1])
                 if found is not None \
@@ -17194,7 +17202,7 @@ def sweep_data_tables(
                         return ("string", capacity)
                     return None
             if mov.raw == b"\x31\xc0" and push.raw == b"\x50" \
-                    and not push.reloc and call.mnemonic == "lcall" \
+                    and not push.reloc and call.id == X86_INS_LCALL \
                     and call.far_call is not None:
                 found = helpers.get(call.far_call[1])
                 if found is not None \
@@ -17204,13 +17212,13 @@ def sweep_data_tables(
                     # at stride - 1 (see the decl rule).
                     return ("string", None)
             return None
-        if tail and tail[0].mnemonic == "mov":
+        if tail and tail[0].id == X86_INS_MOV:
             text = tail[0].text
             if "byte ptr" in text and "[di +" in text:
                 return ("byte", None)
             if "word ptr" in text and "[di +" in text:
                 return ("word", None)
-        if tail and tail[0].mnemonic == "les":
+        if tail and tail[0].id == X86_INS_LES:
             return ("pointer", None)
         return None
 
@@ -17230,7 +17238,7 @@ def sweep_data_tables(
         if end >= len(body):
             return None
         head = body[end]
-        if head.mnemonic != "mov" or head.reloc \
+        if head.id != X86_INS_MOV or head.reloc \
                 or len(head.raw) != 4 \
                 or head.raw[0] not in (0x88, 0x89) \
                 or head.raw[1] & 0xC7 != 0x85:
@@ -17282,7 +17290,7 @@ def sweep_data_tables(
         # the cluster test sees the same anchors.
         if base is None and end < len(body):
             les = body[end]
-            if les.mnemonic == "les" and not les.reloc \
+            if les.id == X86_INS_LES and not les.reloc \
                     and len(les.raw) in (3, 4) \
                     and les.raw[:1] == b"\xc4" \
                     and les.raw[1] in (0x3D, 0x7D, 0xBD):
@@ -17333,7 +17341,7 @@ def sweep_data_tables(
                 # evidence, and the use end stays on the LES so
                 # elem() sees it as the consumer.
                 les = body[end]
-                if les.mnemonic == "les" and not les.reloc \
+                if les.id == X86_INS_LES and not les.reloc \
                         and len(les.raw) in (3, 4) \
                         and les.raw[:1] == b"\xc4" \
                         and les.raw[1] in (0x3D, 0x7D, 0xBD):
@@ -17424,7 +17432,7 @@ def _loop_bound_after(body: Sequence["Insn"], end: int,
     use_addr = body[end].addr if end < len(body) else body[-1].end
     for pos in range(end, limit):
         first = body[pos]
-        if first.mnemonic != "cmp" or first.reloc:
+        if first.id != X86_INS_CMP or first.reloc:
             continue
         found = None
         value = 0
@@ -17480,7 +17488,7 @@ def _loop_bound_after(body: Sequence["Insn"], end: int,
         if found != counter or pos + 1 >= len(body):
             continue
         jump = body[pos + 1]
-        if jump.mnemonic not in ("je", "jne") or jump.reloc \
+        if not ((jump.id == X86_INS_JE and not _has_pfx(jump.raw, b"\xf2")) or (jump.id == X86_INS_JNE and not _has_pfx(jump.raw, b"\xf2"))) or jump.reloc \
                 or jump.branch_target is None:
             continue
         if jump.branch_target <= use_addr:
@@ -18111,7 +18119,7 @@ def sweep_record_tables(
                 mov, push, call = tail[2:5]
                 if mov.raw[:1] == b"\xb8" and len(mov.raw) == 3 \
                         and not mov.reloc and push.raw == b"\x50" \
-                        and not push.reloc and call.mnemonic == "lcall" \
+                        and not push.reloc and call.id == X86_INS_LCALL \
                         and call.far_call is not None:
                     shape = helpers.get(call.far_call[1])
                     if shape is not None \
@@ -18132,7 +18140,7 @@ def sweep_record_tables(
                         found.append((base, "string", capacity))
                 elif mov.raw == b"\x31\xc0" and push.raw == b"\x50" \
                         and not push.reloc \
-                        and call.mnemonic == "lcall" \
+                        and call.id == X86_INS_LCALL \
                         and call.far_call is not None:
                     shape = helpers.get(call.far_call[1])
                     if shape is not None \
@@ -18150,7 +18158,7 @@ def sweep_record_tables(
                     # for tiling.
                     wide = body[end:end + 8]
                     rest = wide[2:]
-                    if len(rest) >= 6 and rest[0].mnemonic == "lea" \
+                    if len(rest) >= 6 and rest[0].id == X86_INS_LEA \
                             and not rest[0].reloc \
                             and rest[1].raw == b"\x16" \
                             and not rest[1].reloc \
@@ -18161,7 +18169,7 @@ def sweep_record_tables(
                             and not rest[3].reloc \
                             and rest[4].raw == b"\x50" \
                             and not rest[4].reloc \
-                            and rest[5].mnemonic == "lcall" \
+                            and rest[5].id == X86_INS_LCALL \
                             and rest[5].far_call is not None:
                         shape = helpers.get(rest[5].far_call[1])
                         if shape is not None \
@@ -18188,7 +18196,7 @@ def sweep_record_tables(
                 found.append((disp, "byte", None))
             elif "word ptr" in ins.text:
                 found.append((disp, _word_anchor_kind(tail, pos), None))
-            elif ins.mnemonic == "les":
+            elif ins.id == X86_INS_LES:
                 found.append((disp, "pointer", None))
         return found
 
@@ -18238,7 +18246,7 @@ def sweep_record_tables(
                         and size.raw[:1] == b"\xb8" \
                         and len(size.raw) == 3 and not size.reloc \
                         and push_size.raw == b"\x50" \
-                        and call.mnemonic == "lcall" \
+                        and call.id == X86_INS_LCALL \
                         and call.far_call is not None:
                     shape = helpers.get(call.far_call[1])
                     if shape is not None and shape.name == "str_insert":
@@ -18721,7 +18729,7 @@ def _is_gplus(full: Sequence[Insn]) -> bool:
     """Whether a span's shell uses the {$G+} spellings
     (`enter` head or `leave` tail), so its regenerated form
     needs the directive in scope."""
-    return bool(full) and (full[0].mnemonic == "enter"
+    return bool(full) and (full[0].id == X86_INS_ENTER
                            or (len(full) >= 2
                                and full[-2].raw == b"\xC9"))
 
@@ -18762,7 +18770,7 @@ def _split_span_shell(insns: List[Insn], start: int, end: int,
     """
     if len(insns) < 3:
         return None
-    enter = insns[0].mnemonic == "enter" \
+    enter = insns[0].id == X86_INS_ENTER \
         and len(insns[0].raw) == 4 and insns[0].raw[3] == 0
     if not enter and not (insns[0].raw == b"\x55"
                           and insns[1].raw == b"\x89\xE5"):
@@ -18914,7 +18922,7 @@ def _split_interrupt_span_shell(full: List[Insn], start: int, end: int,
     body = full[len(_INTERRUPT_SHELL_HEAD):-len(_INTERRUPT_SHELL_TAIL)]
     if len(body) >= 3:
         load, loadds = body[0], body[1]
-        if load.mnemonic == "mov" and load.raw[:1] == b"\xb8" \
+        if load.id == X86_INS_MOV and load.raw[:1] == b"\xb8" \
                 and len(load.raw) == 3 and load.reloc \
                 and int.from_bytes(load.raw[1:3], "little") == data_para \
                 and loadds.raw == b"\x8e\xd8" and not loadds.reloc:
@@ -18948,7 +18956,7 @@ def _segment_const_symbol(ins: Insn, paragraph: int, data_para: int,
     same segment (probes/py/segload_probe.py, both toolchains).
     Anything else stays a link-safety decline.
     """
-    if not ins.reloc or ins.mnemonic != "mov" or len(ins.raw) != 3 \
+    if not ins.reloc or ins.id != X86_INS_MOV or len(ins.raw) != 3 \
             or ins.raw[:1] != b"\xB8":
         return None
     dest, comma, src = ins.op_str.partition(",")
@@ -18985,7 +18993,7 @@ def _offset_const_symbol(ins: Insn,
     start). Anything else stays numeric for the link-safety
     gates.
     """
-    if ins.reloc or ins.mnemonic != "mov":
+    if ins.reloc or ins.id != X86_INS_MOV:
         return None
     pos = 0
     while pos < len(ins.raw) \
@@ -19302,7 +19310,7 @@ def sweep_frame_untyped(instructions: Sequence[Insn],
     body = list(instructions)
     for pos, ins in enumerate(body):
         try:
-            if ins.mnemonic != "lcall" or ins.far_call is None:
+            if ins.id != X86_INS_LCALL or ins.far_call is None:
                 continue
             helper = helpers.get(ins.far_call[1])
             if helper is None \
@@ -19668,7 +19676,7 @@ def sweep_untyped_offsets(data: bytes, paragraphs: Sequence[int],
         body = list(span)
         for pos, ins in enumerate(body):
             try:
-                if ins.mnemonic != "lcall" \
+                if ins.id != X86_INS_LCALL \
                         or ins.far_call is None:
                     continue
                 seg, off = ins.far_call
@@ -19869,11 +19877,11 @@ def _ptr_push_pair(body: Sequence["Insn"], pos: int, base: int) -> bool:
     if len(here) != 1 or here[0][1] != 2:
         return False
     if here[0][0] == base + 2 and pos + 1 < len(body) \
-            and body[pos + 1].mnemonic == "push":
+            and body[pos + 1].id == X86_INS_PUSH:
         nxt = _bp_operands(body[pos + 1])
         return len(nxt) == 1 and nxt[0] == (base, 2)
     if here[0][0] == base and pos > 0 \
-            and body[pos - 1].mnemonic == "push":
+            and body[pos - 1].id == X86_INS_PUSH:
         prev = _bp_operands(body[pos - 1])
         return len(prev) == 1 and prev[0] == (base + 2, 2)
     return False
@@ -19920,7 +19928,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     # byte off a negative offset (C6 /0, disp8 or disp16).
     stored: Set[int] = set()
     for ins in body:
-        if ins.mnemonic != "mov" or len(ins.raw) not in (4, 5) \
+        if ins.id != X86_INS_MOV or len(ins.raw) not in (4, 5) \
                 or ins.raw[:1] != b"\xC6":
             continue
         modrm = ins.raw[1]
@@ -19939,7 +19947,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     # variables, a different kind).
     used: Set[int] = set()
     for ins in body:
-        if ins.mnemonic != "lea" or len(ins.raw) not in (3, 4) \
+        if ins.id != X86_INS_LEA or len(ins.raw) not in (3, 4) \
                 or ins.raw[:1] != b"\x8D":
             continue
         modrm = ins.raw[1]
@@ -19966,7 +19974,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
     # the string's), and depths inside the temp area stay pad.
     widths: Dict[int, int] = {}
     for ins in body:
-        if ins.mnemonic == "lea":
+        if ins.id == X86_INS_LEA:
             continue
         for off, width in _bp_operands(ins):
             if off >= 0 or width not in (1, 2):
@@ -19993,8 +20001,8 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
             widths[depth] = 4
     for first, second in zip(body, body[1:]):
         if second.branch_target is None or first.reloc \
-                or second.reloc or first.mnemonic != "cmp" \
-                or second.mnemonic not in ("jl", "jge", "jle", "jg") \
+                or second.reloc or first.id != X86_INS_CMP \
+                or not ((second.id == X86_INS_JL and not _has_pfx(second.raw, b"\xf2")) or (second.id == X86_INS_JGE and not _has_pfx(second.raw, b"\xf2")) or (second.id == X86_INS_JLE and not _has_pfx(second.raw, b"\xf2")) or (second.id == X86_INS_JG and not _has_pfx(second.raw, b"\xf2"))) \
                 or len(second.raw) != 2:
             continue
         if len(first.raw) == 4 and first.raw[:2] == b"\x83\x7e":
@@ -20013,7 +20021,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         # only an Integer regenerates it (probe W9 in
         # probes/py/writelong_probe.py, like W5 globally).
         if first.reloc or second.reloc \
-                or first.mnemonic != "mov" or second.raw != b"\x99" \
+                or first.id != X86_INS_MOV or second.raw != b"\x99" \
                 or len(first.raw) not in (3, 4) \
                 or first.raw[:1] != b"\x8b":
             continue
@@ -20079,7 +20087,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         clean = True
         for pos, ins in enumerate(body):
             for off, width in _bp_operands(ins):
-                if width < 2 or ins.mnemonic == "lea":
+                if width < 2 or ins.id == X86_INS_LEA:
                     continue
                 if base <= off < base + 256:
                     clean = False
@@ -20157,7 +20165,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         clean = True
         for ins in body:
             for off, width in _bp_operands(ins):
-                if width < 2 or ins.mnemonic == "lea":
+                if width < 2 or ins.id == X86_INS_LEA:
                     continue
                 if -hi <= off < -hi + size:
                     clean = False
@@ -20213,7 +20221,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         clean = True
         for ins in body:
             for off, width in _bp_operands(ins):
-                if width < 2 or ins.mnemonic == "lea":
+                if width < 2 or ins.id == X86_INS_LEA:
                     continue
                 if -depth <= off < -depth + size:
                     clean = False
@@ -20264,7 +20272,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         clean = True
         for ins in body:
             for off, width in _bp_operands(ins):
-                if width < 2 or ins.mnemonic == "lea":
+                if width < 2 or ins.id == X86_INS_LEA:
                     continue
                 if -depth <= off < -depth + size:
                     clean = False
@@ -20304,7 +20312,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         clean = True
         for ins in body:
             for off, width in _bp_operands(ins):
-                if width < 2 or ins.mnemonic == "lea":
+                if width < 2 or ins.id == X86_INS_LEA:
                     continue
                 if base <= off < base + extent:
                     clean = False
@@ -20343,9 +20351,9 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         clean = True
         for pos, ins in enumerate(body):
             for off, width in _bp_operands(ins):
-                if ins.mnemonic == "lea":
+                if ins.id == X86_INS_LEA:
                     continue
-                if ins.mnemonic in ("les", "lds") and off == base \
+                if ins.id in (X86_INS_LES, X86_INS_LDS) and off == base \
                         and width == 4:
                     continue
                 if not base <= off < base + 4:
@@ -20353,10 +20361,10 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                 if width < 2:
                     clean = False
                     break
-                if ins.mnemonic == "mov" and width == 2 \
+                if ins.id == X86_INS_MOV and width == 2 \
                         and "[" in ins.op_str.split(",")[0]:
                     continue
-                if ins.mnemonic == "push" and width == 2 \
+                if ins.id == X86_INS_PUSH and width == 2 \
                         and _ptr_push_pair(body, pos, base):
                     continue
                 clean = False
@@ -20415,7 +20423,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         clean = True
         for ins in body:
             for off, width in _bp_operands(ins):
-                if width < 2 or ins.mnemonic == "lea":
+                if width < 2 or ins.id == X86_INS_LEA:
                     continue
                 if base <= off < base + 256:
                     clean = False
@@ -20454,7 +20462,7 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
         clean = True
         for ins in body:
             for off, width in _bp_operands(ins):
-                if width < 2 or ins.mnemonic == "lea":
+                if width < 2 or ins.id == X86_INS_LEA:
                     continue
                 if base <= off < base + 128:
                     clean = False
@@ -20560,10 +20568,10 @@ def _unit_caller_shapes(paragraph: int,
         resolve = lambda idx, k=kind, s=stream: pops(k, s[idx])
         for n, ins in enumerate(stream):
             target: Optional[int] = None
-            if kind == "unit" and ins.mnemonic == "call" \
+            if kind == "unit" and (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) \
                     and ins.branch_target in bodies:
                 target = ins.branch_target
-            elif ins.mnemonic == "lcall" and ins.far_call is not None \
+            elif ins.id == X86_INS_LCALL and ins.far_call is not None \
                     and ins.far_call[0] == paragraph \
                     and ins.far_call[1] in bodies:
                 target = ins.far_call[1]
@@ -20573,8 +20581,7 @@ def _unit_caller_shapes(paragraph: int,
                 _chain_push_total(stream, n, ret_of[target],
                                   far_of.get(target, False), resolve))
         for k, ins in enumerate(stream):
-            if ins.mnemonic not in ("mov", "push", "lea", "les",
-                                    "lds"):
+            if ins.id not in (X86_INS_MOV, X86_INS_PUSH, X86_INS_LEA, X86_INS_LES, X86_INS_LDS):
                 continue
             try:
                 hit = call_with_args(stream, k, span_set, ret_of,
@@ -20588,7 +20595,7 @@ def _unit_caller_shapes(paragraph: int,
             if stop is None or stop - 1 < 0:
                 continue
             call_ins = stream[stop - 1]
-            if kind == "main" and call_ins.mnemonic != "lcall":
+            if kind == "main" and call_ins.id != X86_INS_LCALL:
                 # A main-segment near call shares the number
                 # space, never the segment: not ours.
                 continue
@@ -20674,7 +20681,7 @@ def _span_cache_snapshot(ctx, instructions, callee_rets):
             refs.add(value + 2)
         if ins.far_call is not None:
             far.add(tuple(ins.far_call))
-        if ins.mnemonic == "call" \
+        if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) \
                 and ins.branch_target is not None:
             near.add(ins.branch_target)
     variables = ctx.variables
@@ -21150,10 +21157,15 @@ def _var_word_slot_unsigned(body: Sequence[Insn],
         reg = load.group(1)
         for back in range(i - 2, -1, -1):
             prev = body[back]
-            if prev.mnemonic in ("call", "lcall", "ret", "retf",
-                                 "retn", "iret"):
+            if ((prev.id == X86_INS_CALL and not _has_pfx(prev.raw, b"\xf2"))
+                    or prev.id == X86_INS_LCALL
+                    or (prev.id == X86_INS_RET
+                        and not _has_pfx(prev.raw, b"\xf2\xf3"))
+                    or (prev.id == X86_INS_RETF
+                        and not _has_pfx(prev.raw, b"\xf2"))
+                    or prev.id == X86_INS_IRET):
                 break
-            if prev.mnemonic == "les":
+            if prev.id == X86_INS_LES:
                 if not prev.text.startswith(f"les {reg},"):
                     continue
                 found = _LES_BP_RE.match(prev.text)
@@ -21161,7 +21173,7 @@ def _var_word_slot_unsigned(body: Sequence[Insn],
                         and int(found.group(2), 0) == slot_off:
                     return True
                 break
-            if prev.mnemonic in ("mul", "div", "imul", "idiv") \
+            if prev.id in (X86_INS_MUL, X86_INS_DIV, X86_INS_IMUL, X86_INS_IDIV) \
                     and reg in ("ax", "dx"):
                 break
             wrote = _REG_WRITE_RE.match(prev.text)
@@ -21796,13 +21808,13 @@ def reconstruct_linked_unit(
         pre_rets = _pre_entry_ret_map(split.pre_entry) \
             if split.pre_entry else {}
         def pops(kind: str, ins: Insn) -> Optional[int]:
-            if ins.mnemonic == "call" \
+            if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) \
                     and ins.branch_target is not None:
                 if kind == "unit":
                     return unit_rets.get((paragraph,
                                           ins.branch_target))
                 return pre_rets.get(ins.branch_target)
-            if ins.mnemonic == "lcall" and ins.far_call is not None:
+            if ins.id == X86_INS_LCALL and ins.far_call is not None:
                 seg, off = ins.far_call
                 if seg == system_seg:
                     helper = helper_map.get(off)
@@ -21907,7 +21919,7 @@ def reconstruct_linked_unit(
     # purity before any conversion runs (rows render bare
     # under the header when this stays false).
     unit_checked = any(
-        ins.mnemonic == "lcall" and ins.far_call is not None
+        ins.id == X86_INS_LCALL and ins.far_call is not None
         and ins.far_call[0] == system_seg
         and ins.far_call[1] in io_check_offs
         for _, _, _, body, _, _, _, _, _, _ in middles
@@ -22210,7 +22222,7 @@ def reconstruct_linked_unit(
     forward_privates: Set[int] = set()
     for _, start, _, full, _, _, _, _, _, _, _ in span_bodies:
         for ins in full:
-            if ins.mnemonic == "call" \
+            if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) \
                     and ins.branch_target in order_index \
                     and order_index[ins.branch_target] \
                     > order_index[start] \

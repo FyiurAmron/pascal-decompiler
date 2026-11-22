@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Optional
+from capstone.x86_const import (X86_INS_IRET, X86_INS_JB, X86_INS_LCALL, X86_INS_RET, X86_INS_RETF)
 
 # EXE signatures, all VERIFIED on real compiler output:
 #   7.0: System unit embeds "Portions Copyright (c) 1983,92 Borland".
@@ -60,7 +61,7 @@ def stackcheck_offset(data: bytes) -> Optional[int]:
     byaddr = {i.addr: i for i in code}
     found = set()
     for i in code:
-        if i.mnemonic != "lcall" or i.far_call is None \
+        if i.id != X86_INS_LCALL or i.far_call is None \
                 or i.far_call[0] != system_seg:
             continue
         frame = byaddr.get(i.addr - 5)
@@ -94,7 +95,7 @@ def shift_helper_form(data: bytes) -> Optional[str]:
     share the dispatcher idiom in both builds and never vote.
     None when no classifiable shift helper is linked.
     """
-    from .disasm import disassemble
+    from .disasm import _has_pfx, disassemble
     from .mz import parse_mz
     from .reconstruct import analyse
     if detect(data).kind != "exe":
@@ -114,7 +115,7 @@ def shift_helper_form(data: bytes) -> Optional[str]:
         if len(i.raw) != 5 or i.raw[:2] != b"\x80\x3e" or i.raw[4:] != b"\x02":
             continue
         follower = byaddr.get(i.end)
-        if follower is None or follower.mnemonic != "jb":
+        if follower is None or (follower.id != X86_INS_JB or _has_pfx(follower.raw, b"\xf2")):
             continue
         body = []
         addr = follower.end
@@ -124,7 +125,9 @@ def shift_helper_form(data: bytes) -> Optional[str]:
                 break
             body.append(insn.mnemonic)
             addr = insn.end
-            if insn.mnemonic in ("ret", "retf", "iret"):
+            if ((insn.id == X86_INS_RET and not _has_pfx(insn.raw, b"\xf2\xf3"))
+                    or (insn.id == X86_INS_RETF and not _has_pfx(insn.raw, b"\xf2"))
+                    or insn.id == X86_INS_IRET):
                 break
         else:
             continue

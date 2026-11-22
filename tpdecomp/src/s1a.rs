@@ -13,7 +13,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::model::{ParamSlotMirror, SigMin};
-use crate::span::{MInsn, Val, at, i_le, slice2, slice3, slice4, slice5, slice6, slice8, slice11, slice13, slice_span, u_le};
+use crate::span::{has_pfx, MInsn, Val, at, i_le, slice2, slice3, slice4, slice5, slice6, slice8, slice11, slice13, slice_span, u_le};
+use crate::x86_ids::{X86_INS_AAD, X86_INS_AAM, X86_INS_ADC, X86_INS_ADD, X86_INS_CALL, X86_INS_CDQ, X86_INS_CMP, X86_INS_CWDE, X86_INS_DEC, X86_INS_DIV, X86_INS_IDIV, X86_INS_INC, X86_INS_INT1, X86_INS_INT3, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_LFS, X86_INS_LGS, X86_INS_LSS, X86_INS_MOV, X86_INS_MUL, X86_INS_NOP, X86_INS_OR, X86_INS_POP, X86_INS_PUSH, X86_INS_SALC, X86_INS_SBB, X86_INS_SHL, X86_INS_SHR, X86_INS_SUB, X86_INS_XLATB, X86_INS_XOR};
 
 fn bp_operand_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -176,8 +177,8 @@ fn upcase_indexed_re() -> &'static Regex {
 }
 
 /// Twin of `disasm._long_jcc`.
-pub fn long_jcc(m: &MInsn, want: &str) -> bool {
-    m.mnemonic == want
+pub fn long_jcc(m: &MInsn, want: i64) -> bool {
+    m.id == want
         && !m.reloc
         && m.raw.len() == 2
         && m.branch_target.is_some()
@@ -202,7 +203,7 @@ pub fn pop_arg(v: &[MInsn], pos: i64) -> bool {
 /// Twin of `reconstruct._bp_operands` (+ its cached helper: the
 /// helper is pure, so the engine recomputes instead of caching;
 /// per-span memo maps keyed by position cover hot repeats).
-pub fn bp_operands(mnemonic: &str, op_str: &str) -> Vec<(i64, i64)> {
+pub fn bp_operands(id: i64, op_str: &str) -> Vec<(i64, i64)> {
     if !op_str.contains("[bp") {
         return Vec::new();
     }
@@ -238,7 +239,7 @@ pub fn bp_operands(mnemonic: &str, op_str: &str) -> Vec<(i64, i64)> {
             width = 1;
         } else if piece.contains("dword ptr") {
             width = 4;
-        } else if matches!(mnemonic, "lds" | "les" | "lss" | "lfs" | "lgs") {
+        } else if matches!(id, X86_INS_LDS | X86_INS_LES | X86_INS_LSS | X86_INS_LFS | X86_INS_LGS) {
             width = 4;
         } else if !piece.contains("word ptr") {
             let regs: Vec<&str> = bp_size_reg_re()
@@ -386,7 +387,7 @@ pub fn word_index_load(
     m: &MInsn,
     scope: Option<String>,
 ) -> Option<(Option<String>, &'static str, i64)> {
-    if m.reloc || m.mnemonic != "mov" {
+    if m.reloc || m.id != X86_INS_MOV {
         return None;
     }
     if m.raw.starts_with(b"\x8b\x7e") && m.raw.len() == 3 {
@@ -425,7 +426,7 @@ pub fn real_prec(
 
 /// Twin of `disasm.byte_const_assign`.
 pub fn byte_const_assign(m: &MInsn) -> Option<(i64, i64)> {
-    if m.reloc || m.mnemonic != "mov" || !m.raw.starts_with(b"\xc6\x06") {
+    if m.reloc || m.id != X86_INS_MOV || !m.raw.starts_with(b"\xc6\x06") {
         return None;
     }
     if m.raw.len() != 5 {
@@ -440,7 +441,7 @@ pub fn byte_index_load(
     m: &MInsn,
     scope: Option<String>,
 ) -> Option<(Option<String>, &'static str, i64)> {
-    if m.reloc || m.mnemonic != "mov" {
+    if m.reloc || m.id != X86_INS_MOV {
         return None;
     }
     if m.raw.first() == Some(&0xa0) && m.raw.len() == 3 {
@@ -560,7 +561,7 @@ pub fn far_slot_ptr_load(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
         return None;
     }
     let ins = at(v, index);
-    if ins.reloc || ins.mnemonic != "les" {
+    if ins.reloc || ins.id != X86_INS_LES {
         return None;
     }
     if ins.raw.starts_with(b"\xc4\x7e") && ins.raw.len() == 3 {
@@ -625,13 +626,13 @@ pub fn long_wordside_leaf(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     let first = at(v, index);
     let second = at(v, index + 1);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.len() != 3
         || first.raw.first() != Some(&0xa1)
     {
         return None;
     }
-    if second.reloc || second.mnemonic != "xor" || second.raw.as_slice() != b"\x31\xd2" {
+    if second.reloc || (second.id != X86_INS_XOR || has_pfx(&second.raw, &[0xF0])) || second.raw.as_slice() != b"\x31\xd2" {
         return None;
     }
     Some((
@@ -642,7 +643,7 @@ pub fn long_wordside_leaf(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
 
 /// Twin of `unit_reconstruct._byte_load`.
 pub fn byte_load(m: &MInsn) -> Option<(&'static str, i64)> {
-    if m.reloc || m.mnemonic != "mov" {
+    if m.reloc || m.id != X86_INS_MOV {
         return None;
     }
     let raw = &m.raw;
@@ -699,19 +700,19 @@ pub fn width_at(v: &[MInsn], pos: i64, total: i64) -> Option<(i64, i64)> {
     }
     let first = at(v, pos);
     let second = at(v, pos + 1);
-    if second.mnemonic != "push"
+    if second.id != X86_INS_PUSH
         || second.raw.as_slice() != b"\x50"
         || second.reloc
     {
         return None;
     }
-    if first.mnemonic == "xor"
+    if (first.id == X86_INS_XOR && !has_pfx(&first.raw, &[0xF0]))
         && first.raw.as_slice() == b"\x31\xc0"
         && !first.reloc
     {
         return Some((0, pos + 2));
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xb8)
         && first.raw.len() == 3
         && !first.reloc
@@ -847,13 +848,13 @@ pub fn fill_value_word(v: &[MInsn], pos: i64) -> Option<(i64, i64)> {
     if first.reloc {
         return None;
     }
-    if first.mnemonic == "push"
+    if first.id == X86_INS_PUSH
         && first.raw.first() == Some(&0x6a)
         && first.raw.len() == 2
     {
         return Some((first.raw[1] as i64, pos + 1));
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xb0)
         && first.raw.len() == 2
         && pos + 1 < v.len() as i64
@@ -875,7 +876,7 @@ pub fn long_constside_leaf(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     let first = at(v, index);
     let second = at(v, index + 1);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.len() != 3
         || first.raw.first() != Some(&0xb8)
     {
@@ -886,10 +887,10 @@ pub fn long_constside_leaf(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
         return None;
     }
     if value < 0x8000 {
-        if second.mnemonic != "xor" || second.raw.as_slice() != b"\x31\xd2" {
+        if (second.id != X86_INS_XOR || has_pfx(&second.raw, &[0xF0])) || second.raw.as_slice() != b"\x31\xd2" {
             return None;
         }
-    } else if second.mnemonic != "mov" || second.raw.as_slice() != b"\xba\xff\xff" {
+    } else if second.id != X86_INS_MOV || second.raw.as_slice() != b"\xba\xff\xff" {
         return None;
     }
     Some((
@@ -995,7 +996,24 @@ pub fn frame_temp_bytes(slots: &[ParamSlotMirror]) -> i64 {
     total
 }
 
-fn jcc_skip_mnemonic(mnemonic: &str) -> bool {
+fn jcc_skip_mnemonic(id: i64, raw: &[u8]) -> bool {
+    !has_pfx(raw, &[0xF2])
+        && matches!(
+            id,
+            X86_INS_JE
+                | X86_INS_JNE
+                | X86_INS_JA
+                | X86_INS_JAE
+                | X86_INS_JB
+                | X86_INS_JBE
+                | X86_INS_JG
+                | X86_INS_JGE
+                | X86_INS_JL
+                | X86_INS_JLE
+        )
+}
+
+fn jcc_skip_mnemonic_str(mnemonic: &str) -> bool {
     matches!(
         mnemonic,
         "je" | "jne" | "ja" | "jae" | "jb" | "jbe" | "jg" | "jge" | "jl" | "jle"
@@ -1013,14 +1031,14 @@ pub fn len_cond(
     let first = at(v, index);
     let second = at(v, index + 1);
     if first.reloc
-        || first.mnemonic != "cmp"
+        || first.id != X86_INS_CMP
         || !first.raw.starts_with(b"\x80\x3e")
         || first.raw.len() != 5
     {
         return None;
     }
     if second.reloc
-        || !jcc_skip_mnemonic(&second.mnemonic)
+        || !jcc_skip_mnemonic(second.id, &second.raw)
         || second.raw.len() != 2
         || second.branch_target.is_none()
     {
@@ -1121,19 +1139,19 @@ pub fn move_count_word(v: &[MInsn], pos: i64) -> Option<(i64, i64)> {
     if first.reloc {
         return None;
     }
-    if first.mnemonic == "push"
+    if first.id == X86_INS_PUSH
         && first.raw.first() == Some(&0x6a)
         && first.raw.len() == 2
     {
         return Some((first.raw[1] as i64, pos + 1));
     }
-    if first.mnemonic == "push"
+    if first.id == X86_INS_PUSH
         && first.raw.first() == Some(&0x68)
         && first.raw.len() == 3
     {
         return Some((u_le(&first.raw[1..3]), pos + 1));
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xb8)
         && first.raw.len() == 3
         && pos + 1 < v.len() as i64
@@ -1187,7 +1205,7 @@ pub fn byte_add_word(v: &[MInsn], index: i64) -> Option<(i64, i64, i64, i64)> {
     }
     let [load, ext, add, store] = slice4(v, index);
     if load.reloc
-        || load.mnemonic != "mov"
+        || load.id != X86_INS_MOV
         || load.raw.first() != Some(&0xa0)
         || load.raw.len() != 3
     {
@@ -1197,14 +1215,14 @@ pub fn byte_add_word(v: &[MInsn], index: i64) -> Option<(i64, i64, i64, i64)> {
         return None;
     }
     if add.reloc
-        || add.mnemonic != "add"
+        || add.id != X86_INS_ADD
         || !add.raw.starts_with(b"\x03\x06")
         || add.raw.len() != 4
     {
         return None;
     }
     if store.reloc
-        || store.mnemonic != "mov"
+        || store.id != X86_INS_MOV
         || store.raw.first() != Some(&0xa3)
         || store.raw.len() != 3
     {
@@ -1223,7 +1241,7 @@ pub fn byte_add_word(v: &[MInsn], index: i64) -> Option<(i64, i64, i64, i64)> {
 
 /// Twin of `disasm.frame_byte_const`.
 pub fn frame_byte_const(m: &MInsn) -> Option<(i64, i64, i64)> {
-    if m.reloc || m.mnemonic != "mov" || m.raw.first() != Some(&0xc6) {
+    if m.reloc || m.id != X86_INS_MOV || m.raw.first() != Some(&0xc6) {
         return None;
     }
     let modrm = m.raw.get(1).copied().unwrap_or(0);
@@ -1262,7 +1280,7 @@ pub fn randomize_call(
         return None;
     }
     let ins = at(v, index);
-    if ins.mnemonic != "lcall" || ins.far_call.is_none() {
+    if ins.id != X86_INS_LCALL || ins.far_call.is_none() {
         return None;
     }
     let (_seg, off) = ins.far_call.unwrap();
@@ -1283,10 +1301,10 @@ pub fn word_zero_assign(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     if first.reloc || second.reloc {
         return None;
     }
-    if first.mnemonic != "xor" || first.raw.as_slice() != b"\x31\xc0" {
+    if (first.id != X86_INS_XOR || has_pfx(&first.raw, &[0xF0])) || first.raw.as_slice() != b"\x31\xc0" {
         return None;
     }
-    if second.mnemonic != "mov"
+    if second.id != X86_INS_MOV
         || second.raw.first() != Some(&0xa3)
         || second.raw.len() != 3
     {
@@ -1332,7 +1350,7 @@ pub fn block_mem_ptr(v: &[MInsn], pos: i64) -> Option<(i64, i64, i64)> {
 
 /// Twin of `unit_reconstruct._reg_load`.
 pub fn reg_load(m: &MInsn) -> Option<(i64, (&'static str, i64))> {
-    if m.reloc || m.mnemonic != "mov" {
+    if m.reloc || m.id != X86_INS_MOV {
         return None;
     }
     let raw = &m.raw;
@@ -1373,13 +1391,13 @@ pub fn byte_copy(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     if first.reloc || second.reloc {
         return None;
     }
-    if first.mnemonic != "mov"
+    if first.id != X86_INS_MOV
         || first.raw.first() != Some(&0xa0)
         || first.raw.len() != 3
     {
         return None;
     }
-    if second.mnemonic != "mov"
+    if second.id != X86_INS_MOV
         || second.raw.first() != Some(&0xa2)
         || second.raw.len() != 3
     {
@@ -1465,7 +1483,7 @@ pub fn self_op_cell(raw: &[u8]) -> Option<(&'static str, i64)> {
 
 /// Twin of `disasm.frame_word_const`.
 pub fn frame_word_const(m: &MInsn) -> Option<(i64, i64, i64)> {
-    if m.reloc || m.mnemonic != "mov" || m.raw.first() != Some(&0xc7) {
+    if m.reloc || m.id != X86_INS_MOV || m.raw.first() != Some(&0xc7) {
         return None;
     }
     let modrm = m.raw.get(1).copied().unwrap_or(0);
@@ -1538,7 +1556,7 @@ pub fn bytefed_cond(
     }
     let [load, ext, cmp, jump] = slice4(v, index);
     if load.reloc
-        || load.mnemonic != "mov"
+        || load.id != X86_INS_MOV
         || load.raw.first() != Some(&0xa0)
         || load.raw.len() != 3
     {
@@ -1548,14 +1566,14 @@ pub fn bytefed_cond(
         return None;
     }
     if cmp.reloc
-        || cmp.mnemonic != "cmp"
+        || cmp.id != X86_INS_CMP
         || !cmp.raw.starts_with(b"\x3b\x06")
         || cmp.raw.len() != 4
     {
         return None;
     }
     if jump.reloc
-        || !jcc_skip_mnemonic(&jump.mnemonic)
+        || !jcc_skip_mnemonic(jump.id, &jump.raw)
         || jump.raw.len() != 2
         || jump.branch_target.is_none()
     {
@@ -1591,13 +1609,13 @@ pub fn word_copy(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     if first.reloc || second.reloc {
         return None;
     }
-    if first.mnemonic != "mov"
+    if first.id != X86_INS_MOV
         || first.raw.first() != Some(&0xa1)
         || first.raw.len() != 3
     {
         return None;
     }
-    if second.mnemonic != "mov"
+    if second.id != X86_INS_MOV
         || second.raw.first() != Some(&0xa3)
         || second.raw.len() != 3
     {
@@ -1622,8 +1640,8 @@ pub fn case_test(
     let second = at(v, index + 1);
     if first.reloc
         || second.reloc
-        || first.mnemonic != "cmp"
-        || second.mnemonic != "jne"
+        || first.id != X86_INS_CMP
+        || (second.id != X86_INS_JNE || has_pfx(&second.raw, &[0xF2]))
         || second.raw.len() != 2
         || second.branch_target.is_none()
     {
@@ -1661,7 +1679,7 @@ pub fn string_ptr_arm(
     if first.reloc || push_seg.reloc || push_di.reloc || push_di.raw.as_slice() != b"\x57" {
         return None;
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xbf)
         && first.raw.len() == 3
     {
@@ -1673,7 +1691,7 @@ pub fn string_ptr_arm(
         }
         return None;
     }
-    if first.mnemonic == "lea"
+    if first.id == X86_INS_LEA
         && (first.raw.starts_with(b"\x8d\xbe") || first.raw.starts_with(b"\x8d\x7e"))
         && (first.raw.len() == 4 || first.raw.len() == 3)
         && push_seg.raw.as_slice() == b"\x16"
@@ -1695,7 +1713,7 @@ pub fn les_ptr_load(
         return None;
     }
     let first = at(v, index);
-    if first.reloc || first.mnemonic != "les" || first.raw.len() != 4 {
+    if first.reloc || first.id != X86_INS_LES || first.raw.len() != 4 {
         return None;
     }
     let (ptr, indexed) = if first.raw.starts_with(b"\xc4\x3e") {
@@ -1710,7 +1728,7 @@ pub fn les_ptr_load(
     if index + 1 < v.len() as i64 {
         let nxt = at(v, index + 1);
         if !nxt.reloc
-            && nxt.mnemonic == "add"
+            && nxt.id == X86_INS_ADD
             && nxt.raw.starts_with(b"\x81\xc7")
             && nxt.raw.len() == 4
         {
@@ -1731,7 +1749,7 @@ pub fn long_paramside_leaf(
     }
     let first = at(v, index);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.len() != 3
         || !first.raw.starts_with(b"\x8b\x46")
     {
@@ -1746,7 +1764,7 @@ pub fn long_paramside_leaf(
     let mut pos = index + 1;
     if pos < v.len() as i64
         && !at(v, pos).reloc
-        && (at(v, pos).mnemonic == "sub" || at(v, pos).mnemonic == "add")
+        && ((at(v, pos).id == X86_INS_SUB && !has_pfx(&at(v, pos).raw, &[0xF0])) || at(v, pos).id == X86_INS_ADD)
         && at(v, pos).raw.len() == 3
         && (at(v, pos).raw.first() == Some(&0x2d) || at(v, pos).raw.first() == Some(&0x05))
     {
@@ -1760,7 +1778,7 @@ pub fn long_paramside_leaf(
     }
     if pos >= v.len() as i64
         || at(v, pos).reloc
-        || at(v, pos).mnemonic != "cdq"
+        || at(v, pos).id != X86_INS_CDQ
         || at(v, pos).raw.as_slice() != b"\x99"
     {
         return None;
@@ -1783,7 +1801,7 @@ pub fn widened_minteger(
     }
     let first = at(v, index);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.len() != 3
         || first.raw.first() != Some(&0xa1)
     {
@@ -1794,7 +1812,7 @@ pub fn widened_minteger(
     let mut pos = index + 1;
     if pos < v.len() as i64
         && !at(v, pos).reloc
-        && (at(v, pos).mnemonic == "sub" || at(v, pos).mnemonic == "add")
+        && ((at(v, pos).id == X86_INS_SUB && !has_pfx(&at(v, pos).raw, &[0xF0])) || at(v, pos).id == X86_INS_ADD)
         && at(v, pos).raw.len() == 3
         && (at(v, pos).raw.first() == Some(&0x2d) || at(v, pos).raw.first() == Some(&0x05))
     {
@@ -1808,7 +1826,7 @@ pub fn widened_minteger(
     }
     if pos >= v.len() as i64
         || at(v, pos).reloc
-        || at(v, pos).mnemonic != "cdq"
+        || at(v, pos).id != X86_INS_CDQ
         || at(v, pos).raw.as_slice() != b"\x99"
     {
         return None;
@@ -1832,7 +1850,7 @@ pub fn and_head(
     }
     let [cmp, jcc, tr] = slice3(v, pos);
     if cmp.reloc
-        || cmp.mnemonic != "cmp"
+        || cmp.id != X86_INS_CMP
         || !((cmp.raw.len() == 5 && cmp.raw.starts_with(b"\x83\x3e"))
             || (cmp.raw.len() == 6 && cmp.raw.starts_with(b"\x81\x3e"))
             || (cmp.raw.len() == 5 && cmp.raw.starts_with(b"\x80\x3e")))
@@ -1841,13 +1859,13 @@ pub fn and_head(
     }
     if jcc.reloc
         || jcc.raw.len() != 2
-        || jcc_taken(&jcc.mnemonic).is_none()
+        || jcc_taken(jcc.id, &jcc.raw).is_none()
         || jcc.branch_target.is_none()
     {
         return None;
     }
     if tr.reloc
-        || tr.mnemonic != "jmp"
+        || (tr.id != X86_INS_JMP || has_pfx(&tr.raw, &[0xF2]))
         || tr.raw.first() != Some(&0xe9)
         || tr.raw.len() != 3
         || tr.branch_target.is_none()
@@ -1888,7 +1906,26 @@ pub fn and_head(
     ))
 }
 
-fn jcc_taken(mnemonic: &str) -> Option<(&'static str, Option<&'static str>)> {
+fn jcc_taken(id: i64, raw: &[u8]) -> Option<(&'static str, Option<&'static str>)> {
+    if has_pfx(raw, &[0xF2]) {
+        return None;
+    }
+    Some(match id {
+        X86_INS_JE => ("=", None),
+        X86_INS_JNE => ("<>", None),
+        X86_INS_JA => (">", Some("u")),
+        X86_INS_JAE => (">=", Some("u")),
+        X86_INS_JB => ("<", Some("u")),
+        X86_INS_JBE => ("<=", Some("u")),
+        X86_INS_JG => (">", Some("s")),
+        X86_INS_JGE => (">=", Some("s")),
+        X86_INS_JL => ("<", Some("s")),
+        X86_INS_JLE => ("<=", Some("s")),
+        _ => return None,
+    })
+}
+
+fn jcc_taken_str(mnemonic: &str) -> Option<(&'static str, Option<&'static str>)> {
     Some(match mnemonic {
         "je" => ("=", None),
         "jne" => ("<>", None),
@@ -2076,7 +2113,7 @@ pub fn byte_self_arith(
     }
     let [load, ext, op, store] = slice4(v, index);
     if load.reloc
-        || load.mnemonic != "mov"
+        || load.id != X86_INS_MOV
         || load.raw.first() != Some(&0xa0)
         || load.raw.len() != 3
     {
@@ -2100,7 +2137,7 @@ pub fn byte_self_arith(
         return None;
     };
     if store.reloc
-        || store.mnemonic != "mov"
+        || store.id != X86_INS_MOV
         || store.raw.first() != Some(&0xa2)
         || store.raw.len() != 3
     {
@@ -2135,7 +2172,7 @@ pub fn upcase_assign(
     {
         return None;
     }
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     let (_seg, off) = call.far_call.unwrap();
@@ -2192,10 +2229,10 @@ pub fn near_call_pair(
     if prefix.reloc || call.reloc {
         return None;
     }
-    if prefix.mnemonic != "push" || prefix.raw.as_slice() != b"\x0e" {
+    if prefix.id != X86_INS_PUSH || prefix.raw.as_slice() != b"\x0e" {
         return None;
     }
-    if call.mnemonic != "call"
+    if (call.id != X86_INS_CALL || has_pfx(&call.raw, &[0xF2]))
         || call.raw.first() != Some(&0xe8)
         || call.raw.len() != 3
     {
@@ -2225,25 +2262,25 @@ pub fn dword_copy(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
             return None;
         }
     }
-    if first.mnemonic != "mov"
+    if first.id != X86_INS_MOV
         || first.raw.first() != Some(&0xa1)
         || first.raw.len() != 3
     {
         return None;
     }
-    if second.mnemonic != "mov"
+    if second.id != X86_INS_MOV
         || !second.raw.starts_with(b"\x8b\x16")
         || second.raw.len() != 4
     {
         return None;
     }
-    if third.mnemonic != "mov"
+    if third.id != X86_INS_MOV
         || third.raw.first() != Some(&0xa3)
         || third.raw.len() != 3
     {
         return None;
     }
-    if fourth.mnemonic != "mov"
+    if fourth.id != X86_INS_MOV
         || !fourth.raw.starts_with(b"\x89\x16")
         || fourth.raw.len() != 4
     {
@@ -2277,7 +2314,7 @@ pub fn word_mod_assign(
     }
     let [first, widen, setup, divide, swap, store] = slice6(v, index);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.first() != Some(&0xa1)
         || first.raw.len() != 3
     {
@@ -2287,7 +2324,7 @@ pub fn word_mod_assign(
         return None;
     }
     if setup.reloc
-        || setup.mnemonic != "mov"
+        || setup.id != X86_INS_MOV
         || setup.raw.first() != Some(&0xb9)
         || setup.raw.len() != 3
     {
@@ -2296,14 +2333,14 @@ pub fn word_mod_assign(
     if u_le(&setup.raw[1..3]) != 4 {
         return None;
     }
-    if divide.reloc || divide.mnemonic != "idiv" || divide.raw.as_slice() != b"\xf7\xf9" {
+    if divide.reloc || divide.id != X86_INS_IDIV || divide.raw.as_slice() != b"\xf7\xf9" {
         return None;
     }
     if swap.reloc || swap.raw.as_slice() != b"\x92" {
         return None;
     }
     if store.reloc
-        || store.mnemonic != "mov"
+        || store.id != X86_INS_MOV
         || store.raw.first() != Some(&0xa3)
         || store.raw.len() != 3
     {
@@ -2381,7 +2418,7 @@ pub fn local_cmp_cond(
     }
     let first = at(v, index);
     let second = at(v, index + 1);
-    if first.reloc || second.reloc || first.mnemonic != "cmp" {
+    if first.reloc || second.reloc || first.id != X86_INS_CMP {
         return None;
     }
     let (width, disp, value) = if first.raw.len() == 4
@@ -2400,7 +2437,7 @@ pub fn local_cmp_cond(
     if disp >= 0 {
         return None;
     }
-    if !jcc_skip_mnemonic(&second.mnemonic)
+    if !jcc_skip_mnemonic(second.id, &second.raw)
         || second.raw.len() != 2
         || second.branch_target.is_none()
     {
@@ -2428,7 +2465,7 @@ pub fn random_index_use(
         return None;
     }
     let first = at(v, index);
-    if first.reloc || first.mnemonic != "mov" || first.raw.as_slice() != b"\x8b\xf8" {
+    if first.reloc || first.id != X86_INS_MOV || first.raw.as_slice() != b"\x8b\xf8" {
         return None;
     }
     let mut pos = index + 1;
@@ -2436,7 +2473,7 @@ pub fn random_index_use(
         pos += 1;
         if pos < total && !at(v, pos).reloc {
             let load = at(v, pos);
-            if load.mnemonic == "mov"
+            if load.id == X86_INS_MOV
                 && load.raw.len() == 4
                 && load.raw.starts_with(b"\x8b\x85")
             {
@@ -2451,7 +2488,7 @@ pub fn random_index_use(
                     length,
                 ));
             }
-            if load.mnemonic == "mov"
+            if load.id == X86_INS_MOV
                 && load.raw.len() == 4
                 && load.raw.starts_with(b"\x89\x85")
             {
@@ -2472,7 +2509,7 @@ pub fn random_index_use(
     if pos + 1 < total
         && !at(v, pos).reloc
         && !at(v, pos + 1).reloc
-        && at(v, pos).mnemonic == "mov"
+        && at(v, pos).id == X86_INS_MOV
         && at(v, pos).raw.len() == 4
         && at(v, pos).raw.starts_with(b"\x8a\x85")
         && at(v, pos + 1).raw.as_slice() == b"\x30\xe4"
@@ -2501,7 +2538,7 @@ pub fn word_div_assign(
     }
     let first = at(v, index);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.first() != Some(&0xa1)
         || first.raw.len() != 3
     {
@@ -2511,13 +2548,13 @@ pub fn word_div_assign(
     if wide.reloc
         || wide.raw.as_slice() != b"\x99"
         || wide.raw.len() != 1
-        || (wide.mnemonic != "cwd" && wide.mnemonic != "cdq")
+        || (wide.mnemonic != "cwd" && wide.id != X86_INS_CDQ)
     {
         return None;
     }
     let denom = at(v, index + 2);
     if denom.reloc
-        || denom.mnemonic != "mov"
+        || denom.id != X86_INS_MOV
         || denom.raw.first() != Some(&0xb9)
         || denom.raw.len() != 3
     {
@@ -2528,12 +2565,12 @@ pub fn word_div_assign(
         return None;
     }
     let quo = at(v, index + 3);
-    if quo.reloc || quo.mnemonic != "idiv" || quo.raw.as_slice() != b"\xf7\xf9" {
+    if quo.reloc || quo.id != X86_INS_IDIV || quo.raw.as_slice() != b"\xf7\xf9" {
         return None;
     }
     let last = at(v, index + 4);
     if last.reloc
-        || last.mnemonic != "mov"
+        || last.id != X86_INS_MOV
         || last.raw.first() != Some(&0xa3)
         || last.raw.len() != 3
     {
@@ -2562,10 +2599,10 @@ pub fn random_word_sink(
         return None;
     }
     let raw = &first.raw;
-    if first.mnemonic == "mov" && raw.len() == 3 && raw.first() == Some(&0xa3) {
+    if first.id == X86_INS_MOV && raw.len() == 3 && raw.first() == Some(&0xa3) {
         return Some(("global", u_le(&raw[1..3]), 2, raw.len() as i64));
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && (raw.len() == 3 || raw.len() == 4)
         && (raw.starts_with(b"\x89\x46")
             || raw.starts_with(b"\x89\x86")
@@ -2591,7 +2628,7 @@ pub fn random_word_sink(
         };
         return Some(("frame", -disp, width, raw.len() as i64));
     }
-    if first.mnemonic == "les"
+    if first.id == X86_INS_LES
         && (raw.len() == 3 || raw.len() == 4)
         && raw.first() == Some(&0xc4)
         && raw[1] == 0x7e
@@ -2619,7 +2656,7 @@ pub fn random_word_sink(
             raw.len() as i64 + store.raw.len() as i64,
         ));
     }
-    if first.mnemonic == "push" && raw.as_slice() == b"\x50" {
+    if first.id == X86_INS_PUSH && raw.as_slice() == b"\x50" {
         return Some(("push", 0, 2, raw.len() as i64));
     }
     None
@@ -2635,7 +2672,7 @@ pub fn plaintable_byte_arm(
         return None;
     }
     let load = at(v, pos);
-    if load.reloc || load.mnemonic != "mov" {
+    if load.reloc || load.id != X86_INS_MOV {
         return None;
     }
     let raw = &load.raw;
@@ -2696,14 +2733,14 @@ pub fn word_sub_mul_assign(
     let [load_a, sub_b, set_mul, mul, save, load_g, sub_dx, store] =
         slice8(v, index);
     if store.reloc
-        || store.mnemonic != "mov"
+        || store.id != X86_INS_MOV
         || store.raw.first() != Some(&0xa3)
         || store.raw.len() != 3
     {
         return None;
     }
     if load_a.reloc
-        || load_a.mnemonic != "mov"
+        || load_a.id != X86_INS_MOV
         || load_a.raw.first() != Some(&0xa1)
         || load_a.raw.len() != 3
     {
@@ -2725,7 +2762,7 @@ pub fn word_sub_mul_assign(
         return None;
     }
     if load_g.reloc
-        || load_g.mnemonic != "mov"
+        || load_g.id != X86_INS_MOV
         || load_g.raw.first() != Some(&0xa1)
         || load_g.raw.len() != 3
     {
@@ -2761,7 +2798,7 @@ pub fn word_shr_div_assign(
     }
     let first = at(v, index);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.first() != Some(&0xa1)
         || first.raw.len() != 3
     {
@@ -2800,7 +2837,7 @@ pub fn word_shr_div_assign(
     }
     let store = at(v, pos);
     if store.reloc
-        || store.mnemonic != "mov"
+        || store.id != X86_INS_MOV
         || store.raw.first() != Some(&0xa3)
         || store.raw.len() != 3
     {
@@ -2826,7 +2863,7 @@ pub fn long_byteprod_leaf(
     }
     let first = at(v, index);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.len() != 3
         || first.raw.first() != Some(&0xa0)
     {
@@ -2836,9 +2873,9 @@ pub fn long_byteprod_leaf(
     if second.reloc {
         return None;
     }
-    let signed = if second.mnemonic == "cwde" && second.raw.as_slice() == b"\x98" {
+    let signed = if second.id == X86_INS_CWDE && second.raw.as_slice() == b"\x98" {
         true
-    } else if second.mnemonic == "xor" && second.raw.as_slice() == b"\x30\xe4" {
+    } else if (second.id == X86_INS_XOR && !has_pfx(&second.raw, &[0xF0])) && second.raw.as_slice() == b"\x30\xe4" {
         false
     } else {
         return None;
@@ -2846,7 +2883,7 @@ pub fn long_byteprod_leaf(
     let mut pos = index + 2;
     let has_si = pos < total
         && !at(v, pos).reloc
-        && at(v, pos).mnemonic == "mov"
+        && at(v, pos).id == X86_INS_MOV
         && at(v, pos).raw.as_slice() == b"\x8b\xf0";
     if has_si {
         pos += 1;
@@ -2855,7 +2892,7 @@ pub fn long_byteprod_leaf(
     while pos < total
         && shifts < 2
         && !at(v, pos).reloc
-        && at(v, pos).mnemonic == "shl"
+        && at(v, pos).id == X86_INS_SHL
         && at(v, pos).raw.as_slice() == b"\xd1\xe0"
     {
         shifts += 1;
@@ -2866,7 +2903,7 @@ pub fn long_byteprod_leaf(
     }
     let has_add = pos < total
         && !at(v, pos).reloc
-        && at(v, pos).mnemonic == "add"
+        && at(v, pos).id == X86_INS_ADD
         && at(v, pos).raw.as_slice() == b"\x01\xf0";
     if has_add {
         pos += 1;
@@ -2876,7 +2913,7 @@ pub fn long_byteprod_leaf(
     }
     if pos >= total
         || at(v, pos).reloc
-        || at(v, pos).mnemonic != "cdq"
+        || at(v, pos).id != X86_INS_CDQ
         || at(v, pos).raw.as_slice() != b"\x99"
     {
         return None;
@@ -2924,7 +2961,7 @@ pub fn long_div_assign(
     {
         return None;
     }
-    if window[6].far_call.is_none() || window[6].mnemonic != "lcall" {
+    if window[6].far_call.is_none() || window[6].id != X86_INS_LCALL {
         return None;
     }
     let (_seg, off) = window[6].far_call.unwrap();
@@ -3000,7 +3037,7 @@ pub fn upcase_indexed_assign(
     } else {
         return None;
     };
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     let (_seg, off) = call.far_call.unwrap();
@@ -3144,7 +3181,7 @@ pub fn word_sub_byte_assign(
     }
     let [load, ext] = slice2(v, index);
     if load.reloc
-        || load.mnemonic != "mov"
+        || load.id != X86_INS_MOV
         || load.raw.first() != Some(&0xa0)
         || load.raw.len() != 3
     {
@@ -3168,7 +3205,7 @@ pub fn word_sub_byte_assign(
         return None;
     }
     if wload.reloc
-        || wload.mnemonic != "mov"
+        || wload.id != X86_INS_MOV
         || wload.raw.first() != Some(&0xa1)
         || wload.raw.len() != 3
     {
@@ -3178,7 +3215,7 @@ pub fn word_sub_byte_assign(
     pos += 2;
     let store = at(v, pos + 2);
     if store.reloc
-        || store.mnemonic != "mov"
+        || store.id != X86_INS_MOV
         || store.raw.first() != Some(&0xa3)
         || store.raw.len() != 3
     {
@@ -3239,7 +3276,7 @@ pub fn byte_expr_word(
     }
     let [load, ext, add, tail, store] = slice5(v, pos);
     if load.reloc
-        || load.mnemonic != "mov"
+        || load.id != X86_INS_MOV
         || load.raw.first() != Some(&0xa0)
         || load.raw.len() != 3
     {
@@ -3248,7 +3285,7 @@ pub fn byte_expr_word(
     if ext.reloc || ext.raw.as_slice() != b"\x98" {
         return None;
     }
-    if add.reloc || add.mnemonic != "add" {
+    if add.reloc || add.id != X86_INS_ADD {
         return None;
     }
     let word_addr: i64;
@@ -3278,7 +3315,7 @@ pub fn byte_expr_word(
         return None;
     };
     if store.reloc
-        || store.mnemonic != "mov"
+        || store.id != X86_INS_MOV
         || store.raw.first() != Some(&0xa2)
         || store.raw.len() != 3
     {
@@ -3311,16 +3348,16 @@ pub fn random_add_call(
             return None;
         }
     }
-    if mov.mnemonic != "mov" || mov.raw.first() != Some(&0xa0) || mov.raw.len() != 3 {
+    if mov.id != X86_INS_MOV || mov.raw.first() != Some(&0xa0) || mov.raw.len() != 3 {
         return None;
     }
     if ext.raw.as_slice() != b"\x98" || ext.raw.len() != 1 {
         return None;
     }
-    if push.mnemonic != "push" || push.raw.as_slice() != b"\x50" {
+    if push.id != X86_INS_PUSH || push.raw.as_slice() != b"\x50" {
         return None;
     }
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     let (_seg, off) = call.far_call.unwrap();
@@ -3328,16 +3365,16 @@ pub fn random_add_call(
         Some(name) if name == "random_limit" => {}
         _ => return None,
     }
-    if save.mnemonic != "push" || save.raw.as_slice() != b"\x50" {
+    if save.id != X86_INS_PUSH || save.raw.as_slice() != b"\x50" {
         return None;
     }
-    if mov2.mnemonic != "mov" || mov2.raw.first() != Some(&0xb8) || mov2.raw.len() != 3 {
+    if mov2.id != X86_INS_MOV || mov2.raw.first() != Some(&0xb8) || mov2.raw.len() != 3 {
         return None;
     }
-    if push2.mnemonic != "push" || push2.raw.as_slice() != b"\x50" {
+    if push2.id != X86_INS_PUSH || push2.raw.as_slice() != b"\x50" {
         return None;
     }
-    if call2.mnemonic != "lcall" || call2.far_call.is_none() {
+    if call2.id != X86_INS_LCALL || call2.far_call.is_none() {
         return None;
     }
     let (_seg, off) = call2.far_call.unwrap();
@@ -3345,13 +3382,13 @@ pub fn random_add_call(
         Some(name) if name == "random_limit" => {}
         _ => return None,
     }
-    if pop.mnemonic != "pop" || pop.raw.as_slice() != b"\x5a" {
+    if pop.id != X86_INS_POP || pop.raw.as_slice() != b"\x5a" {
         return None;
     }
-    if add.mnemonic != "add" || add.raw.as_slice() != b"\x03\xc2" {
+    if add.id != X86_INS_ADD || add.raw.as_slice() != b"\x03\xc2" {
         return None;
     }
-    if store.mnemonic != "mov" || store.raw.first() != Some(&0xa3) || store.raw.len() != 3 {
+    if store.id != X86_INS_MOV || store.raw.first() != Some(&0xa3) || store.raw.len() != 3 {
         return None;
     }
     let byte_off = u_le(&mov.raw[1..3]);
@@ -3374,7 +3411,7 @@ pub fn byte_arith_test(
     }
     let [first, second] = slice2(v, index);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.first() != Some(&0xa0)
         || first.raw.len() != 3
     {
@@ -3397,7 +3434,7 @@ pub fn byte_arith_test(
         let load = at(v, pos);
         let ext = at(v, pos + 1);
         if load.reloc
-            || load.mnemonic != "mov"
+            || load.id != X86_INS_MOV
             || load.raw.first() != Some(&0xa0)
             || load.raw.len() != 3
         {
@@ -3419,7 +3456,7 @@ pub fn byte_arith_test(
     };
     let add = match add {
         Some(add)
-            if !add.reloc && add.mnemonic == "add" && add.raw.first() == Some(&0x05)
+            if !add.reloc && add.id == X86_INS_ADD && add.raw.first() == Some(&0x05)
                 && add.raw.len() == 3 =>
         {
             add
@@ -3455,7 +3492,7 @@ pub fn byte_arith_test(
         _ => return None,
     };
     if cmp_ins.reloc
-        || cmp_ins.mnemonic != "cmp"
+        || cmp_ins.id != X86_INS_CMP
         || !cmp_ins.raw.starts_with(b"\x3b\x06")
         || cmp_ins.raw.len() != 4
     {
@@ -3496,13 +3533,13 @@ pub fn random_sub_call(
             return None;
         }
     }
-    if mov.mnemonic != "mov" || mov.raw.first() != Some(&0xb8) || mov.raw.len() != 3 {
+    if mov.id != X86_INS_MOV || mov.raw.first() != Some(&0xb8) || mov.raw.len() != 3 {
         return None;
     }
-    if push.mnemonic != "push" || push.raw.as_slice() != b"\x50" {
+    if push.id != X86_INS_PUSH || push.raw.as_slice() != b"\x50" {
         return None;
     }
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     let (_seg, off) = call.far_call.unwrap();
@@ -3510,13 +3547,13 @@ pub fn random_sub_call(
         Some(name) if name == "random_limit" => {}
         _ => return None,
     }
-    if xor.mnemonic != "xor" || xor.raw.as_slice() != b"\x31\xd2" {
+    if (xor.id != X86_INS_XOR || has_pfx(&xor.raw, &[0xF0])) || xor.raw.as_slice() != b"\x31\xd2" {
         return None;
     }
     if movcx.raw.as_slice() != b"\x8b\xc8" || movbx.raw.as_slice() != b"\x8b\xda" {
         return None;
     }
-    if load.mnemonic != "mov" || load.raw.first() != Some(&0xa1) || load.raw.len() != 3 {
+    if load.id != X86_INS_MOV || load.raw.first() != Some(&0xa1) || load.raw.len() != 3 {
         return None;
     }
     if cwd.raw.as_slice() != b"\x99" || cwd.raw.len() != 1 {
@@ -3525,13 +3562,13 @@ pub fn random_sub_call(
     if subax.raw.as_slice() != b"\x2b\xc1" || sbbdx.raw.as_slice() != b"\x1b\xd3" {
         return None;
     }
-    if subax2.mnemonic != "sub" || subax2.raw.first() != Some(&0x2d) || subax2.raw.len() != 3 {
+    if (subax2.id != X86_INS_SUB || has_pfx(&subax2.raw, &[0xF0])) || subax2.raw.first() != Some(&0x2d) || subax2.raw.len() != 3 {
         return None;
     }
     if sbbdx2.raw.as_slice() != b"\x83\xda\x00" {
         return None;
     }
-    if store.mnemonic != "mov" || store.raw.first() != Some(&0xa3) || store.raw.len() != 3 {
+    if store.id != X86_INS_MOV || store.raw.first() != Some(&0xa3) || store.raw.len() != 3 {
         return None;
     }
     let limit = u_le(&mov.raw[1..3]);
@@ -3558,7 +3595,7 @@ pub fn word_arith_assign(
     }
     let first = at(v, index);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.first() != Some(&0xa1)
         || first.raw.len() != 3
     {
@@ -3568,7 +3605,7 @@ pub fn word_arith_assign(
     if middle.is_empty() {
         return None;
     }
-    let (op, arg, is_imm, used) = if (middle[0].mnemonic == "inc" || middle[0].mnemonic == "dec")
+    let (op, arg, is_imm, used) = if ((middle[0].id == X86_INS_INC && !has_pfx(&middle[0].raw, &[0xF0])) || (middle[0].id == X86_INS_DEC && !has_pfx(&middle[0].raw, &[0xF0])))
         && (middle[0].raw.as_slice() == b"\x40" || middle[0].raw.as_slice() == b"\x48")
         && !middle[0].reloc
     {
@@ -3586,7 +3623,7 @@ pub fn word_arith_assign(
             "-"
         };
         (op.to_string(), repeat, true, repeat)
-    } else if (middle[0].mnemonic == "add" || middle[0].mnemonic == "sub")
+    } else if (middle[0].id == X86_INS_ADD || (middle[0].id == X86_INS_SUB && !has_pfx(&middle[0].raw, &[0xF0])))
         && !middle[0].reloc
         && middle[0].raw.len() == 3
         && (middle[0].raw.first() == Some(&0x05) || middle[0].raw.first() == Some(&0x2d))
@@ -3601,7 +3638,7 @@ pub fn word_arith_assign(
             return None;
         }
         (op.to_string(), arg, true, 1)
-    } else if (middle[0].mnemonic == "add" || middle[0].mnemonic == "sub")
+    } else if (middle[0].id == X86_INS_ADD || (middle[0].id == X86_INS_SUB && !has_pfx(&middle[0].raw, &[0xF0])))
         && !middle[0].reloc
         && middle[0].raw.len() == 4
         && (middle[0].raw.first() == Some(&0x03) || middle[0].raw.first() == Some(&0x2b))
@@ -3621,7 +3658,7 @@ pub fn word_arith_assign(
     }
     let last = at(v, index + 1 + used);
     if last.reloc
-        || last.mnemonic != "mov"
+        || last.id != X86_INS_MOV
         || last.raw.first() != Some(&0xa3)
         || last.raw.len() != 3
     {
@@ -3648,14 +3685,14 @@ pub fn repeat_cond_end(
         return None;
     }
     let (form, dest, value, width, length, skip, back) =
-        if first.mnemonic == "mov"
+        if first.id == X86_INS_MOV
             && first.raw.first() == Some(&0xa1)
             && first.raw.len() == 3
             && index + 4 <= v.len() as i64
         {
             let second = at(v, index + 1);
             if second.reloc
-                || second.mnemonic != "cmp"
+                || second.id != X86_INS_CMP
                 || !second.raw.starts_with(b"\x3b\x06")
                 || second.raw.len() != 4
             {
@@ -3671,7 +3708,7 @@ pub fn repeat_cond_end(
                 at(v, index + 3),
             )
         } else {
-            if first.mnemonic != "cmp"
+            if first.id != X86_INS_CMP
                 || (first.raw.len(), first.raw.get(..2)) != (5, Some(&b"\x83\x3e"[..]))
                     && (first.raw.len(), first.raw.get(..2))
                         != (6, Some(&b"\x81\x3e"[..]))
@@ -3709,14 +3746,14 @@ pub fn repeat_cond_end(
             )
         };
     if skip.reloc
-        || jcc_taken(&skip.mnemonic).is_none()
+        || jcc_taken(skip.id, &skip.raw).is_none()
         || skip.raw.len() != 2
         || skip.branch_target.is_none()
     {
         return None;
     }
     if back.reloc
-        || back.mnemonic != "jmp"
+        || (back.id != X86_INS_JMP || has_pfx(&back.raw, &[0xF2]))
         || back.raw.first() != Some(&0xe9)
         || back.raw.len() != 3
         || back.branch_target.is_none()
@@ -3762,16 +3799,16 @@ pub fn arith_test(
         return None;
     }
     let jcc = fourth.mnemonic.clone();
-    if jcc_skip_mnemonic(&jcc) == false && jcc_taken(&jcc).is_none() {
+    if jcc_skip_mnemonic(fourth.id, &fourth.raw) == false && jcc_taken(fourth.id, &fourth.raw).is_none() {
         return None;
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xb8)
         && first.raw.len() == 3
-        && second.mnemonic == "mul"
+        && second.id == X86_INS_MUL
         && second.raw.starts_with(b"\xf7\x26")
         && second.raw.len() == 4
-        && third.mnemonic == "cmp"
+        && third.id == X86_INS_CMP
         && third.raw.starts_with(b"\x3b\x06")
         && third.raw.len() == 4
     {
@@ -3789,13 +3826,13 @@ pub fn arith_test(
             length,
         ));
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xa1)
         && first.raw.len() == 3
-        && second.mnemonic == "sub"
+        && (second.id == X86_INS_SUB && !has_pfx(&second.raw, &[0xF0]))
         && second.raw.first() == Some(&0x2d)
         && second.raw.len() == 3
-        && third.mnemonic == "cmp"
+        && third.id == X86_INS_CMP
         && third.raw.starts_with(b"\x3b\x06")
         && third.raw.len() == 4
     {
@@ -3813,13 +3850,13 @@ pub fn arith_test(
             length,
         ));
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xa1)
         && first.raw.len() == 3
-        && second.mnemonic == "add"
+        && second.id == X86_INS_ADD
         && second.raw.first() == Some(&0x05)
         && second.raw.len() == 3
-        && third.mnemonic == "cmp"
+        && third.id == X86_INS_CMP
         && third.raw.starts_with(b"\x3b\x06")
         && third.raw.len() == 4
     {
@@ -3858,7 +3895,7 @@ pub fn val_store(
         if index + 1 < v.len() as i64 {
             let second = at(v, index + 1);
             if !second.reloc
-                && second.mnemonic == "mov"
+                && second.id == X86_INS_MOV
                 && second.raw.starts_with(b"\x89\x16")
                 && second.raw.len() == 4
                 && u_le(&second.raw[2..4]) == low + 2
@@ -3968,14 +4005,14 @@ pub fn num_cond(
     if first.reloc {
         return None;
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xa1)
         && first.raw.len() == 3
         && index + 3 <= v.len() as i64
     {
         let second = at(v, index + 1);
         if second.reloc
-            || second.mnemonic != "cmp"
+            || second.id != X86_INS_CMP
             || !second.raw.starts_with(b"\x3b\x06")
             || second.raw.len() != 4
         {
@@ -3983,7 +4020,7 @@ pub fn num_cond(
         }
         let third = at(v, index + 2);
         if third.reloc
-            || !jcc_skip_mnemonic(&third.mnemonic)
+            || !jcc_skip_mnemonic(third.id, &third.raw)
             || third.raw.len() != 2
             || third.branch_target.is_none()
         {
@@ -4004,7 +4041,7 @@ pub fn num_cond(
             length,
         ));
     }
-    if first.mnemonic != "cmp"
+    if first.id != X86_INS_CMP
         || (first.raw.len(), first.raw.get(..2))
             != (5, Some(&b"\x83\x3e"[..]))
             && (first.raw.len(), first.raw.get(..2)) != (6, Some(&b"\x81\x3e"[..]))
@@ -4037,13 +4074,13 @@ pub fn num_cond(
     if second.reloc {
         return None;
     }
-    if jcc_skip_mnemonic(&second.mnemonic)
+    if jcc_skip_mnemonic(second.id, &second.raw)
         && second.raw.len() == 2
         && second.branch_target.is_some()
         && index + 3 <= v.len() as i64
     {
         let third = at(v, index + 2);
-        if third.mnemonic == "jmp"
+        if (third.id == X86_INS_JMP && !has_pfx(&third.raw, &[0xF2]))
             && !third.reloc
             && third.branch_target.is_some()
             && second.branch_target.unwrap() == third.end()
@@ -4051,7 +4088,7 @@ pub fn num_cond(
                 || (over_ok
                     && third.raw.first() == Some(&0xeb)
                     && third.raw.len() == 2))
-            && (second.mnemonic == "je" || over_ok)
+            && ((second.id == X86_INS_JE && !has_pfx(&second.raw, &[0xF2])) || over_ok)
         {
             let length = first.raw.len() as i64
                 + second.raw.len() as i64
@@ -4068,7 +4105,7 @@ pub fn num_cond(
             ));
         }
     }
-    if !jcc_skip_mnemonic(&second.mnemonic)
+    if !jcc_skip_mnemonic(second.id, &second.raw)
         || second.raw.len() != 2
         || second.branch_target.is_none()
     {
@@ -4137,7 +4174,7 @@ pub fn strip_bare_ptr(op_str: &str) -> String {
 
 /// Twin of `disasm._long_cmp`.
 pub fn long_cmp(ins: &MInsn) -> Option<(i64, i64)> {
-    if ins.reloc || ins.mnemonic != "cmp" || (ins.raw.len() != 5 && ins.raw.len() != 6) {
+    if ins.reloc || ins.id != X86_INS_CMP || (ins.raw.len() != 5 && ins.raw.len() != 6) {
         return None;
     }
     if !ins.raw.starts_with(b"\x83\x3e") && !ins.raw.starts_with(b"\x81\x3e") {
@@ -4178,7 +4215,7 @@ pub fn label_decl(labels: &HashMap<i64, String>) -> Vec<String> {
 
 /// Twin of `disasm._index_di_load`.
 pub fn index_di_load(ins: &MInsn) -> Option<(&'static str, i64)> {
-    if ins.reloc || ins.mnemonic != "mov" {
+    if ins.reloc || ins.id != X86_INS_MOV {
         return None;
     }
     if ins.raw.starts_with(b"\x8b\x3e") && ins.raw.len() == 4 {
@@ -4214,7 +4251,7 @@ pub fn ptr_byte_store(v: &[MInsn], index: i64) -> Option<(i64, i64, i64, i64, i6
         return None;
     }
     let store = at(v, pos);
-    if store.reloc || store.mnemonic != "mov" || store.raw.len() != 5 || !store.raw.starts_with(b"\x26\xc6\x45") {
+    if store.reloc || store.id != X86_INS_MOV || store.raw.len() != 5 || !store.raw.starts_with(b"\x26\xc6\x45") {
         return None;
     }
     let disp = store.raw[3] as i64;
@@ -4259,7 +4296,7 @@ pub fn long_helpcall_leaf(
         return None;
     }
     let call = at(v, index);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -4272,7 +4309,7 @@ pub fn long_helpcall_leaf(
         return None;
     }
     let widen = at(v, pos);
-    if widen.reloc || widen.mnemonic != "cdq" || widen.raw.as_slice() != b"\x99" {
+    if widen.reloc || widen.id != X86_INS_CDQ || widen.raw.as_slice() != b"\x99" {
         return None;
     }
     let length: i64 = slice_span(v, index, pos + 1)
@@ -4292,7 +4329,7 @@ pub fn assign_file_depth(
         return None;
     }
     let [lea, push_ss, push_reg] = slice3(v, index);
-    if lea.mnemonic != "lea" || lea.reloc || (lea.raw.len() != 3 && lea.raw.len() != 4) || lea.raw.first() != Some(&0x8d) {
+    if lea.id != X86_INS_LEA || lea.reloc || (lea.raw.len() != 3 && lea.raw.len() != 4) || lea.raw.first() != Some(&0x8d) {
         return None;
     }
     let modrm = lea.raw[1];
@@ -4310,7 +4347,7 @@ pub fn assign_file_depth(
         return None;
     }
     let call = at(v, index + 6);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -4338,7 +4375,7 @@ pub fn assign_variable_call(
         return None;
     }
     let call = at(v, call_pos);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -4363,7 +4400,7 @@ pub fn close_call_unchecked(
         return None;
     }
     let call = at(v, index + skip);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -4429,7 +4466,7 @@ pub fn data_symbol_text(
 
 /// Twin of `disasm._index_counter_load`.
 pub fn index_counter_load(ins: &MInsn) -> Option<(&'static str, i64, i64)> {
-    if ins.reloc || ins.mnemonic != "mov" {
+    if ins.reloc || ins.id != X86_INS_MOV {
         return None;
     }
     if ins.raw.first() == Some(&0xa1) && ins.raw.len() == 3 {
@@ -4505,7 +4542,7 @@ pub fn read_frame_array_call(
     }
     let calls = slice_span(v, pos + 4, pos + 4 + names.len() as i64);
     for (ins, name) in calls.iter().zip(names.iter()) {
-        if ins.far_call.is_none() || ins.mnemonic != "lcall" {
+        if ins.far_call.is_none() || ins.id != X86_INS_LCALL {
             return None;
         }
         match helper_names.get(&ins.far_call.unwrap().1) {
@@ -4536,7 +4573,7 @@ pub fn block_far_ptr(v: &[MInsn], pos: i64) -> Option<(&'static str, i64, i64)> 
     if first.reloc || push_es.reloc || push_di.reloc {
         return None;
     }
-    if first.mnemonic != "les" || push_es.raw.as_slice() != b"\x06" || push_di.mnemonic != "push" || push_di.raw.as_slice() != b"\x57" {
+    if first.id != X86_INS_LES || push_es.raw.as_slice() != b"\x06" || push_di.id != X86_INS_PUSH || push_di.raw.as_slice() != b"\x57" {
         return None;
     }
     let raw = &first.raw;
@@ -4590,7 +4627,7 @@ pub fn ptr_table_byte_store(
         return None;
     }
     let store = at(v, pos);
-    if store.reloc || store.mnemonic != "mov" {
+    if store.reloc || store.id != X86_INS_MOV {
         return None;
     }
     let mut disp = 0;
@@ -4617,7 +4654,7 @@ pub fn ptr_table_empty_cmp(
         return None;
     }
     let cmp = at(v, pos);
-    if cmp.reloc || cmp.mnemonic != "cmp" {
+    if cmp.reloc || cmp.id != X86_INS_CMP {
         return None;
     }
     let mut disp = 0;
@@ -4646,7 +4683,7 @@ pub fn read_bare_call(
     }
     let calls = slice_span(v, index + skip, index + skip + names.len() as i64);
     for (ins, name) in calls.iter().zip(names.iter()) {
-        if ins.far_call.is_none() || ins.mnemonic != "lcall" {
+        if ins.far_call.is_none() || ins.id != X86_INS_LCALL {
             return None;
         }
         match helper_names.get(&ins.far_call.unwrap().1) {
@@ -4673,7 +4710,7 @@ pub fn close_call(
     }
     let [close, check] = slice2(v, index + skip);
     for ins in [close, check] {
-        if ins.far_call.is_none() || ins.mnemonic != "lcall" {
+        if ins.far_call.is_none() || ins.id != X86_INS_LCALL {
             return None;
         }
     }
@@ -4706,7 +4743,7 @@ pub fn far_field_dest(
         return None;
     }
     let les = at(v, end);
-    if les.mnemonic != "les"
+    if les.id != X86_INS_LES
         || les.reloc
         || (!les.raw.starts_with(b"\xc4\xbd") && !les.raw.starts_with(b"\xc4\x7d"))
         || (les.raw.len() != 3 && les.raw.len() != 4)
@@ -4725,7 +4762,7 @@ pub fn far_field_dest(
     if end < total {
         let add = at(v, end);
         if !add.reloc
-            && add.mnemonic == "add"
+            && add.id == X86_INS_ADD
             && (add.raw.starts_with(b"\x81\xc7") || add.raw.starts_with(b"\x83\xc7"))
             && (add.raw.len() == 3 || add.raw.len() == 4)
         {
@@ -4757,7 +4794,7 @@ pub fn byte_counter_load_adjust(
         return Some((counter, widened, 0, end));
     }
     let first = at(v, index);
-    if first.reloc || first.mnemonic != "mov" {
+    if first.reloc || first.id != X86_INS_MOV {
         return None;
     }
     let (space, ident, size) = index_counter_load(first)?;
@@ -4799,7 +4836,7 @@ pub fn assign_local_call(
         return None;
     }
     let [lea, push_ss, push_di] = slice3(v, index);
-    if lea.mnemonic != "lea"
+    if lea.id != X86_INS_LEA
         || lea.reloc
         || (lea.raw.len() != 3 && lea.raw.len() != 4)
         || lea.raw.first() != Some(&0x8d)
@@ -4825,10 +4862,10 @@ pub fn assign_local_call(
         return None;
     }
     let window = slice_span(v, index + 3, index + 6);
-    for (ins, (mnemonic, opcode, size)) in
-        window.iter().zip([("mov", 0xbf, 3), ("push", 0x0e, 1), ("push", 0x57, 1)])
+    for (ins, (want, opcode, size)) in
+        window.iter().zip([(X86_INS_MOV, 0xbf, 3), (X86_INS_PUSH, 0x0e, 1), (X86_INS_PUSH, 0x57, 1)])
     {
-        if ins.mnemonic != mnemonic
+        if ins.id != want
             || ins.reloc
             || ins.raw.first() != Some(&opcode)
             || ins.raw.len() != size
@@ -4837,7 +4874,7 @@ pub fn assign_local_call(
         }
     }
     let call = at(v, index + 6);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -4859,7 +4896,7 @@ pub fn widened_byteprod(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     }
     let first = at(v, index);
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.len() != 3
         || first.raw.first() != Some(&0xa0)
     {
@@ -4867,10 +4904,10 @@ pub fn widened_byteprod(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     }
     let second = at(v, index + 1);
     let third = at(v, index + 2);
-    if second.reloc || second.mnemonic != "cwde" || second.raw.as_slice() != b"\x98" {
+    if second.reloc || second.id != X86_INS_CWDE || second.raw.as_slice() != b"\x98" {
         return None;
     }
-    if third.reloc || third.mnemonic != "mov" || third.raw.as_slice() != b"\x8b\xf0" {
+    if third.reloc || third.id != X86_INS_MOV || third.raw.as_slice() != b"\x8b\xf0" {
         return None;
     }
     let mut pos = index + 3;
@@ -4878,7 +4915,7 @@ pub fn widened_byteprod(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     while pos < v.len() as i64
         && shifts < 2
         && !at(v, pos).reloc
-        && at(v, pos).mnemonic == "shl"
+        && at(v, pos).id == X86_INS_SHL
         && at(v, pos).raw.as_slice() == b"\xd1\xe0"
     {
         shifts += 1;
@@ -4890,7 +4927,7 @@ pub fn widened_byteprod(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     let mut factor = 1 << shifts;
     if pos < v.len() as i64
         && !at(v, pos).reloc
-        && at(v, pos).mnemonic == "add"
+        && at(v, pos).id == X86_INS_ADD
         && at(v, pos).raw.as_slice() == b"\x01\xf0"
     {
         factor += 1;
@@ -4898,7 +4935,7 @@ pub fn widened_byteprod(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     }
     if pos >= v.len() as i64
         || at(v, pos).reloc
-        || at(v, pos).mnemonic != "cdq"
+        || at(v, pos).id != X86_INS_CDQ
         || at(v, pos).raw.as_slice() != b"\x99"
     {
         return None;
@@ -4918,19 +4955,19 @@ pub fn assign_call(
     helper_names: &HashMap<i64, String>,
 ) -> Option<(i64, i64, i64)> {
     let want = [
-        ("mov", 0xbf, 3),
-        ("push", 0x1e, 1),
-        ("push", 0x57, 1),
-        ("mov", 0xbf, 3),
-        ("push", 0x0e, 1),
-        ("push", 0x57, 1),
+        (X86_INS_MOV, 0xbf, 3),
+        (X86_INS_PUSH, 0x1e, 1),
+        (X86_INS_PUSH, 0x57, 1),
+        (X86_INS_MOV, 0xbf, 3),
+        (X86_INS_PUSH, 0x0e, 1),
+        (X86_INS_PUSH, 0x57, 1),
     ];
     if index + want.len() as i64 + 1 > v.len() as i64 {
         return None;
     }
     let window = slice_span(v, index, index + want.len() as i64);
-    for (ins, (mnemonic, opcode, size)) in window.iter().zip(want.iter()) {
-        if ins.mnemonic != *mnemonic
+    for (ins, (want, opcode, size)) in window.iter().zip(want.iter()) {
+        if ins.id != *want
             || ins.reloc
             || ins.raw.first() != Some(opcode)
             || ins.raw.len() != *size
@@ -4939,7 +4976,7 @@ pub fn assign_call(
         }
     }
     let call = at(v, index + want.len() as i64);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -5012,7 +5049,7 @@ pub fn read_local_call(
         return None;
     }
     let [lea, push_ss, push_di] = slice3(v, index + skip);
-    if lea.mnemonic != "lea"
+    if lea.id != X86_INS_LEA
         || lea.reloc
         || (lea.raw.len() != 3 && lea.raw.len() != 4)
         || lea.raw.first() != Some(&0x8d)
@@ -5052,7 +5089,7 @@ pub fn read_local_call(
         index + skip + 5 + names.len() as i64,
     );
     for (ins, name) in calls.iter().zip(names.iter()) {
-        if ins.far_call.is_none() || ins.mnemonic != "lcall" {
+        if ins.far_call.is_none() || ins.id != X86_INS_LCALL {
             return None;
         }
         match helper_names.get(&ins.far_call.unwrap().1) {
@@ -5074,13 +5111,13 @@ pub fn ptr_str_assign(
     index: i64,
     helper_names: &HashMap<i64, String>,
 ) -> Option<(i64, i64, i64, i64, i64)> {
-    let want = [("mov", 0xbf, 3), ("push", 0x0e, 1), ("push", 0x57, 1)];
+    let want = [(X86_INS_MOV, 0xbf, 3), (X86_INS_PUSH, 0x0e, 1), (X86_INS_PUSH, 0x57, 1)];
     if index + want.len() as i64 + 1 > v.len() as i64 {
         return None;
     }
     let window = slice_span(v, index, index + want.len() as i64);
-    for (ins, (mnemonic, opcode, size)) in window.iter().zip(want.iter()) {
-        if ins.mnemonic != *mnemonic
+    for (ins, (want, opcode, size)) in window.iter().zip(want.iter()) {
+        if ins.id != *want
             || ins.reloc
             || ins.raw.first() != Some(opcode)
             || ins.raw.len() != *size
@@ -5108,7 +5145,7 @@ pub fn ptr_str_assign(
         return None;
     }
     let call = at(v, pos + 4);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -5157,10 +5194,10 @@ pub fn check_then_body(
     for m in pos + nhdr..stop_idx {
         let ins = at(v, m);
         if ins.branch_target.is_some()
-            && ins.mnemonic != "call"
+            && (ins.id != X86_INS_CALL || has_pfx(&ins.raw, &[0xF2]))
             && !(fall_addr <= ins.branch_target.unwrap() && ins.branch_target.unwrap() <= target)
             && !(exit_ok && ins.branch_target.unwrap() == body_end)
-            && !(past_ok && ins.mnemonic == "jmp" && ins.branch_target.unwrap() > target)
+            && !(past_ok && (ins.id == X86_INS_JMP && !has_pfx(&ins.raw, &[0xF2])) && ins.branch_target.unwrap() > target)
         {
             return None;
         }
@@ -5211,7 +5248,7 @@ pub fn ptr_str_source(
         || push_es.reloc
         || push_di.raw.as_slice() != b"\x57"
         || push_di.reloc
-        || mov_di.mnemonic != "mov"
+        || mov_di.id != X86_INS_MOV
         || mov_di.raw.first() != Some(&0xbf)
         || mov_di.raw.len() != 3
         || mov_di.reloc
@@ -5232,7 +5269,7 @@ pub fn ptr_str_source(
     if push_ax.raw.as_slice() != b"\x50" || push_ax.reloc {
         return None;
     }
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -5312,14 +5349,14 @@ pub fn repeat_bool_end(
         return None;
     }
     let [call, test, jump] = slice3(v, index);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     if test.reloc || test.raw.as_slice() != b"\x08\xc0" {
         return None;
     }
     if jump.reloc
-        || (jump.mnemonic != "je" && jump.mnemonic != "jne")
+        || ((jump.id != X86_INS_JE || has_pfx(&jump.raw, &[0xF2])) && (jump.id != X86_INS_JNE || has_pfx(&jump.raw, &[0xF2])))
         || jump.raw.len() != 2
     {
         return None;
@@ -5341,19 +5378,19 @@ pub fn read_str_call(
 ) -> Option<(i64, i64, i64, i64)> {
     let (file_off, skip) = crate::m1::text_file_arm(v, index)?;
     let want = [
-        ("mov", 0xbf, 3),
-        ("push", 0x1e, 1),
-        ("push", 0x57, 1),
-        ("mov", 0xb8, 3),
-        ("push", 0x50, 1),
+        (X86_INS_MOV, 0xbf, 3),
+        (X86_INS_PUSH, 0x1e, 1),
+        (X86_INS_PUSH, 0x57, 1),
+        (X86_INS_MOV, 0xb8, 3),
+        (X86_INS_PUSH, 0x50, 1),
     ];
     let names = ["text_read_str", "text_write_close", "io_check"];
     if index + skip + want.len() as i64 + names.len() as i64 > v.len() as i64 {
         return None;
     }
     let window = slice_span(v, index + skip, index + skip + want.len() as i64);
-    for (ins, (mnemonic, opcode, size)) in window.iter().zip(want.iter()) {
-        if ins.mnemonic != *mnemonic
+    for (ins, (want, opcode, size)) in window.iter().zip(want.iter()) {
+        if ins.id != *want
             || ins.reloc
             || ins.raw.first() != Some(opcode)
             || ins.raw.len() != *size
@@ -5367,7 +5404,7 @@ pub fn read_str_call(
         index + skip + want.len() as i64 + names.len() as i64,
     );
     for (ins, name) in calls.iter().zip(names.iter()) {
-        if ins.far_call.is_none() || ins.mnemonic != "lcall" {
+        if ins.far_call.is_none() || ins.id != X86_INS_LCALL {
             return None;
         }
         match helper_names.get(&ins.far_call.unwrap().1) {
@@ -5397,21 +5434,21 @@ pub fn repeat_bool_far_end(
         return None;
     }
     let [call, test, over, back] = slice4(v, index);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     if test.reloc || test.raw.as_slice() != b"\x08\xc0" {
         return None;
     }
     if over.reloc
-        || (over.mnemonic != "jne" && over.mnemonic != "je")
+        || ((over.id != X86_INS_JNE || has_pfx(&over.raw, &[0xF2])) && (over.id != X86_INS_JE || has_pfx(&over.raw, &[0xF2])))
         || over.raw.len() != 2
         || over.branch_target.is_none()
     {
         return None;
     }
     if back.reloc
-        || back.mnemonic != "jmp"
+        || (back.id != X86_INS_JMP || has_pfx(&back.raw, &[0xF2]))
         || back.raw.first() != Some(&0xe9)
         || back.raw.len() != 3
         || back.branch_target.is_none()
@@ -5454,7 +5491,7 @@ pub fn fillchar_call(
         return None;
     }
     let call = at(v, call_pos);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -5488,7 +5525,7 @@ pub fn move_call(
         return None;
     }
     let call = at(v, call_pos);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -5515,7 +5552,7 @@ pub fn readln_farparam_call(
         return None;
     }
     let [les, push_es, push_di] = slice3(v, index + skip);
-    if les.mnemonic != "les"
+    if les.id != X86_INS_LES
         || les.reloc
         || (les.raw.len() != 3 && les.raw.len() != 4)
         || les.raw.first() != Some(&0xc4)
@@ -5556,7 +5593,7 @@ pub fn readln_farparam_call(
         index + skip + 5 + names.len() as i64,
     );
     for (ins, name) in calls.iter().zip(names.iter()) {
-        if ins.far_call.is_none() || ins.mnemonic != "lcall" {
+        if ins.far_call.is_none() || ins.id != X86_INS_LCALL {
             return None;
         }
         match helper_names.get(&ins.far_call.unwrap().1) {
@@ -5580,19 +5617,19 @@ pub fn readln_call(
 ) -> Option<(i64, i64, i64, i64)> {
     let (file_off, skip) = crate::m1::text_file_arm(v, index)?;
     let want = [
-        ("mov", 0xbf, 3),
-        ("push", 0x1e, 1),
-        ("push", 0x57, 1),
-        ("mov", 0xb8, 3),
-        ("push", 0x50, 1),
+        (X86_INS_MOV, 0xbf, 3),
+        (X86_INS_PUSH, 0x1e, 1),
+        (X86_INS_PUSH, 0x57, 1),
+        (X86_INS_MOV, 0xb8, 3),
+        (X86_INS_PUSH, 0x50, 1),
     ];
     let names = ["text_read_str", "text_readln", "io_check"];
     if index + skip + want.len() as i64 + names.len() as i64 > v.len() as i64 {
         return None;
     }
     let window = slice_span(v, index + skip, index + skip + want.len() as i64);
-    for (ins, (mnemonic, opcode, size)) in window.iter().zip(want.iter()) {
-        if ins.mnemonic != *mnemonic
+    for (ins, (want, opcode, size)) in window.iter().zip(want.iter()) {
+        if ins.id != *want
             || ins.reloc
             || ins.raw.first() != Some(opcode)
             || ins.raw.len() != *size
@@ -5606,7 +5643,7 @@ pub fn readln_call(
         index + skip + want.len() as i64 + names.len() as i64,
     );
     for (ins, name) in calls.iter().zip(names.iter()) {
-        if ins.far_call.is_none() || ins.mnemonic != "lcall" {
+        if ins.far_call.is_none() || ins.id != X86_INS_LCALL {
             return None;
         }
         match helper_names.get(&ins.far_call.unwrap().1) {
@@ -5689,7 +5726,7 @@ pub fn far_slot_write_group(
         return None;
     }
     let call = at(v, pos);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -5714,7 +5751,7 @@ pub fn scaled_index(
         return None;
     }
     let first = at(v, pos);
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && !first.reloc
         && first.raw.first() == Some(&0xb8)
         && first.raw.len() == 3
@@ -5840,7 +5877,7 @@ pub fn goto_cond(
         }
         let head = at(v, index);
         let back = at(v, index + step);
-        if back.mnemonic != "jmp"
+        if (back.id != X86_INS_JMP || has_pfx(&back.raw, &[0xF2]))
             || back.reloc
             || back.branch_target.is_none()
             || back.end() != head.addr + length
@@ -5860,7 +5897,7 @@ pub fn goto_cond(
     let back = at(v, index + step);
     if back.addr != head.addr + length
         || back.reloc
-        || back.mnemonic != "jmp"
+        || (back.id != X86_INS_JMP || has_pfx(&back.raw, &[0xF2]))
         || back.raw.first() != Some(&0xe9)
         || back.raw.len() != 3
         || back.branch_target.is_none()
@@ -5921,7 +5958,7 @@ pub fn read_str_farfield_call(
         return None;
     }
     let (read, closer, check) = (&calls[0], &calls[1], &calls[2]);
-    if read.far_call.is_none() || read.mnemonic != "lcall" {
+    if read.far_call.is_none() || read.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&read.far_call.unwrap().1) {
@@ -5929,9 +5966,9 @@ pub fn read_str_farfield_call(
         _ => return None,
     }
     if closer.far_call.is_none()
-        || closer.mnemonic != "lcall"
+        || closer.id != X86_INS_LCALL
         || check.far_call.is_none()
-        || check.mnemonic != "lcall"
+        || check.id != X86_INS_LCALL
     {
         return None;
     }
@@ -5979,7 +6016,7 @@ pub fn check_then_else_body(
     let trail = at(v, trail_idx);
     if trail.end() != else_start
         || trail.reloc
-        || trail.mnemonic != "jmp"
+        || (trail.id != X86_INS_JMP || has_pfx(&trail.raw, &[0xF2]))
         || (trail.raw.first() != Some(&0xeb) && trail.raw.first() != Some(&0xe9))
         || (trail.raw.len() != 2 && trail.raw.len() != 3)
         || trail.branch_target.is_none()
@@ -6010,7 +6047,7 @@ pub fn check_then_else_body(
     {
         let ins = at(v, m);
         if ins.branch_target.is_some()
-            && ins.mnemonic != "call"
+            && (ins.id != X86_INS_CALL || has_pfx(&ins.raw, &[0xF2]))
             && !(fall_addr <= ins.branch_target.unwrap() && ins.branch_target.unwrap() <= join)
             && !(exit_ok && ins.branch_target.unwrap() == body_end)
         {
@@ -6077,7 +6114,7 @@ pub fn reset_rewrite_unchecked(
         return None;
     }
     let open_call = at(v, index + skip);
-    if open_call.far_call.is_none() || open_call.mnemonic != "lcall" {
+    if open_call.far_call.is_none() || open_call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&open_call.far_call.unwrap().1) {
@@ -6124,7 +6161,7 @@ pub fn str_expr_threaded_copyfn(
         return None;
     }
     let append = at(v, pos);
-    if append.mnemonic != "lcall" || append.far_call.is_none() {
+    if append.id != X86_INS_LCALL || append.far_call.is_none() {
         return None;
     }
     match helper_names.get(&append.far_call.unwrap().1) {
@@ -6151,14 +6188,14 @@ pub fn str_expr_threaded_append(
         return None;
     }
     let [char_call, append] = slice2(v, pos);
-    if char_call.mnemonic != "lcall" || char_call.far_call.is_none() {
+    if char_call.id != X86_INS_LCALL || char_call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&char_call.far_call.unwrap().1) {
         Some(name) if name == "str_of_char" => {}
         _ => return None,
     }
-    if append.mnemonic != "lcall" || append.far_call.is_none() {
+    if append.id != X86_INS_LCALL || append.far_call.is_none() {
         return None;
     }
     match helper_names.get(&append.far_call.unwrap().1) {
@@ -6184,7 +6221,7 @@ pub fn reset_rewrite_call(
         return None;
     }
     let [open_call, check] = slice2(v, index + skip);
-    if open_call.far_call.is_none() || open_call.mnemonic != "lcall" {
+    if open_call.far_call.is_none() || open_call.id != X86_INS_LCALL {
         return None;
     }
     let open_name = match helper_names.get(&open_call.far_call.unwrap().1) {
@@ -6200,7 +6237,7 @@ pub fn reset_rewrite_call(
     };
     let is_rewrite =
         open_name == "file_open_rewrite" || open_name == "file_open_rewrite_untyped";
-    if check.far_call.is_none() || check.mnemonic != "lcall" {
+    if check.far_call.is_none() || check.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&check.far_call.unwrap().1) {
@@ -6221,19 +6258,19 @@ pub fn str_const_assign(
     helper_names: &HashMap<i64, String>,
 ) -> Option<(i64, i64, i64, i64)> {
     let want = [
-        ("mov", 0xbf, 3),
-        ("push", 0x0e, 1),
-        ("push", 0x57, 1),
-        ("mov", 0xbf, 3),
-        ("push", 0x1e, 1),
-        ("push", 0x57, 1),
+        (X86_INS_MOV, 0xbf, 3),
+        (X86_INS_PUSH, 0x0e, 1),
+        (X86_INS_PUSH, 0x57, 1),
+        (X86_INS_MOV, 0xbf, 3),
+        (X86_INS_PUSH, 0x1e, 1),
+        (X86_INS_PUSH, 0x57, 1),
     ];
     if index + want.len() as i64 + 2 > v.len() as i64 {
         return None;
     }
     let window = slice_span(v, index, index + want.len() as i64);
-    for (ins, (mnemonic, opcode, size)) in window.iter().zip(want.iter()) {
-        if ins.mnemonic != *mnemonic
+    for (ins, (want, opcode, size)) in window.iter().zip(want.iter()) {
+        if ins.id != *want
             || ins.reloc
             || ins.raw.first() != Some(opcode)
             || ins.raw.len() != *size
@@ -6247,7 +6284,7 @@ pub fn str_const_assign(
         return None;
     }
     let call = at(v, call_at);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -6288,7 +6325,7 @@ pub fn str_charelem_cmp(
         return None;
     }
     let char_call = at(v, pos);
-    if char_call.mnemonic != "lcall" || char_call.far_call.is_none() {
+    if char_call.id != X86_INS_LCALL || char_call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&char_call.far_call.unwrap().1) {
@@ -6307,7 +6344,7 @@ pub fn str_charelem_cmp(
     }
     let call = at(v, cpos);
     let jump = at(v, cpos + 1);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -6315,13 +6352,13 @@ pub fn str_charelem_cmp(
         _ => return None,
     }
     if jump.reloc
-        || (jump.mnemonic != "je" && jump.mnemonic != "jne")
+        || ((jump.id != X86_INS_JE || has_pfx(&jump.raw, &[0xF2])) && (jump.id != X86_INS_JNE || has_pfx(&jump.raw, &[0xF2])))
         || jump.raw.len() != 2
         || jump.branch_target.is_none()
     {
         return None;
     }
-    let text = if jump.mnemonic == "jne" { "=" } else { "<>" };
+    let text = if jump.id == X86_INS_JNE && !has_pfx(&jump.raw, &[0xF2]) { "=" } else { "<>" };
     let length: i64 = slice_span(v, index, cpos + 2)
         .iter()
         .map(|m| m.raw.len() as i64)
@@ -6354,13 +6391,13 @@ pub fn repeat_cond_or_end(
         }
         let [cmp, jcc] = slice2(v, pos);
         if cmp.reloc
-            || cmp.mnemonic != "cmp"
+            || cmp.id != X86_INS_CMP
             || !((cmp.raw.len() == 5 && cmp.raw.starts_with(b"\x83\x3e"))
                 || (cmp.raw.len() == 6 && cmp.raw.starts_with(b"\x81\x3e"))
                 || (cmp.raw.len() == 5 && cmp.raw.starts_with(b"\x80\x3e")))
             || jcc.reloc
             || jcc.raw.len() != 2
-            || jcc_taken(&jcc.mnemonic).is_none()
+            || jcc_taken(jcc.id, &jcc.raw).is_none()
             || jcc.branch_target.is_none()
             || jcc.branch_target.unwrap() <= jcc.addr
         {
@@ -6391,7 +6428,7 @@ pub fn repeat_cond_or_end(
         };
         if let Some(nxt) = nxt {
             if !nxt.reloc
-                && nxt.mnemonic == "jmp"
+                && (nxt.id == X86_INS_JMP && !has_pfx(&nxt.raw, &[0xF2]))
                 && nxt.raw.first() == Some(&0xe9)
                 && nxt.raw.len() == 3
                 && nxt.branch_target.is_some()
@@ -6418,7 +6455,7 @@ pub fn repeat_cond_or_end(
                 }
                 return Some((tests, top, exit, nbytes));
             }
-            if nxt.mnemonic == "jmp" {
+            if nxt.id == X86_INS_JMP && !has_pfx(&nxt.raw, &[0xF2]) {
                 return None;
             }
         }
@@ -6452,19 +6489,19 @@ pub fn reset_rewrite_sized_call(
         return None;
     }
     let (size, call_pos);
-    if first.mnemonic == "push"
+    if first.id == X86_INS_PUSH
         && first.raw.first() == Some(&0x6a)
         && first.raw.len() == 2
     {
         size = first.raw[1] as i64;
         call_pos = index + skip + 1;
-    } else if first.mnemonic == "push"
+    } else if first.id == X86_INS_PUSH
         && first.raw.first() == Some(&0x68)
         && first.raw.len() == 3
     {
         size = u_le(&first.raw[1..3]);
         call_pos = index + skip + 1;
-    } else if first.mnemonic == "mov"
+    } else if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xb8)
         && first.raw.len() == 3
     {
@@ -6472,7 +6509,7 @@ pub fn reset_rewrite_sized_call(
             return None;
         }
         let second = at(v, index + skip + 1);
-        if second.reloc || second.mnemonic != "push" || second.raw.as_slice() != b"\x50" {
+        if second.reloc || second.id != X86_INS_PUSH || second.raw.as_slice() != b"\x50" {
             return None;
         }
         size = u_le(&first.raw[1..3]);
@@ -6484,7 +6521,7 @@ pub fn reset_rewrite_sized_call(
         return None;
     }
     let open_call = at(v, call_pos);
-    if open_call.far_call.is_none() || open_call.mnemonic != "lcall" {
+    if open_call.far_call.is_none() || open_call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&open_call.far_call.unwrap().1) {
@@ -6517,13 +6554,13 @@ pub fn random_byte_self_op(
             return None;
         }
     }
-    if mov.mnemonic != "mov" || mov.raw.first() != Some(&0xb8) || mov.raw.len() != 3 {
+    if mov.id != X86_INS_MOV || mov.raw.first() != Some(&0xb8) || mov.raw.len() != 3 {
         return None;
     }
-    if push.mnemonic != "push" || push.raw.as_slice() != b"\x50" {
+    if push.id != X86_INS_PUSH || push.raw.as_slice() != b"\x50" {
         return None;
     }
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -6533,7 +6570,7 @@ pub fn random_byte_self_op(
     if park.raw.as_slice() != b"\x8b\xd0" {
         return None;
     }
-    if load.mnemonic != "mov" {
+    if load.id != X86_INS_MOV {
         return None;
     }
     let cell = self_op_cell(&load.raw)?;
@@ -6551,7 +6588,7 @@ pub fn random_byte_self_op(
     } else {
         return None;
     };
-    if store.mnemonic != "mov" {
+    if store.id != X86_INS_MOV {
         return None;
     }
     let scell = self_op_cell(&store.raw)?;
@@ -6580,7 +6617,7 @@ pub fn read_int_plaintable_call(
     }
     let call = at(v, pos);
     let park = at(v, pos + 1);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -6600,7 +6637,7 @@ pub fn read_int_plaintable_call(
         return None;
     }
     let store = at(v, end);
-    if store.mnemonic != "mov"
+    if store.id != X86_INS_MOV
         || store.reloc
         || !store.raw.starts_with(b"\x89\x95")
         || store.raw.len() != 4
@@ -6611,9 +6648,9 @@ pub fn read_int_plaintable_call(
     let closer = at(v, end + 1);
     let check = at(v, end + 2);
     if closer.far_call.is_none()
-        || closer.mnemonic != "lcall"
+        || closer.id != X86_INS_LCALL
         || check.far_call.is_none()
-        || check.mnemonic != "lcall"
+        || check.id != X86_INS_LCALL
     {
         return None;
     }
@@ -6650,7 +6687,7 @@ pub fn read_int_wordcell_call(
     }
     let call = at(v, pos);
     let park = at(v, pos + 1);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -6669,7 +6706,7 @@ pub fn read_int_wordcell_call(
         return None;
     }
     let store = at(v, end);
-    if store.mnemonic != "mov"
+    if store.id != X86_INS_MOV
         || store.reloc
         || (!store.raw.starts_with(b"\x89\x8d") && !store.raw.starts_with(b"\x89\x4d"))
         || (store.raw.len() != 3 && store.raw.len() != 4)
@@ -6686,9 +6723,9 @@ pub fn read_int_wordcell_call(
     let closer = at(v, end + 1);
     let check = at(v, end + 2);
     if closer.far_call.is_none()
-        || closer.mnemonic != "lcall"
+        || closer.id != X86_INS_LCALL
         || check.far_call.is_none()
-        || check.mnemonic != "lcall"
+        || check.id != X86_INS_LCALL
     {
         return None;
     }
@@ -6727,7 +6764,7 @@ pub fn indexed_str_assign(
     }
     let [load, xor, mov_dx, mul, mov_di] = slice5(v, pos);
     let mut counter = None;
-    if load.mnemonic == "mov" && !load.reloc {
+    if load.id == X86_INS_MOV && !load.reloc {
         if load.raw.first() == Some(&0xa0) && load.raw.len() == 3 {
             counter = Some(("global", u_le(&load.raw[1..3])));
         } else if load.raw.starts_with(b"\x8a\x46") && load.raw.len() == 3 {
@@ -6764,7 +6801,7 @@ pub fn indexed_str_assign(
     if pos < v.len() as i64 {
         let add = at(v, pos);
         if !add.reloc
-            && add.mnemonic == "add"
+            && add.id == X86_INS_ADD
             && add.raw.starts_with(b"\x81\xc7")
             && add.raw.len() == 4
         {
@@ -6790,7 +6827,7 @@ pub fn indexed_str_assign(
         return None;
     }
     let call = at(v, pos + 4);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -6822,13 +6859,13 @@ pub fn random_int_self_op(
             return None;
         }
     }
-    if mov.mnemonic != "mov" || mov.raw.first() != Some(&0xb8) || mov.raw.len() != 3 {
+    if mov.id != X86_INS_MOV || mov.raw.first() != Some(&0xb8) || mov.raw.len() != 3 {
         return None;
     }
-    if push.mnemonic != "push" || push.raw.as_slice() != b"\x50" {
+    if push.id != X86_INS_PUSH || push.raw.as_slice() != b"\x50" {
         return None;
     }
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -6841,7 +6878,7 @@ pub fn random_int_self_op(
     if movcx.raw.as_slice() != b"\x8b\xc8" || movbx.raw.as_slice() != b"\x8b\xda" {
         return None;
     }
-    if load.mnemonic != "mov" {
+    if load.id != X86_INS_MOV {
         return None;
     }
     let cell = self_op_cell(&load.raw)?;
@@ -6858,7 +6895,7 @@ pub fn random_int_self_op(
     } else {
         return None;
     };
-    if store.mnemonic != "mov" {
+    if store.id != X86_INS_MOV {
         return None;
     }
     let scell = self_op_cell(&store.raw)?;
@@ -6885,7 +6922,7 @@ pub fn read_char_call(
     }
     let setup = slice_span(v, index, index + setup_len);
     let arm = at(v, index + setup_len);
-    if arm.far_call.is_none() || arm.mnemonic != "lcall" {
+    if arm.far_call.is_none() || arm.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&arm.far_call.unwrap().1) {
@@ -6897,7 +6934,7 @@ pub fn read_char_call(
         return None;
     }
     let first = &rest[0];
-    if first.reloc || first.mnemonic != "mov" {
+    if first.reloc || first.id != X86_INS_MOV {
         return None;
     }
     let dest;
@@ -6924,9 +6961,9 @@ pub fn read_char_call(
     }
     let (closer, check) = (&tail[0], &tail[1]);
     if closer.far_call.is_none()
-        || closer.mnemonic != "lcall"
+        || closer.id != X86_INS_LCALL
         || check.far_call.is_none()
-        || check.mnemonic != "lcall"
+        || check.id != X86_INS_LCALL
     {
         return None;
     }
@@ -6989,7 +7026,7 @@ pub fn string_op_text(ins: &MInsn) -> Option<String> {
 
 /// Twin of `disasm.word_const_assign`.
 pub fn word_const_assign(ins: &MInsn) -> Option<(i64, i64)> {
-    if ins.reloc || ins.mnemonic != "mov" || !ins.raw.starts_with(b"\xc7\x06") {
+    if ins.reloc || ins.id != X86_INS_MOV || !ins.raw.starts_with(b"\xc7\x06") {
         return None;
     }
     if ins.raw.len() != 6 {
@@ -7077,7 +7114,7 @@ pub fn str_pair_cmp(
     }
     let call = at(v, pos);
     let jump = at(v, pos + 1);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -7085,13 +7122,13 @@ pub fn str_pair_cmp(
         _ => return None,
     }
     if jump.reloc
-        || (jump.mnemonic != "je" && jump.mnemonic != "jne")
+        || ((jump.id != X86_INS_JE || has_pfx(&jump.raw, &[0xF2])) && (jump.id != X86_INS_JNE || has_pfx(&jump.raw, &[0xF2])))
         || jump.raw.len() != 2
         || jump.branch_target.is_none()
     {
         return None;
     }
-    let text = if jump.mnemonic == "jne" { "=" } else { "<>" };
+    let text = if jump.id == X86_INS_JNE && !has_pfx(&jump.raw, &[0xF2]) { "=" } else { "<>" };
     let length: i64 = slice_span(v, index, pos + 2)
         .iter()
         .map(|m| m.raw.len() as i64)
@@ -7114,23 +7151,23 @@ pub fn writeln_call(
     index: i64,
     helper_names: &HashMap<i64, String>,
 ) -> Option<(i64, i64, i64)> {
-    let want: [(&str, &[u8], usize); 8] = [
-        ("mov", b"\xbf", 3),
-        ("push", b"\x1e", 1),
-        ("push", b"\x57", 1),
-        ("mov", b"\xbf", 3),
-        ("push", b"\x0e", 1),
-        ("push", b"\x57", 1),
-        ("xor", b"\x31\xc0", 2),
-        ("push", b"\x50", 1),
+    let want: [(i64, &[u8], usize); 8] = [
+        (X86_INS_MOV, b"\xbf", 3),
+        (X86_INS_PUSH, b"\x1e", 1),
+        (X86_INS_PUSH, b"\x57", 1),
+        (X86_INS_MOV, b"\xbf", 3),
+        (X86_INS_PUSH, b"\x0e", 1),
+        (X86_INS_PUSH, b"\x57", 1),
+        (X86_INS_XOR, b"\x31\xc0", 2),
+        (X86_INS_PUSH, b"\x50", 1),
     ];
     let names = ["text_write_str", "text_writeln", "io_check"];
     if index + want.len() as i64 + names.len() as i64 > v.len() as i64 {
         return None;
     }
     let window = slice_span(v, index, index + want.len() as i64);
-    for (ins, (mnemonic, opcode, size)) in window.iter().zip(want.iter()) {
-        if ins.mnemonic != *mnemonic
+    for (ins, (want, opcode, size)) in window.iter().zip(want.iter()) {
+        if ins.id != *want
             || ins.reloc
             || !ins.raw.starts_with(opcode)
             || ins.raw.len() != *size
@@ -7144,7 +7181,7 @@ pub fn writeln_call(
         index + want.len() as i64 + names.len() as i64,
     );
     for (ins, name) in calls.iter().zip(names.iter()) {
-        if ins.far_call.is_none() || ins.mnemonic != "lcall" {
+        if ins.far_call.is_none() || ins.id != X86_INS_LCALL {
             return None;
         }
         match helper_names.get(&ins.far_call.unwrap().1) {
@@ -7184,23 +7221,26 @@ pub fn word_table_idx_cmp(
         return None;
     }
     if jump.reloc
-        || jump.mnemonic != "jmp"
+        || (jump.id != X86_INS_JMP || has_pfx(&jump.raw, &[0xF2]))
         || (jump.raw.len() != 2 && jump.raw.len() != 3)
         || jump.branch_target.is_none()
     {
         return None;
     }
-    let cond = match jcc.mnemonic.as_str() {
-        "jne" => "=",
-        "je" => "<>",
-        "jl" => ">=",
-        "jge" => "<",
-        "jle" => ">",
-        "jg" => "<=",
-        "jb" => ">=",
-        "jae" => "<",
-        "jbe" => ">",
-        "ja" => "<=",
+    if has_pfx(&jcc.raw, &[0xF2]) {
+        return None;
+    }
+    let cond = match jcc.id {
+        X86_INS_JNE => "=",
+        X86_INS_JE => "<>",
+        X86_INS_JL => ">=",
+        X86_INS_JGE => "<",
+        X86_INS_JLE => ">",
+        X86_INS_JG => "<=",
+        X86_INS_JB => ">=",
+        X86_INS_JAE => "<",
+        X86_INS_JBE => ">",
+        X86_INS_JA => "<=",
         _ => return None,
     };
     if jcc.raw.len() != 2 || jcc.reloc || jcc.branch_target.is_none() {
@@ -7248,7 +7288,7 @@ pub fn sweep_table_uses(
             if end < n {
                 let add = at(v, end);
                 if !add.reloc
-                    && add.mnemonic == "add"
+                    && add.id == X86_INS_ADD
                     && (add.raw.starts_with(b"\x81\xc7")
                         || add.raw.starts_with(b"\x83\xc7"))
                     && (add.raw.len() == 4 || add.raw.len() == 3)
@@ -7300,7 +7340,7 @@ pub fn sweep_table_uses(
         if end < n {
             let add = at(v, end);
             if !add.reloc
-                && add.mnemonic == "add"
+                && add.id == X86_INS_ADD
                 && add.raw.starts_with(b"\x81\xc7")
                 && add.raw.len() == 4
             {
@@ -7345,7 +7385,7 @@ pub fn val_call(
             let cpos = pos + used;
             if cpos < v.len() as i64 {
                 let char_call = at(v, cpos);
-                if char_call.mnemonic == "lcall" && char_call.far_call.is_some() {
+                if char_call.id == X86_INS_LCALL && char_call.far_call.is_some() {
                     if let Some(found) =
                         helper_names.get(&char_call.far_call.unwrap().1)
                     {
@@ -7369,7 +7409,7 @@ pub fn val_call(
         return None;
     }
     let call = at(v, call_at);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -7399,28 +7439,28 @@ pub fn write_mixed_call(
     index: i64,
     helper_names: &HashMap<i64, String>,
 ) -> Option<(i64, i64, i64, i64, i64, i64)> {
-    let file_setup: [(&str, &[u8], usize); 3] =
-        [("mov", b"\xbf", 3), ("push", b"\x1e", 1), ("push", b"\x57", 1)];
-    let long_setup: [(&str, &[u8], usize); 6] = [
-        ("mov", b"\xa1", 3),
-        ("cdq", b"\x99", 1),
-        ("push", b"\x52", 1),
-        ("push", b"\x50", 1),
-        ("xor", b"\x31\xc0", 2),
-        ("push", b"\x50", 1),
+    let file_setup: [(i64, &[u8], usize); 3] =
+        [(X86_INS_MOV, b"\xbf", 3), (X86_INS_PUSH, b"\x1e", 1), (X86_INS_PUSH, b"\x57", 1)];
+    let long_setup: [(i64, &[u8], usize); 6] = [
+        (X86_INS_MOV, b"\xa1", 3),
+        (X86_INS_CDQ, b"\x99", 1),
+        (X86_INS_PUSH, b"\x52", 1),
+        (X86_INS_PUSH, b"\x50", 1),
+        (X86_INS_XOR, b"\x31\xc0", 2),
+        (X86_INS_PUSH, b"\x50", 1),
     ];
-    let lit_setup: [(&str, &[u8], usize); 5] = [
-        ("mov", b"\xbf", 3),
-        ("push", b"\x0e", 1),
-        ("push", b"\x57", 1),
-        ("xor", b"\x31\xc0", 2),
-        ("push", b"\x50", 1),
+    let lit_setup: [(i64, &[u8], usize); 5] = [
+        (X86_INS_MOV, b"\xbf", 3),
+        (X86_INS_PUSH, b"\x0e", 1),
+        (X86_INS_PUSH, b"\x57", 1),
+        (X86_INS_XOR, b"\x31\xc0", 2),
+        (X86_INS_PUSH, b"\x50", 1),
     ];
-    let char_setup: [(&str, &[u8], usize); 4] = [
-        ("mov", b"\xb0", 2),
-        ("push", b"\x50", 1),
-        ("xor", b"\x31\xc0", 2),
-        ("push", b"\x50", 1),
+    let char_setup: [(i64, &[u8], usize); 4] = [
+        (X86_INS_MOV, b"\xb0", 2),
+        (X86_INS_PUSH, b"\x50", 1),
+        (X86_INS_XOR, b"\x31\xc0", 2),
+        (X86_INS_PUSH, b"\x50", 1),
     ];
     let names = [
         "text_write_long",
@@ -7437,11 +7477,11 @@ pub fn write_mixed_call(
     let window = slice_span(v, index, index + need);
     let parts: [&[MInsn]; 5] =
         [&window[0..3], &window[3..9], &window[10..15], &window[16..22], &window[23..27]];
-    let wants: [&[(&str, &[u8], usize)]; 5] =
+    let wants: [&[(i64, &[u8], usize)]; 5] =
         [&file_setup, &long_setup, &lit_setup, &long_setup, &char_setup];
     for (part, want) in parts.iter().zip(wants.iter()) {
-        for (ins, (mnemonic, opcode, size)) in part.iter().zip(want.iter()) {
-            if ins.mnemonic != *mnemonic
+        for (ins, (want, opcode, size)) in part.iter().zip(want.iter()) {
+            if ins.id != *want
                 || ins.reloc
                 || !ins.raw.starts_with(opcode)
                 || ins.raw.len() != *size
@@ -7452,7 +7492,7 @@ pub fn write_mixed_call(
     }
     let calls = [&window[9], &window[15], &window[22], &window[27], &window[28], &window[29]];
     for (call, name) in calls.iter().zip(names.iter()) {
-        if call.far_call.is_none() || call.mnemonic != "lcall" {
+        if call.far_call.is_none() || call.id != X86_INS_LCALL {
             return None;
         }
         match helper_names.get(&call.far_call.unwrap().1) {
@@ -7486,7 +7526,7 @@ pub fn read_str_tablecell_call(
         return None;
     }
     let [add, push_ds, push_di, mov_ax, push_ax] = slice5(v, end);
-    if add.mnemonic != "add"
+    if add.id != X86_INS_ADD
         || add.reloc
         || (!add.raw.starts_with(b"\x81\xc7") && !add.raw.starts_with(b"\x83\xc7"))
         || (add.raw.len() != 3 && add.raw.len() != 4)
@@ -7518,7 +7558,7 @@ pub fn read_str_tablecell_call(
         return None;
     }
     let (read, closer, check) = (&calls[0], &calls[1], &calls[2]);
-    if read.far_call.is_none() || read.mnemonic != "lcall" {
+    if read.far_call.is_none() || read.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&read.far_call.unwrap().1) {
@@ -7526,9 +7566,9 @@ pub fn read_str_tablecell_call(
         _ => return None,
     }
     if closer.far_call.is_none()
-        || closer.mnemonic != "lcall"
+        || closer.id != X86_INS_LCALL
         || check.far_call.is_none()
-        || check.mnemonic != "lcall"
+        || check.id != X86_INS_LCALL
     {
         return None;
     }
@@ -7601,7 +7641,7 @@ pub fn write_int_plaintable_call(
         return None;
     }
     let [call, closer, check] = slice3(v, call_pos);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -7609,9 +7649,9 @@ pub fn write_int_plaintable_call(
         _ => return None,
     }
     if closer.far_call.is_none()
-        || closer.mnemonic != "lcall"
+        || closer.id != X86_INS_LCALL
         || check.far_call.is_none()
-        || check.mnemonic != "lcall"
+        || check.id != X86_INS_LCALL
     {
         return None;
     }
@@ -7654,7 +7694,7 @@ pub fn param_copy_sequence(
         return None;
     }
     let (lea, lds) = (&window[0], &window[1]);
-    if lea.mnemonic != "lea" || (lea.raw.len() != 3 && lea.raw.len() != 4) || lea.raw.first() != Some(&0x8d) {
+    if lea.id != X86_INS_LEA || (lea.raw.len() != 3 && lea.raw.len() != 4) || lea.raw.first() != Some(&0x8d) {
         return None;
     }
     let modrm = lea.raw[1];
@@ -7665,7 +7705,7 @@ pub fn param_copy_sequence(
     if depth >= 0 {
         return None;
     }
-    if lds.mnemonic != "lds" || (lds.raw.len() != 3 && lds.raw.len() != 4) || lds.raw.first() != Some(&0xc5) {
+    if lds.id != X86_INS_LDS || (lds.raw.len() != 3 && lds.raw.len() != 4) || lds.raw.first() != Some(&0xc5) {
         return None;
     }
     let modrm = lds.raw[1];
@@ -7746,13 +7786,13 @@ pub fn random_arith_tail(
             break;
         }
         let raw = &ins.raw;
-        if ins.mnemonic == "inc" && raw.as_slice() == b"\x40" {
+        if (ins.id == X86_INS_INC && !has_pfx(&ins.raw, &[0xF0])) && raw.as_slice() == b"\x40" {
             ops.push(ArithOp::Inc);
             pos += 1;
-        } else if ins.mnemonic == "dec" && raw.as_slice() == b"\x48" {
+        } else if (ins.id == X86_INS_DEC && !has_pfx(&ins.raw, &[0xF0])) && raw.as_slice() == b"\x48" {
             ops.push(ArithOp::Dec);
             pos += 1;
-        } else if (ins.mnemonic == "add" || ins.mnemonic == "sub")
+        } else if (ins.id == X86_INS_ADD || (ins.id == X86_INS_SUB && !has_pfx(&ins.raw, &[0xF0])))
             && raw.len() == 3
             && (raw.first() == Some(&0x05) || raw.first() == Some(&0x2d))
         {
@@ -7766,7 +7806,7 @@ pub fn random_arith_tail(
                 ArithOp::SubImm(value)
             });
             pos += 1;
-        } else if (ins.mnemonic == "add" || ins.mnemonic == "sub")
+        } else if (ins.id == X86_INS_ADD || (ins.id == X86_INS_SUB && !has_pfx(&ins.raw, &[0xF0])))
             && raw.len() == 4
             && (raw.first() == Some(&0x03) || raw.first() == Some(&0x2b))
         {
@@ -7780,13 +7820,13 @@ pub fn random_arith_tail(
                 ArithOp::SubMem(off)
             });
             pos += 1;
-        } else if ins.mnemonic == "shl" && raw.as_slice() == b"\xd1\xe0" {
+        } else if ins.id == X86_INS_SHL && raw.as_slice() == b"\xd1\xe0" {
             ops.push(ArithOp::Shl);
             pos += 1;
-        } else if ins.mnemonic == "shr" && raw.as_slice() == b"\xd1\xe8" {
+        } else if ins.id == X86_INS_SHR && raw.as_slice() == b"\xd1\xe8" {
             ops.push(ArithOp::Shr);
             pos += 1;
-        } else if ins.mnemonic == "mul" && raw.len() == 4 && raw.starts_with(b"\xf7\x26") {
+        } else if ins.id == X86_INS_MUL && raw.len() == 4 && raw.starts_with(b"\xf7\x26") {
             ops.push(ArithOp::Mul(u_le(&raw[2..4])));
             pos += 1;
         } else {
@@ -7815,7 +7855,7 @@ pub fn read_int_call(
     }
     let setup = slice_span(v, index, index + setup_len);
     let arm = at(v, index + setup_len);
-    if arm.far_call.is_none() || arm.mnemonic != "lcall" {
+    if arm.far_call.is_none() || arm.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&arm.far_call.unwrap().1) {
@@ -7832,11 +7872,11 @@ pub fn read_int_call(
     }
     // Longest match first: a LongInt pair opens with a word store.
     let (dest, extra, tail);
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xa3)
         && first.raw.len() == 3
         && rest.len() > 1
-        && rest[1].mnemonic == "mov"
+        && rest[1].id == X86_INS_MOV
         && !rest[1].reloc
         && rest[1].raw.first() == Some(&0x89)
         && rest[1].raw.len() == 4
@@ -7849,14 +7889,14 @@ pub fn read_int_call(
         dest = ("long", low);
         extra = rest[1].raw.len() as i64;
         tail = &rest[2..];
-    } else if first.mnemonic == "mov"
+    } else if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xa3)
         && first.raw.len() == 3
     {
         dest = ("word", u_le(&first.raw[1..3]));
         extra = 0;
         tail = &rest[1..];
-    } else if first.mnemonic == "mov"
+    } else if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xa2)
         && first.raw.len() == 3
     {
@@ -7871,9 +7911,9 @@ pub fn read_int_call(
     }
     let (closer, check) = (&tail[0], &tail[1]);
     if closer.far_call.is_none()
-        || closer.mnemonic != "lcall"
+        || closer.id != X86_INS_LCALL
         || check.far_call.is_none()
-        || check.mnemonic != "lcall"
+        || check.id != X86_INS_LCALL
     {
         return None;
     }
@@ -7901,16 +7941,16 @@ pub fn read_int_call(
 /// Twin of `disasm._pas_text`.
 pub fn pas_text(ins: &MInsn) -> String {
     let (m, o) = (&ins.mnemonic, &ins.op_str);
-    if m == "cdq" && ins.raw.as_slice() == b"\x99" {
+    if ins.id == X86_INS_CDQ && ins.raw.as_slice() == b"\x99" {
         return "cwd".to_string();
     }
-    if m == "cwde" && ins.raw.as_slice() == b"\x98" {
+    if ins.id == X86_INS_CWDE && ins.raw.as_slice() == b"\x98" {
         return "cbw".to_string();
     }
-    if m == "xlatb" && ins.raw.as_slice() == b"\xd7" {
+    if ins.id == X86_INS_XLATB && ins.raw.as_slice() == b"\xd7" {
         return "xlat".to_string();
     }
-    if m == "int3" && ins.raw.as_slice() == b"\xcc" {
+    if ins.id == X86_INS_INT3 && ins.raw.as_slice() == b"\xcc" {
         return "int 3".to_string();
     }
     if let Some(bare) = string_op_text(ins) {
@@ -7957,7 +7997,7 @@ pub fn str_expr_append_calldef(
         return None;
     }
     let call = at(v, pos);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -8036,7 +8076,7 @@ pub fn str_callres_cmp(
     }
     let call = at(v, pos);
     let jump = at(v, pos + 1);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -8044,13 +8084,13 @@ pub fn str_callres_cmp(
         _ => return None,
     }
     if jump.reloc
-        || (jump.mnemonic != "je" && jump.mnemonic != "jne")
+        || ((jump.id != X86_INS_JE || has_pfx(&jump.raw, &[0xF2])) && (jump.id != X86_INS_JNE || has_pfx(&jump.raw, &[0xF2])))
         || jump.raw.len() != 2
         || jump.branch_target.is_none()
     {
         return None;
     }
-    let text = if jump.mnemonic == "jne" { "=" } else { "<>" };
+    let text = if jump.id == X86_INS_JNE && !has_pfx(&jump.raw, &[0xF2]) { "=" } else { "<>" };
     let length: i64 = slice_span(v, index, pos + 2)
         .iter()
         .map(|m| m.raw.len() as i64)
@@ -8144,7 +8184,7 @@ pub fn basm(
     let mut text = pas_hex_re().replace_all(&pas_text(ins), pas_hex_repl).to_string();
     if data_syms.is_some_and(|m| !m.is_empty())
         && data_names.is_some_and(|m| !m.is_empty())
-        && ins.mnemonic == "mov"
+        && ins.id == X86_INS_MOV
     {
         text = data_symbol_text(ins, &text, data_syms.unwrap(), data_names.unwrap());
     }
@@ -8153,7 +8193,7 @@ pub fn basm(
     } else if ins.branch_target.is_some() {
         text += " { target outside reconstructed block }";
     }
-    if ins.mnemonic == "nop" {
+    if ins.id == X86_INS_NOP {
         text += " { no known lifting exists }";
     }
     text
@@ -8173,10 +8213,10 @@ pub fn form_db_reason(ins: &MInsn) -> Option<String> {
     }
     let b = raw[op_idx];
     let first = raw[0];
-    if m == "salc" || m == "int1" {
+    if ins.id == X86_INS_SALC || ins.id == X86_INS_INT1 {
         return Some("mnemonic rejected by TPC, emitted as data".to_string());
     }
-    if m == "aam" || m == "aad" {
+    if ins.id == X86_INS_AAM || ins.id == X86_INS_AAD {
         let imm = py_int16(op_str).unwrap_or(0);
         if imm > 0x7f {
             return Some("aam/aad operand over 7Fh, emitted as data".to_string());
@@ -8393,10 +8433,10 @@ pub fn seek_const_call(
         if push.reloc {
             return None;
         }
-        if push.mnemonic == "push" && push.raw.first() == Some(&0x6a) && push.raw.len() == 2 {
+        if push.id == X86_INS_PUSH && push.raw.first() == Some(&0x6a) && push.raw.len() == 2 {
             words.push(push.raw[1] as i64);
             pos += 1;
-        } else if push.mnemonic == "push"
+        } else if push.id == X86_INS_PUSH
             && push.raw.first() == Some(&0x68)
             && push.raw.len() == 3
         {
@@ -8416,7 +8456,7 @@ pub fn seek_const_call(
         return None;
     }
     let call = at(v, pos);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -8449,12 +8489,12 @@ pub fn delete_call(
     let mut pos = index;
     let first = at(v, pos);
     let (dst_kind, dst);
-    if first.mnemonic == "lea" && !first.reloc {
+    if first.id == X86_INS_LEA && !first.reloc {
         let (depth, _) = crate::m1::lea_str_arm(v, pos)?;
         dst_kind = "lea";
         dst = depth;
         pos += 3;
-    } else if first.mnemonic == "mov"
+    } else if first.id == X86_INS_MOV
         && !first.reloc
         && first.raw.first() == Some(&0xbf)
         && first.raw.len() == 3
@@ -8467,7 +8507,7 @@ pub fn delete_call(
         dst_kind = "mov";
         dst = u_le(&first.raw[1..3]);
         pos += 3;
-    } else if first.mnemonic == "les"
+    } else if first.id == X86_INS_LES
         && !first.reloc
         && pos + 2 < v.len() as i64
         && at(v, pos + 1).raw.as_slice() == b"\x06"
@@ -8511,7 +8551,7 @@ pub fn delete_call(
         return None;
     }
     let call = at(v, pos);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -8533,10 +8573,10 @@ pub fn sweep_table_bounds(
     let mut bounds: HashMap<(Option<String>, String, i64), i64> = HashMap::new();
     for pair in v.windows(2) {
         let (first, second) = (&pair[0], &pair[1]);
-        if first.mnemonic != "cmp"
+        if first.id != X86_INS_CMP
             || first.reloc
             || second.reloc
-            || (second.mnemonic != "je" && second.mnemonic != "jne")
+            || ((second.id != X86_INS_JE || has_pfx(&second.raw, &[0xF2])) && (second.id != X86_INS_JNE || has_pfx(&second.raw, &[0xF2])))
             || second.branch_target.is_none()
         {
             continue;
@@ -8622,7 +8662,7 @@ pub fn read_int_tablecell_call(
     }
     let call = at(v, pos);
     let park = at(v, pos + 1);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -8676,7 +8716,7 @@ pub fn read_int_tablecell_call(
         return None;
     }
     let store = at(v, pos + 7);
-    if store.mnemonic != "mov"
+    if store.id != X86_INS_MOV
         || store.reloc
         || store.raw.first() != Some(&0x88)
         || (store.raw.len() != 3 && store.raw.len() != 4)
@@ -8692,9 +8732,9 @@ pub fn read_int_tablecell_call(
     let closer = at(v, pos + 8);
     let check = at(v, pos + 9);
     if closer.far_call.is_none()
-        || closer.mnemonic != "lcall"
+        || closer.id != X86_INS_LCALL
         || check.far_call.is_none()
-        || check.mnemonic != "lcall"
+        || check.id != X86_INS_LCALL
     {
         return None;
     }
@@ -8729,7 +8769,7 @@ pub fn long_arith_assign(
     if first.reloc {
         return None;
     }
-    if first.mnemonic == "xor" && first.raw.as_slice() == b"\x31\xc0" {
+    if (first.id == X86_INS_XOR && !has_pfx(&first.raw, &[0xF0])) && first.raw.as_slice() == b"\x31\xc0" {
         if index + 3 > v.len() as i64 {
             return None;
         }
@@ -8738,10 +8778,10 @@ pub fn long_arith_assign(
         if second.reloc || third.reloc {
             return None;
         }
-        if second.mnemonic == "mov"
+        if second.id == X86_INS_MOV
             && second.raw.first() == Some(&0xa3)
             && second.raw.len() == 3
-            && third.mnemonic == "mov"
+            && third.id == X86_INS_MOV
             && third.raw.first() == Some(&0xa3)
             && third.raw.len() == 3
         {
@@ -8762,10 +8802,10 @@ pub fn long_arith_assign(
     }
     let [load0, load1, op_ins, carry, slo, shi] =
         [&window[0], &window[1], &window[2], &window[3], &window[4], &window[5]];
-    if load0.mnemonic != "mov" || load0.raw.first() != Some(&0xa1) || load0.raw.len() != 3 {
+    if load0.id != X86_INS_MOV || load0.raw.first() != Some(&0xa1) || load0.raw.len() != 3 {
         return None;
     }
-    if load1.mnemonic == "mov" && load1.raw.first() == Some(&0x8b) && load1.raw.len() == 4 {
+    if load1.id == X86_INS_MOV && load1.raw.first() == Some(&0x8b) && load1.raw.len() == 4 {
         let lo = u_le(&load0.raw[1..3]);
         // `(lo + 2).to_bytes(2, ...)` raises OverflowError past 0xFFFF.
         if lo + 2 > 0xffff {
@@ -8776,14 +8816,14 @@ pub fn long_arith_assign(
             return None;
         }
         let (op, arg);
-        if op_ins.mnemonic == "add"
+        if op_ins.id == X86_INS_ADD
             && op_ins.raw.first() == Some(&0x05)
             && op_ins.raw.len() == 3
             && carry.raw.as_slice() == b"\x83\xd2\x00"
         {
             op = "+";
             arg = u_le(&op_ins.raw[1..3]);
-        } else if op_ins.mnemonic == "sub"
+        } else if (op_ins.id == X86_INS_SUB && !has_pfx(&op_ins.raw, &[0xF0]))
             && op_ins.raw.first() == Some(&0x2d)
             && op_ins.raw.len() == 3
             && carry.raw.as_slice() == b"\x83\xda\x00"
@@ -8793,12 +8833,12 @@ pub fn long_arith_assign(
         } else {
             return None;
         }
-        if slo.mnemonic != "mov"
+        if slo.id != X86_INS_MOV
             || slo.raw.as_slice() != [0xa3, (lob & 0xff) as u8, (lob >> 8) as u8]
         {
             return None;
         }
-        if shi.mnemonic != "mov"
+        if shi.id != X86_INS_MOV
             || shi.raw.as_slice() != [0x89, 0x16, (hib & 0xff) as u8, (hib >> 8) as u8]
         {
             return None;
@@ -8815,7 +8855,7 @@ pub fn long_arith_assign(
         return None;
     }
     let var = u_le(&load0.raw[1..3]);
-    if op_ins.mnemonic != "add" || op_ins.raw.first() != Some(&0x03) || op_ins.raw.len() != 4 {
+    if op_ins.id != X86_INS_ADD || op_ins.raw.first() != Some(&0x03) || op_ins.raw.len() != 4 {
         return None;
     }
     let lo = u_le(&op_ins.raw[2..4]);
@@ -8823,17 +8863,17 @@ pub fn long_arith_assign(
         panic!("long_arith_assign lo to_bytes overflow");
     }
     let (lob, hib) = (lo, lo + 2);
-    if carry.mnemonic != "adc"
+    if carry.id != X86_INS_ADC
         || carry.raw.as_slice() != [0x13, 0x16, (hib & 0xff) as u8, (hib >> 8) as u8]
     {
         return None;
     }
-    if slo.mnemonic != "mov"
+    if slo.id != X86_INS_MOV
         || slo.raw.as_slice() != [0xa3, (lob & 0xff) as u8, (lob >> 8) as u8]
     {
         return None;
     }
-    if shi.mnemonic != "mov"
+    if shi.id != X86_INS_MOV
         || shi.raw.as_slice() != [0x89, 0x16, (hib & 0xff) as u8, (hib >> 8) as u8]
     {
         return None;
@@ -8854,7 +8894,7 @@ pub fn expr_store_assign(
         return None;
     }
     let first = at(v, index);
-    if first.reloc || first.mnemonic != "mov" {
+    if first.reloc || first.id != X86_INS_MOV {
         return None;
     }
     let start;
@@ -8946,7 +8986,7 @@ pub fn real_trunc_group(
         return None;
     }
     let first = at(v, index);
-    if first.reloc || first.mnemonic != "mov" {
+    if first.reloc || first.id != X86_INS_MOV {
         return None;
     }
     let raw = &first.raw;
@@ -9015,7 +9055,7 @@ pub fn real_trunc_group(
         return None;
     }
     let to_real = at(v, pos);
-    let found = if to_real.mnemonic == "lcall" && to_real.far_call.is_some() {
+    let found = if to_real.id == X86_INS_LCALL && to_real.far_call.is_some() {
         helper_names.get(&to_real.far_call.unwrap().1)
     } else {
         None
@@ -9030,7 +9070,7 @@ pub fn real_trunc_group(
         return None;
     }
     let op = at(v, pos);
-    let shape = if op.mnemonic == "lcall" && op.far_call.is_some() {
+    let shape = if op.id == X86_INS_LCALL && op.far_call.is_some() {
         helper_names.get(&op.far_call.unwrap().1)
     } else {
         None
@@ -9044,7 +9084,7 @@ pub fn real_trunc_group(
         return None;
     }
     let trunc = at(v, pos);
-    let shape = if trunc.mnemonic == "lcall" && trunc.far_call.is_some() {
+    let shape = if trunc.id == X86_INS_LCALL && trunc.far_call.is_some() {
         helper_names.get(&trunc.far_call.unwrap().1)
     } else {
         None
@@ -9068,7 +9108,7 @@ pub fn real_trunc_group(
     } else {
         None
     };
-    if call.mnemonic != "lcall" || found.is_none() || found.unwrap() != "text_write_long" {
+    if call.id != X86_INS_LCALL || found.is_none() || found.unwrap() != "text_write_long" {
         return None;
     }
     let length: i64 = slice_span(v, index, call_pos + 1)
@@ -9112,18 +9152,18 @@ pub fn random_head(
     }
     let (mut kind, value);
     let mut pos = index;
-    if first.mnemonic == "mov" && first.raw.first() == Some(&0xb8) && first.raw.len() == 3 {
+    if first.id == X86_INS_MOV && first.raw.first() == Some(&0xb8) && first.raw.len() == 3 {
         kind = "imm";
         value = u_le(&first.raw[1..3]);
         pos += 1;
-    } else if first.mnemonic == "mov"
+    } else if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xa1)
         && first.raw.len() == 3
     {
         kind = "mem";
         value = u_le(&first.raw[1..3]);
         pos += 1;
-    } else if first.mnemonic == "mov"
+    } else if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xa0)
         && first.raw.len() == 3
     {
@@ -9137,7 +9177,7 @@ pub fn random_head(
             kind = "cbwbyte";
         }
         pos += 1;
-    } else if first.mnemonic == "push"
+    } else if first.id == X86_INS_PUSH
         && !first.reloc
         && (first.raw.len() == 3 || first.raw.len() == 4)
         && (first.raw.starts_with(b"\xff\x36")
@@ -9162,7 +9202,7 @@ pub fn random_head(
             }
         }
         pos += 1;
-    } else if first.mnemonic == "push" && !first.reloc && first.raw.as_slice() == b"\x50" {
+    } else if first.id == X86_INS_PUSH && !first.reloc && first.raw.as_slice() == b"\x50" {
         kind = "regax";
         value = 0;
         pos += 1;
@@ -9187,7 +9227,7 @@ fn random_head_rest(
     if (kind == "imm" || kind == "mem")
         && pos < total
         && !at(v, pos).reloc
-        && at(v, pos).mnemonic == "shl"
+        && at(v, pos).id == X86_INS_SHL
         && at(v, pos).raw.as_slice() == b"\xd1\xe0"
     {
         doublings = 1;
@@ -9197,10 +9237,10 @@ fn random_head_rest(
         && pos + 1 < total
         && !at(v, pos).reloc
         && !at(v, pos + 1).reloc
-        && at(v, pos).mnemonic == "add"
+        && at(v, pos).id == X86_INS_ADD
         && at(v, pos).raw.len() == 3
         && at(v, pos).raw.first() == Some(&0x05)
-        && at(v, pos + 1).mnemonic == "push"
+        && at(v, pos + 1).id == X86_INS_PUSH
         && at(v, pos + 1).raw.as_slice() == b"\x50"
     {
         computed = u_le(&at(v, pos).raw[1..3]);
@@ -9211,7 +9251,7 @@ fn random_head_rest(
             // The computed-limit branch already consumed the push.
         } else if pos >= total
             || at(v, pos).reloc
-            || at(v, pos).mnemonic != "push"
+            || at(v, pos).id != X86_INS_PUSH
             || at(v, pos).raw.as_slice() != b"\x50"
         {
             return None;
@@ -9224,25 +9264,25 @@ fn random_head_rest(
     }
     let call = at(v, pos);
     let callee;
-    if call.mnemonic == "lcall" && call.far_call.is_some() {
+    if call.id == X86_INS_LCALL && call.far_call.is_some() {
         let (seg, off) = call.far_call.unwrap();
         callee = match helper_names.get(&off) {
             Some(name) => RandomCallee::Helper(name.clone()),
             None => RandomCallee::Far(seg, off),
         };
         pos += 1;
-    } else if call.mnemonic == "push"
+    } else if call.id == X86_INS_PUSH
         && call.raw.as_slice() == b"\x0e"
         && !call.reloc
         && pos + 1 < total
-        && at(v, pos + 1).mnemonic == "call"
+        && (at(v, pos + 1).id == X86_INS_CALL && !has_pfx(&at(v, pos + 1).raw, &[0xF2]))
         && !at(v, pos + 1).reloc
         && at(v, pos + 1).raw.first() == Some(&0xe8)
         && at(v, pos + 1).raw.len() == 3
     {
         callee = RandomCallee::Manual(at(v, pos + 1).branch_target);
         pos += 2;
-    } else if call.mnemonic == "call"
+    } else if (call.id == X86_INS_CALL && !has_pfx(&call.raw, &[0xF2]))
         && !call.reloc
         && call.raw.first() == Some(&0xe8)
         && call.raw.len() == 3
@@ -9254,7 +9294,7 @@ fn random_head_rest(
     }
     let mut addend = 0;
     while pos < total
-        && at(v, pos).mnemonic == "inc"
+        && (at(v, pos).id == X86_INS_INC && !has_pfx(&at(v, pos).raw, &[0xF0]))
         && !at(v, pos).reloc
         && at(v, pos).raw.as_slice() == b"\x40"
     {
@@ -9262,7 +9302,7 @@ fn random_head_rest(
         pos += 1;
     }
     if pos < total
-        && at(v, pos).mnemonic == "add"
+        && at(v, pos).id == X86_INS_ADD
         && !at(v, pos).reloc
         && at(v, pos).raw.first() == Some(&0x05)
         && at(v, pos).raw.len() == 3
@@ -9333,7 +9373,7 @@ pub fn long_random_leaf(
         return None;
     }
     let widen = at(v, pos);
-    if widen.reloc || widen.mnemonic != "xor" || widen.raw.as_slice() != b"\x31\xd2" {
+    if widen.reloc || (widen.id != X86_INS_XOR || has_pfx(&widen.raw, &[0xF0])) || widen.raw.as_slice() != b"\x31\xd2" {
         return None;
     }
     pos += 1;
@@ -9434,7 +9474,7 @@ pub fn random_call(
         return None;
     }
     let store = at(v, pos);
-    if store.mnemonic != "mov"
+    if store.id != X86_INS_MOV
         || store.reloc
         || (store.raw.first() != Some(&0xa3) && store.raw.first() != Some(&0xa2))
         || store.raw.len() != 3
@@ -9487,7 +9527,7 @@ pub fn random_cond_cmp(
         return None;
     }
     let cmp_ = at(v, pos);
-    if cmp_.reloc || cmp_.mnemonic != "cmp" || cmp_.raw.first() != Some(&0x3d) || cmp_.raw.len() != 3 {
+    if cmp_.reloc || cmp_.id != X86_INS_CMP || cmp_.raw.first() != Some(&0x3d) || cmp_.raw.len() != 3 {
         return None;
     }
     let length: i64 = slice_span(v, index, pos + 1)
@@ -9523,7 +9563,7 @@ pub fn random_divmod(
     let [movcx, div] = slice2(v, pos);
     let divisor;
     if !movcx.reloc
-        && movcx.mnemonic == "mov"
+        && movcx.id == X86_INS_MOV
         && movcx.raw.first() == Some(&0xb9)
         && movcx.raw.len() == 3
         && !div.reloc
@@ -9531,7 +9571,7 @@ pub fn random_divmod(
     {
         divisor = ("imm", u_le(&movcx.raw[1..3]));
         pos += 2;
-    } else if !div.reloc && div.mnemonic == "div" && div.raw.len() == 4 && div.raw.starts_with(b"\xf7\x36") {
+    } else if !div.reloc && div.id == X86_INS_DIV && div.raw.len() == 4 && div.raw.starts_with(b"\xf7\x36") {
         divisor = ("mem", u_le(&div.raw[2..4]));
         pos += 1;
     } else {
@@ -9645,13 +9685,13 @@ pub fn random_rev_sub(
         return None;
     }
     let (subtr, width);
-    if load.mnemonic == "mov" && !load.reloc && load.raw.first() == Some(&0xb8) && load.raw.len() == 3 {
+    if load.id == X86_INS_MOV && !load.reloc && load.raw.first() == Some(&0xb8) && load.raw.len() == 3 {
         subtr = ("imm", u_le(&load.raw[1..3]));
         width = pos + 2;
-    } else if load.mnemonic == "mov" && !load.reloc && load.raw.first() == Some(&0xa1) && load.raw.len() == 3 {
+    } else if load.id == X86_INS_MOV && !load.reloc && load.raw.first() == Some(&0xa1) && load.raw.len() == 3 {
         subtr = ("mem", u_le(&load.raw[1..3]));
         width = pos + 2;
-    } else if load.mnemonic == "mov"
+    } else if load.id == X86_INS_MOV
         && !load.reloc
         && load.raw.first() == Some(&0xa0)
         && load.raw.len() == 3
@@ -9703,11 +9743,11 @@ pub fn random_seed_store(
     if zero.reloc || zero.raw.as_slice() != b"\x31\xd2" {
         return None;
     }
-    if lo.reloc || lo.mnemonic != "mov" || lo.raw.len() != 3 || lo.raw.first() != Some(&0xa3) {
+    if lo.reloc || lo.id != X86_INS_MOV || lo.raw.len() != 3 || lo.raw.first() != Some(&0xa3) {
         return None;
     }
     let off = u_le(&lo.raw[1..3]);
-    if hi.reloc || hi.mnemonic != "mov" || hi.raw.len() != 4 || !hi.raw.starts_with(b"\x89\x16") {
+    if hi.reloc || hi.id != X86_INS_MOV || hi.raw.len() != 4 || !hi.raw.starts_with(b"\x89\x16") {
         return None;
     }
     if u_le(&hi.raw[2..4]) != off + 2 {
@@ -9823,7 +9863,7 @@ pub fn long_random_assign(
     }
     if pos >= total
         || at(v, pos).reloc
-        || at(v, pos).mnemonic != "mov"
+        || at(v, pos).id != X86_INS_MOV
         || at(v, pos).raw.len() != 3
         || at(v, pos).raw.first() != Some(&0xa3)
     {
@@ -9867,10 +9907,10 @@ pub fn long_sub_call_assign(
     }
     let load_lo = at(v, pos);
     let load_hi = at(v, pos + 1);
-    if load_lo.reloc || load_lo.mnemonic != "mov" || load_lo.raw.len() != 3 || load_lo.raw.first() != Some(&0xa1) {
+    if load_lo.reloc || load_lo.id != X86_INS_MOV || load_lo.raw.len() != 3 || load_lo.raw.first() != Some(&0xa1) {
         return None;
     }
-    if load_hi.reloc || load_hi.mnemonic != "mov" || load_hi.raw.len() != 4 || !load_hi.raw.starts_with(b"\x8b\x16") {
+    if load_hi.reloc || load_hi.id != X86_INS_MOV || load_hi.raw.len() != 4 || !load_hi.raw.starts_with(b"\x8b\x16") {
         return None;
     }
     let dst = u_le(&load_lo.raw[1..3]);
@@ -9895,7 +9935,7 @@ pub fn long_sub_call_assign(
     let store_hi = at(v, pos + 1);
     let (lob0, lob1) = ((dst & 0xff) as u8, (dst >> 8) as u8);
     if store_lo.reloc
-        || store_lo.mnemonic != "mov"
+        || store_lo.id != X86_INS_MOV
         || store_lo.raw.len() != 3
         || store_lo.raw.as_slice() != [0xa3, lob0, lob1]
     {
@@ -9906,7 +9946,7 @@ pub fn long_sub_call_assign(
     }
     let (hib0, hib1) = (((dst + 2) & 0xff) as u8, ((dst + 2) >> 8) as u8);
     if store_hi.reloc
-        || store_hi.mnemonic != "mov"
+        || store_hi.id != X86_INS_MOV
         || store_hi.raw.len() != 4
         || store_hi.raw.as_slice() != [0x89, 0x16, hib0, hib1]
     {
@@ -9954,7 +9994,7 @@ pub fn long_sub_random_assign(
             return None;
         }
         let ins = at(v, pos);
-        if ins.reloc || ins.mnemonic != "push" || ins.raw.as_slice() != raw {
+        if ins.reloc || ins.id != X86_INS_PUSH || ins.raw.as_slice() != raw {
             return None;
         }
         pos += 1;
@@ -9996,7 +10036,7 @@ pub fn long_sub_random_assign(
     }
     if pos >= total
         || at(v, pos).reloc
-        || at(v, pos).mnemonic != "mov"
+        || at(v, pos).id != X86_INS_MOV
         || at(v, pos).raw.len() != 3
         || at(v, pos).raw.first() != Some(&0xa3)
     {
@@ -10159,13 +10199,13 @@ pub fn block_transfer_call(
         return None;
     }
     let count;
-    if first.mnemonic == "push" && first.raw.first() == Some(&0x6a) && first.raw.len() == 2 {
+    if first.id == X86_INS_PUSH && first.raw.first() == Some(&0x6a) && first.raw.len() == 2 {
         count = first.raw[1] as i64;
         pos += 1;
-    } else if first.mnemonic == "push" && first.raw.first() == Some(&0x68) && first.raw.len() == 3 {
+    } else if first.id == X86_INS_PUSH && first.raw.first() == Some(&0x68) && first.raw.len() == 3 {
         count = u_le(&first.raw[1..3]);
         pos += 1;
-    } else if first.mnemonic == "mov"
+    } else if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xb8)
         && first.raw.len() == 3
         && pos + 1 < v.len() as i64
@@ -10203,7 +10243,7 @@ pub fn block_transfer_call(
         return None;
     }
     let call = at(v, pos);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     let is_write = match helper_names.get(&call.far_call.unwrap().1) {
@@ -10241,7 +10281,7 @@ pub fn case_chain(
         let ins = last_insn_before(bound)?;
         if ins.addr < body_start
             || ins.reloc
-            || ins.mnemonic != "jmp"
+            || (ins.id != X86_INS_JMP || has_pfx(&ins.raw, &[0xF2]))
             || ins.branch_target.is_none()
             || (ins.raw.first() != Some(&0xeb) && ins.raw.first() != Some(&0xe9))
         {
@@ -10464,31 +10504,31 @@ pub fn str_eq_cmp(
             return None;
         }
     }
-    let want: [(&str, Option<&[u8]>, usize); 6] = if local {
+    let want: [(i64, Option<&[u8]>, usize); 6] = if local {
         [
-            ("lea", Some(b"\x8d".as_slice()), 0),
-            ("push", Some(b"\x16".as_slice()), 1),
-            ("push", None, 1),
-            ("mov", Some(b"\xbf".as_slice()), 3),
-            ("push", Some(b"\x0e".as_slice()), 1),
-            ("push", Some(b"\x57".as_slice()), 1),
+            (X86_INS_LEA, Some(b"\x8d".as_slice()), 0),
+            (X86_INS_PUSH, Some(b"\x16".as_slice()), 1),
+            (X86_INS_PUSH, None, 1),
+            (X86_INS_MOV, Some(b"\xbf".as_slice()), 3),
+            (X86_INS_PUSH, Some(b"\x0e".as_slice()), 1),
+            (X86_INS_PUSH, Some(b"\x57".as_slice()), 1),
         ]
     } else {
         [
-            ("mov", Some(b"\xbf".as_slice()), 3),
-            ("push", Some(b"\x1e".as_slice()), 1),
-            ("push", Some(b"\x57".as_slice()), 1),
-            ("mov", Some(b"\xbf".as_slice()), 3),
-            ("push", Some(b"\x0e".as_slice()), 1),
-            ("push", Some(b"\x57".as_slice()), 1),
+            (X86_INS_MOV, Some(b"\xbf".as_slice()), 3),
+            (X86_INS_PUSH, Some(b"\x1e".as_slice()), 1),
+            (X86_INS_PUSH, Some(b"\x57".as_slice()), 1),
+            (X86_INS_MOV, Some(b"\xbf".as_slice()), 3),
+            (X86_INS_PUSH, Some(b"\x0e".as_slice()), 1),
+            (X86_INS_PUSH, Some(b"\x57".as_slice()), 1),
         ]
     };
     if index + want.len() as i64 + 2 > v.len() as i64 {
         return None;
     }
     let window = slice_span(v, index, index + want.len() as i64);
-    for (ins, (mnemonic, opcode, size)) in window.iter().zip(want.iter()) {
-        if ins.mnemonic != *mnemonic
+    for (ins, (want, opcode, size)) in window.iter().zip(want.iter()) {
+        if ins.id != *want
             || ins.reloc
             || opcode.is_some_and(|op| !ins.raw.starts_with(op))
             || (*size != 0 && ins.raw.len() != *size)
@@ -10518,7 +10558,7 @@ pub fn str_eq_cmp(
         variable = 0;
     }
     let call = at(v, index + want.len() as i64);
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -10530,7 +10570,7 @@ pub fn str_eq_cmp(
         }
     }
     let jump = at(v, index + want.len() as i64 + 1);
-    if jump.branch_target.is_none() || (jump.mnemonic != "je" && jump.mnemonic != "jne") {
+    if jump.branch_target.is_none() || ((jump.id != X86_INS_JE || has_pfx(&jump.raw, &[0xF2])) && (jump.id != X86_INS_JNE || has_pfx(&jump.raw, &[0xF2]))) {
         return None;
     }
     let variable = if local {
@@ -10542,7 +10582,7 @@ pub fn str_eq_cmp(
     let length: i64 = window.iter().map(|m| m.raw.len() as i64).sum::<i64>()
         + call.raw.len() as i64
         + jump.raw.len() as i64;
-    let cond = if jump.mnemonic == "jne" { "=" } else { "<>" };
+    let cond = if jump.id == X86_INS_JNE && !has_pfx(&jump.raw, &[0xF2]) { "=" } else { "<>" };
     Some((variable, literal, jump.branch_target.unwrap(), length, cond))
 }
 
@@ -10603,17 +10643,17 @@ pub fn longexpr_funccall(
                     return None;
                 }
                 let span_hit;
-                if ins.mnemonic == "call"
+                if (ins.id == X86_INS_CALL && !has_pfx(&ins.raw, &[0xF2]))
                     && ins.raw.first() == Some(&0xe8)
                     && ins.raw.len() == 3
                 {
                     span_hit = Some((ins.branch_target, ins.raw.len() as i64));
-                } else if ins.mnemonic == "push"
+                } else if ins.id == X86_INS_PUSH
                     && ins.raw.as_slice() == b"\x0e"
                     && pos + 1 < v.len() as i64
                 {
                     let nxt = at(v, pos + 1);
-                    if nxt.mnemonic == "call"
+                    if (nxt.id == X86_INS_CALL && !has_pfx(&nxt.raw, &[0xF2]))
                         && !nxt.reloc
                         && nxt.raw.first() == Some(&0xe8)
                         && nxt.raw.len() == 3
@@ -10800,10 +10840,10 @@ pub fn long_expr_chain(
         }
         if pos + 1 < total
             && !at(v, pos).reloc
-            && at(v, pos).mnemonic == "mov"
+            && at(v, pos).id == X86_INS_MOV
             && at(v, pos).raw.as_slice() == b"\x8b\xc8"
             && !at(v, pos + 1).reloc
-            && at(v, pos + 1).mnemonic == "mov"
+            && at(v, pos + 1).id == X86_INS_MOV
             && at(v, pos + 1).raw.as_slice() == b"\x8b\xda"
         {
             if stash.is_some() {
@@ -10815,10 +10855,10 @@ pub fn long_expr_chain(
         }
         if pos + 1 < total
             && !at(v, pos).reloc
-            && at(v, pos).mnemonic == "push"
+            && at(v, pos).id == X86_INS_PUSH
             && at(v, pos).raw.as_slice() == b"\x52"
             && !at(v, pos + 1).reloc
-            && at(v, pos + 1).mnemonic == "push"
+            && at(v, pos + 1).id == X86_INS_PUSH
             && at(v, pos + 1).raw.as_slice() == b"\x50"
         {
             spills.push(acc.take().unwrap());
@@ -10827,10 +10867,10 @@ pub fn long_expr_chain(
         }
         if pos + 1 < total
             && !at(v, pos).reloc
-            && at(v, pos).mnemonic == "pop"
+            && at(v, pos).id == X86_INS_POP
             && at(v, pos).raw.as_slice() == b"\x59"
             && !at(v, pos + 1).reloc
-            && at(v, pos + 1).mnemonic == "pop"
+            && at(v, pos + 1).id == X86_INS_POP
             && at(v, pos + 1).raw.as_slice() == b"\x5b"
         {
             if stash.is_some() || spills.is_empty() {
@@ -10875,12 +10915,12 @@ pub fn long_expr_chain(
             {
                 let is_add = first.raw.first() == Some(&0x05);
                 let (want, want_mn) = if is_add {
-                    (b"\x83\xd2\x00".as_slice(), "adc")
+                    (b"\x83\xd2\x00".as_slice(), X86_INS_ADC)
                 } else {
-                    (b"\x83\xda\x00".as_slice(), "sbb")
+                    (b"\x83\xda\x00".as_slice(), X86_INS_SBB)
                 };
-                if first.mnemonic == (if is_add { "add" } else { "sub" })
-                    && second.mnemonic == want_mn
+                if first.id == (if is_add { X86_INS_ADD } else { X86_INS_SUB })
+                    && second.id == want_mn
                     && second.raw.as_slice() == want
                 {
                     op = Some(if is_add { "+" } else { "-" });
@@ -10898,7 +10938,7 @@ pub fn long_expr_chain(
             }
         }
         let ins = at(v, pos);
-        if ins.mnemonic == "mov"
+        if ins.id == X86_INS_MOV
             && !ins.reloc
             && ins.raw.len() == 3
             && ins.raw.first() == Some(&0xa3)
@@ -10927,11 +10967,11 @@ pub fn long_expr_chain(
         if pos + 1 < total && stash.is_none() && spills.is_empty() && did_combine {
             let les = at(v, pos);
             let mov = at(v, pos + 1);
-            if les.mnemonic == "les"
+            if les.id == X86_INS_LES
                 && !les.reloc
                 && les.raw.len() == 3
                 && les.raw.starts_with(b"\xc4\x7e")
-                && mov.mnemonic == "mov"
+                && mov.id == X86_INS_MOV
                 && !mov.reloc
                 && mov.raw.as_slice() == b"\x26\x89\x05"
             {
@@ -11119,13 +11159,13 @@ fn str_idx_tail(
     } else {
         return None;
     }
-    if (jcc.mnemonic != "je" && jcc.mnemonic != "jne")
+    if ((jcc.id != X86_INS_JE || has_pfx(&jcc.raw, &[0xF2])) && (jcc.id != X86_INS_JNE || has_pfx(&jcc.raw, &[0xF2])))
         || jcc.raw.len() != 2
         || jcc.branch_target.is_none()
     {
         return None;
     }
-    if jump.mnemonic != "jmp"
+    if (jump.id != X86_INS_JMP || has_pfx(&jump.raw, &[0xF2]))
         || jump.branch_target.is_none()
         || (jump.raw.len() != 2 && jump.raw.len() != 3)
     {
@@ -11136,7 +11176,7 @@ fn str_idx_tail(
     {
         return None;
     }
-    let cond = if jcc.mnemonic == "jne" { "=" } else { "<>" };
+    let cond = if jcc.id == X86_INS_JNE && !has_pfx(&jcc.raw, &[0xF2]) { "=" } else { "<>" };
     let length: i64 = slice_span(v, index, pos + 3)
         .iter()
         .map(|m| m.raw.len() as i64)
@@ -11374,7 +11414,7 @@ pub fn repeat_cond_near_end(
         }
         let step;
         let test;
-        if first.mnemonic == "cmp"
+        if first.id == X86_INS_CMP
             && (first.raw.starts_with(b"\x83\x3e")
                 || first.raw.starts_with(b"\x81\x3e")
                 || first.raw.starts_with(b"\x80\x3e"))
@@ -11404,7 +11444,7 @@ pub fn repeat_cond_near_end(
         let jump = at(v, pos + step - 1);
         if jump.reloc
             || jump.raw.len() != 2
-            || !jcc_skip_mnemonic(&jump.mnemonic)
+            || !jcc_skip_mnemonic(jump.id, &jump.raw)
             || jump.branch_target.is_none()
         {
             return None;
@@ -11416,7 +11456,7 @@ pub fn repeat_cond_near_end(
             }
             let tr = at(v, pos + step);
             if tr.reloc
-                || tr.mnemonic != "jmp"
+                || (tr.id != X86_INS_JMP || has_pfx(&tr.raw, &[0xF2]))
                 || tr.raw.first() != Some(&0xe9)
                 || tr.raw.len() != 3
                 || tr.branch_target.is_none()
@@ -11438,7 +11478,7 @@ pub fn repeat_cond_near_end(
                 break;
             }
             if pos + step + 1 >= v.len() as i64
-                || at(v, pos + step + 1).mnemonic != "cmp"
+                || at(v, pos + step + 1).id != X86_INS_CMP
             {
                 break;
             }
@@ -11487,15 +11527,15 @@ pub fn repeat_cond_near_end(
     if pos + 2 < v.len() as i64 {
         let [cmp, jcc, tr] = slice3(v, pos);
         if !cmp.reloc
-            && cmp.mnemonic == "cmp"
+            && cmp.id == X86_INS_CMP
             && ((cmp.raw.len() == 5 && cmp.raw.starts_with(b"\x83\x3e"))
                 || (cmp.raw.len() == 6 && cmp.raw.starts_with(b"\x81\x3e"))
                 || (cmp.raw.len() == 5 && cmp.raw.starts_with(b"\x80\x3e")))
             && !jcc.reloc
             && jcc.raw.len() == 2
-            && jcc_taken(&jcc.mnemonic).is_some()
+            && jcc_taken(jcc.id, &jcc.raw).is_some()
             && !tr.reloc
-            && tr.mnemonic == "jmp"
+            && (tr.id == X86_INS_JMP && !has_pfx(&tr.raw, &[0xF2]))
             && tr.raw.first() == Some(&0xe9)
             && tr.raw.len() == 3
             && tr.branch_target == Some(top)
@@ -11549,7 +11589,7 @@ pub fn trivial_call(
     let mut pushed = 0;
     let mut long_arg = false;
     let mut setup: Vec<&MInsn>;
-    if first.mnemonic == "lcall" {
+    if first.id == X86_INS_LCALL {
         if first.far_call.is_none() {
             return None;
         }
@@ -11558,7 +11598,7 @@ pub fn trivial_call(
         if first.reloc {
             return None;
         }
-        if first.mnemonic == "mov" && first.raw.first() == Some(&0xa1) && first.raw.len() == 3
+        if first.id == X86_INS_MOV && first.raw.first() == Some(&0xa1) && first.raw.len() == 3
         {
             if index + 4 >= v.len() as i64 {
                 return None;
@@ -11567,7 +11607,7 @@ pub fn trivial_call(
             if cwd.raw.as_slice() != b"\x99"
                 || hi.raw.as_slice() != b"\x52"
                 || lo.raw.as_slice() != b"\x50"
-                || call.mnemonic != "lcall"
+                || call.id != X86_INS_LCALL
                 || call.far_call.is_none()
             {
                 return None;
@@ -11576,38 +11616,38 @@ pub fn trivial_call(
             arg = Some(("longvar".to_string(), u_le(&first.raw[1..3])));
             pushed = 4;
             long_arg = true;
-        } else if first.mnemonic == "mov"
+        } else if first.id == X86_INS_MOV
             && first.raw.first() == Some(&0xb8)
             && first.raw.len() == 3
         {
             setup = vec![first];
             arg = Some(("imm".to_string(), u_le(&first.raw[1..3])));
-        } else if first.mnemonic == "push"
+        } else if first.id == X86_INS_PUSH
             && first.raw.starts_with(b"\xff\x36")
             && first.raw.len() == 4
         {
             setup = vec![first];
             arg = Some(("var".to_string(), u_le(&first.raw[2..4])));
-        } else if first.mnemonic == "mov"
+        } else if first.id == X86_INS_MOV
             && first.raw.first() == Some(&0xb0)
             && first.raw.len() == 2
         {
             setup = vec![first];
             arg = Some(("imm".to_string(), first.raw[1] as i64));
-        } else if first.mnemonic == "mov"
+        } else if first.id == X86_INS_MOV
             && first.raw.first() == Some(&0xa0)
             && first.raw.len() == 3
         {
             setup = vec![first];
             arg = Some(("var".to_string(), u_le(&first.raw[1..3])));
-        } else if first.mnemonic == "push"
+        } else if first.id == X86_INS_PUSH
             && first.raw.first() == Some(&0x6a)
             && first.raw.len() == 2
             && first.raw[1] < 0x80
         {
             setup = vec![first];
             arg = Some(("imm".to_string(), first.raw[1] as i64));
-        } else if first.mnemonic == "push"
+        } else if first.id == X86_INS_PUSH
             && first.raw.first() == Some(&0x68)
             && first.raw.len() == 3
         {
@@ -11623,13 +11663,13 @@ pub fn trivial_call(
         if !long_arg {
             pushed = 2;
             let mut rest = slice_span(v, index + 1, v.len() as i64);
-            if !(setup[0].mnemonic == "push"
+            if !(setup[0].id == X86_INS_PUSH
                 && (setup[0].raw.first() == Some(&0x6a)
                     || setup[0].raw.first() == Some(&0x68)))
                 && setup[0].raw.starts_with(b"\xff\x36") == false
             {
                 if rest.is_empty()
-                    || rest[0].mnemonic != "push"
+                    || rest[0].id != X86_INS_PUSH
                     || rest[0].reloc
                     || rest[0].raw.as_slice() != b"\x50"
                 {
@@ -11638,7 +11678,7 @@ pub fn trivial_call(
                 setup.push(&rest[0]);
                 rest = &rest[1..];
             }
-            if rest.is_empty() || rest[0].mnemonic != "lcall" || rest[0].far_call.is_none() {
+            if rest.is_empty() || rest[0].id != X86_INS_LCALL || rest[0].far_call.is_none() {
                 return None;
             }
             setup.push(&rest[0]);
@@ -11709,13 +11749,13 @@ pub fn num_or_chain(
         };
         let tr_ok = tr.is_some_and(|tr| {
             !tr.reloc
-                && tr.mnemonic == "jmp"
+                && (tr.id == X86_INS_JMP && !has_pfx(&tr.raw, &[0xF2]))
                 && tr.raw.first() == Some(&0xe9)
                 && tr.raw.len() == 3
                 && tr.branch_target.is_some()
         });
         if !first_rung
-            && jcc_taken(&jcc).is_some()
+            && jcc_taken_str(&jcc).is_some()
             && target == body
             && tr_ok
             && tr.unwrap().branch_target.unwrap() != body
@@ -11741,7 +11781,7 @@ pub fn num_or_chain(
             nbytes += length;
             return Some((disjuncts, body, target, nbytes));
         }
-        if jcc_taken(&jcc).is_some() && (target == body || body < 0) && !tr_ok {
+        if jcc_taken_str(&jcc).is_some() && (target == body || body < 0) && !tr_ok {
             if body < 0 {
                 body = target;
             }
@@ -11996,7 +12036,7 @@ pub fn random_pushed_trunc_long(
             return None;
         }
         let ins = at(v, pos);
-        if ins.mnemonic != "lcall" || ins.far_call.is_none() {
+        if ins.id != X86_INS_LCALL || ins.far_call.is_none() {
             return None;
         }
         helper_names.get(&ins.far_call.unwrap().1).map(String::as_str)
@@ -12010,7 +12050,7 @@ pub fn random_pushed_trunc_long(
             return None;
         }
         let [load, wide] = slice2(v, pos);
-        if load.reloc || load.mnemonic != "mov" {
+        if load.reloc || load.id != X86_INS_MOV {
             return None;
         }
         let raw = &load.raw;
@@ -12096,7 +12136,7 @@ pub fn random_pushed_trunc_long(
     if push.reloc || push.raw.as_slice() != b"\x50" {
         return None;
     }
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     match helper_names.get(&call.far_call.unwrap().1) {
@@ -12111,7 +12151,7 @@ pub fn random_pushed_trunc_long(
     }
     if pos < total
         && !at(v, pos).reloc
-        && at(v, pos).mnemonic == "add"
+        && at(v, pos).id == X86_INS_ADD
         && at(v, pos).raw.len() == 3
         && at(v, pos).raw.first() == Some(&0x05)
     {
@@ -12251,7 +12291,7 @@ pub fn or_ands_chain(
         let num_ok = match &got {
             Some(OrGuard::Num((form, _, _, _, _, jcc, _, _))) => {
                 (form == "mem" || form == "reg")
-                    && (jcc_taken(jcc).is_some() || jcc_skip_mnemonic(jcc))
+                    && (jcc_taken_str(jcc).is_some() || jcc_skip_mnemonic_str(jcc))
             }
             _ => false,
         };
@@ -12300,7 +12340,7 @@ pub fn or_ands_chain(
         }
         let ft = at(v, nxt).addr;
         let mut ft_eff = ft;
-        if at(v, nxt).mnemonic == "jmp"
+        if (at(v, nxt).id == X86_INS_JMP && !has_pfx(&at(v, nxt).raw, &[0xF2]))
             && !at(v, nxt).reloc
             && at(v, nxt).branch_target.is_some()
         {
@@ -12317,7 +12357,7 @@ pub fn or_ands_chain(
             ft_eff != ft,
         ));
         pos = nxt;
-        if at(v, nxt).mnemonic == "jmp" {
+        if at(v, nxt).id == X86_INS_JMP && !has_pfx(&at(v, nxt).raw, &[0xF2]) {
             pos = nxt + 1;
         }
     }
@@ -12428,7 +12468,7 @@ pub fn or_chain(
         let tr = if pos + 8 < total { Some(at(v, pos + 8)) } else { None };
         let tr_ok = tr.is_some_and(|tr| {
             !tr.reloc
-                && tr.mnemonic == "jmp"
+                && (tr.id == X86_INS_JMP && !has_pfx(&tr.raw, &[0xF2]))
                 && tr.raw.first() == Some(&0xe9)
                 && tr.raw.len() == 3
                 && tr.branch_target.is_some()
@@ -12499,7 +12539,7 @@ pub fn long_cond(
         return None;
     }
     let first = at(v, index);
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xa1)
         && first.raw.len() == 3
         && !first.reloc
@@ -12508,13 +12548,13 @@ pub fn long_cond(
         let lo = u_le(&first.raw[1..3]);
         let second = at(v, index + 1);
         let third = at(v, index + 2);
-        if second.mnemonic == "or"
+        if second.id == X86_INS_OR
             && second.raw.starts_with(b"\x0b\x06")
             && second.raw.len() == 4
             && !second.reloc
             && u_le(&second.raw[2..4]) == lo + 2
         {
-            if long_jcc(third, "jne") {
+            if long_jcc(third, X86_INS_JNE) && !has_pfx(&third.raw, &[0xF2]) {
                 let length =
                     first.raw.len() as i64 + second.raw.len() as i64 + third.raw.len() as i64;
                 return Some((
@@ -12528,7 +12568,7 @@ pub fn long_cond(
                     length,
                 ));
             }
-            if long_jcc(third, "je") {
+            if long_jcc(third, X86_INS_JE) && !has_pfx(&third.raw, &[0xF2]) {
                 let length =
                     first.raw.len() as i64 + second.raw.len() as i64 + third.raw.len() as i64;
                 return Some((
@@ -12563,22 +12603,22 @@ pub fn long_cond(
                 } else {
                     None
                 };
-                if long_jcc(jcc1, $j1)
-                    && long_jcc(jcc2, $j2)
+                if (long_jcc(jcc1, $j1) && !has_pfx(&jcc1.raw, &[0xF2]))
+                    && (long_jcc(jcc2, $j2) && !has_pfx(&jcc2.raw, &[0xF2]))
                     && jcc2.branch_target == Some(lotest.addr)
-                    && hi_tr.mnemonic == "jmp"
+                    && (hi_tr.id == X86_INS_JMP && !has_pfx(&hi_tr.raw, &[0xF2]))
                     && !hi_tr.reloc
                     && hi_tr.raw.first() == Some(&0xe9)
                     && hi_tr.raw.len() == 3
                     && hi_tr.branch_target.is_some()
-                    && lotest.mnemonic == "cmp"
+                    && lotest.id == X86_INS_CMP
                     && !lotest.reloc
                 {
                     if let Some((lo2, lov2)) = long_cmp(lotest) {
                         if lo2 + 2 == hi
-                            && long_jcc(lojcc, $loj)
+                            && (long_jcc(lojcc, $loj) && !has_pfx(&lojcc.raw, &[0xF2]))
                             && lojcc.branch_target.is_some()
-                            && lotr.mnemonic == "jmp"
+                            && (lotr.id == X86_INS_JMP && !has_pfx(&lotr.raw, &[0xF2]))
                             && !lotr.reloc
                             && lotr.raw.first() == Some(&0xe9)
                             && lotr.raw.len() == 3
@@ -12615,7 +12655,7 @@ pub fn long_cond(
         }};
     }
     if hiv == -1 {
-        if let Some(hit) = far_taken_first!(true, "jl", "jle", "jbe", "le", |lov2: i64| {
+        if let Some(hit) = far_taken_first!(true, X86_INS_JL, X86_INS_JLE, X86_INS_JBE, "le", |lov2: i64| {
             let mut value = hiv * 0x10000 + (if lov2 >= 0 { lov2 } else { lov2 + 0x10000 });
             if value >= 0x80000000 {
                 value -= 0x100000000;
@@ -12626,17 +12666,17 @@ pub fn long_cond(
         }
     }
     if hiv == 0 {
-        if let Some(hit) = far_taken_first!(true, "jg", "jge", "ja", "gt", |lov2: i64| {
+        if let Some(hit) = far_taken_first!(true, X86_INS_JG, X86_INS_JGE, X86_INS_JA, "gt", |lov2: i64| {
             if lov2 >= 0 { lov2 } else { lov2 + 0x10000 }
         }) {
             return Some(hit);
         }
-        if let Some(hit) = far_taken_first!(true, "jl", "jle", "jb", "lt", |lov2: i64| {
+        if let Some(hit) = far_taken_first!(true, X86_INS_JL, X86_INS_JLE, X86_INS_JB, "lt", |lov2: i64| {
             if lov2 >= 0 { lov2 } else { lov2 + 0x10000 }
         }) {
             return Some(hit);
         }
-        if let Some(hit) = far_taken_first!(true, "jg", "jge", "jae", "ge", |lov2: i64| {
+        if let Some(hit) = far_taken_first!(true, X86_INS_JG, X86_INS_JGE, X86_INS_JAE, "ge", |lov2: i64| {
             if lov2 >= 0 { lov2 } else { lov2 + 0x10000 }
         }) {
             return Some(hit);
@@ -12646,12 +12686,12 @@ pub fn long_cond(
         let jcc1 = at(v, index + 1);
         let [hi_tr, lotest, lojcc, lotr] = slice4(v, index + 2);
         let nxt = if index + 6 < total { Some(at(v, index + 6)) } else { None };
-        if long_jcc(jcc1, "je")
-            && lotest.mnemonic == "cmp"
+        if (long_jcc(jcc1, X86_INS_JE) && !has_pfx(&jcc1.raw, &[0xF2]))
+            && lotest.id == X86_INS_CMP
             && !lotest.reloc
         {
             let jcc1_target_ok = jcc1.branch_target == Some(lotest.addr);
-            let tr_ok = hi_tr.mnemonic == "jmp"
+            let tr_ok = (hi_tr.id == X86_INS_JMP && !has_pfx(&hi_tr.raw, &[0xF2]))
                 && !hi_tr.reloc
                 && hi_tr.raw.first() == Some(&0xe9)
                 && hi_tr.raw.len() == 3
@@ -12659,9 +12699,9 @@ pub fn long_cond(
             if jcc1_target_ok && tr_ok {
                 if let Some((lo2, lov2)) = long_cmp(lotest) {
                     if lo2 + 2 == hi
-                        && long_jcc(lojcc, "je")
+                        && (long_jcc(lojcc, X86_INS_JE) && !has_pfx(&lojcc.raw, &[0xF2]))
                         && lojcc.branch_target.is_some()
-                        && lotr.mnemonic == "jmp"
+                        && (lotr.id == X86_INS_JMP && !has_pfx(&lotr.raw, &[0xF2]))
                         && !lotr.reloc
                         && lotr.raw.first() == Some(&0xe9)
                         && lotr.raw.len() == 3
@@ -12698,14 +12738,14 @@ pub fn long_cond(
         let jcc1 = at(v, index + 1);
         let [lotest, lojcc, lotr] = slice3(v, index + 2);
         let nxt = if index + 5 < total { Some(at(v, index + 5)) } else { None };
-        if long_jcc(jcc1, "jne") && jcc1.branch_target.is_some() {
+        if (long_jcc(jcc1, X86_INS_JNE) && !has_pfx(&jcc1.raw, &[0xF2])) && jcc1.branch_target.is_some() {
             // NOTE: `lotest` reloc/mnemonic are NOT checked here
             // (only `_long_cmp` gates it), mirroring the source.
             if let Some((lo2, lov2)) = long_cmp(lotest) {
                 if lo2 + 2 == hi
-                    && long_jcc(lojcc, "jne")
+                    && (long_jcc(lojcc, X86_INS_JNE) && !has_pfx(&lojcc.raw, &[0xF2]))
                     && lojcc.branch_target.is_some()
-                    && lotr.mnemonic == "jmp"
+                    && (lotr.id == X86_INS_JMP && !has_pfx(&lotr.raw, &[0xF2]))
                     && !lotr.reloc
                     && lotr.raw.first() == Some(&0xe9)
                     && lotr.raw.len() == 3
@@ -12737,7 +12777,7 @@ pub fn long_cond(
         }
     }
     let [jcc1, jcc2, cmplo, jcc3] = slice4(v, index + 1);
-    if cmplo.mnemonic != "cmp" {
+    if cmplo.id != X86_INS_CMP {
         return None;
     }
     let (lo, lov) = long_cmp(cmplo)?;
@@ -12745,20 +12785,20 @@ pub fn long_cond(
         return None;
     }
     if hiv == 0
-        && long_jcc(jcc1, "jg")
-        && long_jcc(jcc2, "jl")
+        && (long_jcc(jcc1, X86_INS_JG) && !has_pfx(&jcc1.raw, &[0xF2]))
+        && (long_jcc(jcc2, X86_INS_JL) && !has_pfx(&jcc2.raw, &[0xF2]))
         && jcc1.branch_target == Some(jcc3.end())
         && jcc2.branch_target.is_some()
     {
         let past = jcc2.branch_target.unwrap();
-        if long_jcc(jcc3, "jbe") && jcc3.branch_target == Some(past) {
+        if (long_jcc(jcc3, X86_INS_JBE) && !has_pfx(&jcc3.raw, &[0xF2])) && jcc3.branch_target == Some(past) {
             let length: i64 = slice_span(v, index, index + 5)
                 .iter()
                 .map(|m| m.raw.len() as i64)
                 .sum();
             return Some(("long".to_string(), lo, lov, true, 2, "gt".to_string(), past, length));
         }
-        if long_jcc(jcc3, "jb") && jcc3.branch_target == Some(past) {
+        if (long_jcc(jcc3, X86_INS_JB) && !has_pfx(&jcc3.raw, &[0xF2])) && jcc3.branch_target == Some(past) {
             let length: i64 = slice_span(v, index, index + 5)
                 .iter()
                 .map(|m| m.raw.len() as i64)
@@ -12768,13 +12808,13 @@ pub fn long_cond(
         return None;
     }
     if hiv == 0
-        && long_jcc(jcc1, "jl")
-        && long_jcc(jcc2, "jg")
+        && (long_jcc(jcc1, X86_INS_JL) && !has_pfx(&jcc1.raw, &[0xF2]))
+        && (long_jcc(jcc2, X86_INS_JG) && !has_pfx(&jcc2.raw, &[0xF2]))
         && jcc1.branch_target == Some(jcc3.end())
         && jcc2.branch_target.is_some()
     {
         let past = jcc2.branch_target.unwrap();
-        if !(long_jcc(jcc3, "jae") && jcc3.branch_target == Some(past)) {
+        if !((long_jcc(jcc3, X86_INS_JAE) && !has_pfx(&jcc3.raw, &[0xF2])) && jcc3.branch_target == Some(past)) {
             return None;
         }
         let value = if lov >= 0 { lov } else { lov + 0x10000 };
@@ -12785,13 +12825,13 @@ pub fn long_cond(
         return Some(("long".to_string(), lo, value, true, 2, "lt".to_string(), past, length));
     }
     if hiv == -1
-        && long_jcc(jcc1, "jl")
-        && long_jcc(jcc2, "jg")
+        && (long_jcc(jcc1, X86_INS_JL) && !has_pfx(&jcc1.raw, &[0xF2]))
+        && (long_jcc(jcc2, X86_INS_JG) && !has_pfx(&jcc2.raw, &[0xF2]))
         && jcc1.branch_target == Some(jcc3.end())
         && jcc2.branch_target.is_some()
     {
         let past = jcc2.branch_target.unwrap();
-        if !(long_jcc(jcc3, "ja") && jcc3.branch_target == Some(past)) {
+        if !((long_jcc(jcc3, X86_INS_JA) && !has_pfx(&jcc3.raw, &[0xF2])) && jcc3.branch_target == Some(past)) {
             return None;
         }
         let mut value = hiv * 0x10000 + (if lov >= 0 { lov } else { lov + 0x10000 });
@@ -12878,16 +12918,16 @@ pub fn write_stmt(
     if !first.reloc
         && !push_seg.reloc
         && !push_di.reloc
-        && push_di.mnemonic == "push"
+        && push_di.id == X86_INS_PUSH
         && push_di.raw.as_slice() == b"\x57"
     {
-        if first.mnemonic == "mov"
+        if first.id == X86_INS_MOV
             && first.raw.first() == Some(&0xbf)
             && first.raw.len() == 3
             && push_seg.raw.as_slice() == b"\x1e"
         {
             file_off = Some(u_le(&first.raw[1..3]));
-        } else if first.mnemonic == "lea"
+        } else if first.id == X86_INS_LEA
             && (first.raw.starts_with(b"\x8d\xbe") || first.raw.starts_with(b"\x8d\x7e"))
             && (first.raw.len() == 4 || first.raw.len() == 3)
             && push_seg.raw.as_slice() == b"\x16"
@@ -12937,7 +12977,7 @@ pub fn write_stmt(
                     {
                         if let Some((width, call_pos)) = width_at(v, stop + 3, total) {
                             let call = at(v, call_pos);
-                            if call.mnemonic == "lcall"
+                            if call.id == X86_INS_LCALL
                                 && found_name(call, helper_names) == Some("text_write_long")
                                 && width == 0
                             {
@@ -12987,7 +13027,7 @@ pub fn write_stmt(
                         && !t0.reloc
                         && t1.raw.as_slice() == b"\x50"
                         && !t1.reloc
-                        && t2.mnemonic == "lcall"
+                        && t2.id == X86_INS_LCALL
                         && t2.far_call.is_some()
                         && found_name(t2, helper_names) == Some("text_write_str")
                     {
@@ -13026,14 +13066,14 @@ pub fn write_stmt(
             if (window[1].raw.as_slice() == b"\x0e"
                 || window[1].raw.as_slice() == b"\x1e"
                 || window[1].raw.as_slice() == b"\x16")
-                && window[1].mnemonic == "push"
+                && window[1].id == X86_INS_PUSH
                 && !window[1].reloc
                 && window[1].raw.len() == 1
             {
                 let (addr_ok, depth, operand);
                 if window[1].raw.as_slice() == b"\x16" {
                     let fst = &window[0];
-                    let ok = fst.mnemonic == "lea"
+                    let ok = fst.id == X86_INS_LEA
                         && !fst.reloc
                         && (fst.raw.len() == 3 || fst.raw.len() == 4)
                         && fst.raw.first() == Some(&0x8d)
@@ -13049,7 +13089,7 @@ pub fn write_stmt(
                     operand = -depth;
                 } else {
                     let fst = &window[0];
-                    addr_ok = fst.mnemonic == "mov"
+                    addr_ok = fst.id == X86_INS_MOV
                         && !fst.reloc
                         && fst.raw.first() == Some(&0xbf)
                         && fst.raw.len() == 3;
@@ -13059,31 +13099,31 @@ pub fn write_stmt(
                 let _ = depth;
                 let tail_ok;
                 if window[1].raw.as_slice() == b"\x16" {
-                    tail_ok = window[3].mnemonic == "xor"
+                    tail_ok = (window[3].id == X86_INS_XOR && !has_pfx(&window[3].raw, &[0xF0]))
                         && !window[3].reloc
                         && window[3].raw.starts_with(b"\x31\xc0")
                         && window[3].raw.len() == 2
-                        && window[4].mnemonic == "push"
+                        && window[4].id == X86_INS_PUSH
                         && !window[4].reloc
                         && window[4].raw.starts_with(b"\x50")
                         && window[4].raw.len() == 1;
                 } else {
-                    tail_ok = window[2].mnemonic == "push"
+                    tail_ok = window[2].id == X86_INS_PUSH
                         && !window[2].reloc
                         && window[2].raw.starts_with(b"\x57")
                         && window[2].raw.len() == 1
-                        && window[3].mnemonic == "xor"
+                        && (window[3].id == X86_INS_XOR && !has_pfx(&window[3].raw, &[0xF0]))
                         && !window[3].reloc
                         && window[3].raw.starts_with(b"\x31\xc0")
                         && window[3].raw.len() == 2
-                        && window[4].mnemonic == "push"
+                        && window[4].id == X86_INS_PUSH
                         && !window[4].reloc
                         && window[4].raw.starts_with(b"\x50")
                         && window[4].raw.len() == 1;
                 }
                 if addr_ok && tail_ok {
                     let call = at(v, pos + 5);
-                    if call.mnemonic == "lcall"
+                    if call.id == X86_INS_LCALL
                         && found_name(call, helper_names) == Some("text_write_str")
                     {
                         let seg = if window[1].raw.as_slice() == b"\x0e" {
@@ -13120,7 +13160,7 @@ pub fn write_stmt(
                     {
                         if let Some((wide, call_pos)) = width_at(v, fend + 2, total) {
                             let call = at(v, call_pos);
-                            if call.mnemonic == "lcall"
+                            if call.id == X86_INS_LCALL
                                 && found_name(call, helper_names) == Some("text_write_str")
                             {
                                 groups.push(WriteGroup::FarStr(
@@ -13138,7 +13178,7 @@ pub fn write_stmt(
                 }
             }
         }
-        if pos + 12 <= total && at(v, pos).mnemonic == "mov" && !at(v, pos).reloc {
+        if pos + 12 <= total && at(v, pos).id == X86_INS_MOV && !at(v, pos).reloc {
             let load = at(v, pos);
             let mut space = None;
             let mut ident = 0;
@@ -13233,7 +13273,7 @@ pub fn write_stmt(
                                             width_at(v, p4 + 3, total)
                                         {
                                             let call = at(v, call_pos);
-                                            if call.mnemonic == "lcall"
+                                            if call.id == X86_INS_LCALL
                                                 && found_name(call, helper_names)
                                                     == Some("text_write_long")
                                             {
@@ -13301,7 +13341,7 @@ pub fn write_stmt(
                     {
                         if let Some((wide, call_pos)) = width_at(v, after + 3, total) {
                             let call = at(v, call_pos);
-                            if call.mnemonic == "lcall"
+                            if call.id == X86_INS_LCALL
                                 && found_name(call, helper_names) == Some("text_write_long")
                             {
                                 groups.push(WriteGroup::RecField(
@@ -13330,7 +13370,7 @@ pub fn write_stmt(
                 {
                     if let Some((wide, call_pos)) = width_at(v, after + 4, total) {
                         let call = at(v, call_pos);
-                        if call.mnemonic == "lcall"
+                        if call.id == X86_INS_LCALL
                             && found_name(call, helper_names) == Some("text_write_long")
                         {
                             groups.push(WriteGroup::RecField(
@@ -13357,7 +13397,7 @@ pub fn write_stmt(
                     && !zero.reloc
                     && push_w.raw.as_slice() == b"\x50"
                     && !push_w.reloc
-                    && call.mnemonic == "lcall"
+                    && call.id == X86_INS_LCALL
                     && found_name(call, helper_names) == Some("text_write_char")
                 {
                     groups.push(WriteGroup::CharAt(space, ident, adjust));
@@ -13375,14 +13415,14 @@ pub fn write_stmt(
             let mut ok = true;
             for (ins, (want, opcode, size)) in window.iter().zip(
                 [
-                    ("mov", b"\xb0".as_slice(), 2),
-                    ("push", b"\x50".as_slice(), 1),
-                    ("xor", b"\x31\xc0".as_slice(), 2),
-                    ("push", b"\x50".as_slice(), 1),
+                    (X86_INS_MOV, b"\xb0".as_slice(), 2),
+                    (X86_INS_PUSH, b"\x50".as_slice(), 1),
+                    (X86_INS_XOR, b"\x31\xc0".as_slice(), 2),
+                    (X86_INS_PUSH, b"\x50".as_slice(), 1),
                 ]
                 .iter(),
             ) {
-                if ins.mnemonic != *want
+                if ins.id != *want
                     || ins.reloc
                     || !ins.raw.starts_with(opcode)
                     || ins.raw.len() != *size
@@ -13395,7 +13435,7 @@ pub fn write_stmt(
             // 5 and the shape 4, so exactly the first 4 compare.
             if ok {
                 let call = at(v, pos + 4);
-                if call.mnemonic == "lcall"
+                if call.id == X86_INS_LCALL
                     && found_name(call, helper_names) == Some("text_write_char")
                 {
                     groups.push(WriteGroup::Char(window[0].raw[1] as i64));
@@ -13414,14 +13454,14 @@ pub fn write_stmt(
             let mut ok = true;
             for (ins, (want, opcode, size)) in window.iter().zip(
                 [
-                    ("mov", b"\xa1".as_slice(), 3),
-                    ("cdq", b"\x99".as_slice(), 1),
-                    ("push", b"\x52".as_slice(), 1),
-                    ("push", b"\x50".as_slice(), 1),
+                    (X86_INS_MOV, b"\xa1".as_slice(), 3),
+                    (X86_INS_CDQ, b"\x99".as_slice(), 1),
+                    (X86_INS_PUSH, b"\x52".as_slice(), 1),
+                    (X86_INS_PUSH, b"\x50".as_slice(), 1),
                 ]
                 .iter(),
             ) {
-                if ins.mnemonic != *want
+                if ins.id != *want
                     || ins.reloc
                     || !ins.raw.starts_with(opcode)
                     || ins.raw.len() != *size
@@ -13433,7 +13473,7 @@ pub fn write_stmt(
             if ok {
                 if let Some((width, _)) = width_at(v, pos + 4, total) {
                     let call = at(v, pos + 6);
-                    if call.mnemonic == "lcall"
+                    if call.id == X86_INS_LCALL
                         && found_name(call, helper_names) == Some("text_write_long")
                     {
                         groups.push(WriteGroup::Long(u_le(&window[0].raw[1..3]), width));
@@ -13457,14 +13497,14 @@ pub fn write_stmt(
             let mut ok = true;
             for (ins, (want, opcode, size)) in window.iter().zip(
                 [
-                    ("mov", b"\xa1".as_slice(), 3),
-                    ("xor", b"\x31\xd2".as_slice(), 2),
-                    ("push", b"\x52".as_slice(), 1),
-                    ("push", b"\x50".as_slice(), 1),
+                    (X86_INS_MOV, b"\xa1".as_slice(), 3),
+                    (X86_INS_XOR, b"\x31\xd2".as_slice(), 2),
+                    (X86_INS_PUSH, b"\x52".as_slice(), 1),
+                    (X86_INS_PUSH, b"\x50".as_slice(), 1),
                 ]
                 .iter(),
             ) {
-                if ins.mnemonic != *want
+                if ins.id != *want
                     || ins.reloc
                     || !ins.raw.starts_with(opcode)
                     || ins.raw.len() != *size
@@ -13476,7 +13516,7 @@ pub fn write_stmt(
             if ok {
                 if let Some((width, _)) = width_at(v, pos + 4, total) {
                     let call = at(v, pos + 6);
-                    if call.mnemonic == "lcall"
+                    if call.id == X86_INS_LCALL
                         && found_name(call, helper_names) == Some("text_write_long")
                     {
                         groups.push(WriteGroup::WordLong(
@@ -13502,7 +13542,7 @@ pub fn write_stmt(
             let load = at(v, pos);
             let mut space = None;
             let mut ident = 0;
-            if load.mnemonic == "mov" && !load.reloc {
+            if load.id == X86_INS_MOV && !load.reloc {
                 if load.raw.first() == Some(&0xa0) && load.raw.len() == 3 {
                     space = Some("global");
                     ident = u_le(&load.raw[1..3]);
@@ -13533,7 +13573,7 @@ pub fn write_stmt(
                 {
                     if let Some((width, _)) = width_at(v, pos + 5, total) {
                         let call = at(v, pos + 7);
-                        if call.mnemonic == "lcall"
+                        if call.id == X86_INS_LCALL
                             && found_name(call, helper_names) == Some("text_write_long")
                         {
                             groups.push(WriteGroup::ByteLong(
@@ -13555,11 +13595,11 @@ pub fn write_stmt(
         }
         if pos + 5 <= total {
             let window = slice_span(v, pos, pos + 5);
-            if window[0].mnemonic == "push"
+            if window[0].id == X86_INS_PUSH
                 && !window[0].reloc
                 && window[0].raw.starts_with(b"\xff\x36")
                 && window[0].raw.len() == 4
-                && window[1].mnemonic == "push"
+                && window[1].id == X86_INS_PUSH
                 && !window[1].reloc
                 && window[1].raw.starts_with(b"\xff\x36")
                 && window[1].raw.len() == 4
@@ -13569,7 +13609,7 @@ pub fn write_stmt(
                 if hi == lo + 2 {
                     if let Some((width, _)) = width_at(v, pos + 2, total) {
                         let call = at(v, pos + 4);
-                        if call.mnemonic == "lcall"
+                        if call.id == X86_INS_LCALL
                             && found_name(call, helper_names) == Some("text_write_long")
                         {
                             groups.push(WriteGroup::Long(lo, width));
@@ -13593,18 +13633,20 @@ pub fn write_stmt(
             let window = slice_span(v, pos, pos + 6);
             let first = &window[0];
             let rest = &window[1..5];
+            // Dead spellings ("cbw"/"cwd" never render) stay
+            // matchable for fixtures probing the fallback.
             let wants = [
-                (("cwde", "cbw"), b"\x98".as_slice()),
-                (("cdq", "cwd"), b"\x99".as_slice()),
-                (("push", "push"), b"\x52".as_slice()),
-                (("push", "push"), b"\x50".as_slice()),
+                ((X86_INS_CWDE, "cbw"), b"\x98".as_slice()),
+                ((X86_INS_CDQ, "cwd"), b"\x99".as_slice()),
+                ((X86_INS_PUSH, "\0"), b"\x52".as_slice()),
+                ((X86_INS_PUSH, "\0"), b"\x50".as_slice()),
             ];
-            let mut ok = first.mnemonic == "mov"
+            let mut ok = first.id == X86_INS_MOV
                 && !first.reloc
                 && first.raw.len() == 3
                 && first.raw.first() == Some(&0xa0);
             for (ins, ((want_a, want_b), opcode)) in rest.iter().zip(wants.iter()) {
-                if !((ins.mnemonic == *want_a || ins.mnemonic == *want_b)
+                if !((ins.id == *want_a || ins.mnemonic == *want_b)
                     && !ins.reloc
                     && ins.raw.as_slice() == *opcode)
                 {
@@ -13615,7 +13657,7 @@ pub fn write_stmt(
             if ok {
                 if let Some((width, _)) = width_at(v, pos + 5, total) {
                     let call = at(v, pos + 7);
-                    if call.mnemonic == "lcall"
+                    if call.id == X86_INS_LCALL
                         && found_name(call, helper_names) == Some("text_write_long")
                     {
                         groups.push(WriteGroup::Cbw(u_le(&first.raw[1..3]), width));
@@ -13637,34 +13679,34 @@ pub fn write_stmt(
         if pos + 10 <= total {
             let window = slice_span(v, pos, pos + 8);
             let (first, second, third, fourth) = (&window[0], &window[1], &window[2], &window[3]);
-            if first.mnemonic == "mov"
+            if first.id == X86_INS_MOV
                 && !first.reloc
                 && first.raw.len() == 3
                 && first.raw.first() == Some(&0xa1)
                 && second.raw.as_slice() == b"\x99"
-                && second.mnemonic == "cdq"
+                && second.id == X86_INS_CDQ
                 && !second.reloc
-                && third.mnemonic == "mov"
+                && third.id == X86_INS_MOV
                 && !third.reloc
                 && third.raw.len() == 4
                 && third.raw.starts_with(b"\x8b\x0e")
-                && fourth.mnemonic == "mov"
+                && fourth.id == X86_INS_MOV
                 && !fourth.reloc
                 && fourth.raw.len() == 4
                 && fourth.raw.starts_with(b"\x8b\x1e")
                 && u_le(&fourth.raw[2..4]) == u_le(&third.raw[2..4]) + 2
-                && window[4].mnemonic == "lcall"
+                && window[4].id == X86_INS_LCALL
                 && window[4].far_call.is_some()
                 && window[5].raw.as_slice() == b"\x52"
-                && window[5].mnemonic == "push"
+                && window[5].id == X86_INS_PUSH
                 && window[6].raw.as_slice() == b"\x50"
-                && window[6].mnemonic == "push"
+                && window[6].id == X86_INS_PUSH
                 && !window[5].reloc
                 && !window[6].reloc
             {
                 if let Some((width, _)) = width_at(v, pos + 7, total) {
                     let call = at(v, pos + 9);
-                    if call.mnemonic == "lcall"
+                    if call.id == X86_INS_LCALL
                         && found_name(call, helper_names) == Some("text_write_long")
                         && found_name(&window[4], helper_names) == Some("long_mul")
                     {
@@ -13686,7 +13728,7 @@ pub fn write_stmt(
         if pos + 17 <= total {
             let window = slice_span(v, pos, pos + 14);
             let first = &window[0];
-            let mem = if first.mnemonic == "mov"
+            let mem = if first.id == X86_INS_MOV
                 && !first.reloc
                 && first.raw.len() == 3
                 && first.raw.first() == Some(&0xa1)
@@ -13696,18 +13738,18 @@ pub fn write_stmt(
                 None
             };
             let rest = [
-                (1, "shl", b"\xd1\xe0".as_slice()),
-                (2, "push", b"\x50".as_slice()),
-                (4, "xor", b"\x31\xd2".as_slice()),
-                (5, "mov", b"\x8b\xc8".as_slice()),
-                (6, "mov", b"\x8b\xda".as_slice()),
-                (9, "cdq", b"\x99".as_slice()),
-                (10, "sub", b"\x2b\xc1".as_slice()),
-                (11, "sbb", b"\x1b\xd3".as_slice()),
+                (1, X86_INS_SHL, b"\xd1\xe0".as_slice()),
+                (2, X86_INS_PUSH, b"\x50".as_slice()),
+                (4, X86_INS_XOR, b"\x31\xd2".as_slice()),
+                (5, X86_INS_MOV, b"\x8b\xc8".as_slice()),
+                (6, X86_INS_MOV, b"\x8b\xda".as_slice()),
+                (9, X86_INS_CDQ, b"\x99".as_slice()),
+                (10, X86_INS_SUB, b"\x2b\xc1".as_slice()),
+                (11, X86_INS_SBB, b"\x1b\xd3".as_slice()),
             ];
             let mut ok = mem.is_some();
             for (k, want, opcode) in rest.iter() {
-                if window[*k].mnemonic != *want
+                if window[*k].id != *want
                     || window[*k].reloc
                     || window[*k].raw.as_slice() != *opcode
                 {
@@ -13716,13 +13758,13 @@ pub fn write_stmt(
                 }
             }
             ok = ok
-                && window[3].mnemonic == "lcall"
+                && window[3].id == X86_INS_LCALL
                 && window[3].far_call.is_some()
-                && window[7].mnemonic == "mov"
+                && window[7].id == X86_INS_MOV
                 && !window[7].reloc
                 && window[7].raw.len() == 3
                 && window[7].raw.first() == Some(&0xb8)
-                && window[8].mnemonic == "mul"
+                && window[8].id == X86_INS_MUL
                 && !window[8].reloc
                 && window[8].raw.len() == 4
                 && window[8].raw.starts_with(b"\xf7\x26")
@@ -13731,7 +13773,7 @@ pub fn write_stmt(
                 if found_name(&window[3], helper_names) == Some("random_limit") {
                     if let Some((width, _)) = width_at(v, pos + 14, total) {
                         let call = at(v, pos + 16);
-                        if call.mnemonic == "lcall"
+                        if call.id == X86_INS_LCALL
                             && found_name(call, helper_names) == Some("text_write_long")
                         {
                             groups.push(WriteGroup::RandSub(
@@ -13754,7 +13796,7 @@ pub fn write_stmt(
             let window = slice_span(v, pos, pos + 5);
             let first = &window[0];
             let mut depth = None;
-            if first.mnemonic == "mov"
+            if first.id == X86_INS_MOV
                 && !first.reloc
                 && (first.raw.len() == 3 || first.raw.len() == 4)
                 && first.raw.first() == Some(&0x8b)
@@ -13771,15 +13813,15 @@ pub fn write_stmt(
                     }
                 }
             }
-            let rest_ok = window[1].mnemonic == "cdq"
+            let rest_ok = window[1].id == X86_INS_CDQ
                 && !window[1].reloc
                 && window[1].raw.starts_with(b"\x99")
                 && window[1].raw.len() == 1
-                && window[2].mnemonic == "push"
+                && window[2].id == X86_INS_PUSH
                 && !window[2].reloc
                 && window[2].raw.starts_with(b"\x52")
                 && window[2].raw.len() == 1
-                && window[3].mnemonic == "push"
+                && window[3].id == X86_INS_PUSH
                 && !window[3].reloc
                 && window[3].raw.starts_with(b"\x50")
                 && window[3].raw.len() == 1;
@@ -13787,7 +13829,7 @@ pub fn write_stmt(
                 if rest_ok {
                     if let Some((width, _)) = width_at(v, pos + 4, total) {
                         let call = at(v, pos + 6);
-                        if call.mnemonic == "lcall"
+                        if call.id == X86_INS_LCALL
                             && found_name(call, helper_names) == Some("text_write_long")
                         {
                             groups.push(WriteGroup::Llocal(depth, width));
@@ -13811,7 +13853,7 @@ pub fn write_stmt(
             let window = slice_span(v, pos, pos + 5);
             let first = &window[0];
             let mut depth = None;
-            if first.mnemonic == "mov"
+            if first.id == X86_INS_MOV
                 && !first.reloc
                 && (first.raw.len() == 3 || first.raw.len() == 4)
                 && first.raw.first() == Some(&0x8b)
@@ -13828,15 +13870,15 @@ pub fn write_stmt(
                     }
                 }
             }
-            let rest_ok = window[1].mnemonic == "xor"
+            let rest_ok = (window[1].id == X86_INS_XOR && !has_pfx(&window[1].raw, &[0xF0]))
                 && !window[1].reloc
                 && window[1].raw.starts_with(b"\x31\xd2")
                 && window[1].raw.len() == 2
-                && window[2].mnemonic == "push"
+                && window[2].id == X86_INS_PUSH
                 && !window[2].reloc
                 && window[2].raw.starts_with(b"\x52")
                 && window[2].raw.len() == 1
-                && window[3].mnemonic == "push"
+                && window[3].id == X86_INS_PUSH
                 && !window[3].reloc
                 && window[3].raw.starts_with(b"\x50")
                 && window[3].raw.len() == 1;
@@ -13844,7 +13886,7 @@ pub fn write_stmt(
                 if rest_ok {
                     if let Some((width, _)) = width_at(v, pos + 4, total) {
                         let call = at(v, pos + 6);
-                        if call.mnemonic == "lcall"
+                        if call.id == X86_INS_LCALL
                             && found_name(call, helper_names) == Some("text_write_long")
                         {
                             groups.push(WriteGroup::WordLocal(depth, width));
@@ -13867,7 +13909,7 @@ pub fn write_stmt(
         if pos + 12 <= total {
             let window = slice_span(v, pos, pos + 9);
             let first = &window[0];
-            let mem = if first.mnemonic == "mov"
+            let mem = if first.id == X86_INS_MOV
                 && !first.reloc
                 && first.raw.len() == 3
                 && first.raw.first() == Some(&0xa1)
@@ -13877,15 +13919,15 @@ pub fn write_stmt(
                 None
             };
             let rest = [
-                ("inc", b"\x40".as_slice()),
-                ("mov", b"\xba".as_slice()),
-                ("mul", b"\xf7\xe2".as_slice()),
-                ("cdq", b"\x99".as_slice()),
+                (X86_INS_INC, b"\x40".as_slice()),
+                (X86_INS_MOV, b"\xba".as_slice()),
+                (X86_INS_MUL, b"\xf7\xe2".as_slice()),
+                (X86_INS_CDQ, b"\x99".as_slice()),
             ];
             let mut ok = mem.is_some();
             for (k, (want, opcode)) in rest.iter().enumerate() {
                 let ins = &window[k + 1];
-                if ins.mnemonic != *want || ins.reloc || !ins.raw.starts_with(opcode) {
+                if ins.id != *want || ins.reloc || !ins.raw.starts_with(opcode) {
                     ok = false;
                     break;
                 }
@@ -13893,11 +13935,11 @@ pub fn write_stmt(
             ok = ok && window[2].raw.len() == 3 && window[3].raw.len() == 2 && window[4].raw.len() == 1;
             let (sub, sbb) = (&window[5], &window[6]);
             ok = ok
-                && sub.mnemonic == "sub"
+                && (sub.id == X86_INS_SUB && !has_pfx(&sub.raw, &[0xF0]))
                 && !sub.reloc
                 && sub.raw.len() == 4
                 && sub.raw.starts_with(b"\x2b\x06")
-                && sbb.mnemonic == "sbb"
+                && (sbb.id == X86_INS_SBB && !has_pfx(&sbb.raw, &[0xF0]))
                 && !sbb.reloc
                 && sbb.raw.len() == 4
                 && sbb.raw.starts_with(b"\x1b\x16");
@@ -13914,7 +13956,7 @@ pub fn write_stmt(
             if ok {
                 if let Some((width, call_pos)) = width_at(v, pos + 9, total) {
                     let call = at(v, call_pos);
-                    if call.mnemonic == "lcall"
+                    if call.id == X86_INS_LCALL
                         && found_name(call, helper_names) == Some("text_write_long")
                     {
                         groups.push(WriteGroup::IncMulSub(
@@ -13949,13 +13991,13 @@ pub fn write_stmt(
             // compares vacuously exactly like the original.
             let tail = slice_span(v, stop, stop + 4);
             let shape = [
-                ("cdq", b"\x99".as_slice(), 1),
-                ("push", b"\x52".as_slice(), 1),
-                ("push", b"\x50".as_slice(), 1),
+                (X86_INS_CDQ, b"\x99".as_slice(), 1),
+                (X86_INS_PUSH, b"\x52".as_slice(), 1),
+                (X86_INS_PUSH, b"\x50".as_slice(), 1),
             ];
             let tail_ok = tail.iter().zip(shape.iter()).all(
                 |(part, (want, opcode, size))| {
-                    part.mnemonic == *want
+                    part.id == *want
                         && !part.reloc
                         && part.raw.starts_with(opcode)
                         && part.raw.len() == *size
@@ -13964,7 +14006,7 @@ pub fn write_stmt(
             if tail_ok {
                 if let Some((width, _)) = width_at(v, stop + 3, total) {
                     let call = at(v, stop + 5);
-                    if call.mnemonic == "lcall"
+                    if call.id == X86_INS_LCALL
                         && found_name(call, helper_names) == Some("text_write_long")
                     {
                         let value = computed_value(slice_span(v, pos, stop));
@@ -14002,7 +14044,7 @@ pub fn write_stmt(
         let stop_end = (pos + 48).min(total - 5);
         while stop < stop_end {
             let ins = at(v, stop);
-            if stop > pos && ins.mnemonic == "lcall" && ins.far_call.is_some() {
+            if stop > pos && ins.id == X86_INS_LCALL && ins.far_call.is_some() {
                 if found_name(ins, helper_names) == Some("real_trunc") {
                     let rest = slice_span(v, stop + 1, stop + 6);
                     if rest.len() == 5
@@ -14013,7 +14055,7 @@ pub fn write_stmt(
                     {
                         if let Some((width, _)) = width_at(v, stop + 3, total) {
                             let call = at(v, stop + 5);
-                            if call.mnemonic == "lcall"
+                            if call.id == X86_INS_LCALL
                                 && found_name(call, helper_names)
                                     == Some("text_write_long")
                             {
@@ -14072,9 +14114,9 @@ pub fn write_stmt(
     }
     let tail = slice_span(v, pos, pos + 2);
     if tail.len() == 2
-        && tail[0].mnemonic == "lcall"
+        && tail[0].id == X86_INS_LCALL
         && tail[0].far_call.is_some()
-        && tail[1].mnemonic == "lcall"
+        && tail[1].id == X86_INS_LCALL
         && tail[1].far_call.is_some()
     {
         let first = found_name(&tail[0], helper_names);
@@ -14105,7 +14147,7 @@ pub mod probe {
     use std::collections::HashMap;
 
     #[pyfunction]
-    fn long_jcc(view: &SpanView, pos: i64, want: &str) -> bool {
+    fn long_jcc(view: &SpanView, pos: i64, want: i64) -> bool {
         twin::long_jcc(at(&view.insns, pos), want)
     }
 
@@ -14123,7 +14165,7 @@ pub mod probe {
     fn bp_operands(view: &SpanView, pos: i64) -> Val {
         let m = at(&view.insns, pos);
         Val::List(
-            twin::bp_operands(&m.mnemonic, &m.op_str)
+            twin::bp_operands(m.id, &m.op_str)
                 .into_iter()
                 .map(|(off, width)| {
                     Val::Tuple(vec![Val::Int(off), Val::Int(width)])

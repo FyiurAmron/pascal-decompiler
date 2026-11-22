@@ -10,7 +10,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::span::MInsn;
+use crate::span::{MInsn, has_pfx};
+use crate::x86_ids::{X86_INS_CALL, X86_INS_LCALL};
 
 /// Metric constants (read at the call site so monkeypatched
 /// test values cross; see the `_STMT_TARGET` note).
@@ -178,7 +179,7 @@ impl MirrorLine {
         let stripped = self.text.trim_matches(crate::span::py_space);
         let mut cost = if stripped.starts_with("db ") {
             self.nbytes as f64 + 1.5
-        } else if self.insn.as_ref().is_some_and(|ins| ins.mnemonic != "db") {
+        } else if self.insn.as_ref().is_some_and(|ins| ins.id != 0) {
             2.0 + 0.5 * (self.nbytes as f64)
         } else if self.stmt && (stripped == "begin" || stripped == "end;") {
             3.5
@@ -327,7 +328,7 @@ fn try_pascal_label(
     let Some(target) = ins.branch_target else {
         return false;
     };
-    if ins.mnemonic == "call" || ins.mnemonic == "lcall" {
+    if (ins.id == X86_INS_CALL && !has_pfx(&ins.raw, &[0xF2])) || ins.id == X86_INS_LCALL {
         return false;
     }
     if crate::s1a::shortenable_jump(&ins) {
@@ -359,8 +360,8 @@ fn try_pascal_label(
     for (pos, other) in items.iter().enumerate() {
         if other.insn.is_some() && other.refs.contains(&target) {
             let other_ins = other.insn.as_ref().unwrap();
-            if other_ins.mnemonic == "call"
-                || other_ins.mnemonic == "lcall"
+            if (other_ins.id == X86_INS_CALL && !has_pfx(&other_ins.raw, &[0xF2]))
+                || other_ins.id == X86_INS_LCALL
                 || crate::s1a::shortenable_jump(other_ins)
                 || !other.text.contains(&token)
             {
@@ -730,6 +731,7 @@ pub mod probe {
                     reloc: raw.getattr("reloc")?.extract()?,
                     branch_target: raw.getattr("branch_target")?.extract()?,
                     far_call: raw.getattr("far_call")?.extract()?,
+                    id: raw.getattr("id")?.extract()?,
                 })
             }
         };

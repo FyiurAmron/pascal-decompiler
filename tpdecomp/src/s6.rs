@@ -96,7 +96,8 @@ pub fn disassemble_rs(
         let mut out = Vec::new();
         while let Some(insn) = iter.next() {
             let addr = insn.address() as i64;
-            if insn.id().0 == 0 {
+            let id = insn.id().0 as i64;
+            if id == 0 {
                 for k in 0..insn.len() {
                     let byte = code[(addr - base) as usize + k];
                     out.push(MInsn {
@@ -107,6 +108,7 @@ pub fn disassemble_rs(
                         reloc: false,
                         branch_target: None,
                         far_call: None,
+                        id: 0,
                     });
                 }
                 continue;
@@ -154,6 +156,7 @@ pub fn disassemble_rs(
                 reloc,
                 branch_target,
                 far_call,
+                id,
             });
         }
         out
@@ -184,14 +187,22 @@ pub mod bridge {
                 m.reloc,
                 m.branch_target,
                 m.far_call,
+                m.id,
             ))?;
             out.push(obj.unbind());
         }
         Ok(out)
     }
 
+    /// Twin probe of `span::has_pfx` for the differential.
+    #[pyfunction]
+    fn has_pfx(raw: &[u8], want: &[u8]) -> bool {
+        crate::span::has_pfx(raw, want)
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(disassemble, m)?)?;
+        m.add_function(wrap_pyfunction!(has_pfx, m)?)?;
         Ok(())
     }
 }

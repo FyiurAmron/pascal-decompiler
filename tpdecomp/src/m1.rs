@@ -6,7 +6,8 @@
 //! through `_accel` probes. Ported bottom-up in dependency layers;
 //! this file grows one layer per batch.
 
-use crate::span::{MInsn, ProbeCtx, Val, at, i_le, slice2, slice3, slice4, slice5, slice6, slice_span, u_le};
+use crate::span::{has_pfx, MInsn, ProbeCtx, Val, at, i_le, slice2, slice3, slice4, slice5, slice6, slice_span, u_le};
+use crate::x86_ids::{X86_INS_ADD, X86_INS_CALL, X86_INS_JE, X86_INS_JNE, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_MOV, X86_INS_PUSH};
 
 // ---- L0 leaves ----
 
@@ -48,7 +49,7 @@ pub fn ifield_consumer(
         return None;
     }
     let load = at(v, pos);
-    if load.reloc || load.mnemonic != "mov" {
+    if load.reloc || load.id != X86_INS_MOV {
         return None;
     }
     if (load.raw.starts_with(b"\x8b\x85") || load.raw.starts_with(b"\x8b\x45"))
@@ -99,7 +100,7 @@ pub fn ifield_outer_mul(
 /// Twin of `disasm._index_di_load` (single insn; internal use plus
 /// a positional probe for differential tests).
 pub fn index_di_load(m: &MInsn) -> Option<(&'static str, i64)> {
-    if m.reloc || m.mnemonic != "mov" {
+    if m.reloc || m.id != X86_INS_MOV {
         return None;
     }
     if m.raw.starts_with(b"\x8b\x3e") && m.raw.len() == 4 {
@@ -170,7 +171,7 @@ pub fn word_push_cell(
         return None;
     }
     let first = at(v, index);
-    if first.mnemonic != "mov" || first.reloc {
+    if first.id != X86_INS_MOV || first.reloc {
         return None;
     }
     for (prefix, size, kind) in [
@@ -202,7 +203,7 @@ pub fn lea_str_arm(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
         return None;
     }
     let [lea, push_ss, push_di] = slice3(v, index);
-    if lea.mnemonic != "lea"
+    if lea.id != X86_INS_LEA
         || lea.reloc
         || (lea.raw.len() != 3 && lea.raw.len() != 4)
         || lea.raw.first() != Some(&0x8d)
@@ -246,19 +247,19 @@ pub fn text_file_arm(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     if first.reloc
         || push_seg.reloc
         || push_di.reloc
-        || push_di.mnemonic != "push"
+        || push_di.id != X86_INS_PUSH
         || push_di.raw.as_slice() != b"\x57"
     {
         return None;
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xbf)
         && first.raw.len() == 3
         && push_seg.raw.as_slice() == b"\x1e"
     {
         return Some((u_le(&first.raw[1..3]), 3));
     }
-    if first.mnemonic == "lea"
+    if first.id == X86_INS_LEA
         && (first.raw.starts_with(b"\x8d\xbe")
             || first.raw.starts_with(b"\x8d\x7e"))
         && (first.raw.len() == 4 || first.raw.len() == 3)
@@ -310,7 +311,7 @@ pub fn word_push_adjust(v: &[MInsn], mut pos: i64) -> (i64, i64, i64) {
 /// Twin of `disasm._index_counter_load` (single insn; internal use
 /// plus a positional probe for differential tests).
 pub fn index_counter_load(m: &MInsn) -> Option<(&'static str, i64, i64)> {
-    if m.reloc || m.mnemonic != "mov" {
+    if m.reloc || m.id != X86_INS_MOV {
         return None;
     }
     if m.raw.first() == Some(&0xa1) && m.raw.len() == 3 {
@@ -378,7 +379,7 @@ pub fn indexed_length_arg(
     let mut is_byte_load = false;
     if pos < v.len() as i64 {
         let load = at(v, pos);
-        if load.mnemonic == "mov" && !load.reloc {
+        if load.id == X86_INS_MOV && !load.reloc {
             if load.raw.starts_with(b"\x8a\x46") && load.raw.len() == 3 {
                 let disp = i_le(&load.raw[2..3]);
                 if disp < 0 {
@@ -453,7 +454,7 @@ pub fn indexed_length_arg(
     }
     let [eload, widen, push] = slice3(v, pos);
     if eload.reloc
-        || eload.mnemonic != "mov"
+        || eload.id != X86_INS_MOV
         || eload.raw.first() != Some(&0x8a)
         || eload.raw.len() != 4
         || eload.raw[1] != 0x83
@@ -485,7 +486,7 @@ pub fn frame_array_arm(
         return None;
     }
     let load = at(v, index);
-    if load.reloc || load.mnemonic != "mov" {
+    if load.reloc || load.id != X86_INS_MOV {
         return None;
     }
     let raw = &load.raw;
@@ -552,7 +553,7 @@ pub fn frame_array_arm(
         return None;
     }
     if lea.reloc
-        || lea.mnemonic != "lea"
+        || lea.id != X86_INS_LEA
         || lea.raw.len() != 4
         || lea.raw.first() != Some(&0x8d)
         || lea.raw[1] != 0xbb
@@ -579,7 +580,7 @@ pub fn str_char_operand(
         return None;
     }
     let first = at(v, index);
-    if first.reloc || first.mnemonic != "mov" {
+    if first.reloc || first.id != X86_INS_MOV {
         return None;
     }
     if first.raw.first() == Some(&0x8b)
@@ -686,7 +687,7 @@ pub fn ptr_table_arm(
     let mut space: Option<&'static str> = None;
     let mut ident: i64 = 0;
     let mut size: i64 = 2;
-    if load.mnemonic == "mov" && !load.reloc {
+    if load.id == X86_INS_MOV && !load.reloc {
         if load.raw.starts_with(b"\x8b\x86") && load.raw.len() == 4 {
             let disp = i_le(&load.raw[2..4]);
             if disp < 0 {
@@ -784,7 +785,7 @@ pub fn ptr_table_arm(
     }
     let les = at(v, pos);
     let mut base: Option<i64> = None;
-    if !les.reloc && les.mnemonic == "les" {
+    if !les.reloc && les.id == X86_INS_LES {
         if les.raw.starts_with(b"\xc4\xbd") && les.raw.len() == 4 {
             base = Some(u_le(&les.raw[2..4]));
         } else if les.raw.starts_with(b"\xc4\x7d") && les.raw.len() == 3 {
@@ -812,7 +813,7 @@ pub fn str_table_arm(
     let mut space: Option<&'static str> = None;
     let mut ident: i64 = 0;
     let mut size: i64 = 2;
-    if load.mnemonic == "mov" && !load.reloc {
+    if load.id == X86_INS_MOV && !load.reloc {
         if load.raw.starts_with(b"\x8b\x86") && load.raw.len() == 4 {
             let disp = i_le(&load.raw[2..4]);
             if disp < 0 {
@@ -1146,7 +1147,7 @@ pub fn ptr_table_field_arm(
     if pos < v.len() as i64 {
         let add = at(v, pos);
         if !add.reloc
-            && add.mnemonic == "add"
+            && add.id == X86_INS_ADD
             && (add.raw.starts_with(b"\x81\xc7")
                 || add.raw.starts_with(b"\x83\xc7"))
             && (add.raw.len() == 4 || add.raw.len() == 3)
@@ -1167,7 +1168,7 @@ pub fn str_chain_arm(
         return None;
     }
     let [first, second, third] = slice3(v, index);
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && !first.reloc
         && first.raw.first() == Some(&0xbf)
         && first.raw.len() == 3
@@ -1182,7 +1183,7 @@ pub fn str_chain_arm(
             first.raw.len() as i64 + 2,
         ));
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && !first.reloc
         && first.raw.first() == Some(&0xbf)
         && first.raw.len() == 3
@@ -1201,7 +1202,7 @@ pub fn str_chain_arm(
         return Some(("lea", depth, length));
     }
     if !first.reloc
-        && first.mnemonic == "les"
+        && first.id == X86_INS_LES
         && first.raw.starts_with(b"\xc4\x7e")
         && first.raw.len() == 3
         && second.raw.as_slice() == b"\x06"
@@ -1245,7 +1246,7 @@ pub fn ifield_scaled(
         return Some((ScaledInner::Counter(counter), factor, end));
     }
     let first = at(v, index);
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && !first.reloc
         && first.raw.first() == Some(&0xb8)
         && first.raw.len() == 3
@@ -1606,7 +1607,7 @@ pub fn word_push_arg(v: &[MInsn], index: i64) -> Option<PushArg> {
     if first.reloc {
         return None;
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xb8)
         && first.raw.len() == 3
         && index + 1 < v.len() as i64
@@ -1615,7 +1616,7 @@ pub fn word_push_arg(v: &[MInsn], index: i64) -> Option<PushArg> {
     {
         return Some(PushArg::Imm(u_le(&first.raw[1..3])));
     }
-    if first.mnemonic == "push" && !first.reloc {
+    if first.id == X86_INS_PUSH && !first.reloc {
         if first.raw.len() == 4 && first.raw.starts_with(b"\xff\xb6") {
             let depth = i_le(&first.raw[2..4]);
             if depth < 0 {
@@ -1635,7 +1636,7 @@ pub fn word_push_arg(v: &[MInsn], index: i64) -> Option<PushArg> {
         }
         return None;
     }
-    if first.mnemonic == "mov"
+    if first.id == X86_INS_MOV
         && first.raw.first() == Some(&0xa1)
         && first.raw.len() == 3
         && index + 1 < v.len() as i64
@@ -1755,7 +1756,7 @@ pub fn str_table_eq_cmp(
     }
     let call = at(v, pos);
     let jump = at(v, pos + 1);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     let (_seg, off) = call.far_call.unwrap();
@@ -1764,13 +1765,13 @@ pub fn str_table_eq_cmp(
         _ => return None,
     }
     if jump.reloc
-        || (jump.mnemonic != "je" && jump.mnemonic != "jne")
+        || ((jump.id != X86_INS_JE || has_pfx(&jump.raw, &[0xF2])) && (jump.id != X86_INS_JNE || has_pfx(&jump.raw, &[0xF2])))
         || jump.raw.len() != 2
         || jump.branch_target.is_none()
     {
         return None;
     }
-    let text = if jump.mnemonic == "jne" { "=" } else { "<>" };
+    let text = if jump.id == X86_INS_JNE && !has_pfx(&jump.raw, &[0xF2]) { "=" } else { "<>" };
     let length: i64 = slice_span(v, index, pos + 2)
         .iter()
         .map(|m| m.raw.len() as i64)
@@ -1872,7 +1873,7 @@ pub fn str_expr_append(
         return None;
     }
     let call = at(v, pos);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     let (_seg, off) = call.far_call.unwrap();
@@ -1945,7 +1946,7 @@ pub fn str_expr_tail(
     {
         return None;
     }
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     let (_seg, off) = call.far_call.unwrap();
@@ -2007,7 +2008,7 @@ pub fn lea_str_assign(
             return None;
         }
         let [first, second, third] = slice3(v, pos);
-        if first.mnemonic == "mov"
+        if first.id == X86_INS_MOV
             && !first.reloc
             && first.raw.first() == Some(&0xbf)
             && first.raw.len() == 3
@@ -2018,7 +2019,7 @@ pub fn lea_str_assign(
         {
             arms.push(AsgArm::Lit(u_le(&first.raw[1..3])));
             pos += 3;
-        } else if first.mnemonic == "mov"
+        } else if first.id == X86_INS_MOV
             && !first.reloc
             && first.raw.first() == Some(&0xbf)
             && first.raw.len() == 3
@@ -2048,7 +2049,7 @@ pub fn lea_str_assign(
             }
             arms.push(AsgArm::Farray(folded, stride, counter));
             pos += arm_len + 2;
-        } else if first.mnemonic == "les"
+        } else if first.id == X86_INS_LES
             && !first.reloc
             && first.raw.starts_with(b"\xc4\x7e")
             && first.raw.len() == 3
@@ -2093,7 +2094,7 @@ pub fn lea_str_assign(
     {
         return None;
     }
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     let (_seg, off) = call.far_call.unwrap();
@@ -2178,7 +2179,7 @@ pub fn str_expr_def(
             return None;
         }
         let call = at(v, pos);
-        if call.mnemonic != "lcall" || call.far_call.is_none() {
+        if call.id != X86_INS_LCALL || call.far_call.is_none() {
             return None;
         }
         let (_seg, off) = call.far_call.unwrap();
@@ -2197,7 +2198,7 @@ pub fn str_expr_def(
         return None;
     }
     let nxt = at(v, pos);
-    if nxt.mnemonic == "lcall" && nxt.far_call.is_some() {
+    if nxt.id == X86_INS_LCALL && nxt.far_call.is_some() {
         let (_seg, off) = nxt.far_call.unwrap();
         match ctx.helper_names.get(&off) {
             Some(name) if name == "str_copy" => {}
@@ -2218,7 +2219,7 @@ pub fn str_expr_def(
         return None;
     }
     let call = at(v, pos);
-    if call.mnemonic != "lcall" || call.far_call.is_none() {
+    if call.id != X86_INS_LCALL || call.far_call.is_none() {
         return None;
     }
     let (_seg, off) = call.far_call.unwrap();
@@ -2295,7 +2296,7 @@ pub fn str_chain_arg_call(
     }
     let call = at(v, pos);
     let (target, want, stop) =
-        if call.mnemonic == "lcall" && call.far_call.is_some() && call.raw.len() == 5
+        if call.id == X86_INS_LCALL && call.far_call.is_some() && call.raw.len() == 5
         {
             let (seg, off) = call.far_call.unwrap();
             let key128 = ((seg as i128) << 16) | (off as i128);
@@ -2305,7 +2306,7 @@ pub fn str_chain_arg_call(
                 _ => None,
             };
             (key.unwrap_or(0), want, pos + 1)
-        } else if call.mnemonic == "call"
+        } else if (call.id == X86_INS_CALL && !has_pfx(&call.raw, &[0xF2]))
             && call.raw.first() == Some(&0xe8)
             && call.raw.len() == 3
             && !call.reloc
@@ -2376,7 +2377,7 @@ pub fn str_mixed_arg_call(
         }
         if pos + 3 < total {
             let [setup, ext, hi, lo] = slice4(v, pos);
-            if setup.mnemonic == "mov"
+            if setup.id == X86_INS_MOV
                 && !setup.reloc
                 && setup.text().as_bytes().starts_with(b"mov ax, ")
                 && ext.raw.as_slice() == b"\x99"
@@ -2396,15 +2397,15 @@ pub fn str_mixed_arg_call(
             let setup = at(v, pos);
             let seg = at(v, pos + 1);
             let off = at(v, pos + 2);
-            if (setup.mnemonic == "mov"
-                || setup.mnemonic == "lea"
-                || setup.mnemonic == "les"
-                || setup.mnemonic == "lds")
+            if (setup.id == X86_INS_MOV
+                || setup.id == X86_INS_LEA
+                || setup.id == X86_INS_LES
+                || setup.id == X86_INS_LDS)
                 && !setup.reloc
-                && seg.mnemonic == "push"
+                && seg.id == X86_INS_PUSH
                 && !seg.reloc
                 && is_push_seg(&seg.text())
-                && off.mnemonic == "push"
+                && off.id == X86_INS_PUSH
                 && !off.reloc
                 && is_push_reg(&off.text())
             {
@@ -2417,9 +2418,9 @@ pub fn str_mixed_arg_call(
         if pos + 1 < total {
             let setup = at(v, pos);
             let push = at(v, pos + 1);
-            if setup.mnemonic == "mov"
+            if setup.id == X86_INS_MOV
                 && !setup.reloc
-                && push.mnemonic == "push"
+                && push.id == X86_INS_PUSH
                 && !push.reloc
                 && matches!(
                     push.raw.as_slice(),
@@ -2432,7 +2433,7 @@ pub fn str_mixed_arg_call(
                 continue;
             }
         }
-        if ins.mnemonic == "push"
+        if ins.id == X86_INS_PUSH
             && !ins.reloc
             && ((ins.raw.starts_with(b"\xff\x36") && ins.raw.len() == 4)
                 || ((ins.raw.len() == 3 || ins.raw.len() == 4)
@@ -2462,7 +2463,7 @@ pub fn str_mixed_arg_call(
     }
     let call = at(v, pos);
     let (target, want, stop) =
-        if call.mnemonic == "lcall"
+        if call.id == X86_INS_LCALL
             && call.far_call.is_some()
             && call.raw.len() == 5
         {
@@ -2474,7 +2475,7 @@ pub fn str_mixed_arg_call(
                 _ => None,
             };
             (key.unwrap_or(0), want, pos + 1)
-        } else if call.mnemonic == "call"
+        } else if (call.id == X86_INS_CALL && !has_pfx(&call.raw, &[0xF2]))
             && call.raw.first() == Some(&0xe8)
             && call.raw.len() == 3
             && !call.reloc
@@ -2517,11 +2518,11 @@ pub fn str_num_call(
     let mut value: Option<NumValue> = None;
     if pos + 2 <= total {
         let [first, second] = slice2(v, pos);
-        if first.mnemonic == "push"
+        if first.id == X86_INS_PUSH
             && !first.reloc
             && first.raw.starts_with(b"\xff\x36")
             && first.raw.len() == 4
-            && second.mnemonic == "push"
+            && second.id == X86_INS_PUSH
             && !second.reloc
             && second.raw.starts_with(b"\xff\x36")
             && second.raw.len() == 4
@@ -2535,7 +2536,7 @@ pub fn str_num_call(
     }
     if value.is_none() && pos + 5 <= total {
         let [load, cbw, zero, push_dx, push_ax] = slice5(v, pos);
-        if load.mnemonic == "mov"
+        if load.id == X86_INS_MOV
             && !load.reloc
             && cbw.raw.as_slice() == b"\x30\xe4"
             && !cbw.reloc
@@ -2576,7 +2577,7 @@ pub fn str_num_call(
     }
     if value.is_none() && pos + 5 <= total {
         let [load, cbw, cwd, push_dx, push_ax] = slice5(v, pos);
-        if load.mnemonic == "mov"
+        if load.id == X86_INS_MOV
             && !load.reloc
             && cbw.raw.as_slice() == b"\x98"
             && !cbw.reloc
@@ -2690,7 +2691,7 @@ pub fn str_num_call(
     }
     if value.is_none() && pos + 4 <= total {
         let [load, conv, push_dx, push_ax] = slice4(v, pos);
-        if load.mnemonic == "mov"
+        if load.id == X86_INS_MOV
             && !load.reloc
             && push_dx.raw.as_slice() == b"\x52"
             && !push_dx.reloc
@@ -2779,7 +2780,7 @@ pub fn str_num_call(
     {
         return None;
     }
-    if call.far_call.is_none() || call.mnemonic != "lcall" {
+    if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
     let (_seg, off) = call.far_call.unwrap();
@@ -2837,7 +2838,7 @@ pub fn call_with_args(
             pushed.checked_add(pushed_bias).expect("pushed+bias overflows");
         let ins = at(v, pos);
         if ins.reloc && !shapes_only {
-            if !(ins.mnemonic == "lcall"
+            if !(ins.id == X86_INS_LCALL
                 && ins.raw.len() == 5
                 && ins.far_call.is_some()
                 && (paragraph.is_some() || cross_present))
@@ -2845,7 +2846,7 @@ pub fn call_with_args(
                 return None;
             }
         }
-        if ins.mnemonic == "call"
+        if (ins.id == X86_INS_CALL && !has_pfx(&ins.raw, &[0xF2]))
             && ins.raw.first() == Some(&0xe8)
             && ins.raw.len() == 3
         {
@@ -2866,13 +2867,13 @@ pub fn call_with_args(
                 .sum();
             return Some((target, args, length));
         }
-        if ins.mnemonic == "push"
+        if ins.id == X86_INS_PUSH
             && ins.raw.as_slice() == b"\x0e"
             && (shapes_only || !ins.reloc)
             && pos + 1 < total
         {
             let nxt = at(v, pos + 1);
-            if nxt.mnemonic == "call"
+            if (nxt.id == X86_INS_CALL && !has_pfx(&nxt.raw, &[0xF2]))
                 && nxt.raw.first() == Some(&0xe8)
                 && nxt.raw.len() == 3
                 && (shapes_only || !nxt.reloc)
@@ -2896,7 +2897,7 @@ pub fn call_with_args(
             }
             return None;
         }
-        if ins.mnemonic == "lcall"
+        if ins.id == X86_INS_LCALL
             && ins.raw.len() == 5
             && ins.far_call.is_some()
         {
@@ -2960,7 +2961,7 @@ pub fn call_with_args(
         }
         if shapes_only && pos + 6 <= total {
             let seq = slice_span(v, pos, pos + 6);
-            if seq[0].mnemonic == "mov"
+            if seq[0].id == X86_INS_MOV
                 && (seq[0].raw.starts_with(b"\x8a\x46")
                     || seq[0].raw.starts_with(b"\x8a\x86"))
                 && seq[1].raw.as_slice() == b"\x30\xe4"
@@ -2968,7 +2969,7 @@ pub fn call_with_args(
                 && seq[2].raw.len() == 3
                 && seq[3].raw.as_slice() == b"\xf7\xe2"
                 && seq[4].raw.as_slice() == b"\x8b\xf8"
-                && seq[5].mnemonic == "push"
+                && seq[5].id == X86_INS_PUSH
                 && (seq[5].raw.starts_with(b"\xff\xb5")
                     || seq[5].raw.starts_with(b"\xff\x75"))
             {
@@ -2980,7 +2981,7 @@ pub fn call_with_args(
         }
         if shapes_only && pos + 8 <= total {
             let seq = slice_span(v, pos, pos + 8);
-            if seq[0].mnemonic == "mov"
+            if seq[0].id == X86_INS_MOV
                 && (seq[0].raw.starts_with(b"\x8a\x46")
                     || seq[0].raw.starts_with(b"\x8a\x86"))
                 && seq[1].raw.as_slice() == b"\x30\xe4"
@@ -2988,7 +2989,7 @@ pub fn call_with_args(
                 && seq[2].raw.len() == 3
                 && seq[3].raw.as_slice() == b"\xf7\xe2"
                 && seq[4].raw.as_slice() == b"\x8b\xf8"
-                && seq[5].mnemonic == "add"
+                && seq[5].id == X86_INS_ADD
                 && (seq[5].raw.starts_with(b"\x81\xc7")
                     || seq[5].raw.starts_with(b"\x83\xc7"))
                 && seq[6].raw.as_slice() == b"\x1e"
@@ -3002,7 +3003,7 @@ pub fn call_with_args(
         }
         if pos + 3 < total {
             let [setup, ext, hi, lo] = slice4(v, pos);
-            if setup.mnemonic == "mov"
+            if setup.id == X86_INS_MOV
                 && (shapes_only || !setup.reloc)
                 && setup.text().as_bytes().starts_with(b"mov ax, ")
                 && ext.raw.as_slice() == b"\x99"
@@ -3021,7 +3022,7 @@ pub fn call_with_args(
         if shapes_only && pos + 3 < total {
             let [setup, add, seg, off] = slice4(v, pos);
             let setup_text = setup.text();
-            let base = if setup.mnemonic == "mov" {
+            let base = if setup.id == X86_INS_MOV {
                 text_head(&setup_text)
             } else {
                 b""
@@ -3033,13 +3034,13 @@ pub fn call_with_args(
                 _ => None,
             };
             if let Some(reg) = regno {
-                if add.mnemonic == "add"
+                if add.id == X86_INS_ADD
                     && text_head(&add.text()) == base
                     && (add.raw.first() == Some(&0x81)
                         || add.raw.first() == Some(&0x83))
                     && add.raw.len() >= 3
                     && add.raw[1] == 0xc0 | reg
-                    && seg.mnemonic == "push"
+                    && seg.id == X86_INS_PUSH
                     && is_push_seg(&seg.text())
                     && off
                         .text()
@@ -3058,16 +3059,16 @@ pub fn call_with_args(
             let setup = at(v, pos);
             let seg = at(v, pos + 1);
             let off = at(v, pos + 2);
-            if (setup.mnemonic == "mov"
-                || setup.mnemonic == "lea"
-                || setup.mnemonic == "les"
-                || setup.mnemonic == "lds"
-                || (shapes_only && setup.mnemonic == "add"))
+            if (setup.id == X86_INS_MOV
+                || setup.id == X86_INS_LEA
+                || setup.id == X86_INS_LES
+                || setup.id == X86_INS_LDS
+                || (shapes_only && (setup.id == X86_INS_ADD && !has_pfx(&setup.raw, &[0xF0]))))
                 && (shapes_only || !setup.reloc)
-                && seg.mnemonic == "push"
+                && seg.id == X86_INS_PUSH
                 && (shapes_only || !seg.reloc)
                 && is_push_seg(&seg.text())
-                && off.mnemonic == "push"
+                && off.id == X86_INS_PUSH
                 && (shapes_only || !off.reloc)
                 && is_push_reg(&off.text())
             {
@@ -3080,9 +3081,9 @@ pub fn call_with_args(
         if pos + 1 < total {
             let setup = at(v, pos);
             let push = at(v, pos + 1);
-            if setup.mnemonic == "mov"
+            if setup.id == X86_INS_MOV
                 && (shapes_only || !setup.reloc)
-                && push.mnemonic == "push"
+                && push.id == X86_INS_PUSH
                 && (shapes_only || !push.reloc)
                 && matches!(
                     push.raw.as_slice(),
@@ -3095,7 +3096,7 @@ pub fn call_with_args(
                 continue;
             }
         }
-        if ins.mnemonic == "push"
+        if ins.id == X86_INS_PUSH
             && (shapes_only || !ins.reloc)
             && ((ins.raw.starts_with(b"\xff\x36") && ins.raw.len() == 4)
                 || ((ins.raw.len() == 3 || ins.raw.len() == 4)
@@ -3111,7 +3112,7 @@ pub fn call_with_args(
             continue;
         }
         if shapes_only
-            && ins.mnemonic == "push"
+            && ins.id == X86_INS_PUSH
             && ((ins.raw.len() == 2 && ins.raw.first() == Some(&0x6a))
                 || (ins.raw.len() == 3 && ins.raw.first() == Some(&0x68)))
         {
@@ -3121,7 +3122,7 @@ pub fn call_with_args(
             continue;
         }
         if shapes_only
-            && ins.mnemonic == "push"
+            && ins.id == X86_INS_PUSH
             && ins.raw.as_slice() == b"\x55"
         {
             args.push(("word", 1, pos));

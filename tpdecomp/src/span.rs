@@ -23,6 +23,7 @@ pub struct MInsn {
     pub reloc: bool,
     pub branch_target: Option<i64>,
     pub far_call: Option<(i64, i64)>,
+    pub id: i64,
 }
 
 /// Convert a plain Insn sequence (attribute reads).
@@ -39,6 +40,7 @@ pub fn insns_from_list(obj: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
             reloc: ins.getattr("reloc")?.extract()?,
             branch_target: ins.getattr("branch_target")?.extract()?,
             far_call: ins.getattr("far_call")?.extract()?,
+            id: ins.getattr("id")?.extract()?,
         });
     }
     Ok(insns)
@@ -95,6 +97,7 @@ impl SpanView {
                 reloc: row.get_item(4)?.extract()?,
                 branch_target: row.get_item(5)?.extract()?,
                 far_call: far,
+                id: row.get_item(7)?.extract()?,
             });
         }
         Ok(SpanView { insns, source_id })
@@ -218,6 +221,23 @@ impl<'py> IntoPyObject<'py> for Val {
             }
         }
     }
+}
+
+/// True when a wanted prefix byte leads the instruction (twin of
+/// `disasm._has_pfx`; see it for why a membership test is wrong).
+pub fn has_pfx(raw: &[u8], want: &[u8]) -> bool {
+    for byte in raw {
+        if want.contains(byte) {
+            return true;
+        }
+        if !matches!(
+            byte,
+            0xF0 | 0xF2 | 0xF3 | 0x2E | 0x36 | 0x3E | 0x26 | 0x64 | 0x65 | 0x66 | 0x67
+        ) {
+            return false;
+        }
+    }
+    false
 }
 
 /// `insns[i]` with Python negative-index wrap. Over-range panics

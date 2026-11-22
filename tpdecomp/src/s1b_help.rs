@@ -18,7 +18,8 @@ use pyo3::types::PyAny;
 use crate::model::ParamSlotMirror;
 use crate::s1a;
 use crate::s1b::{insns_from_rows, span_ctx_from_py, SpanCtx};
-use crate::span::MInsn;
+use crate::span::{MInsn, has_pfx};
+use crate::x86_ids::{X86_INS_CALL, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JNE, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_MOV, X86_INS_PUSH, X86_INS_XOR};
 
 /// Twin of `reconstruct.param_slot_name`: Pascal name of the
 /// index-th recovered parameter.
@@ -115,7 +116,7 @@ pub const REAL_WRAPPERS: [(i64, &str); 7] = [
 /// Twin of `unit_reconstruct._real_helper`: name of a System
 /// block-34 wrapper call, else None.
 pub fn real_helper(ctx: &SpanCtx, ins: &MInsn) -> Option<String> {
-    if ins.mnemonic != "lcall" {
+    if ins.id != X86_INS_LCALL {
         return None;
     }
     let far = ins.far_call?;
@@ -338,7 +339,7 @@ pub fn deep_scaled_index(
     }
     let first = &insns[pos as usize];
     if first.reloc
-        || first.mnemonic != "mov"
+        || first.id != X86_INS_MOV
         || first.raw.len() != 4
         || first.raw[..2] != [0x8b, 0xbe]
     {
@@ -701,18 +702,21 @@ pub fn real_literal(raw: &[u8]) -> String {
 /// Skip-meaning table (`disasm.JCC_SKIP`): (relation,
 /// signedness or None) by mnemonic; overflow/parity jumps
 /// decline like missing ones.
-pub fn jcc_skip(mnemonic: &str) -> Option<(&'static str, Option<&'static str>)> {
-    match mnemonic {
-        "je" => Some(("<>", None)),
-        "jne" => Some(("=", None)),
-        "ja" => Some(("<=", Some("u"))),
-        "jae" => Some(("<", Some("u"))),
-        "jb" => Some((">=", Some("u"))),
-        "jbe" => Some((">", Some("u"))),
-        "jg" => Some(("<=", Some("s"))),
-        "jge" => Some(("<", Some("s"))),
-        "jl" => Some((">=", Some("s"))),
-        "jle" => Some((">", Some("s"))),
+pub fn jcc_skip(id: i64, raw: &[u8]) -> Option<(&'static str, Option<&'static str>)> {
+    if has_pfx(raw, &[0xF2]) {
+        return None;
+    }
+    match id {
+        X86_INS_JE => Some(("<>", None)),
+        X86_INS_JNE => Some(("=", None)),
+        X86_INS_JA => Some(("<=", Some("u"))),
+        X86_INS_JAE => Some(("<", Some("u"))),
+        X86_INS_JB => Some((">=", Some("u"))),
+        X86_INS_JBE => Some((">", Some("u"))),
+        X86_INS_JG => Some(("<=", Some("s"))),
+        X86_INS_JGE => Some(("<", Some("s"))),
+        X86_INS_JL => Some((">=", Some("s"))),
+        X86_INS_JLE => Some((">", Some("s"))),
         _ => None,
     }
 }
@@ -878,7 +882,7 @@ pub fn param_arg_text(
     let frame = frame_locals.unwrap_or(&no_frame);
     if slot.size == 2 {
         let setup = crate::span::at(insns, pos);
-        if setup.mnemonic == "push" {
+        if setup.id == X86_INS_PUSH {
             if setup.raw.len() >= 2
                 && setup.raw[..2] == [0xff, 0x36]
                 && setup.raw.len() == 4
@@ -935,7 +939,7 @@ pub fn param_arg_text(
             }
             return Some(entry.0.clone());
         }
-        if setup.mnemonic != "mov" || pos + 1 >= insns.len() as i64 {
+        if setup.id != X86_INS_MOV || pos + 1 >= insns.len() as i64 {
             return None;
         }
         let text = insn_text(setup);
@@ -1141,14 +1145,14 @@ pub fn param_arg_text(
         {
             return None;
         }
-        if setup.mnemonic == "lea" || seg_text == "push ss" {
+        if setup.id == X86_INS_LEA || seg_text == "push ss" {
             let want_reg = match reg {
                 "bx" => 3,
                 "si" => 6,
                 "di" => 7,
                 _ => return None,
             };
-            if setup.mnemonic != "lea"
+            if setup.id != X86_INS_LEA
                 || seg_text != "push ss"
                 || insn_text(off) != format!("push {reg}")
                 || setup.reloc
@@ -1900,7 +1904,7 @@ pub fn trunccall_at(
     if call_at + 1 < insns.len() as i64
         && crate::span::at(insns, call_at).raw == [0x0e]
         && !crate::span::at(insns, call_at).reloc
-        && crate::span::at(insns, call_at + 1).mnemonic == "call"
+        && (crate::span::at(insns, call_at + 1).id == X86_INS_CALL && !has_pfx(&crate::span::at(insns, call_at + 1).raw, &[0xF2]))
     {
         call_at += 1;
     }
@@ -1911,7 +1915,7 @@ pub fn trunccall_at(
     let mut name = None;
     let mut slots = None;
     let mut result = None;
-    if call.mnemonic == "call"
+    if (call.id == X86_INS_CALL && !has_pfx(&call.raw, &[0xF2]))
         && call.raw.first().copied() == Some(0xe8)
         && call.raw.len() == 3
         && !call.reloc
@@ -1931,7 +1935,7 @@ pub fn trunccall_at(
         slots = ctx.params.get(&target);
         name = Some(own_name(ctx, target));
         result = ctx.results.get(&target).cloned();
-    } else if call.mnemonic == "lcall"
+    } else if call.id == X86_INS_LCALL
         && call.raw.len() == 5
         && call.far_call.is_some()
     {
@@ -2299,10 +2303,17 @@ pub fn call_fed_leaf(
     pos: i64,
 ) -> Option<(String, String, i64)> {
     let first = crate::span::at(insns, pos);
-    if ![
-        "push", "call", "lcall", "mov", "lea", "les", "lds", "xor",
-    ]
-    .contains(&first.mnemonic.as_str())
+    if !((first.id == X86_INS_CALL && !has_pfx(&first.raw, &[0xF2]))
+        || (first.id == X86_INS_XOR && !has_pfx(&first.raw, &[0xF0]))
+        || matches!(
+            first.id,
+            X86_INS_PUSH
+                | X86_INS_LCALL
+                | X86_INS_MOV
+                | X86_INS_LEA
+                | X86_INS_LES
+                | X86_INS_LDS
+        ))
     {
         return None;
     }
@@ -2585,14 +2596,17 @@ pub fn real_binary(name: &str) -> Option<&'static str> {
 }
 
 /// Real-compare skip relations (`unit_reconstruct._REAL_SKIP_JCC`).
-pub fn real_skip_jcc(mnemonic: &str) -> Option<&'static str> {
-    match mnemonic {
-        "jb" => Some(">="),
-        "jae" => Some("<"),
-        "jbe" => Some(">"),
-        "ja" => Some("<="),
-        "jne" => Some("="),
-        "je" => Some("<>"),
+pub fn real_skip_jcc(id: i64, raw: &[u8]) -> Option<&'static str> {
+    if has_pfx(raw, &[0xF2]) {
+        return None;
+    }
+    match id {
+        X86_INS_JB => Some(">="),
+        X86_INS_JAE => Some("<"),
+        X86_INS_JBE => Some(">"),
+        X86_INS_JA => Some("<="),
+        X86_INS_JNE => Some("="),
+        X86_INS_JE => Some("<>"),
         _ => None,
     }
 }
@@ -2671,7 +2685,7 @@ fn real_parses_memo(
         }
     }
     let raw = crate::span::at(insns, pos);
-    if raw.mnemonic == "lcall" {
+    if raw.id == X86_INS_LCALL {
         if let Some(far) = raw.far_call {
             if Some(far.0) == ctx.system_seg
                 && ctx
@@ -2803,7 +2817,7 @@ pub fn real_cmp_at(
                 let j = astop + 1;
                 if j < insns.len() as i64 {
                     let jump = crate::span::at(insns, j);
-                    if let Some(rel) = real_skip_jcc(&jump.mnemonic) {
+                    if let Some(rel) = real_skip_jcc(jump.id, &jump.raw) {
                         let end = jump.addr + jump.raw.len() as i64;
                         return Some((ltext, atext, rel.to_string(), j + 1, end));
                     }
@@ -2826,7 +2840,7 @@ pub fn real_cmp_at(
             let j = mid2 + 4;
             if j < insns.len() as i64 {
                 let jump = crate::span::at(insns, j);
-                if let Some(rel) = real_skip_jcc(&jump.mnemonic) {
+                if let Some(rel) = real_skip_jcc(jump.id, &jump.raw) {
                     let end = jump.addr + jump.raw.len() as i64;
                     return Some((ltext2, ltext, rel.to_string(), j + 1, end));
                 }
@@ -3881,7 +3895,7 @@ pub mod probe {
     #[pyfunction]
     fn h_real_helper(
         ctx: &Bound<PyAny>,
-        row: (i64, Vec<u8>, String, String, bool, Option<i64>, Option<(i64, i64)>),
+        row: (i64, Vec<u8>, String, String, bool, Option<i64>, Option<(i64, i64)>, i64),
     ) -> PyResult<Option<String>> {
         let ctx = span_ctx_from_py(ctx)?;
         let ins = MInsn {
@@ -3892,6 +3906,7 @@ pub mod probe {
             reloc: row.4,
             branch_target: row.5,
             far_call: row.6,
+            id: row.7,
         };
         Ok(real_helper(&ctx, &ins))
     }

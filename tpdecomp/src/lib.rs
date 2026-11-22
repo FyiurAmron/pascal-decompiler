@@ -21,6 +21,7 @@ mod s4;
 mod s5;
 mod s6;
 mod span;
+mod x86_ids;
 
 /// (data offset, value) for `mov word ptr [imm16], imm16`, else None.
 ///
@@ -28,8 +29,8 @@ mod span;
 /// (relocated words and non-`mov` never qualify, exactly 6 bytes);
 /// the value is the raw unsigned word.
 #[pyfunction]
-fn word_const_at(reloc: bool, mnemonic: &str, raw: &[u8]) -> Option<(u16, u16)> {
-    if reloc || mnemonic != "mov" || raw.len() != 6 {
+fn word_const_at(reloc: bool, id: i64, raw: &[u8]) -> Option<(u16, u16)> {
+    if reloc || id != crate::x86_ids::X86_INS_MOV || raw.len() != 6 {
         return None;
     }
     if raw[0] != 0xC7 || raw[1] != 0x06 {

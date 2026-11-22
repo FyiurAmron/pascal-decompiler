@@ -12,6 +12,8 @@ use crate::model::ParamSlotMirror;
 use crate::s1a;
 use crate::s1b::Engine;
 use crate::s1b_help;
+use crate::span::has_pfx;
+use crate::x86_ids::{X86_INS_CALL, X86_INS_IRET, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JCXZ, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_JNO, X86_INS_JNP, X86_INS_JNS, X86_INS_JO, X86_INS_JP, X86_INS_JS, X86_INS_LCALL, X86_INS_LEA, X86_INS_MOV, X86_INS_PUSH, X86_INS_RET, X86_INS_RETF};
 
 /// A string-operand value: a plain offset, or a scaled-table
 /// part (six fields, plus the pointer field for ptable).
@@ -39,7 +41,7 @@ impl Engine {
     /// an lcall to the named helper.
     pub fn helper_named(&self, pos: i64, name: &str) -> bool {
         let ins = crate::span::at(&self.insns, pos);
-        ins.mnemonic == "lcall"
+        ins.id == X86_INS_LCALL
             && ins.far_call.is_some_and(|far| {
                 Some(far.0) == self.ctx.system_seg
                     && self
@@ -242,7 +244,7 @@ impl Engine {
         let lea = crate::span::at(&self.insns, pos);
         let push_ss = crate::span::at(&self.insns, pos + 1);
         let push_reg = crate::span::at(&self.insns, pos + 2);
-        if lea.mnemonic != "lea"
+        if lea.id != X86_INS_LEA
             || lea.reloc
             || ![3, 4].contains(&lea.raw.len())
             || lea.raw[..1] != [0x8d]
@@ -299,7 +301,7 @@ impl Engine {
         let from = (if stop < 0 { total + stop } else { stop })
             .clamp(0, total) as usize;
         for ins in self.insns.iter().skip(from) {
-            for (off, _) in s1a::bp_operands(&ins.mnemonic, &ins.op_str) {
+            for (off, _) in s1a::bp_operands(ins.id, &ins.op_str) {
                 if off == -depth {
                     return false;
                 }
@@ -520,7 +522,7 @@ impl Engine {
             }
         }
         if n > 0
-            && crate::span::at(&self.insns, n - 1).mnemonic != "push"
+            && crate::span::at(&self.insns, n - 1).id != X86_INS_PUSH
         {
             let arm = std::panic::catch_unwind(|| {
                 crate::m1::str_chain_arm(&self.insns, n)
@@ -542,9 +544,30 @@ impl Engine {
                             }
                             break;
                         }
-                        if nxt.mnemonic.starts_with('j')
-                            || nxt.mnemonic == "call"
-                            || nxt.mnemonic == "retf"
+                        if (!has_pfx(&nxt.raw, &[0xF2])
+                            && matches!(
+                                nxt.id,
+                                X86_INS_JMP
+                                    | X86_INS_JA
+                                    | X86_INS_JAE
+                                    | X86_INS_JB
+                                    | X86_INS_JBE
+                                    | X86_INS_JCXZ
+                                    | X86_INS_JE
+                                    | X86_INS_JG
+                                    | X86_INS_JGE
+                                    | X86_INS_JL
+                                    | X86_INS_JLE
+                                    | X86_INS_JNE
+                                    | X86_INS_JNO
+                                    | X86_INS_JNP
+                                    | X86_INS_JNS
+                                    | X86_INS_JO
+                                    | X86_INS_JP
+                                    | X86_INS_JS
+                            ))
+                            || (nxt.id == X86_INS_CALL && !has_pfx(&nxt.raw, &[0xF2]))
+                            || (nxt.id == X86_INS_RETF && !has_pfx(&nxt.raw, &[0xF2]))
                         {
                             break;
                         }
@@ -588,7 +611,7 @@ impl Engine {
             if pos <= n && n < stop {
                 continue;
             }
-            let refs = s1a::bp_operands(&ins.mnemonic, &ins.op_str);
+            let refs = s1a::bp_operands(ins.id, &ins.op_str);
             if !refs.iter().any(|(off, _)| *off == -depth) {
                 continue;
             }
@@ -1203,7 +1226,7 @@ impl Engine {
         if push_size.reloc || push_size.raw != [0x50] {
             return None;
         }
-        if call.mnemonic != "lcall" || call.far_call.is_none() {
+        if call.id != X86_INS_LCALL || call.far_call.is_none() {
             return None;
         }
         let (seg, off) = call.far_call.unwrap();
@@ -1246,7 +1269,7 @@ impl Engine {
         for m in top_pos..test_pos {
             let ins = crate::span::at(&self.insns, m);
             if let Some(target) = ins.branch_target {
-                if ins.mnemonic != "call"
+                if (ins.id != X86_INS_CALL || has_pfx(&ins.raw, &[0xF2]))
                     && (target < top || target > stop_addr)
                     && target != self.ctx.body_end
                     && !(target > stop_addr && self.by_addr.contains_key(&target))
@@ -1315,7 +1338,7 @@ impl Engine {
         jump_pos: i64,
     ) -> Option<String> {
         let jump = crate::span::at(&self.insns, jump_pos);
-        let (rel, signed) = s1b_help::jcc_skip(&jump.mnemonic)?;
+        let (rel, signed) = s1b_help::jcc_skip(jump.id, &jump.raw)?;
         let first = crate::span::at(&self.insns, first_pos);
         let text = format!("{} {}", first.mnemonic, first.op_str);
         let text = text.trim_end();
@@ -1356,7 +1379,7 @@ impl Engine {
         }
         let zero = num_bigint::BigInt::from(0);
         if slot.typename == "Boolean" && imm == zero && signed.is_none() {
-            if jump.mnemonic == "je" {
+            if jump.id == X86_INS_JE && !has_pfx(&jump.raw, &[0xF2]) {
                 return Some(name);
             }
             return Some(format!("not {name}"));
@@ -1531,7 +1554,7 @@ impl Engine {
         let tail_pos = tail_pos - 1;
         let tail = crate::span::at(&self.insns, tail_pos);
         if tail.addr < body_start
-            || tail.mnemonic != "jmp"
+            || (tail.id != X86_INS_JMP || has_pfx(&tail.raw, &[0xF2]))
             || tail.reloc
             || tail.branch_target.is_none()
         {
@@ -1568,16 +1591,15 @@ impl Engine {
         }
         for m in epos..jpos {
             let ins = crate::span::at(&self.insns, m);
-            if ins.mnemonic == "ret"
-                || ins.mnemonic == "retf"
-                || ins.mnemonic == "lret"
-                || ins.mnemonic == "iret"
+            if (ins.id == X86_INS_RET && !has_pfx(&ins.raw, &[0xF2, 0xF3]))
+                || (ins.id == X86_INS_RETF && !has_pfx(&ins.raw, &[0xF2]))
+                || ins.id == X86_INS_IRET
             {
                 return None;
             }
             if ins.branch_target.is_some()
-                && ins.mnemonic != "call"
-                && ins.mnemonic != "lcall"
+                && (ins.id != X86_INS_CALL || has_pfx(&ins.raw, &[0xF2]))
+                && ins.id != X86_INS_LCALL
             {
                 return None;
             }
@@ -1628,9 +1650,9 @@ impl Engine {
                 break;
             }
             if let Some(target) = ins.branch_target {
-                if ins.mnemonic != "call"
+                if (ins.id != X86_INS_CALL || has_pfx(&ins.raw, &[0xF2]))
                     && (target < header_stop || target > join)
-                    && !(ins.mnemonic == "jmp"
+                    && !((ins.id == X86_INS_JMP && !has_pfx(&ins.raw, &[0xF2]))
                         && ins.addr + ins.raw.len() as i64 == join
                         && target > join)
                 {
@@ -1750,7 +1772,7 @@ impl Engine {
             )?;
             texts.push(Val::Str(text));
             if *kind == "word" {
-                if crate::span::at(&self.insns, cursor).mnemonic == "mov" {
+                if crate::span::at(&self.insns, cursor).id == X86_INS_MOV {
                     cursor += 2;
                 } else {
                     cursor += 1;
@@ -2034,16 +2056,15 @@ impl Engine {
             if ins.addr >= join {
                 break;
             }
-            if ins.mnemonic == "ret"
-                || ins.mnemonic == "retf"
-                || ins.mnemonic == "lret"
-                || ins.mnemonic == "iret"
+            if (ins.id == X86_INS_RET && !has_pfx(&ins.raw, &[0xF2, 0xF3]))
+                || (ins.id == X86_INS_RETF && !has_pfx(&ins.raw, &[0xF2]))
+                || ins.id == X86_INS_IRET
             {
                 return false;
             }
             if let Some(target) = ins.branch_target {
-                if ins.mnemonic != "call"
-                    && ins.mnemonic != "lcall"
+                if (ins.id != X86_INS_CALL || has_pfx(&ins.raw, &[0xF2]))
+                    && ins.id != X86_INS_LCALL
                     && (target < body_start || target > join)
                     && Some(target) != Some(self.ctx.body_end)
                     && !(target > join && self.by_addr.contains_key(&target))
