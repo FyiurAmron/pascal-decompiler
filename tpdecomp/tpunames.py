@@ -382,6 +382,219 @@ def _regroup_interface_vars(text: str, tpu, fitted: Dict[int, int]
     return "\n".join(out) + ("\n" if text.endswith("\n") else "")
 
 
+_BANNER_PRIORITY = (
+    "{ original paragraph ",
+    "{ TPU symbols from ",
+    "{ tpdecomp: reconstructed from ",
+)
+_BANNER_PREFIXES = _BANNER_PRIORITY
+
+
+def _decl_block_of(line, by_addr):
+    """TPU var block for one interface declaration line, else None.
+
+    Same addr+size mapping (plus name tiebreak) as
+    _interface_decl_blocks, but per line so unmapped filler
+    stays verbatim instead of declining the whole section.
+    """
+    m = re.match(r"^  ([A-Za-z_][A-Za-z0-9_]*): (.+?);",
+                 line.rstrip())
+    addr_m = _DS_ADDR.search(line)
+    if not m or not addr_m:
+        return None
+    addr = int(addr_m.group(1), 16)
+    size = _decl_size(m.group(2))
+    if size is None:
+        return None
+    cands = [v for v in by_addr.get(addr, []) if v.size == size]
+    if len(cands) != 1:
+        named = [v for v in cands if v.name == m.group(1)]
+        if len(named) != 1:
+            return None
+        cands = named
+    return cands[0].block
+
+
+def _split_leading_banners(lines):
+    """(banner lines, rest): leading provenance notes by prefix."""
+    top = 0
+    while top < len(lines) and lines[top].startswith(_BANNER_PREFIXES):
+        top += 1
+    return list(lines[:top]), lines[top:]
+
+
+def _trail_banners(unit_line, banners):
+    """Banner notes trailed onto the unit line, lowest priority dropped."""
+    order = sorted(banners,
+                   key=lambda b: _BANNER_PRIORITY.index(
+                       next(p for p in _BANNER_PRIORITY
+                            if b.startswith(p))))
+    line = unit_line
+    for note in order:
+        if len(line) + 1 + len(note) > 127:
+            continue
+        line += " " + note
+    return line
+
+
+def _fit_interface_budget(text, tpu, fitted, first_c):
+    """Interface relaid to its recorded line budget, else None.
+
+    Budget mode (sibling $D+ tables govern): banner lines trail
+    onto the unit line (ledger pairing notes cost no lines),
+    synthetic comment lines drop, interface var declarations
+    join per TPU block exactly like the original breaks, and
+    blanks pad the interface so the first procedure header
+    lands on first_c. Anything unparsable (or still over
+    budget after all cuts) keeps the input by returning None:
+    best effort, never worse.
+    """
+    banners, lines = _split_leading_banners(text.splitlines())
+    try:
+        iface = next(i for i, l in enumerate(lines)
+                     if l == "interface")
+    except StopIteration:
+        return None
+    try:
+        impl = next(i for i, l in enumerate(lines)
+                    if l == "implementation")
+    except StopIteration:
+        return None
+    if impl <= iface:
+        return None
+    head = [l for l in lines[:iface + 1] if l.strip() != ""]
+    if not head or not head[0].startswith("unit "):
+        return None
+    head[0] = _trail_banners(head[0], banners)
+    first_proc = next((i for i in range(impl, len(lines))
+                       if (lines[i].startswith("procedure ")
+                           or lines[i].startswith("function "))
+                       and not lines[i].rstrip().endswith(
+                           "forward;")), None)
+    if first_proc is None:
+        return None
+    preamble = first_proc - impl
+    budget = first_c - 1 - preamble
+    # Interface body: fixed lines verbatim in place, comments and
+    # blanks dropped, var declarations collected for regrouping
+    # at the first `var` line.
+    before: List[str] = []
+    after: List[str] = []
+    decls = []
+    seen_var = False
+    i = iface + 1
+    while i < impl:
+        line = lines[i]
+        stripped = line.strip()
+        if stripped == "":
+            i += 1
+            continue
+        if stripped.startswith("{") and not stripped.startswith("{$"):
+            j = i
+            while j < impl and "}" not in lines[j]:
+                j += 1
+            if j >= impl:
+                return None
+            i = j + 1
+            continue
+        if re.match(r"^var\b", line):
+            seen_var = True
+            i += 1
+            continue
+        if re.match(r"^  [A-Za-z_][A-Za-z0-9_]*: .+?;",
+                    line.rstrip()):
+            if not seen_var:
+                return None
+            decls.append(line)
+            i += 1
+            continue
+        (before if not seen_var else after).append(line)
+        i += 1
+    if not seen_var:
+        rebuilt: List[str] = []
+    else:
+        by_addr = {}
+        if fitted is not None:
+            for var in tpu.vars:
+                if var.block in fitted:
+                    by_addr.setdefault(
+                        fitted[var.block] + var.offset, []).append(var)
+        groups = []
+        cur: List[Tuple[str, str]] = []
+        cur_key = None
+        for line in decls:
+            m = re.match(r"^  ([A-Za-z_][A-Za-z0-9_]*): (.+?);",
+                         line.rstrip())
+            key = (_decl_block_of(line, by_addr) if by_addr else None,
+                   m.group(2))
+            if cur and key != cur_key:
+                groups.append((cur_key, list(cur)))
+                cur.clear()
+            cur_key = key
+            cur.append((m.group(1), line))
+        if cur:
+            groups.append((cur_key, list(cur)))
+        rebuilt = []
+        prev_blk = None
+        first = True
+        for (blk, typ), items in groups:
+            if blk is None:
+                for _, orig in items:
+                    if first:
+                        orig = "var " + orig.lstrip()
+                        first = False
+                    rebuilt.append(orig)
+                continue
+            joined = "var " if first or blk != prev_blk else "  "
+            joined += ", ".join(name for name, _ in items) + \
+                ": " + typ + ";"
+            first = False
+            prev_blk = blk
+            rebuilt.append(joined)
+    for line in rebuilt:
+        if len(line) > 127:
+            return None
+    interface = head + before + rebuilt + after
+    # Pad exact with blanks ahead of `implementation`.
+    if len(interface) > budget:
+        return None
+    interface += [""] * (budget - len(interface))
+    return "\n".join(interface + lines[impl:]) + \
+        ("\n" if text.endswith("\n") else "")
+
+
+def _pad_to_total(text: str, total: int) -> str:
+    """Blanks ahead of the final end up to total lines (like tpu._pad)."""
+    lines = text.splitlines()
+    if len(lines) < total and lines and lines[-1] == "end.":
+        need = total - len(lines)
+        lines = lines[:-1] + [""] * need + lines[-1:]
+    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+
+
+def _fit_unit_budget(text, tpu, raw, fitted):
+    """Interface relaid plus file padded to recorded totals, else None.
+
+    First procedure header lands on its recorded C line and the
+    file pads to the recorded source total; anything undecodable
+    keeps the input by returning None.
+    """
+    try:
+        _, recs = decode_tables(tpu, raw)
+    except ValueError:
+        return None
+    starts = [r.c for r in recs if r.c > 1]
+    if not starts:
+        return None
+    trailing, _ = _split_leading_banners(text.splitlines())
+    out = _fit_interface_budget(text, tpu, fitted, min(starts))
+    if out is None:
+        return None
+    if tpu.source_lines is not None:
+        out = _pad_to_total(out, tpu.source_lines)
+    return out
+
+
 def _reorder_interface_procs(text: str, tpu) -> Optional[str]:
     """Order interface procedures per TPU entry order, else None.
 
@@ -1202,5 +1415,10 @@ def apply_tpu_names(files: Dict[str, Union[str, bytes]],
             fixed = _fix_interface_uses(text, tpu, raw)
             if fixed is not None:
                 text = fixed
+            if _pre_renamed is not None:
+                budgeted = _fit_unit_budget(
+                    text, tpu, raw, fitteds.get(para))
+                if budgeted is not None:
+                    text = budgeted
         out[final] = text
     return out, renamed

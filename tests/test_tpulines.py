@@ -309,3 +309,133 @@ def test_decode_two_line_body_terminates_empty():
     assert total == 8
     assert [(r.a, r.c, r.begin, r.nlines, r.entries)
             for r in recs] == [(259, 5, 6, 2, ())]
+
+
+def _fit_tpu(*specs):
+    """Fake TPU with vars (name, block, offset, size)."""
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        vars=[SimpleNamespace(name=n, block=b, offset=o, size=s)
+              for n, b, o, s in specs])
+
+
+def test_fit_joins_block_drops_comments():
+    """Banners and synthetic comments drop, block decls join."""
+    from tpdecomp.tpunames import _fit_interface_budget
+    text = ("{ TPU symbols from U.TPU }\n"
+            "{ original paragraph 1BC4h }\n"
+            "unit U;\n"
+            "interface\n"
+            "uses crt;\n"
+            "var\n"
+            "  { Synthetic globals reproduce x;\n"
+            "    more words. }\n"
+            "  A: Integer; { ds:0100h }\n"
+            "  B: Integer; { ds:0102h }\n"
+            "procedure P;\n"
+            "implementation\n"
+            "procedure P;\n"
+            "begin\n"
+            "end.\n")
+    tpu = _fit_tpu(("A", 0, 0, 2), ("B", 0, 2, 2))
+    got = _fit_interface_budget(text, tpu, {0: 0x100}, 7)
+    assert got is not None
+    assert got.splitlines()[:8] == [
+        "unit U; { original paragraph 1BC4h } "
+        "{ TPU symbols from U.TPU }",
+        "interface", "uses crt;",
+        "var A, B: Integer;", "procedure P;",
+        "implementation", "procedure P;", "begin"]
+
+
+def test_fit_unit_line_drops_lowest_priority():
+    """Overlong banner trails shed reconstructed-from first."""
+    from tpdecomp.tpunames import _trail_banners
+    unit = "unit " + "U" * 60 + ";"
+    notes = ["{ original paragraph 1BC4h }",
+             "{ TPU symbols from U.TPU }",
+             "{ tpdecomp: reconstructed from X.EXE (Turbo Pascal 7.0) }"]
+    got = _trail_banners(unit, notes)
+    assert "{ original paragraph 1BC4h }" in got
+    assert "{ TPU symbols from U.TPU }" in got
+    assert "reconstructed from" not in got
+    assert len(got) <= 127
+
+
+def test_fit_pads_short_interface():
+    """Blank lines ahead of `implementation` fill the budget."""
+    from tpdecomp.tpunames import _fit_interface_budget
+    text = ("unit U;\n"
+            "interface\n"
+            "procedure P;\n"
+            "implementation\n"
+            "procedure P;\n"
+            "begin\n"
+            "end.\n")
+    tpu = _fit_tpu()
+    got = _fit_interface_budget(text, tpu, {}, 8)
+    assert got is not None
+    assert got.splitlines()[:8] == [
+        "unit U;", "interface", "procedure P;", "", "", "",
+        "implementation", "procedure P;"]
+
+
+def test_fit_aborts_over_budget():
+    """Fixed lines past the budget keep the input."""
+    from tpdecomp.tpunames import _fit_interface_budget
+    text = ("unit U;\n"
+            "interface\n"
+            "procedure P;\n"
+            "implementation\n"
+            "procedure P;\n"
+            "begin\n"
+            "end.\n")
+    tpu = _fit_tpu()
+    assert _fit_interface_budget(text, tpu, {}, 2) is None
+
+
+def test_fit_keeps_unmapped_verbatim():
+    """Filler without ds comment stays per-cell under `var`."""
+    from tpdecomp.tpunames import _fit_interface_budget
+    text = ("unit U;\n"
+            "interface\n"
+            "var\n"
+            "  F00: array[0..3] of Byte;\n"
+            "procedure P;\n"
+            "implementation\n"
+            "procedure P;\n"
+            "begin\n"
+            "end.\n")
+    tpu = _fit_tpu()
+    got = _fit_interface_budget(text, tpu, {}, 8)
+    assert got is not None
+    assert "var F00: array[0..3] of Byte;" in got.splitlines()
+
+
+def test_fit_declines_long_join():
+    """A joined line past 127 columns keeps the input."""
+    from tpdecomp.tpunames import _fit_interface_budget
+    names = ", ".join("V%04d" % i for i in range(30))
+    text = ("unit U;\n"
+            "interface\n"
+            "var\n" +
+            "".join("  V%04d: Integer; { ds:%04Xh }\n" % (i, i * 2)
+                    for i in range(30)) +
+            "procedure P;\n"
+            "implementation\n"
+            "procedure P;\n"
+            "begin\n"
+            "end.\n")
+    assert len("var " + names + ": Integer;") > 127
+    tpu = _fit_tpu(*[("V%04d" % i, 0, i * 2, 2)
+                     for i in range(30)])
+    assert _fit_interface_budget(text, tpu, {0: 0}, 9) is None
+
+
+def test_pad_to_total_pads_pre_end():
+    """Blanks land ahead of the final end up to the total."""
+    from tpdecomp.tpunames import _pad_to_total
+    assert _pad_to_total("a\nend.\n", 4) == "a\n\n\nend.\n"
+    assert _pad_to_total("a\nend.\n", 2) == "a\nend.\n"
+    assert _pad_to_total("a\nend.\n", 1) == "a\nend.\n"
+    assert _pad_to_total("a\nend;", 4) == "a\nend;"

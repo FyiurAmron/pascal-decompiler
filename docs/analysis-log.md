@@ -12238,3 +12238,28 @@ at (8, 0) and (25, 0) throughout and are omitted.
   Reverted along the way: swap alternation (mask loop
   dominates, no gain) and a post-apply main carry (it
   poisoned apply guards and dropped a procedure).
+
+- Per-unit TPU byte-perfection probe (2026-11-22): EXE-flow
+  unit texts recompile NEARLY byte-perfect (MONSTRA 3
+  diffs, SWIAT 25, PRZEDM short 1120 with SMIERC absent)
+  while sequential texts verify byte-perfect on all three.
+  All shared line records carry identical per-line entries;
+  every diff is absolute C/begin/total shifts from longer
+  interfaces (3 banner lines everywhere, per-cell var decls
+  where the original groups) plus SMIERC's main-attributed
+  code. Path to the goal: drop or compensate banners,
+  TPU-exact interface var grouping, SMIERC attribution.
+  Incidental: tpu_solver oracle builds never stage sibling
+  TPUs (no extra_units at the compile_all calls), so CLI
+  verify crashes on sibling-dependent units where direct
+  verify succeeds.
+
+- Interface line budgets (2026-11-22): sibling-$D+ units now
+  relay the interface to recorded lines (banners trail on the
+  unit line, synthetic comments drop, var blocks join per TPU
+  block, blanks pad exact, file pads to source total), so
+  MONSTRA and SWIAT recompile byte-perfect from EXE flow and
+  all 33 shared PRZEDM records land C-exact (SMIERC stays
+  main-attributed: its block matches no unit seg). Core 1062,
+  extra 361 plus the 2 known failures, ratchet green; CLI and
+  layout pins updated to the fitted shapes.

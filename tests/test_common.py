@@ -7851,19 +7851,19 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
             rows[tokens[0]] = tokens[1:]
         elif tokens[0] == "System":
             extra[tokens[0]] = tokens[1:]
-    # 1658: TPU names add the provenance header, regroup var
-    # declarations, emit the dropped plik section, and relay bodies
-    # onto $D+ line tables (packing statements); the 0263h gap
-    # models as implicit alignment padding once the main string-if
-    # inversions land.
-    assert rows["PRZEDM.PAS"][:3] == ["1658", "0", "100.0"]
+    # 1529: interface fits the $D+ line budget (provenance trails
+    # on the unit line, var blocks join per TPU block), the dropped
+    # plik section is emitted, and bodies relay onto $D+ line
+    # tables (packing statements); the 0263h gap models as implicit
+    # alignment padding once the main string-if inversions land.
+    assert rows["PRZEDM.PAS"][:3] == ["1529", "0", "100.0"]
     assert rows["PRZEDM.PAS"][3:6] == ["37488", "/", "37488"]
     assert rows["PRZEDM.PAS"][6] == "129D"
     assert rows["PRZEDM.PAS"][7] == "0"
     assert rows["PRZEDM.PAS"][8:11] == ["1288", "/", "1288"]
     assert rows["PRZEDM.PAS"][11:14] == ["33", "/", "33"]
     assert rows["SWIAT.PAS"][:3] == ["434", "0", "100.0"]
-    assert rows["MONSTRA.PAS"][:3] == ["73", "0", "100.0"]
+    assert rows["MONSTRA.PAS"][:3] == ["52", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][:3] == ["24", "0", "100.0"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
@@ -7923,9 +7923,9 @@ def test_cli_table_without_link_has_dashes(tmp_path, capsys):
         tokens = line.split()
         if tokens and tokens[0].endswith(".PAS"):
             rows[tokens[0]] = tokens[1:]
-    # 1658: TPU names add the provenance header and the dropped
+    # 1529: interface fits the $D+ line budget and the dropped
     # plik section, and relay bodies onto $D+ line tables.
-    assert rows["PRZEDM.PAS"] == ["1658", "0", "100.0", "-", "-",
+    assert rows["PRZEDM.PAS"] == ["1529", "0", "100.0", "-", "-",
                                    "-", "-", "33", "/", "33",
                                    "[symbol", "names", "from", "TPU]"]
     assert rows["_TPD1C0F.PAS"][8:] == [
@@ -11133,9 +11133,14 @@ def test_tpu_names_apply_to_bombki_bundle(bombki_bundle,
     named = bombki_tpu_bundle
     assert "PRZEDM.PAS" in named and "TPD129D.PAS" not in named
     assert "MONSTRA.PAS" in named and "SWIAT.PAS" in named
-    assert named["PRZEDM.PAS"].startswith("{ TPU symbols from PRZEDM.TPU }\n")
-    assert named["MONSTRA.PAS"].startswith("{ TPU symbols from MONSTRA.TPU }\n")
-    assert named["SWIAT.PAS"].startswith("{ TPU symbols from SWIAT.TPU }\n")
+    assert named["PRZEDM.PAS"].splitlines()[0].startswith(
+        "unit PRZEDM; { original paragraph 129Dh }")
+    assert "{ TPU symbols from PRZEDM.TPU }" in \
+        named["PRZEDM.PAS"].splitlines()[0]
+    assert named["MONSTRA.PAS"].splitlines()[0].startswith(
+        "unit MONSTRA; { original paragraph 1BC4h }")
+    assert named["SWIAT.PAS"].splitlines()[0].startswith(
+        "unit SWIAT; { original paragraph 0F5Dh }")
     assert "TPU symbols" not in named["BOMBKI.PAS"]
     assert "{ original paragraph 129Dh }" in named["PRZEDM.PAS"]
     assert "{ original paragraph 1BC4h }" in named["MONSTRA.PAS"]
@@ -11147,17 +11152,17 @@ def test_tpu_names_apply_to_bombki_bundle(bombki_bundle,
     assert "procedure SMIERC" not in text
     assert "unit MONSTRA;" in named["MONSTRA.PAS"]
     assert "procedure WSTEP;" in named["MONSTRA.PAS"]
-    assert "  PIESEK: Integer;" in named["MONSTRA.PAS"]
-    assert "  GRUBAS: Integer;" in named["MONSTRA.PAS"]
-    assert "SILNY: Integer;" in named["MONSTRA.PAS"]
+    assert re.search(r"\bPIESEK\b", named["MONSTRA.PAS"])
+    assert re.search(r"\bGRUBAS\b", named["MONSTRA.PAS"])
+    assert "var SILNY: Integer;" in named["MONSTRA.PAS"]
     assert "G0664" not in named["MONSTRA.PAS"]
-    assert "  MMIECZ: Integer;" in named["PRZEDM.PAS"]
-    assert "  wpisz: string;" in named["PRZEDM.PAS"]
+    assert "var MMIECZ, MIECHO2" in named["PRZEDM.PAS"]
+    assert "var wpisz: string;" in named["PRZEDM.PAS"]
     assert "G0564" not in named["PRZEDM.PAS"]
-    assert "  JAKABRON: string;" in named["PRZEDM.PAS"]
-    assert "  JAKATAR: string;" in named["PRZEDM.PAS"]
+    assert re.search(r"\bJAKABRON\b", named["PRZEDM.PAS"])
+    assert re.search(r"\bJAKATAR\b", named["PRZEDM.PAS"])
     assert "F0364" not in named["PRZEDM.PAS"]
-    assert "  DUNQ: ShortInt;" in named["PRZEDM.PAS"]
+    assert ", DUNQ: ShortInt;" in named["PRZEDM.PAS"]
     assert "B0262" not in named["PRZEDM.PAS"]
     main = named["BOMBKI.PAS"]
     assert "PRZEDM" in main and "TPD129D" not in main
@@ -11185,9 +11190,9 @@ def test_tpu_line_tables_relay_bundle_bodies(bombki_tpu_bundle):
 @pytest.mark.slow
 @pytest.mark.extra
 def test_tpu_bundle_matches_tpu_layout(bombki_tpu_bundle):
-    """A tpu_dir splits vars, orders procs, and spells uses per TPU.
+    """A tpu_dir joins vars, orders procs, and spells uses per TPU.
 
-    Interface var sections split per TPU var block (MONSTRA 3,
+    Interface var sections join per TPU var block (MONSTRA 3,
     PRZEDM 15 with dropped plik emitted, SWIAT none); interface
     procedures order per TPU entry order (SWIAT POKOJ0 first,
     PRZEDM BRANIE first with impl-only KTO/TARCZA/KASETAZYSK
@@ -11195,17 +11200,20 @@ def test_tpu_bundle_matches_tpu_layout(bombki_tpu_bundle):
     original case, file-offset order, and unused units kept
     (MONSTRA `crt`, PRZEDM `crt, monstra, dos`, SWIAT
     `crt, monstra, przedm`, all interface). Layout never moves:
-    declaration order and DS comments stay identical.
+    declaration order and types stay identical; DS comments drop
+    in budget mode.
     """
     named = bombki_tpu_bundle
     mon = named["MONSTRA.PAS"].splitlines()
     iface, impl = mon.index("interface"), mon.index("implementation")
-    assert sum(1 for l in mon[iface:impl] if l == "var") == 3
+    assert sum(1 for l in mon[iface:impl]
+               if l.startswith("var ")) == 3
     assert "uses crt;" in mon[iface:impl]
     assert not any(l.startswith("uses ") for l in mon[impl:])
     przed = named["PRZEDM.PAS"].splitlines()
     iface, impl = przed.index("interface"), przed.index("implementation")
-    assert sum(1 for l in przed[iface:impl] if l == "var") == 15
+    assert sum(1 for l in przed[iface:impl]
+               if l.startswith("var ")) == 15
     procs = [l[10:-1] for l in przed[iface:impl]
              if l.startswith("procedure ")]
     assert procs[:3] == ["BRANIE", "UZYWANIE", "PIERDOLY"]
@@ -11231,13 +11239,13 @@ def test_link_drops_unreferenced_var_section(bombki_tpu_bundle):
     zero stack shift), keeping only unused vars within referenced
     sections (D2/D3). PRZEDM block 13 (plik, Text) links zero
     bytes, but the source still declares it - the rebuild drops
-    it again - so the bundle carries it with a synthetic
-    cumulative ds comment. The main-owned Text at ds:007Eh stays
+    it again - so the bundle carries it bare (budget mode drops
+    the ds comment). The main-owned Text at ds:007Eh stays
     anonymous (no TPU names a main variable).
     """
     from tpdecomp.tpu import reconstruct_unit
     named = bombki_tpu_bundle
-    assert "  plik: Text; { ds:0564h, link-dropped }" in named["PRZEDM.PAS"]
+    assert "var plik: Text;" in named["PRZEDM.PAS"]
     assert "  G007E: Text; { ds:007Eh }" in named["BOMBKI.PAS"]
     solo = reconstruct_unit(corpus_bytes("BOMBKI", "PRZEDM.TPU"),
                             "PRZEDM.TPU")
