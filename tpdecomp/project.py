@@ -1804,7 +1804,14 @@ def _unit_job_cache_key(paragraph, args, kwargs):
     return paragraph, hashlib.sha1(blob).hexdigest()
 
 
-def _run_unit_jobs(jobs, span_cache_bag=None
+# Fork pools pay spin-up/teardown per call: below four jobs the
+# tax exceeds the work (measured: 3-unit BOMBKI decodes run
+# faster in-process), so small fleets stay serial. Results key
+# by paragraph either way, so scheduling never shows.
+_MIN_POOL_JOBS = 4
+
+
+def _run_unit_jobs(jobs, span_cache_bag=None, serial=False
                    ) -> Dict[int, Optional[UnitSource]]:
     """Run linked-unit jobs, in-process or over a worker pool.
 
@@ -1825,8 +1832,8 @@ def _run_unit_jobs(jobs, span_cache_bag=None
                 kwargs["span_cache"] = span_cache_bag.get(key, {})
             armed.append((paragraph, args, kwargs))
         jobs = armed
-    count = _unit_jobs_count()
-    if count <= 1 or len(jobs) < 2:
+    count = 1 if serial else _unit_jobs_count()
+    if count <= 1 or len(jobs) < _MIN_POOL_JOBS:
         out = dict(_linked_unit_job(job) for job in jobs)
     else:
         from concurrent.futures import ProcessPoolExecutor
@@ -2119,6 +2126,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        _carry_ifaces: Optional[Dict[Tuple[int, int], tuple]] = None,
                        _carry_span_cache: Optional[Dict] = None,
                        _rename_maps: Optional[Dict[int, Dict[str, str]]] = None,
+                       _carry_main: Optional[Tuple[str, List[Tuple]]] = None,
                        try_system_alias: bool = False,
                        no_alias: FrozenSet[str] = frozenset(),
                        ) -> Dict[str, Union[str, bytes]]:
@@ -2705,6 +2713,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     span_bag: Dict = _carry_span_cache \
         if _carry_span_cache is not None else {"units": {},
                                                "main": {}}
+    # Second pass replays cache-fed: jobs finish in-process
+    # faster than a fork pool spins up, so pin serial there.
+    second_pass = _rename_maps is not None
 
     def _span_direct(key) -> Dict:
         return span_bag["units"].setdefault(key, {})
@@ -3303,7 +3314,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                         for paragraph in ordered]
                     harvested = _run_unit_jobs(
                         harvest_jobs,
-                        span_cache_bag=span_bag["units"])
+                        span_cache_bag=span_bag["units"],
+                        serial=second_pass)
                     for paragraph in ordered:
                         _harvest_ifaces(paragraph, harvested[paragraph])
                 _snap_harvest_ifaces = dict(recovered_ifaces)
@@ -3415,7 +3427,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                             if _rename_maps else None,
                             slot_votes=slot_flip)))
                 emissions = _run_unit_jobs(jobs,
-                                           span_cache_bag=span_bag["units"])
+                                           span_cache_bag=span_bag["units"],
+                                           serial=second_pass)
             for paragraph in ordered:
                 # Members of a merged group stay OMF-backed too:
                 # decoding half a unit would orphan the other
@@ -4048,7 +4061,8 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
             and key not in hot_cross
             else entry
             for key, entry in recovered_ifaces.items()}
-        main_votes: List[Tuple] = []
+        main_votes: List[Tuple] = list(_carry_main[1]) \
+            if _carry_main is not None else []
         main_order = _startup_uses_order(
             main_split, code_units, demoted, dependencies,
             impl_partners, system_seg)
@@ -4079,7 +4093,10 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                                   drop_padding=False,
                                   rtl_safe=-1 not in rtl_unsafe,
                                   vote_sink=main_votes,
-                                  span_cache=span_bag["main"])
+                                  span_cache=span_bag["main"],
+                                  _reuse_main=_carry_main[0]
+                                  if _carry_main is not None
+                                  else None)
         if low_unit_source is not None:
             unit_sources[low_unit_name + ".PAS"] = low_unit_source
         unit_sources = {stem: _fold_long_headers(source)
@@ -4330,7 +4347,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                     try_system_alias=try_system_alias,
                     no_alias=no_alias,
                     _rename_maps={para: ident
-                                  for para in para_line_tables})
+                                  for para in para_line_tables},
+                    _carry_main=(main_source, list(main_votes))
+                    if isinstance(main_source, str) else None)
     return files
 
 

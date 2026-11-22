@@ -61,4 +61,7 @@ No explanations, finished items or narration shall be placed here.
   D4; zero BOMBKI cases).
 - Thin TPC emulation layer to replace the DOSBox-X/DOSEMU dependency.
 - Custom thin project/machine-targeted decoder.
-- Rayon intra-process parallelism to replace fork workers.
+- Rayon intra-process parallelism to replace fork workers:
+  1. move the hot path to Rust, 2. implement Rayon over it,
+  3. measure whether the small-fleet tax survives and tweak
+  _MIN_POOL_JOBS accordingly.

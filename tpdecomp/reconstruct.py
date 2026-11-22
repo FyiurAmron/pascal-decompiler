@@ -12625,6 +12625,7 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
                 span_cache: Optional[Dict] = None,
                 uses_order: Optional[Sequence[int]] = None,
                 solve_budget_s: float = 3600.0,
+                _reuse_main: Optional[str] = None,
                 ) -> str:
     """Reconstruct Pascal source for an EXE or TPU image.
 
@@ -12647,8 +12648,12 @@ def reconstruct(data: bytes, name: str = "PROG.EXE",
     bundle's re-carve retry. `span_cache`, when given, is
     the span-conversion cache the retry rents (see
     unit_reconstruct._span_cache_snapshot); it is read and
-    topped up in place.
+    topped up in place. `_reuse_main` skips everything and
+    returns the carried text (bundle second pass: main never
+    relays, so its output is pass-invariant).
     """
+    if _reuse_main is not None:
+        return _reuse_main
     art = detect(data)
     if art.kind == "tpu":
         from .tpu import reconstruct_unit

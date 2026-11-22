@@ -12227,3 +12227,14 @@ at (8, 0) and (25, 0) throughout and are omitted.
   1056, extra 361 plus the 2 known failures, ratchet
   green; two CLI table pins updated to ledger-verified
   counts (1658/434/2277).
+
+- Bundle second pass reuse (2026-11-22): the TPU-rename
+  second decode carries first-pass main source and votes
+  (main never relays) and small unit fleets run serially
+  (fork tax exceeds 3-unit jobs; keyed merge keeps
+  scheduling invisible). BOMBKI no-ledger paired medians
+  8.2s to 7.4s (phase-2 marginal 3.3s to 2.5s),
+  outputs byte-identical, suites and ratchet green.
+  Reverted along the way: swap alternation (mask loop
+  dominates, no gain) and a post-apply main carry (it
+  poisoned apply guards and dropped a procedure).
