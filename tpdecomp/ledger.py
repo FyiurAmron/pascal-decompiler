@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Union
 
+from ._accel import _enabled, _rust
 from .mapfile import LinkMap
 from .mz import parse_mz
 
@@ -214,6 +215,18 @@ class LedgerRow:
     new_relocs: Optional[int]   # relocation sites held, rebuilt
 
 
+#: The kept dataclass under its fallback name (the class keeps
+#: its `LedgerRow` name, so reprs never change).
+_LedgerRow_py = LedgerRow
+
+#: Uniform row type: the Rust twin when the extension has it
+#: (both paths construct the same class, so rows always
+#: compare), else the kept dataclass.
+LedgerRow = _rust.LedgerRow \
+    if _rust is not None and hasattr(_rust, "LedgerRow") \
+    else _LedgerRow_py
+
+
 def masked_diffs(orig: bytes, orig_sites: List[int],
                  new: bytes, new_sites: List[int]) -> int:
     """Reloc-masked differing byte count over two segment images.
@@ -245,6 +258,14 @@ def _sites(relocs: List[Tuple[int, int]], base: int, size: int) -> List[int]:
 
 def build_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]],
                  exe: bytes, link_map: LinkMap) -> List[LedgerRow]:
+    """Routes to Rust unless disabled; see `_build_ledger_py`."""
+    if _enabled():
+        return list(_rust.build_ledger(data, bundle, exe, link_map))
+    return build_ledger_py(data, bundle, exe, link_map)
+
+
+def build_ledger_py(data: bytes, bundle: Dict[str, Union[str, bytes]],
+                    exe: bytes, link_map: LinkMap) -> List[LedgerRow]:
     """One row per bundle file plus link-only CODE segments.
 
     Pairing is by link name, case-insensitively: bundle unit

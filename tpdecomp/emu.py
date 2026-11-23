@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from ._accel import _enabled, _rust
+
 ROOT = Path(__file__).resolve().parent.parent
 
 __all__ = ["ROOT", "compile_all", "compile_make", "compiler_dir",
@@ -126,6 +128,35 @@ def compile_all(version: str, sources: Dict[str, str], timeout: int = 180,
                 mtimes: Optional[Dict[str, datetime.datetime]] = None,
                 extra_units: Optional[Dict[str, bytes]] = None,
                 ) -> Dict[str, bytes]:
+    """Routes to Rust unless disabled; see `_compile_all_py`."""
+    if not _enabled():
+        return compile_all_py(version, sources, timeout, objects,
+                              mtimes, extra_units)
+    tp = compiler_dir(version)
+    if tp is None:
+        raise FileNotFoundError("the Turbo Pascal compiler is not available")
+    from tpdecomp.toolchain import check_recorded
+    for required in ("TPC.EXE", "TURBO.TPL"):
+        candidate = tp / required
+        if candidate.exists():
+            check_recorded(candidate)
+    units = compiler_units_dir(version)
+    stamps = None
+    if mtimes:
+        stamps = {name: mtimes[name].timestamp()
+                  for name in sources if name in mtimes}
+    return dict(_rust.compile_all(
+        str(tp), str(units) if units is not None else None,
+        dict(sources), timeout,
+        objects if objects is None else dict(objects),
+        stamps or {}, dict(extra_units or {})))
+
+
+def compile_all_py(version: str, sources: Dict[str, str], timeout: int = 180,
+                   objects: Optional[Dict[str, bytes]] = None,
+                   mtimes: Optional[Dict[str, datetime.datetime]] = None,
+                   extra_units: Optional[Dict[str, bytes]] = None,
+                   ) -> Dict[str, bytes]:
     """Compile every source (name -> PAS text, 8.3 names) in one DOSBox session.
 
     Returns {OUTPUT_FILE_NAME: bytes} for every .EXE/.TPU/.MAP produced; a missing entry
@@ -190,6 +221,34 @@ def compile_make(version: str, sources: Dict[str, str], main: str,
                  objects: Optional[Dict[str, bytes]] = None,
                  mtimes: Optional[Dict[str, datetime.datetime]] = None,
                  ) -> Dict[str, bytes]:
+    """Routes to Rust unless disabled; see `_compile_make_py`."""
+    if not _enabled():
+        return compile_make_py(version, sources, main, timeout,
+                               objects, mtimes)
+    tp = compiler_dir(version)
+    if tp is None:
+        raise FileNotFoundError("the Turbo Pascal compiler is not available")
+    from tpdecomp.toolchain import check_recorded
+    for required in ("TPC.EXE", "TURBO.TPL"):
+        candidate = tp / required
+        if candidate.exists():
+            check_recorded(candidate)
+    units = compiler_units_dir(version)
+    stamps = None
+    if mtimes:
+        stamps = {name: mtimes[name].timestamp()
+                  for name in sources if name in mtimes}
+    return dict(_rust.compile_make(
+        str(tp), str(units) if units is not None else None,
+        dict(sources), main, timeout,
+        objects if objects is None else dict(objects), stamps or {}))
+
+
+def compile_make_py(version: str, sources: Dict[str, str], main: str,
+                    timeout: int = 180,
+                    objects: Optional[Dict[str, bytes]] = None,
+                    mtimes: Optional[Dict[str, datetime.datetime]] = None,
+                    ) -> Dict[str, bytes]:
     """Build `main` with `tpc /M`, letting TPC order circular units itself.
 
     Single-pass `compile_all` cannot build interface/implementation

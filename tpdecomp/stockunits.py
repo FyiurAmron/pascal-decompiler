@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 from . import tpu
+from ._accel import _enabled, _rust
 from .mz import parse_mz
 from .toolchain import repo_root
 
@@ -40,6 +41,20 @@ class StockInit:
     sha256: str               # provider file bytes at extraction
     code: bytes               # init block code as stored in the TPU
     masked: FrozenSet[int]    # byte positions to ignore when matching
+
+
+#: The kept dataclasses under fallback names (the classes keep
+#: their names, so reprs never change); the public names below
+#: bind the Rust twins when the extension has them, so both
+#: paths build one uniform type.
+_StockInit_py = StockInit
+
+
+def _rust_cls(name):
+    return getattr(_rust, name) if _rust is not None else None
+
+
+StockInit = _rust_cls("StockInit") or _StockInit_py
 
 
 def _mask_positions(code: bytes, relocs) -> FrozenSet[int]:
@@ -201,6 +216,17 @@ def stock_unit_inits() -> Tuple[StockInit, ...]:
 def match_stock_init(code: bytes, relocs: Set[int],
                      registry: Optional[Tuple[StockInit, ...]] = None
                      ) -> List[StockInit]:
+    """Routes to Rust unless disabled; see `_match_stock_init_py`."""
+    if registry is None:
+        registry = stock_unit_inits()
+    if not _enabled():
+        return _match_stock_init_py(code, relocs, registry)
+    return list(_rust.match_stock_init(code, relocs, registry))
+
+
+def _match_stock_init_py(code: bytes, relocs: Set[int],
+                         registry: Optional[Tuple[StockInit, ...]] = None
+                         ) -> List[StockInit]:
     """Stock inits matching the linked bytes at a unit init offset.
 
     `code` is the linked segment from the init offset on; `relocs`
@@ -269,6 +295,10 @@ class StockCode:
     procs: Tuple[Tuple[str, int], ...]  # (name, block offset) entries inside
 
 
+_StockCode_py = StockCode
+StockCode = _rust_cls("StockCode") or _StockCode_py
+
+
 @dataclass(frozen=True)
 class StockCodeHit:
     """One placed stock code block inside a linked segment."""
@@ -278,6 +308,10 @@ class StockCodeHit:
     offset: int               # segment offset the block starts at
     block: int = -1           # code block index inside the TPU
     entries: Tuple[Tuple[str, int], ...] = ()  # (name, block offset) entries
+
+
+_StockCodeHit_py = StockCodeHit
+StockCodeHit = _rust_cls("StockCodeHit") or _StockCodeHit_py
 
 
 @lru_cache(maxsize=1)
@@ -335,6 +369,18 @@ def match_stock_code(code: bytes, relocs: Set[int],
                      registry: Optional[Tuple[StockCode, ...]] = None,
                      key_min: int = 24
                      ) -> List[StockCodeHit]:
+    """Routes to Rust unless disabled; see `_match_stock_code_py`."""
+    if registry is None:
+        registry = stock_unit_code()
+    if not _enabled():
+        return _match_stock_code_py(code, relocs, registry, key_min)
+    return list(_rust.match_stock_code(code, relocs, registry, key_min))
+
+
+def _match_stock_code_py(code: bytes, relocs: Set[int],
+                         registry: Optional[Tuple[StockCode, ...]] = None,
+                         key_min: int = 24
+                         ) -> List[StockCodeHit]:
     """Stock code blocks placed verbatim inside linked bytes.
 
     `code` is a linked segment (or a slice of one); `relocs` its
@@ -395,6 +441,17 @@ def match_stock_windows(code: bytes, relocs: Set[int],
                         entry: StockCode, base: int
                         ) -> Tuple[Dict[int, List[Tuple[str, str]]],
                                    List[Tuple[int, int, bytes, bytes]]]:
+    """Routes to Rust unless disabled; see `_match_stock_windows_py`."""
+    if not _enabled():
+        return _match_stock_windows_py(code, relocs, entry, base)
+    names, spans = _rust.match_stock_windows(code, relocs, entry, base)
+    return dict(names), list(spans)
+
+
+def _match_stock_windows_py(code: bytes, relocs: Set[int],
+                            entry: StockCode, base: int
+                            ) -> Tuple[Dict[int, List[Tuple[str, str]]],
+                                       List[Tuple[int, int, bytes, bytes]]]:
     """Per-procedure names and patch spans for one placed stock block.
 
     `base` is the block's segment offset. Windows run between
@@ -482,6 +539,10 @@ class WindowScan:
     # a patch that moves code needs its own relocation entries)
     window: bytes = b""
     window_relocs: FrozenSet[int] = frozenset()
+
+
+_WindowScan_py = WindowScan
+WindowScan = _rust_cls("WindowScan") or _WindowScan_py
 
 
 def whole_code_hits(data: bytes, paragraphs=None, registry=None
@@ -722,6 +783,10 @@ class StockPatch:
     # stock relocation slots are masked out of the spans, so the
     # bytes a moving patch puts there only travel here
     reloc_code: bytes = b""
+
+
+_StockPatch_py = StockPatch
+StockPatch = _rust_cls("StockPatch") or _StockPatch_py
 
 
 def render_patch_file(patch: StockPatch) -> str:
@@ -1078,6 +1143,10 @@ class PatchedUnit:
     index: int         # record sequence number
     source: str        # repo-relative .tpu.N path
     codes: Tuple[StockCode, ...]
+
+
+_PatchedUnit_py = PatchedUnit
+PatchedUnit = _rust_cls("PatchedUnit") or _PatchedUnit_py
 
 
 def default_patches_dirs() -> List[Path]:

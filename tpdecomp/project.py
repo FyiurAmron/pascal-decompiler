@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import (TYPE_CHECKING, Callable, Dict, FrozenSet, List, Optional,
                     Sequence, Set, Tuple, Union)
 
+from ._accel import _enabled, _rust
 from .detect import detect
 from .disasm import Insn, JCC_SKIP, disassemble
 from .extract_signatures_from_tpus import signature_text, signatures_for, signatures_for_segment
@@ -65,6 +66,13 @@ _SYSTEM_DATA_SELECTOR = 0x40
 
 def _system_data_range(image: bytes, ds_base: int,
                        data_size: int) -> Optional[Tuple[int, int]]:
+    if _enabled():
+        return _rust.system_data_range(image, ds_base, data_size)
+    return _system_data_range_py(image, ds_base, data_size)
+
+
+def _system_data_range_py(image: bytes, ds_base: int,
+                          data_size: int) -> Optional[Tuple[int, int]]:
     """(start, end) DS offsets of the TP 7.x System data block.
 
     The fingerprint is the probe-verified SelectorInc..FileMode
@@ -84,6 +92,13 @@ def _system_data_range(image: bytes, ds_base: int,
 
 def _clip_var_carve(carve: "VarCarve", unit_start: int
                     ) -> Optional["VarCarve"]:
+    if _enabled():
+        return _rust.clip_var_carve(carve, unit_start)
+    return _clip_var_carve_py(carve, unit_start)
+
+
+def _clip_var_carve_py(carve: "VarCarve", unit_start: int
+                       ) -> Optional["VarCarve"]:
     """Drop the low-constant/System prefix from a var carve.
 
     The dynamic partition ran with the original record so its
@@ -102,6 +117,8 @@ def _clip_var_carve(carve: "VarCarve", unit_start: int
                     tuple(segments), legacy=carve.legacy, edges=carve.edges)
 
 
+# NOTE: _system_aliases stays Python: tiny body, the twin loses
+# to FFI (bench proj-aliases, info only).
 def _system_aliases(system_items: Sequence[Tuple[str, int, int]],
                     system_range: Optional[Tuple[int, int]],
                     refs: Set[int],
@@ -137,6 +154,16 @@ def _trim_system_items(items: Sequence[Tuple[str, int, int]],
                        base: int = 0,
                        ) -> Tuple[List[Tuple[str, int, int]],
                                   List[Tuple[str, int, int]]]:
+    if _enabled():
+        return _rust.trim_system_items(items, start, end, base)
+    return _trim_system_items_py(items, start, end, base)
+
+
+def _trim_system_items_py(items: Sequence[Tuple[str, int, int]],
+                          start: int, end: int,
+                          base: int = 0,
+                          ) -> Tuple[List[Tuple[str, int, int]],
+                                     List[Tuple[str, int, int]]]:
     """Split the synthetic record around the System data block.
 
     Returns (kept, system): `system` holds non-filler cells wholly
@@ -191,6 +218,9 @@ def _trim_system_items(items: Sequence[Tuple[str, int, int]],
     return kept, system
 
 
+# NOTE: apply_minted_tpus stays Python: the twin loses (~1.6x;
+# the C-speed replaces dominate both paths, the twin adds UTF-8
+# transcoding plus per-op overhead (bench proj-minted, info only)).
 def apply_minted_tpus(files: Dict[str, Union[str, bytes]],
                       tpus: Dict[str, bytes]) -> Dict[str, Union[str, bytes]]:
     """Bundle with minted patched-unit TPUs applied.
@@ -234,6 +264,12 @@ def apply_minted_tpus(files: Dict[str, Union[str, bytes]],
 
 
 def link_objects(files: Dict[str, Union[str, bytes]]) -> Dict[str, bytes]:
+    if _enabled():
+        return _rust.link_objects(files)
+    return link_objects_py(files)
+
+
+def link_objects_py(files: Dict[str, Union[str, bytes]]) -> Dict[str, bytes]:
     """Bundle objects actually linked: documentation-only units excluded.
 
     Units renamed with a leading underscore document an extracted
@@ -383,6 +419,9 @@ _SYSTEM_ALIAS_NOTE = ("{ System unit segment: symbol-only alias, "
                       "stock System provides the bytes }")
 
 
+# NOTE: _demote_unreferenced_system stays Python: the twin loses
+# badly on small inputs and saves negligibly at scale (bench
+# proj-demote, info only).
 def _demote_unreferenced_system(
         files: Dict[str, Union[str, bytes]],
         code_units: Dict[int, Tuple[str, str]],
@@ -598,6 +637,8 @@ def _init_entry_name(paragraph: int, inits: Dict[int, int],
     return name
 
 
+# NOTE: _init_tail stays Python: tiny body, the twin loses to
+# FFI plus dict conversions (bench proj-inittail, info only).
 def _init_tail(paragraphs: List[int], inits: Dict[int, int],
                unit_entries: Dict[int, Dict[int, str]],
                kinds: Dict[int, str], demoted: Dict[int, str],
@@ -628,6 +669,13 @@ def _init_tail(paragraphs: List[int], inits: Dict[int, int],
 
 
 def _cycle_impl_edges(members: List[int],
+                      edges: Dict[int, Set[int]]) -> Dict[int, Set[int]]:
+    if _enabled():
+        return _rust.cycle_impl_edges(members, edges)
+    return _cycle_impl_edges_py(members, edges)
+
+
+def _cycle_impl_edges_py(members: List[int],
                       edges: Dict[int, Set[int]]) -> Dict[int, Set[int]]:
     """Member -> partners demoted to implementation-uses, deterministically.
 
@@ -683,6 +731,15 @@ def _entry_renames(paragraphs: List[int],
                    unit_entries: Dict[int, Dict[int, str]],
                    keep: Optional[Set[int]] = None
                    ) -> Dict[Tuple[int, str], str]:
+    if _enabled():
+        return _rust.entry_renames(paragraphs, unit_entries, keep)
+    return _entry_renames_py(paragraphs, unit_entries, keep)
+
+
+def _entry_renames_py(paragraphs: List[int],
+                      unit_entries: Dict[int, Dict[int, str]],
+                      keep: Optional[Set[int]] = None
+                      ) -> Dict[Tuple[int, str], str]:
     """(para, base name) -> link-unique entry name.
 
     OMF publics share one link namespace, so two linked units
@@ -714,6 +771,15 @@ def _entry_renames(paragraphs: List[int],
 def _uses_clause(code_units: Dict[int, Tuple[str, str]],
                   deps: Set[int], impl: Set[int], interface: bool,
                   demoted: Dict[int, str]) -> str:
+    if _enabled():
+        return _rust.uses_clause(code_units, deps, impl, interface,
+                                 demoted)
+    return _uses_clause_py(code_units, deps, impl, interface, demoted)
+
+
+def _uses_clause_py(code_units: Dict[int, Tuple[str, str]],
+                    deps: Set[int], impl: Set[int], interface: bool,
+                    demoted: Dict[int, str]) -> str:
     """One side of the interface/implementation uses split.
 
     `deps` are partner paragraphs, `impl` the subset referenced
@@ -739,6 +805,12 @@ _STOCK_BUILD_PREFERENCE = ("7.01", "7.0", "5.5")
 
 
 def _stock_unit_name(units: List[str], builds: List[str]) -> str:
+    if _enabled():
+        return _rust.stock_unit_name(units, builds)
+    return _stock_unit_name_py(units, builds)
+
+
+def _stock_unit_name_py(units: List[str], builds: List[str]) -> str:
     """Deterministic demoted name for one stock unit's spellings."""
     ranked = sorted(
         {( _STOCK_BUILD_PREFERENCE.index(build)
@@ -748,6 +820,16 @@ def _stock_unit_name(units: List[str], builds: List[str]) -> str:
 
 
 def _demotable_refs(data: bytes, mz, paragraph: int,
+                    code_units: Dict[int, Tuple[str, str]],
+                    kinds: Dict[int, str], vanishing: Set[int],
+                    unit_entries: Dict[int, Dict[int, str]]
+                    ) -> Optional[Dict[Tuple[int, int], str]]:
+    if _enabled():
+        return _rust.demotable_refs(data, mz, paragraph, code_units, kinds, vanishing, unit_entries)
+    return _demotable_refs_py(data, mz, paragraph, code_units, kinds, vanishing, unit_entries)
+
+
+def _demotable_refs_py(data: bytes, mz, paragraph: int,
                     code_units: Dict[int, Tuple[str, str]],
                     kinds: Dict[int, str], vanishing: Set[int],
                     unit_entries: Dict[int, Dict[int, str]]
@@ -788,6 +870,12 @@ def _demotable_refs(data: bytes, mz, paragraph: int,
 
 
 def _strongly_connected(dependencies: Dict[int, Set[int]]) -> List[List[int]]:
+    if _enabled():
+        return _rust.strongly_connected(dependencies)
+    return _strongly_connected_py(dependencies)
+
+
+def _strongly_connected_py(dependencies: Dict[int, Set[int]]) -> List[List[int]]:
     """Strongly connected paragraph groups of the uses graph.
 
     Mutual reachability is an equivalence, so grouping by it
@@ -820,6 +908,12 @@ def _strongly_connected(dependencies: Dict[int, Set[int]]) -> List[List[int]]:
 
 
 def _fold_long_headers(source: str) -> str:
+    if _enabled():
+        return _rust.fold_long_headers(source)
+    return _fold_long_headers_py(source)
+
+
+def _fold_long_headers_py(source: str) -> str:
     """Wrap overlong procedure headers, whitespace-only.
 
     A recovered 21-parameter entry exceeds
@@ -902,6 +996,16 @@ def _record_census(census: Dict[str, Tuple[int, int, Optional[str]]],
 def _audit_comment(source: str, converted: int, total: int,
                    gate: Optional[str], parked_full: bool = False,
                    reason: str = "absolute data view") -> str:
+    if _enabled():
+        return _rust.audit_comment(source, converted, total, gate,
+                                   parked_full, reason)
+    return _audit_comment_py(source, converted, total, gate, parked_full,
+                             reason)
+
+
+def _audit_comment_py(source: str, converted: int, total: int,
+                      gate: Optional[str], parked_full: bool = False,
+                      reason: str = "absolute data view") -> str:
     """Partial reconstruction as audit comment text.
 
     `{` opens a comment through the next `}`, so content
@@ -933,6 +1037,12 @@ def _audit_comment(source: str, converted: int, total: int,
 
 
 def _interface_data_declarations(source: str) -> str:
+    if _enabled():
+        return _rust.interface_data_declarations(source)
+    return _interface_data_declarations_py(source)
+
+
+def _interface_data_declarations_py(source: str) -> str:
     """Interface `type`/`var` text of a reconstructed unit, else "".
 
     Parked block owners keep their OBJ code but still have to expose
@@ -958,6 +1068,12 @@ def _interface_data_declarations(source: str) -> str:
 
 
 def _code_only_text(source: str) -> str:
+    if _enabled():
+        return _rust.code_only_text(source)
+    return _code_only_text_py(source)
+
+
+def _code_only_text_py(source: str) -> str:
     """Pascal source with comments and string literals blanked.
 
     String literals never cross a line break. An apostrophe that is
@@ -972,6 +1088,12 @@ def _code_only_text(source: str) -> str:
 
 
 def _rename_identifier(text: str, old: str, new: str) -> str:
+    if _enabled():
+        return _rust.rename_identifier(text, old, new)
+    return _rename_identifier_py(text, old, new)
+
+
+def _rename_identifier_py(text: str, old: str, new: str) -> str:
     """Rename one Pascal identifier occurrence-wise."""
     return re.sub(rf"\b{re.escape(old)}\b", new, text)
 
@@ -983,6 +1105,12 @@ _DECL_NAME = re.compile(
 
 
 def _unit_uses(text: str) -> Tuple[List[str], List[str], str]:
+    if _enabled():
+        return _rust.unit_uses(text)
+    return _unit_uses_py(text)
+
+
+def _unit_uses_py(text: str) -> Tuple[List[str], List[str], str]:
     """(interface uses, implementation uses, interface text) of a unit source."""
     found = _IMPL_LINE.search(text)
     head = text[:found.start()] if found else text
@@ -994,6 +1122,9 @@ def _unit_uses(text: str) -> Tuple[List[str], List[str], str]:
     return names(head), names(tail), head
 
 
+# NOTE: _predicted_link_order stays Python standalone (marginal
+# FFI wash; bench proj-linkorder, info only). The native core
+# serves fix_link_order/startup_uses_order directly.
 def _predicted_link_order(main_uses: Sequence[str],
                           graph: Dict[str, Tuple[List[str], List[str]]]
                           ) -> List[str]:
@@ -1026,6 +1157,16 @@ def _predicted_link_order(main_uses: Sequence[str],
 
 
 def _startup_uses_order(main_split, code_units: Dict[int, Tuple[str, str]],
+                        demoted: Dict[int, str],
+                        dependencies: Dict[int, Set[int]],
+                        impl_partners: Dict[int, Set[int]],
+                        system_seg: int) -> Optional[List[int]]:
+    if _enabled():
+        return _rust.startup_uses_order(main_split, code_units, demoted, dependencies, impl_partners, system_seg)
+    return _startup_uses_order_py(main_split, code_units, demoted, dependencies, impl_partners, system_seg)
+
+
+def _startup_uses_order_py(main_split, code_units: Dict[int, Tuple[str, str]],
                         demoted: Dict[int, str],
                         dependencies: Dict[int, Set[int]],
                         impl_partners: Dict[int, Set[int]],
@@ -1146,6 +1287,15 @@ def _startup_uses_order(main_split, code_units: Dict[int, Tuple[str, str]],
 
 
 def _fix_link_order(unit_sources: Dict[str, str], main_source: str,
+                    code_units: Dict[int, Tuple[str, str]],
+                    demoted: Dict[int, str]
+                    ) -> Tuple[Dict[str, str], str, bool]:
+    if _enabled():
+        return _rust.fix_link_order(unit_sources, main_source, code_units, demoted)
+    return _fix_link_order_py(unit_sources, main_source, code_units, demoted)
+
+
+def _fix_link_order_py(unit_sources: Dict[str, str], main_source: str,
                     code_units: Dict[int, Tuple[str, str]],
                     demoted: Dict[int, str]
                     ) -> Tuple[Dict[str, str], str, bool]:
@@ -1286,6 +1436,10 @@ def _fix_link_order(unit_sources: Dict[str, str], main_source: str,
     return sources, main_out, True
 
 
+# NOTE: _alias_unit_base_publics stays Python: the standalone twin
+# loses on small inputs and wins marginally at best on real ones
+# (both paths share the C-speed scans; bench proj-aliaspub, info
+# only). The text engines it uses are routed separately.
 def _alias_unit_base_publics(
         unit_sources: Dict[str, str], main_source: str,
         decoded_units: Dict[int, UnitSource],
@@ -1470,6 +1624,18 @@ class VarCarve:
     edges: Tuple[Tuple[int, int], ...] = ()
 
 
+#: The kept dataclass under its fallback name (the class keeps
+#: its `VarCarve` name, so reprs never change).
+_VarCarve_py = VarCarve
+
+#: Uniform carve type: the Rust twin when the extension
+#: has it (both paths construct the same class, so carves
+#: always compare), else the kept dataclass.
+VarCarve = _rust.VarCarve \
+    if _rust is not None and hasattr(_rust, "VarCarve") \
+    else _VarCarve_py
+
+
 def _var_carve_partition(data: bytes,
                          global_items: Sequence[Tuple[str, int, int]],
                          main_split: "Split",
@@ -1512,7 +1678,6 @@ def _var_carve_partition(data: bytes,
     word, byte, sites = _collect_ds_refs(
         _verified_code(main_split, main_relocs))
     main_refs = word | byte | {off for off, _ in sites}
-    model_end = max(off + size for _, off, size in global_items)
     unit_refs: Dict[int, Set[int]] = {}
     for paragraph in ordered:
         if kinds.get(paragraph) != "unit" or paragraph in demoted \
@@ -1523,6 +1688,25 @@ def _var_carve_partition(data: bytes,
             unit_refs[paragraph] = refs
     if not unit_refs:
         return None
+    return _var_carve_optimize(global_items, main_refs, unit_refs,
+                               ordered, dependencies, excluded)
+
+
+def _var_carve_optimize(global_items, main_refs, unit_refs, ordered,
+                        dependencies, excluded=frozenset()):
+    if _enabled():
+        return _rust.var_carve_optimize(global_items, main_refs,
+                                        unit_refs, ordered, dependencies,
+                                        excluded)
+    return _var_carve_optimize_py(global_items, main_refs, unit_refs,
+                                  ordered, dependencies, excluded)
+
+
+def _var_carve_optimize_py(global_items, main_refs, unit_refs, ordered,
+                           dependencies, excluded=frozenset()):
+    if not global_items:
+        return None
+    model_end = max(off + size for _, off, size in global_items)
 
     def covers(lo: int, hi: int, pool: Set[int]) -> bool:
         return any(lo <= ref < hi for ref in pool)
@@ -1877,6 +2061,8 @@ def _merged_byte_weights(main_code: Sequence[Insn],
     return weights
 
 
+# NOTE: _select_kind_votes stays Python: the twin loses to the
+# per-vote getattr tax (bench proj-votes, info only).
 def _select_kind_votes(votes: Sequence[Tuple],
                        items: Sequence[Tuple[str, int, int]],
                        byte_weights: Dict[int, Tuple[int, int, int]],
@@ -1974,6 +2160,9 @@ def _select_kind_votes(votes: Sequence[Tuple],
     return firing, slot_firing
 
 
+# NOTE: _subdivide_filler stays Python standalone: tiny body,
+# the twin loses to FFI (bench proj-subdiv, info only). The
+# native core serves the apply_* twins directly.
 def _subdivide_filler(items: List[Tuple[str, int, int]],
                       off: int, size: int) -> bool:
     """Subdivide the filler covering (off, size), else False.
@@ -2000,6 +2189,9 @@ def _subdivide_filler(items: List[Tuple[str, int, int]],
     return False
 
 
+# NOTE: _apply_scalar_splits stays Python: marginal tiny-body
+# win with noisy min-luck readings (bench proj-splits, info
+# only). The native core stays for a future bigger slice.
 def _apply_scalar_splits(
         refined_items: List[Tuple[str, int, int]],
         splits: List[Tuple[int, int]],
@@ -2032,6 +2224,8 @@ def _apply_scalar_splits(
     return new_items, kept
 
 
+# NOTE: _apply_overlay_truncations stays Python: marginal tiny-body
+# win with noisy readings (bench proj-trunc, info only).
 def _apply_overlay_truncations(
         record_layouts: Dict[int, Tuple[int, int, tuple]],
         refined_items: List[Tuple[str, int, int]],
@@ -4357,6 +4551,9 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
 _UNIT_PAS = re.compile(r"TPD([0-9A-F]{4})\.PAS$")
 
 
+# NOTE: _kept_alias_units stays Python: the scan is already C-speed
+# memmem in both paths, the twin only adds per-item overhead
+# (bench proj-kept, info only).
 def _kept_alias_units(files: Dict[str, Union[str, bytes]]) -> Set[str]:
     """Unit names currently linked as System aliases."""
     return {fn[:-4] for fn, content in files.items()
@@ -4364,6 +4561,8 @@ def _kept_alias_units(files: Dict[str, Union[str, bytes]]) -> Set[str]:
             and _SYSTEM_ALIAS_NOTE in content}
 
 
+# NOTE: _red_alias_units stays Python: noisy parity (bench
+# proj-red, info only).
 def _red_alias_units(files: Dict[str, Union[str, bytes]],
                      rows) -> Set[str]:
     """Alias units whose linked row the ledger disproves.
@@ -4382,6 +4581,8 @@ def _red_alias_units(files: Dict[str, Union[str, bytes]],
     return red
 
 
+# NOTE: _plan_demotion stays Python: the twin loses to the
+# per-row getattr tax (bench proj-plan, info only).
 def _plan_demotion(rows, rtl_unsafe: FrozenSet[int],
                    main_file: Optional[str] = None
                    ) -> Tuple[Set[int], List[str]]:

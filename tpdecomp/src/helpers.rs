@@ -1,0 +1,410 @@
+//! Internal runtime-helper shapes for TP 7.0 (entry-shape catalog).
+//!
+//! Twin of `helpers.py` (that file is deleted; this is the
+//! only copy). The `lru_cache` wrappers are dropped: scans
+//! run uncached and still beat the cached Python (see the
+//! port commit's benchmark note).
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+use indexmap::IndexMap;
+use pyo3::prelude::*;
+
+#[pyclass(module = "tpdecomp.tpdecomp_rs")]
+#[derive(Debug, Clone)]
+pub struct HelperShape {
+    #[pyo3(get)]
+    pub name: String,
+    #[pyo3(get)]
+    pub pops: i64,
+    #[pyo3(get)]
+    pub framed: bool,
+    #[pyo3(get)]
+    pub note: String,
+}
+
+#[pymethods]
+impl HelperShape {
+    #[new]
+    pub fn new(name: String, pops: i64, framed: bool, note: String) -> Self {
+        HelperShape {
+            name,
+            pops,
+            framed,
+            note,
+        }
+    }
+
+    fn __richcmp__(
+        &self,
+        other: &Self,
+        op: pyo3::pyclass::CompareOp,
+    ) -> pyo3::PyResult<bool> {
+        let a = (&self.name, self.pops, self.framed, &self.note);
+        let b = (&other.name, other.pops, other.framed, &other.note);
+        match op {
+            pyo3::pyclass::CompareOp::Eq => Ok(a == b),
+            pyo3::pyclass::CompareOp::Ne => Ok(a != b),
+            _ => Err(pyo3::exceptions::PyTypeError::new_err(
+                "'<' not supported between instances of 'HelperShape' and 'HelperShape'",
+            )),
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "HelperShape(name={}, pops={}, framed={}, note={})",
+            py_repr_str(&self.name),
+            self.pops,
+            if self.framed { "True" } else { "False" },
+            py_repr_str(&self.note)
+        )
+    }
+
+    fn __hash__(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.name.hash(&mut h);
+        self.pops.hash(&mut h);
+        self.framed.hash(&mut h);
+        self.note.hash(&mut h);
+        h.finish()
+    }
+
+    fn __getnewargs__(&self) -> (String, i64, bool, String) {
+        (
+            self.name.clone(),
+            self.pops,
+            self.framed,
+            self.note.clone(),
+        )
+    }
+
+    fn __getstate__(&self) -> (String, i64, bool, String) {
+        (
+            self.name.clone(),
+            self.pops,
+            self.framed,
+            self.note.clone(),
+        )
+    }
+
+    fn __setstate__(&mut self, state: (String, i64, bool, String)) {
+        (self.name, self.pops, self.framed, self.note) = state;
+    }
+}
+
+fn py_repr_str(s: &str) -> String {
+    let mut out = String::new();
+    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    out.push(quote);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// Python slice `code[a:b]` clamping (negatives count from the end).
+fn py_slice(code: &[u8], a: i64, b: i64) -> &[u8] {
+    let len = code.len() as i64;
+    let start = if a < 0 {
+        len.saturating_add(a).max(0)
+    } else {
+        a.min(len)
+    };
+    let stop = if b < 0 {
+        len.saturating_add(b).max(0)
+    } else {
+        b.min(len)
+    };
+    if start >= stop {
+        return &[];
+    }
+    &code[start as usize..stop as usize]
+}
+
+fn decode_hex(hex: &str) -> Vec<u8> {
+    let bytes = hex.as_bytes();
+    (0..bytes.len())
+        .step_by(2)
+        .map(|i| {
+            let hi = (bytes[i] as char).to_digit(16).unwrap();
+            let lo = (bytes[i + 1] as char).to_digit(16).unwrap();
+            (hi * 16 + lo) as u8
+        })
+        .collect()
+}
+
+// (fingerprint hex, name, pops, framed, note)
+static SHAPES: &[(&str, &str, i64, bool, &str)] = &[
+    ("558bec8b4606e8c0005d7203ca0200b8", "getmem", 2, true, "GetMem allocator core: one word size argument, far pointer returned in dx:ax, retf 2 (probe probes/py/alloc_probe.py: same bytes in both TPL builds and a linked RTL variant)."),
+    ("558bec8b4606c44e088cc3e871015d72", "freemem", 6, true, "FreeMem core: size word plus far pointer, retf 6 (probe probes/py/alloc_probe.py: same bytes in both TPL builds and a linked RTL variant)."),
+    ("fc8bdc8cda36c5770836c47f04ac268a", "str_eq", 8, false, "string equality: two far pointers, flags result, bare jne follows"),
+    ("fc8bdc8cda36c5770a36c47f06368b4f", "str_insert", 10, false, "bounded string copy core: S := const and S := var (probes ASGSTR/MIXU); Insert/Delete use the separate cores below"),
+    ("558bec81ec0002837e06017d05c74606", "str_insert_stmt", 12, true, "Insert(Source, Dest, Index): far source, far destination, destination maxlen, index (probe insertdelete_probe.py)"),
+    ("558bec81ec0002837e06007e5c837e08", "str_delete", 8, true, "Delete(Dest, Index, Count): far destination, index, count (probe insertdelete_probe.py)"),
+    ("bab2d7eb03bab3d7558becc47e06268b", "file_open_rewrite", 4, true, "Rewrite entry: probe FILEIO assigns then rewrites (0369h, 5 above Reset); Reset enters 5 bytes earlier, Append 5 later"),
+    ("bab1d7eb08bab2d7eb03bab3d7558bec", "file_open_reset", 4, true, "Reset entry of the shared open body: probe FILEIO assigns then resets (0364h)"),
+    ("558becc45e08268a0732e4c45e0c8b56", "text_write_str", 6, true, "Write(f, s) string arm (probe CC3)"),
+    ("558becc45e06b80200be50008cdae858", "text_writeln", 4, true, "WriteLn terminator (probe CC3)"),
+    ("833e3c00007501cba13c00e970fe8bf4", "io_check", 0, false, "InOutRes check after I/O (all file probes)"),
+    ("558bec83ec208b46088b560a8d7e0016", "text_write_long", 6, true, "Write(f, long) arm: dx:ax value plus a width word (probe W5)"),
+    ("558becc45e0a8b56064a7e03e86dfe83", "text_write_char", 4, true, "Write(f, char) arm: ax value plus a width word (probe W5)"),
+    ("558becc45e0626837f1a00740a833e3c", "text_write_close", 4, true, "Write(f, ...) closer: pops the file pointer (probe W5)"),
+    ("b001558becc47e0626817d02b1d77418", "file_close", 4, true, "Close(f): validates the text magic, DOS-closes, marks closed (probe RD701)"),
+    ("803e4c0002721b66c1e010660facd010", "long_mul", 0, false, "LongInt multiply core: dx:ax times cx:bx (probe RD701; Test8086 check plus 386 path shown, 286 loop follows; operator-special by proof (probe SIGMUL in probes/py/sigmul_probe.py: a user (LongInt, LongInt) function takes stack args while the core takes registers, so the lmul shape keys on the operator convention, not the signature)"),
+    ("803e4c0002722766c1e010660facd010", "long_div", 0, false, "LongInt divide core: dx:ax by cx:bx (probe RD701)"),
+    ("fc8bdc8cda36c47f0836c57704acaa8a", "str_copy", 4, false, "Short-string assign worker: dest := src full copy (probes SASTR/SYSS on stock 7.01, same bytes in a linked RTL variant). Frameless stack-arg convention: dest and src ride [bx+8]/[bx+4] but only `retf 4` pops - the dest stays for chained appends, and the chain balances through its final core or the frame teardown, so pops counts the nominal 4 only"),
+    ("fc8bdc8cda36c47f0836c57704268a0d", "str_append", 4, false, "Short-string append worker: dest += src with 255-cap (probes SASTR/SYSS on stock 7.01, same bytes in a linked RTL variant). Same frameless chaining convention as str_copy: dest rides beneath the caller's own args until the chain's final core."),
+    ("fc8bdc8cda36c47f0c36c577088a0432", "str_copy_fn", 8, false, "Copy(s, index, count) string-function core: result through a hidden pointer pushed first (probe SYSS2 on stock 7.01, same bytes in a linked RTL variant), src plus index/count after it; `retf 8` pops the user args while the frame teardown reclaims the result (the FS2 rule in recover_params). Index clamps below to 1, count below to 0, overruns to empty."),
+    ("fc8bdc36c47f06b001aa368a4704aaca", "str_of_char", 2, false, "Char-to-string core: S := c stores [1][byte] through a hidden dest pointer (probe CHSTR on stock 7.01, same bytes in both analyzed builds). Frameless stack-arg convention like str_copy: `retf 2` pops the byte while the dest persists for chains, so pops counts the nominal 2 only"),
+    ("558bec83ec208b460e8b56108d7e0016", "str_of_long", 12, true, "LongInt-to-string core: Str(v, s) takes dx:ax value, a width word (0 default), dest pointer and maxlen (probes S1/S2 in probes/py/str124e_probe.py: same bytes in one analyzed build; the other links no Str). Framed convention: `retf 0xc` pops value, width, dest and maxlen alike."),
+    ("558becc47e0a268a0d32ed47e3092680", "val_core", 8, true, "Val(s, v, code) core: takes the source string and the code pointer, parses the number into dx:ax and stores the 1-based error position through the code pointer (probe probes/py/val_probe.py: identical bytes in both TPL builds and the game link; the compiler stores the returned value itself right after the call)."),
+    ("b8003cba0100558becc47e0826817d02", "file_open_rewrite_untyped", 6, true, "Rewrite(f[, size]) untyped/typed-file entry: DOS-create plus the shared open tail (probe U2 in probes/py/ufio_probe.py: same bytes in 7.0 and 7.01 links); the callee pops file plus record size"),
+    ("b33fb96400eb05b340b96500558becc4", "file_block_read", 14, false, "BlockRead(f, buf, count[, got]) entry: DOS-read times the record size (probe U1/U2 in probes/py/ufio_probe.py: same bytes in 7.0 and 7.01 links); the callee pops file, buffer, count and the result pointer (nil for the 3-form)"),
+    ("8bdc36c47f08368b4f06368a4704fcf3", "fill_char", 8, false, "FillChar(dst, count, value) entry: rep stosb (probe F1..F5 in probes/py/movefill_probe.py: same bytes in 7.0 and 7.01 links); the callee pops destination, count and value"),
+];
+
+// (16-byte core hex at entry + 3, name, pops, framed, note)
+static SHAPES_INNER: &[(&str, &str, i64, bool, &str)] = &[
+    ("8bdc8bca36f767048bc18bca36f76704", "random_limit", 2, false, "Random(limit): 32-bit seed multiply, word result, one word arg"),
+    ("93b88000b92000f6c680750ad1e3d1d2", "real_random", 0, false, "Random: Real result in dx:bx:ax, no arguments"),
+];
+
+// (entry window hex, mask hex, name, pops, framed, note)
+static SHAPES_MASKED: &[(&str, &str, &str, i64, bool, &str)] = &[
+    ("33c933dbba00008edafba3b8008bc10b", "ffffffffff0000ffffffffffffffffff", "halt", 0, false, "Halt: exit code in ax, stores it and runs finalization (never returns; the embedded segment word moves with the link)"),
+    ("558becc45e0cb8e9068b4e068b7e088b", "ffffffffffffff0000ffffffffffffff", "text_read_str", 6, true, "Read(f, s) string arm: file pointer, string pointer, maxlen"),
+    ("558becc45e06b8bb0533d2e8eefe750a", "ffffffffffffff0000ffffff0000ffff", "text_readln", 4, true, "ReadLn terminator: file pointer only, skips to end of line"),
+    ("558bec83ec20c45e06b86407b920008d", "ffffffffffffffffffff0000ffffffff", "text_read_int", 0, true, "Read(f, x: Integer) arm: file pointer only, word result in ax (probe RD701; byte stores take al the same way)"),
+    ("558bec833e3c00007538c45e0626817f", "ffffffff0000ffffffffffffffffffff", "text_read_char", 0, true, "Read(f, c: Char) arm: file pointer only, char result in al; the file rides on to the readln core (probe RC2)"),
+    ("b42ccd21890e3e0089164000cb000000", "ffffffffffff0000ffff0000ff000000", "randomize", 0, false, "Randomize core: seeds RandSeed from the DOS clock, no args (the two data words move with the link)"),
+    ("558becc45e06b80200bed6008cdae858", "ffffffffffffffffffff0000ffffffff", "text_writeln", 4, true, "WriteLn terminator, linked-RTL spelling: file pointer only; the data word moves per link"),
+    ("833ec200007501cba1c200e90dfc8bf4", "ffff0000ffffffff0000ff0000ff0000", "io_check", 0, false, "InOutRes check after I/O, linked-RTL spelling"),
+    ("33c087060000cb000000000000000000", "ffffffff0000ff000000000000000000", "ioresult", 0, false, "IOResult read-and-clear core: returns InOutRes, resets it"),
+    ("8bdc36c47f04e800007517268b1d83fb", "ffffffffffffff0000ffffffffffffff", "file_close_untyped", 4, true, "Close(f) untyped/typed-file core: checks the open magic, DOS-closes, marks closed (probe CLS1/CLS2 in probes/py/close_probe.py: the same skeleton in 7.0 and 7.01 links)"),
+    ("558becc45e0626837f1a00740a833ec2", "ffffffffffffffffffffffffffffff00", "text_write_close", 4, true, "Write(f, ...) closer, linked-RTL spelling: pops the file pointer"),
+    ("b90100558becc45e06b8460a33d2e8bc", "ffffffffffffffffffff0000ffffff00", "eof", 4, true, "Eof(f) scan: file pointer in, 1Ah/terminator probe, retf 4 (probe probes/py/eof_probe.py: the Eof arm at block19+0Fh; Eoln/SeekEoln stay separate dispatch entries)."),
+    ("8bdc368a47043c6172063c7a77022c20", "ffffffffffffffffffffffffffffffff", "upcase", 2, false, "UpCase(c): the char pushed as a word, result in al, retf 2"),
+    ("e800007229cb", "ff0000ffffff", "real_mul", 0, false, "Real multiply core call: operands in cx:si:di and dx:bx:ax, result in dx:bx:ax (the compiler calls this offset directly)"),
+    ("e800007235cb8bc88bf38bfa", "ff0000ffffffffffffffffff", "real_add", 0, false, "Real add wrapper entry: core call plus the argument shuffle `mov cx, ax ; mov si, bx ; mov di, dx`"),
+    ("e80000723bcbe8", "ff0000ffffffff", "real_sub", 0, false, "Real subtract wrapper entry: core call plus the next wrapper's core call (probe RNDAR Q04)"),
+    ("0ac9742ae80000721fcb", "ffffffffff0000ffffff", "real_div", 0, false, "Real divide wrapper: checks the divisor, operands in cx:si:di and dx:bx:ax"),
+    ("e80000cbb500", "ff0000ffffff", "int_to_real", 0, false, "Integer-to-Real wrapper: signed 32-bit value in dx:ax, result in dx:bx:ax"),
+    ("b500e800007209cb", "ffffff0000ffffff", "real_trunc", 0, false, "Real-to-Integer Trunc wrapper: result low word in ax"),
+    ("a0b403b43d33d2eb06b8003cba010055", "ff0000ffffffffffffffffffffffffff", "file_open_reset_untyped", 6, true, "Reset(f[, size]) untyped/typed-file entry"),
+    ("b340b96500558becc47e10e8a6ff753f", "ffffffffffffffffffffffff0000ffff", "file_block_write", 14, false, "BlockWrite(f, buf, count[, wrote]) entry: DOS-write times the record size; the callee pops file, buffer, count and the result pointer (nil for the 3-form)"),
+    ("558becc47e0ae84aff75218b460826f7", "ffffffffffffff0000ffffffffffffff", "file_seek", 8, true, "Seek(f, pos): record-scaled DOS seek; the callee pops file plus the long position"),
+    ("8bdc36c47f04e83800750e33c9268b1d", "ffffffffffffff0000ffffffffffffff", "file_truncate", 4, false, "Truncate(f): zero-length DOS write at the position"),
+];
+
+// (entry bytes hex, name, pops, framed, note)
+static SHAPES_LONG: &[(&str, &str, i64, bool, &str)] = &[
+    ("33d28bdc1e36c47f0836c57704fc33c0abb8b0d7abb88000ab33c0ababab8d4574ab8cc0ab", "file_assign", 8, false, "Assign(f, name): file-record setup (probes CC2A/B/C)"),
+    ("33d28bdc1e36c47f0836c57704fc33c0abb8b0d7ab33c0b9", "file_assign_untyped", 8, false, "Assign(f, name) untyped/typed-file core: zeroes the 128-byte record, stores the closed magic, copies the name (probe U1/U2 in probes/py/ufio_probe.py: same bytes in 7.0 and 7.01 links)"),
+    ("8bdc8cda36c5770a36c47f06368b4f04fc3bf7730703f103f94e4ffdf3a4fc8edaca0a00", "move", 10, false, "Move(src, dst, count): overlap-checked rep movsb (probe M1..M4 in probes/py/movefill_probe.py: same bytes in 7.0 and 7.01 links); the 16-byte prefix also opens an unchecked move worker and a lodsb worker, so the window runs through the retf"),
+];
+
+static UNTYPED: &[&str] = &[
+    "file_assign_untyped",
+    "file_open_reset_untyped",
+    "file_open_rewrite_untyped",
+    "file_close_untyped",
+    "file_block_read",
+    "file_block_write",
+    "file_seek",
+    "file_truncate",
+];
+
+fn shape(name: &str, pops: i64, framed: bool, note: &str) -> HelperShape {
+    HelperShape {
+        name: name.to_string(),
+        pops,
+        framed,
+        note: note.to_string(),
+    }
+}
+
+/// Shape at `offset` of a System code image, or None.
+pub fn helper_shape(code: &[u8], offset: i64) -> Option<HelperShape> {
+    let prep = prepared();
+    for (wanted, long_shape) in prep.long.iter() {
+        let end = offset.saturating_add(wanted.len() as i64);
+        if py_slice(code, offset, end) == wanted.as_slice() {
+            return Some(long_shape.clone());
+        }
+    }
+    if let Some(shape) = prep.by_fingerprint.get(&hex_of(py_slice(code, offset, offset.saturating_add(16)))) {
+        return Some(shape.clone());
+    }
+    if py_slice(code, offset, offset.saturating_add(1)) == b"\xe8".as_slice() {
+        let core = py_slice(code, offset.saturating_add(3), offset.saturating_add(19));
+        for (want, shape) in prep.inner.iter() {
+            if core == want.as_slice() {
+                return Some(shape.clone());
+            }
+        }
+    }
+    let window = py_slice(code, offset, offset.saturating_add(16));
+    for (wanted, mask, shape) in prep.masked.iter() {
+        if window.len() < mask.len() {
+            continue;
+        }
+        let mut masked = Vec::with_capacity(mask.len());
+        for (b, m) in window.iter().zip(mask.iter()) {
+            masked.push(b & m);
+        }
+        if masked == *wanted {
+            return Some(shape.clone());
+        }
+    }
+    None
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from_digit((b >> 4) as u32, 16).unwrap());
+        out.push(char::from_digit((b & 0xF) as u32, 16).unwrap());
+    }
+    out
+}
+
+/// All catalogued entry offsets found in a System code image.
+pub fn shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape> {
+    let mut found = indexmap::IndexMap::new();
+    for at in 0..code.len().saturating_sub(16) {
+        if let Some(shape) = helper_shape(code, at as i64) {
+            found.entry(at as i64).or_insert(shape);
+        }
+    }
+    found
+}
+
+pub mod bridge {
+    use pyo3::prelude::*;
+
+    #[pyfunction]
+    fn helper_shape(
+        code: &[u8],
+        offset: i64,
+    ) -> Option<super::HelperShape> {
+        super::helper_shape(code, offset)
+    }
+
+    #[pyfunction]
+    fn shape_offsets(
+        code: &[u8],
+    ) -> indexmap::IndexMap<i64, super::HelperShape> {
+        super::shape_offsets(code)
+    }
+
+    #[pyfunction]
+    fn untyped_file_helpers() -> std::collections::HashSet<String> {
+        super::UNTYPED.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[pyfunction]
+    fn catalog_shapes() -> Vec<(String, String, i64, bool, String)> {
+        super::SHAPES
+            .iter()
+            .map(|(f, n, p, fr, no)| {
+                (f.to_string(), n.to_string(), *p, *fr, no.to_string())
+            })
+            .collect()
+    }
+
+    #[pyfunction]
+    fn catalog_inner() -> Vec<(String, String, i64, bool, String)> {
+        super::SHAPES_INNER
+            .iter()
+            .map(|(f, n, p, fr, no)| {
+                (f.to_string(), n.to_string(), *p, *fr, no.to_string())
+            })
+            .collect()
+    }
+
+    #[pyfunction]
+    fn catalog_long() -> Vec<(String, String, i64, bool, String)> {
+        super::SHAPES_LONG
+            .iter()
+            .map(|(f, n, p, fr, no)| {
+                (f.to_string(), n.to_string(), *p, *fr, no.to_string())
+            })
+            .collect()
+    }
+
+    #[pyfunction]
+    fn catalog_masked() -> Vec<(String, String, String, i64, bool, String)> {
+        super::SHAPES_MASKED
+            .iter()
+            .map(|(f, m, n, p, fr, no)| {
+                (f.to_string(), m.to_string(), n.to_string(), *p, *fr, no.to_string())
+            })
+            .collect()
+    }
+
+    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_class::<super::HelperShape>()?;
+        m.add_function(wrap_pyfunction!(helper_shape, m)?)?;
+        m.add_function(wrap_pyfunction!(shape_offsets, m)?)?;
+        m.add_function(wrap_pyfunction!(untyped_file_helpers, m)?)?;
+        m.add_function(wrap_pyfunction!(catalog_shapes, m)?)?;
+        m.add_function(wrap_pyfunction!(catalog_inner, m)?)?;
+        m.add_function(wrap_pyfunction!(catalog_long, m)?)?;
+        m.add_function(wrap_pyfunction!(catalog_masked, m)?)?;
+        Ok(())
+    }
+}
+
+struct Prepared {
+    by_fingerprint: std::collections::HashMap<String, HelperShape>,
+    masked: Vec<(Vec<u8>, Vec<u8>, HelperShape)>,
+    long: Vec<(Vec<u8>, HelperShape)>,
+    inner: Vec<(Vec<u8>, HelperShape)>,
+}
+
+fn prepared() -> &'static Prepared {
+    static PREP: OnceLock<Prepared> = OnceLock::new();
+    PREP.get_or_init(|| {
+        let mut by_fingerprint = std::collections::HashMap::new();
+        for (fp, name, pops, framed, note) in SHAPES.iter() {
+            by_fingerprint.insert(fp.to_string(), shape(name, *pops, *framed, note));
+        }
+        let mut masked = Vec::new();
+        for (fp, mask, name, pops, framed, note) in SHAPES_MASKED.iter() {
+            let fp_bytes = decode_hex(fp);
+            let mask_bytes = decode_hex(mask);
+            let wanted: Vec<u8> =
+                fp_bytes.iter().zip(mask_bytes.iter()).map(|(b, m)| b & m).collect();
+            masked.push((wanted, mask_bytes, shape(name, *pops, *framed, note)));
+        }
+        let mut long = Vec::new();
+        for (fp, name, pops, framed, note) in SHAPES_LONG.iter() {
+            long.push((decode_hex(fp), shape(name, *pops, *framed, note)));
+        }
+        let mut inner = Vec::new();
+        for (fp, name, pops, framed, note) in SHAPES_INNER.iter() {
+            inner.push((decode_hex(fp), shape(name, *pops, *framed, note)));
+        }
+        Prepared {
+            by_fingerprint,
+            masked,
+            long,
+            inner,
+        }
+    })
+}

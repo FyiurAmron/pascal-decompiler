@@ -21,6 +21,8 @@ originals verify all 47 game records byte-exact.
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from ._accel import _enabled, _rust
+
 
 @dataclass(frozen=True)
 class ProcLines:
@@ -52,7 +54,14 @@ def _varints(raw: bytes) -> Tuple[int, ...]:
     return tuple(out)
 
 
-def decode_section(sec: bytes, nprocs: int, has_init: bool
+def decode_section(sec: bytes, nprocs: int, has_init: bool):
+    """Routes to Rust unless disabled; see `_decode_section_py`."""
+    if _enabled():
+        return _rust.decode_section(sec, nprocs, has_init)
+    return _decode_section_py(sec, nprocs, has_init)
+
+
+def _decode_section_py(sec: bytes, nprocs: int, has_init: bool
                    ) -> Tuple[int, List[ProcLines]]:
     """(source line total, records) from a raw line-table section.
 
@@ -379,6 +388,13 @@ def _match_sum(sizes, want, tol):
 
 
 def reflow_body(lines, table, tol=8):
+    """Routes to Rust unless disabled; see `_reflow_body_py`."""
+    if _enabled():
+        return _rust.reflow_body(lines, table, tol)
+    return _reflow_body_py(lines, table, tol)
+
+
+def _reflow_body_py(lines, table, tol=8):
     """Body lines relaid onto the table's entries, or None.
 
     Statements keep their bytes on the table's nonzero lines

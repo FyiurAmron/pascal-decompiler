@@ -4,6 +4,8 @@ from __future__ import annotations
 import struct
 from typing import Collection, Mapping, Optional
 
+from ._accel import _enabled, _rust
+
 
 def _record(record_type: int, payload: bytes) -> bytes:
     """Build one 16-bit OMF record with its additive checksum."""
@@ -26,6 +28,36 @@ def make_binary_object(data: bytes, public_name: str, chunk_size: int = 0x400,
                       data_segments: Collection[int] = (),
                       fixup_order: Optional[Collection[int]] = None) -> bytes:
     """Create a BINOBJ-compatible OMF object containing an exact code byte stream.
+
+    Routes to Rust unless disabled; the original below is the
+    `TPDECOMP_RUST=0` fallback and the perf reference.
+    """
+    if _enabled():
+        return _rust.make_binary_object(
+            data, public_name, chunk_size, public_offset,
+            segment_relocations, extra_publics, segment_name,
+            segment_acbp, offset_relocations, relative_relocations,
+            data_size, data_offsets, data_segments, fixup_order)
+    return _make_binary_object_py(
+        data, public_name, chunk_size, public_offset,
+        segment_relocations, extra_publics, segment_name,
+        segment_acbp, offset_relocations, relative_relocations,
+        data_size, data_offsets, data_segments, fixup_order)
+
+
+def _make_binary_object_py(data: bytes, public_name: str, chunk_size: int = 0x400,
+                      public_offset: int = 0,
+                      segment_relocations: Optional[Mapping[int, Optional[str]]] = None,
+                      extra_publics: Optional[Mapping[str, int]] = None,
+                      segment_name: str = "CODE",
+                      segment_acbp: int = 0x28,
+                      offset_relocations: Optional[Mapping[int, Optional[str]]] = None,
+                      relative_relocations: Optional[Mapping[int, Optional[str]]] = None,
+                      data_size: int = 0,
+                      data_offsets: Collection[int] = (),
+                      data_segments: Collection[int] = (),
+                      fixup_order: Optional[Collection[int]] = None) -> bytes:
+    """Original implementation; see `make_binary_object`.
 
     Turbo Pascal links the public symbol at `public_offset`
     without adding a procedure prologue or return instruction.

@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from typing import Optional
 from capstone.x86_const import (X86_INS_IRET, X86_INS_JB, X86_INS_LCALL, X86_INS_RET, X86_INS_RETF)
 
+from ._accel import _enabled, _rust
+
 # EXE signatures, all VERIFIED on real compiler output:
 #   7.0: System unit embeds "Portions Copyright (c) 1983,92 Borland".
 #   5.5: no copyright string at all; the only marker is the System unit's "Runtime error "
@@ -30,6 +32,18 @@ class Artifact:
     version: Optional[str]    # "7.0", "5.5" or None if unknown
     verified: bool            # signature confirmed against real compiler output
     detail: str = ""
+
+
+#: The kept dataclass under its fallback name (the class keeps
+#: its `Artifact` name, so reprs never change).
+_Artifact_py = Artifact
+
+#: Uniform artifact type: the Rust twin when the extension
+#: has it (both paths construct the same class, so artifacts
+#: always compare), else the kept dataclass.
+Artifact = _rust.Artifact \
+    if _rust is not None and hasattr(_rust, "Artifact") \
+    else _Artifact_py
 
 
 # System library builds, all MEASURED (see analysis-log 2026-10-03):
@@ -165,6 +179,16 @@ def detect_build(data: bytes) -> Optional[str]:
 
 
 def detect(data: bytes) -> Artifact:
+    """Routes to Rust unless disabled; see `_detect_py`."""
+    if not _enabled():
+        return _detect_py(data)
+    return _rust.detect(
+        data, list(EXE_SIGNATURES), RUNTIME_MARK,
+        [(key[0], ver, ok) for key, (ver, ok) in TPU_VERSION_BYTES.items()
+         if isinstance(key, bytes) and len(key) == 1])
+
+
+def _detect_py(data: bytes) -> Artifact:
     if data[:3] == b"TPU":
         vb = data[3:4]
         if vb in TPU_VERSION_BYTES:

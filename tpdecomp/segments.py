@@ -18,6 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
+from ._accel import _enabled, _rust
 from .detect import detect
 from .disasm import Insn, _has_pfx, disassemble, str_const_assign, str_eq_cmp, write_stmt
 from .helpers import shape_offsets
@@ -38,6 +39,20 @@ class Segment:
     ascii_share: int          # percent of bytes in 20h..7Eh
     far_calls: int            # far transfers in a linear sweep
     tpl_hit: Optional[str] = None   # TPL version with a verified code window
+
+
+#: The kept dataclasses under fallback names (the classes keep
+#: their names, so reprs never change); the public names below
+#: bind the Rust twins when the extension has them, so both
+#: paths build one uniform type.
+_Segment_py = Segment
+
+
+def _rust_cls(name):
+    return getattr(_rust, name) if _rust is not None else None
+
+
+Segment = _rust_cls("Segment") or _Segment_py
 
 
 def bundled_tpls() -> Dict[str, bytes]:
@@ -67,6 +82,14 @@ def _clean_runs(dirty: set, size: int):
 
 def tpl_matches(seg: bytes, base: int, relocs: set, tpl: bytes,
                 max_windows: int = 24) -> bool:
+    """Routes to Rust unless disabled; see `_tpl_matches_py`."""
+    if not _enabled():
+        return _tpl_matches_py(seg, base, relocs, tpl, max_windows)
+    return _rust.tpl_matches(seg, base, relocs, tpl, max_windows)
+
+
+def _tpl_matches_py(seg: bytes, base: int, relocs: set, tpl: bytes,
+                    max_windows: int = 24) -> bool:
     """One verified code window of `seg` in `tpl`, else False.
 
     `base` is the segment's image offset and `relocs` holds image
@@ -239,6 +262,10 @@ class UnitAnalysis:
     chunks: List[Tuple[int, int]]       # RET-aligned ranges over the non-span rest
 
 
+_UnitAnalysis_py = UnitAnalysis
+UnitAnalysis = _rust_cls("UnitAnalysis") or _UnitAnalysis_py
+
+
 @lru_cache(maxsize=32)
 def analyse_unit(data: bytes, paragraph: int) -> UnitAnalysis:
     """Entry handling for one unit segment: init, spans, chunk fallback.
@@ -311,6 +338,10 @@ class UnitReachability:
     ambiguous_offsets: FrozenSet[int]
     unknown_offsets: FrozenSet[int]
     unresolved: Tuple[Tuple[int, str, Optional[int]], ...]
+
+
+_UnitReachability_py = UnitReachability
+UnitReachability = _rust_cls("UnitReachability") or _UnitReachability_py
 
 
 def unit_reachability(data: bytes, paragraph: int) -> UnitReachability:
@@ -437,12 +468,21 @@ class UnitRoutine:
     unresolved: Tuple[Tuple[int, str, Optional[int]], ...]
 
 
+_UnitRoutine_py = UnitRoutine
+UnitRoutine = _rust_cls("UnitRoutine") or _UnitRoutine_py
+
+
 @dataclass(frozen=True)
 class UnitRoutineAnalysis:
     """Candidate routine regions; shared offsets can have multiple owners."""
     routines: Tuple[UnitRoutine, ...]
     shared_offsets: FrozenSet[int]
     unowned_code_offsets: FrozenSet[int]
+
+
+_UnitRoutineAnalysis_py = UnitRoutineAnalysis
+UnitRoutineAnalysis = (
+    _rust_cls("UnitRoutineAnalysis") or _UnitRoutineAnalysis_py)
 
 
 def unit_routines(reachability: UnitReachability) -> UnitRoutineAnalysis:
@@ -563,6 +603,10 @@ class UnitRegion:
     candidates: Tuple[int, ...]   # string-candidate offsets intersecting it
 
 
+_UnitRegion_py = UnitRegion
+UnitRegion = _rust_cls("UnitRegion") or _UnitRegion_py
+
+
 @dataclass(frozen=True)
 class UnitLayout:
     """Complete ordered region tiling of one linked-unit segment."""
@@ -571,11 +615,34 @@ class UnitLayout:
     regions: Tuple[UnitRegion, ...]
 
 
+_UnitLayout_py = UnitLayout
+UnitLayout = _rust_cls("UnitLayout") or _UnitLayout_py
+
+
 def unit_layout(data: bytes, paragraph: int,
                 reachability: Optional[UnitReachability] = None,
                 routines: Optional[UnitRoutineAnalysis] = None,
                 candidates: Optional[List[UnitString]] = None
                ) -> UnitLayout:
+    """Routes to Rust unless disabled; see `_unit_layout_py`."""
+    if reachability is None:
+        reachability = unit_reachability(data, paragraph)
+    if routines is None:
+        routines = unit_routines(reachability)
+    if candidates is None:
+        candidates = unit_strings(data, paragraph, reachability)
+    if not _enabled():
+        return _unit_layout_py(data, paragraph, reachability, routines,
+                               candidates)
+    return _rust.unit_layout(data, paragraph, reachability, routines,
+                             candidates)
+
+
+def _unit_layout_py(data: bytes, paragraph: int,
+                    reachability: Optional[UnitReachability] = None,
+                    routines: Optional[UnitRoutineAnalysis] = None,
+                    candidates: Optional[List[UnitString]] = None
+                   ) -> UnitLayout:
     """Tile a unit segment into ordered code/unknown regions.
 
     Code bytes are the reachability-owned set, unknown the unvisited
@@ -673,6 +740,10 @@ class UnitString:
     run: int         # start offset of the record's run
     code_overlap: bool = False      # uniquely reachable code owns candidate bytes
     ambiguous_overlap: bool = False # overlapping instruction decodes own bytes
+
+
+_UnitString_py = UnitString
+UnitString = _rust_cls("UnitString") or _UnitString_py
 
 
 def unit_strings(data: bytes, paragraph: int,
@@ -849,6 +920,10 @@ class UnitSpanCoverage:
     first_uses: Tuple[Tuple[int, str], ...]
     uncovered: Tuple[int, ...]
     foreign: Tuple[int, ...]
+
+
+_UnitSpanCoverage_py = UnitSpanCoverage
+UnitSpanCoverage = _rust_cls("UnitSpanCoverage") or _UnitSpanCoverage_py
 
 
 def unit_run_coverage(data: bytes, paragraph: int) -> Tuple[UnitSpanCoverage, ...]:

@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple, Union
 
+from ._accel import _enabled, _rust
+
 
 _SEGMENT = re.compile(
     r"^\s*([0-9A-F]+)H\s+([0-9A-F]+)H\s+([0-9A-F]+)H\s+(\S+)\s+(CODE|DATA|STACK|HEAP)\s*$",
@@ -35,7 +37,17 @@ class LinkMap:
 
 
 def parse_map(data: Union[bytes, str]) -> LinkMap:
-    """Parse code segment names and public symbols from a Turbo Pascal MAP."""
+    """Parse code segment names and public symbols from a Turbo Pascal MAP.
+
+    Routes to Rust unless disabled; the original below is the
+    `TPDECOMP_RUST=0` fallback and the perf reference.
+    """
+    if _enabled():
+        return _rust.parse_map(data)
+    return _parse_map_py(data)
+
+
+def _parse_map_py(data: Union[bytes, str]) -> LinkMap:
     text = data.decode("latin1") if isinstance(data, bytes) else data
     segments: Dict[int, str] = {}
     publics: Dict[Tuple[int, int], str] = {}

@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import List, Set, Tuple
+
+from ._accel import _enabled, _rust
 
 
 @dataclass
@@ -41,9 +42,20 @@ class MZ:
         return [(start, end) for start, end in zip(ordered, ordered[1:] + [image_paras])]
 
 
-@lru_cache(maxsize=8)
 def parse_mz(data: bytes) -> MZ:
-    """Parse an MZ executable header (memoized: pure per image bytes)."""
+    """Parse an MZ executable header.
+
+    Routes to Rust unless disabled; the original below is the
+    `TPDECOMP_RUST=0` fallback and the perf reference. The old
+    `lru_cache` is gone: parsing runs once per image per run,
+    so the cache never hit outside repeated test calls.
+    """
+    if _enabled():
+        return _rust.parse_mz(data)
+    return _parse_mz_py(data)
+
+
+def _parse_mz_py(data: bytes) -> MZ:
     if data[:2] not in (b"MZ", b"ZM"):
         raise ValueError("not an MZ executable")
     (_, last, pages, nrel, hdr, _mn, _mx, ss, sp, _ck, ip, cs, roff, _ov) = struct.unpack_from("<14H", data)
@@ -57,7 +69,14 @@ def parse_mz(data: bytes) -> MZ:
     return MZ(image, relocs, cs, ip, ss, sp)
 
 
-def main_segment(mz: MZ) -> Tuple[int, int]:
+def main_segment(mz):
+    """Routes to Rust unless disabled; see `_main_segment_py`."""
+    if _enabled():
+        return _rust.main_segment(mz)
+    return _main_segment_py(mz)
+
+
+def _main_segment_py(mz: MZ) -> Tuple[int, int]:
     """(start, end) linear range of the program's own code segment.
 
     TP lays out the main program's code segment first, then unit code segments

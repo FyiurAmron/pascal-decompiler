@@ -31,6 +31,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Dict, List, Optional
 
+from ._accel import _enabled, _rust
+
 
 @dataclass
 class HelperShape:
@@ -400,8 +402,15 @@ _SHAPES_LONG_PREPARED = tuple(
     for fingerprint, name, pops, framed, note in _SHAPES_LONG)
 
 
+def helper_shape(code: bytes, offset: int):
+    """Routes to Rust unless disabled; see `_helper_shape_py`."""
+    if _enabled():
+        return _rust.helper_shape(code, offset)
+    return _helper_shape_py(code, offset)
+
+
 @lru_cache(maxsize=8192)
-def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
+def _helper_shape_py(code: bytes, offset: int) -> Optional[HelperShape]:
     """Shape at `offset` of a System code image, or None.
 
     The 16 fingerprint bytes may run past a tiny body into
@@ -432,7 +441,17 @@ def helper_shape(code: bytes, offset: int) -> Optional[HelperShape]:
 
 
 def shape_offsets(code: bytes) -> Dict[int, HelperShape]:
-    """All catalogued entry offsets found in a System code image."""
+    """All catalogued entry offsets found in a System code image.
+
+    Routes to Rust unless disabled; the original below is the
+    `TPDECOMP_RUST=0` fallback and the perf reference.
+    """
+    if _enabled():
+        return dict(_shape_offsets_rust_cached(code))
+    return _shape_offsets_py(code)
+
+
+def _shape_offsets_py(code: bytes) -> Dict[int, HelperShape]:
     return dict(_shape_offsets_cached(code))
 
 
@@ -440,7 +459,12 @@ def shape_offsets(code: bytes) -> Dict[int, HelperShape]:
 def _shape_offsets_cached(code: bytes) -> Tuple[Tuple[int, HelperShape], ...]:
     found = {}
     for at in range(len(code) - 16):
-        shape = helper_shape(code, at)
+        shape = _helper_shape_py(code, at)
         if shape is not None:
             found.setdefault(at, shape)
     return tuple(found.items())
+
+
+@lru_cache(maxsize=8)
+def _shape_offsets_rust_cached(code: bytes):
+    return tuple(_rust.shape_offsets(code).items())

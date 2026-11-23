@@ -1,0 +1,857 @@
+//! Per-file byte-perfection ledger twin.
+//!
+//! Twin of `ledger.py` (that file keeps the API and routes
+//! `build_ledger` here). Small scanners are nested calls and
+//! bench targets only: sub-microsecond bodies stay Python at
+//! the boundary. `link_ledger*` stay Python composers (they
+//! drive unported modules and caller progress callbacks).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
+
+use indexmap::IndexMap;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use regex::Regex;
+
+use crate::mz::Mz;
+
+fn unit_file_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^_?TPD([0-9A-F]{4})\.PAS(?:\n?\z)").expect("re"))
+}
+
+fn program_decl_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?m)^\s*program\s+\w+\s*;").expect("re"))
+}
+
+fn origin_para_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\{\s*original paragraph ([0-9A-F]{4})h\s*\}").expect("re")
+    })
+}
+
+fn stdlib_equiv_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"documentation only: stdlib (\w+) equivalent").expect("re")
+    })
+}
+
+fn tpu_symbols_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{\s*TPU symbols from (\S+)\s*\}").expect("re"))
+}
+
+fn stock_init_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\{ stock init match: ([A-Za-z0-9_, ]+) \(").expect("re")
+    })
+}
+
+fn stock_code_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{ stock code match: ([^\n]+?) \}").expect("re"))
+}
+
+fn stock_code_unit_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"([A-Za-z_]\w*) \([^()]*\)").expect("re"))
+}
+
+fn proc_decl_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?m)^\s*procedure\s+(\w+)\s*[;(]").expect("re"))
+}
+
+fn anon_entry_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^P[0-9A-F]{4}(?:_U[0-9A-F]{4})?(?:\n?\z)").expect("re")
+    })
+}
+
+fn segment_symbol_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^TPDR[0-9A-F]{4}(?:\n?\z)").expect("re"))
+}
+
+fn patch_tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\{\s*patch\s+([A-Za-z_]\w*)\.(\d+)\s*\}").expect("re")
+    })
+}
+
+const SYSTEM_EQUIV: &str = "documentation only: System unit equivalent";
+const SYSTEM_KEPT: &str = "System unit segment: binary object kept for linking, never decoded";
+const SYSTEM_ALIAS: &str = "System unit segment: symbol-only alias, stock System provides the bytes";
+
+pub fn is_program(contents: &str) -> bool {
+    program_decl_re().is_match(contents)
+}
+
+pub fn origin_paragraph(contents: &str) -> Option<i64> {
+    let caps = origin_para_re().captures(contents)?;
+    u32::from_str_radix(&caps[1], 16).ok().map(|v| v as i64)
+}
+
+pub fn patch_tag_name(contents: &str) -> Option<String> {
+    let caps = patch_tag_re().captures(contents)?;
+    Some(format!("{}.{}", &caps[1], &caps[2]))
+}
+
+pub fn stock_evidence_units(contents: &str) -> Vec<String> {
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for caps in stock_init_re().captures_iter(contents) {
+        for part in caps[1].split(',') {
+            let name = part.trim();
+            if !name.is_empty() {
+                seen.entry(name.to_lowercase()).or_insert_with(|| name.to_string());
+            }
+        }
+    }
+    for caps in stock_code_re().captures_iter(contents) {
+        for unit in stock_code_unit_re().captures_iter(&caps[1]) {
+            let name = &unit[1];
+            seen.entry(name.to_lowercase()).or_insert_with(|| name.to_string());
+        }
+    }
+    seen.into_values().collect()
+}
+
+pub fn unit_stock_marker(contents: &str) -> String {
+    if let Some(caps) = patch_tag_re().captures(contents) {
+        return format!("[PAS+OBJ == {}.{} patch]", &caps[1], &caps[2]);
+    }
+    if contents.contains(SYSTEM_ALIAS) {
+        return "[PAS+OBJ == System alias]".to_string();
+    }
+    if contents.contains(SYSTEM_KEPT) {
+        return "[PAS+OBJ !! System equiv]".to_string();
+    }
+    let units = stock_evidence_units(contents);
+    if units.len() != 1 {
+        if units.is_empty() {
+            return "[PAS+OBJ]".to_string();
+        }
+        return format!("[PAS+OBJ ?? {} equiv]", units.join("/"));
+    }
+    let declared: HashSet<&str> = proc_decl_re()
+        .captures_iter(contents)
+        .map(|c| c.get(1).unwrap().as_str())
+        .filter(|name| !segment_symbol_re().is_match(name))
+        .collect();
+    if !declared.is_empty() && declared.iter().all(|name| !anon_entry_re().is_match(name)) {
+        return format!("[PAS+OBJ !! {} equiv]", units[0]);
+    }
+    format!("[PAS+OBJ ?? {} equiv]", units[0])
+}
+
+pub fn doc_only_name(contents: &str) -> Option<String> {
+    if contents.contains(SYSTEM_EQUIV) {
+        return Some("System".to_string());
+    }
+    stdlib_equiv_re()
+        .captures(contents)
+        .map(|c| c[1].to_string())
+}
+
+pub fn tpu_symbols_source(contents: &str) -> Option<String> {
+    tpu_symbols_re()
+        .captures(contents)
+        .map(|c| c[1].to_string())
+}
+
+pub fn stdlib_shim(contents: &str) -> Option<(String, bool)> {
+    if let Some(name) = doc_only_name(contents) {
+        return Some((name, true));
+    }
+    if contents.contains(SYSTEM_KEPT) || contents.contains(SYSTEM_ALIAS) {
+        return Some(("System".to_string(), false));
+    }
+    if unit_stock_marker(contents).ends_with(" equiv]") {
+        let units = stock_evidence_units(contents);
+        return Some((
+            units.into_iter().next().unwrap_or_else(|| "?".to_string()),
+            false,
+        ));
+    }
+    None
+}
+
+pub fn masked_diffs(
+    orig: &[u8],
+    orig_sites: &[i64],
+    new: &[u8],
+    new_sites: &[i64],
+) -> i64 {
+    let mut skip = HashSet::new();
+    for site in orig_sites.iter().chain(new_sites.iter()) {
+        skip.insert(*site);
+        skip.insert(site.saturating_add(1));
+    }
+    let common = orig.len().min(new.len());
+    let mut diffs = 0i64;
+    for pos in 0..common {
+        if !skip.contains(&(pos as i64)) && orig[pos] != new[pos] {
+            diffs += 1;
+        }
+    }
+    diffs + (orig.len() as i64 - new.len() as i64).abs()
+}
+
+pub fn sites(relocs: &[(i64, i64)], base: i64, size: i64) -> Vec<i64> {
+    let mut out = Vec::new();
+    for (holder, offset) in relocs {
+        let site = holder.saturating_mul(16).saturating_add(*offset).saturating_sub(base);
+        if 0 <= site && site < size {
+            out.push(site);
+        }
+    }
+    out
+}
+
+#[pyclass(module = "tpdecomp.tpdecomp_rs")]
+#[derive(Debug, Clone)]
+pub struct LedgerRow {
+    #[pyo3(get)]
+    pub filename: String,
+    #[pyo3(get)]
+    pub orig_size: Option<i64>,
+    #[pyo3(get)]
+    pub linked_size: Option<i64>,
+    #[pyo3(get)]
+    pub linked_para: Option<i64>,
+    #[pyo3(get)]
+    pub content_diffs: Option<i64>,
+    #[pyo3(get)]
+    pub orig_relocs: Option<i64>,
+    #[pyo3(get)]
+    pub new_relocs: Option<i64>,
+}
+
+#[pymethods]
+impl LedgerRow {
+    #[new]
+    pub fn new(
+        filename: String,
+        orig_size: Option<i64>,
+        linked_size: Option<i64>,
+        linked_para: Option<i64>,
+        content_diffs: Option<i64>,
+        orig_relocs: Option<i64>,
+        new_relocs: Option<i64>,
+    ) -> Self {
+        LedgerRow {
+            filename,
+            orig_size,
+            linked_size,
+            linked_para,
+            content_diffs,
+            orig_relocs,
+            new_relocs,
+        }
+    }
+
+    fn __richcmp__(
+        &self,
+        other: &Self,
+        op: pyo3::pyclass::CompareOp,
+    ) -> pyo3::PyResult<bool> {
+        let a = (
+            &self.filename,
+            self.orig_size,
+            self.linked_size,
+            self.linked_para,
+            self.content_diffs,
+            self.orig_relocs,
+            self.new_relocs,
+        );
+        let b = (
+            &other.filename,
+            other.orig_size,
+            other.linked_size,
+            other.linked_para,
+            other.content_diffs,
+            other.orig_relocs,
+            other.new_relocs,
+        );
+        match op {
+            pyo3::pyclass::CompareOp::Eq => Ok(a == b),
+            pyo3::pyclass::CompareOp::Ne => Ok(a != b),
+            _ => Err(pyo3::exceptions::PyTypeError::new_err(
+                "'<' not supported between instances of 'LedgerRow' and 'LedgerRow'",
+            )),
+        }
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let name = self.filename.as_str().into_pyobject(py)?.repr()?.to_string();
+        Ok(format!(
+            "LedgerRow(filename={}, orig_size={}, linked_size={}, linked_para={}, content_diffs={}, orig_relocs={}, new_relocs={})",
+            name,
+            opt(self.orig_size),
+            opt(self.linked_size),
+            opt(self.linked_para),
+            opt(self.content_diffs),
+            opt(self.orig_relocs),
+            opt(self.new_relocs),
+        ))
+    }
+
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        let tup = pyo3::types::PyTuple::new(
+            py,
+            [
+                self.filename.clone().into_pyobject(py)?.into_any(),
+                opt_obj(py, self.orig_size)?,
+                opt_obj(py, self.linked_size)?,
+                opt_obj(py, self.linked_para)?,
+                opt_obj(py, self.content_diffs)?,
+                opt_obj(py, self.orig_relocs)?,
+                opt_obj(py, self.new_relocs)?,
+            ],
+        )?;
+        tup.hash()
+    }
+
+    fn __getnewargs__(
+        &self,
+    ) -> (
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    ) {
+        (
+            self.filename.clone(),
+            self.orig_size,
+            self.linked_size,
+            self.linked_para,
+            self.content_diffs,
+            self.orig_relocs,
+            self.new_relocs,
+        )
+    }
+}
+
+fn opt(v: Option<i64>) -> String {
+    v.map(|n| n.to_string()).unwrap_or_else(|| "None".to_string())
+}
+
+fn opt_obj(py: Python<'_>, v: Option<i64>) -> PyResult<Bound<'_, PyAny>> {
+    match v {
+        Some(n) => Ok(n.into_pyobject(py)?.into_any()),
+        None => Ok(py.None().into_bound(py)),
+    }
+}
+
+fn type_name(v: &Bound<PyAny>) -> PyResult<String> {
+    Ok(v.get_type().name()?.to_string())
+}
+
+/// Bundle key as str, else the error the Python loop raises first.
+fn dict_key(key: &Bound<PyAny>, op: u8) -> PyResult<String> {
+    if let Ok(s) = key.extract::<String>() {
+        return Ok(s);
+    }
+    let name = type_name(key)?;
+    match op {
+        // fn.endswith(...)
+        0 => Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+            "'{}' object has no attribute 'endswith'",
+            name
+        ))),
+        // _UNIT_FILE.match(fn)
+        1 => Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "expected string or bytes-like object, got '{}'",
+            name
+        ))),
+        // fn[:-4] in tpu_shadowed
+        _ => Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "'{}' object is not subscriptable",
+            name
+        ))),
+    }
+}
+
+fn as_text(v: &Bound<PyAny>) -> Option<String> {
+    if v.is_instance_of::<pyo3::types::PyString>() {
+        v.extract::<String>().ok()
+    } else {
+        None
+    }
+}
+
+fn is_bytes(v: &Bound<PyAny>) -> bool {
+    v.is_instance_of::<pyo3::types::PyBytes>()
+}
+
+/// Python `s[:-4]` (char-based).
+fn drop_last4(s: &str) -> String {
+    let n = s.chars().count().saturating_sub(4);
+    s.chars().take(n).collect()
+}
+
+/// Python `image[a:b]` (clamped, never panics).
+fn py_slice(image: &[u8], a: i64, b: i64) -> &[u8] {
+    let n = image.len() as i64;
+    let lo = a.clamp(0, n) as usize;
+    let hi = b.clamp(0, n) as usize;
+    if hi < lo {
+        return &[];
+    }
+    &image[lo..hi]
+}
+
+pub fn tpu_shadowed_dict(filename: &str, bundle: &Bound<PyDict>) -> PyResult<bool> {
+    if !filename.ends_with(".PAS") || !filename.starts_with('_') {
+        return Ok(false);
+    }
+    let stem = drop_last4(&filename[1..]).to_lowercase();
+    for key in bundle.keys() {
+        let f = dict_key(&key, 2)?;
+        if drop_last4(&f).to_lowercase() == stem && f.ends_with(".TPU") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub fn tpu_side_text_dict(bundle: &Bound<PyDict>, stem: &str) -> PyResult<String> {
+    for candidate in [format!("_{}.PAS", stem), format!("{}.PAS", stem)] {
+        if let Some(v) = bundle.get_item(&candidate)? {
+            if let Some(text) = as_text(&v) {
+                if !text.is_empty() {
+                    return Ok(text);
+                }
+            }
+        }
+    }
+    Ok(String::new())
+}
+
+struct Ctx<'a> {
+    rows: Vec<LedgerRow>,
+    seen_link: HashSet<i64>,
+    claims: HashMap<i64, (i64, String)>,
+    orig_mz: &'a Mz,
+    new_mz: &'a Mz,
+    orig_ranges: HashMap<i64, i64>,
+    new_ranges: HashMap<i64, i64>,
+    seg_lookup: HashMap<i64, String>,
+    empty_lookup: HashMap<String, i64>,
+    by_name: HashMap<String, i64>,
+}
+
+impl Ctx<'_> {
+    fn paired_row(&self, orig_para: i64, link_para: i64, filename: &str) -> LedgerRow {
+        let orig_base = orig_para.saturating_mul(16);
+        let orig_size = (self.orig_ranges[&orig_para] - orig_para).saturating_mul(16);
+        let orig_image = py_slice(
+            &self.orig_mz.image,
+            orig_base,
+            orig_base.saturating_add(orig_size),
+        );
+        let held = sites(&self.orig_mz.relocs, orig_base, orig_size);
+        let new_base = link_para.saturating_mul(16);
+        let new_size = (self.new_ranges[&link_para] - link_para).saturating_mul(16);
+        let new_image = py_slice(
+            &self.new_mz.image,
+            new_base,
+            new_base.saturating_add(new_size),
+        );
+        let fresh = sites(&self.new_mz.relocs, new_base, new_size);
+        LedgerRow {
+            filename: filename.to_string(),
+            orig_size: Some(orig_size),
+            linked_size: Some(new_size),
+            linked_para: Some(link_para),
+            content_diffs: Some(masked_diffs(orig_image, &held, new_image, &fresh)),
+            orig_relocs: Some(held.len() as i64),
+            new_relocs: Some(fresh.len() as i64),
+        }
+    }
+
+    fn pair(&mut self, orig_para: Option<i64>, link_para: Option<i64>, filename: &str) {
+        let valid_orig = orig_para.is_some_and(|p| self.orig_ranges.contains_key(&p));
+        if !valid_orig {
+            let stem = if filename.contains('.') {
+                drop_last4(filename).to_lowercase()
+            } else {
+                filename.to_lowercase()
+            };
+            let size = match link_para {
+                Some(lp) if self.empty_lookup.get(&stem) == Some(&lp) => Some(0),
+                _ => None,
+            };
+            self.rows.push(LedgerRow {
+                filename: filename.to_string(),
+                orig_size: None,
+                linked_size: size,
+                linked_para: link_para,
+                content_diffs: None,
+                orig_relocs: None,
+                new_relocs: None,
+            });
+            return;
+        }
+        let orig_para = orig_para.unwrap();
+        let orig_size = (self.orig_ranges[&orig_para] - orig_para).saturating_mul(16);
+        let held = sites(&self.orig_mz.relocs, orig_para.saturating_mul(16), orig_size);
+        let valid_link = link_para.is_some_and(|p| self.new_ranges.contains_key(&p));
+        if !valid_link {
+            self.rows.push(LedgerRow {
+                filename: filename.to_string(),
+                orig_size: Some(orig_size),
+                linked_size: None,
+                linked_para: None,
+                content_diffs: None,
+                orig_relocs: Some(held.len() as i64),
+                new_relocs: Some(0),
+            });
+            return;
+        }
+        let link_para = link_para.unwrap();
+        self.seen_link.insert(link_para);
+        self.claims.insert(link_para, (orig_para, filename.to_string()));
+        let row = self.paired_row(orig_para, link_para, filename);
+        self.rows.push(row);
+    }
+}
+
+pub fn build_ledger_rs(
+    py: Python<'_>,
+    data: &[u8],
+    bundle: &Bound<PyDict>,
+    exe: &[u8],
+    link_map: &Bound<PyAny>,
+) -> PyResult<Vec<LedgerRow>> {
+    let orig_mz = crate::mz::parse_mz(py, data)?;
+    let new_mz = crate::mz::parse_mz(py, exe)?;
+    let orig_ranges: HashMap<i64, i64> = orig_mz
+        .relocation_segment_ranges()
+        .into_iter()
+        .collect();
+    let new_ranges: HashMap<i64, i64> = new_mz
+        .relocation_segment_ranges()
+        .into_iter()
+        .collect();
+    // Iterate the live dicts in order: first-wins pairing must see
+    // the same order Python does (native maps would re-randomize).
+    let segs = link_map.getattr("segments")?;
+    let segs_dict = segs.cast::<PyDict>()?;
+    let mut seg_lookup: HashMap<i64, String> = HashMap::new();
+    let mut by_name: HashMap<String, i64> = HashMap::new();
+    for (k, v) in segs_dict.iter() {
+        let para: i64 = k.extract()?;
+        let segname: String = v.extract()?;
+        seg_lookup.insert(para, segname.clone());
+        by_name.entry(segname.to_lowercase()).or_insert(para);
+    }
+    let empty = link_map.getattr("empty")?;
+    let empty_dict = empty.cast::<PyDict>()?;
+    let mut empty_lookup: HashMap<String, i64> = HashMap::new();
+    for (k, v) in empty_dict.iter() {
+        let name: String = k.extract()?;
+        let para: i64 = v.extract()?;
+        empty_lookup.insert(name.clone(), para);
+        by_name.entry(name).or_insert(para);
+    }
+    let mut ctx = Ctx {
+        rows: Vec::new(),
+        seen_link: HashSet::new(),
+        claims: HashMap::new(),
+        orig_mz: &orig_mz,
+        new_mz: &new_mz,
+        orig_ranges,
+        new_ranges,
+        seg_lookup,
+        empty_lookup,
+        by_name,
+    };
+
+    let mut main_file: Option<String> = None;
+    for (k, v) in bundle.iter() {
+        let f = dict_key(&k, 0)?;
+        if f.ends_with(".PAS") && as_text(&v).is_some_and(|t| is_program(&t)) {
+            main_file = Some(f);
+            break;
+        }
+    }
+    if let Some(filename) = main_file {
+        let stem = drop_last4(&filename);
+        let link = ctx.by_name.get(&stem.to_lowercase()).copied();
+        ctx.pair(Some(ctx.orig_mz.cs), link, &filename);
+    }
+    let mut units: Vec<String> = Vec::new();
+    for (k, _) in bundle.iter() {
+        let f = dict_key(&k, 1)?;
+        if unit_file_re().is_match(&f) {
+            units.push(f);
+        }
+    }
+    units.sort();
+    for filename in &units {
+        let caps = unit_file_re().captures(filename).expect("unit file");
+        let para = u32::from_str_radix(&caps[1], 16).expect("hex") as i64;
+        if filename.starts_with('_') {
+            let text = bundle
+                .get_item(filename)?
+                .and_then(|v| as_text(&v))
+                .unwrap_or_default();
+            let doc = doc_only_name(&text);
+            let link = if doc.as_deref() == Some("System") {
+                None
+            } else if let Some(name) = doc {
+                ctx.by_name.get(&name.to_lowercase()).copied()
+            } else {
+                None
+            };
+            let orig = if ctx.orig_ranges.contains_key(&para) {
+                Some(para)
+            } else {
+                None
+            };
+            ctx.pair(orig, link, filename);
+        } else {
+            let link = ctx
+                .by_name
+                .get(&drop_last4(filename).to_lowercase())
+                .copied();
+            let orig = if ctx.orig_ranges.contains_key(&para) {
+                Some(para)
+            } else {
+                None
+            };
+            ctx.pair(orig, link, filename);
+        }
+    }
+    let mut renamed: Vec<String> = Vec::new();
+    for (k, v) in bundle.iter() {
+        let f = dict_key(&k, 0)?;
+        if !f.ends_with(".PAS") || unit_file_re().is_match(&f) {
+            continue;
+        }
+        if as_text(&v).is_some_and(|t| is_program(&t)) {
+            continue;
+        }
+        renamed.push(f);
+    }
+    renamed.sort();
+    for filename in &renamed {
+        if tpu_shadowed_dict(filename, bundle)? {
+            continue;
+        }
+        let text = bundle
+            .get_item(filename)?
+            .and_then(|v| as_text(&v))
+            .unwrap_or_default();
+        let para = origin_paragraph(&text);
+        let link = ctx
+            .by_name
+            .get(&drop_last4(filename).to_lowercase())
+            .copied();
+        let orig = para.filter(|p| ctx.orig_ranges.contains_key(p));
+        ctx.pair(orig, link, filename);
+    }
+    let mut tpus: Vec<String> = Vec::new();
+    for (k, v) in bundle.iter() {
+        let f = dict_key(&k, 0)?;
+        if f.ends_with(".TPU") && !f.starts_with('_') && is_bytes(&v) {
+            tpus.push(f);
+        }
+    }
+    tpus.sort();
+    for filename in &tpus {
+        let stem = drop_last4(filename);
+        let mut para = origin_paragraph(&tpu_side_text_dict(bundle, &stem)?);
+        if para.is_none() {
+            if let Some(caps) = unit_file_re().captures(&format!("{}.PAS", stem)) {
+                para = u32::from_str_radix(&caps[1], 16).ok().map(|v| v as i64);
+            }
+        }
+        let link = ctx.by_name.get(&stem.to_lowercase()).copied();
+        let orig = para.filter(|p| ctx.orig_ranges.contains_key(p));
+        ctx.pair(orig, link, filename);
+    }
+    let mut paras: Vec<i64> = ctx.by_name.values().copied().collect();
+    paras.sort();
+    paras.dedup();
+    for para in paras {
+        if !ctx.new_ranges.contains_key(&para) {
+            continue;
+        }
+        if !ctx.seen_link.contains(&para) {
+            let size = (ctx.new_ranges[&para] - para).saturating_mul(16);
+            let segname = match ctx.seg_lookup.get(&para) {
+                Some(name) => name.clone(),
+                None => {
+                    return Err(pyo3::exceptions::PyKeyError::new_err(para));
+                }
+            };
+            ctx.rows.push(LedgerRow {
+                filename: segname,
+                orig_size: None,
+                linked_size: Some(size),
+                linked_para: Some(para),
+                content_diffs: None,
+                orig_relocs: None,
+                new_relocs: None,
+            });
+            continue;
+        }
+        let (orig_para, claimer) = ctx.claims[&para].clone();
+        if claimer.ends_with(".PAS") {
+            if let Some(v) = bundle.get_item(&claimer)? {
+                if let Some(text) = as_text(&v) {
+                    if tpu_symbols_source(&text).is_some() {
+                        let row = ctx.paired_row(orig_para, para, &(drop_last4(&claimer) + ".TPU"));
+                        ctx.rows.push(row);
+                    }
+                }
+            }
+        }
+    }
+    Ok(ctx.rows)
+}
+
+pub fn link_sources_rs(
+    bundle: &Bound<PyDict>,
+) -> PyResult<IndexMap<String, String>> {
+    let mut backed: HashSet<String> = HashSet::new();
+    for (k, _) in bundle.iter() {
+        let f = dict_key(&k, 0)?;
+        if f.ends_with(".TPU") {
+            backed.insert(drop_last4(&f).to_lowercase());
+        }
+    }
+    let mut out = IndexMap::new();
+    for (k, v) in bundle.iter() {
+        let f = dict_key(&k, 0)?;
+        if !f.ends_with(".PAS") {
+            continue;
+        }
+        if let Some(text) = as_text(&v) {
+            if !backed.contains(&drop_last4(&f).to_lowercase().trim_start_matches('_').to_string())
+            {
+                out.insert(drop_last4(&f), text);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub mod bridge {
+    use pyo3::prelude::*;
+    use pyo3::types::PyDict;
+
+    #[pyfunction]
+    fn build_ledger(
+        py: Python<'_>,
+        data: &[u8],
+        bundle: &Bound<PyDict>,
+        exe: &[u8],
+        link_map: &Bound<PyAny>,
+    ) -> PyResult<Vec<super::LedgerRow>> {
+        super::build_ledger_rs(py, data, bundle, exe, link_map)
+    }
+
+    #[pyfunction]
+    fn is_program(contents: &str) -> bool {
+        super::is_program(contents)
+    }
+
+    #[pyfunction]
+    fn origin_paragraph(contents: &str) -> Option<i64> {
+        super::origin_paragraph(contents)
+    }
+
+    #[pyfunction]
+    fn patch_tag_name(contents: &str) -> Option<String> {
+        super::patch_tag_name(contents)
+    }
+
+    #[pyfunction]
+    fn stock_evidence_units(contents: &str) -> Vec<String> {
+        super::stock_evidence_units(contents)
+    }
+
+    #[pyfunction]
+    fn unit_stock_marker(contents: &str) -> String {
+        super::unit_stock_marker(contents)
+    }
+
+    #[pyfunction]
+    fn doc_only_name(contents: &str) -> Option<String> {
+        super::doc_only_name(contents)
+    }
+
+    #[pyfunction]
+    fn tpu_symbols_source(contents: &str) -> Option<String> {
+        super::tpu_symbols_source(contents)
+    }
+
+    #[pyfunction]
+    fn stdlib_shim(contents: &str) -> Option<(String, bool)> {
+        super::stdlib_shim(contents)
+    }
+
+    #[pyfunction]
+    fn tpu_shadowed(filename: &str, bundle: &Bound<PyDict>) -> PyResult<bool> {
+        super::tpu_shadowed_dict(filename, bundle)
+    }
+
+    #[pyfunction]
+    fn tpu_side_text(bundle: &Bound<PyDict>, stem: &str) -> PyResult<String> {
+        super::tpu_side_text_dict(bundle, stem)
+    }
+
+    #[pyfunction]
+    fn masked_diffs(
+        orig: &[u8],
+        orig_sites: Vec<i64>,
+        new: &[u8],
+        new_sites: Vec<i64>,
+    ) -> i64 {
+        super::masked_diffs(orig, &orig_sites, new, &new_sites)
+    }
+
+    #[pyfunction]
+    fn sites(relocs: Vec<(i64, i64)>, base: i64, size: i64) -> Vec<i64> {
+        super::sites(&relocs, base, size)
+    }
+
+    #[pyfunction]
+    fn link_sources(
+        bundle: &Bound<PyDict>,
+    ) -> PyResult<indexmap::IndexMap<String, String>> {
+        super::link_sources_rs(bundle)
+    }
+
+    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_class::<super::LedgerRow>()?;
+        m.add_function(wrap_pyfunction!(build_ledger, m)?)?;
+        m.add_function(wrap_pyfunction!(is_program, m)?)?;
+        m.add_function(wrap_pyfunction!(origin_paragraph, m)?)?;
+        m.add_function(wrap_pyfunction!(patch_tag_name, m)?)?;
+        m.add_function(wrap_pyfunction!(stock_evidence_units, m)?)?;
+        m.add_function(wrap_pyfunction!(unit_stock_marker, m)?)?;
+        m.add_function(wrap_pyfunction!(doc_only_name, m)?)?;
+        m.add_function(wrap_pyfunction!(tpu_symbols_source, m)?)?;
+        m.add_function(wrap_pyfunction!(stdlib_shim, m)?)?;
+        m.add_function(wrap_pyfunction!(tpu_shadowed, m)?)?;
+        m.add_function(wrap_pyfunction!(tpu_side_text, m)?)?;
+        m.add_function(wrap_pyfunction!(masked_diffs, m)?)?;
+        m.add_function(wrap_pyfunction!(sites, m)?)?;
+        m.add_function(wrap_pyfunction!(link_sources, m)?)?;
+        Ok(())
+    }
+}

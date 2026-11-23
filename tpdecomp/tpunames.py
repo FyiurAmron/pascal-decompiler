@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple, Union
 
+from ._accel import _enabled, _rust
 from .tpu import Tpu, parse_tpu
 from .tpulines import ProcLines, decode_tables, tables_by_name
 
@@ -756,7 +757,26 @@ class DataDecl:
     type_text: str = ""
 
 
+#: The kept dataclass under its fallback name (the class keeps
+#: its `DataDecl` name, so reprs never change).
+_DataDecl_py = DataDecl
+
+#: Uniform decl type: the Rust twin when the extension has it
+#: (both paths construct the same class, so decls always
+#: compare), else the kept dataclass.
+DataDecl = _rust.DataDecl \
+    if _rust is not None and hasattr(_rust, "DataDecl") \
+    else _DataDecl_py
+
+
 def _data_decls(text: str) -> List[DataDecl]:
+    """Routes to Rust unless disabled; see `_data_decls_py`."""
+    if not _enabled():
+        return _data_decls_py(text)
+    return list(_rust.data_decls(text, _TYPE_SIZES))
+
+
+def _data_decls_py(text: str) -> List[DataDecl]:
     """Synthetic data declarations with layout spans, in file order."""
     decls = []
     section: Optional[str] = None
@@ -1173,6 +1193,13 @@ def _wrap_long_lines(text: str, limit: int = 127) -> str:
 
 
 def _swap_code(text: str, swaps: List[Tuple[str, str]]) -> str:
+    """Routes to Rust unless disabled; see `_swap_code_py`."""
+    if not _enabled():
+        return _swap_code_py(text, swaps)
+    return _rust.swap_code(text, swaps)
+
+
+def _swap_code_py(text: str, swaps: List[Tuple[str, str]]) -> str:
     """Apply word swaps to code, leaving strings/comments byte-identical."""
     if not swaps:
         return text

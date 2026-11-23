@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
+from ._accel import _enabled, _rust
 from .detect import detect
 from .disasm import (Insn, _has_pfx, basm, disassemble, is_286_only_encoding,
                      is_branch_bytes)
@@ -81,6 +82,18 @@ class Reloc:
         return ("code", "cs_const", "var", "ds_const")[self.rtype >> 6]
 
 
+#: The kept dataclass under its fallback name (the class keeps
+#: its `Reloc` name, so reprs never change).
+_Reloc_py = Reloc
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+Reloc = _rust.Reloc \
+    if _rust is not None and hasattr(_rust, "Reloc") \
+    else _Reloc_py
+
+
 @dataclass
 class Block:
     index: int
@@ -90,11 +103,35 @@ class Block:
     owner: int = 0
 
 
+#: The kept dataclass under its fallback name (the class keeps
+#: its `Block` name, so reprs never change).
+_Block_py = Block
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+Block = _rust.Block \
+    if _rust is not None and hasattr(_rust, "Block") \
+    else _Block_py
+
+
 @dataclass
 class Entry:
     index: int
     block: Optional[int]             # block index or None (e.g. no initialisation code)
     offset: int
+
+
+#: The kept dataclass under its fallback name (the class keeps
+#: its `Entry` name, so reprs never change).
+_Entry_py = Entry
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+Entry = _rust.Entry \
+    if _rust is not None and hasattr(_rust, "Entry") \
+    else _Entry_py
 
 
 @dataclass
@@ -116,11 +153,35 @@ class ProcSym:
         return bool(self.code_type & 0x08)
 
 
+#: The kept dataclass under its fallback name (the class keeps
+#: its `ProcSym` name, so reprs never change).
+_ProcSym_py = ProcSym
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+ProcSym = _rust.ProcSym \
+    if _rust is not None and hasattr(_rust, "ProcSym") \
+    else _ProcSym_py
+
+
 @dataclass
 class ProcParam:
     tag: int                         # raw tag (u16; slots are self-ptrs)
     kind: str                        # TPC type name (slots spell the type)
     passing: str                     # "value" | "var" | "const"
+
+
+#: The kept dataclass under its fallback name (the class keeps
+#: its `ProcParam` name, so reprs never change).
+_ProcParam_py = ProcParam
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+ProcParam = _rust.ProcParam \
+    if _rust is not None and hasattr(_rust, "ProcParam") \
+    else _ProcParam_py
 
 
 @dataclass
@@ -130,12 +191,36 @@ class ProcSig:
     params: List[ProcParam]
 
 
+#: The kept dataclass under its fallback name (the class keeps
+#: its `ProcSig` name, so reprs never change).
+_ProcSig_py = ProcSig
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+ProcSig = _rust.ProcSig \
+    if _rust is not None and hasattr(_rust, "ProcSig") \
+    else _ProcSig_py
+
+
 @dataclass
 class FieldSym:
     name: str
     offset: int
     spell: str                       # "Word" | "array[1..21] of Byte" | type
     size: int = 0
+
+
+#: The kept dataclass under its fallback name (the class keeps
+#: its `FieldSym` name, so reprs never change).
+_FieldSym_py = FieldSym
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+FieldSym = _rust.FieldSym \
+    if _rust is not None and hasattr(_rust, "FieldSym") \
+    else _FieldSym_py
 
 
 @dataclass
@@ -156,12 +241,36 @@ class TypeSym:
     self_ptr: int = 0                # slot value naming this type
 
 
+#: The kept dataclass under its fallback name (the class keeps
+#: its `TypeSym` name, so reprs never change).
+_TypeSym_py = TypeSym
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+TypeSym = _rust.TypeSym \
+    if _rust is not None and hasattr(_rust, "TypeSym") \
+    else _TypeSym_py
+
+
 @dataclass
 class ConstSym:
     name: str
     value: int                       # signed 32-bit const value
     in_interface: bool
     rec_off: int = 0                 # symbol-record file offset (decl order)
+
+
+#: The kept dataclass under its fallback name (the class keeps
+#: its `ConstSym` name, so reprs never change).
+_ConstSym_py = ConstSym
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+ConstSym = _rust.ConstSym \
+    if _rust is not None and hasattr(_rust, "ConstSym") \
+    else _ConstSym_py
 
 
 @dataclass
@@ -178,12 +287,36 @@ class ConstVarSym:
     inferred: bool = False           # no record ($D- stripped the symbol)
 
 
+#: The kept dataclass under its fallback name (the class keeps
+#: its `ConstVarSym` name, so reprs never change).
+_ConstVarSym_py = ConstVarSym
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+ConstVarSym = _rust.ConstVarSym \
+    if _rust is not None and hasattr(_rust, "ConstVarSym") \
+    else _ConstVarSym_py
+
+
 @dataclass
 class DataBlock:
     name: str
     size: int
     data: bytes              # initialised bytes (typed constants); empty for variables
     in_interface: bool
+
+
+#: The kept dataclass under its fallback name (the class keeps
+#: its `DataBlock` name, so reprs never change).
+_DataBlock_py = DataBlock
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+DataBlock = _rust.DataBlock \
+    if _rust is not None and hasattr(_rust, "DataBlock") \
+    else _DataBlock_py
 
 
 #: Global variable type tags (probe T1): predefined types tag identically
@@ -213,6 +346,18 @@ class VarSym:
     in_interface: bool
     kind: str                        # TPC type name, "" for TPU-local slots
     tag: int                         # raw type tag byte
+
+
+#: The kept dataclass under its fallback name (the class keeps
+#: its `VarSym` name, so reprs never change).
+_VarSym_py = VarSym
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+VarSym = _rust.VarSym \
+    if _rust is not None and hasattr(_rust, "VarSym") \
+    else _VarSym_py
 
 
 @dataclass
@@ -266,7 +411,25 @@ class Tpu:
     name: str = ""
 
 
+#: The kept dataclass under its fallback name (the class keeps
+#: its `Tpu` name, so reprs never change).
+_Tpu_py = Tpu
+
+#: Uniform symbol type: the Rust twin when the extension
+#: has it (both paths construct the same class, so symbols
+#: always compare), else the kept dataclass.
+Tpu = _rust.Tpu \
+    if _rust is not None and hasattr(_rust, "Tpu") \
+    else _Tpu_py
+
+
 def _hash_objects(d: bytes, table_ofs: int) -> List[Tuple[int, int, str, int]]:
+    if _enabled():
+        return _rust.hash_objects(d, table_ofs)
+    return _hash_objects_py(d, table_ofs)
+
+
+def _hash_objects_py(d: bytes, table_ofs: int) -> List[Tuple[int, int, str, int]]:
     """All (offset, type, name, info_offset) reachable from one hash table."""
     if not table_ofs:
         return []
@@ -283,6 +446,12 @@ def _hash_objects(d: bytes, table_ofs: int) -> List[Tuple[int, int, str, int]]:
 
 
 def parse_tpu(data: bytes) -> Tpu:
+    if _enabled():
+        return _rust.parse_tpu(data)
+    return parse_tpu_py(data)
+
+
+def parse_tpu_py(data: bytes) -> Tpu:
     art = detect(data)
     if art.kind != "tpu":
         raise ValueError("not a TPU file")
@@ -369,16 +538,17 @@ def parse_tpu(data: bytes) -> Tpu:
     procs.sort(key=lambda p: p.entry)
     const_syms.sort(key=lambda c: c.rec_off)
 
+    # Collect-then-construct: every piece builds in locals and the Tpu
+    # goes up once at the end, so this fallback works with either the
+    # kept dataclass or the Rust twin behind the module-global names.
     cstart = const_start
-    t = Tpu(v, hdr, blocks, entries, procs, units, data[cstart:cstart + hdr["const_size"]],
-            sum(len(b.relocs) for b in blocks), code_start)
-    t.public_offsets = public_offsets
-    t.const_syms = const_syms
-    t.types = types
+    consts = data[cstart:cstart + hdr["const_size"]]
+    reloc_count = sum(len(b.relocs) for b in blocks)
+    overlay = False
     if v == "7.0" and len(data) >= 0x30:
         # Flag word past the parsed header (probe tpuoflag):
         # bit1 marks $O+ units (DOS), bit0 8087 code (MATH).
-        t.overlay = bool(_r16(data, 0x2E) & 2)
+        overlay = bool(_r16(data, 0x2E) & 2)
 
     def owner_name(o: int, fallback: str) -> str:
         if 0 < o < len(data) - 4 and data[o + 3] and o + 4 + data[o + 3] <= len(data):
@@ -387,14 +557,16 @@ def parse_tpu(data: bytes) -> Tpu:
 
     end_var = hdr.get("dll_list") or hdr["unit_list"]
     pos = 0
+    const_blocks = []
     for k, o in enumerate(range(hdr["const_blocks"], hdr["var_blocks"], 8)):
         size, owner = _r16(data, o + 2), _r16(data, o + 6)
-        t.const_blocks.append(DataBlock(owner_name(owner, f"Const{k}"), size,
-                                        t.consts[pos:pos + size], owner in iface))
+        const_blocks.append(DataBlock(owner_name(owner, f"Const{k}"), size,
+                                      consts[pos:pos + size], owner in iface))
         pos += size
+    var_blocks = []
     for k, o in enumerate(range(hdr["var_blocks"], end_var, 8)):
         size, owner = _r16(data, o + 2), _r16(data, o + 6)
-        t.var_blocks.append(DataBlock(owner_name(owner, f"Var{k}"), size, b"", owner in iface))
+        var_blocks.append(DataBlock(owner_name(owner, f"Var{k}"), size, b"", owner in iface))
     # Global variables / typed constants: var_info = flags:u8 offset:u16 in_unit:u16 ... where
     # in_unit is the byte offset of the owning record in the var/const block array. One block
     # record holds every variable of one declaration, each symbol carrying its own offset.
@@ -405,11 +577,11 @@ def parse_tpu(data: bytes) -> Tpu:
         if typ != VAR_ID[v] or data[info] & ~1:
             continue
         idx = _r16(data, info + 3) // 8
-        blocks_ = t.const_blocks if data[info] & 1 else t.var_blocks
+        blocks_ = const_blocks if data[info] & 1 else var_blocks
         if idx < len(blocks_):
             blocks_[idx].name, blocks_[idx].in_interface = name, off in iface
         if v != "7.0" or info + 11 > len(data):
-            if not data[info] & 1 and idx < len(t.var_blocks):
+            if not data[info] & 1 and idx < len(var_blocks):
                 syms.append((idx, _r16(data, info + 1), name,
                              off in iface, None, None))
             continue
@@ -417,18 +589,19 @@ def parse_tpu(data: bytes) -> Tpu:
         pre = _elem_spell(tag16, scope16, syslink, ownlink, typemap,
                               tsizes) if syslink is not None else None
         if data[info] & 1:
-            if idx < len(t.const_blocks):
+            if idx < len(const_blocks):
                 csyms.append((idx, _r16(data, info + 1), name,
                               off in iface, off, pre))
-        elif idx < len(t.var_blocks):
+        elif idx < len(var_blocks):
             syms.append((idx, _r16(data, info + 1), name, off in iface,
                          tag16 & 0xFF, pre))
     per: Dict[int, list] = {}
     for idx, at, name, iface_, tag, pre in syms:
         per.setdefault(idx, []).append((at, name, iface_, tag, pre))
+    vars_ = []
     for idx, members in per.items():
         members.sort()
-        size = t.var_blocks[idx].size
+        size = var_blocks[idx].size
         if not members or members[0][0] != 0:
             continue
         spans = []
@@ -447,17 +620,26 @@ def parse_tpu(data: bytes) -> Tpu:
         if not ok:
             continue
         for at, vsz, name, kind, tag, iface_ in spans:
-            t.vars.append(VarSym(name, idx, at, vsz, iface_, kind, tag))
-    t.vars.sort(key=lambda s: (s.block, s.offset))
-    t.name = _own_name(data, hdr)
+            vars_.append(VarSym(name, idx, at, vsz, iface_, kind, tag))
+    vars_.sort(key=lambda s: (s.block, s.offset))
+    tpu_name = _own_name(data, hdr)
+    tconsts: List[ConstVarSym] = []
     if v == "7.0":
-        t.tconsts.extend(_parse_const_vars(t, csyms))
-        t.tconsts.extend(
-            _infer_consts(t, {idx for idx, *_ in csyms}))
-        t.tconsts.sort(key=lambda c: (c.rec_off, c.block, c.offset))
+        # A kept-dataclass facade carries the const readers' inputs;
+        # the shipped Tpu goes up once below from finished locals.
+        facade = _Tpu_py(v, hdr, blocks, entries, procs, units, consts,
+                         reloc_count, code_start, const_blocks,
+                         var_blocks, vars_, const_syms, [], types,
+                         public_offsets, None, debug, None, overlay,
+                         tpu_name)
+        tconsts.extend(_parse_const_vars(facade, csyms))
+        facade.tconsts = tconsts
+        tconsts.extend(
+            _infer_consts(facade, {idx for idx, *_ in csyms}))
+        tconsts.sort(key=lambda c: (c.rec_off, c.block, c.offset))
         kept: List[ConstVarSym] = []
         by_blk: Dict[int, List[ConstVarSym]] = {}
-        for c in t.tconsts:
+        for c in tconsts:
             by_blk.setdefault(c.block, []).append(c)
         for idx in sorted(by_blk):
             members = sorted(by_blk[idx], key=lambda c: c.offset)
@@ -470,10 +652,12 @@ def parse_tpu(data: bytes) -> Tpu:
                 prev = c.offset + c.size
             if tiles and members and \
                     members[-1].offset + members[-1].size \
-                    <= t.const_blocks[idx].size:
+                    <= const_blocks[idx].size:
                 kept.extend(members)
-        t.tconsts = sorted(kept,
-                           key=lambda c: (c.rec_off, c.block, c.offset))
+        tconsts = sorted(kept,
+                         key=lambda c: (c.rec_off, c.block, c.offset))
+    source_lines = None
+    build_time = None
     if v == "7.0":
         # Debug info shows as a non-empty line_lengths section
         # ($D+ builds; $D- leaves it empty). The $D- single-file
@@ -481,12 +665,14 @@ def parse_tpu(data: bytes) -> Tpu:
         # count at +4 (probe PRINTER-PROBE-OK NOSTACK: the end.
         # line reproduces it); anything else stays unparsed.
         lc, ll = hdr["line_count"], hdr["line_lengths"]
-        t.debug_info = debug
         if ll - lc == 6:
             count = _r16(data, lc + 4)
-            t.source_lines = count if 1 <= count <= 30000 else None
-        t.build_time = _file_record_time(data, hdr, t.name)
-    return t
+            source_lines = count if 1 <= count <= 30000 else None
+        build_time = _file_record_time(data, hdr, tpu_name)
+    return Tpu(v, hdr, blocks, entries, procs, units, consts,
+               reloc_count, code_start, const_blocks, var_blocks,
+               vars_, const_syms, tconsts, types, public_offsets,
+               source_lines, debug, build_time, overlay, tpu_name)
 
 
 def _is_ident(bs: bytes) -> bool:
@@ -499,6 +685,12 @@ def _is_ident(bs: bytes) -> bool:
 
 
 def read_debug_param_names(data: bytes) -> Optional[Dict[str, List[str]]]:
+    if _enabled():
+        return _rust.read_debug_param_names(data)
+    return read_debug_param_names_py(data)
+
+
+def read_debug_param_names_py(data: bytes) -> Optional[Dict[str, List[str]]]:
     """TRUE param names from $D+ debug records, else None.
 
     $D+ stores unchained 0x51 records (next/type/len/name;
@@ -573,6 +765,12 @@ def _caret_target(tlink: int, tscope: int, syslink: Optional[int],
 
 
 def caret_sites(data: bytes) -> List[Tuple[int, str]]:
+    if _enabled():
+        return _rust.caret_sites(data)
+    return caret_sites_py(data)
+
+
+def caret_sites_py(data: bytes) -> List[Tuple[int, str]]:
     """(record off, target name) per ^T spelling in source order (7.0).
 
     Every ^T spelling (record field, array elem, var, typed const,
@@ -640,6 +838,12 @@ def caret_sites(data: bytes) -> List[Tuple[int, str]]:
 
 
 def predict_interface_ck(data: bytes, sums: Dict[str, int]) -> int:
+    if _enabled():
+        return _rust.predict_interface_ck(data, sums)
+    return predict_interface_ck_py(data, sums)
+
+
+def predict_interface_ck_py(data: bytes, sums: Dict[str, int]) -> int:
     """Absolute $D- interface checksum from TPU bytes + param-name sums.
 
     sums maps proc name (any case) to its param-name length sum; ^T
@@ -815,6 +1019,18 @@ def _parse_sig_70(data: bytes, info: int, nargs: int,
                   ownlink: Optional[int] = None,
                   typemap: Optional[Dict[int, str]] = None
                   ) -> Optional[ProcSig]:
+    if _enabled():
+        return _rust.parse_sig_70(data, info, nargs, debug, syslink,
+                                  ownlink, typemap)
+    return _parse_sig_70_py(data, info, nargs, debug, syslink, ownlink,
+                            typemap)
+
+
+def _parse_sig_70_py(data: bytes, info: int, nargs: int,
+                     debug: bool, syslink: Optional[int] = None,
+                     ownlink: Optional[int] = None,
+                     typemap: Optional[Dict[int, str]] = None
+                     ) -> Optional[ProcSig]:
     """Signature from a 7.0 proc record, else None (decline to bare).
 
     Layout: result u16 at +18 (0 = procedure), scope link at
@@ -895,6 +1111,13 @@ def _parse_sig_70(data: bytes, info: int, nargs: int,
 
 def _parse_const(data: bytes, info: int,
                  syslink: Optional[int] = None) -> Optional[int]:
+    if _enabled():
+        return _rust.parse_const(data, info, syslink)
+    return _parse_const_py(data, info, syslink)
+
+
+def _parse_const_py(data: bytes, info: int,
+                    syslink: Optional[int] = None) -> Optional[int]:
     """Untyped integer const value, else None (only the proven shape).
 
     Integer consts read `52 01` plus the System scope link
@@ -962,6 +1185,15 @@ def _parse_types_70(data: bytes,
                     objs: List[Tuple[int, int, str, int]],
                     syslink: Optional[int], ownlink: Optional[int]
                     ) -> Tuple[List[TypeSym], Dict[int, str]]:
+    if _enabled():
+        return _rust.parse_types_70(data, objs, syslink, ownlink)
+    return _parse_types_70_py(data, objs, syslink, ownlink)
+
+
+def _parse_types_70_py(data: bytes,
+                       objs: List[Tuple[int, int, str, int]],
+                       syslink: Optional[int], ownlink: Optional[int]
+                       ) -> Tuple[List[TypeSym], Dict[int, str]]:
     """Interface types plus the slot self-pointer map (7.0).
 
     String, array, and record 0x50 records decode by the
@@ -1194,6 +1426,12 @@ def _parse_types_70(data: bytes,
 
 
 def _parse_const_vars(t: Tpu, csyms: list) -> List[ConstVarSym]:
+    if _enabled():
+        return _rust.parse_const_vars(t, csyms)
+    return _parse_const_vars_py(t, csyms)
+
+
+def _parse_const_vars_py(t: Tpu, csyms: list) -> List[ConstVarSym]:
     """Typed consts with spellable scalar kinds, else skipped.
 
     Each 0x51 const record names its block/offset; the value
@@ -1239,6 +1477,9 @@ def _parse_const_vars(t: Tpu, csyms: list) -> List[ConstVarSym]:
     return out
 
 
+# NOTE: _infer_consts stays Python for now: the twin loses 2.75x to the
+# per-reloc getattr tax (bench tpu-infer, info only). It routes when
+# parse_tpu goes native and calls the infer logic internally (commit 2).
 def _infer_consts(t: Tpu, csym_blocks: set) -> List[ConstVarSym]:
     """Consts for recordless const blocks from ds_const fixups.
 
@@ -1315,6 +1556,8 @@ def _infer_consts(t: Tpu, csym_blocks: set) -> List[ConstVarSym]:
     return out
 
 
+# NOTE: repoint_init stays Python: parse dominates both paths and the
+# twin measures noisy parity (bench tpu-repoint, info only).
 def repoint_init(data: bytes, proc_name: str) -> Optional[bytes]:
     """TPU bytes with entry 0 naming `proc_name`'s block, or None.
 
@@ -1397,6 +1640,12 @@ def _system_tpu_candidate(version: str = "7.0") -> Optional[Tuple[Path, Tpu]]:
 
 
 def _system_data_names(data: bytes) -> Dict[Tuple[int, int], str]:
+    if _enabled():
+        return _rust.system_data_names(data)
+    return _system_data_names_py(data)
+
+
+def _system_data_names_py(data: bytes) -> Dict[Tuple[int, int], str]:
     """(block, offset) -> name for System 0x51 data records.
 
     Block byte 0 is the var area (Input at +0, Output at
@@ -1519,6 +1768,9 @@ def _stack_check_len(ins: List[Insn], k: int) -> int:
     return 0
 
 
+# NOTE: strip_frame stays Python for now: the twin loses ~2x to the
+# per-touch getattr tax on a sub-microsecond body (bench tpu-strip,
+# info only). It routes when body_items ports and calls it internally.
 def strip_frame(ins: List[Insn], check_ok=None) -> Tuple[List[Insn], bool, bool]:
     """(visible, had_frame, had_stack_check) with the TPC frame removed.
 
@@ -2533,6 +2785,12 @@ def _type_decl_lines(ty: TypeSym) -> List[str]:
 
 
 def _file_records(data: bytes, hdr: Dict[str, int]) -> List[Tuple[int, str, Optional[datetime.datetime]]]:
+    if _enabled():
+        return _rust.file_records(data, hdr)
+    return _file_records_py(data, hdr)
+
+
+def _file_records_py(data: bytes, hdr: Dict[str, int]) -> List[Tuple[int, str, Optional[datetime.datetime]]]:
     """(kind, name, mtime) file records of the src_name section.
 
     Each record is a kind byte, two header bytes, the DOS
@@ -2575,6 +2833,13 @@ def _file_records(data: bytes, hdr: Dict[str, int]) -> List[Tuple[int, str, Opti
 
 def _file_record_time(data: bytes, hdr: Dict[str, int],
                       unit: Optional[str]) -> Optional[datetime.datetime]:
+    if _enabled():
+        return _rust.file_record_time(data, hdr, unit)
+    return _file_record_time_py(data, hdr, unit)
+
+
+def _file_record_time_py(data: bytes, hdr: Dict[str, int],
+                         unit: Optional[str]) -> Optional[datetime.datetime]:
     """Recorded source mtime, else None.
 
     The src_name section carries one file record per input:
@@ -2716,6 +2981,8 @@ def _standin_name(entry: int, taken: Set[str]) -> str:
     return name
 
 
+# NOTE: _standins stays Python: the twin loses to the getattr tax
+# (bench tpu-standins, info only). It routes when its callers port.
 def _standins(t: Tpu) -> Dict[int, str]:
     """P{entry} names for impl-only entries with code."""
     by_entry = t.proc_by_entry()
@@ -2794,6 +3061,8 @@ def _stub_dangling_standins(t: Tpu, out: List[str],
     out[at:at] = stub
 
 
+# NOTE: _var_name_at stays Python: sub-microsecond body, the twin
+# loses to FFI (bench tpu-varat, info only).
 def _var_name_at(t: Tpu, rblock: int, roffset: int) -> Optional[Tuple[str, int]]:
     """(name, delta) own var covering a var reloc, else None."""
     idx = rblock // 8
@@ -2803,6 +3072,8 @@ def _var_name_at(t: Tpu, rblock: int, roffset: int) -> Optional[Tuple[str, int]]
     return None
 
 
+# NOTE: _const_name_at stays Python: sub-microsecond body, the twin
+# loses to FFI (bench tpu-constat, info only).
 def _const_name_at(consts: list, roffset: int) -> Optional[Tuple[str, int]]:
     """(name, delta) const covering a ds_const reloc, else None."""
     best = None
@@ -2815,6 +3086,8 @@ def _const_name_at(consts: list, roffset: int) -> Optional[Tuple[str, int]]:
     return best[0], roffset - best[1]
 
 
+# NOTE: _sys_data_at stays Python: marginal/noisy parity on a tiny
+# body (bench tpu-sysat, info only). It routes when callers port.
 def _sys_data_at(sysrefs: SystemRefs, space: int,
                  roffset: int) -> Optional[Tuple[str, int]]:
     """(name, delta) System datum covering a data reloc, else None.

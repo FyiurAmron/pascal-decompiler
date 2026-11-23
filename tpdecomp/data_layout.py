@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from typing import Dict, FrozenSet, Optional, Sequence, Set, Tuple
 
+from ._accel import _enabled, _rust
+
 
 _GAP_SCALARS = {
     1: "ShortInt",
@@ -26,6 +28,12 @@ _UNUSED_BYTE_TYPE = "ShortInt"
 
 
 def set_unused_byte_type(kind: str) -> None:
+    _set_unused_byte_type_py(kind)
+    if _rust is not None:
+        _rust.set_unused_byte_type(kind)
+
+
+def _set_unused_byte_type_py(kind: str) -> None:
     """Choose the one-byte filler spelling.
 
     `shortint` selects ShortInt, `byte` selects Byte; the
@@ -41,7 +49,13 @@ def set_unused_byte_type(kind: str) -> None:
     _GAP_SCALARS[1] = _UNUSED_BYTE_TYPE
 
 
-def gap_filler_types(
+def gap_filler_types(items):
+    if _enabled():
+        return _rust.gap_filler_types(items)
+    return _gap_filler_types_py(items)
+
+
+def _gap_filler_types_py(
         items: Sequence[Tuple[str, int, int]]) -> Dict[int, str]:
     """Choose the mode scalar type for each size present in ``items``."""
     counts = defaultdict(Counter)
@@ -57,7 +71,13 @@ def gap_filler_types(
     return out
 
 
-def gap_filler_type(size: int,
+def gap_filler_type(size, items=()):
+    if _enabled():
+        return _rust.gap_filler_type(size, items)
+    return _gap_filler_type_py(size, items)
+
+
+def _gap_filler_type_py(size: int,
                     items: Sequence[Tuple[str, int, int]] = ()
                     ) -> Optional[str]:
     """Choose the most common known scalar type of ``size`` bytes.
@@ -93,7 +113,13 @@ def item_alignment(kind: str, size: int) -> Optional[int]:
     return None
 
 
-def padding_filler_offsets(
+def padding_filler_offsets(items, skip=frozenset()):
+    if _enabled():
+        return _rust.padding_filler_offsets(items, skip)
+    return _padding_filler_offsets_py(items, skip)
+
+
+def _padding_filler_offsets_py(
         items: Sequence[Tuple[str, int, int]],
         skip: FrozenSet[int] = frozenset()) -> Set[int]:
     """Offsets of filler items that are exactly TPC alignment padding.

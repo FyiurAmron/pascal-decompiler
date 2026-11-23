@@ -12313,3 +12313,52 @@ at (8, 0) and (25, 0) throughout and are omitted.
   must check .so freshness); sweep_until lambdas see
   detail-less CsInsn (guards take `.bytes` there);
   x86_ids dedupes shared ids (304 consts).
+- 2026-11-22 Post-id-migration profile (DIGIWARR, 36.3s
+  main-process tottime): `span_shapes` is 12.8s (35%),
+  the only slice-sized target left; regex totals 0.7s
+  and sweep_until capstone calls 0.9s (both under the
+  stop rule). Bridge timing (739 spans, env-gated hack,
+  reverted after): ctx conversion 5.8s (7.8ms/span),
+  Engine::new 2.1s (2.9ms/span, re-indexes plus
+  IndexMap-to-HashMap string clones), shapes compute
+  only 2.0s (2.6ms/span); insns/writeback/found and the
+  STANDARD_FILES import are noise. The ctx converter
+  re-reads the vote sinks write_back appends to, so a
+  convert-once cache would break accumulation - the
+  clean fix is the S7 rewrite this log's program
+  now targets.
+- 2026-11-23 S7 cli leaves LANDED (hue escapes,
+  verbose paint, ratio line, bundle table twins plus
+  bench_cli). Routed 7 (hue_full 0.26, hue_esc 0.25,
+  hue_dot 0.36, hue_text 0.37, rainbow 0.16, subject
+  0.31, verbose 0.24); equality-gated only: white
+  2.15 and dim 2.25 (FFI beats an f-string), ratio
+  1.00 (parity), table 0.66 color / 1.08 plain
+  (mixed - the plain leg pays mapping-protocol glue;
+  reroute once code_ratio goes native and the twin
+  can drop its callbacks). Exactness work: colorsys
+  hls mirrored op-for-op with sign-branch
+  normalization (double-mod round-trips fractions by
+  1 ulp); int hues exact at any size (mod-first in
+  i128, operator fallback replaying `* 30` / `% 360`,
+  exact-type fast path so subclasses keep their
+  overrides); word class is L*/N*/_ (59K-point sweep
+  proved char::is_alphanumeric takes 1063
+  Other_Alphabetic marks Python rejects); per-side
+  slash widths pre-passed; lazy row reads in _py
+  touch order (pre-pass never sees content_diffs);
+  census unpack/subscript errors matched (3.14 "got
+  N" form); seams resolve where _py binds them
+  (cli.* vs ledger.tpu_shadowed). Gates: core 1068,
+  heavy 362 plus the same 2 pre-existing failures
+  (re-proven under TPDECOMP_RUST=0), emulator 96
+  plus dosbox 8, full twin bench green, all three
+  game bundles byte-identical RUST=1 vs RUST=0 with
+  byte-identical stderr tables (dir path and elapsed
+  only: BOMBKI 6.4s vs 19.2s, DIGIWARR 79.3s vs
+  108.5s, OTCHLAN 10.2s vs 26.0s). Note: OTCHLAN
+  terse dots are 46 under RUST=1 vs 48 under
+  RUST=0, deterministically each way; a RUST=1 run
+  with cli paint forced to _py still shows 46, so
+  the 2-call drift comes from an earlier twin's
+  path, not this commit (bundles identical).

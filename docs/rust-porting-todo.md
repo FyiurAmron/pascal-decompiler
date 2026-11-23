@@ -1,25 +1,26 @@
-# Rust + PyO3 vertical-slice port plan
+# Rust port plan
 
 ## Goal
 
-Port the entire tpdecomp application to Rust in vertical hot
-slices with minimal glue, keeping every intermediate state
-byte-identical to today as proven by the ledger and test
-suite. Baseline: DIGIWARR `reconstruct_bundle` 56.5s wall
-(8 workers), full CLI ~265s, bundle sha `7c87b814c15d8f69`,
-core suite green, all ledgers 0 diffs.
+Port the entire tpdecomp application to Rust and kill
+the Python. End state: a Rust binary ships the tool, no
+`.py` files remain. Every intermediate state keeps all
+three game bundles byte-identical to today as proven by
+the ledger and test suite. Baseline: DIGIWARR
+`reconstruct_bundle` 56.5s wall (8 workers), full CLI
+~265s, core suite green, all ledgers 0 diffs.
 
 ## Success Criteria
 
-- Each landed slice keeps all three game bundles
-  byte-identical and all ledgers at 0 diffs, with the core
-  suite green in both Rust-enabled and Rust-disabled modes.
-- A committed benchmark shows a measured wall-time
-  improvement per slice; the program stops expanding scope
-  when a slice measures under ~10% gain.
-- Contributors without Rust installed can still run the full
-  suite (pure-Python fallback, no new hard build requirement
-  for the default path).
+- Each landed module keeps all three game bundles
+  byte-identical and all ledgers at 0 diffs, with the
+  core suite green.
+- Killed Python stays killed: the `.py` files die in
+  one final commit, only with explicit human approval,
+  after every commit below it is perf-tested alone and
+  the whole stack is perf-tested together.
+- The CLI keeps working the same way throughout;
+  only the language underneath changes.
 
 ## Approach
 
@@ -34,23 +35,30 @@ through one compat shim, so every step bisects. The
 default profile is release (`maturin develop --release`).
 
 FFI boundary rule (from the M1 measurement): no per-call or
-per-position FFI anywhere. Boundaries enclose
-millisecond-scale subsystems and are crossed O(1) times per
-unit of work: one bridge call converts the inputs, runs the
-whole subsystem in Rust, and converts the outputs back.
-Per-function probes measured net-negative (FFI floor plus
-per-span view build beats sub-microsecond bodies, -8% to
--14% at the wall) and are forbidden; ported functions serve
-only as nested calls inside a slice.
+per-position FFI anywhere. While both languages coexist,
+boundaries enclose millisecond-scale subsystems and are
+crossed O(1) times per unit of work: one bridge call
+converts the inputs, runs the whole subsystem in Rust, and
+converts the outputs back. Per-function probes measured
+net-negative (FFI floor plus per-span view build beats
+sub-microsecond bodies, -8% to -14% at the wall) and are
+forbidden; ported functions serve only as nested calls
+inside a module.
 
-Each slice lands in two phases: first the reachable library
-bottom-up with differential tests (twins as nested calls, no
-routing), then the rows, loop, and bridges with an atomic
-flip. Row twins are tested by lockstep replay: the harness
-injects the live Python scan state into the Rust engine
-before each row and compares the verdict plus the full
-state after. Fixtures regenerate live from the corpus (no
-pickles); rows the corpus never fires get hand fixtures.
+Each module lands in three steps: first the Rust twin with
+differential tests against the Python original, then the
+`.py` file grows a router (Rust by default, the kept
+original as fallback under `TPDECOMP_RUST=0`), then a
+committed benchmark in `tpdecomp/bench/` proves the twin
+against the original on real inputs and fails on a 2x+
+regression. Callers and tests stay untouched: they import
+the kept module and exercise the shipped path. Modules go
+leaves-first (fewest dependents first). Row twins are
+tested by lockstep replay: the harness injects the live
+Python scan state into the Rust engine before each row and
+compares the verdict plus the full state after. Fixtures
+regenerate live from the corpus (no pickles); rows the
+corpus never fires get hand fixtures.
 
 Rejected alternatives: full big-bang rewrite (no incremental
 verification, months without payoff); Cython (unannotated
@@ -157,16 +165,15 @@ per-call routing was measured and fully reverted.
   live-capstone test), row-data and printer paths stay
   strings. REMAINING: op_str/operand migration and
   measured handle/allocation/parallelism tuning.
-- S7 - DECISION REQUIRED (audited 2026-11-20, see
-  log): the remaining tail fails the stop rule
-  individually (_pre_entry_items 2.7s over ~1950
-  lines with mass `_Line` output; per-unit data
-  sweeps ~1.5s over ~2000 lines; scattered emitter
-  loops under 1s each). Release switch done;
-  remaining options: shared span mirror (kills
-  the 3-4x per-span conversion overhead) or grind
-  the tail slice by slice. Human picks the
-  direction.
+- S7 - full rewrite (human set, 2026-11-22): port
+  every remaining module to Rust, leaves first, each
+  with its router, fallback, and benchmark as above.
+  Measured span_shapes split behind the decision: ctx
+  conversion 5.8s, engine rebuild 2.1s, real compute
+  2.0s per DIGIWARR run. The per-span conversion tax
+  dies with the bridge once the drivers are Rust. The
+  `.py` files die in one final commit, only with
+  explicit human approval.
 
 Out of scope for this program: behavior changes of any
 kind, public API changes.

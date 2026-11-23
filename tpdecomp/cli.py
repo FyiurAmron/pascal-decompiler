@@ -10,6 +10,7 @@ import time
 from typing import Dict, Optional, Tuple
 from pathlib import Path
 
+from ._accel import _enabled, _rust
 from .config import apply_config, load_config
 from .detect import detect
 from .extract_signatures_from_tpus import extract_signatures
@@ -42,6 +43,12 @@ _DIM = "\x1b[90m"
 
 
 def _hue_esc_full(hue: float) -> str:
+    if _enabled():
+        return _rust.hue_esc_full(hue)
+    return _hue_esc_full_py(hue)
+
+
+def _hue_esc_full_py(hue: float) -> str:
     """Truecolor foreground escape for a hue in degrees."""
     red, green, blue = colorsys.hls_to_rgb((hue % 360) / 360, 0.5, 1.0)
     return (f"\x1b[38;2;{round(red * 255)};{round(green * 255)};"
@@ -49,11 +56,23 @@ def _hue_esc_full(hue: float) -> str:
 
 
 def _hue_esc(index: int) -> str:
+    if _enabled():
+        return _rust.hue_esc(index)
+    return _hue_esc_py(index)
+
+
+def _hue_esc_py(index: int) -> str:
     """Truecolor foreground escape for a hue-wheel index (30 degrees each)."""
     return _hue_esc_full(index * _DOT_HUE_STEP)
 
 
 def _hue_dot(index: int) -> str:
+    if _enabled():
+        return _rust.hue_dot(index)
+    return _hue_dot_py(index)
+
+
+def _hue_dot_py(index: int) -> str:
     """One progress dot, hue-shifted per call, pure function of `index`.
 
     Hue starts at red and advances 30 degrees per dot, wrapping
@@ -65,11 +84,23 @@ def _hue_dot(index: int) -> str:
 
 
 def _hue_text(text: str, index: int) -> str:
+    if _enabled():
+        return _rust.hue_text(text, index)
+    return _hue_text_py(text, index)
+
+
+def _hue_text_py(text: str, index: int) -> str:
     """`text` painted at a hue-wheel index, reset after."""
     return f"{_hue_esc(index)}{text}{_RESET}"
 
 
 def _rainbow_text(text: str) -> str:
+    if _enabled():
+        return _rust.rainbow_text(text)
+    return _rainbow_text_py(text)
+
+
+def _rainbow_text_py(text: str) -> str:
     """`text` spread across the full hue wheel, per character."""
     return "".join(
         f"{_hue_esc_full((pos * 360 / len(text)) % 360)}{char}{_RESET}"
@@ -90,11 +121,23 @@ _NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
 
 
 def _paint_subject(subject: str) -> str:
+    if _enabled():
+        return _rust.paint_subject(subject)
+    return _paint_subject_py(subject)
+
+
+def _paint_subject_py(subject: str) -> str:
     """`subject:` in step cyan, the whole subject (spaces included)."""
     return _hue_text(subject, _STEP_HUE_INDEX)
 
 
 def _color_verbose(line: str) -> str:
+    if _enabled():
+        return _rust.color_verbose(line)
+    return _color_verbose_py(line)
+
+
+def _color_verbose_py(line: str) -> str:
     """Paint a verbose phase line: gray `[time]`, cyan subject, yellow numbers.
 
     Unconditional - the caller gates on _color_enabled. The

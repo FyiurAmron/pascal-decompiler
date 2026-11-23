@@ -34,6 +34,8 @@ limit is left alone and reported.
 
 import re
 
+from ._accel import _enabled, _rust
+
 
 INDENT = 2
 # TP7's hard limit; a longer line is a compile error.
@@ -236,7 +238,15 @@ def plan(text: str, max_col: int):
     """Return (new_text, indented, skipped) without writing anything.
 
     `indented` and `skipped` hold 1-based line numbers.
+    Routes to Rust unless disabled; the original below is the
+    `TPDECOMP_RUST=0` fallback and the perf reference.
     """
+    if _enabled():
+        return _rust.reindent_plan(text, max_col)
+    return _plan_py(text, max_col)
+
+
+def _plan_py(text: str, max_col: int):
     lines = text.split("\n")
     code = _blank_lines(lines)
     want = desired_indents(code)

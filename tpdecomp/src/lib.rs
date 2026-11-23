@@ -7,8 +7,27 @@
 
 use pyo3::prelude::*;
 
+mod data_layout;
+mod detect;
+mod emu;
+mod extract;
+mod helpers;
+mod ledger;
+mod segments;
+mod stockunits;
+mod cli;
+mod project;
+mod tpu;
+mod tpu_engine;
+mod tpu_solver;
+mod tpunames;
 mod m1;
+mod mapfile;
 mod model;
+mod mz;
+mod omf;
+mod reindent;
+mod sysentries;
 mod s1a;
 mod s1b;
 mod s1b_drive;
@@ -21,6 +40,8 @@ mod s4;
 mod s5;
 mod s6;
 mod span;
+mod toolchain;
+mod tpulines;
 mod x86_ids;
 
 /// (data offset, value) for `mov word ptr [imm16], imm16`, else None.
@@ -46,7 +67,26 @@ fn tpdecomp_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(word_const_at, m)?)?;
     m.add_class::<span::SpanView>()?;
     m.add_class::<span::ProbeCtx>()?;
+    data_layout::bridge::register(m)?;
+    detect::bridge::register(m)?;
+    emu::bridge::register(m)?;
+    extract::bridge::register(m)?;
+    helpers::bridge::register(m)?;
+    ledger::bridge::register(m)?;
+    segments::bridge::register(m)?;
+    stockunits::bridge::register(m)?;
+    cli::bridge::register(m)?;
+    project::bridge::register(m)?;
+    tpu::bridge::register(m)?;
+    tpu_engine::bridge::register(m)?;
+    tpu_solver::bridge::register(m)?;
+    tpunames::bridge::register(m)?;
     m1::probe::register(m)?;
+    mapfile::bridge::register(m)?;
+    mz::bridge::register(m)?;
+    omf::bridge::register(m)?;
+    reindent::bridge::register(m)?;
+    sysentries::bridge::register(m)?;
     s1a::probe::register(m)?;
     s1b::probe::register(m)?;
     s1b_drive::bridge::register(m)?;
@@ -59,5 +99,7 @@ fn tpdecomp_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     s5::probe::register(m)?;
     s5::bridge::register(m)?;
     s6::bridge::register(m)?;
+    toolchain::bridge::register(m)?;
+    tpulines::bridge::register(m)?;
     Ok(())
 }
