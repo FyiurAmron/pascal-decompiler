@@ -12362,3 +12362,524 @@ at (8, 0) and (25, 0) throughout and are omitted.
   with cli paint forced to _py still shows 46, so
   the 2-call drift comes from an earlier twin's
   path, not this commit (bundles identical).
+- 2026-11-23 S7 remainder scoped by RUST=1 coverage
+  (sys.monitoring first-hit probe over core gate plus
+  all three game bundles): 383 prod-live defs, 191
+  test-only-live, 34 never-live across disasm /
+  reconstruct / unit_reconstruct (608 total). PORT =
+  555 live defs; SKIP = 7 bridge drivers (top-down
+  later), 13 test-only probed matchers
+  (probe-covered), 34 never-live (slice-covered or
+  dead). Sets frozen in build/tmp/scope/sets.json.
+  Wave 0 = 243 leaves. D1a LANDED (15 smallest
+  disasm leaves): 6 router-only reuses of pinned
+  probe exports (has_pfx, long_imm, value_operand,
+  char_literal, bare_string, strip_bare), 9 fresh
+  twins in disasm.rs. Routed 4 stable wins
+  (branch 0.29, haspfx 0.43, strip 0.39, label
+  0.87-0.95); 11 equality-gated (Insn-attr twins
+  lose 1.6-4.5x to the getattr tax, pas_hex 1.2-1.6x
+  to callback glue, bare/longimm/valueop/charlit sit
+  in noise). Namespace fix: 6 colliding view/typed
+  probe exports renamed probe_* (tests plus _accel
+  shims updated), label_decl probe replaced by the
+  exact twin (no unwrap panics). Domain fix:
+  PyO3 &[u8] rejects bytearray, which really flows
+  (Capstone CsInsn.bytes) - all bytes params widened
+  to Vec<u8>, pinned in bench. Gates: core 1068,
+  heavy 362 plus the same 2 pre-existing failures
+  (re-proven RUST=0 on this tree - test names touch
+  label/boolean_call but pure Python fails alike),
+  emulator 96 plus dosbox 8, all three bundles
+  byte-identical.
+- 2026-11-23 S7 D1b LANDED (next 20 disasm leaves):
+  3 router-only reuses (arith_operand, trivial_arg_text,
+  disassemble probes), 17 fresh twins. Routed 2
+  stable wins (is_286 0.49, arithop 0.55); 18
+  equality-gated, including disassemble (routing
+  would skip the lru cache: 287x regression proven
+  in bench) and the Insn-attr matchers (1.1-4.1x
+  getattr tax). Namespace: 15 more view/typed probes
+  renamed probe_*. Exactness fixes: arith_operand
+  probe now raises KeyError on bad ops (was panic -
+  the router broke test_arith_operand_battery
+  otherwise); all raw twins take bytes/bytearray
+  only and fail loudly otherwise (Vec<u8> silently
+  accepts lists, which compare by value where _py
+  compares by type); guard arithmetic in i128
+  (comparisons exact), endpos/factor narrow loudly;
+  unpack_slice helper replicates slice+unpack errors.
+  Gates: core 1068, heavy 362 plus the same 2
+  pre-existing failures (re-proven RUST=0), emulator
+  96 plus dosbox 8, all three bundles byte-identical.
+- 2026-11-24 S7 D1d LANDED (15 bigger disasm leaves):
+  1 router-only reuse (arith_cond_text probe), 14
+  fresh twins. Routed 1 stable win (word_sub_mul
+  0.56x4); 14 equality-gated (1.5-3.7x getattr tax).
+  Namespace: 14 more view probes renamed probe_*.
+  Scope refinements: _disassemble_py moved to SKIP
+  (S6 oracle - routing it would vacate its
+  differential for zero prod gain); routing vacates
+  same-twin differentials, so 10 probe-test call
+  sites now target _py (folded into D1a/D1c by
+  fixup+autosquash per the amend rule). Correctness:
+  sorted() checks a copy (kinds[0] reads op order);
+  id checks precede raw extraction; len-only uses
+  skip the bytes check; gate flags audited across
+  all 70 bench timings (a multiline regex had
+  flipped 8 - benign, all ratios passed either
+  way). Gates: core 1068, heavy 362 plus the same
+  2 pre-existing failures (re-proven RUST=0),
+  emulator 96 plus dosbox 8, all three bundles
+  byte-identical.
+- 2026-11-24 S7 R1b LANDED (next 20 reconstruct
+  leaves, all fresh, no probe collisions). Routed 2
+  stable wins (render 0.32, thenbegin 0.49-0.94);
+  18 equality-gated (1.4-8.2x glue tax). Exactness:
+  strip predicate verified point-for-point over
+  52K code points (Rust wrongly excludes \x0B);
+  setdefault eager-value order; slice clamping
+  with negatives; lazy site[-1]; KeyError with
+  original object args; big-int-safe i128 guards
+  with loud narrowings. Router script double-insert
+  bug hit all 20 (bogus shadowed defs, behavior
+  intact) - removed, routers verified 1+1. Gates:
+  core 1068, heavy 362 plus the same 2 pre-existing
+  failures (re-proven RUST=0), emulator 96 plus
+  dosbox 8, all three bundles byte-identical.
+- 2026-11-24 S7 R1a LANDED (20 smallest reconstruct
+  leaves, all fresh in reconstruct.rs, no probe
+  collisions). Routed 1 stable win (flowop 0.30);
+  19 equality-gated (1.1-8.2x: getattr/protocol
+  tax dominates these tiny leaves). Exactness:
+  int formatting via __format__ (data_byte,
+  pascal_label_name); ValueError-only mapping
+  (number); real-dict setdefault (piece_by_insn);
+  operator.contains/max/sub/mul for exact `in` and
+  big-int arithmetic (splice_cost, data_segment);
+  regexes through Python with fresh pattern lookups
+  (structure_delta, file_io_stmt, is_db_line);
+  module globals resolved per call (STANDARD_FILES
+  is monkeypatched in tests; comments_enabled
+  passes the raw object through). Flow sets
+  hardcoded + fuzzed over the full id domain.
+  Gates: core 1068, heavy 362 plus the same 2
+  pre-existing failures (re-proven RUST=0),
+  emulator 96 plus dosbox 8, all three bundles
+  byte-identical.
+- 2026-11-24 S7 D1c LANDED (next 22 disasm leaves):
+  1 router-only reuse (self_op_cell probe, hardened
+  bytes-like), 21 fresh twins. Routed 3 stable wins
+  (selfop 0.76, fword 0.81, real-triple 0.69); 19
+  equality-gated (Insn-attr matchers lose 1.0-4.7x).
+  Namespace: 21 more view probes renamed probe_*.
+  Patterns established: SKIP-callee callbacks (the
+  threaded-copyfn twin calls back into unported
+  str_expr_def/_adv_chain; except-Exception maps to
+  an Exception-subclass check so BaseExceptions
+  propagate); full-protocol twins for regex twins
+  (_data_symbol_text dispatches re/format/lookups
+  through Python with slice clamping); shared
+  widened-tail helper; word_copy-style direct
+  indexing (IndexError) vs slice-unpack (ValueError)
+  distinguished. Gates: core 1068, heavy 362 plus
+  the same 2 pre-existing failures (re-proven
+  RUST=0), emulator 96 plus dosbox 8, all three
+  bundles byte-identical.
+- 2026-11-24 S7 R1c LANDED (19 reconstruct leaves,
+  all fresh in reconstruct.rs). Routed 1 stable win
+  (tile 0.46-0.49); 18 equality-gated (dispatch-heavy
+  leaves lose 1.1-6.4x to FFI/getattr tax, unrouted
+  per precedent). Exactness: five-read touch order
+  (render_inline note/reloc/raw/rerender);
+  big-int-safe set algebra through operator
+  (standard_pair); exact augmented-assign protocol
+  (__iadd__-first with add fallback); f-string via
+  builtins.format (type-slot lookup); bare assert
+  carries no message (comment is not the message);
+  chained-compare operand order kept through
+  operator.le; module globals resolved per use
+  (_bp_operands, re, _HEX, X86 ids, _file_io_stmt,
+  _item_size, _STMT_EXTRA hit router seams).
+  Mid-batch fiction purge: 8 twins drafted from
+  memory without reading sources were wrong on
+  arrival (signatures and bodies) - all rewritten
+  from the actual defs, differential green. Gates:
+  core 1068, heavy 362 plus the same 2 pre-existing
+  failures (re-proven RUST=0), dosemu parity plus
+  dosbox 8, all three bundles byte-identical.
+- 2026-11-24 S7 U1a LANDED (first 20 unit_reconstruct
+  leaves, new unit_reconstruct.rs module, no probe
+  collisions - s1b_help/s2 same-name fns are
+  probe-scoped or internal). Routed 1 stable win
+  (rawdb 0.46-0.75); 19 equality-gated (1.1-8.7x
+  dispatch tax, unrouted per precedent). Exactness:
+  memo identity (ctx twins return the stored
+  object); exact `next` short-circuit (real_helper);
+  builtins.getattr 3-arg; chained-compare operand
+  order (no swaps); callee-before-args resolution
+  (unit_span_bodies disassemble, tail_ret
+  from_bytes); single-slice `in` chains (tail_ret);
+  per-call local imports (param_slot_name,
+  dataclasses.replace). _soften_abort SKIPPED
+  (closure factory, no exact twin) - scope now
+  PORT=553 SKIP=55. Gates: core 1068, heavy 362
+  plus the same 2 pre-existing failures (re-proven
+  RUST=0), dosbox 8, all three bundles
+  byte-identical.
+- 2026-11-24 S7 U1b LANDED (next 20 unit leaves in
+  unit_reconstruct.rs). Routed 0 (all lose
+  1.9-8.5x to dispatch tax: the batch is nothing
+  but getattr/format/compare wrappers, so every
+  twin stays equality-gated info-only). Exactness:
+  BaseException propagation through except-Exception
+  (unit_ret_map, block_recsize_span; KeyboardInterrupt
+  parity probed); as-is entry passthrough
+  (word_ref_entry negative frame path returns the
+  stored object, never a rebuilt tuple); re-add
+  touch counts (ptr_push_pair pos+/-1, unit_ret_map
+  base+end); texts[-0:] clamp fix (saturating_sub
+  lies for empty tails); per-check raw[0] re-reads
+  (reassigns_index); operator.and_ (not .and).
+  Gates: core 1068, heavy 362 plus the same 2
+  pre-existing failures (no live change this batch
+  - nothing routes - so no re-proof needed),
+  dosbox 8, all three bundles byte-identical.
+- 2026-11-24 S7 R1d LANDED (next 20 reconstruct
+  leaves in reconstruct.rs). Routed 0 (all lose
+  1.0-12.4x: regex/set/dict wrappers with zero
+  native compute, so every twin stays equality-gated
+  info-only). Exactness: re-sliced rebuild heads
+  (negated_condition touch count); as-Bound literal
+  accumulators (db_string_items exotic replace);
+  per-row len() re-reads (code_string_uses); inline
+  home() with exact IndexError (split_chunks);
+  upfront shape-table resolution (expr_stmt);
+  per-`==` id re-reads (element_refs); tuple-literal
+  rebuilds (qualify rows). Bench fix: R1c `mk` loop
+  var shadowed the Insn factory - renamed. Gates:
+  core 1068, heavy 362 plus the same 2
+  pre-existing failures (no live change - nothing
+  routes), dosbox 8, all three bundles
+  byte-identical.
+- 2026-11-24 S7 U1c LANDED (next 19 unit leaves in
+  unit_reconstruct.rs). Routed 0 (all lose
+  1.9-7.1x: getattr/format/compare wrappers again,
+  so every twin stays equality-gated info-only).
+  Exactness: elif-order isinstance guards
+  (move_buf_text); live-iterator failure parity
+  (record_cover indexes the original); shared
+  carve core with per-shape extents (file/untyped/
+  buf-pointer); folded-vs-direct short-circuit
+  (record_field_ref); raw re-reads per check
+  (sweep_absolute_vars); kwargs through the real
+  `replace` (segment_const_symbol). Gates:
+  core 1068, heavy 362 plus the same 2
+  pre-existing failures (no live change - nothing
+  routes), dosbox 8, all three bundles
+  byte-identical.
+- 2026-11-24 S7 R1e LANDED (next 20 reconstruct
+  leaves in reconstruct.rs). Routed 0 (all lose
+  1.1-65x: the cached twin loses 65x without its
+  lru_cache, the rest 1.1-9.5x to dispatch tax).
+  Exactness: lru_cache stays on `_py` (fallback
+  keeps original memoization; router never caches
+  dispatch); recursion through the router seam
+  (skip_pushed_args); for/else via broke flags
+  (drive_scan); manual min-with-key (chunk_bounds);
+  manual next-with-default (record-adjacent
+  first_crossed, frame_of tail); dead-but-evaluated
+  `len(code)` kept (unsigned/integer refs).
+  Differential fixture bug: a drive_scan commit
+  row looped forever (fixed the row, not the
+  twins). Gates: core 1068, heavy 362 plus the
+  same 2 pre-existing failures (no live change -
+  nothing routes), dosbox 8, all three bundles
+  byte-identical.
+- 2026-11-24 S7 U1d LANDED (next 20 unit leaves in
+  unit_reconstruct.rs). Routed 0 (all lose
+  1.4-7.2x to dispatch tax, so every twin stays
+  equality-gated info-only). Exactness: kwargs
+  through hoisted dicts (int.from_bytes signed);
+  decorate/undecorate with index tiebreak for
+  key-lambda sorts (carve_frame_arrays); PyTuple
+  past the 12-tuple IntoPyObject bound
+  (span_cache_snapshot); %-format through
+  operator.mod (low_data_unit_source); per-`==`
+  id re-reads (var_word_slot_unsigned);
+  subset via rich `<=` (bool_result_idiom).
+  Caught in review: `&&`-vs-`||` precedence in
+  the MUL gate, double-wrapped `int()` args.
+  Gates: core 1068, heavy 362 plus the same 2
+  pre-existing failures (no live change - nothing
+  routes), dosbox 8, all three bundles
+  byte-identical.
+- 2026-11-24 S7 R1f LANDED (next 20 reconstruct
+  leaves in reconstruct.rs: pool_statement_lines,
+  skip_pushed_args, frame_of, pool_statement,
+  data_fallback, insn_lines, line_cost,
+  piece_call_span, chain_push_total,
+  procedure_spans, and_string_at,
+  qualify_chunk_cond_sites, or_ands_text,
+  string_copy_at, far_slot_helper,
+  classify_real_slot, hole_covering_args,
+  body_string_call, code_part, elide_begin_end).
+  Routed 0 (all lose 1.2-8.8x to dispatch tax,
+  so every twin stays equality-gated
+  info-only). Exactness: first PyCFunction
+  closure twin (procedure_spans match lambda,
+  value-returning and/or, per-head tails
+  capture, exact lambda arity message);
+  reused the existing unpack_n helper (nested
+  site/span/zip unpacks with exact errors);
+  :02X through builtins.format
+  (piece_call_span); lazy reversed + tail
+  truthiness (frame_of); hoist discipline on
+  eval order (qualify name-before-cond,
+  body_string_call lazy slice). Caught in
+  review: two fiction twins deleted
+  (code_start_of, measure_back - no such defs),
+  stale pre-router bench entries removed
+  (vacuous Rust-vs-Rust after routing).
+  Gates: core 1068, heavy 362 plus the same 2
+  pre-existing failures re-proven with
+  TPDECOMP_RUST=0, dosbox 8, all three bundles
+  byte-identical, full twin bench green.
+- 2026-11-24 S7 U1e LANDED (next 16 unit leaves
+  in unit_reconstruct.rs: ptr_table_text,
+  pre_entry_ret_map, rewrite_link_consts,
+  result_decl_text, scoped_bodies, real_literal,
+  char_src_text, loop_bound_after, trunccall_at,
+  carve_table_cells, refine_global_items,
+  split_span_shell, asm_block, global_record,
+  param_arg_text, partition_frame_locals).
+  Routed 0 (all lose 1.4-5.8x to dispatch tax,
+  so every twin stays equality-gated
+  info-only). Exactness: nested defs as helper
+  fns with explicit lifetimes (asm_block
+  spellers, global_record note); mutable-closure
+  state as mut-ref helper (partition pad_to);
+  sort-key closures (carve_table_cells);
+  full-seam float/Fraction ladder (real_literal);
+  jcc lazy ors and per-loop slices (partition
+  pair sweeps); set-algebra placement
+  (partition kept/shallow/fit); real-dict kind
+  tables (global_record, partition emission).
+  Caught by differential: Some(None) arm hit
+  (frame_array None value wrapped as a hit).
+  Gates: core 1068, heavy 362 plus the same 2
+  pre-existing failures (no live change -
+  nothing routes), dosbox 8, all three bundles
+  byte-identical, full twin bench green.
+- 2026-11-24 S7 R1g LANDED (next 20 reconstruct
+  leaves in reconstruct.rs: record_gap,
+  convert_crossed, group_metric, apply_split_tape,
+  code_ratio, split_main, fuse_and_strings,
+  goto_and_fusion_at, goto_trivial_jumps,
+  goto_peephole, goto_head_fusion, emit_var_section,
+  classify_scalar_slot, classify_long_pair,
+  unshape_asm_only_span_stmts,
+  split_fused_shell_piece, goto_jmp_merge_at,
+  qualify_chunk_num_conds, classify_far_slot,
+  fuse_for_loops). Routed 0 (all lose 1.1-4.1x
+  to dispatch tax, so every twin stays
+  equality-gated info-only). Exactness: code
+  over stale annotations (goto_head_fusion
+  returns 9, not the annotated 7); float
+  association kept left (fusion base/meter);
+  nested-span lookup as helper (unshape);
+  per-call _COMMENTS re-reads (emit_var_section
+  note); usize/i64 counters with proven
+  no-underflow (split_main, goto_peephole);
+  %-format AssertionError through operator.mod
+  (apply_split_tape); `del` through __delitem__,
+  never pop (fuse/peephole drops); lazy label
+  spellings (jmp_merge want). Caught in review:
+  the goto_head 9-tuple shortfall and a probe
+  harness identity artifact (split shell _Cand).
+  Gates: core 1068 (after a time-of-day flake in
+  test_direct_tpu_rebuild_matches_modulo_build_stamp:
+  one DOS stamp byte coincided with mtime=now;
+  identical under TPDECOMP_RUST=0, passed on
+  both pristine and R1g trees minutes later),
+  heavy 362 plus the same 2 pre-existing
+  failures (no live change - nothing routes),
+  dosbox 8, all three bundles byte-identical,
+  full twin bench green.
+- 2026-11-24 S7 R1h LANDED (next 19 reconstruct
+  leaves in reconstruct.rs, 11 wave plus 8
+  refill: analyse_uncached, drop_padding_from_
+  sources, param_cut_ends, pool_trailing_records,
+  resolve_p_line, pool_leading_records,
+  computed_text, piece_bare_call_span,
+  pascal_string_runs_cached,
+  recover_params, goto_pair_fusion_at, analyse,
+  pascal_string_runs, recover_pre_entry_params,
+  and_fusion_at, convert_cross_chunk,
+  qualify_chunk_write_stmts, body_write_sites,
+  splice_pre_entry_unit_spans). Routed 0 (all
+  lose 1.1-4.6x to dispatch tax - the native
+  string-runs twin loses 4.5x to the lru_cache
+  it deliberately skips - so every twin stays
+  equality-gated info-only). Exactness: first
+  full-native byte twin (string runs: prefix
+  sums, chain DP, tiered selection, clamped
+  slices); delegate hits pass through verbatim,
+  never re-unpacked (and/pair fusion);
+  lru_cache decorator moves with _py (string
+  runs); sort-key closures (splice order,
+  recover_params slots); live-list seam sync
+  (recover_params reasons); usize/i64 counters
+  with proven bounds. Caught by differential:
+  the cache hashability gate (unhashable probe
+  inputs rejected by lru_cache, out of the
+  documented contract). Gates: core 1068,
+  heavy 362 plus the same 2 pre-existing
+  failures (no live change - nothing routes),
+  dosbox 8, all three bundles byte-identical,
+  full twin bench green.
+- 2026-11-24 S7 U1f LANDED (next 18 unit leaves
+  in unit_reconstruct.rs: real_const,
+  table_scopes_counts, special_shell_lines,
+  call_args_text, unit_data_refs,
+  sweep_untyped_offsets, sweep_file_offsets,
+  sweep_buf_offsets, sweep_pointer_fields,
+  sweep_string_capacities, unit_var_evidence,
+  emit_span, real_second, call_fed_leaf,
+  sweep_byte_overlays, sweep_overlay_tables,
+  sweep_data_tables, sweep_record_tables).
+  Routed 0 (all lose 1.0-3.4x to dispatch tax -
+  two apparent wins evaporated on rerun, so
+  every twin stays equality-gated info-only).
+  Exactness: live-call differential over the
+  whole suite (74k+ real calls, zero diffs);
+  per-call fresh seam patching (patched
+  _real_const/_call_args_text hit both sides);
+  table/record/overlay/record sweeps replay
+  scaffold/anchor/cluster/selection loops
+  through router seams; `del` through
+  __delitem__ (record folded-table drops);
+  try/except Exception maps to
+  Exception-subclass checks (overlay/file
+  probes); mutated tables compared post-call
+  (record sweep). Caught by differential: the
+  emit_span repeat_tops key/value swap (keyed
+  by test, not top); the overlay evidence
+  loop (a data-tables clone missing the
+  plaintable seam, its helpers arg, and the
+  pre/main skips); the byte-overlays bounds
+  gate (_py has none); the buf recsize key
+  (missing _block_file_key). Gates: core
+  1068, heavy 362 plus the same 2
+  pre-existing failures re-proven on the
+  pristine base (no live change - nothing
+  routes), dosbox 8, all three bundles
+  byte-identical, full twin bench green.
+- 2026-11-24 S7 R1i LANDED (next 19 leaves:
+  18 in reconstruct.rs - body_bytes,
+  normalized_body, var_sweep_helpers,
+  writeln_sites, strassign_sites,
+  writemix_sites, write_stmt_sites,
+  cond_sites, file_sites, expr_sites,
+  num_cond_sites, cond_jump_targets,
+  verified_code, trivial_pre_sites,
+  pre_entry_segments, span_pieces,
+  fuse_and_ifs, pre_entry_segments_cached -
+  plus repeat_cond_text in disasm.rs).
+  Routed 0 (twins lose 1.0x-7.8x to dispatch
+  tax; the cached worker compares its uncached
+  twin against lru_cache, so every twin stays
+  equality-gated info-only). Exactness: shared
+  site-sweep helpers (text map, hoist,
+  sorted groups); in-place list surgery
+  through __delitem__/insert with identity
+  scans (fuse_and_ifs); sort-key closures
+  (verified_code); Exception-subclass guards
+  (preferred scan); local-import fidelity
+  (var_sweep_helpers ignores a patched module
+  global, like `_py`); required-arg parity
+  (the cached worker takes no default).
+  Caught by differential: 42 pre-entry
+  appearances that were the lru_cache serving
+  pre-patch results under a monkeypatched
+  _procedure_spans (fresh-cache agreement
+  proven both ways: 659/659 stable,
+  812/812 patched). Gates: core 1068, heavy
+  362 plus the same 2 pre-existing failures
+  (no live change - nothing routes), dosbox
+  8, all three bundles byte-identical, full
+  twin bench green.
+- 2026-11-25 S7 R1j LANDED (next 4 leaves:
+  undeclared_data, pre_entry_items,
+  body_items in reconstruct.rs, plus
+  scan_pre_entry_spans in
+  unit_reconstruct.rs). Routed 0 (twins
+  lose 1.0x-1.8x to dispatch tax, so every
+  twin stays equality-gated info-only).
+  Exactness: context structs for nested
+  closures with mutable state (PreItemsCx,
+  BodyCx); inlined scan driver (native rows
+  cannot cross back as callables; no test
+  patches it); IndexError-exact indexing on
+  computed ranges (no clamping, no panics);
+  f-string parity through format(); set
+  algebra through operator.or_/sub;
+  slice-del with clamp semantics; parallel
+  jobs through the run_jobs seam with shared
+  dicts. Caught by differential: operator.or
+  is or_ (set unions raised AttributeError);
+  a set.update 2-tuple passed as two args
+  (the halt sites consumed an int). Gates:
+  core 1068, heavy 362 plus the same 2
+  pre-existing failures (no live change -
+  nothing routes), dosbox 8, all three
+  bundles byte-identical, full twin bench
+  green.
+- 2026-11-25 S7 R1k LANDED (next 4 drivers
+  in reconstruct.rs: pre_entry_listing,
+  asm_groups_once, asm_groups,
+  reconstruct). Routed 0 (twins lose
+  1.0x-2.2x; the drivers are seam-bound so
+  every twin stays equality-gated
+  info-only). Exactness: exception-class
+  dispatch with from-chaining (the retry
+  loop); bare-raise replay (probe split);
+  live-list aliasing for in-place
+  converters (cross-chunk); TimeoutError
+  fallback (TPU solver); assert-message
+  parity (var carve); env-gated routes
+  (unit renderer); set-typed exception
+  payloads (uncut spans); min-key closure
+  arbitration (headers). Caught by
+  differential: a one-shot mock the _py
+  call consumed first (the twin raised
+  correctly when run first). Gates: core
+  1068, heavy 362 plus the same 2
+  pre-existing failures (no live change -
+  nothing routes), dosbox 8, all three
+  bundles byte-identical, full twin bench
+  green.
+- 2026-11-25 S7 U1g LANDED (last 9 PORT
+  leaves, all in unit_reconstruct.rs:
+  ifield_counter_text, indexed_field_text,
+  real_int_leaf, long_leaf, int_leaf_load,
+  real_parses, real_cmp_at,
+  realtruncx_text, render_write). Routed 0
+  (twins lose 1.7x-7.2x to dispatch tax,
+  so every twin stays equality-gated
+  info-only). Exactness: mutual recursion
+  through router seams (the ifield cycle
+  and the parses/int-leaf/long-leaf
+  cluster); shared-memo recursion with
+  cycle guard and first-prec dedup;
+  Exception-subclass guards with
+  BaseException propagation; lazy-import
+  parity (param slots, computed text);
+  Bound-held positions (no extraction);
+  pass-through delegate hits. PORT scope
+  now complete (553/553 twinned). Gates:
+  core 1068, heavy 362 plus the same 2
+  pre-existing failures (no live change -
+  nothing routes), dosbox 8, all three
+  bundles byte-identical, full twin bench
+  green.

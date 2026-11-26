@@ -4193,6 +4193,5294 @@ def bench_cli():
               gate=False)
 
 
+@bench
+def bench_disasm():
+    import random
+    import re
+    from types import SimpleNamespace
+    from tpdecomp import disasm as D
+    from tpdecomp import tpdecomp_rs as r
+    from tpdecomp.disasm import Insn
+
+    # drift pins for tables/ids hardcoded in the twins
+    assert D.X86_INS_MOV == 460
+    assert D._PFX_BYTES == frozenset(
+        (0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26,
+         0x64, 0x65, 0x66, 0x67))
+    assert D._BRANCH_PREFIXES == D._PFX_BYTES
+    assert D._BRANCH_FIRST == frozenset(
+        (0xE8, 0xE9, 0xEB, 0xE0, 0xE1, 0xE2, 0xE3, 0x9A, 0xEA))
+    rng = random.Random(3)
+    raws = [bytes([b]) for b in range(256)]
+    raws += [b"", b"\xf0", b"\xf0\xf2\x2e"]
+    raws += [bytes(rng.randrange(256) for _ in range(rng.randrange(8)))
+             for _ in range(1500)]
+    # bytearray flows too (Capstone CsInsn.bytes) - twins take it
+    barrays = [bytearray(x) for x in raws[::7]]
+    check_equal("dis-branch",
+                [(D.is_branch_bytes_py(x), r.is_branch_bytes(x))
+                 for x in raws])
+    check_equal("dis-branch-ba",
+                [(D.is_branch_bytes_py(x), r.is_branch_bytes(x))
+                 for x in barrays])
+    for want in (b"\xf2", b"\xf0\xf2", b""):
+        check_equal("dis-haspfx",
+                    [(D._has_pfx_py(x, want), r.has_pfx(x, want))
+                     for x in raws])
+        check_equal("dis-haspfx-ba",
+                    [(D._has_pfx_py(x, want), r.has_pfx(x, want))
+                     for x in barrays])
+    texts = ["mov ax, 0x12", "db 0xAB and 0x0 plus 0x1234",
+             "no hex", "0xdeadBEEF 0x9 0xA 0x000a",
+             "0x" + "f" * 100]
+    check_equal("dis-pashex",
+                [(D._HEX.sub(D._pas_hex, t),
+                  D._HEX.sub(r.pas_hex, t)) for t in texts])
+    mns = ["rep movsb", "repe cmpsb", "repne scasb", "movsb",
+           "rep", "rep ", " a", "", "rep  x", "repx y"]
+    check_equal("dis-bare",
+                [(D._bare_string_mnemonic(m),
+                  r.bare_string_mnemonic(m)) for m in mns])
+    ops = ["lds si, ptr [bp+4]", "lds si, word ptr [bp+4]",
+           "mov ax, bx", "ptr", "byte ptr ptr",
+           "word  ptr   [si]", "fword ptr [x] ptr", "",
+           "ptr ptr ptr"]
+    check_equal("dis-strip",
+                [(D._strip_bare_ptr_py(o), r.strip_bare_ptr(o))
+                 for o in ops])
+
+    def mk(addr=0, raw=b"\x90", mnem="nop", op="", reloc=False,
+           target=None, iid=0, far=None):
+        return Insn(addr, raw, mnem, op, reloc=reloc,
+                    branch_target=target, id=iid, far_call=far)
+
+    consts = [mk(raw=b"\xc6\x06\x34\x12\xab"),
+              mk(raw=b"\xc6\x06\x34\x12\xab", reloc=True),
+              mk(raw=b"\xc6\x06\x34\x12\xab", iid=1),
+              mk(raw=b"\xc6\x06\x34\x12"),
+              mk(raw=b"\xc6\x06\x34\x12\xab\x00"),
+              mk(raw=b"\xc7\x06\x34\x12\xab\x00", iid=460),
+              mk(raw=b""), mk(raw=b"\xc6", iid=460)]
+    check_equal("dis-byteconst",
+                [(D.byte_const_assign(i), r.byte_const_assign(i))
+                 for i in consts])
+    seqs = [[mk(raw=b"\x2d\x34\x12")], [mk(raw=b"\x05\x34\x12")],
+            [mk(raw=b"\x2d\x34")],
+            [mk(raw=b"\x2d\x34\x12", reloc=True)],
+            [mk(raw=b"\x8b\x85\xfc")], [mk(raw=b"\x8b\x45\xfc")],
+            [mk(raw=b"\x8a\x85\xfc\xff")], [mk(raw=b"\x8a\x45\xfc")],
+            [mk(raw=b"\x8b\x85\xfc", iid=1)],
+            [mk(raw=b"\x8b\x85\xfc", reloc=True)],
+            [mk(raw=b"\x8b\x85")], [mk(raw=b"\x8b\x85\xfc\xff\x00")],
+            []]
+    def outcome(fn, *a):
+        try:
+            return ("ok", fn(*a))
+        except Exception as e:  # noqa: BLE001
+            return (type(e).__name__, str(e))
+
+    adj = []
+    con = []
+    for s in seqs:
+        for pos in (-1, 0, 1, 5):
+            adj.append((outcome(D._ifield_adjust, s, pos, len(s)),
+                        outcome(r.ifield_adjust, s, pos, len(s))))
+            con.append((outcome(D._ifield_consumer, s, pos, len(s)),
+                        outcome(r.ifield_consumer, s, pos, len(s))))
+    check_equal("dis-ifadj", adj)
+    check_equal("dis-ifcon", con)
+    loads = [(mk(raw=b"\x8b\x7e\xfc", iid=460), "unit"),
+             (mk(raw=b"\x8b\x7e\xfc", iid=460), "main"),
+             (mk(raw=b"\x8b\x7e\x02", iid=460), "unit"),
+             (mk(raw=b"\x8b\x3e\x34\x12", iid=460), "unit"),
+             (mk(raw=b"\x8b\x3e\x34\x12", iid=460), None),
+             (mk(raw=b"\x8b\x7e\xfc", iid=1), "unit"),
+             (mk(raw=b"\x8b\x7e\xfc", iid=460, reloc=True), "unit"),
+             (mk(raw=b"\x8b\x7e\xfc\x00", iid=460), "unit")]
+    check_equal("dis-wordidx",
+                [(D._word_index_load(i, s),
+                  r.word_index_load(i, s)) for i, s in loads])
+
+    def sig(name, rb):
+        return SimpleNamespace(name=name, returns_bool=rb)
+
+    sigmap = {1: {0x100: sig("F", True), 0x104: sig("G", False)},
+              2: {}, 3: None}
+    calls = []
+    for seg in (1, 2, 3, 9):
+        for off in (0x100, 0x104, 0x108):
+            calls.append((D.boolean_call(sigmap, seg, off),
+                          r.boolean_call(sigmap, seg, off)))
+    check_equal("dis-boolcall", calls)
+    jccs = [(mk(raw=b"\x74\x00", iid=10, target=4), 10),
+            (mk(raw=b"\x74\x00", iid=10, target=4), 11),
+            (mk(raw=b"\x74\x00", iid=10, target=4, reloc=True),
+             10),
+            (mk(raw=b"\x74\x00\x00", iid=10, target=4), 10),
+            (mk(raw=b"\x74\x00", iid=10), 10)]
+    check_equal("dis-longjcc",
+                [(D._long_jcc(i, w), r.long_jcc(i, w))
+                 for i, w in jccs])
+    for width in (1, 2, 9, 0, -1):
+        check_equal("dis-longimm",
+                    [(D._long_imm(x, width), r.long_imm(x, width))
+                     for x in raws])
+    check_equal("dis-valueop",
+                [(D._value_operand(x), r.value_operand(x))
+                 for x in raws])
+    check_equal("dis-charlit",
+                [(D._char_literal(b), r.char_literal(b))
+                 for b in list(range(300)) + [-5, 1000, 10 ** 6]])
+    labelmaps = [{}, {1: "L1"}, {0x100: "AA", 0x104: "BB"},
+                 {i: "L%04d" % i for i in range(40)},
+                 {i: "very_long_label_name_%03d" % i
+                  for i in range(10)}]
+    check_equal("dis-label",
+                [(D._label_decl_py(c), r.label_decl(c))
+                 for c in labelmaps])
+
+    # --- D1b ---
+    assert D.X86_INS_LES == 334
+    assert D.X86_INS_PUSH == 609
+    assert D.X86_INS_ADD == 8
+    assert D.X86_INS_LCALL == 170
+    assert D.X86_INS_LEA == 332
+    assert D.X86_INS_SUB == 715
+    assert D.X86_INS_CDQ == 64
+    assert D.X86_INS_IDIV == 226
+    assert D._286_FIRST == frozenset(
+        (0x0F, 0x60, 0x61, 0x62, 0x63, 0x68, 0x69, 0x6A, 0x6B,
+         0x6C, 0x6D, 0x6E, 0x6F, 0xC8, 0xC9))
+    check_equal("dis-286",
+                [(D.is_286_only_encoding_py(x),
+                  r.is_286_only_encoding(x)) for x in raws])
+    check_equal("dis-286-ba",
+                [(D.is_286_only_encoding_py(x),
+                  r.is_286_only_encoding(x)) for x in barrays])
+    code = (b"\x55\x89\xe5\xb8\x01\x00\x50\x58" * 4
+            + b"\x89\xec\x5d\xc3")
+    matchers = [lambda p, i: i.mnemonic == "ret",
+                lambda p, i: False,
+                lambda p, i: True,
+                lambda p, i: p is not None and "push" in p]
+    check_equal("dis-sweep",
+                [(outcome(D.sweep_until, c, 0, m),
+                  outcome(r.sweep_until, c, 0, m))
+                 for c in (code, b"", bytearray(code))
+                 for m in matchers])
+    bidx = [(mk(raw=b"\xa0\x34\x12", iid=460), "u"),
+            (mk(raw=b"\x8a\x46\xfc", iid=460), "u"),
+            (mk(raw=b"\x8a\x46\xfc", iid=460), "main"),
+            (mk(raw=b"\x8a\x46\x02", iid=460), "u"),
+            (mk(raw=b"\x8a\x86\x00\xff", iid=460), "u"),
+            (mk(raw=b"\x8a\x86\x00\xff", iid=460), "main"),
+            (mk(raw=b"\xa0\x34\x12", iid=1), "u"),
+            (mk(raw=b"\xa0\x34\x12", iid=460, reloc=True), "u")]
+    check_equal("dis-bidx",
+                [(D._byte_index_load(i, s),
+                  r.byte_index_load(i, s)) for i, s in bidx])
+    mov_ax = mk(raw=b"\xb8\x03\x00")
+    mul = mk(raw=b"\xf7\xa5\x10\x00")
+    mov_di = mk(raw=b"\x8b\xf8")
+    mseqs = [[mov_ax, mul, mov_di], [mov_ax, mul], [],
+             [mov_ax, mul, mov_di, mk()],
+             [mk(reloc=True), mul, mov_di],
+             [mk(raw=b"\xb8\x00\x00"), mul, mov_di]]
+    mcon = []
+    mout = []
+    for s in mseqs:
+        for pos in (-1, 0, 1, 2):
+            for total in (len(s), 99):
+                mcon.append(
+                    (outcome(D._ifield_mul_consumer, s, pos, total),
+                     outcome(r.ifield_mul_consumer, s, pos, total)))
+                mout.append(
+                    (outcome(D._ifield_outer_mul, s, pos, total),
+                     outcome(r.ifield_outer_mul, s, pos, total)))
+    check_equal("dis-mulcon", mcon)
+    check_equal("dis-outmul", mout)
+    off = mk(raw=b"\xbf\x34\x12")
+    seg = mk(raw=b"\xb8\x78\x56")
+    bseqs = [[off, seg, mk(raw=b"\x50"), mk(raw=b"\x57")],
+             [off, seg, mk(raw=b"\x50")], [],
+             [off, seg, mk(raw=b"\x50"), mk(raw=b"\x57"), mk()],
+             [mk(reloc=True), seg, mk(raw=b"\x50"),
+              mk(raw=b"\x57")]]
+    check_equal("dis-blockabs",
+                [(outcome(D._block_abs_ptr, s, pos),
+                  outcome(r.block_abs_ptr, s, pos))
+                 for s in bseqs for pos in (-1, 0, 1)])
+    farcases = [([mk(raw=b"\xc4\x7e\x0c", iid=334)], 0),
+                ([mk(raw=b"\xc4\xbe\x34\x12", iid=334)], 0),
+                ([mk(raw=b"\xc4\x7e\x0c", iid=1)], 0),
+                ([mk(raw=b"\xc4\x7e\x0c", iid=334, reloc=True)], 0),
+                ([], 0), ([mk()], 5), ([mk()], -1)]
+    check_equal("dis-farslot",
+                [(outcome(D.far_slot_ptr_load, s, ix),
+                  outcome(r.far_slot_ptr_load, s, ix))
+                 for s, ix in farcases])
+    shorts = [mk(raw=b"\xe9\x00\x00", target=0x10),
+              mk(raw=b"\x0f\x84\x00\x00", target=0x200),
+              mk(raw=b"\x0f\x8f\x00\x00", target=0x200),
+              mk(raw=b"\xeb\x00", target=0x10),
+              mk(raw=b"\xe9\x00\x00"),
+              mk(raw=b"\x90", target=0x10),
+              mk(raw=b"\xe9\x00\x00", target=0xFFFF)]
+    for ins in shorts:
+        ins.addr = 0
+    check_equal("dis-short",
+                [(outcome(D.shortenable_jump, i),
+                  outcome(r.shortenable_jump, i)) for i in shorts])
+    dilos = [mk(raw=b"\x8b\x3e\x34\x12", iid=460),
+             mk(raw=b"\x8b\xbe\x00\xff", iid=460),
+             mk(raw=b"\x8b\xbe\x02\x00", iid=460),
+             mk(raw=b"\x8b\xbe\x00\x00", iid=460),
+             mk(raw=b"\x8b\x7e\xfc", iid=460),
+             mk(raw=b"\x8b\x7e\x02", iid=460),
+             mk(raw=b"\x8b\x7e\x00", iid=460),
+             mk(raw=b"\x8b\x3e\x34\x12", iid=1),
+             mk(raw=b"\x8b\x3e\x34", iid=460)]
+    check_equal("dis-dilo",
+                [(D._index_di_load(i), r.index_di_load(i))
+                 for i in dilos])
+    wconsts = [mk(raw=b"\xc7\x06\x34\x12\xab\x00"),
+               mk(raw=b"\xc7\x06\x34\x12\xab\x00", reloc=True),
+               mk(raw=b"\xc7\x06\x34\x12\xab\x00", iid=1),
+               mk(raw=b"\xc7\x06\x34\x12\xab"),
+               mk(raw=b"\xc6\x06\x34\x12\xab", iid=460),
+               mk(raw=b"")]
+    check_equal("dis-wordconst",
+                [(D.word_const_assign(i), r.word_const_assign(i))
+                 for i in wconsts])
+    shl = mk(raw=b"\xd1\xe7")
+    shseqs = [[mk(raw=b"\x8b\xf7"), shl, mk(raw=b"\x01\xf7")],
+              [mk(raw=b"\x8b\xf7"), shl, mk(raw=b"\x03\xf7")],
+              [shl] * 5, [shl], [], [mk()],
+              [mk(reloc=True), shl, mk(raw=b"\x01\xf7")]]
+    check_equal("dis-shifts",
+                [(outcome(D._ifield_shifts, s, pos, len(s)),
+                  outcome(r.ifield_shifts, s, pos, len(s)))
+                 for s in shseqs for pos in (0, 1)])
+    folds = [([mk(raw=b"\x03\x06\x34\x12")], 0),
+             ([mk(raw=b"\x2b\x06\x34\x12")], 0),
+             ([mk(raw=b"\x03\x06\x34\x12", reloc=True)], 0),
+             ([mk(raw=b"\x03\x06\x34")], 0),
+             ([mk(raw=b"\x03\x07\x34\x12")], 0),
+             ([mk(raw=b"\x01\x06\x34\x12")], 0),
+             ([], 0), ([mk()], 3)]
+    check_equal("dis-fold",
+                [(outcome(D._long_fold_side, s, ix),
+                  outcome(r.long_fold_side, s, ix))
+                 for s, ix in folds])
+    push = mk(raw=b"\x50")
+    cpush = [([mk(raw=b"\x6a\x05")], 0),
+             ([mk(raw=b"\x6a\xff")], 0),
+             ([mk(raw=b"\x68\x34\x12")], 0),
+             ([mk(raw=b"\xb8\x34\x12"), push], 0),
+             ([mk(raw=b"\xb8\x34\x12"), mk(raw=b"\x51")], 0),
+             ([mk(raw=b"\xb8\x34\x12")], 0),
+             ([mk(raw=b"\xb8\x34\x12", reloc=True), push], 0),
+             ([mk(raw=b"\x6a\x05", reloc=True)], 0),
+             ([], 0)]
+    check_equal("dis-cpush",
+                [(outcome(D._const_word_push, s, pos),
+                  outcome(r.const_word_push, s, pos))
+                 for s, pos in cpush])
+    mseqs2 = [[mk(raw=i.raw, iid=609
+                    if i.raw[:1] in (b"\x6a", b"\x68") else 460)
+                 for i in s] for s, _ in cpush]
+    check_equal("dis-mcount",
+                [(outcome(D._move_count_word, s, pos),
+                  outcome(r.move_count_word, s, pos))
+                 for s, (_, pos) in zip(mseqs2, cpush)])
+    fseqs = [([mk(raw=b"\x6a\x05", iid=609)], 0),
+             ([mk(raw=b"\xb0\x07", iid=460), push], 0),
+             ([mk(raw=b"\xb0\x07", iid=460), mk(raw=b"\x51")], 0),
+             ([mk(raw=b"\xb0\x07", iid=1), push], 0),
+             ([], 0)]
+    check_equal("dis-fval",
+                [(outcome(D._fill_value_word, s, pos),
+                  outcome(r.fill_value_word, s, pos))
+                 for s, pos in fseqs])
+    load = mk(raw=b"\xa0\x34\x12", iid=460)
+    ext = mk(raw=b"\x98")
+    add = mk(raw=b"\x03\x06\x78\x56", iid=8)
+    store = mk(raw=b"\xa3\xbc\x9a", iid=460)
+    aseqs = [[load, ext, add, store],
+             [load, ext, add], [],
+             [load, ext, add, store, mk()],
+             [mk(reloc=True), ext, add, store],
+             [load, ext, mk(raw=b"\x03\x06\x78\x56", iid=1),
+              store]]
+    check_equal("dis-byteadd",
+                [(outcome(D.byte_add_word, s, ix),
+                  outcome(r.byte_add_word, s, ix))
+                 for s in aseqs for ix in (0, 1)])
+    helpers = {0x1234: sig("randomize", True),
+               0x2000: sig("other", True)}
+    rseqs = [([mk(raw=b"\x9a\x00\x00\x00\x00", iid=170,
+                  far=(1, 0x1234))], 0),
+             ([mk(raw=b"\x9a\x00\x00\x00\x00", iid=170,
+                  far=(1, 0x2000))], 0),
+             ([mk(raw=b"\x9a\x00\x00\x00\x00", iid=170,
+                  far=(1, 0x9999))], 0),
+             ([mk(raw=b"\x9a\x00\x00\x00\x00", iid=170)], 0),
+             ([mk(raw=b"\x9a\x00\x00\x00\x00", iid=1,
+                  far=(1, 0x1234))], 0),
+             ([], 0)]
+    check_equal("dis-rand",
+                [(outcome(D.randomize_call, s, ix, helpers),
+                  outcome(r.randomize_call, s, ix, helpers))
+                 for s, ix in rseqs])
+    check_equal("dis-rand-err",
+                [(outcome(D.randomize_call, rseqs[0][0], 0, []),
+                  outcome(r.randomize_call, rseqs[0][0], 0, []))])
+    for op in ("add", "sub"):
+        check_equal("dis-arithop",
+                    [(D._arith_operand_py(x, op),
+                      r.arith_operand(x, op)) for x in raws])
+    tnames = {0x134: ("G", "integer"), 0x200: ("W", "word"),
+              0x300: ("B", "byte")}
+    targs = [(), (("imm", 42),), (("imm", -7),),
+             (("longvar", 0x134),), (("longvar", 0x200),),
+             (("var", 0x200),), (("var", 0x134),),
+             (("var", 0x300),), (("var", 0x999),)]
+    check_equal("dis-trivarg",
+                [(D.trivial_arg_text(a, tnames),
+                  r.trivial_arg_text(list(a), tnames))
+                 for a in targs])
+    dcode = bytes(rng.randrange(256) for _ in range(300))
+
+    def snap(insns):
+        return [(i.addr, i.raw, i.mnemonic, i.op_str, i.reloc,
+                 i.branch_target, i.far_call, i.id)
+                for i in insns]
+
+    check_equal("dis-disasm",
+                [(snap(D.disassemble(dcode, 0, {1, 2})),
+                  snap(r.disassemble(dcode, 0, {1, 2})))])
+    check_equal("dis-selfop",
+                [(D._self_op_cell_py(x), r.self_op_cell(x))
+                 for x in raws])
+
+    sample = mk(raw=b"\xc6\x06\x34\x12\xab")
+    time_both("dis-branch", lambda: D.is_branch_bytes_py(b"\xf0\xe8\x00\x00"),
+              lambda: r.is_branch_bytes(b"\xf0\xe8\x00\x00"), 5000)
+    time_both("dis-haspfx", lambda: D._has_pfx_py(b"\xf0\xe8\x00\x00", b"\xf2"),
+              lambda: r.has_pfx(b"\xf0\xe8\x00\x00", b"\xf2"), 5000)
+    time_both("dis-pashex", lambda: D._HEX.sub(D._pas_hex, "mov ax, 0x12AB"),
+              lambda: D._HEX.sub(r.pas_hex, "mov ax, 0x12AB"), 2000, gate=False)
+    time_both("dis-bare", lambda: D._bare_string_mnemonic("rep movsb"),
+              lambda: r.bare_string_mnemonic("rep movsb"), 5000, gate=False)
+    time_both("dis-strip", lambda: D._strip_bare_ptr_py("lds si, ptr [bp+4]"),
+              lambda: r.strip_bare_ptr("lds si, ptr [bp+4]"), 3000)
+    time_both("dis-byteconst", lambda: D.byte_const_assign(sample),
+              lambda: r.byte_const_assign(sample), 3000, gate=False)
+    seq = [mk(raw=b"\x2d\x34\x12")]
+    time_both("dis-ifadj", lambda: D._ifield_adjust(seq, 0, 1),
+              lambda: r.ifield_adjust(seq, 0, 1), 3000, gate=False)
+    seq2 = [mk(raw=b"\x8b\x85\xfc")]
+    time_both("dis-ifcon", lambda: D._ifield_consumer(seq2, 0, 1),
+              lambda: r.ifield_consumer(seq2, 0, 1), 3000, gate=False)
+    ld = mk(raw=b"\x8b\x7e\xfc", iid=460)
+    time_both("dis-wordidx", lambda: D._word_index_load(ld, "unit"),
+              lambda: r.word_index_load(ld, "unit"), 3000, gate=False)
+    time_both("dis-boolcall", lambda: D.boolean_call(sigmap, 1, 0x100),
+              lambda: r.boolean_call(sigmap, 1, 0x100), 3000, gate=False)
+    jc = mk(raw=b"\x74\x00", iid=10, target=4)
+    time_both("dis-longjcc", lambda: D._long_jcc(jc, 10),
+              lambda: r.long_jcc(jc, 10), 3000, gate=False)
+    time_both("dis-longimm", lambda: D._long_imm(b"\x83\x7e\xfc\x05", 1),
+              lambda: r.long_imm(b"\x83\x7e\xfc\x05", 1), 5000, gate=False)
+    time_both("dis-valueop", lambda: D._value_operand(b"\xa1\x34\x12"),
+              lambda: r.value_operand(b"\xa1\x34\x12"), 5000, gate=False)
+    time_both("dis-charlit", lambda: D._char_literal(65),
+              lambda: r.char_literal(65), 5000, gate=False)
+    lab = {i: "L%04d" % i for i in range(40)}
+    time_both("dis-label", lambda: D._label_decl_py(lab),
+              lambda: r.label_decl(lab), 1000)
+
+    # --- D1b timings (gates set after first measurement) ---
+    time_both("dis-286", lambda: D.is_286_only_encoding_py(b"\x6a\x05"),
+              lambda: r.is_286_only_encoding(b"\x6a\x05"), 5000)
+    time_both("dis-sweep",
+              lambda: D.sweep_until(code, 0, matchers[0]),
+              lambda: r.sweep_until(code, 0, matchers[0]), 500,
+              gate=False)
+    bi = mk(raw=b"\x8a\x46\xfc", iid=460)
+    time_both("dis-bidx", lambda: D._byte_index_load(bi, "u"),
+              lambda: r.byte_index_load(bi, "u"), 3000, gate=False)
+    time_both("dis-mulcon",
+              lambda: D._ifield_mul_consumer(mseqs[0], 0, 3),
+              lambda: r.ifield_mul_consumer(mseqs[0], 0, 3), 3000,
+              gate=False)
+    time_both("dis-blockabs",
+              lambda: D._block_abs_ptr(bseqs[0], 0),
+              lambda: r.block_abs_ptr(bseqs[0], 0), 3000,
+              gate=False)
+    time_both("dis-farslot",
+              lambda: D.far_slot_ptr_load(farcases[0][0], 0),
+              lambda: r.far_slot_ptr_load(farcases[0][0], 0), 3000,
+              gate=False)
+    time_both("dis-short", lambda: D.shortenable_jump(shorts[0]),
+              lambda: r.shortenable_jump(shorts[0]), 3000,
+              gate=False)
+    time_both("dis-dilo", lambda: D._index_di_load(dilos[0]),
+              lambda: r.index_di_load(dilos[0]), 3000, gate=False)
+    time_both("dis-outmul",
+              lambda: D._ifield_outer_mul(mseqs[0], 0, 3),
+              lambda: r.ifield_outer_mul(mseqs[0], 0, 3), 3000,
+              gate=False)
+    time_both("dis-wordconst",
+              lambda: D.word_const_assign(wconsts[0]),
+              lambda: r.word_const_assign(wconsts[0]), 3000,
+              gate=False)
+    time_both("dis-shifts",
+              lambda: D._ifield_shifts(shseqs[2], 0, 5),
+              lambda: r.ifield_shifts(shseqs[2], 0, 5), 3000,
+              gate=False)
+    time_both("dis-fold",
+              lambda: D._long_fold_side(folds[0][0], 0),
+              lambda: r.long_fold_side(folds[0][0], 0), 3000,
+              gate=False)
+    time_both("dis-cpush",
+              lambda: D._const_word_push(cpush[3][0], 0),
+              lambda: r.const_word_push(cpush[3][0], 0), 3000,
+              gate=False)
+    time_both("dis-mcount",
+              lambda: D._move_count_word(mseqs2[3], 0),
+              lambda: r.move_count_word(mseqs2[3], 0), 3000,
+              gate=False)
+    time_both("dis-fval",
+              lambda: D._fill_value_word(fseqs[1][0], 0),
+              lambda: r.fill_value_word(fseqs[1][0], 0), 3000,
+              gate=False)
+    time_both("dis-byteadd",
+              lambda: D.byte_add_word(aseqs[0], 0),
+              lambda: r.byte_add_word(aseqs[0], 0), 2000,
+              gate=False)
+    time_both("dis-rand",
+              lambda: D.randomize_call(rseqs[0][0], 0, helpers),
+              lambda: r.randomize_call(rseqs[0][0], 0, helpers),
+              3000, gate=False)
+    time_both("dis-arithop",
+              lambda: D._arith_operand_py(b"\x03\x06\x34\x12", "add"),
+              lambda: r.arith_operand(b"\x03\x06\x34\x12", "add"),
+              5000)
+    time_both("dis-trivarg",
+              lambda: D.trivial_arg_text(targs[5], tnames),
+              lambda: r.trivial_arg_text(list(targs[5]), tnames),
+              3000, gate=False)
+    time_both("dis-disasm", lambda: D.disassemble(dcode, 0, {1, 2}),
+              lambda: list(r.disassemble(dcode, 0, {1, 2})), 100,
+              gate=False)
+    time_both("dis-selfop", lambda: D._self_op_cell_py(b"\xa0\x34\x12"),
+              lambda: r.self_op_cell(b"\xa0\x34\x12"), 5000)
+
+    # --- D1c equality ---
+    fbcs = [mk(raw=b"\xc6\x46\xfc\x07", iid=460),
+            mk(raw=b"\xc6\x86\x00\xff\x07", iid=460),
+            mk(raw=b"\xc6\x46\x02\x07", iid=460),
+            mk(raw=b"\xc6", iid=460)]
+    check_equal("dis-fbyte",
+                [(D.frame_byte_const(i), r.frame_byte_const(i))
+                 for i in fbcs])
+    fwcs = [mk(raw=b"\xc7\x46\xfc\x34\x12", iid=460),
+            mk(raw=b"\xc7\x86\x00\xff\x34\x12", iid=460),
+            mk(raw=b"\xc7\x46\x02\x34\x12", iid=460)]
+    check_equal("dis-fword",
+                [(D.frame_word_const_py(i), r.frame_word_const(i))
+                 for i in fwcs])
+    lea0 = mk(raw=b"\x8d\x7e\xfc")
+    lseqs = [[lea0, mk(raw=b"\x16"), mk(raw=b"\x57")],
+             [mk(raw=b"\x8d\xbe\x00\xff"), mk(raw=b"\x16"),
+              mk(raw=b"\x57")],
+             [mk(raw=b"\x8d\x7e\x02"), mk(raw=b"\x16"),
+              mk(raw=b"\x57")],
+             [lea0, mk(raw=b"\x16")], []]
+    check_equal("dis-lea",
+                [(outcome(D.lea_str_arm, s, 0),
+                  outcome(r.lea_str_arm, s, 0)) for s in lseqs])
+    wc = [mk(raw=b"\xa1\x34\x12", iid=460),
+          mk(raw=b"\xa3\x78\x56", iid=460)]
+    bc = [mk(raw=b"\xa0\x34\x12", iid=460),
+          mk(raw=b"\xa2\x78\x56", iid=460)]
+    check_equal("dis-wcopy",
+                [(outcome(D.word_copy, s, 0),
+                  outcome(r.word_copy, s, 0))
+                 for s in (wc, wc[:1], [])])
+    check_equal("dis-bcopy",
+                [(outcome(D.byte_copy, s, 0),
+                  outcome(r.byte_copy, s, 0))
+                 for s in (bc, bc[:1], [])])
+    tfa = [mk(raw=b"\xbf\x34\x12", iid=460), mk(raw=b"\x1e"),
+           mk(raw=b"\x57")]
+    check_equal("dis-tfarm",
+                [(outcome(D.text_file_arm, s, 0),
+                  outcome(r.text_file_arm, s, 0))
+                 for s in (tfa, tfa[:2], [])])
+    spa = [mk(raw=b"\xbf\x34\x12", iid=460), mk(raw=b"\x0e"),
+           mk(raw=b"\x57")]
+    check_equal("dis-sparm",
+                [(outcome(D.string_ptr_arm, s, 0),
+                  outcome(r.string_ptr_arm, s, 0))
+                 for s in (spa, spa[:2], [])])
+    afd = [mk(raw=b"\x8d\x7e\xfc", iid=332), mk(raw=b"\x16"),
+           mk(raw=b"\x57"), mk(), mk(), mk(),
+           mk(raw=b"\x9a\x00\x00\x00\x00", iid=170, far=(1, 9))]
+    afh = {9: sig("file_assign", True)}
+    check_equal("dis-afd",
+                [(outcome(D.assign_file_depth, s, 0, afh),
+                  outcome(r.assign_file_depth, s, 0, afh))
+                 for s in (afd, afd[:6], [])])
+    bmp = [mk(raw=b"\xb8\x34\x12"), mk(raw=b"\x50"),
+           mk(raw=b"\xbf\x78\x56"), mk(raw=b"\x07"),
+           mk(raw=b"\x06"), mk(raw=b"\x57")]
+    check_equal("dis-bmem",
+                [(outcome(D._block_mem_ptr, s, 0),
+                  outcome(r.block_mem_ptr, s, 0))
+                 for s in (bmp, bmp[:5], [])])
+    rct = [mk(raw=b"\xb9\x34\x12"), mk(raw=b"\xbe\x78\x56"),
+           mk(raw=b"\xbf\xbc\x9a")]
+    check_equal("dis-rct",
+                [(outcome(D._real_const_triple_py, s, 0),
+                  outcome(r.real_const_triple, s, 0))
+                 for s in (rct, rct[:2], [])])
+    les0 = [mk(raw=b"\xc4\x3e\x34\x12", iid=334),
+            mk(raw=b"\x81\xc7\x02\x00", iid=8)]
+    check_equal("dis-les",
+                [(outcome(D.les_ptr_load, s, 0),
+                  outcome(r.les_ptr_load, s, 0))
+                 for s in (les0, les0[:1], [])])
+    bcl = [mk(raw=b"\x8a\x46\xfc"), mk(raw=b"\x30\xe4"),
+           mk(raw=b"\x8b\xf8")]
+    check_equal("dis-bcl",
+                [(outcome(D._byte_counter_load, s, 0, "u"),
+                  outcome(r.byte_counter_load, s, 0, "u"))
+                 for s in (bcl, bcl[:2], [])])
+    icl = [mk(raw=b"\xa1\x34\x12", iid=460),
+           mk(raw=b"\x8b\x86\x00\xff", iid=460),
+           mk(raw=b"\x8a\x46\xfc", iid=460)]
+    check_equal("dis-icl",
+                [(D._index_counter_load(i),
+                  r.index_counter_load(i)) for i in icl])
+    dc4 = [mk(raw=b"\xa1\x34\x12", iid=460),
+           mk(raw=b"\x8b\x16\x36\x12", iid=460),
+           mk(raw=b"\xa3\x78\x56", iid=460),
+           mk(raw=b"\x89\x16\x7a\x56", iid=460)]
+    check_equal("dis-dcopy",
+                [(outcome(D.dword_copy, s, 0),
+                  outcome(r.dword_copy, s, 0))
+                 for s in (dc4, dc4[:3], [])])
+    wm6 = [mk(raw=b"\xa1\x34\x12", iid=460), mk(raw=b"\x99"),
+           mk(raw=b"\xb9\x04\x00", iid=460),
+           mk(raw=b"\xf7\xf9", iid=226), mk(raw=b"\x92"),
+           mk(raw=b"\xa3\x34\x12", iid=460)]
+    check_equal("dis-wmod",
+                [(outcome(D.word_mod_assign, s, 0),
+                  outcome(r.word_mod_assign, s, 0))
+                 for s in (wm6, wm6[:5], [])])
+    wmi = [mk(raw=b"\xa1\x34\x12", iid=460),
+           mk(raw=b"\x2d\x05\x00", iid=715), mk(raw=b"\x99")]
+    check_equal("dis-wint",
+                [(outcome(D._widened_minteger, s, 0),
+                  outcome(r.widened_minteger, s, 0))
+                 for s in (wmi, wmi[:2], [])])
+    wpl = [mk(raw=b"\x8b\x46\x04", iid=460), mk(raw=b"\x99")]
+    check_equal("dis-wpl",
+                [(outcome(D._long_paramside_leaf, s, 0),
+                  outcome(r.long_paramside_leaf, s, 0))
+                 for s in (wpl, wpl[:1], [])])
+    upc = [mk(raw=b"\xa0\x34\x12"), mk(raw=b"\x50"),
+           mk(raw=b"\x9a\x00\x00\x00\x00", iid=170, far=(1, 8)),
+           mk(raw=b"\xa2\x34\x12")]
+    uph = {8: sig("upcase", True)}
+    check_equal("dis-upc",
+                [(outcome(D.upcase_assign, s, 0, uph),
+                  outcome(r.upcase_assign, s, 0, uph))
+                 for s in (upc, upc[:3], [])])
+    dsi = mk(addr=0x100, raw=b"\xb8\x34\x12")
+    check_equal("dis-dsym",
+                [(outcome(D._data_symbol_text, dsi,
+                          "mov ax, 1234h", {0x101: 0x1234},
+                          {0x1234: "CNT"}),
+                  outcome(r.data_symbol_text, dsi,
+                          "mov ax, 1234h", {0x101: 0x1234},
+                          {0x1234: "CNT"}))])
+
+    import tpdecomp.disasm as DD
+    real_def, real_adv = DD.str_expr_def, DD._adv_chain
+    try:
+        DD.str_expr_def = lambda *a: ("copyfn", 7, (("a", 1),), 2)
+        DD._adv_chain = lambda *a: 1
+        tapp = mk(raw=b"\x9a\x00\x00\x00\x00", iid=170,
+                  far=(1, 0x42))
+        tseq = [mk(), tapp]
+        thh = {0x42: sig("str_append", True)}
+        check_equal("dis-thread",
+                    [(outcome(D.str_expr_threaded_copyfn,
+                              tseq, 0, thh),
+                      outcome(r.str_expr_threaded_copyfn,
+                              tseq, 0, thh))])
+    finally:
+        DD.str_expr_def, DD._adv_chain = real_def, real_adv
+
+    # --- D1c timings (gates set after first measurement) ---
+    time_both("dis-fbyte", lambda: D.frame_byte_const(fbcs[0]),
+              lambda: r.frame_byte_const(fbcs[0]), 3000,
+              gate=False)
+    time_both("dis-fword", lambda: D.frame_word_const_py(fwcs[0]),
+              lambda: r.frame_word_const(fwcs[0]), 3000)
+    time_both("dis-lea", lambda: D.lea_str_arm(lseqs[0], 0),
+              lambda: r.lea_str_arm(lseqs[0], 0), 3000,
+              gate=False)
+    time_both("dis-wcopy", lambda: D.word_copy(wc, 0),
+              lambda: r.word_copy(wc, 0), 3000, gate=False)
+    time_both("dis-bcopy", lambda: D.byte_copy(bc, 0),
+              lambda: r.byte_copy(bc, 0), 3000, gate=False)
+    time_both("dis-tfarm", lambda: D.text_file_arm(tfa, 0),
+              lambda: r.text_file_arm(tfa, 0), 3000, gate=False)
+    time_both("dis-sparm", lambda: D.string_ptr_arm(spa, 0),
+              lambda: r.string_ptr_arm(spa, 0), 3000, gate=False)
+    time_both("dis-afd", lambda: D.assign_file_depth(afd, 0, afh),
+              lambda: r.assign_file_depth(afd, 0, afh), 3000,
+              gate=False)
+    time_both("dis-bmem", lambda: D._block_mem_ptr(bmp, 0),
+              lambda: r.block_mem_ptr(bmp, 0), 3000, gate=False)
+    time_both("dis-rct", lambda: D._real_const_triple_py(rct, 0),
+              lambda: r.real_const_triple(rct, 0), 3000)
+    time_both("dis-les", lambda: D.les_ptr_load(les0, 0),
+              lambda: r.les_ptr_load(les0, 0), 3000, gate=False)
+    time_both("dis-bcl", lambda: D._byte_counter_load(bcl, 0, "u"),
+              lambda: r.byte_counter_load(bcl, 0, "u"), 3000,
+              gate=False)
+    time_both("dis-icl", lambda: D._index_counter_load(icl[0]),
+              lambda: r.index_counter_load(icl[0]), 3000,
+              gate=False)
+    time_both("dis-dcopy", lambda: D.dword_copy(dc4, 0),
+              lambda: r.dword_copy(dc4, 0), 2000, gate=False)
+    time_both("dis-wmod", lambda: D.word_mod_assign(wm6, 0),
+              lambda: r.word_mod_assign(wm6, 0), 2000, gate=False)
+    time_both("dis-wint", lambda: D._widened_minteger(wmi, 0),
+              lambda: r.widened_minteger(wmi, 0), 3000,
+              gate=False)
+    time_both("dis-wpl", lambda: D._long_paramside_leaf(wpl, 0),
+              lambda: r.long_paramside_leaf(wpl, 0), 3000,
+              gate=False)
+    time_both("dis-upc", lambda: D.upcase_assign(upc, 0, uph),
+              lambda: r.upcase_assign(upc, 0, uph), 3000,
+              gate=False)
+    time_both("dis-dsym",
+              lambda: D._data_symbol_text(
+                  dsi, "mov ax, 1234h", {0x101: 0x1234},
+                  {0x1234: "CNT"}),
+              lambda: r.data_symbol_text(
+                  dsi, "mov ax, 1234h", {0x101: 0x1234},
+                  {0x1234: "CNT"}),
+              2000, gate=False)
+    time_both("dis-thread",
+              lambda: D.str_expr_threaded_copyfn(tseq, 0, thh),
+              lambda: r.str_expr_threaded_copyfn(tseq, 0, thh),
+              2000, gate=False)
+
+    # --- D1d equality ---
+    bsa = [mk(raw=b"\xa0\x10\x00", iid=460), mk(raw=b"\x98"),
+           mk(raw=b"\x2d\x05\x00"),
+           mk(raw=b"\xa2\x10\x00", iid=460)]
+    check_equal("dis-bsa",
+                [(outcome(D.byte_self_arith, s, 0),
+                  outcome(r.byte_self_arith, s, 0))
+                 for s in (bsa, bsa[:3], [])])
+    wln = [mk(raw=b"\xbf\x34\x12", iid=460), mk(raw=b"\x1e", iid=609),
+           mk(raw=b"\x57", iid=609),
+           mk(raw=b"\xbf\x78\x56", iid=460), mk(raw=b"\x0e", iid=609),
+           mk(raw=b"\x57", iid=609), mk(raw=b"\x31\xc0", iid=1503),
+           mk(raw=b"\x50", iid=609),
+           mk(raw=b"\x9a\x00\x00\x00\x00", iid=170, far=(1, 1)),
+           mk(raw=b"\x9a\x00\x00\x00\x00", iid=170, far=(1, 2)),
+           mk(raw=b"\x9a\x00\x00\x00\x00", iid=170, far=(1, 3))]
+    wlh = {1: sig("text_write_str", True),
+           2: sig("text_writeln", True),
+           3: sig("io_check", True)}
+    check_equal("dis-wln",
+                [(outcome(D.writeln_call, s, 0, wlh),
+                  outcome(r.writeln_call, s, 0, wlh))
+                 for s in (wln, wln[:10], [])])
+    wda = [mk(raw=b"\xa1\x34\x12", iid=460),
+           mk(raw=b"\x99", mnem="cwd"),
+           mk(raw=b"\xb9\x04\x00", iid=460),
+           mk(raw=b"\xf7\xf9", iid=226),
+           mk(raw=b"\xa3\x78\x56", iid=460)]
+    check_equal("dis-wdiv",
+                [(outcome(D.word_div_assign, s, 0),
+                  outcome(r.word_div_assign, s, 0))
+                 for s in (wda, wda[:4], [])])
+    wbp = [mk(raw=b"\xa0\x34\x12", iid=460),
+           mk(raw=b"\x98", iid=143),
+           mk(raw=b"\x8b\xf0", iid=460), mk(raw=b"\xd1\xe0"),
+           mk(raw=b"\x01\xf0"), mk(raw=b"\x99", iid=64)]
+    check_equal("dis-wbp",
+                [(outcome(D._widened_byteprod, s, 0),
+                  outcome(r.widened_byteprod, s, 0))
+                 for s in (wbp, wbp[:5], [])])
+    riu = [mk(raw=b"\x8b\xf8", iid=460), mk(raw=b"\xd1\xe7"),
+           mk(raw=b"\x8b\x85\x10\x00", iid=460)]
+    check_equal("dis-ridx",
+                [(outcome(D.random_index_use, s, 0),
+                  outcome(r.random_index_use, s, 0))
+                 for s in (riu, riu[:2], [])])
+    asc = [mk(raw=b"\xbf\x34\x12", iid=460), mk(raw=b"\x1e", iid=609),
+           mk(raw=b"\x57", iid=609),
+           mk(raw=b"\xbf\x78\x56", iid=460), mk(raw=b"\x0e", iid=609),
+           mk(raw=b"\x57", iid=609),
+           mk(raw=b"\x9a\x00\x00\x00\x00", iid=170, far=(1, 7))]
+    ash = {7: sig("file_assign", True)}
+    check_equal("dis-asc",
+                [(outcome(D.assign_call, s, 0, ash),
+                  outcome(r.assign_call, s, 0, ash))
+                 for s in (asc, asc[:6], [])])
+    rws = [mk(raw=b"\xa3\x34\x12", iid=460)]
+    check_equal("dis-rws",
+                [(outcome(D.random_word_sink, s, 0),
+                  outcome(r.random_word_sink, s, 0))
+                 for s in (rws, [])])
+    pta = [mk(raw=b"\xa0\x34\x12", iid=460), mk(raw=b"\x30\xe4"),
+           mk(raw=b"\x8b\xf8"), mk(raw=b"\xd1\xe7")]
+    check_equal("dis-pta",
+                [(outcome(D._plaintable_byte_arm, s, 0),
+                  outcome(r.plaintable_byte_arm, s, 0))
+                 for s in (pta, pta[:3], [])])
+    wsm = [mk(raw=b"\xa1\x10\x00", iid=460),
+           mk(raw=b"\x2b\x06\x20\x00"), mk(raw=b"\xba\x03\x00"),
+           mk(raw=b"\xf7\xe2"), mk(raw=b"\x8b\xd0"),
+           mk(raw=b"\xa1\x30\x00", iid=460), mk(raw=b"\x2b\xc2"),
+           mk(raw=b"\xa3\x30\x00", iid=460)]
+    check_equal("dis-wsm",
+                [(outcome(D.word_sub_mul_assign_py, s, 0),
+                  outcome(r.word_sub_mul_assign, s, 0))
+                 for s in (wsm, wsm[:7], [])])
+    wsd = [mk(raw=b"\xa1\x34\x12", iid=460), mk(raw=b"\xd1\xe8"),
+           mk(raw=b"\xa3\x78\x56", iid=460)]
+    check_equal("dis-wsd",
+                [(outcome(D.word_shr_div_assign, s, 0),
+                  outcome(r.word_shr_div_assign, s, 0))
+                 for s in (wsd, wsd[:2], [])])
+    lda = [mk(raw=b"\xa1\x34\x12"), mk(raw=b"\x99"),
+           mk(raw=b"\x8b\xc8"), mk(raw=b"\x8b\xda"),
+           mk(raw=b"\xa1\x78\x56"), mk(raw=b"\x8b\x16\x7a\x56"),
+           mk(raw=b"\x9a\x00\x00\x00\x00", iid=170, far=(1, 4)),
+           mk(raw=b"\xa3\x78\x56"), mk(raw=b"\x89\x16\x7a\x56")]
+    ldh = {4: sig("long_div", True)}
+    check_equal("dis-ldiv",
+                [(outcome(D.long_div_assign, s, 0, ldh),
+                  outcome(r.long_div_assign, s, 0, ldh))
+                 for s in (lda, lda[:8], [])])
+    uia = [mk(raw=b"\xa0\x34\x12"), mk(raw=b"\x30\xe4"),
+           mk(raw=b"\x8b\xf8"), mk(raw=b"\x8a\x85\x10\x00"),
+           mk(raw=b"\x50"),
+           mk(raw=b"\x9a\x00\x00\x00\x00", iid=170, far=(1, 6)),
+           mk(raw=b"\x8a\xd0"), mk(raw=b"\xa0\x34\x12"),
+           mk(raw=b"\x30\xe4"), mk(raw=b"\x8b\xf8"),
+           mk(raw=b"\x88\x95\x10\x00")]
+    uih = {6: sig("upcase", True)}
+    check_equal("dis-uia",
+                [(outcome(D.upcase_indexed_assign, s, 0, uih),
+                  outcome(r.upcase_indexed_assign, s, 0, uih))
+                 for s in (uia, uia[:10], [])])
+    wsb = [mk(raw=b"\xa0\x10\x00", iid=460), mk(raw=b"\x98"),
+           mk(raw=b"\x8b\xd0"),
+           mk(raw=b"\xa1\x20\x00", iid=460),
+           mk(raw=b"\x2b\xc2"), mk(raw=b"\x2d\x05\x00"),
+           mk(raw=b"\xa3\x20\x00", iid=460)]
+    check_equal("dis-wsb",
+                [(outcome(D.word_sub_byte_assign, s, 0),
+                  outcome(r.word_sub_byte_assign, s, 0))
+                 for s in (wsb, wsb[:6], [])])
+    agot = ("MUL", 0x100, 42, 2, "JL", 0x200, 3)
+    avars = {0x100: ("I", "integer"), 0x200: ("J", "integer")}
+    check_equal("dis-act",
+                [(D.arith_cond_text(agot, avars, "", False),
+                  r.arith_cond_text(agot, avars, "", False))])
+
+    # --- D1d timings (gates set after first measurement) ---
+    time_both("dis-bsa", lambda: D.byte_self_arith(bsa, 0),
+              lambda: r.byte_self_arith(bsa, 0), 2000,
+              gate=False)
+    time_both("dis-wln", lambda: D.writeln_call(wln, 0, wlh),
+              lambda: r.writeln_call(wln, 0, wlh), 2000,
+              gate=False)
+    time_both("dis-wdiv", lambda: D.word_div_assign(wda, 0),
+              lambda: r.word_div_assign(wda, 0), 2000, gate=False)
+    time_both("dis-wbp", lambda: D._widened_byteprod(wbp, 0),
+              lambda: r.widened_byteprod(wbp, 0), 2000,
+              gate=False)
+    time_both("dis-ridx", lambda: D.random_index_use(riu, 0),
+              lambda: r.random_index_use(riu, 0), 2000,
+              gate=False)
+    time_both("dis-asc", lambda: D.assign_call(asc, 0, ash),
+              lambda: r.assign_call(asc, 0, ash), 2000,
+              gate=False)
+    time_both("dis-rws", lambda: D.random_word_sink(rws, 0),
+              lambda: r.random_word_sink(rws, 0), 3000,
+              gate=False)
+    time_both("dis-pta", lambda: D._plaintable_byte_arm(pta, 0),
+              lambda: r.plaintable_byte_arm(pta, 0), 2000,
+              gate=False)
+    time_both("dis-wsm", lambda: D.word_sub_mul_assign_py(wsm, 0),
+              lambda: r.word_sub_mul_assign(wsm, 0), 2000)
+    time_both("dis-wsd", lambda: D.word_shr_div_assign(wsd, 0),
+              lambda: r.word_shr_div_assign(wsd, 0), 2000,
+              gate=False)
+    time_both("dis-ldiv", lambda: D.long_div_assign(lda, 0, ldh),
+              lambda: r.long_div_assign(lda, 0, ldh), 2000,
+              gate=False)
+    time_both("dis-uia", lambda: D.upcase_indexed_assign(uia, 0, uih),
+              lambda: r.upcase_indexed_assign(uia, 0, uih), 2000,
+              gate=False)
+    time_both("dis-wsb", lambda: D.word_sub_byte_assign(wsb, 0),
+              lambda: r.word_sub_byte_assign(wsb, 0), 2000,
+              gate=False)
+    time_both("dis-act",
+              lambda: D.arith_cond_text(agot, avars, "", False),
+              lambda: r.arith_cond_text(agot, avars, "", False),
+              2000, gate=False)
+
+    # --- R1i equality (unrouted: twin loses 1.9x) ---
+    assert D.repeat_cond_text(None, 2, 5, "jne") == \
+        r.repeat_cond_text(None, 2, 5, "jne") is None
+    assert D.repeat_cond_text(("A", "byte"), 2, 5, "jne") == \
+        r.repeat_cond_text(("A", "byte"), 2, 5, "jne")
+    assert D.repeat_cond_text(("A", "word"), 2, 5, "ja",
+                              "P.") == \
+        r.repeat_cond_text(("A", "word"), 2, 5, "ja", "P.")
+
+    # --- R1i timings (info only) ---
+    time_both("dis-repcond",
+              lambda: D.repeat_cond_text(("A", "byte"), 2,
+                                         5, "jne"),
+              lambda: r.repeat_cond_text(("A", "byte"), 2,
+                                         5, "jne"), 2000,
+              gate=False)
+
+
+@bench
+def bench_reconstruct():
+    import random
+    from types import SimpleNamespace
+    from tpdecomp import tpdecomp_rs as r
+    from tpdecomp.disasm import Insn
+    from tpdecomp.reconstruct import _Line
+
+    # NOTE: `tpdecomp.reconstruct` the attribute is the
+    # `reconstruct()` function shadowing the module.
+    R = sys.modules["tpdecomp.reconstruct"]
+
+    def mk(raw=b"\x90", iid=0, reloc=False, far=None, addr=0):
+        return Insn(addr, raw, "x", "", reloc=reloc,
+                    far_call=far, id=iid)
+
+    def ln(**kw):
+        d = dict(text="", nbytes=0, is_comment=False, defs=(),
+                 refs=(), insn=None, span=None, call_to=None,
+                 stmt=False, frame=None, plabel=False, cont=False,
+                 site=None)
+        d.update(kw)
+        return _Line(**d)
+
+    def outcome(fn, *a):
+        try:
+            return ("ok", fn(*a))
+        except Exception as e:  # noqa: BLE001
+            return (type(e).__name__, str(e))
+
+    # drift pins for hardcoded tables/weights
+    assert R.X86_INS_RET == 633
+    assert R.X86_INS_LCALL == 170
+    assert R._IF_EXTRA == 18.3
+    assert R._NUMIF_EXTRA == 13.0
+    rng = random.Random(23)
+
+    insns = [mk(far=(1, 2), iid=170, reloc=True),
+             mk(far=(1, 2), iid=170),
+             mk(far=(1, 2), iid=1, reloc=True),
+             mk(iid=170, reloc=True), mk()]
+    check_equal("rec-farreloc",
+                [(R._is_far_reloc_call(i),
+                  r.is_far_reloc_call(i)) for i in insns])
+    old_sf = set(R.STANDARD_FILES)
+    old_cm, old_sc = R._COMMENTS, R._SOURCE_CONTEXT
+    try:
+        R.set_standard_files([1, 2, 3])
+        assert R.STANDARD_FILES == {1, 2, 3}
+        r.set_standard_files([4, 5])
+        assert R.STANDARD_FILES == {4, 5}
+        assert outcome(
+            R.set_standard_files, 5) == outcome(
+                r.set_standard_files, 5)
+        assert r.comments_enabled() is R.comments_enabled()
+        R.set_comments(False)
+        assert r.comments_enabled() is False
+        r.set_source_context("a.exe", "7.0")
+        assert R.source_context() == ("a.exe", "7.0")
+        assert r.source_context() == ("a.exe", "7.0")
+        R._COMMENTS = 1
+        assert (r.comments_enabled(), type(r.comments_enabled())) \
+            == (R.comments_enabled(),
+                type(R.comments_enabled()))
+    finally:
+        R.STANDARD_FILES.clear()
+        R.STANDARD_FILES.update(old_sf)
+        R._COMMENTS = old_cm
+        R._SOURCE_CONTEXT = old_sc
+    vals = list(range(300)) + [-1, 256, 1000, True, 10 ** 30]
+    check_equal("rec-dbyte",
+                [(R._data_byte(v), r.data_byte(v))
+                 for v in vals])
+    check_equal("rec-dbyte-err",
+                [(outcome(R._data_byte, v),
+                  outcome(r.data_byte, v)) for v in ("a", None)])
+    for v in (None, set(), {1, 2}, [3, 1], ()):
+        assert R._frozen(v) == r.frozen(v), v
+    assert R._frozen(None) is r.frozen(None) is None
+    assert outcome(R._frozen, 5) == outcome(r.frozen, 5)
+    numtexts = ["42", "0x2A", "0Xff", "0x", "", "abc", "12x",
+                " 42", "0x" + "f" * 40, "-7", "+8", "1_0",
+                "0b101", b"42", b"0x2a", None, 5, [1]]
+    check_equal("rec-number",
+                [(outcome(R._number, t), outcome(r.number, t))
+                 for t in numtexts])
+    ids = list(range(800)) + [1503, 2000, 10000]
+    shapes = [b"\x90", b"\xf2\xe8\x00\x00", b"\xf3\xc3", b""]
+    pairs = []
+    for i in ids:
+        for raw in shapes:
+            pairs.append((R._is_flow_op_py(mk(raw=raw, iid=i)),
+                          r.is_flow_op(mk(raw=raw, iid=i))))
+    check_equal("rec-flowop", pairs)
+    pairs = []
+    for i in ids[::7]:
+        for raw in (bytearray(b"\xf2\xe8\x00\x00"),
+                    bytearray(b"\x90")):
+            pairs.append((R._is_flow_op_py(mk(raw=raw, iid=i)),
+                          r.is_flow_op(mk(raw=raw, iid=i))))
+    check_equal("rec-flowop-ba", pairs)
+    items = ["'abc'", "'a''b'", "''", "'", "10h", "'x'", "''''",
+             "'a''b''c'"]
+    check_equal("rec-itemsize",
+                [(R._item_size(t), r.item_size(t))
+                 for t in items])
+    conds = ["if X = 'a' then", "if A <> 'b' then",
+             "if X > 3 then", ""]
+    check_equal("rec-condextra",
+                [(R._cond_extra(t), r.cond_extra(t))
+                 for t in conds])
+    for v in [0, 1, 255, 0x1234, 0x123456, -1, True, 10 ** 30]:
+        assert R._pascal_label_name(v) == r.pascal_label_name(v)
+    assert outcome(R._pascal_label_name, "a") == \
+        outcome(r.pascal_label_name, "a")
+    dblines = [
+        ln(text="  db 1, 2", nbytes=2),
+        ln(text="  db 1, 2", nbytes=2, insn=mk()),
+        ln(text="  db 1, 2", nbytes=2, stmt=True),
+        ln(text="  db 1, 2", nbytes=2, call_to=5),
+        ln(text="  db 1, 2", nbytes=2, is_comment=True),
+        ln(text="  db 1, 2", nbytes=2, defs=(1,)),
+        ln(text="  db 1, 2", nbytes=2, plabel=True),
+        ln(text="  db 1, 2", nbytes=2, cont=True),
+        ln(text="  mov ax, 1", nbytes=2),
+        ln(text="  db 1, 2"),
+        ln(text="db", nbytes=1),
+        ln(text="  adb x", nbytes=1),
+        ln(text="L1:", defs=(10,)),
+        ln(text="L1:", defs=(10,), insn=mk()),
+        ln(text="L1:"),
+    ]
+    check_equal("rec-isdb",
+                [(R._is_db_line(x), r.is_db_line(x))
+                 for x in dblines])
+    check_equal("rec-labelonly",
+                [(R._label_only(x), r.label_only(x))
+                 for x in dblines])
+    stexts = ["begin X; end;", "asm end; begin",
+              "if a then repeat", "until done; case x of",
+              "'begin' not code",
+              "BEGIN END REPEAT UNTIL CASE ASM",
+              "begin 'it''s' end", "", "BeGiN eNd",
+              "beginning ender"]
+    check_equal("rec-structdelta",
+                [(R._structure_delta(t), r.structure_delta(t))
+                 for t in stexts])
+    alpha = "beginendrepeatuntilcaseasm\xc9n\xdf\u03a3'_ ;0123456789"
+    for _ in range(1500):
+        t = "".join(rng.choice(alpha)
+                    for _ in range(rng.randrange(40)))
+        assert R._structure_delta(t) == r.structure_delta(t), t
+    g1 = [ln(insn=mk(addr=10)), ln(), ln(insn=mk(addr=20))]
+    g2 = [ln(insn=mk(addr=20)), ln(insn=mk(addr=30))]
+    assert R._piece_by_insn([g1, g2]) == \
+        r.piece_by_insn([g1, g2])
+    assert R._piece_by_insn([]) == r.piece_by_insn([]) == {}
+    assert outcome(R._piece_by_insn, None) == \
+        outcome(r.piece_by_insn, None)
+    bad = [ln(insn=SimpleNamespace(addr=object()))]
+    assert outcome(R._piece_by_insn, [bad]) == \
+        outcome(r.piece_by_insn, [bad])
+    slines = [ln(insn=mk(), text="call TPDR1C71"),
+              ln(insn=mk(), text="mov ax, 1"),
+              ln(text="pascal stmt")]
+    assert R._splice_cost(slines) == r.splice_cost(slines)
+    assert R._splice_cost([]) == r.splice_cost([]) == (0, 0)
+    assert outcome(R._splice_cost, None) == \
+        outcome(r.splice_cost, None)
+    for a in [(0, 0), (1, 2), (2, 1)]:
+        for b in [(0, 0), (1, 2), (2, 2)]:
+            assert R._splice_cost_le(a, b) == \
+                r.splice_cost_le(a, b)
+    assert outcome(R._splice_cost_le, (1,), (1, 2)) == \
+        outcome(r.splice_cost_le, (1,), (1, 2))
+
+    class MZ:
+        def __init__(self, ss, targets):
+            self.ss = ss
+            self._t = targets
+
+        def reloc_targets(self):
+            return self._t
+
+    for ss, tg in ((0x100, {0x10, 0x20}), (0x100, set()),
+                   (0x100, [0x30])):
+        assert R._data_segment_size(MZ(ss, tg)) == \
+            r.data_segment_size(MZ(ss, tg))
+    assert outcome(R._data_segment_size, object()) == \
+        outcome(r.data_segment_size, object())
+    ftexts = ["  Write(f, s);", "Readln(f);", "  read(f, x);",
+              "if False then Write(f, s);",
+              "IF FALSE THEN Read(f);", "writes(f);", "WriteLn;",
+              "x := 1;", "", "Writeln(f)"]
+    check_equal("rec-fileio",
+                [(R._file_io_stmt(t), r.file_io_stmt(t))
+                 for t in ftexts])
+    assert outcome(R._file_io_stmt, None) == \
+        outcome(r.file_io_stmt, None)
+
+    sample = mk(far=(1, 2), iid=170, reloc=True)
+    time_both("rec-farreloc",
+              lambda: R._is_far_reloc_call(sample),
+              lambda: r.is_far_reloc_call(sample), 3000, gate=False)
+    time_both("rec-dbyte", lambda: R._data_byte(171),
+              lambda: r.data_byte(171), 5000, gate=False)
+    time_both("rec-frozen", lambda: R._frozen({1, 2, 3}),
+              lambda: r.frozen({1, 2, 3}), 5000, gate=False)
+    time_both("rec-number", lambda: R._number("0x2A"),
+              lambda: r.number("0x2A"), 5000, gate=False)
+    flow = mk(raw=b"\xf2\xe8\x00\x00", iid=62)
+    time_both("rec-flowop", lambda: R._is_flow_op_py(flow),
+              lambda: r.is_flow_op(flow), 3000)
+    time_both("rec-itemsize", lambda: R._item_size("'abc'"),
+              lambda: r.item_size("'abc'"), 5000, gate=False)
+    time_both("rec-condextra",
+              lambda: R._cond_extra("if X = 'a' then"),
+              lambda: r.cond_extra("if X = 'a' then"), 5000, gate=False)
+    time_both("rec-labelname", lambda: R._pascal_label_name(64),
+              lambda: r.pascal_label_name(64), 5000, gate=False)
+    dbline = ln(text="  db 1, 2", nbytes=2)
+    time_both("rec-isdb", lambda: R._is_db_line(dbline),
+              lambda: r.is_db_line(dbline), 3000, gate=False)
+    time_both("rec-structdelta",
+              lambda: R._structure_delta("begin X; end;"),
+              lambda: r.structure_delta("begin X; end;"), 2000, gate=False)
+    loneline = ln(text="L1:", defs=(10,))
+    time_both("rec-labelonly", lambda: R._label_only(loneline),
+              lambda: r.label_only(loneline), 3000, gate=False)
+    time_both("rec-piece",
+              lambda: R._piece_by_insn([g1, g2]),
+              lambda: r.piece_by_insn([g1, g2]), 2000, gate=False)
+    time_both("rec-cost", lambda: R._splice_cost(slines),
+              lambda: r.splice_cost(slines), 3000, gate=False)
+    time_both("rec-costle", lambda: R._splice_cost_le((1, 2), (2, 2)),
+              lambda: r.splice_cost_le((1, 2), (2, 2)), 5000, gate=False)
+    mzsample = MZ(0x100, {0x10, 0x20})
+    time_both("rec-segsize",
+              lambda: R._data_segment_size(mzsample),
+              lambda: r.data_segment_size(mzsample), 3000, gate=False)
+    time_both("rec-fileio",
+              lambda: R._file_io_stmt("  Write(f, s);"),
+              lambda: r.file_io_stmt("  Write(f, s);"), 3000, gate=False)
+
+    # --- R1b equality ---
+    assert R._WRITE_BASE_EXTRA == 0.54
+    assert R._WRITE_ARG_EXTRA == (7.51, 9.0, 5.0)
+    assert R._ELIDE_MODES == ("none", "next-line", "same-line")
+    assert R._FAR_LOADS == (328, 334, 354, 336, 338)
+    oldsw = {n: getattr(R, n) for n in
+             ("_COMMENTS", "_SOLVE_CHECKSUMS", "_CONSERVATIVE_BYTES",
+              "_SCALAR_BYTES", "_DROP_PADDING", "_ELIDE_BEGIN_END")}
+    try:
+        for pyfn, rsfn, attr in (
+                (R.set_comments, r.set_comments, "_COMMENTS"),
+                (R.set_solve_checksums, r.set_solve_checksums,
+                 "_SOLVE_CHECKSUMS"),
+                (R.set_conservative_bytes, r.set_conservative_bytes,
+                 "_CONSERVATIVE_BYTES"),
+                (R.set_scalar_bytes, r.set_scalar_bytes,
+                 "_SCALAR_BYTES"),
+                (R.set_drop_padding, r.set_drop_padding,
+                 "_DROP_PADDING")):
+            for v in (True, False, 1, 0, None, "x", []):
+                assert outcome(pyfn, v) == outcome(rsfn, v)
+                assert getattr(R, attr) == bool(v)
+        for mode in ("none", "next-line", "same-line", "bogus",
+                     "", None, 5, ["x"]):
+            assert outcome(R.set_elide_begin_end, mode) == \
+                outcome(r.set_elide_begin_end, mode)
+    finally:
+        for n, v in oldsw.items():
+            setattr(R, n, v)
+    jheads = ["if X then", "while Y do", "end else", "L1:",
+              "nope", "", "if X then\x0b", "if X then\x1c"]
+    jmids = [ln(text="  stmt;"), ln(text="x", defs=(1,)),
+             ln(text="y" * 120)]
+    check_equal("rec-joinok",
+                [(outcome(R._body_join_ok, ln(text=h), m),
+                  outcome(r.body_join_ok, ln(text=h), m))
+                 for h in jheads for m in jmids])
+    jprevs = ["if X then", "  for I := 1 to N do", "nope", "",
+              "for I := 1 to\tN do", "if X then\x0b"]
+    jcurs = ["begin", "  begin  ", "begin;", "end", "", "BEGIN"]
+    check_equal("rec-thenbegin",
+                [(outcome(R._then_begin_merged_py, p, c),
+                  outcome(r.then_begin_merged, p, c))
+                 for p in jprevs for c in jcurs])
+    for t in (b"abc", b"a'b", b"\x00\xffABC", b"", b"'",
+              "x", None, 5):
+        assert outcome(R._pas_string_literal, t) == \
+            outcome(r.pas_string_literal, t), repr(t)
+    for n in ("OTCHLAN.CRACKED.EXE", "a.pas", "9lives.exe", "",
+              ".", "/x/y/ZzZ.PAS", "123456789ABCDEF.pas",
+              "_x.pas", ".pas", b"bytes.exe", None, 5):
+        assert outcome(R._pascal_ident, n) == \
+            outcome(r.pascal_ident, n), repr(n)
+    wgroups = [(("str", 1), ("long", 2), ("char", 3),
+                ("svar", 4)),
+               (), (("str", 0),), (("bogus", 1),), ((5, 1),),
+               ("ab",)]
+    for g in wgroups:
+        assert outcome(R._write_extra_cost, list(g)) == \
+            outcome(r.write_extra_cost, list(g))
+    assert outcome(R._write_extra_cost, [(1,)]) == \
+        outcome(r.write_extra_cost, [(1,)])
+    rdatas = [b"", b"\x00", bytes(range(16)), bytes(range(17)),
+              bytes(range(64))]
+    for d in rdatas:
+        for indent, bpl in (("  ", 16), ("    ", 16), ("  ", 1),
+                            ("  ", 8)):
+            assert outcome(R.render_data_inline_py, d, indent,
+                           bpl) == outcome(r.render_data_inline,
+                                           d, indent, bpl)
+    assert outcome(R.render_data_inline_py, b"\x01", "  ", 0) == \
+        outcome(r.render_data_inline, b"\x01", "  ", 0)
+    for t, o in ((0x10, 0), (0x10, 5), (0xAB, 0x123), (0, 0),
+                 (True, False), (10 ** 30, 10 ** 30)):
+        assert R._tpd_piece_call(t, o) == r.tpd_piece_call(t, o)
+    for t, o in (("a", 0), (0, "x"), (None, 0)):
+        assert outcome(R._tpd_piece_call, t, o) == \
+            outcome(r.tpd_piece_call, t, o)
+    assert outcome(R._qualify_shape_sites,
+                   {0x100: (1, 5)}, {0x102}, [(0, 0x300)]) == \
+        outcome(r.qualify_shape_sites,
+                {0x100: (1, 5)}, {0x102}, [(0, 0x300)])
+    assert outcome(R._qualify_shape_sites, [], set(), []) == \
+        outcome(r.qualify_shape_sites, [], set(), [])
+    qsegs = [("code", 0, 10, None), ("gap", 10, 20, None)]
+    qgaps = {10: (10, "code")}
+    qci = {10: [mk(addr=12)]}
+    for tgt in (5, 12, 19, 99):
+        assert outcome(R._label_placeable, qsegs, qgaps, qci,
+                       tgt) == outcome(r.label_placeable, qsegs,
+                                       qgaps, qci, tgt)
+    pg1 = [ln(plabel=True, defs=(10, 20)),
+           ln(plabel=True, defs=(10,))]
+    assert R._procedure_labels([pg1]) == \
+        r.procedure_labels([pg1])
+    assert outcome(R._procedure_labels, None) == \
+        outcome(r.procedure_labels, None)
+    ftext = "F0001: Byte;\nF0002: Byte;\nX: Integer;\n"
+    for t in (ftext, "", "no fillers\n"):
+        for off in (set(), {1}, {1, 2}):
+            assert outcome(R._drop_filler_lines, t, off) == \
+                outcome(r.drop_filler_lines, t, off)
+    bops = ["[bp - 4]", "[bp + 0x10]", "[bp]", "[bp + di + 2]",
+            "[bx + 4]", "ax", ""]
+    for o in bops:
+        assert outcome(R._bp_offset, o) == \
+            outcome(r.bp_offset, o), o
+
+    class TX:
+        def __init__(self, text, iid):
+            self.text = text
+            self.id = iid
+
+    for text, iid in (("mov byte ptr [bp-1], al", 460),
+                      ("mov dword ptr [x], eax", 460),
+                      ("lds si, [p]", 328),
+                      ("mov word ptr [bp-2], ax", 460),
+                      ("mov ax, bx", 460), ("mov al, bl", 460)):
+        assert outcome(R._slot_width, TX(text, iid)) == \
+            outcome(r.slot_width, TX(text, iid))
+
+    # --- R1b timings (gates set after first measurement) ---
+    jh = ln(text="if X then")
+    jm = ln(text="  s;")
+    time_both("rec-joinok", lambda: R._body_join_ok(jh, jm),
+              lambda: r.body_join_ok(jh, jm), 3000, gate=False)
+    time_both("rec-thenbegin",
+              lambda: R._then_begin_merged_py("if X then", "begin"),
+              lambda: r.then_begin_merged("if X then", "begin"),
+              3000)
+    time_both("rec-passtr",
+              lambda: R._pas_string_literal(b"abc"),
+              lambda: r.pas_string_literal(b"abc"), 3000,
+              gate=False)
+    time_both("rec-pasident",
+              lambda: R._pascal_ident("OTCHLAN.EXE"),
+              lambda: r.pascal_ident("OTCHLAN.EXE"), 3000,
+              gate=False)
+    time_both("rec-wextra",
+              lambda: R._write_extra_cost([("str", 1)]),
+              lambda: r.write_extra_cost([("str", 1)]), 3000,
+              gate=False)
+    time_both("rec-render",
+              lambda: R.render_data_inline_py(bytes(range(32))),
+              lambda: r.render_data_inline(bytes(range(32))),
+              2000)
+    time_both("rec-tpdcall",
+              lambda: R._tpd_piece_call(0x10, 5),
+              lambda: r.tpd_piece_call(0x10, 5), 3000,
+              gate=False)
+    time_both("rec-qualify",
+              lambda: R._qualify_shape_sites({0x100: (1, 5)},
+                                                {0x102},
+                                                [(0, 0x300)]),
+              lambda: r.qualify_shape_sites({0x100: (1, 5)},
+                                            {0x102},
+                                            [(0, 0x300)]),
+              2000, gate=False)
+    time_both("rec-place",
+              lambda: R._label_placeable(qsegs, qgaps, qci, 12),
+              lambda: r.label_placeable(qsegs, qgaps, qci, 12),
+              3000, gate=False)
+    time_both("rec-proclabel",
+              lambda: R._procedure_labels([pg1]),
+              lambda: r.procedure_labels([pg1]), 2000,
+              gate=False)
+    time_both("rec-dropfill",
+              lambda: R._drop_filler_lines(ftext, {1}),
+              lambda: r.drop_filler_lines(ftext, {1}), 2000,
+              gate=False)
+    time_both("rec-bpoff", lambda: R._bp_offset("[bp - 4]"),
+              lambda: r.bp_offset("[bp - 4]"), 3000, gate=False)
+    time_both("rec-slotw",
+              lambda: R._slot_width(TX("mov ax, bx", 460)),
+              lambda: r.slot_width(TX("mov ax, bx", 460)), 3000,
+              gate=False)
+
+    # --- R1c equality ---
+    def ri(mnem, op, raw=b"\x90", **kw):
+        return Insn(kw.pop("addr", 0), raw, mnem, op, **kw)
+
+    ri_cases = [
+        [],
+        [ri("mov", "ax, bx", b"\x89\xd8")],
+        [ri("mov", "ax, bx", b"\x89\xd8"), ri("ret", "", b"\xc3")],
+        [ri("mov", "ax, [1]", b"\xa1\x01\x00", reloc=True)],
+        [ri("mov", "ax, [1]", b"\xa1\x01\x00", reloc=True),
+         ri("ret", "", b"\xc3")],
+        [ri("x", "", b"")],
+    ]
+    for c in ri_cases:
+        for ind in ("    ", "  "):
+            assert R.render_inline(c, ind) == \
+                r.render_inline(c, ind)
+    tile_cases = [(b"\x03abc\x00", 0, 5), (b"\x03abc", 0, 4),
+                  (b"\x05abc", 0, 4), (b"", 0, 0),
+                  (b"\x00\x00", 0, 2), (b"\x03abc", 0, 3),
+                  (b"zz\x02ab", 2, 5)]
+    check_equal("rec-tile",
+                [(outcome(R._tile_records_py, *t),
+                  outcome(r.tile_records, *t))
+                 for t in tile_cases])
+    gh = ln(text="if a then", nbytes=3, span=(10, 13), refs=(1,),
+            defs=(2,))
+    gj = ln(text="goto L0001;", nbytes=2, span=(13, 15), refs=(9,),
+            defs=(8,))
+    gns = ln(text="if a then", nbytes=3, refs=(1,), defs=(2,))
+    for t, a, b in (("if a then goto L0001;", gh, gj),
+                    ("t", gns, gj), ("t", gh, gns)):
+        assert R._goto_merged_id(t, a, b) == \
+            r.goto_merged_id(t, a, b)
+    ao = ln(text="if a then", nbytes=4, span=(1, 5), refs=(1,),
+            defs=(2,))
+    an = ln(text="if b then", nbytes=5, span=(5, 9), refs=(3,),
+            defs=(4,))
+    assert R._and_merged_id("t", ao, an) == \
+        r.and_merged_id("t", ao, an)
+    assert R._and_merged_id("t", ao, an, ("a", "b")) == \
+        r.and_merged_id("t", ao, an, ("a", "b"))
+    assert R._and_merged_id("t", ao, gns, ["x"]) == \
+        r.and_merged_id("t", ao, gns, ["x"])
+
+    class Cand:
+        def __init__(self, rs, s, recs):
+            self.run_start, self.start, self.records = rs, s, recs
+
+    for d, c in ((b"\x02ab\x01c", Cand(0, 0, [])),
+                 (b"\x02ab\x01c", Cand(0, 0, [1])),
+                 (b"\x02ab\x01c", Cand(0, 5, [3, 0])),
+                 (b"\x02ab\x01c", Cand(0, 5, [0])),
+                 (b"\x02ab", Cand(0, 3, [0])),
+                 (b"\x02ab", Cand(0, 9, [3])),
+                 (b"\x02ab", Cand(1, 9, [5]))):
+        assert R._run_records_tile(d, c) == \
+            r.run_records_tile(d, c)
+    bp_cases = [
+        [],
+        [ri("lds", "si, dword ptr [bp + 4]", b"\xc5\x76\x04",
+            id=R.X86_INS_LDS)],
+        [ri("les", "di, dword ptr [bp - 6]", b"\xc4\x7e\xfa",
+            id=R.X86_INS_LES)],
+        [ri("mov", "si, [bp + 4]", b"\x8b\x76\x04",
+            id=R.X86_INS_MOV)],
+        [ri("mov", "ax, [bp + 4]", b"\x8b\x46\x04",
+            id=R.X86_INS_MOV)],
+        [ri("mov", "si, ax", b"\x89\xc6", id=R.X86_INS_MOV)],
+        [ri("add", "ax, bx", b"\x01\xd8")],
+        [ri("lds", "si, [bx]", b"\xc5\x37", id=R.X86_INS_LDS)],
+    ]
+    for c in bp_cases:
+        for off in (4, -6, -2, 0):
+            assert R._loads_frame_ptr(c, off) == \
+                r.loads_frame_ptr(c, off), (c, off)
+    for p, d, dr, t in (({0, 256}, set(), set(), {0, 256}),
+                        ({0, 512}, set(), set(), {0, 256, 512}),
+                        ({0, 256}, {256}, set(), {0, 256}),
+                        ({0, 256}, set(), {0}, {0, 256}),
+                        (set(), set(), set(), set()),
+                        ({2 ** 70, 2 ** 70 + 256}, set(), set(),
+                         {2 ** 70, 2 ** 70 + 256})):
+        assert R._standard_pair(p, d, dr, t) == \
+            r.standard_pair(p, d, dr, t)
+    vg1 = [ln(text="Write(f, x);", stmt=True), ln(text="mov ax, bx")]
+    vg2 = [ln(text="Assign(f, 'n');", stmt=True)]
+    vg3 = [ln(text="if False then Write(f, x);", stmt=True)]
+    vg4 = [ln(text="ReadLn(f, s);", stmt=True)]
+    for pg, bg in (([vg1], []), ([vg2], []), ([vg3], []),
+                   ([], [vg4]), ([], []), ([vg2], [vg1])):
+        assert R._visible_file_io(pg, bg) == \
+            r.visible_file_io(pg, bg)
+    dl_live = {10, 20}
+    dl_cases = [
+        ln(text="@L000A:", defs=(10,)),
+        ln(text="@L000B:", defs=(11,)),
+        ln(text="@L000B:", defs=(11,), stmt=True),
+        ln(text="@L000B:", defs=(11,), insn=ri("nop", "")),
+        ln(text="@L000B:", defs=(11,), call_to=5),
+        ln(text="@L000B:", defs=(11,), is_comment=True),
+        ln(text="@L000B:", defs=(11,), plabel=True),
+        ln(text="@L000B:", defs=(11,), cont=True),
+        ln(text="@L000B:"),
+        ln(text="mov ax, bx", defs=(11,)),
+        ln(text="  @L00ff:  ", defs=(11,)),
+        ln(text="@L000B: x", defs=(11,)),
+    ]
+    for c in dl_cases:
+        assert R._is_dead_asm_label(c, dl_live) == \
+            r.is_dead_asm_label(c, dl_live), c
+    dr_cases = [
+        [],
+        [ri("mov", "ax, 0x1234", b"\xb8\x34\x12")],
+        [ri("mov", "ax, [0x1234]", b"\xa1\x34\x12")],
+        [ri("mov", "ax, [bx + 0x12]", b"\x8b\x47\x12")],
+        [ri("mov", "ax, 0x1234, bx")],
+        [ri("mov", "ax, [12]")],
+        [ri("add", "ax, bx", b"\x01\xd8")],
+        [ri("mov", "ax, [0xABcd]")],
+    ]
+    for c in dr_cases:
+        assert R._direct_references(c) == \
+            r.direct_references(c), c
+    ln_movi = ri("mov", "di, 0x1234", b"\xbf\x34\x12",
+                 id=R.X86_INS_MOV, addr=7)
+    ln_push = ri("push", "cs", b"\x0e", addr=10)
+    for pre in ({}, {1: [ln_movi, ln_push]},
+                {1: [ln_movi], 2: [ln_push, ln_movi, ln_push]},
+                {1: [ri("mov", "di, 1", b"\xbf\x01\x00",
+                        id=R.X86_INS_MOV, addr=3),
+                    ri("push", "ds", b"\x1e", addr=6)]},
+                {1: [ri("mov", "ax, 1", b"\xb8\x01\x00",
+                        id=R.X86_INS_MOV, addr=3),
+                    ln_push]}):
+        assert R._literal_namers(pre) == r.literal_namers(pre)
+    ic_cases = [
+        (ln(text="if a = b then"), set()),
+        (ln(text="  if a = b then  "), set()),
+        (ln(text="if a = b then"), {"if a = b then"}),
+        (ln(text="if a = b then", insn=ri("nop", "")), set()),
+        (ln(text="if a = b then", is_comment=True), set()),
+        (ln(text="if a = b then", defs=(1,)), set()),
+        (ln(text="while a do"), set()),
+        (ln(text="if (a) and (b) then", and_parts=("a", "b")),
+         set()),
+    ]
+    for c, e in ic_cases:
+        assert R._if_cond_parts(c, e) == r.if_cond_parts(c, e)
+    import copy as _copy
+    rss = ([[ln(text="a")], [ln(text="b")]], {5: 1}, {0: 0},
+           {0: 9}, {0: [ln(text="z")]}, 0,
+           ([ln(text="a"), ln(text="b")], {5: 0}, {0: 0},
+            {0: 8}, {}))
+    for tag, a in (("ok", rss),
+                   ("none", (rss[0], rss[1], None, rss[3], rss[4],
+                               rss[5], rss[6])),
+                   ("u4", rss[:6] + ((1, 2, 3, 4),)),
+                   ("u6", rss[:6] + ((1, 2, 3, 4, 5, 6),)),
+                   ("ni", rss[:6] + (7,))):
+        a1, a2 = _copy.deepcopy(a), _copy.deepcopy(a)
+        o1, o2 = outcome(R._revert_shell_split, *a1), outcome(
+            r.revert_shell_split, *a2)
+        assert (o1, a1) == (o2, a2), tag
+    for s, t, ref in ((10, b"hello", {10}),
+                      (11, b"hello", {10}),
+                      (11, b"hello", None),
+                      (11, b"x", None),
+                      (11, b"a\x01b", None),
+                      (11, b"a\x7fb", None),
+                      (11, b"ab\xc3\xa9\xc3\xa9", None),
+                      (11, b"abcdefgh\x01\x02", None),
+                      (11, b"", None),
+                      (11, b"12345678\xe9\xe9", None)):
+        assert R._string_kind(s, t, ref) == \
+            r.string_kind(s, t, ref)
+    dd_groups = [
+        [ln(text="goto L000A;", stmt=True),
+         ln(text="  L000A:", plabel=True),
+         ln(text="  L000B:", plabel=True)],
+        [ln(text="jmp @L000A"), ln(text="  L000A:", plabel=True)],
+        [ln(text="{ L000A }", is_comment=True),
+         ln(text="  L000A:", plabel=True)],
+        [],
+    ]
+    for g in dd_groups:
+        g1, g2 = _copy.deepcopy(g), _copy.deepcopy(g)
+        o1, o2 = outcome(R._drop_dead_plabels, g1), outcome(
+            r.drop_dead_plabels, g2)
+        assert (o1, g1) == (o2, g2), g
+    jb_h = dict(text="if a then  ", nbytes=3, extra_cost=1.0,
+                refs=(1,), span=(4, 8))
+    jb_m = dict(text="  goto L0001;", nbytes=2, extra_cost=0.5,
+                refs=(2,), span=(8, 10), site=7, call_to=9)
+    for hko, mko in (({}, {}), ({"span": None}, {}),
+                     ({}, {"span": None, "site": None,
+                           "call_to": None})):
+        hd = dict(jb_h, **hko)
+        md = dict(jb_m, **mko)
+        h1, m1, h2, m2 = ln(**hd), ln(**md), ln(**hd), ln(**md)
+        o1 = outcome(R._join_body_line, h1, m1)
+        o2 = outcome(r.join_body_line, h2, m2)
+        assert (o1, h1, m1) == (o2, h2, m2), (hko, mko)
+    ob_ln = ln(text="goto L0001;", span=(10, 20))
+    ob_e9 = bytes(17 * [0] + [0xE9] + [0, 0] + 10 * [0])
+    ob_eb = bytes(18 * [0] + [0xEB] + [0] + 10 * [0])
+    for d, x in ((None, ob_ln), (bytes(30), ln(text="x")),
+                 (ob_e9, ob_ln), (ob_eb, ob_ln),
+                 (bytes(30), ob_ln),
+                 (ob_e9, ln(text="x", span=(18, 20))),
+                 (bytes(10), ob_ln)):
+        assert R._orig_direct_branch(d, x) == \
+            r.orig_direct_branch(d, x)
+    assert outcome(R._orig_direct_branch, bytes(30),
+                   ln(text="x", span=(1, 2, 3))) == outcome(
+                       r.orig_direct_branch, bytes(30),
+                       ln(text="x", span=(1, 2, 3)))
+    for t in ("Write(f, x);\n", "Assign(f, 'n');\n",
+              "asm\nWrite(f, x);\nend;\n",
+              "ASM\nWrite(f, x);\nEND;\n",
+              "asm\nmov ax, bx\nend;\nWrite(f);\n", ""):
+        assert R.visible_file_io_text(t) == \
+            r.visible_file_io_text(t), t
+    for it, ind, ml, st in ((["0x01", "0x02"], "    ", 120, 100),
+                            (["0x%02X" % i for i in range(40)],
+                             "    ", 40, 0),
+                            ([], "  ", 120, 5),
+                            (["'ab'"], "  ", 120, 0),
+                            (["0x01"], "    ", 9, 0)):
+        assert R._emit_db_spans(it, ind, ml, st) == \
+            r.emit_db_spans(it, ind, ml, st)
+
+    # --- R1c timings (gates set after first measurement) ---
+    _ri2 = [ri("mov", "ax, bx", b"\x89\xd8"),
+            ri("mov", "cx, [1]", b"\x8b\x0e\x01\x00", reloc=True),
+            ri("ret", "", b"\xc3")]
+    time_both("rec-renderin",
+              lambda: R.render_inline(_ri2, "    "),
+              lambda: r.render_inline(_ri2, "    "), 2000, gate=False)
+    time_both("rec-tile",
+              lambda: R._tile_records_py(b"\x03abc\x00", 0, 5),
+              lambda: r.tile_records(b"\x03abc\x00", 0, 5), 3000)
+    time_both("rec-gotomerg",
+              lambda: R._goto_merged_id("t", gh, gj),
+              lambda: r.goto_merged_id("t", gh, gj), 3000, gate=False)
+    _cand = Cand(0, 5, [3, 0])
+    time_both("rec-runrec",
+              lambda: R._run_records_tile(b"\x02ab\x01c", _cand),
+              lambda: r.run_records_tile(b"\x02ab\x01c", _cand),
+              3000, gate=False)
+    _bp = [ri("mov", "si, [bp + 4]", b"\x8b\x76\x04",
+              id=R.X86_INS_MOV)]
+    time_both("rec-loadsfr",
+              lambda: R._loads_frame_ptr(_bp, 4),
+              lambda: r.loads_frame_ptr(_bp, 4), 3000, gate=False)
+    time_both("rec-stdpage",
+              lambda: R._standard_pair({0, 256}, set(), set(),
+                                          {0, 256}),
+              lambda: r.standard_pair({0, 256}, set(), set(),
+                                      {0, 256}), 3000, gate=False)
+    time_both("rec-visfio",
+              lambda: R._visible_file_io([vg1], [vg2]),
+              lambda: r.visible_file_io([vg1], [vg2]), 3000, gate=False)
+    _dl = ln(text="@L000B:", defs=(11,))
+    time_both("rec-deadasm",
+              lambda: R._is_dead_asm_label(_dl, dl_live),
+              lambda: r.is_dead_asm_label(_dl, dl_live), 3000, gate=False)
+    _dr = [ri("mov", "ax, [0x1234]", b"\xa1\x34\x12")]
+    time_both("rec-direct",
+              lambda: R._direct_references(_dr),
+              lambda: r.direct_references(_dr), 3000, gate=False)
+    _pre = {1: [ln_movi, ln_push]}
+    time_both("rec-litnam",
+              lambda: R._literal_namers(_pre),
+              lambda: r.literal_namers(_pre), 3000, gate=False)
+    _ic = ln(text="if a = b then")
+    time_both("rec-ifcond",
+              lambda: R._if_cond_parts(_ic, set()),
+              lambda: r.if_cond_parts(_ic, set()), 3000, gate=False)
+    time_both("rec-andmerg",
+              lambda: R._and_merged_id("t", ao, an, ("a",)),
+              lambda: r.and_merged_id("t", ao, an, ("a",)), 3000, gate=False)
+    time_both("rec-revert",
+              lambda: R._revert_shell_split(
+                  _copy.deepcopy(rss[0]), dict(rss[1]),
+                  dict(rss[2]), dict(rss[3]),
+                  _copy.deepcopy(rss[4]), rss[5],
+                  _copy.deepcopy(rss[6])),
+              lambda: r.revert_shell_split(
+                  _copy.deepcopy(rss[0]), dict(rss[1]),
+                  dict(rss[2]), dict(rss[3]),
+                  _copy.deepcopy(rss[4]), rss[5],
+                  _copy.deepcopy(rss[6])), 2000, gate=False)
+    time_both("rec-strkind",
+              lambda: R._string_kind(11, b"hello world", None),
+              lambda: r.string_kind(11, b"hello world", None),
+              3000, gate=False)
+    time_both("rec-dropplab",
+              lambda: R._drop_dead_plabels(
+                  [ln(text="goto L000A;", stmt=True),
+                   ln(text="  L000A:", plabel=True),
+                   ln(text="  L000B:", plabel=True)]),
+              lambda: r.drop_dead_plabels(
+                  [ln(text="goto L000A;", stmt=True),
+                   ln(text="  L000A:", plabel=True),
+                   ln(text="  L000B:", plabel=True)]), 2000, gate=False)
+    time_both("rec-joinbody",
+              lambda: R._join_body_line(ln(**jb_h), ln(**jb_m)),
+              lambda: r.join_body_line(ln(**jb_h), ln(**jb_m)),
+              3000, gate=False)
+    time_both("rec-origbr",
+              lambda: R._orig_direct_branch(ob_e9, ob_ln),
+              lambda: r.orig_direct_branch(ob_e9, ob_ln), 3000, gate=False)
+    _vf = "asm\nmov ax, bx\nend;\nWrite(f);\n"
+    time_both("rec-visfiotx",
+              lambda: R.visible_file_io_text(_vf),
+              lambda: r.visible_file_io_text(_vf), 3000, gate=False)
+    _db = ["0x%02X" % i for i in range(20)]
+    time_both("rec-emitdb",
+              lambda: R._emit_db_spans(_db, "    ", 60, 0),
+              lambda: r.emit_db_spans(_db, "    ", 60, 0), 2000, gate=False)
+
+    # --- R1d equality ---
+    for it, ind, ml in ((["0x01", "0x02"], "    ", 120),
+                        (["0x%02X" % i for i in range(40)],
+                         "  ", 40),
+                        ([], "  ", 120),
+                        (["'ab'"], "  ", 120)):
+        assert R._emit_db_lines(it, ind, ml) == \
+            r.emit_db_lines(it, ind, ml)
+    for c, t, n, ml in (("mov ax, 1", "mov", "why", 120),
+                        ("x", "y", "z", 5),
+                        ("x", "y", "z", 11),
+                        ("x", "y", "z", 10)):
+        assert R._trailing_note(c, t, n, ml) == \
+            r.trailing_note(c, t, n, ml)
+    ds_code = [mk(raw=b"\xa1\x34\x12"),
+               Insn(0, b"\x90", "mov", "ss:[0]"),
+               mk()]
+    ds_code[0].op_str = "ax, [0x1234]"
+    assert R._collect_ds_writes(ds_code) == \
+        r.collect_ds_writes(ds_code)
+    assert R._collect_ds_writes([]) == r.collect_ds_writes([]) \
+        == set()
+    oes = {k: getattr(R, k) for k in (
+        "expr_store_assign", "_expr_text", "byte_expr_word",
+        "_byteexpr_text", "word_sub_mul_assign", "_wordmul_text",
+        "word_sub_byte_assign", "_wordsub_text")}
+    R.expr_store_assign = lambda i, p: None
+    R.byte_expr_word = lambda i, p: ("s", 7)
+    R._byteexpr_text = lambda s, v: "STMT"
+    R.word_sub_mul_assign = lambda i, p: ("s", 9)
+    R._wordmul_text = lambda s, v: None
+    R.word_sub_byte_assign = lambda i, p: ("s", 11)
+    R._wordsub_text = lambda s, v: "SB"
+    try:
+        assert R.expr_stmt([mk()], 0, {}) == \
+            r.expr_stmt([mk()], 0, {}) == ("STMT", 7)
+        R.byte_expr_word = lambda i, p: None
+        R.word_sub_mul_assign = lambda i, p: None
+        R.word_sub_byte_assign = lambda i, p: None
+        assert R.expr_stmt([mk()], 0, {}) == \
+            r.expr_stmt([mk()], 0, {}) is None
+        R.word_sub_mul_assign = lambda i, p: ("s", 9)
+        assert R.expr_stmt([mk()], 0, {}) == \
+            r.expr_stmt([mk()], 0, {}) is None
+    finally:
+        for k, v in oes.items():
+            setattr(R, k, v)
+    for c in ("a = b", "a <> b", "x <= 10", "(a = b)",
+              "a = b = c", "s = 'a=b'", "a=b", "plain",
+              "a < b", "a > b", "a >= b", "it''s = x"):
+        assert R._negated_condition(c) == \
+            r.negated_condition(c), c
+    import copy as _copy2
+    for g in ([ln(text="if X then"), ln(text="begin"),
+               ln(text="  S;")],
+              [ln(text="if X then"), ln(text="begin"),
+               ln(text="begin")],
+              [ln(text="{ c }", is_comment=True),
+               ln(text="begin")],
+              [],
+              [ln(text="  db 1, 2", nbytes=2),
+               ln(text="begin")]):
+        g1, g2 = _copy2.deepcopy(g), _copy2.deepcopy(g)
+        o1, o2 = outcome(R._fuse_then_begin,
+                         g1), outcome(r.fuse_then_begin, g2)
+        assert (o1, g1) == (o2, g2), g
+    for g, ex in (([ln(text="goto L000A;", stmt=True,
+                        refs=(10,))], {10: (1, 2)}),
+                  ([ln(text="if C then goto L000A;", stmt=True,
+                        refs=(10,))], {10: (1, 2)}),
+                  ([ln(text="goto L000B;", stmt=True,
+                        refs=(11,))], {10: (1, 2)}),
+                  ([ln(text="mov ax, bx")], {10: (1, 2)}),
+                  ([ln(text="goto L000A;", stmt=True,
+                        refs=(10,))], {})):
+        g1, g2 = _copy2.deepcopy(g), _copy2.deepcopy(g)
+        o1, o2 = outcome(R._rewrite_exits, g1,
+                         ex), outcome(r.rewrite_exits, g2, ex)
+        assert (o1, g1) == (o2, g2), g
+    qfs = {100: ("assign", 5, 200, 10),
+           200: ("read", 6, 0, 8)}
+    qtn, qli = {5: "F", 6: "G"}, {200: b"lit"}
+    for tg, sp in (({105}, [(0, 500)]), ({150}, [(0, 500)]),
+                   (set(), [(0, 500)]), (set(), [(0, 50)])):
+        assert R._qualify_file_sites(qfs, qtn, qli, tg, sp) == \
+            r.qualify_file_sites(qfs, qtn, qli, tg, sp)
+    assert R._qualify_file_sites(qfs, {6: "G"}, qli, set(),
+                                    [(0, 500)]) == \
+        r.qualify_file_sites(qfs, {6: "G"}, qli, set(), [(0, 500)])
+    assert R._qualify_file_sites(qfs, qtn, {}, set(),
+                                    [(0, 500)]) == \
+        r.qualify_file_sites(qfs, qtn, {}, set(), [(0, 500)])
+    ocw = {10: ("w", 4, (100, 101)), 20: ("w", 2, (101,))}
+    ocp = {1: [Insn(7, b"\xbf\x64\x00", "mov", "di, 0x64",
+                    id=R.X86_INS_MOV),
+               Insn(10, b"\x0e", "push", "cs")]}
+    for ho in (set(), {100}):
+        assert R._owned_chunk_literals(ocw, ocp, ho) == \
+            r.owned_chunk_literals(ocw, ocp, ho)
+    occ, ocs = {10: ("c", 4, 0)}, {10: (1, 100, 2, 3, "s")}
+    for sk in (set(), {100}):
+        assert R._owned_cond_literals(occ, ocs, ocp, sk) == \
+            r.owned_cond_literals(occ, ocs, ocp, sk)
+    for t, ml in ((b"hello", 64), (b"a\x01b", 64), (b"", 64),
+                  (b"ab" * 40, 10), (b"it's", 64),
+                  (b"\xff\x00", 64)):
+        assert R._db_string_items(t, ml) == \
+            r.db_string_items(t, ml)
+    assert R._db_string_items(b"hello") == \
+        r.db_string_items(b"hello")
+    ba = [("bytes", 0x100, 8), ("shbytes", 0x200, 4),
+          ("filler", 0x300, 2), ("bytes", 0x10, 1)]
+    assert R._byte_arrays(ba) == r.byte_arrays(ba)
+    assert R._byte_arrays(ba, "H.") == r.byte_arrays(ba, "H.")
+    assert R._byte_arrays(ba, "H.", 0x100) == \
+        r.byte_arrays(ba, "H.", 0x100)
+    assert R._byte_arrays(
+        ba, "H.", 0x100,
+        lambda o, k: "Q_" if o > 0x100 else "") == \
+        r.byte_arrays(ba, "H.", 0x100,
+                      lambda o, k: "Q_" if o > 0x100 else "")
+    assert R._byte_arrays([], "P.") == r.byte_arrays([], "P.") \
+        == {}
+    PUSH = R.X86_INS_PUSH
+    _pl = [Insn(0, b"\x50", "push", "ax", id=PUSH),
+           Insn(1, b"\x53", "push", "bx", id=PUSH)]
+    _pbl = [ln(text="push ax", insn=_pl[0]),
+            ln(text="push bx", insn=_pl[1]),
+            ln(text="call F",
+               insn=Insn(2, b"\xe8\x00\x00", "call", "F"))]
+    assert R._pushes_before(_pbl, 2) == r.pushes_before(_pbl, 2)
+    assert R._pushes_before(_pbl, 0) == r.pushes_before(_pbl, 0)
+    for gl, at in (([ln(text="{ c }", is_comment=True),
+                    ln(text="push ax", insn=_pl[0]),
+                    ln(text="call F",
+                       insn=Insn(2, b"\xe8\x00\x00", "call",
+                                "F"))], 2),
+                   ([ln(text="mov ax, bx", insn=mk()),
+                    ln(text="call F",
+                       insn=Insn(1, b"\xe8\x00\x00", "call",
+                                "F"))], 1),
+                   ([ln(text="L0001:", plabel=True),
+                    ln(text="call F",
+                       insn=Insn(1, b"\xe8\x00\x00", "call",
+                                "F"))], 1),
+                   ([ln(text="@L1:", defs=(5,)),
+                    ln(text="call F",
+                       insn=Insn(1, b"\xe8\x00\x00", "call",
+                                "F"))], 1)):
+        assert R._pushes_before(gl, at) == \
+            r.pushes_before(gl, at)
+    _cu = [Insn(0, b"\xbf\x34\x12", "mov", "di, 0x1234",
+                id=R.X86_INS_MOV),
+           Insn(3, b"\x0e", "push", "cs"),
+           Insn(4, b"\x57", "push", "di")]
+    assert R._code_string_uses(_cu) == r.code_string_uses(_cu)
+    _cu2 = _cu + [Insn(5, b"\xbe\x63\x00", "mov", "si, 99",
+                       id=R.X86_INS_MOV),
+                  Insn(8, b"\x0e", "push", "cs"),
+                  Insn(9, b"\x56", "push", "si")]
+    assert R._code_string_uses(_cu2) == \
+        r.code_string_uses(_cu2)
+    assert R._code_string_uses(_cu[:1]) == \
+        r.code_string_uses(_cu[:1])
+    assert R._code_string_uses([]) == r.code_string_uses([]) \
+        == set()
+    oqs, oet = R._qualify_shape_sites, R._expr_text
+    R._qualify_shape_sites = lambda s, t, sp: {1: ("site", 5),
+                                                2: ("s2", 6)}
+    R._expr_text = lambda s, v: None if s[1] == 5 else "STMT"
+    try:
+        assert R._qualify_chunk_expr_sites({}, {}, set(),
+                                              []) == \
+            r.qualify_chunk_expr_sites({}, {}, set(), [])
+        R._expr_text = lambda s, v: "x" * 121
+        assert R._qualify_chunk_expr_sites({}, {}, set(),
+                                              []) == \
+            r.qualify_chunk_expr_sites({}, {}, set(), []) == {}
+    finally:
+        R._qualify_shape_sites, R._expr_text = oqs, oet
+    odl = R._data_lines
+    R._data_lines = lambda data, lo, hi, ind: [
+        ln(text=f"{ind}db {lo}-{hi}", span=(lo, hi))]
+    try:
+        for bnd, pcs in (([(0, 6)],
+                          [[ln(text="a", span=(0, 10)),
+                             ln(text="b")]]),
+                         ([(0, 6)],
+                          [[ln(text="a", span=(0, 6))]]),
+                         ([(0, 6)],
+                          [[ln(text="a", insn=mk(),
+                               span=(0, 10))]])):
+            p1, p2 = _copy2.deepcopy(pcs), _copy2.deepcopy(pcs)
+            o1 = outcome(R._split_straddlers, b"D", bnd, p1)
+            o2 = outcome(r.split_straddlers, b"D", bnd, p2)
+            assert (o1, p1) == (o2, p2), pcs
+    finally:
+        R._data_lines = odl
+    oqs = R._qualify_shape_sites
+    R._qualify_shape_sites = lambda s, t, sp: {
+        1: (5, 200, 10), 2: (6, 201, 8)}
+    try:
+        assert R._qualify_writeln_sites(
+            {}, {5: "F", 6: "G"},
+            {200: b"lit", 201: b"other"}, set(), []) == \
+            r.qualify_writeln_sites(
+                {}, {5: "F", 6: "G"},
+                {200: b"lit", 201: b"other"}, set(), [])
+        assert R._qualify_writeln_sites(
+            {}, {6: "G"}, {200: b"lit", 201: b"other"}, set(),
+            []) == r.qualify_writeln_sites(
+                {}, {6: "G"}, {200: b"lit", 201: b"other"}, set(),
+                [])
+        assert R._qualify_writeln_sites(
+            {}, {5: "F", 6: "G"}, {201: b"other"}, set(), []) == \
+            r.qualify_writeln_sites({}, {5: "F", 6: "G"},
+                                    {201: b"other"}, set(), [])
+    finally:
+        R._qualify_shape_sites = oqs
+    _sc = [ln(text="n1"), ln(text="a", span=(0, 5)),
+           ln(text="n2"), ln(text="b", span=(5, 9))]
+    assert R._split_chunks(_sc, [(0, 5), (5, 9)]) == \
+        r.split_chunks(_sc, [(0, 5), (5, 9)])
+    assert R._split_chunks([], [(0, 5)]) == \
+        r.split_chunks([], [(0, 5)])
+    assert R._split_chunks([ln(text="n1")], [(0, 5)]) == \
+        r.split_chunks([ln(text="n1")], [(0, 5)])
+    assert outcome(R._split_chunks, _sc, []) == \
+        outcome(r.split_chunks, _sc, [])
+    assert outcome(R._split_chunks, [ln(text="a", span=(0, 5))],
+                   []) == outcome(r.split_chunks,
+                                  [ln(text="a", span=(0, 5))], [])
+    _cc = [Insn(0, b"\x50", "push", "ax", id=PUSH),
+           Insn(1, b"\x53", "push", "bx", id=PUSH),
+           Insn(2, b"\xe8\x00\x00", "call", "F",
+                id=R.X86_INS_CALL)]
+    for nn, ff in ((2, False), (2, True), (0, False), (1, False)):
+        assert R._call_push_total(_cc, nn, ff) == \
+            r.call_push_total(_cc, nn, ff)
+    assert R._call_push_total(_cc, 2) == r.call_push_total(_cc,
+                                                              2)
+    _cs = [Insn(0, b"\x0e", "push", "cs", id=PUSH),
+           Insn(1, b"\xe8\x00\x00", "call", "F",
+                id=R.X86_INS_CALL)]
+    assert R._call_push_total(_cs, 1, True) == \
+        r.call_push_total(_cs, 1, True)
+    _cf = [Insn(0, b"\x89\xe5", "mov", "bp, sp"),
+           Insn(1, b"\x50", "push", "ax", id=PUSH),
+           Insn(2, b"\xe8\x00\x00", "call", "F",
+                id=R.X86_INS_CALL)]
+    assert R._call_push_total(_cf, 2, False) == \
+        r.call_push_total(_cf, 2, False)
+    _es = [[Insn(0, b"\x3a\x06\x34\x12", "cmp",
+                 "al, byte ptr [0x1234]", id=R.X86_INS_CMP),
+            Insn(1, b"\x8b\x06\x34\x12", "mov",
+                 "ax, word ptr [0x1234]", id=R.X86_INS_MOV)]]
+    assert R._element_refs(_es) == r.element_refs(_es)
+    _es2 = [[Insn(0, b"\xa0\x10\x00", "mov",
+                  "al, byte ptr [0x10]", id=R.X86_INS_MOV)]]
+    assert R._element_refs(_es2) == r.element_refs(_es2)
+    assert R._element_refs([]) == r.element_refs([]) == set()
+    _es3 = [[Insn(0, b"\x90", "mov", "ax, ss:[0]",
+                  id=R.X86_INS_MOV)]]
+    assert R._element_refs(_es3) == r.element_refs(_es3)
+
+    # --- R1d timings (gates set after first measurement) ---
+    _ed = ["0x%02X" % i for i in range(20)]
+    time_both("rec-emitdbl",
+              lambda: R._emit_db_lines(_ed, "    ", 60),
+              lambda: r.emit_db_lines(_ed, "    ", 60), 2000, gate=False)
+    time_both("rec-trailnote",
+              lambda: R._trailing_note("mov ax, 1", "mov",
+                                          "why", 120),
+              lambda: r.trailing_note("mov ax, 1", "mov", "why",
+                                      120), 3000, gate=False)
+    time_both("rec-dswrite",
+              lambda: R._collect_ds_writes(ds_code),
+              lambda: r.collect_ds_writes(ds_code), 3000, gate=False)
+    time_both("rec-exprstmt",
+              lambda: R.expr_stmt([mk()], 0, {}),
+              lambda: r.expr_stmt([mk()], 0, {}), 2000, gate=False)
+    time_both("rec-negcond",
+              lambda: R._negated_condition("a = b"),
+              lambda: r.negated_condition("a = b"), 3000, gate=False)
+    time_both("rec-fusethen",
+              lambda: R._fuse_then_begin(
+                  [ln(text="if X then"), ln(text="begin")]),
+              lambda: r.fuse_then_begin(
+                  [ln(text="if X then"), ln(text="begin")]), 2000, gate=False)
+    _rw = [ln(text="goto L000A;", stmt=True, refs=(10,))]
+    time_both("rec-rwexits",
+              lambda: R._rewrite_exits(
+                  _copy2.deepcopy(_rw), {10: (1, 2)}),
+              lambda: r.rewrite_exits(_copy2.deepcopy(_rw),
+                                      {10: (1, 2)}), 2000, gate=False)
+    time_both("rec-qualfile",
+              lambda: R._qualify_file_sites(qfs, qtn, qli,
+                                               {105}, [(0, 500)]),
+              lambda: r.qualify_file_sites(qfs, qtn, qli, {105},
+                                           [(0, 500)]), 2000, gate=False)
+    time_both("rec-ownchunk",
+              lambda: R._owned_chunk_literals(ocw, ocp, set()),
+              lambda: r.owned_chunk_literals(ocw, ocp, set()),
+              2000, gate=False)
+    time_both("rec-owncond",
+              lambda: R._owned_cond_literals(occ, ocs, ocp,
+                                                set()),
+              lambda: r.owned_cond_literals(occ, ocs, ocp, set()),
+              2000, gate=False)
+    time_both("rec-dbstr",
+              lambda: R._db_string_items(b"hello world"),
+              lambda: r.db_string_items(b"hello world"), 3000, gate=False)
+    time_both("rec-bytearr",
+              lambda: R._byte_arrays(ba, "H.", 0x100),
+              lambda: r.byte_arrays(ba, "H.", 0x100), 3000, gate=False)
+    time_both("rec-pushbef",
+              lambda: R._pushes_before(_pbl, 2),
+              lambda: r.pushes_before(_pbl, 2), 3000, gate=False)
+    time_both("rec-codestr",
+              lambda: R._code_string_uses(_cu),
+              lambda: r.code_string_uses(_cu), 3000, gate=False)
+    time_both("rec-qualexpr",
+              lambda: R._qualify_chunk_expr_sites({}, {}, set(),
+                                                     []),
+              lambda: r.qualify_chunk_expr_sites({}, {}, set(),
+                                                 []), 2000, gate=False)
+    odl = R._data_lines
+    R._data_lines = lambda data, lo, hi, ind: [
+        ln(text=f"{ind}db {lo}-{hi}", span=(lo, hi))]
+    try:
+        _sp = [[ln(text="a", span=(0, 10)), ln(text="b")]]
+        time_both("rec-splitstrad",
+                  lambda: R._split_straddlers(
+                      b"D", [(0, 6)], _copy2.deepcopy(_sp)),
+                  lambda: r.split_straddlers(
+                      b"D", [(0, 6)], _copy2.deepcopy(_sp)), 2000, gate=False)
+    finally:
+        R._data_lines = odl
+    time_both("rec-qualwr",
+              lambda: R._qualify_writeln_sites(
+                  {}, {5: "F"}, {200: b"lit"}, set(), []),
+              lambda: r.qualify_writeln_sites(
+                  {}, {5: "F"}, {200: b"lit"}, set(), []), 2000, gate=False)
+    time_both("rec-splitch",
+              lambda: R._split_chunks(_sc, [(0, 5), (5, 9)]),
+              lambda: r.split_chunks(_sc, [(0, 5), (5, 9)]), 2000, gate=False)
+    time_both("rec-callpush",
+              lambda: R._call_push_total(_cc, 2, False),
+              lambda: r.call_push_total(_cc, 2, False), 3000, gate=False)
+    time_both("rec-elemref",
+              lambda: R._element_refs(_es),
+              lambda: r.element_refs(_es), 2000, gate=False)
+
+    # --- R1e equality ---
+    for it, ind, ml in ((["0x01"], "    ", 120),
+                        (["0x%02X" % i for i in range(30)],
+                         "  ", 40),
+                        ([], "  ", 120)):
+        assert R._db_lines(it, ind, ml) == r.db_lines(it, ind,
+                                                         ml)
+    assert R._db_lines(["0x01"]) == r.db_lines(["0x01"])
+    oqs = R._qualify_shape_sites
+    R._qualify_shape_sites = lambda s, t, sp: {
+        1: (5, 200, 0xFF, 10), 2: (6, 201, 0x10, 8)}
+    try:
+        assert R._qualify_chunk_assign_sites(
+            {}, {200: b"lit"}, {5: "S", 6: "T"}, set(),
+            []) == r.qualify_chunk_assign_sites(
+                {}, {200: b"lit"}, {5: "S", 6: "T"}, set(), [])
+        assert R._qualify_chunk_assign_sites(
+            {}, {}, {5: "S"}, set(), []) == \
+            r.qualify_chunk_assign_sites({}, {}, {5: "S"},
+                                         set(), [])
+    finally:
+        R._qualify_shape_sites = oqs
+    _fc = [ln(text="a", insn=mk(), refs=(10,)),
+           ln(text="b", insn=mk(), refs=()),
+           ln(text="c", insn=mk(), refs=(10, 20))]
+    assert R._first_crossed(_fc, [1, 2],
+                               {10: 2, 20: 0}) == \
+        r.first_crossed(_fc, [1, 2], {10: 2, 20: 0})
+    assert R._first_crossed(_fc, [1, 2], {10: 2, 20: 0},
+                               {10}) == r.first_crossed(
+                                   _fc, [1, 2], {10: 2, 20: 0},
+                                   {10})
+    assert R._first_crossed(_fc, [5], {10: 2}) == \
+        r.first_crossed(_fc, [5], {10: 2})
+    assert R._first_crossed([], [1], {}) == \
+        r.first_crossed([], [1], {}) == (None, set())
+    _bw = [Insn(0, b"\x3a\x06\x10\x00", "cmp",
+                "al, byte ptr [0x10]", id=R.X86_INS_CMP),
+           Insn(1, b"\x7f\x00", "jg", "L", id=R.X86_INS_JG)]
+    assert R._byte_kind_weights(_bw) == r.byte_kind_weights(
+        _bw)
+    _bw2 = [Insn(0, b"\xa0\x10\x00", "mov",
+                 "al, byte ptr [0x10]", id=R.X86_INS_MOV),
+            Insn(1, b"\x98", "cbw", "")]
+    assert R._byte_kind_weights(_bw2) == \
+        r.byte_kind_weights(_bw2)
+    assert R._byte_kind_weights([]) == r.byte_kind_weights(
+        []) == {}
+    PS = R.ParamSlot
+    _pslots = (PS(offset=4, size=2, is_var=False,
+                   typename="Integer"),
+               PS(offset=6, size=2, is_var=True,
+                  typename="Word"),
+               PS(offset=8, size=4, is_var=False,
+                  typename="string", capacity=80),
+               PS(offset=12, size=2, is_var=False,
+                  typename="Integer", is_link=True))
+    assert R.param_decl_text(_pslots) == r.param_decl_text(
+        _pslots)
+    assert R.param_decl_text(_pslots, True) == \
+        r.param_decl_text(_pslots, True)
+    assert R.param_decl_text(_pslots, False,
+                                {80: "TSTR80"}) == \
+        r.param_decl_text(_pslots, False, {80: "TSTR80"})
+    assert R.param_decl_text(()) == r.param_decl_text(()) \
+        == ""
+    _pe = [[ln(text="a", span=(10, 12)),
+            ln(text="b", span=(12, 14), insn=mk())],
+           [ln(text="c")],
+           [ln(text="d", span=(20, 22), stmt=True)]]
+    assert R._piece_entries(_pe) == r.piece_entries(_pe)
+    assert R._piece_entries([]) == r.piece_entries([]) == \
+        ({}, {})
+    _dr = [("a", lambda p: "next" if p == 0 else ("commit", 6)),
+           ("b", lambda p: ("commit", p + 1))]
+    assert R._drive_scan(6, _dr) == r.drive_scan(6, _dr)
+    assert R._drive_scan(6, _dr, lambda p: p == 1) == \
+        r.drive_scan(6, _dr, lambda p: p == 1)
+    assert R._drive_scan(3, [("a", lambda p: "abort")]) == \
+        r.drive_scan(3, [("a", lambda p: "abort")]) is None
+    assert R._drive_scan(3, [("a", lambda p: "skip")]) == \
+        r.drive_scan(3, [("a", lambda p: "skip")])
+    _uc = [Insn(0, b"\xa1\x34\x12", "mov",
+                "ax, word ptr [0x1234]", id=R.X86_INS_MOV),
+           Insn(1, b"\x31\xd2", "xor", "dx, dx",
+                id=R.X86_INS_XOR)]
+    assert R._unsigned_word_refs(_uc) == \
+        r.unsigned_word_refs(_uc)
+    _um = [Insn(0, b"\xf7\x26\x10\x00", "mul",
+                "word ptr [0x10]", id=R.X86_INS_MUL)]
+    assert R._unsigned_word_refs(_um) == \
+        r.unsigned_word_refs(_um)
+    _ic = [Insn(0, b"\xa1\x34\x12", "mov",
+                "ax, word ptr [0x1234]", id=R.X86_INS_MOV),
+           Insn(1, b"\x99", "cbw", "")]
+    assert R._integer_refs(_ic) == r.integer_refs(_ic)
+    _im = [Insn(0, b"\xf7\x2e\x10\x00", "imul",
+                "word ptr [0x10]", id=R.X86_INS_IMUL)]
+    assert R._integer_refs(_im) == r.integer_refs(_im)
+    for t, sv in ((b"hello", None), (b"x", None), (b"x", "S"),
+                  (b"", None), (b"ab" * 70, None)):
+        assert R._pool_statement_lines(t, sv) == \
+            r.pool_statement_lines(t, sv), (t, sv)
+    _sk = [Insn(0, b"\x50", "push", "ax", id=PUSH),
+           Insn(1, b"\x53", "push", "bx", id=PUSH),
+           Insn(2, b"\xe8\x00\x00", "call", "F",
+                id=R.X86_INS_CALL)]
+    for jj, cc, pp, bb in ((1, 4, lambda j: None, [100]),
+                           (1, 4, lambda j: 2, [100]),
+                           (0, 2, lambda j: None, [100]),
+                           (1, 4, lambda j: None, [0])):
+        b1, b2 = list(bb), list(bb)
+        o1 = outcome(R._skip_pushed_args, _sk, jj, cc, pp,
+                     b1)
+        o2 = outcome(r.skip_pushed_args, _sk, jj, cc, pp, b2)
+        assert (o1, b1) == (o2, b2), (jj, cc)
+    _fr = [Insn(0, b"\x55", "push", "bp"),
+           Insn(1, b"\x89\xe5", "mov", "bp, sp"),
+           Insn(2, b"\x31\xc0", "xor", "ax, ax"),
+           Insn(3, b"\x9a\x00\x00\x00\x00", "call", "far",
+                id=R.X86_INS_LCALL, far_call=(1, 2)),
+           Insn(4, b"\x8b\x46\x04", "mov", "ax, [bp + 4]",
+                id=R.X86_INS_MOV),
+           Insn(5, b"\xc3", "ret", "", id=R.X86_INS_RET)]
+    _f1, _f2 = R.frame_of(_fr), r.frame_of(_fr)
+    assert (_f1.params, _f1.locals, _f1.size,
+            _f1.param_bytes) == (_f2.params, _f2.locals,
+                                 _f2.size, _f2.param_bytes)
+    assert type(_f1) is type(_f2)
+    _f1, _f2 = R.frame_of([]), r.frame_of([])
+    assert (_f1.params, _f1.locals, _f1.size,
+            _f1.param_bytes) == (_f2.params, _f2.locals,
+                                 _f2.size, _f2.param_bytes)
+    _dp = [ln(text="push bp",
+              insn=Insn(0, b"\x55", "push", "bp")),
+           ln(text="mov bp, sp",
+              insn=Insn(1, b"\x89\xe5", "mov", "bp, sp")),
+           ln(text="body", insn=mk(addr=3)),
+           ln(text="pop bp",
+              insn=Insn(6, b"\x5d", "pop", "bp"))]
+    for pp, ss, ee, dd in ((_dp, 0, 10, b""),
+                           ([ln(text="x")], 0, 10, b""),
+                           (_dp, 0, 10, b"\x00" * 12)):
+        p1, p2 = _copy2.deepcopy(pp), _copy2.deepcopy(pp)
+        o1 = outcome(R._drop_param_frame, p1, ss, ee, dd)
+        o2 = outcome(r.drop_param_frame, p2, ss, ee, dd)
+        assert (o1, p1) == (o2, p2), pp
+    for dd, rr, pp, ee, tt, pe in (
+            (bytes(9) + b"\xc3", set(),
+             [ln(text="a", span=(0, 9)),
+              ln(text="db tail", span=(9, 10))], 10, 10,
+             frozenset()),
+            (bytes(10), set(), [ln(text="a", span=(0, 10))],
+             10, 10, frozenset()),
+            (bytes(9) + b"\xc3", {9},
+             [ln(text="a", span=(0, 10))], 10, 10,
+             frozenset()),
+            (bytes(7) + b"\xc2\x02\x00", set(),
+             [ln(text="a", span=(0, 10))], 10, 10,
+             frozenset({10})),
+            (b"D", set(), [], 5, 10, frozenset())):
+        p1, p2 = _copy2.deepcopy(pp), _copy2.deepcopy(pp)
+        o1 = outcome(R._trim_piece, dd, rr, p1, ee, tt, pe)
+        o2 = outcome(r.trim_piece, dd, rr, p2, ee, tt, pe)
+        assert (o1, p1) == (o2, p2), pp
+    _cb = [mk(raw=b"\x90", addr=i) for i in range(5)]
+    for lo, hi in ((0, None), (0, 5), (2, 4)):
+        assert R._chunk_bounds(bytes(20), _cb, lo, hi) == \
+            r.chunk_bounds(bytes(20), _cb, lo, hi)
+    _cbig = [mk(raw=b"\x90", addr=i)
+             for i in range(0, 17000, 2000)]
+    assert R._chunk_bounds(bytes(17000), _cbig) == \
+        r.chunk_bounds(bytes(17000), _cbig)
+    _cr = [Insn(0, b"\xa1\x34\x12", "mov", "ax, [0x1234]",
+                id=R.X86_INS_MOV),
+           Insn(1, b"\xbf\x00\x01", "mov", "di, 0x100",
+                id=R.X86_INS_MOV),
+           Insn(2, b"\x1e", "push", "ds"),
+           Insn(3, b"\x57", "push", "di")]
+    assert R._collect_ds_refs(_cr) == r.collect_ds_refs(_cr)
+    assert R._collect_ds_refs([]) == r.collect_ds_refs([]) \
+        == (set(), set(), [])
+    _vn = [("word", 0x100, 2), ("integer", 0x102, 2),
+           ("longint", 0x110, 4), ("pointer", 0x120, 4),
+           ("table", 0x130, 0), ("record", 0x140, 0),
+           ("text", 0x150, 0), ("string", 0x160, 0),
+           ("byte", 0x170, 1), ("word", 0x180, 1)]
+    assert R._var_name_map(_vn) == r.var_name_map(_vn)
+    assert R._var_name_map(_vn, "U") == r.var_name_map(_vn,
+                                                          "U")
+    assert R._var_name_map(_vn, "U", 0x120) == \
+        r.var_name_map(_vn, "U", 0x120)
+    _bn = [("byte", 0x100, 1), ("shortint", 0x101, 1),
+           ("string", 0x110, 3), ("bytes", 0x120, 2),
+           ("shbytes", 0x130, 2), ("word", 0x140, 2)]
+    assert R._byte_cell_names(_bn) == r.byte_cell_names(_bn)
+    assert R._byte_cell_names(_bn, "H.") == \
+        r.byte_cell_names(_bn, "H.")
+    assert R._byte_cell_names(_bn, "H.", 0x120) == \
+        r.byte_cell_names(_bn, "H.", 0x120)
+    assert R._byte_cell_names(
+        _bn, "H.", None, lambda o, k: "Q_") == \
+        r.byte_cell_names(_bn, "H.", None,
+                          lambda o, k: "Q_")
+    assert R._byte_cell_names(_bn, "", None, None,
+                                 False) == r.byte_cell_names(
+                                     _bn, "", None, None, False)
+    _t1 = Insn(0, b"\x74\x02", "jcc", "L", branch_target=10)
+    _t2 = Insn(1, b"\x90", "nop", "")
+    for pp in ([ln(text="twin", refs=(10,), nbytes=3,
+                   twin_insns=(_t1, _t2))],
+               [ln(text="plain")],
+               [ln(text="twin", refs=(10, 20), nbytes=3,
+                   twin_insns=(_t1, _t2))],
+               [ln(text="twin", refs=(99,), nbytes=3,
+                   twin_insns=(_t1, _t2))]):
+        p1, p2 = _copy2.deepcopy(pp), _copy2.deepcopy(pp)
+        o1 = outcome(R._dissolve_twins, p1)
+        o2 = outcome(r.dissolve_twins, p2)
+        assert (o1, p1) == (o2, p2), pp
+    for mm, oo in (("mov", "ax, [bp + 4]"), ("mov", "ax, bx"),
+                   ("lds", "si, [bp - 6]"),
+                   ("mov", "al, byte ptr [bp + 0x10]"),
+                   ("mov", "ax, [bp + di]"), ("mov", "ax, [bp]")):
+        assert R._bp_operands_cached(mm, oo) == \
+            r.bp_operands_cached(mm, oo)
+
+    # --- R1e timings (gates set after first measurement) ---
+    _ed = ["0x%02X" % i for i in range(20)]
+    time_both("rec-dblines",
+              lambda: R._db_lines(_ed, "    ", 60),
+              lambda: r.db_lines(_ed, "    ", 60), 2000, gate=False)
+    time_both("rec-qualassign",
+              lambda: R._qualify_chunk_assign_sites(
+                  {}, {}, {}, set(), []),
+              lambda: r.qualify_chunk_assign_sites(
+                  {}, {}, {}, set(), []), 2000, gate=False)
+    time_both("rec-firstcross",
+              lambda: R._first_crossed(_fc, [1, 2],
+                                          {10: 2, 20: 0}),
+              lambda: r.first_crossed(_fc, [1, 2],
+                                      {10: 2, 20: 0}), 2000, gate=False)
+    time_both("rec-bytekind",
+              lambda: R._byte_kind_weights(_bw),
+              lambda: r.byte_kind_weights(_bw), 2000, gate=False)
+    time_both("rec-paramdecl",
+              lambda: R.param_decl_text(_pslots),
+              lambda: r.param_decl_text(_pslots), 3000, gate=False)
+    time_both("rec-pieceent",
+              lambda: R._piece_entries(_pe),
+              lambda: r.piece_entries(_pe), 2000, gate=False)
+    time_both("rec-drivescan",
+              lambda: R._drive_scan(6, _dr),
+              lambda: r.drive_scan(6, _dr), 2000, gate=False)
+    time_both("rec-uwordref",
+              lambda: R._unsigned_word_refs(_uc),
+              lambda: r.unsigned_word_refs(_uc), 2000, gate=False)
+    time_both("rec-intref",
+              lambda: R._integer_refs(_ic),
+              lambda: r.integer_refs(_ic), 2000, gate=False)
+    time_both("rec-dropparam",
+              lambda: R._drop_param_frame(
+                  _copy2.deepcopy(_dp), 0, 10),
+              lambda: r.drop_param_frame(_copy2.deepcopy(_dp),
+                                         0, 10), 2000, gate=False)
+    _tp = [ln(text="a", span=(0, 10))]
+    time_both("rec-trimpiece",
+              lambda: R._trim_piece(bytes(10), set(),
+                                       _copy2.deepcopy(_tp),
+                                       10, 10, frozenset()),
+              lambda: r.trim_piece(bytes(10), set(),
+                                   _copy2.deepcopy(_tp), 10,
+                                   10, frozenset()), 2000, gate=False)
+    time_both("rec-chunkbnd",
+              lambda: R._chunk_bounds(bytes(20), _cb),
+              lambda: r.chunk_bounds(bytes(20), _cb), 2000, gate=False)
+    time_both("rec-colldsref",
+              lambda: R._collect_ds_refs(_cr),
+              lambda: r.collect_ds_refs(_cr), 2000, gate=False)
+    time_both("rec-varnamemap",
+              lambda: R._var_name_map(_vn, "U", 0x120),
+              lambda: r.var_name_map(_vn, "U", 0x120), 2000, gate=False)
+    time_both("rec-bytecell",
+              lambda: R._byte_cell_names(_bn, "H.", 0x120),
+              lambda: r.byte_cell_names(_bn, "H.", 0x120), 2000, gate=False)
+    _dt = [ln(text="twin", refs=(10,), nbytes=3,
+              twin_insns=(_t1, _t2))]
+    time_both("rec-dissolve",
+              lambda: R._dissolve_twins(
+                  _copy2.deepcopy(_dt)),
+              lambda: r.dissolve_twins(_copy2.deepcopy(_dt)),
+              2000, gate=False)
+    time_both("rec-bpopcached",
+              lambda: R._bp_operands_cached(
+                  "mov", "ax, [bp + 4]"),
+              lambda: r.bp_operands_cached("mov", "ax, [bp + 4]"),
+              3000, gate=False)
+
+    # --- R1f equality (all 20 unrouted: twins lose 1.2x-8.8x) ---
+    for _t, _v in ((b"AB", None), (b"A", None), (b"A", "S"),
+                   (b"", None), (b"x" * 100, None)):
+        assert R._pool_statement_lines(_t, _v) == \
+            r.pool_statement_lines(_t, _v)
+        assert R._pool_statement(_t, _v) == r.pool_statement(_t, _v)
+    _sp = [ri("push", "ax", b"\x50", id=R.X86_INS_PUSH),
+           ri("mov", "ax, bx", b"\x89\xd8", id=R.X86_INS_MOV),
+           ri("push", "bx", b"\x53", id=R.X86_INS_PUSH),
+           ri("push", "cx", b"\x51", id=R.X86_INS_PUSH)]
+    assert R._skip_pushed_args(_sp, 3, 4, lambda k: None, [10]) == \
+        r.skip_pushed_args(_sp, 3, 4, lambda k: None, [10])
+    assert R._skip_pushed_args(_sp, 3, 0, lambda k: None, [10]) == \
+        r.skip_pushed_args(_sp, 3, 0, lambda k: None, [10])
+    assert R.frame_of([]) == r.frame_of([])
+    assert R.frame_of(_fr) == r.frame_of(_fr)
+    _df = ri("mov", "ax, bx", b"\x89\xd8", id=R.X86_INS_MOV)
+    assert R._data_fallback(_df) == r.data_fallback(_df)
+    assert R._data_fallback(_df, 40, (0, 4), True) == \
+        r.data_fallback(_df, 40, (0, 4), True)
+    assert R._insn_lines(_df, {}, None, None, None, None) == \
+        r.insn_lines(_df, {}, None, None, None, None)
+    assert R._line_cost(ln(text="-- c", is_comment=True), {}, 0) == \
+        r.line_cost(ln(text="-- c", is_comment=True), {}, 0)
+    assert R._line_cost(ln(text="  db 1", nbytes=2), {}, 0) == \
+        r.line_cost(ln(text="  db 1", nbytes=2), {}, 0)
+    _pc = ln(text="    call 0x1a", nbytes=3,
+             insn=ri("call", "0x1a", b"\xe8\x17\x00",
+                     id=R.X86_INS_CALL))
+    _pw = [ln(text="  asm"), _pc, ln(text="  end;")]
+    assert R._piece_call_span(_pw, 1, 0x1A, 0x100, 0,
+                                 {0x100: 0x1A}) == \
+        r.piece_call_span(_pw, 1, 0x1A, 0x100, 0, {0x100: 0x1A})
+    assert R._piece_call_span([_pc], 0, 0x1A, 0x100, 0,
+                                 {0x100: 0x1A}) == \
+        r.piece_call_span([_pc], 0, 0x1A, 0x100, 0, {0x100: 0x1A})
+    _ct = [ri("push", "ax", b"\x50", id=R.X86_INS_PUSH),
+           ri("mov", "ax, bx", b"\x89\xd8", id=R.X86_INS_MOV),
+           ri("push", "bx", b"\x53", id=R.X86_INS_PUSH),
+           ri("call", "0x10", b"\xe8\x00\x00", id=R.X86_INS_CALL)]
+    assert R._chain_push_total(_ct, 3, 4) == \
+        r.chain_push_total(_ct, 3, 4)
+    assert R._chain_push_total(_ct, 3, 4, True) == \
+        r.chain_push_total(_ct, 3, 4, True)
+    assert R._procedure_spans(b"") == r.procedure_spans(b"")
+    assert R._procedure_spans(b"\x55\x89\xe5\x5d\xc3") == \
+        r.procedure_spans(b"\x55\x89\xe5\x5d\xc3")
+    _al = ["if a then", "begin", "if b then", "begin", "x := 1;",
+           "end;", "end;"]
+    _ap = [["a"], None, ["b"], None, None, None, None]
+    assert R._and_string_at(_al, _ap, 0) == \
+        r.and_string_at(_al, _ap, 0)
+    assert R._and_string_at(["a"], [None], 0) == \
+        r.and_string_at(["a"], [None], 0)
+    _qs = {0x100: (4, 0x200, 0x150, 6, "=")}
+    assert R._qualify_chunk_cond_sites(_qs, {4: "S"}, {0x200: b"AB"},
+                                          set(), [(0, 0x1000)]) == \
+        r.qualify_chunk_cond_sites(_qs, {4: "S"}, {0x200: b"AB"}, set(),
+                                   [(0, 0x1000)])
+    _os = ([[("str", (4, 0x200, 0, 6, "<>"), "true", 0)]],)
+    assert R.or_ands_text(_os, {4: ("S", "string")},
+                             {0x200: b"AB"}) == \
+        r.or_ands_text(_os, {4: ("S", "string")}, {0x200: b"AB"})
+    assert R.or_ands_text(([],), {}) == r.or_ands_text(([],), {})
+    _sc = [ri("lds", "si, [bp+4]", b"\xc5\x46\x04", id=R.X86_INS_LDS),
+           ri("lodsb", "", b"\xac", id=R.X86_INS_LODSB),
+           ri("movsb", "", b"\xf3\xa4", id=R.X86_INS_MOVSB)]
+    assert R._string_copy_at(_sc, 0, 3) == r.string_copy_at(_sc, 0, 3)
+    assert R._string_copy_at(_sc, 0, 2) == r.string_copy_at(_sc, 0, 2)
+    from tpdecomp.helpers import HelperShape as _HS
+    _fh = _HS("str_concat", 4, False, "")
+    _fb = [ri("lds", "si, es:[di]", b"\xc5\x46\x04", id=R.X86_INS_LDS),
+           ri("push", "es", b"\x06", id=R.X86_INS_PUSH),
+           ri("push", "di", b"\x57", id=R.X86_INS_PUSH),
+           ri("lcall", "0:0", b"\x9a\x00\x00\x00\x00",
+              id=R.X86_INS_LCALL, far_call=(0, 0x40))]
+    assert R._far_slot_helper(_fb, 0, {0x40: _fh}) == \
+        r.far_slot_helper(_fb, 0, {0x40: _fh})
+    assert R._far_slot_helper(_fb, 0, {}) == r.far_slot_helper(_fb, 0,
+                                                                  {})
+    _cr = [ri("mov", "ax, [bp + 8]", b"\x8b\x46\x08", id=R.X86_INS_MOV),
+           ri("mov", "bx, [bp + 10]", b"\x8b\x5e\x0a", id=R.X86_INS_MOV),
+           ri("mov", "cx, [bp + 12]", b"\x8b\x4e\x0c", id=R.X86_INS_MOV),
+           ri("mov", "[0x1000], ax", b"\x89\x06\x00\x10",
+              id=R.X86_INS_MOV),
+           ri("mov", "[0x1002], bx", b"\x89\x1e\x02\x10",
+              id=R.X86_INS_MOV),
+           ri("mov", "[0x1004], cx", b"\x89\x0e\x04\x10",
+              id=R.X86_INS_MOV)]
+    assert R._classify_real_slot(_cr, 8, {}, {}) == \
+        r.classify_real_slot(_cr, 8, {}, {})
+    _hc = [[("word", 1), ("word", 1)]]
+    assert R._hole_covering_args(_hc, 6, 10, 6, 10) == \
+        r.hole_covering_args(_hc, 6, 10, 6, 10)
+    assert R._hole_covering_args([], 6, 10, 6, 10) == \
+        r.hole_covering_args([], 6, 10, 6, 10)
+    _bs = ri("mov", "di, 0x1234", b"\xbf\x34\x12", id=R.X86_INS_MOV,
+             addr=0)
+    _sg = ri("push", "ds", b"\x1e", id=R.X86_INS_PUSH, addr=3)
+    _of = ri("push", "di", b"\x57", id=R.X86_INS_PUSH, addr=4)
+    _dc = ri("call", "0x50", b"\xe8\x00\x00", id=R.X86_INS_CALL, addr=5)
+    _bt = [ln(text="    mov di, 0x1234", nbytes=3, insn=_bs),
+           ln(text="    push ds", nbytes=1, insn=_sg),
+           ln(text="    push di", nbytes=1, insn=_of)]
+    _bb = [_bs, _sg, _of, _dc]
+    _bv = {0x1234: ("G", "string")}
+    assert R._body_string_call(_bb, 3, _bv, {}, _bt) == \
+        r.body_string_call(_bb, 3, _bv, {}, _bt)
+    assert R._body_string_call(_bb, 2, _bv, {}, _bt) == \
+        r.body_string_call(_bb, 2, _bv, {}, _bt)
+    for _cl, _cs in (("abc", None), ("a {c} b", None),
+                     ("a'b{c'd", None), ("ab", "{")):
+        assert R._code_part(_cl, _cs) == r.code_part(_cl, _cs)
+    _el = [ln(text="begin", stmt=True), ln(text="  x := 1;", stmt=True),
+           ln(text="end;", stmt=True)]
+    _e1, _e2 = _copy2.deepcopy(_el), _copy2.deepcopy(_el)
+    assert outcome(R._elide_begin_end, _e1) == outcome(
+        r.elide_begin_end, _e2) and _e1 == _e2
+
+    # --- R1f timings (info only: all lose, none gated) ---
+    time_both("rec-poolstmtln",
+              lambda: R._pool_statement_lines(b"AB", None),
+              lambda: r.pool_statement_lines(b"AB", None), 2000,
+              gate=False)
+    time_both("rec-skippushed",
+              lambda: R._skip_pushed_args(_sp, 3, 4, lambda k: None,
+                                             [10]),
+              lambda: r.skip_pushed_args(_sp, 3, 4, lambda k: None,
+                                         [10]), 2000, gate=False)
+    time_both("rec-frameof",
+              lambda: R.frame_of(_fr),
+              lambda: r.frame_of(_fr), 2000, gate=False)
+    time_both("rec-poolstmt",
+              lambda: R._pool_statement(b"AB", None),
+              lambda: r.pool_statement(b"AB", None), 2000, gate=False)
+    time_both("rec-datafb",
+              lambda: R._data_fallback(_df),
+              lambda: r.data_fallback(_df), 2000, gate=False)
+    time_both("rec-insnlines",
+              lambda: R._insn_lines(_df, {}, None, None, None, None),
+              lambda: r.insn_lines(_df, {}, None, None, None, None),
+              2000, gate=False)
+    _lc = ln(text="  db 1", nbytes=2)
+    time_both("rec-linecost",
+              lambda: R._line_cost(_lc, {}, 0),
+              lambda: r.line_cost(_lc, {}, 0), 2000, gate=False)
+    time_both("rec-piececall",
+              lambda: R._piece_call_span([_pc], 0, 0x1A, 0x100, 0,
+                                            {0x100: 0x1A}),
+              lambda: r.piece_call_span([_pc], 0, 0x1A, 0x100, 0,
+                                        {0x100: 0x1A}), 2000, gate=False)
+    time_both("rec-chainpush",
+              lambda: R._chain_push_total(_ct, 3, 4),
+              lambda: r.chain_push_total(_ct, 3, 4), 2000, gate=False)
+    _pd = b"\x55\x89\xe5\x5d\xc3"
+    time_both("rec-procspans",
+              lambda: R._procedure_spans(_pd),
+              lambda: r.procedure_spans(_pd), 500, gate=False)
+    time_both("rec-andstring",
+              lambda: R._and_string_at(_al, _ap, 0),
+              lambda: r.and_string_at(_al, _ap, 0), 2000, gate=False)
+    time_both("rec-qualcond",
+              lambda: R._qualify_chunk_cond_sites(
+                  _qs, {4: "S"}, {0x200: b"AB"}, set(), [(0, 0x1000)]),
+              lambda: r.qualify_chunk_cond_sites(
+                  _qs, {4: "S"}, {0x200: b"AB"}, set(), [(0, 0x1000)]),
+              2000, gate=False)
+    time_both("rec-orands",
+              lambda: R.or_ands_text(_os, {4: ("S", "string")},
+                                       {0x200: b"AB"}),
+              lambda: r.or_ands_text(_os, {4: ("S", "string")},
+                                    {0x200: b"AB"}), 2000, gate=False)
+    time_both("rec-strcopy",
+              lambda: R._string_copy_at(_sc, 0, 3),
+              lambda: r.string_copy_at(_sc, 0, 3), 2000, gate=False)
+    time_both("rec-farslot",
+              lambda: R._far_slot_helper(_fb, 0, {0x40: _fh}),
+              lambda: r.far_slot_helper(_fb, 0, {0x40: _fh}), 2000,
+              gate=False)
+    time_both("rec-classreal",
+              lambda: R._classify_real_slot(_cr, 8, {}, {}),
+              lambda: r.classify_real_slot(_cr, 8, {}, {}), 2000,
+              gate=False)
+    time_both("rec-holecover",
+              lambda: R._hole_covering_args(_hc, 6, 10, 6, 10),
+              lambda: r.hole_covering_args(_hc, 6, 10, 6, 10), 2000,
+              gate=False)
+    time_both("rec-bodystr",
+              lambda: R._body_string_call(_bb, 3, _bv, {}, _bt),
+              lambda: r.body_string_call(_bb, 3, _bv, {}, _bt), 2000,
+              gate=False)
+    time_both("rec-codepart",
+              lambda: R._code_part("a {c} b", None),
+              lambda: r.code_part("a {c} b", None), 2000, gate=False)
+    time_both("rec-elidebe",
+              lambda: R._elide_begin_end(_copy2.deepcopy(_el)),
+              lambda: r.elide_begin_end(_copy2.deepcopy(_el)), 2000,
+              gate=False)
+
+    # --- R1g equality (all 20 unrouted: twins lose 1.1x-4.1x) ---
+    assert R._record_gap(b"\x02AB\x02CD", 0, 6, None) == \
+        r.record_gap(b"\x02AB\x02CD", 0, 6, None)
+    assert R._record_gap(b"\x02AB\x02AB", 0, 6, None) == \
+        r.record_gap(b"\x02AB\x02AB", 0, 6, None)
+    _cx = [ln(text="    jmp L", nbytes=2,
+              insn=ri("jmp", "L", b"\xeb\x00",
+                      id=R.X86_INS_JMP), refs=(9,))]
+    _c1, _c2 = _copy2.deepcopy(_cx), _copy2.deepcopy(_cx)
+    assert outcome(R._convert_crossed, _c1, 0, {9: 5}) == \
+        outcome(r.convert_crossed, _c2, 0, {9: 5}) \
+        and _c1 == _c2
+    _gm = [ln(text="    nop", nbytes=1,
+              insn=ri("nop", "", b"\x90", id=0)),
+           ln(text="  x := 1;", stmt=True)]
+    assert R._group_metric(_gm) == r.group_metric(_gm)
+    assert R._group_metric([]) == r.group_metric([]) == 0.0
+    _at = [ln(text="  aaa", nbytes=1)]
+    _a1, _a2 = _copy2.deepcopy(_at), _copy2.deepcopy(_at)
+    assert outcome(R._apply_split_tape, _a1,
+                   [("text", 0, None, "aaa", "bbb")]) == outcome(
+                       r.apply_split_tape, _a2,
+                       [("text", 0, None, "aaa", "bbb")]) \
+        and _a1 == _a2
+    assert outcome(R._apply_split_tape, _copy2.deepcopy(_at),
+                   [("bogus", 0, None, None, None)]) == outcome(
+                       r.apply_split_tape,
+                       _copy2.deepcopy(_at),
+                       [("bogus", 0, None, None, None)])
+    assert R.code_ratio("begin\nasm\n  nop\nend;\nend.\n") == \
+        r.code_ratio("begin\nasm\n  nop\nend;\nend.\n")
+    _sm = [ri("lcall", "s", b"\x9a\x00\x00\x00\x00",
+              id=R.X86_INS_LCALL, far_call=(1, 2), reloc=True),
+           ri("push", "bp", b"\x55", id=R.X86_INS_PUSH),
+           ri("mov", "bp, sp", b"\x89\xe5", id=R.X86_INS_MOV)]
+    _prof = SimpleNamespace(stack_check=True)
+    assert R.split_main(_sm, _prof) == r.split_main(_sm,
+                                                       _prof)
+    _fl = ["if a then", "begin", "if b then", "begin",
+           "x := 1;", "end;", "end;"]
+    _f1, _f2 = _copy2.deepcopy(_fl), _copy2.deepcopy(_fl)
+    assert outcome(R._fuse_and_strings, _f1, set()) == \
+        outcome(r.fuse_and_strings, _f2, set()) and _f1 == _f2
+    _g1 = ln(text="  if a then goto L0002;", stmt=True,
+             nbytes=2, refs=(2,))
+    _g2 = ln(text="  if b then goto L0005;", stmt=True,
+             nbytes=2, refs=(5,))
+    _gl = ln(text="  L0002:", plabel=True, defs=(2,))
+    _gi = [_g1, _g2, _gl]
+    _on, _oo = R._negated_condition, R._orig_direct_branch
+    R._negated_condition = lambda c: f"not ({c})"
+    R._orig_direct_branch = lambda d, l: True
+    try:
+        assert R._goto_and_fusion_at(_gi, 0, {2: 2, 5: 3},
+                                        None) == \
+            r.goto_and_fusion_at(_gi, 0, {2: 2, 5: 3}, None)
+    finally:
+        R._negated_condition, R._orig_direct_branch = _on, _oo
+    _tj = [ln(text="  x := 1;", stmt=True),
+           ln(text="    jmp L", nbytes=3,
+              insn=ri("jmp", "L", b"\xe9\x00\x00",
+                      id=R.X86_INS_JMP, branch_target=9)),
+           ln(text="  L0009:", plabel=True, defs=(9,))]
+    _t1, _t2 = _copy2.deepcopy(_tj), _copy2.deepcopy(_tj)
+    assert outcome(R._goto_trivial_jumps, _t1) == outcome(
+        r.goto_trivial_jumps, _t2) and _t1 == _t2
+    _gp = ["if C then begin", "asm", "jmp L00FF;", "end;",
+           "end;"]
+    _p1, _p2 = _copy2.deepcopy(_gp), _copy2.deepcopy(_gp)
+    assert outcome(R._goto_peephole, _p1, set()) == outcome(
+        r.goto_peephole, _p2, set()) and _p1 == _p2
+    _gh = [ln(text="  if H then", stmt=True, nbytes=2,
+              refs=()),
+           ln(text="  begin", stmt=True),
+           ln(text="  if C then goto L0009;", stmt=True,
+              nbytes=2, refs=(9,)),
+           ln(text="  R;", stmt=True),
+           ln(text="  end;", stmt=True),
+           ln(text="  L0009:", plabel=True, defs=(9,))]
+    assert R._goto_head_fusion(_gh, 2, 2, 9, ["H"], ["C"],
+                                  [2], 4, [None], {9: 5}) == \
+        r.goto_head_fusion(_gh, 2, 2, 9, ["H"], ["C"], [2], 4,
+                            [None], {9: 5})
+    assert R._emit_var_section([("word", 0x52, 2)]) == \
+        r.emit_var_section([("word", 0x52, 2)])
+    assert R._emit_var_section([("filler", 0x53, 4)]) == \
+        r.emit_var_section([("filler", 0x53, 4)])
+    _sb = [ri("cmp", "al, 1", b"\x3c\x01", id=R.X86_INS_CMP),
+           ri("je", "L", b"\x74\x00", id=R.X86_INS_JE)]
+    assert R._classify_scalar_slot(_sb, 4, {4: (1, [0])}) == \
+        r.classify_scalar_slot(_sb, 4, {4: (1, [0])})
+    _lp = [ri("cmp", "ax, [bp + 4]", b"\x3b\x46\x04",
+              id=R.X86_INS_CMP),
+           ri("cmp", "dx, [bp + 6]", b"\x3b\x56\x06",
+              id=R.X86_INS_CMP)]
+    assert R._classify_long_pair(_lp, 4, {}) == \
+        r.classify_long_pair(_lp, 4, {})
+    _us = [ln(text="  x := 1;", stmt=True, span=(0, 5))]
+    assert R._unshape_asm_only_span_stmts(
+        _us, b"\x55\x89\xe5\x5d\xc3", {}, None, None) == \
+        r.unshape_asm_only_span_stmts(
+            _us, b"\x55\x89\xe5\x5d\xc3", {}, None, None)
+    _oi, _oo = R._run_records_tile, R.if_cond_text
+    R._run_records_tile = lambda d, c: True
+    R.if_cond_text = lambda got, vn, p: "A = B"
+    try:
+        _sg = [[ln(text="  a;", span=(0, 4)),
+                ln(text="  b;", span=(4, 8))]]
+        _s1 = _copy2.deepcopy(_sg)
+        _e1, _e2 = {}, {}
+        _st1, _st2 = {0: 0}, {0: 0}
+        _b1, _b2 = {0: 0}, {0: 0}
+        _k1, _k2 = {0: []}, {0: []}
+        _cand = SimpleNamespace(end=4)
+        assert outcome(R._split_fused_shell_piece, b"", _s1,
+                       _e1, _st1, _b1, _k1, [(0, 4), (4, 8)],
+                       0, _cand) == outcome(
+                           r.split_fused_shell_piece, b"", _sg,
+                           _e2, _st2, _b2, _k2, [(0, 4), (4, 8)],
+                           0, _cand) \
+            and (_s1, _e1, _st1, _b1, _k1) == \
+                (_sg, _e2, _st2, _b2, _k2)
+        _qn = {0x100: ("w", 1, 2, 0, 2, "je", 0x150, 6)}
+        assert R._qualify_chunk_num_conds(
+            _qn, {}, set(), [(0, 0x1000)]) == \
+            r.qualify_chunk_num_conds(_qn, {}, set(),
+                                      [(0, 0x1000)])
+    finally:
+        R._run_records_tile, R.if_cond_text = _oi, _oo
+    _jm1 = ln(text="  if a then goto L0002;", stmt=True,
+              nbytes=2, refs=(2,))
+    _jm2 = ln(text="    jmp L", nbytes=3,
+              insn=ri("jmp", "L", b"\xe9\x00\x00",
+                      id=R.X86_INS_JMP), refs=(7,))
+    _jm3 = ln(text="  L0002:", plabel=True, defs=(2,))
+    _jm4 = ln(text="  L0007:", plabel=True, defs=(7,))
+    _on, _oo = R._negated_condition, R._orig_direct_branch
+    R._negated_condition = lambda c: f"not ({c})"
+    R._orig_direct_branch = lambda d, l: True
+    try:
+        assert R._goto_jmp_merge_at(
+            [_jm1, _jm2, _jm3, _jm4], 0, {2: 2, 7: 3},
+            None) == r.goto_jmp_merge_at(
+                [_jm1, _jm2, _jm3, _jm4], 0, {2: 2, 7: 3},
+                None)
+    finally:
+        R._negated_condition, R._orig_direct_branch = _on, _oo
+    _fa = [ri("lds", "si, [bp+4]", b"\xc5\x46\x04",
+              id=R.X86_INS_LDS),
+           ri("lodsb", "", b"\xac", id=R.X86_INS_LODSB),
+           ri("movsb", "", b"\xf3\xa4", id=R.X86_INS_MOVSB)]
+    _r1, _r2 = [], []
+    assert outcome(R._classify_far_slot, _fa, 4, {}, {},
+                   _r1) == outcome(r.classify_far_slot, _fa, 4,
+                                    {}, {}, _r2) \
+        and _r1 == _r2
+    _ff = [ln(text="  I := 0;", stmt=True, nbytes=3,
+              span=(0, 3)),
+           ln(text="    jmp T", nbytes=2,
+              insn=ri("jmp", "T", b"\xeb\x04",
+                      id=R.X86_INS_JMP, addr=3))]
+    _v1, _v2 = _copy2.deepcopy(_ff), _copy2.deepcopy(_ff)
+    assert outcome(R._fuse_for_loops, _v1) == outcome(
+        r.fuse_for_loops, _v2) and _v1 == _v2
+
+    # --- R1g timings (info only: all lose, none gated) ---
+    time_both("rec-recgap",
+              lambda: R._record_gap(b"\x02AB\x02CD", 0, 6,
+                                       None),
+              lambda: r.record_gap(b"\x02AB\x02CD", 0, 6, None),
+              2000, gate=False)
+    time_both("rec-convcross",
+              lambda: R._convert_crossed(
+                  _copy2.deepcopy(_cx), 0, {9: 5}),
+              lambda: r.convert_crossed(
+                  _copy2.deepcopy(_cx), 0, {9: 5}), 2000,
+              gate=False)
+    time_both("rec-groupmet",
+              lambda: R._group_metric(_gm),
+              lambda: r.group_metric(_gm), 2000, gate=False)
+    time_both("rec-applysplit",
+              lambda: R._apply_split_tape(
+                  _copy2.deepcopy(_at),
+                  [("text", 0, None, "aaa", "bbb")]),
+              lambda: r.apply_split_tape(
+                  _copy2.deepcopy(_at),
+                  [("text", 0, None, "aaa", "bbb")]), 2000,
+              gate=False)
+    time_both("rec-coderatio",
+              lambda: R.code_ratio(
+                  "begin\nasm\n  nop\nend;\nend.\n"),
+              lambda: r.code_ratio(
+                  "begin\nasm\n  nop\nend;\nend.\n"), 2000,
+              gate=False)
+    time_both("rec-splitmain",
+              lambda: R.split_main(_sm, _prof),
+              lambda: r.split_main(_sm, _prof), 2000,
+              gate=False)
+    time_both("rec-fuseandstr",
+              lambda: R._fuse_and_strings(
+                  _copy2.deepcopy(_fl), set()),
+              lambda: r.fuse_and_strings(
+                  _copy2.deepcopy(_fl), set()), 2000,
+              gate=False)
+    _on, _oo = R._negated_condition, R._orig_direct_branch
+    R._negated_condition = lambda c: f"not ({c})"
+    R._orig_direct_branch = lambda d, l: True
+    try:
+        time_both("rec-gotoandfus",
+                  lambda: R._goto_and_fusion_at(_gi, 0,
+                                                  {2: 2, 5: 3},
+                                                  None),
+                  lambda: r.goto_and_fusion_at(_gi, 0,
+                                              {2: 2, 5: 3},
+                                              None), 2000,
+                  gate=False)
+    finally:
+        R._negated_condition, R._orig_direct_branch = _on, _oo
+    time_both("rec-trivialjmp",
+              lambda: R._goto_trivial_jumps(
+                  _copy2.deepcopy(_tj)),
+              lambda: r.goto_trivial_jumps(
+                  _copy2.deepcopy(_tj)), 2000, gate=False)
+    time_both("rec-gotopeep",
+              lambda: R._goto_peephole(
+                  _copy2.deepcopy(_gp), set()),
+              lambda: r.goto_peephole(
+                  _copy2.deepcopy(_gp), set()), 2000,
+              gate=False)
+    time_both("rec-gotoheadfus",
+              lambda: R._goto_head_fusion(
+                  _gh, 2, 2, 9, ["H"], ["C"], [2], 4, [None],
+                  {9: 5}),
+              lambda: r.goto_head_fusion(
+                  _gh, 2, 2, 9, ["H"], ["C"], [2], 4, [None],
+                  {9: 5}), 2000, gate=False)
+    time_both("rec-emitvar",
+              lambda: R._emit_var_section([("word", 0x52, 2)]),
+              lambda: r.emit_var_section([("word", 0x52, 2)]),
+              2000, gate=False)
+    time_both("rec-classscalar",
+              lambda: R._classify_scalar_slot(_sb, 4,
+                                                 {4: (1, [0])}),
+              lambda: r.classify_scalar_slot(_sb, 4,
+                                             {4: (1, [0])}),
+              2000, gate=False)
+    time_both("rec-classlong",
+              lambda: R._classify_long_pair(_lp, 4, {}),
+              lambda: r.classify_long_pair(_lp, 4, {}), 2000,
+              gate=False)
+    time_both("rec-unshape",
+              lambda: R._unshape_asm_only_span_stmts(
+                  _us, b"\x55\x89\xe5\x5d\xc3", {}, None, None),
+              lambda: r.unshape_asm_only_span_stmts(
+                  _us, b"\x55\x89\xe5\x5d\xc3", {}, None, None),
+              2000, gate=False)
+    _oi = R._run_records_tile
+    R._run_records_tile = lambda d, c: True
+    try:
+        time_both("rec-splitfused",
+                  lambda: R._split_fused_shell_piece(
+                      b"", _copy2.deepcopy(_sg), {}, {0: 0},
+                      {0: 0}, {0: []}, [(0, 4), (4, 8)], 0,
+                      _cand),
+                  lambda: r.split_fused_shell_piece(
+                      b"", _copy2.deepcopy(_sg), {}, {0: 0},
+                      {0: 0}, {0: []}, [(0, 4), (4, 8)], 0,
+                      _cand), 2000, gate=False)
+    finally:
+        R._run_records_tile = _oi
+    _on, _oo = R._negated_condition, R._orig_direct_branch
+    R._negated_condition = lambda c: f"not ({c})"
+    R._orig_direct_branch = lambda d, l: True
+    try:
+        time_both("rec-jmpmerge",
+                  lambda: R._goto_jmp_merge_at(
+                      [_jm1, _jm2, _jm3, _jm4], 0, {2: 2, 7: 3},
+                      None),
+                  lambda: r.goto_jmp_merge_at(
+                      [_jm1, _jm2, _jm3, _jm4], 0, {2: 2, 7: 3},
+                      None), 2000, gate=False)
+    finally:
+        R._negated_condition, R._orig_direct_branch = _on, _oo
+    _oi = R.if_cond_text
+    R.if_cond_text = lambda got, vn, p: "A = B"
+    try:
+        time_both("rec-qualnum",
+                  lambda: R._qualify_chunk_num_conds(
+                      _qn, {}, set(), [(0, 0x1000)]),
+                  lambda: r.qualify_chunk_num_conds(
+                      _qn, {}, set(), [(0, 0x1000)]), 2000,
+                  gate=False)
+    finally:
+        R.if_cond_text = _oi
+    time_both("rec-classfar",
+              lambda: R._classify_far_slot(_fa, 4, {}, {},
+                                              []),
+              lambda: r.classify_far_slot(_fa, 4, {}, {}, []),
+              2000, gate=False)
+    time_both("rec-fusefor",
+              lambda: R._fuse_for_loops(_copy2.deepcopy(_ff)),
+              lambda: r.fuse_for_loops(_copy2.deepcopy(_ff)),
+              2000, gate=False)
+
+    # --- R1h equality (all 19 unrouted: twins lose 1.1x-4.6x) ---
+    _exe = open("corpus/BOMBKI/BOMBKI.EXE", "rb").read()
+    assert R._analyse_uncached(_exe) == r.analyse_uncached(
+        _exe)
+    assert R._analyse_uncached(
+        _exe, lambda s: None) == r.analyse_uncached(
+            _exe, lambda s: None)
+    assert R.analyse(_exe) == r.analyse(_exe)
+    assert R.drop_padding_from_sources(
+        {"A.PAS": "begin\n  X := 1;\nend.\n"},
+        [[("filler", 0x52, 4)]]) == r.drop_padding_from_sources(
+            {"A.PAS": "begin\n  X := 1;\nend.\n"},
+            [[("filler", 0x52, 4)]])
+    assert R.drop_padding_from_sources({"A.BIN": b"\x00"},
+                                          []) == \
+        r.drop_padding_from_sources({"A.BIN": b"\x00"}, [])
+    _pdt = R.ParamSlot(4, 2, False, "Word", None, False, False)
+    _pd = b"\x55\x89\xe5\x90\x90\x5d\xc2\x02\x00"
+    assert R._param_cut_ends(_pd, [(0, 9)],
+                                {0: ((_pdt,), 2)}, set(),
+                                None) == r.param_cut_ends(
+                                    _pd, [(0, 9)],
+                                    {0: ((_pdt,), 2)}, set(),
+                                    None)
+    _pt = b"\x55\x89\xe5\x5d\xc3\x02AB"
+    _pg = [ln(text="  db 2, 65, 66", nbytes=3, span=(5, 8))]
+    assert R._pool_trailing_records(_pt, [_pg], None) == \
+        r.pool_trailing_records(_pt, [_pg], None)
+    _rp = ln(text="  P0010;", span=(0, 6))
+    assert R._resolve_p_line(
+        b"\xb8\x01\x00\xe8\x00\x00", _rp, 0x10, {0x10: 0},
+        [[ln(text="  x;", span=(0, 2))]], {}, frozenset()) == \
+        r.resolve_p_line(
+            b"\xb8\x01\x00\xe8\x00\x00", _rp, 0x10, {0x10: 0},
+            [[ln(text="  x;", span=(0, 2))]], {}, frozenset())
+    _pld = b"\x02AB\x55\x89\xe5\x90"
+    _plg = [ln(text="  db 2, 65, 66", nbytes=3, span=(0, 3)),
+            ln(text="    push bp", nbytes=1,
+               insn=ri("push", "bp", b"\x55",
+                       id=R.X86_INS_PUSH))]
+    _l1, _l2 = _copy2.deepcopy(_plg), _copy2.deepcopy(_plg)
+    assert outcome(R._pool_leading_records, _pld, set(),
+                   [_l1], {}, None) == outcome(
+                       r.pool_leading_records, _pld, set(),
+                       [_l2], {}, None) and _l1 == _l2
+    _vn = {4: ("A", "integer"), 6: ("B", "byte")}
+    assert R._computed_text(["shl", 4, 0], _vn) == \
+        r.computed_text(["shl", 4, 0], _vn)
+    assert R._computed_text(
+        ["sub", ("v", 4), ("imm", 3), 0], _vn) == \
+        r.computed_text(["sub", ("v", 4), ("imm", 3), 0], _vn)
+    _pb = ln(text="    call 0x10", nbytes=3,
+             insn=ri("call", "0x10", b"\xe8\x00\x00",
+                     id=R.X86_INS_CALL))
+    assert R._piece_bare_call_span([_pb], 0, 0x10, 0x100,
+                                      0, {0x100: 0x10}) == \
+        r.piece_bare_call_span([_pb], 0, 0x10, 0x100, 0,
+                               {0x100: 0x10})
+    assert R._pascal_string_runs_cached(
+        b"\x03abc\x03def", None, None, None) == \
+        r.pascal_string_runs_cached(b"\x03abc\x03def", None,
+                                    None, None)
+    assert R._pascal_string_runs(
+        b"\x03abc\x03def", None, None, None) == \
+        r.pascal_string_runs(b"\x03abc\x03def", None, None,
+                             None)
+    _rp2 = [ri("mov", "ax, [bp+4]", b"\x8b\x46\x04",
+               id=R.X86_INS_MOV)]
+    assert R.recover_params(_rp2, 2, False, [2], {},
+                               {}) == r.recover_params(
+                                   _rp2, 2, False, [2], {},
+                                   {})
+    _on, _oo, _oi = (R._negated_condition,
+                     R._orig_direct_branch, R._if_cond_parts)
+    R._negated_condition = lambda c: f"not ({c})"
+    R._orig_direct_branch = lambda d, l: True
+    R._if_cond_parts = lambda l, e: (["b"]
+                                     if l.text == "  if b then"
+                                     else None)
+    try:
+        _g1 = ln(text="  if a then goto L0005;", stmt=True,
+                 nbytes=2, refs=(5,))
+        _g2 = ln(text="  if b then", stmt=True, nbytes=2,
+                 refs=())
+        _g3 = ln(text="  x := 1;", stmt=True)
+        _g4 = ln(text="  L0005:", plabel=True, defs=(5,))
+        assert R._goto_pair_fusion_at([_g1, _g2, _g3, _g4],
+                                         0, {}, set(),
+                                         None) == \
+            r.goto_pair_fusion_at([_g1, _g2, _g3, _g4], 0, {},
+                                  set(), None)
+        _af = ["  if a then", "  begin", "  if b then",
+               "  begin", "  x := 1;", "  end;", "  end;"]
+        _ai = [ln(text=t, stmt=True) for t in _af]
+        assert R._and_fusion_at(_ai, 0, {}, set(),
+                                   None) == r.and_fusion_at(
+                                       _ai, 0, {}, set(),
+                                       None)
+    finally:
+        R._negated_condition = _on
+        R._orig_direct_branch = _oo
+        R._if_cond_parts = _oi
+    assert R.recover_pre_entry_params(
+        b"\x55\x89\xe5\x90\x5d\xc2\x02\x00", set(), {}, {},
+        []) == r.recover_pre_entry_params(
+            b"\x55\x89\xe5\x90\x5d\xc2\x02\x00", set(), {}, {},
+            [])
+    _x1 = [ln(text="    jmp L", nbytes=2,
+              insn=ri("jmp", "L", b"\xeb\x00",
+                      id=R.X86_INS_JMP), refs=(9,))]
+    _x2 = [ln(text="  L0009:", plabel=True, defs=(9,))]
+    _y1, _y2 = _copy2.deepcopy([_x1, _x2]), _copy2.deepcopy(
+        [_x1, _x2])
+    assert outcome(R._convert_cross_chunk, _y1) == outcome(
+        r.convert_cross_chunk, _y2) and _y1 == _y2
+    _oq, _of = R._qualify_shape_sites, R.if_cond_text
+    R._qualify_shape_sites = lambda s, t, sp: {
+        0x100: (4, [("str", "cs", 0x200)], False, 6)}
+    R.if_cond_text = lambda got, vn, p: "A = B"
+    try:
+        assert R._qualify_chunk_write_stmts(
+            {}, {4: "T"}, {0x200: b"AB"},
+            {4: ("T", "string")}, set(),
+            [(0, 0x1000)]) == r.qualify_chunk_write_stmts(
+                {}, {4: "T"}, {0x200: b"AB"},
+                {4: ("T", "string")}, set(), [(0, 0x1000)])
+    finally:
+        R._qualify_shape_sites, R.if_cond_text = _oq, _of
+    _ow = R.write_stmt
+    R.write_stmt = lambda b, n, h: (
+        (4, [("str", "cs", 0x200)], False, 3) if n == 0
+        else None)
+    try:
+        _sp = SimpleNamespace(body=[
+            ri("mov", "di, 0x200", b"\xbf\x00\x02",
+               id=R.X86_INS_MOV, addr=0),
+            ri("nop", "", b"\x90", id=0, addr=3)])
+        assert R._body_write_sites(
+            _sp, {}, {4: ("T", "text")},
+            {0x200: b"AB"}) == r.body_write_sites(
+                _sp, {}, {4: ("T", "text")}, {0x200: b"AB"})
+    finally:
+        R.write_stmt = _ow
+    _sg = [[ln(text="  db 0", nbytes=1, span=(0, 1))]]
+    _z1, _z2 = _copy2.deepcopy(_sg), _copy2.deepcopy(_sg)
+    _e1, _e2 = {0: 0}, {0: 0}
+    assert outcome(R._splice_pre_entry_unit_spans,
+                   b"\x55\x89\xe5\x5d\xc3", _z1, _e1, [],
+                   None, None) == outcome(
+                       r.splice_pre_entry_unit_spans,
+                       b"\x55\x89\xe5\x5d\xc3", _z2, _e2, [],
+                       None, None) \
+        and (_z1, _e1) == (_z2, _e2)
+
+    # --- R1h timings (info only: all lose, none gated) ---
+    time_both("rec-analyseunc",
+              lambda: R._analyse_uncached(_exe),
+              lambda: r.analyse_uncached(_exe), 20,
+              gate=False)
+    time_both("rec-droppad",
+              lambda: R.drop_padding_from_sources(
+                  {"A.PAS": "begin\n  X := 1;\nend.\n"},
+                  [[("filler", 0x52, 4)]]),
+              lambda: r.drop_padding_from_sources(
+                  {"A.PAS": "begin\n  X := 1;\nend.\n"},
+                  [[("filler", 0x52, 4)]]), 2000, gate=False)
+    time_both("rec-paramcut",
+              lambda: R._param_cut_ends(_pd, [(0, 9)],
+                                          {0: ((_pdt,), 2)},
+                                          set(), None),
+              lambda: r.param_cut_ends(_pd, [(0, 9)],
+                                      {0: ((_pdt,), 2)}, set(),
+                                      None), 2000, gate=False)
+    time_both("rec-pooltrail",
+              lambda: R._pool_trailing_records(_pt, [_pg],
+                                                  None),
+              lambda: r.pool_trailing_records(_pt, [_pg],
+                                              None), 2000,
+              gate=False)
+    time_both("rec-resolvep",
+              lambda: R._resolve_p_line(
+                  b"\xb8\x01\x00\xe8\x00\x00", _rp, 0x10,
+                  {0x10: 0},
+                  [[ln(text="  x;", span=(0, 2))]], {},
+                  frozenset()),
+              lambda: r.resolve_p_line(
+                  b"\xb8\x01\x00\xe8\x00\x00", _rp, 0x10,
+                  {0x10: 0},
+                  [[ln(text="  x;", span=(0, 2))]], {},
+                  frozenset()), 2000, gate=False)
+    time_both("rec-poollead",
+              lambda: R._pool_leading_records(
+                  _pld, set(), [_copy2.deepcopy(_plg)], {},
+                  None),
+              lambda: r.pool_leading_records(
+                  _pld, set(), [_copy2.deepcopy(_plg)], {},
+                  None), 2000, gate=False)
+    time_both("rec-computed",
+              lambda: R._computed_text(["shl", 4, 0], _vn),
+              lambda: r.computed_text(["shl", 4, 0], _vn),
+              2000, gate=False)
+    time_both("rec-piecebare",
+              lambda: R._piece_bare_call_span([_pb], 0,
+                                                 0x10, 0x100,
+                                                 0,
+                                                 {0x100: 0x10}),
+              lambda: r.piece_bare_call_span([_pb], 0, 0x10,
+                                             0x100, 0,
+                                             {0x100: 0x10}),
+              2000, gate=False)
+    time_both("rec-pascalruns",
+              lambda: R._pascal_string_runs_cached(
+                  b"\x03abc\x03def______________", None, None,
+                  None),
+              lambda: r.pascal_string_runs_cached(
+                  b"\x03abc\x03def______________", None, None,
+                  None), 2000, gate=False)
+    time_both("rec-recovparams",
+              lambda: R.recover_params(_rp2, 2, False, [2],
+                                         {}, {}),
+              lambda: r.recover_params(_rp2, 2, False, [2],
+                                       {}, {}), 2000,
+              gate=False)
+    _on, _oo, _oi = (R._negated_condition,
+                     R._orig_direct_branch, R._if_cond_parts)
+    R._negated_condition = lambda c: f"not ({c})"
+    R._orig_direct_branch = lambda d, l: True
+    R._if_cond_parts = lambda l, e: (["b"]
+                                     if l.text == "  if b then"
+                                     else None)
+    try:
+        time_both("rec-gotopairfus",
+                  lambda: R._goto_pair_fusion_at(
+                      [_g1, _g2, _g3, _g4], 0, {}, set(),
+                      None),
+                  lambda: r.goto_pair_fusion_at(
+                      [_g1, _g2, _g3, _g4], 0, {}, set(),
+                      None), 2000, gate=False)
+        time_both("rec-andfusion",
+                  lambda: R._and_fusion_at(_ai, 0, {},
+                                              set(), None),
+                  lambda: r.and_fusion_at(_ai, 0, {}, set(),
+                                          None), 2000,
+                  gate=False)
+    finally:
+        R._negated_condition, R._orig_direct_branch = _on, _oo
+        R._if_cond_parts = _oi
+    time_both("rec-analyse",
+              lambda: R.analyse(_exe),
+              lambda: r.analyse(_exe), 20, gate=False)
+    time_both("rec-pascalrunsw",
+              lambda: R._pascal_string_runs(
+                  b"\x03abc\x03def", None, None, None),
+              lambda: r.pascal_string_runs(
+                  b"\x03abc\x03def", None, None, None), 2000,
+              gate=False)
+    time_both("rec-recovpreent",
+              lambda: R.recover_pre_entry_params(
+                  b"\x55\x89\xe5\x90\x5d\xc2\x02\x00", set(),
+                  {}, {}, []),
+              lambda: r.recover_pre_entry_params(
+                  b"\x55\x89\xe5\x90\x5d\xc2\x02\x00", set(),
+                  {}, {}, []), 500, gate=False)
+    time_both("rec-convcrosschunk",
+              lambda: R._convert_cross_chunk(
+                  _copy2.deepcopy([_x1, _x2])),
+              lambda: r.convert_cross_chunk(
+                  _copy2.deepcopy([_x1, _x2])), 2000,
+              gate=False)
+    _oq, _of = R._qualify_shape_sites, R.if_cond_text
+    R._qualify_shape_sites = lambda s, t, sp: {
+        0x100: (4, [("str", "cs", 0x200)], False, 6)}
+    R.if_cond_text = lambda got, vn, p: "A = B"
+    try:
+        time_both("rec-qualwrite",
+                  lambda: R._qualify_chunk_write_stmts(
+                      {}, {4: "T"}, {0x200: b"AB"},
+                      {4: ("T", "string")}, set(),
+                      [(0, 0x1000)]),
+                  lambda: r.qualify_chunk_write_stmts(
+                      {}, {4: "T"}, {0x200: b"AB"},
+                      {4: ("T", "string")}, set(),
+                      [(0, 0x1000)]), 2000, gate=False)
+    finally:
+        R._qualify_shape_sites, R.if_cond_text = _oq, _of
+    _ow = R.write_stmt
+    R.write_stmt = lambda b, n, h: (
+        (4, [("str", "cs", 0x200)], False, 3) if n == 0
+        else None)
+    try:
+        time_both("rec-bodywrite",
+                  lambda: R._body_write_sites(
+                      _sp, {}, {4: ("T", "text")},
+                      {0x200: b"AB"}),
+                  lambda: r.body_write_sites(
+                      _sp, {}, {4: ("T", "text")},
+                      {0x200: b"AB"}), 2000, gate=False)
+    finally:
+        R.write_stmt = _ow
+    time_both("rec-splicepre",
+              lambda: R._splice_pre_entry_unit_spans(
+                  b"\x55\x89\xe5\x5d\xc3",
+                  _copy2.deepcopy(_sg), {0: 0}, [], None,
+                  None),
+              lambda: r.splice_pre_entry_unit_spans(
+                  b"\x55\x89\xe5\x5d\xc3",
+                  _copy2.deepcopy(_sg), {0: 0}, [], None,
+                  None), 500, gate=False)
+
+    # --- R1i equality (all 18 unrouted: twins lose 1.0x-7.8x;
+    # presegscached compares the uncached twin against lru_cache) ---
+    _oed = open("corpus/OTCHLAN.EXE", "rb").read()
+    _oart, _osplit, _osys, _, _opre = R.analyse(_oed)
+    _ope = _osplit.pre_entry
+    from tpdecomp.helpers import shape_offsets as _so
+    from tpdecomp.mz import parse_mz as _pmz
+    _omz = _pmz(_oed)
+    _ob = dict(_omz.relocation_segment_ranges())
+    _oh = _so(_omz.image[_osys * 16:_ob[_osys] * 16])
+    _orel = set(_opre)
+    assert R.body_bytes(_oed) == r.body_bytes(_oed)
+    assert R.normalized_body(_oed) == r.normalized_body(_oed)
+    assert outcome(R.body_bytes, None) == \
+        outcome(r.body_bytes, None)
+    assert R._var_sweep_helpers(_oed) == \
+        r.var_sweep_helpers(_oed)
+    assert outcome(R._var_sweep_helpers, b"") == \
+        outcome(r.var_sweep_helpers, b"")
+    for _fn, _rn in (("_writeln_sites", "writeln_sites"),
+                     ("_strassign_sites", "strassign_sites"),
+                     ("_writemix_sites", "writemix_sites"),
+                     ("_write_stmt_sites", "write_stmt_sites"),
+                     ("_cond_sites", "cond_sites"),
+                     ("_file_sites", "file_sites")):
+        assert getattr(R, _fn)(_ope, _orel, _oh) == \
+            getattr(r, _rn)(_ope, _orel, _oh)
+        assert getattr(R, _fn)(b"", set(), {}) == \
+            getattr(r, _rn)(b"", set(), {})
+        assert outcome(getattr(R, _fn), None, set(), {}) == \
+            outcome(getattr(r, _rn), None, set(), {})
+    assert R._expr_sites(_ope, _orel) == \
+        r.expr_sites(_ope, _orel)
+    assert R._num_cond_sites(_ope, _orel, _oh) == \
+        r.num_cond_sites(_ope, _orel, _oh)
+    assert R._cond_jump_targets(_ope, _orel) == \
+        r.cond_jump_targets(_ope, _orel)
+    assert R._verified_code(_osplit, _opre) == \
+        r.verified_code(_osplit, _opre)
+    assert R._trivial_pre_sites(_ope, _orel, None, None,
+                                {}) == \
+        r.trivial_pre_sites(_ope, _orel, None, None, {}) == {}
+    assert R._pre_entry_segments(_ope, _orel) == \
+        r.pre_entry_segments(_ope, _orel)
+    assert R._pre_entry_segments(b"") == \
+        r.pre_entry_segments(b"")
+    assert R._pre_entry_segments_cached(
+        _ope, frozenset(_orel)) == \
+        r.pre_entry_segments_cached(_ope, frozenset(_orel))
+    assert R._span_pieces(_ope, _orel, []) == \
+        r.span_pieces(_ope, _orel, [])
+    _sp_lines = [ln(text="  x;", span=(0, 2)),
+                 ln(text="  y;", span=(2, 4))]
+    import copy as _copy3
+    assert R._span_pieces(_ope, _orel,
+                          _copy3.deepcopy(_sp_lines)) == \
+        r.span_pieces(_ope, _orel,
+                      _copy3.deepcopy(_sp_lines))
+    _old_af = R._and_fusion_at
+    try:
+        def _canned(items, i, di, ex, data):
+            if i == 4 and not items[0].text.startswith(
+                    "  if ("):
+                return (0, ["A", "B"], [2, 3], (1,), 5,
+                        (0, 5), 1.5, None,
+                        (ln(text="  begin"), ln(text="  end;"),
+                         items[1]))
+            return None
+
+        R._and_fusion_at = _canned
+
+        def _mkfuse():
+            return [ln(text="  if A then"),
+                    ln(text="  if B then"),
+                    ln(text="  body;", span=(2, 4)),
+                    ln(text="  end;"),
+                    ln(text="  end;")]
+
+        _fa, _fb = _mkfuse(), _mkfuse()
+        assert R._fuse_and_ifs(_fa, set()) is None
+        assert r.fuse_and_ifs(_fb, set()) is None
+
+        def _sig(lines):
+            return [(x.text, x.nbytes, x.refs, x.span,
+                     x.extra_cost,
+                     getattr(x, "and_parts", None))
+                    for x in lines]
+
+        assert _sig(_fa) == _sig(_fb)
+        assert _fa[0].text == "  if (A) and (B) then"
+
+        def _canned2(items, i, di, ex, data):
+            if i == 1 and items[0].text != "  custom;":
+                return (0, ["A"], [1], (2,), 7, (0, 7),
+                        2.5, "  custom;", None)
+            return None
+
+        R._and_fusion_at = _canned2
+        _fa, _fb = _mkfuse(), _mkfuse()
+        assert R._fuse_and_ifs(_fa, set()) is None
+        assert r.fuse_and_ifs(_fb, set()) is None
+        assert _sig(_fa) == _sig(_fb)
+        assert _fa[0].text == "  custom;"
+        assert _fa[0].and_parts == ()
+    finally:
+        R._and_fusion_at = _old_af
+
+    # --- R1i timings (info only: all lose, none gated) ---
+    time_both("rec-bodybytes",
+              lambda: R.body_bytes(_oed),
+              lambda: r.body_bytes(_oed), 20, gate=False)
+    time_both("rec-normbody",
+              lambda: R.normalized_body(_oed),
+              lambda: r.normalized_body(_oed), 20,
+              gate=False)
+    time_both("rec-varsweephelp",
+              lambda: R._var_sweep_helpers(_oed),
+              lambda: r.var_sweep_helpers(_oed), 20,
+              gate=False)
+    time_both("rec-wlnsites",
+              lambda: R._writeln_sites(_ope, _orel, _oh),
+              lambda: r.writeln_sites(_ope, _orel, _oh), 1,
+              gate=False)
+    time_both("rec-strasites",
+              lambda: R._strassign_sites(_ope, _orel, _oh),
+              lambda: r.strassign_sites(_ope, _orel, _oh), 1,
+              gate=False)
+    time_both("rec-wmixsites",
+              lambda: R._writemix_sites(_ope, _orel, _oh),
+              lambda: r.writemix_sites(_ope, _orel, _oh), 1,
+              gate=False)
+    time_both("rec-wstmtsites",
+              lambda: R._write_stmt_sites(_ope, _orel, _oh),
+              lambda: r.write_stmt_sites(_ope, _orel, _oh),
+              1, gate=False)
+    time_both("rec-condsites",
+              lambda: R._cond_sites(_ope, _orel, _oh),
+              lambda: r.cond_sites(_ope, _orel, _oh), 1,
+              gate=False)
+    time_both("rec-filesites",
+              lambda: R._file_sites(_ope, _orel, _oh),
+              lambda: r.file_sites(_ope, _orel, _oh), 1,
+              gate=False)
+    time_both("rec-exprsites",
+              lambda: R._expr_sites(_ope, _orel),
+              lambda: r.expr_sites(_ope, _orel), 1,
+              gate=False)
+    time_both("rec-numcondsites",
+              lambda: R._num_cond_sites(_ope, _orel, _oh),
+              lambda: r.num_cond_sites(_ope, _orel, _oh), 1,
+              gate=False)
+    time_both("rec-condjump",
+              lambda: R._cond_jump_targets(_ope, _orel),
+              lambda: r.cond_jump_targets(_ope, _orel), 1,
+              gate=False)
+    time_both("rec-verifiedcode",
+              lambda: R._verified_code(_osplit, _opre),
+              lambda: r.verified_code(_osplit, _opre), 1,
+              gate=False)
+    time_both("rec-trivialpre",
+              lambda: R._trivial_pre_sites(_ope, _orel,
+                                           None, None, {}),
+              lambda: r.trivial_pre_sites(_ope, _orel,
+                                          None, None, {}),
+              2000, gate=False)
+    time_both("rec-presegs",
+              lambda: R._pre_entry_segments(_ope, _orel),
+              lambda: r.pre_entry_segments(_ope, _orel), 1,
+              gate=False)
+    time_both("rec-spanpieces",
+              lambda: R._span_pieces(_ope, _orel, []),
+              lambda: r.span_pieces(_ope, _orel, []), 20,
+              gate=False)
+    R._and_fusion_at = _canned
+    try:
+        time_both("rec-fuseandifs",
+                  lambda: R._fuse_and_ifs(_mkfuse(), set()),
+                  lambda: r.fuse_and_ifs(_mkfuse(), set()),
+                  2000, gate=False)
+    finally:
+        R._and_fusion_at = _old_af
+    R._pre_entry_segments_cached.cache_clear()
+    time_both("rec-presegscached",
+              lambda: R._pre_entry_segments_cached(
+                  _ope, frozenset(_orel)),
+              lambda: r.pre_entry_segments_cached(
+                  _ope, frozenset(_orel)), 1, gate=False)
+
+    # --- R1j equality (all 3 unrouted: twins lose 1.0x-1.8x) ---
+    _jed = open("corpus/OTCHLAN.EXE", "rb").read()
+    _jart, _jsplit, _jsys, _, _jpre = R.analyse(_jed)
+    _jpe = _jsplit.pre_entry
+    assert R._undeclared_data(_jed, _jsplit, _jpre, [], [],
+                              [], {}) == \
+        r.undeclared_data(_jed, _jsplit, _jpre, [], [], [],
+                          {})
+    assert outcome(R._undeclared_data, None, None, None,
+                   None, None, None, None) == \
+        outcome(r.undeclared_data, None, None, None, None,
+                None, None, None)
+    assert R._pre_entry_items(b"\x0bplain text!",
+                              referenced={0}) == \
+        r.pre_entry_items(b"\x0bplain text!",
+                          referenced={0})
+    assert R._pre_entry_items(b"\x01A", referenced={0}) == \
+        r.pre_entry_items(b"\x01A", referenced={0})
+    assert R._pre_entry_items(_jpe) == r.pre_entry_items(_jpe)
+    assert R._body_items(_jsplit, {}, _jsys) == \
+        r.body_items(_jsplit, {}, _jsys)
+    assert outcome(R._body_items, None, None, None) == \
+        outcome(r.body_items, None, None, None)
+
+    # --- R1j timings (info only: all lose, none gated) ---
+    time_both("rec-undecldata",
+              lambda: R._undeclared_data(_jed, _jsplit, _jpre,
+                                         [], [], [], {}),
+              lambda: r.undeclared_data(_jed, _jsplit, _jpre,
+                                        [], [], [], {}), 1,
+              gate=False)
+    time_both("rec-preentryitems",
+              lambda: R._pre_entry_items(_jpe),
+              lambda: r.pre_entry_items(_jpe), 1, gate=False)
+    time_both("rec-bodyitems",
+              lambda: R._body_items(_jsplit, {}, _jsys),
+              lambda: r.body_items(_jsplit, {}, _jsys), 1,
+              gate=False)
+
+    # --- R1k equality (all 4 unrouted: twins lose 1.0x-2.2x) ---
+    _ked = open("corpus/OTCHLAN.EXE", "rb").read()
+    _kart, _ksplit, _ksys, _, _kpre = R.analyse(_ked)
+    assert R._pre_entry_listing(b"\x0bhi!") == \
+        r.pre_entry_listing(b"\x0bhi!")
+    assert R._pre_entry_listing(_ksplit.pre_entry) == \
+        r.pre_entry_listing(_ksplit.pre_entry)
+    assert R._asm_groups_once(_ked) == r.asm_groups_once(_ked)
+    assert R._asm_groups(_ked) == r.asm_groups(_ked)
+    assert R.reconstruct(_ked, "OTCHLAN.EXE") == \
+        r.reconstruct(_ked, "OTCHLAN.EXE")
+    assert outcome(R.reconstruct, None) == \
+        outcome(r.reconstruct, None)
+
+    # --- R1k timings (info only: all lose, none gated) ---
+    time_both("rec-preentrylisting",
+              lambda: R._pre_entry_listing(
+                  _ksplit.pre_entry),
+              lambda: r.pre_entry_listing(
+                  _ksplit.pre_entry), 1, gate=False)
+    time_both("rec-asmgroupsonce",
+              lambda: R._asm_groups_once(_ked),
+              lambda: r.asm_groups_once(_ked), 1,
+              gate=False)
+    time_both("rec-asmgroups",
+              lambda: R._asm_groups(_ked),
+              lambda: r.asm_groups(_ked), 1, gate=False)
+    time_both("rec-reconstruct",
+              lambda: R.reconstruct(_ked, "OTCHLAN.EXE"),
+              lambda: r.reconstruct(_ked, "OTCHLAN.EXE"), 1,
+              gate=False)
+
+
+@bench
+def bench_unit_reconstruct():
+    from types import SimpleNamespace
+    from tpdecomp import tpdecomp_rs as r
+    from tpdecomp.disasm import Insn
+
+    U = sys.modules["tpdecomp.unit_reconstruct"]
+
+    def ins(mnem="mov", op="ax, bx", raw=b"\x89\xd8", **kw):
+        return Insn(kw.pop("addr", 0), raw, mnem, op, **kw)
+
+    def outcome(fn, *a):
+        try:
+            return ("ok", fn(*a))
+        except Exception as e:  # noqa: BLE001
+            return (type(e).__name__, str(e))
+
+    def slot(offset, var=False, link=False, result=False, size=2,
+             typename="Integer", capacity=None):
+        return SimpleNamespace(offset=offset, is_var=var,
+                               is_link=link, is_result=result,
+                               size=size, typename=typename,
+                               capacity=capacity)
+
+    # --- U1a equality ---
+    for rw in (b"\x89\xd8", b"", b"\x00", bytearray(b"\xc3"),
+               [1, 2]):
+        assert U._raw_db_py(ins(raw=rw)) == r.raw_db(ins(raw=rw))
+    for a, b in (((0, 5), (3, 8)), ((0, 2), (3, 8)),
+                 ((3, 8), (0, 5)), ((0, 5), (5, 8)),
+                 ((2, 2), (2, 2)), ([0, 5], (3, 8))):
+        assert U._spans_overlap(a, b) == r.spans_overlap(a, b)
+    assert outcome(U._spans_overlap, (0,), (1, 2)) == \
+        outcome(r.spans_overlap, (0,), (1, 2))
+    old_scan = U._SCAN_SHARED
+    try:
+        U._init_scan_shared({"a": 1})
+        assert U._SCAN_SHARED == {"a": 1}
+        r.init_scan_shared({"b": 2})
+        assert U._SCAN_SHARED == {"b": 2}
+    finally:
+        U._SCAN_SHARED = old_scan
+    for v in (-1, 0, 5, -2 ** 70, 2 ** 70):
+        assert U._block_file_key(v) == r.block_file_key(v)
+    s1 = [ins(addr=10), ins(addr=11), ins(addr=12)]
+    for full, s, e in (([], 0, 0), (s1, 10, 13), (s1, 11, 13),
+                       (s1, 10, 12),
+                       ([ins(addr=10), ins(addr=12)], 10, 13),
+                       ([ins(addr=7)], 7, 8)):
+        assert U._contiguous_shell(full, s, e) == \
+            r.contiguous_shell(full, s, e)
+    cslots = SimpleNamespace(slots=(slot(4), slot(6, var=True),
+                                    slot(6)))
+    for d in (6, 4, 99):
+        assert U._far_param_name(cslots, d) == \
+            r.far_param_name(cslots, d)
+    assert U._far_param_name(SimpleNamespace(slots=()), 6) \
+        is r.far_param_name(SimpleNamespace(slots=()), 6) is None
+    for d in (4, 6, 99):
+        assert U._value_param(cslots, d) == \
+            r.value_param(cslots, d)
+    clink = SimpleNamespace(slots=(slot(4, link=True),
+                                   slot(4, result=True), slot(4)))
+    assert U._value_param(clink, 4) == r.value_param(clink, 4)
+    fsh = SimpleNamespace(fors={"a": (0, 1, 2, 3, 4, 5, None),
+                                "b": (0, 1, 2, 3, 4, 5, 9)})
+    assert U._frame_fors(fsh) == r.frame_fors(fsh)
+    assert U._frame_fors(SimpleNamespace(fors={})) == \
+        r.frame_fors(SimpleNamespace(fors={})) == []
+    g1 = [ins(raw=b"\x90", id=U.X86_INS_ENTER)]
+    for full in ([], g1, [ins(raw=b"\xc9")],
+                 [ins(raw=b"\x90"), ins(raw=b"\xc9")],
+                 [ins(raw=b"\xc9"), ins(raw=b"\x90")],
+                 [ins(raw=b"\x90")]):
+        assert U._is_gplus(full) == r.is_gplus(full)
+    vctx = SimpleNamespace(local_names={3}, prefix="THOST.")
+    assert U._var_text(vctx, 3, ("V", "int")) == \
+        r.var_text(vctx, 3, ("V", "int"))
+    assert U._var_text(vctx, 4, ("W", "int")) == \
+        r.var_text(vctx, 4, ("W", "int"))
+    for s, spans in ((10, [(0, 4), (4, 10), (10, 20)]),
+                     (4, [(0, 4), (4, 10)]), (0, [(0, 4)]),
+                     (99, [])):
+        assert U._previous_span_end(s, spans) == \
+            r.previous_span_end(s, spans)
+    assert outcome(U._previous_span_end, 10, [(0, 4, 9)]) == \
+        outcome(r.previous_span_end, 10, [(0, 4, 9)])
+    crows = [ins(raw=b"\x90"), ins(raw=b"\xc3")]
+    assert U._copy_span_lines(crows) == \
+        r.copy_span_lines(crows)
+    assert U._copy_span_lines([]) == r.copy_span_lines([]) \
+        == []
+    assert outcome(U._copy_span_lines,
+                   [SimpleNamespace(x=1)]) == \
+        outcome(r.copy_span_lines, [SimpleNamespace(x=1)])
+    for v in (0, 5, 255, True, 2 ** 70):
+        assert U._capped_string_alias(v) == \
+            r.capped_string_alias(v)
+    import copy as _copy
+    c1 = SimpleNamespace(
+        ret_of_memo=None,
+        params={1: (slot(0, size=2), slot(0, size=4)),
+                2: (slot(0, size=1, result=True),)})
+    a, b = _copy.deepcopy(c1), _copy.deepcopy(c1)
+    assert U._ctx_ret_of(a) == r.ctx_ret_of(b) == {1: 6, 2: 0}
+    assert U._ctx_ret_of(a) is a.ret_of_memo
+    assert r.ctx_ret_of(b) is b.ret_of_memo
+    c2 = SimpleNamespace(span_set_memo=None, spans=(3, 1, 3))
+    a, b = _copy.deepcopy(c2), _copy.deepcopy(c2)
+    assert U._ctx_span_set(a) == r.ctx_span_set(b) == {1, 3}
+    assert r.ctx_span_set(b) is b.span_set_memo
+    for ws, temps, sp in ((0, [], 100), (2, [], 100),
+                          (2, [(50, 1)], 100),
+                          (2, [(0, 1)], 100),
+                          (1, [(99, 1)], 100),
+                          (1, [(97, 1)], 100)):
+        c = SimpleNamespace(frame_ws=(ws,), chain_temps=temps)
+        assert U._chain_temps_land(c, sp) == \
+            r.chain_temps_land(c, sp)
+    umz = SimpleNamespace(image=bytes(range(256)),
+                          relocs=[(7, 10), (7, 200), (8, 30)])
+    uana = SimpleNamespace(size=64, spans=[(0, 16), (16, 64)])
+    ucalls = []
+    opmz, oana, odis = U.parse_mz, U.analyse_unit, U.disassemble
+    U.parse_mz = lambda data: umz
+    U.analyse_unit = lambda data, para: uana
+    U.disassemble = lambda seg, start, rel: ucalls.append(
+        (bytes(seg), start, sorted(rel))) or ["d%d" % start]
+    try:
+        w = U._unit_span_bodies(b"DATA", 7)
+        cw = list(ucalls)
+        ucalls.clear()
+        g = r.unit_span_bodies(b"DATA", 7)
+        assert w == g == [(0, 16, ["d0"]), (16, 64, ["d16"])]
+        assert cw == ucalls
+        assert U._unit_span_bodies(b"DATA", 9) == \
+            r.unit_span_bodies(b"DATA", 9)
+    finally:
+        U.parse_mz, U.analyse_unit, U.disassemble = \
+            opmz, oana, odis
+    for vs in ({}, {0: ("_x", "int")}, {0: ("DATA", "int")},
+               {5: ("_DATA", "int"), 2: ("CODE", "int")}):
+        assert U._segment_data_symbol(vs) == \
+            r.segment_data_symbol(vs)
+    for t in (b"\x90\xcb", b"\x90\xc3", b"\x90\xc2\x05\x00",
+              b"\x90\xca\xff\x00", b"\x90\x90", b"\xcb", b"\xc3",
+              b"\xc2\x05\x00", b"", b"\x90"):
+        assert U._tail_ret(t) == r.tail_ret(t)
+    LC = U.X86_INS_LCALL
+    rh = {0x100: SimpleNamespace(name="real_add"),
+          0x200: SimpleNamespace(name="real_mul"),
+          0x300: SimpleNamespace(name="other")}
+    rctx = SimpleNamespace(system_seg=3, helpers=rh)
+    rlc = ins(raw=b"\x9a\x00\x01\x02\x03", id=LC, far_call=(3, 0x100))
+    for cx, i in ((rctx, rlc),
+                  (rctx, ins(raw=b"\x9a\x00\x01\x02\x03", id=LC,
+                              far_call=(3, 0x300))),
+                  (rctx, ins(raw=b"\x9a\x00\x01\x02\x03", id=LC,
+                              far_call=(4, 0x100))),
+                  (rctx, ins(raw=b"\x9a\x00\x01\x02\x03", id=LC,
+                              far_call=None)),
+                  (rctx, ins(raw=b"\x90")),
+                  (SimpleNamespace(
+                      system_seg=3,
+                      helpers={0x300: SimpleNamespace(name="zzz")}),
+                   rlc)):
+        assert U._real_helper(cx, i) == r.real_helper(cx, i)
+
+    # --- U1a timings (gates set after first measurement) ---
+    _rdb = ins(raw=b"\x89\xd8\xc3\x90")
+    time_both("unit-rawdb", lambda: U._raw_db_py(_rdb),
+              lambda: r.raw_db(_rdb), 3000)
+    time_both("unit-overlap",
+              lambda: U._spans_overlap((0, 5), (3, 8)),
+              lambda: r.spans_overlap((0, 5), (3, 8)), 3000, gate=False)
+    time_both("unit-initscan",
+              lambda: U._init_scan_shared({"a": 1}),
+              lambda: r.init_scan_shared({"a": 1}), 3000, gate=False)
+    U._SCAN_SHARED = old_scan
+    time_both("unit-blkkey", lambda: U._block_file_key(-7),
+              lambda: r.block_file_key(-7), 3000, gate=False)
+    time_both("unit-contig",
+              lambda: U._contiguous_shell(s1, 10, 13),
+              lambda: r.contiguous_shell(s1, 10, 13), 3000, gate=False)
+    time_both("unit-farparam",
+              lambda: U._far_param_name(cslots, 6),
+              lambda: r.far_param_name(cslots, 6), 3000, gate=False)
+    time_both("unit-framefors", lambda: U._frame_fors(fsh),
+              lambda: r.frame_fors(fsh), 3000, gate=False)
+    _gp = [ins(raw=b"\x90"), ins(raw=b"\xc9")]
+    time_both("unit-gplus", lambda: U._is_gplus(_gp),
+              lambda: r.is_gplus(_gp), 3000, gate=False)
+    time_both("unit-vartext",
+              lambda: U._var_text(vctx, 4, ("W", "int")),
+              lambda: r.var_text(vctx, 4, ("W", "int")), 3000, gate=False)
+    _ps = [(0, 4), (4, 10), (10, 20)]
+    time_both("unit-prevend",
+              lambda: U._previous_span_end(10, _ps),
+              lambda: r.previous_span_end(10, _ps), 3000, gate=False)
+    time_both("unit-copylines",
+              lambda: U._copy_span_lines(crows),
+              lambda: r.copy_span_lines(crows), 3000, gate=False)
+    time_both("unit-tstr", lambda: U._capped_string_alias(80),
+              lambda: r.capped_string_alias(80), 3000, gate=False)
+    time_both("unit-valparam",
+              lambda: U._value_param(cslots, 4),
+              lambda: r.value_param(cslots, 4), 3000, gate=False)
+    _cr = SimpleNamespace(
+        ret_of_memo=None,
+        params={1: (slot(0, size=2), slot(0, size=4))})
+    time_both("unit-ctxret",
+              lambda: U._ctx_ret_of(
+                  SimpleNamespace(ret_of_memo=None,
+                                  params=_cr.params)),
+              lambda: r.ctx_ret_of(
+                  SimpleNamespace(ret_of_memo=None,
+                                  params=_cr.params)), 3000, gate=False)
+    time_both("unit-ctxspan",
+              lambda: U._ctx_span_set(
+                  SimpleNamespace(span_set_memo=None,
+                                  spans=(3, 1, 3))),
+              lambda: r.ctx_span_set(
+                  SimpleNamespace(span_set_memo=None,
+                                  spans=(3, 1, 3))), 3000, gate=False)
+    _ct = SimpleNamespace(frame_ws=(2,), chain_temps=[(50, 1)])
+    time_both("unit-chain",
+              lambda: U._chain_temps_land(_ct, 100),
+              lambda: r.chain_temps_land(_ct, 100), 3000, gate=False)
+    U.parse_mz = lambda data: umz
+    U.analyse_unit = lambda data, para: uana
+    U.disassemble = lambda seg, start, rel: ["d%d" % start]
+    try:
+        time_both("unit-spanbod",
+                  lambda: U._unit_span_bodies(b"DATA", 7),
+                  lambda: r.unit_span_bodies(b"DATA", 7), 2000, gate=False)
+    finally:
+        U.parse_mz, U.analyse_unit, U.disassemble = \
+            opmz, oana, odis
+    _sg = {5: ("_DATA", "int"), 2: ("CODE", "int")}
+    time_both("unit-segsym",
+              lambda: U._segment_data_symbol(_sg),
+              lambda: r.segment_data_symbol(_sg), 3000, gate=False)
+    time_both("unit-tailret",
+              lambda: U._tail_ret(b"\x90\xc2\x05\x00"),
+              lambda: r.tail_ret(b"\x90\xc2\x05\x00"), 3000, gate=False)
+    time_both("unit-realhelp",
+              lambda: U._real_helper(rctx, rlc),
+              lambda: r.real_helper(rctx, rlc), 3000, gate=False)
+
+    # --- U1b equality ---
+    fctx = SimpleNamespace(
+        frame_locals={4: ("F", "text"), 6: ("G", "file"),
+                      8: ("H", "int")},
+        variables={10: ("V", "text"), 12: ("W", "file"),
+                   14: ("Z", "int")},
+        prefix="THOST.")
+    for off in (-4, -6, -8, -99, 10, 12, 14, 99, 0):
+        assert U._text_file_name(fctx, off) == \
+            r.text_file_name(fctx, off)
+        assert U._untyped_file_name(fctx, off) == \
+            r.untyped_file_name(fctx, off)
+    bctx = SimpleNamespace(
+        variables={1: ("A", "byte"), 2: ("B", "shortint"),
+                   3: ("C", "int")},
+        arrays={}, local_names=set(), prefix="P.")
+    for off in (1, 2, 3, 99):
+        assert U._byte_target(bctx, off) == \
+            r.byte_target(bctx, off)
+    rctx2 = SimpleNamespace(
+        variables={0x100: ("ARR", "record"),
+                   0x200: ("FG0200", "int"),
+                   0x300: ("X[3]", "int"),
+                   0x400: ("Q", "int")},
+        prefix="H.")
+    for b in (0x100, 0x200, 0x300, 0x400, 0x500):
+        assert U._record_name(rctx2, b) == r.record_name(rctx2, b)
+    sctx = SimpleNamespace(slots=(
+        slot(4, typename="string"),
+        slot(6, typename="string", var=True),
+        slot(8, typename="Integer", var=True),
+        slot(10, typename="string", link=True)))
+    for d, vo in ((4, False), (6, False), (6, True), (4, True),
+                  (8, False), (10, False), (99, False)):
+        assert U._far_string_param(sctx, d, vo) == \
+            r.far_string_param(sctx, d, vo)
+    assert U._far_string_param(sctx, 6) == \
+        r.far_string_param(sctx, 6)
+    assert U._far_string_param(sctx, 6, 1) == \
+        r.far_string_param(sctx, 6, 1)
+    wctx = SimpleNamespace(
+        variables={1: ("A", "byte")},
+        frame_locals={2: ("B", "word")},
+        slots=(slot(4, typename="byte"),), local_names=set(),
+        prefix="")
+    for p, k in ((("global", 1), ("byte",)),
+                 (("global", 1), ("word",)),
+                 (("global", 9), ("byte",)),
+                 (("local", 2), ("word",)),
+                 (("local", 2), ("byte",)),
+                 (("param", 4), ("byte",)),
+                 (("param", 4), ("word",)),
+                 (("param", 9), ("byte",)),
+                 (("other", 1), ("byte",))):
+        assert U._widen_name(wctx, p, k) == \
+            r.widen_name(wctx, p, k)
+    assert outcome(U._widen_name, wctx, ("a",), ("x",)) == \
+        outcome(r.widen_name, wctx, ("a",), ("x",))
+    ectx = SimpleNamespace(
+        variables={1: ("A", "byte")},
+        frame_locals={2: ("B", "word")},
+        slots=(slot(4, typename="Word"),
+               slot(6, typename="Real")),
+        local_names=set(), prefix="")
+    for ref in (("mem", 1), ("mem", 9), ("frame", -2),
+                ("frame", -9), ("frame", 4), ("frame", 6),
+                ("frame", 9), ("imm", 5), ("other", 1)):
+        assert U._word_ref_entry(ectx, ref) == \
+            r.word_ref_entry(ectx, ref)
+    nctx = SimpleNamespace(variables={8: ("N", "word"),
+                                      9: ("M", "byte")},
+                           prefix="H.")
+    for lim, iv, ad in ((8, True, 0), (8, True, 5), (9, True, 0),
+                        (99, True, 0), (10, False, 0),
+                        (10, False, 3), ("x", False, 0)):
+        assert U._fed_numer_text(nctx, lim, iv, ad) == \
+            r.fed_numer_text(nctx, lim, iv, ad)
+    orl = U._reg_load
+    U._reg_load = lambda i: {(0,): (0, ("mem", 100)),
+                             (1,): (1, ("mem", 102)),
+                             (2,): (2, ("mem", 104))}.get(
+                                 (i.addr,), None)
+    try:
+        rlctx = SimpleNamespace(
+            slots=(slot(100, typename="Real"),))
+        ok3 = [ins(addr=0), ins(addr=1), ins(addr=2)]
+        for ig, ps, rg in ((ok3, 0, (0, 1, 2)),
+                           (ok3, 0, (0, 1)),
+                           (ok3, 1, (0, 1, 2)),
+                           (ok3, 9, (0,))):
+            assert U._real_reg_leaf(rlctx, ig, ps, rg) == \
+                r.real_reg_leaf(rlctx, ig, ps, rg)
+        assert outcome(U._real_reg_leaf, rlctx, ok3, 0, ()) == \
+            outcome(r.real_reg_leaf, rlctx, ok3, 0, ())
+        U._reg_load = lambda i: (0, ("frame", 100))
+        assert U._real_reg_leaf(rlctx, [ins()], 0, (0,)) == \
+            r.real_reg_leaf(rlctx, [ins()], 0, (0,))
+        U._reg_load = lambda i: (0, ("imm", 5))
+        assert U._real_reg_leaf(rlctx, [ins()], 0, (0,)) == \
+            r.real_reg_leaf(rlctx, [ins()], 0, (0,))
+    finally:
+        U._reg_load = orl
+    for lay in ((0, 9, "string", 8), (0, 9, "string", 7),
+                (0, 9, "string", None), (0, 4, "byte", None),
+                (0, 2, "word", None), (0, 4, "word", None),
+                (0, 4, "pointer", None), (0, 2, "pointer", None),
+                (0, 1, "other", None)):
+        assert U._table_layout_declares(lay) == \
+            r.table_layout_declares(lay)
+    assert outcome(U._table_layout_declares, (0, 1, 2)) == \
+        outcome(r.table_layout_declares, (0, 1, 2))
+    for cell in ({"immediate": [], "bounds": []},
+                 {},
+                 {"immediate": [((("pre", 1), 2), 3)]},
+                 {"immediate": [((("x", 1), 2), 3)]},
+                 {"bounds": [(7, 8)]},
+                 {"immediate": ["s", 5, (("q",), 1)]},
+                 {"immediate": None, "bounds": None}):
+        assert U._cell_full_bounds(cell) == \
+            r.cell_full_bounds(cell)
+    for rw in (b"", b"\x5e", b"\x5f", b"\xbe\x01", b"\xbf\x01",
+               b"\x8b\xf0", b"\x8b\xc0", b"\x8d\x76\x04",
+               b"\x89\xf7", b"\x89\xc0", b"\x01\xd8", b"\x8b"):
+        assert U._reassigns_index(ins(raw=rw)) == \
+            r.reassigns_index(ins(raw=rw))
+    wrel = ins(raw=b"\x99", reloc=True)
+    for tl, pp in (([ins(raw=b"\x8b\x06"), ins(raw=b"\x99")], 0),
+                   ([ins(raw=b"\x8b\x06"), ins(raw=b"\x99"),
+                     ins(raw=b"\xf7\xf1")], 0),
+                   ([ins(raw=b"\x8b\x06"), ins(raw=b"\x99"),
+                     ins(raw=b"\x90")], 0),
+                   ([ins(raw=b"\x8b\x06"),
+                     ins(raw=b"\x31\xd2")], 0),
+                   ([ins(raw=b"\x8b\x06")], 0),
+                   ([ins(raw=b"\x90"), ins(raw=b"\x99")], 0),
+                   ([ins(raw=b"\x8b\x06"), ins(raw=b"\x99"),
+                     ins(raw=b"\xf7\x30")], 0),
+                   ([ins(raw=b"\x8b\x06"), wrel], 0)):
+        assert U._word_anchor_kind(tl, pp) == \
+            r.word_anchor_kind(tl, pp)
+    HH, TT = list(U._RAW_SHELL_HEAD), list(U._RAW_SHELL_TAIL)
+
+    def _shell(txts, a0=0):
+        out = []
+        a = a0
+        for t in txts:
+            m, _, o = t.partition(" ")
+            out.append(ins(m, o, b"\x90", addr=a))
+            a += 1
+        return out
+
+    _full = _shell(HH + ["nop"] + TT)
+    assert U._split_raw_span_shell(_full, 0, len(_full)) == \
+        r.split_raw_span_shell(_full, 0, len(_full))
+    _short = _shell(HH)
+    assert U._split_raw_span_shell(_short, 0, len(_short)) \
+        == r.split_raw_span_shell(_short, 0, len(_short)) is None
+    _bad = _shell(["xxx"] + HH[1:] + ["nop"] + TT)
+    assert U._split_raw_span_shell(_bad, 0, len(_bad)) == \
+        r.split_raw_span_shell(_bad, 0, len(_bad)) is None
+    opmz, oana = U.parse_mz, U.analyse_unit
+    umz = SimpleNamespace(
+        image=b"\x90" * 64 + b"\xcb" + b"\x90" * 64)
+    uana = SimpleNamespace(spans=[(0, 65), (65, 66), (70, 70)])
+    U.parse_mz = lambda data: umz
+
+    def _ana(data, para):
+        if para == 13:
+            raise ValueError("nope")
+        if para == 14:
+            raise KeyboardInterrupt()
+        return uana
+
+    U.analyse_unit = _ana
+
+    def _outcome(fn, *a):
+        try:
+            return ("ok", fn(*a))
+        except BaseException as e:  # noqa: BLE001
+            return (type(e).__name__, str(e))
+
+    try:
+        for pp in ([7], [13], [7, 13], [14], []):
+            assert _outcome(U._unit_ret_map, b"D", pp) == \
+                _outcome(r.unit_ret_map, b"D", pp)
+    finally:
+        U.parse_mz, U.analyse_unit = opmz, oana
+    osz = U.reset_rewrite_sized_call
+    U.reset_rewrite_sized_call = lambda body, pos, h: {
+        0: (4, "x", 128), 1: (4, "x", 128), 2: (-6, "y", 64),
+        3: None}.get(pos)
+    try:
+        assert U._block_recsize_span([ins()] * 4, {}) == \
+            r.block_recsize_span([ins()] * 4, {})
+        U.reset_rewrite_sized_call = lambda body, pos, h: (
+            (_ for _ in ()).throw(ValueError("bad")))
+        assert U._block_recsize_span([ins()] * 2, {}) == \
+            r.block_recsize_span([ins()] * 2, {}) == {}
+        U.reset_rewrite_sized_call = lambda body, pos, h: (
+            (_ for _ in ()).throw(KeyboardInterrupt()))
+        assert _outcome(U._block_recsize_span, [ins()] * 2,
+                        {}) == _outcome(r.block_recsize_span,
+                                        [ins()] * 2, {})
+        U.reset_rewrite_sized_call = lambda body, pos, h: (
+            4, "x", pos)
+        assert U._block_recsize_span([ins()] * 3, {}) == \
+            r.block_recsize_span([ins()] * 3, {}) == {}
+    finally:
+        U.reset_rewrite_sized_call = osz
+    PUSH = U.X86_INS_PUSH
+    b1 = [ins("push", "word ptr [bp + 6]", b"\xff\x76\x06",
+              id=PUSH),
+          ins("push", "word ptr [bp + 4]", b"\xff\x76\x04",
+              id=PUSH)]
+    for pp, bb in ((0, 4), (1, 4), (0, 9), (-1, 4), (5, 4)):
+        assert U._ptr_push_pair(b1, pp, bb) == \
+            r.ptr_push_pair(b1, pp, bb)
+    _mv = [ins("mov", "ax, bx", b"\x89\xd8")]
+    assert U._ptr_push_pair(_mv, 0, 4) == \
+        r.ptr_push_pair(_mv, 0, 4)
+
+    def _shapes():
+        return SimpleNamespace(
+            flats={}, conds={}, elses={}, ors={}, repeats={},
+            gotos={}, fors={}, cases={}, eof_targets=set(),
+            dropped=set(), crossed=set(), order=[], pool=[])
+
+    _s1, _s2 = _shapes(), _shapes()
+    _d1, _d2 = U._copy_span_shapes(_s1), r.copy_span_shapes(_s2)
+    assert _d1.__dict__ == _d2.__dict__
+    assert _d1.flats is not _s1.flats
+    assert _d2.flats is not _s2.flats
+    assert _d1 is not _s1 and _d2 is not _s2
+    _fi = [ins("mov", "ax, bx", b"\x89\xd8", addr=3,
+               branch_target=9),
+           ins("call", "f", b"\x9a\x00\x00\x00\x00",
+               far_call=(1, 2))]
+    for sl in (None, [1, 2], ()):
+        assert U._span_cache_fingerprint(_fi, sl, 10, [5], 0,
+                                            99, True, 7) == \
+            r.span_cache_fingerprint(_fi, sl, 10, [5], 0, 99,
+                                     True, 7)
+    assert U._span_cache_fingerprint([], None, 0, [], 0, 0,
+                                        False, 0) == \
+        r.span_cache_fingerprint([], None, 0, [], 0, 0, False, 0)
+    cp = {1: (slot(0, typename="string", capacity=80),
+              slot(0, typename="string", capacity=None),
+              slot(0, typename="Integer", capacity=9)),
+          2: None,
+          3: (slot(0, typename="string", capacity=80),)}
+    assert U._capped_string_aliases(cp) == \
+        r.capped_string_aliases(cp)
+    assert U._capped_string_aliases({}) == \
+        r.capped_string_aliases({}) == {}
+
+    # --- U1b timings (gates set after first measurement) ---
+    time_both("unit-textfile",
+              lambda: U._text_file_name(fctx, -4),
+              lambda: r.text_file_name(fctx, -4), 3000, gate=False)
+    time_both("unit-untypfile",
+              lambda: U._untyped_file_name(fctx, 12),
+              lambda: r.untyped_file_name(fctx, 12), 3000, gate=False)
+    time_both("unit-bytetgt",
+              lambda: U._byte_target(bctx, 1),
+              lambda: r.byte_target(bctx, 1), 3000, gate=False)
+    time_both("unit-recname",
+              lambda: U._record_name(rctx2, 0x100),
+              lambda: r.record_name(rctx2, 0x100), 3000, gate=False)
+    time_both("unit-farstr",
+              lambda: U._far_string_param(sctx, 6, True),
+              lambda: r.far_string_param(sctx, 6, True), 3000, gate=False)
+    time_both("unit-widen",
+              lambda: U._widen_name(wctx, ("global", 1),
+                                       ("byte",)),
+              lambda: r.widen_name(wctx, ("global", 1), ("byte",)),
+               3000, gate=False)
+    time_both("unit-wordref",
+              lambda: U._word_ref_entry(ectx, ("mem", 1)),
+              lambda: r.word_ref_entry(ectx, ("mem", 1)), 3000, gate=False)
+    time_both("unit-fednumer",
+              lambda: U._fed_numer_text(nctx, 8, True, 5),
+              lambda: r.fed_numer_text(nctx, 8, True, 5), 3000, gate=False)
+    U._reg_load = lambda i: (0, ("mem", 100))
+    try:
+        time_both("unit-realreg",
+                  lambda: U._real_reg_leaf(
+                      rlctx, [ins()], 0, (0,)),
+                  lambda: r.real_reg_leaf(rlctx, [ins()], 0, (0,)),
+                   3000, gate=False)
+    finally:
+        U._reg_load = orl
+    time_both("unit-tabledecl",
+              lambda: U._table_layout_declares(
+                  (0, 9, "string", 8)),
+              lambda: r.table_layout_declares((0, 9, "string", 8)),
+               3000, gate=False)
+    _cb = {"bounds": [(7, 8)]}
+    time_both("unit-cellfull",
+              lambda: U._cell_full_bounds(_cb),
+              lambda: r.cell_full_bounds(_cb), 3000, gate=False)
+    _ri = ins(raw=b"\x8b\xf0")
+    time_both("unit-reassign",
+              lambda: U._reassigns_index(_ri),
+              lambda: r.reassigns_index(_ri), 3000, gate=False)
+    _wa = [ins(raw=b"\x8b\x06"), ins(raw=b"\x99")]
+    time_both("unit-wordanch",
+              lambda: U._word_anchor_kind(_wa, 0),
+              lambda: r.word_anchor_kind(_wa, 0), 3000, gate=False)
+    time_both("unit-splitraw",
+              lambda: U._split_raw_span_shell(_full, 0,
+                                                 len(_full)),
+              lambda: r.split_raw_span_shell(_full, 0, len(_full)),
+              2000, gate=False)
+    U.parse_mz = lambda data: umz
+    U.analyse_unit = lambda data, para: uana
+    try:
+        time_both("unit-retmap",
+                  lambda: U._unit_ret_map(b"D", [7]),
+                  lambda: r.unit_ret_map(b"D", [7]), 2000, gate=False)
+    finally:
+        U.parse_mz, U.analyse_unit = opmz, oana
+    U.reset_rewrite_sized_call = lambda body, pos, h: (4, "x",
+                                                       128)
+    try:
+        _bb = [ins()] * 4
+        time_both("unit-recsize",
+                  lambda: U._block_recsize_span(_bb, {}),
+                  lambda: r.block_recsize_span(_bb, {}), 2000, gate=False)
+    finally:
+        U.reset_rewrite_sized_call = osz
+    time_both("unit-ptrpush",
+              lambda: U._ptr_push_pair(b1, 0, 4),
+              lambda: r.ptr_push_pair(b1, 0, 4), 3000, gate=False)
+    time_both("unit-copyshapes",
+              lambda: U._copy_span_shapes(_shapes()),
+              lambda: r.copy_span_shapes(_shapes()), 2000, gate=False)
+    time_both("unit-finger",
+              lambda: U._span_cache_fingerprint(
+                  _fi, [1, 2], 10, [5], 0, 99, True, 7),
+              lambda: r.span_cache_fingerprint(
+                  _fi, [1, 2], 10, [5], 0, 99, True, 7), 2000, gate=False)
+    time_both("unit-tstrmap",
+              lambda: U._capped_string_aliases(cp),
+              lambda: r.capped_string_aliases(cp), 3000, gate=False)
+
+    # --- U1c equality ---
+    mb = SimpleNamespace(
+        arrays={1: ("A", "bytes")},
+        frame_locals={2: ("B", "buf"), 4: ("P", "pointer"),
+                      6: ("Q", "int")},
+        variables={8: ("V", "pointer"), 9: ("W", "int")},
+        prefix="H.")
+    for k, t in (("global", 1), ("global", 99), ("global", "x"),
+                 ("frame", -2), ("frame", -6), ("frame", -99),
+                 ("gles", 8), ("gles", 9), ("fles", -4),
+                 ("fles", -6), ("abs", (3, 0x100)),
+                 ("abs", "x"), ("zzz", 1)):
+        assert U._move_buf_text(mb, k, t) == \
+            r.move_buf_text(mb, k, t)
+    fb = SimpleNamespace(
+        frame_locals={2: ("I", "word"),
+                      4: ("A", "array:0:8:0")},
+        variables={6: ("J", "integer")}, local_names=set(),
+        prefix="")
+    for c in (("local", 2), ("local", 99), ("local", 4),
+              ("global", 6), ("global", 99)):
+        assert U._frame_array_element(fb, 0, 8, c) == \
+            r.frame_array_element(fb, 0, 8, c)
+    wr = SimpleNamespace(
+        variables={1: ("A", "byte")},
+        frame_locals={2: ("B", "word")},
+        slots=(slot(4, typename="Word"),), local_names=set(),
+        prefix="")
+    for ref, k in ((("mem", 1), "byte"), (("mem", 1), "word"),
+                   (("frame", -2), "word"),
+                   (("frame", 4), "word"),
+                   (("frame", 4), "integer"),
+                   (("imm", 1), "byte"), (("mem", 9), "byte")):
+        assert U._word_ref_text(wr, ref, k) == \
+            r.word_ref_text(wr, ref, k)
+        assert U._word_signed_text(wr, ref, k) == \
+            r.word_signed_text(wr, ref, k)
+    rfa = SimpleNamespace(
+        record_layouts={0x100: (4, 8, ((0, "word", None),
+                                       (2, "byte", None)))},
+        variables={0x100: ("REC", "record")}, prefix="")
+    for a in (0x100, 0x102, 0x103, 0x200):
+        assert U._record_field_at(rfa, a) == \
+            r.record_field_at(rfa, a)
+    _empty = SimpleNamespace(record_layouts={}, variables={},
+                             prefix="")
+    assert U._record_field_at(_empty, 0x100) == \
+        r.record_field_at(_empty, 0x100) is None
+    for w in (1, 2, 3):
+        assert U._record_field_ref(rfa, "I", 8, 0x100, w) == \
+            r.record_field_ref(rfa, "I", 8, 0x100, w)
+        assert U._record_field_ref(rfa, "I+1", 8, 0x100,
+                                      w) == r.record_field_ref(
+                                          rfa, "I+1", 8, 0x100, w)
+    assert U._record_field_ref(rfa, "I", 8, 0x108, 2) == \
+        r.record_field_ref(rfa, "I", 8, 0x108, 2)
+    assert U._record_field_ref(rfa, "I", 7, 0x100, 2) == \
+        r.record_field_ref(rfa, "I", 7, 0x100, 2)
+    assert U._ifield_kind(rfa, ("x", "y", 8, 0x100, 2)) == \
+        r.ifield_kind(rfa, ("x", "y", 8, 0x100, 2))
+    assert U._ifield_kind(rfa, ("x", "y", 8, 0x102, 1)) == \
+        r.ifield_kind(rfa, ("x", "y", 8, 0x102, 1))
+    assert U._ifield_kind(rfa, ("x", "y", 7, 0x100, 2)) == \
+        r.ifield_kind(rfa, ("x", "y", 7, 0x100, 2))
+    ck = SimpleNamespace(
+        frame_locals={2: ("I", "word")},
+        slots=(slot(4, typename="Word"),
+               slot(6, typename="Byte", var=True)),
+        variables={8: ("G", "integer")})
+    for c in (("counter", "local", 2, 0),
+              ("counter", "local", 9, 0),
+              ("counter", "param", 4, 0),
+              ("counter", "param", 6, 0),
+              ("counter", "param", 9, 0),
+              ("counter", "global", 8, 0),
+              ("counter", "global", 9, 0),
+              ("other", "local", 2, 0)):
+        assert U._counter_kind(ck, c) == r.counter_kind(ck, c)
+    assert outcome(U._counter_kind, ck,
+                   ("counter", "local")) == outcome(
+                       r.counter_kind, ck, ("counter", "local"))
+    ovc = U.val_call
+    U.val_call = lambda code, pos, h: {
+        0: ((("word", 10)), (("global", 20)), 0, 0),
+        1: None}.get(pos)
+    try:
+        assert U.code_val_evidence([ins(), ins()], {}) == \
+            r.code_val_evidence([ins(), ins()], {})
+        U.val_call = lambda code, pos, h: (
+            (_ for _ in ()).throw(ValueError("bad")))
+        assert U.code_val_evidence([ins()], {}) == \
+            r.code_val_evidence([ins()], {}) == {}
+        U.val_call = lambda code, pos, h: (
+            (_ for _ in ()).throw(KeyboardInterrupt()))
+        assert _outcome(U.code_val_evidence, [ins()], {}) == \
+            _outcome(r.code_val_evidence, [ins()], {})
+    finally:
+        U.val_call = ovc
+    _rt = ((0, "word", None), (2, "byte", None),
+           (3, "string", 5), (9, "pointer", None),
+           (13, "integer", None))
+    assert U.record_type_decl(0x100, _rt) == \
+        r.record_type_decl(0x100, _rt)
+    for ff in ((), ((1, "word", None),), ((0, "zzz", None),),
+               ((0, "string", None),)):
+        assert U.record_type_decl(0x100, ff) == \
+            r.record_type_decl(0x100, ff) is None
+    _rc = [("filler", 0, 10), ("bytes", 10, 10)]
+    for b, e in ((5, 15), (0, 20), (50, 60)):
+        assert U._record_cover(_rc, b, e) == \
+            r.record_cover(_rc, b, e)
+    assert U._record_cover([], 0, 5) == r.record_cover([], 0,
+                                                          5)
+    _cv = [("filler", 0, 512), ("word", 512, 4)]
+    assert U._carve_file_cells(_cv, {0, 256}) == \
+        r.carve_file_cells(_cv, {0, 256})
+    assert U._carve_file_cells(_cv, {1}) == \
+        r.carve_file_cells(_cv, {1})
+    assert U._carve_untyped_cells(_cv, {0, 128}) == \
+        r.carve_untyped_cells(_cv, {0, 128})
+    assert U._carve_buf_pointers(_cv, {0, 4}) == \
+        r.carve_buf_pointers(_cv, {0, 4})
+    assert U._carve_buf_pointers(_cv, {1}) == \
+        r.carve_buf_pointers(_cv, {1})
+    assert U._carve_pointer_cells(_cv, {0: {}, 256: {}}) == \
+        r.carve_pointer_cells(_cv, {0: {}, 256: {}})
+    assert U._carve_pointer_cells(_cv, {1: {}}) == \
+        r.carve_pointer_cells(_cv, {1: {}})
+    assert U._carve_pointer_cells(_cv, {}) == \
+        r.carve_pointer_cells(_cv, {})
+    assert U._carve_pointer_cells([("bytes", 0, 64)],
+                                     {0: {}}) == \
+        r.carve_pointer_cells([("bytes", 0, 64)], {0: {}})
+    ousb, osta = U._unit_span_bodies, U.str_table_arm
+    U._unit_span_bodies = lambda d, p: [
+        (0, 4, [ins(raw=b"\xa0\x34\x12"), ins(raw=b"\x90")])]
+    U.str_table_arm = lambda insns, pos: (
+        (("t", "global", 0x200, 0, 0, 0), None)
+        if pos == 0 else None)
+    try:
+        assert U.sweep_absolute_vars(b"D", 7, {}) == \
+            r.sweep_absolute_vars(b"D", 7, {})
+        assert U.sweep_absolute_vars(
+            b"D", 7, {0x200: ("V", "word")}) == \
+            r.sweep_absolute_vars(b"D", 7,
+                                  {0x200: ("V", "word")})
+    finally:
+        U._unit_span_bodies, U.str_table_arm = ousb, osta
+    for cell in ({"immediate": [(1, 10)],
+                  "bounds": [(1, 20), 5]},
+                 {"immediate": [], "bounds": []},
+                 {},
+                 {"immediate": None},
+                 {"bounds": [(2, 7)]}):
+        assert U._cell_bounds(cell) == r.cell_bounds(cell)
+    _IH = list(U._INTERRUPT_SHELL_HEAD)
+    _IT = list(U._INTERRUPT_SHELL_TAIL)
+
+    def _ish(txts, a0=0):
+        out = []
+        a = a0
+        for t in txts:
+            m, _, o = t.partition(" ")
+            out.append(ins(m, o, b"\x90", addr=a))
+            a += 1
+        return out
+
+    _ifull = _ish(_IH + ["nop"] + _IT)
+    assert U._split_interrupt_span_shell(_ifull, 0,
+                                            len(_ifull),
+                                            0x1234) == \
+        r.split_interrupt_span_shell(_ifull, 0, len(_ifull),
+                                     0x1234)
+    _imv = [ins("mov", "ax, 0x1234", b"\xb8\x34\x12",
+                addr=len(_IH), reloc=True),
+            ins("mov", "ds, ax", b"\x8e\xd8", addr=len(_IH) + 1)]
+    _ifull2 = _ish(_IH) + _imv + _ish(["nop"], len(_IH) + 2) \
+        + _ish(_IT, len(_IH) + 3)
+    for i, v in enumerate(_ifull2):
+        object.__setattr__(v, "addr", i)
+    assert U._split_interrupt_span_shell(_ifull2, 0,
+                                            len(_ifull2),
+                                            0x1234) == \
+        r.split_interrupt_span_shell(_ifull2, 0, len(_ifull2),
+                                     0x1234)
+    assert U._split_interrupt_span_shell(_ish(_IH), 0,
+                                            len(_IH), 0) == \
+        r.split_interrupt_span_shell(_ish(_IH), 0, len(_IH),
+                                     0) is None
+    _sc = ins("mov", "ax, 0x1234", b"\xb8\x34\x12",
+              id=U.X86_INS_MOV, reloc=True)
+    assert U._segment_const_symbol(_sc, 0x2000, 0x1234,
+                                      "DATA", "CODE") == \
+        r.segment_const_symbol(_sc, 0x2000, 0x1234, "DATA",
+                               "CODE")
+    assert U._segment_const_symbol(_sc, 0x1234, 0x9999,
+                                      None, "CODE") == \
+        r.segment_const_symbol(_sc, 0x1234, 0x9999, None,
+                               "CODE")
+    assert U._segment_const_symbol(_sc, 0x2000, 0x9999,
+                                      None, "CODE") == \
+        r.segment_const_symbol(_sc, 0x2000, 0x9999, None,
+                               "CODE") is None
+    assert U._segment_const_symbol(_sc, 0x2000, 0x1234,
+                                      "DATA", "") == \
+        r.segment_const_symbol(_sc, 0x2000, 0x1234, "DATA", "")
+    assert U._segment_const_symbol(ins("mov", "ax, bx"), 0, 0,
+                                      None, "") == \
+        r.segment_const_symbol(ins("mov", "ax, bx"), 0, 0, None,
+                               "") is None
+    _sc2 = ins("mov", "ax, [0]", b"\xb8\x34\x12",
+               id=U.X86_INS_MOV, reloc=True)
+    assert U._segment_const_symbol(_sc2, 0, 0x1234, "DATA",
+                                      "CODE") == \
+        r.segment_const_symbol(_sc2, 0, 0x1234, "DATA",
+                               "CODE") is None
+
+    # --- U1c timings (gates set after first measurement) ---
+    time_both("unit-movebuf",
+              lambda: U._move_buf_text(mb, "global", 1),
+              lambda: r.move_buf_text(mb, "global", 1), 3000, gate=False)
+    time_both("unit-framearr",
+              lambda: U._frame_array_element(fb, 0, 8,
+                                                ("local", 2)),
+              lambda: r.frame_array_element(fb, 0, 8,
+                                            ("local", 2)), 3000, gate=False)
+    time_both("unit-wordreftx",
+              lambda: U._word_ref_text(wr, ("mem", 1), "byte"),
+              lambda: r.word_ref_text(wr, ("mem", 1), "byte"),
+              3000, gate=False)
+    time_both("unit-wordsigned",
+              lambda: U._word_signed_text(wr, ("frame", 4),
+                                             "integer"),
+              lambda: r.word_signed_text(wr, ("frame", 4),
+                                         "integer"), 3000, gate=False)
+    time_both("unit-recfieldat",
+              lambda: U._record_field_at(rfa, 0x100),
+              lambda: r.record_field_at(rfa, 0x100), 3000, gate=False)
+    time_both("unit-recfieldref",
+              lambda: U._record_field_ref(rfa, "I", 8, 0x100,
+                                             2),
+              lambda: r.record_field_ref(rfa, "I", 8, 0x100, 2),
+              3000, gate=False)
+    time_both("unit-counterkind",
+              lambda: U._counter_kind(
+                  ck, ("counter", "local", 2, 0)),
+              lambda: r.counter_kind(ck,
+                                     ("counter", "local", 2, 0)),
+              3000, gate=False)
+    time_both("unit-ifieldkind",
+              lambda: U._ifield_kind(rfa,
+                                        ("x", "y", 8, 0x100, 2)),
+              lambda: r.ifield_kind(rfa, ("x", "y", 8, 0x100, 2)),
+              3000, gate=False)
+    U.val_call = lambda code, pos, h: (
+        ((("word", 10)), (("global", 20)), 0, 0)
+        if pos == 0 else None)
+    try:
+        _vc = [ins(), ins()]
+        time_both("unit-codeval",
+                  lambda: U.code_val_evidence(_vc, {}),
+                  lambda: r.code_val_evidence(_vc, {}), 2000, gate=False)
+    finally:
+        U.val_call = ovc
+    time_both("unit-rectypedecl",
+              lambda: U.record_type_decl(0x100, _rt),
+              lambda: r.record_type_decl(0x100, _rt), 3000, gate=False)
+    time_both("unit-reccover",
+              lambda: U._record_cover(_rc, 5, 15),
+              lambda: r.record_cover(_rc, 5, 15), 3000, gate=False)
+    time_both("unit-carvefile",
+              lambda: U._carve_file_cells(_cv, {0, 256}),
+              lambda: r.carve_file_cells(_cv, {0, 256}), 2000, gate=False)
+    time_both("unit-carveuntyp",
+              lambda: U._carve_untyped_cells(_cv, {0, 128}),
+              lambda: r.carve_untyped_cells(_cv, {0, 128}), 2000, gate=False)
+    time_both("unit-carvebufptr",
+              lambda: U._carve_buf_pointers(_cv, {0, 4}),
+              lambda: r.carve_buf_pointers(_cv, {0, 4}), 2000, gate=False)
+    time_both("unit-carveptrcell",
+              lambda: U._carve_pointer_cells(
+                  _cv, {0: {}, 256: {}}),
+              lambda: r.carve_pointer_cells(_cv, {0: {},
+                                                  256: {}}),
+              2000, gate=False)
+    U._unit_span_bodies = lambda d, p: [
+        (0, 4, [ins(raw=b"\xa0\x34\x12"), ins(raw=b"\x90")])]
+    U.str_table_arm = lambda insns, pos: (
+        (("t", "global", 0x200, 0, 0, 0), None)
+        if pos == 0 else None)
+    try:
+        time_both("unit-sweepabs",
+                  lambda: U.sweep_absolute_vars(b"D", 7, {}),
+                  lambda: r.sweep_absolute_vars(b"D", 7, {}),
+                  2000, gate=False)
+    finally:
+        U._unit_span_bodies, U.str_table_arm = ousb, osta
+    _cb2 = {"immediate": [(1, 10)], "bounds": [(1, 20), 5]}
+    time_both("unit-cellbounds",
+              lambda: U._cell_bounds(_cb2),
+              lambda: r.cell_bounds(_cb2), 3000, gate=False)
+    time_both("unit-splitint",
+              lambda: U._split_interrupt_span_shell(
+                  _ifull, 0, len(_ifull), 0x1234),
+              lambda: r.split_interrupt_span_shell(
+                  _ifull, 0, len(_ifull), 0x1234), 2000, gate=False)
+    time_both("unit-segconst",
+              lambda: U._segment_const_symbol(
+                  _sc, 0x2000, 0x1234, "DATA", "CODE"),
+              lambda: r.segment_const_symbol(
+                  _sc, 0x2000, 0x1234, "DATA", "CODE"), 3000, gate=False)
+
+    # --- U1d equality ---
+    tf = SimpleNamespace(
+        frame_locals={2: ("I", "word")},
+        variables={4: ("J", "byte"),
+                   0x100: ("REC", "record")},
+        record_layouts={0x100: (4, 8, ((0, "word", None),))},
+        local_names=set(), prefix="")
+    for g in ((0, "local", 2, 0, 8, 0, 0x100, 2, False),
+              (0, "local", 2, -1, 8, 0, 0x100, 2, False),
+              (0, "local", 2, 3, 8, 0, 0x100, 2, False),
+              (0, "local", 9, 0, 8, 0, 0x100, 2, False),
+              (0, "global", 4, 0, 8, 0, 0x100, 2, False),
+              (0, "local", 2, 0, 8, 0, 0x100, 2, True)):
+        assert U._table_field_text(tf, g) == \
+            r.table_field_text(tf, g)
+    assert outcome(U._table_field_text, tf,
+                   (0, "local", 2)) == \
+        outcome(r.table_field_text, tf, (0, "local", 2))
+    rp = SimpleNamespace(prefix="H.",
+                         variables={1: ("S", "string"),
+                                    2: ("T", "int")},
+                         record_text={0: b"ab", 1: b"c",
+                                      2: b""},
+                         run_order=[0, 1, 2])
+    assert U._run_pool_lines(rp) == r.run_pool_lines(rp)
+    rp2 = SimpleNamespace(prefix="H.", variables={},
+                          record_text={0: b"ab"}, run_order=[0])
+    assert U._run_pool_lines(rp2) == r.run_pool_lines(rp2)
+    rp3 = SimpleNamespace(prefix="H.",
+                          variables={1: ("S", "string")},
+                          record_text={0: b"ab", 1: b"ab"},
+                          run_order=[0, 1])
+    assert U._run_pool_lines(rp3) == r.run_pool_lines(rp3) \
+        is None
+    osi = U._scaled_index
+    U._scaled_index = lambda i, p, s: None
+    try:
+        _di = [ins(raw=b"\x8b\xbe\xf0\xff"),
+               ins(raw=b"\xd1\xe7"), ins(raw=b"\xd1\xe7")]
+        assert U._deep_scaled_index(_di, 0, "unit") == \
+            r.deep_scaled_index(_di, 0, "unit")
+        assert U._deep_scaled_index(
+            [ins(raw=b"\x8b\xbe\xf0\xff")], 0, "unit") == \
+            r.deep_scaled_index(
+                [ins(raw=b"\x8b\xbe\xf0\xff")], 0, "unit")
+        assert U._deep_scaled_index(_di, 0, "main") == \
+            r.deep_scaled_index(_di, 0, "main") is None
+        assert U._deep_scaled_index(_di, 9, "unit") == \
+            r.deep_scaled_index(_di, 9, "unit") is None
+        U._scaled_index = lambda i, p, s: (("u", "x", 1), 2, 3)
+        assert U._deep_scaled_index(_di, 0, "unit") == \
+            r.deep_scaled_index(_di, 0, "unit")
+    finally:
+        U._scaled_index = osi
+    ousb, osta = U._unit_span_bodies, U.str_table_arm
+    U._unit_span_bodies = lambda d, p: [(0, 4, [ins(), ins()])]
+    U.str_table_arm = lambda insns, pos: (
+        (("t", 0, 0, 0, 4, 0x100), None) if pos == 0 else None)
+    try:
+        assert U.sweep_absolute_tables(b"D", 7, 0x200,
+                                          set()) == \
+            r.sweep_absolute_tables(b"D", 7, 0x200, set())
+        assert U.sweep_absolute_tables(b"D", 7, 0x200,
+                                          {0x100}) == \
+            r.sweep_absolute_tables(b"D", 7, 0x200, {0x100})
+    finally:
+        U._unit_span_bodies, U.str_table_arm = ousb, osta
+    _ro = {0x100: (2, 8, ((0, "string", 5), (6, "byte", None)))}
+    _ri = [("string", 0x100, 6), ("byte", 0x106, 1),
+           ("filler", 0x107, 9)]
+    assert U._record_overlay_bases(_ro, {}, _ri) == \
+        r.record_overlay_bases(_ro, {}, _ri)
+    assert U._record_overlay_bases(
+        _ro, {0x100: (2, 8, "word", None)}, _ri) == \
+        r.record_overlay_bases(
+            _ro, {0x100: (2, 8, "word", None)}, _ri)
+    _cb = [("filler", 0, 64), ("word", 64, 4)]
+    for oo in ({0: 16, 32: 16}, {1: 16}, {0: 3},
+               {0: 16, 8: 16}):
+        assert U._carve_buf_arrays(_cb, oo) == \
+            r.carve_buf_arrays(_cb, oo)
+    RL = U.RecordLayout
+    _fr = {0x100: RL(4, 8, ((0, "word", None),))}
+    assert U.fold_straddled_records(
+        _fr, [("string", 0xFC, 8)]) == r.fold_straddled_records(
+            _fr, [("string", 0xFC, 8)])
+    assert U.fold_straddled_records(
+        _fr, [("filler", 0, 0x200)]) == \
+        r.fold_straddled_records(_fr, [("filler", 0, 0x200)])
+    _oc = ins("mov", "ax, 0x1234", b"\xb8\x34\x12",
+              id=U.X86_INS_MOV)
+    assert U._offset_const_symbol(_oc,
+                                     {0x1234: "PROC_A"}) == \
+        r.offset_const_symbol(_oc, {0x1234: "PROC_A"})
+    assert U._offset_const_symbol(_oc, {}) == \
+        r.offset_const_symbol(_oc, {}) is None
+    assert U._offset_const_symbol(
+        ins("mov", "al, 0x12", b"\xb0\x12",
+            id=U.X86_INS_MOV),
+        {0x12: "P"}) == r.offset_const_symbol(
+            ins("mov", "al, 0x12", b"\xb0\x12",
+                id=U.X86_INS_MOV), {0x12: "P"}) is None
+    wt = SimpleNamespace(
+        frame_locals={2: ("I", "byte")},
+        slots=(slot(4, typename="byte"),),
+        variables={6: ("J", "byte"),
+                   0x100: ("T", "table")},
+        table_layouts={0x100: (8, 2, "word")},
+        local_names=set(), local_tables=set(), prefix="H.")
+    for p in ((0, "local", 2, 0, 2, 0x100),
+              (0, "param", 4, 0, 2, 0x100),
+              (0, "global", 6, 0, 2, 0x100),
+              (0, "local", 9, 0, 2, 0x100),
+              (0, "local", 2, 1, 2, 0x100),
+              (0, "local", 2, 0, 4, 0x100)):
+        assert U._word_table_text(wt, p) == \
+            r.word_table_text(wt, p)
+    _gi = [("filler", 0, 16), ("word", 16, 4)]
+    assert U.scrub_var_evidence(_gi, {4: "word",
+                                        5: "word"}) == \
+        r.scrub_var_evidence(_gi, {4: "word", 5: "word"})
+    assert U.scrub_var_evidence(_gi, {4: "byte"}) == \
+        r.scrub_var_evidence(_gi, {4: "byte"})
+    assert U.scrub_var_evidence(_gi, {4: "byte"}, {4}) == \
+        r.scrub_var_evidence(_gi, {4: "byte"}, {4})
+    assert U.scrub_var_evidence(_gi, {99: "word"}) == \
+        r.scrub_var_evidence(_gi, {99: "word"})
+    _wri = [ins(raw=b"\x89\x46\xfe"), ins(raw=b"\x8b\x46\xfe")]
+    assert U._word_result_idiom(_wri) == \
+        r.word_result_idiom(_wri)
+    assert U._word_result_idiom(
+        [ins(raw=b"\x8b\x46\xfe")]) == r.word_result_idiom(
+            [ins(raw=b"\x8b\x46\xfe")])
+    _bri = [ins(raw=b"\xc6\x46\xfe\x01"),
+            ins(raw=b"\xc6\x46\xfe\x00"),
+            ins(raw=b"\x8a\x46\xfe")]
+    assert U._bool_result_idiom(_bri) == \
+        r.bool_result_idiom(_bri)
+    assert U._bool_result_idiom(
+        [ins(raw=b"\x88\x46\xfe"), ins(raw=b"\x8a\x46\xfe"),
+         ins(raw=b"\x90")]) == r.bool_result_idiom(
+             [ins(raw=b"\x88\x46\xfe"), ins(raw=b"\x8a\x46\xfe"),
+              ins(raw=b"\x90")])
+    assert U.low_data_unit_source(bytes(64), {0: (4, 8)},
+                                     "LOW") == \
+        r.low_data_unit_source(bytes(64), {0: (4, 8)}, "LOW")
+    assert U.low_data_unit_source(b"", {0: (4, 8)},
+                                     "LOW") == \
+        r.low_data_unit_source(b"", {0: (4, 8)}, "LOW") is None
+    assert U.low_data_unit_source(bytes(64), {},
+                                     "LOW") == \
+        r.low_data_unit_source(bytes(64), {}, "LOW") is None
+    assert U.low_data_unit_source(bytes(8), {0: (4, 8)},
+                                     "LOW") == \
+        r.low_data_unit_source(bytes(8), {0: (4, 8)}, "LOW") \
+        is None
+    sc = SimpleNamespace(
+        variables={1: ("A", "string")}, arrays={}, params={},
+        results={}, cross_slots={}, cross_results={},
+        cross_names={}, cross_bytes={}, far_arity={},
+        far_funcs={}, local_names=set(), local_tables=set(),
+        prefix="H.")
+    _si = [ins("mov", "ax, [0x10]"),
+           ins("call", "f", far_call=(1, 2), branch_target=9)]
+    assert U._span_cache_snapshot(sc, _si, {}) == \
+        r.span_cache_snapshot(sc, _si, {})
+    assert U._span_cache_snapshot(sc, [], {}) == \
+        r.span_cache_snapshot(sc, [], {})
+    pt = SimpleNamespace(
+        frame_locals={2: ("I", "word")},
+        variables={0x100: ("T", "table")},
+        table_layouts={0x100: (8, 4, "pointer")},
+        pointer_layouts={0x108: {0: ("string", 5)}},
+        local_tables=set(), prefix="H.")
+    assert U._ptr_table_field(
+        pt, (0, "local", 2, 0, 4, 0x100, 0)) == \
+        r.ptr_table_field(pt, (0, "local", 2, 0, 4, 0x100, 0))
+    assert U._ptr_table_field(pt, (0, "local", 2)) == \
+        r.ptr_table_field(pt, (0, "local", 2)) is None
+    PUSH = U.X86_INS_PUSH
+    _vu = [ins("les", "di, [bp + 6]", b"\xc4\x7e\x06",
+               id=U.X86_INS_LES),
+           ins("mov", "ax, es:[di]", b"\x26\x8b\x05"),
+           ins("xor", "dx, dx", b"\x31\xd2")]
+    assert U._var_word_slot_unsigned(_vu, 6) == \
+        r.var_word_slot_unsigned(_vu, 6)
+    assert U._var_word_slot_unsigned([ins()], 6) == \
+        r.var_word_slot_unsigned([ins()], 6)
+    assert U.pointer_type_decl(0x100,
+                                   {0: ("string", 8)}) == \
+        r.pointer_type_decl(0x100, {0: ("string", 8)})
+    assert U.pointer_type_decl(
+        0x100, {0: ("string", 8), 9: ("string", 28)}) == \
+        r.pointer_type_decl(
+            0x100, {0: ("string", 8), 9: ("string", 28)})
+    assert U.pointer_type_decl(0x100, {}) == \
+        r.pointer_type_decl(0x100, {}) is None
+    assert outcome(U.pointer_type_decl, 0x100,
+                   {0: ("string", None)}) == outcome(
+                       r.pointer_type_decl, 0x100,
+                       {0: ("string", None)})
+    _cfd = [("PadA", "pad", 64)]
+    _cfa = {(60, 8): 4}
+    d1, d2 = list(_cfd), list(_cfd)
+    m1, m2 = {}, {}
+    o1 = outcome(U._carve_frame_arrays, d1, m1, dict(_cfa))
+    o2 = outcome(r.carve_frame_arrays, d2, m2, dict(_cfa))
+    assert (o1, d1, m1) == (o2, d2, m2)
+    d1, d2 = [], []
+    o1 = outcome(U._carve_frame_arrays, d1, m1, {})
+    o2 = outcome(r.carve_frame_arrays, d2, m2, {})
+    assert (o1, d1, m1) == (o2, d2, m2)
+    _cs = [("filler", 0, 64), ("word", 64, 4)]
+    assert U._carve_string_cells(_cs, {0: 8, 32: 0xFF}) == \
+        r.carve_string_cells(_cs, {0: 8, 32: 0xFF})
+    assert U._carve_string_cells(_cs, {1: 8}) == \
+        r.carve_string_cells(_cs, {1: 8})
+    assert U._carve_string_cells([("string", 0, 256),
+                                     ("word", 300, 2)],
+                                    {0: 8}) == \
+        r.carve_string_cells([("string", 0, 256),
+                              ("word", 300, 2)], {0: 8})
+    ts = SimpleNamespace(
+        frame_locals={2: ("I", "word")},
+        variables={0x100: ("REC", "record"),
+                   0x200: ("T", "table")},
+        record_layouts={0x100: (4, 8, ((0, "string", 5),))},
+        table_layouts={0x200: (4, 8, "string", 5)},
+        local_names=set(), local_tables=set(), prefix="H.")
+    for p, c in (((0, "local", 2, 0, 8, 0x100), None),
+                 ((0, "local", 2, 0, 8, 0x100), 5),
+                 ((0, "local", 2, 0, 8, 0x100), 9),
+                 ((0, "global", 9, 0, 8, 0x100), None),
+                 ((0, "local", 2, 0, 8, 0x200), None)):
+        assert U._table_source_text(ts, p, c) == \
+            r.table_source_text(ts, p, c)
+
+    # --- U1d timings (gates set after first measurement) ---
+    time_both("unit-tablefield",
+              lambda: U._table_field_text(
+                  tf, (0, "local", 2, 0, 8, 0, 0x100, 2,
+                       False)),
+              lambda: r.table_field_text(
+                  tf, (0, "local", 2, 0, 8, 0, 0x100, 2,
+                       False)), 3000, gate=False)
+    time_both("unit-runpool",
+              lambda: U._run_pool_lines(rp),
+              lambda: r.run_pool_lines(rp), 2000, gate=False)
+    time_both("unit-deepscaled",
+              lambda: U._deep_scaled_index(_di, 0, "unit"),
+              lambda: r.deep_scaled_index(_di, 0, "unit"), 3000, gate=False)
+    U._unit_span_bodies = lambda d, p: [(0, 4, [ins(), ins()])]
+    U.str_table_arm = lambda insns, pos: (
+        (("t", 0, 0, 0, 4, 0x100), None) if pos == 0 else None)
+    try:
+        time_both("unit-sweepabstbl",
+                  lambda: U.sweep_absolute_tables(
+                      b"D", 7, 0x200, set()),
+                  lambda: r.sweep_absolute_tables(
+                      b"D", 7, 0x200, set()), 2000, gate=False)
+    finally:
+        U._unit_span_bodies, U.str_table_arm = ousb, osta
+    time_both("unit-recoverlay",
+              lambda: U._record_overlay_bases(_ro, {}, _ri),
+              lambda: r.record_overlay_bases(_ro, {}, _ri),
+              2000, gate=False)
+    _cba = [("filler", 0, 64)]
+    time_both("unit-carvebufarr",
+              lambda: U._carve_buf_arrays(_cba, {0: 16}),
+              lambda: r.carve_buf_arrays(_cba, {0: 16}), 2000, gate=False)
+    time_both("unit-foldstrad",
+              lambda: U.fold_straddled_records(
+                  _fr, [("string", 0xFC, 8)]),
+              lambda: r.fold_straddled_records(
+                  _fr, [("string", 0xFC, 8)]), 2000, gate=False)
+    time_both("unit-offconst",
+              lambda: U._offset_const_symbol(
+                  _oc, {0x1234: "PROC_A"}),
+              lambda: r.offset_const_symbol(
+                  _oc, {0x1234: "PROC_A"}), 3000, gate=False)
+    _wt = (0, "local", 2, 0, 2, 0x100)
+    time_both("unit-wordtable",
+              lambda: U._word_table_text(wt, _wt),
+              lambda: r.word_table_text(wt, _wt), 3000, gate=False)
+    time_both("unit-scrubvar",
+              lambda: U.scrub_var_evidence(
+                  _gi, {4: "word", 5: "word"}),
+              lambda: r.scrub_var_evidence(
+                  _gi, {4: "word", 5: "word"}), 3000, gate=False)
+    time_both("unit-wordres",
+              lambda: U._word_result_idiom(_wri),
+              lambda: r.word_result_idiom(_wri), 3000, gate=False)
+    time_both("unit-boolres",
+              lambda: U._bool_result_idiom(_bri),
+              lambda: r.bool_result_idiom(_bri), 3000, gate=False)
+    time_both("unit-lowdata",
+              lambda: U.low_data_unit_source(
+                  bytes(64), {0: (4, 8)}, "LOW"),
+              lambda: r.low_data_unit_source(
+                  bytes(64), {0: (4, 8)}, "LOW"), 2000, gate=False)
+    time_both("unit-snapshot",
+              lambda: U._span_cache_snapshot(sc, _si, {}),
+              lambda: r.span_cache_snapshot(sc, _si, {}), 2000, gate=False)
+    time_both("unit-ptrtable",
+              lambda: U._ptr_table_field(
+                  pt, (0, "local", 2, 0, 4, 0x100, 0)),
+              lambda: r.ptr_table_field(
+                  pt, (0, "local", 2, 0, 4, 0x100, 0)), 3000, gate=False)
+    time_both("unit-varwordslot",
+              lambda: U._var_word_slot_unsigned(_vu, 6),
+              lambda: r.var_word_slot_unsigned(_vu, 6), 2000, gate=False)
+    _ptd = {0: ("string", 8), 9: ("string", 28)}
+    time_both("unit-ptypedecl",
+              lambda: U.pointer_type_decl(0x100, _ptd),
+              lambda: r.pointer_type_decl(0x100, _ptd), 3000, gate=False)
+    time_both("unit-carveframe",
+              lambda: U._carve_frame_arrays(
+                  [("PadA", "pad", 64)], {}, {(60, 8): 4}),
+              lambda: r.carve_frame_arrays(
+                  [("PadA", "pad", 64)], {}, {(60, 8): 4}),
+              2000, gate=False)
+    time_both("unit-carvestr",
+              lambda: U._carve_string_cells(_cs, {0: 8}),
+              lambda: r.carve_string_cells(_cs, {0: 8}), 2000, gate=False)
+    time_both("unit-tablesrc",
+              lambda: U._table_source_text(
+                  ts, (0, "local", 2, 0, 8, 0x100), None),
+              lambda: r.table_source_text(
+                  ts, (0, "local", 2, 0, 8, 0x100), None),
+              3000, gate=False)
+
+    # --- U1e equality (all 16 unrouted: twins lose 1.4x-5.8x) ---
+    _old_ptf = U._ptr_table_field
+    try:
+        for _g, _c in ((None, None), (("T", "int", 0), None),
+                       (("T", "string", 5), None),
+                       (("T", "string", 5), 5),
+                       (("T", "string", 5), 6)):
+            U._ptr_table_field = lambda ctx, part, _g=_g: _g
+            assert U._ptr_table_text(
+                SimpleNamespace(), ("p",),
+                _c) == r.ptr_table_text(SimpleNamespace(), ("p",),
+                                        _c)
+    finally:
+        U._ptr_table_field = _old_ptf
+    for _pe in (b"", b"\x55\x89\xe5\x5d\xc3"):
+        assert U._pre_entry_ret_map(_pe) == r.pre_entry_ret_map(
+            _pe)
+    _rl = [ins("mov", "ax, 0x10", b"\xb8\x10\x00",
+               id=U.X86_INS_MOV),
+           ins("mov", "ax, [0x20]", b"\xa1\x20\x00",
+               id=U.X86_INS_MOV, reloc=True)]
+    assert U._rewrite_link_consts(_rl, 1, 2, "D", "C", {}) == \
+        r.rewrite_link_consts(_rl, 1, 2, "D", "C", {})
+    assert U._result_decl_text(
+        (slot(4, result=True, typename="string"),), []) == \
+        r.result_decl_text(
+            (slot(4, result=True, typename="string"),), [])
+    assert U._result_decl_text((slot(4),), []) == \
+        r.result_decl_text((slot(4),), [])
+    assert U._scoped_bodies(b"", [], []) == r.scoped_bodies(
+        b"", [], [])
+    assert U._real_literal(b"\x81\x00\x00\x00\x00\x00") == \
+        r.real_literal(b"\x81\x00\x00\x00\x00\x00")
+    assert U._real_literal(b"\x00\x00\x00\x00\x00\x00") == \
+        r.real_literal(b"\x00\x00\x00\x00\x00\x00")
+    _cc = SimpleNamespace(
+        frame_locals={6: ("I", "word"), 8: ("S", "string")},
+        param_temps={4: "T"}, frame_caps={8: 10},
+        variables={0x100: ("G", "string")},
+        string_caps={0x100: 20}, prefix="P.")
+    assert U._char_src_text(_cc, "indexed", 4, 0, 6) == \
+        r.char_src_text(_cc, "indexed", 4, 0, 6)
+    assert U._char_src_text(_cc, "local", 5, 0, None) == \
+        r.char_src_text(_cc, "local", 5, 0, None)
+    assert U._char_src_text(_cc, "global", 0x101, 0, None) == \
+        r.char_src_text(_cc, "global", 0x101, 0, None)
+    _lb = [ins("mov", "ax, bx", b"\x89\xd8", id=U.X86_INS_MOV,
+               addr=0),
+           ins("cmp", "word [bp-4], 9", b"\x83\x7e\xfc\x09",
+               id=U.X86_INS_CMP, addr=2),
+           ins("jne", "L", b"\x75\x00", id=U.X86_INS_JNE,
+               branch_target=0, addr=6)]
+    assert U._loop_bound_after(_lb, 0, ("s", "local", 4),
+                                  "s") == r.loop_bound_after(
+                                      _lb, 0, ("s", "local", 4), "s")
+    _old_rh = U._real_helper
+    U._real_helper = lambda ctx, i: "real_trunc"
+    try:
+        _tt = SimpleNamespace(
+            paragraph=1, body_start=0, entries={1: {0x10: "F"}},
+            params={0x10: (slot(4),)}, results={0x10: "Integer"},
+            own_name=lambda t: "F10" if t == 0x10 else None,
+            cross_bytes={}, cross_slots={}, cross_names={},
+            cross_results={})
+        _ti = [ins("lcall", "t", b"\x9a\x00\x00\x00\x00",
+                   id=U.X86_INS_LCALL, addr=0),
+               ins("push", "ax", b"\x50", id=U.X86_INS_PUSH,
+                   addr=5),
+               ins("call", "F", b"\xe8\x00\x00",
+                   id=U.X86_INS_CALL, addr=6, branch_target=0x10)]
+        assert U._trunccall_at(_tt, _ti, 0, "R", {0x10},
+                                  {0x10: 2}) == r.trunccall_at(
+                                      _tt, _ti, 0, "R", {0x10},
+                                      {0x10: 2})
+    finally:
+        U._real_helper = _old_rh
+    _ci = [("filler", 0, 10)]
+    assert U._carve_table_cells(
+        _ci, {0: (5, 2, "word", None)}, {}) == r.carve_table_cells(
+            _ci, {0: (5, 2, "word", None)}, {})
+    assert U.refine_global_items([("filler", 0, 4)],
+                                    {0: "word"}) == \
+        r.refine_global_items([("filler", 0, 4)], {0: "word"})
+    _sh = [ins("push", "bp", b"\x55", id=U.X86_INS_PUSH, addr=0),
+           ins("mov", "bp, sp", b"\x89\xe5", id=U.X86_INS_MOV,
+               addr=1),
+           ins("mov", "ax, bx", b"\x89\xd8", id=U.X86_INS_MOV,
+               addr=3),
+           ins("pop", "bp", b"\x5d", id=0, addr=5),
+           ins("retf", "", b"\xcb", id=U.X86_INS_RETF, addr=6)]
+    assert U._split_span_shell(_sh, 0, 7, 9) == \
+        r.split_span_shell(_sh, 0, 7, 9)
+    _ab = [ins("mov", "ax, bx", b"\x89\xd8", id=U.X86_INS_MOV,
+               addr=0)]
+    assert U._asm_block(_ab, {}, {}, None) == r.asm_block(
+        _ab, {}, {}, None)
+    _gr = [("word", 0x52, 2), ("word", 0x56, 2)]
+    assert U._global_record(_gr) == r.global_record(_gr)
+    _pa = slot(4, size=2)
+    _pi = [ins("mov", "ax, 0x10", b"\xb8\x10\x00",
+               id=U.X86_INS_MOV),
+           ins("push", "ax", b"\x50", id=U.X86_INS_PUSH)]
+    assert U._param_arg_text(_pi, 0, _pa, {}, {}, "", []) == \
+        r.param_arg_text(_pi, 0, _pa, {}, {}, "", [])
+    _pf = [ins("mov", "ax, [bp-4]", b"\x8b\x46\xfc",
+               id=U.X86_INS_MOV)]
+    assert U._partition_frame_locals(_pf, 8, 0) == \
+        r.partition_frame_locals(_pf, 8, 0)
+
+    # --- U1e timings (info only: all lose, none gated) ---
+    U._ptr_table_field = lambda ctx, part: ("T", "string", 5)
+    try:
+        time_both("unit-ptrtabtext",
+                  lambda: U._ptr_table_text(SimpleNamespace(),
+                                                ("p",)),
+                  lambda: r.ptr_table_text(SimpleNamespace(),
+                                            ("p",)), 2000, gate=False)
+    finally:
+        U._ptr_table_field = _old_ptf
+    time_both("unit-preentryret",
+              lambda: U._pre_entry_ret_map(
+                  b"\x55\x89\xe5\x5d\xc3"),
+              lambda: r.pre_entry_ret_map(
+                  b"\x55\x89\xe5\x5d\xc3"), 500, gate=False)
+    time_both("unit-rewritelk",
+              lambda: U._rewrite_link_consts(_rl, 1, 2, "D",
+                                                "C", {}),
+              lambda: r.rewrite_link_consts(_rl, 1, 2, "D", "C",
+                                            {}), 2000, gate=False)
+    time_both("unit-resultdecl",
+              lambda: U._result_decl_text((slot(4),), []),
+              lambda: r.result_decl_text((slot(4),), []), 2000,
+              gate=False)
+    time_both("unit-scopedbodies",
+              lambda: U._scoped_bodies(b"", [], []),
+              lambda: r.scoped_bodies(b"", [], []), 2000,
+              gate=False)
+    time_both("unit-reallit",
+              lambda: U._real_literal(b"\x81\x00\x00\x00\x00\x00"),
+              lambda: r.real_literal(b"\x81\x00\x00\x00\x00\x00"),
+              2000, gate=False)
+    time_both("unit-charsrc",
+              lambda: U._char_src_text(_cc, "local", 5, 0,
+                                         None),
+              lambda: r.char_src_text(_cc, "local", 5, 0, None),
+              2000, gate=False)
+    time_both("unit-loopbound",
+              lambda: U._loop_bound_after(_lb, 0,
+                                            ("s", "local", 4), "s"),
+              lambda: r.loop_bound_after(_lb, 0, ("s", "local", 4),
+                                         "s"), 2000, gate=False)
+    U._real_helper = lambda ctx, i: "real_trunc"
+    try:
+        time_both("unit-trunccall",
+                  lambda: U._trunccall_at(_tt, _ti, 0, "R",
+                                            {0x10}, {0x10: 2}),
+                  lambda: r.trunccall_at(_tt, _ti, 0, "R", {0x10},
+                                         {0x10: 2}), 2000, gate=False)
+    finally:
+        U._real_helper = _old_rh
+    time_both("unit-carvetab",
+              lambda: U._carve_table_cells(
+                  _ci, {0: (5, 2, "word", None)}, {}),
+              lambda: r.carve_table_cells(
+                  _ci, {0: (5, 2, "word", None)}, {}), 2000,
+              gate=False)
+    time_both("unit-refineglob",
+              lambda: U.refine_global_items([("filler", 0, 4)],
+                                               {0: "word"}),
+              lambda: r.refine_global_items([("filler", 0, 4)],
+                                            {0: "word"}), 2000,
+              gate=False)
+    time_both("unit-splitspan",
+              lambda: U._split_span_shell(_sh, 0, 7, 9),
+              lambda: r.split_span_shell(_sh, 0, 7, 9), 2000,
+              gate=False)
+    time_both("unit-asmblock",
+              lambda: U._asm_block(_ab, {}, {}, None),
+              lambda: r.asm_block(_ab, {}, {}, None), 2000,
+              gate=False)
+    time_both("unit-globrec",
+              lambda: U._global_record(_gr),
+              lambda: r.global_record(_gr), 2000, gate=False)
+    time_both("unit-paramarg",
+              lambda: U._param_arg_text(_pi, 0, _pa, {}, {}, "",
+                                           []),
+              lambda: r.param_arg_text(_pi, 0, _pa, {}, {}, "",
+                                       []), 2000, gate=False)
+    time_both("unit-partframe",
+              lambda: U._partition_frame_locals(_pf, 8, 0),
+              lambda: r.partition_frame_locals(_pf, 8, 0), 500,
+              gate=False)
+
+    # --- U1f equality (all 18 unrouted: twins lose 1.0x-3.4x) ---
+    _rx = [ins("xor", "cx, cx", b"\x31\xc9", id=U.X86_INS_XOR),
+           ins("xor", "si, si", b"\x31\xf6", id=U.X86_INS_XOR),
+           ins("xor", "di, di", b"\x31\xff", id=U.X86_INS_XOR)]
+    assert U._real_const(_rx, 0, (1, 6, 7)) == \
+        r.real_const(_rx, 0, (1, 6, 7)) == ("0.0", 3)
+    _ri = [ins("mov", "cx, 0x8100", b"\xb9\x00\x81",
+               id=U.X86_INS_MOV),
+           ins("mov", "si, 0", b"\xbe\x00\x00",
+               id=U.X86_INS_MOV),
+           ins("mov", "di, 0", b"\xbf\x00\x00",
+               id=U.X86_INS_MOV)]
+    assert U._real_const(_ri, 0, (1, 6, 7)) == \
+        r.real_const(_ri, 0, (1, 6, 7))
+    for _bad in ([], _rx[:2], [ins("nop", "", b"\x90")] * 3,
+                 [ins("mov", "ax, 1", b"\xb8\x01\x00",
+                      id=U.X86_INS_MOV)] * 3):
+        assert U._real_const(_bad, 0, (1, 6, 7)) == \
+            r.real_const(_bad, 0, (1, 6, 7)) is None
+    assert outcome(U._real_const, None, 0, (1, 6, 7)) == \
+        outcome(r.real_const, None, 0, (1, 6, 7))
+    _old_rc, _old_rr = U._real_const, U._real_reg_leaf
+    try:
+        for _c, _g in ((("1.5", 4), None), (None, ("2.5", 6)),
+                       (None, None)):
+            U._real_const = lambda i, p, rg, _c=_c: _c
+            U._real_reg_leaf = lambda c, i, p, rg, _g=_g: _g
+            assert U._real_second(SimpleNamespace(), [], 0) == \
+                r.real_second(SimpleNamespace(), [], 0) == \
+                (_c if _c is not None else _g)
+    finally:
+        U._real_const, U._real_reg_leaf = _old_rc, _old_rr
+
+    def _cff_ctx(result="Word"):
+        return SimpleNamespace(
+            paragraph=1, cross_bytes={}, spans=[],
+            span_set_memo=None, ret_of_memo=None,
+            params={0x10: (slot(4),)},
+            own_name=lambda t: "F10" if t == 0x10 else None,
+            results={0x10: result}, cross_slots={},
+            cross_names={}, cross_results={})
+
+    _cff = [ins("push", "ax", b"\x50", id=U.X86_INS_PUSH,
+                addr=0),
+            ins("xor", "dx, dx", b"\x31\xd2", id=U.X86_INS_XOR,
+                addr=1)]
+    _cfi = [ins("push", "ax", b"\x50", id=U.X86_INS_PUSH,
+                addr=0),
+            ins("cwd", "", b"\x99", addr=1)]
+    _old_cwa, _old_cat = U.call_with_args, U._call_args_text
+    try:
+        U.call_with_args = lambda *a, **k: (0x10, (), 1)
+        U._call_args_text = lambda c, i, d, rw, o: []
+        assert U._call_fed_leaf(_cff_ctx(), _cff, 0) == \
+            r.call_fed_leaf(_cff_ctx(), _cff, 0) == \
+            ("F10()", "word", 2)
+        U._call_args_text = lambda c, i, d, rw, o: ["A"]
+        assert U._call_fed_leaf(_cff_ctx("Integer"), _cfi,
+                                0) == r.call_fed_leaf(
+                                    _cff_ctx("Integer"), _cfi,
+                                    0) == ("F10(A)", "integer", 2)
+        U._call_args_text = lambda c, i, d, rw, o: None
+        assert U._call_fed_leaf(_cff_ctx(), _cff, 0) == \
+            r.call_fed_leaf(_cff_ctx(), _cff, 0) is None
+
+        def _boom(*a, **k):
+            raise ValueError("x")
+
+        U.call_with_args = _boom
+        assert U._call_fed_leaf(_cff_ctx(), _cff, 0) == \
+            r.call_fed_leaf(_cff_ctx(), _cff, 0) is None
+    finally:
+        U.call_with_args, U._call_args_text = _old_cwa, _old_cat
+    assert U._call_fed_leaf(
+        _cff_ctx(), [ins("int3", "", b"\xcc")], 0) == \
+        r.call_fed_leaf(
+            _cff_ctx(), [ins("int3", "", b"\xcc")],
+            0) is None
+    _old_pat = U._param_arg_text
+    try:
+        U._param_arg_text = lambda *a, **k: "A"
+        _cx2 = SimpleNamespace(
+            variables={}, record_text=None, prefix="",
+            frame_locals={}, slots={}, table_layouts={},
+            frame_caps={}, string_caps={}, vrelax=None)
+        assert U._call_args_text(_cx2, [], [slot(4)],
+                                 [("word", 1, 0)], []) == \
+            r.call_args_text(_cx2, [], [slot(4)],
+                             [("word", 1, 0)], []) == ["A"]
+        assert U._call_args_text(_cx2, [], [slot(4, size=4)],
+                                 [("far", 2, 0)], []) == \
+            r.call_args_text(_cx2, [], [slot(4, size=4)],
+                             [("far", 2, 0)], []) == ["A"]
+        assert U._call_args_text(_cx2, [], [slot(4)], [],
+                                 []) == \
+            r.call_args_text(_cx2, [], [slot(4)], [],
+                             []) is None
+        assert U._call_args_text(_cx2, [], [slot(4)],
+                                 [("far", 2, 0)], []) == \
+            r.call_args_text(_cx2, [], [slot(4)],
+                             [("far", 2, 0)], []) is None
+        U._param_arg_text = lambda *a, **k: None
+        assert U._call_args_text(_cx2, [], [slot(4)],
+                                 [("word", 1, 0)], []) == \
+            r.call_args_text(_cx2, [], [slot(4)],
+                             [("word", 1, 0)], []) is None
+    finally:
+        U._param_arg_text = _old_pat
+    _sh_args = ([], 1, 0, None, "C", {}, {}, {}, None, [])
+    assert U._special_shell_lines("k", [ins(far_call=(1, 2))],
+                                  *_sh_args[1:]) == \
+        r.special_shell_lines("k", [ins(far_call=(1, 2))],
+                              *_sh_args[1:]) == (None, "far-call")
+    _old_scs = U._segment_const_symbol
+    try:
+        U._segment_const_symbol = lambda *a: None
+        assert U._special_shell_lines(
+            "k", [ins(reloc=True)], *_sh_args[1:]) == \
+            r.special_shell_lines(
+                "k", [ins(reloc=True)],
+                *_sh_args[1:]) == (None, "reloc")
+        U._segment_const_symbol = lambda *a, _i=ins(): _i
+        assert U._special_shell_lines("k", [ins(reloc=True)],
+                                      *_sh_args[1:]) == \
+            r.special_shell_lines("k", [ins(reloc=True)],
+                                  *_sh_args[1:])
+        assert U._special_shell_lines("k", [], *_sh_args[1:]) == \
+            r.special_shell_lines("k", [], *_sh_args[1:])
+    finally:
+        U._segment_const_symbol = _old_scs
+    assert outcome(U._emit_span, [], None,
+                   SimpleNamespace()) == \
+        outcome(r.emit_span, [], None, SimpleNamespace())
+    from tpdecomp.reconstruct import analyse as _analyse
+    _oed = open("corpus/OTCHLAN.EXE", "rb").read()
+    _art, _split, _sys, _, _pre = _analyse(_oed)
+    _paras = [0x17C6]
+    _body = list(_split.body)
+    assert U._table_scopes_counts(_oed, _paras, _body) == \
+        r.table_scopes_counts(_oed, _paras, _body)
+    assert U._table_scopes_counts(_oed, _paras, _body,
+                                  _split.pre_entry, _pre) == \
+        r.table_scopes_counts(_oed, _paras, _body,
+                              _split.pre_entry, _pre)
+    assert U.unit_data_refs(_oed, 0x17C6) == \
+        r.unit_data_refs(_oed, 0x17C6)
+    assert U.unit_var_evidence(_oed, 0x17C6) == \
+        r.unit_var_evidence(_oed, 0x17C6)
+    for _fn, _rn in (("sweep_untyped_offsets",
+                      "sweep_untyped_offsets"),
+                     ("sweep_file_offsets", "sweep_file_offsets"),
+                     ("sweep_buf_offsets", "sweep_buf_offsets"),
+                     ("sweep_pointer_fields",
+                      "sweep_pointer_fields")):
+        assert getattr(U, _fn)(_oed, _paras, _body) == \
+            getattr(r, _rn)(_oed, _paras, _body)
+    assert U.sweep_string_capacities(_oed, _paras, _body) == \
+        r.sweep_string_capacities(_oed, _paras, _body)
+    assert U.sweep_string_capacities(_oed, _paras, _body,
+                                     _split.pre_entry,
+                                     _pre) == \
+        r.sweep_string_capacities(_oed, _paras, _body,
+                                  _split.pre_entry, _pre)
+    assert U.sweep_data_tables(_oed, _paras, _body) == \
+        r.sweep_data_tables(_oed, _paras, _body)
+    _st1 = U.sweep_data_tables(_oed, _paras, _body,
+                               _split.pre_entry, _pre)
+    assert _st1 == r.sweep_data_tables(_oed, _paras, _body,
+                                       _split.pre_entry, _pre)
+    _rt1, _rt2 = dict(_st1), dict(_st1)
+    assert U.sweep_record_tables(_oed, _paras, _body, _rt1) == \
+        r.sweep_record_tables(_oed, _paras, _body, _rt2)
+    assert _rt1 == _rt2
+    _rc1 = U.sweep_record_tables(_oed, _paras, _body,
+                                 dict(_st1), _split.pre_entry,
+                                 _pre)
+    assert _rc1 == r.sweep_record_tables(
+        _oed, _paras, _body, dict(_st1), _split.pre_entry,
+        _pre)
+    assert U.sweep_overlay_tables(_oed, _paras, _body,
+                                  dict(_st1), dict(_rc1)) == \
+        r.sweep_overlay_tables(_oed, _paras, _body,
+                               dict(_st1), dict(_rc1))
+    assert U.sweep_byte_overlays(_oed, _paras, _body,
+                                 dict(_st1), dict(_rc1)) == \
+        r.sweep_byte_overlays(_oed, _paras, _body, dict(_st1),
+                              dict(_rc1))
+
+    # --- U1f timings (info only: all lose, none gated) ---
+    time_both("unit-realconst",
+              lambda: U._real_const(_rx, 0, (1, 6, 7)),
+              lambda: r.real_const(_rx, 0, (1, 6, 7)), 2000,
+              gate=False)
+    time_both("unit-realsec",
+              lambda: U._real_second(SimpleNamespace(), _rx,
+                                     0),
+              lambda: r.real_second(SimpleNamespace(), _rx,
+                                    0), 2000, gate=False)
+    U.call_with_args = lambda *a, **k: (0x10, (), 1)
+    U._call_args_text = lambda c, i, d, rw, o: []
+    try:
+        time_both("unit-callfed",
+                  lambda: U._call_fed_leaf(_cff_ctx(), _cff,
+                                              0),
+                  lambda: r.call_fed_leaf(_cff_ctx(), _cff,
+                                          0), 2000, gate=False)
+    finally:
+        U.call_with_args, U._call_args_text = _old_cwa, _old_cat
+    U._param_arg_text = lambda *a, **k: "A"
+    try:
+        time_both("unit-callargs",
+                  lambda: U._call_args_text(_cx2, [], [slot(4)],
+                                               [("word", 1, 0)],
+                                               []),
+                  lambda: r.call_args_text(_cx2, [], [slot(4)],
+                                           [("word", 1, 0)],
+                                           []), 2000, gate=False)
+    finally:
+        U._param_arg_text = _old_pat
+    time_both("unit-shelllines",
+              lambda: U._special_shell_lines("k", [],
+                                             *_sh_args[1:]),
+              lambda: r.special_shell_lines("k", [],
+                                            *_sh_args[1:]),
+              2000, gate=False)
+    time_both("unit-scopescounts",
+              lambda: U._table_scopes_counts(_oed, _paras,
+                                             _body),
+              lambda: r.table_scopes_counts(_oed, _paras,
+                                            _body), 1,
+              gate=False)
+    time_both("unit-datarefs",
+              lambda: U.unit_data_refs(_oed, 0x17C6),
+              lambda: r.unit_data_refs(_oed, 0x17C6), 1,
+              gate=False)
+    time_both("unit-varev",
+              lambda: U.unit_var_evidence(_oed, 0x17C6),
+              lambda: r.unit_var_evidence(_oed, 0x17C6), 1,
+              gate=False)
+    time_both("unit-swuntyped",
+              lambda: U.sweep_untyped_offsets(_oed, _paras,
+                                              _body),
+              lambda: r.sweep_untyped_offsets(_oed, _paras,
+                                              _body), 1,
+              gate=False)
+    time_both("unit-swfile",
+              lambda: U.sweep_file_offsets(_oed, _paras,
+                                           _body),
+              lambda: r.sweep_file_offsets(_oed, _paras,
+                                           _body), 1,
+              gate=False)
+    time_both("unit-swbuf",
+              lambda: U.sweep_buf_offsets(_oed, _paras, _body),
+              lambda: r.sweep_buf_offsets(_oed, _paras, _body),
+              1, gate=False)
+    time_both("unit-swpointer",
+              lambda: U.sweep_pointer_fields(_oed, _paras,
+                                             _body),
+              lambda: r.sweep_pointer_fields(_oed, _paras,
+                                             _body), 1,
+              gate=False)
+    time_both("unit-swstrcap",
+              lambda: U.sweep_string_capacities(_oed, _paras,
+                                                _body),
+              lambda: r.sweep_string_capacities(_oed, _paras,
+                                                _body), 1,
+              gate=False)
+    time_both("unit-swdatatab",
+              lambda: U.sweep_data_tables(_oed, _paras,
+                                          _body),
+              lambda: r.sweep_data_tables(_oed, _paras,
+                                          _body), 1,
+              gate=False)
+    time_both("unit-swrectab",
+              lambda: U.sweep_record_tables(_oed, _paras,
+                                            _body, dict(_st1)),
+              lambda: r.sweep_record_tables(_oed, _paras,
+                                            _body, dict(_st1)),
+              1, gate=False)
+    time_both("unit-swovtab",
+              lambda: U.sweep_overlay_tables(_oed, _paras,
+                                             _body, dict(_st1),
+                                             dict(_rc1)),
+              lambda: r.sweep_overlay_tables(_oed, _paras,
+                                             _body, dict(_st1),
+                                             dict(_rc1)), 1,
+              gate=False)
+    time_both("unit-swbyteov",
+              lambda: U.sweep_byte_overlays(_oed, _paras,
+                                            _body, dict(_st1),
+                                            dict(_rc1)),
+              lambda: r.sweep_byte_overlays(_oed, _paras,
+                                            _body, dict(_st1),
+                                            dict(_rc1)), 1,
+              gate=False)
+
+    # --- R1j equality (unrouted: twin loses 1.3x) ---
+    from tpdecomp.helpers import shape_offsets as _jso
+    from tpdecomp.mz import parse_mz as _jpmz
+    from tpdecomp.reconstruct import _byte_arrays as _jba
+    from tpdecomp.reconstruct import _byte_cell_names as _jbcn
+    from tpdecomp.reconstruct import _var_items as _jvi
+    from tpdecomp.reconstruct import _var_name_map as _jvnm
+    from tpdecomp.reconstruct import analyse as _jan
+    _jdata = open("corpus/OTCHLAN.EXE", "rb").read()
+    _jmz = _jpmz(_jdata)
+    _jart, _jsplit, _jsys, _, _jrel = _jan(_jdata)
+    _jvi_out = _jvi(_jdata, _jsplit, _jrel)
+    _jvn = _jvnm(_jvi_out, None)
+    _jvn.update({o: n for o, n in _jbcn(_jvi_out).items()
+                 if o not in _jvn})
+    _job = dict(_jmz.relocation_segment_ranges())
+    _joh = _jso(_jmz.image[_jsys * 16:_job[_jsys] * 16])
+    assert U.scan_pre_entry_spans(
+        _jsplit.pre_entry, _jrel, _joh, _jvn,
+        _jba(_jvi_out, ""), _jsys, _jsplit.body) == \
+        r.scan_pre_entry_spans(
+            _jsplit.pre_entry, _jrel, _joh, _jvn,
+            _jba(_jvi_out, ""), _jsys, _jsplit.body)
+    assert U.scan_pre_entry_spans(b"", set(), {}, {}, {},
+                                  None, []) == \
+        r.scan_pre_entry_spans(b"", set(), {}, {}, {}, None,
+                               [])
+    assert outcome(U.scan_pre_entry_spans, None, None, None,
+                   None, None, None, None) == \
+        outcome(r.scan_pre_entry_spans, None, None, None,
+                None, None, None, None)
+
+    # --- R1j timings (info only) ---
+    time_both("unit-scanprespans",
+              lambda: U.scan_pre_entry_spans(
+                  _jsplit.pre_entry, _jrel, _joh, _jvn,
+                  _jba(_jvi_out, ""), _jsys, _jsplit.body),
+              lambda: r.scan_pre_entry_spans(
+                  _jsplit.pre_entry, _jrel, _joh, _jvn,
+                  _jba(_jvi_out, ""), _jsys, _jsplit.body),
+              1, gate=False)
+
+    # --- U1g equality (all 9 unrouted: twins lose 1.7x-7.2x) ---
+    def _uctx(**kw):
+        d = dict(frame_locals={}, slots=[], variables={},
+                 params={}, param_temps={}, frame_caps={},
+                 string_caps={}, record_text={}, prefix="",
+                 table_layouts={}, vrelax=None, helpers={},
+                 system_seg=None, paragraph=0, body_start=0,
+                 entries={}, cross_bytes={}, cross_slots={},
+                 cross_names={}, cross_results={},
+                 results={},
+                 own_name=lambda t: None,
+                 local_names={}, spans=[],
+                 span_set_memo=None, ret_of_memo=None)
+        d.update(kw)
+        return SimpleNamespace(**d)
+
+    _uc = _uctx(frame_locals={4: ("L4", "word")},
+                variables={8: ("G8", "integer")},
+                slots=[slot(2, typename="byte")])
+    assert U._ifield_counter_text(
+        _uc, ("counter", "local", 4, 0)) == \
+        r.ifield_counter_text(
+            _uc, ("counter", "local", 4, 0)) == "L4"
+    assert U._ifield_counter_text(
+        _uc, ("counter", "local", 4, -3)) == \
+        r.ifield_counter_text(
+            _uc, ("counter", "local", 4, -3)) == "L4 - 3"
+    assert U._ifield_counter_text(
+        _uc, ("counter", "local", 9, 0)) == \
+        r.ifield_counter_text(
+            _uc, ("counter", "local", 9, 0)) is None
+    assert U._ifield_counter_text(
+        _uc, ("counter", "param", 2, 1)) == \
+        r.ifield_counter_text(
+            _uc, ("counter", "param", 2, 1))
+    assert U._ifield_counter_text(
+        _uc, ("counter", "global", 8, 0)) == \
+        r.ifield_counter_text(
+            _uc, ("counter", "global", 8, 0))
+    assert U._ifield_counter_text(_uc, ("zzz",)) == \
+        r.ifield_counter_text(_uc, ("zzz",)) is None
+    assert outcome(U._ifield_counter_text, _uc, None) == \
+        outcome(r.ifield_counter_text, _uc, None)
+    _old_ic, _old_rr = U._ifield_counter_text, U._record_field_ref
+    try:
+        U._ifield_counter_text = lambda c, k: "C"
+        U._record_field_ref = lambda c, t, f, d, w: f"R{t}"
+        assert U._indexed_field_text(
+            _uc, ("p", ("counter",), 2, 0, 2)) == \
+            r.indexed_field_text(
+                _uc, ("p", ("counter",), 2, 0, 2)) == "RC"
+        U._ifield_counter_text = lambda c, k: None
+        assert U._indexed_field_text(
+            _uc, ("p", ("counter",), 2, 0, 2)) == \
+            r.indexed_field_text(
+                _uc, ("p", ("counter",), 2, 0, 2)) is None
+    finally:
+        U._ifield_counter_text, U._record_field_ref = \
+            _old_ic, _old_rr
+    assert outcome(U._indexed_field_text, _uc, None) == \
+        outcome(r.indexed_field_text, _uc, None)
+    _old_il, _old_rh = U._int_leaf_load, U._real_helper
+    try:
+        U._int_leaf_load = lambda c, i, p: ("L", "word", 1)
+        U._real_helper = lambda c, i: "int_to_real"
+        assert U._real_int_leaf(_uc, [ins(), ins()], 0) == \
+            r.real_int_leaf(_uc, [ins(), ins()], 0) == \
+            ("L", 2)
+        U._real_helper = lambda c, i: "other"
+        assert U._real_int_leaf(_uc, [ins(), ins()], 0) == \
+            r.real_int_leaf(_uc, [ins(), ins()], 0) is None
+        U._int_leaf_load = lambda c, i, p: None
+        assert U._real_int_leaf(_uc, [ins(), ins()], 0) == \
+            r.real_int_leaf(_uc, [ins(), ins()], 0) is None
+    finally:
+        U._int_leaf_load, U._real_helper = _old_il, _old_rh
+    assert U._real_int_leaf(_uc, [], 0) == \
+        r.real_int_leaf(_uc, [], 0) is None
+    _old_fp = U._far_param_name
+    try:
+        U._far_param_name = lambda c, d: "P"
+        _ll = [ins(raw=b"\xc4\x7e\x02"),
+               ins(raw=b"\x26\x8b\x05"),
+               ins(raw=b"\x26\x8b\x55\x02")]
+        _lc = _uctx(slots=[slot(2, var=True, size=4,
+                                typename="LongInt")])
+        assert U._long_leaf(_lc, _ll, 0) == \
+            r.long_leaf(_lc, _ll, 0) == ("P", "longint", 3)
+        assert U._long_leaf(_lc, _ll[:2], 0) == \
+            r.long_leaf(_lc, _ll[:2], 0) is None
+    finally:
+        U._far_param_name = _old_fp
+    assert U._long_leaf(_uc, [ins()], 0) == \
+        r.long_leaf(_uc, [ins()], 0) is None
+    _old_cf = U._call_fed_leaf
+    try:
+        U._call_fed_leaf = lambda c, i, p: ("F", "word", 2)
+        assert U._int_leaf_load(_uc, [ins()] * 3, 0) == \
+            r.int_leaf_load(_uc, [ins()] * 3, 0) == \
+            ("F", "word", 2)
+    finally:
+        U._call_fed_leaf = _old_cf
+    assert U._int_leaf_load(_uc, [], 0) == \
+        r.int_leaf_load(_uc, [], 0) is None
+    assert U._real_parses(_uc, [], 0) == \
+        r.real_parses(_uc, [], 0) == []
+    assert U._real_parses(_uc, [ins()], 0, 9, {}) == \
+        r.real_parses(_uc, [ins()], 0, 9, {}) == []
+    _memo1, _memo2 = {}, {}
+    assert U._real_parses(_uc, [ins()], 0, 0, _memo1) == \
+        r.real_parses(_uc, [ins()], 0, 0, _memo2)
+    assert _memo1 == _memo2
+    assert U._real_cmp_at(_uc, [], 0) == \
+        r.real_cmp_at(_uc, [], 0) is None
+    assert U._real_cmp_at(_uc, [ins()], 0) == \
+        r.real_cmp_at(_uc, [ins()], 0) is None
+    assert U._realtruncx_text(_uc, [], 0, 0) == \
+        r.realtruncx_text(_uc, [], 0, 0) is None
+    assert U._realtruncx_text(_uc, [ins()], 0, 1) == \
+        r.realtruncx_text(_uc, [ins()], 0, 1) is None
+    assert U._realtruncx_text(_uc, [ins()], 1, 0) == \
+        r.realtruncx_text(_uc, [ins()], 1, 0) is None
+    _old_tf = U._text_file_name
+    _old_sf = set(U.STANDARD_FILES)
+    try:
+        # NOTE: earlier benches re-measure the global
+        # Input/Output pair; pin the default here.
+        U.STANDARD_FILES.clear()
+        U.STANDARD_FILES.update({0x06A2, 0x07A2})
+        U._text_file_name = lambda c, o: "F"
+        assert U._render_write(_uc, 0x06A2, [], False, [],
+                               []) == \
+            r.render_write(_uc, 0x06A2, [], False, [],
+                           []) == ["  Write;"]
+        assert U._render_write(_uc, 0x06A2, [], True, [],
+                               []) == \
+            r.render_write(_uc, 0x06A2, [], True, [],
+                           []) == ["  WriteLn;"]
+        U._text_file_name = lambda c, o: None
+        assert U._render_write(_uc, 0, [], False, [], []) == \
+            r.render_write(_uc, 0, [], False, [], []) is None
+    finally:
+        U._text_file_name = _old_tf
+        U.STANDARD_FILES.clear()
+        U.STANDARD_FILES.update(_old_sf)
+    assert outcome(U._render_write, _uc, 0, [("bogus",)],
+                   False, [], []) == \
+        outcome(r.render_write, _uc, 0, [("bogus",)],
+                False, [], [])
+
+    # --- U1g timings (info only: all lose, none gated) ---
+    time_both("unit-ifieldcounter",
+              lambda: U._ifield_counter_text(
+                  _uc, ("counter", "local", 4, 0)),
+              lambda: r.ifield_counter_text(
+                  _uc, ("counter", "local", 4, 0)), 2000,
+              gate=False)
+    U._ifield_counter_text = lambda c, k: "C"
+    U._record_field_ref = lambda c, t, f, d, w: f"R{t}"
+    try:
+        time_both("unit-indexedfield",
+                  lambda: U._indexed_field_text(
+                      _uc, ("p", ("counter",), 2, 0, 2)),
+                  lambda: r.indexed_field_text(
+                      _uc, ("p", ("counter",), 2, 0, 2)),
+                  2000, gate=False)
+    finally:
+        U._ifield_counter_text, U._record_field_ref = \
+            _old_ic, _old_rr
+    time_both("unit-realparses",
+              lambda: U._real_parses(_uc, [ins()], 0),
+              lambda: r.real_parses(_uc, [ins()], 0), 500,
+              gate=False)
+    time_both("unit-intleafload",
+              lambda: U._int_leaf_load(_uc, [ins()], 0),
+              lambda: r.int_leaf_load(_uc, [ins()], 0), 2000,
+              gate=False)
+    time_both("unit-renderwrite",
+              lambda: U._render_write(_uc, 0, [], False, [],
+                                      []),
+              lambda: r.render_write(_uc, 0, [], False, [],
+                                     []), 2000, gate=False)
+
+
 def main(argv):
     which = argv[1:] or sorted(BENCHES)
     for name in which:

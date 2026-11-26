@@ -297,21 +297,21 @@ def _adv_chain(insns, pos, bytelen):
 def _ifield_adjust(insns, pos, total):
     """Twinned `disasm._ifield_adjust` (see its docstring)."""
     return _route("_ifield_adjust", insns, (),
-                  lambda view, ctx: _rust.ifield_adjust(view, pos, total),
+                  lambda view, ctx: _rust.probe_ifield_adjust(view, pos, total),
                   lambda: _py()._ifield_adjust(insns, pos, total))
 
 
 def _ifield_consumer(insns, pos, total):
     """Twinned `disasm._ifield_consumer` (see its docstring)."""
     return _route("_ifield_consumer", insns, (),
-                  lambda view, ctx: _rust.ifield_consumer(view, pos, total),
+                  lambda view, ctx: _rust.probe_ifield_consumer(view, pos, total),
                   lambda: _py()._ifield_consumer(insns, pos, total))
 
 
 def _ifield_outer_mul(insns, pos, total):
     """Twinned `disasm._ifield_outer_mul` (see its docstring)."""
     return _route("_ifield_outer_mul", insns, (),
-                  lambda view, ctx: _rust.ifield_outer_mul(view, pos, total),
+                  lambda view, ctx: _rust.probe_ifield_outer_mul(view, pos, total),
                   lambda: _py()._ifield_outer_mul(insns, pos, total))
 
 
@@ -328,7 +328,7 @@ def _index_di_load(ins):
 def _ifield_shifts(insns, pos, total):
     """Twinned `disasm._ifield_shifts` (see its docstring)."""
     return _route("_ifield_shifts", insns, (),
-                  lambda view, ctx: _rust.ifield_shifts(view, pos, total),
+                  lambda view, ctx: _rust.probe_ifield_shifts(view, pos, total),
                   lambda: _py()._ifield_shifts(insns, pos, total))
 
 
@@ -342,14 +342,14 @@ def _word_push_cell(insns, index):
 def lea_str_arm(insns, index):
     """Twinned `disasm.lea_str_arm` (see its docstring)."""
     return _route("lea_str_arm", insns, (),
-                  lambda view, ctx: _rust.lea_str_arm(view, index),
+                  lambda view, ctx: _rust.probe_lea_str_arm(view, index),
                   lambda: _py().lea_str_arm(insns, index))
 
 
 def text_file_arm(insns, index):
     """Twinned `disasm.text_file_arm` (see its docstring)."""
     return _route("text_file_arm", insns, (),
-                  lambda view, ctx: _rust.text_file_arm(view, index),
+                  lambda view, ctx: _rust.probe_text_file_arm(view, index),
                   lambda: _py().text_file_arm(insns, index))
 
 

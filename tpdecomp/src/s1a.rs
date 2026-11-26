@@ -14147,7 +14147,7 @@ pub mod probe {
     use std::collections::HashMap;
 
     #[pyfunction]
-    fn long_jcc(view: &SpanView, pos: i64, want: i64) -> bool {
+    fn probe_long_jcc(view: &SpanView, pos: i64, want: i64) -> bool {
         twin::long_jcc(at(&view.insns, pos), want)
     }
 
@@ -14175,13 +14175,27 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn value_operand(raw: Vec<u8>) -> Option<Val> {
-        twin::value_operand(&raw).map(|(kind, v)| {
+    fn value_operand(raw: &Bound<'_, PyAny>) -> PyResult<Option<Val>> {
+        use pyo3::types::{PyByteArray, PyBytes};
+        // NOTE: bytes-like only (a list would compare by value
+        // where `_py` compares by type).
+        if !raw.is_instance_of::<PyBytes>()
+            && !raw.is_instance_of::<PyByteArray>()
+        {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                format!(
+                    "expected bytes or bytearray, got {}",
+                    raw.get_type().name()?
+                ),
+            ));
+        }
+        let raw: Vec<u8> = raw.extract()?;
+        Ok(twin::value_operand(&raw).map(|(kind, v)| {
             Val::Tuple(vec![
                 Val::Str(kind.to_string()),
                 Val::Int(v),
             ])
-        })
+        }))
     }
 
     #[pyfunction]
@@ -14202,8 +14216,24 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn long_imm(raw: Vec<u8>, width: i64) -> Option<i64> {
-        twin::long_imm(&raw, width)
+    fn long_imm(
+        raw: &Bound<'_, PyAny>,
+        width: i64,
+    ) -> PyResult<Option<i64>> {
+        use pyo3::types::{PyByteArray, PyBytes};
+        // NOTE: bytes-like only, like the other raw twins.
+        if !raw.is_instance_of::<PyBytes>()
+            && !raw.is_instance_of::<PyByteArray>()
+        {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                format!(
+                    "expected bytes or bytearray, got {}",
+                    raw.get_type().name()?
+                ),
+            ));
+        }
+        let raw: Vec<u8> = raw.extract()?;
+        Ok(twin::long_imm(&raw, width))
     }
 
     #[pyfunction]
@@ -14235,7 +14265,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn boolean_call(sigs: &Bound<PyDict>, seg: i64, off: i64) -> Option<String> {
+    fn probe_boolean_call(sigs: &Bound<PyDict>, seg: i64, off: i64) -> Option<String> {
         let outer: HashMap<i64, HashMap<i64, (String, bool)>> =
             sigs.extract().ok()?;
         let mut maps = HashMap::with_capacity(outer.len());
@@ -14253,7 +14283,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn word_index_load(
+    fn probe_word_index_load(
         view: &SpanView,
         pos: i64,
         scope: Option<String>,
@@ -14282,7 +14312,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn byte_const_assign(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_byte_const_assign(view: &SpanView, pos: i64) -> Option<Val> {
         twin::byte_const_assign(at(&view.insns, pos)).map(|(a, v)| {
             Val::Tuple(vec![Val::Int(a), Val::Int(v)])
         })
@@ -14294,24 +14324,46 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn arith_operand(raw: Vec<u8>, op: &str) -> Option<Val> {
-        twin::arith_operand(&raw, op).map(|(kind, v)| {
+    fn arith_operand(
+        raw: &Bound<'_, PyAny>,
+        op: &str,
+    ) -> PyResult<Option<Val>> {
+        use pyo3::exceptions::PyKeyError;
+        use pyo3::types::{PyByteArray, PyBytes};
+        // NOTE: bytes-like only (lists would compare by value
+        // where `_py` compares by type); unknown ops raise
+        // KeyError exactly like `_py` (routable since D1b).
+        if !raw.is_instance_of::<PyBytes>()
+            && !raw.is_instance_of::<PyByteArray>()
+        {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                format!(
+                    "expected bytes or bytearray, got {}",
+                    raw.get_type().name()?
+                ),
+            ));
+        }
+        if op != "add" && op != "sub" {
+            return Err(PyKeyError::new_err(op.to_string()));
+        }
+        let raw: Vec<u8> = raw.extract()?;
+        Ok(twin::arith_operand(&raw, op).map(|(kind, v)| {
             Val::Tuple(vec![
                 Val::Str(kind.to_string()),
                 Val::Int(v),
             ])
-        })
+        }))
     }
 
     #[pyfunction]
-    fn const_word_push(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_const_word_push(view: &SpanView, pos: i64) -> Option<Val> {
         twin::const_word_push(&view.insns, pos).map(|(v, n)| {
             Val::Tuple(vec![Val::Int(v), Val::Int(n)])
         })
     }
 
     #[pyfunction]
-    fn fill_value_word(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_fill_value_word(view: &SpanView, pos: i64) -> Option<Val> {
         twin::fill_value_word(&view.insns, pos).map(|(v, end)| {
             Val::Tuple(vec![Val::Int(v), Val::Int(end)])
         })
@@ -14408,7 +14460,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn move_count_word(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_move_count_word(view: &SpanView, pos: i64) -> Option<Val> {
         twin::move_count_word(&view.insns, pos).map(|(v, end)| {
             Val::Tuple(vec![Val::Int(v), Val::Int(end)])
         })
@@ -14427,7 +14479,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn byte_add_word(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_byte_add_word(view: &SpanView, index: i64) -> Option<Val> {
         twin::byte_add_word(&view.insns, index).map(|(a, b, c, len)| {
             Val::Tuple(vec![
                 Val::Int(a),
@@ -14439,7 +14491,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn frame_byte_const(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_frame_byte_const(view: &SpanView, pos: i64) -> Option<Val> {
         twin::frame_byte_const(at(&view.insns, pos)).map(|(d, v, len)| {
             Val::Tuple(vec![
                 Val::Int(d),
@@ -14450,7 +14502,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn randomize_call(
+    fn probe_randomize_call(
         view: &SpanView,
         index: i64,
         helpers: &Bound<PyDict>,
@@ -14472,7 +14524,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn block_mem_ptr(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_block_mem_ptr(view: &SpanView, pos: i64) -> Option<Val> {
         twin::block_mem_ptr(&view.insns, pos).map(|(seg, off, skip)| {
             Val::Tuple(vec![
                 Val::Int(seg),
@@ -14496,7 +14548,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn byte_copy(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_byte_copy(view: &SpanView, index: i64) -> Option<Val> {
         twin::byte_copy(&view.insns, index).map(|(dst, src, len)| {
             Val::Tuple(vec![
                 Val::Int(dst),
@@ -14525,17 +14577,31 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn self_op_cell(raw: Vec<u8>) -> Option<Val> {
-        twin::self_op_cell(&raw).map(|(space, ident)| {
+    fn self_op_cell(raw: &Bound<'_, PyAny>) -> PyResult<Option<Val>> {
+        use pyo3::types::{PyByteArray, PyBytes};
+        // NOTE: bytes-like only (a list would compare by value
+        // where `_py` compares by type).
+        if !raw.is_instance_of::<PyBytes>()
+            && !raw.is_instance_of::<PyByteArray>()
+        {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                format!(
+                    "expected bytes or bytearray, got {}",
+                    raw.get_type().name()?
+                ),
+            ));
+        }
+        let raw: Vec<u8> = raw.extract()?;
+        Ok(twin::self_op_cell(&raw).map(|(space, ident)| {
             Val::Tuple(vec![
                 Val::Str(space.to_string()),
                 Val::Int(ident),
             ])
-        })
+        }))
     }
 
     #[pyfunction]
-    fn frame_word_const(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_frame_word_const(view: &SpanView, pos: i64) -> Option<Val> {
         twin::frame_word_const(at(&view.insns, pos)).map(|(d, v, len)| {
             Val::Tuple(vec![
                 Val::Int(d),
@@ -14546,7 +14612,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn real_const_triple(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_real_const_triple(view: &SpanView, index: i64) -> Option<Val> {
         twin::real_const_triple(&view.insns, index).map(|(bytes, end)| {
             Val::Tuple(vec![Val::Bytes(bytes), Val::Int(end)])
         })
@@ -14571,7 +14637,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn word_copy(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_word_copy(view: &SpanView, index: i64) -> Option<Val> {
         twin::word_copy(&view.insns, index).map(|(dst, src, len)| {
             Val::Tuple(vec![
                 Val::Int(dst),
@@ -14597,7 +14663,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn string_ptr_arm(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_string_ptr_arm(view: &SpanView, index: i64) -> Option<Val> {
         twin::string_ptr_arm(&view.insns, index).map(|(space, v, n)| {
             Val::Tuple(vec![
                 Val::Str(space.to_string()),
@@ -14608,7 +14674,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn les_ptr_load(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_les_ptr_load(view: &SpanView, index: i64) -> Option<Val> {
         twin::les_ptr_load(&view.insns, index).map(
             |(ptr, field, indexed, len)| {
                 Val::Tuple(vec![
@@ -14622,7 +14688,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn long_paramside_leaf(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_long_paramside_leaf(view: &SpanView, index: i64) -> Option<Val> {
         twin::long_paramside_leaf(&view.insns, index).map(
             |(disp, op, constant, len)| {
                 Val::Tuple(vec![
@@ -14636,7 +14702,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn widened_minteger(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_widened_minteger(view: &SpanView, index: i64) -> Option<Val> {
         twin::widened_minteger(&view.insns, index).map(
             |(mem, op, constant, len)| {
                 Val::Tuple(vec![
@@ -14720,7 +14786,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn byte_self_arith(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_byte_self_arith(view: &SpanView, index: i64) -> Option<Val> {
         twin::byte_self_arith(&view.insns, index).map(|(addr, op, arg, len)| {
             Val::Tuple(vec![
                 Val::Int(addr),
@@ -14732,7 +14798,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn upcase_assign(
+    fn probe_upcase_assign(
         view: &SpanView,
         index: i64,
         helpers: &Bound<PyDict>,
@@ -14781,7 +14847,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn dword_copy(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_dword_copy(view: &SpanView, index: i64) -> Option<Val> {
         twin::dword_copy(&view.insns, index).map(|(dst, src, len)| {
             Val::Tuple(vec![
                 Val::Int(dst),
@@ -14792,7 +14858,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn word_mod_assign(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_word_mod_assign(view: &SpanView, index: i64) -> Option<Val> {
         twin::word_mod_assign(&view.insns, index).map(|(dst, src, div, len)| {
             Val::Tuple(vec![
                 Val::Int(dst),
@@ -14804,7 +14870,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn byte_counter_load(
+    fn probe_byte_counter_load(
         view: &SpanView,
         index: i64,
         scope: Option<String>,
@@ -14843,7 +14909,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn random_index_use(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_random_index_use(view: &SpanView, index: i64) -> Option<Val> {
         twin::random_index_use(&view.insns, index).map(|(form, a, b, len)| {
             Val::Tuple(vec![
                 Val::Str(form.to_string()),
@@ -14855,7 +14921,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn word_div_assign(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_word_div_assign(view: &SpanView, index: i64) -> Option<Val> {
         twin::word_div_assign(&view.insns, index).map(|(dst, src, div, len)| {
             Val::Tuple(vec![
                 Val::Int(dst),
@@ -14867,7 +14933,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn random_word_sink(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_random_word_sink(view: &SpanView, index: i64) -> Option<Val> {
         twin::random_word_sink(&view.insns, index).map(
             |(kind, value, width, len)| {
                 Val::Tuple(vec![
@@ -14881,7 +14947,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn plaintable_byte_arm(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_plaintable_byte_arm(view: &SpanView, pos: i64) -> Option<Val> {
         twin::plaintable_byte_arm(&view.insns, pos).map(|((space, ident), n)| {
             Val::Tuple(vec![
                 Val::Tuple(vec![
@@ -14894,7 +14960,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn word_sub_mul_assign(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_word_sub_mul_assign(view: &SpanView, index: i64) -> Option<Val> {
         twin::word_sub_mul_assign(&view.insns, index).map(
             |(word, a, b, mul, len)| {
                 Val::Tuple(vec![
@@ -14909,7 +14975,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn word_shr_div_assign(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_word_shr_div_assign(view: &SpanView, index: i64) -> Option<Val> {
         twin::word_shr_div_assign(&view.insns, index).map(|(dst, src, div, len)| {
             Val::Tuple(vec![
                 Val::Int(dst),
@@ -14935,7 +15001,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn long_div_assign(
+    fn probe_long_div_assign(
         view: &SpanView,
         index: i64,
         helpers: &Bound<PyDict>,
@@ -14956,7 +15022,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn upcase_indexed_assign(
+    fn probe_upcase_indexed_assign(
         view: &SpanView,
         index: i64,
         helpers: &Bound<PyDict>,
@@ -14998,7 +15064,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn word_sub_byte_assign(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_word_sub_byte_assign(view: &SpanView, index: i64) -> Option<Val> {
         twin::word_sub_byte_assign(&view.insns, index).map(
             |(word, byte, doubled, arg, imm_first, len)| {
                 Val::Tuple(vec![
@@ -15177,7 +15243,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn byte_index_load(
+    fn probe_byte_index_load(
         view: &SpanView,
         pos: i64,
         scope: Option<String>,
@@ -15203,7 +15269,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn ifield_mul_consumer(
+    fn probe_ifield_mul_consumer(
         view: &SpanView,
         pos: i64,
         total: i64,
@@ -15220,7 +15286,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn block_abs_ptr(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_block_abs_ptr(view: &SpanView, pos: i64) -> Option<Val> {
         twin::block_abs_ptr(&view.insns, pos).map(|(seg, off, skip)| {
             Val::Tuple(vec![
                 Val::Int(seg),
@@ -15241,7 +15307,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn far_slot_ptr_load(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_far_slot_ptr_load(view: &SpanView, index: i64) -> Option<Val> {
         twin::far_slot_ptr_load(&view.insns, index).map(|(depth, len)| {
             Val::Tuple(vec![Val::Int(depth), Val::Int(len)])
         })
@@ -15264,7 +15330,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn shortenable_jump(view: &SpanView, pos: i64) -> bool {
+    fn probe_shortenable_jump(view: &SpanView, pos: i64) -> bool {
         twin::shortenable_jump(at(&view.insns, pos))
     }
 
@@ -15286,7 +15352,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn long_fold_side(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_long_fold_side(view: &SpanView, index: i64) -> Option<Val> {
         twin::long_fold_side(&view.insns, index).map(|(op, off)| {
             Val::Tuple(vec![
                 Val::Str(op.to_string()),
@@ -15372,23 +15438,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn label_decl(labels: &Bound<PyDict>) -> Val {
-        let mut map = HashMap::with_capacity(labels.len());
-        for (key, value) in labels.iter() {
-            let addr: i64 = key.extract().unwrap();
-            let name: String = value.extract().unwrap();
-            map.insert(addr, name);
-        }
-        Val::List(
-            twin::label_decl(&map)
-                .into_iter()
-                .map(Val::Str)
-                .collect(),
-        )
-    }
-
-    #[pyfunction]
-    fn index_di_load(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_index_di_load(view: &SpanView, pos: i64) -> Option<Val> {
         twin::index_di_load(at(&view.insns, pos)).map(|(space, ident)| {
             Val::Tuple(vec![Val::Str(space.to_string()), Val::Int(ident)])
         })
@@ -15448,7 +15498,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn assign_file_depth(
+    fn probe_assign_file_depth(
         view: &SpanView,
         index: i64,
         helpers: &Bound<PyDict>,
@@ -15504,7 +15554,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn data_symbol_text(
+    fn probe_data_symbol_text(
         view: &SpanView,
         pos: i64,
         text: &str,
@@ -15527,7 +15577,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn index_counter_load(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_index_counter_load(view: &SpanView, pos: i64) -> Option<Val> {
         twin::index_counter_load(at(&view.insns, pos)).map(
             |(space, ident, size)| {
                 Val::Tuple(vec![
@@ -15715,7 +15765,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn assign_local_call(
+    fn probe_assign_local_call(
         view: &SpanView,
         index: i64,
         helpers: &Bound<PyDict>,
@@ -15738,7 +15788,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn widened_byteprod(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_widened_byteprod(view: &SpanView, index: i64) -> Option<Val> {
         twin::widened_byteprod(&view.insns, index).map(|(off, factor, len)| {
             Val::Tuple(vec![
                 Val::Int(off),
@@ -15749,7 +15799,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn assign_call(
+    fn probe_assign_call(
         view: &SpanView,
         index: i64,
         helpers: &Bound<PyDict>,
@@ -16337,7 +16387,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn str_expr_threaded_copyfn(
+    fn probe_str_expr_threaded_copyfn(
         view: &SpanView,
         index: i64,
         helpers: &Bound<PyDict>,
@@ -16669,7 +16719,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn word_const_assign(view: &SpanView, pos: i64) -> Option<Val> {
+    fn probe_word_const_assign(view: &SpanView, pos: i64) -> Option<Val> {
         twin::word_const_assign(at(&view.insns, pos)).map(|(addr, value)| {
             Val::Tuple(vec![Val::Int(addr), Val::Int(value)])
         })
@@ -16768,7 +16818,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn writeln_call(
+    fn probe_writeln_call(
         view: &SpanView,
         index: i64,
         helpers: &Bound<PyDict>,
@@ -19210,7 +19260,7 @@ pub mod probe {
     }
 
     pub fn register(m: &Bound<PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(long_jcc, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_long_jcc, m)?)?;
         m.add_function(wrap_pyfunction!(push_acc, m)?)?;
         m.add_function(wrap_pyfunction!(pop_arg, m)?)?;
         m.add_function(wrap_pyfunction!(bp_operands, m)?)?;
@@ -19221,29 +19271,29 @@ pub mod probe {
         m.add_function(wrap_pyfunction!(char_literal, m)?)?;
         m.add_function(wrap_pyfunction!(reg_zero, m)?)?;
         m.add_function(wrap_pyfunction!(wordmul_text, m)?)?;
-        m.add_function(wrap_pyfunction!(boolean_call, m)?)?;
-        m.add_function(wrap_pyfunction!(word_index_load, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_boolean_call, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_word_index_load, m)?)?;
         m.add_function(wrap_pyfunction!(real_prec, m)?)?;
-        m.add_function(wrap_pyfunction!(byte_const_assign, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_byte_const_assign, m)?)?;
         m.add_function(wrap_pyfunction!(upcase_text, m)?)?;
-        m.add_function(wrap_pyfunction!(byte_index_load, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_byte_index_load, m)?)?;
         m.add_function(wrap_pyfunction!(file_argument, m)?)?;
-        m.add_function(wrap_pyfunction!(ifield_mul_consumer, m)?)?;
-        m.add_function(wrap_pyfunction!(block_abs_ptr, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_ifield_mul_consumer, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_block_abs_ptr, m)?)?;
         m.add_function(wrap_pyfunction!(leaf_prec, m)?)?;
         m.add_function(wrap_pyfunction!(walk_stop, m)?)?;
-        m.add_function(wrap_pyfunction!(far_slot_ptr_load, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_far_slot_ptr_load, m)?)?;
         m.add_function(wrap_pyfunction!(wordsub_text, m)?)?;
-        m.add_function(wrap_pyfunction!(shortenable_jump, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_shortenable_jump, m)?)?;
         m.add_function(wrap_pyfunction!(long_wordside_leaf, m)?)?;
         m.add_function(wrap_pyfunction!(byte_load, m)?)?;
-        m.add_function(wrap_pyfunction!(long_fold_side, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_long_fold_side, m)?)?;
         m.add_function(wrap_pyfunction!(width_at, m)?)?;
         m.add_function(wrap_pyfunction!(byteexpr_text, m)?)?;
         m.add_function(wrap_pyfunction!(record_slot_vote, m)?)?;
         m.add_function(wrap_pyfunction!(arith_operand, m)?)?;
-        m.add_function(wrap_pyfunction!(const_word_push, m)?)?;
-        m.add_function(wrap_pyfunction!(fill_value_word, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_const_word_push, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_fill_value_word, m)?)?;
         m.add_function(wrap_pyfunction!(long_constside_leaf, m)?)?;
         m.add_function(wrap_pyfunction!(pas_string_parts, m)?)?;
         m.add_function(wrap_pyfunction!(string_chain_levels, m)?)?;
@@ -19251,32 +19301,32 @@ pub mod probe {
         m.add_function(wrap_pyfunction!(len_cond, m)?)?;
         m.add_function(wrap_pyfunction!(arith_guard_text, m)?)?;
         m.add_function(wrap_pyfunction!(layout_lo, m)?)?;
-        m.add_function(wrap_pyfunction!(move_count_word, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_move_count_word, m)?)?;
         m.add_function(wrap_pyfunction!(result_temp_bytes, m)?)?;
-        m.add_function(wrap_pyfunction!(byte_add_word, m)?)?;
-        m.add_function(wrap_pyfunction!(frame_byte_const, m)?)?;
-        m.add_function(wrap_pyfunction!(randomize_call, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_byte_add_word, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_frame_byte_const, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_randomize_call, m)?)?;
         m.add_function(wrap_pyfunction!(word_zero_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(block_mem_ptr, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_block_mem_ptr, m)?)?;
         m.add_function(wrap_pyfunction!(reg_load, m)?)?;
-        m.add_function(wrap_pyfunction!(byte_copy, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_byte_copy, m)?)?;
         m.add_function(wrap_pyfunction!(fold_call, m)?)?;
         m.add_function(wrap_pyfunction!(self_op_cell, m)?)?;
-        m.add_function(wrap_pyfunction!(frame_word_const, m)?)?;
-        m.add_function(wrap_pyfunction!(real_const_triple, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_frame_word_const, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_real_const_triple, m)?)?;
         m.add_function(wrap_pyfunction!(bytefed_cond, m)?)?;
-        m.add_function(wrap_pyfunction!(word_copy, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_word_copy, m)?)?;
         m.add_function(wrap_pyfunction!(case_test, m)?)?;
-        m.add_function(wrap_pyfunction!(string_ptr_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(les_ptr_load, m)?)?;
-        m.add_function(wrap_pyfunction!(long_paramside_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(widened_minteger, m)?)?;
-        m.add_function(wrap_pyfunction!(word_shr_div_assign, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_string_ptr_arm, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_les_ptr_load, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_long_paramside_leaf, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_widened_minteger, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_word_shr_div_assign, m)?)?;
         m.add_function(wrap_pyfunction!(long_byteprod_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(long_div_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(upcase_indexed_assign, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_long_div_assign, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_upcase_indexed_assign, m)?)?;
         m.add_function(wrap_pyfunction!(arith_cond_text, m)?)?;
-        m.add_function(wrap_pyfunction!(word_sub_byte_assign, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_word_sub_byte_assign, m)?)?;
         m.add_function(wrap_pyfunction!(byte_expr_word, m)?)?;
         m.add_function(wrap_pyfunction!(random_add_call, m)?)?;
         m.add_function(wrap_pyfunction!(byte_arith_test, m)?)?;
@@ -19289,31 +19339,30 @@ pub mod probe {
         m.add_function(wrap_pyfunction!(and_head, m)?)?;
         m.add_function(wrap_pyfunction!(expr_text, m)?)?;
         m.add_function(wrap_pyfunction!(widen_operand, m)?)?;
-        m.add_function(wrap_pyfunction!(byte_self_arith, m)?)?;
-        m.add_function(wrap_pyfunction!(upcase_assign, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_byte_self_arith, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_upcase_assign, m)?)?;
         m.add_function(wrap_pyfunction!(near_call_pair, m)?)?;
-        m.add_function(wrap_pyfunction!(dword_copy, m)?)?;
-        m.add_function(wrap_pyfunction!(word_mod_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(byte_counter_load, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_dword_copy, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_word_mod_assign, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_byte_counter_load, m)?)?;
         m.add_function(wrap_pyfunction!(local_cmp_cond, m)?)?;
-        m.add_function(wrap_pyfunction!(random_index_use, m)?)?;
-        m.add_function(wrap_pyfunction!(word_div_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(random_word_sink, m)?)?;
-        m.add_function(wrap_pyfunction!(plaintable_byte_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(word_sub_mul_assign, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_random_index_use, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_word_div_assign, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_random_word_sink, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_plaintable_byte_arm, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_word_sub_mul_assign, m)?)?;
         m.add_function(wrap_pyfunction!(bare_string_mnemonic, m)?)?;
         m.add_function(wrap_pyfunction!(strip_bare_ptr, m)?)?;
         m.add_function(wrap_pyfunction!(long_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(label_decl, m)?)?;
-        m.add_function(wrap_pyfunction!(index_di_load, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_index_di_load, m)?)?;
         m.add_function(wrap_pyfunction!(ptr_byte_store, m)?)?;
         m.add_function(wrap_pyfunction!(far_slot_store, m)?)?;
         m.add_function(wrap_pyfunction!(long_helpcall_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(assign_file_depth, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_assign_file_depth, m)?)?;
         m.add_function(wrap_pyfunction!(assign_variable_call, m)?)?;
         m.add_function(wrap_pyfunction!(close_call_unchecked, m)?)?;
-        m.add_function(wrap_pyfunction!(data_symbol_text, m)?)?;
-        m.add_function(wrap_pyfunction!(index_counter_load, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_data_symbol_text, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_index_counter_load, m)?)?;
         m.add_function(wrap_pyfunction!(read_frame_array_call, m)?)?;
         m.add_function(wrap_pyfunction!(block_far_ptr, m)?)?;
         m.add_function(wrap_pyfunction!(move_buf_ptr, m)?)?;
@@ -19323,9 +19372,9 @@ pub mod probe {
         m.add_function(wrap_pyfunction!(close_call, m)?)?;
         m.add_function(wrap_pyfunction!(far_field_dest, m)?)?;
         m.add_function(wrap_pyfunction!(byte_counter_load_adjust, m)?)?;
-        m.add_function(wrap_pyfunction!(assign_local_call, m)?)?;
-        m.add_function(wrap_pyfunction!(widened_byteprod, m)?)?;
-        m.add_function(wrap_pyfunction!(assign_call, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_assign_local_call, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_widened_byteprod, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_assign_call, m)?)?;
         m.add_function(wrap_pyfunction!(and_chain, m)?)?;
         m.add_function(wrap_pyfunction!(read_local_call, m)?)?;
         m.add_function(wrap_pyfunction!(ptr_str_assign, m)?)?;
@@ -19348,7 +19397,7 @@ pub mod probe {
         m.add_function(wrap_pyfunction!(check_then_else_body, m)?)?;
         m.add_function(wrap_pyfunction!(scaled_word_mul, m)?)?;
         m.add_function(wrap_pyfunction!(reset_rewrite_unchecked, m)?)?;
-        m.add_function(wrap_pyfunction!(str_expr_threaded_copyfn, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_str_expr_threaded_copyfn, m)?)?;
         m.add_function(wrap_pyfunction!(str_expr_threaded_append, m)?)?;
         m.add_function(wrap_pyfunction!(reset_rewrite_call, m)?)?;
         m.add_function(wrap_pyfunction!(str_const_assign, m)?)?;
@@ -19362,11 +19411,11 @@ pub mod probe {
         m.add_function(wrap_pyfunction!(random_int_self_op, m)?)?;
         m.add_function(wrap_pyfunction!(read_char_call, m)?)?;
         m.add_function(wrap_pyfunction!(string_op_text, m)?)?;
-        m.add_function(wrap_pyfunction!(word_const_assign, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_word_const_assign, m)?)?;
         m.add_function(wrap_pyfunction!(trivial_arg_text, m)?)?;
         m.add_function(wrap_pyfunction!(str_expr_calldef, m)?)?;
         m.add_function(wrap_pyfunction!(str_pair_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(writeln_call, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_writeln_call, m)?)?;
         m.add_function(wrap_pyfunction!(word_table_idx_cmp, m)?)?;
         m.add_function(wrap_pyfunction!(sweep_table_uses, m)?)?;
         m.add_function(wrap_pyfunction!(val_call, m)?)?;

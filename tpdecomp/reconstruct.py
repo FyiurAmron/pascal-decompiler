@@ -15,6 +15,7 @@ from functools import lru_cache
 from typing import (TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Optional,
                     Sequence, Set, Tuple, Union)
 
+from ._accel import _enabled, _rust
 from .detect import Artifact, detect
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
@@ -3145,6 +3146,12 @@ _FLOW_BND = frozenset((
 
 
 def _is_flow_op(ins: Insn) -> bool:
+    if _enabled():
+        return _rust.is_flow_op(ins)
+    return _is_flow_op_py(ins)
+
+
+def _is_flow_op_py(ins: Insn) -> bool:
     """Twin of s3 `is_flow_op`: flow ops by id, prefix-twins out."""
     if ins.id in _FLOW_PLAIN:
         return True
@@ -5579,6 +5586,12 @@ def _asm_block(lines: List[_Line], indent: str = "  ") -> List[str]:
 
 
 def render_data_inline(data: bytes, indent: str = "  ", bytes_per_line: int = 16) -> List[str]:
+    if _enabled():
+        return _rust.render_data_inline(data, indent, bytes_per_line)
+    return render_data_inline_py(data, indent, bytes_per_line)
+
+
+def render_data_inline_py(data: bytes, indent: str = "  ", bytes_per_line: int = 16) -> List[str]:
     """Emit raw data bytes using TP 5.5's INLINE directive (which has no BASM DB)."""
     if not data:
         return []
@@ -6415,6 +6428,13 @@ class _UncutParam(Exception):
 
 def _tile_records(data: bytes, lo: int, hi: int
                   ) -> Optional[List[Tuple[int, bytes]]]:
+    if _enabled():
+        return _rust.tile_records(data, lo, hi)
+    return _tile_records_py(data, lo, hi)
+
+
+def _tile_records_py(data: bytes, lo: int, hi: int
+                     ) -> Optional[List[Tuple[int, bytes]]]:
     """(offset, text) of the length-prefixed records tiling [lo, hi), else None.
 
     An empty record (`db 0`) is the pooled `''` literal (probe E2 in
@@ -7036,6 +7056,12 @@ def _elide_begin_end(items: List[_Line]) -> None:
 
 
 def _then_begin_merged(prev: str, cur: str) -> Optional[str]:
+    if _enabled():
+        return _rust.then_begin_merged(prev, cur)
+    return _then_begin_merged_py(prev, cur)
+
+
+def _then_begin_merged_py(prev: str, cur: str) -> Optional[str]:
     """`begin` fused onto a preceding `then`/`do` header, fitting 127 columns."""
     if cur.strip() == "begin" \
             and (prev.rstrip().endswith(" then")

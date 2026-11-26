@@ -196,8 +196,8 @@ pub mod bridge {
 
     /// Twin probe of `span::has_pfx` for the differential.
     #[pyfunction]
-    fn has_pfx(raw: &[u8], want: &[u8]) -> bool {
-        crate::span::has_pfx(raw, want)
+    fn has_pfx(raw: Vec<u8>, want: Vec<u8>) -> bool {
+        crate::span::has_pfx(&raw, &want)
     }
 
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

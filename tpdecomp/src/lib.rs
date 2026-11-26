@@ -9,6 +9,7 @@ use pyo3::prelude::*;
 
 mod data_layout;
 mod detect;
+mod disasm;
 mod emu;
 mod extract;
 mod helpers;
@@ -17,6 +18,7 @@ mod segments;
 mod stockunits;
 mod cli;
 mod project;
+mod reconstruct;
 mod tpu;
 mod tpu_engine;
 mod tpu_solver;
@@ -42,6 +44,7 @@ mod s6;
 mod span;
 mod toolchain;
 mod tpulines;
+mod unit_reconstruct;
 mod x86_ids;
 
 /// (data offset, value) for `mov word ptr [imm16], imm16`, else None.
@@ -69,6 +72,7 @@ fn tpdecomp_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<span::ProbeCtx>()?;
     data_layout::bridge::register(m)?;
     detect::bridge::register(m)?;
+    disasm::bridge::register(m)?;
     emu::bridge::register(m)?;
     extract::bridge::register(m)?;
     helpers::bridge::register(m)?;
@@ -77,6 +81,7 @@ fn tpdecomp_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     stockunits::bridge::register(m)?;
     cli::bridge::register(m)?;
     project::bridge::register(m)?;
+    reconstruct::bridge::register(m)?;
     tpu::bridge::register(m)?;
     tpu_engine::bridge::register(m)?;
     tpu_solver::bridge::register(m)?;
@@ -101,5 +106,6 @@ fn tpdecomp_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     s6::bridge::register(m)?;
     toolchain::bridge::register(m)?;
     tpulines::bridge::register(m)?;
+    unit_reconstruct::bridge::register(m)?;
     Ok(())
 }

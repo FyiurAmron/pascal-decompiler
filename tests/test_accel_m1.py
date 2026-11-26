@@ -166,7 +166,7 @@ def test_ifield_adjust_sweep():
         total = len(insns)
         calls = [(pos, total) for pos in positions(len(insns))]
         check(lambda p, t: disasm._ifield_adjust(insns, p, t),
-              lambda p, t: _accel._rust.ifield_adjust(view, p, t),
+              lambda p, t: _accel._rust.probe_ifield_adjust(view, p, t),
               calls, "ifield_adjust")
         checked += len(calls)
     assert checked > 10000
@@ -182,7 +182,7 @@ def test_ifield_adjust_edges():
         for total in (0, 1, 2, 4):
             calls.append((pos, total))
     check(lambda p, t: disasm._ifield_adjust(tiny, p, t),
-          lambda p, t: _accel._rust.ifield_adjust(view, p, t),
+          lambda p, t: _accel._rust.probe_ifield_adjust(view, p, t),
           calls, "ifield_adjust edges")
 
 
@@ -195,7 +195,7 @@ def test_ifield_consumer_sweep():
         total = len(insns)
         calls = [(pos, total) for pos in positions(len(insns))]
         check(lambda p, t: disasm._ifield_consumer(insns, p, t),
-              lambda p, t: _accel._rust.ifield_consumer(view, p, t),
+              lambda p, t: _accel._rust.probe_ifield_consumer(view, p, t),
               calls, "ifield_consumer")
         checked += len(calls)
     assert checked > 10000
@@ -211,7 +211,7 @@ def test_ifield_consumer_edges():
     calls = [(pos, len(tiny)) for pos in range(-1, len(tiny) + 1)]
     calls += [(0, 0), (2, 2)]
     check(lambda p, t: disasm._ifield_consumer(tiny, p, t),
-          lambda p, t: _accel._rust.ifield_consumer(view, p, t),
+          lambda p, t: _accel._rust.probe_ifield_consumer(view, p, t),
           calls, "ifield_consumer edges")
 
 
@@ -224,7 +224,7 @@ def test_ifield_outer_mul_sweep():
         total = len(insns)
         calls = [(pos, total) for pos in positions(len(insns))]
         check(lambda p, t: disasm._ifield_outer_mul(insns, p, t),
-              lambda p, t: _accel._rust.ifield_outer_mul(view, p, t),
+              lambda p, t: _accel._rust.probe_ifield_outer_mul(view, p, t),
               calls, "ifield_outer_mul")
         checked += len(calls)
     assert checked > 10000
@@ -239,14 +239,14 @@ def test_ifield_outer_mul_edges():
     view = view_of(hit + zero)
     calls = [(0, 6), (3, 6), (0, 2), (4, 6)]
     check(lambda p, t: disasm._ifield_outer_mul(hit + zero, p, t),
-          lambda p, t: _accel._rust.ifield_outer_mul(view, p, t),
+          lambda p, t: _accel._rust.probe_ifield_outer_mul(view, p, t),
           calls, "ifield_outer_mul edges")
     # Crash-equivalence (unreachable: internal callers pass pos >= 0):
     # Python unpacks an empty slice, Rust panics on it - loud both.
     with pytest.raises(ValueError):
         disasm._ifield_outer_mul(hit + zero, -1, 6)
     with pytest.raises(BaseException):
-        _accel._rust.ifield_outer_mul(view, -1, 6)
+        _accel._rust.probe_ifield_outer_mul(view, -1, 6)
 
 
 @NEEDS_RUST
@@ -287,7 +287,7 @@ def test_ifield_shifts_sweep():
         total = len(insns)
         calls = [(pos, total) for pos in positions(len(insns))]
         check(lambda p, t: disasm._ifield_shifts(insns, p, t),
-              lambda p, t: _accel._rust.ifield_shifts(view, p, t),
+              lambda p, t: _accel._rust.probe_ifield_shifts(view, p, t),
               calls, "ifield_shifts")
         checked += len(calls)
     assert checked > 10000
@@ -303,7 +303,7 @@ def test_ifield_shifts_edges():
     calls = [(pos, len(tiny)) for pos in range(len(tiny))]
     calls += [(0, 2), (6, 7)]
     check(lambda p, t: disasm._ifield_shifts(tiny, p, t),
-          lambda p, t: _accel._rust.ifield_shifts(view, p, t),
+          lambda p, t: _accel._rust.probe_ifield_shifts(view, p, t),
           calls, "ifield_shifts edges")
 
 
@@ -344,7 +344,7 @@ def test_lea_str_arm_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.lea_str_arm(insns, p),
-              lambda p: _accel._rust.lea_str_arm(view, p),
+              lambda p: _accel._rust.probe_lea_str_arm(view, p),
               calls, "lea_str_arm")
         checked += len(calls)
     assert checked > 10000
@@ -370,13 +370,13 @@ def test_lea_str_arm_edges():
     assert disasm.lea_str_arm(tiny, 3) == (4096, 6)
     calls = [(pos,) for pos in range(0, len(tiny) + 1)]
     check(lambda p: disasm.lea_str_arm(tiny, p),
-          lambda p: _accel._rust.lea_str_arm(view, p),
+          lambda p: _accel._rust.probe_lea_str_arm(view, p),
           calls, "lea_str_arm edges")
     # Crash-equivalence (unreachable: callers pass pos >= 0).
     with pytest.raises(ValueError):
         disasm.lea_str_arm(tiny, -1)
     with pytest.raises(BaseException):
-        _accel._rust.lea_str_arm(view, -1)
+        _accel._rust.probe_lea_str_arm(view, -1)
 
 
 @NEEDS_RUST
@@ -387,7 +387,7 @@ def test_text_file_arm_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.text_file_arm(insns, p),
-              lambda p: _accel._rust.text_file_arm(view, p),
+              lambda p: _accel._rust.probe_text_file_arm(view, p),
               calls, "text_file_arm")
         checked += len(calls)
     assert checked > 10000
@@ -407,7 +407,7 @@ def test_text_file_arm_edges():
     view = view_of(tiny)
     calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
     check(lambda p: disasm.text_file_arm(tiny, p),
-          lambda p: _accel._rust.text_file_arm(view, p),
+          lambda p: _accel._rust.probe_text_file_arm(view, p),
           calls, "text_file_arm edges")
 
 

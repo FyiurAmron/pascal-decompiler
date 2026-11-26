@@ -3149,12 +3149,12 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn ifield_adjust(view: &SpanView, pos: i64, total: i64) -> (i64, i64) {
+    fn probe_ifield_adjust(view: &SpanView, pos: i64, total: i64) -> (i64, i64) {
         twin::ifield_adjust(&view.insns, pos, total)
     }
 
     #[pyfunction]
-    fn ifield_consumer(
+    fn probe_ifield_consumer(
         view: &SpanView,
         pos: i64,
         total: i64,
@@ -3164,7 +3164,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn ifield_outer_mul(
+    fn probe_ifield_outer_mul(
         view: &SpanView,
         pos: i64,
         total: i64,
@@ -3181,7 +3181,7 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn ifield_shifts(
+    fn probe_ifield_shifts(
         view: &SpanView,
         pos: i64,
         total: i64,
@@ -3202,13 +3202,13 @@ pub mod probe {
     }
 
     #[pyfunction]
-    fn lea_str_arm(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_lea_str_arm(view: &SpanView, index: i64) -> Option<Val> {
         twin::lea_str_arm(&view.insns, index)
             .map(|(a, b)| twin::val2(Val::Int(a), Val::Int(b)))
     }
 
     #[pyfunction]
-    fn text_file_arm(view: &SpanView, index: i64) -> Option<Val> {
+    fn probe_text_file_arm(view: &SpanView, index: i64) -> Option<Val> {
         twin::text_file_arm(&view.insns, index)
             .map(|(a, b)| twin::val2(Val::Int(a), Val::Int(b)))
     }
@@ -3865,14 +3865,14 @@ pub mod probe {
 
     pub fn register(m: &Bound<PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(adv_chain, m)?)?;
-        m.add_function(wrap_pyfunction!(ifield_adjust, m)?)?;
-        m.add_function(wrap_pyfunction!(ifield_consumer, m)?)?;
-        m.add_function(wrap_pyfunction!(ifield_outer_mul, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_ifield_adjust, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_ifield_consumer, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_ifield_outer_mul, m)?)?;
         m.add_function(wrap_pyfunction!(index_di_load_at, m)?)?;
-        m.add_function(wrap_pyfunction!(ifield_shifts, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_ifield_shifts, m)?)?;
         m.add_function(wrap_pyfunction!(word_push_cell, m)?)?;
-        m.add_function(wrap_pyfunction!(lea_str_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(text_file_arm, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_lea_str_arm, m)?)?;
+        m.add_function(wrap_pyfunction!(probe_text_file_arm, m)?)?;
         m.add_function(wrap_pyfunction!(word_push_adjust, m)?)?;
         m.add_function(wrap_pyfunction!(index_counter_load_at, m)?)?;
         m.add_function(wrap_pyfunction!(indexed_length_arg, m)?)?;

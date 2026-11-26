@@ -39,7 +39,7 @@ def test_long_jcc_sweep():
                        X86_INS_CALL, X86_INS_MOV):
             calls = [(pos,) for pos in positions(len(insns))]
             check(lambda p: disasm._long_jcc(insns[p], want),
-                  lambda p: _accel._rust.long_jcc(view, p, want),
+                  lambda p: _accel._rust.probe_long_jcc(view, p, want),
                   calls, "long_jcc %s" % want)
             checked += len(calls)
     assert checked > 50000
@@ -234,7 +234,7 @@ def test_wordmul_text_battery():
 @NEEDS_S1A
 def test_boolean_call_battery():
     from tpdecomp.helpers import HelperShape  # noqa: F401
-    rs = _accel._rust.boolean_call
+    rs = _accel._rust.probe_boolean_call
     py = disasm.boolean_call
     sigs = {0x1000: {0x20: ("FB", True), 0x21: ("FX", False)},
             0x2000: {}}
@@ -262,7 +262,7 @@ def test_word_index_load_sweep():
         for scope in ("unit", "main", None):
             calls = [(pos,) for pos in positions(len(insns))]
             check(lambda p: disasm._word_index_load(insns[p], scope),
-                  lambda p: _accel._rust.word_index_load(
+                  lambda p: _accel._rust.probe_word_index_load(
                       view, p, scope),
                   calls, "word_index_load %r" % (scope,))
             checked += len(calls)
@@ -279,7 +279,7 @@ def test_word_index_load_edges():
         for pos in range(len(tiny)):
             assert same_shape(
                 disasm._word_index_load(tiny[pos], scope),
-                _accel._rust.word_index_load(view, pos, scope),
+                _accel._rust.probe_word_index_load(view, pos, scope),
                 ), (scope, pos)
 
 
@@ -313,7 +313,7 @@ def test_byte_const_assign_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.byte_const_assign(insns[p]),
-              lambda p: _accel._rust.byte_const_assign(view, p),
+              lambda p: _accel._rust.probe_byte_const_assign(view, p),
               calls, "byte_const_assign")
         checked += len(calls)
     assert checked > 10000
@@ -329,7 +329,7 @@ def test_byte_const_assign_edges():
     view = view_of(tiny)
     for pos in range(len(tiny)):
         assert same_shape(disasm.byte_const_assign(tiny[pos]),
-                          _accel._rust.byte_const_assign(view, pos),
+                          _accel._rust.probe_byte_const_assign(view, pos),
                           ), pos
 
 
@@ -342,7 +342,7 @@ def test_byte_index_load_sweep():
         for scope in ("unit", "main", None):
             calls = [(pos,) for pos in positions(len(insns))]
             check(lambda p: disasm._byte_index_load(insns[p], scope),
-                  lambda p: _accel._rust.byte_index_load(
+                  lambda p: _accel._rust.probe_byte_index_load(
                       view, p, scope),
                   calls, "byte_index_load %r" % (scope,))
             checked += len(calls)
@@ -360,7 +360,7 @@ def test_byte_index_load_edges():
         for pos in range(len(tiny)):
             assert same_shape(
                 disasm._byte_index_load(tiny[pos], scope),
-                _accel._rust.byte_index_load(view, pos, scope),
+                _accel._rust.probe_byte_index_load(view, pos, scope),
                 ), (scope, pos)
 
 
@@ -388,7 +388,7 @@ def test_ifield_mul_consumer_sweep():
         total = len(insns)
         calls = [(pos, total) for pos in positions(len(insns))]
         check(lambda p, t: disasm._ifield_mul_consumer(insns, p, t),
-              lambda p, t: _accel._rust.ifield_mul_consumer(view, p, t),
+              lambda p, t: _accel._rust.probe_ifield_mul_consumer(view, p, t),
               calls, "ifield_mul_consumer")
         checked += len(calls)
     assert checked > 10000
@@ -403,12 +403,12 @@ def test_ifield_mul_consumer_edges():
     assert disasm._ifield_mul_consumer(tiny, 0, 5) == (6, 16, 2)
     calls = [(pos, 5) for pos in range(0, 6)]
     check(lambda p, t: disasm._ifield_mul_consumer(tiny, p, t),
-          lambda p, t: _accel._rust.ifield_mul_consumer(view, p, t),
+          lambda p, t: _accel._rust.probe_ifield_mul_consumer(view, p, t),
           calls, "ifield_mul_consumer edges")
     with pytest.raises(ValueError):
         disasm._ifield_mul_consumer(tiny, -1, 5)
     with pytest.raises(BaseException):
-        _accel._rust.ifield_mul_consumer(view, -1, 5)
+        _accel._rust.probe_ifield_mul_consumer(view, -1, 5)
 
 
 @NEEDS_S1A
@@ -419,7 +419,7 @@ def test_block_abs_ptr_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._block_abs_ptr(insns, p),
-              lambda p: _accel._rust.block_abs_ptr(view, p),
+              lambda p: _accel._rust.probe_block_abs_ptr(view, p),
               calls, "block_abs_ptr")
         checked += len(calls)
     assert checked > 10000
@@ -434,12 +434,12 @@ def test_block_abs_ptr_edges():
     assert disasm._block_abs_ptr(hit, 0) == (0x2000, 0x134, 4)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm._block_abs_ptr(hit, p),
-          lambda p: _accel._rust.block_abs_ptr(view, p),
+          lambda p: _accel._rust.probe_block_abs_ptr(view, p),
           calls, "block_abs_ptr edges")
     with pytest.raises(ValueError):
         disasm._block_abs_ptr(hit, -1)
     with pytest.raises(BaseException):
-        _accel._rust.block_abs_ptr(view, -1)
+        _accel._rust.probe_block_abs_ptr(view, -1)
 
 
 @NEEDS_S1A
@@ -474,7 +474,7 @@ def test_far_slot_ptr_load_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.far_slot_ptr_load(insns, p),
-              lambda p: _accel._rust.far_slot_ptr_load(view, p),
+              lambda p: _accel._rust.probe_far_slot_ptr_load(view, p),
               calls, "far_slot_ptr_load")
         checked += len(calls)
     assert checked > 10000
@@ -491,7 +491,7 @@ def test_far_slot_ptr_load_edges():
     assert disasm.far_slot_ptr_load(tiny, 1) == (0xF000, 4)
     calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
     check(lambda p: disasm.far_slot_ptr_load(tiny, p),
-          lambda p: _accel._rust.far_slot_ptr_load(view, p),
+          lambda p: _accel._rust.probe_far_slot_ptr_load(view, p),
           calls, "far_slot_ptr_load edges")
 
 
@@ -520,7 +520,7 @@ def test_shortenable_jump_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.shortenable_jump(insns[p]),
-              lambda p: _accel._rust.shortenable_jump(view, p),
+              lambda p: _accel._rust.probe_shortenable_jump(view, p),
               calls, "shortenable_jump")
         checked += len(calls)
     assert checked > 10000
@@ -547,7 +547,7 @@ def test_shortenable_jump_edges():
     ]
     view = view_of(tiny)
     for pos in range(len(tiny)):
-        assert _accel._rust.shortenable_jump(view, pos) == \
+        assert _accel._rust.probe_shortenable_jump(view, pos) == \
             disasm.shortenable_jump(tiny[pos]), pos
 
 
@@ -610,7 +610,7 @@ def test_long_fold_side_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._long_fold_side(insns, p),
-              lambda p: _accel._rust.long_fold_side(view, p),
+              lambda p: _accel._rust.probe_long_fold_side(view, p),
               calls, "long_fold_side")
         checked += len(calls)
     assert checked > 10000
@@ -624,7 +624,7 @@ def test_long_fold_side_edges():
     view = view_of(tiny)
     for pos in range(len(tiny)):
         assert same_shape(disasm._long_fold_side(tiny, pos),
-                          _accel._rust.long_fold_side(view, pos),
+                          _accel._rust.probe_long_fold_side(view, pos),
                           ), pos
 
 
@@ -727,7 +727,7 @@ def test_arith_operand_battery():
         (b"", "sub"),
     ]
     for raw, op in cases:
-        assert same_shape(disasm._arith_operand(bytes(raw), op),
+        assert same_shape(disasm._arith_operand_py(bytes(raw), op),
                           _accel._rust.arith_operand(bytes(raw), op),
                           ), (raw, op)
     with pytest.raises(KeyError):
@@ -744,7 +744,7 @@ def test_const_word_push_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._const_word_push(insns, p),
-              lambda p: _accel._rust.const_word_push(view, p),
+              lambda p: _accel._rust.probe_const_word_push(view, p),
               calls, "const_word_push")
         checked += len(calls)
     assert checked > 10000
@@ -764,7 +764,7 @@ def test_const_word_push_edges():
     assert disasm._const_word_push(tiny, 3) == (0x1234, 2)
     calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
     check(lambda p: disasm._const_word_push(tiny, p),
-          lambda p: _accel._rust.const_word_push(view, p),
+          lambda p: _accel._rust.probe_const_word_push(view, p),
           calls, "const_word_push edges")
 
 
@@ -776,7 +776,7 @@ def test_fill_value_word_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._fill_value_word(insns, p),
-              lambda p: _accel._rust.fill_value_word(view, p),
+              lambda p: _accel._rust.probe_fill_value_word(view, p),
               calls, "fill_value_word")
         checked += len(calls)
     assert checked > 10000
@@ -793,7 +793,7 @@ def test_fill_value_word_edges():
     assert disasm._fill_value_word(tiny, 1) == (7, 3)
     calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
     check(lambda p: disasm._fill_value_word(tiny, p),
-          lambda p: _accel._rust.fill_value_word(view, p),
+          lambda p: _accel._rust.probe_fill_value_word(view, p),
           calls, "fill_value_word edges")
 
 
@@ -977,7 +977,7 @@ def test_move_count_word_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._move_count_word(insns, p),
-              lambda p: _accel._rust.move_count_word(view, p),
+              lambda p: _accel._rust.probe_move_count_word(view, p),
               calls, "move_count_word")
         checked += len(calls)
     assert checked > 10000
@@ -996,7 +996,7 @@ def test_move_count_word_edges():
     assert disasm._move_count_word(tiny, 2) == (0x1234, 4)
     calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
     check(lambda p: disasm._move_count_word(tiny, p),
-          lambda p: _accel._rust.move_count_word(view, p),
+          lambda p: _accel._rust.probe_move_count_word(view, p),
           calls, "move_count_word edges")
 
 
@@ -1040,7 +1040,7 @@ def test_byte_add_word_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.byte_add_word(insns, p),
-              lambda p: _accel._rust.byte_add_word(view, p),
+              lambda p: _accel._rust.probe_byte_add_word(view, p),
               calls, "byte_add_word")
         checked += len(calls)
     assert checked > 10000
@@ -1055,12 +1055,12 @@ def test_byte_add_word_edges():
     assert disasm.byte_add_word(hit, 0) == (0x354, 0x244, 0x134, 11)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm.byte_add_word(hit, p),
-          lambda p: _accel._rust.byte_add_word(view, p),
+          lambda p: _accel._rust.probe_byte_add_word(view, p),
           calls, "byte_add_word edges")
     with pytest.raises(ValueError):
         disasm.byte_add_word(hit, -1)
     with pytest.raises(BaseException):
-        _accel._rust.byte_add_word(view, -1)
+        _accel._rust.probe_byte_add_word(view, -1)
 
 
 @NEEDS_S1A
@@ -1071,7 +1071,7 @@ def test_frame_byte_const_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.frame_byte_const(insns[p]),
-              lambda p: _accel._rust.frame_byte_const(view, p),
+              lambda p: _accel._rust.probe_frame_byte_const(view, p),
               calls, "frame_byte_const")
         checked += len(calls)
     assert checked > 10000
@@ -1088,7 +1088,7 @@ def test_frame_byte_const_edges():
     assert disasm.frame_byte_const(tiny[1]) == (4096, 7, 5)
     for pos in range(len(tiny)):
         assert same_shape(disasm.frame_byte_const(tiny[pos]),
-                          _accel._rust.frame_byte_const(view, pos),
+                          _accel._rust.probe_frame_byte_const(view, pos),
                           ), pos
 
 
@@ -1104,7 +1104,7 @@ def test_randomize_call_sweep():
         maps = {o: HelperShape("randomize", 0, False, "") for o in offs}
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.randomize_call(insns, p, maps),
-              lambda p: _accel._rust.randomize_call(view, p, maps),
+              lambda p: _accel._rust.probe_randomize_call(view, p, maps),
               calls, "randomize_call")
         checked += len(calls)
     assert checked > 10000
@@ -1121,11 +1121,11 @@ def test_randomize_call_edges():
     assert disasm.randomize_call(tiny, 0, maps) == 5
     calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
     check(lambda p: disasm.randomize_call(tiny, p, maps),
-          lambda p: _accel._rust.randomize_call(view, p, maps),
+          lambda p: _accel._rust.probe_randomize_call(view, p, maps),
           calls, "randomize_call edges")
     wrong = {0x200: HelperShape("str_insert", 10, False, "")}
     assert disasm.randomize_call(tiny, 0, wrong) is None
-    assert _accel._rust.randomize_call(view, 0, wrong) is None
+    assert _accel._rust.probe_randomize_call(view, 0, wrong) is None
 
 
 @NEEDS_S1A
@@ -1162,7 +1162,7 @@ def test_block_mem_ptr_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._block_mem_ptr(insns, p),
-              lambda p: _accel._rust.block_mem_ptr(view, p),
+              lambda p: _accel._rust.probe_block_mem_ptr(view, p),
               calls, "block_mem_ptr")
         checked += len(calls)
     assert checked > 10000
@@ -1178,12 +1178,12 @@ def test_block_mem_ptr_edges():
     assert disasm._block_mem_ptr(hit, 0) == (0x2000, 0x134, 6)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm._block_mem_ptr(hit, p),
-          lambda p: _accel._rust.block_mem_ptr(view, p),
+          lambda p: _accel._rust.probe_block_mem_ptr(view, p),
           calls, "block_mem_ptr edges")
     with pytest.raises(ValueError):
         disasm._block_mem_ptr(hit, -1)
     with pytest.raises(BaseException):
-        _accel._rust.block_mem_ptr(view, -1)
+        _accel._rust.probe_block_mem_ptr(view, -1)
 
 
 @NEEDS_S1A
@@ -1220,7 +1220,7 @@ def test_byte_copy_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.byte_copy(insns, p),
-              lambda p: _accel._rust.byte_copy(view, p),
+              lambda p: _accel._rust.probe_byte_copy(view, p),
               calls, "byte_copy")
         checked += len(calls)
     assert checked > 10000
@@ -1233,7 +1233,7 @@ def test_byte_copy_edges():
     assert disasm.byte_copy(hit, 0) == (0x254, 0x134, 6)
     calls = [(pos,) for pos in range(-1, len(hit) + 1)]
     check(lambda p: disasm.byte_copy(hit, p),
-          lambda p: _accel._rust.byte_copy(view, p),
+          lambda p: _accel._rust.probe_byte_copy(view, p),
           calls, "byte_copy edges")
 
 
@@ -1267,12 +1267,12 @@ def test_self_op_cell_battery():
              b"\x8a\x4e\xf0", b"\x8a\x06\x34\x12", b"\x90",
              b"", b"\xa0"]
     for raw in cases:
-        assert same_shape(disasm._self_op_cell(bytes(raw)),
+        assert same_shape(disasm._self_op_cell_py(bytes(raw)),
                           _accel._rust.self_op_cell(bytes(raw)),
                           ), raw
     for path in GAMES:
         for insn in image_of(path)[::97]:
-            assert same_shape(disasm._self_op_cell(insn.raw),
+            assert same_shape(disasm._self_op_cell_py(insn.raw),
                               _accel._rust.self_op_cell(insn.raw))
 
 
@@ -1283,8 +1283,8 @@ def test_frame_word_const_sweep():
         insns = image_of(path)
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
-        check(lambda p: disasm.frame_word_const(insns[p]),
-              lambda p: _accel._rust.frame_word_const(view, p),
+        check(lambda p: disasm.frame_word_const_py(insns[p]),
+              lambda p: _accel._rust.probe_frame_word_const(view, p),
               calls, "frame_word_const")
         checked += len(calls)
     assert checked > 10000
@@ -1302,8 +1302,8 @@ def test_frame_word_const_edges():
     assert disasm.frame_word_const(tiny[0]) == (16, 0x1234, 5)
     assert disasm.frame_word_const(tiny[1]) == (4096, 0x1234, 6)
     for pos in range(len(tiny)):
-        assert same_shape(disasm.frame_word_const(tiny[pos]),
-                          _accel._rust.frame_word_const(view, pos),
+        assert same_shape(disasm.frame_word_const_py(tiny[pos]),
+                          _accel._rust.probe_frame_word_const(view, pos),
                           ), pos
 
 
@@ -1314,8 +1314,8 @@ def test_real_const_triple_sweep():
         insns = image_of(path)
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
-        check(lambda p: disasm._real_const_triple(insns, p),
-              lambda p: _accel._rust.real_const_triple(view, p),
+        check(lambda p: disasm._real_const_triple_py(insns, p),
+              lambda p: _accel._rust.probe_real_const_triple(view, p),
               calls, "real_const_triple")
         checked += len(calls)
     assert checked > 10000
@@ -1329,8 +1329,8 @@ def test_real_const_triple_edges():
     assert disasm._real_const_triple(hit, 0) == (
         b"\x34\x12\x00\x00\x78\x56", 3)
     calls = [(pos,) for pos in range(-1, len(hit) + 1)]
-    check(lambda p: disasm._real_const_triple(hit, p),
-          lambda p: _accel._rust.real_const_triple(view, p),
+    check(lambda p: disasm._real_const_triple_py(hit, p),
+          lambda p: _accel._rust.probe_real_const_triple(view, p),
           calls, "real_const_triple edges")
 
 
@@ -1374,7 +1374,7 @@ def test_word_copy_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.word_copy(insns, p),
-              lambda p: _accel._rust.word_copy(view, p),
+              lambda p: _accel._rust.probe_word_copy(view, p),
               calls, "word_copy")
         checked += len(calls)
     assert checked > 10000
@@ -1387,7 +1387,7 @@ def test_word_copy_edges():
     assert disasm.word_copy(hit, 0) == (0x254, 0x134, 6)
     calls = [(pos,) for pos in range(-1, len(hit) + 1)]
     check(lambda p: disasm.word_copy(hit, p),
-          lambda p: _accel._rust.word_copy(view, p),
+          lambda p: _accel._rust.probe_word_copy(view, p),
           calls, "word_copy edges")
 
 
@@ -1433,7 +1433,7 @@ def test_string_ptr_arm_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.string_ptr_arm(insns, p),
-              lambda p: _accel._rust.string_ptr_arm(view, p),
+              lambda p: _accel._rust.probe_string_ptr_arm(view, p),
               calls, "string_ptr_arm")
         checked += len(calls)
     assert checked > 10000
@@ -1457,12 +1457,12 @@ def test_string_ptr_arm_edges():
         assert disasm.string_ptr_arm(tiny, 0) == want
         calls = [(pos,) for pos in range(0, len(tiny) + 1)]
         check(lambda p: disasm.string_ptr_arm(tiny, p),
-              lambda p: _accel._rust.string_ptr_arm(view, p),
+              lambda p: _accel._rust.probe_string_ptr_arm(view, p),
               calls, "string_ptr_arm edges")
     with pytest.raises(ValueError):
         disasm.string_ptr_arm(cs, -1)
     with pytest.raises(BaseException):
-        _accel._rust.string_ptr_arm(view_of(cs), -1)
+        _accel._rust.probe_string_ptr_arm(view_of(cs), -1)
 
 
 @NEEDS_S1A
@@ -1473,7 +1473,7 @@ def test_les_ptr_load_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.les_ptr_load(insns, p),
-              lambda p: _accel._rust.les_ptr_load(view, p),
+              lambda p: _accel._rust.probe_les_ptr_load(view, p),
               calls, "les_ptr_load")
         checked += len(calls)
     assert checked > 10000
@@ -1490,7 +1490,7 @@ def test_les_ptr_load_edges():
         assert disasm.les_ptr_load(tiny, 0) == want
         calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
         check(lambda p: disasm.les_ptr_load(tiny, p),
-              lambda p: _accel._rust.les_ptr_load(view, p),
+              lambda p: _accel._rust.probe_les_ptr_load(view, p),
               calls, "les_ptr_load edges")
 
 
@@ -1502,7 +1502,7 @@ def test_long_paramside_leaf_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._long_paramside_leaf(insns, p),
-              lambda p: _accel._rust.long_paramside_leaf(view, p),
+              lambda p: _accel._rust.probe_long_paramside_leaf(view, p),
               calls, "long_paramside_leaf")
         checked += len(calls)
     assert checked > 10000
@@ -1519,7 +1519,7 @@ def test_long_paramside_leaf_edges():
         assert disasm._long_paramside_leaf(tiny, 0) == want
         calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
         check(lambda p: disasm._long_paramside_leaf(tiny, p),
-              lambda p: _accel._rust.long_paramside_leaf(view, p),
+              lambda p: _accel._rust.probe_long_paramside_leaf(view, p),
               calls, "long_paramside_leaf edges")
 
 
@@ -1531,7 +1531,7 @@ def test_widened_minteger_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._widened_minteger(insns, p),
-              lambda p: _accel._rust.widened_minteger(view, p),
+              lambda p: _accel._rust.probe_widened_minteger(view, p),
               calls, "widened_minteger")
         checked += len(calls)
     assert checked > 10000
@@ -1549,7 +1549,7 @@ def test_widened_minteger_edges():
         assert disasm._widened_minteger(tiny, 0) == want
         calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
         check(lambda p: disasm._widened_minteger(tiny, p),
-              lambda p: _accel._rust.widened_minteger(view, p),
+              lambda p: _accel._rust.probe_widened_minteger(view, p),
               calls, "widened_minteger edges")
 
 
@@ -1637,7 +1637,7 @@ def test_byte_self_arith_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.byte_self_arith(insns, p),
-              lambda p: _accel._rust.byte_self_arith(view, p),
+              lambda p: _accel._rust.probe_byte_self_arith(view, p),
               calls, "byte_self_arith")
         checked += len(calls)
     assert checked > 10000
@@ -1652,12 +1652,12 @@ def test_byte_self_arith_edges():
     assert disasm.byte_self_arith(hit, 0) == (0x134, "-", 5, 10)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm.byte_self_arith(hit, p),
-          lambda p: _accel._rust.byte_self_arith(view, p),
+          lambda p: _accel._rust.probe_byte_self_arith(view, p),
           calls, "byte_self_arith edges")
     with pytest.raises(ValueError):
         disasm.byte_self_arith(hit, -1)
     with pytest.raises(BaseException):
-        _accel._rust.byte_self_arith(view, -1)
+        _accel._rust.probe_byte_self_arith(view, -1)
 
 
 @NEEDS_S1A
@@ -1672,7 +1672,7 @@ def test_upcase_assign_sweep():
         maps = {o: HelperShape("upcase", 0, False, "") for o in offs}
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.upcase_assign(insns, p, maps),
-              lambda p: _accel._rust.upcase_assign(view, p, maps),
+              lambda p: _accel._rust.probe_upcase_assign(view, p, maps),
               calls, "upcase_assign")
         checked += len(calls)
     assert checked > 10000
@@ -1694,15 +1694,15 @@ def test_upcase_assign_edges():
         view = view_of(tiny)
         calls = [(pos,) for pos in range(0, len(tiny) + 1)]
         check(lambda p: disasm.upcase_assign(tiny, p, maps),
-              lambda p: _accel._rust.upcase_assign(view, p, maps),
+              lambda p: _accel._rust.probe_upcase_assign(view, p, maps),
               calls, "upcase_assign edges")
     wrong = {0x200: HelperShape("str_insert", 10, False, "")}
     assert disasm.upcase_assign(mem, 0, wrong) is None
-    assert _accel._rust.upcase_assign(view_of(mem), 0, wrong) is None
+    assert _accel._rust.probe_upcase_assign(view_of(mem), 0, wrong) is None
     with pytest.raises(ValueError):
         disasm.upcase_assign(mem, -1, maps)
     with pytest.raises(BaseException):
-        _accel._rust.upcase_assign(view_of(mem), -1, maps)
+        _accel._rust.probe_upcase_assign(view_of(mem), -1, maps)
 
 
 @NEEDS_S1A
@@ -1760,7 +1760,7 @@ def test_dword_copy_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.dword_copy(insns, p),
-              lambda p: _accel._rust.dword_copy(view, p),
+              lambda p: _accel._rust.probe_dword_copy(view, p),
               calls, "dword_copy")
         checked += len(calls)
     assert checked > 10000
@@ -1774,12 +1774,12 @@ def test_dword_copy_edges():
     assert disasm.dword_copy(hit, 0) == (0x254, 0x134, 14)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm.dword_copy(hit, p),
-          lambda p: _accel._rust.dword_copy(view, p),
+          lambda p: _accel._rust.probe_dword_copy(view, p),
           calls, "dword_copy edges")
     with pytest.raises(ValueError):
         disasm.dword_copy(hit, -1)
     with pytest.raises(BaseException):
-        _accel._rust.dword_copy(view, -1)
+        _accel._rust.probe_dword_copy(view, -1)
 
 
 @NEEDS_S1A
@@ -1790,7 +1790,7 @@ def test_word_mod_assign_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.word_mod_assign(insns, p),
-              lambda p: _accel._rust.word_mod_assign(view, p),
+              lambda p: _accel._rust.probe_word_mod_assign(view, p),
               calls, "word_mod_assign")
         checked += len(calls)
     assert checked > 10000
@@ -1805,12 +1805,12 @@ def test_word_mod_assign_edges():
     assert disasm.word_mod_assign(hit, 0) == (0x134, 0x134, 4, 13)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm.word_mod_assign(hit, p),
-          lambda p: _accel._rust.word_mod_assign(view, p),
+          lambda p: _accel._rust.probe_word_mod_assign(view, p),
           calls, "word_mod_assign edges")
     with pytest.raises(ValueError):
         disasm.word_mod_assign(hit, -1)
     with pytest.raises(BaseException):
-        _accel._rust.word_mod_assign(view, -1)
+        _accel._rust.probe_word_mod_assign(view, -1)
 
 
 @NEEDS_S1A
@@ -1822,7 +1822,7 @@ def test_byte_counter_load_sweep():
         for scope in ("unit", "main", None):
             calls = [(pos,) for pos in positions(len(insns))]
             check(lambda p: disasm._byte_counter_load(insns, p, scope),
-                  lambda p: _accel._rust.byte_counter_load(
+                  lambda p: _accel._rust.probe_byte_counter_load(
                       view, p, scope),
                   calls, "byte_counter_load %r" % (scope,))
             checked += len(calls)
@@ -1841,7 +1841,7 @@ def test_byte_counter_load_edges():
         assert disasm._byte_counter_load(tiny, 0, scope) == want
         calls = [(pos,) for pos in range(-1, len(tiny) + 2)]
         check(lambda p: disasm._byte_counter_load(tiny, p, scope),
-              lambda p: _accel._rust.byte_counter_load(view, p, scope),
+              lambda p: _accel._rust.probe_byte_counter_load(view, p, scope),
               calls, "byte_counter_load edges")
 
 
@@ -1885,7 +1885,7 @@ def test_random_index_use_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.random_index_use(insns, p),
-              lambda p: _accel._rust.random_index_use(view, p),
+              lambda p: _accel._rust.probe_random_index_use(view, p),
               calls, "random_index_use")
         checked += len(calls)
     assert checked > 10000
@@ -1903,7 +1903,7 @@ def test_random_index_use_edges():
         assert disasm.random_index_use(tiny, 0) == want
         calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
         check(lambda p: disasm.random_index_use(tiny, p),
-              lambda p: _accel._rust.random_index_use(view, p),
+              lambda p: _accel._rust.probe_random_index_use(view, p),
               calls, "random_index_use edges")
 
 
@@ -1915,7 +1915,7 @@ def test_word_div_assign_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.word_div_assign(insns, p),
-              lambda p: _accel._rust.word_div_assign(view, p),
+              lambda p: _accel._rust.probe_word_div_assign(view, p),
               calls, "word_div_assign")
         checked += len(calls)
     assert checked > 10000
@@ -1930,7 +1930,7 @@ def test_word_div_assign_edges():
     assert disasm.word_div_assign(hit, 0) == (0x254, 0x134, 8, 12)
     calls = [(pos,) for pos in range(-1, len(hit) + 1)]
     check(lambda p: disasm.word_div_assign(hit, p),
-          lambda p: _accel._rust.word_div_assign(view, p),
+          lambda p: _accel._rust.probe_word_div_assign(view, p),
           calls, "word_div_assign edges")
 
 
@@ -1942,7 +1942,7 @@ def test_random_word_sink_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.random_word_sink(insns, p),
-              lambda p: _accel._rust.random_word_sink(view, p),
+              lambda p: _accel._rust.probe_random_word_sink(view, p),
               calls, "random_word_sink")
         checked += len(calls)
     assert checked > 10000
@@ -1963,7 +1963,7 @@ def test_random_word_sink_edges():
         assert disasm.random_word_sink(tiny, 0) == want
         calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
         check(lambda p: disasm.random_word_sink(tiny, p),
-              lambda p: _accel._rust.random_word_sink(view, p),
+              lambda p: _accel._rust.probe_random_word_sink(view, p),
               calls, "random_word_sink edges")
 
 
@@ -1975,7 +1975,7 @@ def test_plaintable_byte_arm_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._plaintable_byte_arm(insns, p),
-              lambda p: _accel._rust.plaintable_byte_arm(view, p),
+              lambda p: _accel._rust.probe_plaintable_byte_arm(view, p),
               calls, "plaintable_byte_arm")
         checked += len(calls)
     assert checked > 10000
@@ -1995,7 +1995,7 @@ def test_plaintable_byte_arm_edges():
         assert disasm._plaintable_byte_arm(tiny, 0) == want
         calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
         check(lambda p: disasm._plaintable_byte_arm(tiny, p),
-              lambda p: _accel._rust.plaintable_byte_arm(view, p),
+              lambda p: _accel._rust.probe_plaintable_byte_arm(view, p),
               calls, "plaintable_byte_arm edges")
 
 
@@ -2007,7 +2007,7 @@ def test_word_sub_mul_assign_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.word_sub_mul_assign(insns, p),
-              lambda p: _accel._rust.word_sub_mul_assign(view, p),
+              lambda p: _accel._rust.probe_word_sub_mul_assign(view, p),
               calls, "word_sub_mul_assign")
         checked += len(calls)
     assert checked > 10000
@@ -2025,12 +2025,12 @@ def test_word_sub_mul_assign_edges():
     assert got is not None and got[:4] == (0x303, 0x101, 0x202, 6)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm.word_sub_mul_assign(hit, p),
-          lambda p: _accel._rust.word_sub_mul_assign(view, p),
+          lambda p: _accel._rust.probe_word_sub_mul_assign(view, p),
           calls, "word_sub_mul_assign edges")
     with pytest.raises(ValueError):
         disasm.word_sub_mul_assign(hit, -1)
     with pytest.raises(BaseException):
-        _accel._rust.word_sub_mul_assign(view, -1)
+        _accel._rust.probe_word_sub_mul_assign(view, -1)
 
 
 @NEEDS_S1A
@@ -2041,7 +2041,7 @@ def test_word_shr_div_assign_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.word_shr_div_assign(insns, p),
-              lambda p: _accel._rust.word_shr_div_assign(view, p),
+              lambda p: _accel._rust.probe_word_shr_div_assign(view, p),
               calls, "word_shr_div_assign")
         checked += len(calls)
     assert checked > 10000
@@ -2059,7 +2059,7 @@ def test_word_shr_div_assign_edges():
         assert disasm.word_shr_div_assign(tiny, 0) == want
         calls = [(pos,) for pos in range(-1, len(tiny) + 1)]
         check(lambda p: disasm.word_shr_div_assign(tiny, p),
-              lambda p: _accel._rust.word_shr_div_assign(view, p),
+              lambda p: _accel._rust.probe_word_shr_div_assign(view, p),
               calls, "word_shr_div_assign edges")
 
 
@@ -2104,7 +2104,7 @@ def test_long_div_assign_sweep():
         maps = {o: HelperShape("long_div", 0, False, "") for o in offs}
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.long_div_assign(insns, p, maps),
-              lambda p: _accel._rust.long_div_assign(view, p, maps),
+              lambda p: _accel._rust.probe_long_div_assign(view, p, maps),
               calls, "long_div_assign")
         checked += len(calls)
     assert checked > 10000
@@ -2124,12 +2124,12 @@ def test_long_div_assign_edges():
     assert disasm.long_div_assign(hit, 0, maps) == (0x244, 0x134, 27)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm.long_div_assign(hit, p, maps),
-          lambda p: _accel._rust.long_div_assign(view, p, maps),
+          lambda p: _accel._rust.probe_long_div_assign(view, p, maps),
           calls, "long_div_assign edges")
     with pytest.raises(IndexError):
         disasm.long_div_assign(hit, -1, maps)
     with pytest.raises(BaseException):
-        _accel._rust.long_div_assign(view, -1, maps)
+        _accel._rust.probe_long_div_assign(view, -1, maps)
 
 
 @NEEDS_S1A
@@ -2144,7 +2144,7 @@ def test_upcase_indexed_assign_sweep():
         maps = {o: HelperShape("upcase", 0, False, "") for o in offs}
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.upcase_indexed_assign(insns, p, maps),
-              lambda p: _accel._rust.upcase_indexed_assign(view, p, maps),
+              lambda p: _accel._rust.probe_upcase_indexed_assign(view, p, maps),
               calls, "upcase_indexed_assign")
         checked += len(calls)
     assert checked > 10000
@@ -2166,10 +2166,10 @@ def test_upcase_indexed_assign_edges():
     assert disasm.upcase_indexed_assign(hit, 0, maps) == (
         "mem", 0x134, 0x10, 30)
     assert disasm.upcase_indexed_assign(hit, -1, maps) is None
-    assert _accel._rust.upcase_indexed_assign(view, -1, maps) is None
+    assert _accel._rust.probe_upcase_indexed_assign(view, -1, maps) is None
     calls = [(pos,) for pos in range(-1, len(hit) + 1)]
     check(lambda p: disasm.upcase_indexed_assign(hit, p, maps),
-          lambda p: _accel._rust.upcase_indexed_assign(view, p, maps),
+          lambda p: _accel._rust.probe_upcase_indexed_assign(view, p, maps),
           calls, "upcase_indexed_assign edges")
 
 
@@ -2204,7 +2204,7 @@ def test_word_sub_byte_assign_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.word_sub_byte_assign(insns, p),
-              lambda p: _accel._rust.word_sub_byte_assign(view, p),
+              lambda p: _accel._rust.probe_word_sub_byte_assign(view, p),
               calls, "word_sub_byte_assign")
         checked += len(calls)
     assert checked > 10000
@@ -2221,12 +2221,12 @@ def test_word_sub_byte_assign_edges():
         0x244, 0x134, True, 5, True, 19)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm.word_sub_byte_assign(hit, p),
-          lambda p: _accel._rust.word_sub_byte_assign(view, p),
+          lambda p: _accel._rust.probe_word_sub_byte_assign(view, p),
           calls, "word_sub_byte_assign edges")
     with pytest.raises(ValueError):
         disasm.word_sub_byte_assign(hit, -1)
     with pytest.raises(BaseException):
-        _accel._rust.word_sub_byte_assign(view, -1)
+        _accel._rust.probe_word_sub_byte_assign(view, -1)
 
 
 @NEEDS_S1A
@@ -2645,7 +2645,7 @@ def test_strip_bare_ptr_sweep():
         insns = image_of(path)
         seen = sorted({i.op_str for i in insns})
         calls = [(s,) for s in seen]
-        check(lambda s: disasm._strip_bare_ptr(s),
+        check(lambda s: disasm._strip_bare_ptr_py(s),
               lambda s: _accel._rust.strip_bare_ptr(s),
               calls, "strip_bare_ptr")
         checked += len(calls)
@@ -2718,7 +2718,7 @@ def test_label_decl_battery():
             "  L0027, L0028, L0029;"]
     for labels in cases:
         assert _accel._rust.label_decl(labels) == \
-            disasm._label_decl(labels), labels
+            disasm._label_decl_py(labels), labels
 
 
 @NEEDS_S1A
@@ -2729,7 +2729,7 @@ def test_index_di_load_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._index_di_load(insns[p]),
-              lambda p: _accel._rust.index_di_load(view, p),
+              lambda p: _accel._rust.probe_index_di_load(view, p),
               calls, "index_di_load")
         checked += len(calls)
     assert checked > 10000
@@ -2750,7 +2750,7 @@ def test_index_di_load_edges():
     view = view_of(tiny)
     for pos, exp in enumerate(want):
         assert disasm._index_di_load(tiny[pos]) == exp, pos
-        assert _accel._rust.index_di_load(view, pos) == exp, pos
+        assert _accel._rust.probe_index_di_load(view, pos) == exp, pos
 
 
 @NEEDS_S1A
@@ -2869,7 +2869,7 @@ def test_assign_file_depth_sweep():
                 for o in offs}
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.assign_file_depth(insns, p, maps),
-              lambda p: _accel._rust.assign_file_depth(view, p, maps),
+              lambda p: _accel._rust.probe_assign_file_depth(view, p, maps),
               calls, "assign_file_depth")
         checked += len(calls)
     assert checked > 10000
@@ -2889,12 +2889,12 @@ def test_assign_file_depth_edges():
     view = view_of(hit)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm.assign_file_depth(hit, p, maps),
-          lambda p: _accel._rust.assign_file_depth(view, p, maps),
+          lambda p: _accel._rust.probe_assign_file_depth(view, p, maps),
           calls, "assign_file_depth edges")
     with pytest.raises(ValueError):
         disasm.assign_file_depth(hit, -1, maps)
     with pytest.raises(BaseException):
-        _accel._rust.assign_file_depth(view, -1, maps)
+        _accel._rust.probe_assign_file_depth(view, -1, maps)
 
 
 @NEEDS_S1A
@@ -2986,7 +2986,7 @@ def test_data_symbol_text_sweep():
                 syms[site - 1] = (off + 1) & 0xFFFF
             names = {off: "S%X" % off for off in syms.values()}
             want = disasm._data_symbol_text(insn, text, syms, names)
-            got = _accel._rust.data_symbol_text(view, pos, text,
+            got = _accel._rust.probe_data_symbol_text(view, pos, text,
                                                 syms, names)
             assert got == want, (pos, text, syms)
             checked += 1
@@ -3022,7 +3022,7 @@ def test_data_symbol_text_edges():
         assert disasm._data_symbol_text(entry, text, syms, names) \
             == exp, text
         view = view_of([entry])
-        assert _accel._rust.data_symbol_text(view, 0, text, syms,
+        assert _accel._rust.probe_data_symbol_text(view, 0, text, syms,
                                              names) == exp, text
 
 
@@ -3034,7 +3034,7 @@ def test_index_counter_load_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._index_counter_load(insns[p]),
-              lambda p: _accel._rust.index_counter_load(view, p),
+              lambda p: _accel._rust.probe_index_counter_load(view, p),
               calls, "index_counter_load")
         checked += len(calls)
     assert checked > 10000
@@ -3063,7 +3063,7 @@ def test_index_counter_load_edges():
     view = view_of(tiny)
     for pos, exp in enumerate(want):
         assert disasm._index_counter_load(tiny[pos]) == exp, pos
-        assert _accel._rust.index_counter_load(view, pos) == exp, pos
+        assert _accel._rust.probe_index_counter_load(view, pos) == exp, pos
 
 
 @NEEDS_S1A
@@ -3453,7 +3453,7 @@ def test_assign_local_call_sweep():
                 for o in offs}
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.assign_local_call(insns, p, maps),
-              lambda p: _accel._rust.assign_local_call(view, p, maps),
+              lambda p: _accel._rust.probe_assign_local_call(view, p, maps),
               calls, "assign_local_call")
         checked += len(calls)
     assert checked > 10000
@@ -3473,12 +3473,12 @@ def test_assign_local_call_edges():
     view = view_of(hit)
     calls = [(pos,) for pos in range(0, len(hit) + 1)]
     check(lambda p: disasm.assign_local_call(hit, p, maps),
-          lambda p: _accel._rust.assign_local_call(view, p, maps),
+          lambda p: _accel._rust.probe_assign_local_call(view, p, maps),
           calls, "assign_local_call edges")
     with pytest.raises(ValueError):
         disasm.assign_local_call(hit, -1, maps)
     with pytest.raises(BaseException):
-        _accel._rust.assign_local_call(view, -1, maps)
+        _accel._rust.probe_assign_local_call(view, -1, maps)
 
 
 @NEEDS_S1A
@@ -3489,7 +3489,7 @@ def test_widened_byteprod_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm._widened_byteprod(insns, p),
-              lambda p: _accel._rust.widened_byteprod(view, p),
+              lambda p: _accel._rust.probe_widened_byteprod(view, p),
               calls, "widened_byteprod")
         checked += len(calls)
     assert checked > 10000
@@ -3505,7 +3505,7 @@ def test_widened_byteprod_edges():
     view = view_of(hit)
     calls = [(pos,) for pos in range(-1, len(hit) + 1)]
     check(lambda p: disasm._widened_byteprod(hit, p),
-          lambda p: _accel._rust.widened_byteprod(view, p),
+          lambda p: _accel._rust.probe_widened_byteprod(view, p),
           calls, "widened_byteprod edges")
 
 
@@ -3522,7 +3522,7 @@ def test_assign_call_sweep():
                 for o in offs}
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.assign_call(insns, p, maps),
-              lambda p: _accel._rust.assign_call(view, p, maps),
+              lambda p: _accel._rust.probe_assign_call(view, p, maps),
               calls, "assign_call")
         checked += len(calls)
     assert checked > 10000
@@ -3541,7 +3541,7 @@ def test_assign_call_edges():
     view = view_of(hit)
     calls = [(pos,) for pos in range(-1, len(hit) + 1)]
     check(lambda p: disasm.assign_call(hit, p, maps),
-          lambda p: _accel._rust.assign_call(view, p, maps),
+          lambda p: _accel._rust.probe_assign_call(view, p, maps),
           calls, "assign_call edges")
 
 
@@ -4597,7 +4597,7 @@ def test_str_expr_threaded_copyfn_sweep():
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.str_expr_threaded_copyfn(insns, p,
                                                         maps),
-              lambda p: _accel._rust.str_expr_threaded_copyfn(
+              lambda p: _accel._rust.probe_str_expr_threaded_copyfn(
                   view, p, maps),
               calls, "str_expr_threaded_copyfn")
         checked += len(calls)
@@ -4625,7 +4625,7 @@ def test_str_expr_threaded_copyfn_edges():
     view = view_of(hit)
     calls = [(pos,) for pos in range(-1, len(hit) + 1)]
     check(lambda p: disasm.str_expr_threaded_copyfn(hit, p, maps),
-          lambda p: _accel._rust.str_expr_threaded_copyfn(view, p,
+          lambda p: _accel._rust.probe_str_expr_threaded_copyfn(view, p,
                                                           maps),
           calls, "str_expr_threaded_copyfn edges")
 
@@ -5226,7 +5226,7 @@ def test_word_const_assign_sweep():
         view = view_of(insns)
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.word_const_assign(insns[p]),
-              lambda p: _accel._rust.word_const_assign(view, p),
+              lambda p: _accel._rust.probe_word_const_assign(view, p),
               calls, "word_const_assign")
         checked += len(calls)
     assert checked > 10000
@@ -5242,7 +5242,7 @@ def test_word_const_assign_edges():
     view = view_of(tiny)
     for pos, exp in enumerate(want):
         assert disasm.word_const_assign(tiny[pos]) == exp, pos
-        assert _accel._rust.word_const_assign(view, pos) == exp, pos
+        assert _accel._rust.probe_word_const_assign(view, pos) == exp, pos
 
 
 @NEEDS_S1A
@@ -5362,7 +5362,7 @@ def test_writeln_call_sweep():
                 for o in offs}
         calls = [(pos,) for pos in positions(len(insns))]
         check(lambda p: disasm.writeln_call(insns, p, maps),
-              lambda p: _accel._rust.writeln_call(view, p, maps),
+              lambda p: _accel._rust.probe_writeln_call(view, p, maps),
               calls, "writeln_call")
         checked += len(calls)
     assert checked > 10000
@@ -5389,7 +5389,7 @@ def test_writeln_call_edges():
     view = view_of(hit)
     calls = [(pos,) for pos in range(-1, len(hit) + 1)]
     check(lambda p: disasm.writeln_call(hit, p, maps),
-          lambda p: _accel._rust.writeln_call(view, p, maps),
+          lambda p: _accel._rust.probe_writeln_call(view, p, maps),
           calls, "writeln_call edges")
 
 

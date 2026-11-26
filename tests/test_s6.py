@@ -178,7 +178,7 @@ def test_s6_has_pfx_twin():
             for w in (0xF0, 0xF2, 0xF3)]
     for raw, want in vecs:
         assert _accel._rust.has_pfx(raw, want) is \
-            D._has_pfx(raw, want), (raw.hex(), want.hex())
+            D._has_pfx_py(raw, want), (raw.hex(), want.hex())
 
 
 @pytest.mark.extra

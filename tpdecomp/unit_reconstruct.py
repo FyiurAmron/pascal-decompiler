@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING, Union
 
+from ._accel import _enabled, _rust
 from .data_layout import (gap_filler_type, gap_filler_types,
                           padding_filler_offsets)
 from .disasm import (Insn, JCC_SKIP, JCC_SKIP_ID, JCC_TAKEN, _adv_chain, _byte_counter_load, _byte_counter_load_adjust, _has_pfx, _label_decl, _random_head,
@@ -645,6 +646,12 @@ def _byte_target(ctx, offset: int) -> Optional[str]:
 
 
 def _raw_db(ins: Insn) -> str:
+    if _enabled():
+        return _rust.raw_db(ins)
+    return _raw_db_py(ins)
+
+
+def _raw_db_py(ins: Insn) -> str:
     return "db " + ", ".join(f"${byte:02X}" for byte in ins.raw)
 
 

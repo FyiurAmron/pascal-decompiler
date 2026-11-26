@@ -28,7 +28,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple, Union, TYPE_CHECK
 from capstone import CS_ARCH_X86, CS_GRP_BRANCH_RELATIVE, CS_GRP_CALL, CS_GRP_JUMP, CS_MODE_16, Cs
 from capstone.x86 import X86_OP_IMM
 
-from ._accel import try_disassemble
+from ._accel import _enabled, _rust, try_disassemble
 from .mnemonic_ids import MNEMONIC_TO_ID
 
 from .helpers import HelperShape
@@ -91,6 +91,12 @@ _PFX_BYTES = frozenset((0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26,
 
 
 def _has_pfx(raw: bytes, want: bytes) -> bool:
+    if _enabled():
+        return _rust.has_pfx(raw, want)
+    return _has_pfx_py(raw, want)
+
+
+def _has_pfx_py(raw: bytes, want: bytes) -> bool:
     """True when a wanted prefix byte leads the instruction."""
     for byte in raw:
         if byte in want:
@@ -113,6 +119,12 @@ _BRANCH_PREFIXES = frozenset(
 
 
 def is_branch_bytes(raw: bytes) -> bool:
+    if _enabled():
+        return _rust.is_branch_bytes(raw)
+    return is_branch_bytes_py(raw)
+
+
+def is_branch_bytes_py(raw: bytes) -> bool:
     """True when raw bytes encode a branch, prefixes skipped."""
     i = 0
     while i < len(raw) and raw[i] in _BRANCH_PREFIXES:
@@ -129,6 +141,12 @@ _286_FIRST = frozenset(
 
 
 def is_286_only_encoding(raw: bytes) -> bool:
+    if _enabled():
+        return _rust.is_286_only_encoding(raw)
+    return is_286_only_encoding_py(raw)
+
+
+def is_286_only_encoding_py(raw: bytes) -> bool:
     """True when raw needs 286+ (unrepresentable under {$G-}).
 
     Every 286+ encoding starts with one of these bytes (past
@@ -292,6 +310,12 @@ def string_op_text(ins: Insn) -> Optional[str]:
 
 
 def _strip_bare_ptr(op_str: str) -> str:
+    if _enabled():
+        return _rust.strip_bare_ptr(op_str)
+    return _strip_bare_ptr_py(op_str)
+
+
+def _strip_bare_ptr_py(op_str: str) -> str:
     """Drop the unqualified `ptr` TPC rejects (`lds si, ptr [bp+4]`, Error 5)."""
     out, prev = [], ""
     for tok in op_str.split():
@@ -551,6 +575,12 @@ def frame_byte_const(ins: Insn) -> Optional[Tuple[int, int, int]]:
 
 
 def frame_word_const(ins: Insn) -> Optional[Tuple[int, int, int]]:
+    if _enabled():
+        return _rust.frame_word_const(ins)
+    return frame_word_const_py(ins)
+
+
+def frame_word_const_py(ins: Insn) -> Optional[Tuple[int, int, int]]:
     """(frame depth, value, byte length) for `mov word [bp-N], imm`.
 
     A source-local word/Integer initializer, twin of
@@ -934,6 +964,13 @@ def word_sub_byte_assign(insns: List[Insn], index: int
 
 
 def word_sub_mul_assign(insns: List[Insn], index: int
+                       ) -> Optional[Tuple[int, int, int, int, int]]:
+    if _enabled():
+        return _rust.word_sub_mul_assign(insns, index)
+    return word_sub_mul_assign_py(insns, index)
+
+
+def word_sub_mul_assign_py(insns: List[Insn], index: int
                        ) -> Optional[Tuple[int, int, int, int, int]]:
     """(word offset, term a, term b, mul, byte length), else None.
 
@@ -6520,9 +6557,9 @@ def arith_test(insns: List[Insn], index: int
 
 
 def arith_cond_text(got: Tuple[str, int, int, int, str, int, int],
-                    variables: Dict[int, Tuple[str, str]],
-                    prefix: str = "", taken: bool = False
-                    ) -> Optional[str]:
+                       variables: Dict[int, Tuple[str, str]],
+                       prefix: str = "", taken: bool = False
+                       ) -> Optional[str]:
     """`N * V` / `(A - N)` / `(A + N) rel B` text for a computed test.
 
     Item 4 statement catalog shared by the arith rows: like
@@ -10499,6 +10536,12 @@ def random_sub_call(insns: List[Insn], index: int,
 
 
 def _self_op_cell(raw: bytes) -> Optional[Tuple[str, int]]:
+    if _enabled():
+        return _rust.self_op_cell(raw)
+    return _self_op_cell_py(raw)
+
+
+def _self_op_cell_py(raw: bytes) -> Optional[Tuple[str, int]]:
     """(space, ident) for one self-op accumulator access, else None.
 
     Shared by the Random self-op matchers: the accumulator is
@@ -13212,6 +13255,13 @@ def _width_at(insns: List[Insn], pos: int, total: int
 
 def _real_const_triple(insns: List[Insn], index: int
                        ) -> Optional[Tuple[bytes, int]]:
+    if _enabled():
+        return _rust.real_const_triple(insns, index)
+    return _real_const_triple_py(insns, index)
+
+
+def _real_const_triple_py(insns: List[Insn], index: int
+                       ) -> Optional[Tuple[bytes, int]]:
     """(six Real bytes, next position) for one cx/si/di constant.
 
     TPC loads a Real right-hand operand into cx:si:di as three
@@ -13363,6 +13413,12 @@ def _value_operand(raw: bytes) -> Optional[Tuple[str, int]]:
 
 
 def _arith_operand(raw: bytes, op: str) -> Optional[Tuple[str, int]]:
+    if _enabled():
+        return _rust.arith_operand(raw, op)
+    return _arith_operand_py(raw, op)
+
+
+def _arith_operand_py(raw: bytes, op: str) -> Optional[Tuple[str, int]]:
     """("mem", offset) or ("imm", value) for an add/sub operand.
 
     Item 4 statement catalog. `op` selects the polarity:
@@ -14628,6 +14684,12 @@ def shortenable_jump(ins: Insn) -> bool:
 
 
 def _label_decl(labels: Dict[int, str]) -> List[str]:
+    if _enabled():
+        return _rust.label_decl(labels)
+    return _label_decl_py(labels)
+
+
+def _label_decl_py(labels: Dict[int, str]) -> List[str]:
     """A `label` declaration wrapped under TPC's 127-char line limit.
 
     Shared by the unit emitter and the main program: every converted
