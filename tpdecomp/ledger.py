@@ -513,6 +513,12 @@ def link_ledger_with_image(
         ) -> Tuple[Optional[List[LedgerRow]], Optional[str], Optional[str],
                    Dict[str, Union[str, bytes]], Optional[bytes]]:
     """link_ledger plus the linked EXE image (None when no link)."""
+    if _enabled() and type(bundle) is dict:
+        return _rust.link_ledger_with_image(data, bundle, progress)
+    return _link_ledger_with_image_py(data, bundle, progress)
+
+
+def _link_ledger_with_image_py(data, bundle, progress=None):
     from .emu import compile_all, compile_make, dosbox_cmd
     from .mapfile import parse_map
     from .project import apply_minted_tpus, workdir_files

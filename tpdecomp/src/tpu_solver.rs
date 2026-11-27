@@ -712,6 +712,381 @@ pub fn memo_save_rs(
 
 pub mod bridge {
     use pyo3::prelude::*;
+    use pyo3::exceptions::{PyAssertionError, PyTimeoutError};
+    use pyo3::types::{PyBytes, PyDict, PyList, PySlice};
+
+    fn with_context<'py, T>(
+        py: Python<'py>,
+        manager: &Bound<'py, PyAny>,
+        body: impl FnOnce(Bound<'py, PyAny>) -> PyResult<T>,
+    ) -> PyResult<Option<T>> {
+        let value = manager.call_method0("__enter__")?;
+        match body(value) {
+            Ok(value) => {
+                manager.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
+                Ok(Some(value))
+            }
+            Err(error) => {
+                if manager.call_method1(
+                    "__exit__", (error.get_type(py), error.value(py), error.traceback(py)),
+                )?.is_truthy()? {
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    #[pyfunction]
+    fn batched_run(
+        py: Python<'_>,
+        batch: &Bound<PyAny>,
+        vectors: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let module = py.import("tpdecomp.tpu_solver")?;
+        let executor = py.import("concurrent.futures")?.getattr("ThreadPoolExecutor")?;
+        let batch_size: isize = module.getattr("BATCH")?.extract()?;
+        if batch_size == 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err("range() arg 3 must not be zero"));
+        }
+        let mut chunks = Vec::new();
+        if batch_size > 0 {
+            for start in (0..vectors.len()? as isize).step_by(batch_size as usize) {
+                chunks.push(vectors.get_item(PySlice::new(py, start, start + batch_size, 1))?);
+            }
+        }
+        let result = (|| -> PyResult<Py<PyAny>> {
+            let out = PyList::empty(py);
+            if chunks.is_empty() {
+                return Ok(out.into_any().unbind());
+            }
+            let chunk = batch.getattr("_chunk")?;
+            if chunks.len() == 1 {
+                return Ok(chunk.call1((&chunks[0],))?.unbind());
+            }
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("max_workers", module.getattr("WORKERS")?)?;
+            let manager = executor.call((), Some(&kwargs))?;
+            let parts = with_context(py, &manager, |pool| {
+                let mapped = pool.call_method1("map", (chunk, chunks))?;
+                py.import("builtins")?.getattr("list")?.call1((mapped,))
+            })?.ok_or_else(|| pyo3::exceptions::PyUnboundLocalError::new_err(
+                "cannot access local variable 'parts' where it is not associated with a value"
+            ))?;
+            for part in parts.try_iter()? {
+                out.call_method1("extend", (part?,))?;
+            }
+            Ok(out.into_any().unbind())
+        })();
+        with_context(py, &batch.getattr("_lock")?, |_| {
+            module.getattr("_memo_save")?.call1((batch.getattr("_memo")?,))?;
+            Ok(())
+        })?;
+        result
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (data, tpl_name, uname, ck_offs, budget_s=3600.0, seed=0,
+                        siblings=None, progress=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn solve_unit_lengths(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+        tpl_name: &Bound<PyAny>,
+        uname: &Bound<PyAny>,
+        ck_offs: &Bound<PyAny>,
+        budget_s: f64,
+        seed: i64,
+        siblings: Option<&Bound<PyAny>>,
+        progress: Option<&Bound<PyAny>>,
+    ) -> PyResult<Vec<i64>> {
+        let solver = py.import("tpdecomp.tpu_solver")?;
+        let clock = py.import("time")?;
+        let now = || clock.call_method0("time")?.extract::<f64>();
+        let start = now()?;
+        let expired = || Ok::<_, PyErr>(now()? - start > budget_s);
+        let none = py.None().into_bound(py);
+        let oracle = solver.getattr("Oracle")?.call1((
+            data, tpl_name, uname, ck_offs, siblings.unwrap_or(&none),
+        ))?;
+        let batched = solver.getattr("Batched")?.call1((&oracle,))?;
+        let variables: Vec<(String, i64)> = oracle.getattr("vars")?.extract()?;
+        let mins: Vec<i64> = variables.iter().map(|pair| pair.1).collect();
+        let target: i64 = oracle.getattr("target")?.extract()?;
+        let kept: Vec<usize> = solver.getattr("kept_vars")?.call1((&oracle,))?.extract()?;
+        let message = |text: &str| -> PyResult<()> {
+            if let Some(progress) = progress {
+                progress.call1((text,))?;
+            }
+            Ok(())
+        };
+        if kept.len() < mins.len() {
+            message("  cksolve last var inert: dropped")?;
+        }
+        let names: Vec<_> = variables.iter().map(|pair| pair.0.to_lowercase()).collect();
+        let scorer = (|| -> PyResult<_> {
+            let base = oracle.call_method1("build", (&mins,))?;
+            let scorer = solver.getattr("CkScorer")?.call1((base, names))?;
+            scorer.call_method1("score", (vec![mins.clone()],))?;
+            message("  cksolve closed-form fast path")?;
+            Ok(scorer)
+        })();
+        let scorer = match scorer {
+            Ok(scorer) => Some(scorer),
+            Err(err) if err.value(py).is_instance(&solver.getattr("ChecksumDeclined")?)? => None,
+            Err(err) => return Err(err),
+        };
+        let score = |subs: &[Vec<i64>], fulls: &[Vec<i64>]| -> PyResult<_> {
+            if let Some(scorer) = &scorer {
+                scorer.call_method1("score", (fulls,))
+            } else {
+                batched.call_method1("run", (subs,))
+            }
+        };
+        let ask = |vec: &[i64]| oracle.call_method1("ask", (vec,))?.extract::<i64>();
+        let format = py.import("operator")?.getattr("mod")?;
+        let print_phase = |phase, checksum| -> PyResult<()> {
+            if progress.is_some() {
+                let mut evals: i64 = batched.getattr("evals")?.extract()?;
+                evals += oracle.getattr("evals")?.extract::<i64>()?;
+                if let Some(scorer) = &scorer {
+                    evals += scorer.getattr("evals")?.extract::<i64>()?;
+                }
+                let text = format.call1((
+                    "  cksolve %s: best dist %d (%d evals, %.0fs)",
+                    (phase, super::circ_rs(checksum, target), evals, now()? - start),
+                ))?;
+                message(text.extract::<&str>()?)?;
+            }
+            Ok(())
+        };
+        if mins.len() <= 4 {
+            let miss = || -> PyResult<PyErr> {
+                let text: String = format.call1(("exhaustive found nothing in %ds", budget_s))?
+                    .extract()?;
+                Ok(PyTimeoutError::new_err(text))
+            };
+            for (phase, domain) in [vec![1, 4, 8, 12], (1..=8).collect()].iter().enumerate() {
+                if phase > 0 {
+                    message("  cksolve lucky-miss: falling back to full 1..8")?;
+                }
+                let mut subs = vec![Vec::new()];
+                for &i in &kept {
+                    let mut next = Vec::new();
+                    for prefix in subs {
+                        for value in domain.iter().copied().filter(|&value| value >= mins[i]) {
+                            let mut candidate = prefix.clone();
+                            candidate.push(value);
+                            next.push(candidate);
+                        }
+                    }
+                    subs = next;
+                }
+                let fulls: Vec<_> = subs.iter().map(|sub| {
+                    let mut values = mins.clone();
+                    for (&i, &value) in kept.iter().zip(sub) {
+                        values[i] = value;
+                    }
+                    values
+                }).collect();
+                for (checksum, full) in score(&subs, &fulls)?.try_iter()?.zip(fulls) {
+                    let checksum = checksum?;
+                    if expired()? {
+                        return Err(miss()?);
+                    }
+                    if checksum.eq(target)? && ask(&full)? == target {
+                        return Ok(full);
+                    }
+                }
+            }
+            return Err(miss()?);
+        }
+        let rng = solver.getattr("random")?.getattr("Random")?.call1((seed,))?;
+        let candidate = |center: Option<&[i64]>| -> PyResult<Vec<i64>> {
+            let mut values = mins.clone();
+            for &i in &kept {
+                let (lo, hi) = match center {
+                    Some(v) => (mins[i].max(v[i] - 10), (8 * mins[i]).min(v[i] + 10)),
+                    None => (mins[i], 8 * mins[i]),
+                };
+                values[i] = rng.call_method1("randint", (lo, hi))?.extract()?;
+            }
+            Ok(values)
+        };
+        let mut best = candidate(None)?;
+        let mut checksum = ask(&best)?;
+        if checksum == target {
+            return Ok(best);
+        }
+        print_phase("seed", checksum)?;
+        while !expired()? {
+            let fulls: Vec<_> = (0..2000).map(|_| candidate(Some(&best))).collect::<PyResult<_>>()?;
+            let subs: Vec<_> = fulls.iter().map(|v| kept.iter().map(|&i| v[i]).collect()).collect();
+            for (value, vector) in score(&subs, &fulls)?.try_iter()?.zip(fulls) {
+                let value = value?;
+                if value.is_none() {
+                    continue;
+                }
+                if expired()? {
+                    break;
+                }
+                let value = value.extract::<i64>()?;
+                if value == target && ask(&vector)? == target {
+                    return Ok(vector);
+                }
+                if super::circ_rs(value, target) < super::circ_rs(checksum, target) {
+                    best = vector;
+                    checksum = value;
+                }
+            }
+            print_phase("sample", checksum)?;
+        }
+        let text: String = format.call1((
+            "no exact hit within %ds (best dist %d)",
+            (budget_s, super::circ_rs(checksum, target)),
+        ))?.extract()?;
+        Err(PyTimeoutError::new_err(text))
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (data, tpl_name, siblings=None, budget_s=3600.0, progress=None))]
+    fn reconstruct_solved(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+        tpl_name: &Bound<PyAny>,
+        siblings: Option<&Bound<PyAny>>,
+        budget_s: f64,
+        progress: Option<&Bound<PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let module = py.import("tpdecomp.tpu_solver")?;
+        let none = py.None().into_bound(py);
+        let siblings = siblings.unwrap_or(&none);
+        let uname = module.getattr("parse_tpu")?.call1((data,))?.getattr("name")?;
+        let system = module.getattr("is_system_unit")?.call1((&uname,))?.is_truthy()?;
+        let variables = if system {
+            PyList::empty(py).into_any()
+        } else {
+            module.getattr("tunable_vars")?.call1((data,))?
+        };
+        let params = if variables.is_truthy()? {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("siblings", siblings)?;
+            kwargs.set_item("progress", progress.unwrap_or(&none))?;
+            let offsets = module.getattr("checksum_offsets")?.call1((data, &uname))?;
+            let found = module.getattr("solve_unit_lengths")?
+                .call((data, tpl_name, &uname, offsets, budget_s), Some(&kwargs))?;
+            module.getattr("spellings")?.call1((variables, found))?
+        } else {
+            module.getattr("read_debug_param_names")?.call1((data,))?
+        };
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("param_names", params)?;
+        let source = module.getattr("reconstruct_unit")?
+            .call((data, tpl_name, siblings), Some(&kwargs))?;
+        Ok(module.getattr("_pad_dminus")?.call1((data, tpl_name, siblings, source))?.unbind())
+    }
+
+    #[pyfunction]
+    fn pad_dminus(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+        _tpl_name: &Bound<PyAny>,
+        _siblings: &Bound<PyAny>,
+        text: &str,
+    ) -> PyResult<String> {
+        let module = py.import("tpdecomp.tpu_solver")?;
+        let unit = module.getattr("parse_tpu")?;
+        let first = unit.call1((data,))?;
+        let header = first.getattr("hdr")?;
+        let uname = first.getattr("name")?;
+        let objects = module.getattr("unit_objects")?.call1((data,))?;
+        let time = first.getattr("build_time")?;
+        let emu = module.getattr("_emu")?.getattr("compile_all")?;
+        let build = |source: &str, name: &Bound<PyAny>| -> PyResult<_> {
+            let sources = PyDict::new(py);
+            sources.set_item(name, source)?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("timeout", 600)?;
+            kwargs.set_item("objects", if objects.is_truthy()? {
+                objects.clone()
+            } else { py.None().into_bound(py) })?;
+            let mtimes = if time.is_none() {
+                py.None().into_bound(py)
+            } else {
+                let times = PyDict::new(py);
+                times.set_item(name, &time)?;
+                times.into_any()
+            };
+            kwargs.set_item("mtimes", mtimes)?;
+            let out = emu.call(("7.0", sources), Some(&kwargs))?;
+            let blob = out.call_method1("get", (format!("{name}.TPU"),))?;
+            if blob.is_none() {
+                let output = out.call_method1("get", (format!("{name}.LOG"), PyBytes::new(py, b"")))?;
+                let log = output.get_item(PySlice::new(py, -400, isize::MAX, 1))?;
+                return Err(PyAssertionError::new_err(log.unbind()));
+            }
+            Ok(blob)
+        };
+        if module.getattr("is_system_unit")?.call1((&uname,))?.is_truthy()? {
+            let alias: String = module.getattr("alias_system_header")?.call1((text,))?.extract()?;
+            build(&alias, &module.getattr("SYSTEM_UNIT_ALIAS")?)?;
+            return Ok(text.to_owned());
+        }
+        let field = |header: &Bound<PyAny>, name: &str| -> PyResult<i64> {
+            header.get_item(name)?.extract()
+        };
+        let lines = |image: &Bound<PyAny>, unit: &Bound<PyAny>| -> PyResult<i64> {
+            let count = unit.getattr("source_lines")?;
+            if count.is_none() {
+                let header = unit.getattr("hdr")?;
+                image.get_item(field(&header, "line_count")? + 4)?.extract()
+            } else {
+                count.extract()
+            }
+        };
+        if field(&header, "line_lengths")? != field(&header, "sym_size")? {
+            let blob = build(text, &uname)?;
+            let checksum = module.getattr("read_checksum")?;
+            if !checksum.call1((&blob, &uname))?.eq(checksum.call1((data, &uname))?)? {
+                return Err(PyAssertionError::new_err(()));
+            }
+            return Ok(text.to_owned());
+        }
+        if field(&header, "line_lengths")? - field(&header, "line_count")? != 6 {
+            return Ok(text.to_owned());
+        }
+        let mut text = super::pad_strip_rs(text);
+        let mut rebuilt = build(&text, &uname)?;
+        let parsed = unit.call1((&rebuilt,))?;
+        let header = parsed.getattr("hdr")?;
+        if field(&header, "line_lengths")? - field(&header, "line_count")? != 6 {
+            return Ok(text);
+        }
+        let original = lines(data, &first)?;
+        let mut delta = original - lines(&rebuilt, &parsed)?;
+        while delta < 0 {
+            text = super::pad_join_rs(py, &text, delta)?;
+            rebuilt = build(&text, &uname)?;
+            delta = original - lines(&rebuilt, &unit.call1((&rebuilt,))?)?;
+        }
+        if delta != 0 {
+            text = super::pad_blanks_rs(&text, delta)?;
+            rebuilt = build(&text, &uname)?;
+        }
+        let got = rebuilt.cast::<PyBytes>()?.as_bytes();
+        let want = data.cast::<PyBytes>()?.as_bytes();
+        if got.len() != want.len() {
+            let pair = pyo3::types::PyTuple::new(py, [got.len(), want.len()])?;
+            return Err(PyAssertionError::new_err(pair.unbind()));
+        }
+        let diffs: Vec<_> = want.iter().zip(got).enumerate()
+            .filter_map(|(i, (a, b))| (a != b).then_some(i)).take(8).collect();
+        if !diffs.is_empty() {
+            return Err(PyAssertionError::new_err(PyList::new(py, diffs)?.unbind()));
+        }
+        Ok(text)
+    }
 
     #[pyfunction]
     fn spellings(
@@ -1117,6 +1492,10 @@ pub mod bridge {
     }
 
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(solve_unit_lengths, m)?)?;
+        m.add_function(wrap_pyfunction!(reconstruct_solved, m)?)?;
+        m.add_function(wrap_pyfunction!(pad_dminus, m)?)?;
+        m.add_function(wrap_pyfunction!(batched_run, m)?)?;
         m.add_function(wrap_pyfunction!(spellings, m)?)?;
         m.add_function(wrap_pyfunction!(circ, m)?)?;
         m.add_function(wrap_pyfunction!(pad_strip, m)?)?;

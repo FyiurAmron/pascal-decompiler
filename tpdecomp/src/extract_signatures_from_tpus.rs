@@ -2,6 +2,69 @@
 
 pub mod bridge {
     use pyo3::prelude::*;
+    use pyo3::types::{PyList, PySlice, PyTuple};
+
+    #[pyfunction]
+    fn extract_live(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
+        use pyo3::exceptions::{PyOSError, PyValueError};
+
+        let module = py.import("tpdecomp.extract_signatures_from_tpus")?;
+        let stock = module.getattr("stockunits")?;
+        let join = py.import("operator")?.getattr("truediv")?;
+        let roots = stock.getattr("_toolchain_roots")?.call0()?;
+        let iter_tpus = stock.getattr("_iter_tpus")?;
+        let repo_root = module.getattr("repo_root")?;
+        let mut records = Vec::new();
+        for entry in roots.try_iter()? {
+            let entry = crate::tpu::unpack_exact(&entry?, 2)?;
+            let (root, build) = (&entry[0], &entry[1]);
+            for filename in ["TURBO.TPL", "TPP.TPL", "TPW.TPL", "MATH.TPU"] {
+                let path = join.call1((root, filename))?;
+                let data = match path.call_method0("read_bytes") {
+                    Ok(data) => data,
+                    Err(err) if err.is_instance_of::<PyOSError>(py) => continue,
+                    Err(err) => return Err(err),
+                };
+                let relative = match repo_root.call0()
+                    .and_then(|root| path.call_method1("relative_to", (root,)))
+                {
+                    Ok(relative) => relative,
+                    Err(err) if err.is_instance_of::<PyValueError>(py) => path,
+                    Err(err) => return Err(err),
+                };
+                let source = relative.str()?.into_any();
+                for entry in iter_tpus.call1((&data,))?.try_iter()? {
+                    let entry = crate::tpu::unpack_exact(&entry?, 2)?;
+                    let unit = &entry[1];
+                    let name = unit.getattr("name")?;
+                    if name.eq("System")? {
+                        continue;
+                    }
+                    let version = unit.getattr("version")?;
+                    let signatures = if version.eq("7.0")? {
+                        let offset = entry[0].extract::<isize>()?;
+                        let image = data.get_item(PySlice::new(py, offset, isize::MAX, 1))?;
+                        signatures_70(py, unit, &image, &name, build, &source)?
+                    } else if version.eq("5.5")? {
+                        signatures_55(py, unit, &name, build, &source)?
+                    } else {
+                        continue;
+                    };
+                    for signature in signatures.bind(py).cast::<PyList>()?.iter() {
+                        let key = (
+                            signature.getattr("source")?.extract::<String>()?,
+                            signature.getattr("unit")?.extract::<String>()?,
+                            signature.getattr("name")?.extract::<String>()?,
+                            signature.getattr("build")?.extract::<String>()?,
+                        );
+                        records.push((key, signature));
+                    }
+                }
+            }
+        }
+        records.sort_by(|left, right| left.0.cmp(&right.0));
+        PyTuple::new(py, records.into_iter().map(|(_, signature)| signature))
+    }
 
     /// `extract_signatures_from_tpus._arg_bytes` twin: arg bytes.
     #[pyfunction]
@@ -67,6 +130,7 @@ pub mod bridge {
     }
 
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(extract_live, m)?)?;
         m.add_function(wrap_pyfunction!(arg_bytes, m)?)?;
         m.add_function(wrap_pyfunction!(signatures_55, m)?)?;
         m.add_function(wrap_pyfunction!(signatures_70, m)?)?;

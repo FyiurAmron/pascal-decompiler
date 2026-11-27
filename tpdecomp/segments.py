@@ -268,6 +268,14 @@ UnitAnalysis = _rust_cls("UnitAnalysis") or _UnitAnalysis_py
 
 @lru_cache(maxsize=32)
 def analyse_unit(data: bytes, paragraph: int) -> UnitAnalysis:
+    """Cache the entry and chunk analysis for a linked unit."""
+    if _enabled() and type(data) is bytes and type(paragraph) is int \
+            and 0 <= paragraph <= 0xFFFF:
+        return _rust.analyse_unit(data, paragraph)
+    return _analyse_unit_py(data, paragraph)
+
+
+def _analyse_unit_py(data: bytes, paragraph: int) -> UnitAnalysis:
     """Entry handling for one unit segment: init, spans, chunk fallback.
 
     Memoized: the analysis is deterministic per image bytes,
@@ -345,6 +353,14 @@ UnitReachability = _rust_cls("UnitReachability") or _UnitReachability_py
 
 
 def unit_reachability(data: bytes, paragraph: int) -> UnitReachability:
+    """Trace reachable instructions from the unit's known entry points."""
+    if _enabled() and type(data) is bytes and type(paragraph) is int \
+            and 0 <= paragraph <= 0xFFFF:
+        return _rust.unit_reachability(data, paragraph)
+    return _unit_reachability_py(data, paragraph)
+
+
+def _unit_reachability_py(data: bytes, paragraph: int) -> UnitReachability:
     """Trace direct control flow from known entries without guessing data.
 
     Roots are prologue-located procedure starts, the traced unit init, and
@@ -749,6 +765,17 @@ UnitString = _rust_cls("UnitString") or _UnitString_py
 def unit_strings(data: bytes, paragraph: int,
                  reachability: Optional[UnitReachability] = None
                 ) -> List[UnitString]:
+    """Find short-string records and annotate instruction overlaps."""
+    if _enabled() and type(data) is bytes and type(paragraph) is int \
+            and 0 <= paragraph <= 0xFFFF \
+            and (reachability is None or isinstance(reachability, _rust.UnitReachability)):
+        return _rust.unit_strings(data, paragraph, reachability)
+    return _unit_strings_py(data, paragraph, reachability)
+
+
+def _unit_strings_py(data: bytes, paragraph: int,
+                     reachability: Optional[UnitReachability] = None
+                    ) -> List[UnitString]:
     """Short-string records of one unit segment, in offset order.
 
     The main segment's pre-entry detector with the same evidence

@@ -174,6 +174,15 @@ per-call routing was measured and fully reverted.
   dies with the bridge once the drivers are Rust. The
   `.py` files die in one final commit, only with
   explicit human approval.
+  System layout recovery, segment analysis, link orchestration, and
+  project verification now run through Rust. Port the remaining bundle
+  renderer and unit emission before the standalone
+  CLI cutover. Some Rust entry points still use Python services, so a
+  callable twin does not establish Python-free coverage.
+  The TPU solver search, checksum-closing reconstruction, debug-minus
+  padding, rebuild verification, and object collection route through Rust.
+  Batched scheduling has an unrouted twin; the solver still calls Python
+  for the compiler oracle and TPU reconstruction.
 
 Out of scope for this program: behavior changes of any
 kind, public API changes.

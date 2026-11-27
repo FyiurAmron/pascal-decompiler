@@ -7514,7 +7514,273 @@ fn block_shows_gplus(
 pub mod bridge {
     use super::*;
 
+    #[pyfunction]
+    fn unit_far_entries<'py>(
+        py: Python<'py>,
+        unit: &Bound<'py, PyAny>,
+        standins: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let far = PyDict::new(py);
+        for proc in unit.getattr("procs")?.try_iter()? {
+            let proc = proc?;
+            let code_type: i64 = proc.getattr("code_type")?.extract()?;
+            far.set_item(proc.getattr("entry")?, code_type & 1 != 0)?;
+        }
+        if !unit.getattr("version")?.eq("7.0")? {
+            return Ok(far);
+        }
+        let module = py.import("tpdecomp.tpu")?;
+        let has_prefix = module.getattr("_has_pfx")?;
+        let repne = PyBytes::new(py, b"\xf2");
+        let own_unit = unit.getattr("self_unit_num")?;
+        let entry_size: i64 = module.getattr("ENTRY_SIZE")?.get_item("7.0")?.extract()?;
+        let mut push_cs = std::collections::HashSet::new();
+        for block in unit.getattr("blocks")?.try_iter()? {
+            let block = block?;
+            let relocs = super::reloc_at(py, &block)?.into_bound(py);
+            let relocs = relocs.cast::<PyDict>()?;
+            let instructions = super::block_insns(py, unit, &block)?.into_bound(py);
+            let mut previous: Option<Bound<PyAny>> = None;
+            for instruction in instructions.try_iter()? {
+                let instruction = instruction?;
+                let addr: i64 = instruction.getattr("addr")?.extract()?;
+                if instruction.getattr("id")?.eq(crate::x86_ids::X86_INS_CALL)?
+                    && !has_prefix.call1((instruction.getattr("raw")?, &repne))?.is_truthy()?
+                {
+                    if let (Some(reloc), Some(prev)) = (relocs.get_item(addr + 1)?, &previous) {
+                        if reloc.getattr("target")?.eq("code")?
+                            && reloc.getattr("roffset")?.eq(0)?
+                            && reloc.getattr("ref")?.eq("relative")?
+                            && reloc.getattr("unit_num")?.eq(&own_unit)?
+                            && prev.getattr("text")?.eq("push cs")?
+                            && prev.getattr("end")?.eq(addr)?
+                        {
+                            let block: i64 = reloc.getattr("rblock")?.extract()?;
+                            push_cs.insert(block.div_euclid(entry_size));
+                        }
+                    }
+                }
+                previous = Some(instruction);
+            }
+        }
+        for entry in standins.try_iter()? {
+            let entry = entry?;
+            let sliced = super::sliced_entry(py, unit, &entry)?.into_bound(py);
+            let block = sliced.get_item(0)?;
+            let is_far = if block.is_none() {
+                push_cs.contains(&entry.extract::<i64>()?)
+            } else {
+                let code = block.getattr("code")?;
+                let code = code.cast::<PyBytes>()?.as_bytes();
+                let return_with_pop = code.len().checked_sub(3).map(|index| code[index]);
+                if code.ends_with(b"\xcb") || return_with_pop == Some(0xca) {
+                    true
+                } else if code.ends_with(b"\xc3") || return_with_pop == Some(0xc2) {
+                    false
+                } else {
+                    push_cs.contains(&entry.extract::<i64>()?)
+                }
+            };
+            far.set_item(entry, is_far)?;
+        }
+        Ok(far)
+    }
+
+    #[pyfunction]
+    fn sliced_block(
+        py: Python<'_>, tpu: &Bound<PyAny>, proc: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        super::sliced_entry(py, tpu, &proc.getattr("entry")?)
+    }
+
+    #[pyfunction]
+    fn var_block_decl(
+        py: Python<'_>,
+        index: &Bound<PyAny>,
+        block: &Bound<PyAny>,
+        members: &Bound<PyAny>,
+        compact: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let lines = super::block_var_lines(py, index, block, members)?.into_bound(py);
+        if compact.is_truthy()? && lines.len()? == 1 {
+            let one = "var ".into_pyobject(py)?.into_any()
+                .add(lines.get_item(0)?.call_method0("strip")?)?;
+            if one.len()? <= 127 {
+                return Ok(pyo3::types::PyList::new(py, [one])?.into_any().unbind());
+            }
+        }
+        Ok(pyo3::types::PyList::new(py, ["var"])?.into_any().add(lines)?.unbind())
+    }
+
+    #[pyfunction]
+    fn unit_objects<'py>(
+        py: Python<'py>, data: &Bound<PyAny>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        use pyo3::types::PyDict;
+        let module = py.import("tpdecomp.tpu")?;
+        let empty = PyDict::new(py);
+        let parsed = match module.getattr("parse_tpu")?.call1((data,)) {
+            Ok(parsed) => parsed,
+            Err(error) if error.is_instance_of::<pyo3::exceptions::PyValueError>(py)
+                || error.value(py).is_instance(&module.getattr("struct")?.getattr("error")?)? =>
+                return Ok(empty),
+            Err(error) => return Err(error),
+        };
+        if !parsed.getattr("version")?.eq("7.0")? {
+            return Ok(empty);
+        }
+        let system = module.getattr("system_refs_for")?.call1(("7.0",))?;
+        if system.is_none() {
+            return Ok(empty);
+        }
+        let standins = module.getattr("_standins")?.call1((&parsed,))?;
+        let specs = module.getattr("_plan_external_objects")?
+            .call1((&parsed, data, system, standins))?;
+        if specs.is_none() {
+            return Ok(empty);
+        }
+        let out = PyDict::new(py);
+        for spec in specs.try_iter()? {
+            let spec = spec?;
+            let built = spec.getattr("built")?;
+            if built.is_none() {
+                return Ok(empty);
+            }
+            out.set_item(spec.getattr("filename")?, built)?;
+        }
+        Ok(out)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (data, path, text, progress=None, objects=None))]
+    fn verify_unit_rebuild<'py>(
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        path: &Bound<'py, PyAny>,
+        text: &Bound<'py, PyAny>,
+        progress: Option<&Bound<'py, PyAny>>,
+        objects: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+        use pyo3::exceptions::{PyException, PyFileNotFoundError, PyOSError};
+        use pyo3::types::{PyDict, PyString, PyTuple};
+        let module = py.import("tpdecomp.tpu")?;
+        let emu = py.import("tpdecomp.emu")?;
+        let none = py.None().into_bound(py);
+        let skipped = |version: &Bound<'py, PyAny>, note: &str| {
+            PyTuple::new(py, [none.clone(), version.clone(), PyString::new(py, note).into_any()])
+        };
+        let no_compiler = || skipped(&none, "no Turbo Pascal toolchain or DOSBox-X");
+        let parse = module.getattr("parse_tpu")?;
+        let parsed = match parse.call1((data,)) {
+            Ok(parsed) => parsed,
+            Err(err) if err.is_instance_of::<PyException>(py) =>
+                return skipped(&none, &format!("input TPU does not parse ({})", err.value(py))),
+            Err(err) => return Err(err),
+        };
+        let detected: String = parsed.getattr("version")?.extract()?;
+        let mut versions = vec![detected.clone()];
+        if detected != "5.5" {
+            versions.extend(["7.01", "7.0"].into_iter()
+                .filter(|&version| version != detected).map(str::to_owned));
+        }
+        let compiler = emu.getattr("compiler_dir")?;
+        let mut version = None;
+        for candidate in &versions {
+            if !compiler.call1((candidate,))?.is_none() {
+                version = Some(candidate.as_str());
+                break;
+            }
+        }
+        let Some(version) = version else { return no_compiler() };
+        if emu.getattr("dosbox_cmd")?.call0()?.is_none() {
+            return no_compiler();
+        }
+        let ver = PyString::new(py, version).into_any();
+        let os = module.getattr("os")?;
+        let pathname = os.getattr("path")?;
+        let name = parsed.getattr("name")?;
+        let name = if name.is_truthy()? {
+            name
+        } else {
+            let basename = pathname.call_method1("basename", (path,))?;
+            pathname.call_method1("splitext", (basename,))?.get_item(0)?
+        };
+        let is_system = module.getattr("is_system_unit")?;
+        let (build_name, source) = if is_system.call1((&name,))?.is_truthy()? {
+            (module.getattr("SYSTEM_UNIT_ALIAS")?,
+             module.getattr("alias_system_header")?.call1((text,))?)
+        } else {
+            (name.clone(), text.clone())
+        };
+        let here = pathname.call_method1("dirname", (pathname.call_method1("abspath", (path,))?,))?;
+        let own = pathname.call_method1("abspath", (path,))?;
+        let siblings = match os.call_method1("listdir", (&here,)) {
+            Ok(names) => py.import("builtins")?.getattr("sorted")?.call1((names,))?,
+            Err(err) if err.is_instance_of::<PyOSError>(py) =>
+                pyo3::types::PyList::empty(py).into_any(),
+            Err(err) => return Err(err),
+        };
+        let read = py.import("pathlib")?.getattr("Path")?;
+        let units = PyDict::new(py);
+        for filename in siblings.try_iter()? {
+            let filename = filename?;
+            if !filename.call_method0("lower")?.call_method1("endswith", (".tpu",))?.is_truthy()? {
+                continue;
+            }
+            let full = pathname.call_method1("join", (&here, &filename))?;
+            if pathname.call_method1("abspath", (&full,))?.eq(&own)? {
+                continue;
+            }
+            let blob = match read.call1((full,))?.call_method0("read_bytes")
+                .and_then(|blob| parse.call1((&blob,)).map(|_| blob))
+            {
+                Ok(blob) => blob,
+                Err(err) if err.is_instance_of::<PyException>(py) => continue,
+                Err(err) => return Err(err),
+            };
+            let stem: String = pathname.call_method1("splitext", (filename,))?
+                .get_item(0)?.call_method0("upper")?.extract()?;
+            units.set_item(format!("{stem}.TPU"), blob)?;
+        }
+        let sources = PyDict::new(py);
+        sources.set_item(&build_name, source)?;
+        let mtime = parsed.getattr("build_time")?;
+        let mtimes = if mtime.is_none() {
+            none.clone()
+        } else {
+            let mtimes = PyDict::new(py);
+            mtimes.set_item(&build_name, mtime)?;
+            mtimes.into_any()
+        };
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("extra_units", units)?;
+        kwargs.set_item("mtimes", mtimes)?;
+        kwargs.set_item("objects", objects.unwrap_or(&none))?;
+        if let Some(progress) = progress {
+            progress.call1((format!("verify: rebuilding {name} (TPC {version})"),))?;
+        }
+        let out = match emu.getattr("compile_all")?.call((version, sources), Some(&kwargs)) {
+            Ok(out) => out,
+            Err(err) if err.is_instance_of::<PyFileNotFoundError>(py) => return no_compiler(),
+            Err(err) => return Err(err),
+        };
+        let fresh = out.call_method1("get", (format!("{build_name}.TPU"),))?;
+        if fresh.is_none() {
+            return skipped(&ver, "rebuilt source does not compile");
+        }
+        if is_system.call1((name,))?.is_truthy()? {
+            return skipped(&ver,
+                "System is a reserved unit name (compile-checked as Systex, no byte-compare)");
+        }
+        PyTuple::new(py, [fresh, ver, none])
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(unit_far_entries, m)?)?;
+        m.add_function(wrap_pyfunction!(sliced_block, m)?)?;
+        m.add_function(wrap_pyfunction!(var_block_decl, m)?)?;
+        m.add_function(wrap_pyfunction!(unit_objects, m)?)?;
+        m.add_function(wrap_pyfunction!(verify_unit_rebuild, m)?)?;
         m.add_class::<ProcParam>()?;
         m.add_class::<ProcSig>()?;
         m.add_class::<FieldSym>()?;

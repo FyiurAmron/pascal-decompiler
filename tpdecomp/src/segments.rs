@@ -1,9 +1,9 @@
 //! Segment qualification twin.
 //!
 //! Twin of `segments.py` (that file keeps the API and routes the
-//! disassembler-free matchers here). Reachability tracing and
-//! string detection stay Python composers: they drive the
-//! not-yet-ported `disasm`/`reconstruct` modules. Instruction
+//! matchers and reachability scan here). Unit analysis uses the shared
+//! span and chunk locators, while the reachability scan decodes in Rust.
+//! Literal-run coverage still uses the Python composer. Instruction
 //! reads are duck-typed attribute loads, so the twins accept
 //! today's `Insn` and any future twin with the same shape.
 
@@ -1809,6 +1809,7 @@ pub fn unit_layout_rs(
 
 pub mod bridge {
     use pyo3::prelude::*;
+    use pyo3::types::PyBytes;
 
     #[pyfunction]
     fn clean_runs(dirty: &Bound<PyAny>, size: i64) -> PyResult<Vec<(i64, i64)>> {
@@ -1909,6 +1910,420 @@ pub mod bridge {
     ) -> PyResult<[Bound<'py, PyAny>; 2]> {
         let parts = crate::tpu::unpack_exact(item, 2)?;
         Ok([parts[0].clone(), parts[1].clone()])
+    }
+
+    #[pyfunction]
+    fn analyse_unit(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+        paragraph: i64,
+    ) -> PyResult<super::UnitAnalysis> {
+        use pyo3::exceptions::PyValueError;
+        use std::collections::HashSet;
+
+        let segments = py.import("tpdecomp.segments")?;
+        let reconstruct = py.import("tpdecomp.reconstruct")?;
+        let art = segments.getattr("detect")?.call1((data,))?;
+        if !art.getattr("kind")?.eq("exe")? || !art.getattr("version")?.eq("7.0")? {
+            return Err(PyValueError::new_err("unit analysis needs a TP 7.0 EXE"));
+        }
+        let mz = crate::mz::parse_mz(py, &super::bytes_of(data)?)?;
+        let end = mz.relocation_segment_ranges().into_iter()
+            .find_map(|(start, end)| (start == paragraph).then_some(end))
+            .ok_or_else(|| {
+                let sign = if paragraph < 0 { "-" } else { "" };
+                PyValueError::new_err(format!(
+                    "paragraph {sign}{:#x} starts no segment", paragraph.unsigned_abs()
+                ))
+            })?;
+        let base = paragraph * 16;
+        let size = (end - paragraph) * 16;
+        let segment = mz.image.get(base as usize..(end as usize * 16).min(mz.image.len()))
+            .unwrap_or_default();
+        let segment_arg = PyBytes::new(py, segment);
+        let relocs: HashSet<_> = mz.reloc_linear().into_iter()
+            .filter(|site| (base..base + size).contains(site))
+            .map(|site| site - base).collect();
+        let relocs = relocs.into_pyobject(py)?;
+        let mut spans: Vec<(i64, i64)> = Vec::new();
+        for item in reconstruct.getattr("_procedure_spans")?
+            .call1((&segment_arg,))?.try_iter()?
+        {
+            let (start, stop) = item?.extract()?;
+            if spans.last().is_none_or(|&(_, end)| start >= end) {
+                spans.push((start, stop));
+            }
+        }
+        let mut chunks = Vec::new();
+        let mut prev = 0;
+        let disassemble = segments.getattr("disassemble")?;
+        let chunk_bounds = reconstruct.getattr("_chunk_bounds")?;
+        for (start, stop) in spans.iter().copied().chain(std::iter::once((size, size))) {
+            if start > prev {
+                let lo = (prev as usize).min(segment.len());
+                let hi = (start as usize).min(segment.len());
+                let insns = disassemble.call1((PyBytes::new(py, &segment[lo..hi]),
+                                                prev, &relocs))?;
+                for result in chunk_bounds.call1((&segment_arg, insns, prev, start))?.try_iter()? {
+                    chunks.push(result?.extract()?);
+                }
+            }
+            prev = prev.max(stop);
+        }
+        let init = segments.getattr("unit_init_entries")?.call1((data,))?
+            .call_method1("get", (paragraph,))?.extract()?;
+        Ok(super::UnitAnalysis::new(paragraph, size, init, spans, chunks))
+    }
+
+    #[pyfunction]
+    fn unit_reachability(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+        paragraph: i64,
+    ) -> PyResult<super::UnitReachability> {
+        use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+        use super::has_pfx;
+        use crate::x86_ids::*;
+
+        let module = py.import("tpdecomp.segments")?;
+        let analysis = module.getattr("analyse_unit")?.call1((data, paragraph))?;
+        let analysis = analysis.extract::<PyRef<'_, super::UnitAnalysis>>()?;
+        let size = analysis.size;
+        let mz = crate::mz::parse_mz(py, &super::bytes_of(data)?)?;
+        let base = paragraph * 16;
+        let segment = mz.image.get(base as usize..(base + size) as usize)
+            .unwrap_or_else(|| mz.image.get(base as usize..).unwrap_or_default());
+        let relocs: HashSet<_> = mz.relocs.iter()
+            .filter_map(|&(holder, offset)| (holder == paragraph).then_some(offset))
+            .collect();
+
+        let mut roots = BTreeSet::new();
+        let mut unresolved = BTreeSet::new();
+        for target in analysis.spans.iter().map(|&(start, _)| start).chain(analysis.init) {
+            if (0..size).contains(&target) {
+                roots.insert(target);
+            } else {
+                unresolved.insert((target, "entry outside unit", Some(target)));
+            }
+        }
+        for &(holder, offset) in &mz.relocs {
+            let site = holder * 16 + offset;
+            if site < 3 || site + 2 > mz.image.len() as i64
+                || mz.image[site as usize - 3] != 0x9a
+                || i64::from(mz.word(py, site)?) != paragraph
+            {
+                continue;
+            }
+            let target = i64::from(mz.word(py, site - 2)?);
+            if (0..size).contains(&target) {
+                roots.insert(target);
+            } else {
+                unresolved.insert((target, "entry outside unit", Some(target)));
+            }
+        }
+
+        let mut pending: VecDeque<_> = roots.iter().copied().collect();
+        let mut scheduled: HashSet<_> = roots.iter().copied().collect();
+        let mut decoded = BTreeMap::new();
+        let mut owners = HashMap::<i64, usize>::new();
+        while let Some(mut cursor) = pending.pop_front() {
+            while (0..size).contains(&cursor) && !decoded.contains_key(&cursor) {
+                let code = segment.get(cursor as usize..).unwrap_or_default();
+                let instruction = crate::s6::disassemble_rs(
+                    &code[..code.len().min(15)], cursor, &relocs
+                ).into_iter().next();
+                let Some(ins) = instruction.filter(|ins| ins.addr == cursor && ins.id != 0)
+                    else {
+                        unresolved.insert((cursor, "undecodable byte", None));
+                        break;
+                    };
+                let end = cursor + ins.raw.len() as i64;
+                for offset in cursor..end {
+                    *owners.entry(offset).or_default() += 1;
+                }
+                let jump = ins.id == X86_INS_JMP && !has_pfx(&ins.raw, b"\xf2");
+                let call = ins.id == X86_INS_CALL && !has_pfx(&ins.raw, b"\xf2");
+                let mut schedule = |target, reason| {
+                    if (0..size).contains(&target) {
+                        if scheduled.insert(target) {
+                            pending.push_back(target);
+                        }
+                    } else {
+                        unresolved.insert((cursor, reason, Some(target)));
+                    }
+                };
+                let mut stop = false;
+                if let Some((target_segment, target)) = ins.far_call {
+                    stop = ins.raw.first() == Some(&0xea);
+                    if target_segment == paragraph {
+                        schedule(target, "far target outside unit");
+                    } else if stop {
+                        unresolved.insert((cursor, "external far jump", None));
+                    }
+                } else if let Some(target) = ins.branch_target {
+                    let reason = if jump {
+                        "jump target outside unit"
+                    } else if call {
+                        "call target outside unit"
+                    } else {
+                        "branch target outside unit"
+                    };
+                    schedule(target, reason);
+                    stop = jump;
+                } else if jump || ins.id == X86_INS_LJMP {
+                    unresolved.insert((cursor, "indirect jump", None));
+                    stop = true;
+                } else if call || ins.id == X86_INS_LCALL {
+                    unresolved.insert((cursor, "indirect call", None));
+                }
+                stop |= (ins.id == X86_INS_RET && !has_pfx(&ins.raw, b"\xf2\xf3"))
+                    || (ins.id == X86_INS_RETF && !has_pfx(&ins.raw, b"\xf2"))
+                    || ins.id == X86_INS_IRET || ins.id == X86_INS_HLT;
+                decoded.insert(cursor, ins);
+                if stop {
+                    break;
+                }
+                cursor = end;
+            }
+        }
+        let mut code_offsets = HashSet::new();
+        let mut ambiguous_offsets = HashSet::new();
+        let unknown_offsets = (0..size).filter(|offset| !owners.contains_key(offset)).collect();
+        for (offset, count) in owners {
+            if count == 1 {
+                code_offsets.insert(offset);
+            } else {
+                ambiguous_offsets.insert(offset);
+            }
+        }
+        let cls = py.import("tpdecomp.disasm")?.getattr("Insn")?;
+        let mut instructions = Vec::with_capacity(decoded.len());
+        for ins in decoded.into_values() {
+            instructions.push(cls.call1((ins.addr, PyBytes::new(py, &ins.raw),
+                ins.mnemonic, ins.op_str, ins.reloc, ins.branch_target, ins.far_call, ins.id,
+            ))?.unbind());
+        }
+        Ok(super::UnitReachability {
+            paragraph, size, roots: roots.into_iter().collect(), instructions,
+            code_offsets, ambiguous_offsets, unknown_offsets,
+            unresolved: unresolved.into_iter()
+                .map(|(source, reason, target)| (source, reason.to_owned(), target)).collect(),
+        })
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (data, paragraph, reachability=None))]
+    fn unit_strings(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+        paragraph: i64,
+        reachability: Option<PyRef<'_, super::UnitReachability>>,
+    ) -> PyResult<Vec<super::UnitString>> {
+        use pyo3::exceptions::PyValueError;
+        use pyo3::types::{PyDict, PyList};
+        use std::collections::HashSet;
+
+        let module = py.import("tpdecomp.segments")?;
+        let reconstruct = py.import("tpdecomp.reconstruct")?;
+        let art = module.getattr("detect")?.call1((data,))?;
+        if !art.getattr("kind")?.eq("exe")? || !art.getattr("version")?.eq("7.0")? {
+            return Err(PyValueError::new_err("unit strings need a TP 7.0 EXE"));
+        }
+        let mz = crate::mz::parse_mz(py, &super::bytes_of(data)?)?;
+        let end = mz.relocation_segment_ranges().into_iter()
+            .find_map(|(start, end)| (start == paragraph).then_some(end))
+            .ok_or_else(|| {
+                let sign = if paragraph < 0 { "-" } else { "" };
+                PyValueError::new_err(format!(
+                    "paragraph {sign}{:#x} starts no segment", paragraph.unsigned_abs()
+                ))
+            })?;
+        let segment = crate::stockunits::py_slice_bytes(&mz.image, paragraph * 16, end * 16);
+        let size = segment.len() as i64;
+        if reachability.as_ref()
+            .is_some_and(|trace| trace.paragraph != paragraph || trace.size != size)
+        {
+            return Err(PyValueError::new_err(
+                "unit reachability does not match the requested segment"
+            ));
+        }
+        let bytes = PyBytes::new(py, &segment);
+        let spans: Vec<(i64, i64)> = reconstruct.getattr("_procedure_spans")?
+            .call1((&bytes,))?.extract()?;
+        let relocs: HashSet<_> = mz.relocs.iter().filter_map(|&(holder, offset)| {
+            (holder == paragraph && offset + 2 <= size).then_some(offset)
+        }).collect();
+        let mut blocked: HashSet<_> = spans.iter().flat_map(|&(start, end)| start..end).collect();
+        for &offset in &relocs {
+            blocked.extend((offset - 1).max(0)..offset + 2);
+        }
+        let disassemble = module.getattr("disassemble")?;
+        let reloc_args = relocs.into_pyobject(py)?;
+        let insns = PyList::empty(py);
+        let local = PyList::empty(py);
+        for (start, end) in spans {
+            let code = crate::stockunits::py_slice_bytes(&segment, start, end);
+            for ins in disassemble.call1((PyBytes::new(py, &code), start, &reloc_args))?.try_iter()? {
+                let ins = ins?;
+                if ins.getattr("far_call")?.is_none() {
+                    local.append(&ins)?;
+                }
+                insns.append(ins)?;
+            }
+        }
+        let referenced = reconstruct.getattr("_direct_references")?.call1((local,))?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("anchored_starts",
+                       reconstruct.getattr("_code_string_uses")?.call1((insns,))?)?;
+        let runs = reconstruct.getattr("_pascal_string_runs")?
+            .call((&bytes, blocked.clone(), &referenced), Some(&kwargs))?;
+        let string_kind = reconstruct.getattr("_string_kind")?;
+        let make = |offset, text: Vec<u8>, run| -> PyResult<super::UnitString> {
+            let end = offset + text.len() as i64 + 1;
+            let code = reachability.as_ref().is_some_and(|trace| {
+                (offset..end).any(|byte| trace.code_offsets.contains(&byte))
+            });
+            let ambiguous = reachability.as_ref().is_some_and(|trace| {
+                (offset..end).any(|byte| trace.ambiguous_offsets.contains(&byte))
+            });
+            let kind = string_kind.call1((offset, PyBytes::new(py, &text), &referenced))?
+                .extract()?;
+            Ok(super::UnitString::new(offset, text, kind, run, code, ambiguous))
+        };
+        let mut records = Vec::new();
+        for item in runs.try_iter()? {
+            let (run, entries): (i64, Vec<(i64, Vec<u8>)>) = item?.extract()?;
+            for (offset, text) in entries {
+                records.push(make(offset, text, run)?);
+            }
+        }
+        let mut taken: Vec<_> = records.iter().map(|record| {
+            (record.offset, record.offset + record.text.len() as i64 + 1)
+        }).collect();
+        taken.sort_unstable();
+        let referenced = super::int_set(&referenced)?;
+        let mut tile = |lo, hi| -> PyResult<()> {
+            for (offset, text) in super::tile_tier2_rs(&segment, lo, hi, &blocked, &referenced)? {
+                records.push(make(offset, text, lo)?);
+            }
+            Ok(())
+        };
+        let analysis = module.getattr("analyse_unit")?.call1((data, paragraph))?;
+        let spans: Vec<(i64, i64)> = analysis.getattr("spans")?.extract()?;
+        let mut previous = 0;
+        for (start, stop) in spans {
+            let mut cursor = previous;
+            previous = stop;
+            for &(taken_lo, taken_hi) in &taken {
+                if taken_hi <= cursor || taken_lo >= start {
+                    continue;
+                }
+                if taken_lo > cursor {
+                    tile(cursor, taken_lo)?;
+                }
+                cursor = cursor.max(taken_hi);
+            }
+            if cursor < start {
+                tile(cursor, start)?;
+            }
+        }
+        records.sort_by_key(|record| record.offset);
+        Ok(records)
+    }
+
+    #[pyfunction]
+    fn unit_run_coverage(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+        paragraph: i64,
+    ) -> PyResult<Py<PyAny>> {
+        use pyo3::exceptions::PyException;
+        use pyo3::types::{PyDict, PyTuple};
+        use std::collections::{HashMap, HashSet};
+
+        let module = py.import("tpdecomp.segments")?;
+        let analysis = module.getattr("analyse_unit")?.call1((data, paragraph))?;
+        let analysis = analysis.extract::<PyRef<'_, super::UnitAnalysis>>()?;
+        let mz = crate::mz::parse_mz(py, &super::bytes_of(data)?)?;
+        let base = paragraph * 16;
+        let segment = crate::stockunits::py_slice_bytes(&mz.image, base, base + analysis.size);
+        let relocs: Vec<_> = mz.relocs.iter()
+            .filter_map(|&(holder, offset)| (holder == paragraph).then_some(offset)).collect();
+        let linked = py.import("tpdecomp.reconstruct")?.getattr("analyse")?.call1((data,))?;
+        let system: Option<i64> = crate::tpu::unpack_exact(&linked, 5)?[2].extract()?;
+        let helpers = match system.and_then(|system| {
+            mz.relocation_segment_ranges().into_iter()
+                .find(|&(start, _)| start == system)
+        }) {
+            Some((lo, hi)) => module.getattr("shape_offsets")?.call1((
+                PyBytes::new(py, &crate::stockunits::py_slice_bytes(&mz.image, lo * 16, hi * 16)),
+            ))?,
+            None => PyDict::new(py).into_any(),
+        };
+        let records: Vec<i64> = module.getattr("unit_strings")?.call1((data, paragraph))?
+            .try_iter()?.map(|record| record?.getattr("offset")?.extract()).collect::<PyResult<_>>()?;
+        let write = module.getattr("write_stmt")?;
+        let assign = module.getattr("str_const_assign")?;
+        let compare = module.getattr("str_eq_cmp")?;
+        let disassemble = module.getattr("disassemble")?;
+        let mut sites = Vec::new();
+        let mut users = HashMap::<i64, Vec<usize>>::new();
+        for (index, &(start, end)) in analysis.spans.iter().enumerate() {
+            let relocs: HashSet<_> = relocs.iter().copied()
+                .filter(|offset| (start..end).contains(offset)).collect();
+            let code = crate::stockunits::py_slice_bytes(&segment, start, end);
+            let body = disassemble.call1((PyBytes::new(py, &code), start, relocs))?;
+            let mut first = Vec::new();
+            let mut seen = HashSet::new();
+            for pos in 0..body.len()? {
+                let mut record = |offset, family: &str| {
+                    if seen.insert(offset) {
+                        first.push((offset, family.to_owned()));
+                        users.entry(offset).or_default().push(index);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                let found = write.call1((&body, pos, &helpers))?;
+                if !found.is_none() {
+                    for group in found.get_item(1)?.try_iter()? {
+                        let group = group?;
+                        if group.get_item(0)?.eq("str")? && group.get_item(1)?.eq("cs")? {
+                            record(group.get_item(2)?.extract()?, "write");
+                        }
+                    }
+                    continue;
+                }
+                for (recognizer, family) in [(&assign, "strassign"), (&compare, "str_eq")] {
+                    let found = match recognizer.call1((&body, pos, &helpers)) {
+                        Ok(value) => value,
+                        Err(error) if error.is_instance_of::<PyException>(py) => continue,
+                        Err(error) => return Err(error),
+                    };
+                    if !found.is_none() && record(found.get_item(1)?.extract()?, family) {
+                        break;
+                    }
+                }
+            }
+            sites.push(first);
+        }
+        let mut out = Vec::new();
+        let mut previous = 0;
+        for (index, (span, first)) in analysis.spans.iter().copied().zip(sites).enumerate() {
+            let run: Vec<_> = records.iter().copied()
+                .filter(|offset| (previous..span.0).contains(offset)).collect();
+            let uncovered = run.iter().copied()
+                .filter(|offset| !first.iter().any(|(seen, _)| offset == seen)).collect();
+            let foreign = run.iter().copied().filter(|offset| {
+                users.get(offset).is_some_and(|users| users.iter().any(|&user| user != index))
+            }).collect();
+            out.push(Py::new(py, super::UnitSpanCoverage::new(
+                span, run, first, uncovered, foreign
+            ))?);
+            previous = span.1;
+        }
+        Ok(PyTuple::new(py, out)?.into_any().unbind())
     }
 
     /// `segments.unit_init_entries` twin: paragraph -> init offset.
@@ -2118,6 +2533,10 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(unit_routines, m)?)?;
         m.add_function(wrap_pyfunction!(unit_layout, m)?)?;
         m.add_function(wrap_pyfunction!(unit_init_entries, m)?)?;
+        m.add_function(wrap_pyfunction!(analyse_unit, m)?)?;
+        m.add_function(wrap_pyfunction!(unit_reachability, m)?)?;
+        m.add_function(wrap_pyfunction!(unit_strings, m)?)?;
+        m.add_function(wrap_pyfunction!(unit_run_coverage, m)?)?;
         m.add_function(wrap_pyfunction!(qualify_segments, m)?)?;
         Ok(())
     }

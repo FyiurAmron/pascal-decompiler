@@ -34,6 +34,7 @@ import random
 from typing import Dict, List, Optional, Tuple
 
 from tpdecomp import emu as _emu
+from tpdecomp._accel import _enabled, _rust
 from tpdecomp.tpu import (_hash_objects, ChecksumDeclined, CkScorer,
                           SYSTEM_UNIT_ALIAS, alias_system_header,
                           is_system_unit, parse_tpu, read_debug_param_names,
@@ -272,6 +273,17 @@ def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
                        ck_offs: List[int], budget_s: float = 3600.0,
                        seed: int = 0, siblings=None,
                        progress=None) -> List[int]:
+    """Find parameter lengths that reproduce the unit's checksum."""
+    if _enabled() and type(seed) is int and -(1 << 63) <= seed < (1 << 63) \
+            and type(budget_s) in (int, float):
+        return _rust.solve_unit_lengths(
+            data, tpl_name, uname, ck_offs, budget_s, seed, siblings, progress)
+    return _solve_unit_lengths_py(
+        data, tpl_name, uname, ck_offs, budget_s, seed, siblings, progress)
+
+
+def _solve_unit_lengths_py(data, tpl_name, uname, ck_offs, budget_s=3600.0,
+                           seed=0, siblings=None, progress=None):
     """Find length sums making the rebuilt unit byte-identical.
 
     Returns the found vector (Oracle-verified 0 diffs). Raises
@@ -394,6 +406,14 @@ def solve_unit_lengths(data: bytes, tpl_name: str, uname: str,
 
 def reconstruct_solved(data: bytes, tpl_name: str, siblings=None,
                        budget_s: float = 3600.0, progress=None) -> str:
+    """Reconstruct a unit with its checksum gap closed."""
+    if _enabled() and type(budget_s) in (int, float):
+        return _rust.reconstruct_solved(data, tpl_name, siblings, budget_s, progress)
+    return _reconstruct_solved_py(data, tpl_name, siblings, budget_s, progress)
+
+
+def _reconstruct_solved_py(data, tpl_name, siblings=None, budget_s=3600.0,
+                           progress=None):
     """Reconstruct a unit with solver-closed checksum gap.
 
     Finds fresh placeholder lengths (same universal method for
@@ -423,6 +443,12 @@ def reconstruct_solved(data: bytes, tpl_name: str, siblings=None,
 
 
 def _pad_dminus(data: bytes, tpl_name: str, siblings, text: str) -> str:
+    if _enabled() and type(data) is bytes and type(text) is str:
+        return _rust.pad_dminus(data, tpl_name, siblings, text)
+    return _pad_dminus_py(data, tpl_name, siblings, text)
+
+
+def _pad_dminus_py(data, tpl_name, siblings, text):
     """Match $D- total line count with blanks; strict-verify zero diffs.
 
     $D+ carries TRUE debug names already (ck-correct); absolute line

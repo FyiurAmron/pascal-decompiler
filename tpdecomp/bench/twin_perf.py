@@ -441,6 +441,45 @@ def bench_config():
         time_both("config-apply", _ap_py, _ap_rs, 2000,
                   gate=False)
 
+    def outcome(fn, *args):
+        try:
+            return fn(*args)
+        except Exception as error:
+            cause = error.__cause__
+            return (type(error), str(error), type(cause), str(cause))
+
+    text_cases = (
+        "",
+        "[output]\ncomments=off\nelide_begin_end= NONE\n"
+        "unused_byte_type=Byte\n[compiler]\ntoolchains=, 5.5, 7.01,",
+        "[output]\ncomments=neither",
+        "[default]\ncomments=off",
+        "[output]\ncomment=yes",
+        "[output]\nelide_begin_end=other",
+        "[output]\nunused_byte_type=other",
+        "[compiler]\n",
+        "[compiler]\ntoolchains= , ",
+        "[compiler]\ntoolchains=7.02",
+        "[compiler]\nother=yes",
+        "[DEFAULT]\nbase=7.0\n[compiler]\ntoolchains=%(base)s",
+    )
+    for text in text_cases:
+        parsed = configparser.ConfigParser()
+        parsed.read_string(text)
+        assert outcome(CF._parse, "f.ini", parsed) == \
+            outcome(r.parse_config, "f.ini", parsed), text
+    missing = CF.DEFAULT_CONFIG_PATH / "missing.ini"
+    for path in (None, CF.DEFAULT_CONFIG_PATH, missing):
+        assert outcome(CF.load_config, path) == outcome(r.load_config, path)
+    with _patch.object(CF, "DEFAULT_CONFIG_PATH", missing):
+        assert CF.load_config() == r.load_config()
+    parsed = configparser.ConfigParser()
+    parsed.read_string(text_cases[1])
+    time_both("config-parse",
+              lambda: CF._parse("f.ini", parsed),
+              lambda: r.parse_config("f.ini", parsed), 200, gate=False)
+    time_both("config-load", CF.load_config, r.load_config, 200, gate=False)
+
 
 @bench
 def bench_parallel():
@@ -1449,6 +1488,41 @@ def bench_ledger():
     finally:
         L._TOOLCHAINS = _old_tc
 
+    from unittest.mock import patch
+    from tpdecomp import mapfile, project, tpu
+    driver_bundle = {
+        "MAIN.PAS": "program Main; begin end.\n",
+        "UNIT.PAS": "{ patch Unit.1 }\n{ tpdecomp init-entry: P0010 }\n",
+    }
+    primary = {"MAIN.EXE": b"first", "MAIN.MAP": b"map",
+               "UNIT.TPU": b"unit"}
+    for first, second in (({}, {}), ({"MAIN.EXE": b"first"}, {}),
+                          ({"MAIN.LOG": b"Error 3\n Fatal error\n"}, {}),
+                          (primary, {}), (primary, {"MAIN.EXE": b"second",
+                                                     "MAIN.MAP": b"new map"})):
+        notes = []
+        with patch.object(L, "_link_version", return_value="7.0"), \
+                patch.object(E, "dosbox_cmd", return_value=["emu"]), \
+                patch.object(E, "compile_make", return_value=first), \
+                patch.object(E, "compile_all", return_value=second), \
+                patch.object(project, "workdir_files", return_value={}), \
+                patch.object(tpu, "repoint_init", return_value=b"patched"), \
+                patch.object(mapfile, "parse_map", side_effect=lambda value: value), \
+                patch.object(L, "build_ledger", side_effect=lambda *args: args):
+            expected = L._link_ledger_with_image_py(b"x", driver_bundle, notes.append)
+            progress = list(notes)
+            notes.clear()
+            assert r.link_ledger_with_image(b"x", driver_bundle, notes.append) == expected
+            assert notes == progress
+            assert r.link_ledger(b"x", driver_bundle) == expected[:4]
+    with patch.object(L, "_link_version", return_value=None):
+        assert r.link_ledger_with_image(b"x", driver_bundle) == \
+            L._link_ledger_with_image_py(b"x", driver_bundle)
+        time_both("ledger-link-no-compiler",
+                  lambda: L._link_ledger_with_image_py(b"x", driver_bundle),
+                  lambda: r.link_ledger_with_image(b"x", driver_bundle),
+                  500, gate=False)
+
 
 @bench
 def bench_stockunits():
@@ -1853,6 +1927,41 @@ def bench_segments():
     kinds = {s.paragraph: s.kind for s in G.qualify_segments(data)}
     units = [p for p, k in kinds.items() if k == "unit"][:3]
     assert units
+    uncached = G._analyse_unit_py
+    for paragraph in units:
+        assert uncached(data, paragraph) == r.analyse_unit(data, paragraph)
+    for args in ((data, -1), (b"not an EXE", 0)):
+        errors = []
+        for fn in (uncached, r.analyse_unit):
+            try:
+                fn(*args)
+            except ValueError as error:
+                errors.append(str(error))
+        assert len(errors) == 2 and errors[0] == errors[1]
+    time_both("seg-analyse",
+              lambda: [uncached(data, para) for para in units],
+              lambda: [r.analyse_unit(data, para) for para in units],
+              20, gate=False)
+    for paragraph in units:
+        expected = G._unit_reachability_py(data, paragraph)
+        actual = r.unit_reachability(data, paragraph)
+        assert actual == expected, paragraph
+    time_both("seg-reachability",
+              lambda: G._unit_reachability_py(data, units[0]),
+              lambda: r.unit_reachability(data, units[0]), 10)
+    for paragraph in units:
+        trace = G.unit_reachability(data, paragraph)
+        for evidence in (None, trace):
+            assert G._unit_strings_py(data, paragraph, evidence) == \
+                r.unit_strings(data, paragraph, evidence), paragraph
+        assert G.unit_run_coverage(data, paragraph) == \
+            r.unit_run_coverage(data, paragraph), paragraph
+    time_both("seg-strings",
+              lambda: G._unit_strings_py(data, units[0]),
+              lambda: r.unit_strings(data, units[0]), 10, gate=False)
+    time_both("seg-run-coverage",
+              lambda: G.unit_run_coverage(data, units[0]),
+              lambda: r.unit_run_coverage(data, units[0]), 3, gate=False)
 
     def snap_routines(ra):
         return ([(t.entry, sorted(t.code_offsets), t.calls, t.exits,
@@ -2118,6 +2227,9 @@ def bench_extract():
     from tpdecomp import extract_signatures_from_tpus as E
     r = _accel._rust
 
+    check_equal("extract-live", [(E._extract_live(), r.extract_live())])
+    time_both("extract-live", E._extract_live, r.extract_live, 3, gate=False)
+
     def snap(s):
         return (s.unit, s.name, s.entry, s.nargs, s.params,
                 s.result_tag, s.arg_bytes, s.returns_bool, s.build,
@@ -2276,11 +2388,10 @@ def bench_extract():
 
 @bench
 def bench_tpu_solver():
-    # Unrouted: the Oracle and the solve driver orchestrate the
-    # unported tpu/reconstruct modules, the emulator, and threads;
-    # the self-contained leaves twin here (equality-gated, the one
-    # hot path timed informationally).
     import random
+    from threading import Lock
+    from types import SimpleNamespace
+    from unittest.mock import patch
     from tpdecomp import _accel
     from tpdecomp import tpu_solver as S
     r = _accel._rust
@@ -2290,6 +2401,52 @@ def bench_tpu_solver():
             return ("OK", fn(*args))
         except Exception as e:  # noqa: BLE001
             return (type(e).__name__, str(e), getattr(e, "args", None))
+
+    for nvars, goal, use_fast in ((1, 4, True), (2, 5, False), (5, 5, True)):
+        def ask(vector):
+            return int(sum(vector) == goal)
+
+        class Scorer:
+            evals = 0
+
+            def score(self, vectors):
+                return [ask(vector) for vector in vectors]
+
+        oracle = SimpleNamespace(vars=[(f"p{i}", 1) for i in range(nvars)],
+                                 target=1, evals=0, ask=ask, build=lambda *_: b"x")
+        batch = SimpleNamespace(run=Scorer().score, evals=0)
+        for budget in (30, -1):
+            args = (b"data", "U.TPU", "U", [1], budget)
+            with patch.object(S, "Oracle", return_value=oracle), \
+                    patch.object(S, "Batched", return_value=batch), \
+                    patch.object(S, "kept_vars", return_value=list(range(nvars))), \
+                    patch.object(S, "CkScorer", return_value=Scorer(),
+                                 side_effect=None if use_fast else S.ChecksumDeclined):
+                assert outcome(S._solve_unit_lengths_py, *args) == \
+                    outcome(r.solve_unit_lengths, *args)
+
+    vectors = [[1], [4], [8]]
+    batch = SimpleNamespace(_lock=Lock(), _memo={},
+                            _chunk=lambda part: [v[0] for v in part])
+    with patch.object(S, "BATCH", 2), patch.object(S, "_memo_save") as saved:
+        for length in (0, 1, 3):
+            assert S.Batched.run(batch, vectors[:length]) == \
+                r.batched_run(batch, vectors[:length])
+        assert saved.call_count == 6
+
+    text = "unit U;\n{ note }\ninterface\nimplementation\nend.\n"
+    t = SimpleNamespace(name="U", hdr={"line_lengths": 6, "sym_size": 6,
+                                      "line_count": 0},
+                        build_time=None, source_lines=4)
+    with patch.object(S, "parse_tpu", return_value=t), \
+            patch.object(S, "unit_objects", return_value={}), \
+            patch.object(S._emu, "compile_all", return_value={"U.TPU": b"x"}), \
+            patch.object(S, "read_debug_param_names", return_value={}), \
+            patch.object(S, "tunable_vars", return_value=[]), \
+            patch.object(S, "reconstruct_unit", return_value=text):
+        args = (b"x", "U.TPU", None, text)
+        assert S._pad_dminus_py(*args) == r.pad_dminus(*args)
+        assert S._reconstruct_solved_py(b"x", "U.TPU") == r.reconstruct_solved(b"x", "U.TPU")
 
     cases = [
         ([("P", 1)], [1]),
@@ -3155,6 +3312,31 @@ def bench_tpunames():
 
 @bench
 def bench_tpu():
+    from tpdecomp import _accel
+    from tpdecomp import tpu as unit
+    from unittest.mock import patch
+
+    path = "corpus/BOMBKI/SWIAT.TPU"
+    with open(path, "rb") as stream:
+        data = stream.read()
+    native = _accel._rust
+    from pathlib import Path
+
+    for unit_path in sorted(Path("corpus/BOMBKI").glob("*.TPU")):
+        parsed = unit.parse_tpu(unit_path.read_bytes())
+        standins = unit._standins(parsed)
+        assert unit._unit_far_entries(parsed, standins) == \
+            native.unit_far_entries(parsed, standins), unit_path
+    parsed = unit.parse_tpu(data)
+    standins = unit._standins(parsed)
+    time_both("tpu-far-entries",
+              lambda: unit._unit_far_entries(parsed, standins),
+              lambda: native.unit_far_entries(parsed, standins), 5, gate=False)
+    for image in (b"", data):
+        assert unit._unit_objects_py(image) == native.unit_objects(image)
+        with patch("tpdecomp.emu.compiler_dir", return_value=None):
+            args = (image, path, "unit SWIAT;")
+            assert unit._verify_unit_rebuild_py(*args) == native.verify_unit_rebuild(*args)
     import struct
     from types import SimpleNamespace
     from tpdecomp import _accel
@@ -4871,6 +5053,52 @@ def bench_tpu():
 
 
 @bench
+def bench_reconstruct_chunks():
+    from importlib import import_module
+    from types import SimpleNamespace
+    from tpdecomp import _accel
+    from tpdecomp.disasm import disassemble
+
+    R = import_module("tpdecomp.reconstruct")
+    rust = _accel._rust
+    for size in (0, 14, 120):
+        args = ("  ", "mov ax, [1234h]", "noncanonical", size)
+        assert R._comment_line(*args) == rust.comment_line(*args)
+        args = ("  ", "\xe9" * 7, "\xf3", size)
+        assert R._comment_line(*args) == rust.comment_line(*args)
+    items = ["'test'", "00h", "7Fh", "'text'"]
+    for size in (0, 16, 120):
+        py_lines, rs_lines = ["first"], ["first"]
+        assert R._emit_db(items, py_lines, "  ", size) is None
+        assert rust.emit_db(items, rs_lines, "  ", size) is None
+        assert py_lines == rs_lines
+
+    for operand in ("[0x41], ax", "word ptr [0x302], si", "byte ptr [0xc4], cl",
+                    "[0x1b], di\n", "ax, [0x80]", "es:[0x2], dx", ""):
+        ins = SimpleNamespace(op_str=operand)
+        assert R._is_mem_dest(ins) == rust.is_mem_dest(ins)
+        assert R._is_reg_store(ins) == rust.is_reg_store(ins)
+    for sequence in (b"", b"\x9a\0\0\0\0\xa3\x80\0",
+                     b"\x9a\0\0\0\0" * 3, b"\x90\xc3"):
+        code = disassemble(sequence, 0, set())
+        assert R._native_file_io(code) == rust.native_file_io(code)
+    data = b"\x90\xc3" * 8
+    code = disassemble(data, 0, set())
+    lines = R._data_lines(data, 0, len(data))
+    bounds = [(0, 1), (1, 6), (6, 16)]
+    assert R._snap_bounds(bounds, lines) == rust.snap_bounds(bounds, lines)
+    assert R._fit_range(data, code, lines, 0, len(data)) == \
+        rust.fit_range(data, code, lines, 0, len(data))
+    assert R._chunk_pieces(data, set(), lines) == rust.chunk_pieces(data, set(), lines)
+    time_both("recon-snap-bounds",
+              lambda: R._snap_bounds(bounds, lines),
+              lambda: rust.snap_bounds(bounds, lines), 2000, gate=False)
+    time_both("recon-fit-range",
+              lambda: R._fit_range(data, code, lines, 0, len(data)),
+              lambda: rust.fit_range(data, code, lines, 0, len(data)), 50, gate=False)
+
+
+@bench
 def bench_system_layout():
     from pathlib import Path
 
@@ -4939,9 +5167,59 @@ def bench_system_layout():
 def bench_project():
     import random
     from types import SimpleNamespace
+    from unittest.mock import patch
     from tpdecomp import _accel
     from tpdecomp import project as P
     r = _accel._rust
+
+    jobs = [(index, (), {}) for index in range(5)]
+
+    def worker(job):
+        paragraph, _, kwargs = job
+        cache = dict(kwargs.get("span_cache", {}))
+        cache["computed"] = paragraph
+        return paragraph, SimpleNamespace(span_cache=cache)
+
+    for serial in (True, False):
+        py_cache = {0: {"saved": 1}}
+        rs_cache = {0: {"saved": 1}}
+        with patch.object(P, "_linked_unit_job", side_effect=worker), \
+                patch.object(P, "_unit_job_cache_key", side_effect=lambda para, *_: para), \
+                patch.object(P, "_unit_jobs_count", return_value=5), \
+                patch("concurrent.futures.ProcessPoolExecutor", side_effect=OSError):
+            assert P._run_unit_jobs(jobs, py_cache, serial) == \
+                r.run_unit_jobs(jobs, rs_cache, serial)
+            assert py_cache == rs_cache
+    with patch.object(P, "_linked_unit_job", side_effect=worker):
+        time_both("proj-run-jobs",
+                  lambda: P._run_unit_jobs(jobs, serial=True),
+                  lambda: r.run_unit_jobs(jobs, serial=True),
+                  500, gate=False)
+
+    from tpdecomp import ledger
+    driver_files = {"MAIN.PAS": "program Main; begin end.\n"}
+    for link_result, plan, expected_rounds in (
+            ((None, None, "no link", driver_files, None), [], 1),
+            (([], "7.0", None, driver_files, b"x"),
+             [({1}, []), (set(), [])], 2),
+            (([], "7.0", None, driver_files, b"x"),
+             [(set(), ["main differs"])], 1)):
+        reference = None
+        def python_driver(data, name, progress):
+            return P._build_verified_bundle_py(data, name, None, progress,
+                                               None, None, None, 8)
+
+        for driver in (python_driver, r.build_verified_bundle):
+            progress = []
+            with patch.object(P, "reconstruct_bundle", return_value=driver_files), \
+                    patch.object(ledger, "link_ledger_with_image", return_value=link_result), \
+                    patch.object(P, "_plan_demotion", side_effect=plan):
+                result = driver(b"x", "MAIN.EXE", progress=progress.append)
+            assert result[-1]["rounds"] == expected_rounds
+            if reference is None:
+                reference = result, progress
+            else:
+                assert (result, progress) == reference
 
     def outcome(fn, *args, **kwargs):
         try:

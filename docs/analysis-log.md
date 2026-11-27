@@ -12931,3 +12931,38 @@ at (8, 0) and (25, 0) throughout and are omitted.
   (Rust/Python elapsed ratios 0.02-0.52). Core 1,068 and extra DOSBox 8
   passed. BOMBKI `--only-main -v` took 4.12 s wall and emitted unchanged
   Pascal.
+- 2026-11-27 S7 configuration: added Rust drivers for validating parsed INI
+  options and loading the selected config file. Both keep the Python
+  `configparser` semantics, including inherited keys, validation messages,
+  and exception causes. Differential benchmarks passed; the parser and
+  loader are still unrouted (Rust/Python ratios 1.33 and 1.08).
+- 2026-11-27 S7 segment analysis: routed the cached unit entry analysis,
+  reachability trace, and unit string search to Rust; literal-run coverage
+  stays equality-gated (Rust/Python 1.48). Bench ratios for the routed
+  paths were 0.64, 0.05, and 0.74 respectively. Reachability matched
+  Python on the 19 unit segments checked across the BOMBKI, OTCHLAN, and
+  DIGIWARR EXEs. The routed strings passed 17 focused OTCHLAN tests.
+  Before the string route, 1,068 core and 8 extra DOSBox tests passed;
+  BOMBKI `--only-main -v` took 4.80 s wall and emitted unchanged Pascal.
+- 2026-11-27 S7 ledger driver: routed the compile-and-compare composer to
+  Rust, keeping the existing toolchain and artifact interfaces. The
+  differential covers missing EXE/MAP, compiler logs, and both outcomes of
+  the init-repointed TPU relink. Core 1,068 and extra DOSBox 8 passed with
+  the new route and native segment strings. BOMBKI `--only-main -v` took
+  4.28 s wall and emitted unchanged Pascal.
+- 2026-11-27 S7 project verification: routed the verification rounds,
+  red-alias retries, and recovered System control link to Rust. The unit-job
+  scheduler also has a Rust twin; serial, fork, and OSError fallback preserve
+  returned span-cache partitions. Scheduling stays unrouted (mocked
+  Rust/Python ratio 1.43). Core 1,068 and extra DOSBox 8 passed; DIGIWARR
+  verified byte-perfect with 11/26 stock System coverage. BOMBKI
+  `--only-main -v` took 4.13 s wall and emitted unchanged Pascal.
+- 2026-11-27 S7 reconstruction chunks: added eight Rust counterparts
+  for comments, DB emission, memory/store matchers, file-I/O detection,
+  bound snapping, recursive range fitting, and chunk grouping. Differential
+  cases passed; these entry points remain unrouted. The isolated range-fit
+  sample favored Rust (0.73), while bound snapping was slower (1.86).
+- 2026-11-27 S7 TPU drivers: routed checksum search, solved reconstruction,
+  debug-minus padding, rebuild verification, and object collection to Rust.
+  Solver and TPU differential benches passed, as did 10 DOSBox TPU checks.
+  BOMBKI `--only-main -v` emitted unchanged Pascal in 3.45 s wall.

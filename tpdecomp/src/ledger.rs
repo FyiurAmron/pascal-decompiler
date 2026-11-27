@@ -3,8 +3,8 @@
 //! Twin of `ledger.py` (that file keeps the API and routes
 //! `build_ledger` here). Small scanners are nested calls and
 //! bench targets only: sub-microsecond bodies stay Python at
-//! the boundary. `link_ledger*` stay Python composers (they
-//! drive unported modules and caller progress callbacks).
+//! the boundary. The link driver uses the existing compiler,
+//! artifact and progress interfaces.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
@@ -888,6 +888,199 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(sites, m)?)?;
         m.add_function(wrap_pyfunction!(link_sources, m)?)?;
         m.add_function(wrap_pyfunction!(set_toolchains, m)?)?;
+        m.add_function(wrap_pyfunction!(link_version, m)?)?;
+        m.add_function(wrap_pyfunction!(link_ledger, m)?)?;
+        m.add_function(wrap_pyfunction!(link_ledger_with_image, m)?)?;
         Ok(())
+    }
+
+    #[pyfunction]
+    fn link_version(py: Python<'_>, data: &Bound<PyAny>) -> PyResult<Py<PyAny>> {
+        let ledger = py.import("tpdecomp.ledger")?;
+        let compiler = py.import("tpdecomp.emu")?.getattr("compiler_dir")?;
+        let detected = py.import("tpdecomp.detect")?.getattr("detect_build")?.call1((data,))?;
+        let configured = ledger.getattr("_TOOLCHAINS")?;
+        if configured.eq(ledger.getattr("DEFAULT_TOOLCHAINS")?)?
+            && !detected.is_none() && !compiler.call1((&detected,))?.is_none()
+        {
+            return Ok(detected.unbind());
+        }
+        for version in configured.try_iter()? {
+            let version = version?;
+            if !compiler.call1((&version,))?.is_none() {
+                return Ok(version.unbind());
+            }
+        }
+        Ok(py.None())
+    }
+
+    #[pyfunction]
+    fn link_ledger<'py>(
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        bundle: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+        let result = py.import("tpdecomp.ledger")?
+            .getattr("link_ledger_with_image")?.call1((data, bundle))?;
+        let parts = crate::tpu::unpack_exact(&result, 5)?;
+        pyo3::types::PyTuple::new(py, &parts[..4])
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (data, bundle, progress=None))]
+    fn link_ledger_with_image<'py>(
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        bundle: &Bound<'py, PyDict>,
+        progress: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+        use pyo3::exceptions::PyFileNotFoundError;
+        use pyo3::types::{PyBytes, PyString, PyTuple};
+
+        let ledger = py.import("tpdecomp.ledger")?;
+        let emu = py.import("tpdecomp.emu")?;
+        let project = py.import("tpdecomp.project")?;
+        let version = ledger.getattr("_link_version")?.call1((data,))?;
+        let failure = |version: &Bound<'py, PyAny>, reason: &str| {
+            let reason = PyString::new(py, reason).into_any();
+            PyTuple::new(py, [py.None().into_bound(py), version.clone(),
+                              reason, bundle.clone().into_any(), py.None().into_bound(py)])
+        };
+        let no_toolchain = || failure(py.None().bind(py), "no Turbo Pascal toolchain or DOSBox-X");
+        if version.is_none() || emu.getattr("dosbox_cmd")?.call0()?.is_none() {
+            return no_toolchain();
+        }
+        let sources = ledger.getattr("_link_sources")?.call1((bundle,))?;
+        let mut stems = Vec::new();
+        let is_program = ledger.getattr("is_program")?;
+        for (name, text) in bundle.iter() {
+            let name: String = name.extract()?;
+            if let Some(stem) = name.strip_suffix(".PAS") {
+                if text.is_instance_of::<PyString>() && is_program.call1((text,))?.is_truthy()? {
+                    stems.push(stem.to_owned());
+                }
+            }
+        }
+        let Some(main) = stems.first() else {
+            return failure(&version, "link produced no EXE");
+        };
+        let objects = project.getattr("workdir_files")?.call1((bundle, &version))?;
+        if let Some(progress) = progress {
+            progress.call1((format!(
+                "ledger: compiling {} sources (TPC {version}, minting patched TPUs)",
+                sources.len()?
+            ),))?;
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("objects", &objects)?;
+        kwargs.set_item("timeout", 600)?;
+        let out = match emu.getattr("compile_make")?.call((&version, &sources, main), Some(&kwargs)) {
+            Ok(out) => out,
+            Err(err) if err.is_instance_of::<PyFileNotFoundError>(py) => return no_toolchain(),
+            Err(err) => return Err(err),
+        };
+        let first = |extension: &str| -> PyResult<Option<Bound<'py, PyAny>>> {
+            for stem in &stems {
+                let name = format!("{stem}.{extension}");
+                if out.contains(&name)? {
+                    let value = out.get_item(name)?;
+                    return Ok((!value.is_none()).then_some(value));
+                }
+            }
+            Ok(None)
+        };
+        let Some(mut exe) = first("EXE")? else {
+            let mut errors = Vec::new();
+            for stem in &stems {
+                let log = out.call_method1("get", (format!("{stem}.LOG"), PyBytes::new(py, b"")))?;
+                let log = log.call_method1("decode", ("latin1",))?;
+                for line in log.call_method0("splitlines")?.try_iter()? {
+                    let line = line?;
+                    if line.contains("Error")? || line.contains("Fatal")? {
+                        errors.push(line.call_method0("strip")?.extract::<String>()?);
+                    }
+                }
+            }
+            errors.truncate(3);
+            let reason = errors.join("; ");
+            return failure(&version, if errors.is_empty() { "link produced no EXE" } else { &reason });
+        };
+        let Some(mut map) = first("MAP")? else {
+            return failure(&version, "link produced no MAP");
+        };
+        let init_tag = ledger.getattr("_INIT_ENTRY_TAG")?;
+        let patch_tag = ledger.getattr("_PATCH_TAG")?;
+        let repoint = py.import("tpdecomp.tpu")?.getattr("repoint_init")?;
+        let init = PyDict::new(py);
+        for (name, contents) in bundle.iter() {
+            let name: String = name.extract()?;
+            let Some(stem) = name.strip_suffix(".PAS") else { continue };
+            if !contents.is_instance_of::<PyString>() {
+                continue;
+            }
+            let mark = init_tag.call_method1("search", (&contents,))?;
+            let tpu = format!("{stem}.TPU");
+            if !mark.is_none() && out.contains(&tpu)? {
+                let old = out.get_item(&tpu)?;
+                let patched = repoint.call1((&old, mark.call_method1("group", (1,))?))?;
+                if !patched.is_none() && patched.ne(&old)? {
+                    init.set_item(tpu, patched)?;
+                }
+            }
+        }
+        if !init.is_empty() {
+            let relink = py.import("builtins")?.getattr("dict")?.call1((&objects,))?;
+            for pair in out.call_method0("items")?.try_iter()? {
+                let pair = crate::tpu::unpack_exact(&pair?, 2)?;
+                let name: String = pair[0].extract()?;
+                if name.ends_with(".TPU") {
+                    relink.set_item(name.to_uppercase(), &pair[1])?;
+                }
+            }
+            for (name, contents) in init.iter() {
+                relink.set_item(name.call_method0("upper")?, contents)?;
+            }
+            if let Some(progress) = progress {
+                progress.call1((format!(
+                    "  ledger: init-repointed {} TPU(s), relinking main", init.len()
+                ),))?;
+            }
+            let selected = PyDict::new(py);
+            selected.set_item(main, sources.get_item(main)?)?;
+            kwargs.set_item("objects", relink)?;
+            let second = match emu.getattr("compile_all")?.call((&version, selected), Some(&kwargs)) {
+                Ok(second) => second,
+                Err(err) if err.is_instance_of::<PyFileNotFoundError>(py) => PyDict::new(py).into_any(),
+                Err(err) => return Err(err),
+            };
+            let new_exe = second.call_method1("get", (format!("{main}.EXE"),))?;
+            let new_map = second.call_method1("get", (format!("{main}.MAP"),))?;
+            if new_exe.is_none() || new_map.is_none() {
+                init.clear();
+            } else {
+                exe = new_exe;
+                map = new_map;
+            }
+        }
+        let tpus = PyDict::new(py);
+        for (name, contents) in bundle.iter() {
+            let name: String = name.extract()?;
+            let Some(stem) = name.strip_suffix(".PAS") else { continue };
+            let tpu = format!("{stem}.TPU");
+            if contents.is_instance_of::<PyString>()
+                && !patch_tag.call_method1("search", (contents,))?.is_none()
+                && out.contains(&tpu)?
+            {
+                tpus.set_item(&tpu, out.get_item(&tpu)?)?;
+            }
+        }
+        tpus.update(init.as_mapping())?;
+        let applied = project.getattr("apply_minted_tpus")?.call1((bundle, tpus))?;
+        if let Some(progress) = progress {
+            progress.call1(("  ledger: linked, computing diffs",))?;
+        }
+        let parsed = py.import("tpdecomp.mapfile")?.getattr("parse_map")?.call1((map,))?;
+        let rows = ledger.getattr("build_ledger")?.call1((data, &applied, &exe, parsed))?;
+        PyTuple::new(py, [rows, version, py.None().into_bound(py), applied, exe])
     }
 }

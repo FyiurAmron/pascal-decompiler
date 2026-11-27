@@ -33806,7 +33806,192 @@ fn reconstruct(
 pub mod bridge {
     use super::*;
 
+    #[pyfunction]
+    fn comment_line(indent: &str, text: &str, note: &str, max_line: i64) -> String {
+        let line = format!("{indent}{{ {text} -- {note} }}");
+        if line.chars().count() as i64 <= max_line {
+            line
+        } else {
+            format!("{indent}{{ {note} }}")
+        }
+    }
+
+    #[pyfunction]
+    fn emit_db(
+        py: Python<'_>,
+        items: &Bound<PyAny>,
+        lines: &Bound<PyAny>,
+        indent: &Bound<PyAny>,
+        max_line: &Bound<PyAny>,
+    ) -> PyResult<()> {
+        let reconstruct = py.import("tpdecomp.reconstruct")?;
+        let produced = reconstruct.getattr("_emit_db_lines")?
+            .call1((items, indent, max_line))?;
+        let out = pyo3::types::PyList::empty(py);
+        for item in produced.try_iter()? {
+            let pair = unpack_n(&item?, 2)?;
+            out.append(&pair[0])?;
+        }
+        lines.call_method1("extend", (out,))?;
+        Ok(())
+    }
+
+    fn mem_dest_regex() -> &'static regex::Regex {
+        static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^(?:(?:word|byte) ptr )?\[0x[0-9a-f]+\]").unwrap()
+        });
+        &PATTERN
+    }
+
+    fn reg_store_regex() -> &'static regex::Regex {
+        static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"^(?:word ptr )?\[0x[0-9a-f]+\], (?:ax|bx|cx|dx|si|di)(?:\n?\z)"
+            ).unwrap()
+        });
+        &PATTERN
+    }
+
+    #[pyfunction]
+    fn is_mem_dest(ins: &Bound<PyAny>) -> PyResult<bool> {
+        Ok(mem_dest_regex().is_match(&ins.getattr("op_str")?.extract::<String>()?))
+    }
+
+    #[pyfunction]
+    fn is_reg_store(ins: &Bound<PyAny>) -> PyResult<bool> {
+        Ok(reg_store_regex().is_match(&ins.getattr("op_str")?.extract::<String>()?))
+    }
+
+    #[pyfunction]
+    fn native_file_io(code: &Bound<PyAny>) -> PyResult<bool> {
+        let n = code.len()?;
+        for i in 0..n.saturating_sub(2) {
+            if code.get_item(i)?.getattr("id")?.eq(crate::x86_ids::X86_INS_LCALL)?
+                && code.get_item(i + 1)?.getattr("id")?.eq(crate::x86_ids::X86_INS_LCALL)?
+                && code.get_item(i + 2)?.getattr("id")?.eq(crate::x86_ids::X86_INS_LCALL)?
+            {
+                return Ok(true);
+            }
+        }
+        for i in 0..n.saturating_sub(1) {
+            if code.get_item(i)?.getattr("id")?.eq(crate::x86_ids::X86_INS_LCALL)?
+                && is_reg_store(&code.get_item(i + 1)?)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[pyfunction]
+    fn snap_bounds<'py>(
+        py: Python<'py>,
+        bounds: &Bound<'py, PyAny>,
+        lines: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+        use pyo3::types::{PyList, PySet, PySlice};
+        let spans = PySet::empty(py)?;
+        for line in lines.try_iter()? {
+            let line = line?;
+            if !line.getattr("span")?.is_none() {
+                spans.add(line.getattr("span")?)?;
+            }
+        }
+        let spans = py.import("builtins")?.getattr("sorted")?.call1((spans,))?;
+        let mut ends = vec![bounds.get_item(0)?.get_item(0)?];
+        let interior = PySlice::new(py, 0, -1, 1);
+        for bound in bounds.get_item(interior)?.try_iter()? {
+            let parts = unpack_n(&bound?, 2)?;
+            let mut hi = parts[1].clone();
+            for span in spans.try_iter()? {
+                let parts = unpack_n(&span?, 2)?;
+                if parts[0].lt(&hi)? && hi.lt(&parts[1])? {
+                    hi = parts[1].clone();
+                    break;
+                }
+            }
+            ends.push(hi);
+        }
+        ends.push(bounds.get_item(-1)?.get_item(1)?);
+        let out = PyList::empty(py);
+        for pair in ends.windows(2) {
+            out.append((&pair[0], &pair[1]))?;
+        }
+        Ok(out)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (data, code, lines, lo, hi, depth=0))]
+    fn fit_range<'py>(
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        code: &Bound<'py, PyAny>,
+        lines: &Bound<'py, PyAny>,
+        lo: i64,
+        hi: i64,
+        depth: i64,
+    ) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+        use pyo3::types::{PyList, PySet};
+        let reconstruct = py.import("tpdecomp.reconstruct")?;
+        let chunk_bounds = reconstruct.getattr("_chunk_bounds")?;
+        let bounds = snap_bounds(py, &chunk_bounds.call1((data, code, lo, hi))?, lines)?;
+        let parts = reconstruct.getattr("_split_chunks")?.call1((lines, &bounds))?;
+        let refs = PySet::empty(py)?;
+        for line in lines.try_iter()? {
+            for target in line?.getattr("refs")?.try_iter()? {
+                refs.add(target?)?;
+            }
+        }
+        let trim = reconstruct.getattr("_trim_piece")?;
+        let group_metric = reconstruct.getattr("_group_metric")?;
+        let out = PyList::empty(py);
+        for (bound, part) in bounds.iter().zip(parts.try_iter()?) {
+            let (start, end): (i64, i64) = bound.extract()?;
+            let part = part?;
+            trim.call1((data, &refs, &part, end, data.len()?))?;
+            let metric = group_metric.call1((&part,))?;
+            if metric.le(reconstruct.getattr("_STMT_TARGET")?)? || depth >= 5
+                || end.saturating_sub(start) <= 1
+                || chunk_bounds.call1((data, code, start, end))?.len()? <= 1
+            {
+                if part.is_truthy()? {
+                    out.append(part)?;
+                }
+            } else {
+                out.call_method1("extend", (fit_range(
+                    py, data, code, &part, start, end, depth + 1,
+                )?,))?;
+            }
+        }
+        Ok(out)
+    }
+
+    #[pyfunction]
+    fn chunk_pieces<'py>(
+        py: Python<'py>,
+        data: &Bound<'py, PyAny>,
+        relocs: &Bound<'py, PyAny>,
+        items: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+        let reconstruct = py.import("tpdecomp.reconstruct")?;
+        let segments = reconstruct.getattr("_pre_entry_segments")?.call1((data, relocs))?;
+        let parts = unpack_n(&segments, 3)?;
+        let code = pyo3::types::PyList::empty(py);
+        for instructions in parts[2].call_method0("values")?.try_iter()? {
+            code.call_method1("extend", (instructions?,))?;
+        }
+        fit_range(py, data, code.as_any(), items, 0, data.len()? as i64, 0)
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(comment_line, m)?)?;
+        m.add_function(wrap_pyfunction!(emit_db, m)?)?;
+        m.add_function(wrap_pyfunction!(is_mem_dest, m)?)?;
+        m.add_function(wrap_pyfunction!(is_reg_store, m)?)?;
+        m.add_function(wrap_pyfunction!(native_file_io, m)?)?;
+        m.add_function(wrap_pyfunction!(snap_bounds, m)?)?;
+        m.add_function(wrap_pyfunction!(fit_range, m)?)?;
+        m.add_function(wrap_pyfunction!(chunk_pieces, m)?)?;
         m.add_function(wrap_pyfunction!(is_far_reloc_call, m)?)?;
         m.add_function(wrap_pyfunction!(set_standard_files, m)?)?;
         m.add_function(wrap_pyfunction!(comments_enabled, m)?)?;

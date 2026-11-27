@@ -4152,6 +4152,326 @@ fn make_name_prefix(
 // bridge
 // ---------------------------------------------------------------------------
 
+/// Schedule linked units and merge returned span-cache partitions.
+#[pyfunction]
+#[pyo3(signature = (jobs, span_cache_bag=None, serial=None))]
+fn run_unit_jobs<'py>(
+    py: Python<'py>,
+    jobs: &Bound<'py, PyAny>,
+    span_cache_bag: Option<&Bound<'py, PyAny>>,
+    serial: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    use pyo3::exceptions::PyOSError;
+    use pyo3::types::PyList;
+
+    let project = py.import("tpdecomp.project")?;
+    let dict = py.import("builtins")?.getattr("dict")?;
+    let keys = PyDict::new(py);
+    let armed = if let Some(bag) = span_cache_bag {
+        let armed = PyList::empty(py);
+        let cache_key = project.getattr("_unit_job_cache_key")?;
+        for job in jobs.try_iter()? {
+            let job = job?;
+            let parts = crate::tpu::unpack_exact(&job, 3)?;
+            let [paragraph, args, kwargs] = [&parts[0], &parts[1], &parts[2]];
+            let key = cache_key.call1((paragraph, args, kwargs))?;
+            keys.set_item(paragraph, &key)?;
+            if key.is_none() {
+                armed.append((paragraph, args, kwargs))?;
+            } else {
+                let kwargs = dict.call1((kwargs,))?;
+                kwargs.set_item("span_cache", bag.call_method1("get", (&key, PyDict::new(py)))?)?;
+                armed.append((paragraph, args, kwargs))?;
+            }
+        }
+        Some(armed.into_any())
+    } else {
+        None
+    };
+    let jobs = armed.as_ref().unwrap_or(jobs);
+    let worker = project.getattr("_linked_unit_job")?;
+    let workers = if serial.map(|value| value.is_truthy()).transpose()?.unwrap_or(false) {
+        1
+    } else {
+        project.getattr("_unit_jobs_count")?.call0()?.extract::<i64>()?
+    };
+    let serial_pass = || -> PyResult<_> {
+        let out = PyDict::new(py);
+        for job in jobs.try_iter()? {
+            let pair = worker.call1((job?,))?;
+            let pair = crate::tpu::unpack_exact(&pair, 2)?;
+            out.set_item(&pair[0], &pair[1])?;
+        }
+        Ok(out)
+    };
+    let minimum: usize = project.getattr("_MIN_POOL_JOBS")?.extract()?;
+    let out = if workers <= 1 || jobs.len()? < minimum {
+        serial_pass()?
+    } else {
+        let run = (|| -> PyResult<Bound<'py, PyDict>> {
+            let executor = py.import("concurrent.futures")?.getattr("ProcessPoolExecutor")?;
+            let fork = py.import("multiprocessing")?.getattr("get_context")?.call1(("fork",))?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("max_workers", (workers as usize).min(jobs.len()?))?;
+            kwargs.set_item("mp_context", fork)?;
+            let manager = executor.call((), Some(&kwargs))?;
+            let pool = manager.call_method0("__enter__")?;
+            let mapped = pool.call_method1("map", (&worker, jobs))
+                .and_then(|mapped| dict.call1((mapped,)));
+            match mapped {
+                Ok(out) => {
+                    manager.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
+                    Ok(out.cast_into::<PyDict>()?)
+                }
+                Err(err) => {
+                    if manager.call_method1(
+                        "__exit__", (err.get_type(py), err.value(py), err.traceback(py))
+                    )?.is_truthy()? {
+                        return Err(pyo3::exceptions::PyUnboundLocalError::new_err(
+                            "cannot access local variable 'out' where it is not associated with a value"
+                        ));
+                    }
+                    Err(err)
+                }
+            }
+        })();
+        match run {
+            Ok(out) => out,
+            Err(err) if err.is_instance_of::<PyOSError>(py) => serial_pass()?,
+            Err(err) => return Err(err),
+        }
+    };
+    if let Some(bag) = span_cache_bag {
+        for (paragraph, emission) in out.iter() {
+            let key = keys.call_method1("get", (paragraph,))?;
+            if key.is_none() || emission.is_none() {
+                continue;
+            }
+            let cache = emission.getattr("span_cache")?;
+            if cache.is_truthy()? {
+                let cache = dict.call1((cache,))?;
+                bag.call_method1("setdefault", (key, PyDict::new(py)))?
+                    .call_method1("update", (cache,))?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verification_result<'py>(
+    py: Python<'py>,
+    mut rows: Vec<Bound<'py, PyAny>>,
+    verified: bool,
+    rounds: i64,
+    unsafe_units: &std::collections::BTreeSet<i64>,
+    escalated: &[String],
+    aliases: Vec<String>,
+    no_alias: &std::collections::BTreeSet<String>,
+    coverage: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+    let report = PyDict::new(py);
+    report.set_item("verified", verified)?;
+    report.set_item("rounds", rounds)?;
+    report.set_item("rtl_unsafe", unsafe_units.iter().copied().collect::<Vec<_>>())?;
+    report.set_item("escalated", escalated.to_vec())?;
+    report.set_item("aliases", aliases)?;
+    report.set_item("alias_reverted", no_alias.iter().cloned().collect::<Vec<_>>())?;
+    if let Some(coverage) = coverage {
+        report.set_item("stock_system", coverage)?;
+    }
+    rows.push(report.into_any());
+    pyo3::types::PyTuple::new(py, rows)
+}
+
+/// Verification driver; compiler and reconstruction calls keep their Python APIs.
+#[pyfunction]
+#[pyo3(signature = (data, name=None, far_names=None, progress=None, patch_dirs=None,
+                    tpu_dir=None, census=None, max_rounds=8))]
+#[allow(clippy::too_many_arguments)]
+fn build_verified_bundle<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyAny>,
+    name: Option<&Bound<'py, PyAny>>,
+    far_names: Option<&Bound<'py, PyAny>>,
+    progress: Option<&Bound<'py, PyAny>>,
+    patch_dirs: Option<&Bound<'py, PyAny>>,
+    tpu_dir: Option<&Bound<'py, PyAny>>,
+    census: Option<&Bound<'py, PyAny>>,
+    max_rounds: i64,
+) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+    use pyo3::exceptions::{PyOSError, PyValueError};
+    use pyo3::types::{PyFrozenSet, PyString};
+    use std::collections::BTreeSet;
+
+    let project = py.import("tpdecomp.project")?;
+    let ledger = py.import("tpdecomp.ledger")?;
+    let emu = py.import("tpdecomp.emu")?;
+    let layout = py.import("tpdecomp.system_layout")?;
+    let default = PyString::new(py, "PROG.EXE").into_any();
+    let name = name.unwrap_or(&default);
+    let none = py.None().into_bound(py);
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("far_names", far_names.unwrap_or(&none))?;
+    kwargs.set_item("patch_dirs", patch_dirs.unwrap_or(&none))?;
+    kwargs.set_item("tpu_dir", tpu_dir.unwrap_or(&none))?;
+    kwargs.set_item("census", census.unwrap_or(&none))?;
+    kwargs.set_item("try_system_alias", true)?;
+    let reconstruct = |unsafe_units: &BTreeSet<i64>, no_alias: &BTreeSet<String>, first| {
+        let progress = if first { progress.unwrap_or(&none) } else { &none };
+        kwargs.set_item("progress", progress)?;
+        kwargs.set_item("rtl_unsafe", PyFrozenSet::new(py, unsafe_units.iter())?)?;
+        kwargs.set_item("no_alias", PyFrozenSet::new(py, no_alias.iter())?)?;
+        project.getattr("reconstruct_bundle")?.call((data, name), Some(&kwargs))
+    };
+    let link = ledger.getattr("link_ledger_with_image")?;
+    let linked = |files: &Bound<'py, PyAny>, first| -> PyResult<_> {
+        let value = if first {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("progress", progress.unwrap_or(&none))?;
+            link.call((data, files), Some(&kwargs))?
+        } else {
+            link.call1((data, files))?
+        };
+        crate::tpu::unpack_exact(&value, 5)
+    };
+    let aliases = |files: &Bound<'py, PyAny>| -> PyResult<Vec<String>> {
+        let units = project.getattr("_kept_alias_units")?.call1((files,))?;
+        let mut names: Vec<String> = units.try_iter()?.map(|item| item?.extract())
+            .collect::<PyResult<_>>()?;
+        names.sort();
+        Ok(names)
+    };
+    let recover = |files: &Bound<'py, PyAny>, alias: &str| -> PyResult<_> {
+        let version = ledger.getattr("_link_version")?.call1((data,))?;
+        if !version.is_truthy()? {
+            return Ok(None);
+        }
+        let compiler = emu.getattr("compiler_dir")?.call1((&version,))?;
+        if compiler.is_none() {
+            return Ok(None);
+        }
+        let prepare = (|| -> PyResult<_> {
+            let library = py.import("operator")?.getattr("truediv")?
+                .call1((compiler, "TURBO.TPL"))?.call_method0("read_bytes")?;
+            let main = project.getattr("main_program_file")?.call1((name,))?;
+            let candidate = layout.getattr("recovered_bundle")?
+                .call1((data, files, main, alias, &library))?;
+            Ok((library, candidate))
+        })();
+        let (library, candidate) = match prepare {
+            Ok(result) => result,
+            Err(err) if err.is_instance_of::<PyOSError>(py)
+                || err.is_instance_of::<PyValueError>(py) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if candidate.is_none() {
+            return Ok(None);
+        }
+        if let Some(progress) = progress {
+            progress.call1(("verify: rebuilding the implicit System layout",))?;
+        }
+        let trial = linked(&candidate, false)?;
+        if !trial[4].eq(data)? {
+            return Ok(None);
+        }
+        let control = py.import("builtins")?.getattr("dict")?.call1((&candidate,))?;
+        control.del_item("SYSTEM.TPU")?;
+        let stock = linked(&control, false)?;
+        let mut coverage = none.clone();
+        if !stock[4].is_none() {
+            let analysis = project.getattr("analyse")?.call1((&stock[4],))?;
+            let parts = crate::tpu::unpack_exact(&analysis, 5)?;
+            if !parts[2].is_none() {
+                let para = i64::from_str_radix(alias.get(3..).unwrap_or_default(), 16)
+                    .map_err(|_| PyValueError::new_err("invalid System paragraph"))?;
+                coverage = layout.getattr("stock_coverage")?
+                    .call1((data, &stock[4], para, &parts[2], library))?;
+            }
+        }
+        let filename: String = ledger.getattr("SYSTEM_LINK_FILE")?.extract()?;
+        if !coverage.is_none() {
+            let kept = coverage.get_item("kept")?;
+            let required = coverage.get_item("required")?;
+            let marker: String = ledger.getattr("SYSTEM_LINK_NOTE")?.extract()?;
+            let note = format!("{marker}\n{{ Stock System coverage: {kept}/{required} blocks }}");
+            let text = trial[3].get_item(&filename)?.call_method1("replace", (&marker, note, 1))?;
+            trial[3].set_item(&filename, text)?;
+        }
+        let alias = filename.strip_suffix(".PAS").unwrap_or(&filename).to_owned();
+        Ok(Some((trial, coverage, alias)))
+    };
+
+    let mut unsafe_units = BTreeSet::new();
+    let mut no_alias = BTreeSet::new();
+    let mut escalated = Vec::new();
+    let mut result = vec![none.clone(); 5];
+    for turn in 1..=max_rounds {
+        let first = turn == 1;
+        if let Some(progress) = progress.filter(|_| !first) {
+            progress.call1((format!("verify: round {turn}/{max_rounds}"),))?;
+        }
+        let files = reconstruct(&unsafe_units, &no_alias, first)?;
+        let kept = aliases(&files)?;
+        if first && kept.len() == 1 && !emu.getattr("dosbox_cmd")?.call0()?.is_none() {
+            if let Some((trial, coverage, alias)) = recover(&files, &kept[0])? {
+                return verification_result(
+                    py, trial, true, 1, &unsafe_units, &[], vec![alias], &no_alias, Some(coverage)
+                );
+            }
+        }
+        result = linked(&files, first)?;
+        for red_round in 0..=3 {
+            if result[0].is_none() || result[4].is_none() {
+                let note = if result[2].is_truthy()? {
+                    result[2].extract()?
+                } else { "no link".to_owned() };
+                return verification_result(py, result, false, turn, &unsafe_units,
+                                           &[note], vec![], &no_alias, None);
+            }
+            if red_round == 3 {
+                break;
+            }
+            let red = project.getattr("_red_alias_units")?
+                .call1((&result[3], &result[0]))?;
+            if !red.is_truthy()? {
+                break;
+            }
+            for name in red.try_iter()? {
+                no_alias.insert(name?.extract::<String>()?);
+            }
+            if let Some(progress) = progress {
+                progress.call1((format!("verify: red-alias rebuild {} ({} units)",
+                                       red_round + 1, red.len()?),))?;
+            }
+            result = linked(&reconstruct(&unsafe_units, &no_alias, false)?, false)?;
+        }
+        let main = project.getattr("main_program_file")?.call1((name,))?;
+        let plan = project.getattr("_plan_demotion")?.call1((
+            &result[0], PyFrozenSet::new(py, unsafe_units.iter())?, main,
+        ))?;
+        let plan = crate::tpu::unpack_exact(&plan, 2)?;
+        let new: std::collections::HashSet<i64> = plan[0].extract()?;
+        let notes: Vec<String> = plan[1].extract()?;
+        for note in &notes {
+            if !escalated.contains(note) {
+                escalated.push(note.clone());
+            }
+        }
+        if new.is_empty() {
+            let kept = aliases(&result[3])?;
+            let notes = if notes.is_empty() { &[][..] } else { &escalated };
+            return verification_result(py, result, notes.is_empty(), turn, &unsafe_units,
+                                       notes, kept, &no_alias, None);
+        }
+        unsafe_units.extend(new);
+    }
+    escalated.push("max rounds reached".to_owned());
+    let kept = if result[3].is_truthy()? { aliases(&result[3])? } else { vec![] };
+    verification_result(py, result, false, max_rounds, &unsafe_units,
+                        &escalated, kept, &no_alias, None)
+}
+
 pub mod bridge {
     use super::*;
 
@@ -4203,6 +4523,8 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(propagate_eq_integers, m)?)?;
         m.add_function(wrap_pyfunction!(linked_unit_job, m)?)?;
         m.add_function(wrap_pyfunction!(startup_init_call, m)?)?;
+        m.add_function(wrap_pyfunction!(run_unit_jobs, m)?)?;
+        m.add_function(wrap_pyfunction!(build_verified_bundle, m)?)?;
         Ok(())
     }
 }

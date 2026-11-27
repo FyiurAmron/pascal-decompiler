@@ -2912,6 +2912,13 @@ def verify_unit_rebuild(data: bytes, path: str, text: str,
     ledger.link_ledger_with_image); 5.5 never falls back across
     the format break.
     """
+    if (_enabled() and hasattr(_rust, "verify_unit_rebuild")
+            and type(path) is str and type(data) is bytes and type(text) is str):
+        return _rust.verify_unit_rebuild(data, path, text, progress, objects)
+    return _verify_unit_rebuild_py(data, path, text, progress, objects)
+
+
+def _verify_unit_rebuild_py(data, path, text, progress=None, objects=None):
     from . import emu
     try:
         t = parse_tpu(data)
@@ -3314,6 +3321,12 @@ def unit_objects(data: bytes) -> Dict[str, bytes]:
     source $Ls. Empty when the unit holds no external bodies
     or any spec declines.
     """
+    if _enabled() and hasattr(_rust, "unit_objects") and type(data) is bytes:
+        return _rust.unit_objects(data)
+    return _unit_objects_py(data)
+
+
+def _unit_objects_py(data):
     try:
         t = parse_tpu(data)
     except (ValueError, struct.error):
@@ -3359,21 +3372,7 @@ def alias_system_header(src: str) -> str:
     return out
 
 
-def reconstruct_unit(data: bytes, name: str,
-                     siblings: Optional[Dict[str, Tpu]] = None,
-                     param_names: Optional[Dict[str, List[str]]] = None
-                     ) -> str:
-    t = parse_tpu(data)
-    prof = PROFILES[t.version]
-    uname = t.name or _ident(name)
-    # No provenance header: every leading line shifts the
-    # absolute $D+ line numbers the table below must hit.
-    out: List[str] = []
-    sysrefs = system_refs_for("7.0") if t.version == "7.0" else None
-    by_entry = t.proc_by_entry()
-    standins = _standins(t)
-    names = {p.entry: p.name for p in t.procs}
-    names.update(standins)
+def _unit_far_entries(t: Tpu, standins: Dict[int, str]) -> Dict[int, bool]:
     # Callee models: proc records carry far in bit 0 (probe
     # EQ2B); stand-ins read their tails (CB/CA far, C3/C2
     # near) or inherit far from a push-cs caller.
@@ -3405,6 +3404,25 @@ def reconstruct_unit(data: bytes, name: str,
                 far[entry] = False
             else:
                 far[entry] = entry in pushcs
+    return far
+
+
+def reconstruct_unit(data: bytes, name: str,
+                     siblings: Optional[Dict[str, Tpu]] = None,
+                     param_names: Optional[Dict[str, List[str]]] = None
+                     ) -> str:
+    t = parse_tpu(data)
+    prof = PROFILES[t.version]
+    uname = t.name or _ident(name)
+    # No provenance header: every leading line shifts the
+    # absolute $D+ line numbers the table below must hit.
+    out: List[str] = []
+    sysrefs = system_refs_for("7.0") if t.version == "7.0" else None
+    by_entry = t.proc_by_entry()
+    standins = _standins(t)
+    names = {p.entry: p.name for p in t.procs}
+    names.update(standins)
+    far = _unit_far_entries(t, standins)
     # Provenance partition (universal): external procs and
     # impl-only entries in shared blocks link from $L, so
     # their blocks synthesize back to objects; Pascal and

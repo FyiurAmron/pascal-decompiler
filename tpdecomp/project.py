@@ -4626,6 +4626,17 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
                           census: Optional[Dict[str, Tuple[int, int,
                                                            Optional[str]]]] = None,
                           max_rounds: int = 8):
+    """Reconstruct and verify a project bundle against its linked image."""
+    if _enabled() and type(name) is str and type(max_rounds) is int \
+            and -(1 << 63) <= max_rounds < (1 << 63):
+        return _rust.build_verified_bundle(
+            data, name, far_names, progress, patch_dirs, tpu_dir, census, max_rounds)
+    return _build_verified_bundle_py(
+        data, name, far_names, progress, patch_dirs, tpu_dir, census, max_rounds)
+
+
+def _build_verified_bundle_py(data, name, far_names, progress, patch_dirs,
+                              tpu_dir, census, max_rounds):
     """Reconstruct, link, and demote misbound helper rows to 0 diffs.
 
     A recovered System layout is tried on the first round and selected
