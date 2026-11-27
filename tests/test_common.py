@@ -10051,31 +10051,20 @@ def test_plan_demotion_picks_units_escalates_rest():
                    "TPD0176.PAS: size 100/104"]
 
 
-def test_plan_demotion_demotes_main_program():
-    """A diffing main program demotes under pseudo-para -1.
-
-    Lowering-driven growth is demotion fixable (custom-System
-    helper rows re-render BASM), so the main demotes on size
-    deltas too; a main that still diffs while demoted
-    escalates like a unit.
-    """
+def test_plan_demotion_reports_main_without_demoting_it():
+    """Main mismatches are reported even when a unit can be retried."""
     from tpdecomp.ledger import LedgerRow
     from tpdecomp.project import _plan_demotion
 
     def row(filename, diffs, orig=100, linked=100):
         return LedgerRow(filename, orig, linked, 0, diffs, 0, 0)
 
-    demote, esc = _plan_demotion(
-        [row("DIGIWARR.PAS", 3)], frozenset(), "DIGIWARR.PAS")
-    assert demote == {-1} and esc == []
-    demote, esc = _plan_demotion(
-        [row("DIGIWARR.PAS", 3, orig=100, linked=104)], frozenset(),
-        "DIGIWARR.PAS")
-    assert demote == {-1} and esc == []
-    demote, esc = _plan_demotion(
-        [row("DIGIWARR.PAS", 3)], frozenset({-1}), "DIGIWARR.PAS")
-    assert demote == set()
-    assert esc == ["DIGIWARR.PAS: 3 diffs while demoted"]
+    for linked in (100, 104):
+        demote, esc = _plan_demotion(
+            [row("MAIN.PAS", 3, linked=linked), row("TPD0BB0.PAS", 1)],
+            frozenset(), "MAIN.PAS")
+        assert demote == {0x0BB0}
+        assert esc == ["MAIN.PAS: 3 main diffs"]
 
 
 def test_ledger_marks_link_only_segments(bombki_bundle):

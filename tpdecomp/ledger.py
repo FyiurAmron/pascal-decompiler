@@ -61,6 +61,10 @@ _SYSTEM_KEPT = ("System unit segment: binary object "
 #: Linked System-kind note: symbol-only alias, stock provides bytes.
 _SYSTEM_ALIAS = ("System unit segment: symbol-only alias, "
                  "stock System provides the bytes")
+SYSTEM_LINK_FILE = "SYSLINK.PAS"
+SYSTEM_LINK_NOTE = "{ Symbol-only link to the recovered SYSTEM.TPU layout }"
+SYSTEM_LAYOUT_MARKER = "[TPU: recovered System layout]"
+_SYSTEM_COVERAGE = re.compile(r"\{ Stock System coverage: (\d+/\d+) blocks \}")
 #: Stock match notes on linked stubs (init match names one unit;
 #: code match lists `UNIT (builds)` groups).
 _STOCK_INIT_MATCH = re.compile(r"\{ stock init match: ([A-Za-z0-9_, ]+) \(")
@@ -88,15 +92,34 @@ def tpu_shadowed(filename: str, bundle) -> bool:
     """Whether a PAS is a TPU-shadowed side artifact.
 
     `_Stem.PAS` alongside `Stem.TPU` documents the minted
-    unit (see project.apply_minted_tpus) but never links;
-    ledger and table skip it while the TPU row carries the
-    comparison - like .OBJ files, which never have rows.
+    unit (see project.apply_minted_tpus) but never links. The
+    recovered System wrapper links as a symbol only. Both leave
+    the ledger and table comparison to the TPU row.
     """
+    if filename == SYSTEM_LINK_FILE:
+        return bool(system_link_text(bundle))
     if not filename.endswith(".PAS") or not filename.startswith("_"):
         return False
     stem = filename[1:-4].lower()
     return any(fn[:-4].lower() == stem and fn.endswith(".TPU")
                for fn in bundle)
+
+
+def system_link_text(bundle) -> str:
+    """The zero-code wrapper that documents the recovered System TPU."""
+    text = bundle.get(SYSTEM_LINK_FILE)
+    if isinstance(bundle.get("SYSTEM.TPU"), bytes) \
+            and isinstance(text, str) and SYSTEM_LINK_NOTE in text:
+        return text
+    return ""
+
+
+def system_layout_marker(bundle) -> str:
+    """Display the control link's coverage in the System row comment."""
+    coverage = _SYSTEM_COVERAGE.search(system_link_text(bundle))
+    if coverage is None:
+        return SYSTEM_LAYOUT_MARKER
+    return f"[TPU req due to {coverage[1]} blocks used]"
 
 
 def tpu_side_text(bundle, stem: str) -> str:
@@ -105,6 +128,10 @@ def tpu_side_text(bundle, stem: str) -> str:
     The underscore side artifact carries both; a same-stem
     PAS is the pre-rename fallback. Anything else is "".
     """
+    if stem.lower() == "system":
+        text = system_link_text(bundle)
+        if text:
+            return text
     for candidate in ("_" + stem + ".PAS", stem + ".PAS"):
         text = bundle.get(candidate, "")
         if isinstance(text, str) and text:
@@ -154,7 +181,7 @@ def unit_stock_marker(contents: str) -> str:
     if tag:
         return f"[PAS+OBJ == {tag.group(1)}.{tag.group(2)} patch]"
     if _SYSTEM_ALIAS in contents:
-        return "[PAS+OBJ == System alias]"
+        return "[PAS+OBJ: System link references]"
     if _SYSTEM_KEPT in contents:
         return "[PAS+OBJ !! System equiv]"
     units = stock_evidence_units(contents)
@@ -465,17 +492,9 @@ def link_ledger(data: bytes, bundle: Dict[str, Union[str, bytes]]
     return rows, version, note, files
 
 
-def link_ledger_with_image(
-        data: bytes, bundle: Dict[str, Union[str, bytes]],
-        progress: Optional[Callable[[str], None]] = None
-        ) -> Tuple[Optional[List[LedgerRow]], Optional[str], Optional[str],
-                   Dict[str, Union[str, bytes]], Optional[bytes]]:
-    """link_ledger plus the linked EXE image (None when no link)."""
-
+def _link_version(data: bytes) -> Optional[str]:
     from .detect import detect_build
-    from .emu import compile_all, compile_make, compiler_dir, dosbox_cmd
-    from .mapfile import parse_map
-    from .project import apply_minted_tpus, workdir_files
+    from .emu import compiler_dir
     detected = detect_build(data)
     if _TOOLCHAINS == DEFAULT_TOOLCHAINS and detected is not None \
             and compiler_dir(detected) is not None:
@@ -484,10 +503,20 @@ def link_ledger_with_image(
         # toolchain order overrides this; without one, or
         # when detection names nothing installed, the first
         # installed toolchain wins as before.
-        version = detected
-    else:
-        version = next((v for v in _TOOLCHAINS
-                        if compiler_dir(v) is not None), None)
+        return detected
+    return next((v for v in _TOOLCHAINS if compiler_dir(v) is not None), None)
+
+
+def link_ledger_with_image(
+        data: bytes, bundle: Dict[str, Union[str, bytes]],
+        progress: Optional[Callable[[str], None]] = None
+        ) -> Tuple[Optional[List[LedgerRow]], Optional[str], Optional[str],
+                   Dict[str, Union[str, bytes]], Optional[bytes]]:
+    """link_ledger plus the linked EXE image (None when no link)."""
+    from .emu import compile_all, compile_make, dosbox_cmd
+    from .mapfile import parse_map
+    from .project import apply_minted_tpus, workdir_files
+    version = _link_version(data)
     if version is None or dosbox_cmd() is None:
         return (None, None, "no Turbo Pascal toolchain or DOSBox-X",
                 bundle, None)

@@ -950,6 +950,11 @@ fn object_marker(
                 .call1((py.None(), -4, py.None()))?,
         )?;
         let side = tpu_side_text.call1((files, stem))?;
+        if filename.eq("SYSTEM.TPU")?
+            && ledger.getattr("system_link_text")?.call1((files,))?.is_truthy()?
+        {
+            return Ok(ledger.getattr("system_layout_marker")?.call1((files,))?.unbind());
+        }
         let tag = patch_tag_name.call1((side.clone(),))?;
         if !tag.is_none() {
             let tf = builtins.call_method1("format", (tag, ""))?;

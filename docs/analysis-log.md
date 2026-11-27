@@ -1889,15 +1889,8 @@ open-function words. The site now emits the BASM arms plus `call TPDR1A34 +
 
 Ledger (TPC 7.01): TPD0BB0 2992->2992 0 diffs 101/101 relocs; main 7->5 diffs
 (all five are `lcall 0x174c` targets shifted +5 by TPD174C's P23CB double-emit
-at 0x23EB); TPD174C still 689 diffs with one extra reloc. Segment audit: only
-1A34 matches helper fingerprints (34); besides file_assign@09DA the divergent
-ones are file_assign@0549 (byte 38, still matches the 37-byte shape
-- dormant, no row fires on it), file_open_reset (40), file_open_rewrite (35),
-  file_close (26), text_write_str (23), text_write_long (18);
-  str_copy/insert/copy_fn/append/ eq/of_char/insert_stmt/delete and
-  random_limit are stock-identical for 48 bytes; the masked text_read/eof
-  divergences sit inside masked words. No intrinsic lift fires anywhere in the
-  DIGIWARR bundle, so every remaining divergence is dormant. BOMBKI/OTCHLAN
+at 0x23EB); TPD174C still 689 diffs with one extra reloc. The helper-divergence
+interpretation moved to `analysis-errors.md`. BOMBKI/OTCHLAN
   `--only-main` are byte-identical before/after (cmp), static suite 486 passed,
   BOMBKI bundle reproduction green (it pins the file_assign fixture set). Smoke
   (this machine, JOBS=1): BOMBKI 4.6s, OTCHLAN 9.7s.
@@ -2496,9 +2489,8 @@ functions on both toolchains (near `retn 4`; short-forward plus full-body is
 Error 85) with the interface-far control; near forward privates now
 forward-declare in the implementation (0176 61 -> 58).
 
-Stock helper offsets move with the used set (TPC links only referenced System
-blocks: stock 7.01 System is 47 blocks, 22794 bytes; links carry 1344-4848), so
-the divergent 1A34 build disagrees with them. [moved to analysis-errors.md]
+Stock helper offsets move with the retained System block set. The older
+interpretation of the moved offsets is recorded in `analysis-errors.md`.
 build_verified_bundle (project.py) loops reconstruct plus link and re-renders
 diffing same-size units with rtl_safe=False (the pre-existing gate, previously
 never driven); _plan_demotion escalates main, TPU, size delta, and
@@ -8164,9 +8156,9 @@ at (8, 0) and (25, 0) throughout and are omitted.
   probes/py/sysname_probe.py (7.0): BASM cannot call a System routine by name
   (`call UpCase`, `call System.UpCase`: Error 160), `@UpCase` is no address
   (Error 88), and helper names do not exist (`StrEqual`: Error 3;
-  `System.@StrEqual`: Error 82). So every such site has to become the Pascal
-  statement TPC lowers to that helper; there is no spelling that keeps it asm
-  against the implicit System. Census by helper (fingerprinted names; `?` is
+  `System.@StrEqual`: Error 82). The inference that every assembly site
+  had to become Pascal moved to `analysis-errors.md`. Census by helper
+  (fingerprinted names; `?` is
   not catalogued yet): io_check 292, str_eq 263, str_insert 191, text_write_str
   140, int_to_real 128, text_writeln 119, text_readln 117, text_read_str 82,
   str_append 64, text_write_long 57, str_copy_fn 56, real_trunc 54, real_mul
@@ -10148,7 +10140,8 @@ at (8, 0) and (25, 0) throughout and are omitted.
   length-prefixed records (all 68 corpus runs tile, so the gate is neutral).
   0x160b stays fused behind the uncandidated 0x128c (scan rejects 0x133 as
   literal-run-owned-elsewhere and 0x128c as not-plain-near-frame).
-  File-intrinsic conversions on the custom 1A34 System re-lower against stock
+  File-intrinsic conversions originally targeting 1A34 re-lower against the
+  newly linked implicit System
   (Assign/Reset/ Rewrite/Close: 04ED becomes 0291+028A and friends, +96 bytes),
   so the verify loop now demotes the main program under pseudo-para -1 like any
   unit, size deltas included (lowering-driven growth is demotion fixable;
@@ -10586,7 +10579,8 @@ at (8, 0) and (25, 0) throughout and are omitted.
   relocation keeps its value. The attempt is tried, never assumed:
   build_verified_bundle keeps it only when its ledger row stays green with
   matching sizes, else reverts to the full object and re-links (DIGIWARR's
-  divergent TPD1A34 reverts; BOMBKI/OTCHLAN Systems stay demoted). Marker
+  TPD1A34 reverts after a different stock block selection; BOMBKI/OTCHLAN
+  Systems stay demoted). Marker
   `[PAS+OBJ == System alias]`. Gates: de.sh cracked byte-perfect (matching
   SHA256, 24.5s), fast 605 passed, slow cracked proof + BOMBKI contract +
   ratchet 5 passed, BOMBKI smoke 6.1s, `git diff --check` clean, emulator
@@ -12890,3 +12884,50 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and counter mutations. The five affected benchmark groups passed, as did
   1,068 core and 8 extra DOSBox tests. The BOMBKI `--only-main -v` smoke test
   took 3.87 s wall and produced the same Pascal bytes as the saved baseline.
+- 2026-11-27 DIGIWARR System binding: the first full-object TPC 7.0 link
+  changed 53 main far-call targets from extracted System to implicit System
+  (all 106 unmasked differences in `DIGIWARR.PAS`). The original System code
+  tiled with 26 stock blocks, including the short blocks missed by the larger
+  stock-window matcher. Coalescing those blocks into System startup pins their
+  placement while retaining the entry IDs; CS constant targets follow the
+  coalesced blocks. `probes/py/system_keep_probe.py` checks retention on
+  TPC 7.0 and 7.01 without adding main code.
+  The code fixups exposed an initialized data prefix before System's constants.
+  Restoring it as a referenced typed constant replaces the generated filler;
+  the original stack size accounts for the final MZ header difference.
+  DIGIWARR then links byte-perfect on the first attempt, with the main lifts
+  intact, one System segment, and no unsafe unit demotions. A recovered bundle
+  is selected only on full EXE equality. Other main mismatches are reported
+  without demoting the main. The verified DIGIWARR bundle is identical with
+  Rust enabled or disabled. The BOMBKI `--only-main -v` smoke test took
+  3.65 s wall and emitted the same Pascal bytes as the previous batch.
+- 2026-11-27 Recovered System ledger: the zero-code link unit ships as
+  `SYSLINK.PAS`/`SYSLINK.OBJ` and carries the original paragraph for the
+  `SYSTEM.TPU` row. Only the TPU claims the System segment, and it follows
+  the usual cyan TPU convention. The 0-diff and 7/7 relocation counts
+  report the match. The relocation-drop grade still applies to extracted
+  System objects.
+- 2026-11-27 DIGIWARR System provenance: `1A34h` matches 7,389 code bytes
+  from 26 blocks of the recorded Turbo Pascal 7.0 `TURBO.TPL`, plus three
+  alignment zeros. That library matches the copy in `RTPL.ZIP` on the
+  vendored Borland Pascal with Objects 7.0 disk 12. The 7.01 stock blocks do
+  not tile this segment: block 28 is 297 bytes in 7.01 and 277 bytes in 7.0.
+  `shift_helper_form` independently identifies 7.0. The full EXE comparison
+  of the recovered link covers the fixup words as well. This supersedes
+  the earlier custom-System interpretation for this artifact: the bundled
+  TPU changes block retention and placement, and does not patch helper code.
+- 2026-11-27 Stock-link coverage now appears in the System ledger comment.
+  With only `SYSTEM.TPU` omitted from the verified DIGIWARR bundle, stock
+  TPC 7.0 retains 11 of the original 26 blocks. Of 1,027 original direct
+  far calls into System code from earlier segments, 166 target the 15
+  omitted blocks. The call count measures affected sites; it is not a
+  minimum number of source conversions, since blocks can retain other
+  blocks as dependencies.
+- 2026-11-27 S7 System layout: ported and routed stock block placement,
+  startup coalescing, data-prefix restoration, bundle recovery, and
+  stock-link coverage in `tpdecomp/src/system_layout.rs`. Python remains
+  the fallback; the Rust candidate and its coverage still go through the
+  existing exact-link gate. The five differential benchmarks passed
+  (Rust/Python elapsed ratios 0.02-0.52). Core 1,068 and extra DOSBox 8
+  passed. BOMBKI `--only-main -v` took 4.12 s wall and emitted unchanged
+  Pascal.

@@ -26,7 +26,8 @@ Error 122 per RNDB).
   keeps the alias only when its ledger row stays
   green with matching sizes, else the build
   reverts to the full extracted object and
-  re-links (DIGIWARR's divergent System reverts).
+  re-links (an unmodified stock link of DIGIWARR retains a different System
+  block set; see `vision_system_layout.md` for the recovered layout).
 
 ## The source, in plain terms (shapes only)
 

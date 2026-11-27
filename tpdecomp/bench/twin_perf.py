@@ -4871,6 +4871,71 @@ def bench_tpu():
 
 
 @bench
+def bench_system_layout():
+    from pathlib import Path
+
+    from tpdecomp import _accel, system_layout as S
+    from tpdecomp.emu import compiler_dir
+    from tpdecomp.mz import parse_mz
+    from tpdecomp.reconstruct import analyse
+    from tpdecomp.tpu import parse_tpu
+
+    compiler = compiler_dir("7.0")
+    if compiler is None:
+        print("system layout skipped (TPC 7.0 not installed)")
+        return
+    rust = _accel._rust
+    library = (compiler / "TURBO.TPL").read_bytes()
+    system = next(blob for name, _, blob in S.extract_tpl_units(library)
+                  if name.lower() == "system")
+    unit = parse_tpu(system)
+    data = Path("corpus/DIGIWARR.EXE").read_bytes()
+    _, _, para, _, _ = analyse(data)
+    mz = parse_mz(data)
+    end = dict(mz.relocation_segment_ranges())[para]
+    segment = mz.image[para * 16:end * 16]
+    placed = S._stock_placements_py(unit, segment)
+    assert placed is not None
+    prefix = mz.image[end * 16:end * 16 + 0x368]
+    alias = f"TPD{para:04X}"
+    main = "MAIN.PAS"
+    files = {
+        main: f"program Main;\nuses Layout, {alias};\nbegin end.\n",
+        "LAYOUT.PAS": (
+            "unit Layout;\ninterface\nvar\n"
+            f"  F0050: array[0..{len(prefix)-1}] of Byte; "
+            "{ unreferenced gap at ds:0050h }\n"
+            "implementation\nbegin\n  asm\n"
+            "    mov al, byte ptr [259h]\n  end;\nend.\n"
+        ),
+        alias + ".PAS": f"unit {alias};\n{{ {S._SYSTEM_ALIAS} }}\n"
+                        f"{{$L {alias}.OBJ}}\n",
+        alias + ".OBJ": b"object",
+    }
+    cases = (
+        ("system-blocks", S._stock_placements_py, rust.stock_placements,
+         (unit, segment)),
+        ("system-retain", S._coalesce_startup_py, rust.coalesce_startup,
+         (system, placed)),
+        ("system-prefix", S._restore_prefix_py, rust.restore_prefix,
+         (files, main, prefix, mz.sp)),
+        ("system-recover", S._recovered_bundle_py, rust.recovered_bundle,
+         (data, files, main, alias, library)),
+        ("system-coverage", S._stock_coverage_py, rust.stock_coverage,
+         (data, data, para, para, library)),
+    )
+    for label, reference, twin, args in cases:
+        expected = reference(*args)
+        assert expected is not None
+        assert twin(*args) == expected, label
+        time_both(label, lambda: reference(*args), lambda: twin(*args), 20)
+    assert S._stock_placements_py(unit, segment[:-1]) is None
+    assert rust.stock_placements(unit, segment[:-1]) is None
+    assert S._restore_prefix_py(files, main, b"x", mz.sp) is None
+    assert rust.restore_prefix(files, main, b"x", mz.sp) is None
+
+
+@bench
 def bench_project():
     import random
     from types import SimpleNamespace

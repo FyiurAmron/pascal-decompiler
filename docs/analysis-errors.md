@@ -184,6 +184,41 @@ System blocks (stock 7.01 System is 47 blocks, 22794 bytes; links carry
 divergent 1A34 build can never agree with them.
 ```
 
+The 2026-11-27 provenance check also removes the custom-runtime inference:
+DIGIWARR's `1A34h` matches a subset of the stock 7.0 System, with all seven
+loader relocation values reproduced by the exact link.
+
+## DIGIWARR helper differences attributed to a custom System
+
+The 2026-11-02 helper audit described `file_assign` at `0549h` (byte 38),
+`file_open_reset` (40), `file_open_rewrite` (35), `file_close` (26),
+`text_write_str` (23), and `text_write_long` (18) as divergent. It treated
+the matching string and Random prefixes and masked text read/EOF differences
+as a mix of stock and divergent helpers. Those comparisons did not establish
+modified runtime code. The full 7.0 stock-block comparison and exact link in
+the 2026-11-27 log supersede that inference. The worker at `09DAh` is the
+stock untyped/typed-file Assign variant, distinct from the text-file worker.
+
+The 2026-11-07 main-splicing entry called `1A34h` custom when lifted file
+calls changed targets, and the 2026-11-10 symbol-only link entry described
+its rejection as a divergence. Those link results stand. The unmodified
+library's linker retained a different subset of stock blocks, and the
+numeric assembly targets did not express the omitted block dependencies.
+The old DIGIWARR TODO extended the prefix comparisons into a dormant
+text-write divergence and a proposed segment gate for matching string and
+Random helpers. That inference was removed along with the custom-System
+premise.
+
+## Every raw System call must become Pascal
+
+The 2026-10-24 System helper entry inferred this from the failed probes for
+naming System's internal routines in BASM. The naming probe results stand,
+but a zero-code link unit can export the base of the implicit System, as
+the cracked OTCHLAN link demonstrated. For the recovered DIGIWARR bundle,
+some native references are still needed to keep each missing block or a
+dependency that retains it; the raw call census does not measure that
+minimum.
+
 ## Code-segment budget false choice (log 2026-10-08)
 
 Entry "Body WriteLn/Write STAY BYTES". The correction (2026-10-09) calls it

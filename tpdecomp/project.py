@@ -2339,8 +2339,7 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     instead be reconstructed as Pascal and BASM. Units whose
     paragraph sits in `rtl_unsafe` render with rtl_safe=False:
     their helper-fingerprint rows stay BASM (see
-    build_verified_bundle, which sets this from the link);
-    the main program demotes the same way under -1.
+    build_verified_bundle, which sets this from the link).
     """
     def note(message: str) -> None:
         if progress is not None:
@@ -4286,7 +4285,6 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                                   if low_unit_source is not None else None,
                                   low_unit=low_unit_name,
                                   drop_padding=False,
-                                  rtl_safe=-1 not in rtl_unsafe,
                                   vote_sink=main_votes,
                                   span_cache=span_bag["main"],
                                   _reuse_main=_carry_main[0]
@@ -4589,13 +4587,9 @@ def _plan_demotion(rows, rtl_unsafe: FrozenSet[int],
     """(newly unsafe paras, escalations) for one linked ledger.
 
     A same-size diffing unit demotes its helper-fingerprint
-    rows (rtl_safe=False re-renders them BASM); the main
-    program demotes the same way under pseudo-para -1, size
-    deltas included (lowering-driven growth is demotion
-    fixable); anything else diffing - a minted TPU, a unit
-    size delta, a row that still diffs while demoted -
-    escalates with a note instead of looping. Pure over
-    ledger rows.
+    rows (rtl_safe=False re-renders them BASM). Main mismatches, minted
+    TPU differences, unit size deltas, and differences in demoted units
+    are reported rather than demoted again.
     """
     demote: Set[int] = set()
     escalated: List[str] = []
@@ -4603,14 +4597,8 @@ def _plan_demotion(rows, rtl_unsafe: FrozenSet[int],
         diffs = row.content_diffs or 0
         if not diffs:
             continue
-        if main_file is not None and row.filename == main_file \
-                and row.orig_size is not None \
-                and row.linked_size is not None:
-            if -1 in rtl_unsafe:
-                escalated.append(f"{row.filename}: {diffs} diffs "
-                                 "while demoted")
-            else:
-                demote.add(-1)
+        if main_file is not None and row.filename == main_file:
+            escalated.append(f"{row.filename}: {diffs} main diffs")
             continue
         if row.orig_size != row.linked_size:
             escalated.append(f"{row.filename}: size "
@@ -4640,7 +4628,9 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
                           max_rounds: int = 8):
     """Reconstruct, link, and demote misbound helper rows to 0 diffs.
 
-    Each round reconstructs (units in `rtl_unsafe` render
+    A recovered System layout is tried on the first round and selected
+    only if it reproduces the entire EXE. Otherwise each round
+    reconstructs (units in `rtl_unsafe` render
     helper rows BASM), links, and demotes newly diffing
     same-size units; escalations (main, TPU, size delta,
     still-diffing-while-demoted) stop the loop with a
@@ -4650,7 +4640,10 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
     (verified, rounds, rtl_unsafe paras, escalated notes).
     Deterministic: same inputs demote the same paras.
     """
-    from .ledger import link_ledger_with_image
+    from .emu import compiler_dir, dosbox_cmd
+    from .ledger import (SYSTEM_LINK_FILE, SYSTEM_LINK_NOTE, _link_version,
+                         link_ledger_with_image)
+    from .system_layout import recovered_bundle, stock_coverage
     unsafe: Set[int] = set()
     escalated: List[str] = []
     no_alias: Set[str] = set()
@@ -4669,6 +4662,48 @@ def build_verified_bundle(data: bytes, name: str = "PROG.EXE",
             patch_dirs=patch_dirs, census=census,
             rtl_unsafe=frozenset(unsafe), tpu_dir=tpu_dir,
             try_system_alias=True, no_alias=frozenset(no_alias))
+        aliases = _kept_alias_units(files)
+        if first and len(aliases) == 1 and dosbox_cmd() is not None:
+            version = _link_version(data)
+            compiler = compiler_dir(version) if version else None
+            if compiler is not None:
+                try:
+                    library = (compiler / "TURBO.TPL").read_bytes()
+                    candidate = recovered_bundle(
+                        data, files, main_program_file(name), next(iter(aliases)),
+                        library)
+                except (OSError, ValueError):
+                    candidate = None
+                if candidate is not None:
+                    if progress is not None:
+                        progress("verify: rebuilding the implicit System layout")
+                    trial = link_ledger_with_image(data, candidate)
+                    if trial[4] == data:
+                        stock_candidate = dict(candidate)
+                        del stock_candidate["SYSTEM.TPU"]
+                        _, _, _, _, stock_exe = link_ledger_with_image(
+                            data, stock_candidate)
+                        coverage = None
+                        if stock_exe is not None:
+                            _, _, stock_para, _, _ = analyse(stock_exe)
+                            if stock_para is not None:
+                                alias = next(iter(aliases))
+                                coverage = stock_coverage(
+                                    data, stock_exe, int(alias[3:], 16),
+                                    stock_para, library)
+                        if coverage is not None:
+                            output = trial[3]
+                            coverage_note = (
+                                "{ Stock System coverage: "
+                                f"{coverage['kept']}/{coverage['required']} blocks }}")
+                            output[SYSTEM_LINK_FILE] = output[SYSTEM_LINK_FILE].replace(
+                                SYSTEM_LINK_NOTE,
+                                SYSTEM_LINK_NOTE + "\n" + coverage_note, 1)
+                        return (*trial, {"verified": True, "rounds": 1,
+                                         "rtl_unsafe": [], "escalated": [],
+                                         "aliases": [SYSTEM_LINK_FILE[:-4]],
+                                         "alias_reverted": [],
+                                         "stock_system": coverage})
         rows, version, note, files, exe = link_ledger_with_image(
             data, files, progress=progress if first else None)
         if rows is None or exe is None:

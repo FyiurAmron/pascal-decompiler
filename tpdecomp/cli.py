@@ -353,11 +353,8 @@ def _bundle_table(files, rows, color: bool = False,
             lines.append(line)
             continue
         if color and _cyan_row(filename):
-            # Binary-backed row: paint every cell (and the
-            # marker) cyan instead of per-cell grades.
             painted = [_hue_text(cell.ljust(widths[pos]) if pos == 0
-                                 else cell.rjust(widths[pos]),
-                                 _TPU_HUE_INDEX)
+                                 else cell.rjust(widths[pos]), _TPU_HUE_INDEX)
                        for pos, cell in enumerate(cells)]
             line = "  " + "  ".join(painted)
             if marker:
@@ -571,8 +568,11 @@ def _object_marker(files, filename: str) -> str:
     Units named from a provided TPU note `[symbol names
     from TPU]`.
     """
-    from .ledger import patch_tag_name, tpu_side_text
+    from .ledger import (patch_tag_name, system_layout_marker, system_link_text,
+                         tpu_side_text)
     if filename.endswith(".TPU") and isinstance(files.get(filename), bytes):
+        if filename == "SYSTEM.TPU" and system_link_text(files):
+            return system_layout_marker(files)
         side = tpu_side_text(files, filename[:-4])
         tag = patch_tag_name(side)
         if tag is not None:

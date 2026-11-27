@@ -168,7 +168,7 @@ _LINK_RATCHET = {
     ("DIGIWARR.EXE", "TPD174C.PAS"): (0, 0),
     ("DIGIWARR.EXE", "TPD19FF.PAS"): (0, 0),
     ("DIGIWARR.EXE", "TPD1A2A.PAS"): (0, 0),
-    ("DIGIWARR.EXE", "TPD1A34.PAS"): (0, 0),
+    ("DIGIWARR.EXE", "SYSTEM.TPU"): (0, 0),
     ("DIGIWARR.EXE", "_TPD1A11.PAS"): (0, 0),
 }
 
@@ -1057,7 +1057,7 @@ def test_param_recovery_matches_declared_signatures():
 
 
 @pytest.mark.extra
-def test_link_ratchet_only_improves():
+def test_link_ratchet_only_improves(capsys):
     """Per-segment size delta and masked diffs may only go down."""
     _require_toolchain("7.01")
     _require_toolchain("7.0")
@@ -1072,6 +1072,30 @@ def test_link_ratchet_only_improves():
         assert version == want_version[game]
         assert exe is not None, note
         assert report["verified"], report
+        if game == "DIGIWARR.EXE":
+            # Full comparison includes System call segment words masked by
+            # the ledger, and the initialized data and MZ header.
+            assert exe == bytes(data)
+            assert report["rounds"] == 1
+            assert not report["rtl_unsafe"]
+            stock = report["stock_system"]
+            assert (stock["kept"], stock["required"]) == (11, 26)
+            assert (stock["calls_to_missing"], stock["calls"]) == (166, 1027)
+            assert not stock["byte_perfect"]
+            assert "SYSLINK.PAS" in files and "TPD1A34.PAS" not in files
+            assert not any(row.filename == "SYSLINK.PAS" for row in rows)
+            system = next(row for row in rows if row.filename == "SYSTEM.TPU")
+            assert system.orig_relocs == system.new_relocs == 7
+            from tpdecomp.cli import _bundle_table, _TPU_HUE_INDEX, _hue_text
+            _bundle_table(files, rows, color=True)
+            table = capsys.readouterr().err
+            assert "SYSLINK.PAS" not in table
+            marker = "[TPU req due to 11/26 blocks used]"
+            assert _hue_text(marker, _TPU_HUE_INDEX) in table
+            from tpdecomp._accel import _enabled, _rust
+            if _enabled():
+                _rust.bundle_table(files, rows, color=True)
+                assert capsys.readouterr().err == table
         by_name = {row.filename: row for row in rows}
         for (g, filename), (size_cap, diff_cap) in _LINK_RATCHET.items():
             if g != game:

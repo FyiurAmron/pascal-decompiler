@@ -12,11 +12,8 @@ No explanations, finished items or narration shall be placed here.
 
 - Convert every raw `call TPDR1A34 + off` site (test_kept_system_refs_ratchet
   pins the never-grow baseline, 339 total; helper census in docs/analysis-log.md
-  2026-11-03). Next: the string-helper rows. Dormant divergence notes kept:
-  1A34's text_write_str/long diverge from stock past their 16-byte prefixes, and
-  its str_*/random_limit copies are stock-identical for 48 bytes (no fingerprint
-  can tell them from System's - needs a segment gate if a row ever fires on
-  them; none fires today).
+  2026-11-03). Prioritize calls into blocks omitted by the stock link.
+  Gate removal of the recovered `SYSTEM.TPU` on a byte-perfect stock link.
 - Cover TPD0176's dead-param hole [+8,+12) (G+ procs 357A/6EF7, ret 12): parse
   the call shapes (far, far, push-imm8, push-bp static link) for caller cover;
   synthesized unanimous shapes prove recovery/conversion to census 96/96 (recon

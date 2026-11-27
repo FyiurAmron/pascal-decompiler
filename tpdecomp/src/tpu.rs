@@ -2411,7 +2411,7 @@ fn owner_name(data: &[u8], o: i64, fallback: String) -> String {
 
 /// `tpu.parse_tpu` twin: the full TPU parse.
 #[pyfunction]
-fn parse_tpu(py: Python<'_>, data: &[u8]) -> PyResult<Tpu> {
+pub(crate) fn parse_tpu(py: Python<'_>, data: &[u8]) -> PyResult<Tpu> {
     let n = data.len() as i64;
     let art = py
         .import("tpdecomp.tpu")?

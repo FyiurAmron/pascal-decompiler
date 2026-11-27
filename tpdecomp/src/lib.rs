@@ -19,6 +19,7 @@ mod helpers;
 mod ledger;
 mod segments;
 mod stockunits;
+mod system_layout;
 mod cli;
 mod project;
 mod reconstruct;
@@ -86,6 +87,7 @@ fn tpdecomp_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ledger::bridge::register(m)?;
     segments::bridge::register(m)?;
     stockunits::bridge::register(m)?;
+    system_layout::register(m)?;
     cli::bridge::register(m)?;
     project::bridge::register(m)?;
     reconstruct::bridge::register(m)?;

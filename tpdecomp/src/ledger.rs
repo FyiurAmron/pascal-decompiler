@@ -128,7 +128,7 @@ pub fn unit_stock_marker(contents: &str) -> String {
         return format!("[PAS+OBJ == {}.{} patch]", &caps[1], &caps[2]);
     }
     if contents.contains(SYSTEM_ALIAS) {
-        return "[PAS+OBJ == System alias]".to_string();
+        return "[PAS+OBJ: System link references]".to_string();
     }
     if contents.contains(SYSTEM_KEPT) {
         return "[PAS+OBJ !! System equiv]".to_string();
@@ -412,6 +412,9 @@ fn py_slice(image: &[u8], a: i64, b: i64) -> &[u8] {
 }
 
 pub fn tpu_shadowed_dict(filename: &str, bundle: &Bound<PyDict>) -> PyResult<bool> {
+    if filename == "SYSLINK.PAS" {
+        return Ok(!system_link_text_dict(bundle)?.is_empty());
+    }
     if !filename.ends_with(".PAS") || !filename.starts_with('_') {
         return Ok(false);
     }
@@ -425,7 +428,24 @@ pub fn tpu_shadowed_dict(filename: &str, bundle: &Bound<PyDict>) -> PyResult<boo
     Ok(false)
 }
 
+fn system_link_text_dict(bundle: &Bound<PyDict>) -> PyResult<String> {
+    if !bundle.get_item("SYSTEM.TPU")?.is_some_and(|v| is_bytes(&v)) {
+        return Ok(String::new());
+    }
+    Ok(bundle.get_item("SYSLINK.PAS")?
+        .and_then(|v| as_text(&v))
+        .filter(|text| text.contains(
+            "{ Symbol-only link to the recovered SYSTEM.TPU layout }"))
+        .unwrap_or_default())
+}
+
 pub fn tpu_side_text_dict(bundle: &Bound<PyDict>, stem: &str) -> PyResult<String> {
+    if stem.eq_ignore_ascii_case("system") {
+        let text = system_link_text_dict(bundle)?;
+        if !text.is_empty() {
+            return Ok(text);
+        }
+    }
     for candidate in [format!("_{}.PAS", stem), format!("{}.PAS", stem)] {
         if let Some(v) = bundle.get_item(&candidate)? {
             if let Some(text) = as_text(&v) {

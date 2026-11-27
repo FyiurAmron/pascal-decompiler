@@ -880,20 +880,9 @@ fn plan_demotion(
         if main_file.is_some()
             && row.getattr("filename")?.extract::<String>()?
                 == *main_file.as_ref().unwrap()
-            && row.getattr("orig_size")?.extract::<Option<i64>>()?.is_some()
-            && row
-                .getattr("linked_size")?
-                .extract::<Option<i64>>()?
-                .is_some()
         {
             let filename: String = row.getattr("filename")?.extract()?;
-            if rtl_unsafe.contains(-1)? {
-                escalated.push(format!(
-                    "{filename}: {diffs} diffs while demoted"
-                ));
-            } else {
-                demote.insert(-1);
-            }
+            escalated.push(format!("{filename}: {diffs} main diffs"));
             continue;
         }
         let orig: Option<i64> = row.getattr("orig_size")?.extract()?;
