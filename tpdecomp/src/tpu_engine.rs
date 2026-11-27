@@ -689,6 +689,397 @@ pub mod bridge {
         super::entry_offsets_rs(tpu, &packed)
     }
 
+    /// Unpack one 2-tuple with exact errors.
+    fn unpack_pair<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
+        let parts = crate::tpu::unpack_exact(item, 2)?;
+        Ok([parts[0].clone(), parts[1].clone()])
+    }
+
+    /// `tpu_engine._stock_tpu` twin: named stock unit, if installed.
+    #[pyfunction]
+    fn stock_tpu(
+        py: Python<'_>,
+        name: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let engine = py.import("tpdecomp.tpu_engine")?;
+        let op = py.import("operator")?;
+        for root in engine
+            .getattr("_toolchain_roots")?
+            .call0()?
+            .try_iter()?
+        {
+            let root = root?;
+            let pair = unpack_pair(&root)?;
+            let root = &pair[0];
+            for filename in
+                ["TURBO.TPL", "TPP.TPL", "TPW.TPL", "MATH.TPU"]
+            {
+                let path =
+                    op.call_method1("truediv", (root, filename))?;
+                if !path.call_method0("is_file")?.is_truthy()? {
+                    continue;
+                }
+                let data = match path.call_method0("read_bytes") {
+                    Ok(d) => d,
+                    Err(e)
+                        if e.is_instance_of::<
+                            pyo3::exceptions::PyOSError,
+                        >(py) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                for item in engine
+                    .getattr("_iter_tpus")?
+                    .call1((data,))?
+                    .try_iter()?
+                {
+                    let item = item?;
+                    let parts = unpack_pair(&item)?;
+                    let unit = &parts[1];
+                    if unit
+                        .getattr("name")?
+                        .call_method0("lower")?
+                        .eq(name.call_method0("lower")?)?
+                    {
+                        return Ok(unit.clone().unbind());
+                    }
+                }
+            }
+        }
+        Ok(py.None())
+    }
+
+    /// `tpu_engine._patch_fixups` twin: apply TPU relocations.
+    #[pyfunction]
+    #[pyo3(signature = (owner, owner_name, code, packed, seg_para, seg_of, entry_off, relocs, es, bases, fakes, collect = None, declined = None))]
+    fn patch_fixups(
+        py: Python<'_>,
+        owner: &Bound<PyAny>,
+        owner_name: &Bound<PyAny>,
+        code: &Bound<PyAny>,
+        packed: &Bound<PyAny>,
+        seg_para: &Bound<PyAny>,
+        seg_of: &Bound<PyAny>,
+        entry_off: &Bound<PyAny>,
+        relocs: &Bound<PyAny>,
+        es: &Bound<PyAny>,
+        bases: &Bound<PyAny>,
+        fakes: &Bound<PyAny>,
+        collect: Option<&Bound<PyAny>>,
+        declined: Option<&Bound<PyAny>>,
+    ) -> PyResult<()> {
+        let engine = py.import("tpdecomp.tpu_engine")?;
+        let op = py.import("operator")?;
+        let struct_mod = engine.getattr("struct")?;
+        let own_offs = engine
+            .getattr("_entry_offsets")?
+            .call1((owner, packed))?;
+        for b in owner.getattr("blocks")?.try_iter()? {
+            let b = b?;
+            let base = packed.get_item(b.getattr("index")?)?;
+            for r in b.getattr("relocs")?.try_iter()? {
+                let r = r?;
+                let rf = op.call_method1(
+                    "and_",
+                    (
+                        op.call_method1(
+                            "rshift",
+                            (r.getattr("rtype")?, 4),
+                        )?,
+                        3,
+                    ),
+                )?;
+                let tg = op.call_method1(
+                    "rshift",
+                    (r.getattr("rtype")?, 6),
+                )?;
+                let site =
+                    op.call_method1("add", (&base, r.getattr("offset")?))?;
+                if rf.eq(3)? && tg.eq(0)? {
+                    let unit = owner
+                        .getattr("units")?
+                        .call_method1("get", (r.getattr("unit_num")?,))?;
+                    if unit.is_none()
+                        || op
+                            .call_method1(
+                                "mod",
+                                (r.getattr("rblock")?, es),
+                            )?
+                            .is_truthy()?
+                    {
+                        continue;
+                    }
+                    let seg = seg_of.call1((&unit,))?;
+                    let off = entry_off.call1((
+                        &unit,
+                        op.call_method1(
+                            "floordiv",
+                            (r.getattr("rblock")?, es),
+                        )?,
+                    ))?;
+                    if seg.is_none() || off.is_none() {
+                        continue;
+                    }
+                    if op
+                        .call_method1("add", (&site, 4))?
+                        .gt(code.len()?)?
+                    {
+                        continue;
+                    }
+                    struct_mod.call_method1(
+                        "pack_into",
+                        (
+                            "<HH",
+                            code,
+                            &site,
+                            op.call_method1(
+                                "and_",
+                                (
+                                    op.call_method1(
+                                        "add",
+                                        (&off, r.getattr("roffset")?),
+                                    )?,
+                                    0xFFFF,
+                                ),
+                            )?,
+                            &seg,
+                        ),
+                    )?;
+                    relocs.call_method1(
+                        "append",
+                        (pyo3::types::PyTuple::new(
+                            py,
+                            [
+                                seg_para.clone(),
+                                op.call_method1("add", (&site, 2))?,
+                            ],
+                        )?,),
+                    )?;
+                } else if rf.eq(1)? && tg.eq(1)? {
+                    if op
+                        .call_method1("mod", (r.getattr("rblock")?, es))?
+                        .is_truthy()?
+                    {
+                        continue;
+                    }
+                    let idx = op.call_method1(
+                        "floordiv",
+                        (r.getattr("rblock")?, es),
+                    )?;
+                    if !packed.contains(&idx)?
+                        || r.getattr("roffset")?.ge(
+                            owner
+                                .getattr("blocks")?
+                                .get_item(&idx)?
+                                .getattr("code")?
+                                .len()?,
+                        )?
+                    {
+                        continue;
+                    }
+                    if op
+                        .call_method1("add", (&site, 2))?
+                        .gt(code.len()?)?
+                    {
+                        continue;
+                    }
+                    struct_mod.call_method1(
+                        "pack_into",
+                        (
+                            "<H",
+                            code,
+                            &site,
+                            op.call_method1(
+                                "and_",
+                                (
+                                    op.call_method1(
+                                        "add",
+                                        (
+                                            packed.get_item(&idx)?,
+                                            r.getattr("roffset")?,
+                                        ),
+                                    )?,
+                                    0xFFFF,
+                                ),
+                            )?,
+                        ),
+                    )?;
+                } else if rf.eq(1)?
+                    && (tg.eq(2)? || tg.eq(3)?)
+                {
+                    let unit = owner
+                        .getattr("units")?
+                        .call_method1("get", (r.getattr("unit_num")?,))?;
+                    if unit.is_none()
+                        || op
+                            .call_method1(
+                                "mod",
+                                (r.getattr("rblock")?, es),
+                            )?
+                            .is_truthy()?
+                    {
+                        continue;
+                    }
+                    if op
+                        .call_method1("add", (&site, 2))?
+                        .gt(code.len()?)?
+                    {
+                        continue;
+                    }
+                    let idx = op.call_method1(
+                        "floordiv",
+                        (r.getattr("rblock")?, es),
+                    )?;
+                    if unit
+                        .call_method0("lower")?
+                        .eq(owner_name.call_method0("lower")?)?
+                    {
+                        if idx.ge(bases.len()?)? {
+                            continue;
+                        }
+                        let size = owner
+                            .getattr("var_blocks")?
+                            .get_item(&idx)?
+                            .getattr("size")?;
+                        if r.getattr("roffset")?.ge(&size)? {
+                            continue;
+                        }
+                        struct_mod.call_method1(
+                            "pack_into",
+                            (
+                                "<H",
+                                code,
+                                &site,
+                                op.call_method1(
+                                    "add",
+                                    (
+                                        bases.get_item(&idx)?,
+                                        r.getattr("roffset")?,
+                                    ),
+                                )?,
+                            ),
+                        )?;
+                        if let Some(c) = collect {
+                            c.set_item(
+                                &site,
+                                op.call_method1(
+                                    "add",
+                                    (
+                                        bases.get_item(&idx)?,
+                                        r.getattr("roffset")?,
+                                    ),
+                                )?,
+                            )?;
+                        }
+                    } else if !fakes.is_none() {
+                        let fb = fakes.call_method1(
+                            "get",
+                            (pyo3::types::PyTuple::new(
+                                py,
+                                [
+                                    unit.call_method0("lower")?,
+                                    idx,
+                                ],
+                            )?,),
+                        )?;
+                        if fb.is_none() {
+                            continue;
+                        }
+                        let addr = op.call_method1(
+                            "add",
+                            (&fb, r.getattr("roffset")?),
+                        )?;
+                        if addr.gt(0xFFFF)? {
+                            continue;
+                        }
+                        struct_mod.call_method1(
+                            "pack_into",
+                            ("<H", code, &site, &addr),
+                        )?;
+                        if let Some(c) = collect {
+                            c.set_item(&site, addr)?;
+                        }
+                    }
+                } else if rf.eq(0)? && tg.eq(0)? {
+                    let unit = owner
+                        .getattr("units")?
+                        .call_method1("get", (r.getattr("unit_num")?,))?;
+                    if unit.is_none()
+                        || unit
+                            .call_method0("lower")?
+                            .ne(owner_name.call_method0("lower")?)?
+                    {
+                        continue;
+                    }
+                    if op
+                        .call_method1("mod", (r.getattr("rblock")?, es))?
+                        .is_truthy()?
+                    {
+                        continue;
+                    }
+                    let off = own_offs.call_method1(
+                        "get",
+                        (op.call_method1(
+                            "floordiv",
+                            (r.getattr("rblock")?, es),
+                        )?,),
+                    )?;
+                    if off.is_none()
+                        || op
+                            .call_method1("add", (&site, 2))?
+                            .gt(code.len()?)?
+                    {
+                        continue;
+                    }
+                    let disp = op.call_method1(
+                        "sub",
+                        (
+                            op.call_method1(
+                                "sub",
+                                (
+                                    op.call_method1(
+                                        "add",
+                                        (&off, r.getattr("roffset")?),
+                                    )?,
+                                    &site,
+                                ),
+                            )?,
+                            2,
+                        ),
+                    )?;
+                    let lo = (-32768i32)
+                        .into_pyobject(py)?
+                        .into_any();
+                    if lo.le(&disp)? && disp.le(32767)? {
+                        struct_mod.call_method1(
+                            "pack_into",
+                            ("<h", code, &site, &disp),
+                        )?;
+                    } else if let Some(d) = declined {
+                        d.set_item(
+                            op.call_method1("sub", (&site, 1))?,
+                            op.call_method1(
+                                "and_",
+                                (
+                                    op.call_method1(
+                                        "add",
+                                        (&off, r.getattr("roffset")?),
+                                    )?,
+                                    0xFFFF,
+                                ),
+                            )?,
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::ForgedLink>()?;
         m.add_function(wrap_pyfunction!(up16, m)?)?;
@@ -697,6 +1088,8 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(var_bases, m)?)?;
         m.add_function(wrap_pyfunction!(concat_bases, m)?)?;
         m.add_function(wrap_pyfunction!(entry_offsets, m)?)?;
+        m.add_function(wrap_pyfunction!(stock_tpu, m)?)?;
+        m.add_function(wrap_pyfunction!(patch_fixups, m)?)?;
         Ok(())
     }
 }

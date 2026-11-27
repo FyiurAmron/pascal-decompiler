@@ -863,10 +863,833 @@ pub mod bridge {
         Ok(super::reflow_body(&views, &entries, tol))
     }
 
+    /// `tpulines.table_by_impl_line` twin: records keyed by impl line.
+    #[pyfunction]
+    fn table_by_impl_line(
+        py: Python<'_>,
+        recs: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let recs_list: Vec<Bound<PyAny>> = recs.try_iter()?.collect::<PyResult<_>>()?;
+        let mut keyed: Vec<Bound<PyAny>> = Vec::with_capacity(recs_list.len());
+        for (idx, r) in recs_list.iter().enumerate() {
+            keyed.push(
+                pyo3::types::PyTuple::new(
+                    py,
+                    [r.getattr("c")?, idx.into_pyobject(py)?.into_any()],
+                )?
+                .into_any(),
+            );
+        }
+        let list = pyo3::types::PyList::new(py, keyed)?;
+        let order = py
+            .import("builtins")?
+            .getattr("sorted")?
+            .call1((list,))?;
+        let dict = pyo3::types::PyDict::new(py);
+        for pair in order.try_iter()? {
+            let pair = pair?;
+            let idx: usize = pair.get_item(1)?.extract()?;
+            let r = &recs_list[idx];
+            dict.set_item(r.getattr("c")?, r)?;
+        }
+        Ok(dict.into_any().unbind())
+    }
+
+    /// `tpulines._fold_tokens` twin: breakable tokens, literals atomic.
+    #[pyfunction(name = "fold_tokens")]
+    fn fold_tokens_twin(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let re = py.import("re")?;
+        Ok(re
+            .call_method1("findall", ("(?:'(?:[^']|'')*'|\\S+)", text))?
+            .unbind())
+    }
+
+    /// `tpulines._strip_open` twin: text minus a trailing merged begin.
+    #[pyfunction(name = "strip_open")]
+    fn strip_open_twin(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let re = py.import("re")?;
+        let m = re.call_method1(
+            "match",
+            (
+                "^(.*\\S)\\s+begin\\s*$",
+                text,
+                re.getattr("IGNORECASE")?,
+            ),
+        )?;
+        if m.is_truthy()? {
+            return Ok(m.call_method1("group", (1,))?.unbind());
+        }
+        Ok(text.clone().unbind())
+    }
+
+    /// `tpulines.decode_tables` twin: line total plus proc records.
+    #[pyfunction]
+    fn decode_tables(
+        py: Python<'_>,
+        t: &Bound<PyAny>,
+        raw: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpulines = py.import("tpdecomp.tpulines")?;
+        let h = t.getattr("hdr")?;
+        if !h.contains("line_count")? || !h.contains("sym_size")? {
+            let out = pyo3::types::PyTuple::new(
+                py,
+                [
+                    0i32.into_pyobject(py)?.into_any(),
+                    pyo3::types::PyList::empty(py).into_any(),
+                ],
+            )?;
+            return Ok(out.into_any().unbind());
+        }
+        let sec = raw.get_item(
+            py.import("builtins")?.getattr("slice")?.call1((
+                h.get_item("line_count")?,
+                h.get_item("sym_size")?,
+                py.None(),
+            ))?,
+        )?;
+        let has_init = if t.getattr("entries")?.is_truthy()? {
+            !t.getattr("entries")?
+                .get_item(0)?
+                .getattr("block")?
+                .is_none()
+        } else {
+            false
+        };
+        Ok(tpulines
+            .getattr("decode_section")?
+            .call1((sec, t.getattr("procs")?.len()?, has_init))?
+            .unbind())
+    }
+
+    /// `tpulines._block_delta` twin: net block-word opens plus closer.
+    #[pyfunction(name = "block_delta")]
+    fn block_delta_twin(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let re = py.import("re")?;
+        let code = re
+            .call_method1("sub", ("'(?:[^']|'')*'", "", text))?
+            .call_method0("lower")?;
+        let words = re.call_method1(
+            "findall",
+            ("\\b(begin|asm|repeat|end|until)\\b", code),
+        )?;
+        let mut delta: i64 = 0;
+        for w in words.try_iter()? {
+            let w = w?;
+            if w.eq("begin")? || w.eq("asm")? || w.eq("repeat")? {
+                delta += 1;
+            } else {
+                delta -= 1;
+            }
+        }
+        // NOTE: each `in` re-iterates the same object (a one-shot
+        // iterable stays exhausted, exactly like `_py`).
+        let mut has_end = false;
+        for w in words.try_iter()? {
+            if w?.eq("end")? {
+                has_end = true;
+                break;
+            }
+        }
+        let mut has_until = false;
+        if !has_end {
+            for w in words.try_iter()? {
+                if w?.eq("until")? {
+                    has_until = true;
+                    break;
+                }
+            }
+        }
+        let out = pyo3::types::PyTuple::new(
+            py,
+            [
+                delta.into_pyobject(py)?.into_any(),
+                pyo3::types::PyBool::new(py, has_end || has_until)
+                    .to_owned()
+                    .into_any(),
+            ],
+        )?;
+        Ok(out.into_any().unbind())
+    }
+
+    /// `tpulines._proc_name_at_c` twin: proc implemented at line c.
+    #[pyfunction(name = "proc_name_at_c")]
+    fn proc_name_at_c_twin(
+        py: Python<'_>,
+        source_lines: &Bound<PyAny>,
+        c: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let re = py.import("re")?;
+        let lo = 1i32.into_pyobject(py)?.into_any();
+        if lo.le(c)? && c.le(source_lines.len()?)? {
+            let one = 1i32.into_pyobject(py)?;
+            let line = source_lines.get_item(c.sub(one)?)?;
+            let m = re.call_method1(
+                "match",
+                (
+                    "\\s*(?:procedure|function)\\s+(\\w+)",
+                    line,
+                    re.getattr("IGNORECASE")?,
+                ),
+            )?;
+            if m.is_truthy()? {
+                return Ok(m.call_method1("group", (1,))?.unbind());
+            }
+        }
+        Ok(py.None())
+    }
+
+    /// `tpulines._varints` twin: hi-bit varint tuple.
+    #[pyfunction(name = "varints")]
+    fn varints_twin(
+        py: Python<'_>,
+        raw: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let out = pyo3::types::PyList::empty(py);
+        let mut i: usize = 0;
+        loop {
+            if i >= raw.len()? {
+                break;
+            }
+            let first = raw.get_item(i)?;
+            if first.ge(128)? {
+                i += 1;
+                if i >= raw.len()? {
+                    return Err(
+                        pyo3::exceptions::PyValueError::new_err(
+                            "truncated two-byte entry",
+                        ),
+                    );
+                }
+                let masked =
+                    op.call_method1("and_", (&first, 0x7F))?;
+                let scaled =
+                    op.call_method1("mul", (masked, 256))?;
+                out.append(op.call_method1(
+                    "add",
+                    (scaled, raw.get_item(i)?),
+                )?)?;
+            } else {
+                out.append(first)?;
+            }
+            i += 1;
+        }
+        Ok(builtins.call_method1("tuple", (out,))?.unbind())
+    }
+
+    /// Unpack one 4-tuple with exact errors.
+    fn unpack_quad2<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 4]> {
+        let parts = crate::tpu::unpack_exact(item, 4)?;
+        Ok([
+            parts[0].clone(),
+            parts[1].clone(),
+            parts[2].clone(),
+            parts[3].clone(),
+        ])
+    }
+
+    /// `tpulines._scan_packable` twin: pack-run scan at i.
+    #[pyfunction(name = "scan_packable")]
+    fn scan_packable_twin(
+        py: Python<'_>,
+        grouped: &Bound<PyAny>,
+        i: &Bound<PyAny>,
+        absorb: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpulines = py.import("tpdecomp.tpulines")?;
+        let op = py.import("operator")?;
+        let sizes = pyo3::types::PyList::empty(py);
+        let structs = pyo3::types::PyList::empty(py);
+        let elses = pyo3::types::PyList::empty(py);
+        let mut k = i.clone();
+        loop {
+            if !k.lt(grouped.len()?)? {
+                break;
+            }
+            let n_sizes = sizes.len().into_pyobject(py)?;
+            if !n_sizes.lt(tpulines.getattr("_MAX_PACK")?)? {
+                break;
+            }
+            let g = unpack_quad2(&grouped.get_item(&k)?)?;
+            let kind = &g[0];
+            let texts = &g[1];
+            let size = &g[2];
+            if kind.eq("stmt")? || kind.eq("fused")? || kind.eq("free")? {
+                if texts.is_truthy()?
+                    && texts
+                        .get_item(0)?
+                        .call_method0("strip")?
+                        .call_method0("lower")?
+                        .call_method1("startswith", ("end else",))?
+                        .is_truthy()?
+                {
+                    elses.append(k.clone())?;
+                }
+                sizes.append(pyo3::types::PyTuple::new(
+                    py,
+                    [k.clone(), size.clone()],
+                )?)?;
+            } else if absorb.is_truthy()?
+                && kind.eq("struct")?
+                && texts.len()? == 1
+                && {
+                    let s = texts
+                        .get_item(0)?
+                        .call_method0("strip")?
+                        .call_method0("lower")?;
+                    s.eq("begin")? || s.eq("end;")?
+                }
+            {
+                structs.append(k.clone())?;
+            } else {
+                break;
+            }
+            k = op.call_method1("iadd", (&k, 1))?;
+        }
+        let out = pyo3::types::PyTuple::new(
+            py,
+            [sizes.into_any(), structs.into_any(), elses.into_any()],
+        )?;
+        Ok(out.into_any().unbind())
+    }
+
+    /// `tpulines.tables_by_name` twin: records keyed by proc name.
+    #[pyfunction]
+    fn tables_by_name(
+        py: Python<'_>,
+        raw: &Bound<PyAny>,
+        recs: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let builtins = py.import("builtins")?;
+        let out = pyo3::types::PyDict::new(py);
+        for r in recs.try_iter()? {
+            let r = r?;
+            if r.getattr("c")?.eq(1)? {
+                continue;
+            }
+            let pos = r.getattr("a")?.add(3)?;
+            if pos.ge(raw.len()?)? {
+                continue;
+            }
+            let size = raw.get_item(&pos)?;
+            let lo = pos.add(1)?;
+            let hi = pos.add(1)?.add(&size)?;
+            let sl = builtins
+                .getattr("slice")?
+                .call1((lo, hi, py.None()))?;
+            let name = raw.get_item(sl)?;
+            let nlen = name.len()?.into_pyobject(py)?.into_any();
+            if nlen.ne(&size)? {
+                continue;
+            }
+            match name.call_method1("decode", ("ascii",)) {
+                Ok(nm) => {
+                    out.set_item(nm, r)?;
+                }
+                Err(e)
+                    if e.is_instance_of::<
+                        pyo3::exceptions::PyUnicodeDecodeError,
+                    >(py) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out.into_any().unbind())
+    }
+
+    /// `tpulines._match_sum` twin: shortest leading run near want.
+    #[pyfunction(name = "match_sum")]
+    fn match_sum_twin(
+        py: Python<'_>,
+        sizes: &Bound<PyAny>,
+        want: &Bound<PyAny>,
+        tol: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpulines = py.import("tpdecomp.tpulines")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let mut vals: Vec<Bound<PyAny>> = Vec::new();
+        for item in sizes.try_iter()? {
+            let item = item?;
+            let pair = unpack_pair_tl(&item)?;
+            vals.push(pair[1].clone());
+        }
+        let stop = builtins
+            .call_method1(
+                "min",
+                (
+                    vals.len().into_pyobject(py)?,
+                    tpulines.getattr("_MAX_PACK")?,
+                ),
+            )?
+            .add(1)?;
+        let stop_n: i64 = stop.extract()?;
+        let mut total = 0i32.into_pyobject(py)?.into_any();
+        for k in 1..stop_n {
+            total = op.call_method1("iadd", (&total, &vals[(k - 1) as usize]))?;
+            if total.gt(op.call_method1("add", (want, tol))?)? {
+                break;
+            }
+            if total.eq(want)? {
+                return Ok(k.into_pyobject(py)?.into_any().unbind());
+            }
+        }
+        total = 0i32.into_pyobject(py)?.into_any();
+        let mut best: Option<(Bound<PyAny>, Bound<PyAny>)> = None;
+        for k in 1..stop_n {
+            total = op.call_method1("iadd", (&total, &vals[(k - 1) as usize]))?;
+            if total.gt(op.call_method1("add", (want, tol))?)? {
+                break;
+            }
+            let near = builtins.call_method1(
+                "abs",
+                (op.call_method1("sub", (&total, want))?,),
+            )?;
+            if near.le(tol)? {
+                let take = match &best {
+                    None => true,
+                    Some((_, b)) => builtins
+                        .call_method1(
+                            "abs",
+                            (
+                                op.call_method1(
+                                    "sub",
+                                    (&total, want),
+                                )?,
+                            ),
+                        )?
+                        .lt(builtins.call_method1(
+                            "abs",
+                            (
+                                op.call_method1(
+                                    "sub",
+                                    (b, want),
+                                )?,
+                            ),
+                        )?)?,
+                };
+                if take {
+                    best = Some((
+                        k.into_pyobject(py)?.into_any(),
+                        total.clone(),
+                    ));
+                }
+            }
+        }
+        match best {
+            Some((k, _)) => Ok(k.unbind()),
+            None => Ok(py.None()),
+        }
+    }
+
+    /// Unpack one pair with exact errors.
+    fn unpack_pair_tl<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
+        let parts = crate::tpu::unpack_exact(item, 2)?;
+        Ok([parts[0].clone(), parts[1].clone()])
+    }
+
+    /// `tpulines._split_items` twin: body lines into items.
+    #[pyfunction]
+    fn split_items(
+        py: Python<'_>,
+        lines: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpulines = py.import("tpdecomp.tpulines")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let items = pyo3::types::PyList::empty(py);
+        let n = lines.len()?;
+        let mut i: usize = 0;
+        let mut open_stmt: Option<Bound<PyAny>> = None;
+        while i < n {
+            let line = lines.get_item(i)?;
+            let text = line.getattr("text")?;
+            let low = text
+                .call_method0("strip")?
+                .call_method0("lower")?;
+            if builtins
+                .call_method1("getattr", (&line, "is_comment", false))?
+                .is_truthy()?
+            {
+                i += 1;
+                continue;
+            }
+            if builtins
+                .call_method1("getattr", (&line, "cont", false))?
+                .is_truthy()?
+            {
+                match &open_stmt {
+                    None => return Ok(py.None()),
+                    Some(os) => {
+                        os.get_item(1)?.call_method1(
+                            "append",
+                            (text.call_method0("strip")?,),
+                        )?;
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(os) = open_stmt.take() {
+                items.append(os)?;
+            }
+            let nb = builtins.call_method1(
+                "getattr",
+                (&line, "nbytes", 0),
+            )?;
+            let nbytes = if nb.is_truthy()? {
+                nb
+            } else {
+                0i32.into_pyobject(py)?.into_any()
+            };
+            if low.eq("asm")?
+                && nbytes.eq(0)?
+                && line.getattr("insn")?.is_none()
+            {
+                let block = pyo3::types::PyList::empty(py);
+                block.append(text.clone())?;
+                let mut size = 0i32.into_pyobject(py)?.into_any();
+                i += 1;
+                let mut closed = false;
+                while i < n {
+                    let inner = lines.get_item(i)?;
+                    let frag = inner
+                        .getattr("text")?
+                        .call_method0("strip")?
+                        .call_method0("lower")?;
+                    if frag.eq("asm")? {
+                        return Ok(py.None());
+                    }
+                    block.append(inner.getattr("text")?)?;
+                    let inb = builtins.call_method1(
+                        "getattr",
+                        (&inner, "nbytes", 0),
+                    )?;
+                    let inb = if inb.is_truthy()? {
+                        inb
+                    } else {
+                        0i32.into_pyobject(py)?.into_any()
+                    };
+                    size = op.call_method1("iadd", (&size, inb))?;
+                    i += 1;
+                    if frag.eq("end;")? || frag.eq("end")? {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return Ok(py.None());
+                }
+                items.append(pyo3::types::PyTuple::new(
+                    py,
+                    [
+                        "asm".into_pyobject(py)?.into_any(),
+                        block.into_any(),
+                        size,
+                        pyo3::types::PyTuple::empty(py).into_any(),
+                    ],
+                )?)?;
+                continue;
+            }
+            if builtins
+                .call_method1("getattr", (&line, "plabel", false))?
+                .is_truthy()?
+                || tpulines.getattr("_STRUCTURAL")?.contains(&low)?
+            {
+                if nbytes.gt(0)? {
+                    return Ok(py.None());
+                }
+                items.append(pyo3::types::PyTuple::new(
+                    py,
+                    [
+                        "struct".into_pyobject(py)?.into_any(),
+                        pyo3::types::PyList::new(py, [text])?.into_any(),
+                        0i32.into_pyobject(py)?.into_any(),
+                        pyo3::types::PyTuple::empty(py).into_any(),
+                    ],
+                )?)?;
+            } else if nbytes.gt(0)? {
+                let ap = builtins.call_method1(
+                    "getattr",
+                    (
+                        &line,
+                        "and_parts",
+                        pyo3::types::PyTuple::empty(py),
+                    ),
+                )?;
+                let ap = if ap.is_truthy()? {
+                    ap
+                } else {
+                    pyo3::types::PyTuple::empty(py).into_any()
+                };
+                let parts =
+                    builtins.call_method1("tuple", (ap,))?;
+                let kind = if parts.len()? >= 2 {
+                    "fused"
+                } else {
+                    "stmt"
+                };
+                open_stmt = Some(
+                    pyo3::types::PyList::new(
+                        py,
+                        [
+                            kind.into_pyobject(py)?.into_any(),
+                            pyo3::types::PyList::new(py, [text])?
+                                .into_any(),
+                            nbytes,
+                            parts,
+                        ],
+                    )?
+                    .into_any(),
+                );
+            } else {
+                items.append(pyo3::types::PyTuple::new(
+                    py,
+                    [
+                        "free".into_pyobject(py)?.into_any(),
+                        pyo3::types::PyList::new(py, [text])?.into_any(),
+                        0i32.into_pyobject(py)?.into_any(),
+                        pyo3::types::PyTuple::empty(py).into_any(),
+                    ],
+                )?)?;
+            }
+            i += 1;
+        }
+        if let Some(os) = open_stmt.take() {
+            items.append(os)?;
+        }
+        let out = pyo3::types::PyList::empty(py);
+        for item in items.try_iter()? {
+            let item = item?;
+            let q = unpack_quad2(&item)?;
+            out.append(pyo3::types::PyTuple::new(
+                py,
+                [
+                    q[0].clone(),
+                    q[1].clone(),
+                    q[2].clone(),
+                    q[3].clone(),
+                ],
+            )?)?;
+        }
+        Ok(out.into_any().unbind())
+    }
+
+    /// `tpulines._fold_statement` twin: refolded statement lines.
+    #[pyfunction]
+    fn fold_statement(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+        indent: &Bound<PyAny>,
+        spare: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpulines = py.import("tpdecomp.tpulines")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        if builtins
+            .call_method1("len", (text,))?
+            .le(tpulines.getattr("_MAX_COL")?)?
+        {
+            return Ok(pyo3::types::PyList::new(py, [text])?
+                .into_any()
+                .unbind());
+        }
+        if spare.le(0)? {
+            return Ok(py.None());
+        }
+        let toks = tpulines
+            .getattr("_fold_tokens")?
+            .call1((text,))?;
+        let mut too_big = false;
+        for t in toks.try_iter()? {
+            let t = t?;
+            if builtins.call_method1("len", (&t,))?.gt(
+                op.call_method1(
+                    "sub",
+                    (
+                        op.call_method1(
+                            "sub",
+                            (
+                                tpulines.getattr("_MAX_COL")?,
+                                builtins.call_method1(
+                                    "len",
+                                    (indent,),
+                                )?,
+                            ),
+                        )?,
+                        2,
+                    ),
+                )?,
+            )? {
+                too_big = true;
+                break;
+            }
+        }
+        if too_big {
+            return Ok(py.None());
+        }
+        let out = pyo3::types::PyList::empty(py);
+        let mut cur = op.call_method1(
+            "add",
+            (indent, toks.get_item(0)?),
+        )?;
+        for tok in toks
+            .get_item(builtins.getattr("slice")?.call1((
+                1,
+                py.None(),
+                py.None(),
+            ))?)?
+            .try_iter()?
+        {
+            let tok = tok?;
+            if op
+                .call_method1(
+                    "add",
+                    (
+                        op.call_method1(
+                            "add",
+                            (
+                                builtins.call_method1(
+                                    "len",
+                                    (&cur,),
+                                )?,
+                                1,
+                            ),
+                        )?,
+                        builtins.call_method1("len", (&tok,))?,
+                    ),
+                )?
+                .le(tpulines.getattr("_MAX_COL")?)?
+            {
+                cur = op.call_method1(
+                    "iadd",
+                    (
+                        &cur,
+                        op.call_method1(
+                            "add",
+                            (
+                                " ".into_pyobject(py)?,
+                                &tok,
+                            ),
+                        )?,
+                    ),
+                )?;
+            } else {
+                out.append(&cur)?;
+                cur = op.call_method1(
+                    "add",
+                    (
+                        op.call_method1(
+                            "add",
+                            (indent, "  ".into_pyobject(py)?),
+                        )?,
+                        &tok,
+                    ),
+                )?;
+            }
+        }
+        out.append(&cur)?;
+        if out
+            .len()
+            .into_pyobject(py)?
+            .gt(op.call_method1("add", (1, spare))?)?
+        {
+            return Ok(py.None());
+        }
+        Ok(out.into_any().unbind())
+    }
+
+    /// `tpulines._find_outer_end` twin: index closing a block.
+    #[pyfunction]
+    fn find_outer_end(
+        py: Python<'_>,
+        grouped: &Bound<PyAny>,
+        at: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpulines = py.import("tpdecomp.tpulines")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let mut depth = 0i32.into_pyobject(py)?.into_any();
+        for idx in builtins
+            .call_method1(
+                "range",
+                (at, grouped.len()?),
+            )?
+            .try_iter()?
+        {
+            let idx = idx?;
+            for text in grouped
+                .get_item(&idx)?
+                .get_item(1)?
+                .try_iter()?
+            {
+                let text = text?;
+                let pair = unpack_pair_tl(
+                    &tpulines
+                        .getattr("_block_delta")?
+                        .call1((text,))?,
+                )?;
+                depth = op.call_method1("iadd", (&depth, &pair[0]))?;
+                if pair[1].is_truthy()? && depth.eq(0)? {
+                    return Ok(idx.unbind());
+                }
+            }
+        }
+        Ok(py.None())
+    }
+
+    /// `tpulines.decode_line_table` twin: line records of a TPU.
+    #[pyfunction]
+    fn decode_line_table(
+        py: Python<'_>,
+        raw: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpulines = py.import("tpdecomp.tpulines")?;
+        let t = py
+            .import("tpdecomp.tpu")?
+            .getattr("parse_tpu")?
+            .call1((raw,))?;
+        Ok(tpulines
+            .getattr("decode_tables")?
+            .call1((&t, raw,))?
+            .unbind())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::ProcLines>()?;
         m.add_function(wrap_pyfunction!(decode_section, m)?)?;
         m.add_function(wrap_pyfunction!(reflow_body, m)?)?;
+        m.add_function(wrap_pyfunction!(table_by_impl_line, m)?)?;
+        m.add_function(wrap_pyfunction!(fold_tokens_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(strip_open_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(decode_tables, m)?)?;
+        m.add_function(wrap_pyfunction!(block_delta_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(proc_name_at_c_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(varints_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(scan_packable_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(tables_by_name, m)?)?;
+        m.add_function(wrap_pyfunction!(decode_line_table, m)?)?;
+        m.add_function(wrap_pyfunction!(find_outer_end, m)?)?;
+        m.add_function(wrap_pyfunction!(fold_statement, m)?)?;
+        m.add_function(wrap_pyfunction!(match_sum_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(split_items, m)?)?;
         Ok(())
     }
 }

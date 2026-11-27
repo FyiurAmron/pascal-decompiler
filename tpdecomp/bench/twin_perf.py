@@ -82,6 +82,54 @@ def bench_reindent():
               lambda: [_accel._rust.reindent_plan(t, m) for t, m in cases],
               20)
 
+    # --- X9 equality (unrouted twin) ---
+    for _ln in ("", "begin x; end", "a { comment } b",
+                "x := 'it''s'; {c}", "'unclosed", "''''"):
+        assert R.blank_code(_ln) == _accel._rust.blank_code(_ln)
+
+    # --- X9 timings (info only) ---
+    time_both("reindent-blank",
+              lambda: R.blank_code("x := 'it''s'; {c}"),
+              lambda: _accel._rust.blank_code(
+                  "x := 'it''s'; {c}"), 2000, gate=False)
+
+    # --- X10 equality (unrouted twin) ---
+    _code = ["unit U;", "interface", "procedure P;", "",
+             "implementation", "begin", "  if C then",
+             "  begin", "    X := 1;", "  end;", "end."]
+    assert R.desired_indents(_code) == \
+        _accel._rust.desired_indents(_code)
+
+    # --- X10 timings (info only) ---
+    time_both("reindent-desired",
+              lambda: R.desired_indents(_code),
+              lambda: _accel._rust.desired_indents(_code),
+              500, gate=False)
+
+    # --- X11 equality (unrouted twin) ---
+    _bl = ["a := 1; { open", "still {comment} here",
+           "x := 'it''s' + f(a); (* tail"]
+    assert R._blank_lines(_bl) == _accel._rust.blank_lines(_bl)
+
+    # --- X11 timings (info only) ---
+    time_both("reindent-blankln",
+              lambda: R._blank_lines(_bl),
+              lambda: _accel._rust.blank_lines(_bl),
+              2000, gate=False)
+
+    # --- X14 equality (unrouted twin) ---
+    _ptx = ("unit U;\ninterface\nprocedure P;\n"
+            "implementation\nbegin\nif C then\nbegin\n"
+            "X := 1;\nend;\nend.\n")
+    assert R._plan_py(_ptx, 127) == \
+        _accel._rust.plan_py(_ptx, 127)
+
+    # --- X14 timings (info only) ---
+    time_both("reindent-planpy",
+              lambda: R._plan_py(_ptx, 127),
+              lambda: _accel._rust.plan_py(_ptx, 127),
+              500, gate=False)
+
 
 def _norm_reindent(got):
     return (got[0], list(got[1]), [tuple(x) for x in got[2]])
@@ -131,6 +179,20 @@ def bench_mapfile():
               lambda: [M._parse_map_py(d) for d in cases],
               lambda: [_accel._rust.parse_map(d) for d in cases],
               30)
+
+    # --- X5 equality (unrouted twin; both LinkMap classes) ---
+    _lm_py = M._parse_map_py(small)
+    _lm_rs = _accel._rust.parse_map(small)
+    for _lm in (_lm_py, _lm_rs):
+        for _seg, _off in ((0x1CDD, 0x88), (0x1CDD, 0), (9, 9)):
+            assert M.LinkMap.resolve(_lm, _seg, _off) == \
+                _accel._rust.linkmap_resolve(_lm, _seg, _off)
+
+    # --- X5 timings (info only) ---
+    time_both("mapfile-resolve",
+              lambda: M.LinkMap.resolve(_lm_py, 0x1CDD, 0x88),
+              lambda: _accel._rust.linkmap_resolve(
+                  _lm_py, 0x1CDD, 0x88), 2000, gate=False)
 
 
 @bench
@@ -217,6 +279,22 @@ def bench_data_layout():
               + [r.padding_filler_offsets(t) for t in tails],
               200)
 
+    # --- X1 equality (unrouted: twin loses ~2x) ---
+    for kind, size in (("byte", 9), ("shortint", 1),
+                       ("bytes", 1), ("bytes", 2),
+                       ("word", 0), ("integer", 4),
+                       ("longint", 4), ("string", 9),
+                       ("text", 1), ("pointer", 4),
+                       ("pad", 0), ("zzz", 3), ("", 0)):
+        assert D.item_alignment(kind, size) == \
+            r.item_alignment(kind, size)
+
+    # --- X1 timings (info only) ---
+    time_both("data_layout-align",
+              lambda: D.item_alignment("bytes", 2),
+              lambda: r.item_alignment("bytes", 2), 5000,
+              gate=False)
+
 
 @bench
 def bench_omf():
@@ -288,6 +366,214 @@ def bench_omf():
               lambda: [O._make_binary_object_py(**kw) for kw in cases],
               lambda: [r(**kw) for kw in cases],
               100)
+
+    # --- X3 equality (unrouted twin) ---
+    _rec = _accel._rust.record
+    for _rt, _pl in ((0x80, b"hello"), (0x01, b""),
+                     (0xFF, bytes(100))):
+        assert O._record(_rt, _pl) == _rec(_rt, _pl)
+
+    # --- X3 timings (info only) ---
+    time_both("omf-record",
+              lambda: O._record(0x80, b"hello"),
+              lambda: _rec(0x80, b"hello"), 2000,
+              gate=False)
+
+
+@bench
+def bench_config():
+    import configparser
+
+    from tpdecomp import _accel
+    from tpdecomp import config as CF
+    r = _accel._rust
+
+    # --- X4 equality (unrouted twin) ---
+    _p = configparser.ConfigParser()
+    _p.add_section("output")
+    for _val in ("yes", "no", "true", "off", "1", "0"):
+        _p.set("output", "k", _val)
+        assert CF._flag("f.ini", _p, "k") == r.flag("f.ini", _p, "k")
+
+    # --- X4 timings (info only) ---
+    _p.set("output", "k", "yes")
+    time_both("config-flag",
+              lambda: CF._flag("f.ini", _p, "k"),
+              lambda: r.flag("f.ini", _p, "k"), 2000,
+              gate=False)
+
+    # --- X6 equality (unrouted twin; setter dispatch recorded) ---
+    from types import SimpleNamespace as _NSC
+    from unittest.mock import patch as _patch
+    _names = ["set_comments", "set_conservative_bytes",
+              "set_scalar_bytes", "set_unused_byte_type",
+              "set_drop_padding", "set_elide_begin_end",
+              "set_solve_checksums", "set_toolchains"]
+    _attrs = ["comments", "conservative_bytes", "scalar_bytes",
+              "unused_byte_type", "drop_padding",
+              "elide_begin_end", "solve_checksums", "toolchains"]
+    _cfg = _NSC(**{a: f"V{i}" for i, a in enumerate(_attrs)})
+    _calls = []
+
+    def _rec(_n):
+        def _f(_v):
+            _calls.append((_n, _v))
+        return _f
+
+    with _patch.multiple(CF, **{n: _rec(n) for n in _names}):
+        _calls.clear()
+        CF.apply_config(_cfg)
+        _c1 = list(_calls)
+        _calls.clear()
+        r.apply_config(_cfg)
+        assert _c1 == _calls
+        assert [n for n, _ in _c1] == _names
+
+        # --- X6 timings (info only) ---
+        def _ap_py():
+            _calls.clear()
+            CF.apply_config(_cfg)
+
+        def _ap_rs():
+            _calls.clear()
+            r.apply_config(_cfg)
+
+        time_both("config-apply", _ap_py, _ap_rs, 2000,
+                  gate=False)
+
+
+@bench
+def bench_parallel():
+    import os
+
+    from tpdecomp import _accel
+    from tpdecomp import parallel as PL
+    r = _accel._rust
+
+    # --- X4 equality (unrouted twin) ---
+    _old = os.environ.get("TPDECOMP_JOBS")
+    try:
+        for _val in ("4", "0", "-3", "abc", ""):
+            os.environ["TPDECOMP_JOBS"] = _val
+            assert PL.jobs_count() == r.jobs_count()
+        del os.environ["TPDECOMP_JOBS"]
+        assert PL.jobs_count() == r.jobs_count()
+
+        # --- X4 timings (info only) ---
+        os.environ["TPDECOMP_JOBS"] = "4"
+        time_both("parallel-jobs",
+                  lambda: PL.jobs_count(),
+                  lambda: r.jobs_count(), 2000, gate=False)
+    finally:
+        if _old is None:
+            os.environ.pop("TPDECOMP_JOBS", None)
+        else:
+            os.environ["TPDECOMP_JOBS"] = _old
+
+    # --- X14 equality (unrouted twin; serial pin) ---
+    from unittest.mock import patch as _patchPL
+    with _patchPL.object(PL, "jobs_count", return_value=1):
+        assert PL.run_jobs(lambda j: j * 2, [1, 2, 3]) == \
+            r.run_jobs(lambda j: j * 2, [1, 2, 3])
+
+    # --- X14 timings (info only) ---
+    with _patchPL.object(PL, "jobs_count", return_value=1):
+        time_both("parallel-runjobs",
+                  lambda: PL.run_jobs(lambda j: j * 2,
+                                      [1, 2, 3]),
+                  lambda: r.run_jobs(lambda j: j * 2,
+                                     [1, 2, 3]), 2000,
+                  gate=False)
+
+
+@bench
+def bench_accel():
+    from types import SimpleNamespace as _NSA
+
+    from tpdecomp import _accel
+    from tpdecomp import _accel as A
+    r = _accel._rust
+
+    # --- X12 equality (unrouted twin) ---
+    _scope = _NSA(starts_id=1, starts_empty=False, ret_id=2,
+                  ret_empty=True, helpers_id=3,
+                  helpers_empty=False, cross_id=4,
+                  cross_empty=True)
+    assert A._call_maps(_scope, "ss", "rb", "hh", "cb") == \
+        r.call_maps(_scope, "ss", "rb", "hh", "cb")
+
+    # --- X12 timings (info only) ---
+    time_both("accel-callmaps",
+              lambda: A._call_maps(_scope, "ss", "rb", "hh",
+                                   "cb"),
+              lambda: r.call_maps(_scope, "ss", "rb", "hh",
+                                  "cb"), 5000, gate=False)
+
+    # --- X14 equality (unrouted twin) ---
+    _am = {"a": 1}
+    assert A._map_ok(None, 1, "E") == r.map_ok(None, 1, "E")
+    assert A._map_ok({}, 1, "E") == r.map_ok({}, 1, "E")
+    assert A._map_ok(_am, id(_am), "E") == \
+        r.map_ok(_am, id(_am), "E")
+    assert A._map_ok([1], 1, "E") == r.map_ok([1], 1, "E")
+
+    # --- X14 timings (info only) ---
+    time_both("accel-mapok",
+              lambda: A._map_ok(_am, id(_am), "E"),
+              lambda: r.map_ok(_am, id(_am), "E"), 5000,
+              gate=False)
+
+
+@bench
+def bench_sigextract():
+    from unittest.mock import patch as _patchSX
+
+    from tpdecomp import _accel
+    from tpdecomp import extract_signatures_from_tpus as SX
+    r = _accel._rust
+
+    # --- X14 equality (unrouted twin; seams mocked) ---
+    _vk = SX._VAR_KIND
+    with _patchSX.object(SX, "_retf_bytes", return_value=None):
+        assert SX._arg_bytes("t", 1, 0, ()) == \
+            r.arg_bytes("t", 1, 0, ())
+        assert SX._arg_bytes("t", 1, 2,
+                             ((0, _vk), (1, _vk))) == \
+            r.arg_bytes("t", 1, 2, ((0, _vk), (1, _vk)))
+
+    # --- X14 timings (info only) ---
+    with _patchSX.object(SX, "_retf_bytes", return_value=None):
+        time_both("sigx-argbytes",
+                  lambda: SX._arg_bytes(
+                      "t", 1, 2, ((0, _vk), (1, _vk))),
+                  lambda: r.arg_bytes(
+                      "t", 1, 2, ((0, _vk), (1, _vk))), 2000,
+                  gate=False)
+
+    # --- X15 equality (unrouted twins) ---
+    from tpdecomp.tpu import parse_tpu as _pt15
+    _swx = open("corpus/BOMBKI/SWIAT.TPU", "rb").read()
+    _tx = _pt15(_swx)
+    with _patchSX.object(SX, "_arg_bytes", return_value=4):
+        assert SX._signatures_55(_tx, "U", "7.0", "S") == \
+            r.signatures_55(_tx, "U", "7.0", "S")
+    assert SX._signatures_70(_tx, _swx, "Swiat", "7.0",
+                             "S") == \
+        r.signatures_70(_tx, _swx, "Swiat", "7.0", "S")
+
+    # --- X15 timings (info only) ---
+    with _patchSX.object(SX, "_arg_bytes", return_value=4):
+        time_both("sigx-sig55",
+                  lambda: SX._signatures_55(_tx, "U", "7.0",
+                                            "S"),
+                  lambda: r.signatures_55(_tx, "U", "7.0",
+                                          "S"), 500, gate=False)
+    time_both("sigx-sig70",
+              lambda: SX._signatures_70(_tx, _swx, "Swiat",
+                                        "7.0", "S"),
+              lambda: r.signatures_70(_tx, _swx, "Swiat",
+                                      "7.0", "S"), 20,
+              gate=False)
 
 
 @bench
@@ -408,6 +694,28 @@ def bench_helpers():
               lambda: [H.shape_offsets(c) for c in fresh()],
               3)
 
+    # --- X4 equality (unrouted twin; _py is lru_cached) ---
+    H._shape_offsets_cached.cache_clear()
+    _code = bytes(range(256)) * 4
+    assert H._shape_offsets_cached(_code) == \
+        r.shape_offsets_cached(_code)
+    assert H._shape_offsets_cached(b"short") == \
+        r.shape_offsets_cached(b"short") == ()
+    H._shape_offsets_cached.cache_clear()
+
+    # --- X4 timings (info only; fresh args dodge the _py cache) ---
+    _nn = [0]
+
+    def _fresh_soc():
+        _nn[0] += 1
+        return bytes((_nn[0] % 251,)) + _code
+
+    time_both("helpers-soc",
+              lambda: H._shape_offsets_cached(_fresh_soc()),
+              lambda: r.shape_offsets_cached(_fresh_soc()),
+              20, gate=False)
+    H._shape_offsets_cached.cache_clear()
+
 
 @bench
 def bench_tpulines():
@@ -499,6 +807,163 @@ def bench_tpulines():
                         for l, e, t in cases]),
               30)
 
+    # --- X3 equality (unrouted twins) ---
+    from types import SimpleNamespace as _NSL
+    _recs = lambda: [_NSL(c=30), _NSL(c=10), _NSL(c=20),  # noqa: E731
+                     _NSL(c=10)]
+    _t1 = T.table_by_impl_line(_recs())
+    _t2 = r.table_by_impl_line(_recs())
+    assert [k for k in _t1] == [k for k in _t2] == [10, 20, 30]
+    assert T.table_by_impl_line([]) == r.table_by_impl_line([]) == {}
+    for _tx in ("a b 'c d' e", "", "begin  x:=1; end"):
+        assert T._fold_tokens(_tx) == r.fold_tokens(_tx)
+    for _tx in ("foo begin", "foo   BEGIN  ", "begin",
+                "foo begin bar", ""):
+        assert T._strip_open(_tx) == r.strip_open(_tx)
+
+    # --- X3 timings (info only) ---
+    time_both("tpulines-table",
+              lambda: T.table_by_impl_line(_recs()),
+              lambda: r.table_by_impl_line(_recs()), 2000,
+              gate=False)
+    time_both("tpulines-fold",
+              lambda: T._fold_tokens("a b 'c d' e"),
+              lambda: r.fold_tokens("a b 'c d' e"), 2000,
+              gate=False)
+    time_both("tpulines-strip",
+              lambda: T._strip_open("foo   BEGIN  "),
+              lambda: r.strip_open("foo   BEGIN  "), 2000,
+              gate=False)
+
+    # --- X5 equality (unrouted twins) ---
+    _ltpu = open("corpus/BOMBKI/SWIAT.TPU", "rb").read()
+    _lt = parse_tpu(_ltpu)
+    _d1 = T.decode_tables(_lt, _ltpu)
+    _d2 = r.decode_tables(_lt, _ltpu)
+    assert _d1[0] == _d2[0] and len(_d1[1]) == len(_d2[1])
+    assert T.decode_tables(_NSL(hdr={}, entries=[], procs=[]),
+                           _ltpu) == \
+        r.decode_tables(_NSL(hdr={}, entries=[], procs=[]),
+                        _ltpu) == (0, [])
+    for _tx in ("begin x; end", "'begin' x", "", "repeat until"):
+        assert T._block_delta(_tx) == r.block_delta(_tx)
+    _sl = ["unit U;", "procedure Foo;", "begin"]
+    for _c in (1, 2, 3, 0, 9):
+        assert T._proc_name_at_c(_sl, _c) == \
+            r.proc_name_at_c(_sl, _c)
+
+    # --- X5 timings (info only) ---
+    time_both("tpulines-dectab",
+              lambda: T.decode_tables(_lt, _ltpu),
+              lambda: r.decode_tables(_lt, _ltpu), 20,
+              gate=False)
+    time_both("tpulines-blockdelta",
+              lambda: T._block_delta("begin x; end"),
+              lambda: r.block_delta("begin x; end"), 2000,
+              gate=False)
+    time_both("tpulines-procname",
+              lambda: T._proc_name_at_c(_sl, 2),
+              lambda: r.proc_name_at_c(_sl, 2), 2000,
+              gate=False)
+
+    # --- X7 equality (unrouted twin) ---
+    for _rw in (b"", b"\x01\x02", b"\x80\x00", b"\xff\xff",
+                b"\x01\x82\x03\x04"):
+        assert T._varints(_rw) == r.varints(_rw)
+
+    # --- X7 timings (info only) ---
+    time_both("tpulines-varints",
+              lambda: T._varints(b"\x01\x82\x03\x04"),
+              lambda: r.varints(b"\x01\x82\x03\x04"), 2000,
+              gate=False)
+
+    # --- X8 equality (unrouted twins) ---
+    _G = [("stmt", ["x"], 3, 0),
+          ("fused", ["end else y"], 2, 1),
+          ("struct", ["begin"], 0, 3),
+          ("struct", ["end;"], 0, 4),
+          ("label", ["L:"], 0, 6)]
+    for _i, _ab in ((0, False), (0, True), (2, True)):
+        assert T._scan_packable(_G, _i, _ab) == \
+            r.scan_packable(_G, _i, _ab)
+    _raw = b"\x00\x00\x00\x00\x03Foo\x02Hi"
+    _rr = [_NSL(c=2, a=1), _NSL(c=1, a=1), _NSL(c=2, a=5)]
+    assert T.tables_by_name(_raw, _rr) == \
+        r.tables_by_name(_raw, _rr)
+    _sz = [(0, 2), (1, 3), (2, 4)]
+    for _w, _t in ((5, 0), (6, 1), (99, 1)):
+        assert T._match_sum(_sz, _w, _t) == \
+            r.match_sum(_sz, _w, _t)
+
+    # --- X8 timings (info only) ---
+    time_both("tpulines-scanpack",
+              lambda: T._scan_packable(_G, 0, True),
+              lambda: r.scan_packable(_G, 0, True), 2000,
+              gate=False)
+    time_both("tpulines-tabname",
+              lambda: T.tables_by_name(_raw, _rr),
+              lambda: r.tables_by_name(_raw, _rr), 2000,
+              gate=False)
+    time_both("tpulines-matchsum",
+              lambda: T._match_sum(_sz, 5, 0),
+              lambda: r.match_sum(_sz, 5, 0), 2000,
+              gate=False)
+
+    # --- X11 equality (unrouted twin) ---
+    from types import SimpleNamespace as _NSL
+
+    def _ln(t, **k):
+        _d = dict(text=t, is_comment=False, cont=False,
+                  nbytes=0, insn=None, plabel=False,
+                  and_parts=())
+        _d.update(k)
+        return _NSL(**_d)
+    _sl = [_ln("begin"), _ln("a := 1;", nbytes=3),
+           _ln("+ b", cont=True), _ln("asm"),
+           _ln("  nop", nbytes=1), _ln("end;"), _ln("z")]
+    assert T._split_items(_sl) == r.split_items(_sl)
+
+    # --- X11 timings (info only) ---
+    time_both("tpulines-split",
+              lambda: T._split_items(_sl),
+              lambda: r.split_items(_sl), 2000, gate=False)
+
+    # --- X12 equality (unrouted twin) ---
+    _swl = open("corpus/BOMBKI/SWIAT.TPU", "rb").read()
+    _l1, _l2 = T.decode_line_table(_swl), r.decode_line_table(_swl)
+    assert _l1[0] == _l2[0]
+    assert [snap_rec(x) for x in _l1[1]] == \
+        [snap_rec(x) for x in _l2[1]]
+
+    # --- X12 timings (info only) ---
+    time_both("tpulines-decodetab",
+              lambda: T.decode_line_table(_swl),
+              lambda: r.decode_line_table(_swl), 200,
+              gate=False)
+
+    # --- X13 equality (unrouted twin) ---
+    _fog = [(0, ["begin"]), (1, ["begin"]), (2, ["end;"]),
+            (3, ["end;"])]
+    assert T._find_outer_end(_fog, 0) == r.find_outer_end(_fog, 0)
+    assert T._find_outer_end(_fog, 2) == r.find_outer_end(_fog, 2)
+
+    # --- X13 timings (info only) ---
+    time_both("tpulines-findouter",
+              lambda: T._find_outer_end(_fog, 0),
+              lambda: r.find_outer_end(_fog, 0), 2000,
+              gate=False)
+
+    # --- X14 equality (unrouted twin) ---
+    _fst = "procedure P(a: integer; b: word; c: string);"
+    assert T._fold_statement(_fst, "  ", 3) == \
+        r.fold_statement(_fst, "  ", 3)
+
+    # --- X14 timings (info only) ---
+    time_both("tpulines-foldstmt",
+              lambda: T._fold_statement(_fst, "  ", 3),
+              lambda: r.fold_statement(_fst, "  ", 3), 2000,
+              gate=False)
+
 
 @bench
 def bench_toolchain():
@@ -536,6 +1001,14 @@ def bench_toolchain():
                   lambda: T._verify_file_py(big, exp),
                   lambda: T.verify_file(big, exp),
                   100)
+
+    # --- X1 equality (unrouted: twin loses ~2x) ---
+    assert T.repo_root() == r.repo_root()
+
+    # --- X1 timings (info only) ---
+    time_both("toolchain-reporoot",
+              lambda: T.repo_root(),
+              lambda: r.repo_root(), 2000, gate=False)
 
 
 @bench
@@ -637,6 +1110,163 @@ def bench_emu():
               E.compile_all("7.0", tiny, mtimes=pinned))])
     else:
         print("emu-full-compile skipped (no emulator/toolchain)")
+
+    # --- X2 equality (unrouted twins) ---
+    assert E.dosbox_cmd() == r.dosbox_cmd()
+    assert E.dosemu_cmd() == r.dosemu_cmd()
+
+    # --- X2 timings (info only) ---
+    time_both("emu-dosboxcmd",
+              lambda: E.dosbox_cmd(),
+              lambda: r.dosbox_cmd(), 200, gate=False)
+    time_both("emu-dosemucmd",
+              lambda: E.dosemu_cmd(),
+              lambda: r.dosemu_cmd(), 500, gate=False)
+
+    # --- X5 equality (unrouted twin) ---
+    import tempfile
+    from pathlib import Path as _P
+    with tempfile.TemporaryDirectory() as _td:
+        _w = _P(_td)
+        (_w / "HELLO.EXE").write_bytes(b"x")
+        for _nm, _ex in (("hello", ".exe"), ("HELLO", ".EXE"),
+                         ("nope", ".exe")):
+            assert E._find(_w, _nm, _ex) == r.find(_w, _nm, _ex)
+
+        # --- X5 timings (info only) ---
+        time_both("emu-find",
+                  lambda: E._find(_w, "hello", ".exe"),
+                  lambda: r.find(_w, "hello", ".exe"), 500,
+                  gate=False)
+
+    # --- X6 equality (unrouted twin) ---
+    import os as _ose
+    _old70 = _ose.environ.get("TP70_DIR")
+    try:
+        with tempfile.TemporaryDirectory() as _td2:
+            _p2 = _P(_td2)
+            (_p2 / "TPC.EXE").write_bytes(b"x")
+            _ose.environ["TP70_DIR"] = _td2
+            assert E.compiler_dir("7.0") == r.compiler_dir("7.0")
+            _ose.environ["TP70_DIR"] = _td2 + "/nope"
+            assert E.compiler_dir("7.0") == r.compiler_dir("7.0")
+        _ose.environ.pop("TP70_DIR", None)
+        assert E.compiler_dir("7.0") == r.compiler_dir("7.0")
+        assert E.compiler_dir("6.0") == r.compiler_dir("6.0")
+
+        # --- X6 timings (info only) ---
+        time_both("emu-compdir",
+                  lambda: E.compiler_dir("7.0"),
+                  lambda: r.compiler_dir("7.0"), 500,
+                  gate=False)
+    finally:
+        if _old70 is None:
+            _ose.environ.pop("TP70_DIR", None)
+        else:
+            _ose.environ["TP70_DIR"] = _old70
+
+    # --- X13 equality (unrouted twins; argv compared) ---
+    from unittest.mock import patch as _patchE
+    _seen = []
+
+    def _frun(cmd, **kw):
+        _seen.append((list(cmd), sorted(kw)))
+        return None
+
+    with tempfile.TemporaryDirectory() as _td3:
+        _w = Path(_td3) / "w"
+        _w.mkdir()
+        with _patchE.object(E, "dosbox_cmd",
+                            return_value=["dosbox"]), \
+                _patchE.object(E.subprocess, "run", _frun):
+            E._run_dosbox(_w, ["a", "b"], 30)
+            _c1 = (_w / "run.conf").read_text()
+            _n1 = len(_seen)
+            r.run_dosbox(_w, ["a", "b"], 30)
+            assert (_w / "run.conf").read_text() == _c1
+            assert _seen[_n1 - 1][0] == _seen[_n1][0]
+            assert _seen[_n1 - 1][1] == _seen[_n1][1]
+        with _patchE.object(E, "dosemu_cmd",
+                            return_value=["dosemu"]), \
+                _patchE.object(E.subprocess, "run", _frun):
+            E._run_dosemu(_w, ["a"], 30)
+            _b1 = (_w / "BUILD.BAT").read_bytes()
+            _m1 = len(_seen)
+            r.run_dosemu(_w, ["a"], 30)
+            assert (_w / "BUILD.BAT").read_bytes() == _b1
+            assert _seen[_m1 - 1][0] == _seen[_m1][0]
+            assert _seen[_m1 - 1][1] == _seen[_m1][1]
+    _old_emu = os.environ.get("TPDECOMP_EMU")
+    try:
+        for _fv in ("dosemu", "DOSBOX ", "wine", "", "  "):
+            os.environ["TPDECOMP_EMU"] = _fv
+            assert exc_of(E._emu_flavor) == exc_of(r.emu_flavor)
+        os.environ.pop("TPDECOMP_EMU", None)
+        assert exc_of(E._emu_flavor) == exc_of(r.emu_flavor)
+    finally:
+        if _old_emu is None:
+            os.environ.pop("TPDECOMP_EMU", None)
+        else:
+            os.environ["TPDECOMP_EMU"] = _old_emu
+
+    # --- X13 timings (info only) ---
+    with tempfile.TemporaryDirectory() as _td3:
+        _w = Path(_td3) / "w"
+        _w.mkdir()
+        with _patchE.object(E, "dosbox_cmd",
+                            return_value=["dosbox"]), \
+                _patchE.object(E.subprocess, "run", _frun):
+            time_both("emu-rundosbox",
+                      lambda: E._run_dosbox(_w, ["a"], 30),
+                      lambda: r.run_dosbox(_w, ["a"], 30),
+                      200, gate=False)
+        with _patchE.object(E, "dosemu_cmd",
+                            return_value=["dosemu"]), \
+                _patchE.object(E.subprocess, "run", _frun):
+            time_both("emu-rundosemu",
+                      lambda: E._run_dosemu(_w, ["a"], 30),
+                      lambda: r.run_dosemu(_w, ["a"], 30),
+                      200, gate=False)
+    _old_emu = os.environ.get("TPDECOMP_EMU")
+    try:
+        os.environ["TPDECOMP_EMU"] = "dosbox"
+        time_both("emu-emuflavor",
+                  lambda: E._emu_flavor(),
+                  lambda: r.emu_flavor(), 2000, gate=False)
+    finally:
+        if _old_emu is None:
+            os.environ.pop("TPDECOMP_EMU", None)
+        else:
+            os.environ["TPDECOMP_EMU"] = _old_emu
+
+    # --- X14 equality (unrouted twin) ---
+    with _patchE.object(E, "_emu_flavor",
+                        return_value="dosbox"), \
+            _patchE.object(E, "dosbox_cmd",
+                           return_value=["dosbox"]), \
+            _patchE.object(E, "_run_dosbox",
+                           return_value=None) as _m1, \
+            _patchE.object(E, "_run_dosemu",
+                           return_value=None) as _m2:
+        with tempfile.TemporaryDirectory() as _td4:
+            _w4 = Path(_td4) / "w"
+            assert E._run_session(_w4, ["a"], 30) == \
+                r.run_session(_w4, ["a"], 30)
+            assert (_m1.call_count, _m2.call_count) == (2, 0)
+
+    # --- X14 timings (info only) ---
+    with _patchE.object(E, "_emu_flavor",
+                        return_value="dosbox"), \
+            _patchE.object(E, "dosbox_cmd",
+                           return_value=["dosbox"]), \
+            _patchE.object(E, "_run_dosbox",
+                           return_value=None):
+        with tempfile.TemporaryDirectory() as _td4:
+            _w4 = Path(_td4) / "w"
+            time_both("emu-runsession",
+                      lambda: E._run_session(_w4, ["a"], 30),
+                      lambda: r.run_session(_w4, ["a"], 30),
+                      500, gate=False)
 
 
 @bench
@@ -795,6 +1425,29 @@ def bench_ledger():
                              out["HELLO.EXE"], mmap)])
     else:
         print("ledger-build-linked skipped (no emulator/toolchain)")
+
+    # --- X3 equality (unrouted twin) ---
+    _old_tc = L._TOOLCHAINS
+    try:
+        L.set_toolchains(("8.0",))
+        assert L._TOOLCHAINS == ("8.0",)
+        r.set_toolchains(["9.0"])
+        assert L._TOOLCHAINS == ("9.0",)
+    finally:
+        L._TOOLCHAINS = _old_tc
+
+    # --- X3 timings (info only) ---
+    def _stc_py():
+        L.set_toolchains(("7.0",))
+
+    def _stc_rs():
+        r.set_toolchains(("7.0",))
+
+    try:
+        time_both("ledger-settc", _stc_py, _stc_rs, 2000,
+                  gate=False)
+    finally:
+        L._TOOLCHAINS = _old_tc
 
 
 @bench
@@ -1060,6 +1713,121 @@ def bench_stockunits():
              r.find_matching_record(td, "nope", stripped)),
         ])
 
+    # --- X5 equality (unrouted twin; items compared, both lazy) ---
+    _td = (open("corpus/BOMBKI/SWIAT.TPU", "rb").read()
+           + open("corpus/BOMBKI/MONSTRA.TPU", "rb").read())
+    _snap = lambda it: [(o, getattr(u, "name", None))  # noqa: E731
+                      for o, u in it]
+    assert _snap(S._iter_tpus(_td)) == _snap(r.iter_tpus(_td))
+    assert list(S._iter_tpus(b"no magic")) == \
+        list(r.iter_tpus(b"no magic")) == []
+
+    # --- X5 timings (info only) ---
+    time_both("stock-iter",
+              lambda: _snap(S._iter_tpus(_td)),
+              lambda: _snap(r.iter_tpus(_td)), 20, gate=False)
+
+    # --- X8 equality (unrouted twin; unit/build compared) ---
+    _exe = open("corpus/BOMBKI/BOMBKI.EXE", "rb").read()
+    _shot = lambda hs: [(h.unit, h.build) for h in hs]  # noqa: E731
+    assert _shot(S.identify_stock_unit(_exe, 100)) == \
+        _shot(r.identify_stock_unit(_exe, 100))
+    assert S.identify_stock_unit(b"junk", 1) == \
+        r.identify_stock_unit(b"junk", 1) == []
+
+    # --- X8 timings (info only) ---
+    time_both("stock-identify",
+              lambda: S.identify_stock_unit(_exe, 100),
+              lambda: r.identify_stock_unit(_exe, 100), 20,
+              gate=False)
+
+    # --- X10 equality (unrouted twin) ---
+    from types import SimpleNamespace as _NSU2
+    _pt = _NSU2(reloc_window=(0, 0), block=0, reloc_code=b"",
+                relocs=[])
+    _sw = open("corpus/BOMBKI/SWIAT.TPU", "rb").read()
+    assert S._rewrite_block_relocs(_sw, _pt) == \
+        r.rewrite_block_relocs(_sw, _pt)
+
+    # --- X10 timings (info only) ---
+    time_both("stock-rewriterel",
+              lambda: S._rewrite_block_relocs(_sw, _pt),
+              lambda: r.rewrite_block_relocs(_sw, _pt), 20,
+              gate=False)
+
+    # --- X11 equality (unrouted twins) ---
+    from types import SimpleNamespace as _NSU3
+    _ptx = S.render_patch_file(S.StockPatch(
+        unit="Swiat", builds=("7.0",), source="s",
+        source_sha256="h", tpu_offset=0, block=0,
+        block_tpu_offset=0, base=0,
+        spans=((4, b"aa", b"bb"),)))
+    _td3 = tempfile.mkdtemp()
+    try:
+        Path(_td3, "swiat.tpu.patch.1").write_text(_ptx)
+        Path(_td3, "swiat.tpu.1").write_bytes(_sw)
+        assert S.patched_unit_code([_td3]) == \
+            r.patched_unit_code([_td3])
+    finally:
+        import shutil as _sh3
+        _sh3.rmtree(_td3, ignore_errors=True)
+    _wscan = _NSU3(window=bytes(64),
+                   spans=((8, 4, b"a" * 4, b"b" * 4),),
+                   block=0, window_relocs=frozenset())
+    assert S._patch_relocs(_wscan, _sw, 0) == \
+        r.patch_relocs(_wscan, _sw, 0)
+
+    # --- X11 timings (info only) ---
+    _td3 = tempfile.mkdtemp()
+    try:
+        Path(_td3, "swiat.tpu.patch.1").write_text(_ptx)
+        Path(_td3, "swiat.tpu.1").write_bytes(_sw)
+        time_both("stock-patched",
+                  lambda: S.patched_unit_code([_td3]),
+                  lambda: r.patched_unit_code([_td3]), 20,
+                  gate=False)
+    finally:
+        import shutil as _sh3
+        _sh3.rmtree(_td3, ignore_errors=True)
+    time_both("stock-patchrel",
+              lambda: S._patch_relocs(_wscan, _sw, 0),
+              lambda: r.patch_relocs(_wscan, _sw, 0), 20,
+              gate=False)
+
+    # --- X14 equality (unrouted twin) ---
+    _rp = S.StockPatch(
+        unit="Swiat", builds=("7.0",), source="s",
+        source_sha256="h", tpu_offset=0, block=0,
+        block_tpu_offset=0, base=0,
+        spans=((0x100, _sw[0x100:0x104], b"ZZZZ"),))
+    assert S.recreate_patched_tpu(_sw, _rp) == \
+        r.recreate_patched_tpu(_sw, _rp)
+
+    # --- X14 timings (info only) ---
+    time_both("stock-recreate",
+              lambda: S.recreate_patched_tpu(_sw, _rp),
+              lambda: r.recreate_patched_tpu(_sw, _rp), 20,
+              gate=False)
+
+    # --- X15 equality (unrouted twins) ---
+    _mo = open("corpus/BOMBKI/MONSTRA.TPU", "rb").read()
+    _tpl = _sw + _mo
+    assert S.extract_tpl_units(_tpl) == \
+        r.extract_tpl_units(_tpl)
+    _un0, _, _ub0 = S.extract_tpl_units(_tpl)[0]
+    assert S.splice_unit_tpu(_tpl, _un0, _ub0) == \
+        r.splice_unit_tpu(_tpl, _un0, _ub0)
+
+    # --- X15 timings (info only) ---
+    time_both("stock-extracttpl",
+              lambda: S.extract_tpl_units(_tpl),
+              lambda: r.extract_tpl_units(_tpl), 20,
+              gate=False)
+    time_both("stock-splice",
+              lambda: S.splice_unit_tpu(_tpl, _un0, _ub0),
+              lambda: r.splice_unit_tpu(_tpl, _un0, _ub0),
+              20, gate=False)
+
 
 @bench
 def bench_segments():
@@ -1196,6 +1964,26 @@ def bench_segments():
         (repr(uc_p), repr(uc_r)), (hash(uc_p), hash(uc_r)),
         (a_r.spans, a_p.spans)])
 
+    # --- X9 equality (unrouted twin) ---
+    assert G.unit_init_entries(data) == r.unit_init_entries(data)
+
+    # --- X9 timings (info only) ---
+    time_both("seg-initentries",
+              lambda: G.unit_init_entries(data),
+              lambda: r.unit_init_entries(data), 5, gate=False)
+
+    # --- X10 equality (unrouted twin; fields compared) ---
+    _snapq = lambda rs: [(s.paragraph, s.size, s.kind,  # noqa: E731
+                          s.ascii_share, s.far_calls, s.tpl_hit)
+                         for s in rs]
+    assert _snapq(G.qualify_segments(data)) == \
+        _snapq(r.qualify_segments(data))
+
+    # --- X10 timings (info only) ---
+    time_both("seg-qualify",
+              lambda: G.qualify_segments(data),
+              lambda: r.qualify_segments(data), 5, gate=False)
+
 
 @bench
 def bench_detect():
@@ -1291,6 +2079,30 @@ def bench_detect():
               lambda: D.stackcheck_offset(data),
               lambda: r.stackcheck_scan(code, system_seg),
               5, gate=False)
+
+    # --- X9 equality (unrouted twin) ---
+    assert D.stackcheck_offset(data) == r.stackcheck_offset(data)
+
+    # --- X9 timings (info only) ---
+    time_both("detect-stackoff",
+              lambda: D.stackcheck_offset(data),
+              lambda: r.stackcheck_offset(data), 5, gate=False)
+
+    # --- X10 equality (unrouted twin) ---
+    assert D.shift_helper_form(data) == r.shift_helper_form(data)
+
+    # --- X10 timings (info only) ---
+    time_both("detect-shiftform",
+              lambda: D.shift_helper_form(data),
+              lambda: r.shift_helper_form(data), 5, gate=False)
+
+    # --- X14 equality (unrouted twin) ---
+    assert D.detect_build(data) == r.detect_build(data)
+
+    # --- X14 timings (info only) ---
+    time_both("detect-build",
+              lambda: D.detect_build(data),
+              lambda: r.detect_build(data), 5, gate=False)
 
 
 @bench
@@ -1449,6 +2261,17 @@ def bench_extract():
         pairs.append((loaded(E._load_cache, Path(td) / "bin.json"),
                       loaded(r.load_cache, Path(td) / "bin.json")))
         check_equal("extract-cache-fuzz", pairs)
+
+    # --- X8 equality (unrouted twin) ---
+    from tpdecomp.tpu import parse_tpu as _ptpu
+    _et = _ptpu(open("corpus/BOMBKI/SWIAT.TPU", "rb").read())
+    for _e in (-1, 0, 1, 5, 99):
+        assert E._retf_bytes(_et, _e) == r.retf_bytes(_et, _e)
+
+    # --- X8 timings (info only) ---
+    time_both("extract-retf",
+              lambda: E._retf_bytes(_et, 1),
+              lambda: r.retf_bytes(_et, 1), 200, gate=False)
 
 
 @bench
@@ -1627,6 +2450,163 @@ def bench_tpu_solver():
         except OSError:
             pass
 
+    # --- X5 equality (unrouted twins) ---
+    from types import SimpleNamespace as _NS2
+    _bb = S.Batched.__new__(S.Batched)
+    _bb.o = _NS2(uname="SWIAT")
+    for _tx in ("unit text", ""):
+        assert S.Batched._key(_bb, _tx) == r.batched_key(_bb, _tx)
+    _stpu = open("corpus/BOMBKI/SWIAT.TPU", "rb").read()
+    assert S.tunable_vars(_stpu) == r.tunable_vars(_stpu)
+    for _fn, _rf in ((S.read_checksum, r.read_checksum),
+                     (S.checksum_offsets, r.checksum_offsets)):
+        try:
+            _v1, _e1 = _fn(_stpu, "Swiat"), None
+        except AssertionError as _e:
+            _v1, _e1 = None, _e
+        try:
+            _v2, _e2 = _rf(_stpu, "Swiat"), None
+        except AssertionError as _e:
+            _v2, _e2 = None, _e
+        assert (_e1 is None) == (_e2 is None)
+        if _e1 is not None:
+            assert str(_e1) == str(_e2)
+        else:
+            assert _v1 == _v2
+
+    # --- X5 timings (info only) ---
+    time_both("solver-bkey",
+              lambda: S.Batched._key(_bb, "unit text"),
+              lambda: r.batched_key(_bb, "unit text"), 2000,
+              gate=False)
+    time_both("solver-tunable",
+              lambda: S.tunable_vars(_stpu),
+              lambda: r.tunable_vars(_stpu), 20, gate=False)
+    time_both("solver-readck",
+              lambda: S.read_checksum(_stpu, "Swiat"),
+              lambda: r.read_checksum(_stpu, "Swiat"), 20,
+              gate=False)
+    time_both("solver-ckoffs",
+              lambda: S.checksum_offsets(_stpu, "Swiat"),
+              lambda: r.checksum_offsets(_stpu, "Swiat"), 20,
+              gate=False)
+
+    # --- X7 equality (unrouted twins; build fully mocked) ---
+    from unittest.mock import patch as _patch2
+    _mk = lambda: _NS2(data=b"0123456789", tpl_name="T",  # noqa: E731
+                       siblings={}, vars=[("a", 1)], uname="U",
+                       objs={"X": b"o"}, mtime=None,
+                       ck_offs=[2], line_offs={3}, evals=0)
+    with _patch2.object(S, "reconstruct_unit",
+                        return_value="TEXT"):
+        with _patch2.object(S, "spellings",
+                            return_value={"a": ["x"]}):
+            with _patch2.object(
+                    S._emu, "compile_all",
+                    return_value={"U.TPU": b"01XX456789",
+                                  "U.LOG": b"L"}):
+                _o1, _o2 = _mk(), _mk()
+                assert S.Oracle.build(_o1, [1]) == \
+                    r.oracle_build(_o2, [1]) == b"01XX456789"
+                assert (_o1.evals, _o2.evals) == (1, 1)
+
+                # --- X7 timings (info only) ---
+                time_both("solver-oraclebuild",
+                          lambda: S.Oracle.build(_mk(), [1]),
+                          lambda: r.oracle_build(_mk(), [1]),
+                          200, gate=False)
+    _ko = lambda vs, ps: _NS2(vars=vs, t=_NS2(procs=ps))  # noqa: E731
+    _mp = lambda n, ro, ii: _NS2(name=n, rec_off=ro,  # noqa: E731
+                                 in_interface=ii)
+    for _vs, _ps in (([], []), ([("a", 1)], []),
+                     ([("a", 1), ("b", 2)],
+                      [_mp("A", 0, True),
+                       _mp("b", 9, True)]),
+                     ([("a", 1), ("b", 2)],
+                      [_mp("A", 0, True),
+                       _mp("B", 9, True)])):
+        assert S.kept_vars(_ko(_vs, _ps)) == \
+            r.kept_vars(_ko(_vs, _ps))
+
+    # --- X7 timings (info only) ---
+    _kk = _ko([("a", 1), ("b", 2)],
+              [_mp("A", 0, True), _mp("b", 9, True)])
+    time_both("solver-keptvars",
+              lambda: S.kept_vars(_kk),
+              lambda: r.kept_vars(_kk), 2000, gate=False)
+
+    # --- X12 equality (unrouted twin; seams mocked) ---
+    from types import SimpleNamespace as _NSV
+    from unittest.mock import patch as _patch7
+    _or = _NSV(build=lambda ln: b"blob:" + bytes(ln),
+               uname="U")
+    with _patch7.object(S, "read_checksum", return_value=7):
+        assert S.Oracle.ask(_or, [1, 2]) == \
+            r.oracle_ask(_or, [1, 2])
+
+    # --- X12 timings (info only) ---
+    with _patch7.object(S, "read_checksum", return_value=7):
+        time_both("solver-oracleask",
+                  lambda: S.Oracle.ask(_or, [1, 2]),
+                  lambda: r.oracle_ask(_or, [1, 2]), 2000,
+                  gate=False)
+
+    # --- X13 equality (unrouted twin) ---
+    with _patch7.object(S, "read_checksum", return_value=9):
+        assert S.try_read_checksum(b"b", "U") == \
+            r.try_read_checksum(b"b", "U")
+    with _patch7.object(S, "read_checksum",
+                        side_effect=ValueError("bad")):
+        assert S.try_read_checksum(b"b", "U") is None
+        assert r.try_read_checksum(b"b", "U") is None
+
+    # --- X13 timings (info only) ---
+    with _patch7.object(S, "read_checksum", return_value=9):
+        time_both("solver-tryreadck",
+                  lambda: S.try_read_checksum(b"b", "U"),
+                  lambda: r.try_read_checksum(b"b", "U"),
+                  2000, gate=False)
+
+    # --- X15 equality (unrouted twin; seams mocked) ---
+    import threading as _th
+    _bo = _NSV(data=b"d", tpl_name="t", siblings=None,
+               vars="V", objs=None, uname="U", mtime=None)
+    _bb1 = _NSV(o=_bo, _memo={}, _lock=_th.Lock(), hits=0,
+                evals=0, _key=lambda t: "k:" + t)
+    _bb2 = _NSV(o=_bo, _memo={}, _lock=_th.Lock(), hits=0,
+                evals=0, _key=lambda t: "k:" + t)
+    with _patch7.object(S, "reconstruct_unit",
+                        return_value="TT"), \
+            _patch7.object(S, "spellings",
+                           return_value=("V", 1)), \
+            _patch7.object(S._emu, "compile_all",
+                           return_value={}), \
+            _patch7.object(S, "try_read_checksum",
+                           return_value=11):
+        assert S.Batched._chunk(_bb1, [[1]]) == \
+            r.batched_chunk(_bb2, [[1]])
+        assert (_bb1.hits, _bb1.evals, _bb1._memo) == \
+            (_bb2.hits, _bb2.evals, _bb2._memo)
+
+    # --- X15 timings (info only) ---
+    with _patch7.object(S, "reconstruct_unit",
+                        return_value="TT"), \
+            _patch7.object(S, "spellings",
+                           return_value=("V", 1)), \
+            _patch7.object(S._emu, "compile_all",
+                           return_value={}), \
+            _patch7.object(S, "try_read_checksum",
+                           return_value=11):
+        def _mkb():
+            return _NSV(o=_bo, _memo={}, _lock=_th.Lock(),
+                        hits=0, evals=0,
+                        _key=lambda t: "k:" + t)
+
+        time_both("solver-batchunk",
+                  lambda: S.Batched._chunk(_mkb(), [[1]]),
+                  lambda: r.batched_chunk(_mkb(), [[1]]),
+                  500, gate=False)
+
 
 @bench
 def bench_tpu_engine():
@@ -1699,6 +2679,55 @@ def bench_tpu_engine():
               lambda: G._concat_code(tpus[0]),
               lambda: r.concat_code(tpus[0]),
               200, gate=False)
+
+    # --- X7 equality (unrouted twin; names compared) ---
+    _s1, _s2 = G._stock_tpu("System"), r.stock_tpu("System")
+    assert (_s1 is None) == (_s2 is None)
+    if _s1 is not None:
+        assert _s1.name == _s2.name
+    assert G._stock_tpu("NoSuchUnitZZZ") == \
+        r.stock_tpu("NoSuchUnitZZZ") is None
+
+    # --- X7 timings (info only) ---
+    time_both("engine-stocktpu",
+              lambda: G._stock_tpu("System"),
+              lambda: r.stock_tpu("System"), 20, gate=False)
+
+    # --- X11 equality (unrouted twin; post-state compared) ---
+    from types import SimpleNamespace as _NSE
+    _fr = lambda t, o, u, b, f: _NSE(  # noqa: E731
+        rtype=t, offset=o, unit_num=u, rblock=b, roffset=f)
+    _fown = _NSE(
+        blocks=[_NSE(index=0, code=bytes(60),
+                     relocs=[_fr(0x30, 10, 1, 0, 4),
+                             _fr(0x50, 20, 0, 0, 6),
+                             _fr(0x90, 30, 1, 8, 2),
+                             _fr(0x00, 40, 1, 0, 3)])],
+        units={1: "Main"},
+        entries=[_NSE(index=0, block=0, offset=10)],
+        var_blocks=[_NSE(size=16), _NSE(size=8)])
+
+    def _snap_fix(fn):
+        import copy
+        _c, _rl, _cc, _dd = (bytearray(200), [], {}, {})
+        fn(copy.deepcopy(_fown), "Main", _c, {0: 0}, 7,
+           lambda u: 9, lambda u, i: 0x20 + i, _rl, 8,
+           [0x1000, 0x2000], {}, _cc, _dd)
+        return bytes(_c), _rl, _cc, _dd
+
+    assert _snap_fix(G._patch_fixups) == _snap_fix(r.patch_fixups)
+
+    # --- X11 timings (info only) ---
+    def _run_fix(fn):
+        import copy
+        fn(copy.deepcopy(_fown), "Main", bytearray(200),
+           {0: 0}, 7, lambda u: 9, lambda u, i: 0x20 + i,
+           [], 8, [0x1000, 0x2000], {}, {}, {})
+
+    time_both("engine-fixups",
+              lambda: _run_fix(G._patch_fixups),
+              lambda: _run_fix(r.patch_fixups), 500,
+              gate=False)
 
 
 @bench
@@ -1904,6 +2933,224 @@ def bench_tpunames():
         pairs.append((outcome(N._swap_code_py, text, case_swaps),
                       outcome(r.swap_code, text, case_swaps)))
     check_equal("names-swap-fuzz", pairs)
+
+    # --- X2 equality (both unrouted: routed verifyat lost 3.47x) ---
+    _spans = [(0, 5), (10, 12), (20, 20)]
+    for _i in (-1, 0, 4, 5, 11, 12, 20, 99):
+        assert N._masked(b"xx", _spans, _i) == \
+            r.masked(b"xx", _spans, _i)
+    assert N._masked(b"xx", [], 3) == r.masked(b"xx", [], 3)
+    for _at, _es in ((2, set()), (2, {3}), (2, {2}),
+                     (-2, set()), (0, set())):
+        assert N._verify_at(b"ab", b"\x00\x00", b"xxaByy", _es,
+                            _at) == \
+            r.verify_at(b"ab", b"\x00\x00", b"xxaByy", _es, _at)
+    assert N._verify_at(b"ab", b"\x00\xff", b"xxaByy", set(),
+                        2) == \
+        r.verify_at(b"ab", b"\x00\xff", b"xxaByy", set(), 2)
+
+    # --- X2 timings (info only: routed verifyat lost 3.47x) ---
+    time_both("names-masked",
+              lambda: N._masked(b"xx", _spans, 11),
+              lambda: r.masked(b"xx", _spans, 11), 2000,
+              gate=False)
+    time_both("names-verifyat",
+              lambda: N._verify_at(b"ab", b"\x00\x00", b"xxaByy",
+                                   set(), 2),
+              lambda: r.verify_at(b"ab", b"\x00\x00", b"xxaByy",
+                                  set(), 2), 2000, gate=False)
+
+    # --- X7 equality (unrouted twins) ---
+    from types import SimpleNamespace as _NSN
+    from unittest.mock import patch as _patch3
+    _blk = _NSN(relocs=[_NSN(ref="pointer", offset=0),
+                        _NSN(ref="offset", offset=4)],
+                code=bytes(16))
+    assert N._fixup_spans(_blk) == r.fixup_spans(_blk)
+    _dd = [_NSN(size=9, type_text="string")]
+    _ft = _NSN(vars=[_NSN(block=1, kind="", offset=0, size=9,
+                          tag=7)])
+    with _patch3.object(N, "_decls_by_addr",
+                        return_value={100: _dd[0]}) as _m:
+        assert N._anchor_string_tags(_ft, {1: 100}, _dd) == \
+            r.anchor_string_tags(_ft, {1: 100}, _dd) == {7}
+        assert _m.called
+
+        # --- X7 timings (info only) ---
+        time_both("names-anchor",
+                  lambda: N._anchor_string_tags(_ft, {1: 100},
+                                                _dd),
+                  lambda: r.anchor_string_tags(_ft, {1: 100},
+                                               _dd), 2000,
+                  gate=False)
+
+    # --- X7 timings (info only) ---
+    time_both("names-fixupspans",
+              lambda: N._fixup_spans(_blk),
+              lambda: r.fixup_spans(_blk), 2000, gate=False)
+
+    # --- X8 equality (unrouted twin) ---
+    _pv = _NSN(vars=[_NSN(block=1, offset=0, name="v1", size=2,
+                          kind="")])
+    _pd = [_NSN(name="G_PREV", size=2, type_text="Word")]
+    with _patch3.object(N, "_decls_by_addr",
+                        return_value={100: _pd[0]}):
+        with _patch3.object(N, "_usable", return_value=True):
+            assert N._plan_var_renames(_pv, {1: 100}, _pd,
+                                       {"G_PREV": 1}) == \
+                r.plan_var_renames(_pv, {1: 100}, _pd,
+                                   {"G_PREV": 1})
+
+    # --- X8 timings (info only) ---
+    with _patch3.object(N, "_decls_by_addr",
+                        return_value={100: _pd[0]}):
+        with _patch3.object(N, "_usable", return_value=True):
+            time_both("names-planvar",
+                      lambda: N._plan_var_renames(
+                          _pv, {1: 100}, _pd, {"G_PREV": 1}),
+                      lambda: r.plan_var_renames(
+                          _pv, {1: 100}, _pd, {"G_PREV": 1}),
+                      2000, gate=False)
+
+    # --- X10 equality (unrouted twins; seams mocked) ---
+    _VB = lambda s, ii: _NSN(size=s, in_interface=ii)  # noqa: E731
+    _VV = lambda b, o, n, s, k, t: _NSN(  # noqa: E731
+        block=b, offset=o, name=n, size=s, kind=k, tag=t)
+    _ft = _NSN(var_blocks=[_VB(30, True), _VB(20, True)],
+               vars=[_VV(1, 0, "v1", 2, "", 1),
+                     _VV(1, 5, "v2", 2, "Word", 2)])
+    with _patch3.object(N, "_usable", return_value=True), \
+            _patch3.object(N, "_var_decl",
+                           side_effect=lambda *a: ("D",) + a):
+        assert N._plan_dropped_sections(_ft, 90, {0: 100},
+                                        set()) == \
+            r.plan_dropped_sections(_ft, 90, {0: 100}, set())
+    _tx = ("unit U;\ninterface\nprocedure B;\nprocedure A;\n"
+           "implementation\n")
+    _fx = _NSN(procs=[_NSN(name="A", entry=0,
+                           in_interface=True),
+                      _NSN(name="B", entry=1,
+                           in_interface=True)])
+    assert N._reorder_interface_procs(_tx, _fx) == \
+        r.reorder_interface_procs(_tx, _fx)
+    _DD = lambda n, s, t, a, l: _NSN(  # noqa: E731
+        name=n, size=s, type_text=t, addr=a, lineno=l)
+    _gd = [_DD("F0064", 8, "Word", 100, 5)]
+    _gt = _NSN(vars=[_NSN(block=1, offset=0, name="v1",
+                          size=2, kind="", tag=1)])
+    with _patch3.object(N, "_decls_by_addr",
+                        return_value={100: _gd[0]}), \
+            _patch3.object(N, "_usable", return_value=True), \
+            _patch3.object(N, "_sized_decl",
+                           side_effect=lambda *a: ("S",) + a), \
+            _patch3.object(N, "_var_decl",
+                           side_effect=lambda *a: ("V",) + a):
+        assert N._plan_gap_splits(_gt, {1: 100}, _gd,
+                                  {"F0064": 1}, set(),
+                                  lambda n: True, set()) == \
+            r.plan_gap_splits(_gt, {1: 100}, _gd,
+                              {"F0064": 1}, set(),
+                              lambda n: True, set())
+
+    # --- X10 timings (info only) ---
+    with _patch3.object(N, "_usable", return_value=True), \
+            _patch3.object(N, "_var_decl",
+                           side_effect=lambda *a: ("D",) + a):
+        time_both("names-plandrop",
+                  lambda: N._plan_dropped_sections(
+                      _ft, 90, {0: 100}, set()),
+                  lambda: r.plan_dropped_sections(
+                      _ft, 90, {0: 100}, set()), 500,
+                  gate=False)
+    import shutil as _sh2
+    import tempfile as _tf2
+    _td2 = _tf2.mkdtemp()
+    try:
+        _sh2.copy("corpus/BOMBKI/SWIAT.TPU", _td2 + "/S.TPU")
+        _img = open("corpus/BOMBKI/BOMBKI.EXE", "rb").read()
+        _m1 = N.match_tpu_units(_img, set(), {1: (0, 5000)},
+                                _td2)
+        _m2 = r.match_tpu_units(_img, set(), {1: (0, 5000)},
+                                _td2)
+        assert sorted(_m1) == sorted(_m2)
+        for _k in _m1:
+            assert (_m1[_k].tpu_file, _m1[_k].unit_name,
+                    _m1[_k].coverage) == \
+                (_m2[_k].tpu_file, _m2[_k].unit_name,
+                 _m2[_k].coverage)
+        time_both("names-matchunits",
+                  lambda: N.match_tpu_units(_img, set(),
+                                            {1: (0, 5000)}, _td2),
+                  lambda: r.match_tpu_units(_img, set(),
+                                            {1: (0, 5000)}, _td2),
+                  5, gate=False)
+    finally:
+        _sh2.rmtree(_td2, ignore_errors=True)
+    time_both("names-reorder",
+              lambda: N._reorder_interface_procs(_tx, _fx),
+              lambda: r.reorder_interface_procs(_tx, _fx),
+              500, gate=False)
+    with _patch3.object(N, "_decls_by_addr",
+                        return_value={100: _gd[0]}), \
+            _patch3.object(N, "_usable", return_value=True), \
+            _patch3.object(N, "_sized_decl",
+                           side_effect=lambda *a: ("S",) + a), \
+            _patch3.object(N, "_var_decl",
+                           side_effect=lambda *a: ("V",) + a):
+        time_both("names-gapplan",
+                  lambda: N._plan_gap_splits(
+                      _gt, {1: 100}, _gd, {"F0064": 1}, set(),
+                      lambda n: True, set()),
+                  lambda: r.plan_gap_splits(
+                      _gt, {1: 100}, _gd, {"F0064": 1}, set(),
+                      lambda n: True, set()), 500, gate=False)
+
+    # --- X11 equality (unrouted twins) ---
+    _ivd = ("interface\nvar\n  a: integer; { ds:1000h }\n"
+            "  b: word; { ds:1002h }\n\nprocedure p;\n"
+            "implementation\n")
+    _ivt = _NSN(vars=[_NSN(block=0, offset=0, size=2,
+                           name="a"),
+                      _NSN(block=0, offset=2, size=2,
+                           name="b")])
+    assert N._interface_decl_blocks(_ivd, _ivt, {0: 0x1000}) == \
+        r.interface_decl_blocks(_ivd, _ivt, {0: 0x1000})
+    _swn = open("corpus/BOMBKI/SWIAT.TPU", "rb").read()
+    _swt = parse_tpu(_swn)
+    _utx = ("unit swiat;\ninterface\nuses Crt;\n"
+            "implementation\nuses Dos;\nend.\n")
+    assert N._fix_interface_uses(_utx, _swt, _swn) == \
+        r.fix_interface_uses(_utx, _swt, _swn)
+
+    # --- X11 timings (info only) ---
+    time_both("names-declblocks",
+              lambda: N._interface_decl_blocks(
+                  _ivd, _ivt, {0: 0x1000}),
+              lambda: r.interface_decl_blocks(
+                  _ivd, _ivt, {0: 0x1000}), 500, gate=False)
+    time_both("names-fixuses",
+              lambda: N._fix_interface_uses(_utx, _swt, _swn),
+              lambda: r.fix_interface_uses(_utx, _swt, _swn),
+              200, gate=False)
+
+    # --- X15 equality (unrouted twin) ---
+    _idv = ("interface\nvar\n  a: integer; { ds:1000h }\n"
+            "procedure p;\nimplementation\n")
+    _idt = _NSN(vars=[_NSN(block=0, offset=0, size=2,
+                           name="a")])
+    _idp = [_NSN(block=1, lines=["  x: byte;"])]
+    assert N._insert_dropped_lines(_idv, _idt, {0: 0x1000},
+                                   _idp) == \
+        r.insert_dropped_lines(_idv, _idt, {0: 0x1000},
+                               _idp)
+
+    # --- X15 timings (info only) ---
+    time_both("names-insertdrop",
+              lambda: N._insert_dropped_lines(
+                  _idv, _idt, {0: 0x1000}, _idp),
+              lambda: r.insert_dropped_lines(
+                  _idv, _idt, {0: 0x1000}, _idp), 500,
+              gate=False)
 
 
 @bench
@@ -3105,6 +4352,523 @@ def bench_tpu():
               lambda: [r.read_debug_param_names(blobs[p])
                        for p in ckpaths], 5)
 
+    # --- X1 equality (all 8 unrouted: twins lose 1.5x-10.3x) ---
+    for d, o in ((b"\x34\x12", 0), (b"\x00" * 10, 8)):
+        assert T._r16(d, o) == r.r16(d, o)
+    assert outcome(T._r16, b"", 0) == outcome(r.r16, b"", 0)
+    for h in (0, 1, 0x8001, 0xFFFF, 2 ** 70, -1):
+        assert T._rol16(h) == r.rol16(h)
+    assert outcome(T._rol16, None) == outcome(r.rol16, None)
+    tpu = T.parse_tpu(open("corpus/BOMBKI/MONSTRA.TPU",
+                           "rb").read())
+    assert T._reloc_at(tpu.blocks[0]) == \
+        r.reloc_at(tpu.blocks[0])
+    assert T.visible_texts(tpu, tpu.blocks[0]) == \
+        r.visible_texts(tpu, tpu.blocks[0])
+    assert T._texts(tpu, tpu.blocks[0], True) == \
+        r.texts(tpu, tpu.blocks[0], True)
+    from types import SimpleNamespace as _NS
+    assert T._array_decl(_NS(name="B", size=4)) == \
+        r.array_decl(_NS(name="B", size=4))
+    for nm in (None, "", "system", "SYSTEM", "System",
+               "sys", "systemx"):
+        assert T.is_system_unit(nm) == r.is_system_unit(nm)
+    assert T.SystemSymbols.__bool__(
+        _NS(offsets={})) is False
+    assert r.system_symbols_bool(
+        _NS(offsets={"a": 1})) is True
+
+    # --- X1 timings (info only: all lose, none gated) ---
+    time_both("tpu-r16",
+              lambda: T._r16(b"\x34\x12", 0),
+              lambda: r.r16(b"\x34\x12", 0), 5000,
+              gate=False)
+    time_both("tpu-rol16",
+              lambda: T._rol16(0x8001),
+              lambda: r.rol16(0x8001), 5000, gate=False)
+    time_both("tpu-relocat",
+              lambda: T._reloc_at(tpu.blocks[0]),
+              lambda: r.reloc_at(tpu.blocks[0]), 2000,
+              gate=False)
+    time_both("tpu-vistexts",
+              lambda: T.visible_texts(tpu, tpu.blocks[0]),
+              lambda: r.visible_texts(tpu, tpu.blocks[0]),
+              200, gate=False)
+    time_both("tpu-isystem",
+              lambda: T.is_system_unit("System"),
+              lambda: r.is_system_unit("System"), 5000,
+              gate=False)
+
+    # --- X2 equality (unrouted twin) ---
+    from capstone.x86_const import X86_INS_MOV as _MOV
+    _RET, _RETF = T.X86_INS_RET, T.X86_INS_RETF
+    for _id, _raw in ((_RET, b"\xc3"), (_RET, b"\xf2\xc3"),
+                      (_RETF, b"\xcb"), (_RETF, b"\xf3\xcb"),
+                      (_MOV, b"\x89\xd8")):
+        assert T._is_ret(_NS(id=_id, raw=_raw)) == \
+            r.is_ret(_NS(id=_id, raw=_raw))
+
+    # --- X2 timings (info only) ---
+    _ri = _NS(id=_RET, raw=b"\xc3")
+    _rj = _NS(id=_RET, raw=b"\xc3")
+    time_both("tpu-isret",
+              lambda: T._is_ret(_ri),
+              lambda: r.is_ret(_rj), 2000, gate=False)
+
+    # --- X3 equality (unrouted twins) ---
+    _tags = list(T.TAG_KINDS)[:4] + [0xDEAD]
+    for _tg in _tags:
+        assert T._tag_kind(_tg) == r.tag_kind(_tg)
+    _ents = [_NS(block=0, offset=10, index=1),
+             _NS(block=1, offset=3, index=0),
+             _NS(block=0, offset=3, index=2)]
+    for _bi in (0, 1, 9):
+        assert T._entry_ranges(_NS(entries=_ents), _bi) == \
+            r.entry_ranges(_NS(entries=list(_ents)), _bi)
+    for _cd in (b"\x55\x89\xe5zz\x5d\xc3", b"\x55\x89\xe5zz\xc9\xcb",
+                b"\x55\x89\xe6\x5d\xc3", b"", b"\x55"):
+        assert T._looks_framed(_cd) == r.looks_framed(_cd)
+    from capstone.x86_const import X86_INS_LCALL as _LCALL
+    _CALL = _NS(id=_LCALL, text="call", op_str="", reloc="R")
+    _XOR = _NS(id=1, text="xor ax, ax", op_str="", reloc=None)
+    _MX = _NS(id=_MOV, text="mov", op_str="ax, 1", reloc=None)
+    _OT = _NS(id=2, text="nop", op_str="", reloc=None)
+    for _ins in ([_XOR, _CALL], [_MX, _CALL], [_OT, _CALL],
+                 [_XOR], []):
+        assert T._stack_check_len(_ins, 0) == \
+            r.stack_check_len(_ins, 0)
+    _mk = lambda: [_NS(kind="insn",  # noqa: E731
+                       insn=_NS(text="push cs", end=0x10))]
+    _p1, _p2 = _mk(), _mk()
+    T._pop_push_cs(_p1, 0x10)
+    r.pop_push_cs(_p2, 0x10)
+    assert (_p1, _p2) == ([], [])
+
+    # --- X3 timings (info only) ---
+    time_both("tpu-tagkind",
+              lambda: T._tag_kind(_tags[0]),
+              lambda: r.tag_kind(_tags[0]), 5000,
+              gate=False)
+    _er = _NS(entries=_ents)
+    time_both("tpu-entryranges",
+              lambda: T._entry_ranges(_er, 0),
+              lambda: r.entry_ranges(_er, 0), 2000,
+              gate=False)
+    time_both("tpu-looksframed",
+              lambda: T._looks_framed(b"\x55\x89\xe5zz\x5d\xc3"),
+              lambda: r.looks_framed(b"\x55\x89\xe5zz\x5d\xc3"),
+              2000, gate=False)
+    _si = [_XOR, _CALL]
+    time_both("tpu-stackcheck",
+              lambda: T._stack_check_len(_si, 0),
+              lambda: r.stack_check_len(_si, 0), 2000,
+              gate=False)
+    time_both("tpu-popcs",
+              lambda: T._pop_push_cs(_mk(), 0x10),
+              lambda: r.pop_push_cs(_mk(), 0x10), 2000,
+              gate=False)
+
+    # --- X4 equality (unrouted twins) ---
+    _blk = lambda: _NS(  # noqa: E731
+        relocs=[_NS(ref="relative", offset=0),
+                _NS(ref="seg", offset=4)], code=b"\x90\xc3")
+    _i1 = [x.text for x in T._block_insns(None, _blk())]
+    _i2 = [x.text for x in r.block_insns(None, _blk())]
+    assert _i1 == _i2
+    for _src in ("unit System;\nx", "  unit   SYSTEM  ;\nx"):
+        assert T.alias_system_header(_src) == \
+            r.alias_system_header(_src)
+    for _bs in (b"A", b"_x9", b"a" * 32, b"", b"9a", b"a-b"):
+        assert T._is_ident(_bs) == r.is_ident(_bs)
+    _odata = bytes(64)
+    _odata = _odata[:10] + b"\x00\x00\x00\x03ABC" + _odata[17:]
+    # ({}) raises KeyError both sides; edge script pins that.
+    for _hd in ({"this_unit": 10}, {"this_unit": 60}):
+        assert T._own_name(_odata, _hd) == r.own_name(_odata, _hd)
+    _s1, _s2 = {"p1"}, {"p1"}
+    assert T._standin_name(1, _s1) == r.standin_name(1, _s2)
+    assert _s1 == _s2 == {"p1", "p1_2"}
+    for _nm in ("foo/bar.pas", "9lives.exe", "my-game!", "",
+                "abcdefghijklmnop"):
+        assert T._ident(_nm) == r.ident(_nm)
+
+    # --- X4 timings (info only) ---
+    time_both("tpu-blockinsns",
+              lambda: T._block_insns(None, _blk()),
+              lambda: r.block_insns(None, _blk()), 500,
+              gate=False)
+    time_both("tpu-aliassys",
+              lambda: T.alias_system_header("unit System;\nx"),
+              lambda: r.alias_system_header("unit System;\nx"),
+              2000, gate=False)
+    # Direct twin wins ~0.6x but the routed dispatch trips the
+    # gate at 2.01x, so this stays unrouted (info only).
+    time_both("tpu-isident",
+              lambda: T._is_ident(b"_x9"),
+              lambda: r.is_ident(b"_x9"), 5000, gate=False)
+    time_both("tpu-ownname",
+              lambda: T._own_name(_odata, {"this_unit": 10}),
+              lambda: r.own_name(_odata, {"this_unit": 10}),
+              2000, gate=False)
+    time_both("tpu-standin",
+              lambda: T._standin_name(1, set()),
+              lambda: r.standin_name(1, set()), 2000,
+              gate=False)
+    time_both("tpu-ident",
+              lambda: T._ident("foo/bar.pas"),
+              lambda: r.ident("foo/bar.pas"), 2000,
+              gate=False)
+
+    # --- X5 equality (unrouted twin) ---
+    _cx = _NS(end=100, starts=[(0, 1), (30, 2), (60, 3)])
+    for _ab in (-1, 0, 29, 30, 60, 99, 100):
+        assert T._ctx_owner(_cx, _ab) == r.ctx_owner(_cx, _ab)
+
+    # --- X5 timings (info only) ---
+    time_both("tpu-ctxowner",
+              lambda: T._ctx_owner(_cx, 45),
+              lambda: r.ctx_owner(_cx, 45), 2000, gate=False)
+
+    # --- X6 equality (unrouted twins) ---
+    for _rw, _bs in ((100, 50), (10, 50), (65535, 100),
+                     (65535, 0), (40000, 30000), (40000, 20000)):
+        assert T._signed_target(_rw, _bs) == \
+            r.signed_target(_rw, _bs)
+    for _kd in ("ShortInt", "Byte", "Text", "zzz"):
+        assert T._var_type_text(4, _kd) == r.var_type_text(4, _kd)
+    for _sz in (256, 1, 0):
+        assert T._var_type_text(_sz, "zzz") == \
+            r.var_type_text(_sz, "zzz")
+    _tt = _NS(const_blocks=[_NS(data=bytes([65, 66, 67, 68]))])
+    for _cc in (_NS(kind="Char", value=65),
+                _NS(kind="Boolean", value=1),
+                _NS(kind="Pointer", value=99),
+                _NS(kind="array[0..3] of Byte", block=0, offset=1,
+                    size=2),
+                _NS(kind="Word", value=1234)):
+        assert T._const_value_text(_tt, _cc) == \
+            r.const_value_text(_tt, _cc)
+    assert T._proc_ranges(tpu) == r.proc_ranges(tpu)
+    for _sp in ([], [("a", "T")], [("a", "T"), ("b", "T")],
+                [("a", "T"), ("b", "U"), ("c", "T")]):
+        assert T._grouped(_sp) == r.grouped(_sp)
+
+    # --- X6 timings (info only) ---
+    time_both("tpu-signed",
+              lambda: T._signed_target(65535, 100),
+              lambda: r.signed_target(65535, 100), 2000,
+              gate=False)
+    time_both("tpu-vartype",
+              lambda: T._var_type_text(4, "zzz"),
+              lambda: r.var_type_text(4, "zzz"), 2000,
+              gate=False)
+    time_both("tpu-constval",
+              lambda: T._const_value_text(
+                  _tt, _NS(kind="Word", value=1234)),
+              lambda: r.const_value_text(
+                  _tt, _NS(kind="Word", value=1234)), 2000,
+              gate=False)
+    time_both("tpu-procranges",
+              lambda: T._proc_ranges(tpu),
+              lambda: r.proc_ranges(tpu), 20, gate=False)
+    time_both("tpu-grouped",
+              lambda: T._grouped([("a", "T"), ("b", "U")]),
+              lambda: r.grouped([("a", "T"), ("b", "U")]), 2000,
+              gate=False)
+
+    # --- X7 equality (unrouted twins) ---
+    for _vr in ("7.0", "7.01", "9.9"):
+        _y1, _y2 = T.system_refs_for(_vr), r.system_refs_for(_vr)
+        assert (_y1 is None) == (_y2 is None)
+        if _y1 is not None:
+            assert (_y1.data_names, _y1.entries, _y1.iocheck,
+                    _y1.version) == \
+                (_y2.data_names, _y2.entries, _y2.iocheck,
+                 _y2.version)
+    _V = lambda n, k: _NS(name=n, kind=k)  # noqa: E731
+    for _mm in ([], [_V("a", "Word")],
+                [_V("a", "Word"), _V("b", "")]):
+        assert T._mixed_var_lines(_mm) == r.mixed_var_lines(_mm)
+    _tgs = list(T.TAG_KINDS)[:3]
+    for _tg in _tgs:
+        assert T._elem_spell(_tg, 7, 7, None, {}, {}) == \
+            r.elem_spell(_tg, 7, 7, None, {}, {})
+    assert T._elem_spell(3, 9, 7, 9, {3: "Rec"},
+                         {"Rec": 12}) == \
+        r.elem_spell(3, 9, 7, 9, {3: "Rec"}, {"Rec": 12})
+    _stpu = open("corpus/BOMBKI/SWIAT.TPU", "rb").read()
+    _st = T.parse_tpu(_stpu)
+    assert T._stored_uses(_stpu, _st) == r.stored_uses(_stpu, _st)
+
+    # --- X7 timings (info only) ---
+    time_both("tpu-sysrefs",
+              lambda: T.system_refs_for("7.0"),
+              lambda: r.system_refs_for("7.0"), 200, gate=False)
+    _ml = [_V("a", "Word"), _V("b", "Byte")]
+    time_both("tpu-mixedvar",
+              lambda: T._mixed_var_lines(_ml),
+              lambda: r.mixed_var_lines(_ml), 2000,
+              gate=False)
+    time_both("tpu-elemspell",
+              lambda: T._elem_spell(_tgs[0], 7, 7, None, {}, {}),
+              lambda: r.elem_spell(_tgs[0], 7, 7, None, {}, {}),
+              2000, gate=False)
+    time_both("tpu-storeduses",
+              lambda: T._stored_uses(_stpu, _st),
+              lambda: r.stored_uses(_stpu, _st), 20, gate=False)
+
+    # --- X10 equality (unrouted twin) ---
+    from types import SimpleNamespace as _NSt
+    _sr = _NSt(version="7.0")
+    assert T._callee_arity(_st, 0, {}, _sr, False) == \
+        r.callee_arity(_st, 0, {}, _sr, False)
+
+    # --- X10 timings (info only) ---
+    time_both("tpu-calleearity",
+              lambda: T._callee_arity(_st, 0, {}, _sr, False),
+              lambda: r.callee_arity(_st, 0, {}, _sr, False),
+              500, gate=False)
+
+    # --- X9 equality (unrouted twins) ---
+    assert T._partition(_st, "Swiat", {}, {}) == \
+        r.partition(_st, "Swiat", {}, {})
+    _PP = lambda p, k: _NS(passing=p, kind=k)  # noqa: E731
+    _pr = [_PP("var", "Byte"), _PP("var", "Byte"),
+           _PP("value", "Word")]
+    assert T._param_groups(_pr) == r.param_groups(_pr)
+    assert T._param_groups(_pr, ["A", "B", "C"]) == \
+        r.param_groups(_pr, ["A", "B", "C"])
+    _s1 = T._system_tpu_candidate()
+    _s2 = r.system_tpu_candidate()
+    assert (_s1 is None) == (_s2 is None)
+    if _s1 is not None:
+        assert (str(_s1[0]), _s1[1].name) == \
+            (str(_s2[0]), _s2[1].name)
+    _fw = _NS(proc_by_entry=lambda: {
+        5: _NS(sig=_NS(params=[_NS(passing="value",
+                                  kind="Word")]))})
+    assert T._const_text(_fw, 5, False, 7, None) == \
+        r.const_text(_fw, 5, False, 7, None)
+
+    # --- X9 timings (info only) ---
+    time_both("tpu-partition",
+              lambda: T._partition(_st, "Swiat", {}, {}),
+              lambda: r.partition(_st, "Swiat", {}, {}), 20,
+              gate=False)
+    time_both("tpu-paramgroups",
+              lambda: T._param_groups(_pr),
+              lambda: r.param_groups(_pr), 2000, gate=False)
+    time_both("tpu-systpucand",
+              lambda: T._system_tpu_candidate(),
+              lambda: r.system_tpu_candidate(), 20,
+              gate=False)
+    time_both("tpu-consttext",
+              lambda: T._const_text(_fw, 5, False, 7, None),
+              lambda: r.const_text(_fw, 5, False, 7, None),
+              2000, gate=False)
+
+    # --- X9 equality (unrouted twins) ---
+    import shutil as _sh
+    import tempfile as _tf
+    _td = _tf.mkdtemp()
+    try:
+        _sh.copy("corpus/BOMBKI/SWIAT.TPU", _td + "/A.TPU")
+        _sh.copy("corpus/BOMBKI/SWIAT.TPU", _td + "/M.TPU")
+        _b1 = T._sibling_tpus(_td + "/M.TPU")
+        _b2 = r.sibling_tpus(_td + "/M.TPU")
+        assert sorted(_b1[0]) == sorted(_b2[0]) and \
+            _b1[1] == _b2[1] == []
+        assert _b1[0]["swiat"].name == _b2[0]["swiat"].name
+    finally:
+        _sh.rmtree(_td, ignore_errors=True)
+    _ptpu = open("corpus/TP70/TURBO.TPL/PRINTER.TPU",
+                 "rb").read()
+    _sc1, _sc2 = T.CkScorer(_ptpu, ["printer"]), \
+        T.CkScorer(_ptpu, ["printer"])
+    assert T.CkScorer.score(_sc1, [[4]]) == \
+        r.ckscorer_score(_sc2, [[4]])
+    assert (_sc1.evals, _sc2.evals) == (1, 1)
+
+    # --- X9 timings (info only) ---
+    _td = _tf.mkdtemp()
+    try:
+        _sh.copy("corpus/BOMBKI/SWIAT.TPU", _td + "/M.TPU")
+        time_both("tpu-siblings",
+                  lambda: T._sibling_tpus(_td + "/M.TPU"),
+                  lambda: r.sibling_tpus(_td + "/M.TPU"), 20,
+                  gate=False)
+    finally:
+        _sh.rmtree(_td, ignore_errors=True)
+    time_both("tpu-ckscore",
+              lambda: T.CkScorer.score(T.CkScorer(_ptpu,
+                                                 ["printer"]),
+                                      [[4]]),
+              lambda: r.ckscorer_score(T.CkScorer(_ptpu,
+                                                 ["printer"]),
+                                      [[4]]), 20, gate=False)
+
+    # --- X11 equality (unrouted twins) ---
+    from tpdecomp.disasm import disassemble as _dis11
+    _rk = lambda k, i, t, x: SimpleNamespace(  # noqa: E731
+        kind=k, insn=i, target=t, text=x)
+    _rins = _dis11(bytes([0x90, 0x74, 0x03, 0x90]), 0, set())
+    _rins[1].branch_target = 3
+    _ritems = [_rk("insn", _i, "", "") for _i in _rins] + \
+        [_rk("call", None, "Foo", "")]
+    assert T._render_items(None, _ritems, "asm", "  ") == \
+        r.render_items(None, _ritems, "asm", "  ")
+    assert T._render_items(None, _ritems, "tpu", "  ",
+                           allow_286=False) == \
+        r.render_items(None, _ritems, "tpu", "  ",
+                       allow_286=False)
+    _sout = ["unit u;", "implementation",
+             "  call StandinOne;", "end."]
+    _stt = SimpleNamespace(
+        entries=[SimpleNamespace(index=1, block=0, offset=0)],
+        blocks=[SimpleNamespace(code=bytes(range(20)),
+                                relocs=[])])
+    _o1, _o2 = list(_sout), list(_sout)
+    T._stub_dangling_standins(_stt, _o1, {1: "StandinOne"}, 2)
+    r.stub_dangling_standins(_stt, _o2, {1: "StandinOne"}, 2)
+    assert _o1 == _o2
+
+    # --- X11 timings (info only) ---
+    time_both("tpu-renderitems",
+              lambda: T._render_items(None, _ritems, "asm",
+                                      "  "),
+              lambda: r.render_items(None, _ritems, "asm", "  "),
+              500, gate=False)
+    time_both("tpu-stubstand",
+              lambda: T._stub_dangling_standins(
+                  _stt, list(_sout), {1: "StandinOne"}, 2),
+              lambda: r.stub_dangling_standins(
+                  _stt, list(_sout), {1: "StandinOne"}, 2),
+              500, gate=False)
+
+    # --- X12 equality (unrouted twins) ---
+    _sys0 = T.SystemSymbols(offsets={})
+    _sys1 = T.SystemSymbols(offsets={1: "a"})
+    assert T.SystemSymbols.__bool__(_sys0) == \
+        r.systemsymbols_bool(_sys0)
+    assert T.SystemSymbols.__bool__(_sys1) == \
+        r.systemsymbols_bool(_sys1)
+    assert T.system_public_offsets() == r.system_public_offsets()
+    _swb = open("corpus/BOMBKI/SWIAT.TPU", "rb").read()
+    assert T.init_body_texts(_swb) == r.init_body_texts(_swb)
+    assert T.unit_body_texts(_swb) == r.unit_body_texts(_swb)
+    _bt = T.parse_tpu(_swb)
+    _bb = _bt.blocks[0]
+    assert T._block_shows_gplus(_bt, _bb) == \
+        r.block_shows_gplus(_bt, _bb)
+
+    # --- X12 timings (info only) ---
+    time_both("tpu-sysbool",
+              lambda: T.SystemSymbols.__bool__(_sys1),
+              lambda: r.systemsymbols_bool(_sys1), 5000,
+              gate=False)
+    time_both("tpu-syspub",
+              lambda: T.system_public_offsets(),
+              lambda: r.system_public_offsets(), 200,
+              gate=False)
+    time_both("tpu-unittexts",
+              lambda: T.unit_body_texts(_swb),
+              lambda: r.unit_body_texts(_swb), 20, gate=False)
+    time_both("tpu-gplus",
+              lambda: T._block_shows_gplus(_bt, _bb),
+              lambda: r.block_shows_gplus(_bt, _bb), 2000,
+              gate=False)
+
+    # --- X13 equality (unrouted twins) ---
+    assert T._hash_stream(bytes(range(256))) == \
+        r.hash_stream(bytes(range(256)))
+    assert T._hash_stream(b"ABC") == r.hash_stream(b"ABC")
+    assert T.load_system_symbols() == r.load_system_symbols()
+    assert T._slice_gplus(_bb, _bt) == r.slice_gplus(_bb, _bt)
+    assert T._caret_target(0x1234, 7, 7, None, {}) == \
+        r.caret_target(0x1234, 7, 7, None, {})
+    assert T._caret_target(5, 9, None, 9, {5: "S"}) == \
+        r.caret_target(5, 9, None, 9, {5: "S"})
+
+    # --- X13 timings (info only) ---
+    _hsw = bytes(range(256))
+    time_both("tpu-hashstream",
+              lambda: T._hash_stream(_hsw),
+              lambda: r.hash_stream(_hsw), 2000, gate=False)
+    time_both("tpu-loadsys",
+              lambda: T.load_system_symbols(),
+              lambda: r.load_system_symbols(), 200,
+              gate=False)
+    time_both("tpu-slicegplus",
+              lambda: T._slice_gplus(_bb, _bt),
+              lambda: r.slice_gplus(_bb, _bt), 2000,
+              gate=False)
+    time_both("tpu-carettgt",
+              lambda: T._caret_target(5, 9, None, 9, {5: "S"}),
+              lambda: r.caret_target(5, 9, None, 9, {5: "S"}),
+              5000, gate=False)
+
+    # --- X14 equality (unrouted twins) ---
+    assert T._parse_array_desc(_swb, 0, 0, None, {}, {}) == \
+        r.parse_array_desc(_swb, 0, 0, None, {}, {})
+    assert T._proc_is_function(_bt, _swb, 0) == \
+        r.proc_is_function(_bt, _swb, 0)
+
+    # --- X14 timings (info only) ---
+    time_both("tpu-arraydesc",
+              lambda: T._parse_array_desc(
+                  _swb, 0, 0, None, {}, {}),
+              lambda: r.parse_array_desc(
+                  _swb, 0, 0, None, {}, {}), 2000,
+              gate=False)
+    time_both("tpu-procisfunc",
+              lambda: T._proc_is_function(_bt, _swb, 0),
+              lambda: r.proc_is_function(_bt, _swb, 0), 500,
+              gate=False)
+
+    # --- X15 equality (unrouted twins) ---
+    _vb = SimpleNamespace(size=8)
+    _mm = [SimpleNamespace(offset=0, size=2, kind="Word",
+                           name="a"),
+           SimpleNamespace(offset=2, size=2, kind="Word",
+                           name="b"),
+           SimpleNamespace(offset=4, size=2, kind="Word",
+                           name="c"),
+           SimpleNamespace(offset=6, size=2, kind="Word",
+                           name="d")]
+    assert T._block_var_lines(1, _vb, _mm) == \
+        r.block_var_lines(1, _vb, _mm)
+    assert T._sliced_entry(_bt, 0) == r.sliced_entry(_bt, 0)
+    assert T._called_entries(_bt, _bb, 0, 0) == \
+        r.called_entries(_bt, _bb, 0, 0)
+    assert T._needs_forward(_bt, _bt.procs[0], {}) == \
+        r.needs_forward(_bt, _bt.procs[0], {})
+    _ty = SimpleNamespace(kind="array", name="A", low=0,
+                          high=9, elem="Byte")
+    assert T._type_decl_lines(_ty) == r.type_decl_lines(_ty)
+
+    # --- X15 timings (info only) ---
+    time_both("tpu-blockvar",
+              lambda: T._block_var_lines(1, _vb, _mm),
+              lambda: r.block_var_lines(1, _vb, _mm), 2000,
+              gate=False)
+    time_both("tpu-slicedentry",
+              lambda: T._sliced_entry(_bt, 0),
+              lambda: r.sliced_entry(_bt, 0), 500,
+              gate=False)
+    time_both("tpu-calledentries",
+              lambda: T._called_entries(_bt, _bb, 0, 0),
+              lambda: r.called_entries(_bt, _bb, 0, 0), 500,
+              gate=False)
+    time_both("tpu-needsfwd",
+              lambda: T._needs_forward(_bt, _bt.procs[0],
+                                       {}),
+              lambda: r.needs_forward(_bt, _bt.procs[0],
+                                      {}), 500, gate=False)
+    time_both("tpu-typedecl",
+              lambda: T._type_decl_lines(_ty),
+              lambda: r.type_decl_lines(_ty), 2000,
+              gate=False)
+
 
 @bench
 def bench_project():
@@ -4012,6 +5776,240 @@ def bench_project():
                                   {0xC6B: {"PADFE": 0xADFE}}, set()),
               2000, gate=False)
 
+    # --- X2 equality (unrouted twin) ---
+    for _nm in ("BOMBKI", "my game!", "", "a" * 40):
+        assert P.main_program_file(_nm) == r.main_program_file(_nm)
+
+    # --- X2 timings (info only) ---
+    time_both("proj-mpf",
+              lambda: P.main_program_file("BOMBKI"),
+              lambda: r.main_program_file("BOMBKI"), 2000,
+              gate=False)
+
+    # --- X4 equality (unrouted twin) ---
+    import os as _os
+    _oldj = _os.environ.get("TPDECOMP_JOBS")
+    try:
+        for _jv in ("4", "abc", ""):
+            _os.environ["TPDECOMP_JOBS"] = _jv
+            assert P._unit_jobs_count() == r.unit_jobs_count()
+        del _os.environ["TPDECOMP_JOBS"]
+        assert P._unit_jobs_count() == r.unit_jobs_count()
+
+        # --- X4 timings (info only) ---
+        _os.environ["TPDECOMP_JOBS"] = "4"
+        time_both("proj-unitjobs",
+                  lambda: P._unit_jobs_count(),
+                  lambda: r.unit_jobs_count(), 2000,
+                  gate=False)
+    finally:
+        if _oldj is None:
+            _os.environ.pop("TPDECOMP_JOBS", None)
+        else:
+            _os.environ["TPDECOMP_JOBS"] = _oldj
+
+    # --- X6 equality (unrouted twin) ---
+    for _pg, _ii, _ue, _dd in (
+            (1, {1: 5}, {1: {5: "Foo"}}, {"Foo"}),
+            (2, {1: 5}, {1: {5: "Foo"}}, {"Foo"}),
+            (1, {1: 5}, {}, {"Foo"}),
+            (1, {1: 5}, {1: {5: "Foo"}}, {"Bar"})):
+        assert P._init_entry_name(_pg, _ii, _ue, _dd) == \
+            r.init_entry_name(_pg, _ii, _ue, _dd)
+
+    # --- X6 timings (info only) ---
+    time_both("proj-initentry",
+              lambda: P._init_entry_name(1, {1: 5},
+                                        {1: {5: "Foo"}}, {"Foo"}),
+              lambda: r.init_entry_name(1, {1: 5},
+                                       {1: {5: "Foo"}}, {"Foo"}),
+              2000, gate=False)
+
+    # --- X7 equality (unrouted twin) ---
+    from tpdecomp.disasm import disassemble as _dis
+    _ins = _dis(b"\x90\xc3\x89\xd8", 0, set())
+    assert P._merged_byte_weights(_ins, _ins) == \
+        r.merged_byte_weights(_ins, _ins)
+    assert P._merged_byte_weights([], []) == \
+        r.merged_byte_weights([], []) == {}
+
+    # --- X7 timings (info only) ---
+    time_both("proj-mergedw",
+              lambda: P._merged_byte_weights(_ins, _ins),
+              lambda: r.merged_byte_weights(_ins, _ins), 500,
+              gate=False)
+
+    # --- X8 equality (unrouted twins) ---
+    from types import SimpleNamespace as _NSP
+    from unittest.mock import patch as _patch4
+    _H = lambda u, b: _NSP(unit=u, build=b)  # noqa: E731
+    with _patch4.object(P, "identify_stock_unit",
+                      return_value=[_H("CRT", "7.0"),
+                                    _H("DOS", "7.0")]):
+        assert P._member_stock_note(b"d", 1, {1: "unit"}, {}) == \
+            r.member_stock_note(b"d", 1, {1: "unit"}, {})
+    _ch = {1: [_H("CRT", "7.0"), _H("crt", "7.01")]}
+    with _patch4.object(P, "identify_stock_unit",
+                        return_value=[]):
+        assert P._member_stock_note(b"d", 1, {1: "system"},
+                                    _ch) == \
+            r.member_stock_note(b"d", 1, {1: "system"}, _ch)
+    _sg = [(0, 100, 1), (100, 200, 2)]
+    _cu = {1: ("U1",), 2: ("U2",)}
+    _f1, _f2 = P._make_name_prefix(_sg, _cu, set(), 1), \
+        r.make_name_prefix(_sg, _cu, set(), 1)
+    for _o, _k in ((50, "word"), (150, "word"), (150, "file"),
+                   (500, "word")):
+        assert _f1(_o, _k) == _f2(_o, _k)
+    assert P._unit_job_cache_key(7, (1, 2, "last"),
+                                 {"a": 1}) == \
+        r.unit_job_cache_key(7, (1, 2, "last"), {"a": 1})
+
+    # --- X8 timings (info only) ---
+    time_both("proj-memstock",
+              lambda: P._member_stock_note(b"d", 1, {1: "x"},
+                                           {}),
+              lambda: r.member_stock_note(b"d", 1, {1: "x"},
+                                          {}), 2000, gate=False)
+
+    # --- X9 equality (unrouted twin) ---
+    from unittest.mock import patch as _patch6
+    from tpdecomp import segments as _SG
+    with _patch6.object(_SG, "analyse_unit",
+                        return_value=_NSP(spans=[1, 2, 3])):
+        _c1, _c2 = {}, {}
+        P._record_census(_c1, "U", b"d", 1, [(5, "g")])
+        r.record_census(_c2, "U", b"d", 1, [(5, "g")])
+        assert _c1 == _c2 == {"U.PAS": (2, 3, "g")}
+
+    # --- X9 timings (info only) ---
+    with _patch6.object(_SG, "analyse_unit",
+                        return_value=_NSP(spans=[1, 2, 3])):
+        time_both("proj-recordcensus",
+                  lambda: P._record_census({}, "U", b"d", 1,
+                                           [(5, "g")]),
+                  lambda: r.record_census({}, "U", b"d", 1,
+                                          [(5, "g")]), 2000,
+                  gate=False)
+
+    # --- X10 equality (unrouted twins; heavy seams mocked) ---
+    from tpdecomp import emu as _E
+    with _patch6.object(P, "link_objects",
+                        return_value={"M.PAS": b"o"}):
+        with _patch6.object(_E, "compiler_dir",
+                            return_value=None):
+            assert P.workdir_files({"M.PAS": b"o"}, "7.0") == \
+                r.workdir_files({"M.PAS": b"o"}, "7.0")
+    _vb = dict(data=b"d", global_items=["g"], main_split="ms",
+               main_relocs="mr", ordered=[1], kinds={1: "unit"},
+               demoted=set(), renamed=set(), dependencies={})
+    from tpdecomp import unit_reconstruct as _UR
+    with _patch6.object(P, "_collect_ds_refs",
+                        return_value=(set(), set(), [])), \
+            _patch6.object(P, "_verified_code",
+                           return_value=[]), \
+            _patch6.object(_UR, "unit_data_refs",
+                           return_value={1}), \
+            _patch6.object(P, "_var_carve_optimize",
+                           return_value="OPT"):
+        assert P._var_carve_partition(**_vb) == \
+            r.var_carve_partition(**_vb) == "OPT"
+
+    # --- X10 timings (info only) ---
+    with _patch6.object(P, "link_objects",
+                        return_value={"M.PAS": b"o"}):
+        with _patch6.object(_E, "compiler_dir",
+                            return_value=None):
+            time_both("proj-workdir",
+                      lambda: P.workdir_files({"M.PAS": b"o"},
+                                              "7.0"),
+                      lambda: r.workdir_files({"M.PAS": b"o"},
+                                              "7.0"), 500,
+                      gate=False)
+    with _patch6.object(P, "_collect_ds_refs",
+                        return_value=(set(), set(), [])), \
+            _patch6.object(P, "_verified_code",
+                           return_value=[]), \
+            _patch6.object(_UR, "unit_data_refs",
+                           return_value={1}), \
+            _patch6.object(P, "_var_carve_optimize",
+                           return_value="OPT"):
+        time_both("proj-varcarve",
+                  lambda: P._var_carve_partition(**_vb),
+                  lambda: r.var_carve_partition(**_vb), 500,
+                  gate=False)
+    time_both("proj-nameprefix",
+              lambda: _f1(150, "word"),
+              lambda: _f2(150, "word"), 2000, gate=False)
+    time_both("proj-cachekey",
+              lambda: P._unit_job_cache_key(7, (1, 2), {"a": 1}),
+              lambda: r.unit_job_cache_key(7, (1, 2), {"a": 1}),
+              2000, gate=False)
+
+    # --- X11 equality (unrouted twin) ---
+    _pi = lambda i, w, rl, m: SimpleNamespace(  # noqa: E731
+        id=i, raw=w, reloc=rl, mnemonic=m)
+    _pt3 = [_pi(P.X86_INS_MOV, b"\xa1\x00\x10", None, "mov"),
+            _pi(P.X86_INS_CMP, b"\x3b\x06\x02\x10", None, "cmp"),
+            _pi(0, b"\x74\x05", None, "je")]
+    _pexe = open("corpus/BOMBKI/BOMBKI.EXE", "rb").read()
+    _pitems = [("integer", 0x1000, 2), ("word", 0x1002, 2)]
+    assert P._propagate_eq_integers(_pexe, [], _pt3, _pitems,
+                                    {}) == \
+        r.propagate_eq_integers(_pexe, [], _pt3, _pitems, {})
+
+    # --- X11 timings (info only) ---
+    time_both("proj-propeq",
+              lambda: P._propagate_eq_integers(
+                  _pexe, [], _pt3, _pitems, {}),
+              lambda: r.propagate_eq_integers(
+                  _pexe, [], _pt3, _pitems, {}), 20,
+              gate=False)
+
+    # --- X13 equality (unrouted twin; kwargs post-state) ---
+    from unittest.mock import patch as _patchJ
+    _job = (7, (1, 2, 3, 4, "S5"),
+            {"_prefix_parts": (["s"], ["v"]), "a": 1})
+    with _patchJ.object(P, "reconstruct_linked_unit",
+                        return_value="TEXT"), \
+            _patchJ.object(P, "_make_name_prefix",
+                           return_value="PREFIX"):
+        import copy as _cpy
+        _j1, _j2 = _cpy.deepcopy(_job), _cpy.deepcopy(_job)
+        assert P._linked_unit_job(_j1) == \
+            r.linked_unit_job(_j2)
+        assert _j1 == _j2
+
+    # --- X13 timings (info only) ---
+    with _patchJ.object(P, "reconstruct_linked_unit",
+                        return_value="TEXT"), \
+            _patchJ.object(P, "_make_name_prefix",
+                           return_value="PREFIX"):
+        import copy as _cpy
+        time_both("proj-linkjob",
+                  lambda: P._linked_unit_job(
+                      _cpy.deepcopy(_job)),
+                  lambda: r.linked_unit_job(
+                      _cpy.deepcopy(_job)), 2000, gate=False)
+
+    # --- X14 equality (unrouted twin) ---
+    with _patchJ.object(P, "_init_entry_name",
+                        return_value="InitMe"):
+        assert P._startup_init_call(7, {}, {}, {7: "unit"},
+                                    {}, set(), {7}) == \
+            r.startup_init_call(7, {}, {}, {7: "unit"},
+                                {}, set(), {7})
+
+    # --- X14 timings (info only) ---
+    with _patchJ.object(P, "_init_entry_name",
+                        return_value="InitMe"):
+        time_both("proj-startupinit",
+                  lambda: P._startup_init_call(
+                      7, {}, {}, {7: "unit"}, {}, set(), {7}),
+                  lambda: r.startup_init_call(
+                      7, {}, {}, {7: "unit"}, {}, set(), {7}),
+                  2000, gate=False)
+
 
 @bench
 def bench_cli():
@@ -4191,6 +6189,73 @@ def bench_cli():
               lambda: cap(r.bundle_table, big_files, big_rows,
                          color=False, census=big_census), 20,
               gate=False)
+
+    # --- X11 equality (unrouted twin; stderr compared) ---
+    from pathlib import Path as _Pth
+    from types import SimpleNamespace as _NSC
+    from unittest.mock import patch as _patch_osp
+
+    from tpdecomp import stockunits as _SU
+    _scan1 = _NSC(unit="Crt", builds=("7.0",), block=2,
+                  spans=((0, 4, b"aaaa", b"bbbb"),),
+                  paragraph=0x1234)
+
+    def _run_osp(fn):
+        _buf = io.StringIO()
+        _old = sys.stderr
+        sys.stderr = _buf
+        try:
+            _ret = fn(b"data", True)
+        finally:
+            sys.stderr = _old
+        return _ret, _buf.getvalue()
+
+    def _seams():
+        return (
+            _patch_osp.object(_SU, "scan_stock_windows",
+                              return_value=[_scan1]),
+            _patch_osp.object(_SU, "stock_tpu_image",
+                              return_value=(b"t", "s", "h", 9)),
+            _patch_osp.object(_SU, "stock_patches_dir",
+                              return_value=_Pth("/tmp/x")),
+            _patch_osp.object(_SU, "build_patch_record",
+                              return_value=("n", "text", b"t")),
+            _patch_osp.object(_SU, "find_matching_record",
+                              return_value=None),
+            _patch_osp.object(_SU, "write_stock_patch",
+                              return_value=("p", "t", True)),
+        )
+
+    _p1, _p2, _p3, _p4, _p5, _p6 = _seams()
+    with _p1, _p2, _p3, _p4, _p5, _p6:
+        assert _run_osp(C._offer_stock_patches) == \
+            _run_osp(r.offer_stock_patches)
+
+    # --- X11 timings (info only) ---
+    _p1, _p2, _p3, _p4, _p5, _p6 = _seams()
+    with _p1, _p2, _p3, _p4, _p5, _p6:
+        time_both("cli-offerstock",
+                  lambda: _run_osp(C._offer_stock_patches),
+                  lambda: _run_osp(r.offer_stock_patches), 200,
+                  gate=False)
+
+    # --- X13 equality (unrouted twin) ---
+    from types import SimpleNamespace as _NSW
+    _wrow = _NSW(orig_size=None)
+    with _patch_osp.object(C, "_shim_at", return_value=None):
+        assert C._white_row({}, _wrow, "System") == \
+            r.white_row({}, _wrow, "System")
+    with _patch_osp.object(C, "_shim_at",
+                           return_value=("a", "s")):
+        assert C._white_row({}, None, "Crt") == \
+            r.white_row({}, None, "Crt")
+
+    # --- X13 timings (info only) ---
+    with _patch_osp.object(C, "_shim_at", return_value=None):
+        time_both("cli-whiterow",
+                  lambda: C._white_row({}, _wrow, "System"),
+                  lambda: r.white_row({}, _wrow, "System"),
+                  5000, gate=False)
 
 
 @bench
@@ -5061,6 +7126,27 @@ def bench_disasm():
               lambda: r.repeat_cond_text(("A", "byte"), 2,
                                          5, "jne"), 2000,
               gate=False)
+
+    # --- X12 equality (unrouted twins; post_init post-state) ---
+    _dins = D.disassemble(bytes([0x90, 0x74, 0x03, 0xC3]),
+                          0, set())
+    for _di in _dins:
+        assert Insn.text.fget(_di) == r.insn_text(_di)
+        assert Insn.end.fget(_di) == r.insn_end(_di)
+    _mkpost = lambda i, m: SimpleNamespace(id=i, mnemonic=m)
+    for _ii, _mm in ((0, "nop"), (5, "nop"), (0, ""),
+                     (0, "zzz_nope")):
+        _a, _b = _mkpost(_ii, _mm), _mkpost(_ii, _mm)
+        assert Insn.__post_init__(_a) == r.insn_post_init(_b)
+        assert (_a.id, _b.id) and _a.id == _b.id
+
+    # --- X12 timings (info only) ---
+    time_both("dis-insntext",
+              lambda: Insn.text.fget(_dins[0]),
+              lambda: r.insn_text(_dins[0]), 5000, gate=False)
+    time_both("dis-insnend",
+              lambda: Insn.end.fget(_dins[0]),
+              lambda: r.insn_end(_dins[0]), 5000, gate=False)
 
 
 @bench
@@ -9479,6 +11565,146 @@ def bench_unit_reconstruct():
                                       []),
               lambda: r.render_write(_uc, 0, [], False, [],
                                      []), 2000, gate=False)
+
+    # --- X6 equality (unrouted twins) ---
+    from types import SimpleNamespace as _NSU
+    _rl = U.RecordLayout(4, 8, ("a",), lo=1)
+    _ol = U.OverlayLayout(2, 4, "Byte", 9)
+    assert U.RecordLayout.__getnewargs__(_rl) == \
+        r.recordlayout_getnewargs(_rl) == (4, 8, ("a",))
+    assert U.OverlayLayout.__getnewargs__(_ol) == \
+        r.overlaylayout_getnewargs(_ol) == (2, 4, "Byte", 9)
+    _sc = _NSU(entries={3: {0x10: "Main"}}, paragraph=3)
+    for _tg in (0x10, 0xAB):
+        assert U._SpanCtx.own_name(_sc, _tg) == \
+            r.spanctx_own_name(_sc, _tg)
+
+    # --- X6 timings (info only) ---
+    time_both("unit-getnewargs",
+              lambda: U.RecordLayout.__getnewargs__(_rl),
+              lambda: r.recordlayout_getnewargs(_rl), 2000,
+              gate=False)
+    time_both("unit-spanown",
+              lambda: U._SpanCtx.own_name(_sc, 0x10),
+              lambda: r.spanctx_own_name(_sc, 0x10), 2000,
+              gate=False)
+
+
+@bench
+def bench_cli_x2():
+    from types import SimpleNamespace as _NS2
+
+    from tpdecomp import cli as C2
+    from tpdecomp import tpdecomp_rs as r2
+
+    # --- X2 equality (unrouted twins) ---
+    for _v in (None, 0, 42, "x", 1.5):
+        assert C2._cell(_v) == r2.cell(_v)
+    for _f in ("A.TPU", "A.PAS", "", "tpu"):
+        assert C2._cyan_row(_f) == r2.cyan_row(_f)
+    _mk = lambda o, l, d, ro, rn: _NS2(  # noqa: E731
+        orig_size=o, linked_size=l, content_diffs=d,
+        orig_relocs=ro, new_relocs=rn)
+    _rows = [_mk(10, 12, 3, 4, 4), _mk(10, 10, 0, 4, 4),
+             _mk(None, 10, None, None, None),
+             _mk(None, 10, 1, None, 5), None]
+    for _rw in _rows:
+        _a = None if _rw is None else _NS2(**vars(_rw))
+        assert C2._size_is_red(_rw) == r2.size_is_red(_a)
+        _b = None if _rw is None else _NS2(**vars(_rw))
+        assert C2._diffs_is_red(_rw) == r2.diffs_is_red(_b)
+        for _sh in (False, True):
+            _c = None if _rw is None else _NS2(**vars(_rw))
+            assert C2._relocs_is_red(_rw, _sh) == \
+                r2.relocs_is_red(_c, _sh)
+
+    # --- X2 timings (info only) ---
+    _rr = _mk(10, 12, 3, 4, 4)
+    _rs = _mk(10, 12, 3, 4, 4)
+    time_both("cli-cell",
+              lambda: C2._cell(42),
+              lambda: r2.cell(42), 5000, gate=False)
+    time_both("cli-cyanrow",
+              lambda: C2._cyan_row("A.TPU"),
+              lambda: r2.cyan_row("A.TPU"), 5000,
+              gate=False)
+    time_both("cli-sizered",
+              lambda: C2._size_is_red(_rr),
+              lambda: r2.size_is_red(_rs), 5000,
+              gate=False)
+    time_both("cli-diffsred",
+              lambda: C2._diffs_is_red(_rr),
+              lambda: r2.diffs_is_red(_rs), 5000,
+              gate=False)
+    time_both("cli-relocsred",
+              lambda: C2._relocs_is_red(_rr),
+              lambda: r2.relocs_is_red(_rs), 5000,
+              gate=False)
+
+    # --- X3 equality (unrouted twin) ---
+    _files = {"A.PAS": "unit A;", "B.PAS": b"bytes"}
+    for _fn in ("A.PAS", "B.PAS", "Z.PAS"):
+        assert C2._shim_at(_files, _fn) == r2.shim_at(_files, _fn)
+
+    # --- X3 timings (info only) ---
+    time_both("cli-shimat",
+              lambda: C2._shim_at(_files, "A.PAS"),
+              lambda: r2.shim_at(_files, "A.PAS"), 2000,
+              gate=False)
+
+    # --- X4 equality (unrouted twin; same env both sides) ---
+    assert C2._color_enabled() == r2.color_enabled()
+
+    # --- X4 timings (info only) ---
+    time_both("cli-color",
+              lambda: C2._color_enabled(),
+              lambda: r2.color_enabled(), 2000, gate=False)
+
+    # --- X8 equality (unrouted twins; heavy seams mocked) ---
+    from unittest.mock import patch as _patch5
+    _art = _NS2(kind="exe", version="7.0")
+    with _patch5.object(C2, "detect", return_value=_art):
+        with _patch5.object(C2, "reconstruct_bundle",
+                            return_value={"M.PAS": "SRC"}):
+            with _patch5.object(C2, "main_program_file",
+                                return_value="M.PAS"):
+                assert C2._main_program_text(b"d", "p", "s",
+                                             "l") == \
+                    r2.main_program_text(b"d", "p", "s", "l")
+                time_both("cli-mainprog",
+                          lambda: C2._main_program_text(
+                              b"d", "p", "s", "l"),
+                          lambda: r2.main_program_text(
+                              b"d", "p", "s", "l"), 500,
+                          gate=False)
+    import io as _io
+    from contextlib import redirect_stderr as _rs
+    _b1, _b2 = _io.StringIO(), _io.StringIO()
+    with _rs(_b1):
+        C2._report_byte_perfect(b"a", b"a", None, False)
+    with _rs(_b2):
+        r2.report_byte_perfect(b"a", b"a", None, False)
+    assert _b1.getvalue() == _b2.getvalue()
+    with _rs(_io.StringIO()):
+        time_both("cli-reportbp",
+                  lambda: C2._report_byte_perfect(b"a", b"a",
+                                                  None, False),
+                  lambda: r2.report_byte_perfect(b"a", b"a",
+                                                 None, False),
+                  500, gate=False)
+
+    # --- X9 equality (unrouted twin) ---
+    _of = {"A.TPU": b"tpudata", "B.PAS": "unit B;",
+           "B.OBJ": b"obj", "C.PAS": "unit C;"}
+    for _fn in ("A.TPU", "B.PAS", "C.PAS", "Z.PAS"):
+        assert C2._object_marker(_of, _fn) == \
+            r2.object_marker(_of, _fn)
+
+    # --- X9 timings (info only) ---
+    time_both("cli-objmarker",
+              lambda: C2._object_marker(_of, "B.PAS"),
+              lambda: r2.object_marker(_of, "B.PAS"), 2000,
+              gate=False)
 
 
 def main(argv):

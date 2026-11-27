@@ -107,23 +107,8 @@ fn unpack_slice<'py>(
     let start = pos.into_pyobject(py)?;
     let stop = start.call_method1("__add__", (n as i64,))?;
     let full = py.get_type::<PySlice>().call1((start, stop, 1))?;
-    let got: Vec<Bound<'_, PyAny>> =
-        insns.get_item(full)?.try_iter()?.collect::<PyResult<_>>()?;
-    if got.len() != n {
-        if got.len() < n {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                format!(
-                    "not enough values to unpack (expected {n}, got {})",
-                    got.len()
-                ),
-            ));
-        }
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "too many values to unpack (expected {n}, got {})",
-            got.len()
-        )));
-    }
-    Ok(got)
+    let got = insns.get_item(full)?;
+    crate::tpu::unpack_exact(&got, n)
 }
 
 /// `disasm.is_branch_bytes` twin: branch opener past prefixes.
@@ -1703,24 +1688,7 @@ fn str_expr_threaded_copyfn(
         return Ok(None);
     }
     // NOTE: `_, temp, inputs, deflen = got` unpacks exactly 4.
-    let parts: Vec<Bound<'_, PyAny>> =
-        got.try_iter()?.collect::<PyResult<_>>()?;
-    if parts.len() != 4 {
-        if parts.len() < 4 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                format!(
-                    "not enough values to unpack (expected 4, got {})",
-                    parts.len()
-                ),
-            ));
-        }
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            format!(
-                "too many values to unpack (expected 4, got {})",
-                parts.len()
-            ),
-        ));
-    }
+    let parts = crate::tpu::unpack_exact(&got, 4)?;
     let temp = parts[1].clone().unbind();
     let inputs = parts[2].clone().unbind();
     let deflen = parts[3].clone();
@@ -3792,6 +3760,65 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(assign_call, m)?)?;
         m.add_function(wrap_pyfunction!(assign_local_call, m)?)?;
         m.add_function(wrap_pyfunction!(repeat_cond_text, m)?)?;
+        m.add_function(wrap_pyfunction!(insn_text, m)?)?;
+        m.add_function(wrap_pyfunction!(insn_end, m)?)?;
+        m.add_function(wrap_pyfunction!(insn_post_init, m)?)?;
+        Ok(())
+    }
+
+    /// `disasm.Insn.text` twin: mnemonic plus operands.
+    #[pyfunction]
+    fn insn_text(
+        py: Python<'_>,
+        slf: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let builtins = py.import("builtins")?;
+        let fm = builtins
+            .call_method1("format", (slf.getattr("mnemonic")?, ""))?;
+        let fo = builtins
+            .call_method1("format", (slf.getattr("op_str")?, ""))?;
+        let s = fm
+            .add(" ".into_pyobject(py)?.into_any())?
+            .add(&fo)?;
+        Ok(s.call_method0("strip")?.unbind())
+    }
+
+    /// `disasm.Insn.end` twin: address past the encoding.
+    #[pyfunction]
+    fn insn_end(
+        py: Python<'_>,
+        slf: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let op = py.import("operator")?;
+        Ok(op
+            .call_method1(
+                "add",
+                (
+                    slf.getattr("addr")?,
+                    slf.getattr("raw")?.len()?,
+                ),
+            )?
+            .unbind())
+    }
+
+    /// `disasm.Insn.__post_init__` twin: id from mnemonic.
+    #[pyfunction]
+    fn insn_post_init(
+        py: Python<'_>,
+        slf: &Bound<PyAny>,
+    ) -> PyResult<()> {
+        let disasm = py.import("tpdecomp.disasm")?;
+        if !slf.getattr("id")?.is_truthy()?
+            && slf.getattr("mnemonic")?.is_truthy()?
+        {
+            slf.setattr(
+                "id",
+                disasm.getattr("MNEMONIC_TO_ID")?.call_method1(
+                    "get",
+                    (slf.getattr("mnemonic")?, 0),
+                )?,
+            )?;
+        }
         Ok(())
     }
 }

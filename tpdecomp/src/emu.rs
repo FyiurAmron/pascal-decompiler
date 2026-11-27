@@ -615,6 +615,128 @@ pub mod bridge {
         super::dosemu_cmd()
     }
 
+    /// `emu.dosbox_cmd` twin: DOSBox-X command, xvfb-wrapped headless.
+    #[pyfunction(name = "dosbox_cmd")]
+    fn dosbox_cmd_twin(py: Python<'_>) -> PyResult<Option<Vec<Py<PyAny>>>> {
+        let emu = py.import("tpdecomp.emu")?;
+        let shutil = emu.getattr("shutil")?;
+        let exe = shutil.call_method1("which", ("dosbox-x",))?;
+        if exe.is_none() {
+            return Ok(None);
+        }
+        let os = emu.getattr("os")?;
+        let display = os.getattr("environ")?.call_method1("get", ("DISPLAY",))?;
+        if !display.is_truthy()? {
+            let xvfb = shutil.call_method1("which", ("xvfb-run",))?;
+            if xvfb.is_truthy()? {
+                return Ok(Some(vec![
+                    "xvfb-run".into_pyobject(py)?.into_any().unbind(),
+                    "-a".into_pyobject(py)?.into_any().unbind(),
+                    exe.unbind(),
+                ]));
+            }
+        }
+        Ok(Some(vec![exe.unbind()]))
+    }
+
+    /// `emu.dosemu_cmd` twin: DOSEMU command or None.
+    #[pyfunction(name = "dosemu_cmd")]
+    fn dosemu_cmd_twin(py: Python<'_>) -> PyResult<Option<Vec<Py<PyAny>>>> {
+        let emu = py.import("tpdecomp.emu")?;
+        let exe = emu
+            .getattr("shutil")?
+            .call_method1("which", ("dosemu",))?;
+        if exe.is_truthy()? {
+            return Ok(Some(vec![exe.unbind()]));
+        }
+        Ok(None)
+    }
+
+    /// `emu._find` twin: case-insensitive product lookup in a dir.
+    #[pyfunction]
+    fn find(
+        py: Python<'_>,
+        work: &Bound<PyAny>,
+        name: &Bound<PyAny>,
+        ext: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let builtins = py.import("builtins")?;
+        let want = builtins
+            .call_method1("format", (name, ""))?
+            .add(&builtins.call_method1("format", (ext, ""))?)?
+            .call_method0("upper")?;
+        for p in work.call_method0("iterdir")?.try_iter()? {
+            let p = p?;
+            if p.call_method0("is_file")?.is_truthy()?
+                && p
+                    .getattr("name")?
+                    .call_method0("upper")?
+                    .eq(&want)?
+            {
+                return Ok(p.unbind());
+            }
+        }
+        Ok(py.None())
+    }
+
+    /// `emu.compiler_dir` twin: installed compiler dir, if present.
+    #[pyfunction(name = "compiler_dir")]
+    fn compiler_dir_twin(
+        py: Python<'_>,
+        version: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let emu = py.import("tpdecomp.emu")?;
+        let op = py.import("operator")?;
+        let os = emu.getattr("os")?;
+        let cand = if version.eq("7.0")? {
+            let env = os
+                .getattr("environ")?
+                .call_method1("get", ("TP70_DIR",))?;
+            if env.is_truthy()? {
+                emu.getattr("Path")?.call1((env,))?
+            } else {
+                let tools = op.call_method1(
+                    "truediv",
+                    (emu.getattr("ROOT")?, "tools"),
+                )?;
+                op.call_method1("truediv", (tools, "tp70"))?
+            }
+        } else if version.eq("7.01")? {
+            let env = os
+                .getattr("environ")?
+                .call_method1("get", ("TP701_DIR",))?;
+            if env.is_truthy()? {
+                emu.getattr("Path")?.call1((env,))?
+            } else {
+                let tools = op.call_method1(
+                    "truediv",
+                    (emu.getattr("ROOT")?, "tools"),
+                )?;
+                op.call_method1("truediv", (tools, "tp701"))?
+            }
+        } else if version.eq("5.5")? {
+            let env = os
+                .getattr("environ")?
+                .call_method1("get", ("TP55_DIR",))?;
+            if env.is_truthy()? {
+                emu.getattr("Path")?.call1((env,))?
+            } else {
+                let tools = op.call_method1(
+                    "truediv",
+                    (emu.getattr("ROOT")?, "tools"),
+                )?;
+                op.call_method1("truediv", (tools, "tp55"))?
+            }
+        } else {
+            return Ok(py.None());
+        };
+        let tpc = op.call_method1("truediv", (&cand, "TPC.EXE"))?;
+        if tpc.call_method0("exists")?.is_truthy()? {
+            return Ok(cand.unbind());
+        }
+        Ok(py.None())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(compile_all, m)?)?;
         m.add_function(wrap_pyfunction!(compile_make, m)?)?;
@@ -622,6 +744,282 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(emu_compiler_units_dir, m)?)?;
         m.add_function(wrap_pyfunction!(emu_dosbox_cmd, m)?)?;
         m.add_function(wrap_pyfunction!(emu_dosemu_cmd, m)?)?;
+        m.add_function(wrap_pyfunction!(dosbox_cmd_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(dosemu_cmd_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(find, m)?)?;
+        m.add_function(wrap_pyfunction!(compiler_dir_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(run_dosbox, m)?)?;
+        m.add_function(wrap_pyfunction!(emu_flavor, m)?)?;
+        m.add_function(wrap_pyfunction!(run_dosemu, m)?)?;
+        m.add_function(wrap_pyfunction!(run_session, m)?)?;
+        Ok(())
+    }
+
+    /// `emu._run_session` twin: drive one emulator batch.
+    #[pyfunction]
+    fn run_session(
+        py: Python<'_>,
+        work: &Bound<PyAny>,
+        lines: &Bound<PyAny>,
+        timeout: &Bound<PyAny>,
+    ) -> PyResult<()> {
+        let emu = py.import("tpdecomp.emu")?;
+        let flavor =
+            emu.getattr("_emu_flavor")?.call0()?;
+        if flavor.eq("dosemu")? {
+            if emu.getattr("dosemu_cmd")?.call0()?.is_none() {
+                if emu
+                    .getattr("os")?
+                    .getattr("environ")?
+                    .call_method1("get", ("TPDECOMP_EMU", ""))?
+                    .call_method0("strip")?
+                    .is_truthy()?
+                {
+                    return Err(
+                        pyo3::exceptions::PyFileNotFoundError::new_err(
+                            "dosemu backend selected but dosemu is not installed",
+                        ),
+                    );
+                }
+                return Err(
+                    pyo3::exceptions::PyFileNotFoundError::new_err(
+                        "no DOS emulator available (need dosbox-x or dosemu)",
+                    ),
+                );
+            }
+            emu.getattr("_run_dosemu")?.call1((work, lines, timeout))?;
+        } else {
+            if emu.getattr("dosbox_cmd")?.call0()?.is_none() {
+                return Err(
+                    pyo3::exceptions::PyFileNotFoundError::new_err(
+                        "dosbox backend selected but dosbox-x is not installed",
+                    ),
+                );
+            }
+            emu.getattr("_run_dosbox")?.call1((work, lines, timeout))?;
+        }
+        Ok(())
+    }
+
+    /// `emu._run_dosbox` twin: drive one DOSBox-X batch.
+    #[pyfunction]
+    fn run_dosbox(
+        py: Python<'_>,
+        work: &Bound<PyAny>,
+        lines: &Bound<PyAny>,
+        timeout: &Bound<PyAny>,
+    ) -> PyResult<()> {
+        let emu = py.import("tpdecomp.emu")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let fw = builtins.call_method1("format", (work, ""))?;
+        let conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n"
+            .into_pyobject(py)?
+            .into_any()
+            .add(
+                "mount c "
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&fw)?
+                    .add("\nc:\n".into_pyobject(py)?.into_any())?,
+            )?
+            .add(
+                "\n".into_pyobject(py)?
+                    .call_method1("join", (lines,))?,
+            )?
+            .add("\nexit\n".into_pyobject(py)?.into_any())?;
+        op.call_method1("truediv", (work, "run.conf"))?
+            .call_method1("write_text", (conf,))?;
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs.set_item("SDL_VIDEODRIVER", "dummy")?;
+        let env = builtins.call_method(
+            "dict",
+            (emu.getattr("os")?.getattr("environ")?,),
+            Some(&kwargs),
+        )?;
+        let cmd = emu.getattr("dosbox_cmd")?.call0()?;
+        if cmd.is_none() {
+            return Err(pyo3::exceptions::PyAssertionError::new_err(
+                (),
+            ));
+        }
+        let subprocess = emu.getattr("subprocess")?;
+        let argv = op.call_method1(
+            "add",
+            (
+                &cmd,
+                pyo3::types::PyList::new(
+                    py,
+                    [
+                        "-conf".into_pyobject(py)?.into_any(),
+                        builtins.call_method1(
+                            "str",
+                            (op.call_method1(
+                                "truediv",
+                                (work, "run.conf"),
+                            )?,),
+                        )?,
+                        "-nogui".into_pyobject(py)?.into_any(),
+                        "-silent".into_pyobject(py)?.into_any(),
+                        "-exit".into_pyobject(py)?.into_any(),
+                    ],
+                )?,
+            ),
+        )?;
+        let run_kw = pyo3::types::PyDict::new(py);
+        run_kw.set_item("env", &env)?;
+        run_kw.set_item("timeout", timeout)?;
+        run_kw.set_item(
+            "stdout",
+            subprocess.getattr("DEVNULL")?,
+        )?;
+        run_kw.set_item(
+            "stderr",
+            subprocess.getattr("DEVNULL")?,
+        )?;
+        subprocess.call_method("run", (argv,), Some(&run_kw))?;
+        Ok(())
+    }
+
+    /// `emu._emu_flavor` twin: dosbox-or-dosemu backend pick.
+    #[pyfunction]
+    fn emu_flavor(py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let emu = py.import("tpdecomp.emu")?;
+        let op = py.import("operator")?;
+        let force = emu
+            .getattr("os")?
+            .getattr("environ")?
+            .call_method1("get", ("TPDECOMP_EMU", ""))?
+            .call_method0("strip")?
+            .call_method0("lower")?;
+        if force.eq("dosemu")? || force.eq("dosbox")? {
+            return Ok(force.unbind());
+        }
+        if force.is_truthy()? {
+            let msg: String = op
+                .call_method1(
+                    "mod",
+                    (
+                        "TPDECOMP_EMU must be dosemu or dosbox, got %r",
+                        &force,
+                    ),
+                )?
+                .extract()?;
+            return Err(pyo3::exceptions::PyValueError::new_err(msg));
+        }
+        if !emu.getattr("dosbox_cmd")?.call0()?.is_none() {
+            return Ok("dosbox".into_pyobject(py)?.into_any().unbind());
+        }
+        Ok("dosemu".into_pyobject(py)?.into_any().unbind())
+    }
+
+    /// `emu._run_dosemu` twin: drive one DOSEMU2 batch.
+    #[pyfunction]
+    fn run_dosemu(
+        py: Python<'_>,
+        work: &Bound<PyAny>,
+        lines: &Bound<PyAny>,
+        timeout: &Bound<PyAny>,
+    ) -> PyResult<()> {
+        let emu = py.import("tpdecomp.emu")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let mkdir_kw = pyo3::types::PyDict::new(py);
+        mkdir_kw.set_item("exist_ok", true)?;
+        op.call_method1("truediv", (work, "local"))?.call_method(
+            "mkdir",
+            (),
+            Some(&mkdir_kw),
+        )?;
+        let body = "\r\n"
+            .into_pyobject(py)?
+            .call_method1(
+                "join",
+                (op.call_method1(
+                    "add",
+                    (
+                        lines,
+                        pyo3::types::PyList::new(
+                            py,
+                            ["exitemu".into_pyobject(py)?],
+                        )?,
+                    ),
+                )?,),
+            )?
+            .add("\r\n".into_pyobject(py)?.into_any())?
+            .call_method1("encode", ("latin1",))?;
+        op.call_method1("truediv", (work, "BUILD.BAT"))?
+            .call_method1("write_bytes", (body,))?;
+        let env_kw = pyo3::types::PyDict::new(py);
+        env_kw.set_item("TERM", "dumb")?;
+        let env = builtins.call_method(
+            "dict",
+            (emu.getattr("os")?.getattr("environ")?,),
+            Some(&env_kw),
+        )?;
+        let cmd = emu.getattr("dosemu_cmd")?.call0()?;
+        if cmd.is_none() {
+            return Err(
+                pyo3::exceptions::PyFileNotFoundError::new_err(
+                    "dosemu backend selected but dosemu is not installed",
+                ),
+            );
+        }
+        let subprocess = emu.getattr("subprocess")?;
+        let argv = op.call_method1(
+            "add",
+            (
+                &cmd,
+                pyo3::types::PyList::new(
+                    py,
+                    [
+                        "-o".into_pyobject(py)?.into_any(),
+                        builtins.call_method1(
+                            "str",
+                            (op.call_method1(
+                                "truediv",
+                                (work, "dosemu.log"),
+                            )?,),
+                        )?,
+                        "--Flocal_dir"
+                            .into_pyobject(py)?
+                            .into_any(),
+                        builtins.call_method1(
+                            "str",
+                            (op.call_method1(
+                                "truediv",
+                                (work, "local"),
+                            )?,),
+                        )?,
+                        "-t".into_pyobject(py)?.into_any(),
+                        "-K".into_pyobject(py)?.into_any(),
+                        builtins.call_method1("str", (work,))?,
+                        "-E".into_pyobject(py)?.into_any(),
+                        "BUILD.BAT".into_pyobject(py)?.into_any(),
+                        "-I".into_pyobject(py)?.into_any(),
+                        "$_cpu_vm=\"jit\""
+                            .into_pyobject(py)?
+                            .into_any(),
+                    ],
+                )?,
+            ),
+        )?;
+        let run_kw = pyo3::types::PyDict::new(py);
+        run_kw.set_item("env", &env)?;
+        run_kw.set_item("timeout", timeout)?;
+        run_kw.set_item(
+            "stdin",
+            subprocess.getattr("DEVNULL")?,
+        )?;
+        run_kw.set_item(
+            "stdout",
+            subprocess.getattr("DEVNULL")?,
+        )?;
+        run_kw.set_item(
+            "stderr",
+            subprocess.getattr("DEVNULL")?,
+        )?;
+        subprocess.call_method("run", (argv,), Some(&run_kw))?;
         Ok(())
     }
 }

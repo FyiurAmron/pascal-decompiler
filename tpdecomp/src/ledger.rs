@@ -836,6 +836,21 @@ pub mod bridge {
         super::link_sources_rs(bundle)
     }
 
+    /// `ledger.set_toolchains` twin: set the toolchain preference.
+    #[pyfunction]
+    fn set_toolchains(
+        py: Python<'_>,
+        toolchains: &Bound<PyAny>,
+    ) -> PyResult<()> {
+        let ledger = py.import("tpdecomp.ledger")?;
+        let tup = py
+            .import("builtins")?
+            .getattr("tuple")?
+            .call1((toolchains,))?;
+        ledger.setattr("_TOOLCHAINS", tup)?;
+        Ok(())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::LedgerRow>()?;
         m.add_function(wrap_pyfunction!(build_ledger, m)?)?;
@@ -852,6 +867,7 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(masked_diffs, m)?)?;
         m.add_function(wrap_pyfunction!(sites, m)?)?;
         m.add_function(wrap_pyfunction!(link_sources, m)?)?;
+        m.add_function(wrap_pyfunction!(set_toolchains, m)?)?;
         Ok(())
     }
 }

@@ -1518,6 +1518,1770 @@ pub mod bridge {
         super::pad_to_total_rs(text, total)
     }
 
+    /// `tpunames._masked` twin: `any(a <= i < b for a, b in spans)`.
+    #[pyfunction(name = "masked")]
+    fn masked_twin(
+        code: &Bound<PyAny>,
+        spans: &Bound<PyAny>,
+        i: &Bound<PyAny>,
+    ) -> PyResult<bool> {
+        let _ = code;
+        for span in spans.try_iter()? {
+            let span = span?;
+            let parts = crate::tpu::unpack_exact(&span, 2)?;
+            if parts[0].le(i)? && i.lt(&parts[1])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// `tpunames._verify_at` twin: full block match at `at` under masks.
+    #[pyfunction(name = "verify_at")]
+    fn verify_at_twin(
+        code: &Bound<PyAny>,
+        masked: &Bound<PyAny>,
+        seg: &Bound<PyAny>,
+        eseg: &Bound<PyAny>,
+        at: &Bound<PyAny>,
+    ) -> PyResult<bool> {
+        let n = code.len()?;
+        for idx in 0..n {
+            if masked.get_item(idx)?.is_truthy()? {
+                continue;
+            }
+            let j = at.add(idx)?;
+            let sb = seg.get_item(&j)?;
+            if code.get_item(idx)?.ne(&sb)?
+                && !eseg.contains(&j)?
+                && !eseg.contains(&j.sub(1)?)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Unpack one 2-tuple with exact errors.
+    fn unpack_pair2<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
+        let parts = crate::tpu::unpack_exact(item, 2)?;
+        Ok([parts[0].clone(), parts[1].clone()])
+    }
+
+    /// `tpunames._fixup_spans` twin: half-open masked spans of a block.
+    #[pyfunction(name = "fixup_spans")]
+    fn fixup_spans_twin(
+        py: Python<'_>,
+        tpu_block: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let builtins = py.import("builtins")?;
+        let spans = pyo3::types::PyList::empty(py);
+        for r in tpu_block.getattr("relocs")?.try_iter()? {
+            let r = r?;
+            if r.getattr("ref")?.eq("pointer")? {
+                let a = r.getattr("offset")?;
+                let b = r.getattr("offset")?.add(4)?;
+                spans.append(pyo3::types::PyTuple::new(
+                    py,
+                    [a, b],
+                )?)?;
+            } else {
+                let rf = r.getattr("ref")?;
+                if rf.eq("offset")?
+                    || rf.eq("segment")?
+                    || rf.eq("relative")?
+                {
+                    let a = r.getattr("offset")?;
+                    let b = r.getattr("offset")?.add(2)?;
+                    spans.append(pyo3::types::PyTuple::new(
+                        py,
+                        [a, b],
+                    )?)?;
+                }
+            }
+        }
+        let size = tpu_block.getattr("code")?.len()?;
+        let out = pyo3::types::PyList::empty(py);
+        for s in spans.try_iter()? {
+            let s = s?;
+            let ab = unpack_pair2(&s)?;
+            if ab[0].lt(size)? {
+                let lo =
+                    builtins.call_method1("max", (0, &ab[0]))?;
+                let hi = builtins.call_method1(
+                    "min",
+                    (size, &ab[1]),
+                )?;
+                out.append(pyo3::types::PyTuple::new(
+                    py,
+                    [lo, hi],
+                )?)?;
+            }
+        }
+        Ok(out.into_any().unbind())
+    }
+
+    /// `tpunames._anchor_string_tags` twin: string-slot tags per TPU.
+    #[pyfunction]
+    fn anchor_string_tags(
+        py: Python<'_>,
+        tpu: &Bound<PyAny>,
+        fitted: &Bound<PyAny>,
+        decls: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpunames = py.import("tpdecomp.tpunames")?;
+        let by_addr = tpunames
+            .getattr("_decls_by_addr")?
+            .call1((decls,))?;
+        let anchored = pyo3::types::PySet::empty(py)?;
+        for var in tpu.getattr("vars")?.try_iter()? {
+            let var = var?;
+            if !fitted.contains(var.getattr("block")?)?
+                || var.getattr("kind")?.is_truthy()?
+            {
+                continue;
+            }
+            let key = fitted
+                .get_item(var.getattr("block")?)?
+                .add(var.getattr("offset")?)?;
+            let d = by_addr.call_method1("get", (key,))?;
+            if d.is_none() {
+                continue;
+            }
+            if !d.getattr("size")?.eq(var.getattr("size")?)? {
+                continue;
+            }
+            let text = d
+                .getattr("type_text")?
+                .call_method0("strip")?
+                .call_method0("lower")?;
+            // NOTE: `_STRING_DECL` is undefined in `_py` (only
+            // `_STRINGN_DECL` exists), so a non-"string" text
+            // raises NameError there; LOAD_GLOBAL order (module,
+            // then builtins) replays exactly, bug included.
+            let hit = text.eq("string")?;
+            let matched = if hit {
+                true
+            } else {
+                let decl = match tpunames.getattr("_STRING_DECL") {
+                    Ok(d) => d,
+                    Err(_) => match py
+                        .import("builtins")?
+                        .getattr("_STRING_DECL")
+                    {
+                        Ok(d) => d,
+                        Err(_) => {
+                            return Err(
+                                pyo3::exceptions::PyNameError::new_err(
+                                    "name '_STRING_DECL' is not defined",
+                                ),
+                            );
+                        }
+                    },
+                };
+                decl.call_method1("match", (&text,))?.is_truthy()?
+            };
+            if matched {
+                anchored.add(var.getattr("tag")?)?;
+            }
+        }
+        Ok(anchored.into_any().unbind())
+    }
+
+    /// `tpunames._plan_var_renames` twin: (old, new) var renames.
+    #[pyfunction]
+    fn plan_var_renames(
+        py: Python<'_>,
+        tpu: &Bound<PyAny>,
+        fitted: &Bound<PyAny>,
+        decls: &Bound<PyAny>,
+        data_declared: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpunames = py.import("tpdecomp.tpunames")?;
+        let plans = pyo3::types::PyList::empty(py);
+        let by_addr = tpunames
+            .getattr("_decls_by_addr")?
+            .call1((decls,))?;
+        for var in tpu.getattr("vars")?.try_iter()? {
+            let var = var?;
+            if !fitted.contains(var.getattr("block")?)? {
+                continue;
+            }
+            let addr = fitted
+                .get_item(var.getattr("block")?)?
+                .add(var.getattr("offset")?)?;
+            let name = var.getattr("name")?;
+            if !tpunames
+                .getattr("_usable")?
+                .call1((&name,))?
+                .is_truthy()?
+                || tpunames
+                    .getattr("_DATA_NAME")?
+                    .call_method1("match", (&name,))?
+                    .is_truthy()?
+            {
+                continue;
+            }
+            let d = by_addr.call_method1("get", (addr,))?;
+            if d.is_none()
+                || !d.getattr("size")?.eq(var.getattr("size")?)?
+                || !data_declared
+                    .call_method1("get", (d.getattr("name")?, 0))?
+                    .eq(1)?
+            {
+                continue;
+            }
+            let text = d
+                .getattr("type_text")?
+                .call_method0("strip")?
+                .call_method0("lower")?;
+            if (text.eq("text")? || text.eq("file")?)
+                && {
+                    let vk = var.getattr("kind")?;
+                    let vk = if vk.is_truthy()? {
+                        vk
+                    } else {
+                        "".into_pyobject(py)?.into_any()
+                    };
+                    let lhs = vk.call_method0("lower")?;
+                    let rhs = d
+                        .getattr("type_text")?
+                        .call_method0("strip")?
+                        .call_method0("lower")?;
+                    lhs.ne(rhs)?
+                }
+            {
+                continue;
+            }
+            let pair = pyo3::types::PyTuple::new(
+                py,
+                [d.getattr("name")?, name],
+            )?;
+            plans.append(pair)?;
+        }
+        Ok(plans.into_any().unbind())
+    }
+
+    /// Unpack one 5-tuple with exact errors.
+    fn unpack5n<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 5]> {
+        let parts = crate::tpu::unpack_exact(item, 5)?;
+        Ok([
+            parts[0].clone(),
+            parts[1].clone(),
+            parts[2].clone(),
+            parts[3].clone(),
+            parts[4].clone(),
+        ])
+    }
+
+    /// `tpunames._plan_dropped_sections` twin: link-dropped var plans.
+    #[pyfunction]
+    fn plan_dropped_sections(
+        py: Python<'_>,
+        tpu: &Bound<PyAny>,
+        base: &Bound<PyAny>,
+        fitted: &Bound<PyAny>,
+        anchored: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpunames = py.import("tpdecomp.tpunames")?;
+        let op = py.import("operator")?;
+        let mut spans: Vec<Bound<PyAny>> = Vec::new();
+        for item in fitted.call_method0("items")?.try_iter()? {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            let idx = &pair[0];
+            let addr = &pair[1];
+            if idx.lt(tpu.getattr("var_blocks")?.len()?)? {
+                let size = tpu
+                    .getattr("var_blocks")?
+                    .get_item(idx)?
+                    .getattr("size")?;
+                spans.push(
+                    pyo3::types::PyTuple::new(
+                        py,
+                        [addr.clone(), op.call_method1("add", (addr, size))?],
+                    )?
+                    .into_any(),
+                );
+            }
+        }
+        let cum = pyo3::types::PyList::empty(py);
+        let mut pos = 0i32.into_pyobject(py)?.into_any();
+        for v in tpu.getattr("var_blocks")?.try_iter()? {
+            let v = v?;
+            cum.append(pos.clone())?;
+            pos = op.call_method1("iadd", (&pos, v.getattr("size")?))?;
+        }
+        let plans = pyo3::types::PyList::empty(py);
+        let builtins = py.import("builtins")?;
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((tpu.getattr("var_blocks")?,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            let idx = &pair[0];
+            let vb = &pair[1];
+            if fitted.contains(idx)?
+                || !vb.getattr("in_interface")?.is_truthy()?
+            {
+                continue;
+            }
+            let slot = op.call_method1(
+                "add",
+                (base, cum.get_item(idx.extract::<usize>()?)?),
+            )?;
+            let mut inside = false;
+            for s in &spans {
+                let ab = unpack_pair2(s)?;
+                if ab[0].le(&slot)? && slot.lt(&ab[1])? {
+                    inside = true;
+                    break;
+                }
+            }
+            if !inside {
+                continue;
+            }
+            let names = pyo3::types::PyList::empty(py);
+            let lines = pyo3::types::PyList::empty(py);
+            for var in tpu.getattr("vars")?.try_iter()? {
+                let var = var?;
+                if !var.getattr("block")?.eq(idx)?
+                    || !tpunames
+                        .getattr("_usable")?
+                        .call1((var.getattr("name")?,))?
+                        .is_truthy()?
+                    || tpunames
+                        .getattr("_DATA_NAME")?
+                        .call_method1(
+                            "match",
+                            (var.getattr("name")?,),
+                        )?
+                        .is_truthy()?
+                {
+                    continue;
+                }
+                let vk = var.getattr("kind")?;
+                let kind = if vk.is_truthy()? {
+                    vk
+                } else if anchored.contains(var.getattr("tag")?)? {
+                    "string".into_pyobject(py)?.into_any()
+                } else {
+                    "".into_pyobject(py)?.into_any()
+                };
+                names.append(var.getattr("name")?)?;
+                lines.append(
+                    tpunames.getattr("_var_decl")?.call1((
+                        var.getattr("name")?,
+                        op.call_method1(
+                            "add",
+                            (&slot, var.getattr("offset")?),
+                        )?,
+                        var.getattr("size")?,
+                        kind,
+                        ", link-dropped",
+                    ))?,
+                )?;
+            }
+            if lines.is_truthy()? {
+                plans.append(
+                    tpunames.getattr("_DroppedSection")?.call1((
+                        idx,
+                        &slot,
+                        names,
+                        lines,
+                    ))?,
+                )?;
+            }
+        }
+        Ok(plans.into_any().unbind())
+    }
+
+    /// `tpunames.match_tpu_units` twin: TPUs matched to segments.
+    #[pyfunction]
+    fn match_tpu_units(
+        py: Python<'_>,
+        image: &Bound<PyAny>,
+        reloc_linear: &Bound<PyAny>,
+        unit_segs: &Bound<PyAny>,
+        tpu_dir: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpunames = py.import("tpdecomp.tpunames")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let files = match (|| -> PyResult<Bound<PyAny>> {
+            let os = tpunames.getattr("os")?;
+            let dir = tpunames
+                .getattr("Path")?
+                .call1((os.call_method1("fspath", (tpu_dir,))?,))?;
+            let mut good: Vec<Bound<PyAny>> = Vec::new();
+            for p in dir.call_method0("iterdir")?.try_iter()? {
+                let p = p?;
+                if p.getattr("suffix")?
+                    .call_method0("lower")?
+                    .eq(".tpu")?
+                    && p.call_method0("is_file")?.is_truthy()?
+                {
+                    good.push(p);
+                }
+            }
+            Ok(builtins
+                .getattr("sorted")?
+                .call1((pyo3::types::PyList::new(py, good)?,))?)
+        })() {
+            Ok(f) => f,
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyOSError>(py) =>
+            {
+                return Ok(pyo3::types::PyDict::new(py)
+                    .into_any()
+                    .unbind());
+            }
+            Err(e) => return Err(e),
+        };
+        let tpus = pyo3::types::PyList::empty(py);
+        for path in files.try_iter()? {
+            let path = path?;
+            let res: PyResult<Bound<PyAny>> = (|| {
+                let nm = path.getattr("name")?;
+                let data = path.call_method0("read_bytes")?;
+                let unit =
+                    tpunames.getattr("parse_tpu")?.call1((data,))?;
+                Ok(pyo3::types::PyTuple::new(py, [nm, unit])?
+                    .into_any())
+            })();
+            match res {
+                Ok(t) => {
+                    tpus.append(t)?;
+                }
+                Err(e) => {
+                    let is_struct = e.value(py).is_instance(
+                        &tpunames
+                            .getattr("struct")?
+                            .getattr("error")?,
+                    )?;
+                    if e.is_instance_of::<pyo3::exceptions::PyValueError>(
+                        py,
+                    ) || is_struct
+                        || e.is_instance_of::<
+                            pyo3::exceptions::PyIndexError,
+                        >(py)
+                    {
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        let candidates = pyo3::types::PyList::empty(py);
+        for item in tpus.try_iter()? {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            let fname = &pair[0];
+            let tpu = &pair[1];
+            if !tpu.getattr("code")?.is_truthy()?
+                || !tpu.getattr("name")?.is_truthy()?
+            {
+                continue;
+            }
+            for se in unit_segs.call_method0("items")?.try_iter()? {
+                let se = se?;
+                let kv = unpack_pair2(&se)?;
+                let para = &kv[0];
+                let bounds = unpack_pair2(&kv[1])?;
+                let start = &bounds[0];
+                let end = &bounds[1];
+                let seg = builtins.call_method1(
+                    "bytes",
+                    (image.get_item(
+                        builtins.getattr("slice")?.call1((
+                            start,
+                            end,
+                            py.None(),
+                        ))?,
+                    )?,),
+                )?;
+                let eseg = pyo3::types::PySet::empty(py)?;
+                for l in reloc_linear.try_iter()? {
+                    let l = l?;
+                    if start.le(&l)? && l.lt(end)? {
+                        eseg.add(
+                            op.call_method1("sub", (&l, start))?,
+                        )?;
+                    }
+                }
+                let mh = unpack_pair2(
+                    &tpunames
+                        .getattr("_match_one")?
+                        .call1((tpu, &seg, &eseg))?,
+                )?;
+                let hits = &mh[0];
+                let coverage = &mh[1];
+                let mut parts: Vec<Bound<PyAny>> = Vec::new();
+                for i in hits.try_iter()? {
+                    let i = i?;
+                    parts.push(
+                        tpu.getattr("blocks")?
+                            .get_item(&i)?
+                            .getattr("code")?
+                            .len()?
+                            .into_pyobject(py)?
+                            .into_any(),
+                    );
+                }
+                let matched = builtins.call_method1(
+                    "sum",
+                    (pyo3::types::PyList::new(py, parts)?,),
+                )?;
+                if coverage
+                    .ge(tpunames.getattr("MATCH_MIN_COVERAGE")?)?
+                    && hits.is_truthy()?
+                    && op
+                        .call_method1(
+                            "truediv",
+                            (
+                                &matched,
+                                builtins.call_method1(
+                                    "max",
+                                    (1, seg.len()?),
+                                )?,
+                            ),
+                        )?
+                        .ge(tpunames.getattr("MATCH_MIN_SEGMENT")?)?
+                {
+                    candidates.append(pyo3::types::PyTuple::new(
+                        py,
+                        [
+                            coverage.clone(),
+                            fname.clone(),
+                            tpu.clone(),
+                            para.clone(),
+                            hits.clone(),
+                        ],
+                    )?)?;
+                }
+            }
+        }
+        let matches = pyo3::types::PyDict::new(py);
+        let used = pyo3::types::PySet::empty(py)?;
+        let mut keyed: Vec<Bound<PyAny>> = Vec::new();
+        for (idx, c) in candidates.try_iter()?.enumerate() {
+            let c = c?;
+            let k = op.call_method1("neg", (c.get_item(0)?,))?;
+            keyed.push(
+                pyo3::types::PyTuple::new(
+                    py,
+                    [
+                        k,
+                        idx.into_pyobject(py)?.into_any(),
+                        c,
+                    ],
+                )?
+                .into_any(),
+            );
+        }
+        let order = builtins.getattr("sorted")?.call1((
+            pyo3::types::PyList::new(py, keyed)?,
+        ))?;
+        for item in order.try_iter()? {
+            let item = item?;
+            let c = item.get_item(2)?;
+            let f = unpack5n(&c)?;
+            let coverage = &f[0];
+            let fname = &f[1];
+            let tpu = &f[2];
+            let para = &f[3];
+            let hits = &f[4];
+            if matches.contains(para)? || used.contains(fname)? {
+                continue;
+            }
+            matches.set_item(
+                para,
+                tpunames.getattr("TpuMatch")?.call1((
+                    para,
+                    fname,
+                    tpu.getattr("name")?,
+                    builtins.call_method1("dict", (hits,))?,
+                    coverage,
+                    tpu,
+                ))?,
+            )?;
+            used.add(fname)?;
+        }
+        Ok(matches.into_any().unbind())
+    }
+
+    /// `tpunames._reorder_interface_procs` twin: TPU-ordered decls.
+    #[pyfunction]
+    fn reorder_interface_procs(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+        tpu: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpunames = py.import("tpdecomp.tpunames")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let lines = text.call_method0("splitlines")?;
+        let nlines = lines.len()?;
+        let mut iface: Option<usize> = None;
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((&lines,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            if pair[1].eq("interface")? {
+                iface = Some(pair[0].extract::<usize>()?);
+                break;
+            }
+        }
+        let iface = match iface {
+            Some(v) => v,
+            None => return Ok(py.None()),
+        };
+        let mut impl_: Option<usize> = None;
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((&lines,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            if pair[1].eq("implementation")? {
+                impl_ = Some(pair[0].extract::<usize>()?);
+                break;
+            }
+        }
+        let impl_ = match impl_ {
+            Some(v) => v,
+            None => return Ok(py.None()),
+        };
+        let mut proc_idx: Vec<usize> = Vec::new();
+        for i in iface + 1..impl_ {
+            if lines
+                .get_item(i)?
+                .call_method1("startswith", ("procedure ",))?
+                .is_truthy()?
+            {
+                proc_idx.push(i);
+            }
+        }
+        if proc_idx.is_empty() {
+            return Ok(py.None());
+        }
+        for i in &proc_idx {
+            if !tpunames
+                .getattr("_PROC_SIMPLE")?
+                .call_method1("match", (lines.get_item(*i)?,))?
+                .is_truthy()?
+            {
+                return Ok(py.None());
+            }
+        }
+        let mut have: Vec<Bound<PyAny>> = Vec::new();
+        for i in &proc_idx {
+            have.push(
+                tpunames
+                    .getattr("_PROC_SIMPLE")?
+                    .call_method1("match", (lines.get_item(*i)?,))?
+                    .call_method1("group", (1,))?,
+            );
+        }
+        let mut keyed: Vec<Bound<PyAny>> = Vec::new();
+        for (idx, p) in tpu.getattr("procs")?.try_iter()?.enumerate() {
+            let p = p?;
+            keyed.push(
+                pyo3::types::PyTuple::new(
+                    py,
+                    [
+                        p.getattr("entry")?,
+                        idx.into_pyobject(py)?.into_any(),
+                        p,
+                    ],
+                )?
+                .into_any(),
+            );
+        }
+        let order = builtins.getattr("sorted")?.call1((
+            pyo3::types::PyList::new(py, keyed)?,
+        ))?;
+        let mut want: Vec<Bound<PyAny>> = Vec::new();
+        for item in order.try_iter()? {
+            let item = item?;
+            let p = item.get_item(2)?;
+            if p.getattr("in_interface")?.is_truthy()? {
+                want.push(p.getattr("name")?);
+            }
+        }
+        let have_low = pyo3::types::PySet::empty(py)?;
+        for h in &have {
+            have_low.add(h.call_method0("lower")?)?;
+        }
+        let want_low = pyo3::types::PySet::empty(py)?;
+        for w in &want {
+            want_low.add(w.call_method0("lower")?)?;
+        }
+        if have_low.as_any().eq(&want_low)? {
+            let by_lower = pyo3::types::PyDict::new(py);
+            for h in builtins
+                .call_method1(
+                    "zip",
+                    (
+                        pyo3::types::PyList::new(py, have.clone())?,
+                        pyo3::types::PyList::new(
+                            py,
+                            proc_idx
+                                .iter()
+                                .map(|v| {
+                                    v.into_pyobject(py)
+                                        .unwrap()
+                                        .into_any()
+                                })
+                                .collect::<Vec<_>>(),
+                        )?,
+                    ),
+                )?
+                .try_iter()?
+            {
+                let h = h?;
+                let pair = unpack_pair2(&h)?;
+                by_lower.set_item(
+                    pair[0].call_method0("lower")?,
+                    lines.get_item(pair[1].extract::<usize>()?)?,
+                )?;
+            }
+            let mut ordered: Vec<Bound<PyAny>> = Vec::new();
+            for w in &want {
+                ordered.push(
+                    by_lower
+                        .as_any()
+                        .get_item(w.call_method0("lower")?)?,
+                );
+            }
+            let first = proc_idx[0];
+            let last = proc_idx[proc_idx.len() - 1];
+            let head = lines.get_item(
+                builtins.getattr("slice")?.call1((
+                    py.None(),
+                    first,
+                    py.None(),
+                ))?,
+            )?;
+            let tail = lines.get_item(
+                builtins.getattr("slice")?.call1((
+                    last + 1,
+                    py.None(),
+                    py.None(),
+                ))?,
+            )?;
+            let out = op.call_method1(
+                "add",
+                (
+                    op.call_method1(
+                        "add",
+                        (
+                            head,
+                            pyo3::types::PyList::new(py, ordered)?,
+                        ),
+                    )?,
+                    tail,
+                ),
+            )?;
+            let joined = "\n"
+                .into_pyobject(py)?
+                .call_method1("join", (out,))?;
+            if text
+                .call_method1("endswith", ("\n",))?
+                .is_truthy()?
+            {
+                return Ok(joined
+                    .add("\n".into_pyobject(py)?.into_any())?
+                    .unbind());
+            }
+            return Ok(joined.unbind());
+        }
+        if !have_low
+            .as_any()
+            .lt(want_low.as_any())?
+        {
+            return Ok(py.None());
+        }
+        let impl_procs = pyo3::types::PySet::empty(py)?;
+        let re = tpunames.getattr("re")?;
+        for i in impl_ + 1..nlines {
+            let m = re.call_method1(
+                "match",
+                (
+                    "^procedure ([A-Za-z_][A-Za-z0-9_]*);( far;)?$",
+                    lines.get_item(i)?,
+                ),
+            )?;
+            if m.is_truthy()? {
+                impl_procs.add(
+                    m.call_method1("group", (1,))?
+                        .call_method0("lower")?,
+                )?;
+            }
+        }
+        if impl_procs.as_any().ne(want_low.as_any())? {
+            return Ok(py.None());
+        }
+        let mut ordered: Vec<Bound<PyAny>> = Vec::new();
+        for w in &want {
+            let fw = builtins.call_method1("format", (w, ""))?;
+            ordered.push(
+                "procedure "
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&fw)?
+                    .add(";".into_pyobject(py)?.into_any())?,
+            );
+        }
+        let first = proc_idx[0];
+        let last = proc_idx[proc_idx.len() - 1];
+        let head = lines.get_item(
+            builtins.getattr("slice")?.call1((
+                py.None(),
+                first,
+                py.None(),
+            ))?,
+        )?;
+        let tail = lines.get_item(
+            builtins.getattr("slice")?.call1((
+                last + 1,
+                py.None(),
+                py.None(),
+            ))?,
+        )?;
+        let out = op.call_method1(
+            "add",
+            (
+                op.call_method1(
+                    "add",
+                    (
+                        head,
+                        pyo3::types::PyList::new(py, ordered)?,
+                    ),
+                )?,
+                tail,
+            ),
+        )?;
+        let missing = op.call_method1("sub", (&want_low, &have_low))?;
+        let nout = out.len()?;
+        for i in impl_ + 1..nout {
+            let m = re.call_method1(
+                "match",
+                (
+                    "^(procedure [A-Za-z_][A-Za-z0-9_]*); far;$",
+                    out.get_item(i)?,
+                ),
+            )?;
+            if m.is_truthy()? {
+                let word = m
+                    .call_method1("group", (1,))?
+                    .call_method0("split")?
+                    .get_item(1)?
+                    .call_method0("lower")?;
+                if missing.contains(&word)? {
+                    let new = m
+                        .call_method1("group", (1,))?
+                        .add(";".into_pyobject(py)?.into_any())?;
+                    out.set_item(i, new)?;
+                }
+            }
+        }
+        let joined =
+            "\n".into_pyobject(py)?.call_method1("join", (out,))?;
+        if text.call_method1("endswith", ("\n",))?.is_truthy()? {
+            return Ok(joined
+                .add("\n".into_pyobject(py)?.into_any())?
+                .unbind());
+        }
+        Ok(joined.unbind())
+    }
+
+    /// `tpunames._plan_gap_splits` twin: gap filler declarations.
+    #[pyfunction]
+    fn plan_gap_splits(
+        py: Python<'_>,
+        tpu: &Bound<PyAny>,
+        fitted: &Bound<PyAny>,
+        decls: &Bound<PyAny>,
+        data_declared: &Bound<PyAny>,
+        present: &Bound<PyAny>,
+        unrefed: &Bound<PyAny>,
+        anchored: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpunames = py.import("tpdecomp.tpunames")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let by_addr = tpunames
+            .getattr("_decls_by_addr")?
+            .call1((decls,))?;
+        let spots = pyo3::types::PyDict::new(py);
+        for d in decls.try_iter()? {
+            let d = d?;
+            if !d.getattr("addr")?.ge(0)?
+                || !d.getattr("size")?.is_truthy()?
+                || !"FB"
+                    .into_pyobject(py)?
+                    .contains(d.getattr("name")?.get_item(
+                        builtins.getattr("slice")?.call1((
+                            py.None(),
+                            1,
+                            py.None(),
+                        ))?,
+                    )?)?
+                || !data_declared
+                    .call_method1("get", (d.getattr("name")?, 0))?
+                    .eq(1)?
+                || !unrefed.call1((d.getattr("name")?,))?.is_truthy()?
+            {
+                continue;
+            }
+            spots.set_item(
+                d.getattr("lineno")?,
+                pyo3::types::PyTuple::new(
+                    py,
+                    [d, pyo3::types::PyList::empty(py).into_any()],
+                )?,
+            )?;
+        }
+        let plans = pyo3::types::PyList::empty(py);
+        for var in tpu.getattr("vars")?.try_iter()? {
+            let var = var?;
+            if !fitted.contains(var.getattr("block")?)? {
+                continue;
+            }
+            let addr = fitted
+                .get_item(var.getattr("block")?)?
+                .add(var.getattr("offset")?)?;
+            let name = var.getattr("name")?;
+            if !tpunames
+                .getattr("_usable")?
+                .call1((&name,))?
+                .is_truthy()?
+                || tpunames
+                    .getattr("_DATA_NAME")?
+                    .call_method1("match", (&name,))?
+                    .is_truthy()?
+                || present.contains(name.call_method0("lower")?)?
+            {
+                continue;
+            }
+            let d = by_addr.call_method1("get", (&addr,))?;
+            if !d.is_none() && d.getattr("size")?.eq(var.getattr("size")?)? {
+                continue;
+            }
+            for item in spots.call_method0("items")?.try_iter()? {
+                let item = item?;
+                let kv = unpack_pair2(&item)?;
+                let slot = unpack_pair2(&kv[1])?;
+                let f = &slot[0];
+                let bucket = &slot[1];
+                if f.getattr("addr")?.le(&addr)?
+                    && op
+                        .call_method1(
+                            "add",
+                            (&addr, var.getattr("size")?),
+                        )?
+                        .le(op.call_method1(
+                            "add",
+                            (
+                                f.getattr("addr")?,
+                                f.getattr("size")?,
+                            ),
+                        )?)?
+                {
+                    bucket.call_method1(
+                        "append",
+                        (pyo3::types::PyTuple::new(
+                            py,
+                            [var.clone(), addr.clone()],
+                        )?,),
+                    )?;
+                    break;
+                }
+            }
+        }
+        let order = builtins.getattr("sorted")?.call1((
+            spots.call_method0("items")?,
+        ))?;
+        for item in order.try_iter()? {
+            let item = item?;
+            let kv = unpack_pair2(&item)?;
+            let slot = unpack_pair2(&kv[1])?;
+            let f = &slot[0];
+            let bucket = &slot[1];
+            if !bucket.is_truthy()? {
+                continue;
+            }
+            let lines = pyo3::types::PyList::empty(py);
+            let mut ok = true;
+            let mut cursor = f.getattr("addr")?;
+            let mut keyed: Vec<Bound<PyAny>> = Vec::new();
+            for (idx, kv) in bucket.try_iter()?.enumerate() {
+                let kv = kv?;
+                // NOTE: the key is `kv[1]` (subscript, not unpack).
+                keyed.push(
+                    pyo3::types::PyTuple::new(
+                        py,
+                        [
+                            kv.get_item(1)?,
+                            idx.into_pyobject(py)?.into_any(),
+                            kv,
+                        ],
+                    )?
+                    .into_any(),
+                );
+            }
+            let border = builtins.getattr("sorted")?.call1((
+                pyo3::types::PyList::new(py, keyed)?,
+            ))?;
+            for bitem in border.try_iter()? {
+                let bitem = bitem?;
+                let pair = unpack_pair2(&bitem.get_item(2)?)?;
+                let var = &pair[0];
+                let addr = &pair[1];
+                if addr.lt(&cursor)? {
+                    ok = false;
+                    break;
+                }
+                if addr.gt(&cursor)? {
+                    let tag = if cursor.eq(f.getattr("addr")?)? {
+                        f.getattr("name")?
+                    } else {
+                        let num = builtins.call_method1(
+                            "format",
+                            (&cursor, "04X"),
+                        )?;
+                        "F".into_pyobject(py)?
+                            .into_any()
+                            .add(&num)?
+                    };
+                    lines.append(
+                        tpunames.getattr("_sized_decl")?.call1((
+                            tag,
+                            &cursor,
+                            op.call_method1("sub", (&addr, &cursor))?,
+                            true,
+                        ))?,
+                    )?;
+                }
+                let vk = var.getattr("kind")?;
+                let kind = if vk.is_truthy()? {
+                    vk
+                } else if anchored.contains(var.getattr("tag")?)? {
+                    "string".into_pyobject(py)?.into_any()
+                } else {
+                    "".into_pyobject(py)?.into_any()
+                };
+                lines.append(
+                    tpunames.getattr("_var_decl")?.call1((
+                        var.getattr("name")?,
+                        addr,
+                        var.getattr("size")?,
+                        kind,
+                    ))?,
+                )?;
+                cursor =
+                    op.call_method1("add", (&addr, var.getattr("size")?))?;
+            }
+            if !ok {
+                continue;
+            }
+            let fend = op.call_method1(
+                "add",
+                (f.getattr("addr")?, f.getattr("size")?),
+            )?;
+            if cursor.lt(&fend)? {
+                let num =
+                    builtins.call_method1("format", (&cursor, "04X"))?;
+                let tag = "F"
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&num)?;
+                lines.append(
+                    tpunames.getattr("_sized_decl")?.call1((
+                        tag,
+                        &cursor,
+                        op.call_method1("sub", (
+                            op.call_method1(
+                                "add",
+                                (
+                                    f.getattr("addr")?,
+                                    f.getattr("size")?,
+                                ),
+                            )?,
+                            &cursor,
+                        ))?,
+                        true,
+                    ))?,
+                )?;
+            }
+            let mut tail: Vec<Bound<PyAny>> = Vec::new();
+            for bitem in bucket.try_iter()? {
+                let bitem = bitem?;
+                let pair = unpack_pair2(&bitem)?;
+                tail.push(pair[0].getattr("name")?);
+            }
+            plans.append(
+                pyo3::types::PyTuple::new(
+                    py,
+                    [
+                        f.getattr("lineno")?,
+                        f.getattr("lineno")?,
+                        lines.into_any(),
+                        pyo3::types::PyList::new(py, tail)?.into_any(),
+                    ],
+                )?,
+            )?;
+        }
+        Ok(plans.into_any().unbind())
+    }
+
+    /// `tpunames._interface_decl_blocks` twin: decl line ownership.
+    #[pyfunction]
+    fn interface_decl_blocks(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+        tpu: &Bound<PyAny>,
+        fitted: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpunames = py.import("tpdecomp.tpunames")?;
+        let builtins = py.import("builtins")?;
+        let lines = text.call_method0("splitlines")?;
+        let mut iface: Option<usize> = None;
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((&lines,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            if pair[1].eq("interface")? {
+                iface = Some(pair[0].extract::<usize>()?);
+                break;
+            }
+        }
+        let iface = match iface {
+            Some(v) => v,
+            None => return Ok(py.None()),
+        };
+        let mut impl_: Option<usize> = None;
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((&lines,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            if pair[1].eq("implementation")? {
+                impl_ = Some(pair[0].extract::<usize>()?);
+                break;
+            }
+        }
+        let impl_ = match impl_ {
+            Some(v) => v,
+            None => return Ok(py.None()),
+        };
+        let mut var_at: Option<usize> = None;
+        for i in iface + 1..impl_ {
+            if lines.get_item(i)?.eq("var")? {
+                var_at = Some(i);
+                break;
+            }
+        }
+        let var_at = match var_at {
+            Some(v) => v,
+            None => return Ok(py.None()),
+        };
+        let mut first_proc = impl_;
+        for i in var_at + 1..impl_ {
+            if lines
+                .get_item(i)?
+                .call_method1("startswith", ("procedure ",))?
+                .is_truthy()?
+            {
+                first_proc = i;
+                break;
+            }
+        }
+        let re = tpunames.getattr("re")?;
+        let mut decl_idx: Vec<usize> = Vec::new();
+        for i in var_at + 1..first_proc {
+            let line = lines.get_item(i)?;
+            if re
+                .call_method1(
+                    "match",
+                    (
+                        "^  [A-Za-z_][A-Za-z0-9_]*: .+?;",
+                        line.call_method0("rstrip")?,
+                    ),
+                )?
+                .is_truthy()?
+            {
+                decl_idx.push(i);
+            }
+        }
+        if decl_idx.is_empty() {
+            return Ok(py.None());
+        }
+        for i in decl_idx[0]..first_proc {
+            if decl_idx.contains(&i) {
+                continue;
+            }
+            if lines
+                .get_item(i)?
+                .call_method0("strip")?
+                .eq("")?
+            {
+                continue;
+            }
+            return Ok(py.None());
+        }
+        let by_addr = pyo3::types::PyDict::new(py);
+        for var in tpu.getattr("vars")?.try_iter()? {
+            let var = var?;
+            if fitted.contains(var.getattr("block")?)? {
+                by_addr
+                    .call_method1(
+                        "setdefault",
+                        (
+                            fitted
+                                .get_item(var.getattr("block")?)?
+                                .add(var.getattr("offset")?)?,
+                            pyo3::types::PyList::empty(py),
+                        ),
+                    )?
+                    .call_method1("append", (var,))?;
+            }
+        }
+        let mut blocks: Vec<Bound<PyAny>> = Vec::new();
+        for i in &decl_idx {
+            let line = lines.get_item(*i)?;
+            let m = re.call_method1(
+                "match",
+                (
+                    "^  ([A-Za-z_][A-Za-z0-9_]*): (.+?);",
+                    line.call_method0("rstrip")?,
+                ),
+            )?;
+            let addr_m = tpunames
+                .getattr("_DS_ADDR")?
+                .call_method1("search", (&line,))?;
+            if !m.is_truthy()? || !addr_m.is_truthy()? {
+                return Ok(py.None());
+            }
+            let addr = builtins.call_method1(
+                "int",
+                (
+                    addr_m.call_method1("group", (1,))?,
+                    16,
+                ),
+            )?;
+            let size = tpunames
+                .getattr("_decl_size")?
+                .call1((m.call_method1("group", (2,))?,))?;
+            if size.is_none() {
+                return Ok(py.None());
+            }
+            let mut cands: Vec<Bound<PyAny>> = Vec::new();
+            for v in by_addr
+                .call_method1(
+                    "get",
+                    (
+                        &addr,
+                        pyo3::types::PyList::empty(py),
+                    ),
+                )?
+                .try_iter()?
+            {
+                let v = v?;
+                if v.getattr("size")?.eq(&size)? {
+                    cands.push(v);
+                }
+            }
+            if cands.len() != 1 {
+                let mut named: Vec<Bound<PyAny>> = Vec::new();
+                for v in &cands {
+                    if v
+                        .getattr("name")?
+                        .eq(m.call_method1("group", (1,))?)?
+                    {
+                        named.push(v.clone());
+                    }
+                }
+                if named.len() != 1 {
+                    return Ok(py.None());
+                }
+                cands = named;
+            }
+            blocks.push(cands[0].getattr("block")?);
+        }
+        let out = pyo3::types::PyTuple::new(
+            py,
+            [
+                var_at.into_pyobject(py)?.into_any(),
+                first_proc.into_pyobject(py)?.into_any(),
+                pyo3::types::PyList::new(
+                    py,
+                    decl_idx
+                        .iter()
+                        .map(|v| {
+                            v.into_pyobject(py).unwrap().into_any()
+                        })
+                        .collect::<Vec<_>>(),
+                )?
+                .into_any(),
+                pyo3::types::PyList::new(py, blocks)?.into_any(),
+            ],
+        )?;
+        Ok(out.into_any().unbind())
+    }
+
+    /// `tpunames._insert_dropped_lines` twin: spliced var lines.
+    #[pyfunction]
+    fn insert_dropped_lines(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+        tpu: &Bound<PyAny>,
+        fitted: &Bound<PyAny>,
+        plans: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpunames = py.import("tpdecomp.tpunames")?;
+        let builtins = py.import("builtins")?;
+        if !plans.is_truthy()? {
+            return Ok(text.clone().unbind());
+        }
+        let got = tpunames
+            .getattr("_interface_decl_blocks")?
+            .call1((text, tpu, fitted))?;
+        if got.is_none() {
+            return Ok(py.None());
+        }
+        let lines = text.call_method0("splitlines")?;
+        let quad = crate::tpu::unpack_exact(&got, 4)?;
+        let first_proc = &quad[1];
+        let decl_idx = &quad[2];
+        let blocks = &quad[3];
+        let seen = pyo3::types::PyList::empty(py);
+        for b in blocks.try_iter()? {
+            let b = b?;
+            if seen.len() == 0
+                || seen.as_any().get_item(-1)?.ne(&b)?
+            {
+                seen.append(b)?;
+            }
+        }
+        if seen.as_any().ne(builtins.call_method1(
+            "sorted",
+            (&seen,),
+        )?)?
+            || builtins
+                .call_method1("len", (builtins.call_method1(
+                    "set",
+                    (&seen,),
+                )?,))?
+                .ne(builtins.call_method1("len", (&seen,))?)?
+        {
+            return Ok(py.None());
+        }
+        let splices = pyo3::types::PyList::empty(py);
+        for plan in plans.try_iter()? {
+            let plan = plan?;
+            let mut pos = first_proc.clone();
+            for item in builtins
+                .getattr("zip")?
+                .call1((decl_idx, blocks))?
+                .try_iter()?
+            {
+                let item = item?;
+                let pair = crate::tpu::unpack_exact(&item, 2)?;
+                if pair[1].gt(plan.getattr("block")?)? {
+                    pos = pair[0].clone();
+                    break;
+                }
+            }
+            splices.append(pyo3::types::PyTuple::new(
+                py,
+                [
+                    builtins.call_method1(
+                        "max",
+                        (
+                            pos,
+                            decl_idx.get_item(0)?,
+                        ),
+                    )?,
+                    plan.getattr("block")?,
+                    plan.getattr("lines")?,
+                ],
+            )?)?;
+        }
+        let out =
+            builtins.call_method1("list", (&lines,))?;
+        let rev_kw = pyo3::types::PyDict::new(py);
+        rev_kw.set_item("reverse", true)?;
+        for item in builtins
+            .call_method("sorted", (&splices,), Some(&rev_kw))?
+            .try_iter()?
+        {
+            let item = item?;
+            let trio = crate::tpu::unpack_exact(&item, 3)?;
+            out.set_item(
+                builtins.getattr("slice")?.call1((
+                    &trio[0],
+                    &trio[0],
+                    py.None(),
+                ))?,
+                &trio[2],
+            )?;
+        }
+        let ending = if text
+            .call_method1("endswith", ("\n",))?
+            .is_truthy()?
+        {
+            "\n".into_pyobject(py)?.into_any()
+        } else {
+            "".into_pyobject(py)?.into_any()
+        };
+        Ok("\n"
+            .into_pyobject(py)?
+            .call_method1("join", (&out,))?
+            .add(&ending)?
+            .unbind())
+    }
+
+    /// `tpunames._fix_interface_uses` twin: TPU uses clauses.
+    #[pyfunction]
+    fn fix_interface_uses(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+        tpu: &Bound<PyAny>,
+        tpu_bytes: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let hash_objects =
+            py.import("tpdecomp.tpu")?.getattr("_hash_objects")?;
+        if tpu.getattr("version")?.ne("7.0")? {
+            return Ok(py.None());
+        }
+        let tpunames = py.import("tpdecomp.tpunames")?;
+        let builtins = py.import("builtins")?;
+        let iface = pyo3::types::PySet::empty(py)?;
+        for item in hash_objects
+            .call1((
+                tpu_bytes,
+                tpu.getattr("hdr")?.get_item("hashtable")?,
+            ))?
+            .try_iter()?
+        {
+            let item = item?;
+            let parts: Vec<Bound<PyAny>> = match item.try_iter() {
+                Ok(it) => it.collect::<PyResult<_>>()?,
+                Err(_) => {
+                    return Err(pyo3::exceptions::PyTypeError::new_err(
+                        format!(
+                            "cannot unpack non-iterable {} object",
+                            item.get_type().name()?
+                        ),
+                    ));
+                }
+            };
+            if parts.is_empty() {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "not enough values to unpack (expected at least 1, got 0)",
+                ));
+            }
+            iface.add(parts[0].clone())?;
+        }
+        let full = tpu.getattr("hdr")?.get_item("full_hash")?;
+        let base = if full.is_truthy()? {
+            full
+        } else {
+            tpu.getattr("hdr")?.get_item("hashtable")?
+        };
+        let objs = hash_objects.call1((tpu_bytes, base))?;
+        let mut raw: Vec<Bound<PyAny>> = Vec::new();
+        for item in objs.try_iter()? {
+            let item = item?;
+            let q = unpack_hash4n(&item)?;
+            if q[1].eq(tpunames.getattr("_UNIT_ID_70")?)?
+                && {
+                    let nl =
+                        q[2].call_method0("lower")?;
+                    let tn = tpu
+                        .getattr("name")?
+                        .call_method0("lower")?;
+                    !nl.eq(&tn)? && !nl.eq("system")?
+                }
+            {
+                raw.push(
+                    pyo3::types::PyTuple::new(
+                        py,
+                        [q[0].clone(), q[2].clone()],
+                    )?
+                    .into_any(),
+                );
+            }
+        }
+        let mut keyed: Vec<Bound<PyAny>> = Vec::new();
+        for (idx, c) in raw.into_iter().enumerate() {
+            keyed.push(
+                pyo3::types::PyTuple::new(
+                    py,
+                    [
+                        c.get_item(0)?,
+                        idx.into_pyobject(py)?.into_any(),
+                        c,
+                    ],
+                )?
+                .into_any(),
+            );
+        }
+        let order = builtins.getattr("sorted")?.call1((
+            pyo3::types::PyList::new(py, keyed)?,
+        ))?;
+        let mut unit_objs: Vec<Bound<PyAny>> = Vec::new();
+        for item in order.try_iter()? {
+            unit_objs.push(item?.get_item(2)?);
+        }
+        let mut want_iface: Vec<Bound<PyAny>> = Vec::new();
+        let mut want_impl: Vec<Bound<PyAny>> = Vec::new();
+        for c in &unit_objs {
+            let pair = unpack_pair2(c)?;
+            if iface.contains(&pair[0])? {
+                want_iface.push(pair[1].clone());
+            } else {
+                want_impl.push(pair[1].clone());
+            }
+        }
+        let lines = text.call_method0("splitlines")?;
+        let mut iface_at: Option<usize> = None;
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((&lines,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            if pair[1].eq("interface")? {
+                iface_at = Some(pair[0].extract::<usize>()?);
+                break;
+            }
+        }
+        let iface_at = match iface_at {
+            Some(v) => v,
+            None => return Ok(py.None()),
+        };
+        let mut impl_at: Option<usize> = None;
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((&lines,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            if pair[1].eq("implementation")? {
+                impl_at = Some(pair[0].extract::<usize>()?);
+                break;
+            }
+        }
+        let mut impl_at = match impl_at {
+            Some(v) => v,
+            None => return Ok(py.None()),
+        };
+        let uses_pat = tpunames.getattr("re")?.call_method1(
+            "compile",
+            ("^uses ([A-Za-z_][A-Za-z0-9_]*(, [A-Za-z_][A-Za-z0-9_]*)*);$",),
+        )?;
+        let mut have_iface: Vec<usize> = Vec::new();
+        for i in iface_at + 1..impl_at {
+            if uses_pat
+                .call_method1("match", (lines.get_item(i)?,))?
+                .is_truthy()?
+            {
+                have_iface.push(i);
+            }
+        }
+        let nlines = lines.len()?;
+        let mut have_impl: Vec<usize> = Vec::new();
+        for i in impl_at + 1..nlines {
+            if uses_pat
+                .call_method1("match", (lines.get_item(i)?,))?
+                .is_truthy()?
+            {
+                have_impl.push(i);
+            }
+        }
+        if have_iface.len() > 1 || have_impl.len() > 1 {
+            return Ok(py.None());
+        }
+        let mut have: Vec<Bound<PyAny>> = Vec::new();
+        for i in have_iface.iter().chain(have_impl.iter()) {
+            for p in lines
+                .get_item(*i)?
+                .get_item(
+                    builtins.getattr("slice")?.call1((
+                        5,
+                        -1,
+                        py.None(),
+                    ))?,
+                )?
+                .call_method1("split", (",",))?
+                .try_iter()?
+            {
+                have.push(p?.call_method0("strip")?);
+            }
+        }
+        let mut want_all: Vec<Bound<PyAny>> = Vec::new();
+        for w in want_iface.iter().chain(want_impl.iter()) {
+            want_all.push(w.call_method0("lower")?);
+        }
+        for h in &have {
+            let hl = h.call_method0("lower")?;
+            let mut found = false;
+            for w in &want_all {
+                if hl.eq(w)? {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Ok(py.None());
+            }
+        }
+        if have.len() == want_all.len()
+            && !have_iface.is_empty()
+            && have_impl.is_empty()
+        {
+            let mut cur: Vec<Bound<PyAny>> = Vec::new();
+            for p in lines
+                .get_item(have_iface[0])?
+                .get_item(
+                    builtins.getattr("slice")?.call1((
+                        5,
+                        -1,
+                        py.None(),
+                    ))?,
+                )?
+                .call_method1("split", (",",))?
+                .try_iter()?
+            {
+                cur.push(p?.call_method0("strip")?);
+            }
+            let cur_list = pyo3::types::PyList::new(py, cur)?;
+            let wi_list =
+                pyo3::types::PyList::new(py, want_iface.clone())?;
+            if cur_list.as_any().eq(&wi_list)? && want_impl.is_empty() {
+                return Ok(py.None());
+            }
+        }
+        let out = lines.get_item(
+            builtins
+                .getattr("slice")?
+                .call1((py.None(), py.None(), py.None()))?,
+        )?;
+        if !have_iface.is_empty() {
+            if !want_iface.is_empty() {
+                let joined = ", "
+                    .into_pyobject(py)?
+                    .call_method1(
+                        "join",
+                        (pyo3::types::PyList::new(
+                            py,
+                            want_iface.clone(),
+                        )?,),
+                    )?;
+                let line = "uses "
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&joined)?
+                    .add(";".into_pyobject(py)?.into_any())?;
+                out.set_item(have_iface[0], line)?;
+            } else {
+                out.call_method1("__delitem__", (have_iface[0],))?;
+                impl_at -= 1;
+                have_impl = have_impl.iter().map(|v| v - 1).collect();
+            }
+        } else if !want_iface.is_empty() {
+            let joined = ", "
+                .into_pyobject(py)?
+                .call_method1(
+                    "join",
+                    (pyo3::types::PyList::new(py, want_iface.clone())?,),
+                )?;
+            let line = "uses "
+                .into_pyobject(py)?
+                .into_any()
+                .add(&joined)?
+                .add(";".into_pyobject(py)?.into_any())?;
+            out.call_method1("insert", (iface_at + 1, line))?;
+            impl_at += 1;
+            have_impl = have_impl.iter().map(|v| v + 1).collect();
+        }
+        if !have_impl.is_empty() {
+            if !want_impl.is_empty() {
+                let joined = ", "
+                    .into_pyobject(py)?
+                    .call_method1(
+                        "join",
+                        (pyo3::types::PyList::new(py, want_impl.clone())?,),
+                    )?;
+                let line = "uses "
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&joined)?
+                    .add(";".into_pyobject(py)?.into_any())?;
+                out.set_item(have_impl[0], line)?;
+            } else {
+                out.call_method1("__delitem__", (have_impl[0],))?;
+            }
+        } else if !want_impl.is_empty() {
+            let joined = ", "
+                .into_pyobject(py)?
+                .call_method1(
+                    "join",
+                    (pyo3::types::PyList::new(py, want_impl)?,),
+                )?;
+            let line = "uses "
+                .into_pyobject(py)?
+                .into_any()
+                .add(&joined)?
+                .add(";".into_pyobject(py)?.into_any())?;
+            out.call_method1("insert", (impl_at + 1, line))?;
+        }
+        if out.eq(&lines)? {
+            return Ok(py.None());
+        }
+        let joined =
+            "\n".into_pyobject(py)?.call_method1("join", (&out,))?;
+        if text.call_method1("endswith", ("\n",))?.is_truthy()? {
+            return Ok(joined
+                .add("\n".into_pyobject(py)?.into_any())?
+                .unbind());
+        }
+        Ok(joined.unbind())
+    }
+
+    /// Unpack one 4-tuple with exact errors.
+    fn unpack_hash4n<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 4]> {
+        let parts = crate::tpu::unpack_exact(item, 4)?;
+        Ok([
+            parts[0].clone(),
+            parts[1].clone(),
+            parts[2].clone(),
+            parts[3].clone(),
+        ])
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::TpuMatch>()?;
         m.add_class::<super::DataDecl>()?;
@@ -1540,6 +3304,18 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(wrap_long_lines, m)?)?;
         m.add_function(wrap_pyfunction!(swap_code, m)?)?;
         m.add_function(wrap_pyfunction!(pad_to_total, m)?)?;
+        m.add_function(wrap_pyfunction!(masked_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(verify_at_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(fixup_spans_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(anchor_string_tags, m)?)?;
+        m.add_function(wrap_pyfunction!(plan_var_renames, m)?)?;
+        m.add_function(wrap_pyfunction!(plan_dropped_sections, m)?)?;
+        m.add_function(wrap_pyfunction!(match_tpu_units, m)?)?;
+        m.add_function(wrap_pyfunction!(reorder_interface_procs, m)?)?;
+        m.add_function(wrap_pyfunction!(plan_gap_splits, m)?)?;
+        m.add_function(wrap_pyfunction!(interface_decl_blocks, m)?)?;
+        m.add_function(wrap_pyfunction!(fix_interface_uses, m)?)?;
+        m.add_function(wrap_pyfunction!(insert_dropped_lines, m)?)?;
         Ok(())
     }
 }

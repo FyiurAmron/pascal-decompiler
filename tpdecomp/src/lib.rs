@@ -7,11 +7,14 @@
 
 use pyo3::prelude::*;
 
+mod accel;
+mod config;
 mod data_layout;
 mod detect;
 mod disasm;
 mod emu;
 mod extract;
+mod extract_signatures_from_tpus;
 mod helpers;
 mod ledger;
 mod segments;
@@ -25,6 +28,7 @@ mod tpu_solver;
 mod tpunames;
 mod m1;
 mod mapfile;
+mod parallel;
 mod model;
 mod mz;
 mod omf;
@@ -70,11 +74,14 @@ fn tpdecomp_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(word_const_at, m)?)?;
     m.add_class::<span::SpanView>()?;
     m.add_class::<span::ProbeCtx>()?;
+    accel::bridge::register(m)?;
+    config::bridge::register(m)?;
     data_layout::bridge::register(m)?;
     detect::bridge::register(m)?;
     disasm::bridge::register(m)?;
     emu::bridge::register(m)?;
     extract::bridge::register(m)?;
+    extract_signatures_from_tpus::bridge::register(m)?;
     helpers::bridge::register(m)?;
     ledger::bridge::register(m)?;
     segments::bridge::register(m)?;
@@ -89,6 +96,7 @@ fn tpdecomp_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m1::probe::register(m)?;
     mapfile::bridge::register(m)?;
     mz::bridge::register(m)?;
+    parallel::bridge::register(m)?;
     omf::bridge::register(m)?;
     reindent::bridge::register(m)?;
     sysentries::bridge::register(m)?;

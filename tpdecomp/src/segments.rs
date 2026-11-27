@@ -1219,20 +1219,7 @@ fn insn_view(ins: &Bound<PyAny>) -> PyResult<InsnView> {
 }
 
 fn far_pair(far: &Bound<PyAny>) -> PyResult<(i64, i64)> {
-    let items: Vec<Bound<PyAny>> =
-        far.try_iter()?.take(3).collect::<PyResult<Vec<_>>>()?;
-    if items.len() != 2 {
-        if items.len() < 2 {
-            return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "not enough values to unpack (expected 2, got {})",
-                items.len()
-            )));
-        }
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "too many values to unpack (expected 2, got {})",
-            items.len()
-        )));
-    }
+    let items = crate::tpu::unpack_exact(far, 2)?;
     Ok((items[0].extract::<i64>()?, items[1].extract::<i64>()?))
 }
 
@@ -1916,6 +1903,199 @@ pub mod bridge {
         super::unit_layout_rs(py, &data, paragraph, reachability, routines, candidates)
     }
 
+    /// Unpack one pair with exact errors.
+    fn unpack_pair_sg<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
+        let parts = crate::tpu::unpack_exact(item, 2)?;
+        Ok([parts[0].clone(), parts[1].clone()])
+    }
+
+    /// `segments.unit_init_entries` twin: paragraph -> init offset.
+    #[pyfunction]
+    fn unit_init_entries(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let segments = py.import("tpdecomp.segments")?;
+        let analyse = py.import("tpdecomp.reconstruct")?.getattr("analyse")?;
+        let art = segments.getattr("detect")?.call1((data,))?;
+        if !art.getattr("kind")?.eq("exe")?
+            || !art.getattr("version")?.eq("7.0")?
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "unit init tracing needs a TP 7.0 EXE",
+            ));
+        }
+        let res = analyse.call1((data,))?;
+        let parts = crate::tpu::unpack_exact(&res, 5)?;
+        let split = &parts[1];
+        let inits = pyo3::types::PyDict::new(py);
+        for ins in split.getattr("prologue")?.try_iter()? {
+            let ins = ins?;
+            if ins.getattr("text")?.eq("push bp")?
+                || ins.getattr("id")?.eq(segments.getattr("X86_INS_ENTER")?)?
+            {
+                break;
+            }
+            if ins.getattr("far_call")?.is_none() {
+                continue;
+            }
+            let pair = unpack_pair_sg(&ins.getattr("far_call")?)?;
+            inits.call_method1("setdefault", (&pair[0], &pair[1]))?;
+        }
+        Ok(inits.into_any().unbind())
+    }
+
+    /// `segments.qualify_segments` twin: kind per relocation span.
+    #[pyfunction]
+    fn qualify_segments(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let segments = py.import("tpdecomp.segments")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let analyse = py.import("tpdecomp.reconstruct")?.getattr("analyse")?;
+        let art = segments.getattr("detect")?.call1((data,))?;
+        if !art.getattr("kind")?.eq("exe")?
+            || !art.getattr("version")?.eq("7.0")?
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "segment qualification needs a TP 7.0 EXE",
+            ));
+        }
+        let mz = segments.getattr("parse_mz")?.call1((data,))?;
+        let res = analyse.call1((data,))?;
+        let parts = crate::tpu::unpack_exact(&res, 5)?;
+        let system_seg = &parts[2];
+        let relocs = pyo3::types::PySet::empty(py)?;
+        for item in mz.getattr("relocs")?.try_iter()? {
+            let item = item?;
+            let pair = unpack_pair_sg(&item)?;
+            relocs.add(op.call_method1(
+                "add",
+                (
+                    op.call_method1("mul", (&pair[0], 16))?,
+                    &pair[1],
+                ),
+            )?)?;
+        }
+        let tpls = segments.getattr("bundled_tpls")?.call0()?;
+        let out = pyo3::types::PyList::empty(py);
+        for item in mz
+            .call_method0("relocation_segment_ranges")?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair_sg(&item)?;
+            let start = &pair[0];
+            let end = &pair[1];
+            let base =
+                op.call_method1("mul", (start, 16))?;
+            let size = op.call_method1(
+                "mul",
+                (op.call_method1("sub", (end, start))?, 16),
+            )?;
+            let seg = mz.getattr("image")?.get_item(
+                builtins.getattr("slice")?.call1((
+                    &base,
+                    op.call_method1("add", (&base, &size))?,
+                    py.None(),
+                ))?,
+            )?;
+            let mut inside: Vec<Bound<PyAny>> = Vec::new();
+            for r in relocs.try_iter()? {
+                let r = r?;
+                if base.le(&r)?
+                    && r.lt(op.call_method1("add", (&base, &size))?)?
+                {
+                    inside.push(r);
+                }
+            }
+            let mut zeros: i64 = 0;
+            for b in seg.try_iter()? {
+                if b?.eq(0)? {
+                    zeros += 1;
+                }
+            }
+            let mut ascii_hits: i64 = 0;
+            for b in seg.try_iter()? {
+                let b = b?;
+                if b.ge(0x20)? && b.lt(0x7F)? {
+                    ascii_hits += 1;
+                }
+            }
+            let mut far_calls: i64 = 0;
+            for i in segments
+                .getattr("disassemble")?
+                .call1((
+                    &seg,
+                    0,
+                    pyo3::types::PySet::empty(py)?,
+                ))?
+                .try_iter()?
+            {
+                let i = i?;
+                if !i.getattr("far_call")?.is_none() {
+                    far_calls += 1;
+                }
+            }
+            let segsize: i64 = seg.len()? as i64;
+            let share = ascii_hits * 100
+                / std::cmp::max(segsize, 1);
+            let mut hit = py.None().into_bound(py).into_any();
+            let mut kind = "unit".into_pyobject(py)?.into_any();
+            if start.eq(mz.getattr("cs")?)? {
+                kind = "main".into_pyobject(py)?.into_any();
+            } else if inside.is_empty() && zeros * 2 >= segsize {
+                kind = "filler".into_pyobject(py)?.into_any();
+            } else if !system_seg.is_none()
+                && start.le(system_seg)?
+                && system_seg.lt(end)?
+            {
+                kind = "system".into_pyobject(py)?.into_any();
+                for item in tpls.call_method0("items")?.try_iter()? {
+                    let item = item?;
+                    let pair = unpack_pair_sg(&item)?;
+                    if segments
+                        .getattr("tpl_matches")?
+                        .call1((&seg, &base, &relocs, &pair[1],))?
+                        .is_truthy()?
+                    {
+                        hit = pair[0].clone();
+                        break;
+                    }
+                }
+            } else {
+                for item in tpls.call_method0("items")?.try_iter()? {
+                    let item = item?;
+                    let pair = unpack_pair_sg(&item)?;
+                    if segments
+                        .getattr("tpl_matches")?
+                        .call1((&seg, &base, &relocs, &pair[1],))?
+                        .is_truthy()?
+                    {
+                        hit = pair[0].clone();
+                        break;
+                    }
+                }
+                if !hit.is_none() {
+                    kind = "system".into_pyobject(py)?.into_any();
+                }
+            }
+            out.append(segments.getattr("Segment")?.call1((
+                start,
+                size,
+                kind,
+                share,
+                far_calls,
+                hit,
+            ))?)?;
+        }
+        Ok(out.into_any().unbind())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::Segment>()?;
         m.add_class::<super::UnitAnalysis>()?;
@@ -1937,6 +2117,8 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(bundled_tpls, m)?)?;
         m.add_function(wrap_pyfunction!(unit_routines, m)?)?;
         m.add_function(wrap_pyfunction!(unit_layout, m)?)?;
+        m.add_function(wrap_pyfunction!(unit_init_entries, m)?)?;
+        m.add_function(wrap_pyfunction!(qualify_segments, m)?)?;
         Ok(())
     }
 }

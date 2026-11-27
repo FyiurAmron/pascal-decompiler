@@ -762,6 +762,360 @@ pub mod bridge {
         super::memo_save_rs(py, memo)
     }
 
+    /// `tpu_solver.Batched._key` twin: memo key for one unit text.
+    #[pyfunction(name = "batched_key")]
+    fn batched_key(
+        py: Python<'_>,
+        slf: &Bound<PyAny>,
+        text: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let hashlib = py.import("hashlib")?;
+        let uname = slf.getattr("o")?.getattr("uname")?;
+        let nul = "\0".into_pyobject(py)?.into_any();
+        let joined = uname.add(&nul)?.add(text)?;
+        let digest = hashlib.call_method1(
+            "sha256",
+            (joined.call_method1("encode", ("latin1",))?,),
+        )?;
+        Ok(digest.call_method0("hexdigest")?.unbind())
+    }
+
+    /// `tpu_solver.tunable_vars` twin: param'd procs needing names.
+    #[pyfunction]
+    fn tunable_vars(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let solver = py.import("tpdecomp.tpu_solver")?;
+        if solver
+            .getattr("read_debug_param_names")?
+            .call1((data,))?
+            .is_truthy()?
+        {
+            return Ok(pyo3::types::PyList::empty(py).into_any().unbind());
+        }
+        let t = solver.getattr("parse_tpu")?.call1((data,))?;
+        let out = pyo3::types::PyList::empty(py);
+        for p in t.getattr("procs")?.try_iter()? {
+            let p = p?;
+            let sig = p.getattr("sig")?;
+            if sig.is_none() {
+                continue;
+            }
+            let params = p.getattr("sig")?.getattr("params")?;
+            if !params.is_truthy()? {
+                continue;
+            }
+            let pname = p.getattr("name")?;
+            let plen = p
+                .getattr("sig")?
+                .getattr("params")?
+                .len()?
+                .into_pyobject(py)?
+                .into_any();
+            out.append(pyo3::types::PyTuple::new(py, [pname, plen])?)?;
+        }
+        Ok(out.into_any().unbind())
+    }
+
+    /// Unpack one 4-tuple item of `_hash_objects` with exact errors.
+    fn unpack_hash_item<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 4]> {
+        let parts = crate::tpu::unpack_exact(item, 4)?;
+        Ok([parts[0].clone(), parts[1].clone(), parts[2].clone(), parts[3].clone()])
+    }
+
+    /// `tpu_solver.read_checksum` twin: $D checksum word of a unit.
+    #[pyfunction]
+    fn read_checksum(
+        py: Python<'_>,
+        blob: &Bound<PyAny>,
+        uname: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let solver = py.import("tpdecomp.tpu_solver")?;
+        let t = solver.getattr("parse_tpu")?.call1((blob,))?;
+        let full = t.getattr("hdr")?.get_item("full_hash")?;
+        let base = if full.is_truthy()? {
+            full
+        } else {
+            t.getattr("hdr")?.get_item("hashtable")?
+        };
+        let op = py.import("operator")?;
+        for item in solver
+            .getattr("_hash_objects")?
+            .call1((blob, base))?
+            .try_iter()?
+        {
+            let item = item?;
+            let parts = unpack_hash_item(&item)?;
+            let typ = &parts[1];
+            let nm = &parts[2];
+            let info = &parts[3];
+            if typ.eq(0x53)?
+                && nm
+                    .call_method0("lower")?
+                    .eq(uname.call_method0("lower")?)?
+            {
+                let lo = blob.get_item(info.add(2)?)?;
+                let hi = blob.get_item(info.add(3)?)?;
+                return Ok(op
+                    .call_method1(
+                        "or_",
+                        (lo, op.call_method1("lshift", (hi, 8))?),
+                    )?
+                    .unbind());
+            }
+        }
+        let msg = op.call_method1(
+            "mod",
+            ("no unit record for %s", uname),
+        )?;
+        Err(pyo3::exceptions::PyAssertionError::new_err(
+            msg.extract::<String>()?,
+        ))
+    }
+
+    /// `tpu_solver.checksum_offsets` twin: file offsets of the ck word.
+    #[pyfunction]
+    fn checksum_offsets(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+        uname: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let solver = py.import("tpdecomp.tpu_solver")?;
+        let t = solver.getattr("parse_tpu")?.call1((data,))?;
+        let full = t.getattr("hdr")?.get_item("full_hash")?;
+        let base = if full.is_truthy()? {
+            full
+        } else {
+            t.getattr("hdr")?.get_item("hashtable")?
+        };
+        for item in solver
+            .getattr("_hash_objects")?
+            .call1((data, base))?
+            .try_iter()?
+        {
+            let item = item?;
+            let parts = unpack_hash_item(&item)?;
+            let typ = &parts[1];
+            let nm = &parts[2];
+            let info = &parts[3];
+            if typ.eq(0x53)?
+                && nm
+                    .call_method0("lower")?
+                    .eq(uname.call_method0("lower")?)?
+            {
+                let out = pyo3::types::PyList::empty(py);
+                out.append(info.add(2)?)?;
+                out.append(info.add(3)?)?;
+                return Ok(out.into_any().unbind());
+            }
+        }
+        let op = py.import("operator")?;
+        let msg = op.call_method1(
+            "mod",
+            ("no unit record for %s", uname),
+        )?;
+        Err(pyo3::exceptions::PyAssertionError::new_err(
+            msg.extract::<String>()?,
+        ))
+    }
+
+    /// `tpu_solver.Oracle.build` twin: rebuild one unit, checked.
+    #[pyfunction(name = "oracle_build")]
+    fn oracle_build(
+        py: Python<'_>,
+        slf: &Bound<PyAny>,
+        lengths: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let solver = py.import("tpdecomp.tpu_solver")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let recon = solver.getattr("reconstruct_unit")?;
+        let data = slf.getattr("data")?;
+        let tpl = slf.getattr("tpl_name")?;
+        let sibs = slf.getattr("siblings")?;
+        let kw_sp = solver
+            .getattr("spellings")?
+            .call1((slf.getattr("vars")?, lengths))?;
+        let rkwargs = pyo3::types::PyDict::new(py);
+        rkwargs.set_item("param_names", kw_sp)?;
+        let text =
+            recon.call((data, tpl, sibs), Some(&rkwargs))?;
+        let compile =
+            solver.getattr("_emu")?.getattr("compile_all")?;
+        let uname = slf.getattr("uname")?;
+        let sources = pyo3::types::PyDict::new(py);
+        sources.set_item(&uname, &text)?;
+        let objs = slf.getattr("objs")?;
+        let objs_arg = if objs.is_truthy()? {
+            objs
+        } else {
+            py.None().into_bound(py).into_any()
+        };
+        let mtime = slf.getattr("mtime")?;
+        let mtimes_arg = if !mtime.is_none() {
+            let d = pyo3::types::PyDict::new(py);
+            d.set_item(slf.getattr("uname")?, mtime)?;
+            d.into_any()
+        } else {
+            py.None().into_bound(py).into_any()
+        };
+        let ckwargs = pyo3::types::PyDict::new(py);
+        ckwargs.set_item("objects", objs_arg)?;
+        ckwargs.set_item("mtimes", mtimes_arg)?;
+        ckwargs.set_item("timeout", 600)?;
+        let out = compile.call(
+            ("7.0", sources.into_any()),
+            Some(&ckwargs),
+        )?;
+        let blob = out.call_method1(
+            "get",
+            (slf.getattr("uname")?.add(".TPU")?,),
+        )?;
+        let assert_cls = builtins.getattr("AssertionError")?;
+        if blob.is_none() {
+            let log = out.call_method1(
+                "get",
+                (
+                    slf.getattr("uname")?.add(".LOG")?,
+                    pyo3::types::PyBytes::new(py, b""),
+                ),
+            )?;
+            let tail = log.get_item(
+                builtins
+                    .getattr("slice")?
+                    .call1((-400, py.None(), py.None()))?,
+            )?;
+            return Err(pyo3::PyErr::from_value(
+                assert_cls.call1((tail,))?,
+            ));
+        }
+        let lblob = builtins.call_method1("len", (&blob,))?;
+        let ldata =
+            builtins.call_method1("len", (slf.getattr("data")?,))?;
+        if !lblob.eq(&ldata)? {
+            let m1 = builtins.call_method1("len", (&blob,))?;
+            let m2 =
+                builtins.call_method1("len", (slf.getattr("data")?,))?;
+            let msg = pyo3::types::PyTuple::new(py, [m1, m2])?;
+            return Err(pyo3::PyErr::from_value(
+                assert_cls.call1((msg,))?,
+            ));
+        }
+        let zipped = builtins.call_method1(
+            "zip",
+            (slf.getattr("data")?, &blob),
+        )?;
+        let diffs = pyo3::types::PyList::empty(py);
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((zipped,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            let xy = unpack_pair2(&pair[1])?;
+            if xy[0].ne(&xy[1])? {
+                diffs.append(pair[0].clone())?;
+            }
+        }
+        let s_diffs =
+            builtins.call_method1("set", (diffs.clone(),))?;
+        let s_ck = builtins
+            .call_method1("set", (slf.getattr("ck_offs")?,))?;
+        let rhs = op.call_method1(
+            "or_",
+            (s_ck, slf.getattr("line_offs")?),
+        )?;
+        if !s_diffs.le(&rhs)? {
+            let head = diffs.as_any().get_item(
+                builtins
+                    .getattr("slice")?
+                    .call1((py.None(), 8, py.None()))?,
+            )?;
+            return Err(pyo3::PyErr::from_value(
+                assert_cls.call1((head,))?,
+            ));
+        }
+        let ev = slf.getattr("evals")?;
+        slf.setattr("evals", op.call_method1("iadd", (ev, 1))?)?;
+        Ok(blob.unbind())
+    }
+
+    /// Unpack one 2-tuple with exact errors.
+    fn unpack_pair2<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
+        let parts = crate::tpu::unpack_exact(item, 2)?;
+        Ok([parts[0].clone(), parts[1].clone()])
+    }
+
+    /// `tpu_solver.kept_vars` twin: tunable indices to search.
+    #[pyfunction]
+    fn kept_vars(
+        py: Python<'_>,
+        o: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let builtins = py.import("builtins")?;
+        let n = o.getattr("vars")?.len()?;
+        if n < 2 {
+            return Ok(builtins
+                .call_method1(
+                    "list",
+                    (builtins.call_method1("range", (n,))?,),
+                )?
+                .unbind());
+        }
+        let mut iface: Vec<Bound<PyAny>> = Vec::new();
+        for p in o.getattr("t")?.getattr("procs")?.try_iter()? {
+            let p = p?;
+            if p.getattr("in_interface")?.is_truthy()? {
+                iface.push(p);
+            }
+        }
+        if iface.is_empty() {
+            return Ok(builtins
+                .call_method1(
+                    "list",
+                    (builtins.call_method1("range", (n,))?,),
+                )?
+                .unbind());
+        }
+        // NOTE: manual max-with-key (first maximal wins, like `max`).
+        let mut best = &iface[0];
+        let mut best_k = best.getattr("rec_off")?;
+        for p in iface.iter().skip(1) {
+            let k = p.getattr("rec_off")?;
+            if k.gt(&best_k)? {
+                best = p;
+                best_k = k;
+            }
+        }
+        let last =
+            best.getattr("name")?.call_method0("lower")?;
+        let first = o
+            .getattr("vars")?
+            .get_item(-1)?
+            .get_item(0)?
+            .call_method0("lower")?;
+        if first.eq(&last)? {
+            return Ok(builtins
+                .call_method1(
+                    "list",
+                    (builtins.call_method1("range", (n - 1,))?,),
+                )?
+                .unbind());
+        }
+        Ok(builtins
+            .call_method1(
+                "list",
+                (builtins.call_method1("range", (n,))?,),
+            )?
+            .unbind())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(spellings, m)?)?;
         m.add_function(wrap_pyfunction!(circ, m)?)?;
@@ -771,6 +1125,281 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(memo_path, m)?)?;
         m.add_function(wrap_pyfunction!(memo_load, m)?)?;
         m.add_function(wrap_pyfunction!(memo_save, m)?)?;
+        m.add_function(wrap_pyfunction!(batched_key, m)?)?;
+        m.add_function(wrap_pyfunction!(tunable_vars, m)?)?;
+        m.add_function(wrap_pyfunction!(read_checksum, m)?)?;
+        m.add_function(wrap_pyfunction!(checksum_offsets, m)?)?;
+        m.add_function(wrap_pyfunction!(oracle_build, m)?)?;
+        m.add_function(wrap_pyfunction!(kept_vars, m)?)?;
+        m.add_function(wrap_pyfunction!(oracle_ask, m)?)?;
+        m.add_function(wrap_pyfunction!(try_read_checksum, m)?)?;
+        m.add_function(wrap_pyfunction!(batched_chunk, m)?)?;
         Ok(())
+    }
+
+    /// `tpu_solver.try_read_checksum` twin: checksum, soft fails.
+    #[pyfunction]
+    fn try_read_checksum(
+        py: Python<'_>,
+        blob: &Bound<PyAny>,
+        uname: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let solver = py.import("tpdecomp.tpu_solver")?;
+        match solver.getattr("read_checksum")?.call1((blob, uname)) {
+            Ok(v) => Ok(v.unbind()),
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyException>(
+                    py,
+                ) =>
+            {
+                Ok(py.None())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `tpu_solver.Batched._chunk` twin: one memo-closed chunk.
+    #[pyfunction]
+    fn batched_chunk(
+        py: Python<'_>,
+        slf: &Bound<PyAny>,
+        chunk: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let solver = py.import("tpdecomp.tpu_solver")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let texts = pyo3::types::PyList::empty(py);
+        for v in chunk.try_iter()? {
+            let v = v?;
+            let recon = solver.getattr("reconstruct_unit")?;
+            let data = slf.getattr("o")?.getattr("data")?;
+            let tpl = slf.getattr("o")?.getattr("tpl_name")?;
+            let sib = slf.getattr("o")?.getattr("siblings")?;
+            let pn = solver.getattr("spellings")?.call1((
+                slf.getattr("o")?.getattr("vars")?,
+                &v,
+            ))?;
+            let kwargs = pyo3::types::PyDict::new(py);
+            kwargs.set_item("param_names", pn)?;
+            texts.append(recon.call(
+                (data, tpl, sib),
+                Some(&kwargs),
+            )?)?;
+        }
+        let keys = pyo3::types::PyList::empty(py);
+        for t in texts.try_iter()? {
+            keys.append(slf.call_method1("_key", (t?,))?)?;
+        }
+        let got = op.call_method1(
+            "mul",
+            (
+                pyo3::types::PyList::new(
+                    py,
+                    [py.None().into_bound(py)],
+                )?,
+                builtins.call_method1("len", (chunk,))?,
+            ),
+        )?;
+        let missing = pyo3::types::PyList::empty(py);
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((&keys,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair2(&item)?;
+            if !slf
+                .getattr("_memo")?
+                .contains(&pair[1])?
+            {
+                missing.append(pair[0].clone())?;
+            }
+        }
+        let mgr = slf.getattr("_lock")?;
+        mgr.call_method0("__enter__")?;
+        let body: PyResult<()> = (|| {
+            slf.setattr(
+                "hits",
+                op.call_method1(
+                    "iadd",
+                    (
+                        slf.getattr("hits")?,
+                        op.call_method1(
+                            "sub",
+                            (
+                                builtins.call_method1(
+                                    "len",
+                                    (chunk,),
+                                )?,
+                                builtins.call_method1(
+                                    "len",
+                                    (&missing,),
+                                )?,
+                            ),
+                        )?,
+                    ),
+                )?,
+            )?;
+            for k in builtins
+                .call_method1(
+                    "range",
+                    (builtins.call_method1("len", (chunk,))?,),
+                )?
+                .try_iter()?
+            {
+                let k = k?;
+                if !missing.contains(&k)? {
+                    got.set_item(
+                        &k,
+                        slf.getattr("_memo")?.get_item(
+                            keys.as_any().get_item(&k)?,
+                        )?,
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+        match body {
+            Ok(()) => {
+                mgr.call_method(
+                    "__exit__",
+                    (py.None(), py.None(), py.None()),
+                    None,
+                )?;
+            }
+            Err(e) => {
+                let suppressed = mgr
+                    .call_method(
+                        "__exit__",
+                        (
+                            e.get_type(py),
+                            e.value(py),
+                            e.traceback(py),
+                        ),
+                        None,
+                    )?
+                    .is_truthy()?;
+                if !suppressed {
+                    return Err(e);
+                }
+            }
+        }
+        if missing.is_truthy()? {
+            let cases = pyo3::types::PyDict::new(py);
+            for k in missing.try_iter()? {
+                let k = k?;
+                cases.set_item(
+                    op.call_method1("mod", ("V%03d", &k))?,
+                    texts.as_any().get_item(&k)?,
+                )?;
+            }
+            let compile =
+                solver.getattr("_emu")?.getattr("compile_all")?;
+            let objs = slf.getattr("o")?.getattr("objs")?;
+            let objs = if objs.is_truthy()? {
+                objs
+            } else {
+                py.None().into_bound(py).into_any()
+            };
+            let mtimes =
+                if slf.getattr("o")?.getattr("mtime")?.is_none() {
+                    py.None().into_bound(py).into_any()
+                } else {
+                    let d = pyo3::types::PyDict::new(py);
+                    d.set_item(
+                        slf.getattr("o")?.getattr("uname")?,
+                        slf.getattr("o")?.getattr("mtime")?,
+                    )?;
+                    d.into_any()
+                };
+            let kwargs = pyo3::types::PyDict::new(py);
+            kwargs.set_item("objects", objs)?;
+            kwargs.set_item("mtimes", mtimes)?;
+            kwargs.set_item("timeout", 600)?;
+            let res =
+                compile.call(("7.0", cases), Some(&kwargs))?;
+            let fresh = pyo3::types::PyDict::new(py);
+            for k in missing.try_iter()? {
+                let k = k?;
+                let blob = res.call_method1(
+                    "get",
+                    (op.call_method1(
+                        "mod",
+                        ("V%03d.TPU", &k),
+                    )?,),
+                )?;
+                let ck = if blob.is_none() {
+                    py.None().into_bound(py).into_any()
+                } else {
+                    solver.getattr("try_read_checksum")?.call1((
+                        &blob,
+                        slf.getattr("o")?.getattr("uname")?,
+                    ))?
+                };
+                got.set_item(&k, &ck)?;
+                if !ck.is_none() {
+                    fresh.set_item(keys.as_any().get_item(&k)?, ck)?;
+                }
+            }
+            let mgr = slf.getattr("_lock")?;
+            mgr.call_method0("__enter__")?;
+            let body: PyResult<()> = (|| {
+                slf.getattr("_memo")?
+                    .call_method1("update", (&fresh,))?;
+                slf.setattr(
+                    "evals",
+                    op.call_method1(
+                        "iadd",
+                        (
+                            slf.getattr("evals")?,
+                            builtins.call_method1(
+                                "len",
+                                (&fresh,),
+                            )?,
+                        ),
+                    )?,
+                )?;
+                Ok(())
+            })();
+            match body {
+                Ok(()) => {
+                    mgr.call_method(
+                        "__exit__",
+                        (py.None(), py.None(), py.None()),
+                        None,
+                    )?;
+                }
+                Err(e) => {
+                    let suppressed = mgr
+                        .call_method(
+                            "__exit__",
+                            (
+                                e.get_type(py),
+                                e.value(py),
+                                e.traceback(py),
+                            ),
+                            None,
+                        )?
+                        .is_truthy()?;
+                    if !suppressed {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        Ok(got.unbind())
+    }
+
+    /// `tpu_solver.Oracle.ask` twin: checksum of a rebuilt unit.
+    #[pyfunction]
+    fn oracle_ask(
+        py: Python<'_>,
+        slf: &Bound<PyAny>,
+        lengths: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let solver = py.import("tpdecomp.tpu_solver")?;
+        let read = solver.getattr("read_checksum")?;
+        let built = slf.call_method1("build", (lengths,))?;
+        Ok(read.call1((built, slf.getattr("uname")?))?.unbind())
     }
 }

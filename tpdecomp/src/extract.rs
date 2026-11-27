@@ -888,20 +888,9 @@ pub fn signature_from_json_rs(
     let convert = || -> PyResult<Signature> {
         let mut params = Vec::new();
         for item in get("params")?.try_iter()? {
-            let fields: Vec<Bound<PyAny>> =
-                item?.try_iter()?.take(3).collect::<PyResult<Vec<_>>>()?;
-            if fields.len() != 2 {
-                if fields.len() < 2 {
-                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                        "not enough values to unpack (expected 2, got {})",
-                        fields.len()
-                    )));
-                }
-                return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                    "too many values to unpack (expected 2, got {})",
-                    fields.len()
-                )));
-            }
+            let item = item?;
+            let fields =
+                crate::tpu::unpack_exact(&item, 2)?;
             params.push((
                 py_int(py, &fields[0])?.extract::<i64>()?,
                 py_int(py, &fields[1])?.extract::<i64>()?,
@@ -1278,6 +1267,98 @@ pub mod bridge {
         }
     }
 
+    /// `extract._retf_bytes` twin: stack bytes an entry pops.
+    #[pyfunction]
+    fn retf_bytes(
+        py: Python<'_>,
+        tpu: &Bound<PyAny>,
+        entry: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let extract = py.import("tpdecomp.extract_signatures_from_tpus")?;
+        let builtins = py.import("builtins")?;
+        let zero = 0i32.into_pyobject(py)?.into_any();
+        if entry.lt(&zero)?
+            || entry.ge(tpu.getattr("entries")?.len()?)?
+        {
+            return Ok(py.None());
+        }
+        let slot = tpu.getattr("entries")?.get_item(entry)?;
+        if slot.getattr("block")?.is_none() {
+            return Ok(py.None());
+        }
+        let code = tpu
+            .getattr("blocks")?
+            .get_item(slot.getattr("block")?)?
+            .getattr("code")?;
+        let sl = builtins.getattr("slice")?.call1((
+            slot.getattr("offset")?,
+            slot.getattr("offset")?.add(256)?,
+            py.None(),
+        ))?;
+        let body = builtins
+            .call_method1("bytes", (code.get_item(sl)?,))?;
+        let insns = extract.getattr("disassemble")?.call1((
+            body,
+            slot.getattr("offset")?,
+            pyo3::types::PySet::empty(py)?,
+        ))?;
+        for ins in insns.try_iter()? {
+            let ins = ins?;
+            if ins.getattr("id")?.eq(extract.getattr("X86_INS_RETF")?)?
+                && !extract
+                    .getattr("_has_pfx")?
+                    .call1((
+                        ins.getattr("raw")?,
+                        pyo3::types::PyBytes::new(py, b"\xf2"),
+                    ))?
+                    .is_truthy()?
+            {
+                if ins.getattr("raw")?.len()? == 1 {
+                    return Ok(0i32
+                        .into_pyobject(py)?
+                        .into_any()
+                        .unbind());
+                }
+                if ins.getattr("raw")?.len()? == 3
+                    && ins
+                        .getattr("raw")?
+                        .get_item(
+                            builtins.getattr("slice")?.call1((
+                                py.None(),
+                                1,
+                                py.None(),
+                            ))?,
+                        )?
+                        .eq(pyo3::types::PyBytes::new(py, b"\xca"))?
+                {
+                    let pair = ins.getattr("raw")?.get_item(
+                        builtins.getattr("slice")?.call1((1, 3, py.None()))?,
+                    )?;
+                    return Ok(builtins
+                        .getattr("int")?
+                        .call_method1(
+                            "from_bytes",
+                            (pair, "little"),
+                        )?
+                        .unbind());
+                }
+                return Ok(py.None());
+            }
+            if ins.getattr("id")?.eq(extract.getattr("X86_INS_JMP")?)?
+                && !extract
+                    .getattr("_has_pfx")?
+                    .call1((
+                        ins.getattr("raw")?,
+                        pyo3::types::PyBytes::new(py, b"\xf2"),
+                    ))?
+                    .is_truthy()?
+            {
+                return Ok(py.None());
+            }
+        }
+        Ok(py.None())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::Signature>()?;
         m.add_function(wrap_pyfunction!(type_name_70, m)?)?;
@@ -1291,6 +1372,7 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(manifest, m)?)?;
         m.add_function(wrap_pyfunction!(save_cache, m)?)?;
         m.add_function(wrap_pyfunction!(load_cache, m)?)?;
+        m.add_function(wrap_pyfunction!(retf_bytes, m)?)?;
         Ok(())
     }
 }

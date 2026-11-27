@@ -327,27 +327,7 @@ fn code_ratio_counts(
     contents: &Bound<'_, PyAny>,
 ) -> PyResult<(i64, i64)> {
     let value = code_ratio_fn.call1((contents,))?;
-    let parts: Vec<Bound<'_, PyAny>> = match value.try_iter() {
-        Ok(it) => it.collect::<PyResult<_>>()?,
-        Err(_) => {
-            return Err(PyTypeError::new_err(format!(
-                "cannot unpack non-iterable {} object",
-                value.get_type().name()?
-            )));
-        }
-    };
-    if parts.len() != 2 {
-        if parts.len() < 2 {
-            return Err(PyValueError::new_err(format!(
-                "not enough values to unpack (expected 2, got {})",
-                parts.len()
-            )));
-        }
-        return Err(PyValueError::new_err(format!(
-            "too many values to unpack (expected 2, got {})",
-            parts.len()
-        )));
-    }
+    let parts = crate::tpu::unpack_exact(&value, 2)?;
     Ok((parts[0].extract::<i64>()?, parts[1].extract::<i64>()?))
 }
 
@@ -476,6 +456,894 @@ fn relocs_is_red(
     Ok(!row.orig_relocs.bind(py).eq(&row.new_relocs.bind(py))?)
 }
 
+/// `cli._cell` twin: ledger number cell, dashed when valueless.
+#[pyfunction(name = "cell")]
+fn cell_twin(value: &Bound<PyAny>) -> PyResult<String> {
+    if value.is_none() {
+        return Ok("-".to_string());
+    }
+    Ok(value.str()?.to_string())
+}
+
+/// `cli._cyan_row` twin: TPU rows paint whole-row cyan.
+#[pyfunction]
+fn cyan_row(filename: &Bound<PyAny>) -> PyResult<Py<PyAny>> {
+    Ok(filename
+        .call_method1("endswith", (".TPU",))?
+        .unbind())
+}
+
+/// `cli._size_is_red` twin: size cell paints red when links differ.
+#[pyfunction(name = "size_is_red")]
+fn size_is_red_twin(py: Python<'_>, row: &Bound<PyAny>) -> PyResult<Py<PyAny>> {
+    if row.is_none() {
+        return Ok(pyo3::types::PyBool::new(py, false).to_owned().into_any().unbind());
+    }
+    if row.getattr("orig_size")?.is_none() {
+        return Ok(pyo3::types::PyBool::new(py, false).to_owned().into_any().unbind());
+    }
+    let orig = row.getattr("orig_size")?;
+    let linked = row.getattr("linked_size")?;
+    Ok(orig
+        .rich_compare(linked, pyo3::pyclass::CompareOp::Ne)?
+        .unbind())
+}
+
+/// `cli._diffs_is_red` twin: diffs cell paints red when nonzero known.
+#[pyfunction(name = "diffs_is_red")]
+fn diffs_is_red_twin(py: Python<'_>, row: &Bound<PyAny>) -> PyResult<Py<PyAny>> {
+    if row.is_none() {
+        return Ok(pyo3::types::PyBool::new(py, false).to_owned().into_any().unbind());
+    }
+    if row.getattr("content_diffs")?.is_none() {
+        return Ok(pyo3::types::PyBool::new(py, false).to_owned().into_any().unbind());
+    }
+    let diffs = row.getattr("content_diffs")?;
+    Ok(diffs
+        .rich_compare(0, pyo3::pyclass::CompareOp::Ne)?
+        .unbind())
+}
+
+/// `cli._relocs_is_red` twin: relocs cell paints red when tally dropped.
+#[pyfunction(name = "relocs_is_red")]
+#[pyo3(signature = (row, system_shim = None))]
+fn relocs_is_red_twin(
+    py: Python<'_>,
+    row: &Bound<PyAny>,
+    system_shim: Option<&Bound<PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    if row.is_none() {
+        return Ok(pyo3::types::PyBool::new(py, false).to_owned().into_any().unbind());
+    }
+    let shim = match system_shim {
+        Some(s) => s.is_truthy()?,
+        None => false,
+    };
+    if shim {
+        let new = row.getattr("new_relocs")?;
+        return Ok(new
+            .rich_compare(0, pyo3::pyclass::CompareOp::Ne)?
+            .unbind());
+    }
+    if row.getattr("orig_relocs")?.is_none()
+        && row.getattr("new_relocs")?.is_none()
+    {
+        return Ok(pyo3::types::PyBool::new(py, false).to_owned().into_any().unbind());
+    }
+    let orig = row.getattr("orig_relocs")?;
+    let new = row.getattr("new_relocs")?;
+    Ok(orig
+        .rich_compare(new, pyo3::pyclass::CompareOp::Ne)?
+        .unbind())
+}
+
+/// `cli._shim_at` twin: stdlib shim behind a bundle file, else None.
+#[pyfunction(name = "shim_at")]
+fn shim_at_twin(
+    py: Python<'_>,
+    files: &Bound<PyAny>,
+    filename: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let text = files.call_method1("get", (filename,))?;
+    if !text.is_instance_of::<pyo3::types::PyString>() {
+        return Ok(py.None());
+    }
+    let cli = py.import("tpdecomp.cli")?;
+    Ok(cli.getattr("stdlib_shim")?.call1((text,))?.unbind())
+}
+
+/// `cli._color_enabled` twin: ANSI color allowed on stderr.
+#[pyfunction]
+fn color_enabled(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let cli = py.import("tpdecomp.cli")?;
+    let sys = cli.getattr("sys")?;
+    let t1 = sys.getattr("stderr")?.call_method0("isatty")?;
+    if !t1.is_truthy()? {
+        return Ok(t1.unbind());
+    }
+    let os = cli.getattr("os")?;
+    let t2 = os
+        .getattr("environ")?
+        .call_method1("get", ("NO_COLOR",))?;
+    if !t2.is_none() {
+        return Ok(pyo3::types::PyBool::new(py, false)
+            .to_owned()
+            .into_any()
+            .unbind());
+    }
+    let t3 = os
+        .getattr("environ")?
+        .call_method1("get", ("TERM",))?;
+    Ok(t3
+        .rich_compare("dumb", pyo3::pyclass::CompareOp::Ne)?
+        .unbind())
+}
+
+/// Unpack one triple with exact errors.
+fn unpack_trio_cli<'py>(
+    item: &Bound<'py, PyAny>,
+) -> PyResult<[Bound<'py, PyAny>; 3]> {
+    let parts = crate::tpu::unpack_exact(item, 3)?;
+    Ok([parts[0].clone(), parts[1].clone(), parts[2].clone()])
+}
+
+/// Unpack one 4-tuple with exact errors.
+fn unpack_quad_cli<'py>(
+    item: &Bound<'py, PyAny>,
+) -> PyResult<[Bound<'py, PyAny>; 4]> {
+    let parts = crate::tpu::unpack_exact(item, 4)?;
+    Ok([
+        parts[0].clone(),
+        parts[1].clone(),
+        parts[2].clone(),
+        parts[3].clone(),
+    ])
+}
+
+/// Unpack one pair with exact errors.
+fn unpack_pair_cli<'py>(
+    item: &Bound<'py, PyAny>,
+) -> PyResult<[Bound<'py, PyAny>; 2]> {
+    let parts = crate::tpu::unpack_exact(item, 2)?;
+    Ok([parts[0].clone(), parts[1].clone()])
+}
+
+/// Bind (data, path, symbols, log, solve_budget_s=3600.0) exactly.
+fn bind_main_program_text<'py>(
+    py: Python<'py>,
+    args: &Bound<'py, PyAny>,
+    kwargs: Option<&Bound<'py, PyAny>>,
+) -> PyResult<[Bound<'py, PyAny>; 5]> {
+    let names = ["data", "path", "symbols", "log", "solve_budget_s"];
+    let pargs: Vec<Bound<PyAny>> = args.try_iter()?.collect::<PyResult<_>>()?;
+    if pargs.len() > 5 {
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "_main_program_text() takes from 4 to 5 positional arguments but {} were given",
+            pargs.len()
+        )));
+    }
+    let mut out: Vec<Option<Bound<PyAny>>> = vec![None; 5];
+    for (pos, v) in pargs.into_iter().enumerate() {
+        out[pos] = Some(v);
+    }
+    if let Some(kw) = kwargs {
+        for item in kw.call_method0("items")?.try_iter()? {
+            let item = item?;
+            let kv = unpack_pair_cli(&item)?;
+            let k = &kv[0];
+            let v = &kv[1];
+            let ks: String = k.extract().map_err(|_| {
+                pyo3::exceptions::PyTypeError::new_err(
+                    "keywords must be strings",
+                )
+            })?;
+            match names.iter().position(|n| *n == ks) {
+                None => {
+                    return Err(pyo3::exceptions::PyTypeError::new_err(
+                        format!(
+                            "_main_program_text() got an unexpected keyword argument '{ks}'"
+                        ),
+                    ));
+                }
+                Some(pos) => {
+                    if out[pos].is_some() {
+                        return Err(
+                            pyo3::exceptions::PyTypeError::new_err(
+                                format!(
+                                    "_main_program_text() got multiple values for argument '{ks}'"
+                                ),
+                            ),
+                        );
+                    }
+                    out[pos] = Some(v.clone());
+                }
+            }
+        }
+    }
+    let missing: Vec<&&str> = names[..4]
+        .iter()
+        .enumerate()
+        .filter(|(pos, _)| out[*pos].is_none())
+        .map(|(_, n)| n)
+        .collect();
+    if !missing.is_empty() {
+        let s = if missing.len() == 1 { "" } else { "s" };
+        let listed = match missing.len() {
+            1 => format!("'{}'", missing[0]),
+            2 => format!("'{}' and '{}'", missing[0], missing[1]),
+            _ => {
+                let head: Vec<String> =
+                    missing[..missing.len() - 1]
+                        .iter()
+                        .map(|n| format!("'{n}'"))
+                        .collect();
+                format!(
+                    "{}, and '{}'",
+                    head.join(", "),
+                    missing[missing.len() - 1]
+                )
+            }
+        };
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "_main_program_text() missing {} required positional argument{s}: {listed}",
+            missing.len()
+        )));
+    }
+    if out[4].is_none() {
+        out[4] = Some(3600.0f64.into_pyobject(py)?.into_any());
+    }
+    Ok([
+        out[0].clone().unwrap(),
+        out[1].clone().unwrap(),
+        out[2].clone().unwrap(),
+        out[3].clone().unwrap(),
+        out[4].clone().unwrap(),
+    ])
+}
+
+/// `cli._main_program_text` twin: main program source of a bundle.
+#[pyfunction]
+#[pyo3(signature = (*args, **kwargs))]
+fn main_program_text(
+    py: Python<'_>,
+    args: &Bound<PyAny>,
+    kwargs: Option<&Bound<PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let bound = bind_main_program_text(py, args, kwargs)?;
+    let [data, path, symbols, log, solve_budget_s] = bound;
+    let (data, path, symbols, log, solve_budget_s) =
+        (&data, &path, &symbols, &log, &solve_budget_s);
+    let cli = py.import("tpdecomp.cli")?;
+    let art = cli.getattr("detect")?.call1((data,))?;
+    if !art.getattr("kind")?.eq("exe")?
+        || !art.getattr("version")?.eq("7.0")?
+    {
+        if art.getattr("kind")?.eq("tpu")? {
+            let sibs = cli.getattr("_sibling_tpus")?.call1((path,))?;
+            let pair = unpack_pair_cli(&sibs)?;
+            let skipped = &pair[1];
+            for item in skipped.try_iter()? {
+                let item = item?;
+                let fr = unpack_pair_cli(&item)?;
+                let builtins = py.import("builtins")?;
+                let f0 =
+                    builtins.call_method1("format", (&fr[0], ""))?;
+                let f1 =
+                    builtins.call_method1("format", (&fr[1], ""))?;
+                let msg = "tpdecomp: skipping sibling "
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&f0)?
+                    .add(": ".into_pyobject(py)?.into_any())?
+                    .add(&f1)?;
+                let kwargs = pyo3::types::PyDict::new(py);
+                kwargs.set_item(
+                    "file",
+                    cli.getattr("sys")?.getattr("stderr")?,
+                )?;
+                builtins.call_method("print", (msg,), Some(&kwargs))?;
+            }
+            let kwargs = pyo3::types::PyDict::new(py);
+            kwargs.set_item("far_names", symbols)?;
+            kwargs.set_item("progress", log)?;
+            kwargs.set_item("siblings", pair[0].clone())?;
+            kwargs.set_item("solve_budget_s", solve_budget_s)?;
+            return Ok(cli
+                .getattr("reconstruct")?
+                .call((data, path), Some(&kwargs))?
+                .unbind());
+        }
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs.set_item("far_names", symbols)?;
+        kwargs.set_item("progress", log)?;
+        return Ok(cli
+            .getattr("reconstruct")?
+            .call((data, path), Some(&kwargs))?
+            .unbind());
+    }
+    let kwargs = pyo3::types::PyDict::new(py);
+    kwargs.set_item("far_names", symbols)?;
+    kwargs.set_item("progress", log)?;
+    let files = cli
+        .getattr("reconstruct_bundle")?
+        .call((data, path), Some(&kwargs))?;
+    Ok(files
+        .get_item(
+            cli.getattr("main_program_file")?.call1((path,))?,
+        )?
+        .unbind())
+}
+
+/// Bind (original, rebuilt, directory, color, kind="EXE") exactly.
+fn bind_report_byte_perfect<'py>(
+    py: Python<'py>,
+    args: &Bound<'py, PyAny>,
+    kwargs: Option<&Bound<'py, PyAny>>,
+) -> PyResult<[Bound<'py, PyAny>; 5]> {
+    let names = ["original", "rebuilt", "directory", "color", "kind"];
+    let pargs: Vec<Bound<PyAny>> = args.try_iter()?.collect::<PyResult<_>>()?;
+    if pargs.len() > 5 {
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "_report_byte_perfect() takes from 4 to 5 positional arguments but {} were given",
+            pargs.len()
+        )));
+    }
+    let mut out: Vec<Option<Bound<PyAny>>> = vec![None; 5];
+    for (pos, v) in pargs.into_iter().enumerate() {
+        out[pos] = Some(v);
+    }
+    if let Some(kw) = kwargs {
+        for item in kw.call_method0("items")?.try_iter()? {
+            let item = item?;
+            let kv = unpack_pair_cli(&item)?;
+            let k = &kv[0];
+            let v = &kv[1];
+            let ks: String = k.extract().map_err(|_| {
+                pyo3::exceptions::PyTypeError::new_err(
+                    "keywords must be strings",
+                )
+            })?;
+            match names.iter().position(|n| *n == ks) {
+                None => {
+                    return Err(pyo3::exceptions::PyTypeError::new_err(
+                        format!(
+                            "_report_byte_perfect() got an unexpected keyword argument '{ks}'"
+                        ),
+                    ));
+                }
+                Some(pos) => {
+                    if out[pos].is_some() {
+                        return Err(
+                            pyo3::exceptions::PyTypeError::new_err(
+                                format!(
+                                    "_report_byte_perfect() got multiple values for argument '{ks}'"
+                                ),
+                            ),
+                        );
+                    }
+                    out[pos] = Some(v.clone());
+                }
+            }
+        }
+    }
+    let missing: Vec<&&str> = names[..4]
+        .iter()
+        .enumerate()
+        .filter(|(pos, _)| out[*pos].is_none())
+        .map(|(_, n)| n)
+        .collect();
+    if !missing.is_empty() {
+        let s = if missing.len() == 1 { "" } else { "s" };
+        let listed = match missing.len() {
+            1 => format!("'{}'", missing[0]),
+            2 => format!("'{}' and '{}'", missing[0], missing[1]),
+            _ => {
+                let head: Vec<String> =
+                    missing[..missing.len() - 1]
+                        .iter()
+                        .map(|n| format!("'{n}'"))
+                        .collect();
+                format!(
+                    "{}, and '{}'",
+                    head.join(", "),
+                    missing[missing.len() - 1]
+                )
+            }
+        };
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "_report_byte_perfect() missing {} required positional argument{s}: {listed}",
+            missing.len()
+        )));
+    }
+    if out[4].is_none() {
+        out[4] = Some("EXE".into_pyobject(py)?.into_any());
+    }
+    Ok([
+        out[0].clone().unwrap(),
+        out[1].clone().unwrap(),
+        out[2].clone().unwrap(),
+        out[3].clone().unwrap(),
+        out[4].clone().unwrap(),
+    ])
+}
+
+/// `cli._report_byte_perfect` twin: announce an exact rebuild.
+#[pyfunction]
+#[pyo3(signature = (*args, **kwargs))]
+fn report_byte_perfect(
+    py: Python<'_>,
+    args: &Bound<PyAny>,
+    kwargs: Option<&Bound<PyAny>>,
+) -> PyResult<()> {
+    let bound = bind_report_byte_perfect(py, args, kwargs)?;
+    let [original, rebuilt, directory, color, kind] = bound;
+    let (original, rebuilt, directory, color, kind) =
+        (&original, &rebuilt, &directory, &color, &kind);
+    let cli = py.import("tpdecomp.cli")?;
+    let builtins = py.import("builtins")?;
+    let hashlib = cli.getattr("hashlib")?;
+    let orig_sha = hashlib
+        .call_method1("sha256", (original,))?
+        .call_method0("hexdigest")?;
+    let new_sha = hashlib
+        .call_method1("sha256", (rebuilt,))?
+        .call_method0("hexdigest")?;
+    let head = "Decompiled byte-perfect."
+        .into_pyobject(py)?
+        .into_any();
+    let head = if color.is_truthy()? {
+        cli.getattr("_hue_text")?.call1((
+            head,
+            cli.getattr("_CLEAN_HUE_INDEX")?,
+        ))?
+    } else {
+        head
+    };
+    let kwargs = pyo3::types::PyDict::new(py);
+    kwargs.set_item("file", cli.getattr("sys")?.getattr("stderr")?)?;
+    builtins.call_method("print", (head,), Some(&kwargs))?;
+    if directory.is_none() {
+        return Ok(());
+    }
+    let op = py.import("operator")?;
+    let dest =
+        op.call_method1("truediv", (directory, "byte-perfect.txt"))?;
+    let kf = builtins.call_method1("format", (kind, ""))?;
+    let kf2 = builtins.call_method1("format", (kind, ""))?;
+    let text = "SHA256 "
+        .into_pyobject(py)?
+        .into_any()
+        .add(&kf)?
+        .add(" source: ".into_pyobject(py)?.into_any())?
+        .add(&orig_sha)?
+        .add("\n".into_pyobject(py)?.into_any())?
+        .add("SHA256 ".into_pyobject(py)?.into_any())?
+        .add(&kf2)?
+        .add(" decomp: ".into_pyobject(py)?.into_any())?
+        .add(&new_sha)?
+        .add("\n".into_pyobject(py)?.into_any())?;
+    let wkwargs = pyo3::types::PyDict::new(py);
+    wkwargs.set_item("encoding", "ascii")?;
+    dest.call_method("write_text", (text,), Some(&wkwargs))?;
+    Ok(())
+}
+
+/// `cli._object_marker` twin: binary-object note for a bundle file.
+#[pyfunction]
+fn object_marker(
+    py: Python<'_>,
+    files: &Bound<PyAny>,
+    filename: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let ledger = py.import("tpdecomp.ledger")?;
+    let patch_tag_name = ledger.getattr("patch_tag_name")?;
+    let tpu_side_text = ledger.getattr("tpu_side_text")?;
+    let builtins = py.import("builtins")?;
+    if filename.call_method1("endswith", (".TPU",))?.is_truthy()?
+        && files
+            .call_method1("get", (filename,))?
+            .is_instance_of::<pyo3::types::PyBytes>()
+    {
+        let stem = filename.get_item(
+            builtins
+                .getattr("slice")?
+                .call1((py.None(), -4, py.None()))?,
+        )?;
+        let side = tpu_side_text.call1((files, stem))?;
+        let tag = patch_tag_name.call1((side.clone(),))?;
+        if !tag.is_none() {
+            let tf = builtins.call_method1("format", (tag, ""))?;
+            return Ok("[TPU == "
+                .into_pyobject(py)?
+                .into_any()
+                .add(&tf)?
+                .add(" patch]".into_pyobject(py)?.into_any())?
+                .unbind());
+        }
+        if side.contains("tpdecomp init-entry:")? {
+            return Ok("[TPU: init]"
+                .into_pyobject(py)?
+                .into_any()
+                .unbind());
+        }
+        return Ok("[TPU]".into_pyobject(py)?.into_any().unbind());
+    }
+    if filename.call_method1("endswith", (".PAS",))?.is_truthy()? {
+        let obj = filename
+            .get_item(
+                builtins
+                    .getattr("slice")?
+                    .call1((py.None(), -4, py.None()))?,
+            )?
+            .add(".OBJ")?;
+        if files.contains(&obj)? {
+            let cli = py.import("tpdecomp.cli")?;
+            let name = cli
+                .getattr("doc_only_name")?
+                .call1((files.get_item(filename)?,))?;
+            if !name.is_none() {
+                let nf =
+                    builtins.call_method1("format", (name, ""))?;
+                return Ok("[PAS+OBJ == "
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&nf)?
+                    .add(" equiv]".into_pyobject(py)?.into_any())?
+                    .unbind());
+            }
+            return Ok(cli
+                .getattr("unit_stock_marker")?
+                .call1((files.get_item(filename)?,))?
+                .unbind());
+        }
+    }
+    let text = files.call_method1("get", (filename,))?;
+    if filename.call_method1("endswith", (".PAS",))?.is_truthy()?
+        && text.is_instance_of::<pyo3::types::PyString>()
+    {
+        let cli = py.import("tpdecomp.cli")?;
+        if !cli
+            .getattr("tpu_symbols_source")?
+            .call1((text,))?
+            .is_none()
+        {
+            return Ok("[symbol names from TPU]"
+                .into_pyobject(py)?
+                .into_any()
+                .unbind());
+        }
+    }
+    Ok("".into_pyobject(py)?.into_any().unbind())
+}
+
+/// `cli._offer_stock_patches` twin: record stock patches, maybe ask.
+#[pyfunction]
+fn offer_stock_patches(
+    py: Python<'_>,
+    data: &Bound<PyAny>,
+    accept: &Bound<PyAny>,
+) -> PyResult<f64> {
+    let stockunits = py.import("tpdecomp.stockunits")?;
+    let build_patch_record =
+        stockunits.getattr("build_patch_record")?;
+    let find_matching_record =
+        stockunits.getattr("find_matching_record")?;
+    let scan_stock_windows =
+        stockunits.getattr("scan_stock_windows")?;
+    let stock_patches_dir =
+        stockunits.getattr("stock_patches_dir")?;
+    let stock_tpu_image =
+        stockunits.getattr("stock_tpu_image")?;
+    let write_stock_patch =
+        stockunits.getattr("write_stock_patch")?;
+    let cli = py.import("tpdecomp.cli")?;
+    let builtins = py.import("builtins")?;
+    let mut scans: Vec<Bound<PyAny>> = Vec::new();
+    for s in scan_stock_windows.call1((data,))?.try_iter()? {
+        let s = s?;
+        if s.getattr("spans")?.is_truthy()? {
+            scans.push(s);
+        }
+    }
+    if scans.is_empty() {
+        return Ok(0.0);
+    }
+    let mut waited: f64 = 0.0;
+    for scan in scans {
+        let mut lens: Vec<Bound<PyAny>> = Vec::new();
+        for item in scan.getattr("spans")?.try_iter()? {
+            let item = item?;
+            let q = unpack_quad_cli(&item)?;
+            lens.push(
+                q[3].len()?.into_pyobject(py)?.into_any(),
+            );
+        }
+        let total = builtins.call_method1(
+            "sum",
+            (pyo3::types::PyList::new(py, lens)?,),
+        )?;
+        let quad = match (|| -> PyResult<
+            [Bound<PyAny>; 4],
+        > {
+            let v = stock_tpu_image.call1((
+                scan.getattr("unit")?,
+                scan.getattr("builds")?.get_item(0)?,
+            ))?;
+            unpack_quad_cli(&v)
+        })() {
+            Ok(q) => q,
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyValueError>(
+                    py,
+                ) =>
+            {
+                let fu = builtins
+                    .call_method1("format", (scan.getattr("unit")?, ""))?;
+                let fe =
+                    builtins.call_method1("format", (e.value(py), ""))?;
+                let msg = "  patch skipped ("
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&fu)?
+                    .add(": ".into_pyobject(py)?.into_any())?
+                    .add(&fe)?
+                    .add(")".into_pyobject(py)?.into_any())?;
+                let kwargs = pyo3::types::PyDict::new(py);
+                kwargs.set_item(
+                    "file",
+                    cli.getattr("sys")?.getattr("stderr")?,
+                )?;
+                builtins.call_method("print", (msg,), Some(&kwargs))?;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let stock_tpu = &quad[0];
+        let source = &quad[1];
+        let sha256 = &quad[2];
+        let tpu_offset = &quad[3];
+        let directory = stock_patches_dir
+            .call1((scan.getattr("builds")?.get_item(0)?,))?;
+        let text = match (|| -> PyResult<Bound<PyAny>> {
+            let v = build_patch_record.call1((
+                &scan,
+                stock_tpu,
+                source,
+                sha256,
+                tpu_offset,
+            ))?;
+            Ok(unpack_trio_cli(&v)?[1].clone())
+        })() {
+            Ok(t) => t,
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyValueError>(
+                    py,
+                ) =>
+            {
+                let fu = builtins
+                    .call_method1("format", (scan.getattr("unit")?, ""))?;
+                let fe =
+                    builtins.call_method1("format", (e.value(py), ""))?;
+                let msg = "  patch skipped ("
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&fu)?
+                    .add(": ".into_pyobject(py)?.into_any())?
+                    .add(&fe)?
+                    .add(")".into_pyobject(py)?.into_any())?;
+                let kwargs = pyo3::types::PyDict::new(py);
+                kwargs.set_item(
+                    "file",
+                    cli.getattr("sys")?.getattr("stderr")?,
+                )?;
+                builtins.call_method("print", (msg,), Some(&kwargs))?;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if !find_matching_record
+            .call1((
+                &directory,
+                scan.getattr("unit")?.call_method0("lower")?,
+                &text,
+            ))?
+            .is_none()
+        {
+            continue;
+        }
+        let fu =
+            builtins.call_method1("format", (scan.getattr("unit")?, ""))?;
+        let fb = builtins.call_method1(
+            "format",
+            (scan.getattr("block")?, ""),
+        )?;
+        let fn_ = builtins.call_method1(
+            "format",
+            (
+                scan.getattr("spans")?.len()?.into_pyobject(py)?,
+                "",
+            ),
+        )?;
+        let ft = builtins.call_method1("format", (&total, ""))?;
+        let fp = builtins.call_method1(
+            "format",
+            (scan.getattr("paragraph")?, "04X"),
+        )?;
+        let question = "Stock patch detected: "
+            .into_pyobject(py)?
+            .into_any()
+            .add(&fu)?
+            .add(" block ".into_pyobject(py)?.into_any())?
+            .add(&fb)?
+            .add(", ".into_pyobject(py)?.into_any())?
+            .add(&fn_)?
+            .add(" spans ".into_pyobject(py)?.into_any())?
+            .add("(")?
+            .add(&ft)?
+            .add(" bytes) at ".into_pyobject(py)?.into_any())?
+            .add(&fp)?
+            .add("h. Create patch entry? [y/N] "
+                .into_pyobject(py)?
+                .into_any())?;
+        let py_false = pyo3::types::PyBool::new(py, false);
+        if accept.is(&py_false) {
+            let fu = builtins
+                .call_method1("format", (scan.getattr("unit")?, ""))?;
+            let fb = builtins.call_method1(
+                "format",
+                (scan.getattr("block")?, ""),
+            )?;
+            let ft = builtins.call_method1("format", (&total, ""))?;
+            let msg = "  patch available: "
+                .into_pyobject(py)?
+                .into_any()
+                .add(&fu)?
+                .add(" block ".into_pyobject(py)?.into_any())?
+                .add(&fb)?
+                .add(" (".into_pyobject(py)?.into_any())?
+                .add(&ft)?
+                .add(" bytes); -y records it"
+                    .into_pyobject(py)?
+                    .into_any())?;
+            let kwargs = pyo3::types::PyDict::new(py);
+            kwargs.set_item(
+                "file",
+                cli.getattr("sys")?.getattr("stderr")?,
+            )?;
+            builtins.call_method("print", (msg,), Some(&kwargs))?;
+            continue;
+        }
+        if accept.is_none() {
+            if !cli
+                .getattr("sys")?
+                .getattr("stdin")?
+                .call_method0("isatty")?
+                .is_truthy()?
+            {
+                let fu = builtins.call_method1(
+                    "format",
+                    (scan.getattr("unit")?, ""),
+                )?;
+                let fb = builtins.call_method1(
+                    "format",
+                    (scan.getattr("block")?, ""),
+                )?;
+                let ft =
+                    builtins.call_method1("format", (&total, ""))?;
+                let msg = "  patch available: "
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&fu)?
+                    .add(" block ".into_pyobject(py)?.into_any())?
+                    .add(&fb)?
+                    .add(" (".into_pyobject(py)?.into_any())?
+                    .add(&ft)?
+                    .add(" bytes); -y records it"
+                        .into_pyobject(py)?
+                        .into_any())?;
+                let kwargs = pyo3::types::PyDict::new(py);
+                kwargs.set_item(
+                    "file",
+                    cli.getattr("sys")?.getattr("stderr")?,
+                )?;
+                builtins.call_method("print", (msg,), Some(&kwargs))?;
+                continue;
+            }
+            let fq = builtins.call_method1("format", (&question, ""))?;
+            let msg = "  "
+                .into_pyobject(py)?
+                .into_any()
+                .add(&fq)?;
+            let kwargs = pyo3::types::PyDict::new(py);
+            kwargs.set_item("end", "")?;
+            kwargs.set_item(
+                "file",
+                cli.getattr("sys")?.getattr("stderr")?,
+            )?;
+            kwargs.set_item("flush", true)?;
+            builtins.call_method("print", (msg,), Some(&kwargs))?;
+            let time = cli.getattr("time")?;
+            let asked: f64 =
+                time.call_method0("monotonic")?.extract()?;
+            let answer = cli
+                .getattr("sys")?
+                .getattr("stdin")?
+                .call_method0("readline")?
+                .call_method0("strip")?
+                .call_method0("lower")?;
+            let now: f64 =
+                time.call_method0("monotonic")?.extract()?;
+            waited += now - asked;
+            if !answer.eq("y")? && !answer.eq("yes")? {
+                continue;
+            }
+        }
+        let trio = match (|| -> PyResult<
+            [Bound<PyAny>; 3],
+        > {
+            let v = write_stock_patch.call1((
+                &directory,
+                &scan,
+                stock_tpu,
+                source,
+                sha256,
+                tpu_offset,
+            ))?;
+            unpack_trio_cli(&v)
+        })() {
+            Ok(t) => t,
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyValueError>(
+                    py,
+                ) =>
+            {
+                let fu = builtins.call_method1(
+                    "format",
+                    (scan.getattr("unit")?, ""),
+                )?;
+                let fe =
+                    builtins.call_method1("format", (e.value(py), ""))?;
+                let msg = "  patch skipped ("
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&fu)?
+                    .add(": ".into_pyobject(py)?.into_any())?
+                    .add(&fe)?
+                    .add(")".into_pyobject(py)?.into_any())?;
+                let kwargs = pyo3::types::PyDict::new(py);
+                kwargs.set_item(
+                    "file",
+                    cli.getattr("sys")?.getattr("stderr")?,
+                )?;
+                builtins.call_method("print", (msg,), Some(&kwargs))?;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let fp = builtins.call_method1("format", (&trio[0], ""))?;
+        let ft = builtins.call_method1("format", (&trio[1], ""))?;
+        let fd = builtins.call_method1(
+            "format",
+            (directory.getattr("name")?, ""),
+        )?;
+        let msg = "  patch recorded: "
+            .into_pyobject(py)?
+            .into_any()
+            .add(&fd)?
+            .add("/".into_pyobject(py)?.into_any())?
+            .add(&fp)?
+            .add(" + ".into_pyobject(py)?.into_any())?
+            .add(&ft)?;
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs.set_item(
+            "file",
+            cli.getattr("sys")?.getattr("stderr")?,
+        )?;
+        builtins.call_method("print", (msg,), Some(&kwargs))?;
+    }
+    Ok(waited)
+}
+
 /// `census.get(filename)` through the mapping protocol, with the
 /// minted-TPU fallback onto the wrapper's PAS census entry.
 fn census_get<'py>(
@@ -504,27 +1372,7 @@ fn census_get<'py>(
 fn unpack_census<'py>(
     hit: &Bound<'py, PyAny>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let parts: Vec<Bound<'_, PyAny>> = match hit.try_iter() {
-        Ok(it) => it.collect::<PyResult<_>>()?,
-        Err(_) => {
-            return Err(PyTypeError::new_err(format!(
-                "cannot unpack non-iterable {} object",
-                hit.get_type().name()?
-            )));
-        }
-    };
-    if parts.len() != 3 {
-        if parts.len() < 3 {
-            return Err(PyValueError::new_err(format!(
-                "not enough values to unpack (expected 3, got {})",
-                parts.len()
-            )));
-        }
-        return Err(PyValueError::new_err(format!(
-            "too many values to unpack (expected 3, got {})",
-            parts.len()
-        )));
-    }
+    let parts = crate::tpu::unpack_exact(hit, 3)?;
     Ok((parts[0].clone(), parts[1].clone()))
 }
 
@@ -532,27 +1380,7 @@ fn unpack_census<'py>(
 fn unpack_pair(
     pair: Bound<'_, PyAny>,
 ) -> PyResult<(Bound<'_, PyAny>, Bound<'_, PyAny>)> {
-    let parts: Vec<Bound<'_, PyAny>> = match pair.try_iter() {
-        Ok(it) => it.collect::<PyResult<_>>()?,
-        Err(_) => {
-            return Err(PyTypeError::new_err(format!(
-                "cannot unpack non-iterable {} object",
-                pair.get_type().name()?
-            )));
-        }
-    };
-    if parts.len() != 2 {
-        if parts.len() < 2 {
-            return Err(PyValueError::new_err(format!(
-                "not enough values to unpack (expected 2, got {})",
-                parts.len()
-            )));
-        }
-        return Err(PyValueError::new_err(format!(
-            "too many values to unpack (expected 2, got {})",
-            parts.len()
-        )));
-    }
+    let parts = crate::tpu::unpack_exact(&pair, 2)?;
     Ok((parts[0].clone(), parts[1].clone()))
 }
 
@@ -1084,6 +1912,38 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(color_verbose, m)?)?;
         m.add_function(wrap_pyfunction!(report_ratio, m)?)?;
         m.add_function(wrap_pyfunction!(bundle_table, m)?)?;
+        m.add_function(wrap_pyfunction!(cell_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(cyan_row, m)?)?;
+        m.add_function(wrap_pyfunction!(size_is_red_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(diffs_is_red_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(relocs_is_red_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(shim_at_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(color_enabled, m)?)?;
+        m.add_function(wrap_pyfunction!(main_program_text, m)?)?;
+        m.add_function(wrap_pyfunction!(report_byte_perfect, m)?)?;
+        m.add_function(wrap_pyfunction!(object_marker, m)?)?;
+        m.add_function(wrap_pyfunction!(offer_stock_patches, m)?)?;
+        m.add_function(wrap_pyfunction!(white_row, m)?)?;
         Ok(())
+    }
+
+    /// `cli._white_row` twin: ungradable bundle rows.
+    #[pyfunction]
+    fn white_row(
+        py: Python<'_>,
+        files: &Bound<PyAny>,
+        row: &Bound<PyAny>,
+        filename: &Bound<PyAny>,
+    ) -> PyResult<bool> {
+        let cli = py.import("tpdecomp.cli")?;
+        let shim = cli
+            .getattr("_shim_at")?
+            .call1((files, filename))?;
+        if !shim.is_none() && shim.get_item(1)?.is_truthy()? {
+            return Ok(true);
+        }
+        Ok(!row.is_none()
+            && row.getattr("orig_size")?.is_none()
+            && filename.call_method0("lower")?.eq("system")?)
     }
 }

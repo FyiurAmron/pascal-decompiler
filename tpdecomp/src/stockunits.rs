@@ -2307,6 +2307,1496 @@ pub mod bridge {
         super::find_matching_record_rs(py, directory, stem, text)
     }
 
+    /// Lazy iterator twin of the `stockunits._iter_tpus` generator.
+    ///
+    /// Fully lazy like `_py`: even `_TPU_MAGIC.finditer(data)` runs
+    /// on the first `next()`, and each `next()` replays one loop
+    /// turn (`parse_tpu` per match, `Exception` skips, the match
+    /// start read twice per hit).
+    #[pyclass]
+    struct IterTpus {
+        data: Py<PyAny>,
+        it: Option<Py<PyAny>>,
+    }
+
+    #[pymethods]
+    impl IterTpus {
+        fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+            slf
+        }
+
+        fn __next__(
+            mut slf: PyRefMut<'_, Self>,
+            py: Python<'_>,
+        ) -> PyResult<Option<Py<PyAny>>> {
+            let it = match &slf.it {
+                Some(it) => it.clone_ref(py),
+                None => {
+                    let su = py.import("tpdecomp.stockunits")?;
+                    let it = su
+                        .getattr("_TPU_MAGIC")?
+                        .call_method1("finditer", (slf.data.bind(py),))?;
+                    slf.it = Some(it.clone().unbind());
+                    it.unbind()
+                }
+            };
+            let it = it.bind(py);
+            loop {
+                let m = match it.call_method0("__next__") {
+                    Ok(m) => m,
+                    Err(e)
+                        if e.is_instance_of::<
+                            pyo3::exceptions::PyStopIteration,
+                        >(py) =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(e),
+                };
+                let su = py.import("tpdecomp.stockunits")?;
+                let parse = su.getattr("tpu")?.getattr("parse_tpu")?;
+                let start = m.call_method0("start")?;
+                let builtins = py.import("builtins")?;
+                let sl = builtins
+                    .getattr("slice")?
+                    .call1((start, py.None(), py.None()))?;
+                let unit = match parse
+                    .call1((slf.data.bind(py).get_item(sl)?,))
+                {
+                    Ok(u) => u,
+                    Err(e)
+                        if e.is_instance_of::<
+                            pyo3::exceptions::PyException,
+                        >(py) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                let start2 = m.call_method0("start")?;
+                let pair =
+                    pyo3::types::PyTuple::new(py, [start2, unit])?;
+                return Ok(Some(pair.into_any().unbind()));
+            }
+        }
+    }
+
+    /// `stockunits._iter_tpus` twin: lazy (offset, TPU) hit iterator.
+    #[pyfunction(name = "iter_tpus")]
+    fn iter_tpus_twin(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+    ) -> PyResult<IterTpus> {
+        let _ = py;
+        Ok(IterTpus {
+            data: data.clone().unbind(),
+            it: None,
+        })
+    }
+
+    /// Unpack one pair with exact errors.
+    fn unpack_pair_su<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
+        let parts = crate::tpu::unpack_exact(item, 2)?;
+        Ok([parts[0].clone(), parts[1].clone()])
+    }
+
+    /// `stockunits.identify_stock_unit` twin: stock init matches.
+    #[pyfunction]
+    #[pyo3(signature = (data, paragraph, registry = None))]
+    fn identify_stock_unit(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+        paragraph: &Bound<PyAny>,
+        registry: Option<&Bound<PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = registry;
+        let segments = py.import("tpdecomp.segments")?;
+        let unit_init_entries = segments.getattr("unit_init_entries")?;
+        let analyse_unit = segments.getattr("analyse_unit")?;
+        let inits = match unit_init_entries.call1((data,)) {
+            Ok(v) => v,
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyValueError>(
+                    py,
+                ) =>
+            {
+                return Ok(pyo3::types::PyList::empty(py)
+                    .into_any()
+                    .unbind());
+            }
+            Err(e) => return Err(e),
+        };
+        if !inits.contains(paragraph)? {
+            return Ok(pyo3::types::PyList::empty(py)
+                .into_any()
+                .unbind());
+        }
+        let analysis = match analyse_unit.call1((data, paragraph)) {
+            Ok(v) => v,
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyValueError>(
+                    py,
+                ) =>
+            {
+                return Ok(pyo3::types::PyList::empty(py)
+                    .into_any()
+                    .unbind());
+            }
+            Err(e) => return Err(e),
+        };
+        let stockunits = py.import("tpdecomp.stockunits")?;
+        let mz =
+            stockunits.getattr("parse_mz")?.call1((data,))?;
+        let op = py.import("operator")?;
+        let base = op.call_method1("mul", (paragraph, 16))?;
+        let builtins = py.import("builtins")?;
+        let sl = builtins.getattr("slice")?.call1((
+            &base,
+            base.add(analysis.getattr("size")?)?,
+            py.None(),
+        ))?;
+        let segment = builtins
+            .call_method1("bytes", (mz.getattr("image")?.get_item(sl)?,))?;
+        let init = inits.get_item(paragraph)?;
+        let relocs = pyo3::types::PySet::empty(py)?;
+        for item in mz.getattr("relocs")?.try_iter()? {
+            let item = item?;
+            let pair = unpack_pair_su(&item)?;
+            if pair[0].eq(paragraph)?
+                && pair[1].ge(&init)?
+            {
+                relocs.add(op.call_method1(
+                    "sub",
+                    (&pair[1], &init),
+                )?)?;
+            }
+        }
+        let tail = segment.get_item(
+            builtins
+                .getattr("slice")?
+                .call1((init, py.None(), py.None()))?,
+        )?;
+        Ok(stockunits
+            .getattr("match_stock_init")?
+            .call1((tail, relocs))?
+            .unbind())
+    }
+
+    /// `stockunits._rewrite_block_relocs` twin: patched TPU bytes.
+    #[pyfunction]
+    fn rewrite_block_relocs(
+        py: Python<'_>,
+        image: &Bound<PyAny>,
+        patch: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let struct_mod = py.import("struct")?;
+        let tpu_mod = py.import("tpdecomp.tpu")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let unit = tpu_mod.getattr("parse_tpu")?.call1((image,))?;
+        let hdr = unit.getattr("hdr")?;
+        let wh = unpack_pair_su(&patch.getattr("reloc_window")?)?;
+        let lo = &wh[0];
+        let hi = &wh[1];
+        let code_start = tpu_mod
+            .getattr("_up16")?
+            .call1((hdr.get_item("sym_size")?,))?;
+        let reloc_start = op.call_method1(
+            "add",
+            (
+                op.call_method1(
+                    "add",
+                    (
+                        &code_start,
+                        tpu_mod
+                            .getattr("_up16")?
+                            .call1((hdr.get_item("code_size")?,))?,
+                    ),
+                )?,
+                tpu_mod
+                    .getattr("_up16")?
+                    .call1((hdr.get_item("const_size")?,))?,
+            ),
+        )?;
+        let old_area = tpu_mod
+            .getattr("_up16")?
+            .call1((hdr.get_item("reloc_size")?,))?;
+        let out = builtins.call_method1("bytearray", (image,))?;
+        let blocks = pyo3::types::PyList::empty(py);
+        for block in unit.getattr("blocks")?.try_iter()? {
+            let block = block?;
+            let mut relocs: Vec<Bound<PyAny>> = Vec::new();
+            for r in block.getattr("relocs")?.try_iter()? {
+                let r = r?;
+                relocs.push(
+                    pyo3::types::PyTuple::new(
+                        py,
+                        [
+                            r.getattr("unit_num")?,
+                            r.getattr("rtype")?,
+                            r.getattr("rblock")?,
+                            r.getattr("roffset")?,
+                            r.getattr("offset")?,
+                        ],
+                    )?
+                    .into_any(),
+                );
+            }
+            if block.getattr("index")?.eq(patch.getattr("block")?)? {
+                let mut kept: Vec<Bound<PyAny>> = Vec::new();
+                for r in relocs.into_iter() {
+                    let v = r.get_item(4)?;
+                    if !(lo.le(&v)? && v.lt(hi)?) {
+                        kept.push(r);
+                    }
+                }
+                let mut relocs = kept;
+                let mut prefix: Bound<PyAny> =
+                    0i32.into_pyobject(py)?.into_any();
+                for b in unit
+                    .getattr("blocks")?
+                    .get_item(
+                        builtins.getattr("slice")?.call1((
+                            py.None(),
+                            block.getattr("index")?,
+                            py.None(),
+                        ))?,
+                    )?
+                    .try_iter()?
+                {
+                    let b = b?;
+                    prefix = op.call_method1(
+                        "add",
+                        (prefix, b.getattr("size")?),
+                    )?;
+                }
+                let at = op.call_method1("add", (&code_start, &prefix))?;
+                out.set_item(
+                    builtins.getattr("slice")?.call1((
+                        op.call_method1("add", (&at, lo))?,
+                        op.call_method1("add", (&at, hi))?,
+                        py.None(),
+                    ))?,
+                    patch.getattr("reloc_code")?,
+                )?;
+                for item in patch.getattr("relocs")?.try_iter()? {
+                    let item = item?;
+                    let q = unpack6su(&item)?;
+                    if !(lo.le(&q[0])? && q[0].lt(hi)?) {
+                        let f = builtins.call_method1(
+                            "format",
+                            (&q[0], "X"),
+                        )?;
+                        let msg = "relocation 0x"
+                            .into_pyobject(py)?
+                            .into_any()
+                            .add(&f)?
+                            .add(" outside its window"
+                                .into_pyobject(py)?
+                                .into_any())?;
+                        return Err(
+                            pyo3::exceptions::PyValueError::new_err(
+                                msg.extract::<String>()?,
+                            ),
+                        );
+                    }
+                    relocs.push(
+                        pyo3::types::PyTuple::new(
+                            py,
+                            [
+                                q[1].clone(),
+                                q[2].clone(),
+                                q[3].clone(),
+                                q[4].clone(),
+                                q[0].clone(),
+                            ],
+                        )?
+                        .into_any(),
+                    );
+                    let got = out.get_item(
+                        builtins.getattr("slice")?.call1((
+                            op.call_method1("add", (&at, &q[0]))?,
+                            op.call_method1(
+                                "add",
+                                (
+                                    op.call_method1(
+                                        "add",
+                                        (&at, &q[0]),
+                                    )?,
+                                    2,
+                                ),
+                            )?,
+                            py.None(),
+                        ))?,
+                    )?;
+                    let want = q[5].call_method1(
+                        "to_bytes",
+                        (2, "little"),
+                    )?;
+                    if got.ne(want)? {
+                        let f = builtins.call_method1(
+                            "format",
+                            (&q[0], "X"),
+                        )?;
+                        let msg = "relocation 0x"
+                            .into_pyobject(py)?
+                            .into_any()
+                            .add(&f)?
+                            .add(" placeholder disagrees"
+                                .into_pyobject(py)?
+                                .into_any())?;
+                        return Err(
+                            pyo3::exceptions::PyValueError::new_err(
+                                msg.extract::<String>()?,
+                            ),
+                        );
+                    }
+                }
+                let mut keyed: Vec<Bound<PyAny>> = Vec::new();
+                for (idx, rv) in relocs.into_iter().enumerate() {
+                    keyed.push(
+                        pyo3::types::PyTuple::new(
+                            py,
+                            [
+                                rv.get_item(4)?,
+                                idx.into_pyobject(py)?.into_any(),
+                                rv,
+                            ],
+                        )?
+                        .into_any(),
+                    );
+                }
+                let order = builtins.getattr("sorted")?.call1((
+                    pyo3::types::PyList::new(py, keyed)?,
+                ))?;
+                let mut sorted_relocs: Vec<Bound<PyAny>> = Vec::new();
+                for item in order.try_iter()? {
+                    sorted_relocs.push(item?.get_item(2)?);
+                }
+                blocks.append(
+                    pyo3::types::PyList::new(py, sorted_relocs)?,
+                )?;
+            } else {
+                blocks.append(pyo3::types::PyList::new(py, relocs)?)?;
+            }
+        }
+        let mut parts: Vec<Bound<PyAny>> = Vec::new();
+        for bl in blocks.try_iter()? {
+            let bl = bl?;
+            for r in bl.try_iter()? {
+                let r = r?;
+                parts.push(struct_mod.call_method1(
+                    "pack",
+                    (
+                        "<BBHHH",
+                        r.get_item(0)?,
+                        r.get_item(1)?,
+                        r.get_item(2)?,
+                        r.get_item(3)?,
+                        r.get_item(4)?,
+                    ),
+                )?);
+            }
+        }
+        let area = pyo3::types::PyBytes::new(py, b"").call_method1(
+            "join",
+            (pyo3::types::PyList::new(py, parts)?,),
+        )?;
+        let size = area.len()?;
+        let area = op.call_method1(
+            "add",
+            (
+                area,
+                builtins.call_method1(
+                    "bytes",
+                    (op.call_method1(
+                        "sub",
+                        (
+                            tpu_mod.getattr("_up16")?.call1((size,))?,
+                            size,
+                        ),
+                    )?,),
+                )?,
+            ),
+        )?;
+        let rest = builtins.call_method1(
+            "bytes",
+            (out.get_item(
+                builtins.getattr("slice")?.call1((
+                    op.call_method1("add", (&reloc_start, &old_area))?,
+                    py.None(),
+                    py.None(),
+                ))?,
+            )?,),
+        )?;
+        let out = op.call_method1(
+            "add",
+            (
+                op.call_method1(
+                    "add",
+                    (
+                        out.get_item(
+                            builtins.getattr("slice")?.call1((
+                                py.None(),
+                                &reloc_start,
+                                py.None(),
+                            ))?,
+                        )?,
+                        builtins.call_method1("bytearray", (&area,))?,
+                    ),
+                )?,
+                builtins.call_method1("bytearray", (&rest,))?,
+            ),
+        )?;
+        let fields = tpu_mod.getattr("FIELDS")?.get_item("7.0")?;
+        let rpos = fields.call_method1("index", ("reloc_size",))?;
+        let at = op.call_method1(
+            "add",
+            (4, op.call_method1("mul", (2, rpos))?),
+        )?;
+        struct_mod.call_method1("pack_into", ("<H", &out, at, size))?;
+        let table = hdr.get_item("code_blocks")?;
+        for (index, bl) in blocks.try_iter()?.enumerate() {
+            let bl = bl?;
+            let at = op.call_method1(
+                "add",
+                (
+                    op.call_method1(
+                        "add",
+                        (
+                            &table,
+                            op.call_method1(
+                                "mul",
+                                (
+                                    8,
+                                    index.into_pyobject(py)?,
+                                ),
+                            )?,
+                        ),
+                    )?,
+                    4,
+                ),
+            )?;
+            struct_mod.call_method1(
+                "pack_into",
+                ("<H", &out, at, op.call_method1("mul", (8, bl.len()?))?),
+            )?;
+        }
+        Ok(builtins.call_method1("bytes", (out,))?.unbind())
+    }
+
+    /// Unpack one 6-tuple with exact errors.
+    fn unpack_quad_su<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 4]> {
+        let parts = crate::tpu::unpack_exact(item, 4)?;
+        Ok([
+            parts[0].clone(),
+            parts[1].clone(),
+            parts[2].clone(),
+            parts[3].clone(),
+        ])
+    }
+
+    fn unpack_trio_su<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 3]> {
+        let parts = crate::tpu::unpack_exact(item, 3)?;
+        Ok([parts[0].clone(), parts[1].clone(), parts[2].clone()])
+    }
+
+    fn unpack6su<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 6]> {
+        let parts = crate::tpu::unpack_exact(item, 6)?;
+        Ok([
+            parts[0].clone(),
+            parts[1].clone(),
+            parts[2].clone(),
+            parts[3].clone(),
+            parts[4].clone(),
+            parts[5].clone(),
+        ])
+    }
+
+    /// `stockunits.patched_unit_code` twin: patched TPU registry.
+    #[pyfunction]
+    #[pyo3(signature = (directories = None))]
+    fn patched_unit_code(
+        py: Python<'_>,
+        directories: Option<&Bound<PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpu_mod = py.import("tpdecomp.tpu")?;
+        let stockunits = py.import("tpdecomp.stockunits")?;
+        let builtins = py.import("builtins")?;
+        let directories = match directories {
+            Some(d) => d.clone(),
+            None => stockunits
+                .getattr("default_patches_dirs")?
+                .call0()?,
+        };
+        let out = pyo3::types::PyList::empty(py);
+        let mut dirs: Vec<Bound<PyAny>> = Vec::new();
+        for d in directories.try_iter()? {
+            let d = d?;
+            dirs.push(
+                stockunits.getattr("Path")?.call1((d,))?,
+            );
+        }
+        let order = builtins.getattr("sorted")?.call1((
+            pyo3::types::PyList::new(py, dirs)?,
+        ))?;
+        for directory in order.try_iter()? {
+            let directory = directory?;
+            let files = match (|| -> PyResult<Bound<PyAny>> {
+                let srt = builtins.getattr("sorted")?;
+                let it = directory.call_method0("iterdir")?;
+                Ok(srt.call1((it,))?)
+            })() {
+                Ok(f) => f,
+                Err(e)
+                    if e.is_instance_of::<pyo3::exceptions::PyOSError>(
+                        py,
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            for path in files.try_iter()? {
+                let path = path?;
+                let index = stockunits
+                    .getattr("_patch_record_index")?
+                    .call1((&path,))?;
+                if index.is_none() {
+                    continue;
+                }
+                let patch = match (|| -> PyResult<Bound<PyAny>> {
+                    let parse =
+                        stockunits.getattr("parse_patch_file")?;
+                    let body = path.call_method0("read_text")?;
+                    Ok(parse.call1((body,))?)
+                })() {
+                    Ok(p) => p,
+                    Err(e)
+                        if e.is_instance_of::<
+                            pyo3::exceptions::PyOSError,
+                        >(py)
+                            || e.is_instance_of::<
+                                pyo3::exceptions::PyValueError,
+                            >(py) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                if !stockunits
+                    .getattr("_toolchain_build")?
+                    .call1((patch.getattr("builds")?,))?
+                    .is_truthy()?
+                {
+                    continue;
+                }
+                let suffix = ".patch."
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(builtins.call_method1(
+                        "format",
+                        (&index, ""),
+                    )?)?;
+                let stem = path.getattr("name")?.get_item(
+                    builtins.getattr("slice")?.call1((
+                        py.None(),
+                        op_neg_len(py, &suffix)?,
+                        py.None(),
+                    ))?,
+                )?;
+                let tpu_name = stem.add(
+                    ".".into_pyobject(py)?.into_any(),
+                )?;
+                let tpu_name = tpu_name.add(
+                    builtins.call_method1("format", (&index, ""))?,
+                )?;
+                let tpu_path =
+                    path.call_method1("with_name", (tpu_name,))?;
+                let unit = match (|| -> PyResult<Bound<PyAny>> {
+                    let data = tpu_path.call_method0("read_bytes")?;
+                    Ok(tpu_mod
+                        .getattr("parse_tpu")?
+                        .call1((data,))?)
+                })() {
+                    Ok(u) => u,
+                    Err(e)
+                        if e.is_instance_of::<
+                            pyo3::exceptions::PyOSError,
+                        >(py)
+                            || e.is_instance_of::<
+                                pyo3::exceptions::PyValueError,
+                            >(py) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                if unit
+                    .getattr("name")?
+                    .call_method0("lower")?
+                    .ne(patch
+                        .getattr("unit")?
+                        .call_method0("lower")?)?
+                {
+                    continue;
+                }
+                let entries = pyo3::types::PyDict::new(py);
+                for proc in unit.getattr("procs")?.try_iter()? {
+                    let proc = proc?;
+                    for entry in unit.getattr("entries")?.try_iter()? {
+                        let entry = entry?;
+                        if entry.getattr("index")?.eq(proc.getattr("entry")?)?
+                            && !entry.getattr("block")?.is_none()
+                        {
+                            entries
+                                .call_method1(
+                                    "setdefault",
+                                    (
+                                        entry.getattr("block")?,
+                                        pyo3::types::PyList::empty(py),
+                                    ),
+                                )?
+                                .call_method1(
+                                    "append",
+                                    (pyo3::types::PyTuple::new(
+                                        py,
+                                        [
+                                            proc.getattr("name")?,
+                                            entry.getattr("offset")?,
+                                        ],
+                                    )?,),
+                                )?;
+                        }
+                    }
+                }
+                let codes = pyo3::types::PyList::empty(py);
+                for block in unit.getattr("blocks")?.try_iter()? {
+                    let block = block?;
+                    let code = builtins.call_method1(
+                        "bytes",
+                        (block.getattr("code")?,),
+                    )?;
+                    if !code.is_truthy()? {
+                        continue;
+                    }
+                    let mut pairs: Vec<Bound<PyAny>> = Vec::new();
+                    for r in block.getattr("relocs")?.try_iter()? {
+                        let r = r?;
+                        pairs.push(
+                            pyo3::types::PyTuple::new(
+                                py,
+                                [
+                                    r.getattr("offset")?,
+                                    r.getattr("rtype")?,
+                                ],
+                            )?
+                            .into_any(),
+                        );
+                    }
+                    let masked = stockunits
+                        .getattr("_mask_positions")?
+                        .call1((
+                            &code,
+                            pyo3::types::PyList::new(py, pairs)?,
+                        ))?;
+                    let got = entries.call_method1(
+                        "get",
+                        (
+                            block.getattr("index")?,
+                            pyo3::types::PyTuple::empty(py),
+                        ),
+                    )?;
+                    let srt =
+                        builtins.getattr("sorted")?.call1((got,))?;
+                    let procs =
+                        builtins.call_method1("tuple", (srt,))?;
+                    let uname = builtins.call_method1(
+                        "format",
+                        (patch.getattr("unit")?, ""),
+                    )?;
+                    let uname = uname.add(
+                        builtins.call_method1("format", (&index, ""))?,
+                    )?;
+                    let kwargs = pyo3::types::PyDict::new(py);
+                    kwargs.set_item("unit", uname)?;
+                    kwargs.set_item("build", "patch")?;
+                    kwargs.set_item(
+                        "source",
+                        builtins.call_method1("str", (&tpu_path,))?,
+                    )?;
+                    kwargs.set_item("sha256", "")?;
+                    kwargs.set_item(
+                        "block",
+                        block.getattr("index")?,
+                    )?;
+                    kwargs.set_item("code", &code)?;
+                    kwargs.set_item("masked", masked)?;
+                    kwargs.set_item("procs", procs)?;
+                    codes.append(
+                        stockunits
+                            .getattr("StockCode")?
+                            .call((), Some(&kwargs))?,
+                    )?;
+                }
+                let uname = builtins.call_method1(
+                    "format",
+                    (patch.getattr("unit")?, ""),
+                )?;
+                let uname = uname.add(
+                    builtins.call_method1("format", (&index, ""))?,
+                )?;
+                let kwargs = pyo3::types::PyDict::new(py);
+                kwargs.set_item("unit", uname)?;
+                kwargs.set_item(
+                    "base",
+                    patch.getattr("unit")?,
+                )?;
+                kwargs.set_item("index", &index)?;
+                kwargs.set_item(
+                    "source",
+                    builtins.call_method1("str", (&tpu_path,))?,
+                )?;
+                kwargs.set_item(
+                    "codes",
+                    builtins.call_method1("tuple", (&codes,))?,
+                )?;
+                out.append(
+                    stockunits
+                        .getattr("PatchedUnit")?
+                        .call((), Some(&kwargs))?,
+                )?;
+            }
+        }
+        Ok(builtins.call_method1("tuple", (out,))?.unbind())
+    }
+
+    /// `-len(x)` through operator (for the patch-stem slice).
+    fn op_neg_len<'py>(
+        py: Python<'py>,
+        x: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let op = py.import("operator")?;
+        Ok(op.call_method1(
+            "neg",
+            (py.import("builtins")?.call_method1("len", (x,))?,),
+        )?)
+    }
+
+    /// Width of one relocation slot (the `_patch_relocs` helper).
+    fn slot_width(reloc: &Bound<PyAny>) -> PyResult<i64> {
+        let rf = reloc.getattr("ref")?;
+        if rf.eq("relative")? || rf.eq("offset")? {
+            return Ok(2);
+        }
+        Ok(4)
+    }
+
+    /// `stockunits._patch_relocs` twin: moved-code reloc entries.
+    #[pyfunction]
+    fn patch_relocs(
+        py: Python<'_>,
+        scan: &Bound<PyAny>,
+        stock_tpu: &Bound<PyAny>,
+        block_tpu_offset: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpu_mod = py.import("tpdecomp.tpu")?;
+        let disassemble =
+            py.import("tpdecomp.disasm")?.getattr("disassemble")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let empty = || -> PyResult<Py<PyAny>> {
+            Ok(pyo3::types::PyTuple::new(
+                py,
+                [
+                    py.None().into_bound(py).into_any(),
+                    pyo3::types::PyTuple::empty(py).into_any(),
+                    pyo3::types::PyBytes::new(py, b"").into_any(),
+                ],
+            )?
+            .into_any()
+            .unbind())
+        };
+        if !scan.getattr("window")?.is_truthy()?
+            || !scan.getattr("spans")?.is_truthy()?
+        {
+            return empty();
+        }
+        let unit = tpu_mod.getattr("parse_tpu")?.call1((stock_tpu,))?;
+        let mut block: Option<Bound<PyAny>> = None;
+        for b in unit.getattr("blocks")?.try_iter()? {
+            let b = b?;
+            let size = b.getattr("size")?;
+            let sl = builtins.getattr("slice")?.call1((
+                block_tpu_offset,
+                op.call_method1("add", (block_tpu_offset, size))?,
+                py.None(),
+            ))?;
+            if stock_tpu.get_item(sl)?.eq(b.getattr("code")?)?
+                || b.getattr("index")?.eq(scan.getattr("block")?)?
+            {
+                block = Some(b);
+                break;
+            }
+        }
+        let block = match block {
+            Some(b) => b,
+            None => return empty(),
+        };
+        let stock_code = block.getattr("code")?;
+        let changed = pyo3::types::PySet::empty(py)?;
+        for item in scan.getattr("spans")?.try_iter()? {
+            let item = item?;
+            let q = unpack_quad_su(&item)?;
+            for o in builtins
+                .call_method1(
+                    "range",
+                    (&q[0], op.call_method1("add", (&q[0], &q[1]))?),
+                )?
+                .try_iter()?
+            {
+                changed.add(o?)?;
+            }
+        }
+        let mut lo = builtins.call_method1("min", (&changed,))?;
+        let mut hi = op.call_method1(
+            "add",
+            (builtins.call_method1("max", (&changed,))?, 1),
+        )?;
+        let mut touched = false;
+        for r in block.getattr("relocs")?.try_iter()? {
+            let r = r?;
+            if r.getattr("offset")?.lt(&hi)?
+                && op
+                    .call_method1(
+                        "add",
+                        (r.getattr("offset")?, slot_width(&r)?),
+                    )?
+                    .gt(&lo)?
+            {
+                touched = true;
+                break;
+            }
+        }
+        if !touched {
+            return empty();
+        }
+        let mut grown = true;
+        while grown {
+            grown = false;
+            for r in block.getattr("relocs")?.try_iter()? {
+                let r = r?;
+                if r.getattr("offset")?.lt(&hi)?
+                    && op
+                        .call_method1(
+                            "add",
+                            (r.getattr("offset")?, slot_width(&r)?),
+                        )?
+                        .gt(&lo)?
+                    && (r.getattr("offset")?.lt(&lo)?
+                        || op
+                            .call_method1(
+                                "add",
+                                (
+                                    r.getattr("offset")?,
+                                    slot_width(&r)?,
+                                ),
+                            )?
+                            .gt(&hi)?)
+                {
+                    let new_lo = builtins.call_method1(
+                        "min",
+                        (&lo, r.getattr("offset")?),
+                    )?;
+                    let new_hi = builtins.call_method1(
+                        "max",
+                        (
+                            &hi,
+                            op.call_method1(
+                                "add",
+                                (
+                                    r.getattr("offset")?,
+                                    slot_width(&r)?,
+                                ),
+                            )?,
+                        ),
+                    )?;
+                    lo = new_lo;
+                    hi = new_hi;
+                    grown = true;
+                }
+            }
+        }
+        for off in scan.getattr("window_relocs")?.try_iter()? {
+            let off = off?;
+            let o2 = op.call_method1("add", (&off, 2))?;
+            if (lo.le(&off)? && off.lt(&hi)?)
+                || (lo.lt(&o2)? && o2.le(&hi)?)
+            {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "a loader relocation sits in the patch window",
+                ));
+            }
+        }
+        let targets = pyo3::types::PyDict::new(py);
+        for r in block.getattr("relocs")?.try_iter()? {
+            let r = r?;
+            let ro = r.getattr("offset")?;
+            if (lo.le(&ro)? && ro.lt(&hi)?)
+                || !r.getattr("ref")?.eq("offset")?
+            {
+                continue;
+            }
+            let value = builtins.getattr("int")?.call_method1(
+                "from_bytes",
+                (
+                    scan.getattr("window")?.get_item(
+                        builtins.getattr("slice")?.call1((
+                            r.getattr("offset")?,
+                            op.call_method1(
+                                "add",
+                                (r.getattr("offset")?, 2),
+                            )?,
+                            py.None(),
+                        ))?,
+                    )?,
+                    "little",
+                ),
+            )?;
+            targets.call_method1("setdefault", (value, r))?;
+        }
+        let entries = pyo3::types::PyList::empty(py);
+        for ins in disassemble
+            .call1((
+                scan.getattr("window")?,
+                0,
+                pyo3::types::PySet::empty(py)?,
+            ))?
+            .try_iter()?
+        {
+            let ins = ins?;
+            if ins.getattr("end")?.le(&lo)?
+                || ins.getattr("addr")?.ge(&hi)?
+            {
+                continue;
+            }
+            let raw = ins.getattr("raw")?;
+            let pfx = raw.get_item(
+                builtins.getattr("slice")?.call1((
+                    py.None(),
+                    1,
+                    py.None(),
+                ))?,
+            )?;
+            let is_seg = pfx.eq(pyo3::types::PyBytes::new(py, b"\x26"))?
+                || pfx.eq(pyo3::types::PyBytes::new(py, b"\x2e"))?
+                || pfx.eq(pyo3::types::PyBytes::new(py, b"\x36"))?
+                || pfx.eq(pyo3::types::PyBytes::new(py, b"\x3e"))?;
+            let prefix = if is_seg { 1i32 } else { 0i32 };
+            let opp = raw.get_item(
+                builtins.getattr("slice")?.call1((
+                    prefix,
+                    prefix + 1,
+                    py.None(),
+                ))?,
+            )?;
+            let field: Option<Bound<PyAny>>;
+            // NOTE: `0xA0 <= op[0] <= 0xA3` reads `op[0]` once,
+            // after the truthiness check.
+            let moffs = if opp.is_truthy()? {
+                let b0 = opp.get_item(0)?;
+                b0.ge(0xA0)? && b0.le(0xA3)?
+            } else {
+                false
+            };
+            if moffs {
+                field = Some(op.call_method1(
+                    "add",
+                    (
+                        op.call_method1(
+                            "add",
+                            (ins.getattr("addr")?, prefix),
+                        )?,
+                        1,
+                    ),
+                )?);
+            } else if raw.len()? >= (prefix + 4) as usize
+                && op
+                    .call_method1(
+                        "and_",
+                        (
+                            raw.get_item(prefix + 1)?,
+                            0xC7,
+                        ),
+                    )?
+                    .eq(0x06)?
+                && {
+                    let b0 = opp.get_item(0)?;
+                    !b0.eq(0xE8)? && !b0.eq(0xE9)? && !b0.eq(0xEB)?
+                }
+            {
+                field = Some(op.call_method1(
+                    "add",
+                    (
+                        op.call_method1(
+                            "add",
+                            (ins.getattr("addr")?, prefix),
+                        )?,
+                        2,
+                    ),
+                )?);
+            } else {
+                continue;
+            }
+            let field = field.unwrap();
+            if !(lo.le(&field)? && field.lt(&hi)?) {
+                continue;
+            }
+            let value = builtins.getattr("int")?.call_method1(
+                "from_bytes",
+                (
+                    scan.getattr("window")?.get_item(
+                        builtins.getattr("slice")?.call1((
+                            &field,
+                            op.call_method1("add", (&field, 2))?,
+                            py.None(),
+                        ))?,
+                    )?,
+                    "little",
+                ),
+            )?;
+            let source = targets.call_method1("get", (&value,))?;
+            if source.is_none() {
+                let fv = builtins
+                    .call_method1("format", (&value, "04X"))?;
+                let ff =
+                    builtins.call_method1("format", (&field, "X"))?;
+                let msg = "unresolved memory operand 0x"
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&fv)?
+                    .add(" at 0x".into_pyobject(py)?.into_any())?
+                    .add(&ff)?;
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    msg.extract::<String>()?,
+                ));
+            }
+            let word = builtins.getattr("int")?.call_method1(
+                "from_bytes",
+                (
+                    stock_code.get_item(
+                        builtins.getattr("slice")?.call1((
+                            source.getattr("offset")?,
+                            op.call_method1(
+                                "add",
+                                (source.getattr("offset")?, 2),
+                            )?,
+                            py.None(),
+                        ))?,
+                    )?,
+                    "little",
+                ),
+            )?;
+            entries.append(pyo3::types::PyTuple::new(
+                py,
+                [
+                    field,
+                    source.getattr("unit_num")?,
+                    source.getattr("rtype")?,
+                    source.getattr("rblock")?,
+                    source.getattr("roffset")?,
+                    word,
+                ],
+            )?)?;
+        }
+        let code = builtins.call_method1(
+            "bytearray",
+            (scan.getattr("window")?.get_item(
+                builtins.getattr("slice")?.call1((&lo, &hi, py.None()))?,
+            )?,),
+        )?;
+        for item in entries.try_iter()? {
+            let item = item?;
+            let q = unpack6su(&item)?;
+            code.set_item(
+                builtins.getattr("slice")?.call1((
+                    op.call_method1("sub", (&q[0], &lo))?,
+                    op.call_method1(
+                        "add",
+                        (
+                            op.call_method1("sub", (&q[0], &lo))?,
+                            2,
+                        ),
+                    )?,
+                    py.None(),
+                ))?,
+                q[5].call_method1("to_bytes", (2, "little"))?,
+            )?;
+        }
+        let out = pyo3::types::PyTuple::new(
+            py,
+            [
+                pyo3::types::PyTuple::new(py, [lo, hi])?.into_any(),
+                builtins.call_method1("tuple", (&entries,))?,
+                builtins.call_method1("bytes", (&code,))?,
+            ],
+        )?;
+        Ok(out.into_any().unbind())
+    }
+
+    /// `stockunits.splice_unit_tpu` twin: library with one swap.
+    #[pyfunction]
+    fn splice_unit_tpu(
+        py: Python<'_>,
+        tpl: &Bound<PyAny>,
+        unit_name: &Bound<PyAny>,
+        tpu_data: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let stockunits = py.import("tpdecomp.stockunits")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let unit = match stockunits
+            .getattr("tpu")?
+            .getattr("parse_tpu")?
+            .call1((tpu_data,))
+        {
+            Ok(u) => u,
+            Err(e)
+                if e.is_instance_of::<
+                    pyo3::exceptions::PyValueError,
+                >(py) =>
+            {
+                return Ok(py.None());
+            }
+            Err(e) => return Err(e),
+        };
+        if unit
+            .getattr("name")?
+            .call_method0("lower")?
+            .ne(unit_name.call_method0("lower")?)?
+        {
+            return Ok(py.None());
+        }
+        let images = builtins.call_method1(
+            "list",
+            (stockunits
+                .getattr("_iter_tpus")?
+                .call1((tpl,))?,),
+        )?;
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((&images,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let outer = unpack_pair_su(&item)?;
+            let inner = unpack_pair_su(&outer[1])?;
+            let index = &outer[0];
+            let offset = &inner[0];
+            let image = &inner[1];
+            if image
+                .getattr("name")?
+                .call_method0("lower")?
+                .ne(unit_name.call_method0("lower")?)?
+            {
+                continue;
+            }
+            let end = if op
+                .call_method1("add", (index, 1))?
+                .lt(images.len()?)?
+            {
+                images
+                    .get_item(op.call_method1(
+                        "add",
+                        (index, 1),
+                    )?)?
+                    .get_item(0)?
+            } else {
+                builtins.call_method1("len", (tpl,))?
+            };
+            let patched = op.call_method1(
+                "add",
+                (
+                    op.call_method1(
+                        "add",
+                        (
+                            tpl.get_item(
+                                builtins
+                                    .getattr("slice")?
+                                    .call1((
+                                        py.None(),
+                                        offset,
+                                        py.None(),
+                                    ))?,
+                            )?,
+                            tpu_data,
+                        ),
+                    )?,
+                    tpl.get_item(
+                        builtins.getattr("slice")?.call1((
+                            &end,
+                            py.None(),
+                            py.None(),
+                        ))?,
+                    )?,
+                ),
+            )?;
+            match stockunits
+                .getattr("tpu")?
+                .getattr("parse_tpu")?
+                .call1((patched.get_item(
+                    builtins.getattr("slice")?.call1((
+                        offset,
+                        op.call_method1(
+                            "add",
+                            (
+                                offset,
+                                builtins.call_method1(
+                                    "len",
+                                    (tpu_data,),
+                                )?,
+                            ),
+                        )?,
+                        py.None(),
+                    ))?,
+                )?,))
+            {
+                Ok(_) => {}
+                Err(e)
+                    if e.is_instance_of::<
+                        pyo3::exceptions::PyValueError,
+                    >(py) =>
+                {
+                    return Ok(py.None());
+                }
+                Err(e) => return Err(e),
+            }
+            return Ok(patched.unbind());
+        }
+        Ok(py.None())
+    }
+
+    /// `stockunits.extract_tpl_units` twin: split a TPL library.
+    #[pyfunction]
+    fn extract_tpl_units(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let stockunits = py.import("tpdecomp.stockunits")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let images = builtins.call_method1(
+            "list",
+            (stockunits
+                .getattr("_iter_tpus")?
+                .call1((data,))?,),
+        )?;
+        if !images.is_truthy()? {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "not a TPL library: no unit image found",
+            ));
+        }
+        let out = pyo3::types::PyList::empty(py);
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((&images,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let outer = unpack_pair_su(&item)?;
+            let inner = unpack_pair_su(&outer[1])?;
+            let index = &outer[0];
+            let offset = &inner[0];
+            let image = &inner[1];
+            let end = if op
+                .call_method1("add", (index, 1))?
+                .lt(images.len()?)?
+            {
+                images
+                    .get_item(op.call_method1(
+                        "add",
+                        (index, 1),
+                    )?)?
+                    .get_item(0)?
+            } else {
+                builtins.call_method1("len", (data,))?
+            };
+            let blob = data.get_item(
+                builtins.getattr("slice")?.call1((
+                    offset,
+                    &end,
+                    py.None(),
+                ))?,
+            )?;
+            let back = match stockunits
+                .getattr("tpu")?
+                .getattr("parse_tpu")?
+                .call1((&blob,))
+            {
+                Ok(b) => b,
+                Err(e)
+                    if e.is_instance_of::<
+                        pyo3::exceptions::PyValueError,
+                    >(py) =>
+                {
+                    let nm = builtins.call_method1(
+                        "format",
+                        (image.getattr("name")?, ""),
+                    )?;
+                    let msg = "not a TPL library: "
+                        .into_pyobject(py)?
+                        .into_any()
+                        .add(&nm)?
+                        .add(
+                            " slice fails to re-parse"
+                                .into_pyobject(py)?
+                                .into_any(),
+                        )?;
+                    let err =
+                        pyo3::exceptions::PyValueError::new_err(
+                            msg.extract::<String>()?,
+                        );
+                    err.set_cause(py, None);
+                    err.value(py).setattr(
+                        "__suppress_context__",
+                        true,
+                    )?;
+                    return Err(err);
+                }
+                Err(e) => return Err(e),
+            };
+            if back
+                .getattr("name")?
+                .call_method0("lower")?
+                .ne(image
+                    .getattr("name")?
+                    .call_method0("lower")?)?
+            {
+                let nm = builtins.call_method1(
+                    "format",
+                    (image.getattr("name")?, ""),
+                )?;
+                let bm = builtins.call_method1(
+                    "format",
+                    (back.getattr("name")?, ""),
+                )?;
+                let msg = "not a TPL library: "
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&nm)?
+                    .add(
+                        " slice re-parses as "
+                            .into_pyobject(py)?
+                            .into_any(),
+                    )?
+                    .add(&bm)?;
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    msg.extract::<String>()?,
+                ));
+            }
+            out.append(pyo3::types::PyTuple::new(
+                py,
+                [image.getattr("name")?, offset.clone(), blob],
+            )?)?;
+        }
+        Ok(out.into_any().unbind())
+    }
+
+    /// `stockunits.recreate_patched_tpu` twin: patched TPU bytes.
+    #[pyfunction]
+    fn recreate_patched_tpu(
+        py: Python<'_>,
+        stock_tpu: &Bound<PyAny>,
+        patch: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let tpu_mod = py.import("tpdecomp.tpu")?;
+        let stockunits = py.import("tpdecomp.stockunits")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let mut out =
+            builtins.call_method1("bytearray", (stock_tpu,))?;
+        for item in patch.getattr("spans")?.try_iter()? {
+            let item = item?;
+            let trio = unpack_trio_su(&item)?;
+            let offset = &trio[0];
+            let original = &trio[1];
+            let new = &trio[2];
+            let at = op.call_method1(
+                "add",
+                (patch.getattr("block_tpu_offset")?, offset),
+            )?;
+            if builtins
+                .call_method1(
+                    "bytes",
+                    (out.get_item(
+                        builtins.getattr("slice")?.call1((
+                            &at,
+                            op.call_method1(
+                                "add",
+                                (
+                                    &at,
+                                    builtins.call_method1(
+                                        "len",
+                                        (original,),
+                                    )?,
+                                ),
+                            )?,
+                            py.None(),
+                        ))?,
+                    )?,),
+                )?
+                .ne(original)?
+            {
+                let fo =
+                    builtins.call_method1("format", (offset, "X"))?;
+                let msg = "stock TPU drifted at block offset 0x"
+                    .into_pyobject(py)?
+                    .into_any()
+                    .add(&fo)?;
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    msg.extract::<String>()?,
+                ));
+            }
+            out.set_item(
+                builtins.getattr("slice")?.call1((
+                    &at,
+                    op.call_method1(
+                        "add",
+                        (
+                            &at,
+                            builtins.call_method1("len", (original,))?,
+                        ),
+                    )?,
+                    py.None(),
+                ))?,
+                new,
+            )?;
+        }
+        if !patch.getattr("reloc_window")?.is_none() {
+            out = builtins.call_method1(
+                "bytearray",
+                (stockunits
+                    .getattr("_rewrite_block_relocs")?
+                    .call1((
+                        builtins.call_method1("bytes", (&out,))?,
+                        patch,
+                    ))?,),
+            )?;
+        }
+        tpu_mod
+            .getattr("parse_tpu")?
+            .call1((builtins.call_method1("bytes", (&out,))?,))?;
+        Ok(builtins.call_method1("bytes", (&out,))?.unbind())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::StockInit>()?;
         m.add_class::<super::StockCode>()?;
@@ -2314,6 +3804,7 @@ pub mod bridge {
         m.add_class::<super::WindowScan>()?;
         m.add_class::<super::StockPatch>()?;
         m.add_class::<super::PatchedUnit>()?;
+        m.add_class::<IterTpus>()?;
         m.add_function(wrap_pyfunction!(match_stock_init, m)?)?;
         m.add_function(wrap_pyfunction!(match_stock_code, m)?)?;
         m.add_function(wrap_pyfunction!(match_stock_windows, m)?)?;
@@ -2328,6 +3819,14 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(default_patches_dirs, m)?)?;
         m.add_function(wrap_pyfunction!(toolchain_build, m)?)?;
         m.add_function(wrap_pyfunction!(find_matching_record, m)?)?;
+        m.add_function(wrap_pyfunction!(iter_tpus_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(identify_stock_unit, m)?)?;
+        m.add_function(wrap_pyfunction!(rewrite_block_relocs, m)?)?;
+        m.add_function(wrap_pyfunction!(patched_unit_code, m)?)?;
+        m.add_function(wrap_pyfunction!(patch_relocs, m)?)?;
+        m.add_function(wrap_pyfunction!(recreate_patched_tpu, m)?)?;
+        m.add_function(wrap_pyfunction!(extract_tpl_units, m)?)?;
+        m.add_function(wrap_pyfunction!(splice_unit_tpu, m)?)?;
         Ok(())
     }
 }

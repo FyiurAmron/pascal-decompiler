@@ -369,8 +369,42 @@ pub mod bridge {
         )
     }
 
+    /// `omf._record` twin: one 16-bit OMF record with checksum.
+    #[pyfunction(name = "record")]
+    fn record_twin(
+        py: Python<'_>,
+        record_type: &Bound<PyAny>,
+        payload: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let builtins = py.import("builtins")?;
+        let bytes_cls = builtins.getattr("bytes")?;
+        let ln = payload.len()?;
+        if ln > 0xFFFD {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "OMF record payload is too large",
+            ));
+        }
+        let omf = py.import("tpdecomp.omf")?;
+        let b1 = bytes_cls.call1((pyo3::types::PyTuple::new(
+            py,
+            [record_type],
+        )?,))?;
+        let h2 = omf
+            .getattr("struct")?
+            .call_method1("pack", ("<H", ln + 1))?;
+        let header = b1.add(&h2)?;
+        let body = header.add(payload)?;
+        let total: i64 = builtins.getattr("sum")?.call1((&body,))?.extract()?;
+        let tail = bytes_cls.call1((pyo3::types::PyTuple::new(
+            py,
+            [((-total) & 0xFF).into_pyobject(py)?],
+        )?,))?;
+        Ok(header.add(payload)?.add(&tail)?.unbind())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(make_binary_object, m)?)?;
+        m.add_function(wrap_pyfunction!(record_twin, m)?)?;
         Ok(())
     }
 }

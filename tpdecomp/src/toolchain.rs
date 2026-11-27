@@ -159,6 +159,25 @@ pub fn check_recorded(py: Python<'_>, path: &str) -> PyResult<()> {
 pub mod bridge {
     use pyo3::prelude::*;
 
+    /// `toolchain.repo_root` twin.
+    ///
+    /// Repository root above the package.
+    #[pyfunction(name = "repo_root")]
+    fn repo_root_twin(py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let path_cls =
+            py.import("pathlib")?.getattr("Path")?;
+        let here = py
+            .import("tpdecomp.toolchain")?
+            .getattr("__file__")?;
+        Ok(path_cls
+            .call1((here,))?
+            .call_method0("resolve")?
+            .getattr("parent")?
+            .getattr("parent")?
+            .unbind())
+    }
+
+
     fn path_str(path: &Bound<PyAny>) -> PyResult<String> {
         path.str()?.to_str().map(|s| s.to_string())
     }
@@ -192,6 +211,7 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(file_sha, m)?)?;
         m.add_function(wrap_pyfunction!(verify_file, m)?)?;
         m.add_function(wrap_pyfunction!(check_recorded, m)?)?;
+        m.add_function(wrap_pyfunction!(repo_root_twin, m)?)?;
         Ok(())
     }
 }

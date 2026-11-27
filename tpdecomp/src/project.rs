@@ -2396,36 +2396,12 @@ fn select_kind_votes(
         let vote = vote?;
         let tag = vote.get_item(0)?;
         if tag.eq("var")? {
-            let parts: Vec<Bound<'_, PyAny>> =
-                vote.try_iter()?.collect::<PyResult<_>>()?;
-            if parts.len() != 3 {
-                if parts.len() < 3 {
-                    return Err(PyValueError::new_err(format!(
-                        "not enough values to unpack (expected 3, got {})",
-                        parts.len()
-                    )));
-                }
-                return Err(PyValueError::new_err(
-                    "too many values to unpack (expected 3)",
-                ));
-            }
+            let parts = crate::tpu::unpack_exact(&vote, 3)?;
             let off: i64 = parts[1].extract()?;
             let kind: String = parts[2].extract()?;
             by_off.entry(off).or_default().insert(kind);
         } else if tag.eq("slot")? {
-            let parts: Vec<Bound<'_, PyAny>> =
-                vote.try_iter()?.collect::<PyResult<_>>()?;
-            if parts.len() != 6 {
-                if parts.len() < 6 {
-                    return Err(PyValueError::new_err(format!(
-                        "not enough values to unpack (expected 6, got {})",
-                        parts.len()
-                    )));
-                }
-                return Err(PyValueError::new_err(
-                    "too many values to unpack (expected 6)",
-                ));
-            }
+            let parts = crate::tpu::unpack_exact(&vote, 6)?;
             let seg: i64 = parts[1].extract()?;
             let tgt: i64 = parts[2].extract()?;
             let soff: i64 = parts[3].extract()?;
@@ -3126,6 +3102,1063 @@ fn init_tail(
     Ok("end.\n".to_string())
 }
 
+/// `project.main_program_file` twin: bundle file name of a main program.
+#[pyfunction]
+fn main_program_file(py: Python<'_>, name: &Bound<PyAny>) -> PyResult<Py<PyAny>> {
+    let project = py.import("tpdecomp.project")?;
+    let ident = project.getattr("_pascal_ident")?.call1((name,))?;
+    Ok(ident.call_method0("upper")?.add(".PAS")?.unbind())
+}
+
+/// `project._unit_jobs_count` twin: worker count for unit jobs.
+#[pyfunction]
+fn unit_jobs_count(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let project = py.import("tpdecomp.project")?;
+    let os = project.getattr("os")?;
+    let raw = os
+        .getattr("environ")?
+        .call_method1("get", ("TPDECOMP_JOBS", ""))?;
+    if raw.is_truthy()? {
+        let builtins = py.import("builtins")?;
+        match builtins.call_method1("int", (&raw,)) {
+            Ok(n) => {
+                return Ok(builtins.call_method1("max", (1, n))?.unbind());
+            }
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyValueError>(py) =>
+            {
+                let _ = e;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let ncpu = os.getattr("cpu_count")?.call0()?;
+    if ncpu.is_truthy()? {
+        return Ok(ncpu.unbind());
+    }
+    Ok(1i32.into_pyobject(py)?.into_any().unbind())
+}
+
+/// `project._init_entry_name` twin: public name at the init offset.
+#[pyfunction]
+fn init_entry_name(
+    py: Python<'_>,
+    paragraph: &Bound<PyAny>,
+    inits: &Bound<PyAny>,
+    unit_entries: &Bound<PyAny>,
+    declared: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let init_off = inits.call_method1("get", (paragraph,))?;
+    if init_off.is_none() {
+        return Ok(py.None());
+    }
+    let inner = unit_entries.call_method1("get", (paragraph,))?;
+    let inner = if inner.is_truthy()? {
+        inner
+    } else {
+        pyo3::types::PyDict::new(py).into_any()
+    };
+    let name = inner.call_method1("get", (&init_off,))?;
+    if name.is_none() {
+        return Ok(py.None());
+    }
+    if !declared.contains(&name)? {
+        return Ok(py.None());
+    }
+    Ok(name.unbind())
+}
+
+/// Unpack one triple with exact errors.
+fn unpack_trio<'py>(
+    item: &Bound<'py, PyAny>,
+) -> PyResult<[Bound<'py, PyAny>; 3]> {
+    let parts = crate::tpu::unpack_exact(item, 3)?;
+    Ok([parts[0].clone(), parts[1].clone(), parts[2].clone()])
+}
+
+/// Unpack one pair with exact errors.
+fn unpack_pair_proj<'py>(
+    item: &Bound<'py, PyAny>,
+) -> PyResult<[Bound<'py, PyAny>; 2]> {
+    let parts = crate::tpu::unpack_exact(item, 2)?;
+    Ok([parts[0].clone(), parts[1].clone()])
+}
+
+/// `project._merged_byte_weights` twin: per-cell kind weights.
+#[pyfunction]
+fn merged_byte_weights(
+    py: Python<'_>,
+    main_code: &Bound<PyAny>,
+    unit_code: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let project = py.import("tpdecomp.project")?;
+    let builtins = py.import("builtins")?;
+    let weights = builtins.call_method1(
+        "dict",
+        (project
+            .getattr("_byte_kind_weights")?
+            .call1((main_code,))?,),
+    )?;
+    for item in project
+        .getattr("_byte_kind_weights")?
+        .call1((unit_code,))?
+        .call_method0("items")?
+        .try_iter()?
+    {
+        let item = item?;
+        let kv = unpack_pair_proj(&item)?;
+        let trio = unpack_trio(&kv[1])?;
+        let zero = pyo3::types::PyTuple::new(
+            py,
+            [
+                0i32.into_pyobject(py)?.into_any(),
+                0i32.into_pyobject(py)?.into_any(),
+                0i32.into_pyobject(py)?.into_any(),
+            ],
+        )?;
+        let cur = weights.call_method1("get", (&kv[0], zero))?;
+        let cell = pyo3::types::PyTuple::new(
+            py,
+            [
+                cur.get_item(0)?.add(&trio[0])?,
+                cur.get_item(1)?.add(&trio[1])?,
+                cur.get_item(2)?.add(&trio[2])?,
+            ],
+        )?;
+        weights.set_item(&kv[0], cell)?;
+    }
+    Ok(weights.unbind())
+}
+
+/// Body of the `_propagate_eq_integers` triples closure (no captures).
+fn eq_triples<'py>(
+    py: Python<'py>,
+    insns: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let project = py.import("tpdecomp.project")?;
+    let builtins = py.import("builtins")?;
+    let op = py.import("operator")?;
+    let out = pyo3::types::PyList::empty(py);
+    let stop = op.call_method1(
+        "sub",
+        (builtins.call_method1("len", (insns,))?, 2),
+    )?;
+    for n in builtins
+        .call_method1("range", (stop,))?
+        .try_iter()?
+    {
+        let n = n?;
+        let mov = insns.get_item(&n)?;
+        let cmp = insns.get_item(op.call_method1("add", (&n, 1))?)?;
+        let jcc = insns.get_item(op.call_method1("add", (&n, 2))?)?;
+        if mov.getattr("reloc")?.is_truthy()?
+            || cmp.getattr("reloc")?.is_truthy()?
+            || jcc.getattr("reloc")?.is_truthy()?
+        {
+            continue;
+        }
+        if !(mov.getattr("id")?.eq(project.getattr("X86_INS_MOV")?)?
+            && mov
+                .getattr("raw")?
+                .get_item(
+                    builtins.getattr("slice")?.call1((
+                        py.None(),
+                        1,
+                        py.None(),
+                    ))?,
+                )?
+                .eq(pyo3::types::PyBytes::new(py, b"\xa1"))?
+            && mov.getattr("raw")?.len()? == 3)
+        {
+            continue;
+        }
+        if !(cmp.getattr("id")?.eq(project.getattr("X86_INS_CMP")?)?
+            && cmp
+                .getattr("raw")?
+                .get_item(
+                    builtins.getattr("slice")?.call1((
+                        py.None(),
+                        2,
+                        py.None(),
+                    ))?,
+                )?
+                .eq(pyo3::types::PyBytes::new(py, b"\x3b\x06"))?
+            && cmp.getattr("raw")?.len()? == 4)
+        {
+            continue;
+        }
+        if jcc.getattr("raw")?.len()? != 2
+            || project
+                .getattr("JCC_SKIP")?
+                .call_method1(
+                    "get",
+                    ({
+                        let m = jcc.getattr("mnemonic")?;
+                        if m.is_truthy()? {
+                            m
+                        } else {
+                            "".into_pyobject(py)?.into_any()
+                        }
+                    },),
+                )?
+                .is_none()
+        {
+            continue;
+        }
+        let struct_mod = project.getattr("struct")?;
+        let o1 = struct_mod
+            .call_method1(
+                "unpack",
+                (
+                    "<H",
+                    mov.getattr("raw")?.get_item(
+                        builtins.getattr("slice")?.call1((1, 3, py.None()))?,
+                    )?,
+                ),
+            )?
+            .get_item(0)?;
+        let o2 = struct_mod
+            .call_method1(
+                "unpack",
+                (
+                    "<H",
+                    cmp.getattr("raw")?.get_item(
+                        builtins.getattr("slice")?.call1((2, 4, py.None()))?,
+                    )?,
+                ),
+            )?
+            .get_item(0)?;
+        out.append(pyo3::types::PyTuple::new(py, [o1, o2])?)?;
+    }
+    Ok(out.into_any())
+}
+
+/// `project._startup_init_call` twin: startup init entry name.
+#[pyfunction]
+fn startup_init_call(
+    py: Python<'_>,
+    paragraph: &Bound<PyAny>,
+    inits: &Bound<PyAny>,
+    unit_entries: &Bound<PyAny>,
+    kinds: &Bound<PyAny>,
+    demoted: &Bound<PyAny>,
+    declared: &Bound<PyAny>,
+    patched: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let project = py.import("tpdecomp.project")?;
+    if kinds.call_method1("get", (paragraph,))?.ne("unit")?
+        || demoted.contains(paragraph)?
+        || !patched.contains(paragraph)?
+    {
+        return Ok(py.None());
+    }
+    Ok(project
+        .getattr("_init_entry_name")?
+        .call1((paragraph, inits, unit_entries, declared))?
+        .unbind())
+}
+
+/// `project._linked_unit_job` twin: worker-side unit rebuild.
+#[pyfunction]
+fn linked_unit_job(
+    py: Python<'_>,
+    job: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let project = py.import("tpdecomp.project")?;
+    let builtins = py.import("builtins")?;
+    let trio = unpack_trio(&job)?;
+    let paragraph = &trio[0];
+    let args = &trio[1];
+    let kwargs = &trio[2];
+    let parts =
+        kwargs.call_method1("pop", ("_prefix_parts", py.None()))?;
+    if !parts.is_none() {
+        let pair = unpack_pair_proj(&parts)?;
+        kwargs.set_item(
+            "name_prefix",
+            project.getattr("_make_name_prefix")?.call1((
+                &pair[0],
+                args.get_item(4)?,
+                &pair[1],
+                paragraph,
+            ))?,
+        )?;
+    }
+    let ap: pyo3::Bound<pyo3::types::PyTuple> =
+        builtins.call_method1("tuple", (args,))?.extract()?;
+    let kp = pyo3::types::PyDict::new(py);
+    kp.call_method1("update", (kwargs,))?;
+    Ok(pyo3::types::PyTuple::new(
+        py,
+        [
+            paragraph.clone(),
+            project
+                .getattr("reconstruct_linked_unit")?
+                .call(ap, Some(&kp))?,
+        ],
+    )?
+    .into_any()
+    .unbind())
+}
+
+/// `project._propagate_eq_integers` twin: integer-kind fixpoint.
+#[pyfunction]
+fn propagate_eq_integers(
+    py: Python<'_>,
+    data: &Bound<PyAny>,
+    paragraphs: &Bound<PyAny>,
+    body: &Bound<PyAny>,
+    items: &Bound<PyAny>,
+    kinds: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let project = py.import("tpdecomp.project")?;
+    let builtins = py.import("builtins")?;
+    let op = py.import("operator")?;
+    let mz = project.getattr("parse_mz")?.call1((data,))?;
+    let pairs = builtins
+        .call_method1("list", (eq_triples(py, body)?,))?;
+    for paragraph in paragraphs.try_iter()? {
+        let paragraph = paragraph?;
+        let analysis = project
+            .getattr("analyse_unit")?
+            .call1((data, &paragraph))?;
+        let base = op.call_method1("mul", (&paragraph, 16))?;
+        let segment = builtins.call_method1(
+            "bytes",
+            (mz.getattr("image")?.get_item(
+                builtins.getattr("slice")?.call1((
+                    &base,
+                    op.call_method1(
+                        "add",
+                        (&base, analysis.getattr("size")?),
+                    )?,
+                    py.None(),
+                ))?,
+            )?,),
+        )?;
+        let relocs = pyo3::types::PySet::empty(py)?;
+        for item in mz.getattr("relocs")?.try_iter()? {
+            let item = item?;
+            let pair = unpack_pair_proj(&item)?;
+            if pair[0].eq(&paragraph)? {
+                relocs.add(pair[1].clone())?;
+            }
+        }
+        let insns = pyo3::types::PyList::empty(py);
+        for span in analysis.getattr("spans")?.try_iter()? {
+            let span = span?;
+            let bounds = unpack_pair_proj(&span)?;
+            let start = &bounds[0];
+            let end = &bounds[1];
+            let mut marks: Vec<Bound<PyAny>> = Vec::new();
+            for o in relocs.try_iter()? {
+                let o = o?;
+                let lo = op.call_method1("add", (start, 3))?;
+                let hi = op.call_method1("sub", (end, 2))?;
+                if lo.le(&o)? && o.lt(&hi)? {
+                    marks.push(o);
+                }
+            }
+            insns.call_method1(
+                "extend",
+                (project.getattr("disassemble")?.call1((
+                    segment.get_item(
+                        builtins.getattr("slice")?.call1((
+                            op.call_method1("add", (start, 3))?,
+                            op.call_method1("sub", (end, 2))?,
+                            py.None(),
+                        ))?,
+                    )?,
+                    op.call_method1("add", (start, 3))?,
+                    pyo3::types::PySet::new(py, marks)?,
+                ),)?,),
+            )?;
+        }
+        let mut keyed: Vec<Bound<PyAny>> = Vec::new();
+        for (idx, c) in insns.try_iter()?.enumerate() {
+            let c = c?;
+            keyed.push(
+                pyo3::types::PyTuple::new(
+                    py,
+                    [
+                        c.getattr("addr")?,
+                        idx.into_pyobject(py)?.into_any(),
+                        c,
+                    ],
+                )?
+                .into_any(),
+            );
+        }
+        let order = builtins.getattr("sorted")?.call1((
+            pyo3::types::PyList::new(py, keyed)?,
+        ))?;
+        let mut srt: Vec<Bound<PyAny>> = Vec::new();
+        for item in order.try_iter()? {
+            srt.push(item?.get_item(2)?);
+        }
+        pairs.call_method1(
+            "extend",
+            (eq_triples(
+                py,
+                &pyo3::types::PyList::new(py, srt)?.into_any(),
+            )?,),
+        )?;
+    }
+    let layout = pyo3::types::PyDict::new(py);
+    for item in items.try_iter()? {
+        let item = item?;
+        let trio = unpack_trio(&item)?;
+        let kind = &trio[0];
+        let off = &trio[1];
+        let size = &trio[2];
+        for o in builtins
+            .call_method1(
+                "range",
+                (off, op.call_method1("add", (off, size))?),
+            )?
+            .try_iter()?
+        {
+            layout.set_item(o?, kind)?;
+        }
+    }
+    let grown = builtins.call_method1("dict", (kinds,))?;
+    loop {
+        let mut advanced = false;
+        for item in pairs.try_iter()? {
+            let item = item?;
+            let pair = unpack_pair_proj(&item)?;
+            let a = &pair[0];
+            let b = &pair[1];
+            let ka = grown.call_method1(
+                "get",
+                (
+                    a,
+                    layout.call_method1("get", (a, "unknown"))?,
+                ),
+            )?;
+            let kb = grown.call_method1(
+                "get",
+                (
+                    b,
+                    layout.call_method1("get", (b, "unknown"))?,
+                ),
+            )?;
+            if ka.eq("integer")?
+                && (kb.eq("word")? || kb.eq("unknown")?)
+            {
+                grown.set_item(b, "integer")?;
+                advanced = true;
+            } else if kb.eq("integer")?
+                && (ka.eq("word")? || ka.eq("unknown")?)
+            {
+                grown.set_item(a, "integer")?;
+                advanced = true;
+            }
+        }
+        if !advanced {
+            return Ok(grown.unbind());
+        }
+    }
+}
+
+/// `project._member_stock_note` twin: stock-match note lines.
+#[pyfunction]
+fn member_stock_note(
+    py: Python<'_>,
+    data: &Bound<PyAny>,
+    para: &Bound<PyAny>,
+    kinds: &Bound<PyAny>,
+    code_hits: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let project = py.import("tpdecomp.project")?;
+    let builtins = py.import("builtins")?;
+    let kind = kinds.call_method1("get", (para,))?;
+    if !kind.eq("unit")? && !kind.eq("system")? {
+        return Ok("".into_pyobject(py)?.into_any().unbind());
+    }
+    let hits = project
+        .getattr("identify_stock_unit")?
+        .call1((data, para))?;
+    if hits.is_truthy()? {
+        // NOTE: two passes like `_py` (a one-shot hits iterable
+        // yields builds from an exhausted iterator).
+        let mut units: Vec<Bound<PyAny>> = Vec::new();
+        for hit in hits.try_iter()? {
+            units.push(hit?.getattr("unit")?);
+        }
+        let sunits = builtins.call_method1(
+            "sorted",
+            (builtins.call_method1("set", (units,))?,),
+        )?;
+        let ju = ", "
+            .into_pyobject(py)?
+            .call_method1("join", (sunits,))?;
+        let mut builds: Vec<Bound<PyAny>> = Vec::new();
+        for hit in hits.try_iter()? {
+            builds.push(hit?.getattr("build")?);
+        }
+        let sbuilds = builtins.call_method1(
+            "sorted",
+            (builtins.call_method1("set", (builds,))?,),
+        )?;
+        let jb = ", "
+            .into_pyobject(py)?
+            .call_method1("join", (sbuilds,))?;
+        let text = "{ stock init match: "
+            .into_pyobject(py)?
+            .into_any()
+            .add(&ju)?
+            .add(" (".into_pyobject(py)?.into_any())?
+            .add(&jb)?
+            .add(") }\n".into_pyobject(py)?.into_any())?;
+        return Ok(text.unbind());
+    }
+    let here = code_hits.call_method1(
+        "get",
+        (para, pyo3::types::PyList::empty(py)),
+    )?;
+    if !here.is_truthy()? {
+        return Ok("".into_pyobject(py)?.into_any().unbind());
+    }
+    let by_unit = pyo3::types::PyDict::new(py);
+    for hit in here.try_iter()? {
+        let hit = hit?;
+        let key = hit.getattr("unit")?.call_method0("lower")?;
+        let def = pyo3::types::PyTuple::new(
+            py,
+            [
+                hit.getattr("unit")?,
+                pyo3::types::PySet::empty(py)?.into_any(),
+            ],
+        )?;
+        by_unit
+            .call_method1("setdefault", (key, def))?
+            .get_item(1)?
+            .call_method1("add", (hit.getattr("build")?,))?;
+    }
+    let vals = builtins
+        .getattr("sorted")?
+        .call1((by_unit.call_method0("values")?,))?;
+    let mut parts: Vec<Bound<PyAny>> = Vec::new();
+    for item in vals.try_iter()? {
+        let item = item?;
+        let pair = unpack_pair_proj(&item)?;
+        let jb = ", "
+            .into_pyobject(py)?
+            .call_method1(
+                "join",
+                (builtins
+                    .getattr("sorted")?
+                    .call1((pair[1].clone(),))?,),
+            )?;
+        let uf =
+            builtins.call_method1("format", (&pair[0], ""))?;
+        let one = uf
+            .add(" (".into_pyobject(py)?.into_any())?
+            .add(&jb)?
+            .add(")".into_pyobject(py)?.into_any())?;
+        parts.push(one);
+    }
+    let joined = ", "
+        .into_pyobject(py)?
+        .call_method1("join", (parts,))?;
+    let text = "{ stock code match: "
+        .into_pyobject(py)?
+        .into_any()
+        .add(&joined)?
+        .add(" }\n".into_pyobject(py)?.into_any())?;
+    Ok(text.unbind())
+}
+
+/// `project._unit_job_cache_key` twin: span-cache partition key.
+#[pyfunction]
+fn unit_job_cache_key(
+    py: Python<'_>,
+    paragraph: &Bound<PyAny>,
+    args: &Bound<PyAny>,
+    kwargs: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    if kwargs.contains("span_census")? {
+        return Ok(py.None());
+    }
+    let hashlib = py.import("hashlib")?;
+    let pickle = py.import("pickle")?;
+    let stripped = pyo3::types::PyDict::new(py);
+    for item in kwargs.call_method0("items")?.try_iter()? {
+        let item = item?;
+        let kv = unpack_pair_proj(&item)?;
+        let key = &kv[0];
+        if key.eq("slot_votes")?
+            || key.eq("cross_ifaces")?
+            || key.eq("span_cache")?
+        {
+            continue;
+        }
+        stripped.set_item(key, &kv[1])?;
+    }
+    let builtins = py.import("builtins")?;
+    let sl = builtins
+        .getattr("slice")?
+        .call1((py.None(), -1, py.None()))?;
+    let payload = pyo3::types::PyTuple::new(
+        py,
+        [args.get_item(sl)?, stripped.into_any()],
+    )?;
+    let dkwargs = pyo3::types::PyDict::new(py);
+    dkwargs.set_item("protocol", 4)?;
+    let blob = match pickle.call_method("dumps", (payload,), Some(&dkwargs)) {
+        Ok(b) => b,
+        Err(e)
+            if e.is_instance_of::<pyo3::exceptions::PyException>(py) =>
+        {
+            return Ok(py.None());
+        }
+        Err(e) => return Err(e),
+    };
+    let digest = hashlib
+        .call_method1("sha1", (blob,))?
+        .call_method0("hexdigest")?;
+    let out = pyo3::types::PyTuple::new(py, [paragraph, &digest])?;
+    Ok(out.into_any().unbind())
+}
+
+/// `project._record_census` twin: span census summary for the table.
+#[pyfunction]
+fn record_census(
+    py: Python<'_>,
+    census: &Bound<PyAny>,
+    unit_name: &Bound<PyAny>,
+    data: &Bound<PyAny>,
+    paragraph: &Bound<PyAny>,
+    hits: &Bound<PyAny>,
+) -> PyResult<()> {
+    let segments = py.import("tpdecomp.segments")?;
+    let analyse_unit = segments.getattr("analyse_unit")?;
+    let builtins = py.import("builtins")?;
+    let total = match analyse_unit.call1((data, paragraph)) {
+        Ok(a) => a.getattr("spans")?.len()?,
+        Err(e)
+            if e.is_instance_of::<pyo3::exceptions::PyException>(py) =>
+        {
+            0
+        }
+        Err(e) => return Err(e),
+    };
+    let mut seg_gate: Option<Bound<PyAny>> = None;
+    for item in hits.try_iter()? {
+        let item = item?;
+        let pair = unpack_pair_proj(&item)?;
+        if pair[0].is_none() {
+            seg_gate = Some(pair[1].clone());
+            break;
+        }
+    }
+    let failed = pyo3::types::PySet::empty(py)?;
+    for item in hits.try_iter()? {
+        let item = item?;
+        let pair = unpack_pair_proj(&item)?;
+        if !pair[0].is_none() {
+            failed.add(pair[0].clone())?;
+        }
+    }
+    if let Some(gate) = seg_gate {
+        let key = unit_name.add(".PAS")?;
+        let val = pyo3::types::PyTuple::new(
+            py,
+            [
+                0i32.into_pyobject(py)?.into_any(),
+                total.into_pyobject(py)?.into_any(),
+                gate,
+            ],
+        )?;
+        census.set_item(key, val)?;
+        return Ok(());
+    }
+    let first = if failed.len() > 0 {
+        Some(builtins.call_method1("min", (failed.clone(),))?)
+    } else {
+        None
+    };
+    let mut gate = py.None().into_bound(py).into_any();
+    if let Some(f) = &first {
+        // NOTE: `next()` without default raises StopIteration when
+        // the (possibly one-shot) hits yield no match.
+        let mut matched = false;
+        for item in hits.try_iter()? {
+            let item = item?;
+            let pair = unpack_pair_proj(&item)?;
+            if pair[0].eq(f)? {
+                gate = pair[1].clone();
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return Err(pyo3::exceptions::PyStopIteration::new_err(()));
+        }
+    }
+    let key = unit_name.add(".PAS")?;
+    let op = py.import("operator")?;
+    let val = pyo3::types::PyTuple::new(
+        py,
+        [
+            op.call_method1(
+                "sub",
+                (
+                    total.into_pyobject(py)?.into_any(),
+                    failed.len().into_pyobject(py)?.into_any(),
+                ),
+            )?,
+            total.into_pyobject(py)?.into_any(),
+            gate,
+        ],
+    )?;
+    census.set_item(key, val)?;
+    Ok(())
+}
+
+/// `project.workdir_files` twin: link workdir files plus library.
+#[pyfunction]
+fn workdir_files(
+    py: Python<'_>,
+    files: &Bound<PyAny>,
+    version: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let compiler_dir =
+        py.import("tpdecomp.emu")?.getattr("compiler_dir")?;
+    let splice_unit_tpu = py
+        .import("tpdecomp.stockunits")?
+        .getattr("splice_unit_tpu")?;
+    let parse_tpu =
+        py.import("tpdecomp.tpu")?.getattr("parse_tpu")?;
+    let project = py.import("tpdecomp.project")?;
+    let builtins = py.import("builtins")?;
+    let op = py.import("operator")?;
+    let out = project
+        .getattr("link_objects")?
+        .call1((files,))?;
+    let toolchain = compiler_dir.call1((version,))?;
+    if toolchain.is_none() {
+        return Ok(out.unbind());
+    }
+    let tpl = match (|| -> PyResult<Bound<PyAny>> {
+        Ok(op
+            .call_method1("truediv", (&toolchain, "TURBO.TPL"))?
+            .call_method0("read_bytes")?)
+    })() {
+        Ok(b) => b,
+        Err(e)
+            if e.is_instance_of::<pyo3::exceptions::PyOSError>(py) =>
+        {
+            return Ok(out.unbind());
+        }
+        Err(e) => return Err(e),
+    };
+    let mut tpl = tpl;
+    for item in builtins
+        .getattr("sorted")?
+        .call1((files.call_method0("items")?,))?
+        .try_iter()?
+    {
+        let item = item?;
+        let kv = unpack_pair_proj(&item)?;
+        let filename = &kv[0];
+        let contents = &kv[1];
+        if !filename
+            .call_method1("endswith", (".TPU",))?
+            .is_truthy()?
+            || !contents.is_instance_of::<pyo3::types::PyBytes>()
+        {
+            continue;
+        }
+        let unit = match parse_tpu.call1((contents,)) {
+            Ok(u) => u,
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyValueError>(
+                    py,
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let patched = splice_unit_tpu.call1((
+            &tpl,
+            unit.getattr("name")?,
+            contents,
+        ))?;
+        if patched.is_none() {
+            continue;
+        }
+        tpl = patched.clone();
+        out.set_item("TURBO.TPL", patched)?;
+    }
+    Ok(out.unbind())
+}
+
+/// Bind the 10 `_var_carve_partition` params exactly.
+fn bind_var_carve_partition<'py>(
+    py: Python<'py>,
+    args: &Bound<'py, PyAny>,
+    kwargs: Option<&Bound<'py, PyAny>>,
+) -> PyResult<[Bound<'py, PyAny>; 10]> {
+    let names = [
+        "data",
+        "global_items",
+        "main_split",
+        "main_relocs",
+        "ordered",
+        "kinds",
+        "demoted",
+        "renamed",
+        "dependencies",
+        "excluded",
+    ];
+    let pargs: Vec<Bound<PyAny>> = args.try_iter()?.collect::<PyResult<_>>()?;
+    if pargs.len() > 10 {
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "_var_carve_partition() takes from 9 to 10 positional arguments but {} were given",
+            pargs.len()
+        )));
+    }
+    let mut out: Vec<Option<Bound<PyAny>>> = vec![None; 10];
+    for (pos, v) in pargs.into_iter().enumerate() {
+        out[pos] = Some(v);
+    }
+    if let Some(kw) = kwargs {
+        for item in kw.call_method0("items")?.try_iter()? {
+            let item = item?;
+            let kv = unpack_pair_proj(&item)?;
+            let ks: String = kv[0].extract().map_err(|_| {
+                pyo3::exceptions::PyTypeError::new_err(
+                    "keywords must be strings",
+                )
+            })?;
+            match names.iter().position(|n| *n == ks) {
+                None => {
+                    return Err(pyo3::exceptions::PyTypeError::new_err(
+                        format!(
+                            "_var_carve_partition() got an unexpected keyword argument '{ks}'"
+                        ),
+                    ));
+                }
+                Some(pos) => {
+                    if out[pos].is_some() {
+                        return Err(
+                            pyo3::exceptions::PyTypeError::new_err(
+                                format!(
+                                    "_var_carve_partition() got multiple values for argument '{ks}'"
+                                ),
+                            ),
+                        );
+                    }
+                    out[pos] = Some(kv[1].clone());
+                }
+            }
+        }
+    }
+    let missing: Vec<&&str> = names[..9]
+        .iter()
+        .enumerate()
+        .filter(|(pos, _)| out[*pos].is_none())
+        .map(|(_, n)| n)
+        .collect();
+    if !missing.is_empty() {
+        let s = if missing.len() == 1 { "" } else { "s" };
+        let listed = match missing.len() {
+            1 => format!("'{}'", missing[0]),
+            2 => format!("'{}' and '{}'", missing[0], missing[1]),
+            _ => {
+                let head: Vec<String> = missing[..missing.len() - 1]
+                    .iter()
+                    .map(|n| format!("'{n}'"))
+                    .collect();
+                format!(
+                    "{}, and '{}'",
+                    head.join(", "),
+                    missing[missing.len() - 1]
+                )
+            }
+        };
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "_var_carve_partition() missing {} required positional argument{s}: {listed}",
+            missing.len()
+        )));
+    }
+    if out[9].is_none() {
+        // NOTE: fresh empty frozenset per call (immutable and
+        // value-equal to `_py`'s shared default).
+        out[9] = Some(
+            py.import("builtins")?
+                .call_method1("frozenset", ())?,
+        );
+    }
+    Ok([
+        out[0].clone().unwrap(),
+        out[1].clone().unwrap(),
+        out[2].clone().unwrap(),
+        out[3].clone().unwrap(),
+        out[4].clone().unwrap(),
+        out[5].clone().unwrap(),
+        out[6].clone().unwrap(),
+        out[7].clone().unwrap(),
+        out[8].clone().unwrap(),
+        out[9].clone().unwrap(),
+    ])
+}
+
+/// `project._var_carve_partition` twin: per-owner data blocks.
+#[pyfunction]
+#[pyo3(signature = (*args, **kwargs))]
+fn var_carve_partition(
+    py: Python<'_>,
+    args: &Bound<PyAny>,
+    kwargs: Option<&Bound<PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let bound = bind_var_carve_partition(py, args, kwargs)?;
+    let [data, global_items, main_split, main_relocs, ordered, kinds, demoted, renamed, dependencies, excluded] =
+        bound;
+    let (data, global_items, main_split, main_relocs, ordered, kinds, demoted, renamed, dependencies, excluded) = (
+        &data,
+        &global_items,
+        &main_split,
+        &main_relocs,
+        &ordered,
+        &kinds,
+        &demoted,
+        &renamed,
+        &dependencies,
+        &excluded,
+    );
+    let project = py.import("tpdecomp.project")?;
+    let unit_data_refs = py
+        .import("tpdecomp.unit_reconstruct")?
+        .getattr("unit_data_refs")?;
+    if !global_items.is_truthy()? {
+        return Ok(py.None());
+    }
+    let verified = project
+        .getattr("_verified_code")?
+        .call1((main_split, main_relocs))?;
+    let refs = project
+        .getattr("_collect_ds_refs")?
+        .call1((verified,))?;
+    let trio = unpack_trio(&refs)?;
+    let op = py.import("operator")?;
+    let mut main_refs =
+        op.call_method1("or_", (&trio[0], &trio[1]))?;
+    let extra = pyo3::types::PySet::empty(py)?;
+    for item in trio[2].try_iter()? {
+        let item = item?;
+        let pair = unpack_pair_proj(&item)?;
+        extra.add(pair[0].clone())?;
+    }
+    main_refs = op.call_method1("or_", (main_refs, extra))?;
+    let unit_refs = pyo3::types::PyDict::new(py);
+    for paragraph in ordered.try_iter()? {
+        let paragraph = paragraph?;
+        if !kinds.call_method1("get", (&paragraph,))?.eq("unit")?
+            || demoted.contains(&paragraph)?
+            || renamed.contains(&paragraph)?
+        {
+            continue;
+        }
+        let refs = unit_data_refs.call1((data, &paragraph))?;
+        if refs.is_truthy()? {
+            unit_refs.set_item(paragraph, refs)?;
+        }
+    }
+    if !unit_refs.as_any().is_truthy()? {
+        return Ok(py.None());
+    }
+    Ok(project
+        .getattr("_var_carve_optimize")?
+        .call1((
+            global_items,
+            main_refs,
+            unit_refs,
+            ordered,
+            dependencies,
+            excluded,
+        ))?
+        .unbind())
+}
+
+/// Callable twin of the `project._make_name_prefix` closure.
+#[pyclass]
+struct NamePrefix {
+    segments: Py<PyAny>,
+    code_units: Py<PyAny>,
+    visible: Py<PyAny>,
+    paragraph: Py<PyAny>,
+}
+
+#[pymethods]
+impl NamePrefix {
+    fn __call__(
+        &self,
+        py: Python<'_>,
+        off: &Bound<PyAny>,
+        kind: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        for seg in self.segments.bind(py).try_iter()? {
+            let seg = seg?;
+            let trio = unpack_trio(&seg)?;
+            let lo = &trio[0];
+            let hi = &trio[1];
+            let owner_para = &trio[2];
+            if !(lo.le(off)? && off.lt(hi)?) {
+                continue;
+            }
+            if owner_para.eq(self.paragraph.bind(py))? {
+                return Ok("".into_pyobject(py)?.into_any().unbind());
+            }
+            let owner = self
+                .code_units
+                .bind(py)
+                .get_item(owner_para)?
+                .get_item(0)?;
+            if kind.eq("file")?
+                || kind.eq("bytes")?
+                || kind.eq("byte")?
+                || kind.eq("pointer")?
+            {
+                let builtins = py.import("builtins")?;
+                let s =
+                    builtins.call_method1("format", (&owner, ""))?;
+                return Ok(s
+                    .add(".".into_pyobject(py)?.into_any())?
+                    .unbind());
+            }
+            if self.visible.bind(py).contains(&owner)? {
+                return Ok("".into_pyobject(py)?.into_any().unbind());
+            }
+            let builtins = py.import("builtins")?;
+            let s = builtins.call_method1("format", (&owner, ""))?;
+            return Ok(s
+                .add(".".into_pyobject(py)?.into_any())?
+                .unbind());
+        }
+        Ok("".into_pyobject(py)?.into_any().unbind())
+    }
+}
+
+/// `project._make_name_prefix` twin: per-owner name qualifier.
+#[pyfunction]
+fn make_name_prefix(
+    segments: &Bound<PyAny>,
+    code_units: &Bound<PyAny>,
+    visible: &Bound<PyAny>,
+    paragraph: &Bound<PyAny>,
+) -> PyResult<NamePrefix> {
+    Ok(NamePrefix {
+        segments: segments.clone().unbind(),
+        code_units: code_units.clone().unbind(),
+        visible: visible.clone().unbind(),
+        paragraph: paragraph.clone().unbind(),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // bridge
 // ---------------------------------------------------------------------------
@@ -3167,6 +4200,20 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(demotable_refs, m)?)?;
         m.add_function(wrap_pyfunction!(demote_unreferenced_system, m)?)?;
         m.add_function(wrap_pyfunction!(init_tail, m)?)?;
+        m.add_function(wrap_pyfunction!(main_program_file, m)?)?;
+        m.add_function(wrap_pyfunction!(unit_jobs_count, m)?)?;
+        m.add_function(wrap_pyfunction!(init_entry_name, m)?)?;
+        m.add_function(wrap_pyfunction!(merged_byte_weights, m)?)?;
+        m.add_class::<NamePrefix>()?;
+        m.add_function(wrap_pyfunction!(member_stock_note, m)?)?;
+        m.add_function(wrap_pyfunction!(make_name_prefix, m)?)?;
+        m.add_function(wrap_pyfunction!(unit_job_cache_key, m)?)?;
+        m.add_function(wrap_pyfunction!(record_census, m)?)?;
+        m.add_function(wrap_pyfunction!(workdir_files, m)?)?;
+        m.add_function(wrap_pyfunction!(var_carve_partition, m)?)?;
+        m.add_function(wrap_pyfunction!(propagate_eq_integers, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_unit_job, m)?)?;
+        m.add_function(wrap_pyfunction!(startup_init_call, m)?)?;
         Ok(())
     }
 }

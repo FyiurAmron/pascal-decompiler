@@ -113,36 +113,7 @@ fn unpack_n<'py>(
     pair: &Bound<'py, PyAny>,
     n: usize,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let items: Vec<Bound<'py, PyAny>> = match pair.try_iter() {
-        Ok(it) => it.collect::<PyResult<_>>()?,
-        Err(_) => {
-            let name = pair
-                .get_type()
-                .qualname()
-                .map(|q| q.to_string())
-                .unwrap_or_else(|_| "?".to_string());
-            return Err(pyo3::exceptions::PyTypeError::new_err(
-                format!("cannot unpack non-iterable {name} object"),
-            ));
-        }
-    };
-    if items.len() < n {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            format!(
-                "not enough values to unpack (expected {n}, got {})",
-                items.len()
-            ),
-        ));
-    }
-    if items.len() > n {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            format!(
-                "too many values to unpack (expected {n}, got {})",
-                items.len()
-            ),
-        ));
-    }
-    Ok(items)
+    crate::tpu::unpack_exact(pair, n)
 }
 
 /// Unpack one 2-sequence exactly (3.14 messages).
@@ -23073,6 +23044,61 @@ fn render_write(
         .unbind())
 }
 
+/// `unit_reconstruct.RecordLayout.__getnewargs__` twin: pickle args.
+#[pyfunction(name = "recordlayout_getnewargs")]
+fn recordlayout_getnewargs_twin(
+    py: Python<'_>,
+    slf: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let out = pyo3::types::PyTuple::new(
+        py,
+        [
+            slf.get_item(0)?,
+            slf.get_item(1)?,
+            slf.get_item(2)?,
+        ],
+    )?;
+    Ok(out.into_any().unbind())
+}
+
+/// `unit_reconstruct.OverlayLayout.__getnewargs__` twin: pickle args.
+#[pyfunction(name = "overlaylayout_getnewargs")]
+fn overlaylayout_getnewargs_twin(
+    py: Python<'_>,
+    slf: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let out = pyo3::types::PyTuple::new(
+        py,
+        [
+            slf.get_item(0)?,
+            slf.get_item(1)?,
+            slf.get_item(2)?,
+            slf.get_item(3)?,
+        ],
+    )?;
+    Ok(out.into_any().unbind())
+}
+
+/// `unit_reconstruct._SpanCtx.own_name` twin: span-start declared name.
+#[pyfunction(name = "spanctx_own_name")]
+fn spanctx_own_name_twin(
+    py: Python<'_>,
+    slf: &Bound<PyAny>,
+    target: &Bound<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let builtins = py.import("builtins")?;
+    let inner = slf.getattr("entries")?.call_method1(
+        "get",
+        (
+            slf.getattr("paragraph")?,
+            pyo3::types::PyDict::new(py),
+        ),
+    )?;
+    let num = builtins.call_method1("format", (target, "04X"))?;
+    let default = "P".into_pyobject(py)?.into_any().add(&num)?;
+    Ok(inner.call_method1("get", (target, default))?.unbind())
+}
+
 // ---------------------------------------------------------------------------
 // bridge
 // ---------------------------------------------------------------------------
@@ -23204,6 +23230,15 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(real_cmp_at, m)?)?;
         m.add_function(wrap_pyfunction!(realtruncx_text, m)?)?;
         m.add_function(wrap_pyfunction!(render_write, m)?)?;
+        m.add_function(wrap_pyfunction!(
+            recordlayout_getnewargs_twin,
+            m
+        )?)?;
+        m.add_function(wrap_pyfunction!(
+            overlaylayout_getnewargs_twin,
+            m
+        )?)?;
+        m.add_function(wrap_pyfunction!(spanctx_own_name_twin, m)?)?;
         Ok(())
     }
 }

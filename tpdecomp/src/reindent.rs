@@ -302,8 +302,479 @@ pub mod bridge {
         super::plan(text, max_col)
     }
 
+    /// `reindent.blank_code` twin: line with comments blanked.
+    #[pyfunction(name = "blank_code")]
+    fn blank_code_twin(
+        py: Python<'_>,
+        line: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let out = pyo3::types::PyList::empty(py);
+        let n = line.len()?.into_pyobject(py)?.into_any();
+        let mut i = 0i32.into_pyobject(py)?.into_any();
+        while i.lt(&n)? {
+            let ch = line.get_item(&i)?;
+            if ch.eq("{")? {
+                let found =
+                    line.call_method1("find", ("}", &i))?;
+                let end = if found.eq(-1)? {
+                    op.call_method1("sub", (&n, 1))?
+                } else {
+                    found
+                };
+                let span = op.call_method1(
+                    "add",
+                    (op.call_method1("sub", (&end, &i))?, 1),
+                )?;
+                out.append(op.call_method1(
+                    "mul",
+                    (" ".into_pyobject(py)?, span),
+                )?)?;
+                i = op.call_method1("add", (&end, 1))?;
+            } else if ch.eq("'")? {
+                let mut j = op.call_method1("add", (&i, 1))?;
+                loop {
+                    if !j.lt(&n)? {
+                        break;
+                    }
+                    if line.get_item(&j)?.eq("'")? {
+                        if op
+                            .call_method1("add", (&j, 1))?
+                            .lt(&n)?
+                            && line
+                                .get_item(op.call_method1(
+                                    "add",
+                                    (&j, 1),
+                                )?)?
+                                .eq("'")?
+                        {
+                            j = op.call_method1("add", (&j, 2))?;
+                            continue;
+                        }
+                        break;
+                    }
+                    j = op.call_method1("add", (&j, 1))?;
+                }
+                let span = op.call_method1(
+                    "add",
+                    (op.call_method1("sub", (&j, &i))?, 1),
+                )?;
+                out.append(op.call_method1(
+                    "mul",
+                    (" ".into_pyobject(py)?, span),
+                )?)?;
+                i = op.call_method1("add", (&j, 1))?;
+            } else {
+                out.append(ch)?;
+                i = op.call_method1("add", (&i, 1))?;
+            }
+        }
+        Ok("".into_pyobject(py)?.call_method1("join", (out,))?.unbind())
+    }
+
+    /// `reindent.desired_indents` twin: indent per code line.
+    #[pyfunction(name = "desired_indents")]
+    fn desired_indents_twin(
+        py: Python<'_>,
+        code_lines: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let reindent = py.import("tpdecomp.reindent")?;
+        let result = pyo3::types::PyList::empty(py);
+        let mut depth: i64 = 0;
+        let mut owes_level = false;
+        for line in code_lines.try_iter()? {
+            let line = line?;
+            let stripped = line.call_method0("strip")?;
+            if !stripped.is_truthy()? {
+                result.append(py.None())?;
+                continue;
+            }
+            let body_opens = owes_level
+                && reindent
+                    .getattr("STARTS_BLOCK")?
+                    .call_method1("match", (&stripped,))?
+                    .is_truthy()?;
+            let level = if reindent
+                .getattr("CLOSER_FIRST")?
+                .call_method1("match", (&stripped,))?
+                .is_truthy()?
+            {
+                depth - 1
+            } else if owes_level && !body_opens {
+                depth + 1
+            } else {
+                depth
+            };
+            let mx = py
+                .import("builtins")?
+                .call_method1("max", (level, 0))?;
+            let indent = reindent.getattr("INDENT")?;
+            result.append(
+                py.import("operator")?
+                    .call_method1("mul", (mx, indent))?,
+            )?;
+            let opened = reindent
+                .getattr("OPENERS")?
+                .call_method1("findall", (&line,))?
+                .len()?;
+            let closed = reindent
+                .getattr("CLOSERS")?
+                .call_method1("findall", (&line,))?
+                .len()?;
+            depth += opened as i64 - closed as i64;
+            if depth < 0 {
+                depth = 0;
+            }
+            let rstripped = line.call_method0("rstrip")?;
+            owes_level = reindent
+                .getattr("UNBRACED_THEN")?
+                .call_method1("search", (&rstripped,))?
+                .is_truthy()?
+                && !reindent
+                    .getattr("ENDS_BEGIN")?
+                    .call_method1("search", (rstripped,))?
+                    .is_truthy()?;
+        }
+        Ok(result.into_any().unbind())
+    }
+
+    /// `reindent._blank_lines` twin: blanked comment/string lines.
+    #[pyfunction]
+    fn blank_lines(
+        py: Python<'_>,
+        lines: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let op = py.import("operator")?;
+        let blanked = pyo3::types::PyList::empty(py);
+        let mut in_brace = false;
+        let mut in_star = false;
+        for line in lines.try_iter()? {
+            let line = line?;
+            let out = pyo3::types::PyList::empty(py);
+            let n = line.len()?.into_pyobject(py)?.into_any();
+            let mut i = 0i32.into_pyobject(py)?.into_any();
+            while i.lt(&n)? {
+                if in_brace {
+                    let end = line
+                        .call_method1("find", ("}", &i))?;
+                    if end.eq(-1)? {
+                        out.append(op.call_method1(
+                            "mul",
+                            (
+                                " ".into_pyobject(py)?,
+                                op.call_method1("sub", (&n, &i))?,
+                            ),
+                        )?)?;
+                        i = n.clone();
+                    } else {
+                        out.append(op.call_method1(
+                            "mul",
+                            (
+                                " ".into_pyobject(py)?,
+                                op.call_method1(
+                                    "add",
+                                    (
+                                        op.call_method1(
+                                            "sub",
+                                            (&end, &i),
+                                        )?,
+                                        1,
+                                    ),
+                                )?,
+                            ),
+                        )?)?;
+                        i = op.call_method1("add", (&end, 1))?;
+                        in_brace = false;
+                    }
+                } else if in_star {
+                    let end = line
+                        .call_method1("find", ("*)", &i))?;
+                    if end.eq(-1)? {
+                        out.append(op.call_method1(
+                            "mul",
+                            (
+                                " ".into_pyobject(py)?,
+                                op.call_method1("sub", (&n, &i))?,
+                            ),
+                        )?)?;
+                        i = n.clone();
+                    } else {
+                        out.append(op.call_method1(
+                            "mul",
+                            (
+                                " ".into_pyobject(py)?,
+                                op.call_method1(
+                                    "add",
+                                    (
+                                        op.call_method1(
+                                            "sub",
+                                            (&end, &i),
+                                        )?,
+                                        2,
+                                    ),
+                                )?,
+                            ),
+                        )?)?;
+                        i = op.call_method1("add", (&end, 2))?;
+                        in_star = false;
+                    }
+                } else if line.get_item(&i)?.eq("'")? {
+                    let mut j =
+                        op.call_method1("add", (&i, 1))?;
+                    loop {
+                        if !j.lt(&n)? {
+                            break;
+                        }
+                        if line.get_item(&j)?.eq("'")? {
+                            if op
+                                .call_method1("add", (&j, 1))?
+                                .lt(&n)?
+                                && line
+                                    .get_item(op.call_method1(
+                                        "add",
+                                        (&j, 1),
+                                    )?)?
+                                    .eq("'")?
+                            {
+                                j = op
+                                    .call_method1("add", (&j, 2))?;
+                                continue;
+                            }
+                            break;
+                        }
+                        j = op.call_method1("add", (&j, 1))?;
+                    }
+                    out.append(op.call_method1(
+                        "mul",
+                        (
+                            " ".into_pyobject(py)?,
+                            op.call_method1(
+                                "add",
+                                (
+                                    op.call_method1(
+                                        "sub",
+                                        (&j, &i),
+                                    )?,
+                                    1,
+                                ),
+                            )?,
+                        ),
+                    )?)?;
+                    i = op.call_method1("add", (&j, 1))?;
+                } else if line.get_item(&i)?.eq("{")? {
+                    let end = line
+                        .call_method1("find", ("}", &i))?;
+                    if end.eq(-1)? {
+                        out.append(op.call_method1(
+                            "mul",
+                            (
+                                " ".into_pyobject(py)?,
+                                op.call_method1("sub", (&n, &i))?,
+                            ),
+                        )?)?;
+                        i = n.clone();
+                        in_brace = true;
+                    } else {
+                        out.append(op.call_method1(
+                            "mul",
+                            (
+                                " ".into_pyobject(py)?,
+                                op.call_method1(
+                                    "add",
+                                    (
+                                        op.call_method1(
+                                            "sub",
+                                            (&end, &i),
+                                        )?,
+                                        1,
+                                    ),
+                                )?,
+                            ),
+                        )?)?;
+                        i = op.call_method1("add", (&end, 1))?;
+                    }
+                } else if line.get_item(&i)?.eq("(")?
+                    && op
+                        .call_method1("add", (&i, 1))?
+                        .lt(&n)?
+                    && line
+                        .get_item(op.call_method1(
+                            "add",
+                            (&i, 1),
+                        )?)?
+                        .eq("*")?
+                {
+                    let end = line
+                        .call_method1("find", ("*)", &i))?;
+                    if end.eq(-1)? {
+                        out.append(op.call_method1(
+                            "mul",
+                            (
+                                " ".into_pyobject(py)?,
+                                op.call_method1("sub", (&n, &i))?,
+                            ),
+                        )?)?;
+                        i = n.clone();
+                        in_star = true;
+                    } else {
+                        out.append(op.call_method1(
+                            "mul",
+                            (
+                                " ".into_pyobject(py)?,
+                                op.call_method1(
+                                    "add",
+                                    (
+                                        op.call_method1(
+                                            "sub",
+                                            (&end, &i),
+                                        )?,
+                                        2,
+                                    ),
+                                )?,
+                            ),
+                        )?)?;
+                        i = op.call_method1("add", (&end, 2))?;
+                    }
+                } else {
+                    out.append(line.get_item(&i)?)?;
+                    i = op.call_method1("add", (&i, 1))?;
+                }
+            }
+            blanked.append(
+                "".into_pyobject(py)?
+                    .call_method1("join", (out,))?,
+            )?;
+        }
+        Ok(blanked.into_any().unbind())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(reindent_plan, m)?)?;
+        m.add_function(wrap_pyfunction!(blank_code_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(desired_indents_twin, m)?)?;
+        m.add_function(wrap_pyfunction!(blank_lines, m)?)?;
+        m.add_function(wrap_pyfunction!(plan_py, m)?)?;
         Ok(())
+    }
+
+    /// Unpack one pair with exact errors.
+    fn unpack_pair_ri<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
+        let parts = crate::tpu::unpack_exact(item, 2)?;
+        Ok([parts[0].clone(), parts[1].clone()])
+    }
+
+    /// `reindent._plan_py` twin: reindented text plus line lists.
+    #[pyfunction]
+    fn plan_py(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+        max_col: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let reindent = py.import("tpdecomp.reindent")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let lines = text.call_method1("split", ("\n",))?;
+        let code = reindent
+            .getattr("_blank_lines")?
+            .call1((&lines,))?;
+        let want = reindent
+            .getattr("desired_indents")?
+            .call1((code,))?;
+        let indented = pyo3::types::PyList::empty(py);
+        let skipped = pyo3::types::PyList::empty(py);
+        for item in builtins
+            .getattr("enumerate")?
+            .call1((&lines,))?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair_ri(&item)?;
+            let i = &pair[0];
+            let line = &pair[1];
+            let target = want.get_item(i)?;
+            if target.is_none() {
+                continue;
+            }
+            let current = op.call_method1(
+                "sub",
+                (
+                    builtins.call_method1("len", (line,))?,
+                    builtins.call_method1(
+                        "len",
+                        (line.call_method0("lstrip")?,),
+                    )?,
+                ),
+            )?;
+            if current.ge(&target)? {
+                continue;
+            }
+            if op
+                .call_method1(
+                    "add",
+                    (
+                        builtins.call_method1("len", (line,))?,
+                        op.call_method1(
+                            "sub",
+                            (&target, &current),
+                        )?,
+                    ),
+                )?
+                .gt(max_col)?
+            {
+                skipped.append(pyo3::types::PyTuple::new(
+                    py,
+                    [
+                        op.call_method1("add", (i, 1))?,
+                        op.call_method1(
+                            "add",
+                            (
+                                builtins.call_method1(
+                                    "len",
+                                    (line,),
+                                )?,
+                                op.call_method1(
+                                    "sub",
+                                    (&target, &current),
+                                )?,
+                            ),
+                        )?,
+                    ],
+                )?)?;
+                continue;
+            }
+            lines.set_item(
+                i,
+                op.call_method1(
+                    "add",
+                    (
+                        op.call_method1(
+                            "mul",
+                            (
+                                " ".into_pyobject(py)?,
+                                &target,
+                            ),
+                        )?,
+                        line.call_method0("lstrip")?,
+                    ),
+                )?,
+            )?;
+            indented.append(op.call_method1("add", (i, 1))?)?;
+        }
+        Ok(pyo3::types::PyTuple::new(
+            py,
+            [
+                "\n".into_pyobject(py)?.call_method1(
+                    "join",
+                    (&lines,),
+                )?,
+                indented.into_any(),
+                skipped.into_any(),
+            ],
+        )?
+        .into_any()
+        .unbind())
     }
 }

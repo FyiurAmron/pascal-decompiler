@@ -396,12 +396,339 @@ pub mod bridge {
         super::system_range_rs(py, &data, system_seg)
     }
 
+    /// Unpack one 5-tuple with exact errors.
+    fn unpack5<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 5]> {
+        let parts = crate::tpu::unpack_exact(item, 5)?;
+        Ok([
+            parts[0].clone(),
+            parts[1].clone(),
+            parts[2].clone(),
+            parts[3].clone(),
+            parts[4].clone(),
+        ])
+    }
+
+    /// `detect.stackcheck_offset` twin: StackCheck helper offset.
+    #[pyfunction]
+    fn stackcheck_offset(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let detect = py.import("tpdecomp.detect")?;
+        let reconstruct = py.import("tpdecomp.reconstruct")?;
+        let verified_code = reconstruct.getattr("_verified_code")?;
+        let analyse = reconstruct.getattr("analyse")?;
+        let op = py.import("operator")?;
+        if !detect
+            .getattr("detect")?
+            .call1((data,))?
+            .getattr("kind")?
+            .eq("exe")?
+        {
+            return Ok(py.None());
+        }
+        let parts = unpack5(&analyse.call1((data,))?)?;
+        let split = &parts[1];
+        let system_seg = &parts[2];
+        let relocs = &parts[4];
+        let prologue =
+            builtins_list(py, split.getattr("prologue")?)?;
+        let extra = verified_code.call1((split, relocs))?;
+        let code = prologue.add(&extra)?;
+        let byaddr = pyo3::types::PyDict::new(py);
+        for i in code.try_iter()? {
+            let i = i?;
+            byaddr.set_item(i.getattr("addr")?, i)?;
+        }
+        let found = pyo3::types::PySet::empty(py)?;
+        for i in code.try_iter()? {
+            let i = i?;
+            if !i.getattr("id")?.eq(detect.getattr("X86_INS_LCALL")?)?
+                || i.getattr("far_call")?.is_none()
+                || i.getattr("far_call")?
+                    .get_item(0)?
+                    .ne(system_seg)?
+            {
+                continue;
+            }
+            let frame = byaddr.call_method1(
+                "get",
+                (op.call_method1("sub", (i.getattr("addr")?, 5))?,),
+            )?;
+            let mov = byaddr.call_method1(
+                "get",
+                (op.call_method1("sub", (i.getattr("addr")?, 4))?,),
+            )?;
+            let xor = byaddr.call_method1(
+                "get",
+                (op.call_method1("sub", (i.getattr("addr")?, 2))?,),
+            )?;
+            if frame.is_none()
+                || !frame.getattr("text")?.eq("push bp")?
+                || mov.is_none()
+                || !mov.getattr("text")?.eq("mov bp, sp")?
+                || xor.is_none()
+                || !xor.getattr("text")?.eq("xor ax, ax")?
+            {
+                continue;
+            }
+            found.add(i.getattr("far_call")?.get_item(1)?)?;
+        }
+        if found.len() == 1 {
+            for first in found.try_iter()? {
+                return Ok(first?.unbind());
+            }
+        }
+        Ok(py.None())
+    }
+
+    /// Unpack one pair with exact errors.
+    fn unpack_pair_dt<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
+        let parts = crate::tpu::unpack_exact(item, 2)?;
+        Ok([parts[0].clone(), parts[1].clone()])
+    }
+
+    /// `list(x)` through builtins.
+    fn builtins_list<'py>(
+        py: Python<'py>,
+        x: Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        Ok(py.import("builtins")?.call_method1("list", (x,))?)
+    }
+
+    /// `detect.shift_helper_form` twin: shift-helper build tag.
+    #[pyfunction]
+    fn shift_helper_form(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let detect = py.import("tpdecomp.detect")?;
+        let builtins = py.import("builtins")?;
+        let op = py.import("operator")?;
+        let has_pfx = py
+            .import("tpdecomp.disasm")?
+            .getattr("_has_pfx")?;
+        let disassemble =
+            py.import("tpdecomp.disasm")?.getattr("disassemble")?;
+        let parse_mz = py.import("tpdecomp.mz")?.getattr("parse_mz")?;
+        let analyse =
+            py.import("tpdecomp.reconstruct")?.getattr("analyse")?;
+        if !detect
+            .getattr("detect")?
+            .call1((data,))?
+            .getattr("kind")?
+            .eq("exe")?
+        {
+            return Ok(py.None());
+        }
+        let parts = unpack5(&analyse.call1((data,))?)?;
+        let system_seg = &parts[2];
+        if system_seg.is_none() {
+            return Ok(py.None());
+        }
+        let bounds = detect
+            .getattr("_system_range")?
+            .call1((data, system_seg))?;
+        if bounds.is_none() {
+            return Ok(py.None());
+        }
+        let be = unpack_pair_dt(&bounds)?;
+        let lo = &be[0];
+        let hi = &be[1];
+        let image = parse_mz.call1((data,))?.getattr("image")?;
+        let insns = disassemble.call1((
+            image.get_item(
+                builtins.getattr("slice")?.call1((lo, hi, py.None()))?,
+            )?,
+            lo,
+            pyo3::types::PySet::empty(py)?,
+        ))?;
+        let byaddr = pyo3::types::PyDict::new(py);
+        for i in insns.try_iter()? {
+            let i = i?;
+            byaddr.set_item(i.getattr("addr")?, i)?;
+        }
+        let votes = pyo3::types::PySet::empty(py)?;
+        for i in insns.try_iter()? {
+            let i = i?;
+            if i.getattr("raw")?.len()? != 5
+                || !i
+                    .getattr("raw")?
+                    .get_item(
+                        builtins.getattr("slice")?.call1((
+                            py.None(),
+                            2,
+                            py.None(),
+                        ))?,
+                    )?
+                    .eq(pyo3::types::PyBytes::new(py, b"\x80\x3e"))?
+                || !i
+                    .getattr("raw")?
+                    .get_item(
+                        builtins.getattr("slice")?.call1((
+                            4,
+                            py.None(),
+                            py.None(),
+                        ))?,
+                    )?
+                    .eq(pyo3::types::PyBytes::new(py, b"\x02"))?
+            {
+                continue;
+            }
+            let follower = byaddr.call_method1("get", (i.getattr("end")?,))?;
+            if follower.is_none()
+                || !follower.getattr("id")?.eq(detect.getattr("X86_INS_JB")?)?
+                || has_pfx
+                    .call1((
+                        follower.getattr("raw")?,
+                        pyo3::types::PyBytes::new(py, b"\xf2"),
+                    ))?
+                    .is_truthy()?
+            {
+                continue;
+            }
+            let body = pyo3::types::PyList::empty(py);
+            let mut addr = follower.getattr("end")?;
+            let mut broke = false;
+            while body.len() < 16 {
+                let insn = byaddr.call_method1("get", (&addr,))?;
+                if insn.is_none()
+                    || insn.getattr("addr")?.ge(hi)?
+                {
+                    break;
+                }
+                body.append(insn.getattr("mnemonic")?)?;
+                addr = insn.getattr("end")?;
+                let ret = insn.getattr("id")?.eq(detect.getattr("X86_INS_RET")?)?
+                    && !has_pfx
+                        .call1((
+                            insn.getattr("raw")?,
+                            pyo3::types::PyBytes::new(py, b"\xf2\xf3"),
+                        ))?
+                        .is_truthy()?;
+                let retf = !ret
+                    && insn.getattr("id")?.eq(detect.getattr("X86_INS_RETF")?)?
+                    && !has_pfx
+                        .call1((
+                            insn.getattr("raw")?,
+                            pyo3::types::PyBytes::new(py, b"\xf2"),
+                        ))?
+                        .is_truthy()?;
+                if ret
+                    || retf
+                    || insn.getattr("id")?.eq(detect.getattr("X86_INS_IRET")?)?
+                {
+                    broke = true;
+                    break;
+                }
+            }
+            if !broke {
+                continue;
+            }
+            if !body.as_any().is_truthy()?
+                || {
+                    let last = body.get_item(body.len() - 1)?;
+                    !last.eq("ret")?
+                        && !last.eq("retf")?
+                        && !last.eq("iret")?
+                }
+            {
+                continue;
+            }
+            let mut has_bad = false;
+            for m in body.try_iter()? {
+                let m = m?;
+                if m.eq("imul")? || m.eq("idiv")? {
+                    has_bad = true;
+                    break;
+                }
+            }
+            if has_bad {
+                continue;
+            }
+            let shifts = op.call_method1(
+                "and_",
+                (
+                    pyo3::types::PySet::new(
+                        py,
+                        ["shl", "shr", "shld", "shrd"],
+                    )?,
+                    builtins.call_method1("set", (&body,))?,
+                ),
+            )?;
+            if !shifts.is_truthy()? {
+                continue;
+            }
+            votes.add(if op
+                .call_method1(
+                    "and_",
+                    (
+                        &shifts,
+                        pyo3::types::PySet::new(py, ["shld", "shrd"])?,
+                    ),
+                )?
+                .is_truthy()?
+            {
+                "7.0"
+            } else {
+                "7.01"
+            })?;
+        }
+        if votes.len() == 1 {
+            for first in votes.try_iter()? {
+                return Ok(first?.unbind());
+            }
+        }
+        Ok(py.None())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::Artifact>()?;
         m.add_function(wrap_pyfunction!(detect, m)?)?;
         m.add_function(wrap_pyfunction!(stackcheck_scan, m)?)?;
         m.add_function(wrap_pyfunction!(shift_scan, m)?)?;
         m.add_function(wrap_pyfunction!(system_range, m)?)?;
+        m.add_function(wrap_pyfunction!(stackcheck_offset, m)?)?;
+        m.add_function(wrap_pyfunction!(shift_helper_form, m)?)?;
+        m.add_function(wrap_pyfunction!(detect_build, m)?)?;
         Ok(())
+    }
+
+    /// `detect.detect_build` twin: TP build of the System unit.
+    #[pyfunction]
+    fn detect_build(
+        py: Python<'_>,
+        data: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let detect = py.import("tpdecomp.detect")?;
+        let offset = detect
+            .getattr("stackcheck_offset")?
+            .call1((data,))?;
+        let mut layout = py.None().into_bound(py).into_any();
+        for item in detect
+            .getattr("KNOWN_SYSTEM_BUILDS")?
+            .try_iter()?
+        {
+            let item = item?;
+            let pair = unpack_pair_dt(&item)?;
+            if pair[1].eq(&offset)? {
+                layout = pair[0].clone();
+                break;
+            }
+        }
+        if !layout.is_none() && layout.ne("7.0/7.01")? {
+            return Ok(layout.unbind());
+        }
+        let sh = detect
+            .getattr("shift_helper_form")?
+            .call1((data,))?;
+        if sh.is_truthy()? {
+            return Ok(sh.unbind());
+        }
+        Ok(layout.unbind())
     }
 }

@@ -12883,3 +12883,10 @@ at (8, 0) and (25, 0) throughout and are omitted.
   nothing routes), dosbox 8, all three
   bundles byte-identical, full twin bench
   green.
+- 2026-11-27 S7 X15 added 11 Rust counterparts for TPU signature extraction,
+  TPL extraction and splicing, TPU declaration and entry analysis, solver
+  batching, and dropped-line insertion. All 11 remain unrouted. Differential
+  checks covered return values, exception types and messages, and solver cache
+  and counter mutations. The five affected benchmark groups passed, as did
+  1,068 core and 8 extra DOSBox tests. The BOMBKI `--only-main -v` smoke test
+  took 3.87 s wall and produced the same Pascal bytes as the saved baseline.

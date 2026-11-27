@@ -644,24 +644,7 @@ fn write_extra_cost(
     counts.set_item("svar", 0)?;
     for pair in groups.try_iter()? {
         let pair = pair?;
-        let items: Vec<Bound<'_, PyAny>> =
-            pair.try_iter()?.collect::<PyResult<_>>()?;
-        if items.len() != 2 {
-            if items.len() < 2 {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    format!(
-                        "not enough values to unpack (expected 2, got {})",
-                        items.len()
-                    ),
-                ));
-            }
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                format!(
-                    "too many values to unpack (expected 2, got {})",
-                    items.len()
-                ),
-            ));
-        }
+        let items = crate::tpu::unpack_exact(&pair, 2)?;
         let kind = &items[0];
         let cur: i64 = counts
             .get_item(kind)?
@@ -789,24 +772,7 @@ fn span_insns(
     let mut relocs: Vec<i64> = Vec::new();
     for entry in mz.getattr("relocs")?.try_iter()? {
         let entry = entry?;
-        let pair: Vec<Bound<'_, PyAny>> =
-            entry.try_iter()?.collect::<PyResult<_>>()?;
-        if pair.len() != 2 {
-            if pair.len() < 2 {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    format!(
-                        "not enough values to unpack (expected 2, got {})",
-                        pair.len()
-                    ),
-                ));
-            }
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                format!(
-                    "too many values to unpack (expected 2, got {})",
-                    pair.len()
-                ),
-            ));
-        }
+        let pair = crate::tpu::unpack_exact(&entry, 2)?;
         if pair[0].eq(paragraph)? {
             relocs.push(pair[1].extract::<i64>()?);
         }
@@ -816,24 +782,7 @@ fn span_insns(
     let mut out: Vec<Py<PyAny>> = Vec::new();
     for span in analysis.getattr("spans")?.try_iter()? {
         let span = span?;
-        let bounds: Vec<Bound<'_, PyAny>> =
-            span.try_iter()?.collect::<PyResult<_>>()?;
-        if bounds.len() != 2 {
-            if bounds.len() < 2 {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    format!(
-                        "not enough values to unpack (expected 2, got {})",
-                        bounds.len()
-                    ),
-                ));
-            }
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                format!(
-                    "too many values to unpack (expected 2, got {})",
-                    bounds.len()
-                ),
-            ));
-        }
+        let bounds = crate::tpu::unpack_exact(&span, 2)?;
         let lo: i64 = bounds[0].extract()?;
         let hi: i64 = bounds[1].extract()?;
         let from = lo.checked_add(3).ok_or_else(|| {
@@ -884,24 +833,7 @@ fn qualify_shape_sites(
     let items = sites.call_method0("items")?;
     for pair in items.try_iter()? {
         let pair = pair?;
-        let kv: Vec<Bound<'_, PyAny>> =
-            pair.try_iter()?.collect::<PyResult<_>>()?;
-        if kv.len() != 2 {
-            if kv.len() < 2 {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    format!(
-                        "not enough values to unpack (expected 2, got {})",
-                        kv.len()
-                    ),
-                ));
-            }
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                format!(
-                    "too many values to unpack (expected 2, got {})",
-                    kv.len()
-                ),
-            ));
-        }
+        let kv = crate::tpu::unpack_exact(&pair, 2)?;
         let addr: i64 = kv[0].extract()?;
         // NOTE: `site[-1]` stays lazy (empty targets/spans
         // never touch it, like `_py`).
@@ -922,27 +854,7 @@ fn qualify_shape_sites(
         let mut inside = false;
         for span in spans.try_iter()? {
             let span = span?;
-            let ends: Vec<Bound<'_, PyAny>> =
-                span.try_iter()?.collect::<PyResult<_>>()?;
-            if ends.len() != 2 {
-                if ends.len() < 2 {
-                    return Err(
-                        pyo3::exceptions::PyValueError::new_err(
-                            format!(
-                                "not enough values to unpack \
-                                 (expected 2, got {})",
-                                ends.len()
-                            ),
-                        ),
-                    );
-                }
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    format!(
-                        "too many values to unpack (expected 2, got {})",
-                        ends.len()
-                    ),
-                ));
-            }
+            let ends = crate::tpu::unpack_exact(&span, 2)?;
             let s0: i64 = ends[0].extract()?;
             let s1: i64 = ends[1].extract()?;
             if (s0 as i128) <= (addr as i128) {
@@ -970,24 +882,7 @@ fn label_placeable(
 ) -> PyResult<bool> {
     for seg in segments.try_iter()? {
         let seg = seg?;
-        let quad: Vec<Bound<'_, PyAny>> =
-            seg.try_iter()?.collect::<PyResult<_>>()?;
-        if quad.len() != 4 {
-            if quad.len() < 4 {
-                return Err(pyo3::exceptions::PyValueError::new_err(
-                    format!(
-                        "not enough values to unpack (expected 4, got {})",
-                        quad.len()
-                    ),
-                ));
-            }
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                format!(
-                    "too many values to unpack (expected 4, got {})",
-                    quad.len()
-                ),
-            ));
-        }
+        let quad = crate::tpu::unpack_exact(&seg, 4)?;
         let start: i64 = quad[1].extract()?;
         let end: i64 = quad[2].extract()?;
         if start <= target && target < end {
@@ -1457,32 +1352,7 @@ fn unpack_n<'py>(
     pair: &Bound<'py, PyAny>,
     n: usize,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let items: Vec<Bound<'_, PyAny>> = match pair.try_iter() {
-        Ok(it) => it.collect::<PyResult<_>>()?,
-        Err(_) => {
-            let name = pair
-                .get_type()
-                .qualname()
-                .map(|q| q.to_string())
-                .unwrap_or_else(|_| "?".to_string());
-            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                "cannot unpack non-iterable {name} object"
-            )));
-        }
-    };
-    if items.len() < n {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "not enough values to unpack (expected {n}, got {})",
-            items.len()
-        )));
-    }
-    if items.len() > n {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "too many values to unpack (expected {n}, got {})",
-            items.len()
-        )));
-    }
-    Ok(items)
+    crate::tpu::unpack_exact(pair, n)
 }
 
 /// Unpack one 2-sequence exactly (3.14 messages).

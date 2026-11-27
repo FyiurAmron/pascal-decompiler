@@ -169,9 +169,58 @@ pub mod bridge {
         }
     }
 
+    /// Unpack one 2-tuple with exact errors.
+    fn unpack_pair<'py>(
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
+        let parts = crate::tpu::unpack_exact(item, 2)?;
+        Ok([parts[0].clone(), parts[1].clone()])
+    }
+
+    /// `mapfile.LinkMap.resolve` twin: (unit, symbol) at an address.
+    #[pyfunction(name = "linkmap_resolve")]
+    fn linkmap_resolve_twin(
+        py: Python<'_>,
+        slf: &Bound<PyAny>,
+        segment: &Bound<PyAny>,
+        offset: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let unit = slf
+            .getattr("segments")?
+            .call_method1("get", (segment,))?;
+        let key = pyo3::types::PyTuple::new(py, [segment, offset])?;
+        let symbol = slf
+            .getattr("publics")?
+            .call_method1("get", (key,))?;
+        if !unit.is_truthy()? || !symbol.is_truthy()? {
+            return Ok(py.None());
+        }
+        let matches = pyo3::types::PySet::empty(py)?;
+        for item in slf.getattr("publics")?.call_method0("items")?.try_iter()? {
+            let item = item?;
+            let pair = unpack_pair(&item)?;
+            let seg = unpack_pair(&pair[0])?;
+            if slf.getattr("segments")?.contains(&seg[0])?
+                && pair[1].call_method0("lower")?.eq(symbol
+                    .call_method0("lower")?)?
+            {
+                matches.add(pyo3::types::PyTuple::new(
+                    py,
+                    [seg[0].clone(), pair[1].call_method0("lower")?],
+                )?)?;
+            }
+        }
+        if matches.len() == 1 {
+            let out = pyo3::types::PyTuple::new(py, [unit, symbol])?;
+            return Ok(out.into_any().unbind());
+        }
+        Ok(py.None())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::LinkMap>()?;
         m.add_function(wrap_pyfunction!(parse_map, m)?)?;
+        m.add_function(wrap_pyfunction!(linkmap_resolve_twin, m)?)?;
         Ok(())
     }
 }

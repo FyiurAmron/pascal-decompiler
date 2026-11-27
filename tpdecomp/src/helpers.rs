@@ -357,6 +357,32 @@ pub mod bridge {
             .collect()
     }
 
+    /// `helpers._shape_offsets_cached` twin: shape hits keyed by offset.
+    #[pyfunction]
+    fn shape_offsets_cached(
+        py: Python<'_>,
+        code: &Bound<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let helpers = py.import("tpdecomp.helpers")?;
+        let stop = code.len()? as i64 - 16;
+        let dict = pyo3::types::PyDict::new(py);
+        if stop > 0 {
+            for at in 0..stop {
+                let shape = helpers
+                    .getattr("_helper_shape_py")?
+                    .call1((code, at))?;
+                if !shape.is_none() {
+                    dict.call_method1("setdefault", (at, shape))?;
+                }
+            }
+        }
+        Ok(py
+            .import("builtins")?
+            .getattr("tuple")?
+            .call1((dict.call_method0("items")?,))?
+            .unbind())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::HelperShape>()?;
         m.add_function(wrap_pyfunction!(helper_shape, m)?)?;
@@ -366,6 +392,7 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(catalog_inner, m)?)?;
         m.add_function(wrap_pyfunction!(catalog_long, m)?)?;
         m.add_function(wrap_pyfunction!(catalog_masked, m)?)?;
+        m.add_function(wrap_pyfunction!(shape_offsets_cached, m)?)?;
         Ok(())
     }
 }
