@@ -2303,6 +2303,96 @@ def _apply_overlay_truncations(
     return new_records, new_items, kept_overlays
 
 
+def _bundle_segment_layout_py(mz, kinds):
+    ranges = mz.relocation_segment_ranges()
+    referenced_segments = set()
+    for segment, offset in mz.relocs:
+        site = segment * 16 + offset
+        if site + 2 <= len(mz.image):
+            target = mz.word(site)
+            if site >= 3 and mz.image[site - 3] == 0x9A:
+                referenced_segments.add(target)
+            elif target > mz.cs:
+                referenced_segments.add(target)
+
+    code_units = {}
+    segment_bounds = {}
+    # The data segment's base is the highest relocation target (the
+    # same rule `_low_data_unit` uses for its carve). A
+    # relocation-delimited range there is the data head, not code:
+    # data pointers into it make it look referenced, but linking it
+    # as a unit duplicates the head as a code segment (the phantom
+    # TPD1CDD row). TPDLOW carries those bytes as typed constants in
+    # the real data segment; skip the range so it is not emitted. A
+    # zero filler there is not a unit either - it keeps the existing
+    # merge into its host.
+    data_para = max(mz.reloc_targets(), default=0)
+    for start_para, end_para in ranges:
+        if start_para == mz.cs or start_para not in referenced_segments:
+            continue
+        if start_para >= data_para \
+                and kinds.get(start_para) != "filler":
+            continue
+        start = start_para * 16
+        end = min(end_para * 16, len(mz.image))
+        unit_name = f"TPD{start_para:04X}"
+        symbol = f"TPDR{start_para:04X}"
+        code_units[start_para] = (unit_name, symbol)
+        segment_bounds[start_para] = (start, end)
+
+    if not code_units:
+        raise ValueError("no relocation-delimited linked code segments found")
+
+    extra_publics: Dict[int, Dict[str, int]] = {para: {} for para in code_units}
+    host_of: Dict[int, int] = {}
+    for start_para in [para for para, _ in ranges
+                       if kinds.get(para) == "filler" and para in code_units]:
+        hosts = [para for para in code_units if para < start_para]
+        if not hosts:
+            continue
+        host = max(hosts)
+        _, filler_end = segment_bounds[start_para]
+        host_start, _ = segment_bounds[host]
+        segment_bounds[host] = (host_start, filler_end)
+        extra_publics[host][f"TPDR{start_para:04X}"] = \
+            start_para * 16 - host_start
+        host_of[start_para] = host
+        del code_units[start_para]
+        del segment_bounds[start_para]
+        del extra_publics[start_para]
+
+    # Give each observed far-call entry a public Pascal unit name. A far
+    # call is direct evidence that the offset is an entry, including the
+    # frameless routines in 1C0Fh; the source emitter separately requires
+    # a prologue-anchored frame before defining a native Pascal procedure.
+    incoming: Dict[int, Set[int]] = {}
+    for segment, offset in mz.relocs:
+        site = segment * 16 + offset
+        if site < 3 or site + 2 > len(mz.image) \
+                or mz.image[site - 3] != 0x9A:
+            continue
+        target_segment = mz.word(site)
+        if target_segment not in code_units:
+            continue
+        target_offset = int.from_bytes(mz.image[site - 2:site], "little")
+        incoming.setdefault(target_segment, set()).add(target_offset)
+
+    unit_entries: Dict[int, Dict[int, str]] = {}
+    for paragraph in code_units:
+        if kinds.get(paragraph) != "unit" or not incoming.get(paragraph):
+            continue
+        segment_start, segment_end = segment_bounds[paragraph]
+        segment_size = segment_end - segment_start
+        entries = {offset: proc_name(offset)
+                   for offset in sorted(incoming[paragraph])
+                   if 0 <= offset < segment_size}
+        if entries:
+            unit_entries[paragraph] = entries
+            extra_publics[paragraph].update(
+                {name: offset for offset, name in entries.items()})
+    return code_units, segment_bounds, extra_publics, host_of, unit_entries, data_para
+
+
 def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
                        far_names: Optional["SystemSymbols"] = None,
                        progress: Optional[Callable[[str], None]] = None,
@@ -2353,95 +2443,12 @@ def reconstruct_bundle(data: bytes, name: str = "PROG.EXE",
     set_source_context(os.path.basename(name), artifact.version)
 
     mz = parse_mz(data)
-    ranges = mz.relocation_segment_ranges()
-    referenced_segments = set()
-    for segment, offset in mz.relocs:
-        site = segment * 16 + offset
-        if site + 2 <= len(mz.image):
-            target = mz.word(site)
-            if site >= 3 and mz.image[site - 3] == 0x9A:
-                referenced_segments.add(target)
-            elif target > mz.cs:
-                referenced_segments.add(target)
-
-    code_units = {}
-    segment_bounds = {}
-    kinds = {segment.paragraph: segment.kind
-             for segment in qualify_segments(data)}
-    # The data segment's base is the highest relocation target (the
-    # same rule `_low_data_unit` uses for its carve). A
-    # relocation-delimited range there is the data head, not code:
-    # data pointers into it make it look referenced, but linking it
-    # as a unit duplicates the head as a code segment (the phantom
-    # TPD1CDD row). TPDLOW carries those bytes as typed constants in
-    # the real data segment; skip the range so it is not emitted. A
-    # zero filler there is not a unit either - it keeps the existing
-    # merge into its host.
-    data_para = max(mz.reloc_targets(), default=0)
-    for start_para, end_para in ranges:
-        if start_para == mz.cs or start_para not in referenced_segments:
-            continue
-        if start_para >= data_para \
-                and kinds.get(start_para) != "filler":
-            continue
-        start = start_para * 16
-        end = min(end_para * 16, len(mz.image))
-        unit_name = f"TPD{start_para:04X}"
-        symbol = f"TPDR{start_para:04X}"
-        code_units[start_para] = (unit_name, symbol)
-        segment_bounds[start_para] = (start, end)
-
-    if not code_units:
-        raise ValueError("no relocation-delimited linked code segments found")
-
+    kinds = {segment.paragraph: segment.kind for segment in qualify_segments(data)}
+    layout = (_rust.bundle_segment_layout(mz, kinds)
+              if _enabled() and hasattr(_rust, "bundle_segment_layout")
+              else _bundle_segment_layout_py(mz, kinds))
+    code_units, segment_bounds, extra_publics, host_of, unit_entries, data_para = layout
     demoted: Dict[int, str] = {}
-    extra_publics: Dict[int, Dict[str, int]] = {para: {} for para in code_units}
-    host_of: Dict[int, int] = {}
-    for start_para in [para for para, _ in ranges
-                       if kinds.get(para) == "filler" and para in code_units]:
-        hosts = [para for para in code_units if para < start_para]
-        if not hosts:
-            continue
-        host = max(hosts)
-        _, filler_end = segment_bounds[start_para]
-        host_start, _ = segment_bounds[host]
-        segment_bounds[host] = (host_start, filler_end)
-        extra_publics[host][f"TPDR{start_para:04X}"] = \
-            start_para * 16 - host_start
-        host_of[start_para] = host
-        del code_units[start_para]
-        del segment_bounds[start_para]
-        del extra_publics[start_para]
-
-    # Give each observed far-call entry a public Pascal unit name. A far
-    # call is direct evidence that the offset is an entry, including the
-    # frameless routines in 1C0Fh; the source emitter separately requires
-    # a prologue-anchored frame before defining a native Pascal procedure.
-    incoming: Dict[int, Set[int]] = {}
-    for segment, offset in mz.relocs:
-        site = segment * 16 + offset
-        if site < 3 or site + 2 > len(mz.image) \
-                or mz.image[site - 3] != 0x9A:
-            continue
-        target_segment = mz.word(site)
-        if target_segment not in code_units:
-            continue
-        target_offset = int.from_bytes(mz.image[site - 2:site], "little")
-        incoming.setdefault(target_segment, set()).add(target_offset)
-
-    unit_entries: Dict[int, Dict[int, str]] = {}
-    for paragraph in code_units:
-        if kinds.get(paragraph) != "unit" or not incoming.get(paragraph):
-            continue
-        segment_start, segment_end = segment_bounds[paragraph]
-        segment_size = segment_end - segment_start
-        entries = {offset: proc_name(offset)
-                   for offset in sorted(incoming[paragraph])
-                   if 0 <= offset < segment_size}
-        if entries:
-            unit_entries[paragraph] = entries
-            extra_publics[paragraph].update(
-                {name: offset for offset, name in entries.items()})
 
     # Name observed entries inside stock-matched blocks with their real
     # procedure names. A code hit places a whole stock block, so its TPU

@@ -14137,6 +14137,7 @@ pub fn write_stmt(
 
 /// Test-only probes (differential tests call these directly;
 /// the engine calls twins internally - no `_accel` shims).
+#[cfg(feature = "python")]
 pub mod probe {
     use pyo3::prelude::*;
     use pyo3::types::{PyDict, PyList, PyTuple};

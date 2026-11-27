@@ -7,27 +7,18 @@
 //! `(view, ctx, pos)` calls. Twins return `None` on a miss or a
 //! `Val` tree on a hit; only hits pay Python-object conversion.
 
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::{PyBytes, PyDict, PyList, PyNone, PySet, PyTuple};
 use std::collections::{HashMap, HashSet};
 
-/// Mirror of `tpdecomp.disasm.Insn` (only the fields matchers read,
-/// plus `addr` for future slices; `Insn` objects are never mutated,
-/// so the mirror cannot go stale within a span).
-#[derive(Clone, Debug)]
-pub struct MInsn {
-    pub addr: i64,
-    pub raw: Vec<u8>,
-    pub mnemonic: String,
-    pub op_str: String,
-    pub reloc: bool,
-    pub branch_target: Option<i64>,
-    pub far_call: Option<(i64, i64)>,
-    pub id: i64,
-}
+pub use crate::s6::MInsn;
+pub(crate) use crate::s6::py_space;
 
 /// Convert a plain Insn sequence (attribute reads).
 /// Shared by the S1 and S2 subsystem bridges.
+#[cfg(feature = "python")]
 pub fn insns_from_list(obj: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
     let mut insns = Vec::new();
     for item in obj.try_iter()? {
@@ -46,30 +37,8 @@ pub fn insns_from_list(obj: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
     Ok(insns)
 }
 
-impl MInsn {
-    /// Exact `Insn.text`: `f"{mnemonic} {op_str}".strip()`.
-    pub fn text(&self) -> String {
-        let joined = format!("{} {}", self.mnemonic, self.op_str);
-        joined.trim_matches(py_space).to_string()
-    }
-
-    pub fn end(&self) -> i64 {
-        self.addr + self.raw.len() as i64
-    }
-}
-
-/// Python `str.strip()` character set: Rust `char::is_whitespace`
-/// plus the ASCII/C1 controls Python strips that Unicode
-/// `White_Space` omits.
-pub(crate) fn py_space(c: char) -> bool {
-    matches!(
-        c,
-        ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C'
-            | '\x1C' | '\x1D' | '\x1E' | '\x1F' | '\u{85}'
-    ) || c.is_whitespace()
-}
-
 /// One analyzed span's instructions, built once per span.
+#[cfg(feature = "python")]
 #[pyclass]
 pub struct SpanView {
     pub insns: Vec<MInsn>,
@@ -78,6 +47,7 @@ pub struct SpanView {
     pub source_id: usize,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl SpanView {
     /// Build from `(addr, raw, mnemonic, op_str, reloc,
@@ -111,7 +81,7 @@ impl SpanView {
 /// The context maps matchers consult, built once per span next to
 /// the view. Only `HelperShape.name` is ever read (audit), so the
 /// helper map keeps offset -> name only.
-#[pyclass]
+#[cfg_attr(feature = "python", pyclass)]
 pub struct ProbeCtx {
     pub helper_names: HashMap<i64, String>,
     pub span_starts: HashSet<i64>,
@@ -125,6 +95,7 @@ pub struct ProbeCtx {
     pub cross_id: Option<usize>,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl ProbeCtx {
     #[new]
@@ -191,6 +162,7 @@ pub enum Val {
     List(Vec<Val>),
 }
 
+#[cfg(feature = "python")]
 impl<'py> IntoPyObject<'py> for Val {
     type Target = pyo3::types::PyAny;
     type Output = Bound<'py, Self::Target>;
@@ -342,6 +314,7 @@ slice_n!(slice13, 13);
 /// dicts, custom objects) errors loudly: twins model their
 /// inputs exactly, so an exotic value means the model - or the
 /// test - is wrong, never a silent coercion.
+#[cfg(feature = "python")]
 pub fn val_from_py(obj: &Bound<PyAny>) -> PyResult<Val> {
     use pyo3::types::{PyBool, PyBytes, PyFloat, PyList, PyString, PyTuple};
     if obj.is_instance_of::<PyBool>() {

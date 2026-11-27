@@ -2054,25 +2054,9 @@ pub fn toolchain_roots_rs(
     py: Python<'_>,
 ) -> PyResult<Vec<(Py<PyAny>, String)>> {
     let root = crate::toolchain::repo_root(py)?;
-    let mut out = Vec::new();
-    for (env, name, build) in
-        [("TP70_DIR", "tp70", "7.0"), ("TP701_DIR", "tp701", "7.01"), ("TP55_DIR", "tp55", "5.5")]
-    {
-        let dir = match std::env::var(env).ok().filter(|s| !s.is_empty()) {
-            Some(o) => o,
-            None => root.join("tools").join(name).to_string_lossy().to_string(),
-        };
-        out.push((to_path(py, &dir)?.unbind(), build.to_string()));
-    }
-    let alt = root
-        .join("tools")
-        .join("bpo701.all")
-        .join("Addons")
-        .join("BPL70N16")
-        .to_string_lossy()
-        .to_string();
-    out.push((to_path(py, &alt)?.unbind(), "BPL70N16".to_string()));
-    Ok(out)
+    crate::toolchain::stock_roots_at(&root).into_iter()
+        .map(|(path, build)| Ok((to_path(py, &path.to_string_lossy())?.unbind(), build.to_owned())))
+        .collect()
 }
 
 pub fn stock_patches_dir_rs(
@@ -2191,6 +2175,273 @@ pub fn find_matching_record_rs(
 
 pub mod bridge {
     use pyo3::prelude::*;
+    use pyo3::types::{PyBytes, PyTuple};
+    use indexmap::IndexMap;
+    use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+    fn stock_tpus<'a>(
+        py: Python<'a>,
+        data: &'a [u8],
+    ) -> impl Iterator<Item = PyResult<(usize, crate::tpu::Tpu)>> + 'a {
+        crate::tpu_layout::unit_offsets(data).filter_map(move |offset| {
+            match crate::tpu::parse_tpu(py, &data[offset..]) {
+                Ok(unit) => Some(Ok((offset, unit))),
+                Err(err) if err.is_instance_of::<pyo3::exceptions::PyException>(py) => None,
+                Err(err) => Some(Err(err)),
+            }
+        })
+    }
+
+    fn visit_stock_tpus(
+        py: Python<'_>,
+        mut visit: impl FnMut(crate::tpu::Tpu, &str, &str, &str),
+    ) -> PyResult<()> {
+        use sha2::{Digest, Sha256};
+
+        let root = crate::toolchain::repo_root(py)?;
+        for (provider, build) in crate::toolchain::stock_roots_at(&root) {
+            for filename in crate::toolchain::STOCK_FILENAMES {
+                let path = provider.join(filename);
+                let Ok(data) = std::fs::read(&path) else { continue };
+                let source = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy();
+                let digest = format!("{:x}", Sha256::digest(&data));
+                for parsed in stock_tpus(py, &data) {
+                    visit(parsed?.1, build, &source, &digest);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[pyfunction]
+    fn stock_unit_inits(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        visit_stock_tpus(py, |unit, build, source, digest| {
+            let Some(index) = unit.entries.first().and_then(|entry| entry.block) else { return };
+            let Some(block) = unit.blocks.get(index as usize) else { return };
+            if !seen.insert((unit.name.clone(), build.to_owned(), block.code.clone())) {
+                return;
+            }
+            let relocs: Vec<_> = block.relocs.iter().map(|r| (r.offset, r.rtype)).collect();
+            entries.push(super::StockInit {
+                unit: unit.name,
+                build: build.to_owned(),
+                source: source.to_owned(),
+                sha256: digest.to_owned(),
+                code: block.code.clone(),
+                masked: super::mask_positions(&block.code, &relocs),
+            });
+        })?;
+        PyTuple::new(py, entries)
+    }
+
+    #[pyfunction]
+    fn stock_unit_code(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
+        let mut records = Vec::new();
+        let mut seen = HashSet::new();
+        visit_stock_tpus(py, |unit, build, source, digest| {
+            let mut names: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
+            for proc in unit.procs {
+                let Some(entry) = unit.entries.get(proc.entry as usize) else { continue };
+                if let Some(block) = entry.block {
+                    names.entry(block).or_default().push((proc.name, entry.offset));
+                }
+            }
+            for block in unit.blocks {
+                if block.code.is_empty()
+                    || !seen.insert((unit.name.clone(), build.to_owned(), block.index, block.code.clone()))
+                {
+                    continue;
+                }
+                let mut procs = names.remove(&block.index).unwrap_or_default();
+                procs.sort();
+                let relocs: Vec<_> = block.relocs.iter().map(|r| (r.offset, r.rtype)).collect();
+                records.push(super::StockCode {
+                    unit: unit.name.clone(),
+                    build: build.to_owned(),
+                    source: source.to_owned(),
+                    sha256: digest.to_owned(),
+                    block: block.index,
+                    masked: super::mask_positions(&block.code, &relocs),
+                    code: block.code,
+                    procs,
+                });
+            }
+        })?;
+        PyTuple::new(py, records)
+    }
+
+    #[pyfunction]
+    fn whole_code_hits(
+        exe: &crate::mz::Mz,
+        paragraphs: Vec<i64>,
+        registry: &Bound<PyAny>,
+    ) -> PyResult<indexmap::IndexMap<i64, Vec<super::StockCodeHit>>> {
+        let bounds: HashMap<_, _> = exe.relocation_segment_ranges().into_iter().collect();
+        let mut hits = IndexMap::new();
+        for paragraph in paragraphs {
+            let stop = bounds.get(&paragraph).ok_or_else(|| {
+                pyo3::exceptions::PyKeyError::new_err(paragraph)
+            })?;
+            let start = (paragraph as usize * 16).min(exe.image.len());
+            let stop = (*stop as usize * 16).min(exe.image.len()).max(start);
+            let relocs = exe.relocs.iter().filter_map(|&(holder, off)| {
+                (holder == paragraph).then_some(off)
+            }).collect();
+            hits.insert(
+                paragraph,
+                super::match_stock_code_rs(&exe.image[start..stop], &relocs, registry, 24)?,
+            );
+        }
+        Ok(hits)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (data, code_hits=None, builds=vec!["7.01".to_owned(), "7.0".to_owned()], key_min=24))]
+    fn scan_stock_windows(
+        py: Python<'_>,
+        data: &Bound<PyBytes>,
+        code_hits: Option<&Bound<PyAny>>,
+        builds: Vec<String>,
+        key_min: i64,
+    ) -> PyResult<Vec<super::WindowScan>> {
+        let stock = py.import("tpdecomp.stockunits")?;
+        let segments = py.import("tpdecomp.segments")?;
+        let exe = crate::mz::parse_mz(py, data.as_bytes())?;
+        let mut kinds = HashMap::new();
+        for segment in segments.getattr("qualify_segments")?.call1((data,))?.try_iter()? {
+            let segment = segment?;
+            kinds.insert(
+                segment.getattr("paragraph")?.extract::<i64>()?,
+                segment.getattr("kind")?.extract::<String>()?,
+            );
+        }
+        let code_hits = match code_hits {
+            Some(hits) => hits.clone(),
+            None => stock.getattr("whole_code_hits")?.call1((data,))?,
+        };
+        let inits: HashMap<i64, i64> = match segments.getattr("unit_init_entries")?.call1((data,)) {
+            Ok(entries) => entries.extract()?,
+            Err(err) if err.is_instance_of::<pyo3::exceptions::PyValueError>(py) => HashMap::new(),
+            Err(err) => return Err(err),
+        };
+        let registry = stock.getattr("stock_unit_code")?.call0()?;
+        let registry: Vec<_> = registry.try_iter()?.map(|item| {
+            let entry = item?;
+            Ok((super::code_view(&entry)?, entry))
+        }).collect::<PyResult<_>>()?;
+        let mut scans = Vec::new();
+        for (paragraph, stop) in exe.relocation_segment_ranges() {
+            if kinds.get(&paragraph).map(String::as_str) != Some("unit") {
+                continue;
+            }
+            let len = exe.image.len();
+            let start = (paragraph as usize * 16).min(len);
+            let stop = (stop as usize * 16).min(len).max(start);
+            let code = &exe.image[start..stop];
+            let relocs: HashSet<_> = exe.relocs.iter().filter_map(|&(holder, offset)| {
+                (holder == paragraph).then_some(offset)
+            }).collect();
+            let empty = pyo3::types::PyList::empty(py);
+            let hits = code_hits.call_method1("get", (paragraph, empty))?;
+            let mut whole = HashSet::new();
+            let mut anchors = BTreeSet::new();
+            let mut evidenced = HashSet::new();
+            for hit in hits.try_iter()? {
+                let hit = hit?;
+                let unit: String = hit.getattr("unit")?.extract()?;
+                let build: String = hit.getattr("build")?.extract()?;
+                let block: i64 = hit.getattr("block")?.extract()?;
+                let offset: i64 = hit.getattr("offset")?.extract()?;
+                let lower = unit.to_lowercase();
+                whole.insert((lower.clone(), block));
+                evidenced.insert(lower);
+                if let Some((entry, _)) = registry.iter().find(|(entry, _)| {
+                    entry.unit == unit && entry.build == build && entry.block == block
+                }) {
+                    anchors.insert(offset + entry.code.len() as i64);
+                }
+            }
+            let observed = stock.getattr("identify_stock_unit")?.call1((data, paragraph))?;
+            for init in observed.try_iter()? {
+                let init = init?;
+                let build: String = init.getattr("build")?.extract()?;
+                if builds.contains(&build) {
+                    let name: String = init.getattr("unit")?.extract()?;
+                    evidenced.insert(name.to_lowercase());
+                    if let Some(offset) = inits.get(&paragraph) {
+                        anchors.insert(offset + init.getattr("code")?.len()? as i64);
+                    }
+                }
+            }
+            let mut grouped = BTreeMap::<_, Vec<_>>::new();
+            for (entry, obj) in &registry {
+                let unit = entry.unit.to_lowercase();
+                if let Some(rank) = builds.iter().position(|build| build == &entry.build) {
+                    if evidenced.contains(&unit) && !whole.contains(&(unit.clone(), entry.block)) {
+                        grouped.entry((unit, entry.block)).or_default().push((rank, entry, obj));
+                    }
+                }
+            }
+            for ((_, block), mut group) in grouped {
+                group.sort_by_key(|(rank, _, _)| *rank);
+                let mut names = Vec::new();
+                let mut found_builds = Vec::new();
+                let mut preferred = None;
+                for (_, entry, obj) in group {
+                    let size = entry.code.len() as i64;
+                    let mut best = None;
+                    let mut best_passing = i64::MIN;
+                    for &base in &anchors {
+                        if base < 0 || base + size > code.len() as i64 {
+                            continue;
+                        }
+                        let (names, spans) = super::match_stock_windows_rs(code, &relocs, obj, base)?;
+                        let passing = entry.code.iter().enumerate().filter(|&(index, &byte)| {
+                            let index = index as i64;
+                            let pos = base + index;
+                            !entry.masked.contains(&index)
+                                && !relocs.contains(&pos)
+                                && (index == 0 || !relocs.contains(&(pos - 1)))
+                                && code[pos as usize] == byte
+                        }).count() as i64;
+                        if passing >= key_min && passing > best_passing {
+                            best = Some((base, names, spans));
+                            best_passing = passing;
+                        }
+                    }
+                    if let Some((base, grouped_names, spans)) = best {
+                        found_builds.push(entry.build.clone());
+                        for (offset, matches) in grouped_names {
+                            names.extend(matches.into_iter().map(|(name, build)| (offset, name, build)));
+                        }
+                        if preferred.is_none() {
+                            preferred = Some((entry, base, spans));
+                        }
+                    }
+                }
+                if let Some((entry, base, spans)) = preferred {
+                    let end = base + entry.code.len() as i64;
+                    scans.push(super::WindowScan {
+                        paragraph,
+                        unit: entry.unit.clone(),
+                        builds: found_builds,
+                        block,
+                        base,
+                        names,
+                        spans: spans.into_iter().map(|(pos, len, old, new)| {
+                            (pos - base, len, old, new)
+                        }).collect(),
+                        window: code[base as usize..end as usize].to_vec(),
+                        window_relocs: relocs.iter().filter(|&&pos| (base..end).contains(&pos))
+                            .map(|&pos| pos - base).collect(),
+                    });
+                }
+            }
+        }
+        Ok(scans)
+    }
 
     #[pyfunction]
     fn match_stock_init(
@@ -3797,6 +4048,54 @@ pub mod bridge {
         Ok(builtins.call_method1("bytes", (&out,))?.unbind())
     }
 
+    #[pyfunction]
+    fn stock_tpu_image<'py>(
+        py: Python<'py>,
+        unit: &str,
+        build: &str,
+    ) -> PyResult<(Bound<'py, PyBytes>, String, String, usize)> {
+        use pyo3::exceptions::{PyException, PyValueError};
+        use sha2::{Digest, Sha256};
+
+        let root = crate::toolchain::repo_root(py)?;
+        let wanted = unit.to_lowercase();
+        for (provider, version) in crate::toolchain::stock_roots_at(&root) {
+            if version != build {
+                continue;
+            }
+            for filename in crate::toolchain::STOCK_FILENAMES {
+                let path = provider.join(filename);
+                let Ok(data) = std::fs::read(&path) else { continue };
+                let candidates = stock_tpus(py, &data).map(|parsed| {
+                    parsed.map(|(offset, unit)| (offset, unit.name.to_lowercase()))
+                }).collect::<PyResult<Vec<_>>>()?;
+                for (index, &(offset, ref name)) in candidates.iter().enumerate() {
+                    if name != &wanted {
+                        continue;
+                    }
+                    let end = candidates.get(index + 1).map_or(data.len(), |entry| entry.0);
+                    let image = &data[offset..end];
+                    let parsed = match crate::tpu::parse_tpu(py, image) {
+                        Ok(parsed) => parsed,
+                        Err(err) if err.is_instance_of::<PyException>(py) => continue,
+                        Err(err) => return Err(err),
+                    };
+                    if parsed.name.to_lowercase() == wanted {
+                        let source = path.strip_prefix(&root).unwrap_or(&path)
+                            .to_string_lossy().into_owned();
+                        return Ok((
+                            PyBytes::new(py, image),
+                            source,
+                            format!("{:x}", Sha256::digest(&data)),
+                            offset,
+                        ));
+                    }
+                }
+            }
+        }
+        Err(PyValueError::new_err(format!("no stock TPU image for {unit} ({build})")))
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::StockInit>()?;
         m.add_class::<super::StockCode>()?;
@@ -3814,6 +4113,11 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(parse_patch_file, m)?)?;
         m.add_function(wrap_pyfunction!(mask_positions, m)?)?;
         m.add_function(wrap_pyfunction!(toolchain_roots, m)?)?;
+        m.add_function(wrap_pyfunction!(stock_tpu_image, m)?)?;
+        m.add_function(wrap_pyfunction!(stock_unit_inits, m)?)?;
+        m.add_function(wrap_pyfunction!(stock_unit_code, m)?)?;
+        m.add_function(wrap_pyfunction!(whole_code_hits, m)?)?;
+        m.add_function(wrap_pyfunction!(scan_stock_windows, m)?)?;
         m.add_function(wrap_pyfunction!(stock_patches_dir, m)?)?;
         m.add_function(wrap_pyfunction!(patch_record_index, m)?)?;
         m.add_function(wrap_pyfunction!(default_patches_dirs, m)?)?;

@@ -6,27 +6,24 @@
 //! `decode_line_table`, `table_by_impl_line`,
 //! `tables_by_name`) stay Python and call through.
 
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyTuple;
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs")]
+#[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs"))]
 #[derive(Debug, Clone)]
 pub struct ProcLines {
-    #[pyo3(get)]
     pub a: i64,
-    #[pyo3(get)]
     pub c: i64,
-    #[pyo3(get)]
     pub eoff: i64,
-    #[pyo3(get)]
     pub begin: i64,
-    #[pyo3(get)]
     pub nlines: i64,
-    #[pyo3(get)]
     pub prologue: i64,
     pub entries: Vec<i64>,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl ProcLines {
     #[new]
@@ -49,6 +46,36 @@ impl ProcLines {
             prologue,
             entries,
         }
+    }
+
+    #[getter]
+    fn a(&self) -> i64 {
+        self.a
+    }
+
+    #[getter]
+    fn c(&self) -> i64 {
+        self.c
+    }
+
+    #[getter]
+    fn eoff(&self) -> i64 {
+        self.eoff
+    }
+
+    #[getter]
+    fn begin(&self) -> i64 {
+        self.begin
+    }
+
+    #[getter]
+    fn nlines(&self) -> i64 {
+        self.nlines
+    }
+
+    #[getter]
+    fn prologue(&self) -> i64 {
+        self.prologue
     }
 
     #[getter]
@@ -102,12 +129,8 @@ impl ProcLines {
     }
 }
 
-fn value_error(msg: String) -> PyErr {
-    pyo3::exceptions::PyValueError::new_err(msg)
-}
-
 /// Hi-bit varints: a first byte at/above 0x80 takes a low byte.
-fn varints(raw: &[u8]) -> PyResult<Vec<i64>> {
+fn varints(raw: &[u8]) -> Result<Vec<i64>, String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < raw.len() {
@@ -115,7 +138,7 @@ fn varints(raw: &[u8]) -> PyResult<Vec<i64>> {
         if first >= 0x80 {
             i += 1;
             if i >= raw.len() {
-                return Err(value_error("truncated two-byte entry".to_string()));
+                return Err("truncated two-byte entry".to_owned());
             }
             out.push((first as i64 & 0x7F) * 256 + raw[i] as i64);
         } else {
@@ -131,21 +154,19 @@ pub fn decode_section(
     sec: &[u8],
     nprocs: i64,
     has_init: bool,
-) -> PyResult<(i64, Vec<ProcLines>)> {
+) -> Result<(i64, Vec<ProcLines>), String> {
     if sec.len() < 6 {
-        return Err(value_error(
-            "line section too short for the count record".to_string(),
-        ));
+        return Err("line section too short for the count record".to_owned());
     }
     let total = u16::from_le_bytes([sec[4], sec[5]]) as i64;
     let mut recs = Vec::new();
     let mut pos = 6usize;
     for _ in 0..nprocs + if has_init { 1 } else { 0 } {
         if pos + 13 > sec.len() || sec[pos + 2] != 0 || sec[pos + 3] != 0 {
-            return Err(value_error(format!(
+            return Err(format!(
                 "line record header broken at {}",
                 pos
-            )));
+            ));
         }
         let nlines = u16::from_le_bytes([sec[pos + 10], sec[pos + 11]]) as i64;
         let (entries, end) = if nlines == 1 {
@@ -161,20 +182,20 @@ pub fn decode_section(
             let end = match end {
                 Some(e) => e,
                 None => {
-                    return Err(value_error(format!(
+                    return Err(format!(
                         "line record unterminated at {}",
                         pos
-                    )));
+                    ));
                 }
             };
             let entries = varints(&sec[pos + 13..end])?;
             if entries.len() as i64 != nlines - 2 {
-                return Err(value_error(format!(
+                return Err(format!(
                     "line record at {} covers {} lines, not nlines-2={}",
                     pos,
                     entries.len(),
                     nlines - 2
-                )));
+                ));
             }
             (entries, end)
         };
@@ -190,10 +211,10 @@ pub fn decode_section(
         pos = end + 1;
     }
     if pos != sec.len() {
-        return Err(value_error(format!(
+        return Err(format!(
             "line section has {} trailing bytes",
             sec.len() - pos
-        )));
+        ));
     }
     Ok((total, recs))
 }
@@ -234,14 +255,14 @@ fn is_structural(low: &str) -> bool {
 }
 
 #[derive(Debug, Clone)]
-struct LineView {
-    text: String,
-    nbytes: i64,
-    is_comment: bool,
-    has_insn: bool,
-    plabel: bool,
-    cont: bool,
-    and_parts: Vec<String>,
+pub struct LineView {
+    pub text: String,
+    pub nbytes: i64,
+    pub is_comment: bool,
+    pub has_insn: bool,
+    pub plabel: bool,
+    pub cont: bool,
+    pub and_parts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -805,6 +826,7 @@ pub fn reflow_body(
     Some(out)
 }
 
+#[cfg(feature = "python")]
 fn line_view(line: &Bound<PyAny>) -> PyResult<LineView> {
     let text: String = line.getattr("text")?.extract()?;
     let nbytes: i64 = line
@@ -836,6 +858,7 @@ fn line_view(line: &Bound<PyAny>) -> PyResult<LineView> {
     })
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
 
@@ -846,6 +869,7 @@ pub mod bridge {
         has_init: bool,
     ) -> PyResult<(i64, Vec<super::ProcLines>)> {
         super::decode_section(sec, nprocs, has_init)
+            .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
     #[pyfunction]

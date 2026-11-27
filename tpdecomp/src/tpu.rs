@@ -16,6 +16,12 @@ use indexmap::IndexMap;
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDateTime, PyDict, PySet, PySlice};
+use crate::tpu_layout::{
+    byte_at, clamp_range, passing, read_code_blocks, read_entries, read_file_records, read_header,
+    read_layout, read_proc_signature, read_symbols, read_units, signature_fits, slice as bslice,
+    tag_kind, unit_name, unpack_offset, Entry, LayoutError, ProcParam, ProcSig, Reloc, TpuVersion,
+};
+pub use crate::tpu_layout::Block;
 
 // ---------------------------------------------------------------------------
 // exact bytes indexing
@@ -23,28 +29,7 @@ use pyo3::types::{PyBytes, PyDateTime, PyDict, PySet, PySlice};
 
 /// `data[i]` with exact bytes semantics (negative wraps, OOB raises).
 pub(crate) fn bget(data: &[u8], i: i64) -> PyResult<u8> {
-    let n = data.len() as i64;
-    let j = if i < 0 { i + n } else { i };
-    if j < 0 || j >= n {
-        return Err(PyIndexError::new_err("index out of range"));
-    }
-    Ok(data[j as usize])
-}
-
-/// Clamped `[a:b]` index range (shared by slices and slice assignment).
-fn clamp_range(n: i64, a: i64, b: i64) -> (usize, usize) {
-    let mut lo = if a < 0 { (a + n).max(0) } else { a.min(n) };
-    let hi = if b < 0 { (b + n).max(0) } else { b.min(n) };
-    if lo > hi {
-        lo = hi;
-    }
-    (lo as usize, hi as usize)
-}
-
-/// `data[a:b]` with exact slice semantics (clamped, never raises).
-fn bslice(data: &[u8], a: i64, b: i64) -> &[u8] {
-    let (lo, hi) = clamp_range(data.len() as i64, a, b);
-    &data[lo..hi]
+    byte_at(data, i).map_err(|_| PyIndexError::new_err("index out of range"))
 }
 
 /// `struct.error` with a preformatted message (mz.rs idiom).
@@ -63,33 +48,7 @@ pub(crate) fn unpack_at(
     off: i64,
     need: usize,
 ) -> PyResult<usize> {
-    let n = data.len() as i64;
-    if off < 0 {
-        if off < -n {
-            return Err(struct_error(
-                py,
-                format!("offset {off} out of range for {n}-byte buffer"),
-            ));
-        }
-        let j = off + n;
-        if j + need as i64 > n {
-            return Err(struct_error(
-                py,
-                format!("not enough data to unpack {need} bytes at offset {off}"),
-            ));
-        }
-        return Ok(j as usize);
-    }
-    if off.checked_add(need as i64).is_none_or(|x| x > n) {
-        return Err(struct_error(
-            py,
-            format!(
-                "unpack_from requires a buffer of at least {} bytes for unpacking {need} bytes at offset {off} (actual buffer size is {n})",
-                off as u128 + need as u128
-            ),
-        ));
-    }
-    Ok(off as usize)
+    unpack_offset(data.len(), off, need).map_err(|err| layout_error(py, err))
 }
 
 /// Fixed-arity unpack with exact CPython errors (shared by every site).
@@ -220,55 +179,9 @@ fn ord_err(op: pyo3::pyclass::CompareOp, cls: &str) -> pyo3::PyErr {
 // frozen forensic tables (bench drift-checks them against tpu.py)
 // ---------------------------------------------------------------------------
 
-/// Predefined type tags (probe T1): (TPC name, bytes).
-fn tag_kind(tag: i64) -> Option<(&'static str, i64)> {
-    match tag {
-        0x02 => Some(("ShortInt", 1)),
-        0x16 => Some(("Byte", 1)),
-        0x72 => Some(("Boolean", 1)),
-        0xCE => Some(("Char", 1)),
-        0x2A => Some(("Integer", 2)),
-        0x3E => Some(("Word", 2)),
-        0x52 => Some(("LongInt", 4)),
-        0xAE => Some(("Pointer", 4)),
-        0xFA => Some(("Real", 6)),
-        0x8A => Some(("file", 128)),
-        0x96 => Some(("Text", 256)),
-        _ => None,
-    }
-}
-
-/// Sig-only predefined tags (probe tputype): untyped var params spell
-/// bare, open string spells `string`.
-fn sig_kind(tag: i64) -> Option<&'static str> {
-    match tag {
-        0x82 => Some(""),
-        0xBA => Some("string"),
-        _ => None,
-    }
-}
-
-/// Parameter passing bytes (probe SARGS: value/var/const).
-fn passing(byte: u8) -> Option<&'static str> {
-    match byte {
-        0x02 => Some("value"),
-        0x06 => Some("var"),
-        0x42 => Some("const"),
-        _ => None,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // symbol dataclasses
 // ---------------------------------------------------------------------------
-
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProcParam {
-    pub tag: i64,
-    pub kind: String,
-    pub passing: String,
-}
 
 #[pymethods]
 impl ProcParam {
@@ -303,14 +216,6 @@ impl ProcParam {
             q(py, &self.passing)?
         ))
     }
-}
-
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProcSig {
-    pub result_tag: i64,
-    pub result_kind: String,
-    pub params: Vec<ProcParam>,
 }
 
 #[pymethods]
@@ -595,16 +500,6 @@ impl ConstVarSym {
     }
 }
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct Reloc {
-    pub unit_num: i64,
-    pub rtype: i64,
-    pub rblock: i64,
-    pub roffset: i64,
-    pub offset: i64,
-}
-
 #[pymethods]
 impl Reloc {
     #[new]
@@ -674,16 +569,6 @@ fn reloc_target(rtype: i64) -> PyResult<&'static str> {
     }
 }
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct Block {
-    pub index: i64,
-    pub size: i64,
-    pub code: Vec<u8>,
-    pub relocs: Vec<Reloc>,
-    pub owner: i64,
-}
-
 #[pymethods]
 impl Block {
     #[new]
@@ -728,14 +613,6 @@ impl Block {
             self.owner
         ))
     }
-}
-
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct Entry {
-    pub index: i64,
-    pub block: Option<i64>,
-    pub offset: i64,
 }
 
 #[pymethods]
@@ -1299,25 +1176,7 @@ impl Tpu {
 /// `tpu._hash_objects` twin: (record off, type, name, info) per object.
 #[pyfunction]
 fn hash_objects(py: Python<'_>, data: &[u8], table_ofs: i64) -> PyResult<Vec<(i64, i64, String, i64)>> {
-    if table_ofs == 0 {
-        return Ok(Vec::new());
-    }
-    let n = data.len() as i64;
-    let count = r16(py, data, table_ofs)? / 2 + 1;
-    let mut out = Vec::new();
-    let mut seen: HashSet<i64> = HashSet::new();
-    for i in 0..count {
-        let mut t = r16(py, data, table_ofs + 2 + 2 * i)?;
-        while t != 0 && !seen.contains(&t) && t + 4 <= n {
-            seen.insert(t);
-            let ln = bget(data, t + 3)? as i64;
-            let typ = bget(data, t + 2)? as i64;
-            let name = latin1(bslice(data, t + 4, t + 4 + ln));
-            out.push((t, typ, name, t + 4 + ln));
-            t = r16(py, data, t)?;
-        }
-    }
-    Ok(out)
+    read_symbols(data, table_ofs).map_err(|err| layout_error(py, err))
 }
 
 // ---------------------------------------------------------------------------
@@ -1338,120 +1197,18 @@ fn parse_sig_70(
     ownlink: Option<i64>,
     typemap: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Option<ProcSig>> {
-    let n = data.len() as i64;
-    let bound = 5_i64
-        .checked_mul(nargs)
-        .and_then(|x| x.checked_add(info)?.checked_add(24));
-    if nargs < 0 || bound.is_none_or(|x| x > n) {
+    if !signature_fits(data.len(), info, nargs) {
         return Ok(None);
     }
-    let map: Option<HashMap<i64, String>> = typemap
+    let map = typemap
         .map(|d| {
             d.iter()
                 .map(|(k, v)| Ok((k.extract::<i64>()?, v.extract::<String>()?)))
-                .collect::<PyResult<HashMap<_, _>>>()
+                .collect::<PyResult<IndexMap<_, _>>>()
         })
         .transpose()?;
-
-    if syslink.is_none() || ownlink.is_none() {
-        let want = if debug { 0xFE_u8 } else { 0xFC_u8 };
-        let result = r16(py, data, info + 18)?;
-        let flags = bslice(data, info + 20, info + 22);
-        let (result_tag, result_kind) = if result == 0 {
-            if flags != b"\x00\x00" {
-                return Ok(None);
-            }
-            (0, String::new())
-        } else {
-            if flags != &[want, 0x00] {
-                return Ok(None);
-            }
-            match tag_kind(result & 0xFF) {
-                Some((kind, _)) if result <= 0x1FF => {
-                    (result & 0xFF, kind.to_string())
-                }
-                _ => return Ok(None),
-            }
-        };
-        let mut params = Vec::with_capacity(nargs.max(0) as usize);
-        for k in 0..nargs {
-            let base = info + 24 + 5 * k;
-            let tag = bget(data, base)? as i64;
-            let high = bget(data, base + 1)?;
-            let kind = match tag_kind(tag) {
-                Some((kind, _)) => kind,
-                None => return Ok(None),
-            };
-            let pass = match passing(bget(data, base + 4)?) {
-                Some(p) => p,
-                None => return Ok(None),
-            };
-            if bslice(data, base + 2, base + 4) != &[want, 0x00]
-                || high != 0x00 && high != 0x01
-            {
-                return Ok(None);
-            }
-            params.push(ProcParam {
-                tag,
-                kind: kind.to_string(),
-                passing: pass.to_string(),
-            });
-        }
-        return Ok(Some(ProcSig { result_tag, result_kind, params }));
-    }
-
-    let sys = syslink.unwrap();
-    let own = ownlink.unwrap();
-    let kind_of = |tagval: i64, scope: i64| -> Option<String> {
-        if scope == sys {
-            if tagval & 0xFF00 != 0x0000 && tagval & 0xFF00 != 0x0100 {
-                return None;
-            }
-            if let Some((kind, _)) = tag_kind(tagval & 0xFF) {
-                return Some(kind.to_string());
-            }
-            return sig_kind(tagval & 0xFF).map(str::to_string);
-        }
-        if scope == own {
-            if let Some(m) = map.as_ref() {
-                return m.get(&tagval).cloned();
-            }
-        }
-        None
-    };
-
-    let result = r16(py, data, info + 18)?;
-    let rscope = r16(py, data, info + 20)?;
-    let (result_tag, result_kind) = if result == 0 {
-        if rscope != 0 {
-            return Ok(None);
-        }
-        (0, String::new())
-    } else {
-        match kind_of(result, rscope) {
-            Some(kind) => (result, kind),
-            None => return Ok(None),
-        }
-    };
-    let mut params = Vec::with_capacity(nargs.max(0) as usize);
-    for k in 0..nargs {
-        let base = info + 24 + 5 * k;
-        let tagval = r16(py, data, base)?;
-        let scope = r16(py, data, base + 2)?;
-        let pass = match passing(bget(data, base + 4)?) {
-            Some(p) => p,
-            None => return Ok(None),
-        };
-        match kind_of(tagval, scope) {
-            Some(kind) => params.push(ProcParam {
-                tag: tagval,
-                kind,
-                passing: pass.to_string(),
-            }),
-            None => return Ok(None),
-        }
-    }
-    Ok(Some(ProcSig { result_tag, result_kind, params }))
+    read_proc_signature(data, info, nargs, debug, syslink, ownlink, map.as_ref())
+        .map_err(|err| layout_error(py, err))
 }
 
 /// `tpu._parse_const` twin: untyped integer const value, else None.
@@ -2252,42 +2009,18 @@ fn file_records_core(
     base: i64,
     end: i64,
 ) -> PyResult<Vec<(i64, String, Option<Py<PyAny>>)>> {
-    let raw = bslice(data, base, end);
-    let mut out: Vec<(i64, String, Option<Py<PyAny>>)> = Vec::new();
-    let mut pos: usize = 0;
-    while pos < raw.len() {
-        if pos + 8 > raw.len() {
-            return Ok(Vec::new());
-        }
-        let kind = raw[pos] as i64;
-        let time_w = raw[pos + 3] as i64 | ((raw[pos + 4] as i64) << 8);
-        let date_w = raw[pos + 5] as i64 | ((raw[pos + 6] as i64) << 8);
-        let ln = raw[pos + 7] as usize;
-        if pos + 8 + ln > raw.len() {
-            return Ok(Vec::new());
-        }
-        let name_bs = &raw[pos + 8..pos + 8 + ln];
-        if name_bs.iter().any(|&b| b >= 128) {
-            return Ok(Vec::new());
-        }
-        let name = String::from_utf8_lossy(name_bs).into_owned();
-        let mut moment: Option<Py<PyAny>> = None;
-        if time_w != 0 || date_w != 0 {
-            let sec = ((time_w & 31) * 2) as u8;
-            let minute = ((time_w >> 5) & 63) as u8;
-            let hour = (time_w >> 11) as u8;
-            let day = (date_w & 31) as u8;
-            let mon = ((date_w >> 5) & 15) as u8;
-            let year = ((date_w >> 9) + 1980) as i32;
-            match PyDateTime::new(py, year, mon, day, hour, minute, sec, 0, None) {
-                Ok(dt) => moment = Some(dt.into_any().unbind()),
-                Err(_) => return Ok(Vec::new()),
-            }
-        }
-        out.push((kind, name, moment));
-        pos += 8 + ln;
-    }
-    Ok(out)
+    let Some(records) = read_file_records(bslice(data, base, end)) else {
+        return Ok(Vec::new());
+    };
+    let out = records.into_iter().map(|record| {
+        let stamp = record.modified.map(|time| {
+            PyDateTime::new(
+                py, time.year, time.month, time.day, time.hour, time.minute, time.second, 0, None,
+            ).map(|value| value.into_any().unbind())
+        }).transpose()?;
+        Ok((record.kind, record.name, stamp))
+    }).collect::<PyResult<_>>();
+    Ok(out.unwrap_or_default())
 }
 
 /// `tpu._file_records` twin: (kind, name, mtime) of the src_name section.
@@ -2340,19 +2073,14 @@ fn file_record_time(
 // records + full parse
 // ---------------------------------------------------------------------------
 
-/// Header field order per version (matches `tpu.FIELDS`; the bench pins it).
-const FIELDS_70: &[&str] = &[
-    "i4", "i6", "this_unit", "hashtable", "entry_pts", "code_blocks",
-    "const_blocks", "var_blocks", "dll_list", "unit_list", "src_name",
-    "line_count", "line_lengths", "sym_size", "browser_size", "code_size",
-    "const_size", "reloc_size", "const_reloc_size", "var_size", "full_hash",
-];
-const FIELDS_55: &[&str] = &[
-    "i4", "i6", "this_unit", "hashtable", "entry_pts", "code_blocks",
-    "const_blocks", "var_blocks", "unit_list", "src_name", "line_lengths",
-    "sym_size", "code_size", "const_size", "reloc_size", "vmt_size",
-    "var_size", "full_hash",
-];
+fn layout_error(py: Python<'_>, err: LayoutError) -> PyErr {
+    let message = err.to_string();
+    match err {
+        LayoutError::MissingByte => PyIndexError::new_err(message),
+        LayoutError::CodeSizeMismatch => PyValueError::new_err(message),
+        _ => struct_error(py, message),
+    }
+}
 
 /// Entry byte size per version (matches `tpu.ENTRY_SIZE`).
 fn entry_size(v: &str) -> i64 {
@@ -2381,22 +2109,6 @@ fn var_id(v: &str) -> i64 {
     }
 }
 
-/// `_up16(n)`: round up to 16.
-fn up16(n: i64) -> i64 {
-    (n + 15) & !15
-}
-
-/// The unit's own name object sits at header.this_unit.
-fn own_name(data: &[u8], this_unit: i64) -> String {
-    let n = data.len() as i64;
-    if this_unit + 4 < n {
-        let o = this_unit as usize;
-        let ln = data[o + 3] as i64;
-        return latin1(bslice(data, this_unit + 4, this_unit + 4 + ln));
-    }
-    String::new()
-}
-
 /// Block owner name or the `Const{k}`/`Var{k}` fallback.
 fn owner_name(data: &[u8], o: i64, fallback: String) -> String {
     let n = data.len() as i64;
@@ -2422,9 +2134,9 @@ pub(crate) fn parse_tpu(py: Python<'_>, data: &[u8]) -> PyResult<Tpu> {
         return Err(PyValueError::new_err("not a TPU file"));
     }
     let version: Option<String> = art.getattr("version")?.extract()?;
-    let v = match version.as_deref() {
-        Some("7.0") => "7.0",
-        Some("5.5") => "5.5",
+    let (v, layout_version) = match version.as_deref() {
+        Some("7.0") => ("7.0", TpuVersion::Tp70),
+        Some("5.5") => ("5.5", TpuVersion::Tp55),
         _ => {
             let detail: String = art.getattr("detail")?.extract()?;
             return Err(PyValueError::new_err(format!(
@@ -2432,85 +2144,17 @@ pub(crate) fn parse_tpu(py: Python<'_>, data: &[u8]) -> PyResult<Tpu> {
             )));
         }
     };
-    let fields = if v == "7.0" { FIELDS_70 } else { FIELDS_55 };
-    let mut hdr: IndexMap<String, i64> = IndexMap::new();
-    for (i, name) in fields.iter().enumerate() {
-        hdr.insert(name.to_string(), r16(py, data, 4 + 2 * i as i64)?);
-    }
+    let layout = read_layout(data, layout_version).map_err(|err| layout_error(py, err))?;
+    let code_start = layout.code_start;
+    let const_start = layout.const_start;
     let es = entry_size(v);
 
-    let mut blocks_raw: Vec<(i64, i64, i64)> = Vec::new();
-    let mut o = hdr["code_blocks"];
-    while o < hdr["const_blocks"] {
-        blocks_raw.push((
-            r16(py, data, o + 2)?,
-            r16(py, data, o + 4)?,
-            r16(py, data, o + 6)?,
-        ));
-        o += 8;
-    }
-    let code_start = up16(hdr["sym_size"]);
-    let const_start = code_start + up16(hdr["code_size"]);
-    let reloc_start = const_start + up16(hdr["const_size"]);
-    if reloc_start > n + 16 || blocks_raw.iter().map(|b| b.0).sum::<i64>() != hdr["code_size"] {
-        return Err(PyValueError::new_err(
-            "TPU layout mismatch (code block sizes disagree with header)",
-        ));
-    }
-
-    let mut blocks: Vec<Block> = Vec::new();
-    let mut pos = code_start;
-    let mut rpos = reloc_start;
-    for (i, (size, relocbytes, owner)) in blocks_raw.iter().enumerate() {
-        let mut relocs = Vec::new();
-        for k in 0..*relocbytes / 8 {
-            let at = unpack_at(py, data, rpos + 8 * k, 8)?;
-            relocs.push(Reloc {
-                unit_num: data[at] as i64,
-                rtype: data[at + 1] as i64,
-                rblock: data[at + 2] as i64 | ((data[at + 3] as i64) << 8),
-                roffset: data[at + 4] as i64 | ((data[at + 5] as i64) << 8),
-                offset: data[at + 6] as i64 | ((data[at + 7] as i64) << 8),
-            });
-        }
-        rpos += *relocbytes;
-        blocks.push(Block {
-            index: i as i64,
-            size: *size,
-            code: bslice(data, pos, pos + *size).to_vec(),
-            relocs,
-            owner: *owner,
-        });
-        pos += *size;
-    }
-
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut k = 0;
-    let mut o = hdr["entry_pts"];
-    while o < hdr["code_blocks"] {
-        let at = unpack_at(py, data, o + if v == "7.0" { 4 } else { 0 }, 4)?;
-        let cb = data[at] as i64 | ((data[at + 1] as i64) << 8);
-        let off = data[at + 2] as i64 | ((data[at + 3] as i64) << 8);
-        entries.push(Entry {
-            index: k,
-            block: if cb == 0xFFFF { None } else { Some(cb / 8) },
-            offset: off,
-        });
-        k += 1;
-        o += es;
-    }
-
-    let mut units: IndexMap<i64, String> = IndexMap::new();
-    let mut o = hdr["unit_list"];
-    while o < hdr["src_name"] {
-        let hlen = if v == "7.0" { 4 } else { 2 };
-        let ln = bget(data, o + hlen)? as i64;
-        units.insert(
-            o - hdr["unit_list"],
-            latin1(bslice(data, o + hlen + 1, o + hlen + 1 + ln)),
-        );
-        o += hlen + 1 + ln;
-    }
+    let blocks = read_code_blocks(data, &layout).map_err(|err| layout_error(py, err))?;
+    let entries = read_entries(data, &layout, layout_version)
+        .map_err(|err| layout_error(py, err))?;
+    let units = read_units(data, &layout, layout_version).map_err(|err| layout_error(py, err))?;
+    let unit_name = unit_name(data, &layout);
+    let hdr = layout.header;
 
     let ht = hdr["hashtable"];
     let fh = hdr["full_hash"];
@@ -2520,7 +2164,6 @@ pub(crate) fn parse_tpu(py: Python<'_>, data: &[u8]) -> PyResult<Tpu> {
     let mut procs: Vec<ProcSym> = Vec::new();
     let mut const_syms: Vec<ConstSym> = Vec::new();
     let mut public_offsets: IndexMap<i64, String> = IndexMap::new();
-    let unit_name = own_name(data, hdr["this_unit"]);
     let debug = if v == "7.0" {
         hdr["line_lengths"] != hdr["sym_size"]
     } else {
@@ -2546,10 +2189,6 @@ pub(crate) fn parse_tpu(py: Python<'_>, data: &[u8]) -> PyResult<Tpu> {
     } else {
         (Vec::new(), IndexMap::new())
     };
-    let typemap_py = PyDict::new(py);
-    for (k, val) in &typemap {
-        typemap_py.set_item(k, val)?;
-    }
     let is_system = v == "7.0" && unit_name.to_lowercase() == "system";
     for (off, typ, name, info) in &objs {
         if is_system && (*typ == 0x56 || *typ == 0x57) {
@@ -2580,16 +2219,15 @@ pub(crate) fn parse_tpu(py: Python<'_>, data: &[u8]) -> PyResult<Tpu> {
             (r16(py, data, *info + 1)?, r16(py, data, *info + 19)?)
         };
         let sig = if v == "7.0" {
-            parse_sig_70(
-                py,
+            read_proc_signature(
                 data,
                 *info,
                 nargs,
                 debug,
                 syslink,
                 ownlink,
-                Some(&typemap_py),
-            )?
+                Some(&typemap),
+            ).map_err(|err| layout_error(py, err))?
         } else {
             None
         };
@@ -3412,10 +3050,7 @@ fn predict_interface_ck(
     if kind != "tpu" || version.as_deref() != Some("7.0") {
         return Err(declined(py, "not a TP 7.0 TPU".to_string()));
     }
-    let mut hdr: IndexMap<String, i64> = IndexMap::new();
-    for (i, name) in FIELDS_70.iter().enumerate() {
-        hdr.insert(name.to_string(), r16(py, data, 4 + 2 * i as i64)?);
-    }
+    let hdr = read_header(data, TpuVersion::Tp70).map_err(|err| layout_error(py, err))?;
     if hdr["full_hash"] != 0 && hdr["full_hash"] != hdr["hashtable"] {
         return Err(declined(py, "$D+ followers are debug offsets".to_string()));
     }

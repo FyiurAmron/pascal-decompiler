@@ -4,13 +4,18 @@
 //! only copy).
 
 use indexmap::IndexMap;
-use pyo3::exceptions::PyValueError;
 use std::collections::HashMap;
-use pyo3::prelude::*;
 
-fn value_error(msg: &str) -> PyErr {
-    PyValueError::new_err(msg.to_string())
+#[derive(Debug)]
+pub struct OmfError(&'static str);
+
+impl std::fmt::Display for OmfError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
 }
+
+impl std::error::Error for OmfError {}
 
 fn is_ascii_ident(name: &str) -> bool {
     let mut chars = name.chars();
@@ -29,9 +34,9 @@ fn fits(offset: i64, len: usize) -> bool {
 }
 
 /// One 16-bit OMF record with its additive checksum.
-fn record(record_type: u8, payload: &[u8]) -> PyResult<Vec<u8>> {
+fn record(record_type: u8, payload: &[u8]) -> Result<Vec<u8>, OmfError> {
     if payload.len() > 0xFFFD {
-        return Err(value_error("OMF record payload is too large"));
+        return Err(OmfError("OMF record payload is too large"));
     }
     let mut out = Vec::with_capacity(payload.len() + 4);
     out.push(record_type);
@@ -58,35 +63,35 @@ pub fn make_binary_object(
     data_offsets: Vec<i64>,
     data_segments: Vec<i64>,
     fixup_order: Option<Vec<i64>>,
-) -> PyResult<Vec<u8>> {
+) -> Result<Vec<u8>, OmfError> {
     if data.len() > 0xFFFF {
-        return Err(value_error("one OMF segment cannot exceed 65535 bytes"));
+        return Err(OmfError("one OMF segment cannot exceed 65535 bytes"));
     }
     if !(1 <= chunk_size && chunk_size <= 0xFFF0) {
-        return Err(value_error("chunk_size must be between 1 and 65520"));
+        return Err(OmfError("chunk_size must be between 1 and 65520"));
     }
     if !public_name.is_ascii()
         || !is_ascii_ident(public_name)
         || public_name.len() > 255
     {
-        return Err(value_error("public_name must be an ASCII Pascal identifier"));
+        return Err(OmfError("public_name must be an ASCII Pascal identifier"));
     }
     if !(0 <= public_offset && public_offset <= data.len() as i64) {
-        return Err(value_error("public_offset is outside the object data"));
+        return Err(OmfError("public_offset is outside the object data"));
     }
     let mut relocations: Vec<i64> = segment_relocations.keys().copied().collect();
     relocations.sort();
     if relocations.iter().any(|o| !fits(*o, data.len())) {
-        return Err(value_error(
+        return Err(OmfError(
             "segment relocation offset is outside the object data",
         ));
     }
     if relocations.windows(2).any(|w| w[1] < w[0] + 2) {
-        return Err(value_error("segment relocation words must not overlap"));
+        return Err(OmfError("segment relocation words must not overlap"));
     }
     for target in segment_relocations.values().flatten() {
         if !target.is_ascii() || !is_ascii_ident(target) || target.len() > 255 {
-            return Err(value_error(
+            return Err(OmfError(
                 "relocation targets must be ASCII Pascal identifiers",
             ));
         }
@@ -94,13 +99,13 @@ pub fn make_binary_object(
     let mut offsets: Vec<i64> = offset_relocations.keys().copied().collect();
     offsets.sort();
     if offsets.iter().any(|o| !fits(*o, data.len())) {
-        return Err(value_error(
+        return Err(OmfError(
             "offset relocation offset is outside the object data",
         ));
     }
     for target in offset_relocations.values().flatten() {
         if !target.is_ascii() || !is_ascii_ident(target) || target.len() > 255 {
-            return Err(value_error(
+            return Err(OmfError(
                 "offset relocation targets must be ASCII Pascal identifiers",
             ));
         }
@@ -108,32 +113,32 @@ pub fn make_binary_object(
     let mut relatives: Vec<i64> = relative_relocations.keys().copied().collect();
     relatives.sort();
     if relatives.iter().any(|o| !fits(*o, data.len())) {
-        return Err(value_error(
+        return Err(OmfError(
             "relative relocation offset is outside the object data",
         ));
     }
     for target in relative_relocations.values().flatten() {
         if !target.is_ascii() || !is_ascii_ident(target) || target.len() > 255 {
-            return Err(value_error(
+            return Err(OmfError(
                 "relative relocation targets must be ASCII Pascal identifiers",
             ));
         }
     }
     if !(0 <= data_size && data_size <= 0xFFFF) {
-        return Err(value_error("data_size must be between 0 and 65535"));
+        return Err(OmfError("data_size must be between 0 and 65535"));
     }
     let mut data_offs = data_offsets;
     data_offs.sort();
     let mut data_segs = data_segments;
     data_segs.sort();
     if data_offs.iter().chain(data_segs.iter()).any(|o| !fits(*o, data.len())) {
-        return Err(value_error("data relocation offset is outside the object data"));
+        return Err(OmfError("data relocation offset is outside the object data"));
     }
     let mut combined =
         [&relocations[..], &offsets[..], &relatives[..], &data_offs[..], &data_segs[..]].concat();
     combined.sort();
     if combined.windows(2).any(|w| w[1] < w[0] + 2) {
-        return Err(value_error("relocation words must not overlap"));
+        return Err(OmfError("relocation words must not overlap"));
     }
     let has_data_refs = !data_offs.is_empty() || !data_segs.is_empty();
     let emit_data = data_size != 0 || has_data_refs;
@@ -149,34 +154,34 @@ pub fn make_binary_object(
                 a
             } != all_sites
             {
-                return Err(value_error("fixup_order must list every fixup word once"));
+                return Err(OmfError("fixup_order must list every fixup word once"));
             }
             std::mem::take(&mut want)
         }
     };
     for (symbol, offset) in extra_publics.iter() {
         if !symbol.is_ascii() || !is_ascii_ident(symbol) || symbol.len() > 255 {
-            return Err(value_error("extra publics must be ASCII Pascal identifiers"));
+            return Err(OmfError("extra publics must be ASCII Pascal identifiers"));
         }
         if symbol.to_ascii_uppercase() == public_name.to_ascii_uppercase() {
-            return Err(value_error("extra public repeats the public symbol"));
+            return Err(OmfError("extra public repeats the public symbol"));
         }
         if !(*offset >= 0 && *offset <= data.len() as i64) {
-            return Err(value_error("extra public offset is outside the object data"));
+            return Err(OmfError("extra public offset is outside the object data"));
         }
     }
     if (!relocations.is_empty() || !offsets.is_empty() || !relatives.is_empty())
         && chunk_size > 0x400
     {
-        return Err(value_error(
+        return Err(OmfError(
             "OMF fixup records support at most 1024 data bytes per chunk",
         ));
     }
     if !segment_name.is_ascii() || segment_name.len() > 255 {
-        return Err(value_error("segment_name must be ASCII of at most 255 bytes"));
+        return Err(OmfError("segment_name must be ASCII of at most 255 bytes"));
     }
     if !(0 <= segment_acbp && segment_acbp <= 0xFF) {
-        return Err(value_error("segment_acbp must be one byte"));
+        return Err(OmfError("segment_acbp must be one byte"));
     }
 
     let upper = public_name.to_ascii_uppercase();
@@ -312,7 +317,7 @@ pub fn make_binary_object(
                 } else {
                     let index = external_indexes[&target.unwrap().to_ascii_uppercase()];
                     if index > 255 {
-                        return Err(value_error("bytes must be in range(0, 256)"));
+                        return Err(OmfError("bytes must be in range(0, 256)"));
                     }
                     (0x56u8, vec![index as u8])
                 };
@@ -329,6 +334,7 @@ pub fn make_binary_object(
     Ok(records.concat())
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
 
@@ -367,6 +373,7 @@ pub mod bridge {
             data_segments.unwrap_or_default(),
             fixup_order,
         )
+        .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
     }
 
     /// `omf._record` twin: one 16-bit OMF record with checksum.

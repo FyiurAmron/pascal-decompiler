@@ -9,21 +9,19 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs")]
+#[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone)]
 pub struct HelperShape {
-    #[pyo3(get)]
     pub name: String,
-    #[pyo3(get)]
     pub pops: i64,
-    #[pyo3(get)]
     pub framed: bool,
-    #[pyo3(get)]
     pub note: String,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl HelperShape {
     #[new]
@@ -96,6 +94,7 @@ impl HelperShape {
     }
 }
 
+#[cfg(feature = "python")]
 fn py_repr_str(s: &str) -> String {
     let mut out = String::new();
     let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
@@ -294,6 +293,7 @@ pub fn shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape> {
     found
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
 

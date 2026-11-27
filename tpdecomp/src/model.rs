@@ -11,7 +11,9 @@
 //! field across its 156 rows, so partial mirrors would only
 //! defer the same converter work.
 
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyAny;
 
 /// The `Signature` fields matchers read: entry name plus the
@@ -41,6 +43,7 @@ impl ParamSlotMirror {
     /// Convert one `reconstruct.ParamSlot` (attribute reads only;
     /// `capacity`/`is_link`/`is_result` carry defaults, so a
     /// missing attribute falls back the way the dataclass does).
+    #[cfg(feature = "python")]
     pub fn from_py(obj: &Bound<PyAny>) -> PyResult<Self> {
         let capacity: Option<i64> = obj.getattr("capacity")?.extract()?;
         Ok(ParamSlotMirror {
@@ -75,6 +78,7 @@ pub struct SigMirror {
 
 impl SigMirror {
     /// Convert one `Signature` (attribute reads only).
+    #[cfg(feature = "python")]
     pub fn from_py(obj: &Bound<PyAny>) -> PyResult<Self> {
         let raw_params: Vec<(i64, i64)> =
             obj.getattr("params")?.extract()?;
@@ -108,6 +112,7 @@ pub struct RecordLayoutMirror {
 impl RecordLayoutMirror {
     /// Convert one layout (tuple positionally, `lo` by
     /// attribute with a 0 default for plain tuples).
+    #[cfg(feature = "python")]
     pub fn from_py(obj: &Bound<PyAny>) -> PyResult<Self> {
         let tuple: (i64, i64, Vec<(i64, String, Option<i64>)>) =
             obj.extract()?;
@@ -133,6 +138,7 @@ pub struct HelperMirror {
 
 impl HelperMirror {
     /// Convert one `HelperShape` (attribute reads only).
+    #[cfg(feature = "python")]
     pub fn from_py(obj: &Bound<PyAny>) -> PyResult<Self> {
         Ok(HelperMirror {
             name: obj.getattr("name")?.extract()?,

@@ -1,11 +1,7 @@
-//! Standalone-TPU driver twin.
+//! Forge a linked image for a standalone TPU and drive unit reconstruction.
 //!
-//! Twin of `tpu_engine.py` (that file is untouched: every twin
-//! here is equality-gated and unrouted). `forge_link` and the
-//! fixup patcher need native `Tpu` views to beat the getattr
-//! tax, so they port with `tpu`; what twins here are the
-//! self-contained leaves (block maps, item kinds, alignment,
-//! the forged-link record).
+//! The Python bridge loads stock TPUs and calls the unit renderer. Code
+//! packing, relocation, and image writing live in the Python-free library.
 
 use std::collections::{HashMap, HashSet};
 
@@ -1080,6 +1076,549 @@ pub mod bridge {
         Ok(())
     }
 
+    #[pyfunction]
+    #[pyo3(signature = (unit, siblings=None, line_tables=None))]
+    fn engine_implementation(
+        py: Python<'_>,
+        unit: &Bound<crate::tpu::Tpu>,
+        siblings: Option<&Bound<PyAny>>,
+        line_tables: Option<&Bound<PyAny>>,
+    ) -> PyResult<Option<(Vec<String>, Vec<String>)>> {
+        use indexmap::IndexMap;
+        use pyo3::exceptions::PyException;
+        use pyo3::types::{PyDict, PyFrozenSet, PyList};
+        use std::collections::{HashMap, HashSet};
+
+        let signatures = py.import("tpdecomp.extract_signatures_from_tpus")?
+            .getattr("signatures_for_segment")?;
+        let standards = py.import("tpdecomp.reconstruct")?.getattr("set_standard_files")?;
+        let render = py.import("tpdecomp.unit_reconstruct")?.getattr("reconstruct_linked_unit")?;
+        let engine = py.import("tpdecomp.tpu_engine")?;
+        let none = py.None().into_bound(py);
+        let forged = match engine.getattr("forge_link")?.call1((unit, siblings.unwrap_or(&none))) {
+            Ok(value) if !value.is_none() => value,
+            Ok(_) => return Ok(None),
+            Err(err) if err.is_instance_of::<PyException>(py) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let unit = unit.borrow();
+        let lower = unit.name.to_lowercase();
+        let mut used: Vec<_> = unit.units.iter().filter(|(_, name)| {
+            let name = name.to_lowercase();
+            name != lower && name != "system"
+        }).collect();
+        used.sort_by_key(|(&offset, _)| offset);
+        let deps: Vec<_> = used.into_iter().map(|(_, name)| name.clone()).collect();
+        let paragraph: i64 = forged.getattr("unit_para")?.extract()?;
+        let system: i64 = forged.getattr("sys_para")?.extract()?;
+        let mut code_units = IndexMap::<i64, (String, String)>::from_iter([
+            (paragraph, (unit.name.clone(), format!("TPDR{paragraph:04X}"))),
+            (system, ("System".to_owned(), format!("TPDR{system:04X}"))),
+        ]);
+        let dict = py.import("builtins")?.getattr("dict")?;
+        let entries = PyDict::new(py);
+        entries.set_item(paragraph, dict.call1((forged.getattr("unit_entries")?,))?)?;
+        let sigs = PyDict::new(py);
+        let seg_names = forged.getattr("seg_names")?;
+        let pseudo = forged.getattr("pseudo_entries")?;
+        for pair in pseudo.call_method0("items")?.try_iter()? {
+            let pair = crate::tpu::unpack_exact(&pair?, 2)?;
+            let paragraph: i64 = pair[0].extract()?;
+            let name: String = seg_names.get_item(paragraph)?.extract()?;
+            code_units.insert(paragraph, (name.clone(), format!("TPDR{paragraph:04X}")));
+            entries.set_item(paragraph, dict.call1((&pair[1],))?)?;
+            if pair[1].is_truthy()? {
+                let sig = signatures.call1((name, &pair[1]))?;
+                if sig.is_truthy()? {
+                    sigs.set_item(paragraph, sig)?;
+                }
+            }
+        }
+        let mut standard_files: Vec<i64> = forged.getattr("standards")?.extract::<HashSet<_>>()?
+            .into_iter().collect();
+        standard_files.sort_unstable();
+        standards.call1((&standard_files,))?;
+        let skip: HashSet<i64> = forged.getattr("skip_vars")?.extract()?;
+        let items: Vec<(String, i64, i64)> = forged.getattr("global_items")?.extract()?;
+        let var_size = items.iter().filter(|(_, offset, _)| !skip.contains(offset))
+            .map(|(_, offset, size)| offset + size).max().unwrap_or(0);
+        let scope: HashSet<_> = unit.vars.iter().map(|var| var.name.to_lowercase())
+            .chain(unit.procs.iter().map(|proc| proc.name.to_lowercase())).collect();
+        let variables: IndexMap<i64, String> = forged.getattr("var_names")?.extract()?;
+        let mut owners = HashMap::<_, HashSet<_>>::new();
+        for name in variables.values() {
+            if let Some((unit, base)) = name.split_once('.') {
+                owners.entry(base.to_lowercase()).or_default().insert(unit.to_lowercase());
+            }
+        }
+        let final_names: Vec<_> = variables.iter().map(|(&offset, name)| {
+            let text = if let Some((_, base)) = name.split_once('.') {
+                let lower = base.to_lowercase();
+                if scope.contains(&lower) || owners[&lower].len() > 1 { name } else { base }
+            } else {
+                name
+            };
+            let lower = name.to_lowercase();
+            let text = if matches!(lower.as_str(), "input" | "output") && scope.contains(&lower) {
+                format!("System.{text}")
+            } else {
+                text.to_owned()
+            };
+            (offset, text)
+        }).collect();
+        let mut renames = IndexMap::new();
+        for prefix in ['G', 'B'] {
+            for (offset, name) in &final_names {
+                renames.insert(format!("{prefix}{offset:04X}"), name.clone());
+            }
+        }
+        let census = PyList::empty(py);
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("sigs", sigs)?;
+        kwargs.set_item("skip_vars", PyFrozenSet::new(py, &skip)?)?;
+        kwargs.set_item("string_caps", dict.call1((forged.getattr("string_caps")?,))?)?;
+        kwargs.set_item("span_census", &census)?;
+        kwargs.set_item("fields_range", (0, var_size))?;
+        kwargs.set_item("data_syms", dict.call1((forged.getattr("data_syms")?,))?)?;
+        kwargs.set_item("declined_calls", dict.call1((forged.getattr("declined_calls")?,))?)?;
+        kwargs.set_item("line_tables", line_tables.unwrap_or(&none))?;
+        kwargs.set_item("rename_map", &renames)?;
+        let emission = match render.call((
+            forged.getattr("image")?, paragraph, &unit.name, deps, code_units, entries, items,
+        ), Some(&kwargs)) {
+            Ok(emission) => emission,
+            Err(err) if err.is_instance_of::<PyException>(py) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        forged.getattr("census")?.call_method1("extend", (census,))?;
+        if emission.is_none() || emission.getattr("byte_unsafe")?.is_truthy()? {
+            return Ok(None);
+        }
+        let lines: Vec<String> = emission.getattr("source")?.call_method0("splitlines")?.extract()?;
+        let Some(implementation) = lines.iter().position(|line| line == "implementation")
+            else { return Ok(None) };
+        let mut start = implementation + 1;
+        if lines.get(start).is_some_and(|line| line.starts_with("uses ")) {
+            start += 1;
+        }
+        let mut out = Vec::new();
+        for line in &lines[start..] {
+            let mut text = line.clone();
+            for (placeholder, name) in &renames {
+                text = text.replace(placeholder, name);
+            }
+            if text.chars().count() > 127 || standard_files.iter().any(|offset| {
+                [format!("{offset:04X}"), format!("{offset:04x}h"), format!("0x{offset:04x}")]
+                    .iter().any(|form| text.contains(form))
+            }) {
+                return Ok(None);
+            }
+            out.push(text);
+        }
+        let directives = lines[..implementation].iter()
+            .filter(|line| line.starts_with("{$")).cloned().collect();
+        Ok(Some((directives, out)))
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (unit, siblings=None))]
+    fn forge_link(
+        py: Python<'_>,
+        unit: &crate::tpu::Tpu,
+        siblings: Option<indexmap::IndexMap<String, Py<crate::tpu::Tpu>>>,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        use crate::exe::{finish_forged_exe, prepare_forged_image, ForgeAddresses};
+        use crate::tpu::Tpu;
+        use crate::tpu_link::{allocate_imported_vars, code_imports, pack_code, patch_fixups,
+                              CodeTarget, FixupOwner, PackedCode};
+        use indexmap::IndexMap;
+
+        if unit.version != "7.0" {
+            return Ok(None);
+        }
+        let own_name = unit.name.to_lowercase();
+        if !unit.units.values().any(|name| name.to_lowercase() == own_name) {
+            return Ok(None);
+        }
+        let error = |err: crate::tpu_link::FixupError| match err {
+            crate::tpu_link::FixupError::MissingBlock(block) => pyo3::exceptions::PyKeyError::new_err(block),
+            crate::tpu_link::FixupError::WordOutOfRange => crate::tpu::struct_error(
+                py, "ushort format requires 0 <= number <= 65535".to_owned(),
+            ),
+        };
+        let own = pack_code(&unit.blocks, &unit.entries).map_err(error)?;
+        if own.bytes.is_empty() {
+            return Ok(None);
+        }
+        let mut entries = IndexMap::new();
+        for proc in &unit.procs {
+            let Some(&offset) = own.entries.get(&proc.entry) else { return Ok(None) };
+            entries.insert(offset, proc.name.clone());
+        }
+        let init = own.entries.get(&0).copied();
+        let first = entries.keys().min().copied();
+        if init.is_none() && first.is_none() {
+            return Ok(None);
+        }
+
+        let engine = py.import("tpdecomp.tpu_engine")?;
+        let lookup = engine.getattr("_stock_tpu")?;
+        let load = |name: &str| -> PyResult<(Option<Py<Tpu>>, PackedCode)> {
+            let unit = lookup.call1((name,))?.extract::<Option<Py<Tpu>>>()?;
+            let code = if let Some(unit) = &unit {
+                let unit = unit.bind(py).borrow();
+                pack_code(&unit.blocks, &unit.entries).map_err(error)?
+            } else {
+                PackedCode::default()
+            };
+            Ok((unit, code))
+        };
+        let siblings: IndexMap<_, _> = siblings.unwrap_or_default().into_iter()
+            .map(|(name, tpu)| (name.to_lowercase(), tpu)).collect();
+        let mut wanted = code_imports(&unit.name, &unit.blocks, &unit.units);
+        wanted.sort_keys();
+        let mut stock = IndexMap::new();
+        for (key, name) in &wanted {
+            stock.insert(key.clone(), load(name)?);
+        }
+        let (system, system_code) = load("System")?;
+        let stock_bytes = stock.iter()
+            .map(|(name, (_, code))| (name.clone(), code.bytes.clone())).collect();
+        let size_list = |unit: &Tpu| -> Vec<i64> {
+            unit.var_blocks.iter().map(|block| block.size).collect()
+        };
+        let var_size: i64 = size_list(unit).into_iter().sum();
+        let signatures: Vec<(Vec<u8>, String)> = engine.getattr("EXE_SIGNATURES")?.extract()?;
+        let signature = signatures.iter().find(|(_, version)| version == "7.0")
+            .map_or(&[][..], |(bytes, _)| bytes.as_slice());
+        let pack_error = || crate::tpu::struct_error(
+            py, "ushort format requires 0 <= number <= 65535".to_owned(),
+        );
+        let mut layout = prepare_forged_image(
+            init.is_some(), &own.bytes, &system_code.bytes, &stock_bytes,
+            usize::try_from(var_size).map_err(|_| pack_error())?, signature,
+        ).map_err(|_| pack_error())?;
+
+        let sibling_sizes = siblings.iter()
+            .map(|(name, unit)| (name.clone(), size_list(&unit.bind(py).borrow()))).collect();
+        let system_sizes = system.as_ref()
+            .map(|unit| size_list(&unit.bind(py).borrow())).unwrap_or_default();
+        let fake_start = engine.getattr("_FAKE_STD_BASE")?.extract()?;
+        let Some(imports) = allocate_imported_vars(
+            &unit.name, &unit.blocks, &unit.units, &sibling_sizes, &system_sizes, fake_start,
+        ) else {
+            return Ok(None);
+        };
+        let fake_bases = imports.bases.iter().map(|(key, &base)| (key.clone(), base)).collect();
+        let target = |paragraph, code: &PackedCode, direct_offsets| {
+            CodeTarget { paragraph, entries: code.entries.clone(), direct_offsets }
+        };
+        let mut targets = IndexMap::new();
+        targets.insert("system".to_owned(), target(
+            layout.system_paragraph, &system_code, system_code.bytes.is_empty(),
+        ));
+        targets.insert(own_name, target(layout.unit_paragraph, &own, false));
+        for (key, (_, code)) in &stock {
+            targets.insert(key.clone(), target(
+                layout.import_paragraphs[key], code, code.bytes.is_empty(),
+            ));
+        }
+        let system_target = &targets["system"];
+        let sys_off = |entry| system_target.entries.get(&entry).copied()
+            .or_else(|| system_target.direct_offsets.then_some(entry));
+        let Some(check) = sys_off(2) else { return Ok(None) };
+
+        let mut relocs = Vec::new();
+        let mut patch = |tpu: &Tpu, name, code: &PackedCode, paragraph, imports| {
+            let sizes = size_list(tpu);
+            let mut next = 0;
+            let bases: Vec<_> = sizes.iter().map(|&size| {
+                let base = next;
+                next += size;
+                base
+            }).collect();
+            let start = paragraph as usize * 16;
+            let slice = &mut layout.image[start..start + code.bytes.len()];
+            let mut result = patch_fixups(FixupOwner {
+                name,
+                paragraph,
+                blocks: &tpu.blocks,
+                entries: &tpu.entries,
+                units: &tpu.units,
+                packed: &code.blocks,
+                var_sizes: &sizes,
+                var_bases: &bases,
+            }, slice, &targets, imports).map_err(error)?;
+            relocs.append(&mut result.exe_relocs);
+            Ok::<_, PyErr>((result, bases))
+        };
+        let (fixed, bases) = patch(unit, &unit.name, &own, layout.unit_paragraph, Some(&fake_bases))?;
+        if let Some(system) = &system {
+            if !system_code.bytes.is_empty() {
+                patch(&system.bind(py).borrow(), "System", &system_code, layout.system_paragraph, None)?;
+            }
+        }
+        for (key, (tpu, code)) in &stock {
+            if let Some(tpu) = tpu {
+                if !code.bytes.is_empty() {
+                    patch(&tpu.bind(py).borrow(), &wanted[key], code, layout.import_paragraphs[key], None)?;
+                }
+            }
+        }
+        let image = finish_forged_exe(layout.image, relocs, ForgeAddresses {
+            unit_paragraph: layout.unit_paragraph,
+            system_paragraph: layout.system_paragraph,
+            data_paragraph: layout.data_paragraph,
+            variable_size: var_size,
+            data_size: layout.data_size,
+            unit_init: init,
+            unit_proc: first,
+            system_init: sys_off(0).unwrap_or(check),
+            system_check: check,
+            system_halt: sys_off(1).unwrap_or(check),
+        }).map_err(|_| pack_error())?;
+
+        let mut pseudo = IndexMap::<i64, IndexMap<i64, String>>::new();
+        let public = system.as_ref().map(|tpu| {
+            tpu.bind(py).borrow().public_offsets.iter()
+                .filter(|&(&offset, _)| offset < system_code.bytes.len() as i64)
+                .map(|(&offset, name)| (offset, name.clone())).collect()
+        }).unwrap_or_default();
+        pseudo.insert(layout.system_paragraph, public);
+        let mut names = IndexMap::<i64, String>::from_iter([
+            (layout.unit_paragraph, unit.name.clone()),
+            (layout.system_paragraph, "System".to_owned()),
+        ]);
+        for (key, (stock, code)) in stock {
+            let paragraph = layout.import_paragraphs[&key];
+            names.insert(paragraph, wanted[&key].clone());
+            let entries = if let Some(tpu) = stock {
+                tpu.bind(py).borrow().procs.iter().filter_map(|proc| {
+                    Some((*code.entries.get(&proc.entry)?, proc.name.clone()))
+                }).collect()
+            } else {
+                siblings.get(&key).map(|tpu| {
+                    tpu.bind(py).borrow().procs.iter()
+                        .map(|proc| (proc.entry, proc.name.clone())).collect()
+                }).unwrap_or_default()
+            };
+            pseudo.insert(paragraph, entries);
+        }
+        let tags = engine.getattr("_TAG_ITEMS")?.extract()?;
+        let refs = imports.offsets.into_iter().map(|(key, offsets)| {
+            (key, offsets.into_iter().collect())
+        }).collect();
+        let model = forged_var_model(py, unit, bases, siblings, imports.bases, refs, tags)?
+            .into_bound(py);
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs.set_item("declined_calls", fixed.declined_calls)?;
+        let forged = engine.getattr("ForgedLink")?.call((
+            pyo3::types::PyBytes::new(py, &image),
+            layout.unit_paragraph, layout.system_paragraph, entries, pseudo, names,
+            model.get_item(0)?, model.get_item(3)?, model.get_item(4)?,
+            fixed.data_symbols, model.get_item(1)?, model.get_item(2)?,
+        ), Some(&kwargs))?;
+        Ok(Some(forged.unbind()))
+    }
+
+    #[pyfunction]
+    fn forged_code_imports(unit: &crate::tpu::Tpu) -> indexmap::IndexMap<String, String> {
+        crate::tpu_link::code_imports(&unit.name, &unit.blocks, &unit.units)
+    }
+
+    #[pyfunction]
+    fn forged_imported_vars(
+        py: Python<'_>,
+        unit: &crate::tpu::Tpu,
+        sizes: indexmap::IndexMap<String, Vec<i64>>,
+        system_sizes: Vec<i64>,
+        start: i64,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let Some(layout) = crate::tpu_link::allocate_imported_vars(
+            &unit.name, &unit.blocks, &unit.units, &sizes, &system_sizes, start,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some((layout.bases, layout.offsets).into_pyobject(py)?.into_any().unbind()))
+    }
+
+    #[pyfunction]
+    fn forged_var_model(
+        py: Python<'_>,
+        unit: &crate::tpu::Tpu,
+        bases: Vec<i64>,
+        siblings: indexmap::IndexMap<String, Py<crate::tpu::Tpu>>,
+        fakes: std::collections::BTreeMap<(String, i64), i64>,
+        referenced: std::collections::HashMap<(String, i64), std::collections::HashSet<i64>>,
+        tags: std::collections::HashMap<i64, String>,
+    ) -> PyResult<Py<PyAny>> {
+        use indexmap::IndexMap;
+        use std::collections::HashSet;
+
+        let mut items = Vec::new();
+        let mut names = IndexMap::new();
+        let mut caps = IndexMap::new();
+        let mut skip = HashSet::new();
+        let mut standards = HashSet::new();
+        let add_variable = |var: &crate::tpu::VarSym, addr, name,
+                            items: &mut Vec<_>, names: &mut IndexMap<_, _>, caps: &mut IndexMap<_, _>| {
+            let Some(kind) = super::item_kind_rs(var.tag, var.size, &tags) else { return false };
+            if !tags.contains_key(&var.tag) {
+                caps.insert(addr, var.size - 1);
+            }
+            items.push((kind, addr, var.size));
+            names.insert(addr, name);
+            true
+        };
+        for var in &unit.vars {
+            if let Some(base) = bases.get(var.block as usize) {
+                add_variable(var, base + var.offset, var.name.clone(), &mut items, &mut names, &mut caps);
+            }
+        }
+        for ((owner, index), base) in fakes {
+            let Some(offsets) = referenced.get(&(owner.clone(), index)) else { continue };
+            if owner == "system" {
+                if index == 0 {
+                    for (offset, name) in [(0, "Input"), (256, "Output")] {
+                        if offsets.contains(&offset) {
+                            let address = base + offset;
+                            items.push(("text".to_owned(), address, 256));
+                            names.insert(address, name.to_owned());
+                            skip.insert(address);
+                            standards.insert(address);
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(sibling) = siblings.get(&owner) else { continue };
+            let sibling = sibling.bind(py).borrow();
+            let Some(block) = sibling.var_blocks.get(index as usize) else { continue };
+            let mut done = HashSet::new();
+            for var in &sibling.vars {
+                let range = var.offset..var.offset + var.size;
+                if var.block != index || done.contains(&var.offset)
+                    || var.size == 0 || range.end > block.size
+                    || !offsets.iter().any(|offset| range.contains(offset))
+                {
+                    continue;
+                }
+                let address = base + var.offset;
+                if add_variable(var, address, format!("{}.{}", sibling.name, var.name),
+                                &mut items, &mut names, &mut caps) {
+                    skip.insert(address);
+                    done.insert(var.offset);
+                }
+            }
+        }
+        items.sort_by_key(|(_, offset, _)| *offset);
+        Ok((items, names, caps, skip, standards).into_pyobject(py)?.into_any().unbind())
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (owner, name, code, packed, paragraph, bases, targets, imports=None))]
+    fn patch_forged_fixups(
+        py: Python<'_>,
+        owner: &crate::tpu::Tpu,
+        name: &str,
+        code: &[u8],
+        packed: indexmap::IndexMap<i64, i64>,
+        paragraph: i64,
+        bases: Vec<i64>,
+        targets: indexmap::IndexMap<String, (i64, indexmap::IndexMap<i64, i64>, bool)>,
+        imports: Option<indexmap::IndexMap<(String, i64), i64>>,
+    ) -> PyResult<Py<PyAny>> {
+        use crate::tpu_link::{patch_fixups, CodeTarget, FixupError, FixupOwner};
+
+        let targets = targets.into_iter().map(|(name, (paragraph, entries, direct_offsets))| {
+            (name, CodeTarget { paragraph, entries, direct_offsets })
+        }).collect();
+        let sizes: Vec<_> = owner.var_blocks.iter().map(|block| block.size).collect();
+        let layout = FixupOwner {
+            name,
+            paragraph,
+            blocks: &owner.blocks,
+            entries: &owner.entries,
+            units: &owner.units,
+            packed: &packed,
+            var_sizes: &sizes,
+            var_bases: &bases,
+        };
+        let mut code = code.to_vec();
+        let result = patch_fixups(layout, &mut code, &targets, imports.as_ref()).map_err(|err| {
+            match err {
+                FixupError::MissingBlock(block) => pyo3::exceptions::PyKeyError::new_err(block),
+                FixupError::WordOutOfRange => crate::tpu::struct_error(
+                    py, "ushort format requires 0 <= number <= 65535".to_owned(),
+                ),
+            }
+        })?;
+        Ok((
+            pyo3::types::PyBytes::new(py, &code),
+            result.exe_relocs,
+            result.data_symbols,
+            result.declined_calls,
+        ).into_pyobject(py)?.into_any().unbind())
+    }
+
+    #[pyfunction]
+    fn prepare_forged_image<'py>(
+        py: Python<'py>,
+        has_init: bool,
+        unit: &[u8],
+        system: &[u8],
+        imports: indexmap::IndexMap<String, Vec<u8>>,
+        var_size: usize,
+        signature: &[u8],
+    ) -> PyResult<Py<PyAny>> {
+        let image = crate::exe::prepare_forged_image(has_init, unit, system, &imports, var_size, signature)
+            .map_err(|_| crate::tpu::struct_error(
+                py, "ushort format requires 0 <= number <= 65535".to_owned(),
+            ))?;
+        Ok((
+            pyo3::types::PyByteArray::new(py, &image.image),
+            image.unit_paragraph,
+            image.system_paragraph,
+            image.import_paragraphs,
+            image.data_paragraph,
+            image.data_size,
+        ).into_pyobject(py)?.into_any().unbind())
+    }
+
+    #[pyfunction]
+    fn finish_forged_exe<'py>(
+        py: Python<'py>,
+        image: &[u8],
+        relocs: Vec<(i64, i64)>,
+        paragraphs: (i64, i64, i64),
+        sizes: (i64, i64),
+        unit_entries: (Option<i64>, Option<i64>),
+        system_entries: (i64, i64, i64),
+    ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        use crate::exe::{finish_forged_exe, ForgeAddresses, ForgeError};
+        let addresses = ForgeAddresses {
+            unit_paragraph: paragraphs.0,
+            system_paragraph: paragraphs.1,
+            data_paragraph: paragraphs.2,
+            variable_size: sizes.0,
+            data_size: sizes.1,
+            unit_init: unit_entries.0,
+            unit_proc: unit_entries.1,
+            system_init: system_entries.0,
+            system_check: system_entries.1,
+            system_halt: system_entries.2,
+        };
+        let output = finish_forged_exe(image.to_vec(), relocs, addresses).map_err(|err| {
+            match err {
+                ForgeError::AddressOutOfRange => crate::tpu::struct_error(
+                    py, "ushort format requires 0 <= number <= 65535".to_owned(),
+                ),
+                ForgeError::InvalidStub => pyo3::exceptions::PyAssertionError::new_err(()),
+            }
+        })?;
+        Ok(pyo3::types::PyBytes::new(py, &output))
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::ForgedLink>()?;
         m.add_function(wrap_pyfunction!(up16, m)?)?;
@@ -1090,6 +1629,14 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(entry_offsets, m)?)?;
         m.add_function(wrap_pyfunction!(stock_tpu, m)?)?;
         m.add_function(wrap_pyfunction!(patch_fixups, m)?)?;
+        m.add_function(wrap_pyfunction!(finish_forged_exe, m)?)?;
+        m.add_function(wrap_pyfunction!(prepare_forged_image, m)?)?;
+        m.add_function(wrap_pyfunction!(patch_forged_fixups, m)?)?;
+        m.add_function(wrap_pyfunction!(forged_var_model, m)?)?;
+        m.add_function(wrap_pyfunction!(forged_code_imports, m)?)?;
+        m.add_function(wrap_pyfunction!(forged_imported_vars, m)?)?;
+        m.add_function(wrap_pyfunction!(forge_link, m)?)?;
+        m.add_function(wrap_pyfunction!(engine_implementation, m)?)?;
         Ok(())
     }
 }

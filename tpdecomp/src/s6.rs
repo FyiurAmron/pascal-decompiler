@@ -15,7 +15,35 @@ use capstone::arch::ArchDetail;
 use capstone::prelude::*;
 use capstone::{InsnGroupId, InsnGroupType};
 
-use crate::span::MInsn;
+/// Decoded instruction and the relocation or branch metadata used by reconstruction.
+#[derive(Clone, Debug)]
+pub struct MInsn {
+    pub addr: i64,
+    pub raw: Vec<u8>,
+    pub mnemonic: String,
+    pub op_str: String,
+    pub reloc: bool,
+    pub branch_target: Option<i64>,
+    pub far_call: Option<(i64, i64)>,
+    pub id: i64,
+}
+
+impl MInsn {
+    pub fn text(&self) -> String {
+        format!("{} {}", self.mnemonic, self.op_str)
+            .trim_matches(py_space)
+            .to_string()
+    }
+
+    pub fn end(&self) -> i64 {
+        self.addr + self.raw.len() as i64
+    }
+}
+
+/// Python `str.strip()` also removes the four ASCII information separators.
+pub(crate) fn py_space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\x1C'..='\x1F')
+}
 
 thread_local! {
     static NORM: RefCell<capstone::Capstone> =
@@ -71,11 +99,10 @@ fn detail_branch(raw: &[u8], addr: u64) -> (Option<i64>, Option<(i64, i64)>) {
             let seg = u16::from_le_bytes([at(3), at(4)]) as i64;
             return (None, Some((seg, off)));
         }
-        if let ArchDetail::X86Detail(x86) = detail.arch_detail() {
-            if let Some(op) = x86.operands().next() {
-                if let X86OperandType::Imm(imm) = op.op_type {
-                    return (Some(imm & 0xFFFF), None);
-                }
+        let ArchDetail::X86Detail(x86) = detail.arch_detail();
+        if let Some(op) = x86.operands().next() {
+            if let X86OperandType::Imm(imm) = op.op_type {
+                return (Some(imm & 0xFFFF), None);
             }
         }
         (None, None)
@@ -163,6 +190,7 @@ pub fn disassemble_rs(
     })
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
     use pyo3::types::PyBytes;

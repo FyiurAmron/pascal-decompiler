@@ -290,6 +290,7 @@ pub fn plan(text: &str, max_col: i64) -> (String, Vec<i64>, Vec<(i64, i64)>) {
     (lines.join("\n"), indented, skipped)
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
 

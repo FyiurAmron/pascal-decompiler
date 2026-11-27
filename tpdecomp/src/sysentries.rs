@@ -134,6 +134,7 @@ pub fn system_data() -> IndexMap<String, IndexMap<(i64, i64), String>> {
     .collect()
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
 

@@ -3,10 +3,12 @@
 //! Twin of `toolchain.py` (that file is deleted; this is the
 //! only copy).
 
+#[cfg(feature = "python")]
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use sha2::{Digest, Sha256};
 
@@ -15,6 +17,7 @@ use sha2::{Digest, Sha256};
 /// The Python original resolves its own file; the extension
 /// shared object ships beside it in every layout, so its
 /// `__file__` anchors the same root.
+#[cfg(feature = "python")]
 pub fn repo_root(py: Python<'_>) -> PyResult<PathBuf> {
     let file: String = py
         .import("tpdecomp.tpdecomp_rs")?
@@ -57,14 +60,19 @@ fn valid_int_hex(s: &str) -> bool {
 }
 
 /// Repo-relative path -> SHA-256 hex, from tools/*.sha256.
+#[cfg(feature = "python")]
 pub fn expected_hashes(py: Python<'_>) -> PyResult<IndexMap<String, String>> {
+    Ok(expected_hashes_at(&repo_root(py)?))
+}
+
+pub fn expected_hashes_at(root: &Path) -> IndexMap<String, String> {
     let mut expected = IndexMap::new();
-    let tools = repo_root(py)?.join("tools");
-    let entries: Vec<PathBuf> = match std::fs::read_dir(&tools) {
+    let tools = root.join("tools");
+    let entries: Vec<_> = match std::fs::read_dir(&tools) {
         Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
-        Err(_) => return Ok(expected),
+        Err(_) => return expected,
     };
-    let mut records: Vec<PathBuf> = entries
+    let mut records: Vec<_> = entries
         .into_iter()
         .filter(|p| p.extension().map(|e| e == "sha256").unwrap_or(false))
         .collect();
@@ -89,10 +97,11 @@ pub fn expected_hashes(py: Python<'_>) -> PyResult<IndexMap<String, String>> {
             expected.insert(parts[1].to_string(), parts[0].to_ascii_lowercase());
         }
     }
-    Ok(expected)
+    expected
 }
 
-fn io_error(e: std::io::Error) -> PyErr {
+#[cfg(feature = "python")]
+pub(crate) fn io_error(e: std::io::Error) -> PyErr {
     use std::io::ErrorKind;
     let msg = e.to_string();
     match e.kind() {
@@ -103,14 +112,50 @@ fn io_error(e: std::io::Error) -> PyErr {
     }
 }
 
+/// Installed TP 7.x runtime libraries in stock preference order.
+pub fn bundled_tpls_at(root: &Path) -> std::io::Result<IndexMap<String, Vec<u8>>> {
+    let mut libraries = IndexMap::new();
+    for (version, filename) in [("7.0", "tools/tp70/TURBO.TPL"), ("7.01", "tools/tp701/TURBO.TPL")] {
+        let path = root.join(filename);
+        if path.is_file() {
+            libraries.insert(version.to_owned(), std::fs::read(path)?);
+        }
+    }
+    Ok(libraries)
+}
+
+/// Runtime libraries and standalone units scanned in provider order.
+pub const STOCK_FILENAMES: [&str; 4] = ["TURBO.TPL", "TPP.TPL", "TPW.TPL", "MATH.TPU"];
+
+/// Stock-unit providers in lookup order, including the alternate RTL.
+pub fn stock_roots_at(root: &Path) -> Vec<(PathBuf, &'static str)> {
+    let mut roots: Vec<_> = [
+        ("TP70_DIR", "tp70", "7.0"),
+        ("TP701_DIR", "tp701", "7.01"),
+        ("TP55_DIR", "tp55", "5.5"),
+    ].into_iter().map(|(variable, directory, version)| {
+        let path = std::env::var_os(variable).filter(|entry| !entry.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("tools").join(directory));
+        (path, version)
+    }).collect();
+    roots.push((root.join("tools/bpo701.all/Addons/BPL70N16"), "BPL70N16"));
+    roots
+}
+
 /// SHA-256 hex of a file's bytes.
+#[cfg(feature = "python")]
 pub fn file_sha(path: &str) -> PyResult<String> {
-    let mut file = std::fs::File::open(path).map_err(io_error)?;
+    file_sha_at(Path::new(path)).map_err(io_error)
+}
+
+pub fn file_sha_at(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
     let mut digest = Sha256::new();
     let mut buf = [0u8; 65536];
     use std::io::Read;
     loop {
-        let n = file.read(&mut buf).map_err(io_error)?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
@@ -119,6 +164,7 @@ pub fn file_sha(path: &str) -> PyResult<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
+#[cfg(feature = "python")]
 fn path_key(py: Python<'_>, path: &str) -> String {
     let absolute = PathBuf::from(path);
     let resolved = absolute.canonicalize().unwrap_or(absolute);
@@ -132,6 +178,7 @@ fn path_key(py: Python<'_>, path: &str) -> String {
 }
 
 /// True on match, False on mismatch, None when not recorded.
+#[cfg(feature = "python")]
 pub fn verify_file(
     py: Python<'_>,
     path: &str,
@@ -146,6 +193,7 @@ pub fn verify_file(
 }
 
 /// Raise ValueError when a recorded toolchain file mismatches.
+#[cfg(feature = "python")]
 pub fn check_recorded(py: Python<'_>, path: &str) -> PyResult<()> {
     if verify_file(py, path, expected_hashes(py)?.into_iter().collect()) == Some(false) {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
@@ -156,6 +204,7 @@ pub fn check_recorded(py: Python<'_>, path: &str) -> PyResult<()> {
     Ok(())
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
 

@@ -12966,3 +12966,58 @@ at (8, 0) and (25, 0) throughout and are omitted.
   debug-minus padding, rebuild verification, and object collection to Rust.
   Solver and TPU differential benches passed, as did 10 DOSBox TPU checks.
   BOMBKI `--only-main -v` emitted unchanged Pascal in 3.45 s wall.
+- 2026-11-27 S7 standalone input core: added the Python-free `--detect`
+  command and moved MZ, MAP, toolchain hash reading, and 16-bit decoding
+  into the native library. Tests with the Python feature disabled cover TPU
+  detection and the decoded DIGIWARR main range and startup/shutdown split.
+  The S1-S6 engines now build with the Python feature disabled; a native
+  test decodes an increment and lifts it to a Pascal `Inc` statement.
+  Live signature extraction and TPU far-entry modeling passed differential
+  checks; each remains unrouted (Rust/Python 1.27 and 1.74).
+  Core 1,068 passed on the standalone CLI checkpoint; BOMBKI emitted
+  unchanged Pascal in 4.51 s wall.
+- 2026-11-27 S7 native input extensions: moved TPU physical records and
+  symbol-table traversal into the standalone library, along with EXE
+  segment qualification. The latter matched all tested fields for BOMBKI,
+  OTCHLAN, and DIGIWARR; it stays unrouted (1.48 Rust/Python in the cached
+  OTCHLAN benchmark). TPU and segment differential benches passed.
+  BOMBKI `--only-main -v` emitted unchanged Pascal in 3.75 s wall.
+  The preceding native matcher checkpoint passed all 8 extra DOSBox checks,
+  including the DIGIWARR byte-perfect and cyan System-comment gate.
+- 2026-11-27 S7 bundle layout: project reconstruction now selects linked
+  ranges, merges fillers, and derives far-call entry names in Rust. The
+  differential benchmark matched all returned fields and ordering for
+  BOMBKI, DIGIWARR, and OTCHLAN (0.01 Rust/Python for DIGIWARR layout).
+  Fresh source bundles for those EXEs matched with Rust enabled and
+  disabled. BOMBKI `--only-main -v` took 4.98 s wall with concurrent checks.
+  Core 1,068 and all 8 extra DOSBox checks passed with the routed layout,
+  including DIGIWARR's byte-perfect link and concise cyan coverage comment.
+- 2026-11-27 S7 native TPU source tables: moved debug line-table decoding,
+  line reflow, and source-file records with DOS timestamps into the
+  Python-free build. The SWIAT fixture pins its 445-line table and
+  recorded source date; TPULINES differentials passed.
+  BOMBKI `--only-main -v` emitted unchanged Pascal in 3.52 s wall.
+- 2026-11-27 S7 stock registries: routed provider lookup, stock TPU image
+  selection, and init/code registry generation to Rust; the public caches
+  retain their existing lifetime. Stock differentials passed, with
+  Rust/Python ratios 0.93 for init registry, 0.15 for code registry, and
+  0.58 for image selection. BOMBKI emitted unchanged Pascal in 3.78 s wall.
+  Core 1,068 and all 8 extra DOSBox checks passed with the routed registries.
+- 2026-11-27 S7 stock scans: routed whole-block hits and anchored window
+  scans to Rust. Returned records matched on BOMBKI, OTCHLAN, and DIGIWARR
+  for the tested build selections. The OTCHLAN benchmarks measured
+  ratios of 0.71 and 0.45; BOMBKI emitted unchanged Pascal in 3.17 s wall.
+  Core 1,068 passed with both scan routes active.
+- 2026-11-27 S7 System display and TPU fitting: moved the recovered System
+  wrapper lookup and coverage comment to Rust. All 8 extra DOSBox checks
+  passed with the scan and marker routes, including DIGIWARR's exact link
+  and `[TPU req due to 11/26 blocks used]` cyan comment. TPU line lookup,
+  interface regrouping, and line-budget fitting gained differential twins.
+  The BOMBKI lookup matched 46 procedure records in three tables. Lookup
+  and fitting stay unrouted (1.11 and 1.19 Rust/Python on BOMBKI samples).
+- 2026-11-27 S7 TPU link drivers: routed in-memory forging and unit engine
+  orchestration through Rust. The no-Python core owns code packing,
+  imports, fixups, and synthetic MZ emission. Twelve forged-link
+  comparisons matched across MONSTRA, PRZEDM, and SWIAT, with and without
+  stock units or sibling TPUs. Engine differentials and 21 TPU tests passed;
+  BOMBKI emitted unchanged Pascal in 3.75 s wall.

@@ -1353,6 +1353,7 @@ pub fn swap_code_rs(
 
 pub mod bridge {
     use pyo3::prelude::*;
+    use pyo3::types::PyDict;
 
     #[pyfunction]
     fn match_one(
@@ -3282,6 +3283,298 @@ pub mod bridge {
         ])
     }
 
+    #[pyfunction]
+    fn regroup_interface_vars(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+        tpu: &Bound<PyAny>,
+        fitted: &Bound<PyAny>,
+    ) -> PyResult<Option<String>> {
+        let layout = interface_decl_blocks(py, text, tpu, fitted)?.into_bound(py);
+        if layout.is_none() {
+            return Ok(None);
+        }
+        let (var_at, first_proc, declarations, blocks):
+            (usize, usize, Vec<usize>, Vec<i64>) = layout.extract()?;
+        let mut order = blocks.clone();
+        order.dedup();
+        if order.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Ok(None);
+        }
+        for block in order {
+            if !fitted.contains(block)? {
+                return Ok(None);
+            }
+        }
+        let lines: Vec<String> = text.call_method0("splitlines")?.extract()?;
+        let mut output: Vec<&str> = lines[..var_at].iter().map(String::as_str).collect();
+        let mut previous = None;
+        for (&line, block) in declarations.iter().zip(blocks) {
+            if previous != Some(block) {
+                output.push("var");
+                if previous.is_none() {
+                    output.extend(lines[var_at + 1..line].iter().map(String::as_str));
+                }
+                previous = Some(block);
+            }
+            output.push(&lines[line]);
+        }
+        output.extend(lines[first_proc..].iter().map(String::as_str));
+        let mut result = output.join("\n");
+        if text.call_method1("endswith", ("\n",))?.is_truthy()? {
+            result.push('\n');
+        }
+        Ok(Some(result))
+    }
+
+    #[pyfunction]
+    fn tpu_line_tables<'py>(
+        py: Python<'py>,
+        tpu_dir: &Bound<'py, PyAny>,
+        image: &Bound<'py, PyAny>,
+        reloc_linear: &Bound<'py, PyAny>,
+        unit_segs: &Bound<'py, PyAny>,
+        unit_entries: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
+
+        let module = py.import("tpdecomp.tpunames")?;
+        let matches = module.getattr("match_tpu_units")?
+            .call1((image, reloc_linear, unit_segs, tpu_dir))?;
+        let output = PyDict::new(py);
+        if !matches.is_truthy()? {
+            return Ok(output);
+        }
+        let path = match module.getattr("os")?.getattr("fspath")?.call1((tpu_dir,))
+            .and_then(|name| module.getattr("Path")?.call1((name,)))
+        {
+            Ok(path) => path,
+            Err(err) if err.is_instance_of::<PyTypeError>(py)
+                || err.is_instance_of::<PyValueError>(py) => return Ok(output),
+            Err(err) => return Err(err),
+        };
+        let join = py.import("operator")?.getattr("truediv")?;
+        let decode = module.getattr("decode_tables")?;
+        let by_name = module.getattr("tables_by_name")?;
+        let proc_names = module.getattr("tpu_proc_names")?;
+        for pair in matches.call_method0("items")?.try_iter()? {
+            let [paragraph, matched] = unpack_pair2(&pair?)?;
+            let tpu = matched.getattr("tpu")?;
+            if tpu.is_none() {
+                continue;
+            }
+            let raw = match join.call1((&path, matched.getattr("tpu_file")?))
+                .and_then(|path| path.call_method0("read_bytes"))
+            {
+                Ok(raw) => raw,
+                Err(err) if err.is_instance_of::<PyOSError>(py) => continue,
+                Err(err) => return Err(err),
+            };
+            let table = match decode.call1((&tpu, &raw))
+                .and_then(|decoded| unpack_pair2(&decoded))
+                .and_then(|[_, records]| by_name.call1((&raw, records)))
+            {
+                Ok(table) => table,
+                Err(err) if err.is_instance_of::<PyValueError>(py) => continue,
+                Err(err) => return Err(err),
+            };
+            if !table.is_truthy()? {
+                continue;
+            }
+            let emitted = unit_entries.call_method1("get", (&paragraph, PyDict::new(py)))?;
+            let result = PyDict::new(py);
+            let dropped = pyo3::types::PySet::empty(py)?;
+            let names = proc_names.call1((&tpu, matched.getattr("hits")?))?;
+            for pair in names.call_method0("items")?.try_iter()? {
+                let [offset, name] = unpack_pair2(&pair?)?;
+                let record = table.call_method1("get", (name,))?;
+                if record.is_none() {
+                    continue;
+                }
+                let offset_value: i64 = offset.extract()?;
+                let key = emitted.call_method1("get", (offset, format!("P{offset_value:04X}")))?;
+                if dropped.contains(&key)? {
+                    continue;
+                }
+                if result.contains(&key)? {
+                    result.del_item(&key)?;
+                    dropped.add(key)?;
+                } else {
+                    result.set_item(key, record)?;
+                }
+            }
+            if !result.is_empty() {
+                output.set_item(paragraph, result)?;
+            }
+        }
+        Ok(output)
+    }
+
+    #[pyfunction]
+    fn fit_interface_budget(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+        tpu: &Bound<PyAny>,
+        fitted: &Bound<PyAny>,
+        first_c: i64,
+    ) -> PyResult<Option<String>> {
+        use std::sync::OnceLock;
+        use regex::Regex;
+
+        static VAR: OnceLock<Regex> = OnceLock::new();
+        static DECL: OnceLock<Regex> = OnceLock::new();
+        let var = VAR.get_or_init(|| Regex::new(r"^var\b").unwrap());
+        let decl = DECL.get_or_init(|| {
+            Regex::new(r"^  ([A-Za-z_][A-Za-z0-9_]*): (.+?);").unwrap()
+        });
+        let module = py.import("tpdecomp.tpunames")?;
+        let lines: Vec<String> = text.call_method0("splitlines")?.extract()?;
+        let prefixes: Vec<String> = module.getattr("_BANNER_PREFIXES")?.extract()?;
+        let (banners, lines) = super::split_leading_banners_rs(&lines, &prefixes);
+        let Some(iface) = lines.iter().position(|line| line == "interface") else { return Ok(None) };
+        let Some(implementation) = lines.iter().position(|line| line == "implementation")
+            else { return Ok(None) };
+        if implementation <= iface {
+            return Ok(None);
+        }
+        let mut head: Vec<_> = lines[..=iface].iter().filter(|line| !line.trim().is_empty())
+            .cloned().collect();
+        if head.first().is_none_or(|line| !line.starts_with("unit ")) {
+            return Ok(None);
+        }
+        let priority: Vec<String> = module.getattr("_BANNER_PRIORITY")?.extract()?;
+        head[0] = super::trail_banners_rs(&head[0], &banners, &priority)?;
+        let Some(preamble) = lines[implementation..].iter().position(|line| {
+            (line.starts_with("procedure ") || line.starts_with("function "))
+                && !line.trim_end().ends_with("forward;")
+        }) else { return Ok(None) };
+        let Some(budget) = first_c.checked_sub(1 + preamble as i64)
+            .and_then(|value| usize::try_from(value).ok()) else { return Ok(None) };
+
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        let mut declarations = Vec::new();
+        let mut seen_var = false;
+        let mut pos = iface + 1;
+        while pos < implementation {
+            let line = &lines[pos];
+            let trimmed = line.trim();
+            if trimmed.starts_with('{') && !trimmed.starts_with("{$") {
+                while pos < implementation && !lines[pos].contains('}') {
+                    pos += 1;
+                }
+                if pos == implementation {
+                    return Ok(None);
+                }
+            } else if var.is_match(line) {
+                seen_var = true;
+            } else if let Some(parts) = decl.captures(line.trim_end()) {
+                if !seen_var {
+                    return Ok(None);
+                }
+                declarations.push((parts[1].to_owned(), parts[2].to_owned(), line));
+            } else if !trimmed.is_empty() {
+                let part = if seen_var { &mut after } else { &mut before };
+                part.push(line.clone());
+            }
+            pos += 1;
+        }
+        let by_addr = PyDict::new(py);
+        if seen_var && !fitted.is_none() {
+            for item in tpu.getattr("vars")?.try_iter()? {
+                let item = item?;
+                let block = item.getattr("block")?;
+                if fitted.contains(&block)? {
+                    let address = fitted.get_item(block)?.add(item.getattr("offset")?)?;
+                    by_addr.call_method1("setdefault", (address, pyo3::types::PyList::empty(py)))?
+                        .call_method1("append", (item,))?;
+                }
+            }
+        }
+        let decl_block = module.getattr("_decl_block_of")?;
+        let mut groups: Vec<(Option<i64>, String, Vec<(String, &String)>)> = Vec::new();
+        for (name, kind, line) in declarations {
+            let block = if by_addr.is_empty() {
+                None
+            } else {
+                decl_block.call1((line, &by_addr))?.extract()?
+            };
+            if let Some((_, _, names)) = groups.last_mut()
+                .filter(|(previous, typ, _)| *previous == block && *typ == kind)
+            {
+                names.push((name, line));
+            } else {
+                groups.push((block, kind, vec![(name, line)]));
+            }
+        }
+        let mut rebuilt = Vec::new();
+        let mut prior = None;
+        for (block, kind, members) in groups {
+            if block.is_none() {
+                for (_, line) in members {
+                    rebuilt.push(if rebuilt.is_empty() {
+                        format!("var {}", line.trim_start())
+                    } else {
+                        line.clone()
+                    });
+                }
+                continue;
+            }
+            let prefix = if rebuilt.is_empty() || prior != block { "var " } else { "  " };
+            let names: Vec<_> = members.into_iter().map(|(name, _)| name).collect();
+            rebuilt.push(format!("{prefix}{}: {kind};", names.join(", ")));
+            prior = block;
+        }
+        if rebuilt.iter().any(|line| line.chars().count() > 127) {
+            return Ok(None);
+        }
+        head.extend(before);
+        head.extend(rebuilt);
+        head.extend(after);
+        if head.len() > budget {
+            return Ok(None);
+        }
+        head.resize(budget, String::new());
+        head.extend(lines.into_iter().skip(implementation));
+        let mut out = head.join("\n");
+        if text.call_method1("endswith", ("\n",))?.is_truthy()? {
+            out.push('\n');
+        }
+        Ok(Some(out))
+    }
+
+    #[pyfunction]
+    fn fit_unit_budget(
+        py: Python<'_>,
+        text: &Bound<PyAny>,
+        tpu: &Bound<PyAny>,
+        raw: &Bound<PyAny>,
+        fitted: &Bound<PyAny>,
+    ) -> PyResult<Option<String>> {
+        let module = py.import("tpdecomp.tpunames")?;
+        let decoded = match module.getattr("decode_tables")?.call1((tpu, raw)) {
+            Ok(decoded) => decoded,
+            Err(err) if err.is_instance_of::<pyo3::exceptions::PyValueError>(py) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let [_, records] = unpack_pair2(&decoded)?;
+        let mut first = None;
+        for record in records.try_iter()? {
+            let line: i64 = record?.getattr("c")?.extract()?;
+            if line > 1 {
+                first = Some(first.map_or(line, |prior: i64| prior.min(line)));
+            }
+        }
+        let Some(first) = first else { return Ok(None) };
+        let Some(text) = fit_interface_budget(py, text, tpu, fitted, first)? else { return Ok(None) };
+        let total = tpu.getattr("source_lines")?.extract::<Option<i64>>()?;
+        Ok(Some(if let Some(total) = total {
+            super::pad_to_total_rs(&text, total)
+        } else {
+            text
+        }))
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<super::TpuMatch>()?;
         m.add_class::<super::DataDecl>()?;
@@ -3314,6 +3607,10 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(reorder_interface_procs, m)?)?;
         m.add_function(wrap_pyfunction!(plan_gap_splits, m)?)?;
         m.add_function(wrap_pyfunction!(interface_decl_blocks, m)?)?;
+        m.add_function(wrap_pyfunction!(regroup_interface_vars, m)?)?;
+        m.add_function(wrap_pyfunction!(tpu_line_tables, m)?)?;
+        m.add_function(wrap_pyfunction!(fit_interface_budget, m)?)?;
+        m.add_function(wrap_pyfunction!(fit_unit_budget, m)?)?;
         m.add_function(wrap_pyfunction!(fix_interface_uses, m)?)?;
         m.add_function(wrap_pyfunction!(insert_dropped_lines, m)?)?;
         Ok(())

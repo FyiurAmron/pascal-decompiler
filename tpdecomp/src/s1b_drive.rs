@@ -540,6 +540,7 @@ pub fn shapes(engine: &mut Engine, soft: bool) -> bool {
 }
 
 /// The S1 subsystem bridge: one call per span.
+#[cfg(feature = "python")]
 pub mod bridge {
     use super::*;
     use crate::s1b::{found_to_py, span_ctx_from_py};

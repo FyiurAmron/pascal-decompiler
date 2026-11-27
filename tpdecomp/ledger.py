@@ -107,6 +107,12 @@ def tpu_shadowed(filename: str, bundle) -> bool:
 
 def system_link_text(bundle) -> str:
     """The zero-code wrapper that documents the recovered System TPU."""
+    if type(bundle) is dict and _enabled() and hasattr(_rust, "system_link_text"):
+        return _rust.system_link_text(bundle)
+    return _system_link_text_py(bundle)
+
+
+def _system_link_text_py(bundle) -> str:
     text = bundle.get(SYSTEM_LINK_FILE)
     if isinstance(bundle.get("SYSTEM.TPU"), bytes) \
             and isinstance(text, str) and SYSTEM_LINK_NOTE in text:
@@ -116,7 +122,13 @@ def system_link_text(bundle) -> str:
 
 def system_layout_marker(bundle) -> str:
     """Display the control link's coverage in the System row comment."""
-    coverage = _SYSTEM_COVERAGE.search(system_link_text(bundle))
+    if type(bundle) is dict and _enabled() and hasattr(_rust, "system_layout_marker"):
+        return _rust.system_layout_marker(bundle)
+    return _system_layout_marker_py(bundle)
+
+
+def _system_layout_marker_py(bundle) -> str:
+    coverage = _SYSTEM_COVERAGE.search(_system_link_text_py(bundle))
     if coverage is None:
         return SYSTEM_LAYOUT_MARKER
     return f"[TPU req due to {coverage[1]} blocks used]"

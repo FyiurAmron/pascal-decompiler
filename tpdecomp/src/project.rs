@@ -4475,7 +4475,38 @@ fn build_verified_bundle<'py>(
 pub mod bridge {
     use super::*;
 
+    #[pyfunction]
+    fn bundle_segment_layout(
+        py: Python<'_>,
+        exe: &crate::mz::Mz,
+        kinds: IndexMap<i64, String>,
+    ) -> PyResult<Py<PyAny>> {
+        use crate::exe::{bundle_layout, SegmentKind};
+
+        let layout = bundle_layout(exe, |paragraph| {
+            match kinds.get(&paragraph).map(String::as_str) {
+                Some("unit") => Some(SegmentKind::Unit),
+                Some("filler") => Some(SegmentKind::Filler),
+                _ => None,
+            }
+        });
+        if layout.units.is_empty() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "no relocation-delimited linked code segments found",
+            ));
+        }
+        Ok((
+            layout.units,
+            layout.bounds,
+            layout.extra_publics,
+            layout.hosts,
+            layout.entries,
+            layout.data_paragraph,
+        ).into_pyobject(py)?.into_any().unbind())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(bundle_segment_layout, m)?)?;
         m.add_class::<VarCarve>()?;
         m.add_function(wrap_pyfunction!(clip_var_carve, m)?)?;
         m.add_function(wrap_pyfunction!(system_data_range, m)?)?;

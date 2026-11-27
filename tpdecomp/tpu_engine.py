@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .detect import EXE_SIGNATURES
+from ._accel import _enabled, _rust
 from .stockunits import _iter_tpus, _toolchain_roots
 from .tpu import ENTRY_SIZE, TAG_KINDS, Tpu, parse_tpu
 
@@ -138,6 +139,163 @@ def _item_kind(tag: int, size: int) -> Optional[str]:
     return "string"
 
 
+def _finish_forged_exe_py(image, relocs, paragraphs, sizes, unit_entries,
+                          system_entries):
+    unit_para, sys_para, data_para = paragraphs
+    var_size, data_len = sizes
+    unit_init, unit_proc = unit_entries
+    sys_init, sys_check, sys_halt = system_entries
+    image = bytearray(image)
+    relocs = list(relocs)
+    stub = bytearray()
+
+    def call(para, offset):
+        relocs.append((0, len(stub) + 3))
+        stub.extend(b"\x9a" + struct.pack("<HH", offset, para))
+
+    call(sys_para, sys_init & 0xFFFF)
+    if unit_init is not None:
+        call(unit_para, unit_init & 0xFFFF)
+    stub.extend(b"\x55\x8b\xec\x33\xc0")
+    call(sys_para, sys_check & 0xFFFF)
+    if unit_proc is not None:
+        call(unit_para, unit_proc)
+    stub.extend(b"\x8b\xe5\x5d\x33\xc0")
+    call(sys_para, sys_halt & 0xFFFF)
+    assert len(stub) in (30, 35)
+    image[:len(stub)] = stub
+    relocs.append((data_para, var_size))
+    nrel = len(relocs)
+    hdr_size = (0x20 + 4 * nrel + 15) // 16
+    total = hdr_size * 16 + len(image)
+    pages = (total + 511) // 512
+    last = total % 512
+    ss = data_para + data_len // 16 + 0x100
+    out = bytearray(struct.pack("<14H", 0x5A4D, last, pages, nrel, hdr_size,
+                                0, 0xFFFF, ss, 0x4000, 0, 0, 0, 0x20, 0))
+    for segment, offset in relocs:
+        out.extend(struct.pack("<HH", offset, segment))
+    out.extend(bytes(hdr_size * 16 - len(out)))
+    out.extend(image)
+    return bytes(out)
+
+
+def _prepare_forged_image_py(has_init, unit, system, imports, var_size, signature):
+    unit_para = 3 if has_init else 2
+    image = bytearray(unit_para * 16)
+    image.extend(unit)
+    image.extend(bytes(-len(image) % 16))
+    sys_para = len(image) // 16
+    image.extend(system or bytes(16))
+    image.extend(bytes(-len(image) % 16))
+    seg_paras = {}
+    for key in sorted(imports):
+        seg_paras[key] = len(image) // 16
+        image.extend(imports[key] or bytes(16))
+        image.extend(bytes(-len(image) % 16))
+    data_para = len(image) // 16
+    data_len = _up16(var_size + 2 + len(signature))
+    image.extend(bytes(var_size))
+    image.extend(struct.pack("<H", data_para))
+    image.extend(signature)
+    image.extend(bytes(data_len - var_size - 2 - len(signature)))
+    return image, unit_para, sys_para, seg_paras, data_para, data_len
+
+
+def _forged_var_model_py(t, bases, sibs, fakes, ref_roffs):
+    items: List[Tuple[str, int, int]] = []
+    names: Dict[int, str] = {}
+    caps: Dict[int, int] = {}
+    for v in t.vars:
+        if v.block >= len(bases):
+            continue
+        off = bases[v.block] + v.offset
+        kind = _item_kind(v.tag, v.size)
+        if kind is None:
+            continue
+        if v.tag not in _TAG_ITEMS:
+            caps[off] = v.size - 1
+        items.append((kind, off, v.size))
+        names[off] = v.name
+    skip: Set[int] = set()
+    standards: Set[int] = set()
+    for (unit, idx), base in sorted(fakes.items()):
+        roffs = ref_roffs.get((unit, idx), set())
+        if unit == "system":
+            if idx == 0:
+                for doff, fname in ((0, "Input"), (256, "Output")):
+                    if doff in roffs:
+                        items.append(("text", base + doff, 256))
+                        skip.add(base + doff)
+                        standards.add(base + doff)
+                        names[base + doff] = fname
+            continue
+        sib = sibs.get(unit)
+        if sib is None or idx >= len(sib.var_blocks):
+            continue
+        size = sib.var_blocks[idx].size
+        done: Set[int] = set()
+        for v in sib.vars:
+            if v.block != idx or v.offset in done:
+                continue
+            if not v.size or v.offset + v.size > size:
+                continue
+            if not any(v.offset <= roff < v.offset + v.size for roff in roffs):
+                continue
+            kind = _item_kind(v.tag, v.size)
+            if kind is None:
+                continue
+            if v.tag not in _TAG_ITEMS:
+                caps[base + v.offset] = v.size - 1
+            items.append((kind, base + v.offset, v.size))
+            skip.add(base + v.offset)
+            names[base + v.offset] = f"{sib.name}.{v.name}"
+            done.add(v.offset)
+    items.sort(key=lambda item: item[1])
+    return items, names, caps, skip, standards
+
+
+def _forged_code_imports_py(t):
+    imports = {}
+    for block in t.blocks:
+        for reloc in block.relocs:
+            if (reloc.rtype >> 4) & 3 != 3 or reloc.rtype >> 6 != 0:
+                continue
+            unit = t.units.get(reloc.unit_num)
+            if unit is not None and unit.lower() not in (t.name.lower(), "system"):
+                imports.setdefault(unit.lower(), unit)
+    return imports
+
+
+def _forged_imported_vars_py(t, sizes, system_sizes, start):
+    es = ENTRY_SIZE[t.version]
+    offsets = {}
+    for block in t.blocks:
+        for reloc in block.relocs:
+            ref, target = (reloc.rtype >> 4) & 3, reloc.rtype >> 6
+            if ref != 1 or target not in (2, 3) or reloc.rblock % es:
+                continue
+            unit = t.units.get(reloc.unit_num)
+            if unit is not None and unit.lower() != t.name.lower():
+                key = unit.lower(), reloc.rblock // es
+                offsets.setdefault(key, set()).add(reloc.roffset)
+    bases = {}
+    cursor = start
+    for (name, index), referenced in sorted(offsets.items()):
+        blocks = sizes.get(name, ())
+        size = 0
+        if index < len(blocks):
+            size = blocks[index]
+        elif name == "system" and index < len(system_sizes):
+            size = system_sizes[index]
+        size = max(size, max(referenced) + 1)
+        if cursor + size > 0x10000:
+            return None
+        bases[name, index] = cursor
+        cursor += size
+    return bases, offsets
+
+
 def forge_link(t: Tpu,
                siblings: Optional[Dict[str, Tpu]] = None) -> Optional[ForgedLink]:
     """Link one parsed 7.0 TPU in memory, or None when not drivable.
@@ -146,6 +304,16 @@ def forge_link(t: Tpu,
     a referenced sibling without one only declines the rows
     touching it, never the whole forge.
     """
+    if (_enabled() and hasattr(_rust, "forge_link") and isinstance(t, _rust.Tpu)
+            and (siblings is None or (
+                type(siblings) is dict
+                and all(type(name) is str and isinstance(sib, _rust.Tpu)
+                        for name, sib in siblings.items())))):
+        return _rust.forge_link(t, siblings)
+    return _forge_link_py(t, siblings)
+
+
+def _forge_link_py(t, siblings):
     if t.version != "7.0":
         return None
     es = ENTRY_SIZE[t.version]
@@ -168,17 +336,11 @@ def forge_link(t: Tpu,
     # bytes when the toolchains are installed, one empty paragraph
     # otherwise (rows decline to asm on whatever needs them).
     sibs = {k.lower(): v for k, v in (siblings or {}).items()}
-    want_segs: Dict[str, str] = {}
-    for b in t.blocks:
-        for r in b.relocs:
-            if (r.rtype >> 4) & 3 != 3 or (r.rtype >> 6) != 0:
-                continue
-            unit = t.units.get(r.unit_num)
-            if unit is None or unit.lower() == t.name.lower():
-                continue
-            if unit.lower() == "system":
-                continue
-            want_segs.setdefault(unit.lower(), unit)
+    native_unit = _enabled() and isinstance(t, _rust.Tpu)
+    if native_unit and hasattr(_rust, "forged_code_imports"):
+        want_segs = _rust.forged_code_imports(t)
+    else:
+        want_segs = _forged_code_imports_py(t)
     # Missing siblings never decline the forge: their references
     # patch onto anonymous forged blocks (no items, no names) and
     # only the rows touching them decline to asm. Sibling-free
@@ -205,46 +367,17 @@ def forge_link(t: Tpu,
     # System and the unit; the unit's far calls target the rest),
     # so relocation_segment_ranges delimits each segment; data
     # carries a dummy self-reloc for the same reason.
-    main_para = 0
-    unit_para = 3 if 0 in own_offs else 2
-    sys_para = unit_para + _up16(len(unit_code)) // 16
-    seg_paras: Dict[str, int] = {}
-    cursor = sys_para + max(_up16(len(sys_code)) // 16, 1)
-    for key in sorted(stock):
-        seg_paras[key] = cursor
-        cursor += max(_up16(len(stock[key][0])) // 16, 1)
-    data_para = cursor
     var_size = sum(vb.size for vb in t.var_blocks)
     sig_text = next((sig for sig, ver in EXE_SIGNATURES
                      if ver == "7.0"), b"")
-    data_len = _up16(var_size + 2 + len(sig_text))
-    stack_paras = 0x100
-    image = bytearray()
-    image += bytes(unit_para * 16)
+    args = (0 in own_offs, unit_code, sys_code,
+            {key: code for key, (code, _) in stock.items()}, var_size, sig_text)
+    if _enabled() and hasattr(_rust, "prepare_forged_image"):
+        layout = _rust.prepare_forged_image(*args)
+    else:
+        layout = _prepare_forged_image_py(*args)
+    image, unit_para, sys_para, seg_paras, data_para, data_len = layout
     unit_base = unit_para * 16
-    image += bytes(unit_code)
-    image += bytes(-len(image) % 16)
-
-    def pad16(buf: bytearray) -> None:
-        if len(buf) % 16:
-            buf += bytes(16 - len(buf) % 16)
-
-    assert len(image) == sys_para * 16
-    image += bytes(sys_code) if sys_code else bytes(16)
-    pad16(image)
-    seg_bases: Dict[str, int] = {}
-    for key in sorted(stock):
-        code = stock[key][0]
-        assert len(image) == seg_paras[key] * 16
-        seg_bases[key] = len(image)
-        image += bytes(code) if code else bytes(16)
-        pad16(image)
-    assert len(image) == data_para * 16
-    data_off = len(image)
-    image += bytes(var_size)
-    image += struct.pack("<H", data_para)
-    image += bytes(sig_text)
-    image += bytes(data_len - var_size - 2 - len(sig_text))
     # Patch the unit segment: far calls to (forged seg, forged off)
     # with MZ relocs; literals and self vars to forged addresses
     # without (plain immediates, exactly like a linked image).
@@ -258,38 +391,18 @@ def forge_link(t: Tpu,
     # referenced offset and stay anonymous (no items, no names:
     # rows decline whatever touches them while sibling-free code
     # still lifts).
-    need: Dict[Tuple[str, int], int] = {}
-    ref_roffs: Dict[Tuple[str, int], Set[int]] = {}
-    for b in t.blocks:
-        for r in b.relocs:
-            ref, target = (r.rtype >> 4) & 3, r.rtype >> 6
-            if ref != 1 or target not in (2, 3):
-                continue
-            unit = t.units.get(r.unit_num)
-            if unit is None or unit.lower() == t.name.lower():
-                continue
-            if r.rblock % es:
-                continue
-            bkey = (unit.lower(), r.rblock // es)
-            if bkey not in need or r.roffset > need[bkey]:
-                need[bkey] = r.roffset
-            ref_roffs.setdefault(bkey, set()).add(r.roffset)
-    fakes: Dict[Tuple[str, int], int] = {}
-    fcursor = _FAKE_STD_BASE
-    for bkey in sorted(need):
-        unit, idx = bkey
-        size = None
-        src = sibs.get(unit)
-        if src is not None and idx < len(src.var_blocks):
-            size = src.var_blocks[idx].size
-        elif unit == "system" and sys_tpu is not None \
-                and idx < len(sys_tpu.var_blocks):
-            size = sys_tpu.var_blocks[idx].size
-        size = max(size or 0, need[bkey] + 1)
-        if fcursor + size > 0x10000:
-            return None
-        fakes[bkey] = fcursor
-        fcursor += size
+    sizes = {name: [block.size for block in tpu.var_blocks]
+             for name, tpu in sibs.items() if tpu is not None}
+    system_sizes = ([block.size for block in sys_tpu.var_blocks]
+                    if sys_tpu is not None else [])
+    args = (t, sizes, system_sizes, _FAKE_STD_BASE)
+    if native_unit and hasattr(_rust, "forged_imported_vars"):
+        imports = _rust.forged_imported_vars(*args)
+    else:
+        imports = _forged_imported_vars_py(*args)
+    if imports is None:
+        return None
+    fakes, ref_roffs = imports
 
     def seg_of(unit: str) -> Optional[int]:
         if unit.lower() == t.name.lower():
@@ -313,12 +426,31 @@ def forge_link(t: Tpu,
             return offs[entry]
         return entry if not stock[key][0] else None
 
+    targets = {"system": (sys_para, sys_offs, not sys_code),
+               t.name.lower(): (unit_para, own_offs, False)}
+    targets.update({key: (seg_paras[key], offs, not code)
+                    for key, (code, offs) in stock.items()})
+
+    def patch(owner, name, code, packed, para, bases, imports,
+              symbols=None, declined=None):
+        if (_enabled() and hasattr(_rust, "patch_forged_fixups")
+                and isinstance(owner, _rust.Tpu)):
+            patched, new_relocs, data_names, calls = _rust.patch_forged_fixups(
+                owner, name, bytes(code), packed, para, bases, targets, imports)
+            code[:] = patched
+            relocs.extend(new_relocs)
+            if symbols is not None:
+                symbols.update(data_names)
+            if declined is not None:
+                declined.update(calls)
+        else:
+            _patch_fixups(owner, name, code, packed, para, seg_of, entry_off,
+                          relocs, es, bases, imports, symbols, declined)
+
     packed = _concat_bases(t)
     data_syms: Dict[int, int] = {}
     declined: Dict[int, int] = {}
-    _patch_fixups(t, t.name, code, packed, unit_para, seg_of,
-                  entry_off, relocs, es, bases, fakes, data_syms,
-                  declined=declined)
+    patch(t, t.name, code, packed, unit_para, bases, fakes, data_syms, declined)
     image[unit_base:unit_base + len(code)] = bytes(code)
     # Embedded stock code keeps its own TPU-relative data
     # addresses (helper fingerprints spell them: io_check reads
@@ -327,9 +459,8 @@ def forge_link(t: Tpu,
     if sys_tpu is not None and sys_code:
         sys_packed = _concat_bases(sys_tpu)
         sys_seg = bytearray(sys_code)
-        _patch_fixups(sys_tpu, "System", sys_seg, sys_packed,
-                      sys_para, seg_of, entry_off, relocs, es,
-                      _var_bases(sys_tpu), None)
+        patch(sys_tpu, "System", sys_seg, sys_packed, sys_para,
+              _var_bases(sys_tpu), None)
         image[sys_para * 16:sys_para * 16 + len(sys_seg)] = bytes(sys_seg)
     for key in sorted(stock):
         found = stock_tpus[key]
@@ -341,16 +472,15 @@ def forge_link(t: Tpu,
         para = seg_paras[key]
         stock_packed = _concat_bases(found)
         seg = bytearray(code_bytes)
-        _patch_fixups(found, want_segs[key], seg, stock_packed,
-                      para, seg_of, entry_off, relocs, es,
-                      _var_bases(found), None)
+        patch(found, want_segs[key], seg, stock_packed, para,
+              _var_bases(found), None)
         image[para * 16:para * 16 + len(seg)] = bytes(seg)
     # Main stub in minimal shape: System init call first (the
     # engine reads system_seg off it), frame, stack check, one
     # call into the unit (delimits its segment), Halt epilogue.
     # Init-only units call the init entry; analyse traces the
     # unit init from the stub's first per-segment call.
-    first = min(entries) if entries else own_offs[0]
+    first = min(entries) if entries else None
     sys_e2 = entry_off("System", 2)
     if sys_e2 is None:
         return None
@@ -360,117 +490,21 @@ def forge_link(t: Tpu,
         sys_e0 = sys_e2
     if sys_e1 is None:
         sys_e1 = sys_e2
-    stub = bytearray()
-    stub += b"\x9a" + struct.pack("<HH", sys_e0 & 0xFFFF, sys_para)
-    relocs.append((main_para, 3))
-    if 0 in own_offs:
-        # Init-ful units call the init entry pre-frame, exactly
-        # like real startup glue: analyse traces the unit init
-        # from the stub's first per-segment pre-frame call.
-        stub += b"\x9a" + struct.pack("<HH", own_offs[0] & 0xFFFF,
-                                      unit_para)
-        relocs.append((main_para, len(stub) + 3 - 5))
-    stub += b"\x55\x8b\xec\x33\xc0"
-    stub += b"\x9a" + struct.pack("<HH", sys_e2 & 0xFFFF, sys_para)
-    relocs.append((main_para, len(stub) + 3 - 5))
-    if entries:
-        stub += b"\x9a" + struct.pack("<HH", first, unit_para)
-        relocs.append((main_para, len(stub) + 3 - 5))
-    stub += b"\x8b\xe5\x5d\x33\xc0"
-    stub += b"\x9a" + struct.pack("<HH", sys_e1 & 0xFFFF, sys_para)
-    relocs.append((main_para, len(stub) + 3 - 5))
-    assert len(stub) in (30, 35)
-    image[0:len(stub)] = bytes(stub)
-    # Dummy self-reloc delimiting the data segment (its word was
-    # laid out above); DS-absolute code relocs never target it.
-    relocs.append((data_para, var_size))
-    # MZ wrapper: plain header, reloc table, contiguous image.
-    nrel = len(relocs)
-    hdr_size = (0x20 + 4 * nrel + 15) // 16
-    total = hdr_size * 16 + len(image)
-    pages = (total + 511) // 512
-    last = total % 512
-    ss = data_para + data_len // 16 + stack_paras
-    out = bytearray()
-    out += struct.pack("<14H", 0x5A4D, last, pages, nrel, hdr_size,
-                       0, 0xFFFF, ss, 0x4000, 0, 0, main_para,
-                       0x20, 0)
-    for seg, off in relocs:
-        out += struct.pack("<HH", off, seg)
-    out += bytes(hdr_size * 16 - len(out))
-    out += bytes(image)
+    args = (bytes(image), relocs, (unit_para, sys_para, data_para),
+            (var_size, data_len), (own_offs.get(0), first), (sys_e0, sys_e2, sys_e1))
+    if _enabled() and hasattr(_rust, "finish_forged_exe"):
+        out = _rust.finish_forged_exe(*args)
+    else:
+        out = _finish_forged_exe_py(*args)
     # Ground-truth var model: TPU cells keep exact offsets and
     # kinds; sibling cells join skipped with qualified names.
-    items: List[Tuple[str, int, int]] = []
-    names: Dict[int, str] = {}
-    caps: Dict[int, int] = {}
-    for v in t.vars:
-        if v.block >= len(bases):
-            continue
-        off = bases[v.block] + v.offset
-        kind = _TAG_ITEMS.get(v.tag)
-        if kind is None:
-            if v.tag == 0xFA or v.size > 256 or v.size <= 2:
-                # Real, arrays, records, enums, sets: no item
-                # kind spells them (type records are future
-                # work); the gap filler keeps the layout while
-                # rows decline their accesses to asm.
-                continue
-            kind = "string"
-            caps[off] = v.size - 1
-        items.append((kind, off, v.size))
-        names[off] = v.name
-    skip: Set[int] = set()
-    standards: Set[int] = set()
-    for (unit, idx), base in sorted(fakes.items()):
-        roffs = ref_roffs.get((unit, idx), set())
-        if unit == "system":
-            if idx != 0:
-                continue
-            # Implicit standard files, exactly like the EXE path:
-            # named Text cells the skip drops from declarations
-            # while STANDARD_FILES renders them implicit. Only
-            # referenced halves join. A declined row still names
-            # one in BASM (Input/Output need no declaration),
-            # so the post-pass spells them, never the G-name.
-            for doff, fname in ((0, "Input"), (256, "Output")):
-                if doff not in roffs:
-                    continue
-                items.append(("text", base + doff, 256))
-                skip.add(base + doff)
-                standards.add(base + doff)
-                names[base + doff] = fname
-            continue
-        sib = sibs.get(unit)
-        if sib is None or idx >= len(sib.var_blocks):
-            # No sibling (or no such block): the references stay
-            # anonymous and their rows decline to asm.
-            continue
-        size = sib.var_blocks[idx].size
-        done: Set[int] = set()
-        for v in sib.vars:
-            if v.block != idx or v.offset in done:
-                continue
-            if not v.size or v.offset + v.size > size:
-                continue
-            if not any(v.offset <= roff < v.offset + v.size
-                       for roff in roffs):
-                continue
-            kind = _TAG_ITEMS.get(v.tag)
-            if kind is None:
-                if v.tag == 0xFA or v.size > 256 or v.size <= 2:
-                    # Real, arrays, records, enums, sets: no item
-                    # kind spells them (type records are future
-                    # work); the gap filler keeps the layout while
-                    # rows decline their accesses to asm.
-                    continue
-                kind = "string"
-                caps[base + v.offset] = v.size - 1
-            items.append((kind, base + v.offset, v.size))
-            skip.add(base + v.offset)
-            names[base + v.offset] = f"{sib.name}.{v.name}"
-            done.add(v.offset)
-    items.sort(key=lambda item: item[1])
+    args = (t, bases, sibs, fakes, ref_roffs)
+    if (_enabled() and hasattr(_rust, "forged_var_model") and isinstance(t, _rust.Tpu)
+            and all(isinstance(sib, _rust.Tpu) for sib in sibs.values())):
+        model = _rust.forged_var_model(*args, _TAG_ITEMS)
+    else:
+        model = _forged_var_model_py(*args)
+    items, names, caps, skip, standards = model
     pseudo: Dict[int, Dict[int, str]] = {}
     if sys_tpu is not None and sys_code:
         # Forged packing matches the TPU code section order, so
@@ -636,6 +670,13 @@ def engine_implementation(t: Tpu, siblings: Optional[Dict[str, Tpu]] = None,
     `line_tables` maps procedure names to their $D+ records;
     bodies relay onto them best-effort (see tpulines).
     """
+    if (_enabled() and hasattr(_rust, "engine_implementation")
+            and isinstance(t, _rust.Tpu)):
+        return _rust.engine_implementation(t, siblings, line_tables)
+    return _engine_implementation_py(t, siblings, line_tables)
+
+
+def _engine_implementation_py(t, siblings, line_tables):
     from .extract_signatures_from_tpus import signatures_for_segment
     from .reconstruct import set_standard_files
     from .unit_reconstruct import reconstruct_linked_unit

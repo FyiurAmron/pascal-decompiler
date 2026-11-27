@@ -175,6 +175,12 @@ def splice_unit_tpu(tpl: bytes, unit_name: str, tpu_data: bytes
 @lru_cache(maxsize=1)
 def stock_unit_inits() -> Tuple[StockInit, ...]:
     """Init bodies of all stock TPUs found in the installed toolchains."""
+    if _enabled() and hasattr(_rust, "stock_unit_inits"):
+        return _rust.stock_unit_inits()
+    return _stock_unit_inits_py()
+
+
+def _stock_unit_inits_py() -> Tuple[StockInit, ...]:
     found: List[StockInit] = []
     seen: Set[Tuple[str, str, bytes]] = set()
     for root, build in _toolchain_roots():
@@ -322,6 +328,12 @@ def stock_unit_code() -> Tuple[StockCode, ...]:
     candidates for matching a game's unit, never a claim that a
     game used them.
     """
+    if _enabled() and hasattr(_rust, "stock_unit_code"):
+        return _rust.stock_unit_code()
+    return _stock_unit_code_py()
+
+
+def _stock_unit_code_py() -> Tuple[StockCode, ...]:
     found: List[StockCode] = []
     seen: Set[Tuple[str, str, int, bytes]] = set()
     for root, build in _toolchain_roots():
@@ -552,6 +564,10 @@ def whole_code_hits(data: bytes, paragraphs=None, registry=None
     `registry` defaults to the installed stock blocks; patched
     records pass their own entries (same matching discipline).
     """
+    return _whole_code_hits(data, paragraphs, registry, use_rust=_enabled())
+
+
+def _whole_code_hits(data, paragraphs, registry, *, use_rust):
     from .segments import qualify_segments
     mz = parse_mz(data)
     bounds = {lo: (lo * 16, min(hi * 16, len(mz.image)))
@@ -559,10 +575,13 @@ def whole_code_hits(data: bytes, paragraphs=None, registry=None
     kinds = {seg.paragraph: seg.kind for seg in qualify_segments(data)}
     if registry is None:
         registry = stock_unit_code()
+    ordered = sorted(paragraphs) if paragraphs is not None else sorted(bounds)
+    selected = [para for para in ordered if kinds.get(para) in ("unit", "system")]
+    if (use_rust and hasattr(_rust, "whole_code_hits") and isinstance(mz, _rust.Mz)
+            and all(type(para) is int for para in selected)):
+        return _rust.whole_code_hits(mz, selected, registry)
     out: Dict[int, List[StockCodeHit]] = {}
-    for para in sorted(paragraphs) if paragraphs is not None else sorted(bounds):
-        if kinds.get(para) not in ("unit", "system"):
-            continue
+    for para in selected:
         start, end = bounds[para]
         out[para] = match_stock_code(
             bytes(mz.image[start:end]),
@@ -588,6 +607,15 @@ def scan_stock_windows(data: bytes, code_hits=None,
     skipped (no guessing). `code_hits` (paragraph -> whole
     hits) may be passed to avoid rescanning.
     """
+    if (_enabled() and hasattr(_rust, "scan_stock_windows")
+            and type(data) is bytes and (code_hits is None or type(code_hits) is dict)
+            and type(builds) is tuple and all(type(build) is str for build in builds)
+            and type(key_min) is int and -(1 << 63) <= key_min < (1 << 63)):
+        return _rust.scan_stock_windows(data, code_hits, builds, key_min)
+    return _scan_stock_windows_py(data, code_hits, builds, key_min)
+
+
+def _scan_stock_windows_py(data, code_hits, builds, key_min):
     from .segments import qualify_segments, unit_init_entries
     mz = parse_mz(data)
     bounds = {lo: (lo * 16, min(hi * 16, len(mz.image)))
@@ -716,6 +744,13 @@ def stock_tpu_image(unit: str, build: str
     magics delimit extents) and re-parses it for validation.
     Deterministic: first provider in registry order holding it.
     """
+    if (_enabled() and hasattr(_rust, "stock_tpu_image")
+            and type(unit) is str and type(build) is str):
+        return _rust.stock_tpu_image(unit, build)
+    return _stock_tpu_image_py(unit, build)
+
+
+def _stock_tpu_image_py(unit: str, build: str) -> Tuple[bytes, str, str, int]:
     import hashlib
     for root, root_build in _toolchain_roots():
         if root_build != build:

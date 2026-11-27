@@ -710,6 +710,7 @@ pub fn split_tape(
 
 /// Test-only probes (leaf differentials; the fixpoint
 /// bridge lands with the flip).
+#[cfg(feature = "python")]
 pub mod probe {
     use pyo3::prelude::*;
     use pyo3::types::PyDict;
@@ -842,6 +843,7 @@ pub mod probe {
 /// FFI crossing per line list. Returns the op tape plus
 /// the outcome plus progress notes; Python applies the
 /// tape with the existing constructors.
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
     use pyo3::types::{PyDict, PyList};

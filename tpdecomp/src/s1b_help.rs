@@ -12,12 +12,16 @@ use indexmap::IndexMap;
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{One, Signed, Zero};
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyAny;
 
 use crate::model::ParamSlotMirror;
 use crate::s1a;
-use crate::s1b::{insns_from_rows, span_ctx_from_py, SpanCtx};
+#[cfg(feature = "python")]
+use crate::s1b::{insns_from_rows, span_ctx_from_py};
+use crate::s1b::SpanCtx;
 use crate::span::{MInsn, has_pfx};
 use crate::x86_ids::{X86_INS_CALL, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JNE, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_MOV, X86_INS_PUSH, X86_INS_XOR};
 
@@ -3810,6 +3814,7 @@ pub fn run_pool_lines(ctx: &SpanCtx) -> Option<Vec<String>> {
 
 /// Test-only probes: one per twin, converting a live ctx per
 /// call (the S1a differential style).
+#[cfg(feature = "python")]
 pub mod probe {
     use super::*;
 

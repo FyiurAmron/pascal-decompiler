@@ -59,8 +59,8 @@ No explanations, finished items or narration shall be placed here.
 - Thin TPC emulation layer to replace the DOSBox-X/DOSEMU dependency.
 - Custom thin project/machine-targeted decoder.
 - Finish the [Python-to-Rust migration](docs/rust-porting-todo.md):
-  port the remaining bundle and TPU renderers and standalone CLI, and
-  replace the Python services still called by native drivers.
+  extend the standalone CLI beyond detection, port bundle, linked-unit,
+  and TPU rendering, and replace Python services called by native drivers.
 - Rayon intra-process parallelism to replace fork workers:
   1. move the hot path to Rust, 2. implement Rayon over it,
   3. measure whether the small-fleet tax survives and tweak

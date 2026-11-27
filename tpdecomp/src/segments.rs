@@ -15,8 +15,7 @@ use pyo3::types::{PyByteArray, PyBytes, PyDict, PyFrozenSet, PyTuple};
 
 use crate::x86_ids;
 
-const WINDOW: i64 = 128;
-const KEY_MIN: i64 = 24;
+pub use crate::exe::{clean_runs, tpl_matches as tpl_matches_rs};
 const PFX_BYTES: [u8; 11] = [
     0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0x66, 0x67,
 ];
@@ -1223,89 +1222,6 @@ fn far_pair(far: &Bound<PyAny>) -> PyResult<(i64, i64)> {
     Ok((items[0].extract::<i64>()?, items[1].extract::<i64>()?))
 }
 
-pub fn clean_runs(dirty: &HashSet<i64>, size: i64) -> Vec<(i64, i64)> {
-    let mut runs = Vec::new();
-    let mut start: Option<i64> = None;
-    for k in 0..=size {
-        if !dirty.contains(&k) {
-            if start.is_none() {
-                start = Some(k);
-            }
-        } else if let Some(a) = start.take() {
-            runs.push((a, k));
-        }
-    }
-    if let Some(a) = start {
-        runs.push((a, size));
-    }
-    runs
-}
-
-pub fn tpl_matches_rs(
-    seg: &[u8],
-    base: i64,
-    relocs: &HashSet<i64>,
-    tpl: &[u8],
-    max_windows: i64,
-) -> bool {
-    let end = ((seg.len() as i64) - WINDOW).max(0) as usize;
-    let mut tried = 0i64;
-    for off in (0..end).step_by(512) {
-        if tried >= max_windows {
-            break;
-        }
-        let win = &seg[off..off + WINDOW as usize];
-        if win.iter().filter(|b| (0x20..0x7F).contains(*b)).count() > (WINDOW / 2) as usize {
-            continue;
-        }
-        tried += 1;
-        let lo = base.saturating_add(off as i64);
-        let hi = lo.saturating_add(WINDOW);
-        let mut dirty: HashSet<i64> = relocs
-            .iter()
-            .filter(|r| lo <= **r && **r < hi)
-            .map(|r| r - lo)
-            .collect();
-        for d in dirty.clone() {
-            dirty.insert(d + 1);
-        }
-        let keys: Vec<(i64, i64)> = clean_runs(&dirty, WINDOW)
-            .into_iter()
-            .filter(|(a, b)| b - a >= KEY_MIN)
-            .collect();
-        if keys.is_empty() {
-            continue;
-        }
-        let mut best = keys[0];
-        for run in &keys[1..] {
-            if run.1 - run.0 > best.1 - best.0 {
-                best = *run;
-            }
-        }
-        let (a, b) = best;
-        let key = &win[a as usize..b as usize];
-        let mut pos = crate::stockunits::find_from(tpl, key, 0);
-        while let Some(found) = pos {
-            let start = found as i64 - a;
-            if start >= 0 {
-                if let Some(cand) = tpl.get(start as usize..(start + WINDOW) as usize) {
-                    if cand.len() == WINDOW as usize
-                        && cand
-                            .iter()
-                            .zip(win.iter())
-                            .enumerate()
-                            .all(|(k, (c, w))| dirty.contains(&(k as i64)) || c == w)
-                    {
-                        return true;
-                    }
-                }
-            }
-            pos = crate::stockunits::find_from(tpl, key, found + 1);
-        }
-    }
-    false
-}
-
 pub fn startup_init_order_rs(
     prologue: &Bound<PyAny>,
     system_seg: i64,
@@ -1435,23 +1351,7 @@ pub fn far_proc_ref_rs(
 
 pub fn bundled_tpls_rs(py: Python<'_>) -> PyResult<IndexMap<String, Vec<u8>>> {
     let root = crate::toolchain::repo_root(py)?;
-    let mut out = IndexMap::new();
-    for (version, name) in [("7.0", "tools/tp70/TURBO.TPL"), ("7.01", "tools/tp701/TURBO.TPL")] {
-        let path = root.join(name);
-        if path.is_file() {
-            out.insert(
-                version.to_string(),
-                std::fs::read(&path).map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        pyo3::exceptions::PyFileNotFoundError::new_err(e.to_string())
-                    } else {
-                        pyo3::exceptions::PyOSError::new_err(e.to_string())
-                    }
-                })?,
-            );
-        }
-    }
-    Ok(out)
+    crate::toolchain::bundled_tpls_at(&root).map_err(crate::toolchain::io_error)
 }
 
 struct ReachView {
@@ -2369,9 +2269,6 @@ pub mod bridge {
         data: &Bound<PyAny>,
     ) -> PyResult<Py<PyAny>> {
         let segments = py.import("tpdecomp.segments")?;
-        let builtins = py.import("builtins")?;
-        let op = py.import("operator")?;
-        let analyse = py.import("tpdecomp.reconstruct")?.getattr("analyse")?;
         let art = segments.getattr("detect")?.call1((data,))?;
         if !art.getattr("kind")?.eq("exe")?
             || !art.getattr("version")?.eq("7.0")?
@@ -2380,132 +2277,27 @@ pub mod bridge {
                 "segment qualification needs a TP 7.0 EXE",
             ));
         }
-        let mz = segments.getattr("parse_mz")?.call1((data,))?;
-        let res = analyse.call1((data,))?;
-        let parts = crate::tpu::unpack_exact(&res, 5)?;
-        let system_seg = &parts[2];
-        let relocs = pyo3::types::PySet::empty(py)?;
-        for item in mz.getattr("relocs")?.try_iter()? {
-            let item = item?;
-            let pair = unpack_pair_sg(&item)?;
-            relocs.add(op.call_method1(
-                "add",
-                (
-                    op.call_method1("mul", (&pair[0], 16))?,
-                    &pair[1],
-                ),
-            )?)?;
-        }
-        let tpls = segments.getattr("bundled_tpls")?.call0()?;
+        let bytes = data.cast::<PyBytes>()?.as_bytes();
+        let mz = crate::mz::parse_mz(py, bytes)?;
+        let system = crate::exe::decode_main(&mz).system_segment;
+        let libraries = segments.getattr("bundled_tpls")?.call0()?.extract()?;
         let out = pyo3::types::PyList::empty(py);
-        for item in mz
-            .call_method0("relocation_segment_ranges")?
-            .try_iter()?
-        {
-            let item = item?;
-            let pair = unpack_pair_sg(&item)?;
-            let start = &pair[0];
-            let end = &pair[1];
-            let base =
-                op.call_method1("mul", (start, 16))?;
-            let size = op.call_method1(
-                "mul",
-                (op.call_method1("sub", (end, start))?, 16),
-            )?;
-            let seg = mz.getattr("image")?.get_item(
-                builtins.getattr("slice")?.call1((
-                    &base,
-                    op.call_method1("add", (&base, &size))?,
-                    py.None(),
-                ))?,
-            )?;
-            let mut inside: Vec<Bound<PyAny>> = Vec::new();
-            for r in relocs.try_iter()? {
-                let r = r?;
-                if base.le(&r)?
-                    && r.lt(op.call_method1("add", (&base, &size))?)?
-                {
-                    inside.push(r);
-                }
-            }
-            let mut zeros: i64 = 0;
-            for b in seg.try_iter()? {
-                if b?.eq(0)? {
-                    zeros += 1;
-                }
-            }
-            let mut ascii_hits: i64 = 0;
-            for b in seg.try_iter()? {
-                let b = b?;
-                if b.ge(0x20)? && b.lt(0x7F)? {
-                    ascii_hits += 1;
-                }
-            }
-            let mut far_calls: i64 = 0;
-            for i in segments
-                .getattr("disassemble")?
-                .call1((
-                    &seg,
-                    0,
-                    pyo3::types::PySet::empty(py)?,
-                ))?
-                .try_iter()?
-            {
-                let i = i?;
-                if !i.getattr("far_call")?.is_none() {
-                    far_calls += 1;
-                }
-            }
-            let segsize: i64 = seg.len()? as i64;
-            let share = ascii_hits * 100
-                / std::cmp::max(segsize, 1);
-            let mut hit = py.None().into_bound(py).into_any();
-            let mut kind = "unit".into_pyobject(py)?.into_any();
-            if start.eq(mz.getattr("cs")?)? {
-                kind = "main".into_pyobject(py)?.into_any();
-            } else if inside.is_empty() && zeros * 2 >= segsize {
-                kind = "filler".into_pyobject(py)?.into_any();
-            } else if !system_seg.is_none()
-                && start.le(system_seg)?
-                && system_seg.lt(end)?
-            {
-                kind = "system".into_pyobject(py)?.into_any();
-                for item in tpls.call_method0("items")?.try_iter()? {
-                    let item = item?;
-                    let pair = unpack_pair_sg(&item)?;
-                    if segments
-                        .getattr("tpl_matches")?
-                        .call1((&seg, &base, &relocs, &pair[1],))?
-                        .is_truthy()?
-                    {
-                        hit = pair[0].clone();
-                        break;
-                    }
-                }
-            } else {
-                for item in tpls.call_method0("items")?.try_iter()? {
-                    let item = item?;
-                    let pair = unpack_pair_sg(&item)?;
-                    if segments
-                        .getattr("tpl_matches")?
-                        .call1((&seg, &base, &relocs, &pair[1],))?
-                        .is_truthy()?
-                    {
-                        hit = pair[0].clone();
-                        break;
-                    }
-                }
-                if !hit.is_none() {
-                    kind = "system".into_pyobject(py)?.into_any();
-                }
-            }
-            out.append(segments.getattr("Segment")?.call1((
-                start,
-                size,
+        let class = segments.getattr("Segment")?;
+        for part in crate::exe::qualify_segments(&mz, system, &libraries) {
+            use crate::exe::SegmentKind;
+            let kind = match part.kind {
+                SegmentKind::Main => "main",
+                SegmentKind::Filler => "filler",
+                SegmentKind::System => "system",
+                SegmentKind::Unit => "unit",
+            };
+            out.append(class.call1((
+                part.paragraph,
+                part.size,
                 kind,
-                share,
-                far_calls,
-                hit,
+                part.ascii_share,
+                part.far_calls,
+                part.tpl_hit,
             ))?)?;
         }
         Ok(out.into_any().unbind())

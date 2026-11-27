@@ -3137,6 +3137,7 @@ pub fn call_with_args(
 
 /// `_accel` probes for the L0 twins (free functions: PyO3 allows
 /// only one `#[pymethods]` block per class).
+#[cfg(feature = "python")]
 pub mod probe {
     use pyo3::prelude::*;
 

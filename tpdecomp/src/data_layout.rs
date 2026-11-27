@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use indexmap::IndexMap;
-use pyo3::prelude::*;
 
 static UNUSED_BYTE_IS_SHORTINT: AtomicU8 = AtomicU8::new(1);
 
@@ -129,18 +128,19 @@ pub fn padding_filler_offsets(
 }
 
 /// Choose the one-byte filler spelling process-wide.
-pub fn set_unused_byte_type(kind: &str) -> PyResult<()> {
+pub fn set_unused_byte_type(kind: &str) -> Result<(), &'static str> {
     let value = kind.trim().to_lowercase();
     if value != "shortint" && value != "byte" {
-        return Err(pyo3::exceptions::PyValueError::new_err(
+        return Err(
             "unused byte type must be 'shortint' (ShortInt) or 'byte' (Byte)",
-        ));
+        );
     }
     UNUSED_BYTE_IS_SHORTINT
         .store(if value == "shortint" { 1 } else { 0 }, Ordering::Relaxed);
     Ok(())
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
 
@@ -211,7 +211,7 @@ pub mod bridge {
 
     #[pyfunction]
     fn set_unused_byte_type(kind: &str) -> PyResult<()> {
-        super::set_unused_byte_type(kind)
+        super::set_unused_byte_type(kind).map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

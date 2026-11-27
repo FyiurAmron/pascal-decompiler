@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use regex::Regex;
 
@@ -26,17 +27,15 @@ fn public_re() -> &'static Regex {
     })
 }
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs")]
+#[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone)]
 pub struct LinkMap {
-    #[pyo3(get)]
     pub segments: HashMap<i64, String>,
-    #[pyo3(get)]
     pub publics: HashMap<(i64, i64), String>,
-    #[pyo3(get)]
     pub empty: HashMap<String, i64>,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl LinkMap {
     #[new]
@@ -53,6 +52,13 @@ impl LinkMap {
         }
     }
 
+    #[pyo3(name = "resolve")]
+    fn py_resolve(&self, segment: i64, offset: i64) -> Option<(String, String)> {
+        self.resolve(segment, offset)
+    }
+}
+
+impl LinkMap {
     /// (unit/segment name, public symbol) for a mapped code address.
     pub fn resolve(&self, segment: i64, offset: i64) -> Option<(String, String)> {
         let unit = self.segments.get(&segment)?;
@@ -99,7 +105,7 @@ fn split_map_lines(text: &str) -> Vec<&str> {
 }
 
 /// Parse code segment names and public symbols from a Turbo Pascal MAP.
-pub fn parse_map_text(text: &str) -> PyResult<LinkMap> {
+pub fn parse_map_text(text: &str) -> Result<LinkMap, std::num::ParseIntError> {
     let mut segments = HashMap::new();
     let mut publics = HashMap::new();
     let mut empty = HashMap::new();
@@ -117,25 +123,17 @@ pub fn parse_map_text(text: &str) -> PyResult<LinkMap> {
         }
         if in_publics {
             if let Some(caps) = public_re().captures(line) {
-                let segment = i64::from_str_radix(&caps[1], 16).map_err(|e| {
-                    pyo3::exceptions::PyValueError::new_err(e.to_string())
-                })?;
-                let offset = i64::from_str_radix(&caps[2], 16).map_err(|e| {
-                    pyo3::exceptions::PyValueError::new_err(e.to_string())
-                })?;
+                let segment = i64::from_str_radix(&caps[1], 16)?;
+                let offset = i64::from_str_radix(&caps[2], 16)?;
                 publics.insert((segment, offset), caps[3].to_string());
             }
             continue;
         }
         if let Some(caps) = segment_re().captures(line) {
             if caps[5].to_uppercase() == "CODE" {
-                let start = i64::from_str_radix(&caps[1], 16).map_err(|e| {
-                    pyo3::exceptions::PyValueError::new_err(e.to_string())
-                })?;
+                let start = i64::from_str_radix(&caps[1], 16)?;
                 if start % 16 == 0 {
-                    let len = i64::from_str_radix(&caps[3], 16).map_err(|e| {
-                        pyo3::exceptions::PyValueError::new_err(e.to_string())
-                    })?;
+                    let len = i64::from_str_radix(&caps[3], 16)?;
                     if len == 0 {
                         empty.insert(caps[4].to_lowercase(), start / 16);
                     } else {
@@ -152,6 +150,7 @@ pub fn parse_map_text(text: &str) -> PyResult<LinkMap> {
     })
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
     use pyo3::types::{PyBytes, PyString};
@@ -159,14 +158,15 @@ pub mod bridge {
     /// Twin probe of `mapfile.parse_map` (bytes or str in).
     #[pyfunction]
     fn parse_map(data: &Bound<PyAny>) -> PyResult<super::LinkMap> {
-        if let Ok(bytes) = data.cast::<PyBytes>() {
+        let parsed = if let Ok(bytes) = data.cast::<PyBytes>() {
             let text: String =
                 bytes.as_bytes().iter().map(|b| *b as char).collect();
             super::parse_map_text(&text)
         } else {
             let text: &str = data.cast::<PyString>()?.to_str()?;
             super::parse_map_text(text)
-        }
+        };
+        parsed.map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
     }
 
     /// Unpack one 2-tuple with exact errors.

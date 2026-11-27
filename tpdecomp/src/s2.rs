@@ -543,6 +543,7 @@ pub fn sweep_frame_untyped(
 
 /// Test-only probes (differentials; production uses the
 /// S2-F bundle bridge, never these per-sweep calls).
+#[cfg(feature = "python")]
 pub mod probe {
     use pyo3::prelude::*;
     use pyo3::types::{PyDict, PySet};
@@ -754,6 +755,7 @@ pub mod probe {
 /// crossing. Output order matches the `SWEEPS` ledger
 /// order: val, chars, caps, files, untyped, bufs triple,
 /// arrays, callarg, string_op.
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
     use pyo3::types::{PyDict, PySet, PyTuple};

@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyTuple};
 
 use crate::x86_ids;
+use crate::artifact::Artifact;
 
 fn bytes_of(value: &Bound<PyAny>) -> PyResult<Vec<u8>> {
     if let Ok(b) = value.cast::<PyBytes>() {
@@ -25,19 +26,6 @@ fn bytes_of(value: &Bound<PyAny>) -> PyResult<Vec<u8>> {
         "a bytes-like object is required, not '{}'",
         name
     )))
-}
-
-fn py_repr(py: Python<'_>, bytes: &[u8]) -> PyResult<String> {
-    Ok(PyBytes::new(py, bytes).repr()?.to_string())
-}
-
-#[pyclass(module = "tpdecomp.tpdecomp_rs")]
-#[derive(Debug, Clone)]
-pub struct Artifact {
-    pub kind: String,
-    pub version: Option<String>,
-    pub verified: bool,
-    pub detail: String,
 }
 
 #[pymethods]
@@ -118,66 +106,6 @@ impl Artifact {
     fn __getnewargs__(&self) -> (String, Option<String>, bool, String) {
         (self.kind.clone(), self.version.clone(), self.verified, self.detail.clone())
     }
-}
-
-pub fn detect_rs(
-    py: Python<'_>,
-    data: &[u8],
-    exe_sigs: &[(Vec<u8>, String)],
-    runtime_mark: &[u8],
-    tpu_versions: &[(u8, String, bool)],
-) -> PyResult<Artifact> {
-    if data.len() >= 3 && data[..3] == *b"TPU" {
-        let vb = data.get(3).copied();
-        if let Some(byte) = vb {
-            if let Some((_, version, ok)) = tpu_versions.iter().find(|(b, _, _)| *b == byte) {
-                return Ok(Artifact {
-                    kind: "tpu".to_string(),
-                    version: Some(version.clone()),
-                    verified: *ok,
-                    detail: format!("magic TPU{}", char::from(byte)),
-                });
-            }
-        }
-        let head = &data[..data.len().min(4)];
-        return Ok(Artifact {
-            kind: "tpu".to_string(),
-            version: None,
-            verified: false,
-            detail: format!("unknown TPU magic {}", py_repr(py, head)?),
-        });
-    }
-    if data.len() >= 2 && (data[..2] == *b"MZ" || data[..2] == *b"ZM") {
-        for (sig, version) in exe_sigs {
-            if crate::stockunits::find_from(data, sig, 0).is_some() {
-                return Ok(Artifact {
-                    kind: "exe".to_string(),
-                    version: Some(version.clone()),
-                    verified: true,
-                    detail: sig.iter().map(|b| char::from(*b)).collect(),
-                });
-            }
-        }
-        if crate::stockunits::find_from(data, runtime_mark, 0).is_some()
-            && crate::stockunits::find_from(data, b"Borland", 0).is_none()
-        {
-            return Ok(Artifact {
-                kind: "exe".to_string(),
-                version: Some("5.5".to_string()),
-                verified: true,
-                detail: "heuristic: Runtime error text, no Borland copyright".to_string(),
-            });
-        }
-        return Ok(Artifact {
-            kind: "exe".to_string(),
-            version: None,
-            verified: false,
-            detail: "MZ executable without a known Borland signature".to_string(),
-        });
-    }
-    Err(pyo3::exceptions::PyValueError::new_err(
-        "neither an MZ executable nor a TPU file",
-    ))
 }
 
 struct ScanInsn {
@@ -361,7 +289,6 @@ pub mod bridge {
 
     #[pyfunction]
     fn detect(
-        py: Python<'_>,
         data: &Bound<PyAny>,
         exe_sigs: Vec<(Vec<u8>, String)>,
         runtime_mark: &Bound<PyAny>,
@@ -369,7 +296,10 @@ pub mod bridge {
     ) -> PyResult<super::Artifact> {
         let data = super::bytes_of(data)?;
         let runtime_mark = super::bytes_of(runtime_mark)?;
-        super::detect_rs(py, &data, &exe_sigs, &runtime_mark, &tpu_versions)
+        crate::artifact::detect(&data, &exe_sigs, &runtime_mark, &tpu_versions)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(
+                "neither an MZ executable nor a TPU file",
+            ))
     }
 
     #[pyfunction]

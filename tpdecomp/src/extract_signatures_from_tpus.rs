@@ -18,7 +18,7 @@ pub mod bridge {
         for entry in roots.try_iter()? {
             let entry = crate::tpu::unpack_exact(&entry?, 2)?;
             let (root, build) = (&entry[0], &entry[1]);
-            for filename in ["TURBO.TPL", "TPP.TPL", "TPW.TPL", "MATH.TPU"] {
+            for filename in crate::toolchain::STOCK_FILENAMES {
                 let path = join.call1((root, filename))?;
                 let data = match path.call_method0("read_bytes") {
                     Ok(data) => data,

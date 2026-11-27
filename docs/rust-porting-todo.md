@@ -183,6 +183,29 @@ per-call routing was measured and fully reverted.
   padding, rebuild verification, and object collection route through Rust.
   Batched scheduling has an unrouted twin; the solver still calls Python
   for the compiler oracle and TPU reconstruction.
+  The standalone executable now builds with
+  `cargo build --no-default-features --bin tpdecomp` and supports
+  `--detect` and `--extract-tpl`. Its byte classifier is shared with the
+  Python extension. TPL extraction validates the physical TPU records;
+  full symbol decoding still uses the extension.
+  The native library also exposes MZ and MAP parsing, main-segment
+  decoding and compiler-frame splitting, toolchain hash reading, OMF
+  writing, and the S1-S6 matching and span-conversion engines.
+  TPU headers, block directories, relocation records, entry points,
+  dependencies, symbol buckets, and procedure signatures are available
+  without Python. Type and variable records and unit rendering still need
+  the extension.
+  Source-file dates and debug line tables also decode without Python.
+  The bundle renderer now calls Rust for linked range selection, filler
+  merging, and observed entry naming.
+  Stock init and code registries, stock TPU image lookup, and block and
+  window scans now route through Rust. Registry generation still needs
+  the full TPU decoder.
+  TPU forging and engine orchestration route through Rust. Code placement,
+  imports, fixups, and synthetic MZ writing are Python-free. The driver
+  still calls Python to discover stock TPUs and render linked units.
+  Full reconstruction and compiler-backed verification still require
+  the extension and Python driver.
 
 Out of scope for this program: behavior changes of any
 kind, public API changes.

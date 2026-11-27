@@ -1316,6 +1316,15 @@ def bench_ledger():
     from tpdecomp.mapfile import LinkMap
     from tpdecomp.mz import parse_mz
     r = _accel._rust
+    link_text = L.SYSTEM_LINK_NOTE + "\n{ Stock System coverage: 11/26 blocks }\n"
+    for bundle in (
+            {},
+            {L.SYSTEM_LINK_FILE: link_text},
+            {"SYSTEM.TPU": b"x", L.SYSTEM_LINK_FILE: L.SYSTEM_LINK_NOTE},
+            {"SYSTEM.TPU": b"x", L.SYSTEM_LINK_FILE: link_text}):
+        assert L._system_link_text_py(bundle) == r.system_link_text(bundle)
+        assert L._system_layout_marker_py(bundle) == r.system_layout_marker(bundle)
+
     texts = [
         "",
         "unit U;\ninterface\nend.\n",
@@ -1537,10 +1546,42 @@ def bench_stockunits():
     if not inits or not codes:
         print("stockunits skipped (no stock registries)")
         return
+    assert S._stock_unit_inits_py() == r.stock_unit_inits()
+    assert S._stock_unit_code_py() == r.stock_unit_code()
+    time_both("stock-init-registry", S._stock_unit_inits_py,
+              r.stock_unit_inits, 3, gate=False)
+    time_both("stock-code-registry", S._stock_unit_code_py,
+              r.stock_unit_code, 3, gate=False)
+    unit, build = codes[0].unit, codes[0].build
+    assert S._stock_tpu_image_py(unit, build) == r.stock_tpu_image(unit, build)
+    for reader in (S._stock_tpu_image_py, r.stock_tpu_image):
+        try:
+            reader("Absent", "unknown")
+        except ValueError as error:
+            assert str(error) == "no stock TPU image for Absent (unknown)"
+        else:
+            raise AssertionError("unknown build returned a stock TPU")
+    time_both("stock-tpu-image",
+              lambda: S._stock_tpu_image_py(unit, build),
+              lambda: r.stock_tpu_image(unit, build), 3, gate=False)
     from tpdecomp.mz import parse_mz
     with open("corpus/OTCHLAN.EXE", "rb") as h:
         data = h.read()
     mz = parse_mz(data)
+    from tpdecomp.segments import qualify_segments
+    paragraphs = sorted(s.paragraph for s in qualify_segments(data)
+                        if s.kind in ("unit", "system"))
+    whole = S._whole_code_hits(data, paragraphs, codes, use_rust=False)
+    assert whole == r.whole_code_hits(mz, paragraphs, codes)
+    builds = ("7.01", "7.0")
+    assert S._scan_stock_windows_py(data, whole, builds, 24) == \
+        r.scan_stock_windows(data, whole)
+    time_both("stock-whole-hits",
+              lambda: S._whole_code_hits(data, paragraphs, codes, use_rust=False),
+              lambda: r.whole_code_hits(mz, paragraphs, codes), 1, gate=False)
+    time_both("stock-window-scans",
+              lambda: S._scan_stock_windows_py(data, whole, builds, 24),
+              lambda: r.scan_stock_windows(data, whole), 1, gate=False)
     segments = []
     for lo, hi in mz.relocation_segment_ranges()[:8]:
         seg = bytes(mz.image[lo * 16:hi * 16])
@@ -1905,6 +1946,7 @@ def bench_stockunits():
 
 @bench
 def bench_segments():
+    from pathlib import Path
     from tpdecomp import _accel
     from tpdecomp import segments as G
     from tpdecomp.disasm import Insn
@@ -2087,6 +2129,10 @@ def bench_segments():
                          for s in rs]
     assert _snapq(G.qualify_segments(data)) == \
         _snapq(r.qualify_segments(data))
+    for path in ("corpus/BOMBKI/BOMBKI.EXE", "corpus/DIGIWARR.EXE"):
+        image = Path(path).read_bytes()
+        assert _snapq(G.qualify_segments(image)) == \
+            _snapq(r.qualify_segments(image)), path
 
     # --- X10 timings (info only) ---
     time_both("seg-qualify",
@@ -2136,6 +2182,7 @@ def bench_detect():
                b"ZM" + bytes(100), b"TPU\xff" + bytes(10),
                bytearray(b"MZ" + bytes(60)), b"MZRuntime error x",
                b"MZRuntime error xBorland"]
+    inputs.extend(b"TPU" + bytes([byte]) for byte in range(256))
     check_equal("detect",
                 [(outcome(D._detect_py, blob), outcome(rs_detect, blob))
                  for blob in inputs])
@@ -2767,15 +2814,44 @@ def bench_tpu_solver():
 
 @bench
 def bench_tpu_engine():
-    # Unrouted: forge_link and the fixup patcher need native Tpu
-    # views to beat the getattr tax, so they port with tpu; the
-    # self-contained leaves twin here, equality-gated.
     import glob
+    from pathlib import Path
+    from unittest.mock import patch
     from tpdecomp import _accel
     from tpdecomp import tpu_engine as G
     from tpdecomp.stockunits import _iter_tpus
     from tpdecomp.tpu import parse_tpu
     r = _accel._rust
+    for has_init in (False, True):
+        packed = (has_init, b"\x90" * 17, b"\xcb", {"Z": b"\x90", "A": b""},
+                  5, b"signature")
+        assert G._prepare_forged_image_py(*packed) == r.prepare_forged_image(*packed)
+    time_both("engine-image-layout",
+              lambda: G._prepare_forged_image_py(*packed),
+              lambda: r.prepare_forged_image(*packed), 500, gate=False)
+    fixture = (bytes(128), [(2, 4)], (2, 3, 4), (2, 16))
+    for entries in ((None, 4), (8, None), (8, 4)):
+        args = (*fixture, entries, (1, 2, 3))
+        assert G._finish_forged_exe_py(*args) == r.finish_forged_exe(*args)
+    time_both("engine-wrap-mz",
+              lambda: G._finish_forged_exe_py(*args),
+              lambda: r.finish_forged_exe(*args), 500, gate=False)
+    units = {}
+    for name in ("MONSTRA", "PRZEDM", "SWIAT"):
+        unit = parse_tpu(Path(f"corpus/BOMBKI/{name}.TPU").read_bytes())
+        units[unit.name] = unit
+    for name, unit in units.items():
+        with patch.object(G, "_enabled", return_value=False):
+            reference = G.forge_link(unit, units)
+            source = G._engine_implementation_py(unit, units, None)
+        assert reference is not None
+        assert reference == G.forge_link(unit, units), name
+        assert source == r.engine_implementation(unit, units), name
+    model_args = (
+        unit, G._var_bases(unit), {name.lower(): tpu for name, tpu in units.items()},
+        {("system", 0): 0xF000}, {("system", 0): {0, 256}},
+    )
+    assert G._forged_var_model_py(*model_args) == r.forged_var_model(*model_args, G._TAG_ITEMS)
     kw = dict(image=b"img", unit_para=2, sys_para=5,
               unit_entries={0: "P"}, pseudo_entries={5: {1: "Q"}},
               seg_names={2: "U"}, global_items=[("byte", 0, 4)],
@@ -3235,6 +3311,19 @@ def bench_tpunames():
                     _m1[_k].coverage) == \
                 (_m2[_k].tpu_file, _m2[_k].unit_name,
                  _m2[_k].coverage)
+        with open(_td2 + "/S.TPU", "rb") as stream:
+            raw = stream.read()
+        unit = parse_tpu(raw)
+        _, records = N.decode_tables(unit, raw)
+        names = list(N.tables_by_name(raw, records))
+        match = _NSN(tpu=unit, tpu_file="S.TPU", hits={})
+        with _patch3.object(N, "match_tpu_units", return_value={1: match}), \
+                _patch3.object(N, "tpu_proc_names",
+                               return_value={0: names[0], 1: names[1], 2: names[2]}):
+            table_args = (_td2, _img, set(), {}, {1: {0: "Shared", 1: "Shared"}})
+            expected = N.tpu_line_tables(*table_args)
+            assert list(expected[1]) == ["P0002"]
+            assert expected == r.tpu_line_tables(*table_args)
         time_both("names-matchunits",
                   lambda: N.match_tpu_units(_img, set(),
                                             {1: (0, 5000)}, _td2),
@@ -3272,8 +3361,22 @@ def bench_tpunames():
                            name="b")])
     assert N._interface_decl_blocks(_ivd, _ivt, {0: 0x1000}) == \
         r.interface_decl_blocks(_ivd, _ivt, {0: 0x1000})
+    assert N._regroup_interface_vars(_ivd, _ivt, {0: 0x1000}) == \
+        r.regroup_interface_vars(_ivd, _ivt, {0: 0x1000})
+    _ivt.vars[1].block, _ivt.vars[1].offset = 1, 0
+    _fitted = {0: 0x1000, 1: 0x1002}
+    assert N._regroup_interface_vars(_ivd, _ivt, _fitted) == \
+        r.regroup_interface_vars(_ivd, _ivt, _fitted)
+    _ivt.vars[1].block, _ivt.vars[1].offset = 0, 2
     _swn = open("corpus/BOMBKI/SWIAT.TPU", "rb").read()
     _swt = parse_tpu(_swn)
+    fit_text = ("{ original paragraph 0001h }\nunit U;\n" + _ivd
+                + "procedure p;\nbegin\nend;\nend.\n")
+    for first_c in (2, 12, 21):
+        fit_args = (fit_text, _ivt, {0: 0x1000}, first_c)
+        assert N._fit_interface_budget(*fit_args) == r.fit_interface_budget(*fit_args)
+    assert N._fit_unit_budget(fit_text, _swt, _swn, None) == \
+        r.fit_unit_budget(fit_text, _swt, _swn, None)
     _utx = ("unit swiat;\ninterface\nuses Crt;\n"
             "implementation\nuses Dos;\nend.\n")
     assert N._fix_interface_uses(_utx, _swt, _swn) == \
@@ -5166,11 +5269,26 @@ def bench_system_layout():
 @bench
 def bench_project():
     import random
+    from pathlib import Path
     from types import SimpleNamespace
     from unittest.mock import patch
     from tpdecomp import _accel
     from tpdecomp import project as P
     r = _accel._rust
+
+    for path in ("corpus/BOMBKI/BOMBKI.EXE", "corpus/OTCHLAN.EXE",
+                 "corpus/DIGIWARR.EXE"):
+        data = Path(path).read_bytes()
+        mz = P.parse_mz(data)
+        kinds = {s.paragraph: s.kind for s in P.qualify_segments(data)}
+        left = P._bundle_segment_layout_py(mz, kinds)
+        right = r.bundle_segment_layout(mz, kinds)
+        assert left == right, path
+        assert [list(group) for group in left[:-1]] == \
+            [list(group) for group in right[:-1]], path
+    time_both("proj-bundle-layout",
+              lambda: P._bundle_segment_layout_py(mz, kinds),
+              lambda: r.bundle_segment_layout(mz, kinds), 10)
 
     jobs = [(index, (), {}) for index in range(5)]
 

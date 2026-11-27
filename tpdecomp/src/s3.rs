@@ -287,6 +287,7 @@ pub fn unit_caller_shapes(
 /// The S3 subsystem bridge: caller shapes in one FFI
 /// crossing per unit. Also the differential surface (the
 /// slice is a single function).
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
     use pyo3::types::{PyDict, PyList};

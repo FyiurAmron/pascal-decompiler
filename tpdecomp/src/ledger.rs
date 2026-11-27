@@ -439,6 +439,18 @@ fn system_link_text_dict(bundle: &Bound<PyDict>) -> PyResult<String> {
         .unwrap_or_default())
 }
 
+fn system_layout_marker_dict(bundle: &Bound<PyDict>) -> PyResult<String> {
+    static COVERAGE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let coverage = COVERAGE.get_or_init(|| {
+        Regex::new(r"\{ Stock System coverage: (\d+/\d+) blocks \}").unwrap()
+    });
+    let text = system_link_text_dict(bundle)?;
+    Ok(coverage.captures(&text).map_or_else(
+        || "[TPU: recovered System layout]".to_owned(),
+        |parts| format!("[TPU req due to {} blocks used]", &parts[1]),
+    ))
+}
+
 pub fn tpu_side_text_dict(bundle: &Bound<PyDict>, stem: &str) -> PyResult<String> {
     if stem.eq_ignore_ascii_case("system") {
         let text = system_link_text_dict(bundle)?;
@@ -835,6 +847,16 @@ pub mod bridge {
     }
 
     #[pyfunction]
+    fn system_link_text(bundle: &Bound<PyDict>) -> PyResult<String> {
+        super::system_link_text_dict(bundle)
+    }
+
+    #[pyfunction]
+    fn system_layout_marker(bundle: &Bound<PyDict>) -> PyResult<String> {
+        super::system_layout_marker_dict(bundle)
+    }
+
+    #[pyfunction]
     fn masked_diffs(
         orig: &[u8],
         orig_sites: Vec<i64>,
@@ -884,6 +906,8 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(stdlib_shim, m)?)?;
         m.add_function(wrap_pyfunction!(tpu_shadowed, m)?)?;
         m.add_function(wrap_pyfunction!(tpu_side_text, m)?)?;
+        m.add_function(wrap_pyfunction!(system_link_text, m)?)?;
+        m.add_function(wrap_pyfunction!(system_layout_marker, m)?)?;
         m.add_function(wrap_pyfunction!(masked_diffs, m)?)?;
         m.add_function(wrap_pyfunction!(sites, m)?)?;
         m.add_function(wrap_pyfunction!(link_sources, m)?)?;

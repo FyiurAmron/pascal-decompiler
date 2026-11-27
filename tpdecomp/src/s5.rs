@@ -938,6 +938,7 @@ pub fn var_core(
 
 /// Test-only probes (differentials; production uses
 /// the S5 bridge, never these per-scan calls).
+#[cfg(feature = "python")]
 pub mod probe {
     use pyo3::prelude::*;
     use pyo3::types::{PyDict, PyList, PySet};
@@ -1200,6 +1201,7 @@ pub mod probe {
 
 /// The S5 subsystem bridge: the var census in one FFI
 /// crossing per entry. Returns the item list or None.
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
     use pyo3::types::PyDict;

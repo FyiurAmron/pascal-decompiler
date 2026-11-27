@@ -19,11 +19,14 @@
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::{PyAny, PyDict, PyList, PySet};
 
 use crate::model::{HelperMirror, ParamSlotMirror, RecordLayoutMirror,
                          SigMirror};
+#[cfg(feature = "python")]
 use crate::s1b_nest::{StrOperand, TablePart};
 use crate::s1a;
 use crate::span::{MInsn, has_pfx};
@@ -65,6 +68,7 @@ pub struct Found {
 }
 
 /// Extract one `(stop, lines)` flat entry.
+#[cfg(feature = "python")]
 fn flat_from_py(value: &Bound<PyAny>) -> PyResult<(i64, Vec<String>)> {
     let tuple: (i64, Vec<String>) = value.extract()?;
     Ok(tuple)
@@ -72,6 +76,7 @@ fn flat_from_py(value: &Bound<PyAny>) -> PyResult<(i64, Vec<String>)> {
 
 /// Convert a live `_SpanShapes` into the mirror (lockstep state
 /// injection; every sink converts in iteration order).
+#[cfg(feature = "python")]
 pub fn found_from_py(obj: &Bound<PyAny>) -> PyResult<Found> {
     let get = |name: &str| obj.getattr(name);
     let mut found = Found::default();
@@ -138,6 +143,7 @@ pub fn found_from_py(obj: &Bound<PyAny>) -> PyResult<Found> {
 /// Build a live `_SpanShapes` from the mirror (lockstep compare
 /// and the final bridge return; dicts fill in mirror order so
 /// insertion order survives the round trip).
+#[cfg(feature = "python")]
 pub fn found_to_py(py: Python<'_>, found: &Found) -> PyResult<Py<PyAny>> {
     let module = py.import("tpdecomp.unit_reconstruct")?;
     let cls = module.getattr("_SpanShapes")?;
@@ -214,6 +220,7 @@ pub enum VsinkVote {
     Slot(i64, i64, i64, String, i64),
 }
 
+#[cfg(feature = "python")]
 impl VsinkVote {
     /// Convert one vote tuple (the tag decides the shape).
     pub fn from_py(value: &Bound<PyAny>) -> PyResult<Self> {
@@ -317,6 +324,7 @@ pub struct SpanCtx {
 }
 
 /// `Dict[int, int]` in iteration order.
+#[cfg(feature = "python")]
 fn int_map(dict: &Bound<PyDict>) -> PyResult<IndexMap<i64, i64>> {
     let mut out = IndexMap::with_capacity(dict.len());
     for (key, value) in dict.iter() {
@@ -326,6 +334,7 @@ fn int_map(dict: &Bound<PyDict>) -> PyResult<IndexMap<i64, i64>> {
 }
 
 /// `Dict[int, str]` in iteration order.
+#[cfg(feature = "python")]
 fn str_map(dict: &Bound<PyDict>) -> PyResult<IndexMap<i64, String>> {
     let mut out = IndexMap::with_capacity(dict.len());
     for (key, value) in dict.iter() {
@@ -335,6 +344,7 @@ fn str_map(dict: &Bound<PyDict>) -> PyResult<IndexMap<i64, String>> {
 }
 
 /// `Dict[int, (str, str)]` in iteration order.
+#[cfg(feature = "python")]
 fn pair_map(
     dict: &Bound<PyDict>,
 ) -> PyResult<IndexMap<i64, (String, String)>> {
@@ -346,6 +356,7 @@ fn pair_map(
 }
 
 /// `Dict[int, Dict[int, str]]` in iteration order, both levels.
+#[cfg(feature = "python")]
 fn nested_str_map(
     dict: &Bound<PyDict>,
 ) -> PyResult<IndexMap<i64, IndexMap<i64, String>>> {
@@ -359,6 +370,7 @@ fn nested_str_map(
 
 /// Convert a live `_SpanCtx` into the mirror (one bridge call
 /// per span; every map converts in iteration order).
+#[cfg(feature = "python")]
 pub fn span_ctx_from_py(obj: &Bound<PyAny>) -> PyResult<SpanCtx> {
     let get = |name: &str| obj.getattr(name);
     let get_dict = |name: &str| -> PyResult<Bound<PyDict>> {
@@ -1121,6 +1133,7 @@ impl Engine {
 /// Convert instruction rows from the 8-tuple layout the tests
 /// assemble (`addr, raw, mnemonic, op_str, reloc,
 /// branch_target, far_call, id`), the same layout `SpanView` takes.
+#[cfg(feature = "python")]
 pub fn insns_from_rows(rows: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
     let mut insns = Vec::new();
     for row in rows.try_iter()? {
@@ -1142,6 +1155,7 @@ pub fn insns_from_rows(rows: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
 
 /// Parse a longexpr node tuple (unknown tags decline,
 /// exactly like the original's final None).
+#[cfg(feature = "python")]
 fn long_node_from_py(
     obj: &Bound<PyAny>,
 ) -> PyResult<Option<crate::s1a::LongNode>> {
@@ -1245,6 +1259,7 @@ fn long_node_from_py(
 }
 
 /// Render a longexpr node as tag-headed tuples.
+#[cfg(feature = "python")]
 fn long_node_to_val(node: &crate::s1a::LongNode) -> crate::span::Val {
     use crate::s1a::LongNode;
     use crate::span::Val;
@@ -1322,6 +1337,7 @@ fn long_node_to_val(node: &crate::s1a::LongNode) -> crate::span::Val {
 
 /// Guard a probe position the way direct indexing does
 /// (negatives wrap, anything else out of range fails).
+#[cfg(feature = "python")]
 pub(crate) fn check_pos(total: i64, pos: i64) -> PyResult<()> {
     if pos < -total || pos >= total {
         return Err(pyo3::exceptions::PyIndexError::new_err(
@@ -1333,6 +1349,7 @@ pub(crate) fn check_pos(total: i64, pos: i64) -> PyResult<()> {
 
 /// Guard a probe position for twins that decline (rather
 /// than index) past the end: only deep negatives fail.
+#[cfg(feature = "python")]
 pub(crate) fn check_pos_lo(total: i64, pos: i64) -> PyResult<()> {
     if pos < -total {
         return Err(pyo3::exceptions::PyIndexError::new_err(
@@ -1343,6 +1360,7 @@ pub(crate) fn check_pos_lo(total: i64, pos: i64) -> PyResult<()> {
 }
 
 /// Render a row verdict in Python shape.
+#[cfg(feature = "python")]
 fn verdict_to_py(py: Python<'_>, verdict: &RowVerdict) -> Py<PyAny> {
     match verdict {
         RowVerdict::Next => "next".into_pyobject(py).unwrap().into_any().unbind(),
@@ -1360,6 +1378,7 @@ fn verdict_to_py(py: Python<'_>, verdict: &RowVerdict) -> Py<PyAny> {
 
 /// Convert a string-operand probe value: ints pass through,
 /// table/ptable arms take 6/7-tuples (tag plus fields).
+#[cfg(feature = "python")]
 fn str_operand_of(
     kind: &str,
     val: &Bound<PyAny>,
@@ -1396,11 +1415,13 @@ fn str_operand_of(
 /// Test-only lockstep engine: the harness injects the Python
 /// scan state before each ported row and compares the verdict
 /// plus the resulting state after.
+#[cfg(feature = "python")]
 #[pyclass]
 pub struct LockstepEngine {
     engine: Engine,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl LockstepEngine {
     /// Build over instruction rows plus a live `_SpanCtx`.
@@ -2062,6 +2083,7 @@ impl LockstepEngine {
 }
 
 /// Test-only probes: converters plus the lockstep engine.
+#[cfg(feature = "python")]
 pub mod probe {
     use super::*;
 

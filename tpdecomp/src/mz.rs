@@ -7,8 +7,10 @@
 
 use std::collections::HashSet;
 
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 
+#[cfg(feature = "python")]
 fn struct_error(py: Python<'_>, need: usize, at: usize, len: usize) -> PyErr {
     let msg = format!(
         "unpack_from requires a buffer of at least {} bytes for unpacking {} bytes at offset {} (actual buffer size is {})",
@@ -23,6 +25,7 @@ fn struct_error(py: Python<'_>, need: usize, at: usize, len: usize) -> PyErr {
         .unwrap_or_else(|e| e)
 }
 
+#[cfg(feature = "python")]
 fn read_u16(py: Python<'_>, data: &[u8], at: usize) -> PyResult<u16> {
     if at + 2 > data.len() {
         return Err(struct_error(py, 2, at, data.len()));
@@ -30,27 +33,33 @@ fn read_u16(py: Python<'_>, data: &[u8], at: usize) -> PyResult<u16> {
     Ok(u16::from_le_bytes([data[at], data[at + 1]]))
 }
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs")]
+#[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone)]
 pub struct Mz {
-    #[pyo3(get)]
     pub image: Vec<u8>,
-    #[pyo3(get)]
     pub relocs: Vec<(i64, i64)>,
-    #[pyo3(get)]
     pub cs: i64,
-    #[pyo3(get)]
     pub ip: i64,
-    #[pyo3(get)]
     pub ss: i64,
-    #[pyo3(get)]
     pub sp: i64,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl Mz {
-    pub fn reloc_linear(&self) -> HashSet<i64> {
-        self.relocs.iter().map(|(s, o)| s * 16 + o).collect()
+    #[pyo3(name = "reloc_linear")]
+    fn py_reloc_linear(&self) -> HashSet<i64> {
+        self.reloc_linear()
+    }
+
+    #[pyo3(name = "reloc_targets")]
+    fn py_reloc_targets(&self) -> HashSet<i64> {
+        self.reloc_targets()
+    }
+
+    #[pyo3(name = "relocation_segment_ranges")]
+    fn py_relocation_segment_ranges(&self) -> Vec<(i64, i64)> {
+        self.relocation_segment_ranges()
     }
 
     pub fn word(&self, py: Python<'_>, linear: i64) -> PyResult<u16> {
@@ -75,6 +84,12 @@ impl Mz {
             );
         }
         read_u16(py, &self.image, linear as usize)
+    }
+}
+
+impl Mz {
+    pub fn reloc_linear(&self) -> HashSet<i64> {
+        self.relocs.iter().map(|(s, o)| s * 16 + o).collect()
     }
 
     /// Segment values (paragraphs) stored in relocated words.
@@ -116,15 +131,69 @@ impl Mz {
     }
 }
 
-/// Parse an MZ executable header.
-pub fn parse_mz(py: Python<'_>, data: &[u8]) -> PyResult<Mz> {
-    if data.len() < 2 || (&data[..2] != b"MZ" && &data[..2] != b"ZM") {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "not an MZ executable",
-        ));
+#[derive(Debug)]
+pub enum MzError {
+    MissingMagic,
+    Truncated { need: usize, at: usize, len: usize },
+}
+
+#[derive(Debug)]
+pub struct WordOutOfRange;
+
+/// Preserve the TPU driver's synthetic MZ layout. It writes records
+/// immediately after the 28-byte header while advertising offset 0x20.
+pub(crate) fn wrap_forged_mz(
+    image: &[u8],
+    relocs: &[(i64, i64)],
+    cs: i64,
+    ip: i64,
+    ss: i64,
+    sp: i64,
+) -> Result<Vec<u8>, WordOutOfRange> {
+    let count = u16::try_from(relocs.len()).map_err(|_| WordOutOfRange)?;
+    let header_size = (0x20 + 4 * usize::from(count)).div_ceil(16);
+    let total = 16 * header_size + image.len();
+    let mut out = Vec::with_capacity(total);
+    let mut word = |value: i64| {
+        let value = u16::try_from(value).map_err(|_| WordOutOfRange)?;
+        out.extend_from_slice(&value.to_le_bytes());
+        Ok(())
+    };
+    for value in [
+        0x5A4D,
+        (total % 512) as i64,
+        total.div_ceil(512) as i64,
+        i64::from(count),
+        header_size as i64,
+        0,
+        0xFFFF,
+        ss,
+        sp,
+        0,
+        ip,
+        cs,
+        0x20,
+        0,
+    ] {
+        word(value)?;
     }
+    for &(segment, offset) in relocs {
+        word(offset)?;
+        word(segment)?;
+    }
+    out.resize(16 * header_size, 0);
+    out.extend_from_slice(image);
+    Ok(out)
+}
+
+/// Parse an MZ executable without requiring a Python interpreter.
+pub fn parse_mz_bytes(data: &[u8]) -> Result<Mz, MzError> {
+    if data.len() < 2 || (&data[..2] != b"MZ" && &data[..2] != b"ZM") {
+        return Err(MzError::MissingMagic);
+    }
+    let truncated = |need, at| MzError::Truncated { need, at, len: data.len() };
     if data.len() < 28 {
-        return Err(struct_error(py, 28, 0, data.len()));
+        return Err(truncated(28, 0));
     }
     let h = |i: usize| u16::from_le_bytes([data[2 * i], data[2 * i + 1]]) as i64;
     let (last, pages, nrel, hdr) = (h(1), h(2), h(3), h(4));
@@ -139,7 +208,7 @@ pub fn parse_mz(py: Python<'_>, data: &[u8]) -> PyResult<Mz> {
     for i in 0..nrel as usize {
         let at = roff as usize + 4 * i;
         if at + 4 > data.len() {
-            return Err(struct_error(py, 4, at, data.len()));
+            return Err(truncated(4, at));
         }
         let off = u16::from_le_bytes([data[at], data[at + 1]]) as i64;
         let seg = u16::from_le_bytes([data[at + 2], data[at + 3]]) as i64;
@@ -155,6 +224,14 @@ pub fn parse_mz(py: Python<'_>, data: &[u8]) -> PyResult<Mz> {
     })
 }
 
+#[cfg(feature = "python")]
+pub fn parse_mz(py: Python<'_>, data: &[u8]) -> PyResult<Mz> {
+    parse_mz_bytes(data).map_err(|err| match err {
+        MzError::MissingMagic => pyo3::exceptions::PyValueError::new_err("not an MZ executable"),
+        MzError::Truncated { need, at, len } => struct_error(py, need, at, len),
+    })
+}
+
 /// (start, end) linear range of the program's own code segment.
 pub fn main_segment(mz: &Mz) -> (i64, i64) {
     let mut later: Vec<i64> =
@@ -167,6 +244,7 @@ pub fn main_segment(mz: &Mz) -> (i64, i64) {
     (mz.cs * 16, end_para * 16)
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
 
