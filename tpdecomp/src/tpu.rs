@@ -10,18 +10,22 @@
 //! and the checksum predictors port next; disasm/emulator-bound
 //! composers stay Python until their dependencies go native.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use indexmap::IndexMap;
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDateTime, PyDict, PySet, PySlice};
+use pyo3::types::{PyBytes, PyDateTime, PyDict, PySlice};
 use crate::tpu_layout::{
-    byte_at, clamp_range, passing, read_code_blocks, read_entries, read_file_records, read_header,
-    read_layout, read_proc_signature, read_symbols, read_units, signature_fits, slice as bslice,
-    tag_kind, unit_name, unpack_offset, Entry, LayoutError, ProcParam, ProcSig, Reloc, TpuVersion,
+    byte_at, clamp_range, infer_constants, parse_interface_types,
+    read_declared_constants,
+    read_file_records, read_header, read_integer_constant, read_proc_signature, read_symbols,
+    read_tpu, signature_fits, slice as bslice,
+    tag_kind, unpack_offset,
+    CodeSymbols, CodeUnit, DataSymbols, Entry, LayoutError, ParsedTpu, ProcParam, ProcSig, Reloc,
+    TpuVersion,
 };
-pub use crate::tpu_layout::Block;
+pub use crate::tpu_layout::{Block, ConstSym, ConstVarSym, DataBlock, FieldSym, ProcSym, TypeSym, VarSym};
 
 // ---------------------------------------------------------------------------
 // exact bytes indexing
@@ -263,15 +267,6 @@ impl ProcSig {
     }
 }
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct FieldSym {
-    pub name: String,
-    pub offset: i64,
-    pub spell: String,
-    pub size: i64,
-}
-
 #[pymethods]
 impl FieldSym {
     #[new]
@@ -311,25 +306,6 @@ impl FieldSym {
 
 fn unfield_vec(fs: Vec<Bound<'_, FieldSym>>) -> Vec<FieldSym> {
     fs.iter().map(|f| FieldSym::clone(&f.borrow())).collect()
-}
-
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct TypeSym {
-    pub name: String,
-    pub kind: String,
-    pub size: i64,
-    pub maxlen: i64,
-    pub low: i64,
-    pub high: i64,
-    pub elem: String,
-    pub fields: Vec<FieldSym>,
-    pub fixed: Vec<FieldSym>,
-    pub arms: Vec<Vec<FieldSym>>,
-    pub target: String,
-    pub sig: Option<ProcSig>,
-    pub rec_off: i64,
-    pub self_ptr: i64,
 }
 
 #[pymethods]
@@ -428,20 +404,6 @@ impl TypeSym {
             self.self_ptr
         ))
     }
-}
-
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ConstVarSym {
-    pub name: String,
-    pub block: i64,
-    pub offset: i64,
-    pub size: i64,
-    pub kind: String,
-    pub value: i64,
-    pub in_interface: bool,
-    pub rec_off: i64,
-    pub inferred: bool,
 }
 
 #[pymethods]
@@ -652,18 +614,6 @@ impl Entry {
     }
 }
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProcSym {
-    pub name: String,
-    pub entry: i64,
-    pub code_type: i64,
-    pub num_args: i64,
-    pub in_interface: bool,
-    pub sig: Option<ProcSig>,
-    pub rec_off: i64,
-}
-
 /// 7.0 assembler-proc flag bit (matches `tpu.ASSEMBLER_70`).
 const ASSEMBLER_70: i64 = 0x80;
 
@@ -740,18 +690,6 @@ impl ProcSym {
     }
 }
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct VarSym {
-    pub name: String,
-    pub block: i64,
-    pub offset: i64,
-    pub size: i64,
-    pub in_interface: bool,
-    pub kind: String,
-    pub tag: i64,
-}
-
 #[pymethods]
 impl VarSym {
     #[new]
@@ -801,15 +739,6 @@ impl VarSym {
     }
 }
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ConstSym {
-    pub name: String,
-    pub value: i64,
-    pub in_interface: bool,
-    pub rec_off: i64,
-}
-
 #[pymethods]
 impl ConstSym {
     #[new]
@@ -846,15 +775,6 @@ impl ConstSym {
             self.rec_off
         ))
     }
-}
-
-#[pyclass(module = "tpdecomp.tpdecomp_rs", get_all, set_all)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct DataBlock {
-    pub name: String,
-    pub size: i64,
-    pub data: Vec<u8>,
-    pub in_interface: bool,
 }
 
 #[pymethods]
@@ -1215,103 +1135,12 @@ fn parse_sig_70(
 #[pyfunction]
 #[pyo3(signature = (data, info, syslink = None))]
 fn parse_const(py: Python<'_>, data: &[u8], info: i64, syslink: Option<i64>) -> PyResult<Option<i64>> {
-    let n = data.len() as i64;
-    if info.checked_add(8).is_none_or(|x| x > n) {
-        return Ok(None);
-    }
-    if bslice(data, info, info + 2) != b"\x52\x01" {
-        return Ok(None);
-    }
-    let want = syslink.unwrap_or(0xFC);
-    if r16(py, data, info + 2)? != want {
-        return Ok(None);
-    }
-    let bs = bslice(data, info + 4, info + 8);
-    Ok(Some(i32::from_le_bytes([bs[0], bs[1], bs[2], bs[3]]) as i64))
-}
-
-/// (spelling, bytes) for a type ref, else None.
-fn elem_spell(
-    tagval: i64,
-    scope: i64,
-    syslink: i64,
-    ownlink: Option<i64>,
-    typemap: &IndexMap<i64, String>,
-    sizes: &HashMap<String, i64>,
-) -> Option<(String, i64)> {
-    if scope == syslink
-        && (tagval & 0xFF00 == 0x0000 || tagval & 0xFF00 == 0x0100)
-    {
-        return tag_kind(tagval & 0xFF).map(|(k, s)| (k.to_string(), s));
-    }
-    if let Some(own) = ownlink {
-        if scope == own {
-            if let Some(nm) = typemap.get(&tagval) {
-                if let Some(&s) = sizes.get(nm) {
-                    return Some((nm.clone(), s));
-                }
-            }
-        }
-    }
-    None
-}
-
-/// (low, high, elem-spell, bytes) of an array descriptor, else None.
-fn array_desc(
-    py: Python<'_>,
-    data: &[u8],
-    base: i64,
-    syslink: i64,
-    ownlink: Option<i64>,
-    typemap: &IndexMap<i64, String>,
-    sizes: &HashMap<String, i64>,
-    bound: Option<i64>,
-) -> PyResult<Option<(i64, i64, String, i64)>> {
-    let lim = bound.unwrap_or(data.len() as i64);
-    if base.checked_add(40).is_none_or(|x| x > lim) {
-        return Ok(None);
-    }
-    if r16(py, data, base)? == 0 {
-        return Ok(None);
-    }
-    let low = r16(py, data, base + 12)?;
-    let high = r16(py, data, base + 16)?;
-    let size = r16(py, data, base + 26)?;
-    let elem = elem_spell(
-        r16(py, data, base + 32)?,
-        r16(py, data, base + 34)?,
-        syslink,
-        ownlink,
-        typemap,
-        sizes,
-    );
-    match elem {
-        Some((spell, esz)) if high >= low && size == (high - low + 1) * esz => {
-            Ok(Some((low, high, spell, size)))
-        }
-        _ => Ok(None),
-    }
+    read_integer_constant(data, info, syslink).map_err(|err| layout_error(py, err))
 }
 
 // ---------------------------------------------------------------------------
 // 7.0 interface types
 // ---------------------------------------------------------------------------
-
-/// A field run tiles [start, ..) gaplessly (record variant check).
-fn tiles(group: &[FieldSym], start: i64) -> bool {
-    if group.is_empty() || group[0].offset != start {
-        return false;
-    }
-    let mut prev = start;
-    for (i, f) in group.iter().enumerate() {
-        let end = if i + 1 < group.len() { group[i + 1].offset } else { 1_000_000_000 };
-        if f.offset < prev || end - f.offset < f.size {
-            return false;
-        }
-        prev = end;
-    }
-    true
-}
 
 /// `tpu._parse_types_70` twin: interface types + slot self-pointer map.
 #[pyfunction]
@@ -1322,401 +1151,7 @@ fn parse_types_70(
     syslink: Option<i64>,
     ownlink: Option<i64>,
 ) -> PyResult<(Vec<TypeSym>, IndexMap<i64, String>)> {
-    let n = data.len() as i64;
-    let mut types: Vec<TypeSym> = Vec::new();
-    let mut typemap: IndexMap<i64, String> = IndexMap::new();
-    let mut sizes: HashMap<String, i64> = HashMap::new();
-    let (sys, own) = match (syslink, ownlink) {
-        (Some(s), Some(o)) => (s, o),
-        _ => return Ok((types, typemap)),
-    };
-    let mut fifties: Vec<(i64, String, i64)> = objs
-        .iter()
-        .filter(|(_, typ, _, _)| *typ == 0x50)
-        .map(|(off, _, name, info)| (*off, name.clone(), *info))
-        .collect();
-    fifties.sort_by_key(|&(off, _, _)| off);
-    let offs: Vec<i64> =
-        objs.iter().map(|(off, _, _, _)| *off).collect::<BTreeSet<_>>().into_iter().collect();
-
-    for (off, name, info) in &fifties {
-        let (off, name, info) = (*off, name.clone(), *info);
-        if info.checked_add(40).is_none_or(|x| x > n) {
-            continue;
-        }
-        let bound = offs.iter().find(|&&o| o > info).copied().unwrap_or(n);
-        let self_ = r16(py, data, info)?;
-        let scope = r16(py, data, info + 2)?;
-        let kindw = r16(py, data, info + 4)?;
-        if scope != own || typemap.contains_key(&self_) {
-            continue;
-        }
-        if kindw == 0x020C {
-            let maxlen = r16(py, data, info + 16)?;
-            let size = r16(py, data, info + 26)?;
-            let elem = elem_spell(
-                r16(py, data, info + 32)?,
-                r16(py, data, info + 34)?,
-                sys,
-                Some(own),
-                &typemap,
-                &sizes,
-            );
-            if size != maxlen + 1
-                || self_ != info + 24
-                || r16(py, data, self_)? != 0x09
-                || elem.is_none()
-            {
-                continue;
-            }
-            types.push(TypeSym {
-                name: name.clone(),
-                kind: "string".to_string(),
-                size,
-                maxlen,
-                low: 0,
-                high: 0,
-                elem: String::new(),
-                fields: Vec::new(),
-                fixed: Vec::new(),
-                arms: Vec::new(),
-                target: String::new(),
-                sig: None,
-                rec_off: off,
-                self_ptr: self_,
-            });
-            typemap.insert(self_, name.clone());
-            sizes.insert(name, size);
-        } else if kindw == 0x000C {
-            if self_ != info + 24 || r16(py, data, self_)? != 0x01 {
-                continue;
-            }
-            let desc = array_desc(py, data, info, sys, Some(own), &typemap, &sizes, Some(bound))?;
-            let (low, high, elem, size) = match desc {
-                Some(d) => d,
-                None => continue,
-            };
-            types.push(TypeSym {
-                name: name.clone(),
-                kind: "array".to_string(),
-                size,
-                maxlen: 0,
-                low,
-                high,
-                elem,
-                fields: Vec::new(),
-                fixed: Vec::new(),
-                arms: Vec::new(),
-                target: String::new(),
-                sig: None,
-                rec_off: off,
-                self_ptr: self_,
-            });
-            typemap.insert(self_, name.clone());
-            sizes.insert(name, size);
-        } else if kindw == 0x0D08 {
-            let size = r16(py, data, info + 6)?;
-            let target = elem_spell(
-                r16(py, data, info + 12)?,
-                r16(py, data, info + 14)?,
-                sys,
-                Some(own),
-                &typemap,
-                &sizes,
-            );
-            if size != 4 || target.is_none() {
-                continue;
-            }
-            types.push(TypeSym {
-                name: name.clone(),
-                kind: "pointer".to_string(),
-                size,
-                maxlen: 0,
-                low: 0,
-                high: 0,
-                elem: String::new(),
-                fields: Vec::new(),
-                fixed: Vec::new(),
-                arms: Vec::new(),
-                target: target.unwrap().0,
-                sig: None,
-                rec_off: off,
-                self_ptr: self_,
-            });
-            typemap.insert(self_, name.clone());
-            sizes.insert(name, size);
-        } else if kindw == 0x0D06 {
-            let size = r16(py, data, info + 6)?;
-            let nargs = r16(py, data, info + 16)?;
-            if size != 4
-                || r16(py, data, info + 8)? != off
-                || info.checked_add(18).and_then(|x| x.checked_add(5 * nargs)).is_none_or(|x| x > bound)
-            {
-                continue;
-            }
-            let rtag = r16(py, data, info + 12)?;
-            let rscope = r16(py, data, info + 14)?;
-            let (result_tag, result_kind) = if (rtag, rscope) == (0, 0) {
-                (0, String::new())
-            } else {
-                match elem_spell(rtag, rscope, sys, Some(own), &typemap, &sizes) {
-                    Some((spell, _)) => (rtag, spell),
-                    None => continue,
-                }
-            };
-            let mut params = Vec::new();
-            let mut okp = true;
-            for k in 0..nargs {
-                let base = info + 18 + 5 * k;
-                let ptag = r16(py, data, base)?;
-                let pscope = r16(py, data, base + 2)?;
-                let pass = passing(bget(data, base + 4)?);
-                let presolved =
-                    elem_spell(ptag, pscope, sys, Some(own), &typemap, &sizes);
-                match (presolved, pass) {
-                    (Some((spell, _)), Some(p)) => params.push(ProcParam {
-                        tag: ptag,
-                        kind: spell,
-                        passing: p.to_string(),
-                    }),
-                    _ => {
-                        okp = false;
-                        break;
-                    }
-                }
-            }
-            if !okp {
-                continue;
-            }
-            types.push(TypeSym {
-                name: name.clone(),
-                kind: "proc".to_string(),
-                size,
-                maxlen: 0,
-                low: 0,
-                high: 0,
-                elem: String::new(),
-                fields: Vec::new(),
-                fixed: Vec::new(),
-                arms: Vec::new(),
-                target: String::new(),
-                sig: Some(ProcSig { result_tag, result_kind, params }),
-                rec_off: off,
-                self_ptr: self_,
-            });
-            typemap.insert(self_, name.clone());
-            sizes.insert(name, size);
-        } else if kindw == 0x0002 {
-            let size = r16(py, data, info + 6)?;
-            if self_ != info + 4 {
-                continue;
-            }
-            let mut fields: Vec<FieldSym> = Vec::new();
-            let mut pos = info + 28;
-            let mut ok = true;
-            while pos < bound && bget(data, pos)? == 0x51 {
-                let ln = bget(data, pos + 1)? as i64;
-                if pos
-                    .checked_add(2)
-                    .and_then(|x| x.checked_add(ln))
-                    .and_then(|x| x.checked_add(11))
-                    .is_none_or(|x| x > bound)
-                    || bget(data, pos + 2 + ln)? != 0x08
-                {
-                    break;
-                }
-                let fname = latin1(bslice(data, pos + 2, pos + 2 + ln));
-                let foff = r16(py, data, pos + 3 + ln)?;
-                let back = r16(py, data, pos + 5 + ln)?;
-                let fself = r16(py, data, pos + 7 + ln)?;
-                let ftag = r16(py, data, pos + 9 + ln)?;
-                let fscope = r16(py, data, pos + 11 + ln)?;
-                if back != self_ {
-                    ok = false;
-                    break;
-                }
-                let mut spell: Option<String> = None;
-                let mut fsize = 0;
-                if fscope == sys
-                    && (ftag & 0xFF00 == 0x0000 || ftag & 0xFF00 == 0x0100)
-                {
-                    if let Some((k, s)) = tag_kind(ftag & 0xFF) {
-                        spell = Some(k.to_string());
-                        fsize = s;
-                    }
-                } else if fscope == own {
-                    let named = typemap
-                        .get(&ftag)
-                        .and_then(|nm| sizes.get(nm).map(|&s| (nm.clone(), s)));
-                    if let Some((nm, s)) = named {
-                        spell = Some(nm);
-                        fsize = s;
-                    } else {
-                        let base = pos + 9 + ln;
-                        if r16(py, data, base)? != ftag
-                            || r16(py, data, base + 2)? != own
-                        {
-                            ok = false;
-                            break;
-                        }
-                        let sub = r16(py, data, base + 4)?;
-                        if sub == 0x020C {
-                            let maxlen = r16(py, data, base + 16)?;
-                            if r16(py, data, base + 26)? != maxlen + 1 {
-                                ok = false;
-                                break;
-                            }
-                            spell = Some(format!("string[{maxlen}]"));
-                            fsize = maxlen + 1;
-                        } else if sub == 0x000C {
-                            let desc = array_desc(
-                                py, data, base, sys, Some(own), &typemap, &sizes, Some(bound),
-                            )?;
-                            match desc {
-                                Some((low, high, elem, size)) => {
-                                    spell = Some(format!(
-                                        "array[{low}..{high}] of {elem}"
-                                    ));
-                                    fsize = size;
-                                }
-                                None => {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                        } else if sub == 0x0D08 {
-                            if base.checked_add(16).is_none_or(|x| x > bound)
-                                || r16(py, data, base + 6)? != 4
-                            {
-                                ok = false;
-                                break;
-                            }
-                            let target = elem_spell(
-                                r16(py, data, base + 12)?,
-                                r16(py, data, base + 14)?,
-                                sys,
-                                Some(own),
-                                &typemap,
-                                &sizes,
-                            );
-                            match target {
-                                Some((t, _)) => {
-                                    spell = Some(format!("^{t}"));
-                                    fsize = 4;
-                                }
-                                None => {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                        } else {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                if spell.is_none() {
-                    ok = false;
-                    break;
-                }
-                fields.push(FieldSym {
-                    name: fname,
-                    offset: foff,
-                    spell: spell.unwrap(),
-                    size: fsize,
-                });
-                if fself == 0 {
-                    break;
-                }
-                let nxt = fself + 2;
-                if nxt <= pos {
-                    ok = false;
-                    break;
-                }
-                pos = nxt;
-            }
-            if !ok || fields.is_empty() {
-                continue;
-            }
-            let mut runs: Vec<Vec<FieldSym>> = vec![vec![fields[0].clone()]];
-            for f in fields.iter().skip(1) {
-                if f.offset > runs.last().unwrap().last().unwrap().offset {
-                    runs.last_mut().unwrap().push(f.clone());
-                } else {
-                    runs.push(vec![f.clone()]);
-                }
-            }
-            let mut fixed: Vec<FieldSym> = Vec::new();
-            let mut arms: Vec<Vec<FieldSym>> = Vec::new();
-            if runs.len() == 1 {
-                let mut ends: Vec<i64> =
-                    fields.iter().skip(1).map(|f| f.offset).collect();
-                ends.push(size);
-                let mut spans_ok = fields[0].offset == 0;
-                for (f, end) in fields.iter().zip(ends.iter()) {
-                    if end - f.offset < f.size {
-                        spans_ok = false;
-                    }
-                }
-                if !spans_ok {
-                    continue;
-                }
-            } else {
-                let base = runs[1][0].offset;
-                if runs.iter().skip(1).any(|r| r[0].offset != base) {
-                    continue;
-                }
-                let arm0: Vec<FieldSym> = runs[0]
-                    .iter()
-                    .filter(|f| f.offset >= base)
-                    .cloned()
-                    .collect();
-                fixed = runs[0]
-                    .iter()
-                    .filter(|f| f.offset < base)
-                    .cloned()
-                    .collect();
-                if !arm0.is_empty() {
-                    arms.push(arm0);
-                }
-                arms.extend(runs.iter().skip(1).cloned());
-                if !fixed.is_empty() && !tiles(&fixed, 0) {
-                    continue;
-                }
-                if !fixed.is_empty()
-                    && fixed.last().unwrap().offset + fixed.last().unwrap().size > base
-                {
-                    continue;
-                }
-                if arms.iter().any(|a| !tiles(a, base)) {
-                    continue;
-                }
-                let maxend = fields.iter().map(|f| f.offset + f.size).max().unwrap_or(0);
-                if size < maxend {
-                    continue;
-                }
-            }
-            types.push(TypeSym {
-                name: name.clone(),
-                kind: "record".to_string(),
-                size,
-                maxlen: 0,
-                low: 0,
-                high: 0,
-                elem: String::new(),
-                fields,
-                fixed,
-                arms,
-                target: String::new(),
-                sig: None,
-                rec_off: off,
-                self_ptr: self_,
-            });
-            typemap.insert(self_, name.clone());
-            sizes.insert(name, size);
-        }
-    }
-    Ok((types, typemap))
+    parse_interface_types(data, &objs, syslink, ownlink).map_err(|err| layout_error(py, err))
 }
 
 // ---------------------------------------------------------------------------
@@ -1728,68 +1163,8 @@ fn const_vars_core(
     blobs: &[&[u8]],
     csyms: &[(i64, i64, String, bool, i64, Option<(String, i64)>)],
 ) -> PyResult<Vec<ConstVarSym>> {
-    let mut by_block: BTreeMap<i64, Vec<(i64, String, bool, i64, Option<(String, i64)>)>> =
-        BTreeMap::new();
-    for (idx, at, name, iface, off, pre) in csyms {
-        by_block
-            .entry(*idx)
-            .or_default()
-            .push((*at, name.clone(), *iface, *off, pre.clone()));
-    }
-    let nblocks = blobs.len() as i64;
-    let mut out: Vec<ConstVarSym> = Vec::new();
-    for (idx, members) in &by_block {
-        if *idx >= nblocks {
-            continue;
-        }
-        let blob = list_get(blobs, *idx)?;
-        let mut members = members.clone();
-        members.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3).cmp(&(&b.0, &b.1, &b.2, &b.3)));
-        let mut cur: Vec<ConstVarSym> = Vec::new();
-        let mut ok = true;
-        for (at, name, iface, off, pre) in &members {
-            let (kind, size) = match pre {
-                Some(p) => p,
-                None => {
-                    ok = false;
-                    break;
-                }
-            };
-            if !matches!(
-                kind.as_str(),
-                "Byte" | "ShortInt" | "Word" | "Integer" | "LongInt" | "Char" | "Boolean" | "Pointer"
-            ) || at.checked_add(*size).is_none_or(|x| x > blob.len() as i64)
-            {
-                ok = false;
-                break;
-            }
-            let signed = matches!(kind.as_str(), "ShortInt" | "Integer" | "LongInt");
-            let value = sized_int(bslice(&blob, *at, at + size), signed);
-            if kind == "Boolean" && value != 0 && value != 1 {
-                ok = false;
-                break;
-            }
-            if kind == "Pointer" && value != 0 {
-                ok = false;
-                break;
-            }
-            cur.push(ConstVarSym {
-                name: name.clone(),
-                block: *idx,
-                offset: *at,
-                size: *size,
-                kind: kind.clone(),
-                value,
-                in_interface: *iface,
-                rec_off: *off,
-                inferred: false,
-            });
-        }
-        if ok && !cur.is_empty() {
-            out.extend(cur);
-        }
-    }
-    Ok(out)
+    read_declared_constants(blobs, csyms)
+        .map_err(|_| PyIndexError::new_err("list index out of range"))
 }
 
 /// `tpu._parse_const_vars` twin: typed consts with spellable scalar kinds.
@@ -1817,114 +1192,6 @@ fn parse_const_vars(
     }
     let blobs: Vec<&[u8]> = owned.iter().map(|b| b.as_slice()).collect();
     const_vars_core(&blobs, &csyms)
-}
-
-/// `int.from_bytes(bs, "little", signed=signed)` (real callers pass 1/2/4
-/// bytes; longer spans keep the low 64 bits).
-fn sized_int(bs: &[u8], signed: bool) -> i64 {
-    let mut v: u64 = 0;
-    for (i, &b) in bs.iter().enumerate().take(8) {
-        v |= (b as u64) << (8 * i);
-    }
-    if signed {
-        let bits = (bs.len().min(8) * 8) as u32;
-        if bits > 0 && bits < 64 {
-            let shift = 64 - bits;
-            v = ((v << shift) as i64 >> shift) as u64;
-        }
-    }
-    v as i64
-}
-
-/// Inferred-const core over plain block views (native parse + wrapper
-/// share it; relocs arrive as (unit_num, target, rblock, roffset, offset)).
-fn infer_core(
-    taken: &HashSet<String>,
-    cblocks: &[(&[u8], i64, bool)],
-    blocks: &[(&[u8], &[(i64, String, i64, i64, i64)])],
-    self_unit: Option<i64>,
-    csym_blocks: &Bound<'_, PyAny>,
-) -> PyResult<Vec<ConstVarSym>> {
-    let mut taken = taken.clone();
-    let mut out: Vec<ConstVarSym> = Vec::new();
-    for (idx, (cdata, size, in_iface)) in cblocks.iter().enumerate() {
-        if csym_blocks.contains(idx as i64)? || *in_iface {
-            continue;
-        }
-        let mut starts: HashSet<i64> = HashSet::from([0]);
-        let mut ok = true;
-        'outer: for (code, relocs) in blocks {
-            for (unit_num, target, rblock, roffset, offset) in relocs.iter() {
-                if self_unit.is_none_or(|s| *unit_num != s)
-                    || *target != "ds_const"
-                    || *rblock / 8 != idx as i64
-                {
-                    continue;
-                }
-                if offset.checked_add(2).is_none_or(|x| x > code.len() as i64) {
-                    ok = false;
-                    break 'outer;
-                }
-                let dsl = bslice(code, *offset, *offset + 2);
-                let disk = dsl.first().copied().unwrap_or(0) as i64
-                    | ((dsl.get(1).copied().unwrap_or(0) as i64) << 8);
-                if disk > *roffset || *roffset >= *size {
-                    ok = false;
-                    break 'outer;
-                }
-                starts.insert(*roffset - disk);
-            }
-        }
-        if !ok {
-            continue;
-        }
-        let mut pts: Vec<i64> = starts.into_iter().collect();
-        pts.sort();
-        pts.push(*size);
-        let mut cur: Vec<ConstVarSym> = Vec::new();
-        for (k, w) in pts.windows(2).enumerate() {
-            let (s, e) = (w[0], w[1]);
-            let span = e - s;
-            if span <= 0 {
-                ok = false;
-                break;
-            }
-            let base = format!("C{idx}_{k}");
-            let mut name = base.clone();
-            let mut j = 2;
-            while taken.contains(&name.to_lowercase()) {
-                name = format!("{base}_{j}");
-                j += 1;
-            }
-            taken.insert(name.to_lowercase());
-            let kind = match span {
-                1 => "Byte".to_string(),
-                2 => "Word".to_string(),
-                4 => "LongInt".to_string(),
-                _ => format!("array[1..{span}] of Byte"),
-            };
-            let value = if matches!(span, 1 | 2 | 4) {
-                sized_int(bslice(cdata, s, e), false)
-            } else {
-                0
-            };
-            cur.push(ConstVarSym {
-                name,
-                block: idx as i64,
-                offset: s,
-                size: span,
-                kind,
-                value,
-                in_interface: *in_iface,
-                rec_off: 1_000_000_000 + out.len() as i64 + cur.len() as i64,
-                inferred: true,
-            });
-        }
-        if ok {
-            out.extend(cur);
-        }
-    }
-    Ok(out)
 }
 
 /// `tpu._infer_consts` twin: consts for recordless const blocks.
@@ -1989,7 +1256,7 @@ fn infer_consts(
         .iter()
         .map(|(c, r)| (c.as_slice(), r.as_slice()))
         .collect();
-    infer_core(&taken, &cblocks, &blocks, self_unit, csym_blocks)
+    infer_constants(&taken, &cblocks, &blocks, self_unit, |block| csym_blocks.contains(block))
 }
 
 // ---------------------------------------------------------------------------
@@ -2091,431 +1358,55 @@ fn entry_size(v: &str) -> i64 {
     }
 }
 
-/// Proc-record id per version (matches `tpu.PROC_ID`).
-fn proc_id(v: &str) -> i64 {
-    if v == "7.0" {
-        0x52
-    } else {
-        0x53
-    }
-}
-
-/// Var-record id per version (matches `tpu.VAR_ID`).
-fn var_id(v: &str) -> i64 {
-    if v == "7.0" {
-        0x51
-    } else {
-        0x52
-    }
-}
-
-/// Block owner name or the `Const{k}`/`Var{k}` fallback.
-fn owner_name(data: &[u8], o: i64, fallback: String) -> String {
-    let n = data.len() as i64;
-    if o > 0 && o < n - 4 {
-        let ln = data[o as usize + 3] as i64;
-        if ln != 0 && o + 4 + ln <= n {
-            return latin1(bslice(data, o + 4, o + 4 + ln));
-        }
-    }
-    fallback
-}
-
 /// `tpu.parse_tpu` twin: the full TPU parse.
 #[pyfunction]
 pub(crate) fn parse_tpu(py: Python<'_>, data: &[u8]) -> PyResult<Tpu> {
-    let n = data.len() as i64;
-    let art = py
-        .import("tpdecomp.tpu")?
-        .getattr("detect")?
-        .call1((PyBytes::new(py, data),))?;
-    let kind: String = art.getattr("kind")?.extract()?;
-    if kind != "tpu" {
+    let art = crate::artifact::detect_default(data)
+        .ok_or_else(|| PyValueError::new_err("neither an MZ executable nor a TPU file"))?;
+    if art.kind != "tpu" {
         return Err(PyValueError::new_err("not a TPU file"));
     }
-    let version: Option<String> = art.getattr("version")?.extract()?;
-    let (v, layout_version) = match version.as_deref() {
-        Some("7.0") => ("7.0", TpuVersion::Tp70),
-        Some("5.5") => ("5.5", TpuVersion::Tp55),
+    let layout_version = match art.version.as_deref() {
+        Some("7.0") => TpuVersion::Tp70,
+        Some("5.5") => TpuVersion::Tp55,
         _ => {
-            let detail: String = art.getattr("detail")?.extract()?;
             return Err(PyValueError::new_err(format!(
-                "unsupported TPU ({detail})"
+                "unsupported TPU ({})", art.detail
             )));
         }
     };
-    let layout = read_layout(data, layout_version).map_err(|err| layout_error(py, err))?;
-    let code_start = layout.code_start;
-    let const_start = layout.const_start;
-    let es = entry_size(v);
+    let unit = read_tpu(data, layout_version).map_err(|err| layout_error(py, err))?;
+    Ok(tpu_from_parsed(py, layout_version, unit))
+}
 
-    let blocks = read_code_blocks(data, &layout).map_err(|err| layout_error(py, err))?;
-    let entries = read_entries(data, &layout, layout_version)
-        .map_err(|err| layout_error(py, err))?;
-    let units = read_units(data, &layout, layout_version).map_err(|err| layout_error(py, err))?;
-    let unit_name = unit_name(data, &layout);
-    let hdr = layout.header;
-
-    let ht = hdr["hashtable"];
-    let fh = hdr["full_hash"];
-    let iface: HashSet<i64> =
-        hash_objects(py, data, ht)?.into_iter().map(|(off, _, _, _)| off).collect();
-    let objs = hash_objects(py, data, if fh != 0 { fh } else { ht })?;
-    let mut procs: Vec<ProcSym> = Vec::new();
-    let mut const_syms: Vec<ConstSym> = Vec::new();
-    let mut public_offsets: IndexMap<i64, String> = IndexMap::new();
-    let debug = if v == "7.0" {
-        hdr["line_lengths"] != hdr["sym_size"]
-    } else {
-        true
-    };
-    let (mut syslink, mut ownlink) = (None, None);
-    if v == "7.0" {
-        for (_, typ, name, info) in &objs {
-            if *typ != 0x53 {
-                continue;
-            }
-            if name.to_lowercase() == "system" {
-                syslink = Some(*info);
-            } else if !unit_name.is_empty()
-                && name.to_lowercase() == unit_name.to_lowercase()
-            {
-                ownlink = Some(*info);
-            }
-        }
-    }
-    let (types, typemap) = if v == "7.0" {
-        parse_types_70(py, data, objs.clone(), syslink, ownlink)?
-    } else {
-        (Vec::new(), IndexMap::new())
-    };
-    let is_system = v == "7.0" && unit_name.to_lowercase() == "system";
-    for (off, typ, name, info) in &objs {
-        if is_system && (*typ == 0x56 || *typ == 0x57) {
-            let code_offset = r16(py, data, *info + 2)?;
-            if iface.contains(off) && code_offset != 0 {
-                public_offsets.insert(code_offset, name.clone());
-            }
-            continue;
-        }
-        if v == "7.0" && *typ == 0x4F {
-            if let Some(value) = parse_const(py, data, *info, syslink)? {
-                const_syms.push(ConstSym {
-                    name: name.clone(),
-                    value,
-                    in_interface: iface.contains(off),
-                    rec_off: *off,
-                });
-            }
-            continue;
-        }
-        if *typ != proc_id(v) {
-            continue;
-        }
-        let code_type = bget(data, *info)? as i64;
-        let (entry_ofs, nargs) = if v == "7.0" {
-            (r16(py, data, *info + 2)?, r16(py, data, *info + 22)?)
-        } else {
-            (r16(py, data, *info + 1)?, r16(py, data, *info + 19)?)
-        };
-        let sig = if v == "7.0" {
-            read_proc_signature(
-                data,
-                *info,
-                nargs,
-                debug,
-                syslink,
-                ownlink,
-                Some(&typemap),
-            ).map_err(|err| layout_error(py, err))?
-        } else {
-            None
-        };
-        procs.push(ProcSym {
-            name: name.clone(),
-            entry: entry_ofs / es,
-            code_type,
-            num_args: nargs,
-            in_interface: iface.contains(off),
-            sig,
-            rec_off: *off,
-        });
-    }
-    procs.sort_by_key(|p| p.entry);
-    const_syms.sort_by_key(|c| c.rec_off);
-
-    let cstart = const_start;
-    let consts = bslice(data, cstart, cstart + hdr["const_size"]).to_vec();
+pub(crate) fn tpu_from_parsed(py: Python<'_>, version: TpuVersion, unit: ParsedTpu) -> Tpu {
+    let ParsedTpu {
+        layout, code, code_symbols, data_symbols, types, typed_constants: tconsts,
+        constants: consts, source_lines, build_time, debug: debug_info, overlay,
+    } = unit;
+    let CodeUnit { name, blocks, entries, units } = code;
+    let CodeSymbols { procs, constants: const_syms, public_offsets } = code_symbols;
+    let DataSymbols { const_blocks, var_blocks, variables: vars, .. } = data_symbols;
     let reloc_count = blocks.iter().map(|b| b.relocs.len() as i64).sum();
-    let mut overlay = false;
-    if v == "7.0" && n >= 0x30 {
-        overlay = r16(py, data, 0x2E)? & 2 != 0;
-    }
+    let build_time = build_time.and_then(|time| {
+        PyDateTime::new(
+            py, time.year, time.month, time.day, time.hour, time.minute, time.second, 0, None,
+        ).ok().map(|value| value.into_any().unbind())
+    });
 
-    let end_var = match hdr.get("dll_list") {
-        Some(&x) if x != 0 => x,
-        _ => hdr["unit_list"],
-    };
-    let mut const_blocks: Vec<DataBlock> = Vec::new();
-    let mut pos = 0;
-    let mut kk = 0;
-    let mut o = hdr["const_blocks"];
-    while o < hdr["var_blocks"] {
-        let size = r16(py, data, o + 2)?;
-        let owner = r16(py, data, o + 6)?;
-        const_blocks.push(DataBlock {
-            name: owner_name(data, owner, format!("Const{kk}")),
-            size,
-            data: bslice(&consts, pos, pos + size).to_vec(),
-            in_interface: iface.contains(&owner),
-        });
-        pos += size;
-        kk += 1;
-        o += 8;
-    }
-    let mut var_blocks: Vec<DataBlock> = Vec::new();
-    let mut kk = 0;
-    let mut o = hdr["var_blocks"];
-    while o < end_var {
-        let size = r16(py, data, o + 2)?;
-        let owner = r16(py, data, o + 6)?;
-        var_blocks.push(DataBlock {
-            name: owner_name(data, owner, format!("Var{kk}")),
-            size,
-            data: Vec::new(),
-            in_interface: iface.contains(&owner),
-        });
-        kk += 1;
-        o += 8;
-    }
-
-    let mut syms: Vec<(i64, i64, String, bool, Option<i64>, Option<(String, i64)>)> = Vec::new();
-    let mut csyms: Vec<(i64, i64, String, bool, i64, Option<(String, i64)>)> = Vec::new();
-    let mut tsizes: HashMap<String, i64> = HashMap::new();
-    for ty in &types {
-        tsizes.insert(ty.name.clone(), ty.size);
-    }
-    for (off, typ, name, info) in &objs {
-        if *typ != var_id(v) || bget(data, *info)? & !1 != 0 {
-            continue;
-        }
-        let idx = r16(py, data, *info + 3)? / 8;
-        let is_const = bget(data, *info)? & 1 != 0;
-        let in_iface = iface.contains(off);
-        if is_const {
-            if idx < const_blocks.len() as i64 {
-                let b = &mut const_blocks[idx as usize];
-                b.name = name.clone();
-                b.in_interface = in_iface;
-            }
-        } else if idx < var_blocks.len() as i64 {
-            let b = &mut var_blocks[idx as usize];
-            b.name = name.clone();
-            b.in_interface = in_iface;
-        }
-        if v != "7.0" || *info + 11 > n {
-            if !is_const && idx < var_blocks.len() as i64 {
-                syms.push((
-                    idx,
-                    r16(py, data, *info + 1)?,
-                    name.clone(),
-                    in_iface,
-                    None,
-                    None,
-                ));
-            }
-            continue;
-        }
-        let tag16 = r16(py, data, *info + 7)?;
-        let scope16 = r16(py, data, *info + 9)?;
-        let pre = match syslink {
-            Some(sys) => elem_spell(tag16, scope16, sys, ownlink, &typemap, &tsizes),
-            None => None,
-        };
-        if is_const {
-            if idx < const_blocks.len() as i64 {
-                csyms.push((
-                    idx,
-                    r16(py, data, *info + 1)?,
-                    name.clone(),
-                    in_iface,
-                    *off,
-                    pre,
-                ));
-            }
-        } else if idx < var_blocks.len() as i64 {
-            syms.push((
-                idx,
-                r16(py, data, *info + 1)?,
-                name.clone(),
-                in_iface,
-                Some(tag16 & 0xFF),
-                pre,
-            ));
-        }
-    }
-    let mut per: HashMap<i64, Vec<(i64, String, bool, Option<i64>, Option<(String, i64)>)>> =
-        HashMap::new();
-    for (idx, at, name, iface_, tag, pre) in syms {
-        per.entry(idx).or_default().push((at, name, iface_, tag, pre));
-    }
-    let mut vars: Vec<VarSym> = Vec::new();
-    for (idx, members) in per.iter_mut() {
-        members.sort_by(|a, b| {
-            (&a.0, &a.1, &a.2, &a.3)
-                .cmp(&(&b.0, &b.1, &b.2, &b.3))
-                .then_with(|| match (&a.4, &b.4) {
-                    (None, None) => std::cmp::Ordering::Equal,
-                    (None, Some(_)) => std::cmp::Ordering::Less,
-                    (Some(_), None) => std::cmp::Ordering::Greater,
-                    (Some(x), Some(y)) => x.cmp(y),
-                })
-        });
-        let size = var_blocks[*idx as usize].size;
-        if members.is_empty() || members[0].0 != 0 {
-            continue;
-        }
-        let mut spans: Vec<(i64, i64, String, String, i64, bool)> = Vec::new();
-        let mut ok = true;
-        let mut ends: Vec<i64> = members.iter().skip(1).map(|m| m.0).collect();
-        ends.push(size);
-        for (m, nxt) in members.iter().zip(ends.iter()) {
-            let fixed: Option<(String, i64)> = match &m.4 {
-                Some(p) => Some(p.clone()),
-                None => match m.3 {
-                    Some(tag) => tag_kind(tag).map(|(k, s)| (k.to_string(), s)),
-                    None => None,
-                },
-            };
-            let vsz = match &fixed {
-                Some((_, s)) => *s,
-                None => *nxt - m.0,
-            };
-            if vsz <= 0 || m.0 + vsz > *nxt {
-                ok = false;
-                break;
-            }
-            spans.push((
-                m.0,
-                vsz,
-                m.1.clone(),
-                fixed.map(|(k, _)| k).unwrap_or_default(),
-                m.3.unwrap_or(0),
-                m.2,
-            ));
-        }
-        if !ok {
-            continue;
-        }
-        for (at, vsz, name, kind, tag, iface_) in spans {
-            vars.push(VarSym { name, block: *idx, offset: at, size: vsz, in_interface: iface_, kind, tag });
-        }
-    }
-    vars.sort_by_key(|s| (s.block, s.offset));
-
-    let mut tconsts: Vec<ConstVarSym> = Vec::new();
-    if v == "7.0" {
-        let blobs: Vec<&[u8]> =
-            const_blocks.iter().map(|b| b.data.as_slice()).collect();
-        tconsts.extend(const_vars_core(&blobs, &csyms)?);
-        let mut taken: HashSet<String> = HashSet::new();
-        for p in &procs {
-            taken.insert(p.name.to_lowercase());
-        }
-        for x in &vars {
-            taken.insert(x.name.to_lowercase());
-        }
-        for c in &const_syms {
-            taken.insert(c.name.to_lowercase());
-        }
-        for c in &tconsts {
-            taken.insert(c.name.to_lowercase());
-        }
-        for ty in &types {
-            taken.insert(ty.name.to_lowercase());
-        }
-        let cviews: Vec<(&[u8], i64, bool)> = const_blocks
-            .iter()
-            .map(|b| (b.data.as_slice(), b.size, b.in_interface))
-            .collect();
-        let mut reloc_owned: Vec<Vec<(i64, String, i64, i64, i64)>> = Vec::new();
-        for b in &blocks {
-            let mut rs = Vec::new();
-            for r in &b.relocs {
-                rs.push((r.unit_num, reloc_target(r.rtype)?.to_string(), r.rblock, r.roffset, r.offset));
-            }
-            reloc_owned.push(rs);
-        }
-        let bviews: Vec<(&[u8], &[(i64, String, i64, i64, i64)])> = blocks
-            .iter()
-            .zip(reloc_owned.iter())
-            .map(|(b, r)| (b.code.as_slice(), r.as_slice()))
-            .collect();
-        let own_unit = {
-            let want = unit_name.to_lowercase();
-            units.iter().find(|(_, nm)| nm.to_lowercase() == want).map(|(o, _)| *o)
-        };
-        let idxs: Vec<i64> = csyms.iter().map(|c| c.0).collect();
-        let cset = PySet::new(py, &idxs)?;
-        tconsts.extend(infer_core(&taken, &cviews, &bviews, own_unit, cset.as_any())?);
-        tconsts.sort_by_key(|c| (c.rec_off, c.block, c.offset));
-        let mut by_blk: BTreeMap<i64, Vec<ConstVarSym>> = BTreeMap::new();
-        for c in tconsts.drain(..) {
-            by_blk.entry(c.block).or_default().push(c);
-        }
-        let mut kept: Vec<ConstVarSym> = Vec::new();
-        for (idx, members) in by_blk.iter_mut() {
-            members.sort_by_key(|c| c.offset);
-            let mut prev = 0;
-            let mut tiles = true;
-            for c in members.iter() {
-                if c.offset != prev {
-                    tiles = false;
-                    break;
-                }
-                prev = c.offset + c.size;
-            }
-            if tiles
-                && !members.is_empty()
-                && members.last().unwrap().offset + members.last().unwrap().size
-                    <= const_blocks[*idx as usize].size
-            {
-                kept.extend(members.drain(..));
-            }
-        }
-        kept.sort_by_key(|c| (c.rec_off, c.block, c.offset));
-        tconsts = kept;
-    }
-
-    let mut source_lines = None;
-    let mut build_time = None;
-    let mut debug_info = true;
-    if v == "7.0" {
-        let (lc, ll) = (hdr["line_count"], hdr["line_lengths"]);
-        debug_info = debug;
-        if ll - lc == 6 {
-            let count = r16(py, data, lc + 4)?;
-            source_lines = if (1..=30000).contains(&count) { Some(count) } else { None };
-        }
-        build_time = file_record_time_core(
-            py,
-            data,
-            hdr["src_name"],
-            hdr["line_count"],
-            Some(unit_name.clone()),
-        )?;
-    }
-
-    Ok(Tpu {
-        version: v.to_string(),
-        hdr,
+    Tpu {
+        version: match version {
+            TpuVersion::Tp55 => "5.5".to_owned(),
+            TpuVersion::Tp70 => "7.0".to_owned(),
+        },
+        hdr: layout.header,
         blocks,
         entries,
         procs,
         units,
         consts,
         reloc_count,
-        code_offset: code_start,
+        code_offset: layout.code_start,
         const_blocks,
         var_blocks,
         vars,
@@ -2527,8 +1418,8 @@ pub(crate) fn parse_tpu(py: Python<'_>, data: &[u8]) -> PyResult<Tpu> {
         debug_info,
         build_time,
         overlay,
-        name: unit_name,
-    })
+        name,
+    }
 }
 
 /// `tpu.repoint_init` twin: TPU bytes with entry 0 renamed, or None.

@@ -192,18 +192,24 @@ per-call routing was measured and fully reverted.
   decoding and compiler-frame splitting, toolchain hash reading, OMF
   writing, and the S1-S6 matching and span-conversion engines.
   TPU headers, block directories, relocation records, entry points,
-  dependencies, symbol buckets, and procedure signatures are available
-  without Python. Type and variable records and unit rendering still need
-  the extension.
+  dependencies, symbol buckets and scope links, procedure and variable
+  records, procedure signatures, array descriptors, and constant and
+  variable block directories are available without Python. Variable member
+  sizing also runs natively once symbols and types are resolved.
+  Native code-symbol decoding returns procedures, untyped integer
+  constants, and System public offsets from those tables.
+  The Python-free TPU reader assembles the model for TP 5.5 and 7.0,
+  including named interface types, variables, typed constants, and
+  source metadata. Unit rendering still needs the extension.
   Source-file dates and debug line tables also decode without Python.
   The bundle renderer now calls Rust for linked range selection, filler
   merging, and observed entry naming.
   Stock init and code registries, stock TPU image lookup, and block and
-  window scans now route through Rust. Registry generation still needs
-  the full TPU decoder.
-  TPU forging and engine orchestration route through Rust. Code placement,
-  imports, fixups, and synthetic MZ writing are Python-free. The driver
-  still calls Python to discover stock TPUs and render linked units.
+  window scans now route through Rust. Registry generation still uses
+  the extension's TPU wrapper around the native decoder.
+  TPU forging runs end to end in the Python-free library, including
+  stock TPU discovery and the reconstruction metadata. The extension
+  passes the result to the linked-unit renderer, which still uses Python.
   Full reconstruction and compiler-backed verification still require
   the extension and Python driver.
 

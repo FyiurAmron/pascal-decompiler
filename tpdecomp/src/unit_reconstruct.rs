@@ -23106,7 +23106,39 @@ fn spanctx_own_name_twin(
 pub mod bridge {
     use super::*;
 
+    #[pyfunction]
+    #[pyo3(signature = (spans, init, entries, extra=None))]
+    fn linked_entries(
+        spans: Vec<(i64, i64)>,
+        init: Option<i64>,
+        entries: indexmap::IndexMap<i64, String>,
+        extra: Option<std::collections::BTreeMap<i64, String>>,
+    ) -> (Vec<i64>, indexmap::IndexMap<i64, String>, Option<&'static str>) {
+        use crate::exe::EntryGate;
+        match crate::exe::linked_entries(&spans, init, entries, extra.unwrap_or_default()) {
+            Ok((starts, entries)) => (starts, entries, None),
+            Err(error) => {
+                let gate = match error {
+                    EntryGate::NoSpans => "no-spans",
+                    EntryGate::Unsorted => "unsorted",
+                    EntryGate::Entries => "entries",
+                };
+                (Vec::new(), indexmap::IndexMap::new(), Some(gate))
+            }
+        }
+    }
+
+    #[pyfunction]
+    fn tiled_literal_ranges(
+        spans: Vec<(i64, i64)>,
+        records: Vec<(i64, i64)>,
+    ) -> Option<Vec<(i64, i64)>> {
+        crate::exe::tiled_literal_ranges(&spans, &records)
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(linked_entries, m)?)?;
+        m.add_function(wrap_pyfunction!(tiled_literal_ranges, m)?)?;
         m.add_function(wrap_pyfunction!(raw_db, m)?)?;
         m.add_function(wrap_pyfunction!(spans_overlap, m)?)?;
         m.add_function(wrap_pyfunction!(init_scan_shared, m)?)?;

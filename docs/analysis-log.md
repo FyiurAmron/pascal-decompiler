@@ -13021,3 +13021,55 @@ at (8, 0) and (25, 0) throughout and are omitted.
   comparisons matched across MONSTRA, PRZEDM, and SWIAT, with and without
   stock units or sibling TPUs. Engine differentials and 21 TPU tests passed;
   BOMBKI emitted unchanged Pascal in 3.75 s wall.
+- 2026-11-27 S7 standalone extraction: Rust split the bundled TP 5.5,
+  7.0, and 7.01 TURBO.TPL libraries into byte-identical TPU files and
+  printed the same verbose listing as the Python CLI.
+- 2026-11-27 S7 linked-unit preflight: Rust checks entry boundaries and
+  string literal gap coverage. The linked-unit differential suite and 18
+  targeted TPU and TPL tests passed. BOMBKI emitted unchanged Pascal in
+  3.11 s wall. The preceding TPU driver passed 1,068 core and eight extra
+  DOSBox tests, including the DIGIWARR exact-link and System marker gate.
+- 2026-11-27 S7 TPU data records: constant and variable block directories,
+  owner names, and variable member sizing are available without Python.
+  Eleven native tests, 28 targeted TPU/TPL tests, and the TPU and engine
+  differential suites passed. BOMBKI emitted unchanged Pascal in 6.64 s wall.
+- 2026-11-27 S7 TPU symbol inputs: native classification, scope lookup,
+  procedure and variable records, and array descriptors now feed the
+  TPU parser. Eleven Python-free tests passed. The classification and
+  variable-record release passed 28 targeted checks, both differential
+  suites, and all eight extra DOSBox checks, including DIGIWARR's exact
+  link and cyan System comment. BOMBKI output matched in 4.44 s wall.
+- 2026-11-27 S7 TPU code symbols: shared the native code-unit reader
+  between TPU parsing and TPL extraction. Procedure symbols, untyped
+  integer constants, and System public offsets now decode without Python.
+  Twelve native and 18 targeted tests passed, along with the TPU and engine
+  differential suites. BOMBKI output matched in 3.20 s wall.
+- 2026-11-27 S7 TPU interface types: interface-type decoding now returns
+  native layout errors; the extension converts them at the API boundary.
+  The TPU and engine differentials and 18 targeted tests passed. BOMBKI
+  emitted unchanged Pascal in 3.24 s wall.
+- 2026-11-27 S7 TPU variant records: native layout validation separates
+  common fields and variant arms. Thirteen native tests, 18 targeted
+  tests, and both differential suites passed. BOMBKI emitted unchanged
+  Pascal in 3.03 s wall.
+- 2026-11-27 S7 TPU interface type core: the Python-free build now
+  decodes record fields, arrays, pointers, strings, and procedural types.
+  Fourteen native tests, 18 targeted tests, and both differential suites
+  passed. BOMBKI emitted unchanged Pascal in 3.05 s wall.
+- 2026-11-27 S7 complete TPU decoding: assembled the native TP 5.5 and
+  7.0 models, including variable names, typed constants and source dates.
+  Sixteen native tests, 28 targeted tests, both differential suites and
+  eight DOSBox checks passed. DIGIWARR retained the exact link and cyan
+  System comment. BOMBKI emitted unchanged Pascal in 3.22 s wall.
+- 2026-11-27 S7 stock TPU discovery: the forge now loads stock units
+  through the native decoder in toolchain order. Engine differentials and
+  21 targeted tests passed. BOMBKI emitted unchanged Pascal in 3.17 s wall.
+- 2026-11-27 S7 forged variable model: native code builds declarations
+  for own variables, imported siblings, and standard files. Seventeen
+  native tests, 21 targeted tests, and engine differentials passed.
+  BOMBKI emitted unchanged Pascal in 3.16 s wall.
+- 2026-11-27 S7 native TPU forge: entry selection, segment patching,
+  image construction, and reconstruction metadata now compose in a
+  Python-free call. Nineteen native tests, engine parity, 21 targeted
+  tests, and eight DOSBox checks passed. DIGIWARR retained the exact
+  link and cyan System comment; BOMBKI output matched in 3.34 s wall.

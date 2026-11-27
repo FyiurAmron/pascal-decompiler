@@ -9,6 +9,16 @@ pub struct Artifact {
     pub detail: String,
 }
 
+/// Classify an input using the bundled Turbo Pascal signatures.
+pub fn detect_default(data: &[u8]) -> Option<Artifact> {
+    detect(
+        data,
+        &[(b"Portions Copyright (c) 1983,92 Borland".to_vec(), "7.0".into())],
+        b"Runtime error ",
+        &[(b'Q', "7.0".into(), true), (b'6', "5.5".into(), true)],
+    )
+}
+
 fn bytes_repr(bytes: &[u8]) -> String {
     let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') {
         '"'

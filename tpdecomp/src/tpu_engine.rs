@@ -9,6 +9,21 @@ use indexmap::IndexMap;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PySet, PyTuple};
 
+impl<'a> From<&'a crate::tpu::Tpu> for crate::tpu_link::ForgeUnit<'a> {
+    fn from(unit: &'a crate::tpu::Tpu) -> Self {
+        Self {
+            data: crate::tpu_link::VariableUnit {
+                name: &unit.name, blocks: &unit.var_blocks, symbols: &unit.vars,
+            },
+            blocks: &unit.blocks,
+            entries: &unit.entries,
+            dependencies: &unit.units,
+            procedures: &unit.procs,
+            publics: &unit.public_offsets,
+        }
+    }
+}
+
 #[pyclass(module = "tpdecomp.tpdecomp_rs")]
 #[derive(Debug)]
 pub struct ForgedLink {
@@ -517,19 +532,7 @@ pub fn up16_rs(n: i64) -> PyResult<i64> {
     }
 }
 
-pub fn item_kind_rs(
-    tag: i64,
-    size: i64,
-    items: &HashMap<i64, String>,
-) -> Option<String> {
-    if let Some(kind) = items.get(&tag) {
-        return Some(kind.clone());
-    }
-    if tag == 0xFA || size > 256 || size <= 2 {
-        return None;
-    }
-    Some("string".to_string())
-}
+pub use crate::tpu_link::item_kind as item_kind_rs;
 
 struct BlockView {
     index: i64,
@@ -685,68 +688,15 @@ pub mod bridge {
         super::entry_offsets_rs(tpu, &packed)
     }
 
-    /// Unpack one 2-tuple with exact errors.
-    fn unpack_pair<'py>(
-        item: &Bound<'py, PyAny>,
-    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
-        let parts = crate::tpu::unpack_exact(item, 2)?;
-        Ok([parts[0].clone(), parts[1].clone()])
-    }
-
     /// `tpu_engine._stock_tpu` twin: named stock unit, if installed.
     #[pyfunction]
     fn stock_tpu(
         py: Python<'_>,
-        name: &Bound<PyAny>,
-    ) -> PyResult<Py<PyAny>> {
-        let engine = py.import("tpdecomp.tpu_engine")?;
-        let op = py.import("operator")?;
-        for root in engine
-            .getattr("_toolchain_roots")?
-            .call0()?
-            .try_iter()?
-        {
-            let root = root?;
-            let pair = unpack_pair(&root)?;
-            let root = &pair[0];
-            for filename in
-                ["TURBO.TPL", "TPP.TPL", "TPW.TPL", "MATH.TPU"]
-            {
-                let path =
-                    op.call_method1("truediv", (root, filename))?;
-                if !path.call_method0("is_file")?.is_truthy()? {
-                    continue;
-                }
-                let data = match path.call_method0("read_bytes") {
-                    Ok(d) => d,
-                    Err(e)
-                        if e.is_instance_of::<
-                            pyo3::exceptions::PyOSError,
-                        >(py) =>
-                    {
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                };
-                for item in engine
-                    .getattr("_iter_tpus")?
-                    .call1((data,))?
-                    .try_iter()?
-                {
-                    let item = item?;
-                    let parts = unpack_pair(&item)?;
-                    let unit = &parts[1];
-                    if unit
-                        .getattr("name")?
-                        .call_method0("lower")?
-                        .eq(name.call_method0("lower")?)?
-                    {
-                        return Ok(unit.clone().unbind());
-                    }
-                }
-            }
-        }
-        Ok(py.None())
+        name: &str,
+    ) -> PyResult<Option<crate::tpu::Tpu>> {
+        let root = crate::toolchain::repo_root(py)?;
+        Ok(crate::toolchain::find_stock_tpu_at(&root, name)
+            .map(|(version, unit)| crate::tpu::tpu_from_parsed(py, version, unit)))
     }
 
     /// `tpu_engine._patch_fixups` twin: apply TPU relocations.
@@ -1227,17 +1177,9 @@ pub mod bridge {
         unit: &crate::tpu::Tpu,
         siblings: Option<indexmap::IndexMap<String, Py<crate::tpu::Tpu>>>,
     ) -> PyResult<Option<Py<PyAny>>> {
-        use crate::exe::{finish_forged_exe, prepare_forged_image, ForgeAddresses};
-        use crate::tpu::Tpu;
-        use crate::tpu_link::{allocate_imported_vars, code_imports, pack_code, patch_fixups,
-                              CodeTarget, FixupOwner, PackedCode};
-        use indexmap::IndexMap;
+        use crate::tpu_link::{forge_unit, ForgeUnit, ForgedUnit, ForgedVariables};
 
         if unit.version != "7.0" {
-            return Ok(None);
-        }
-        let own_name = unit.name.to_lowercase();
-        if !unit.units.values().any(|name| name.to_lowercase() == own_name) {
             return Ok(None);
         }
         let error = |err: crate::tpu_link::FixupError| match err {
@@ -1246,177 +1188,34 @@ pub mod bridge {
                 py, "ushort format requires 0 <= number <= 65535".to_owned(),
             ),
         };
-        let own = pack_code(&unit.blocks, &unit.entries).map_err(error)?;
-        if own.bytes.is_empty() {
-            return Ok(None);
-        }
-        let mut entries = IndexMap::new();
-        for proc in &unit.procs {
-            let Some(&offset) = own.entries.get(&proc.entry) else { return Ok(None) };
-            entries.insert(offset, proc.name.clone());
-        }
-        let init = own.entries.get(&0).copied();
-        let first = entries.keys().min().copied();
-        if init.is_none() && first.is_none() {
-            return Ok(None);
-        }
-
         let engine = py.import("tpdecomp.tpu_engine")?;
-        let lookup = engine.getattr("_stock_tpu")?;
-        let load = |name: &str| -> PyResult<(Option<Py<Tpu>>, PackedCode)> {
-            let unit = lookup.call1((name,))?.extract::<Option<Py<Tpu>>>()?;
-            let code = if let Some(unit) = &unit {
-                let unit = unit.bind(py).borrow();
-                pack_code(&unit.blocks, &unit.entries).map_err(error)?
-            } else {
-                PackedCode::default()
-            };
-            Ok((unit, code))
-        };
-        let siblings: IndexMap<_, _> = siblings.unwrap_or_default().into_iter()
-            .map(|(name, tpu)| (name.to_lowercase(), tpu)).collect();
-        let mut wanted = code_imports(&unit.name, &unit.blocks, &unit.units);
-        wanted.sort_keys();
-        let mut stock = IndexMap::new();
-        for (key, name) in &wanted {
-            stock.insert(key.clone(), load(name)?);
-        }
-        let (system, system_code) = load("System")?;
-        let stock_bytes = stock.iter()
-            .map(|(name, (_, code))| (name.clone(), code.bytes.clone())).collect();
-        let size_list = |unit: &Tpu| -> Vec<i64> {
-            unit.var_blocks.iter().map(|block| block.size).collect()
-        };
-        let var_size: i64 = size_list(unit).into_iter().sum();
+        let root = crate::toolchain::repo_root(py)?;
         let signatures: Vec<(Vec<u8>, String)> = engine.getattr("EXE_SIGNATURES")?.extract()?;
         let signature = signatures.iter().find(|(_, version)| version == "7.0")
             .map_or(&[][..], |(bytes, _)| bytes.as_slice());
-        let pack_error = || crate::tpu::struct_error(
-            py, "ushort format requires 0 <= number <= 65535".to_owned(),
-        );
-        let mut layout = prepare_forged_image(
-            init.is_some(), &own.bytes, &system_code.bytes, &stock_bytes,
-            usize::try_from(var_size).map_err(|_| pack_error())?, signature,
-        ).map_err(|_| pack_error())?;
-
-        let sibling_sizes = siblings.iter()
-            .map(|(name, unit)| (name.clone(), size_list(&unit.bind(py).borrow()))).collect();
-        let system_sizes = system.as_ref()
-            .map(|unit| size_list(&unit.bind(py).borrow())).unwrap_or_default();
         let fake_start = engine.getattr("_FAKE_STD_BASE")?.extract()?;
-        let Some(imports) = allocate_imported_vars(
-            &unit.name, &unit.blocks, &unit.units, &sibling_sizes, &system_sizes, fake_start,
-        ) else {
+        let tags = engine.getattr("_TAG_ITEMS")?.extract()?;
+        let siblings = siblings.unwrap_or_default();
+        let borrowed: Vec<_> = siblings.iter()
+            .map(|(name, sibling)| (name.to_lowercase(), sibling.bind(py).borrow())).collect();
+        let views = borrowed.iter().map(|(name, sibling)| {
+            (name.clone(), ForgeUnit::from(&**sibling))
+        }).collect();
+        let Some(ForgedUnit {
+            image, unit_paragraph, system_paragraph, entries, pseudo_entries, segment_names,
+            variables: ForgedVariables { items, names, caps, skip, standards },
+            data_symbols, declined_calls,
+        }) = forge_unit(&root, &ForgeUnit::from(unit), &views, signature, fake_start, &tags)
+            .map_err(error)?
+        else {
             return Ok(None);
         };
-        let fake_bases = imports.bases.iter().map(|(key, &base)| (key.clone(), base)).collect();
-        let target = |paragraph, code: &PackedCode, direct_offsets| {
-            CodeTarget { paragraph, entries: code.entries.clone(), direct_offsets }
-        };
-        let mut targets = IndexMap::new();
-        targets.insert("system".to_owned(), target(
-            layout.system_paragraph, &system_code, system_code.bytes.is_empty(),
-        ));
-        targets.insert(own_name, target(layout.unit_paragraph, &own, false));
-        for (key, (_, code)) in &stock {
-            targets.insert(key.clone(), target(
-                layout.import_paragraphs[key], code, code.bytes.is_empty(),
-            ));
-        }
-        let system_target = &targets["system"];
-        let sys_off = |entry| system_target.entries.get(&entry).copied()
-            .or_else(|| system_target.direct_offsets.then_some(entry));
-        let Some(check) = sys_off(2) else { return Ok(None) };
-
-        let mut relocs = Vec::new();
-        let mut patch = |tpu: &Tpu, name, code: &PackedCode, paragraph, imports| {
-            let sizes = size_list(tpu);
-            let mut next = 0;
-            let bases: Vec<_> = sizes.iter().map(|&size| {
-                let base = next;
-                next += size;
-                base
-            }).collect();
-            let start = paragraph as usize * 16;
-            let slice = &mut layout.image[start..start + code.bytes.len()];
-            let mut result = patch_fixups(FixupOwner {
-                name,
-                paragraph,
-                blocks: &tpu.blocks,
-                entries: &tpu.entries,
-                units: &tpu.units,
-                packed: &code.blocks,
-                var_sizes: &sizes,
-                var_bases: &bases,
-            }, slice, &targets, imports).map_err(error)?;
-            relocs.append(&mut result.exe_relocs);
-            Ok::<_, PyErr>((result, bases))
-        };
-        let (fixed, bases) = patch(unit, &unit.name, &own, layout.unit_paragraph, Some(&fake_bases))?;
-        if let Some(system) = &system {
-            if !system_code.bytes.is_empty() {
-                patch(&system.bind(py).borrow(), "System", &system_code, layout.system_paragraph, None)?;
-            }
-        }
-        for (key, (tpu, code)) in &stock {
-            if let Some(tpu) = tpu {
-                if !code.bytes.is_empty() {
-                    patch(&tpu.bind(py).borrow(), &wanted[key], code, layout.import_paragraphs[key], None)?;
-                }
-            }
-        }
-        let image = finish_forged_exe(layout.image, relocs, ForgeAddresses {
-            unit_paragraph: layout.unit_paragraph,
-            system_paragraph: layout.system_paragraph,
-            data_paragraph: layout.data_paragraph,
-            variable_size: var_size,
-            data_size: layout.data_size,
-            unit_init: init,
-            unit_proc: first,
-            system_init: sys_off(0).unwrap_or(check),
-            system_check: check,
-            system_halt: sys_off(1).unwrap_or(check),
-        }).map_err(|_| pack_error())?;
-
-        let mut pseudo = IndexMap::<i64, IndexMap<i64, String>>::new();
-        let public = system.as_ref().map(|tpu| {
-            tpu.bind(py).borrow().public_offsets.iter()
-                .filter(|&(&offset, _)| offset < system_code.bytes.len() as i64)
-                .map(|(&offset, name)| (offset, name.clone())).collect()
-        }).unwrap_or_default();
-        pseudo.insert(layout.system_paragraph, public);
-        let mut names = IndexMap::<i64, String>::from_iter([
-            (layout.unit_paragraph, unit.name.clone()),
-            (layout.system_paragraph, "System".to_owned()),
-        ]);
-        for (key, (stock, code)) in stock {
-            let paragraph = layout.import_paragraphs[&key];
-            names.insert(paragraph, wanted[&key].clone());
-            let entries = if let Some(tpu) = stock {
-                tpu.bind(py).borrow().procs.iter().filter_map(|proc| {
-                    Some((*code.entries.get(&proc.entry)?, proc.name.clone()))
-                }).collect()
-            } else {
-                siblings.get(&key).map(|tpu| {
-                    tpu.bind(py).borrow().procs.iter()
-                        .map(|proc| (proc.entry, proc.name.clone())).collect()
-                }).unwrap_or_default()
-            };
-            pseudo.insert(paragraph, entries);
-        }
-        let tags = engine.getattr("_TAG_ITEMS")?.extract()?;
-        let refs = imports.offsets.into_iter().map(|(key, offsets)| {
-            (key, offsets.into_iter().collect())
-        }).collect();
-        let model = forged_var_model(py, unit, bases, siblings, imports.bases, refs, tags)?
-            .into_bound(py);
         let kwargs = pyo3::types::PyDict::new(py);
-        kwargs.set_item("declined_calls", fixed.declined_calls)?;
+        kwargs.set_item("declined_calls", declined_calls)?;
         let forged = engine.getattr("ForgedLink")?.call((
             pyo3::types::PyBytes::new(py, &image),
-            layout.unit_paragraph, layout.system_paragraph, entries, pseudo, names,
-            model.get_item(0)?, model.get_item(3)?, model.get_item(4)?,
-            fixed.data_symbols, model.get_item(1)?, model.get_item(2)?,
+            unit_paragraph, system_paragraph, entries, pseudo_entries, segment_names,
+            items, skip, standards, data_symbols, names, caps,
         ), Some(&kwargs))?;
         Ok(Some(forged.unbind()))
     }
@@ -1452,66 +1251,17 @@ pub mod bridge {
         referenced: std::collections::HashMap<(String, i64), std::collections::HashSet<i64>>,
         tags: std::collections::HashMap<i64, String>,
     ) -> PyResult<Py<PyAny>> {
-        use indexmap::IndexMap;
-        use std::collections::HashSet;
+        use crate::tpu_link::{model_variables, ForgedVariables, VariableUnit};
 
-        let mut items = Vec::new();
-        let mut names = IndexMap::new();
-        let mut caps = IndexMap::new();
-        let mut skip = HashSet::new();
-        let mut standards = HashSet::new();
-        let add_variable = |var: &crate::tpu::VarSym, addr, name,
-                            items: &mut Vec<_>, names: &mut IndexMap<_, _>, caps: &mut IndexMap<_, _>| {
-            let Some(kind) = super::item_kind_rs(var.tag, var.size, &tags) else { return false };
-            if !tags.contains_key(&var.tag) {
-                caps.insert(addr, var.size - 1);
-            }
-            items.push((kind, addr, var.size));
-            names.insert(addr, name);
-            true
-        };
-        for var in &unit.vars {
-            if let Some(base) = bases.get(var.block as usize) {
-                add_variable(var, base + var.offset, var.name.clone(), &mut items, &mut names, &mut caps);
-            }
-        }
-        for ((owner, index), base) in fakes {
-            let Some(offsets) = referenced.get(&(owner.clone(), index)) else { continue };
-            if owner == "system" {
-                if index == 0 {
-                    for (offset, name) in [(0, "Input"), (256, "Output")] {
-                        if offsets.contains(&offset) {
-                            let address = base + offset;
-                            items.push(("text".to_owned(), address, 256));
-                            names.insert(address, name.to_owned());
-                            skip.insert(address);
-                            standards.insert(address);
-                        }
-                    }
-                }
-                continue;
-            }
-            let Some(sibling) = siblings.get(&owner) else { continue };
-            let sibling = sibling.bind(py).borrow();
-            let Some(block) = sibling.var_blocks.get(index as usize) else { continue };
-            let mut done = HashSet::new();
-            for var in &sibling.vars {
-                let range = var.offset..var.offset + var.size;
-                if var.block != index || done.contains(&var.offset)
-                    || var.size == 0 || range.end > block.size
-                    || !offsets.iter().any(|offset| range.contains(offset))
-                {
-                    continue;
-                }
-                let address = base + var.offset;
-                if add_variable(var, address, format!("{}.{}", sibling.name, var.name),
-                                &mut items, &mut names, &mut caps) {
-                    skip.insert(address);
-                    done.insert(var.offset);
-                }
-            }
-        }
-        items.sort_by_key(|(_, offset, _)| *offset);
+        let borrowed: Vec<_> = siblings.iter()
+            .map(|(name, sibling)| (name, sibling.bind(py).borrow())).collect();
+        let views = borrowed.iter().map(|(name, sibling)| {
+            ((*name).clone(), VariableUnit {
+                name: &sibling.name, blocks: &sibling.var_blocks, symbols: &sibling.vars,
+            })
+        }).collect();
+        let ForgedVariables { items, names, caps, skip, standards } =
+            model_variables(&unit.vars, &bases, &views, fakes, &referenced, &tags);
         Ok((items, names, caps, skip, standards).into_pyobject(py)?.into_any().unbind())
     }
 

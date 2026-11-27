@@ -143,6 +143,34 @@ pub fn stock_roots_at(root: &Path) -> Vec<(PathBuf, &'static str)> {
     roots
 }
 
+/// Load the first successfully decoded stock unit in provider order.
+pub fn find_stock_tpu_at(
+    root: &Path, name: &str,
+) -> Option<(crate::tpu_layout::TpuVersion, crate::tpu_layout::ParsedTpu)> {
+    use crate::tpu_layout::{read_tpu, unit_offsets, TpuVersion};
+
+    let wanted = name.to_lowercase();
+    for (provider, _) in stock_roots_at(root) {
+        for filename in STOCK_FILENAMES {
+            let Ok(data) = std::fs::read(provider.join(filename)) else {
+                continue;
+            };
+            for offset in unit_offsets(&data) {
+                let bytes = &data[offset..];
+                let Some(version) = TpuVersion::from_magic(bytes) else {
+                    continue;
+                };
+                if let Ok(unit) = read_tpu(bytes, version) {
+                    if unit.code.name.to_lowercase() == wanted {
+                        return Some((version, unit));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// SHA-256 hex of a file's bytes.
 #[cfg(feature = "python")]
 pub fn file_sha(path: &str) -> PyResult<String> {

@@ -101,6 +101,67 @@ pub struct BundleLayout {
     pub entries: IndexMap<i64, IndexMap<i64, String>>,
 }
 
+#[derive(Debug)]
+pub enum EntryGate {
+    NoSpans,
+    Unsorted,
+    Entries,
+}
+
+/// Admit entries only at span boundaries, including unambiguous extra publics.
+pub fn linked_entries(
+    spans: &[(i64, i64)],
+    init: Option<i64>,
+    mut entries: IndexMap<i64, String>,
+    extra: std::collections::BTreeMap<i64, String>,
+) -> Result<(Vec<i64>, IndexMap<i64, String>), EntryGate> {
+    let starts: Vec<_> = spans.iter().map(|&(start, _)| start).collect();
+    if starts.is_empty() {
+        return Err(EntryGate::NoSpans);
+    }
+    if starts.windows(2).any(|pair| pair[0] > pair[1]) {
+        return Err(EntryGate::Unsorted);
+    }
+    let mut names: HashSet<_> = entries.values().cloned().collect();
+    for (offset, name) in extra {
+        if starts.binary_search(&offset).is_ok() && names.insert(name.clone()) {
+            entries.insert(offset, name);
+        }
+    }
+    if (entries.is_empty() && init.is_none())
+        || entries.keys().any(|offset| starts.binary_search(offset).is_err())
+    {
+        return Err(EntryGate::Entries);
+    }
+    Ok((starts, entries))
+}
+
+/// Require the string records to tile each leading and inter-span gap.
+pub fn tiled_literal_ranges(
+    spans: &[(i64, i64)],
+    records: &[(i64, i64)],
+) -> Option<Vec<(i64, i64)>> {
+    let mut ranges = Vec::with_capacity(spans.len());
+    let mut lo = 0;
+    for &(hi, end) in spans {
+        let mut cursor = lo;
+        for &(offset, size) in records {
+            if (lo..hi).contains(&offset) {
+                if offset != cursor {
+                    return None;
+                }
+                cursor = cursor.checked_add(size)?.checked_add(1)?;
+            }
+        }
+        if cursor != hi {
+            return None;
+        }
+        ranges.push((lo, hi));
+        lo = end;
+    }
+    Some(ranges)
+}
+
 /// Select linked code ranges, merge fillers, and name observed far entries.
 pub fn bundle_layout(
     exe: &Mz,

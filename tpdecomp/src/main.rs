@@ -65,13 +65,8 @@ fn run() -> Result<(), String> {
     };
     let data = std::fs::read(input)
         .map_err(|err| format!("{}: {err}", input.to_string_lossy()))?;
-    let artifact = artifact::detect(
-        &data,
-        &[(b"Portions Copyright (c) 1983,92 Borland".to_vec(), "7.0".into())],
-        b"Runtime error ",
-        &[(b'Q', "7.0".into(), true), (b'6', "5.5".into(), true)],
-    )
-    .ok_or("neither an MZ executable nor a TPU file")?;
+    let artifact = artifact::detect_default(&data)
+        .ok_or("neither an MZ executable nor a TPU file")?;
     println!(
         "{} version={} verified={} ({})",
         artifact.kind,

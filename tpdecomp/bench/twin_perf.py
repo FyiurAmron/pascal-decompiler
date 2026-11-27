@@ -10084,6 +10084,20 @@ def bench_unit_reconstruct():
 
     U = sys.modules["tpdecomp.unit_reconstruct"]
 
+    spans = [(4, 8), (10, 14)]
+    for args in (([], None, {}, None),
+                 (spans[::-1], None, {}, None),
+                 (spans, None, {}, None),
+                 (spans, 4, {}, None),
+                 (spans, 4, {8: "Unaligned"}, None),
+                 (spans, None, {4: "Head"}, {10: "Tail", 11: "Outside"}),
+                 (spans, None, {}, {4: "Shared", 10: "Shared"})):
+        assert U._linked_entries_py(*args) == r.linked_entries(*args)
+    for records in ([], [(0, 3), (8, 1)], [(0, 2), (8, 1)],
+                    [(0, 3), (9, 0)], [(8, 1), (0, 3)]):
+        assert U._tiled_literal_ranges_py(spans, records) == \
+            r.tiled_literal_ranges(spans, records)
+
     def ins(mnem="mov", op="ax, bx", raw=b"\x89\xd8", **kw):
         return Insn(kw.pop("addr", 0), raw, mnem, op, **kw)
 

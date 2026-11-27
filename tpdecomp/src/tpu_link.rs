@@ -1,10 +1,323 @@
 //! Code packing, imported data layout, and TPU fixups for forged links.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use indexmap::IndexMap;
 
-use crate::tpu_layout::{Block, Entry};
+use crate::tpu_layout::{Block, DataBlock, Entry, ParsedTpu, ProcSym, VarSym};
+
+pub struct ForgedUnit {
+    pub image: Vec<u8>,
+    pub unit_paragraph: i64,
+    pub system_paragraph: i64,
+    pub entries: IndexMap<i64, String>,
+    pub pseudo_entries: IndexMap<i64, IndexMap<i64, String>>,
+    pub segment_names: IndexMap<i64, String>,
+    pub variables: ForgedVariables,
+    pub data_symbols: IndexMap<i64, i64>,
+    pub declined_calls: IndexMap<i64, i64>,
+}
+
+/// Build the synthetic EXE and its reconstruction metadata for a TP 7.0 unit.
+pub fn forge_unit(
+    root: &Path, unit: &ForgeUnit<'_>, siblings: &IndexMap<String, ForgeUnit<'_>>,
+    signature: &[u8], fake_start: i64, tags: &HashMap<i64, String>,
+) -> Result<Option<ForgedUnit>, FixupError> {
+    use crate::exe::{finish_forged_exe, prepare_forged_image, ForgeAddresses};
+
+    let Some(ForgeEntryPoints { code: own, names: entries, init, first }) =
+        prepare_entry_points(unit)?
+    else {
+        return Ok(None);
+    };
+    let load = |name: &str| -> Result<_, FixupError> {
+        let parsed = crate::toolchain::find_stock_tpu_at(root, name).map(|(_, parsed)| parsed);
+        let code = parsed.as_ref().map(|unit| ForgeUnit::from(unit).pack())
+            .transpose()?.unwrap_or_default();
+        Ok((parsed, code))
+    };
+    let mut wanted = code_imports(unit.data.name, unit.blocks, unit.dependencies);
+    wanted.sort_keys();
+    let mut stock = IndexMap::new();
+    for (key, name) in &wanted {
+        stock.insert(key.clone(), load(name)?);
+    }
+    let (system, system_code) = load("System")?;
+    let system = system.as_ref().map(ForgeUnit::from);
+    let stock_bytes = stock.iter()
+        .map(|(name, (_, code))| (name.clone(), code.bytes.clone())).collect();
+    let var_size: i64 = unit.variable_sizes().into_iter().sum();
+    let word_error = |_| FixupError::WordOutOfRange;
+    let mut layout = prepare_forged_image(
+        init.is_some(), &own.bytes, &system_code.bytes, &stock_bytes,
+        usize::try_from(var_size).map_err(word_error)?, signature,
+    ).map_err(|_| FixupError::WordOutOfRange)?;
+    let sibling_sizes = siblings.iter()
+        .map(|(name, unit)| (name.clone(), unit.variable_sizes())).collect();
+    let system_sizes = system.as_ref().map(ForgeUnit::variable_sizes).unwrap_or_default();
+    let Some(imports) = allocate_imported_vars(
+        unit.data.name, unit.blocks, unit.dependencies, &sibling_sizes, &system_sizes, fake_start,
+    ) else {
+        return Ok(None);
+    };
+    let fake_bases = imports.bases.iter().map(|(key, &base)| (key.clone(), base)).collect();
+    let target = |paragraph, code: &PackedCode, direct_offsets| {
+        CodeTarget { paragraph, entries: code.entries.clone(), direct_offsets }
+    };
+    let mut targets = IndexMap::new();
+    targets.insert("system".to_owned(), target(
+        layout.system_paragraph, &system_code, system_code.bytes.is_empty(),
+    ));
+    targets.insert(unit.data.name.to_lowercase(), target(layout.unit_paragraph, &own, false));
+    for (key, (_, code)) in &stock {
+        targets.insert(key.clone(), target(
+            layout.import_paragraphs[key], code, code.bytes.is_empty(),
+        ));
+    }
+    let system_target = &targets["system"];
+    let sys_off = |entry| system_target.entries.get(&entry).copied()
+        .or_else(|| system_target.direct_offsets.then_some(entry));
+    let Some(check) = sys_off(2) else { return Ok(None) };
+    let mut relocs = Vec::new();
+    let mut patch = |unit: &ForgeUnit<'_>, name, code: &PackedCode, paragraph, imports| {
+        let (mut fixed, bases) =
+            unit.patch_segment(name, code, paragraph, &mut layout.image, &targets, imports)?;
+        relocs.append(&mut fixed.exe_relocs);
+        Ok::<_, FixupError>((fixed, bases))
+    };
+    let (fixed, bases) = patch(unit, unit.data.name, &own, layout.unit_paragraph, Some(&fake_bases))?;
+    if let Some(system) = &system {
+        if !system_code.bytes.is_empty() {
+            patch(system, "System", &system_code, layout.system_paragraph, None)?;
+        }
+    }
+    for (key, (parsed, code)) in &stock {
+        if let Some(parsed) = parsed {
+            if !code.bytes.is_empty() {
+                patch(&ForgeUnit::from(parsed), &wanted[key], code, layout.import_paragraphs[key], None)?;
+            }
+        }
+    }
+    let image = finish_forged_exe(layout.image, relocs, ForgeAddresses {
+        unit_paragraph: layout.unit_paragraph, system_paragraph: layout.system_paragraph,
+        data_paragraph: layout.data_paragraph, variable_size: var_size, data_size: layout.data_size,
+        unit_init: init, unit_proc: first, system_init: sys_off(0).unwrap_or(check),
+        system_check: check, system_halt: sys_off(1).unwrap_or(check),
+    }).map_err(|_| FixupError::WordOutOfRange)?;
+    let public = system.as_ref().map(|unit| {
+        unit.publics.iter().filter(|&(&offset, _)| offset < system_code.bytes.len() as i64)
+            .map(|(&offset, name)| (offset, name.clone())).collect()
+    }).unwrap_or_default();
+    let mut pseudo_entries = IndexMap::from([(layout.system_paragraph, public)]);
+    let mut segment_names = IndexMap::from([
+        (layout.unit_paragraph, unit.data.name.to_owned()),
+        (layout.system_paragraph, "System".to_owned()),
+    ]);
+    for (key, (parsed, code)) in stock {
+        let paragraph = layout.import_paragraphs[&key];
+        segment_names.insert(paragraph, wanted[&key].clone());
+        let names = if let Some(parsed) = parsed {
+            parsed.code_symbols.procs.into_iter().filter_map(|proc| {
+                Some((*code.entries.get(&proc.entry)?, proc.name))
+            }).collect()
+        } else {
+            siblings.get(&key).map(|unit| {
+                unit.procedures.iter().map(|proc| (proc.entry, proc.name.clone())).collect()
+            }).unwrap_or_default()
+        };
+        pseudo_entries.insert(paragraph, names);
+    }
+    let sibling_data = siblings.iter().map(|(name, unit)| (name.clone(), unit.data)).collect();
+    let offsets = imports.offsets.into_iter()
+        .map(|(key, offsets)| (key, offsets.into_iter().collect())).collect();
+    let variables = model_variables(unit.data.symbols, &bases, &sibling_data, imports.bases, &offsets, tags);
+    Ok(Some(ForgedUnit {
+        image, unit_paragraph: layout.unit_paragraph, system_paragraph: layout.system_paragraph,
+        entries, pseudo_entries, segment_names, variables,
+        data_symbols: fixed.data_symbols, declined_calls: fixed.declined_calls,
+    }))
+}
+
+#[derive(Clone, Copy)]
+pub struct VariableUnit<'a> {
+    pub name: &'a str,
+    pub blocks: &'a [DataBlock],
+    pub symbols: &'a [VarSym],
+}
+
+pub struct ForgeUnit<'a> {
+    pub data: VariableUnit<'a>,
+    pub blocks: &'a [Block],
+    pub entries: &'a [Entry],
+    pub dependencies: &'a IndexMap<i64, String>,
+    pub procedures: &'a [ProcSym],
+    pub publics: &'a IndexMap<i64, String>,
+}
+
+impl<'a> From<&'a ParsedTpu> for ForgeUnit<'a> {
+    fn from(unit: &'a ParsedTpu) -> Self {
+        Self {
+            data: VariableUnit {
+                name: &unit.code.name,
+                blocks: &unit.data_symbols.var_blocks,
+                symbols: &unit.data_symbols.variables,
+            },
+            blocks: &unit.code.blocks,
+            entries: &unit.code.entries,
+            dependencies: &unit.code.units,
+            procedures: &unit.code_symbols.procs,
+            publics: &unit.code_symbols.public_offsets,
+        }
+    }
+}
+
+impl ForgeUnit<'_> {
+    pub fn pack(&self) -> Result<PackedCode, FixupError> {
+        pack_code(self.blocks, self.entries)
+    }
+
+    pub fn variable_sizes(&self) -> Vec<i64> {
+        self.data.blocks.iter().map(|block| block.size).collect()
+    }
+
+    /// Apply a unit's fixups and return the DS bases used for its model.
+    pub fn patch_segment(
+        &self,
+        name: &str,
+        code: &PackedCode,
+        paragraph: i64,
+        image: &mut [u8],
+        targets: &IndexMap<String, CodeTarget>,
+        imports: Option<&IndexMap<(String, i64), i64>>,
+    ) -> Result<(FixupResult, Vec<i64>), FixupError> {
+        let sizes = self.variable_sizes();
+        let bases: Vec<_> = sizes.iter().scan(0, |next, &size| {
+            let base = *next;
+            *next += size;
+            Some(base)
+        }).collect();
+        let start = usize::try_from(paragraph).ok().and_then(|value| value.checked_mul(16))
+            .ok_or(FixupError::WordOutOfRange)?;
+        let end = start.checked_add(code.bytes.len()).ok_or(FixupError::WordOutOfRange)?;
+        let bytes = image.get_mut(start..end).ok_or(FixupError::WordOutOfRange)?;
+        let fixed = patch_fixups(FixupOwner {
+            name, paragraph, blocks: self.blocks, entries: self.entries,
+            units: self.dependencies, packed: &code.blocks, var_sizes: &sizes, var_bases: &bases,
+        }, bytes, targets, imports)?;
+        Ok((fixed, bases))
+    }
+}
+
+pub struct ForgeEntryPoints {
+    pub code: PackedCode,
+    pub names: IndexMap<i64, String>,
+    pub init: Option<i64>,
+    pub first: Option<i64>,
+}
+
+/// Require each published procedure to have an entry in the packed unit.
+pub fn prepare_entry_points(unit: &ForgeUnit<'_>) -> Result<Option<ForgeEntryPoints>, FixupError> {
+    let name = unit.data.name.to_lowercase();
+    if !unit.dependencies.values().any(|dependency| dependency.to_lowercase() == name) {
+        return Ok(None);
+    }
+    let code = unit.pack()?;
+    if code.bytes.is_empty() {
+        return Ok(None);
+    }
+    let mut names = IndexMap::new();
+    for proc in unit.procedures {
+        let Some(&offset) = code.entries.get(&proc.entry) else {
+            return Ok(None);
+        };
+        names.insert(offset, proc.name.clone());
+    }
+    let init = code.entries.get(&0).copied();
+    let first = names.keys().min().copied();
+    Ok((init.is_some() || first.is_some()).then_some(ForgeEntryPoints { code, names, init, first }))
+}
+
+#[derive(Default)]
+pub struct ForgedVariables {
+    pub items: Vec<(String, i64, i64)>,
+    pub names: IndexMap<i64, String>,
+    pub caps: IndexMap<i64, i64>,
+    pub skip: HashSet<i64>,
+    pub standards: HashSet<i64>,
+}
+
+pub fn item_kind(tag: i64, size: i64, tags: &HashMap<i64, String>) -> Option<String> {
+    if let Some(kind) = tags.get(&tag) {
+        return Some(kind.clone());
+    }
+    (tag != 0xFA && (3..=256).contains(&size)).then(|| "string".to_owned())
+}
+
+impl ForgedVariables {
+    fn add(&mut self, var: &VarSym, address: i64, name: String, tags: &HashMap<i64, String>) -> bool {
+        let Some(kind) = item_kind(var.tag, var.size, tags) else {
+            return false;
+        };
+        if !tags.contains_key(&var.tag) {
+            self.caps.insert(address, var.size - 1);
+        }
+        self.items.push((kind, address, var.size));
+        self.names.insert(address, name);
+        true
+    }
+}
+
+/// Build the forged image's own and synthetic imported DS declarations.
+pub fn model_variables(
+    vars: &[VarSym], bases: &[i64], siblings: &IndexMap<String, VariableUnit<'_>>,
+    fakes: BTreeMap<(String, i64), i64>,
+    referenced: &HashMap<(String, i64), HashSet<i64>>,
+    tags: &HashMap<i64, String>,
+) -> ForgedVariables {
+    let mut model = ForgedVariables::default();
+    for var in vars {
+        if let Some(base) = bases.get(var.block as usize) {
+            model.add(var, base + var.offset, var.name.clone(), tags);
+        }
+    }
+    for (key, base) in fakes {
+        let Some(offsets) = referenced.get(&key) else { continue };
+        let (owner, index) = key;
+        if owner == "system" {
+            if index == 0 {
+                for (offset, name) in [(0, "Input"), (256, "Output")] {
+                    if offsets.contains(&offset) {
+                        let address = base + offset;
+                        model.items.push(("text".to_owned(), address, 256));
+                        model.names.insert(address, name.to_owned());
+                        model.skip.insert(address);
+                        model.standards.insert(address);
+                    }
+                }
+            }
+            continue;
+        }
+        let Some(sibling) = siblings.get(&owner) else { continue };
+        let Some(block) = sibling.blocks.get(index as usize) else { continue };
+        let mut done = HashSet::new();
+        for var in sibling.symbols {
+            let range = var.offset..var.offset + var.size;
+            if var.block != index || done.contains(&var.offset) || var.size == 0
+                || range.end > block.size || !offsets.iter().any(|offset| range.contains(offset))
+            {
+                continue;
+            }
+            let address = base + var.offset;
+            if model.add(var, address, format!("{}.{}", sibling.name, var.name), tags) {
+                model.skip.insert(address);
+                done.insert(var.offset);
+            }
+        }
+    }
+    model.items.sort_by_key(|(_, offset, _)| *offset);
+    model
+}
 
 pub struct FixupOwner<'a> {
     pub name: &'a str,

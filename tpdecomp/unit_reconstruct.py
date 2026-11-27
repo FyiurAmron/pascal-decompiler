@@ -21189,6 +21189,42 @@ def _var_word_slot_unsigned(body: Sequence[Insn],
     return False
 
 
+def _linked_entries_py(spans, init, entries, extra):
+    starts = [start for start, _ in spans]
+    if not starts:
+        return [], {}, "no-spans"
+    if starts != sorted(starts):
+        return [], {}, "unsorted"
+    entries = dict(entries)
+    if extra:
+        names = set(entries.values())
+        for offset, name in sorted(extra.items()):
+            if offset in starts and name not in names:
+                entries[offset] = name
+                names.add(name)
+    if (not entries and init is None) or any(offset not in starts for offset in entries):
+        return [], {}, "entries"
+    return starts, entries, None
+
+
+def _tiled_literal_ranges_py(spans, records):
+    ranges = []
+    lo = 0
+    for hi, end in spans:
+        cursor = lo
+        for offset, size in records:
+            if not lo <= offset < hi:
+                continue
+            if offset != cursor:
+                return None
+            cursor += size + 1
+        if cursor != hi:
+            return None
+        ranges.append((lo, hi))
+        lo = end
+    return ranges
+
+
 def reconstruct_linked_unit(
         data: bytes, paragraph: int, unit_name: str,
         dependencies: Sequence[str],
@@ -21271,26 +21307,16 @@ def reconstruct_linked_unit(
 
     mz = parse_mz(data)
     analysis: UnitAnalysis = analyse_unit(data, paragraph)
-    if not analysis.spans:
-        note_span(None, "no-spans")
-        return None
-    starts = [start for start, _ in analysis.spans]
-    if starts != sorted(starts):
-        note_span(None, "unsorted")
-        return None
-    entries = dict(unit_entries.get(paragraph, {}))
-    if extra_entries:
-        # Extra publics are observed near entries that the far-call
-        # census misses (a unit entry called far from main and
-        # reported by the OMF wrapper). Admit only real span starts.
-        names = set(entries.values())
-        for off, name in sorted(extra_entries.items()):
-            if off in starts and name not in names:
-                entries[off] = name
-                names.add(name)
-    if (not entries and analysis.init is None) \
-            or any(off not in starts for off in entries):
-        note_span(None, "entries")
+    # Extra publics are near entries that the far-call census misses.
+    # Admit only real span starts.
+    args = (analysis.spans, analysis.init, unit_entries.get(paragraph, {}), extra_entries)
+    if (_enabled() and hasattr(_rust, "linked_entries") and type(args[2]) is dict
+            and (extra_entries is None or type(extra_entries) is dict)):
+        starts, entries, gate = _rust.linked_entries(*args)
+    else:
+        starts, entries, gate = _linked_entries_py(*args)
+    if gate is not None:
+        note_span(None, gate)
         return None
     host = globals_host or unit_name
     prefix = "" if host == unit_name else f"{host}."
@@ -21313,24 +21339,15 @@ def reconstruct_linked_unit(
     # The runs tile the segment when records cover every inter-span
     # gap byte-for-byte; anything else (frameless code, stray data)
     # keeps the OMF path.
-    run_ranges = []
-    previous = 0
-    for start, end in analysis.spans:
-        run_ranges.append((previous, start))
-        previous = end
-    run_ranges = tuple(run_ranges)
-    for lo, hi in run_ranges:
-        cursor = lo
-        for record in records:
-            if not lo <= record.offset < hi:
-                continue
-            if record.offset != cursor:
-                note_span(None, "tiling")
-                return None
-            cursor += len(record.text) + 1
-        if cursor != hi:
-            note_span(None, "tiling")
-            return None
+    record_sizes = [(record.offset, len(record.text)) for record in records]
+    if _enabled() and hasattr(_rust, "tiled_literal_ranges"):
+        ranges = _rust.tiled_literal_ranges(analysis.spans, record_sizes)
+    else:
+        ranges = _tiled_literal_ranges_py(analysis.spans, record_sizes)
+    if ranges is None:
+        note_span(None, "tiling")
+        return None
+    run_ranges = tuple(ranges)
 
     layouts = pointer_layouts if pointer_layouts is not None \
         else sweep_pointer_fields(data, [paragraph], list(split.body))
