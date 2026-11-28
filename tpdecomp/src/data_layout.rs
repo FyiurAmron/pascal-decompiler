@@ -223,3 +223,562 @@ pub mod bridge {
         Ok(())
     }
 }
+/// A declared or not-yet-classified span of the data segment.
+pub type DataItem = (String, i64, i64);
+
+fn append_carved(
+    carved: &mut Vec<DataItem>, kind: String, offset: i64, end: i64,
+    spans: &[(i64, i64)], label: &str,
+) {
+    let mut cursor = offset;
+    for &(base, stop) in spans {
+        if cursor < base {
+            carved.push((kind.clone(), cursor, base - cursor));
+        }
+        carved.push((label.to_owned(), base, stop - base));
+        cursor = stop;
+    }
+    if cursor < end {
+        carved.push((kind, cursor, end - cursor));
+    }
+}
+
+fn carve_cells(
+    items: Vec<DataItem>, cuts: impl IntoIterator<Item = (i64, i64)>, label: &str,
+) -> Vec<DataItem> {
+    let mut cuts: Vec<_> = cuts.into_iter().filter(|&(offset, _)| offset % 2 == 0)
+        .filter_map(|(offset, width)| Some((offset, offset.checked_add(width)?))).collect();
+    cuts.sort_unstable();
+    let mut carved = Vec::new();
+    for (kind, offset, width) in items {
+        let Some(end) = offset.checked_add(width) else {
+            carved.push((kind, offset, width));
+            continue;
+        };
+        if !matches!(kind.as_str(), "filler" | "bytes") {
+            carved.push((kind, offset, width));
+            continue;
+        }
+        let starts = cuts.partition_point(|&(base, _)| base < offset);
+        let spans: Vec<_> = cuts[starts..].iter().copied().take_while(|&(base, _)| base <= end)
+            .filter(|&(_, stop)| stop <= end).collect();
+        if spans.windows(2).any(|pair| pair[1].0 < pair[0].1) {
+            carved.push((kind, offset, width));
+            continue;
+        }
+        append_carved(&mut carved, kind, offset, end, &spans, label);
+    }
+    carved
+}
+
+/// Carve DOS file records and block-transfer buffers in declaration order.
+pub fn carve_io_cells(
+    items: Vec<DataItem>,
+    text_files: &std::collections::HashSet<i64>,
+    untyped_files: &std::collections::HashSet<i64>,
+    pointers: &std::collections::HashSet<i64>,
+    buffers: &indexmap::IndexMap<i64, i64>,
+) -> Vec<DataItem> {
+    let items = carve_cells(items, text_files.iter().map(|&offset| (offset, 256)), "text");
+    let items = carve_cells(items, untyped_files.iter().map(|&offset| (offset, 128)), "file");
+    let items = carve_cells(items, pointers.iter().map(|&offset| (offset, 4)), "pointer");
+    let cuts = buffers.iter()
+        .filter(|&(_, &width)| (2..=65520).contains(&width) && width % 2 == 0)
+        .map(|(&offset, &width)| (offset, width));
+    carve_cells(items, cuts, "bytes")
+}
+
+/// Carve four-byte cells for layout-backed pointers in filler spans.
+pub fn carve_pointer_cells(items: Vec<DataItem>, offsets: &[i64]) -> Vec<DataItem> {
+    let mut cuts = offsets.to_vec();
+    cuts.sort_unstable();
+    let mut carved = Vec::new();
+    for (kind, offset, width) in items {
+        let Some(end) = offset.checked_add(width) else {
+            carved.push((kind, offset, width));
+            continue;
+        };
+        let candidates = &cuts[cuts.partition_point(|&base| base < offset)..];
+        let candidates = &candidates[..candidates.partition_point(|&base| base < end)];
+        if kind != "filler" || candidates.is_empty()
+            || candidates.iter().any(|&base| base % 2 != 0 || base.checked_add(4).is_none_or(|stop| stop > end))
+            || candidates.windows(2).any(|pair| pair[1] - pair[0] < 4)
+        {
+            carved.push((kind, offset, width));
+            continue;
+        }
+        let spans: Vec<_> = candidates.iter().map(|&base| (base, base + 4)).collect();
+        append_carved(&mut carved, kind, offset, end, &spans, "pointer");
+    }
+    carved
+}
+
+/// Apply known short-string capacities without moving subsequent cells.
+pub fn carve_string_cells(
+    items: Vec<DataItem>, capacities: &indexmap::IndexMap<i64, i64>,
+) -> Vec<DataItem> {
+    let mut cuts: Vec<_> = capacities.iter().filter(|&(&offset, _)| offset % 2 == 0)
+        .map(|(&offset, &capacity)| (offset, capacity)).collect();
+    cuts.sort_unstable();
+    let mut carved = Vec::new();
+    for (kind, offset, width) in items {
+        if kind == "string" && width == 256 {
+            if let Some(extent) = capacities.get(&offset).and_then(|cap| cap.checked_add(1))
+                .filter(|&extent| extent != 256)
+            {
+                if let Some(stop) = offset.checked_add(extent) {
+                    carved.push((kind, offset, extent));
+                    if extent < width {
+                        carved.push(("filler".to_owned(), stop, width - extent));
+                    }
+                    continue;
+                }
+            }
+        }
+        let Some(end) = offset.checked_add(width) else {
+            carved.push((kind, offset, width));
+            continue;
+        };
+        if !matches!(kind.as_str(), "filler" | "bytes") {
+            carved.push((kind, offset, width));
+            continue;
+        }
+        let candidates = &cuts[cuts.partition_point(|&(base, _)| base < offset)..];
+        let spans: Option<Vec<_>> = candidates.iter().take_while(|&&(base, _)| base < end)
+            .map(|&(base, capacity)| Some((base, base.checked_add(capacity.checked_add(1)?)?)))
+            .collect();
+        let Some(spans) = spans.filter(|spans| !spans.is_empty()
+            && spans.iter().all(|&(_, stop)| stop <= end)
+            && spans.windows(2).all(|pair| pair[1].0 >= pair[0].1))
+        else {
+            carved.push((kind, offset, width));
+            continue;
+        };
+        append_carved(&mut carved, kind, offset, end, &spans, "string");
+    }
+    carved
+}
+
+pub type TableLayout = (i64, i64, String, Option<i64>);
+pub type RecordLayout = (i64, i64, Vec<(i64, String, Option<i64>)>);
+pub type PointerLayout = IndexMap<i64, (String, Option<i64>)>;
+
+fn hex_name(prefix: char, offset: i64) -> String {
+    if offset < 0 {
+        format!("{prefix}-{:03X}", offset.unsigned_abs())
+    } else {
+        format!("{prefix}{offset:04X}")
+    }
+}
+
+fn field_declaration(kind: &str, capacity: Option<i64>) -> Option<(String, i64)> {
+    Some(match kind {
+        "byte" => ("Byte".into(), 1),
+        "word" => ("Word".into(), 2),
+        "integer" => ("Integer".into(), 2),
+        "pointer" => ("Pointer".into(), 4),
+        "string" => {
+            let capacity = capacity?;
+            (format!("string[{capacity}]"), capacity.checked_add(1)?)
+        }
+        _ => return None,
+    })
+}
+
+/// Emit the pointee declaration for a recovered pointer layout.
+pub fn pointer_type_decl(offset: i64, fields: &PointerLayout) -> Option<(String, Vec<String>)> {
+    if fields.is_empty() {
+        return None;
+    }
+    let name = hex_name('T', offset);
+    if fields.len() == 1 {
+        if let Some((kind, Some(capacity))) = fields.get(&0) {
+            if kind == "string" {
+                let line = format!("  {name} = string[{capacity}];");
+                return Some((name, vec![line]));
+            }
+        }
+    }
+    let mut fields: Vec<_> = fields.iter().collect();
+    fields.sort_by_key(|(&offset, _)| offset);
+    let mut lines = vec![format!("  {name} = record")];
+    let mut cursor: i64 = 0;
+    for (&offset, (kind, capacity)) in fields {
+        if offset < cursor || !matches!(kind.as_str(), "byte" | "string") {
+            return None;
+        }
+        let (text, size) = field_declaration(kind, *capacity)?;
+        if offset > cursor {
+            let name = hex_name('F', cursor);
+            let gap = offset.checked_sub(cursor)?;
+            if gap == 1 {
+                lines.push(format!("    {name}: Byte;"));
+            } else {
+                lines.push(format!("    {name}: array[0..{}] of Byte;", gap - 1));
+            }
+        }
+        lines.push(format!("    {}: {text};", hex_name('F', offset)));
+        cursor = offset.checked_add(size)?;
+    }
+    lines.push("  end;".into());
+    Some((name, lines))
+}
+
+/// Emit a record only when its fields tile exactly.
+pub fn record_type_decl(
+    offset: i64, fields: &[(i64, String, Option<i64>)],
+) -> Option<(String, Vec<String>)> {
+    if fields.is_empty() {
+        return None;
+    }
+    let name = hex_name('T', offset);
+    let mut lines = vec![format!("  {name} = record")];
+    let mut cursor: i64 = 0;
+    for (offset, kind, capacity) in fields {
+        if *offset != cursor {
+            return None;
+        }
+        let (text, size) = field_declaration(kind, *capacity)?;
+        lines.push(format!("    {}: {text};", hex_name('F', *offset)));
+        cursor = cursor.checked_add(size)?;
+    }
+    lines.push("  end;".into());
+    Some((name, lines))
+}
+
+/// Select declarations owned by this unit and preserve source ordering.
+pub fn linked_type_declarations(
+    items: &[DataItem], layouts: &IndexMap<i64, PointerLayout>,
+    tables: &IndexMap<i64, TableLayout>, records: &IndexMap<i64, RecordLayout>,
+    fields_range: Option<(i64, i64)>,
+) -> Option<Vec<String>> {
+    let owned = |offset: i64, size: i64| fields_range.is_none_or(|(lo, hi)| {
+        lo <= offset && offset.checked_add(size).is_some_and(|end| end <= hi)
+    });
+    let mut lines = Vec::new();
+    let mut emitted = HashSet::new();
+    for (kind, offset, size) in items {
+        if kind == "pointer" && owned(*offset, *size) {
+            if let Some(layout) = layouts.get(offset) {
+                let (name, declaration) = pointer_type_decl(*offset, layout)?;
+                lines.extend(declaration);
+                emitted.insert(name);
+            }
+        }
+    }
+    let mut tables: Vec<_> = tables.iter().collect();
+    tables.sort_by_key(|(&base, _)| base);
+    for (&base, (count, stride, kind, _)) in tables {
+        if kind != "pointer" || *stride == 0 {
+            continue;
+        }
+        let width = count.checked_mul(*stride)?;
+        if !owned(base, width) {
+            continue;
+        }
+        let end = base.checked_add(width)?;
+        let probe = layouts.keys().copied().filter(|&offset| {
+            let in_range = if *stride > 0 { base <= offset && offset < end }
+                else { end < offset && offset <= base };
+            in_range && (offset - base) % *stride == 0
+        });
+        let probe = if *stride > 0 { probe.min() } else { probe.max() };
+        if let Some(probe) = probe {
+            let (name, declaration) = pointer_type_decl(probe, &layouts[&probe])?;
+            if emitted.insert(name) {
+                lines.extend(declaration);
+            }
+        }
+    }
+    for (kind, offset, size) in items {
+        if kind == "record" && owned(*offset, *size) {
+            lines.extend(record_type_decl(*offset, &records.get(offset)?.2)?.1);
+        }
+    }
+    Some(lines)
+}
+
+pub struct GlobalLayouts<'a> {
+    pub pointers: &'a IndexMap<i64, PointerLayout>,
+    pub tables: &'a IndexMap<i64, TableLayout>,
+    pub records: &'a IndexMap<i64, RecordLayout>,
+    pub record_bases: &'a IndexMap<i64, i64>,
+    pub overlays: &'a HashSet<i64>,
+}
+
+pub struct GlobalRecord {
+    pub fields: Vec<String>,
+    pub names: IndexMap<i64, (String, String)>,
+    pub size: i64,
+}
+
+fn table_type(offset: i64, layout: &TableLayout, pointers: &IndexMap<i64, PointerLayout>) -> Option<String> {
+    let (count, stride, kind, capacity) = layout;
+    let element = match (kind.as_str(), *stride) {
+        ("string", _) => {
+            let capacity = capacity.filter(|capacity| capacity.checked_add(1) == Some(*stride))?;
+            format!("string[{capacity}]")
+        }
+        ("byte", 1) => "Byte".to_owned(),
+        ("byte", _) => format!("array[0..{}] of Byte", stride.checked_sub(1)?),
+        ("word", 2) => "Word".to_owned(),
+        ("integer", 2) => "Integer".to_owned(),
+        ("pointer", 4) => {
+            let probe = offset.checked_add(*stride)?;
+            if let Some(layout) = pointers.get(&probe) {
+                format!("^{}", pointer_type_decl(probe, layout)?.0)
+            } else {
+                "Pointer".to_owned()
+            }
+        }
+        _ => return None,
+    };
+    Some(format!("array[0..{}] of {element}", count.checked_sub(1)?))
+}
+
+fn gap_note(offset: i64, padding: bool) -> String {
+    let suffix = if padding { "; possibly padding" } else { "" };
+    format!("{{ unreferenced gap at ds:{}h{suffix} }}", hex_name(' ', offset).trim_start())
+}
+
+/// Render a unit's variable declarations and names without moving DS offsets.
+pub fn global_record(
+    items: &[DataItem], base: i64, skip: &HashSet<i64>, layouts: GlobalLayouts<'_>, comments: bool,
+) -> Option<GlobalRecord> {
+    let mut fields = Vec::new();
+    let mut names = IndexMap::new();
+    if items.is_empty() {
+        return Some(GlobalRecord { fields, names, size: base });
+    }
+    let common = gap_filler_types(items.to_vec());
+    let padding = padding_filler_offsets(items.to_vec(), skip.clone());
+    let byte = gap_scalar(1)?;
+    let filler = |size| common.get(&size).cloned()
+        .or_else(|| gap_scalar(size).map(str::to_owned))
+        .unwrap_or_else(|| format!("array[0..{}] of Byte", size - 1));
+    let emit = |fields: &mut Vec<String>, mut line: String, note: String| {
+        if comments && !note.is_empty() {
+            line.push(' ');
+            line.push_str(&note);
+        }
+        fields.push(line);
+    };
+    let reserve = |fields: &mut Vec<String>, offset, size, note| {
+        emit(fields, format!("  {}: {byte};", hex_name('F', offset)), note);
+        fields.push(format!("  {}: array[0..{}] of Byte;", hex_name('F', offset + 1), size - 2));
+    };
+    let mut cursor = base;
+    for (kind, offset, size) in items {
+        let (offset, size) = (*offset, *size);
+        if offset < base {
+            continue;
+        }
+        if offset < cursor || size <= 0 {
+            return None;
+        }
+        let end = offset.checked_add(size)?;
+        if offset > cursor {
+            let gap = offset.checked_sub(cursor)?;
+            let note = gap_note(cursor, false);
+            if gap > 1 && cursor % 2 != 0 {
+                reserve(&mut fields, cursor, gap, note);
+            } else {
+                emit(&mut fields, format!("  {}: {};", hex_name('F', cursor), filler(gap)), note);
+            }
+        }
+        let (prefix, spelling) = match kind.as_str() {
+            "word" => ('G', "Word".to_owned()),
+            "integer" => ('G', "Integer".to_owned()),
+            "longint" => ('G', "LongInt".to_owned()),
+            "string" if size != 256 => ('G', format!("string[{}]", size - 1)),
+            "string" => ('G', "string".to_owned()),
+            "text" => ('G', "Text".to_owned()),
+            "file" => ('G', "file".to_owned()),
+            "table" => ('G', table_type(offset, layouts.tables.get(&offset)?, layouts.pointers)?),
+            "record" => {
+                let (count, _, fields) = layouts.records.get(&offset)?;
+                let name = record_type_decl(offset, fields)?.0;
+                let lo = layouts.record_bases.get(&offset).copied().unwrap_or(0);
+                let hi = count.checked_sub(1)?.checked_add(lo)?;
+                ('G', format!("array[{lo}..{hi}] of {name}"))
+            }
+            "pointer" => {
+                let spelling = if let Some(layout) = layouts.pointers.get(&offset) {
+                    format!("^{}", pointer_type_decl(offset, layout)?.0)
+                } else {
+                    "Pointer".to_owned()
+                };
+                ('G', spelling)
+            }
+            "pad" => ('P', "Word".to_owned()),
+            "filler" => ('F', filler(size)),
+            "byte" => ('B', "Byte".to_owned()),
+            "shortint" => ('B', "ShortInt".to_owned()),
+            "shbytes" => ('B', format!("array[0..{}] of ShortInt", size - 1)),
+            _ => ('B', format!("array[0..{}] of Byte", size - 1)),
+        };
+        let name = hex_name(prefix, offset);
+        if prefix == 'G' {
+            names.insert(offset, (name.clone(), kind.clone()));
+        }
+        let dropped = kind == "text" && skip.contains(&offset)
+            || kind == "filler" && (offset..end).all(|byte| skip.contains(&byte));
+        if !dropped {
+            if size > 1 && offset % 2 != 0 {
+                if kind == "filler" {
+                    reserve(&mut fields, offset, size, gap_note(offset, padding.contains(&offset)));
+                } else {
+                    reserve(&mut fields, offset, size, String::new());
+                    fields.push(format!("  {name}: {spelling} absolute {};", hex_name('F', offset)));
+                }
+            } else {
+                let note = match kind.as_str() {
+                    "filler" => gap_note(offset, padding.contains(&offset)),
+                    "pad" => "{ pads TPC's ds:0050h base to ds:0052h when no transfer is visible }".to_owned(),
+                    _ => format!("{{ ds:{}h }}", hex_name(' ', offset).trim_start()),
+                };
+                emit(&mut fields, format!("  {name}: {spelling};"), note);
+            }
+        }
+        cursor = end;
+    }
+    let mut overlays: Vec<_> = layouts.overlays.iter().copied().collect();
+    overlays.sort_unstable();
+    for offset in overlays {
+        let Some((count, stride, kind, _)) = layouts.tables.get(&offset) else { continue };
+        let spelling = match (*stride, kind.as_str()) {
+            (2, "word") => "Word",
+            (2, "integer") => "Integer",
+            (1, "byte") => "Byte",
+            _ => continue,
+        };
+        let mut kinds = items.iter().filter(|item| item.1 == offset).map(|item| item.0.as_str()).peekable();
+        if names.contains_key(&offset) || kinds.peek().is_none() || !kinds.all(|kind| kind == "filler") {
+            continue;
+        }
+        let name = hex_name('G', offset);
+        fields.push(format!("  {name}: array[0..{}] of {spelling} absolute {};",
+                            count.checked_sub(1)?, hex_name('F', offset)));
+        names.insert(offset, (name, "table".to_owned()));
+    }
+    if cursor == base || fields.is_empty() {
+        if cursor <= base || !items.iter().all(|(kind, offset, _)| kind == "text" && skip.contains(offset)) {
+            return None;
+        }
+    }
+    Some(GlobalRecord { fields, names, size: cursor.checked_sub(base)? })
+}
+
+fn covers_record(items: &[DataItem], base: i64, end: i64, word_only: bool) -> bool {
+    let Some(first) = items.iter().position(|(_, offset, size)| offset + size > base) else {
+        return false;
+    };
+    let mut cursor = base;
+    for (kind, offset, size) in &items[first..] {
+        if cursor >= end {
+            break;
+        }
+        let stop = offset + size;
+        let trim = matches!(kind.as_str(), "filler" | "bytes" | "shbytes");
+        let word = matches!(kind.as_str(), "word" | "integer");
+        let allowed = trim || word || !word_only
+            && matches!(kind.as_str(), "byte" | "shortint" | "longint" | "string" | "pointer");
+        if *offset > cursor || stop <= cursor || !allowed
+            || (*offset < base || stop > end) && !trim
+        {
+            return false;
+        }
+        cursor = stop.min(end);
+    }
+    cursor >= end
+}
+
+/// Apply array and record evidence, allowing proven overlays on scalar cells.
+pub fn carve_table_cells(
+    mut items: Vec<DataItem>, tables: &indexmap::IndexMap<i64, TableLayout>,
+    records: &indexmap::IndexMap<i64, RecordLayout>,
+) -> Vec<DataItem> {
+    let table_spans: Vec<_> = tables.iter().map(|(&base, (count, stride, ..))| {
+        (base, base + count * stride)
+    }).collect();
+    let record_spans: Vec<_> = records.iter().map(|(&base, (count, stride, _))| {
+        (base, base + count * stride)
+    }).collect();
+    let overlap = |(lo, hi), (start, stop)| lo < stop && start < hi;
+    let mut overlays = Vec::new();
+    for &(base, end) in &record_spans {
+        let span = (base, end);
+        let word_only = !records[&base].2.iter().any(|(_, kind, _)| kind == "string");
+        if !table_spans.iter().any(|&other| overlap(span, other))
+            && record_spans.iter().filter(|&&other| overlap(span, other)).count() == 1
+            && covers_record(&items, base, end, word_only)
+        {
+            overlays.push(span);
+        }
+    }
+    for &(base, end) in &table_spans {
+        let span = (base, end);
+        if tables[&base].2 == "pointer" && !record_spans.iter().any(|&other| overlap(span, other))
+            && covers_record(&items, base, end, false)
+        {
+            overlays.push(span);
+        }
+    }
+    overlays.sort_by_key(|&(base, _)| base);
+    if !overlays.is_empty() {
+        let mut merged = Vec::new();
+        let mut position = 0;
+        for (base, end) in overlays {
+            while items.get(position).is_some_and(|(_, offset, width)| offset + width <= base) {
+                merged.push(items[position].clone());
+                position += 1;
+            }
+            if let Some((kind, offset, width)) = items.get_mut(position).filter(|row| row.1 < base) {
+                merged.push((kind.clone(), *offset, base - *offset));
+                *width -= base - *offset;
+                *offset = base;
+            }
+            while let Some((_, offset, width)) = items.get_mut(position).filter(|row| row.1 < end) {
+                if *offset + *width > end {
+                    *width -= end - *offset;
+                    *offset = end;
+                    break;
+                }
+                position += 1;
+            }
+            merged.push(("filler".to_owned(), base, end - base));
+        }
+        merged.extend(items.into_iter().skip(position));
+        items = merged;
+    }
+    let mut cuts: Vec<_> = table_spans.into_iter().map(|(base, end)| (base, end, "table"))
+        .chain(record_spans.into_iter().map(|(base, end)| (base, end, "record"))).collect();
+    cuts.sort_unstable();
+    let mut carved = Vec::new();
+    for (kind, offset, width) in items {
+        let end = offset + width;
+        let candidates = &cuts[cuts.partition_point(|&(base, _, _)| base < offset)..];
+        let candidates = &candidates[..candidates.partition_point(|&(base, _, _)| base < end)];
+        if !matches!(kind.as_str(), "filler" | "bytes") || candidates.is_empty()
+            || candidates.iter().any(|&(_, stop, _)| stop > end)
+            || candidates.iter().enumerate().any(|(index, &(base, stop, _))| {
+                candidates[index + 1..].iter().any(|&(lo, hi, _)| overlap((base, stop), (lo, hi)))
+            })
+        {
+            carved.push((kind, offset, width));
+            continue;
+        }
+        let mut cursor = offset;
+        for &(base, stop, label) in candidates {
+            if cursor < base {
+                carved.push((kind.clone(), cursor, base - cursor));
+            }
+            carved.push((label.to_owned(), base, stop - base));
+            cursor = stop;
+        }
+        if cursor < end {
+            carved.push((kind, cursor, end - cursor));
+        }
+    }
+    carved
+}

@@ -13073,3 +13073,109 @@ at (8, 0) and (25, 0) throughout and are omitted.
   Python-free call. Nineteen native tests, engine parity, 21 targeted
   tests, and eight DOSBox checks passed. DIGIWARR retained the exact
   link and cyan System comment; BOMBKI output matched in 3.34 s wall.
+- 2026-11-27 S7 linked-unit code analysis: native frame discovery and
+  RET-aligned chunking now drive linked-unit analysis. Twenty native
+  tests, 1,068 core tests, both differential suites, and eight DOSBox
+  checks passed. DIGIWARR retained the exact link and cyan System comment;
+  BOMBKI output matched in 2.97 s wall.
+- 2026-11-27 S7 linked-unit string analysis: native code traces startup
+  entries and scans linked units for short-string runs and code references.
+  Twenty-three native tests, 1,068 core tests, both differential suites,
+  and eight DOSBox checks passed. DIGIWARR retained the exact link and cyan
+  System comment; BOMBKI output matched in 2.85 s wall.
+- 2026-11-28 S7 linked span conversion: Rust collects local evidence,
+  retries shape recovery, and renders linked bodies from resolved
+  unit symbols. Both differential suites, 1,068 core tests, and all
+  eight DOSBox checks passed. DIGIWARR retained the exact link and
+  cyan System comment; BOMBKI output matched in 2.95 s wall.
+- 2026-11-28 S7 compiler and linker services: the native library runs
+  Turbo Pascal, relinks repointed TPU initialization entries, and
+  measures byte and MAP differences. Both native compiler probes,
+  the ledger differential, 1,068 core tests, and eight DOSBox checks
+  passed. DIGIWARR retained the exact link and cyan System comment;
+  BOMBKI output matched in 2.86 s wall.
+- 2026-11-28 S7 linked-unit text: native code planned and rendered
+  the three procedure bodies at DIGIWARR paragraph $19FF, retaining
+  source-line byte counts for debug relaying. Forty-three native
+  tests, both differential suites, 1,068 core tests, and eight DOSBox
+  checks passed. DIGIWARR retained its exact link and cyan System
+  comment; BOMBKI output matched in 2.70 s wall.
+- 2026-11-27 S7 linked-unit data carving: native code carves pointer,
+  table, record, string, file, and buffer cells. Twenty-four native
+  tests, 1,068 core tests, both differential suites, and eight DOSBox
+  checks passed. DIGIWARR retained the exact link and cyan System
+  comment; BOMBKI output matched in 2.58 s wall.
+- 2026-11-27 S7 linked-unit types: native code emits and orders
+  pointer and record type declarations. Twenty-five native tests,
+  1,068 core tests, both differential suites, and eight DOSBox checks
+  passed. DIGIWARR retained the exact link and cyan System comment;
+  BOMBKI output matched in 2.56 s wall.
+- 2026-11-27 S7 linked-unit variables: native declarations preserve
+  odd addresses, record lower bounds, and absolute overlays. Twenty-six
+  native tests, 1,068 core tests, both differential suites, and eight DOSBox
+  checks passed. DIGIWARR retained the exact link and cyan System comment;
+  BOMBKI output matched in 2.58 s wall.
+- 2026-11-27 S7 linked-unit procedure frames: native code decodes
+  ordinary and special shells, trims the middle, and identifies
+  spans needing parameter recovery. Twenty-seven native tests,
+  1,068 core tests, both differential suites, and eight DOSBox checks
+  passed. DIGIWARR retained the exact link and cyan System comment;
+  BOMBKI output matched in 2.62 s wall.
+- 2026-11-27 S7 linked-unit headers: native source assembly emits the
+  interface, implementation declarations, absolutes, and forwards.
+  Twenty-nine native tests, 1,068 core tests, both differential suites,
+  and eight DOSBox checks passed. DIGIWARR retained the exact link and
+  cyan System comment; BOMBKI output matched in 2.60 s wall.
+- 2026-11-27 S7 linked-unit call evidence: native code reads callee
+  cleanup sizes and selects forward declarations. The cleanup path
+  passed 1,068 core tests and eight DOSBox checks, including the exact
+  DIGIWARR link and cyan System comment. With native forward selection,
+  31 native tests, 424 targeted tests and both differentials passed.
+  BOMBKI emitted unchanged Pascal in 2.67 s wall.
+- 2026-11-27 S7 parameter evidence: native code inventories BP accesses,
+  classifies scalar slots, and checks caller coverage for unused slots.
+  Thirty-two native tests, 1,068 core tests, three differential suites,
+  and eight DOSBox checks passed. DIGIWARR retained the exact link and
+  cyan System comment; BOMBKI output matched in 2.63 s wall.
+- 2026-11-27 S7 wide parameter evidence: native code recognizes LongInt
+  pairs and Real triples. Thirty-two native tests, 1,068 core tests,
+  three differential suites, and eight DOSBox checks passed. DIGIWARR
+  retained the exact link and cyan System comment; BOMBKI output
+  matched in 2.62 s wall.
+- 2026-11-27 S7 complete parameter recovery: native code resolves far
+  pointers, sized strings, and hidden results, then checks the slot
+  layout against caller cleanup evidence. Thirty-three native tests,
+  1,068 core tests, three differential suites and eight DOSBox checks
+  passed. DIGIWARR retained the exact link and cyan System comment;
+  BOMBKI output matched in 2.69 s wall.
+- 2026-11-27 S7 span frame planning: native code identifies scalar
+  result reloads, accounts for frame temporaries, and checks relocations.
+  Thirty-four native tests, 1,068 core tests, both differential suites,
+  and eight DOSBox checks passed. DIGIWARR retained the exact link and
+  cyan System comment; BOMBKI output matched in 2.62 s wall.
+- 2026-11-27 S7 local frame layout: native code places scalars,
+  strings, files, pointers, buffers, arrays, and padding. Thirty-five
+  native tests, 1,068 core tests, both differentials and eight DOSBox
+  checks passed. DIGIWARR retained the exact link and cyan System
+  comment; BOMBKI output matched in 2.91 s wall.
+- 2026-11-28 S7 span text structure: native code orders recovered
+  statements, control-flow blocks, labels, and fallback assembler runs.
+  Thirty-six native tests, 1,068 core tests, both differential suites,
+  and eight DOSBox checks passed. DIGIWARR retained the exact link and
+  cyan System comment; BOMBKI output matched in 2.85 s wall.
+- 2026-11-28 S7 linked statement rewrites: Rust computes conditional
+  goto, nested conjunction, and header folding edits. Thirty-seven
+  native tests, 1,068 core tests, both differential suites, and eight
+  DOSBox checks passed. DIGIWARR retained the exact link and cyan
+  System comment; BOMBKI output matched in 2.85 s wall.
+- 2026-11-28 S7 span assembler text: native BASM emission preserves
+  labels, fixes relocation references, and retains line identities.
+  Thirty-seven native tests, 1,068 core tests, both differential suites,
+  and eight DOSBox checks passed. DIGIWARR retained the exact link and
+  cyan System comment; BOMBKI output matched in 2.85 s wall.
+- 2026-11-27 S7 linked-unit text: native source assembly emits final
+  procedures, assembly and interrupt wrappers, stack-check transitions,
+  debug line gaps, and the init tail. Twenty-eight native tests,
+  1,068 core tests, both differential suites, and eight DOSBox checks
+  passed. DIGIWARR retained the exact link and cyan System comment;
+  BOMBKI output matched in 2.62 s wall.

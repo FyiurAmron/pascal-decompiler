@@ -45,6 +45,33 @@ pub(crate) fn py_space(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\x1C'..='\x1F')
 }
 
+/// Stop a linear decode at the first undecodable byte or matching instruction.
+pub(crate) fn sweep_until(
+    code: &[u8], base: i64, mut matches: impl FnMut(&str, u32, &[u8]) -> bool,
+) -> Option<i64> {
+    NORM.with(|cell| {
+        let handle = cell.borrow();
+        let mut iter = handle.disasm_iter(code, base as u64).ok()?;
+        let mut previous = String::new();
+        while let Some(insn) = iter.next() {
+            let id = insn.id().0;
+            if id == 0 {
+                break;
+            }
+            if matches(&previous, id, insn.bytes()) {
+                return Some(insn.address() as i64 + insn.len() as i64);
+            }
+            previous.clear();
+            previous.push_str(insn.mnemonic().unwrap_or(""));
+            if let Some(operands) = insn.op_str().filter(|value| !value.is_empty()) {
+                previous.push(' ');
+                previous.push_str(operands);
+            }
+        }
+        None
+    })
+}
+
 thread_local! {
     static NORM: RefCell<capstone::Capstone> =
         RefCell::new(make_handle(false));
@@ -195,6 +222,18 @@ pub mod bridge {
     use pyo3::prelude::*;
     use pyo3::types::PyBytes;
 
+    pub(crate) fn python_insns(
+        py: Python<'_>, insns: Vec<super::MInsn>,
+    ) -> PyResult<Vec<Py<PyAny>>> {
+        let cls = py.import("tpdecomp.disasm")?.getattr("Insn")?;
+        insns.into_iter().map(|insn| {
+            Ok(cls.call1((
+                insn.addr, PyBytes::new(py, &insn.raw), insn.mnemonic,
+                insn.op_str, insn.reloc, insn.branch_target, insn.far_call, insn.id,
+            ))?.unbind())
+        }).collect()
+    }
+
     /// Twin of `disasm._disassemble_py`, returning live Insns.
     #[pyfunction]
     fn disassemble(
@@ -203,23 +242,7 @@ pub mod bridge {
         base: i64,
         relocs: std::collections::HashSet<i64>,
     ) -> PyResult<Vec<Py<PyAny>>> {
-        let cls = py.import("tpdecomp.disasm")?.getattr("Insn")?;
-        let mut out = Vec::new();
-        for m in super::disassemble_rs(code, base, &relocs) {
-            let raw = PyBytes::new(py, &m.raw);
-            let obj = cls.call1((
-                m.addr,
-                raw,
-                m.mnemonic,
-                m.op_str,
-                m.reloc,
-                m.branch_target,
-                m.far_call,
-                m.id,
-            ))?;
-            out.push(obj.unbind());
-        }
-        Ok(out)
+        python_insns(py, super::disassemble_rs(code, base, &relocs))
     }
 
     /// Twin probe of `span::has_pfx` for the differential.

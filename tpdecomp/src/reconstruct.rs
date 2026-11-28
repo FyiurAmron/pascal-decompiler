@@ -33806,6 +33806,71 @@ fn reconstruct(
 pub mod bridge {
     use super::*;
 
+    fn scalar_parameter_evidence(
+        insns: &[crate::s6::MInsn], inventory: &crate::param_recovery::Accesses,
+    ) -> std::collections::BTreeMap<i64, &'static str> {
+        inventory.iter().filter(|&(&offset, &(width, _))| offset > 0 && width <= 2)
+            .map(|(&offset, (width, positions))| {
+                (offset, crate::param_recovery::scalar_kind(insns, offset, *width, positions))
+            })
+            .collect()
+    }
+
+    #[pyfunction]
+    fn parameter_evidence(
+        body: &Bound<'_, PyAny>,
+    ) -> PyResult<(crate::param_recovery::Accesses, std::collections::BTreeMap<i64, &'static str>)> {
+        let insns = crate::span::insns_from_list(body)?;
+        let inventory = crate::param_recovery::access_inventory(&insns);
+        let scalars = scalar_parameter_evidence(&insns, &inventory);
+        Ok((inventory, scalars))
+    }
+
+    #[pyfunction]
+    fn parameter_wide_evidence(
+        body: &Bound<'_, PyAny>, long_offsets: Vec<i64>, real_offsets: Vec<i64>,
+        long_globals: std::collections::HashSet<i64>,
+        real_helpers: std::collections::HashSet<i64>,
+    ) -> PyResult<(
+        std::collections::HashSet<i64>, std::collections::HashSet<i64>,
+    )> {
+        use crate::param_recovery::{is_long_pair, is_real_slot};
+
+        let insns = crate::span::insns_from_list(body)?;
+        let longs = long_offsets.into_iter().filter(|&offset| is_long_pair(&insns, offset, &long_globals))
+            .collect();
+        let reals = real_offsets.into_iter().filter(|&offset| is_real_slot(&insns, offset, &real_helpers))
+            .collect();
+        Ok((longs, reals))
+    }
+
+    #[pyfunction]
+    fn parameter_hole_cover(
+        shapes: Vec<crate::param_recovery::PushShape>, base: i64, top: i64, start: i64, end: i64,
+    ) -> Vec<(i64, &'static str)> {
+        crate::param_recovery::hole_cover(&shapes, base, top, start, end)
+    }
+
+    type RecoveredSlot = (i64, i64, bool, String, Option<i64>, bool, bool);
+
+    #[pyfunction]
+    fn recover_native_parameters(
+        body: &Bound<'_, PyAny>, ret_bytes: i64, far: bool, pushes: Vec<i64>,
+        long_globals: std::collections::HashSet<i64>, helpers: crate::param_recovery::HelperNames,
+        shapes: Vec<crate::param_recovery::PushShape>,
+    ) -> PyResult<(Option<Vec<RecoveredSlot>>, String)> {
+        let insns = crate::span::insns_from_list(body)?;
+        Ok(match crate::param_recovery::recover_parameters(
+            &insns, ret_bytes, far, &pushes, &long_globals, &helpers, &shapes,
+        ) {
+            Ok((slots, reason)) => (Some(slots.into_iter().map(|slot| (
+                slot.offset, slot.size, slot.is_var, slot.typename, slot.capacity,
+                slot.is_link, slot.is_result,
+            )).collect()), reason),
+            Err(reason) => (None, reason),
+        })
+    }
+
     #[pyfunction]
     fn comment_line(indent: &str, text: &str, note: &str, max_line: i64) -> String {
         let line = format!("{indent}{{ {text} -- {note} }}");
@@ -34130,6 +34195,10 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(piece_bare_call_span, m)?)?;
         m.add_function(wrap_pyfunction!(pascal_string_runs_cached, m)?)?;
         m.add_function(wrap_pyfunction!(recover_params, m)?)?;
+        m.add_function(wrap_pyfunction!(parameter_evidence, m)?)?;
+        m.add_function(wrap_pyfunction!(parameter_wide_evidence, m)?)?;
+        m.add_function(wrap_pyfunction!(parameter_hole_cover, m)?)?;
+        m.add_function(wrap_pyfunction!(recover_native_parameters, m)?)?;
         m.add_function(wrap_pyfunction!(goto_pair_fusion_at, m)?)?;
         m.add_function(wrap_pyfunction!(analyse, m)?)?;
         m.add_function(wrap_pyfunction!(pascal_string_runs, m)?)?;

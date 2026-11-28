@@ -9,13 +9,17 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyList;
 
+#[cfg(feature = "python")]
 fn to_path<'a>(py: Python<'a>, s: &str) -> PyResult<Bound<'a, PyAny>> {
     py.import("pathlib")?.getattr("Path")?.call1((s,))
 }
 
+#[cfg(feature = "python")]
 fn timeout_expired(py: Python<'_>, cmd: &[String], timeout: i64) -> PyErr {
     let items: Vec<&str> = cmd.iter().map(|s| s.as_str()).collect();
     let list = PyList::new(py, items).unwrap();
@@ -27,56 +31,57 @@ fn timeout_expired(py: Python<'_>, cmd: &[String], timeout: i64) -> PyErr {
     )
 }
 
-fn compiler_cand(
-    py: Python<'_>,
-    version: &str,
-) -> PyResult<Option<PathBuf>> {
+pub fn compiler_dir_at(root: &std::path::Path, version: &str) -> Option<PathBuf> {
     let (env_name, sub) = match version {
         "7.0" => ("TP70_DIR", "tp70"),
         "7.01" => ("TP701_DIR", "tp701"),
         "5.5" => ("TP55_DIR", "tp55"),
-        _ => return Ok(None),
+        _ => return None,
     };
-    match std::env::var(env_name).ok().filter(|s| !s.is_empty()) {
-        Some(dir) => Ok(Some(PathBuf::from(dir))),
-        None => Ok(Some(
-            crate::toolchain::repo_root(py)?.join("tools").join(sub),
-        )),
+    let path = std::env::var_os(env_name).filter(|dir| !dir.is_empty())
+        .map(PathBuf::from).unwrap_or_else(|| root.join("tools").join(sub));
+    path.join("TPC.EXE").exists().then_some(path)
+}
+
+/// Locate a compiler and enforce any recorded compiler and library hashes.
+pub fn verified_compiler_at(
+    root: &std::path::Path, version: &str,
+) -> Result<PathBuf, CompileError> {
+    let compiler = compiler_dir_at(root, version)
+        .ok_or_else(|| missing("the Turbo Pascal compiler is not available"))?;
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let expected = crate::toolchain::expected_hashes_at(&root);
+    for name in ["TPC.EXE", "TURBO.TPL"] {
+        let path = compiler.join(name);
+        if path.exists() && crate::toolchain::verify_file_at(&root, &path, &expected) == Some(false) {
+            return Err(CompileError::HashMismatch(path));
+        }
     }
+    Ok(compiler)
 }
 
 /// Installed compiler directory for a toolchain version, if present.
+#[cfg(feature = "python")]
 pub fn compiler_dir<'a>(py: Python<'a>, version: &str) -> PyResult<Option<Bound<'a, PyAny>>> {
-    match compiler_cand(py, version)? {
-        Some(cand) if cand.join("TPC.EXE").exists() => {
-            Ok(Some(to_path(py, &cand.to_string_lossy())?))
-        }
-        _ => Ok(None),
-    }
+    compiler_dir_at(&crate::toolchain::repo_root(py)?, version)
+        .map(|path| to_path(py, &path.to_string_lossy())).transpose()
 }
 
 /// Installed unit TPUs beside the compiler, if the split units exist.
+pub fn compiler_units_at(compiler: &std::path::Path) -> Option<PathBuf> {
+    let mut candidates = vec![compiler.join("units"), compiler.join("UNITS")];
+    candidates.extend(compiler.parent().map(|parent| parent.join("UNITS")));
+    candidates.into_iter().find(|path| path.is_dir())
+}
+
+#[cfg(feature = "python")]
 pub fn compiler_units_dir<'a>(
     py: Python<'a>,
     version: &str,
 ) -> PyResult<Option<Bound<'a, PyAny>>> {
-    let cand = match compiler_cand(py, version)? {
-        Some(c) => c,
-        None => return Ok(None),
-    };
-    if !cand.join("TPC.EXE").exists() {
-        return Ok(None);
-    }
-    let mut cands = vec![cand.join("units"), cand.join("UNITS")];
-    if let Some(parent) = cand.parent() {
-        cands.push(parent.join("UNITS"));
-    }
-    for path in cands {
-        if path.is_dir() {
-            return Ok(Some(to_path(py, &path.to_string_lossy())?));
-        }
-    }
-    Ok(None)
+    compiler_dir_at(&crate::toolchain::repo_root(py)?, version)
+        .and_then(|path| compiler_units_at(&path))
+        .map(|path| to_path(py, &path.to_string_lossy())).transpose()
 }
 
 #[cfg(unix)]
@@ -119,7 +124,7 @@ pub fn dosemu_cmd() -> Option<Vec<String>> {
 }
 
 /// Backend to use: env override, else dosbox when present, else dosemu.
-fn emu_flavor(py: Python<'_>) -> PyResult<String> {
+fn emu_flavor() -> Result<String, CompileError> {
     let force = std::env::var("TPDECOMP_EMU")
         .unwrap_or_default()
         .trim()
@@ -128,11 +133,7 @@ fn emu_flavor(py: Python<'_>) -> PyResult<String> {
         return Ok(force);
     }
     if !force.is_empty() {
-        let r = force.into_pyobject(py)?.repr()?.to_string();
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "TPDECOMP_EMU must be dosemu or dosbox, got {}",
-            r
-        )));
+        return Err(CompileError::Backend(force));
     }
     if dosbox_cmd().is_some() {
         return Ok("dosbox".to_string());
@@ -140,14 +141,77 @@ fn emu_flavor(py: Python<'_>) -> PyResult<String> {
     Ok("dosemu".to_string())
 }
 
+#[derive(Debug)]
+pub enum CompileError {
+    Io(std::io::Error),
+    Backend(String),
+    Encoding { text: String, index: usize },
+    Timestamp,
+    HashMismatch(PathBuf),
+    Timeout { command: Vec<String>, seconds: i64 },
+    #[cfg(feature = "python")]
+    Interrupted(PyErr),
+}
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::Backend(name) => write!(f, "TPDECOMP_EMU must be dosemu or dosbox, got {name:?}"),
+            Self::Encoding { index, .. } => write!(f, "character at position {index} is outside Latin-1"),
+            Self::Timestamp => f.write_str("timestamp out of range for platform time_t"),
+            Self::HashMismatch(path) => write!(f, "toolchain file {} does not match its recorded SHA", path.display()),
+            Self::Timeout { command, seconds } => write!(f, "{command:?} timed out after {seconds} seconds"),
+            #[cfg(feature = "python")]
+            Self::Interrupted(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+impl From<std::io::Error> for CompileError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[cfg(feature = "python")]
+impl From<CompileError> for PyErr {
+    fn from(error: CompileError) -> Self {
+        match error {
+            CompileError::Io(error) => crate::toolchain::io_error(error),
+            CompileError::Backend(name) => Python::attach(|py| {
+                let name = name.into_pyobject(py)?.repr()?.to_string();
+                Ok::<_, PyErr>(pyo3::exceptions::PyValueError::new_err(
+                    format!("TPDECOMP_EMU must be dosemu or dosbox, got {name}")
+                ))
+            }).unwrap_or_else(|error| error),
+            CompileError::Encoding { text, index } =>
+                pyo3::exceptions::PyUnicodeEncodeError::new_err((
+                    "latin-1", text, index, index + 1, "ordinal not in range(256)",
+                )),
+            CompileError::Timestamp =>
+                pyo3::exceptions::PyOverflowError::new_err(error.to_string()),
+            CompileError::HashMismatch(_) =>
+                pyo3::exceptions::PyValueError::new_err(error.to_string()),
+            CompileError::Timeout { command, seconds } =>
+                Python::attach(|py| timeout_expired(py, &command, seconds)),
+            CompileError::Interrupted(error) => error,
+        }
+    }
+}
+
+type CheckSignals = dyn FnMut() -> Result<(), CompileError>;
+
 /// Run a command headless with a timeout, killing on expiry.
 fn run_timed(
-    py: Python<'_>,
+    check_signals: &mut CheckSignals,
     cmd: &[String],
     env_extra: &[(&str, &str)],
     stdin_null: bool,
     timeout: Option<i64>,
-) -> PyResult<()> {
+) -> Result<(), CompileError> {
     use std::process::Stdio;
     let mut command = std::process::Command::new(&cmd[0]);
     command.args(&cmd[1..]).stdout(Stdio::null()).stderr(Stdio::null());
@@ -157,59 +221,54 @@ fn run_timed(
     for (k, v) in env_extra {
         command.env(k, v);
     }
-    let mut child = command.spawn().map_err(os_err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
     let wait = timeout.map(|t| std::time::Duration::from_secs(t.max(0) as u64));
     let start = std::time::Instant::now();
-    loop {
-        py.check_signals()?;
-        // 0 = still running, 1 = exited, 2 = timed out and killed.
-        let step = py
-            .detach(|| -> std::io::Result<u8> {
-                let slice_end = std::time::Instant::now() + std::time::Duration::from_millis(100);
-                loop {
-                    match child.try_wait()? {
-                        Some(_) => return Ok(1),
-                        None => {
-                            if wait.is_some_and(|w| start.elapsed() >= w) {
-                                child.kill().ok();
-                                let _ = child.wait();
-                                return Ok(2);
-                            }
-                            if std::time::Instant::now() >= slice_end {
-                                return Ok(0);
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(5));
-                        }
-                    }
-                }
-            })
-            .map_err(os_err)?;
-        match step {
-            1 => return Ok(()),
-            2 => return Err(timeout_expired(py, cmd, timeout.unwrap_or(0))),
-            _ => continue,
+    let result = (|| {
+        loop {
+            if child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            if wait.is_some_and(|duration| start.elapsed() >= duration) {
+                return Err(CompileError::Timeout {
+                    command: cmd.to_vec(), seconds: timeout.unwrap_or_default(),
+                });
+            }
+            check_signals()?;
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    })();
+    if result.is_err() {
+        #[cfg(unix)]
+        if let Ok(group) = i32::try_from(child.id()) {
+            // The group is specific to this invocation, including the
+            // emulator process started by xvfb-run.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
+    result
 }
 
 fn run_dosbox(
-    py: Python<'_>,
+    check_signals: &mut CheckSignals,
     work: &std::path::Path,
     lines: &[String],
     timeout: Option<i64>,
-) -> PyResult<()> {
+) -> Result<(), CompileError> {
     let conf = format!(
         "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\nmount c {}\nc:\n{}\nexit\n",
         work.to_string_lossy(),
         lines.join("\n")
     );
-    std::fs::write(work.join("run.conf"), conf).map_err(os_err)?;
-    let cmd = match dosbox_cmd() {
-        Some(c) => c,
-        None => {
-            return Err(pyo3::exceptions::PyAssertionError::new_err(()));
-        }
-    };
+    std::fs::write(work.join("run.conf"), conf)?;
+    let cmd = dosbox_cmd().ok_or_else(|| missing("dosbox backend selected but dosbox-x is not installed"))?;
     let full = [
         cmd,
         vec![
@@ -221,54 +280,41 @@ fn run_dosbox(
         ],
     ]
     .concat();
-    run_timed(py, &full, &[("SDL_VIDEODRIVER", "dummy")], false, timeout)
+    run_timed(check_signals, &full, &[("SDL_VIDEODRIVER", "dummy")], false, timeout)
 }
 
-fn latin1(text: &str) -> PyResult<Vec<u8>> {
+fn latin1(text: &str) -> Result<Vec<u8>, CompileError> {
     let mut out = Vec::with_capacity(text.len());
     for (i, c) in text.chars().enumerate() {
         let v = c as u32;
         if v > 255 {
-            return Err(pyo3::exceptions::PyUnicodeEncodeError::new_err((
-                "latin-1",
-                text.to_owned(),
-                i,
-                i + 1,
-                "ordinal not in range(256)",
-            )));
+            return Err(CompileError::Encoding { text: text.to_owned(), index: i });
         }
         out.push(v as u8);
     }
     Ok(out)
 }
 
-fn os_err(e: std::io::Error) -> pyo3::PyErr {
-    if e.kind() == std::io::ErrorKind::NotFound {
-        pyo3::exceptions::PyFileNotFoundError::new_err(e.to_string())
-    } else {
-        pyo3::exceptions::PyOSError::new_err(e.to_string())
-    }
+fn missing(message: &'static str) -> CompileError {
+    std::io::Error::new(std::io::ErrorKind::NotFound, message).into()
 }
 
 fn run_dosemu(
-    py: Python<'_>,
+    check_signals: &mut CheckSignals,
     work: &std::path::Path,
     lines: &[String],
     timeout: Option<i64>,
-) -> PyResult<()> {
-    std::fs::create_dir_all(work.join("local")).map_err(os_err)?;
+) -> Result<(), CompileError> {
+    std::fs::create_dir_all(work.join("local"))?;
     let mut bat: Vec<String> = lines.to_vec();
     bat.push("exitemu".to_string());
     let text = bat.join("\r\n") + "\r\n";
-    std::fs::write(work.join("BUILD.BAT"), latin1(&text)?).map_err(os_err)?;
-    let cmd = match dosemu_cmd() {
-        Some(c) => c,
-        None => {
-            return Err(pyo3::exceptions::PyFileNotFoundError::new_err(
-                "dosemu backend selected but dosemu is not installed",
-            ));
-        }
-    };
+    std::fs::write(work.join("BUILD.BAT"), latin1(&text)?)?;
+    let cmd = dosemu_cmd().ok_or_else(|| {
+        let forced = !std::env::var("TPDECOMP_EMU").unwrap_or_default().trim().is_empty();
+        missing(if forced { "dosemu backend selected but dosemu is not installed" }
+                else { "no DOS emulator available (need dosbox-x or dosemu)" })
+    })?;
     let full = [
         cmd,
         vec![
@@ -286,43 +332,27 @@ fn run_dosemu(
         ],
     ]
     .concat();
-    run_timed(py, &full, &[("TERM", "dumb")], true, timeout)
+    run_timed(check_signals, &full, &[("TERM", "dumb")], true, timeout)
 }
 
 fn run_session(
-    py: Python<'_>,
+    check_signals: &mut CheckSignals,
     work: &std::path::Path,
     lines: &[String],
     timeout: Option<i64>,
-) -> PyResult<()> {
-    let flavor = emu_flavor(py)?;
-    if flavor == "dosemu" {
-        if dosemu_cmd().is_none() {
-            if !std::env::var("TPDECOMP_EMU").unwrap_or_default().trim().is_empty() {
-                return Err(pyo3::exceptions::PyFileNotFoundError::new_err(
-                    "dosemu backend selected but dosemu is not installed",
-                ));
-            }
-            return Err(pyo3::exceptions::PyFileNotFoundError::new_err(
-                "no DOS emulator available (need dosbox-x or dosemu)",
-            ));
-        }
-        run_dosemu(py, work, lines, timeout)
+) -> Result<(), CompileError> {
+    if emu_flavor()? == "dosemu" {
+        run_dosemu(check_signals, work, lines, timeout)
     } else {
-        if dosbox_cmd().is_none() {
-            return Err(pyo3::exceptions::PyFileNotFoundError::new_err(
-                "dosbox backend selected but dosbox-x is not installed",
-            ));
-        }
-        run_dosbox(py, work, lines, timeout)
+        run_dosbox(check_signals, work, lines, timeout)
     }
 }
 
-fn find_file(work: &std::path::Path, name: &str, ext: &str) -> PyResult<Option<PathBuf>> {
+fn find_file(work: &std::path::Path, name: &str, ext: &str) -> std::io::Result<Option<PathBuf>> {
     let want = format!("{}{}", name, ext).to_uppercase();
-    let entries = std::fs::read_dir(work).map_err(os_err)?;
+    let entries = std::fs::read_dir(work)?;
     for entry in entries {
-        let entry = entry.map_err(os_err)?;
+        let entry = entry?;
         let path = entry.path();
         if path.is_file() {
             if let Some(fname) = path.file_name() {
@@ -340,10 +370,9 @@ struct TempWork {
 }
 
 impl TempWork {
-    fn create() -> PyResult<TempWork> {
+    fn create(base: &std::path::Path) -> std::io::Result<TempWork> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let base = std::env::temp_dir();
         for _ in 0..100 {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let name = format!(
@@ -366,12 +395,10 @@ impl TempWork {
             match made {
                 Ok(()) => return Ok(TempWork { path }),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(os_err(e)),
+                Err(e) => return Err(e),
             }
         }
-        Err(pyo3::exceptions::PyOSError::new_err(
-            "could not create temporary directory",
-        ))
+        Err(std::io::Error::other("could not create temporary directory"))
     }
 }
 
@@ -389,20 +416,20 @@ fn stage_inputs(
     objects: &indexmap::IndexMap<String, Vec<u8>>,
     extra_units: &indexmap::IndexMap<String, Vec<u8>>,
     mtimes: &HashMap<String, f64>,
-) -> PyResult<()> {
-    for entry in std::fs::read_dir(tp).map_err(os_err)? {
-        let from = entry.map_err(os_err)?.path();
+) -> Result<(), CompileError> {
+    for entry in std::fs::read_dir(tp)? {
+        let from = entry?.path();
         if from.is_file() {
             if let Some(name) = from.file_name() {
-                std::fs::copy(&from, work.join(name)).map_err(os_err)?;
+                std::fs::copy(&from, work.join(name))?;
             }
         }
     }
     for (filename, contents) in objects.iter() {
-        std::fs::write(work.join(filename), contents).map_err(os_err)?;
+        std::fs::write(work.join(filename), contents)?;
     }
     for (filename, blob) in extra_units.iter() {
-        std::fs::write(work.join(filename), blob).map_err(os_err)?;
+        std::fs::write(work.join(filename), blob)?;
     }
     if let Some(units) = units {
         // Path.glob swallows scan errors; mirror that here.
@@ -411,7 +438,7 @@ fn stage_inputs(
                 let from = entry.path();
                 if let Some(name) = from.file_name() {
                     if name.to_string_lossy().ends_with(".TPU") {
-                        std::fs::copy(&from, work.join(name)).map_err(os_err)?;
+                        std::fs::copy(&from, work.join(name))?;
                     }
                 }
             }
@@ -419,25 +446,21 @@ fn stage_inputs(
     }
     for (name, src) in sources.iter() {
         let pas = format!("{}.PAS", name);
-        std::fs::write(work.join(&pas), latin1(&src.replace("\n", "\r\n"))?).map_err(os_err)?;
+        std::fs::write(work.join(&pas), latin1(&src.replace("\n", "\r\n"))?)?;
         if let Some(ts) = mtimes.get(name) {
-            if !ts.is_finite() {
-                return Err(pyo3::exceptions::PyOverflowError::new_err(
-                    "timestamp out of range for platform time_t",
-                ));
-            }
+            let delta = std::time::Duration::try_from_secs_f64(ts.abs())
+                .map_err(|_| CompileError::Timestamp)?;
             // Python also stamps atime; the work dir is deleted afterwards,
             // so only mtime is observable.
             let mtime = if *ts >= 0.0 {
-                std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(*ts)
+                std::time::UNIX_EPOCH.checked_add(delta)
             } else {
-                std::time::UNIX_EPOCH - std::time::Duration::from_secs_f64(-ts)
-            };
+                std::time::UNIX_EPOCH.checked_sub(delta)
+            }.ok_or(CompileError::Timestamp)?;
             let f = std::fs::File::options()
                 .write(true)
-                .open(work.join(&pas))
-                .map_err(os_err)?;
-            f.set_modified(mtime).map_err(os_err)?;
+                .open(work.join(&pas))?;
+            f.set_modified(mtime)?;
         }
     }
     Ok(())
@@ -452,85 +475,98 @@ fn log_suffix(name: &str) -> bool {
     }
 }
 
-pub fn compile_all_rs(
-    py: Python<'_>,
-    tp: &std::path::Path,
-    units: Option<&std::path::Path>,
-    sources: &IndexMap<String, String>,
-    timeout: Option<i64>,
-    objects: &Option<IndexMap<String, Vec<u8>>>,
-    mtimes: &HashMap<String, f64>,
+#[derive(Clone, Copy)]
+pub struct CompilerBuild<'a> {
+    pub compiler: &'a std::path::Path,
+    pub units: Option<&'a std::path::Path>,
+    pub work_root: &'a std::path::Path,
+    pub sources: &'a IndexMap<String, String>,
+    pub timeout: Option<i64>,
+    pub objects: Option<&'a IndexMap<String, Vec<u8>>>,
+    pub mtimes: &'a HashMap<String, f64>,
+}
+
+/// Compile each Pascal source in one emulator session.
+pub fn compile_all(
+    build: &CompilerBuild<'_>, extra_units: &IndexMap<String, Vec<u8>>,
+) -> Result<IndexMap<String, Vec<u8>>, CompileError> {
+    compile_all_checked(build, extra_units, &mut || Ok(()))
+}
+
+fn compile_all_checked(
+    build: &CompilerBuild<'_>,
     extra_units: &IndexMap<String, Vec<u8>>,
-) -> PyResult<IndexMap<String, Vec<u8>>> {
-    let tmp = TempWork::create()?;
+    check_signals: &mut CheckSignals,
+) -> Result<IndexMap<String, Vec<u8>>, CompileError> {
+    let tmp = TempWork::create(build.work_root)?;
     let work = &tmp.path;
     let empty = IndexMap::new();
-    let objects_map = objects.as_ref().unwrap_or(&empty);
-    stage_inputs(work, tp, units, sources, objects_map, extra_units, mtimes)?;
-    let gd = if objects.is_some() { " /GD" } else { "" };
-    let lines: Vec<String> = sources
+    let objects_map = build.objects.unwrap_or(&empty);
+    stage_inputs(work, build.compiler, build.units, build.sources, objects_map, extra_units, build.mtimes)?;
+    let gd = if build.objects.is_some() { " /GD" } else { "" };
+    let lines: Vec<String> = build.sources
         .keys()
         .map(|name| format!("tpc{} {}.PAS > {}.LOG", gd, name, name))
         .collect();
-    run_session(py, work, &lines, timeout)?;
+    run_session(check_signals, work, &lines, build.timeout)?;
     let mut out = IndexMap::new();
-    for name in sources.keys() {
+    for name in build.sources.keys() {
         let mut produced = false;
         for ext in [".EXE", ".TPU", ".MAP"] {
             if let Some(p) = find_file(work, name, ext)? {
-                out.insert(format!("{}{}", name, ext), std::fs::read(&p).map_err(os_err)?);
+                out.insert(format!("{}{}", name, ext), std::fs::read(&p)?);
                 produced = true;
             }
         }
         if !produced {
             if let Some(log) = find_file(work, name, ".LOG")? {
-                out.insert(format!("{}.LOG", name), std::fs::read(&log).map_err(os_err)?);
+                out.insert(format!("{}.LOG", name), std::fs::read(&log)?);
             }
         }
     }
     Ok(out)
 }
 
-pub fn compile_make_rs(
-    py: Python<'_>,
-    tp: &std::path::Path,
-    units: Option<&std::path::Path>,
-    sources: &IndexMap<String, String>,
-    main: &str,
-    timeout: Option<i64>,
-    objects: &Option<IndexMap<String, Vec<u8>>>,
-    mtimes: &HashMap<String, f64>,
-) -> PyResult<IndexMap<String, Vec<u8>>> {
-    let tmp = TempWork::create()?;
+/// Build a Pascal program and its dependencies in the compiler's make mode.
+pub fn compile_make(
+    build: &CompilerBuild<'_>, main: &str,
+) -> Result<IndexMap<String, Vec<u8>>, CompileError> {
+    compile_make_checked(build, main, &mut || Ok(()))
+}
+
+fn compile_make_checked(
+    build: &CompilerBuild<'_>, main: &str, check_signals: &mut CheckSignals,
+) -> Result<IndexMap<String, Vec<u8>>, CompileError> {
+    let tmp = TempWork::create(build.work_root)?;
     let work = &tmp.path;
     let empty = IndexMap::new();
-    let objects_map = objects.as_ref().unwrap_or(&empty);
-    stage_inputs(work, tp, units, sources, objects_map, &empty, mtimes)?;
-    let gd = if objects.is_some() { " /GD" } else { "" };
+    let objects_map = build.objects.unwrap_or(&empty);
+    stage_inputs(work, build.compiler, build.units, build.sources, objects_map, &empty, build.mtimes)?;
+    let gd = if build.objects.is_some() { " /GD" } else { "" };
     run_session(
-        py,
+        check_signals,
         work,
         &[format!("tpc /M{} {}.PAS > {}.LOG", gd, main, main)],
-        timeout,
+        build.timeout,
     )?;
     let mut out = IndexMap::new();
-    for name in sources.keys() {
+    for name in build.sources.keys() {
         if let Some(p) = find_file(work, name, ".TPU")? {
-            out.insert(format!("{}.TPU", name), std::fs::read(&p).map_err(os_err)?);
+            out.insert(format!("{}.TPU", name), std::fs::read(&p)?);
         }
     }
     for ext in [".EXE", ".MAP"] {
         if let Some(p) = find_file(work, main, ext)? {
-            out.insert(format!("{}{}", main, ext), std::fs::read(&p).map_err(os_err)?);
+            out.insert(format!("{}{}", main, ext), std::fs::read(&p)?);
         }
     }
     if !out.keys().any(|name| name.ends_with(".EXE")) {
-        for entry in std::fs::read_dir(work).map_err(os_err)? {
-            let p = entry.map_err(os_err)?.path();
+        for entry in std::fs::read_dir(work)? {
+            let p = entry?.path();
             if let Some(fname) = p.file_name() {
                 let fname = fname.to_string_lossy().to_string();
                 if log_suffix(&fname) {
-                    out.insert(fname.clone(), std::fs::read(&p).map_err(os_err)?);
+                    out.insert(fname, std::fs::read(&p)?);
                 }
             }
         }
@@ -538,8 +574,15 @@ pub fn compile_make_rs(
     Ok(out)
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
+    use super::{CompilerBuild, CompileError};
     use pyo3::prelude::*;
+    use std::path::Path;
+
+    fn check_signals() -> Result<(), CompileError> {
+        Python::attach(|py| py.check_signals()).map_err(CompileError::Interrupted)
+    }
 
     #[pyfunction]
     fn compile_all(
@@ -552,16 +595,12 @@ pub mod bridge {
         mtimes: std::collections::HashMap<String, f64>,
         extra_units: indexmap::IndexMap<String, Vec<u8>>,
     ) -> PyResult<indexmap::IndexMap<String, Vec<u8>>> {
-        let tp = std::path::Path::new(tp);
-        let units_path;
-        let units_ref = match units {
-            Some(u) => {
-                units_path = std::path::PathBuf::from(u);
-                Some(units_path.as_path())
-            }
-            None => None,
+        let work_root = std::env::temp_dir();
+        let build = CompilerBuild {
+            compiler: Path::new(tp), units: units.map(Path::new), work_root: &work_root,
+            sources: &sources, timeout, objects: objects.as_ref(), mtimes: &mtimes,
         };
-        super::compile_all_rs(py, tp, units_ref, &sources, timeout, &objects, &mtimes, &extra_units)
+        Ok(py.detach(|| super::compile_all_checked(&build, &extra_units, &mut check_signals))?)
     }
 
     #[pyfunction]
@@ -575,18 +614,12 @@ pub mod bridge {
         objects: Option<indexmap::IndexMap<String, Vec<u8>>>,
         mtimes: std::collections::HashMap<String, f64>,
     ) -> PyResult<indexmap::IndexMap<String, Vec<u8>>> {
-        let tp = std::path::Path::new(tp);
-        let units_path;
-        let units_ref = match units {
-            Some(u) => {
-                units_path = std::path::PathBuf::from(u);
-                Some(units_path.as_path())
-            }
-            None => None,
+        let work_root = std::env::temp_dir();
+        let build = CompilerBuild {
+            compiler: Path::new(tp), units: units.map(Path::new), work_root: &work_root,
+            sources: &sources, timeout, objects: objects.as_ref(), mtimes: &mtimes,
         };
-        super::compile_make_rs(
-            py, tp, units_ref, &sources, main, timeout, &objects, &mtimes,
-        )
+        Ok(py.detach(|| super::compile_make_checked(&build, main, &mut check_signals))?)
     }
 
     #[pyfunction]

@@ -23136,9 +23136,355 @@ pub mod bridge {
         crate::exe::tiled_literal_ranges(&spans, &records)
     }
 
+    #[pyfunction]
+    fn carve_io_cells(
+        items: Vec<crate::data_layout::DataItem>,
+        files: std::collections::HashSet<i64>,
+        untyped: std::collections::HashSet<i64>,
+        pointers: std::collections::HashSet<i64>,
+        buffers: indexmap::IndexMap<i64, i64>,
+    ) -> Vec<crate::data_layout::DataItem> {
+        crate::data_layout::carve_io_cells(items, &files, &untyped, &pointers, &buffers)
+    }
+
+    #[pyfunction]
+    fn carve_linked_data(
+        items: Vec<crate::data_layout::DataItem>,
+        offsets: Vec<i64>,
+        tables: indexmap::IndexMap<i64, crate::data_layout::TableLayout>,
+        records: indexmap::IndexMap<i64, crate::data_layout::RecordLayout>,
+        capacities: indexmap::IndexMap<i64, i64>,
+        files: std::collections::HashSet<i64>,
+        untyped: std::collections::HashSet<i64>,
+        pointers: std::collections::HashSet<i64>,
+        buffers: indexmap::IndexMap<i64, i64>,
+    ) -> Vec<crate::data_layout::DataItem> {
+        use crate::data_layout;
+
+        let items = data_layout::carve_pointer_cells(items, &offsets);
+        let items = data_layout::carve_table_cells(items, &tables, &records);
+        let items = data_layout::carve_string_cells(items, &capacities);
+        data_layout::carve_io_cells(items, &files, &untyped, &pointers, &buffers)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (items, layouts, tables, records, fields_range=None))]
+    fn linked_type_declarations(
+        items: Vec<crate::data_layout::DataItem>,
+        layouts: indexmap::IndexMap<i64, crate::data_layout::PointerLayout>,
+        tables: indexmap::IndexMap<i64, crate::data_layout::TableLayout>,
+        records: indexmap::IndexMap<i64, crate::data_layout::RecordLayout>,
+        fields_range: Option<(i64, i64)>,
+    ) -> Option<Vec<String>> {
+        crate::data_layout::linked_type_declarations(&items, &layouts, &tables, &records, fields_range)
+    }
+
+    #[pyfunction]
+    fn linked_global_record(
+        items: Vec<crate::data_layout::DataItem>,
+        base: i64,
+        skip: std::collections::HashSet<i64>,
+        pointers: indexmap::IndexMap<i64, crate::data_layout::PointerLayout>,
+        tables: indexmap::IndexMap<i64, crate::data_layout::TableLayout>,
+        records: indexmap::IndexMap<i64, crate::data_layout::RecordLayout>,
+        record_bases: indexmap::IndexMap<i64, i64>,
+        overlays: std::collections::HashSet<i64>,
+        comments: bool,
+    ) -> Option<(Vec<String>, indexmap::IndexMap<i64, (String, String)>, i64)> {
+        use crate::data_layout::{global_record, GlobalLayouts};
+
+        let layouts = GlobalLayouts {
+            pointers: &pointers, tables: &tables, records: &records,
+            record_bases: &record_bases, overlays: &overlays,
+        };
+        let record = global_record(&items, base, &skip, layouts, comments)?;
+        Some((record.fields, record.names, record.size))
+    }
+
+    type ShellCuts = (i64, i64, i64, Option<i64>, i64, i64, bool);
+    type SpecialShell = (&'static str, usize, usize);
+    type MiddleCut = (Vec<usize>, i64, i64, bool);
+    type MiddleCuts = (Option<MiddleCut>, Option<MiddleCut>);
+
+    #[pyfunction]
+    fn decode_linked_span(
+        py: Python<'_>, code: &[u8], start: i64, end: i64,
+        relocs: std::collections::HashSet<i64>, system: Option<i64>, data: i64,
+    ) -> PyResult<(Vec<Py<PyAny>>, bool, Option<ShellCuts>, Option<SpecialShell>, Option<MiddleCuts>, Vec<i64>)> {
+        let insns = crate::s6::disassemble_rs(code, start, &relocs);
+        let gplus = crate::exe::span_uses_gplus(&insns);
+        let shell = crate::exe::split_span_shell(&insns, start, end, system);
+        let middles = shell.as_ref().map(|shell| {
+            let cut = |check| crate::exe::span_middle(&insns, start, shell, check).map(|middle| {
+                (middle.indices, middle.start, middle.end, middle.needs_recovery)
+            });
+            (cut(false), if shell.check_offset.is_some() { cut(true) } else { None })
+        });
+        let shell = shell.map(|shell| (
+            shell.check_end, shell.local_end, shell.epilogue, shell.check_offset,
+            shell.local_bytes, shell.return_bytes, shell.far,
+        ));
+        let special = if shell.is_none() {
+            crate::exe::special_span_shell(&insns, start, end, data)
+                .map(|(kind, range)| (kind, range.start, range.end))
+        } else {
+            None
+        };
+        let call_body: &[crate::s6::MInsn] = if let Some((_, start, end)) = special {
+            &insns[start..end]
+        } else if shell.is_some() {
+            &insns
+        } else {
+            &[]
+        };
+        let calls = crate::exe::near_call_targets(call_body);
+        Ok((crate::s6::bridge::python_insns(py, insns)?, gplus, shell, special, middles, calls))
+    }
+
+    type ProcedureTextArgs = (
+        i64, String, String, Option<String>, Vec<(String, String, i64)>,
+        Vec<String>, std::collections::BTreeMap<i64, String>, bool, Option<i64>,
+    );
+
+    #[pyfunction]
+    fn finish_linked_unit(
+        lines: Vec<String>, slots: Vec<ProcedureTextArgs>, init: Option<i64>,
+        special: std::collections::BTreeMap<i64, String>,
+        near_forwards: std::collections::HashSet<i64>,
+        publics: std::collections::HashSet<i64>, near: std::collections::HashSet<i64>,
+    ) -> String {
+        use crate::unit_text::{finish_unit, ProcedureText};
+
+        let procedures = slots.into_iter().map(|(
+            start, name, header, result, locals, statements, labels, stack_check, recorded_line,
+        )| ProcedureText {
+            start, name, header, result, locals, statements, labels, stack_check, recorded_line,
+        }).collect();
+        finish_unit(lines, procedures, init, &special, &near_forwards, &publics, &near)
+    }
+
+    #[pyfunction]
+    fn linked_unit_preamble(
+        unit_name: &str, source: Option<(String, String)>, directives: (bool, bool, bool),
+        interface_uses: Vec<String>, aliases: Vec<String>, types: Vec<String>, fields: Vec<String>,
+        declares_block: bool, comments: bool,
+    ) -> Vec<String> {
+        use crate::unit_text::{unit_preamble, UnitPreamble};
+
+        unit_preamble(UnitPreamble {
+            unit_name, source: source.as_ref().map(|(name, version)| (name.as_str(), version.as_str())),
+            directives, interface_uses: &interface_uses, aliases: &aliases, types: &types,
+            fields: &fields, declares_block, comments,
+        })
+    }
+
+    #[pyfunction]
+    fn linked_unit_declarations(
+        procedures: Vec<crate::unit_text::ProcedureHeading>,
+        publics: std::collections::HashSet<i64>,
+        near_forwards: std::collections::HashSet<i64>,
+        special: std::collections::BTreeMap<i64, String>,
+        implementation_uses: Vec<String>,
+        absolute_tables: std::collections::BTreeMap<i64, (i64, i64)>,
+        absolute_vars: std::collections::BTreeMap<i64, (String, String, String)>,
+        absolute_lines: Vec<String>,
+        init_labels: std::collections::BTreeMap<i64, String>,
+    ) -> Vec<String> {
+        use crate::unit_text::{unit_declarations, UnitDeclarations};
+
+        unit_declarations(UnitDeclarations {
+            procedures: &procedures, publics: &publics, near_forwards: &near_forwards,
+            special: &special, implementation_uses: &implementation_uses,
+            absolute_tables: &absolute_tables, absolute_vars: &absolute_vars,
+            absolute_lines: &absolute_lines, init_labels: &init_labels,
+        })
+    }
+
+    #[pyfunction]
+    fn linked_unit_returns(
+        py: Python<'_>, data: &[u8], paragraphs: Vec<i64>,
+    ) -> PyResult<indexmap::IndexMap<(i64, i64), i64>> {
+        let exe = crate::mz::parse_mz(py, data)?;
+        if crate::artifact::detect_default(data)
+            .is_none_or(|artifact| artifact.kind != "exe" || artifact.version.as_deref() != Some("7.0"))
+        {
+            return Ok(indexmap::IndexMap::new());
+        }
+        Ok(crate::exe::unit_return_map(&exe, &paragraphs))
+    }
+
+    #[pyfunction]
+    fn pre_entry_returns(code: &[u8]) -> indexmap::IndexMap<i64, i64> {
+        crate::exe::pre_entry_return_map(code)
+    }
+
+    #[pyfunction]
+    fn linked_public_entries(
+        starts: Vec<i64>, entries: std::collections::HashSet<i64>,
+        calls: indexmap::IndexMap<i64, Vec<i64>>, init: Option<i64>,
+        special: std::collections::HashSet<i64>, near: std::collections::HashSet<i64>,
+    ) -> (std::collections::HashSet<i64>, std::collections::HashSet<i64>) {
+        crate::exe::linked_public_entries(&starts, &entries, &calls, init, &special, &near)
+    }
+
+    type FramePlanArgs = (Option<&'static str>, usize, i64, i64, i64, i64, Option<&'static str>);
+
+    #[pyfunction]
+    fn linked_span_frame(
+        instructions: &Bound<'_, PyAny>, slots: &Bound<'_, PyAny>,
+        sub_sp: i64, start: i64, end: i64,
+        segments: std::collections::HashSet<i64>, paragraph: i64,
+    ) -> PyResult<(Option<FramePlanArgs>, Option<&'static str>)> {
+        let insns = crate::span::insns_from_list(instructions)?;
+        let slots: Vec<_> = slots.try_iter()?.map(|slot| {
+            crate::model::ParamSlotMirror::from_py(&slot?)
+        }).collect::<PyResult<_>>()?;
+        let frame = match crate::exe::prepare_span_frame(&insns, &slots, sub_sp, start, end) {
+            Ok(frame) => frame,
+            Err(reason) => return Ok((None, Some(reason))),
+        };
+        let relocation = crate::exe::span_relocation_gate(
+            &insns[..frame.instructions], &segments, paragraph,
+        );
+        Ok((Some((
+            frame.result, frame.instructions, frame.start, frame.end, frame.temps, frame.locals, relocation,
+        )), None))
+    }
+
+    type FrameEvidenceArgs = (
+        std::collections::BTreeMap<i64, i64>, std::collections::BTreeSet<i64>,
+        std::collections::BTreeSet<i64>, std::collections::BTreeSet<i64>,
+        std::collections::BTreeSet<i64>, std::collections::BTreeSet<i64>,
+        indexmap::IndexMap<(i64, i64), i64>, std::collections::BTreeMap<i64, i64>,
+        std::collections::BTreeSet<i64>, std::collections::BTreeSet<i64>,
+    );
+
+    #[pyfunction]
+    fn linked_frame_locals(
+        body: &Bound<'_, PyAny>, sub_sp: i64, temps: i64, evidence: FrameEvidenceArgs,
+    ) -> PyResult<Option<(crate::frame_layout::LocalDeclarations, crate::frame_layout::LocalNames)>> {
+        let (caps, operations, files, untyped, arguments, words, arrays, buffers, pointers, chars) = evidence;
+        let evidence = crate::frame_layout::FrameEvidence {
+            caps, operations, files, untyped, arguments, words, arrays, buffers, pointers, chars,
+        };
+        let insns = crate::span::insns_from_list(body)?;
+        Ok(crate::frame_layout::partition_locals(&insns, sub_sp, temps, &evidence))
+    }
+
+    type SpanLineArgs = (String, Option<(i64, i64)>, Option<i64>, Option<i64>, bool);
+    type SpanOperation = (Option<SpanLineArgs>, Vec<usize>);
+    type SpanStructure = (
+        Vec<SpanOperation>, indexmap::IndexMap<i64, String>, indexmap::IndexMap<i64, String>,
+        std::collections::HashSet<String>,
+    );
+
+    #[pyfunction]
+    fn linked_span_structure(
+        instructions: &Bound<'_, PyAny>, shapes: &Bound<'_, PyAny>, start: i64, end: i64,
+    ) -> PyResult<Option<SpanStructure>> {
+        let insns = crate::span::insns_from_list(instructions)?;
+        let found = crate::s1b::found_from_py(shapes)?;
+        Ok(crate::span_text::structure_span(&insns, &found, start, end).map(|span| {
+            let operations = span.operations.into_iter().map(|op| match op {
+                crate::span_text::SpanOp::Line(line) => (
+                    Some((line.text, line.span, line.defines, line.references, line.continuation)),
+                    Vec::new(),
+                ),
+                crate::span_text::SpanOp::Assembler(indices) => (None, indices),
+            }).collect();
+            (operations, span.labels, span.live, span.dead)
+        }))
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (body, helpers, starts, returns, paragraph, cross, sub_sp, temps))]
+    fn prepare_linked_locals(
+        body: &Bound<'_, PyAny>, helpers: &Bound<'_, PyDict>,
+        starts: &Bound<'_, PyAny>, returns: std::collections::HashMap<i64, i64>,
+        paragraph: i64, cross: Option<std::collections::HashMap<i64, i64>>,
+        sub_sp: i64, temps: i64,
+    ) -> PyResult<(
+        crate::frame_layout::LocalDeclarations, crate::frame_layout::LocalNames, bool, FrameEvidenceArgs,
+    )> {
+        use crate::frame_layout::{linked_frame_evidence, prepare_local_declarations, FrameEvidence};
+        let body = crate::span::insns_from_list(body)?;
+        let helpers = helpers.iter().map(|(key, value)| {
+            Ok((key.extract()?, value.getattr("name")?.extract()?))
+        }).collect::<PyResult<_>>()?;
+        let starts = starts.try_iter()?.map(|item| item?.extract()).collect::<PyResult<_>>()?;
+        let mut evidence = linked_frame_evidence(
+            &body, &helpers, &starts, &returns, paragraph, cross.as_ref(),
+        );
+        let (declarations, names, partitioned) =
+            prepare_local_declarations(&body, sub_sp, temps, &mut evidence);
+        let FrameEvidence {
+            caps, operations, files, untyped, arguments, words, arrays, buffers, pointers, chars,
+        } = evidence;
+        Ok((declarations, names, partitioned, (
+            caps, operations, files, untyped, arguments, words, arrays, buffers, pointers, chars,
+        )))
+    }
+
+    type LineEdit = (usize, String, Option<usize>, Vec<usize>, Vec<String>);
+
+    #[pyfunction]
+    fn linked_line_rewrites(
+        lines: Vec<String>, excluded: std::collections::HashSet<String>,
+    ) -> Vec<LineEdit> {
+        use crate::span_text::LineRewrite;
+        crate::span_text::fold_linked_lines(lines, &excluded).into_iter().map(|edit| match edit {
+            LineRewrite::Goto { index, jump, count, text } =>
+                (index, text, Some(jump), (index + 1..index + count).rev().collect(), Vec::new()),
+            LineRewrite::And { index, inner_end, text, parts } =>
+                (index, text, Some(index + 2), vec![inner_end, index + 3, index + 2], parts),
+            LineRewrite::Begin { index, text } =>
+                (index, text, None, vec![index + 1], Vec::new()),
+        }).collect()
+    }
+
+    type AssemblyLineArgs = (String, usize, Option<usize>, Option<i64>);
+
+    #[pyfunction]
+    fn linked_assembler_lines(
+        instructions: &Bound<'_, PyAny>,
+        code_units: std::collections::HashMap<i64, (String, String)>,
+        entries: std::collections::HashMap<i64, std::collections::HashMap<i64, String>>,
+        system: Option<i64>, labels: std::collections::HashMap<i64, String>,
+        starts: std::collections::HashSet<i64>, paragraph: Option<i64>,
+        data_symbols: std::collections::HashMap<i64, i64>,
+        data_names: std::collections::HashMap<i64, String>, comments: bool,
+    ) -> PyResult<Vec<AssemblyLineArgs>> {
+        let insns = crate::span::insns_from_list(instructions)?;
+        let context = crate::span_text::AssemblyContext {
+            code_units: &code_units, entries: &entries, system, labels: &labels,
+            procedure_starts: &starts, paragraph, data_symbols: &data_symbols,
+            data_names: &data_names, comments,
+        };
+        Ok(crate::span_text::assembler_lines(&insns, context).into_iter().map(|line| {
+            (line.text, line.bytes, line.instruction, line.reference)
+        }).collect())
+    }
+
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(linked_entries, m)?)?;
         m.add_function(wrap_pyfunction!(tiled_literal_ranges, m)?)?;
+        m.add_function(wrap_pyfunction!(carve_io_cells, m)?)?;
+        m.add_function(wrap_pyfunction!(carve_linked_data, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_type_declarations, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_global_record, m)?)?;
+        m.add_function(wrap_pyfunction!(decode_linked_span, m)?)?;
+        m.add_function(wrap_pyfunction!(finish_linked_unit, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_unit_preamble, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_unit_declarations, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_unit_returns, m)?)?;
+        m.add_function(wrap_pyfunction!(pre_entry_returns, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_public_entries, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_span_frame, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_frame_locals, m)?)?;
+        m.add_function(wrap_pyfunction!(prepare_linked_locals, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_span_structure, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_assembler_lines, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_line_rewrites, m)?)?;
         m.add_function(wrap_pyfunction!(raw_db, m)?)?;
         m.add_function(wrap_pyfunction!(spans_overlap, m)?)?;
         m.add_function(wrap_pyfunction!(init_scan_shared, m)?)?;

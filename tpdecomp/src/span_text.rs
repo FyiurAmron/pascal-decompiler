@@ -1,0 +1,712 @@
+//! Structure recovered span statements and assembler runs for Pascal emission.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+
+use indexmap::IndexMap;
+use regex::Regex;
+
+use crate::frame_layout::{self, LocalDeclarations};
+use crate::model::ParamSlotMirror;
+use crate::s1b::{Engine, Found, SpanCtx};
+use crate::s6::MInsn;
+use crate::span::has_pfx;
+use crate::tpulines::LineView;
+use crate::x86_ids::{X86_INS_CALL, X86_INS_INT, X86_INS_INT3, X86_INS_LCALL};
+
+#[derive(Default)]
+pub struct SpanLine {
+    pub text: String,
+    pub span: Option<(i64, i64)>,
+    pub defines: Option<i64>,
+    pub references: Option<i64>,
+    pub continuation: bool,
+}
+
+pub enum SpanOp {
+    Line(SpanLine),
+    Assembler(Vec<usize>),
+}
+
+pub struct SpanText {
+    pub operations: Vec<SpanOp>,
+    pub labels: IndexMap<i64, String>,
+    pub live: IndexMap<i64, String>,
+    pub dead: HashSet<String>,
+}
+
+pub struct ConvertedSpan {
+    pub function_type: Option<&'static str>,
+    pub declarations: LocalDeclarations,
+    pub lines: Vec<String>,
+    pub line_identities: Vec<LineView>,
+    pub labels: IndexMap<i64, String>,
+    pub engine: Engine,
+}
+
+/// Convert a linked body once its unit-wide symbol context is available.
+pub fn convert_linked_span(
+    mut insns: Vec<MInsn>,
+    mut context: SpanCtx,
+    returns: &HashMap<i64, i64>,
+    slots: Vec<ParamSlotMirror>,
+    comments: bool,
+) -> Result<ConvertedSpan, &'static str> {
+    let frame = crate::exe::prepare_span_frame(
+        &insns, &slots, context.sub_sp, context.body_start, context.body_end,
+    )?;
+    insns.truncate(frame.instructions);
+    let helpers = context.helpers.iter()
+        .map(|(&offset, helper)| (offset, helper.name.clone())).collect();
+    let starts = context.spans.iter().copied().collect();
+    // Physical units use same-paragraph call sites for local argument evidence.
+    let mut evidence = frame_layout::linked_frame_evidence(
+        &insns, &helpers, &starts, returns, context.paragraph, None,
+    );
+    let (mut declarations, locals, partitioned) =
+        frame_layout::prepare_local_declarations(&insns, context.sub_sp, frame.temps, &mut evidence);
+    context.body_start = frame.start;
+    context.body_end = frame.end;
+    context.funct = frame.result.map(str::to_owned);
+    context.slots = slots;
+    context.frame_locals = locals;
+    context.frame_caps = evidence.caps.iter().map(|(&depth, &cap)| (depth, cap)).collect();
+    let (engine, ok) = crate::s1b_drive::linked_shapes(
+        insns, context, [0x06A2, 0x07A2].into_iter().collect(),
+    );
+    if !ok {
+        return Err("shapes");
+    }
+    let ctx = &engine.ctx;
+    let segments = ctx.code_units.keys().copied().collect();
+    if let Some(reason) = crate::exe::span_relocation_gate(&engine.insns, &segments, ctx.paragraph) {
+        return Err(reason);
+    }
+    let span = structure_span(&engine.insns, &engine.found, frame.start, frame.end).ok_or("emit")?;
+    let labels = span.live.clone();
+    let code_units = ctx.code_units.clone().into_iter().collect();
+    let entries = ctx.own_entries.iter()
+        .map(|(&offset, names)| (offset, names.clone().into_iter().collect())).collect();
+    let data_symbols = ctx.data_syms.iter().map(|(&offset, &segment)| (offset, segment)).collect();
+    let data_names = ctx.variables.iter()
+        .map(|(&offset, (name, _))| (offset, format!("{}{name}", ctx.prefix))).collect();
+    let line_identities = render_span_lines(&engine.insns, span, &engine.found, AssemblyContext {
+        code_units: &code_units, entries: &entries, system: ctx.system_seg,
+        labels: &Default::default(), procedure_starts: &starts, paragraph: Some(ctx.paragraph),
+        data_symbols: &data_symbols, data_names: &data_names, comments,
+    }).ok_or("emit")?;
+    let lines = line_identities.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+    frame_layout::trim_local_declarations(
+        &engine.insns, ctx, &engine.found, &lines, frame.temps,
+        &mut declarations, partitioned, &evidence,
+    )?;
+    Ok(ConvertedSpan { function_type: frame.result, declarations, lines, line_identities, labels, engine })
+}
+
+/// Whether Turbo Pascal can recreate the inferred string-chain workspace.
+pub fn chain_temps_land(context: &SpanCtx) -> bool {
+    let workspace = i128::from(context.frame_ws.first().copied().unwrap_or_default());
+    if workspace == 0 {
+        return true;
+    }
+    let minimum = i128::from(context.sub_sp) - 256 * (workspace - 1) - 2;
+    context.chain_temps.iter().all(|&(depth, _)| i128::from(depth) >= minimum)
+}
+
+/// Recover and structure a prepared linked body without crossing the Python bridge.
+/// Return the engine even on decline so callers retain its context updates.
+pub fn recover_span_text(
+    insns: Vec<MInsn>, context: SpanCtx,
+) -> (Engine, Option<SpanText>) {
+    let (engine, ok) = crate::s1b_drive::linked_shapes(
+        insns, context, [0x06A2, 0x07A2].into_iter().collect(),
+    );
+    let text = if ok {
+        structure_span(
+            &engine.insns, &engine.found, engine.ctx.body_start, engine.ctx.body_end,
+        )
+    } else {
+        None
+    };
+    (engine, text)
+}
+
+pub struct AssemblyContext<'a> {
+    pub code_units: &'a HashMap<i64, (String, String)>,
+    pub entries: &'a HashMap<i64, HashMap<i64, String>>,
+    pub system: Option<i64>,
+    pub labels: &'a HashMap<i64, String>,
+    pub procedure_starts: &'a HashSet<i64>,
+    pub paragraph: Option<i64>,
+    pub data_symbols: &'a HashMap<i64, i64>,
+    pub data_names: &'a HashMap<i64, String>,
+    pub comments: bool,
+}
+
+/// Render a structured body as Pascal source using its resolved labels.
+pub fn render_span_text(
+    insns: &[MInsn], span: SpanText, shapes: &Found, assembly: AssemblyContext<'_>,
+) -> Option<Vec<String>> {
+    Some(render_span_lines(insns, span, shapes, assembly)?
+        .into_iter().map(|line| line.text).collect())
+}
+
+/// Render source and retain the byte identities used by TPU debug-line relaying.
+pub fn render_span_lines(
+    insns: &[MInsn], span: SpanText, shapes: &Found, assembly: AssemblyContext<'_>,
+) -> Option<Vec<LineView>> {
+    let labels = span.labels.into_iter().collect();
+    let mut lines = Vec::new();
+    for operation in span.operations {
+        match operation {
+            SpanOp::Line(line) => lines.push(LineView {
+                text: line.text, nbytes: line.span.map_or(0, |(start, end)| end - start),
+                is_comment: false, has_insn: false, plabel: line.defines.is_some(),
+                cont: line.continuation, and_parts: Vec::new(),
+            }),
+            SpanOp::Assembler(indices) => {
+                let run: Vec<_> = indices.into_iter()
+                    .map(|index| insns.get(index).cloned()).collect::<Option<_>>()?;
+                lines.extend(assembler_lines(&run, AssemblyContext {
+                    labels: &labels,
+                    ..assembly
+                }).into_iter().map(|line| LineView {
+                    text: line.text, nbytes: line.bytes as i64, is_comment: false,
+                    has_insn: line.instruction.is_some(), plabel: false, cont: false,
+                    and_parts: Vec::new(),
+                }));
+            }
+        }
+    }
+    let excluded = shapes.ors.values()
+        .flat_map(|(_, _, header)| header.iter().cloned()).collect();
+    lines.retain(|line| !span.dead.contains(&line.text));
+    let text = lines.iter().map(|line| line.text.clone()).collect();
+    for edit in fold_linked_lines(text, &excluded) {
+        match edit {
+            LineRewrite::Goto { index, jump, count, text } => {
+                let nbytes = lines[index].nbytes + lines[jump].nbytes;
+                lines[index] = folded_line(text, nbytes, Vec::new());
+                lines.drain(index + 1..index + count);
+            }
+            LineRewrite::And { index, inner_end, text, parts } => {
+                let nbytes = lines[index].nbytes + lines[index + 2].nbytes;
+                lines[index] = folded_line(text, nbytes, parts);
+                for drop in [inner_end, index + 3, index + 2] {
+                    lines.remove(drop);
+                }
+            }
+            LineRewrite::Begin { index, text } => {
+                lines[index].text = text;
+                lines.remove(index + 1);
+            }
+        }
+    }
+    lines.retain(|line| !span.dead.contains(&line.text));
+    Some(lines)
+}
+
+fn folded_line(text: String, nbytes: i64, and_parts: Vec<String>) -> LineView {
+    LineView {
+        text, nbytes, and_parts, is_comment: false,
+        has_insn: false, plabel: false, cont: false,
+    }
+}
+
+pub struct AssemblyLine {
+    pub text: String,
+    pub bytes: usize,
+    pub instruction: Option<usize>,
+    pub reference: Option<i64>,
+}
+
+pub fn render_special_body(
+    insns: &[MInsn], context: &SpanCtx, comments: bool,
+) -> Result<Vec<String>, &'static str> {
+    if insns.iter().any(|insn| insn.far_call.is_some()) {
+        return Err("far-call");
+    }
+    if insns.iter().any(|insn| insn.reloc) {
+        return Err("reloc");
+    }
+    let code_units = context.code_units.clone().into_iter().collect();
+    let entries = context.own_entries.iter()
+        .map(|(&segment, names)| (segment, names.clone().into_iter().collect())).collect();
+    let starts = context.spans.iter().copied().collect();
+    Ok(assembler_lines(insns, AssemblyContext {
+        code_units: &code_units, entries: &entries, system: context.system_seg,
+        labels: &Default::default(), procedure_starts: &starts, paragraph: Some(context.paragraph),
+        data_symbols: &Default::default(), data_names: &Default::default(), comments,
+    }).into_iter().map(|line| line.text).collect())
+}
+
+fn asm_text(text: impl Into<String>) -> AssemblyLine {
+    AssemblyLine { text: text.into(), bytes: 0, instruction: None, reference: None }
+}
+
+fn raw_assembler(insn: &MInsn, note: Option<&str>) -> AssemblyLine {
+    let bytes = insn.raw.iter().map(|byte| format!("${byte:02X}")).collect::<Vec<_>>().join(", ");
+    let mut text = format!("    db {bytes}");
+    if let Some(note) = note {
+        let full = format!("{text} {{ {} -- {note} }}", insn.text());
+        let short = format!("{text} {{ {note} }}");
+        if full.chars().count() <= 120 {
+            text = full;
+        } else if short.chars().count() <= 120 {
+            text = short;
+        }
+    }
+    AssemblyLine { text, bytes: insn.raw.len(), instruction: None, reference: None }
+}
+
+/// Format a run as BASM, preserving relocation-bearing instructions and line identities.
+pub fn assembler_lines(insns: &[MInsn], context: AssemblyContext<'_>) -> Vec<AssemblyLine> {
+    let Some(last) = insns.last() else { return Vec::new() };
+    let end = last.end();
+    let starts: HashSet<_> = insns.iter().map(|insn| insn.addr).collect();
+    let labels: HashMap<_, _> = insns.iter().filter_map(|insn| {
+        let target = insn.branch_target?;
+        ((target == end || starts.contains(&target)) && !context.labels.contains_key(&target))
+            .then(|| (target, format!("@L{target:04X}")))
+    }).collect();
+    let mut rendered = labels.clone();
+    rendered.extend(context.labels.iter().map(|(&offset, name)| (offset, name.clone())));
+    let mut lines = vec![asm_text("  asm")];
+    for (index, insn) in insns.iter().enumerate() {
+        if let Some(label) = labels.get(&insn.addr) {
+            lines.push(asm_text(format!("    {label}:")));
+        }
+        let target = insn.branch_target;
+        let resolved = target.filter(|target| rendered.contains_key(target));
+        if insn.id == X86_INS_CALL && !has_pfx(&insn.raw, b"\xf2")
+            && insn.raw.len() == 3 && !insn.reloc && resolved.is_none()
+        {
+            if let Some(target) = target.filter(|target| context.procedure_starts.contains(target)) {
+                let name = context.paragraph.and_then(|paragraph| context.entries.get(&paragraph))
+                    .and_then(|entries| entries.get(&target)).cloned()
+                    .unwrap_or_else(|| format!("P{target:04X}"));
+                lines.push(AssemblyLine {
+                    text: format!("    call near ptr {name}"), bytes: insn.raw.len(),
+                    instruction: Some(index), reference: None,
+                });
+                continue;
+            }
+        }
+        if insn.id == 0 || target.is_some() && resolved.is_none() {
+            let note = if insn.id != 0 && context.comments {
+                crate::s1a::db_note(insn, &rendered, context.system, None)
+            } else {
+                None
+            };
+            lines.push(raw_assembler(insn, note.as_deref()));
+            continue;
+        }
+        let unshortenable = resolved.is_some_and(|target| {
+            crate::s1a::shortenable_jump(insn)
+                && i64::from((target - insn.end()) as i16).abs() > 127
+        });
+        if !unshortenable && insn.far_call.is_none() {
+            if let Some(note) = crate::s1a::db_note(insn, &rendered, context.system, None) {
+                lines.push(raw_assembler(insn, context.comments.then_some(note.as_str())));
+                continue;
+            }
+        }
+        let mut text = format!("    {}", crate::s1a::basm(
+            insn, &rendered, context.system, Some(context.code_units), None,
+            Some(context.entries), Some(context.data_symbols), Some(context.data_names),
+        ));
+        if !unshortenable && matches!(insn.id, X86_INS_INT | X86_INS_INT3) && context.comments {
+            let verdict = " { non-liftable, no pure Pascal spelling }";
+            if text.chars().count() + verdict.len() <= 120 {
+                text.push_str(verdict);
+            }
+        }
+        lines.push(AssemblyLine {
+            text, bytes: insn.raw.len(), instruction: Some(index), reference: resolved,
+        });
+    }
+    if let Some(label) = labels.get(&end) {
+        lines.push(asm_text(format!("    {label}:")));
+    }
+    lines.push(asm_text("  end;"));
+    lines
+}
+
+fn is_call(insn: &MInsn) -> bool {
+    insn.id == X86_INS_LCALL || insn.id == X86_INS_CALL && !has_pfx(&insn.raw, b"\xf2")
+}
+
+struct Emitter<'a> {
+    insns: &'a [MInsn],
+    shapes: &'a Found,
+    by_addr: HashMap<i64, usize>,
+    converted: HashSet<i64>,
+    labels: IndexMap<i64, String>,
+    used: HashSet<i64>,
+    repeats_at: HashMap<i64, i64>,
+    operations: Vec<SpanOp>,
+    pending: Vec<usize>,
+    end: i64,
+}
+
+impl Emitter<'_> {
+    fn statement(&mut self, text: &str, span: Option<(i64, i64)>) {
+        self.operations.push(SpanOp::Line(SpanLine { text: text.to_owned(), span, ..SpanLine::default() }));
+    }
+
+    fn label(&mut self, offset: i64) {
+        if let Some(name) = self.labels.get(&offset) {
+            self.operations.push(SpanOp::Line(SpanLine {
+                text: format!("  {name}:"), defines: Some(offset), ..SpanLine::default()
+            }));
+        }
+    }
+
+    fn continuation(&mut self, text: &str) {
+        self.operations.push(SpanOp::Line(SpanLine {
+            text: text.to_owned(), continuation: true, ..SpanLine::default()
+        }));
+    }
+
+    fn flush(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        for &index in &self.pending {
+            let insn = &self.insns[index];
+            if !is_call(insn) {
+                if let Some(target) = insn.branch_target.filter(|target| self.labels.contains_key(target)) {
+                    self.used.insert(target);
+                }
+            }
+        }
+        self.operations.push(SpanOp::Assembler(std::mem::take(&mut self.pending)));
+    }
+
+    fn emit_range(&mut self, lo: i64, hi: i64, level: usize) -> Option<()> {
+        if level > 256 {
+            return None;
+        }
+        let Some(&start) = self.by_addr.get(&lo) else {
+            self.flush();
+            return Some(());
+        };
+        let mut position = start;
+        while let Some(insn) = self.insns.get(position).filter(|insn| insn.addr < hi) {
+            let addr = insn.addr;
+            if self.labels.contains_key(&addr) && !self.converted.contains(&addr) {
+                self.flush();
+                self.label(addr);
+            }
+            if let Some(&end) = self.repeats_at.get(&addr) {
+                if end > hi {
+                    return None;
+                }
+                self.flush();
+                self.statement("  repeat", None);
+            }
+            let stop = if let Some((body, tail, end, header, ..)) = self.shapes.fors.get(&addr) {
+                if *end > hi {
+                    return None;
+                }
+                self.flush();
+                self.label(addr);
+                self.statement(header, Some((addr, *body)));
+                self.statement("  begin", None);
+                self.emit_range(*body, *tail, level + 1)?;
+                self.label(*tail);
+                self.statement("  end;", Some((*tail, *end)));
+                *end
+            } else if let Some((first_test, end, header, arms, otherwise)) = self.shapes.cases.get(&addr) {
+                if *end > hi {
+                    return None;
+                }
+                self.flush();
+                self.label(addr);
+                self.statement(header, Some((addr, *first_test)));
+                for (index, (test, body, body_end, exit, label)) in arms.iter().enumerate() {
+                    self.statement(&format!("  {label}: begin"), Some((*test, *body)));
+                    self.emit_range(*body, *body_end, level + 1)?;
+                    let exit_bytes = exit.map(|exit| {
+                        (exit, arms.get(index + 1).map(|arm| arm.0).or(*otherwise).unwrap_or(*end))
+                    });
+                    self.statement("  end;", exit_bytes);
+                }
+                if let Some(otherwise) = otherwise {
+                    self.statement("  else begin", None);
+                    self.emit_range(*otherwise, *end, level + 1)?;
+                    self.statement("  end;", None);
+                }
+                self.statement("  end;", None);
+                *end
+            } else if let Some((end, lines)) = self.shapes.flats.get(&addr) {
+                if *end > hi {
+                    return None;
+                }
+                self.flush();
+                self.label(addr);
+                let (first, rest) = lines.split_first()?;
+                self.statement(first, Some((addr, *end)));
+                for line in rest {
+                    self.continuation(line);
+                }
+                *end
+            } else if let Some((end, statement, header_end)) = self.shapes.conds.get(&addr) {
+                if *end > hi {
+                    return None;
+                }
+                self.flush();
+                self.label(addr);
+                self.statement(statement, Some((addr, *header_end)));
+                self.statement("  begin", None);
+                if let Some(&(otherwise, join, tail)) = self.shapes.elses.get(&addr) {
+                    if *end != join {
+                        return None;
+                    }
+                    self.emit_range(*header_end, tail, level + 1)?;
+                    self.statement("  end else begin", Some((tail, otherwise)));
+                    self.emit_range(otherwise, join, level + 1)?;
+                } else {
+                    self.emit_range(*header_end, *end, level + 1)?;
+                }
+                self.statement("  end;", None);
+                *end
+            } else if let Some((head, end, header)) = self.shapes.ors.get(&addr) {
+                if *end > hi {
+                    return None;
+                }
+                self.flush();
+                self.label(addr);
+                let (first, rest) = header.split_first()?;
+                self.statement(first, Some((addr, *head)));
+                for line in rest {
+                    self.continuation(line);
+                }
+                self.statement("  begin", None);
+                self.emit_range(*head, *end, level + 1)?;
+                self.statement("  end;", None);
+                *end
+            } else if let Some((target, statement, end)) = self.shapes.gotos.get(&addr) {
+                if *end > hi {
+                    return None;
+                }
+                self.flush();
+                self.label(addr);
+                self.operations.push(SpanOp::Line(SpanLine {
+                    text: statement.clone(), span: Some((addr, *end)),
+                    references: Some(*target), ..SpanLine::default()
+                }));
+                if *target < self.end {
+                    self.used.insert(*target);
+                }
+                *end
+            } else if let Some((top, end, statement)) = self.shapes.repeats.get(&addr) {
+                if *top < lo || *end > hi {
+                    return None;
+                }
+                self.flush();
+                self.label(addr);
+                self.statement(statement, Some((addr, *end)));
+                *end
+            } else {
+                if !self.shapes.dropped.contains(&(position as i64)) {
+                    self.pending.push(position);
+                }
+                position += 1;
+                continue;
+            };
+            position = self.by_addr.get(&stop).copied().unwrap_or(self.insns.len());
+            if stop <= addr {
+                return None;
+            }
+        }
+        self.flush();
+        Some(())
+    }
+}
+
+/// Lay out Pascal statements and retain unconverted instructions as assembler runs.
+pub fn structure_span(insns: &[MInsn], shapes: &Found, start: i64, end: i64) -> Option<SpanText> {
+    let converted: HashSet<_> = shapes.flats.keys().chain(shapes.conds.keys())
+        .chain(shapes.ors.keys()).chain(shapes.gotos.keys()).chain(shapes.fors.keys())
+        .chain(shapes.cases.keys()).copied().chain(shapes.fors.values().map(|shape| shape.1))
+        .collect();
+    let mut labels = IndexMap::new();
+    for insn in insns {
+        if let Some(target) = insn.branch_target {
+            if !is_call(insn) && converted.contains(&target) && !crate::s1a::shortenable_jump(insn) {
+                labels.entry(target).or_insert_with(|| format!("L{target:04X}"));
+            }
+        }
+    }
+    for &(target, _, _) in shapes.gotos.values() {
+        labels.entry(target).or_insert_with(|| format!("L{target:04X}"));
+    }
+    let mut emitter = Emitter {
+        insns, shapes, labels, converted, end,
+        by_addr: insns.iter().enumerate().map(|(index, insn)| (insn.addr, index)).collect(),
+        used: HashSet::new(),
+        repeats_at: shapes.repeats.values().map(|&(top, stop, _)| (top, stop)).collect(),
+        operations: Vec::new(), pending: Vec::new(),
+    };
+    for line in &shapes.pool {
+        emitter.statement(line, None);
+    }
+    emitter.emit_range(start, end, 0)?;
+    let mut trailing: Vec<_> = emitter.used.iter().copied().filter(|&target| target >= end).collect();
+    trailing.sort_unstable();
+    for target in trailing {
+        emitter.label(target);
+    }
+    let live = emitter.labels.iter().filter(|&(&address, _)| emitter.used.contains(&address))
+        .map(|(&address, name)| (address, name.clone())).collect();
+    let dead = emitter.labels.iter().filter(|&(&address, _)| !emitter.used.contains(&address))
+        .map(|(_, name)| format!("  {name}:")).collect();
+    Some(SpanText { operations: emitter.operations, labels: emitter.labels, live, dead })
+}
+
+pub enum LineRewrite {
+    Goto { index: usize, jump: usize, count: usize, text: String },
+    And { index: usize, inner_end: usize, text: String, parts: Vec<String> },
+    Begin { index: usize, text: String },
+}
+
+fn indentation(text: &str) -> &str {
+    &text[..text.len() - text.trim_start_matches(crate::span::py_space).len()]
+}
+
+fn trimmed(text: &str) -> &str { text.trim_matches(crate::span::py_space) }
+
+fn goto_rewrite(lines: &[String], excluded: &HashSet<String>, index: usize) -> Option<(usize, String)> {
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^jmp (L[0-9A-F]{4})$").unwrap());
+    let head = &lines[index];
+    if excluded.contains(head) || head.contains(") or (") {
+        return None;
+    }
+    let stripped = trimmed(head);
+    let (condition, tail, count) = if let Some(condition) = stripped.strip_suffix(" then begin") {
+        (condition, index + 1, 5)
+    } else if let Some(condition) = stripped.strip_suffix(" then") {
+        if trimmed(lines.get(index + 1)?) != "begin" {
+            return None;
+        }
+        (condition, index + 2, 6)
+    } else {
+        return None;
+    };
+    let condition = condition.strip_prefix("if ")?;
+    let tail = lines.get(tail..tail + 4)?;
+    if trimmed(&tail[0]) != "asm" || trimmed(&tail[2]) != "end;" || trimmed(&tail[3]) != "end;" {
+        return None;
+    }
+    let label = LABEL.captures(trimmed(&tail[1]))?.get(1)?.as_str();
+    let text = format!("{}if {condition} then goto {label};", indentation(head));
+    (text.chars().count() <= 127).then_some((count, text))
+}
+
+fn inner_if_end(lines: &[String], start: usize) -> Option<usize> {
+    static CASE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:case .+ of|else begin|(?:'[^']*'|#\d+|-?\d+): begin)$").unwrap()
+    });
+    let mut depth = 1;
+    let mut asm = false;
+    for (index, line) in lines.iter().enumerate().skip(start) {
+        let text = trimmed(line);
+        if text.starts_with('{') {
+            continue;
+        }
+        if text == "asm" {
+            asm = true;
+        } else if text == "end;" && asm {
+            asm = false;
+        } else if !asm && (text == "begin" || CASE.is_match(text)) {
+            depth += 1;
+        } else if !asm && text == "end;" {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index);
+            }
+        } else if !asm && depth == 1 && text.starts_with("end else") {
+            return None;
+        }
+    }
+    None
+}
+
+fn and_rewrite(
+    lines: &[String], parts: &[Option<Vec<String>>], index: usize,
+) -> Option<(usize, String, Vec<String>)> {
+    let outer = parts.get(index)?.as_ref()?;
+    let inner = parts.get(index + 2)?.as_ref()?;
+    if trimmed(lines.get(index + 1)?) != "begin" || trimmed(lines.get(index + 3)?) != "begin" {
+        return None;
+    }
+    let end = inner_if_end(lines, index + 4)?;
+    if trimmed(lines.get(end + 1)?) != "end;" {
+        return None;
+    }
+    let parts: Vec<_> = outer.iter().chain(inner).cloned().collect();
+    let conditions = parts.iter().map(|part| format!("({part})")).collect::<Vec<_>>().join(" and ");
+    let text = format!("{}if {conditions} then", indentation(&lines[index]));
+    (text.chars().count() <= 127).then_some((end, text, parts))
+}
+
+/// Produce source edits in application order, with the indices needed to retain line identities.
+pub fn fold_linked_lines(mut lines: Vec<String>, excluded: &HashSet<String>) -> Vec<LineRewrite> {
+    fold_linked_lines_in_place(&mut lines, excluded)
+}
+
+fn fold_linked_lines_in_place(lines: &mut Vec<String>, excluded: &HashSet<String>) -> Vec<LineRewrite> {
+    let mut operations = Vec::new();
+    let mut index = 0;
+    while index + 4 < lines.len() {
+        if let Some((count, text)) = goto_rewrite(&lines, excluded, index) {
+            lines[index].clone_from(&text);
+            lines.drain(index + 1..index + count);
+            operations.push(LineRewrite::Goto { index, jump: index + count - 3, count, text });
+        }
+        index += 1;
+    }
+    let mut parts: Vec<_> = lines.iter().map(|line| {
+        if excluded.contains(line) {
+            return None;
+        }
+        let condition = trimmed(line).strip_prefix("if ")?.strip_suffix(" then")?;
+        Some(vec![condition.to_owned()])
+    }).collect();
+    loop {
+        let mut changed = false;
+        for index in (0..lines.len()).rev() {
+            if let Some((inner_end, text, joint)) = and_rewrite(&lines, &parts, index) {
+                lines[index].clone_from(&text);
+                parts[index] = Some(joint.clone());
+                for position in [inner_end, index + 3, index + 2] {
+                    lines.remove(position);
+                    parts.remove(position);
+                }
+                operations.push(LineRewrite::And { index, inner_end, text, parts: joint });
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut index = 1;
+    while index < lines.len() {
+        let previous = &lines[index - 1];
+        let tail = previous.trim_end_matches(crate::span::py_space);
+        if !trimmed(previous).starts_with('{') && trimmed(&lines[index]) == "begin"
+            && (tail.ends_with(" then") || trimmed(previous).starts_with("for ") && tail.ends_with(" do"))
+            && previous.chars().count() + 6 <= 127
+        {
+            let text = format!("{previous} begin");
+            lines[index - 1].clone_from(&text);
+            lines.remove(index);
+            operations.push(LineRewrite::Begin { index: index - 1, text });
+        } else {
+            index += 1;
+        }
+    }
+    operations
+}

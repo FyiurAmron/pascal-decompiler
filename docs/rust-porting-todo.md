@@ -210,8 +210,15 @@ per-call routing was measured and fully reverted.
   TPU forging runs end to end in the Python-free library, including
   stock TPU discovery and the reconstruction metadata. The extension
   passes the result to the linked-unit renderer, which still uses Python.
-  Full reconstruction and compiler-backed verification still require
-  the extension and Python driver.
+  The native linked-unit renderer now plans frames and literal runs,
+  converts each body, relays recorded source lines, and assembles the
+  Pascal unit given the prepared program-wide symbols and declarations.
+  The standalone bundle and TPU drivers still need to supply that
+  context and handle declined units.
+  Compiler discovery, compiler execution, link and init-repoint
+  relinking, and byte and MAP verification now work on a prepared
+  bundle without Python. Full reconstruction and the verification
+  loop that rebuilds failed bundles still require the Python driver.
 
 Out of scope for this program: behavior changes of any
 kind, public API changes.

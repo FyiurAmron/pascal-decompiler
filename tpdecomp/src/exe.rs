@@ -1,16 +1,956 @@
 //! Native preparation of the main segment for Pascal reconstruction.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use capstone::arch::x86::X86Insn;
 use indexmap::IndexMap;
 
 use crate::mz::{main_segment, wrap_forged_mz, Mz, WordOutOfRange};
-use crate::s6::{disassemble_rs, MInsn};
+use crate::s6::{disassemble_rs, sweep_until, MInsn};
+use crate::span::has_pfx;
 
 const TPL_WINDOW: i64 = 128;
 const TPL_KEY_MIN: i64 = 24;
+
+/// Find the spans of compiler-framed procedures.
+pub fn procedure_spans(data: &[u8], max_span: usize) -> Vec<(i64, i64)> {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Head { Interrupt, Framed, Raw, Enter }
+
+    let mut heads = Vec::new();
+    for (head, kind) in [
+        (b"\x55\x89\xe5".as_slice(), Head::Framed),
+        (b"\x50\x53\x51\x52\x56\x57\x1e\x06\x55\x89\xe5".as_slice(), Head::Interrupt),
+        (b"\x9c\x50\x53\x51\x52\x56\x57\x1e\x06".as_slice(), Head::Raw),
+    ] {
+        heads.extend(memchr::memmem::find_iter(data, head).map(|i| (i, i + head.len(), kind)));
+    }
+    let mut enter_end = 0;
+    for (i, bytes) in data.windows(4).enumerate() {
+        if i >= enter_end && bytes[0] == 0xC8 && bytes[3] == 0 {
+            enter_end = i + 4;
+            heads.push((i, enter_end, Head::Enter));
+        }
+    }
+    heads.sort_unstable();
+    heads.into_iter().filter_map(|(head, start, kind)| {
+        let end = head.saturating_add(max_span).min(data.len());
+        let code = data.get(start..end)?;
+        let stop = sweep_until(code, start as i64, |prev, id, raw| {
+            let near_ret = id == X86Insn::X86_INS_RET as u32 && !has_pfx(raw, b"\xf2\xf3");
+            let far_ret = id == X86Insn::X86_INS_RETF as u32 && !has_pfx(raw, b"\xf2");
+            let frame_tail = match kind {
+                Head::Framed => matches!(prev, "pop bp" | "leave"),
+                Head::Enter => prev == "leave",
+                _ => false,
+            };
+            (frame_tail && (near_ret || far_ret))
+                || (id == X86Insn::X86_INS_IRET as u32 && prev == "pop ax")
+                || (kind == Head::Raw && near_ret && prev == "popf")
+        })?;
+        Some((head as i64, stop))
+    }).collect()
+}
+
+/// Partition a gap into assembler-sized chunks at clean near returns.
+pub fn chunk_bounds(data: &[u8], insns: &[MInsn], lo: i64, hi: i64) -> Vec<(i64, i64)> {
+    let inside: Vec<_> = insns.iter().map(|insn| (insn.addr, insn.end()))
+        .filter(|&(start, end)| end > lo && start < hi).collect();
+    let ends: HashSet<_> = inside.iter().map(|&(_, end)| end).collect();
+    let mut chunks = Vec::new();
+    let mut start = lo;
+    while hi - start > 16000 {
+        let goal = (start + 12000).min(hi - 16000);
+        let last = (start + 16000).min(hi - 1);
+        let end = (start + 1..=last).filter(|&cut| {
+            data.get((cut - 1) as usize) == Some(&0xC3)
+                && (ends.contains(&cut) || !inside.iter().any(|&(a, b)| a < cut && cut < b))
+        }).min_by_key(|&cut| ((cut - goal).abs(), cut));
+        let Some(end) = end else { break };
+        chunks.push((start, end));
+        start = end;
+    }
+    chunks.push((start, hi));
+    chunks
+}
+
+pub struct LinkedCode {
+    pub size: i64,
+    pub spans: Vec<(i64, i64)>,
+    pub chunks: Vec<(i64, i64)>,
+}
+
+pub struct SpanShell {
+    pub check_end: i64,
+    pub local_end: i64,
+    pub epilogue: i64,
+    pub check_offset: Option<i64>,
+    pub local_bytes: i64,
+    pub return_bytes: i64,
+    pub far: bool,
+}
+
+pub struct ProcedureFrame {
+    pub params: Vec<(i64, i64)>,
+    pub locals: Vec<(i64, i64)>,
+    pub size: Option<i64>,
+    pub param_bytes: i64,
+}
+
+pub struct SpanFramePlan {
+    pub result: Option<&'static str>,
+    pub instructions: usize,
+    pub start: i64,
+    pub end: i64,
+    pub temps: i64,
+    pub locals: i64,
+}
+
+/// Recognize the function result reload, if the body ends with one.
+pub fn result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirror]) -> Option<&'static str> {
+    if let Some(result) = slots.iter().find(|slot| slot.is_result) {
+        return (result.typename == "string").then_some("string");
+    }
+    let (load, body) = insns.split_last()?;
+    if load.reloc || load.id != X86Insn::X86_INS_MOV as i64 {
+        return None;
+    }
+    let is_mov = |insn: &MInsn| !insn.reloc && insn.id == X86Insn::X86_INS_MOV as i64;
+    let displacement = match load.raw.as_slice() {
+        [0x8B, 0x46, displacement] => std::slice::from_ref(displacement),
+        [0x8B, 0x86, ..] if load.raw.len() == 4 => &load.raw[2..],
+        _ => &[],
+    };
+    if !displacement.is_empty() && body.iter().filter(|insn| is_mov(insn)).any(|insn| {
+        matches!(insn.raw.as_slice(), [0x89, 0x46, _] | [0x89, 0x86, _, _])
+            && &insn.raw[2..] == displacement
+    }) {
+        return Some("Word");
+    }
+    if body.len() < 2 {
+        return None;
+    }
+    let displacement = match load.raw.as_slice() {
+        [0x8A, 0x46, displacement] => std::slice::from_ref(displacement),
+        [0x8A, 0x86, ..] if load.raw.len() == 4 => &load.raw[2..],
+        _ => return None,
+    };
+    let mut immediate = false;
+    let mut boolean_only = true;
+    for insn in body.iter().filter(|insn| is_mov(insn)) {
+        match insn.raw.as_slice() {
+            [0x88, 0x46, _] | [0x88, 0x86, _, _] if &insn.raw[2..] == displacement => {
+                return Some("Boolean");
+            }
+            [0xC6, 0x46, _, value] | [0xC6, 0x86, _, _, value]
+                if &insn.raw[2..insn.raw.len() - 1] == displacement =>
+            {
+                immediate = true;
+                boolean_only &= matches!(value, 0 | 1);
+            }
+            _ => {}
+        }
+    }
+    (immediate && boolean_only).then_some("Boolean")
+}
+
+/// Account for result and value-string temporaries before laying out locals.
+pub fn prepare_span_frame(
+    insns: &[MInsn], slots: &[crate::model::ParamSlotMirror], sub_sp: i64, mut start: i64, mut end: i64,
+) -> Result<SpanFramePlan, &'static str> {
+    let result = result_type(insns, slots);
+    let mut instructions = insns.len();
+    if matches!(result, Some("Word" | "Boolean")) {
+        instructions -= 1;
+        end = insns[instructions].addr;
+        if instructions == 0 {
+            start = end;
+        }
+    }
+    let caps: Vec<_> = slots.iter().filter(|slot| {
+        !slot.is_var && !slot.is_link && !slot.is_result && slot.typename == "string"
+    }).map(|slot| slot.capacity).collect();
+    let result_bytes = match result {
+        Some("Word") => 2,
+        Some("Boolean") if caps.is_empty() => 1,
+        Some("Boolean") if caps.iter().all(Option::is_none) => 2,
+        Some("Boolean") if caps == [Some(8)] => 0,
+        Some("Boolean") => return Err("temps"),
+        _ => 0,
+    };
+    let temps = caps.into_iter().try_fold(result_bytes, |total: i64, cap| {
+        let width = match cap {
+            None => 256,
+            Some(cap) => cap.checked_add(2)?.div_euclid(2) * 2,
+        };
+        total.checked_add(width)
+    }).ok_or("temps")?;
+    let locals = sub_sp.checked_sub(temps).ok_or("array")?;
+    if locals < 0 || locals % 2 != 0 && !(result == Some("Boolean") && result_bytes == 1) {
+        return Err("array");
+    }
+    Ok(SpanFramePlan { result, instructions, start, end, temps, locals })
+}
+
+/// Reject relocations that cannot survive the linked-unit statement emitter.
+pub fn span_relocation_gate(insns: &[MInsn], segments: &HashSet<i64>, paragraph: i64) -> Option<&'static str> {
+    for insn in insns {
+        match insn.far_call {
+            None if insn.reloc => return Some("reloc"),
+            Some((target, _)) if target == paragraph || !segments.contains(&target) => return Some("far-call"),
+            _ => {}
+        }
+    }
+    None
+}
+
+pub struct SpanLinkSymbols<'a> {
+    pub paragraph: i64,
+    pub data_paragraph: i64,
+    pub data_symbol: Option<&'a str>,
+    pub code_symbol: &'a str,
+    pub code_names: &'a IndexMap<i64, String>,
+}
+
+/// Spell recognized loader-fixed words as SEG and known code offsets as OFFSET.
+/// A rejected relocation leaves the original body available to the caller.
+pub fn rewrite_link_constants(
+    insns: &[MInsn], symbols: SpanLinkSymbols<'_>,
+) -> Option<Vec<MInsn>> {
+    insns.iter().map(|original| {
+        let mut insn = original.clone();
+        let must_relocate = insn.reloc && insn.far_call.is_none();
+        if insn.id != X86Insn::X86_INS_MOV as i64 {
+            return (!must_relocate).then_some(insn);
+        }
+        let source = insn.op_str.split_once(',').and_then(|(dest, source)| {
+            let source = source.trim();
+            let value = if let Some(hex) = source.strip_prefix("0x").or_else(|| source.strip_prefix("0X")) {
+                if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return None;
+                }
+                i64::from_str_radix(hex, 16).ok()?
+            } else {
+                if source.is_empty() || !source.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                source.parse().ok()?
+            };
+            Some((dest.trim(), value))
+        });
+        if must_relocate {
+            let (dest, _) = source?;
+            let [0xB8, lo, hi] = insn.raw.as_slice() else { return None };
+            let value = i64::from(u16::from_le_bytes([*lo, *hi]));
+            let symbol = if value == symbols.data_paragraph && symbols.data_symbol.is_some() {
+                symbols.data_symbol?
+            } else if value == symbols.paragraph && !symbols.code_symbol.is_empty() {
+                symbols.code_symbol
+            } else {
+                return None;
+            };
+            insn.op_str = format!("{dest}, seg {symbol}");
+            insn.reloc = false;
+        } else if !insn.reloc {
+            let opcode = insn.raw.iter().copied().find(|&byte| {
+                !matches!(byte, 0x26 | 0x2E | 0x36 | 0x3E)
+            });
+            if !matches!(opcode, Some(0xB0..=0xB7 | 0xC6)) {
+                if let Some((dest, value)) = source.filter(|&(_, value)| value != 0) {
+                    if let Some(symbol) = symbols.code_names.get(&value) {
+                        insn.op_str = format!("{dest}, offset {symbol}");
+                    }
+                }
+            }
+        }
+        Some(insn)
+    }).collect()
+}
+
+pub struct SpanMiddle {
+    pub indices: Vec<usize>,
+    pub start: i64,
+    pub end: i64,
+    pub needs_recovery: bool,
+}
+
+/// Cut the rebuildable frame and retain an unconfirmed stack check.
+pub fn span_middle(insns: &[MInsn], start: i64, shell: &SpanShell, cut_check: bool) -> Option<SpanMiddle> {
+    let mut indices = Vec::new();
+    let mut needs_recovery = shell.return_bytes != 0;
+    for (index, insn) in insns.iter().enumerate() {
+        let local_body = shell.local_end <= insn.addr && insn.addr < shell.epilogue;
+        let retained_check = !cut_check && start + 3 <= insn.addr && insn.addr < shell.check_end;
+        if local_body || retained_check {
+            indices.push(index);
+            needs_recovery |= crate::s1a::first_frame_access(insn).is_some_and(|(offset, _)| offset > 0);
+        }
+    }
+    let (start, end) = if let (Some(&first), Some(&last)) = (indices.first(), indices.last()) {
+        (insns[first].addr, insns[last].end())
+    } else {
+        if shell.local_end != shell.epilogue {
+            return None;
+        }
+        (shell.local_end, shell.local_end)
+    };
+    Some(SpanMiddle { indices, start, end, needs_recovery })
+}
+
+fn immediate(text: &str) -> Option<i64> {
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        i64::from_str_radix(hex, 16).ok()
+    } else {
+        text.trim().parse().ok()
+    }
+}
+
+/// Recover frame accesses and the compiler's local and parameter sizes.
+pub fn frame_of(insns: &[MInsn]) -> ProcedureFrame {
+    let (mut params, mut locals) = (BTreeMap::new(), BTreeMap::new());
+    for insn in insns {
+        let Some((offset, width)) = crate::s1a::first_frame_access(insn) else { continue };
+        let bank = if offset > 0 { &mut params } else if offset < 0 { &mut locals } else { continue };
+        let entry = bank.entry(offset).or_insert(0);
+        *entry = (*entry).max(width);
+    }
+    let mut size = None;
+    if let Some(head) = insns.first() {
+        if let [_, low, high, 0] = head.raw.as_slice() {
+            if head.id == X86Insn::X86_INS_ENTER as i64 {
+                size = Some(i64::from(u16::from_le_bytes([*low, *high])));
+            }
+        }
+        if size.is_none() && insns.len() >= 4 && head.text() == "push bp"
+            && insns[1].text() == "mov bp, sp"
+            && insns[3].id == X86Insn::X86_INS_LCALL as i64 && insns[3].far_call.is_some()
+        {
+            let setup = &insns[2];
+            if setup.text() == "xor ax, ax" {
+                size = Some(0);
+            } else if setup.id == X86Insn::X86_INS_MOV as i64 {
+                size = setup.op_str.strip_prefix("ax, ").and_then(immediate);
+            }
+        }
+    }
+    let param_bytes = insns.iter().rev().find(|insn| {
+        (insn.id == X86Insn::X86_INS_RET as i64 && !has_pfx(&insn.raw, b"\xf2\xf3"))
+            || (insn.id == X86Insn::X86_INS_RETF as i64 && !has_pfx(&insn.raw, b"\xf2"))
+    }).and_then(|insn| immediate(&insn.op_str)).unwrap_or(0);
+    ProcedureFrame {
+        params: params.into_iter().rev().collect(),
+        locals: locals.into_iter().rev().collect(),
+        size, param_bytes,
+    }
+}
+
+fn contiguous(insns: &[MInsn], start: i64, end: i64) -> bool {
+    insns.first().is_some_and(|insn| insn.addr == start)
+        && insns.last().is_some_and(|insn| insn.end() == end)
+        && insns.windows(2).all(|pair| pair[0].end() == pair[1].addr)
+}
+
+pub fn span_uses_gplus(insns: &[MInsn]) -> bool {
+    insns.first().is_some_and(|insn| insn.id == X86Insn::X86_INS_ENTER as i64)
+        || insns.iter().rev().nth(1).is_some_and(|insn| insn.raw == [0xC9])
+}
+
+/// Recognize the compiler's near or far procedure frame.
+pub fn split_span_shell(insns: &[MInsn], start: i64, end: i64, system: Option<i64>) -> Option<SpanShell> {
+    if insns.len() < 3 || !contiguous(insns, start, end) {
+        return None;
+    }
+    let word = |lo, hi| i64::from(u16::from_le_bytes([lo, hi]));
+    let enter = match insns[0].raw.as_slice() {
+        [_, lo, hi, 0] if insns[0].id == X86Insn::X86_INS_ENTER as i64 => Some(word(*lo, *hi)),
+        _ => None,
+    };
+    if enter.is_none() && (insns[0].raw != [0x55] || insns[1].raw != [0x89, 0xE5]) {
+        return None;
+    }
+    let mut pos = if enter.is_some() { 1 } else { 2 };
+    let mut check_offset = None;
+    let mut checked_size = None;
+    if enter.is_none() {
+        if let Some(call) = insns.get(pos + 1).filter(|call| call.raw.len() == 5) {
+            if let Some((paragraph, offset)) = call.far_call {
+                if Some(paragraph) == system {
+                    checked_size = match insns[pos].raw.as_slice() {
+                        [0x31, 0xC0] => Some(0),
+                        [0xB8, lo, hi] => Some(word(*lo, *hi)),
+                        _ => None,
+                    };
+                    if checked_size.is_some() {
+                        check_offset = Some(offset);
+                        pos += 2;
+                    }
+                }
+            }
+        }
+    }
+    let address = |index| insns.get(index).map_or(end, |insn: &MInsn| insn.addr);
+    let check_end = address(pos);
+    let mut local_bytes = enter.unwrap_or(0);
+    if enter.is_none() {
+        let size = insns.get(pos).and_then(|insn| match insn.raw.as_slice() {
+            [0x81, 0xEC, lo, hi] => Some(word(*lo, *hi)),
+            [0x83, 0xEC, width] => Some(i64::from(*width)),
+            _ => None,
+        });
+        if let Some(size) = size {
+            local_bytes = size;
+            pos += 1;
+        }
+    }
+    let local_end = address(pos);
+    if checked_size.is_some_and(|size| size != local_bytes) || insns.len() - pos < 2 {
+        return None;
+    }
+    let (return_bytes, far) = match insns.last()?.raw.as_slice() {
+        [0xCB] => (0, true),
+        [0xC3] => (0, false),
+        [0xCA, lo, hi] => (word(*lo, *hi), true),
+        [0xC2, lo, hi] => (word(*lo, *hi), false),
+        _ => return None,
+    };
+    let n = insns.len();
+    let epilogue = match insns[n - 2].raw.as_slice() {
+        [0xC9] => insns[n - 2].addr,
+        [0x5D] => {
+            let restore = pos <= n - 3 && insns[n - 3].raw == [0x89, 0xEC];
+            if restore != (local_bytes != 0) {
+                return None;
+            }
+            insns[n - 2 - usize::from(restore)].addr
+        }
+        _ => return None,
+    };
+    (local_end <= epilogue).then_some(SpanShell {
+        check_end, local_end, epilogue, check_offset, local_bytes, return_bytes, far,
+    })
+}
+
+/// Return the retained body range for an assembler or interrupt shell.
+pub fn special_span_shell(
+    insns: &[MInsn], start: i64, end: i64, data_paragraph: i64,
+) -> Option<(&'static str, Range<usize>)> {
+    const RAW_HEAD: &[&str] = &["pushf", "push ax", "push bx", "push cx", "push dx",
+        "push si", "push di", "push ds", "push es"];
+    const RAW_TAIL: &[&str] = &["pop es", "pop ds", "pop di", "pop si", "pop dx", "pop cx",
+        "pop bx", "pop ax", "popf", "ret"];
+    const INT_HEAD: &[&str] = &["push ax", "push bx", "push cx", "push dx", "push si",
+        "push di", "push ds", "push es", "push bp", "mov bp, sp"];
+    const INT_TAIL: &[&str] = &["leave", "pop es", "pop ds", "pop di", "pop si", "pop dx",
+        "pop cx", "pop bx", "pop ax", "iret"];
+    let fits = |head: &[&str], tail: &[&str]| insns.len() > head.len() + tail.len()
+        && insns.iter().zip(head).all(|(insn, text)| insn.text() == *text)
+        && insns.iter().rev().zip(tail.iter().rev()).all(|(insn, text)| insn.text() == *text);
+    if !contiguous(insns, start, end) {
+        return None;
+    }
+    if fits(RAW_HEAD, RAW_TAIL) {
+        return Some(("assembler", 0..insns.len() - 1));
+    }
+    if !fits(INT_HEAD, INT_TAIL) {
+        return None;
+    }
+    let mut lo = INT_HEAD.len();
+    let hi = insns.len() - INT_TAIL.len();
+    if hi - lo >= 3 {
+        let load = &insns[lo];
+        let ds = &insns[lo + 1];
+        if let [0xB8, low, high] = load.raw.as_slice() {
+            if load.id == X86Insn::X86_INS_MOV as i64 && load.reloc
+                && i64::from(u16::from_le_bytes([*low, *high])) == data_paragraph
+                && ds.raw == [0x8E, 0xD8] && !ds.reloc
+            {
+                lo += 2;
+            }
+        }
+    }
+    Some(("interrupt", lo..hi))
+}
+
+/// Return same-segment call targets, excluding repeat-prefixed forms.
+pub fn near_call_targets(insns: &[MInsn]) -> Vec<i64> {
+    insns.iter().filter(|insn| insn.id == X86Insn::X86_INS_CALL as i64 && !has_pfx(&insn.raw, b"\xf2"))
+        .filter_map(|insn| insn.branch_target).collect()
+}
+
+/// Decide which private entries need forward declarations.
+pub fn linked_public_entries(
+    starts: &[i64], entries: &HashSet<i64>, calls: &IndexMap<i64, Vec<i64>>,
+    init: Option<i64>, special: &HashSet<i64>, near: &HashSet<i64>,
+) -> (HashSet<i64>, HashSet<i64>) {
+    let order: HashMap<_, _> = starts.iter().enumerate().map(|(index, &start)| (start, index)).collect();
+    let mut publics = entries.clone();
+    let mut forwards = HashSet::new();
+    for (start, targets) in calls {
+        let Some(&position) = order.get(start) else { continue };
+        for &target in targets {
+            if Some(target) == init || entries.contains(&target)
+                || order.get(&target).is_none_or(|&index| index <= position)
+            {
+                continue;
+            }
+            publics.insert(target);
+            if near.contains(&target) && !special.contains(&target) {
+                forwards.insert(target);
+            }
+        }
+    }
+    if let Some(init) = init {
+        publics.remove(&init);
+    }
+    (publics, forwards)
+}
+
+fn hex_operand(operand: &str) -> Option<i64> {
+    let digits = operand.strip_prefix("0x")?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    i64::from_str_radix(digits, 16).ok()
+}
+
+/// Gather absolute addresses and far string-pointer loads from framed code.
+pub fn string_references(insns: &[MInsn]) -> (HashSet<i64>, HashSet<i64>) {
+    let mut direct = HashSet::new();
+    let mut anchored = HashSet::new();
+    for insn in insns.iter().filter(|insn| insn.far_call.is_none()) {
+        for operand in insn.op_str.split(", ") {
+            let candidate = if let Some((_, inner)) = operand.split_once('[') {
+                inner.rsplit_once(']').map(|(inner, _)| inner)
+            } else {
+                Some(operand)
+            };
+            direct.extend(candidate.and_then(hex_operand));
+        }
+    }
+    for triple in insns.windows(3) {
+        let [load, segment, offset] = triple else { unreachable!() };
+        if !matches!(load.id, id if id == X86Insn::X86_INS_MOV as i64 || id == X86Insn::X86_INS_LEA as i64)
+            || segment.mnemonic != "push" || segment.op_str != "cs" || offset.mnemonic != "push"
+        {
+            continue;
+        }
+        let Some((register, source)) = load.op_str.split_once(", ") else { continue };
+        if !matches!(register, "di" | "si" | "bx") || offset.op_str != register {
+            continue;
+        }
+        let address = if !source.is_empty() && source.bytes().all(|byte| byte.is_ascii_digit()) {
+            source.parse().ok()
+        } else if source.bytes().all(|byte| !byte.is_ascii_uppercase()) {
+            hex_operand(source)
+        } else {
+            None
+        };
+        anchored.extend(address);
+    }
+    (direct, anchored)
+}
+
+pub fn string_kind(offset: i64, text: &[u8], references: &HashSet<i64>) -> &'static str {
+    if references.contains(&offset) {
+        return "code-referenced Pascal short string";
+    }
+    let printable = text.iter().filter(|&&byte| (0x20..=0x7E).contains(&byte)).count();
+    if text.len() == 1 || text.iter().any(|&byte| byte < 0x20 || byte == 0x7F)
+        || printable * 5 < text.len() * 4
+    {
+        "possible Pascal short string"
+    } else {
+        "Pascal short string"
+    }
+}
+
+pub type StringRuns = Vec<(i64, Vec<(i64, Vec<u8>)>)>;
+
+/// Select nonoverlapping short-string runs using code and reference evidence.
+pub fn pascal_string_runs(
+    data: &[u8], blocked: &HashSet<i64>, preferred: &HashSet<i64>, anchored: &HashSet<i64>,
+) -> StringRuns {
+    #[derive(Clone, Copy, Default)]
+    struct Chain { end: usize, count: usize, preferred: usize, printable: bool }
+
+    let len = data.len();
+    let mut boundaries = vec![0; len + 1];
+    for &offset in blocked {
+        if (0..len as i64).contains(&offset) {
+            boundaries[offset as usize + 1] = 1;
+        }
+    }
+    for index in 0..len {
+        boundaries[index + 1] += boundaries[index];
+    }
+    let mut chains = vec![Chain::default(); len + 1];
+    for start in (0..len).rev() {
+        let width = usize::from(data[start]);
+        let end = start + width + 1;
+        if width == 0 || end > len || boundaries[end] != boundaries[start] {
+            continue;
+        }
+        let text = &data[start + 1..end];
+        if text.contains(&0) {
+            continue;
+        }
+        let next = chains[end];
+        chains[start] = Chain {
+            end: if next.count == 0 { end } else { next.end },
+            count: next.count + 1,
+            preferred: next.preferred + usize::from(preferred.contains(&(start as i64))),
+            printable: text.iter().all(|byte| (0x20..=0x7E).contains(byte))
+                && (next.count == 0 || next.printable),
+        };
+    }
+    let qualifies = |start: usize, chain: Chain| {
+        chain.count >= 2 && (chain.end - start >= 20 || chain.printable)
+            || chain.count == 1 && (data[start] >= 12
+                || start == 0 && (data[start] >= 4 || chain.end == len))
+    };
+    let mut candidates: Vec<_> = (0..len).filter_map(|start| {
+        let chain = chains[start];
+        qualifies(start, chain).then_some((start, chain))
+    }).collect();
+    let mut selected: Vec<(usize, usize)> = Vec::new();
+    let mut select = |candidates: &mut Vec<(usize, Chain)>| {
+        use std::cmp::Reverse;
+        candidates.sort_by_key(|&(start, chain)| {
+            (Reverse(chain.preferred), Reverse(chain.count), Reverse(chain.end - start), start)
+        });
+        for &(start, Chain { end, .. }) in candidates.iter() {
+            if !selected.iter().any(|&(lo, hi)| start < hi && lo < end) {
+                selected.push((start, end));
+            }
+        }
+    };
+    select(&mut candidates);
+    candidates.clear();
+    candidates.extend(anchored.iter().filter_map(|&offset| {
+        let start = usize::try_from(offset).ok().filter(|&start| start < len)?;
+        let chain = chains[start];
+        if data[start] == 0 && boundaries[start] == boundaries[start + 1] {
+            Some((start, Chain { end: start + 1, count: 1, ..Chain::default() }))
+        } else if chain.count != 0 && !qualifies(start, chain) {
+            Some((start, chain))
+        } else {
+            None
+        }
+    }));
+    select(&mut candidates);
+    selected.sort_unstable();
+    selected.into_iter().map(|(start, end)| {
+        let mut strings = Vec::new();
+        let mut position = start;
+        while position < end {
+            let next = position + usize::from(data[position]) + 1;
+            strings.push((position as i64, data[position + 1..next].to_vec()));
+            position = next;
+        }
+        (start as i64, strings)
+    }).collect()
+}
+
+pub fn tile_referenced_strings(
+    segment: &[u8], lo: i64, hi: i64, blocked: &HashSet<i64>, references: &HashSet<i64>,
+) -> Option<Vec<(i64, Vec<u8>)>> {
+    let mut records = Vec::new();
+    let mut offset = lo;
+    while offset < hi {
+        let width = i64::from(*segment.get(offset as usize)?);
+        let end = offset + width + 1;
+        if end > hi || !references.contains(&offset) || (offset..end).any(|i| blocked.contains(&i)) {
+            return Some(Vec::new());
+        }
+        let bytes = &segment[(offset as usize + 1)..(end as usize).min(segment.len())];
+        if bytes.contains(&0) {
+            return Some(Vec::new());
+        }
+        records.push((offset, bytes.to_vec()));
+        offset = end;
+    }
+    Some(records)
+}
+
+pub struct LinkedString {
+    pub offset: i64,
+    pub bytes: Vec<u8>,
+    pub kind: &'static str,
+    pub run: i64,
+}
+
+/// Scan a linked unit's framed code gaps for short strings.
+pub fn linked_strings(exe: &Mz, paragraph: i64) -> Option<(i64, Vec<LinkedString>)> {
+    let end = exe.relocation_segment_ranges().into_iter()
+        .find_map(|(start, end)| (start == paragraph).then_some(end))?;
+    let segment = exe.image.get(paragraph as usize * 16..(end as usize * 16).min(exe.image.len()))
+        .unwrap_or_default();
+    let size = segment.len() as i64;
+    let spans = procedure_spans(segment, 0x10000);
+    let relocs: HashSet<_> = exe.relocs.iter().filter_map(|&(holder, offset)| {
+        (holder == paragraph && offset + 2 <= size).then_some(offset)
+    }).collect();
+    let mut blocked: HashSet<_> = spans.iter().flat_map(|&(start, end)| start..end).collect();
+    for &offset in &relocs {
+        blocked.extend((offset - 1).max(0)..offset + 2);
+    }
+    let mut insns = Vec::new();
+    for &(start, end) in &spans {
+        insns.extend(disassemble_rs(&segment[start as usize..end as usize], start, &relocs));
+    }
+    let (references, anchored) = string_references(&insns);
+    let make = |offset, bytes: Vec<u8>, run| LinkedString {
+        offset, kind: string_kind(offset, &bytes, &references), bytes, run,
+    };
+    let mut records = Vec::new();
+    for (run, strings) in pascal_string_runs(segment, &blocked, &references, &anchored) {
+        records.extend(strings.into_iter().map(|(offset, bytes)| make(offset, bytes, run)));
+    }
+    let mut taken: Vec<_> = records.iter()
+        .map(|record| (record.offset, record.offset + record.bytes.len() as i64 + 1)).collect();
+    taken.sort_unstable();
+    let mut tile = |lo, hi| {
+        if let Some(strings) = tile_referenced_strings(segment, lo, hi, &blocked, &references) {
+            records.extend(strings.into_iter().map(|(offset, bytes)| make(offset, bytes, lo)));
+        }
+    };
+    let mut previous = 0;
+    for (start, stop) in spans {
+        if start < previous {
+            continue;
+        }
+        let mut cursor = previous;
+        previous = stop;
+        for &(lo, hi) in &taken {
+            if hi <= cursor || lo >= start {
+                continue;
+            }
+            if lo > cursor {
+                tile(cursor, lo);
+            }
+            cursor = cursor.max(hi);
+        }
+        if cursor < start {
+            tile(cursor, start);
+        }
+    }
+    records.sort_by_key(|record| record.offset);
+    Some((size, records))
+}
+
+pub struct LinkedUnit {
+    pub code: LinkedCode,
+    pub init: Option<i64>,
+}
+
+pub struct LinkedUnitPlan {
+    pub code: LinkedCode,
+    pub init: Option<i64>,
+    pub starts: Vec<i64>,
+    pub entries: IndexMap<i64, String>,
+    pub records: Vec<LinkedString>,
+    pub run_ranges: Vec<(i64, i64)>,
+    pub system: i64,
+    pub helpers: IndexMap<i64, crate::helpers::HelperShape>,
+    pub relocations: HashSet<i64>,
+}
+
+pub struct LinkedProcedureBody {
+    pub start: i64,
+    pub end: i64,
+    pub body_start: i64,
+    pub body_end: i64,
+    pub instructions: Vec<MInsn>,
+    pub sub_sp: i64,
+    pub return_bytes: i64,
+    pub far: bool,
+    pub stack_check: bool,
+    pub needs_recovery: bool,
+    pub special: Option<&'static str>,
+}
+
+pub struct LinkedUnitBodies {
+    pub gplus: bool,
+    pub procedures: Vec<LinkedProcedureBody>,
+}
+
+enum UnitBodyShell {
+    Frame(SpanShell),
+    Special(&'static str, Range<usize>),
+}
+
+/// Decode procedure bodies and require a consistent compiler frame directive.
+pub fn plan_linked_bodies(
+    segment: &[u8], plan: &LinkedUnitPlan, data_paragraph: i64,
+) -> Result<LinkedUnitBodies, (i64, &'static str)> {
+    let mut checks = HashSet::new();
+    let mut voters = 0usize;
+    let mut gplus_votes = 0usize;
+    let mut decoded = Vec::with_capacity(plan.code.spans.len());
+    for &(start, end) in &plan.code.spans {
+        let bytes = segment.get(start as usize..end as usize).ok_or((start, "shell"))?;
+        let insns = disassemble_rs(bytes, start, &plan.relocations);
+        let gplus = span_uses_gplus(&insns);
+        let shell = if let Some(shell) = split_span_shell(&insns, start, end, Some(plan.system)) {
+            checks.extend(shell.check_offset);
+            UnitBodyShell::Frame(shell)
+        } else {
+            let (kind, body) = special_span_shell(&insns, start, end, data_paragraph)
+                .ok_or((start, "shell"))?;
+            UnitBodyShell::Special(kind, body)
+        };
+        if !matches!(shell, UnitBodyShell::Special("assembler", _)) {
+            voters += 1;
+            gplus_votes += usize::from(gplus);
+        }
+        decoded.push((start, end, insns, gplus, shell));
+    }
+    let check = (checks.len() == 1).then(|| checks.into_iter().next()).flatten();
+    let unit_gplus = voters != 0 && gplus_votes >= voters.div_ceil(2);
+    let mut procedures = Vec::with_capacity(decoded.len());
+    for (start, end, insns, gplus, shell) in decoded {
+        match shell {
+            UnitBodyShell::Frame(shell) => {
+                if gplus != unit_gplus {
+                    return Err((start, "g-mixed"));
+                }
+                let stack_check = check.is_some() && shell.check_offset == check;
+                let body = span_middle(&insns, start, &shell, stack_check).ok_or((start, "empty"))?;
+                let instructions = body.indices.into_iter().map(|index| insns[index].clone()).collect();
+                procedures.push(LinkedProcedureBody {
+                    start, end, body_start: body.start, body_end: body.end, instructions,
+                    sub_sp: shell.local_bytes, return_bytes: shell.return_bytes, far: shell.far,
+                    stack_check, needs_recovery: body.needs_recovery, special: None,
+                });
+            }
+            UnitBodyShell::Special(kind, range) => {
+                let instructions = insns[range].to_vec();
+                let body_start = instructions.first().ok_or((start, "shell"))?.addr;
+                let body_end = instructions.last().unwrap().end();
+                procedures.push(LinkedProcedureBody {
+                    start, end, body_start, body_end, instructions, sub_sp: 0, return_bytes: 0,
+                    far: false, stack_check: false, needs_recovery: false, special: Some(kind),
+                });
+            }
+        }
+    }
+    Ok(LinkedUnitBodies { gplus: unit_gplus, procedures })
+}
+
+/// Prepare the shared code ranges and symbol evidence for linked-unit conversion.
+pub fn plan_linked_unit(
+    exe: &Mz,
+    paragraph: i64,
+    entries: IndexMap<i64, String>,
+    extra_entries: std::collections::BTreeMap<i64, String>,
+) -> Result<LinkedUnitPlan, &'static str> {
+    let code = analyse_linked_code(exe, paragraph).ok_or("bounds")?;
+    let main = decode_main(exe);
+    let init = unit_init_entries(&main.instructions).get(&paragraph).copied();
+    let (starts, entries) = linked_entries(&code.spans, init, entries, extra_entries)
+        .map_err(|gate| match gate {
+            EntryGate::NoSpans => "no-spans",
+            EntryGate::Unsorted => "unsorted",
+            EntryGate::Entries => "entries",
+        })?;
+    let system = main.system_segment.ok_or("version")?;
+    let system_end = exe.relocation_segment_ranges().into_iter()
+        .find_map(|(start, end)| (start == system).then_some(end)).ok_or("bounds")?;
+    let system_code = exe.image.get(system as usize * 16..(system_end as usize * 16).min(exe.image.len()))
+        .ok_or("bounds")?;
+    let helpers = crate::helpers::shape_offsets(system_code);
+    let relocations = exe.relocs.iter().filter_map(|&(segment, offset)| {
+        (segment == paragraph).then_some(offset)
+    }).collect();
+    let (_, records) = linked_strings(exe, paragraph).ok_or("bounds")?;
+    let sizes: Vec<_> = records.iter().map(|record| (record.offset, record.bytes.len() as i64)).collect();
+    let run_ranges = tiled_literal_ranges(&code.spans, &sizes).ok_or("tiling")?;
+    Ok(LinkedUnitPlan { code, init, starts, entries, records, run_ranges, system, helpers, relocations })
+}
+
+/// Analyse a linked unit using the same startup trace as the main segment.
+pub fn analyse_linked_unit(exe: &Mz, paragraph: i64) -> Option<LinkedUnit> {
+    let code = analyse_linked_code(exe, paragraph)?;
+    let main = decode_main(exe);
+    let init = unit_init_entries(&main.instructions).get(&paragraph).copied();
+    Some(LinkedUnit { code, init })
+}
+
+/// Cover a relocation-delimited unit segment with framed spans and gaps.
+pub fn analyse_linked_code(exe: &Mz, paragraph: i64) -> Option<LinkedCode> {
+    let end = exe.relocation_segment_ranges().into_iter()
+        .find_map(|(start, end)| (start == paragraph).then_some(end))?;
+    let base = paragraph * 16;
+    let size = (end - paragraph) * 16;
+    let segment = exe.image.get(base as usize..(end as usize * 16).min(exe.image.len()))
+        .unwrap_or_default();
+    let relocs = exe.reloc_linear().into_iter().filter(|site| (base..base + size).contains(site))
+        .map(|site| site - base).collect();
+    let spans = located_spans(segment);
+    let mut chunks = Vec::new();
+    let mut previous = 0;
+    for (start, stop) in spans.iter().copied().chain(std::iter::once((size, size))) {
+        if start > previous {
+            let lo = (previous as usize).min(segment.len());
+            let hi = (start as usize).min(segment.len());
+            let insns = disassemble_rs(&segment[lo..hi], previous, &relocs);
+            chunks.extend(chunk_bounds(segment, &insns, previous, start));
+        }
+        previous = previous.max(stop);
+    }
+    Some(LinkedCode { size, spans, chunks })
+}
+
+fn located_spans(segment: &[u8]) -> Vec<(i64, i64)> {
+    let mut spans = Vec::new();
+    for (start, stop) in procedure_spans(segment, 0x10000) {
+        if spans.last().is_none_or(|&(_, end)| start >= end) {
+            spans.push((start, stop));
+        }
+    }
+    spans
+}
+
+fn tail_return_bytes(tail: &[u8]) -> Option<i64> {
+    if matches!(tail.last(), Some(0xCB | 0xC3)) {
+        return Some(0);
+    }
+    if let [0xCA | 0xC2, lo, hi] = tail {
+        return Some(i64::from(u16::from_le_bytes([*lo, *hi])));
+    }
+    None
+}
+
+fn span_returns(segment: &[u8], spans: Vec<(i64, i64)>) -> impl Iterator<Item = (i64, i64)> + '_ {
+    spans.into_iter().filter_map(|(start, end)| {
+        let end = end as usize;
+        let tail = segment.get(end.saturating_sub(3)..end)?;
+        Some((start, tail_return_bytes(tail)?))
+    })
+}
+
+/// Return callee-cleanup byte counts from the linked unit spans.
+pub fn unit_return_map(exe: &Mz, paragraphs: &[i64]) -> IndexMap<(i64, i64), i64> {
+    let bounds: HashMap<_, _> = exe.relocation_segment_ranges().into_iter().collect();
+    let mut result = IndexMap::new();
+    for &paragraph in paragraphs {
+        let Some(&end) = bounds.get(&paragraph) else { continue };
+        let Some(segment) = exe.image.get(paragraph as usize * 16..(end as usize * 16).min(exe.image.len()))
+        else {
+            continue;
+        };
+        result.extend(span_returns(segment, located_spans(segment)).map(|(offset, bytes)| {
+            ((paragraph, offset), bytes)
+        }));
+    }
+    result
+}
+
+/// Return callee-cleanup byte counts for routines preceding the main entry.
+pub fn pre_entry_return_map(code: &[u8]) -> IndexMap<i64, i64> {
+    span_returns(code, procedure_spans(code, 0x10000)).collect()
+}
 
 pub fn clean_runs(dirty: &HashSet<i64>, size: i64) -> Vec<(i64, i64)> {
     let mut runs = Vec::new();
@@ -352,6 +1292,23 @@ pub fn split_main(insns: &[MInsn], allow_stack_check: bool) -> Option<MainSplit>
         _ => return None,
     };
     Some(MainSplit { body: start..end, stack_check, g_plus })
+}
+
+/// Collect the first pre-frame call to each unit from a recognized main.
+pub fn unit_init_entries(insns: &[MInsn]) -> IndexMap<i64, i64> {
+    let Some(split) = split_main(insns, true) else {
+        return IndexMap::new();
+    };
+    let mut entries = IndexMap::new();
+    for insn in &insns[..split.body.start] {
+        if insn.text() == "push bp" || insn.id == X86Insn::X86_INS_ENTER as i64 {
+            break;
+        }
+        if let Some((paragraph, offset)) = insn.far_call {
+            entries.entry(paragraph).or_insert(offset);
+        }
+    }
+    entries
 }
 
 pub struct ForgeAddresses {

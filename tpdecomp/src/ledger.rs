@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
 use regex::Regex;
 
@@ -215,25 +217,19 @@ pub fn sites(relocs: &[(i64, i64)], base: i64, size: i64) -> Vec<i64> {
     out
 }
 
-#[pyclass(module = "tpdecomp.tpdecomp_rs")]
-#[derive(Debug, Clone)]
+#[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerRow {
-    #[pyo3(get)]
     pub filename: String,
-    #[pyo3(get)]
     pub orig_size: Option<i64>,
-    #[pyo3(get)]
     pub linked_size: Option<i64>,
-    #[pyo3(get)]
     pub linked_para: Option<i64>,
-    #[pyo3(get)]
     pub content_diffs: Option<i64>,
-    #[pyo3(get)]
     pub orig_relocs: Option<i64>,
-    #[pyo3(get)]
     pub new_relocs: Option<i64>,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl LedgerRow {
     #[new]
@@ -342,10 +338,12 @@ impl LedgerRow {
     }
 }
 
+#[cfg(feature = "python")]
 fn opt(v: Option<i64>) -> String {
     v.map(|n| n.to_string()).unwrap_or_else(|| "None".to_string())
 }
 
+#[cfg(feature = "python")]
 fn opt_obj(py: Python<'_>, v: Option<i64>) -> PyResult<Bound<'_, PyAny>> {
     match v {
         Some(n) => Ok(n.into_pyobject(py)?.into_any()),
@@ -353,11 +351,13 @@ fn opt_obj(py: Python<'_>, v: Option<i64>) -> PyResult<Bound<'_, PyAny>> {
     }
 }
 
+#[cfg(feature = "python")]
 fn type_name(v: &Bound<PyAny>) -> PyResult<String> {
     Ok(v.get_type().name()?.to_string())
 }
 
 /// Bundle key as str, else the error the Python loop raises first.
+#[cfg(feature = "python")]
 fn dict_key(key: &Bound<PyAny>, op: u8) -> PyResult<String> {
     if let Ok(s) = key.extract::<String>() {
         return Ok(s);
@@ -382,6 +382,7 @@ fn dict_key(key: &Bound<PyAny>, op: u8) -> PyResult<String> {
     }
 }
 
+#[cfg(feature = "python")]
 fn as_text(v: &Bound<PyAny>) -> Option<String> {
     if v.is_instance_of::<pyo3::types::PyString>() {
         v.extract::<String>().ok()
@@ -390,6 +391,7 @@ fn as_text(v: &Bound<PyAny>) -> Option<String> {
     }
 }
 
+#[cfg(feature = "python")]
 fn is_bytes(v: &Bound<PyAny>) -> bool {
     v.is_instance_of::<pyo3::types::PyBytes>()
 }
@@ -411,6 +413,7 @@ fn py_slice(image: &[u8], a: i64, b: i64) -> &[u8] {
     &image[lo..hi]
 }
 
+#[cfg(feature = "python")]
 pub fn tpu_shadowed_dict(filename: &str, bundle: &Bound<PyDict>) -> PyResult<bool> {
     if filename == "SYSLINK.PAS" {
         return Ok(!system_link_text_dict(bundle)?.is_empty());
@@ -428,6 +431,7 @@ pub fn tpu_shadowed_dict(filename: &str, bundle: &Bound<PyDict>) -> PyResult<boo
     Ok(false)
 }
 
+#[cfg(feature = "python")]
 fn system_link_text_dict(bundle: &Bound<PyDict>) -> PyResult<String> {
     if !bundle.get_item("SYSTEM.TPU")?.is_some_and(|v| is_bytes(&v)) {
         return Ok(String::new());
@@ -439,18 +443,24 @@ fn system_link_text_dict(bundle: &Bound<PyDict>) -> PyResult<String> {
         .unwrap_or_default())
 }
 
+#[cfg(feature = "python")]
 fn system_layout_marker_dict(bundle: &Bound<PyDict>) -> PyResult<String> {
+    Ok(system_layout_marker(&system_link_text_dict(bundle)?))
+}
+
+/// Cyan ledger note for an implicit System layout recovered as a TPU.
+pub fn system_layout_marker(text: &str) -> String {
     static COVERAGE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let coverage = COVERAGE.get_or_init(|| {
         Regex::new(r"\{ Stock System coverage: (\d+/\d+) blocks \}").unwrap()
     });
-    let text = system_link_text_dict(bundle)?;
-    Ok(coverage.captures(&text).map_or_else(
+    coverage.captures(text).map_or_else(
         || "[TPU: recovered System layout]".to_owned(),
         |parts| format!("[TPU req due to {} blocks used]", &parts[1]),
-    ))
+    )
 }
 
+#[cfg(feature = "python")]
 pub fn tpu_side_text_dict(bundle: &Bound<PyDict>, stem: &str) -> PyResult<String> {
     if stem.eq_ignore_ascii_case("system") {
         let text = system_link_text_dict(bundle)?;
@@ -559,15 +569,56 @@ impl Ctx<'_> {
     }
 }
 
-pub fn build_ledger_rs(
-    py: Python<'_>,
-    data: &[u8],
-    bundle: &Bound<PyDict>,
-    exe: &[u8],
-    link_map: &Bound<PyAny>,
-) -> PyResult<Vec<LedgerRow>> {
-    let orig_mz = crate::mz::parse_mz(py, data)?;
-    let new_mz = crate::mz::parse_mz(py, exe)?;
+pub enum LedgerFile {
+    Source(String),
+    Binary,
+    Other,
+}
+
+impl LedgerFile {
+    fn source(&self) -> Option<&str> {
+        match self { Self::Source(text) => Some(text), _ => None }
+    }
+}
+
+fn system_source(bundle: &IndexMap<String, LedgerFile>) -> Option<&str> {
+    if !matches!(bundle.get("SYSTEM.TPU"), Some(LedgerFile::Binary)) {
+        return None;
+    }
+    bundle.get("SYSLINK.PAS").and_then(LedgerFile::source)
+        .filter(|text| text.contains("{ Symbol-only link to the recovered SYSTEM.TPU layout }"))
+}
+
+fn shadowed(filename: &str, bundle: &IndexMap<String, LedgerFile>) -> bool {
+    if filename == "SYSLINK.PAS" {
+        return system_source(bundle).is_some();
+    }
+    filename.strip_prefix('_').and_then(|name| name.strip_suffix(".PAS"))
+        .is_some_and(|stem| bundle.keys().any(|name| {
+            name.strip_suffix(".TPU").is_some_and(|name| name.to_lowercase() == stem.to_lowercase())
+        }))
+}
+
+fn tpu_source<'a>(bundle: &'a IndexMap<String, LedgerFile>, stem: &str) -> &'a str {
+    if stem.eq_ignore_ascii_case("system") {
+        if let Some(text) = system_source(bundle) {
+            return text;
+        }
+    }
+    [format!("_{stem}.PAS"), format!("{stem}.PAS")].iter()
+        .filter_map(|name| bundle.get(name).and_then(LedgerFile::source))
+        .find(|text| !text.is_empty()).unwrap_or_default()
+}
+
+/// Pair original and linked segments using bundle annotations and MAP entries.
+/// On failure, return the MAP paragraph that has no matching segment name.
+pub fn build_ledger(
+    orig_mz: &Mz,
+    new_mz: &Mz,
+    bundle: &IndexMap<String, LedgerFile>,
+    mapped_segments: impl IntoIterator<Item = (i64, String)>,
+    mapped_empty_segments: impl IntoIterator<Item = (String, i64)>,
+) -> Result<Vec<LedgerRow>, i64> {
     let orig_ranges: HashMap<i64, i64> = orig_mz
         .relocation_segment_ranges()
         .into_iter()
@@ -578,22 +629,14 @@ pub fn build_ledger_rs(
         .collect();
     // Iterate the live dicts in order: first-wins pairing must see
     // the same order Python does (native maps would re-randomize).
-    let segs = link_map.getattr("segments")?;
-    let segs_dict = segs.cast::<PyDict>()?;
     let mut seg_lookup: HashMap<i64, String> = HashMap::new();
     let mut by_name: HashMap<String, i64> = HashMap::new();
-    for (k, v) in segs_dict.iter() {
-        let para: i64 = k.extract()?;
-        let segname: String = v.extract()?;
-        seg_lookup.insert(para, segname.clone());
+    for (para, segname) in mapped_segments {
         by_name.entry(segname.to_lowercase()).or_insert(para);
+        seg_lookup.insert(para, segname);
     }
-    let empty = link_map.getattr("empty")?;
-    let empty_dict = empty.cast::<PyDict>()?;
     let mut empty_lookup: HashMap<String, i64> = HashMap::new();
-    for (k, v) in empty_dict.iter() {
-        let name: String = k.extract()?;
-        let para: i64 = v.extract()?;
+    for (name, para) in mapped_empty_segments {
         empty_lookup.insert(name.clone(), para);
         by_name.entry(name).or_insert(para);
     }
@@ -601,8 +644,8 @@ pub fn build_ledger_rs(
         rows: Vec::new(),
         seen_link: HashSet::new(),
         claims: HashMap::new(),
-        orig_mz: &orig_mz,
-        new_mz: &new_mz,
+        orig_mz,
+        new_mz,
         orig_ranges,
         new_ranges,
         seg_lookup,
@@ -610,36 +653,20 @@ pub fn build_ledger_rs(
         by_name,
     };
 
-    let mut main_file: Option<String> = None;
-    for (k, v) in bundle.iter() {
-        let f = dict_key(&k, 0)?;
-        if f.ends_with(".PAS") && as_text(&v).is_some_and(|t| is_program(&t)) {
-            main_file = Some(f);
-            break;
-        }
-    }
-    if let Some(filename) = main_file {
-        let stem = drop_last4(&filename);
+    if let Some((filename, _)) = bundle.iter().find(|(name, file)| {
+        name.ends_with(".PAS") && file.source().is_some_and(is_program)
+    }) {
+        let stem = drop_last4(filename);
         let link = ctx.by_name.get(&stem.to_lowercase()).copied();
-        ctx.pair(Some(ctx.orig_mz.cs), link, &filename);
+        ctx.pair(Some(ctx.orig_mz.cs), link, filename);
     }
-    let mut units: Vec<String> = Vec::new();
-    for (k, _) in bundle.iter() {
-        let f = dict_key(&k, 1)?;
-        if unit_file_re().is_match(&f) {
-            units.push(f);
-        }
-    }
+    let mut units: Vec<_> = bundle.keys().filter(|name| unit_file_re().is_match(name)).collect();
     units.sort();
-    for filename in &units {
+    for filename in units {
         let caps = unit_file_re().captures(filename).expect("unit file");
         let para = u32::from_str_radix(&caps[1], 16).expect("hex") as i64;
         if filename.starts_with('_') {
-            let text = bundle
-                .get_item(filename)?
-                .and_then(|v| as_text(&v))
-                .unwrap_or_default();
-            let doc = doc_only_name(&text);
+            let doc = doc_only_name(bundle[filename].source().unwrap_or_default());
             let link = if doc.as_deref() == Some("System") {
                 None
             } else if let Some(name) = doc {
@@ -666,27 +693,16 @@ pub fn build_ledger_rs(
             ctx.pair(orig, link, filename);
         }
     }
-    let mut renamed: Vec<String> = Vec::new();
-    for (k, v) in bundle.iter() {
-        let f = dict_key(&k, 0)?;
-        if !f.ends_with(".PAS") || unit_file_re().is_match(&f) {
-            continue;
-        }
-        if as_text(&v).is_some_and(|t| is_program(&t)) {
-            continue;
-        }
-        renamed.push(f);
-    }
+    let mut renamed: Vec<_> = bundle.iter().filter_map(|(name, file)| {
+        (name.ends_with(".PAS") && !unit_file_re().is_match(name)
+            && !file.source().is_some_and(is_program)).then_some(name)
+    }).collect();
     renamed.sort();
-    for filename in &renamed {
-        if tpu_shadowed_dict(filename, bundle)? {
+    for filename in renamed {
+        if shadowed(filename, bundle) {
             continue;
         }
-        let text = bundle
-            .get_item(filename)?
-            .and_then(|v| as_text(&v))
-            .unwrap_or_default();
-        let para = origin_paragraph(&text);
+        let para = origin_paragraph(bundle[filename].source().unwrap_or_default());
         let link = ctx
             .by_name
             .get(&drop_last4(filename).to_lowercase())
@@ -694,17 +710,14 @@ pub fn build_ledger_rs(
         let orig = para.filter(|p| ctx.orig_ranges.contains_key(p));
         ctx.pair(orig, link, filename);
     }
-    let mut tpus: Vec<String> = Vec::new();
-    for (k, v) in bundle.iter() {
-        let f = dict_key(&k, 0)?;
-        if f.ends_with(".TPU") && !f.starts_with('_') && is_bytes(&v) {
-            tpus.push(f);
-        }
-    }
+    let mut tpus: Vec<_> = bundle.iter().filter_map(|(name, file)| {
+        (name.ends_with(".TPU") && !name.starts_with('_') && matches!(file, LedgerFile::Binary))
+            .then_some(name)
+    }).collect();
     tpus.sort();
-    for filename in &tpus {
+    for filename in tpus {
         let stem = drop_last4(filename);
-        let mut para = origin_paragraph(&tpu_side_text_dict(bundle, &stem)?);
+        let mut para = origin_paragraph(tpu_source(bundle, &stem));
         if para.is_none() {
             if let Some(caps) = unit_file_re().captures(&format!("{}.PAS", stem)) {
                 para = u32::from_str_radix(&caps[1], 16).ok().map(|v| v as i64);
@@ -726,7 +739,7 @@ pub fn build_ledger_rs(
             let segname = match ctx.seg_lookup.get(&para) {
                 Some(name) => name.clone(),
                 None => {
-                    return Err(pyo3::exceptions::PyKeyError::new_err(para));
+                    return Err(para);
                 }
             };
             ctx.rows.push(LedgerRow {
@@ -742,19 +755,51 @@ pub fn build_ledger_rs(
         }
         let (orig_para, claimer) = ctx.claims[&para].clone();
         if claimer.ends_with(".PAS") {
-            if let Some(v) = bundle.get_item(&claimer)? {
-                if let Some(text) = as_text(&v) {
-                    if tpu_symbols_source(&text).is_some() {
+            if let Some(text) = bundle.get(&claimer).and_then(LedgerFile::source) {
+                    if tpu_symbols_source(text).is_some() {
                         let row = ctx.paired_row(orig_para, para, &(drop_last4(&claimer) + ".TPU"));
                         ctx.rows.push(row);
                     }
-                }
             }
         }
     }
     Ok(ctx.rows)
 }
 
+#[cfg(feature = "python")]
+pub fn build_ledger_rs(
+    py: Python<'_>,
+    data: &[u8],
+    bundle: &Bound<PyDict>,
+    exe: &[u8],
+    link_map: &Bound<PyAny>,
+) -> PyResult<Vec<LedgerRow>> {
+    let original = crate::mz::parse_mz(py, data)?;
+    let linked = crate::mz::parse_mz(py, exe)?;
+    let read_map = |field| -> PyResult<Bound<'_, PyDict>> {
+        Ok(link_map.getattr(field)?.cast_into()?)
+    };
+    let segments = read_map("segments")?.iter().map(|(k, v)| {
+        Ok((k.extract()?, v.extract()?))
+    }).collect::<PyResult<Vec<_>>>()?;
+    let empty = read_map("empty")?.iter().map(|(k, v)| {
+        Ok((k.extract()?, v.extract()?))
+    }).collect::<PyResult<Vec<_>>>()?;
+    let bundle = bundle.iter().map(|(key, value)| {
+        let file = if let Some(source) = as_text(&value) {
+            LedgerFile::Source(source)
+        } else if is_bytes(&value) {
+            LedgerFile::Binary
+        } else {
+            LedgerFile::Other
+        };
+        Ok((dict_key(&key, 0)?, file))
+    }).collect::<PyResult<_>>()?;
+    build_ledger(&original, &linked, &bundle, segments, empty)
+        .map_err(pyo3::exceptions::PyKeyError::new_err)
+}
+
+#[cfg(feature = "python")]
 pub fn link_sources_rs(
     bundle: &Bound<PyDict>,
 ) -> PyResult<IndexMap<String, String>> {
@@ -781,6 +826,7 @@ pub fn link_sources_rs(
     Ok(out)
 }
 
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::prelude::*;
     use pyo3::types::PyDict;

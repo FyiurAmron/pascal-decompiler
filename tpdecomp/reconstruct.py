@@ -2956,6 +2956,30 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
                    helpers: Dict[int, HelperShape],
                    push_shapes: Optional[List[Tuple[Tuple[str, int], ...]]] = None,
                    ) -> Tuple[Optional[Tuple[ParamSlot, ...]], str]:
+    """Recover a parameter list and the evidence or decline reason."""
+    if (_enabled() and hasattr(_rust, "recover_native_parameters")
+            and type(body) in (list, tuple) and all(type(ins) is Insn for ins in body)
+            and type(ret_bytes) is int and 0 <= ret_bytes <= 0xFFFF and type(far) is bool
+            and type(variables) is dict and type(helpers) is dict
+            and type(pushes) in (list, tuple)
+            and (push_shapes is None or type(push_shapes) in (list, tuple))):
+        try:
+            targets = {ins.far_call[1] for ins in body
+                       if ins.id == X86_INS_LCALL and ins.far_call is not None}
+            slots, reason = _rust.recover_native_parameters(
+                body, ret_bytes, far, pushes,
+                {off for off, (_, kind) in variables.items() if kind == "longint"}
+                if ret_bytes >= 4 else set(),
+                {target: helpers[target].name for target in targets
+                 if helpers.get(target) is not None},
+                push_shapes or [])
+            return (None if slots is None else tuple(ParamSlot(*slot) for slot in slots)), reason
+        except (AttributeError, TypeError, OverflowError, ValueError):
+            pass  # Preserve the flexible Python inputs of this helper.
+    return _recover_params_py(body, ret_bytes, far, pushes, variables, helpers, push_shapes)
+
+
+def _recover_params_py(body, ret_bytes, far, pushes, variables, helpers, push_shapes=None):
     """Recover a parameter list from frame accesses and call sites.
 
     `body` holds the span body (frame and epilogue excluded),
@@ -3007,17 +3031,13 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
     base = 6 if far else 4
     top = base + ret_bytes
     # Access inventory: offset -> (max width, positions).
-    touched: Dict[int, Tuple[int, List[int]]] = {}
+    touched = {}
     for pos, ins in enumerate(body):
         for off, width in _bp_operands(ins):
             if off == 0:
                 continue
             prev = touched.get(off, (0, []))
             touched[off] = (max(prev[0], width), prev[1] + [pos])
-    if any(off < 0 for off in touched):
-        # Locals ride the wrapper's own frame; only the
-        # parameter range is recovered here.
-        pass
     reasons: List[str] = []
     slots: List[ParamSlot] = []
     cursor = base
@@ -3042,9 +3062,8 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
                 reasons.append(f"unused@{cursor}")
                 cursor += 2
                 continue
-            covered = _hole_covering_args(push_shapes or [], base,
-                                          top, cursor, cursor + hole) \
-                if push_shapes else []
+            covered = _hole_covering_args(
+                push_shapes, base, top, cursor, cursor + hole) if push_shapes else []
             if covered and not odd_inside:
                 # Caller-sized hole: no instruction reads it,
                 # but every agreeing parsed call site pushes
@@ -3082,8 +3101,7 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
                 o in touched for o in (cursor, cursor + 2, cursor + 4)):
             # A possible 6-byte real: needs real context,
             # else three plain words below.
-            real = _classify_real_slot(
-                body, cursor, variables, helpers)
+            real = _classify_real_slot(body, cursor, variables, helpers)
             if real is not None:
                 slots.append(real)
                 reasons.append(f"real@{cursor}")
@@ -3093,8 +3111,7 @@ def recover_params(body: List[Insn], ret_bytes: int, far: bool,
                 and touched[cursor + 2][0] == 2:
             # Paired halves: longint with long context, else
             # two independent words.
-            long = _classify_long_pair(
-                body, cursor, variables)
+            long = _classify_long_pair(body, cursor, variables)
             if long is not None:
                 slots.append(long)
                 reasons.append(f"long@{cursor}")

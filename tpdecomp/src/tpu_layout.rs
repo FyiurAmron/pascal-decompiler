@@ -1235,6 +1235,27 @@ pub struct ParsedTpu {
     pub overlay: bool,
 }
 
+/// Point an empty TP 7.x initialization entry at a named procedure.
+pub fn repoint_init(data: &[u8], name: &str) -> Option<Vec<u8>> {
+    if TpuVersion::from_magic(data)? != TpuVersion::Tp70 {
+        return None;
+    }
+    let parsed = read_tpu(data, TpuVersion::Tp70).ok()?;
+    if parsed.code.entries.first()?.block.is_some() {
+        return None;
+    }
+    let name = name.to_lowercase();
+    let procedure = parsed.code_symbols.procs.iter().find(|p| p.name.to_lowercase() == name)?;
+    let index = usize::try_from(procedure.entry).ok()?;
+    parsed.code.entries.get(index)?.block?;
+    let entries = usize::try_from(parsed.layout.header["entry_pts"]).ok()?;
+    let source = entries.checked_add(index.checked_mul(8)?)?;
+    let mut output = data.to_vec();
+    output.get_mut(entries + 4..entries + 8)?
+        .copy_from_slice(data.get(source + 4..source + 8)?);
+    Some(output)
+}
+
 /// Decode a compiled unit using its detected format version.
 pub fn read_tpu(data: &[u8], version: TpuVersion) -> Result<ParsedTpu, LayoutError> {
     let layout = read_layout(data, version)?;

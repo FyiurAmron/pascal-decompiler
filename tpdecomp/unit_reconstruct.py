@@ -263,6 +263,28 @@ def _global_record(items: Sequence[Tuple[str, int, int]], base: int = 0x52,
                    record_layouts: Optional[
                        Dict[int, Tuple[int, int, Tuple[Tuple[int, str, Optional[int]], ...]]]] = None
                    ) -> Optional[Tuple[List[str], Dict[int, Tuple[str, str]], int]]:
+    """Render variable declarations and their DS name map."""
+    if (_enabled() and hasattr(_rust, "linked_global_record")
+            and type(items) in (list, tuple) and type(base) is int
+            and type(skip) in (set, frozenset)
+            and all(layouts is None or type(layouts) is dict
+                    for layouts in (pointer_layouts, table_layouts, record_layouts))):
+        try:
+            return _rust.linked_global_record(
+                items, base, skip, pointer_layouts or {}, table_layouts or {},
+                record_layouts or {},
+                {offset: _layout_lo(layout) for offset, layout in (record_layouts or {}).items()},
+                {offset for offset, layout in (table_layouts or {}).items()
+                 if isinstance(layout, OverlayLayout)},
+                comments_enabled())
+        except (TypeError, OverflowError):
+            pass  # The Python API also accepts unbounded ints and custom cells.
+    return _global_record_py(items, base, skip, pointer_layouts,
+                             table_layouts, record_layouts)
+
+
+def _global_record_py(items, base=0x52, skip=frozenset(), pointer_layouts=None,
+                      table_layouts=None, record_layouts=None):
     """Plain-`var' spelling of the main program's observed data layout.
 
     Fields render as ordinary declarations (`G....: ...;`,
@@ -695,6 +717,30 @@ def _asm_block(insns: Sequence[Insn], code_units: Dict[int, Tuple[str, str]],
     record and $D+ tables; a verdict past 120 chars stays
     silent.
     """
+    if (_enabled() and hasattr(_rust, "linked_assembler_lines")
+            and type(insns) in (list, tuple) and all(type(ins) is Insn for ins in insns)
+            and all(value is None or type(value) is dict for value in
+                    (code_units, unit_entries, pascal_labels, data_syms, data_names))
+            and (proc_starts is None or type(proc_starts) in (set, frozenset))):
+        try:
+            lines = _rust.linked_assembler_lines(
+                insns, code_units or {}, unit_entries or {}, system_seg, pascal_labels or {},
+                proc_starts or frozenset(), own_para, data_syms or {}, data_names or {},
+                comments_enabled())
+        except (TypeError, OverflowError):
+            pass
+        else:
+            return [_Line(text, stmt=True, nbytes=nbytes,
+                          insn=None if index is None else insns[index],
+                          span=None if index is None else (insns[index].addr, insns[index].end),
+                          refs=() if target is None else (target,))
+                    for text, nbytes, index, target in lines]
+    return _asm_block_py(insns, code_units, unit_entries, system_seg, pascal_labels,
+                         proc_starts, own_para, data_syms, data_names)
+
+
+def _asm_block_py(insns, code_units, unit_entries, system_seg, pascal_labels=None,
+                  proc_starts=None, own_para=None, data_syms=None, data_names=None):
     if not insns:
         return []
     pascal_labels = pascal_labels or {}
@@ -15223,6 +15269,35 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     rates (probes COSTASM/COSTDB) instead of the bare
     `1.5 + _STMT_EXTRA` floor a bare `_Line` would meter.
     """
+    if (_enabled() and hasattr(_rust, "linked_span_structure")
+            and type(instructions) in (tuple, list)
+            and all(type(ins) is Insn for ins in instructions)
+            and type(shapes) is _SpanShapes):
+        structured = _rust.linked_span_structure(
+            instructions, shapes, ctx.body_start, ctx.body_end)
+        if structured is not None:
+            operations, labels, live, dead = structured
+            data_names = {off: ctx.prefix + name for off, (name, _) in ctx.variables.items()}
+            span_starts = frozenset(ctx.spans)
+            lines = []
+            for line, indices in operations:
+                if line is None:
+                    lines.extend(_asm_block(
+                        [instructions[index] for index in indices],
+                        ctx.code_units, ctx.own_entries, ctx.system_seg, labels, span_starts,
+                        own_para=ctx.paragraph, data_syms=ctx.data_syms, data_names=data_names))
+                    continue
+                text, span, defines, references, cont = line
+                lines.append(_Line(
+                    text, stmt=defines is None, plabel=defines is not None,
+                    nbytes=0 if span is None else span[1] - span[0], span=span,
+                    defs=() if defines is None else (defines,),
+                    refs=() if references is None else (references,), cont=cont))
+            return _finish_span_lines(lines, shapes, live, dead)
+    return _emit_span_py(instructions, shapes, ctx)
+
+
+def _emit_span_py(instructions, shapes, ctx):
     converted_starts = set(shapes.flats) | set(shapes.conds) | set(shapes.ors) \
         | set(shapes.gotos) | set(shapes.fors) | set(shapes.cases) \
         | {tail for _, tail, _, _, _, _, _ in shapes.fors.values()}
@@ -15505,6 +15580,10 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
             if addr in used}
     dead_defs = {f"  {name}:" for addr, name in pascal_labels.items()
                  if addr not in used}
+    return _finish_span_lines(source_ids, shapes, live, dead_defs)
+
+
+def _finish_span_lines(source_ids, shapes, live, dead_defs):
     # Dead label definitions drop before peephole/fusion: they
     # filter after anyway, but chain-internal dead labels (a far
     # string-plus-long `and` whose inner test and body open on
@@ -15516,6 +15595,21 @@ def _emit_span(instructions: Sequence[Insn], shapes: _SpanShapes,
     or_lines = {line for _, _, header in shapes.ors.values()
                 for line in header}
     texts = [line.text for line in source_ids]
+    if _enabled() and hasattr(_rust, "linked_line_rewrites"):
+        from .reconstruct import _and_merged_id, _goto_merged_id
+
+        for index, text, other, drop, parts in _rust.linked_line_rewrites(texts, or_lines):
+            if other is None:
+                source_ids[index].text = text
+            elif parts:
+                source_ids[index] = _and_merged_id(
+                    text, source_ids[index], source_ids[other], tuple(parts))
+            else:
+                source_ids[index] = _goto_merged_id(text, source_ids[index], source_ids[other])
+            for position in drop:
+                del source_ids[position]
+        return [line for line in source_ids if line.text not in dead_defs], live
+
     _goto_peephole(texts, or_lines, source_ids)
     _fuse_and_strings(texts, or_lines, source_ids)
     fused_texts: List[str] = []
@@ -19109,6 +19203,13 @@ def _unit_ret_map(data: bytes, paras: List[int]
     walk, fail-closed). No disassembly - tails are single
     instructions at known offsets.
     """
+    if (_enabled() and hasattr(_rust, "linked_unit_returns") and type(data) is bytes
+            and type(paras) is list and all(type(p) is int and 0 <= p <= 0xFFFF for p in paras)):
+        return _rust.linked_unit_returns(data, paras)
+    return _unit_ret_map_py(data, paras)
+
+
+def _unit_ret_map_py(data, paras):
     mz = parse_mz(data)
     out: Dict[Tuple[int, int], int] = {}
     for para in paras:
@@ -19133,6 +19234,12 @@ def _pre_entry_ret_map(pre_entry: bytes) -> Dict[int, int]:
     exits stay unknown (the chain walk stops there, as
     before).
     """
+    if _enabled() and hasattr(_rust, "pre_entry_returns") and type(pre_entry) is bytes:
+        return _rust.pre_entry_returns(pre_entry)
+    return _pre_entry_ret_map_py(pre_entry)
+
+
+def _pre_entry_ret_map_py(pre_entry):
     out: Dict[int, int] = {}
     for start, end in _procedure_spans(pre_entry):
         if end - start < 1:
@@ -19907,6 +20014,42 @@ def _partition_frame_locals(body: List[Insn], sub_sp: int, temps: int,
                             ptr_depths: Optional[Set[int]] = None,
                             char_depths: Optional[Set[int]] = None
                             ) -> Optional[Tuple[List[Tuple[str, str, int]], Dict[int, Tuple[str, str]]]]:
+    """Partition the recovered local frame without moving declared cells."""
+    if (_enabled() and hasattr(_rust, "linked_frame_locals") and type(body) in (list, tuple)
+            and all(type(ins) is Insn for ins in body)
+            and type(sub_sp) is int and 0 <= sub_sp <= 0xFFFF
+            and type(temps) is int and 0 <= temps <= 0xFFFF
+            and all(value is None or type(value) is dict for value in
+                    (caps, array_depths, buf_depths))
+            and all(value is None or type(value) in (set, frozenset) for value in
+                    (op_depths, file_depths, untyped_depths, arg_depths,
+                     word_depths, ptr_depths, char_depths))
+            and all(type(depth) is int and -0xFFFF <= depth <= 0xFFFF
+                    and type(cap) is int and 0 <= cap <= 0xFF
+                    for depth, cap in (caps or {}).items())
+            and all(type(depth) is int and -0xFFFF <= depth <= 0xFFFF
+                    and type(width) is int and -0xFFFF <= width <= 0xFFFF
+                    for depth, width in (buf_depths or {}).items())
+            and all(type(key) is tuple and len(key) == 2
+                    and all(type(item) is int for item in key) and key[1] > 0
+                    for key in (array_depths or {}))):
+        try:
+            return _rust.linked_frame_locals(
+                body, sub_sp, temps, (caps or {}, op_depths or set(),
+                    file_depths or set(), untyped_depths or set(), arg_depths or set(),
+                    word_depths or set(), array_depths or {}, buf_depths or {},
+                    ptr_depths or set(), char_depths or set()))
+        except (TypeError, OverflowError):
+            pass
+    return _partition_frame_locals_py(
+        body, sub_sp, temps, caps, op_depths, file_depths, untyped_depths,
+        arg_depths, word_depths, array_depths, buf_depths, ptr_depths, char_depths)
+
+
+def _partition_frame_locals_py(body, sub_sp, temps, caps=None, op_depths=None,
+                               file_depths=None, untyped_depths=None, arg_depths=None,
+                               word_depths=None, array_depths=None, buf_depths=None,
+                               ptr_depths=None, char_depths=None):
     """(decls, locals_map) partitioning the locals area, else None.
 
     Item 6 variable model, strings-only v1. String buffers
@@ -20758,6 +20901,48 @@ def _span_shapes_fast(instructions: Sequence[Insn], ctx: _SpanCtx,
     return _span_shapes(instructions, ctx, soft_abort)
 
 
+_DEFAULT_SPAN_SHAPES_FAST = _span_shapes_fast
+
+
+def _linked_span_shapes(instructions, ctx, sub_sp):
+    if (_enabled() and hasattr(_rust, "linked_span_shapes")
+            and _span_shapes_fast is _DEFAULT_SPAN_SHAPES_FAST
+            and type(ctx) is _SpanCtx and type(instructions) in (list, tuple)
+            and all(type(ins) is Insn for ins in instructions)):
+        return _rust.linked_span_shapes(instructions, ctx)
+    shapes = _span_shapes_fast(instructions, ctx)
+    frame_fors = _frame_fors(shapes) if shapes is not None else ()
+    if frame_fors:
+        # TPC may put a byte limit at the bottom, with or without padding.
+        bottom = max(row[6] for row in frame_fors) + 256 * ctx.frame_ws[0]
+        if not bottom - 2 <= sub_sp <= bottom:
+            ctx.allow_for = False
+            ctx.frame_ws[0] = 0
+            shapes = _span_shapes_fast(instructions, ctx)
+    if shapes is None:
+        # Pool vetoed shapes as assembler; the link gates still apply.
+        shapes = _span_shapes_fast(instructions, ctx, soft_abort=True)
+    return shapes
+
+
+def _linked_local_evidence(instructions, helper_map, starts, callee_rets,
+                           paragraph, body_start, cross_bytes, sub_sp, temps):
+    if (_enabled() and hasattr(_rust, "prepare_linked_locals")
+            and type(instructions) in (list, tuple)
+            and all(type(ins) is Insn for ins in instructions)
+            and type(helper_map) is dict and type(callee_rets) is dict
+            and type(starts) in (list, tuple, set, frozenset)):
+        try:
+            return _rust.prepare_linked_locals(
+                instructions, helper_map, starts, callee_rets, paragraph,
+                cross_bytes, sub_sp, temps)
+        except (TypeError, OverflowError):
+            pass
+    return _linked_local_evidence_py(
+        instructions, helper_map, starts, callee_rets, paragraph, body_start,
+        cross_bytes, sub_sp, temps)
+
+
 def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                  body_start: int, body_end: int, helper_map,
                  starts, callee_rets, code_units, paragraph,
@@ -20805,41 +20990,40 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
         if cache_out is not None and fingerprint is not None:
             cache_out[cache_key] = (fingerprint, snapshot, outcome)
 
-    funct = _result_decl_text(slots, instructions)
-    if funct in ("Word", "Boolean"):
-        # TPC appends the result reload (`mov ax, [bp-2]` /
-        # `mov al, [bp-1]`) after a scalar function's statement
-        # part itself (probes FRW/FRB/FRWR in
-        # probes/py/funcreload_probe.py), so the idiom's final
-        # instruction is the compiler's, not the body's: a jump
-        # to it is a jump to the body end.
-        body_end = instructions[-1].addr
-        instructions = instructions[:-1]
-        if not instructions:
-            body_start = body_end
-    temps = frame_temp_bytes(slots)
-    if temps is None:
-        cache_store(None, "temps")
-        return "temps"
-    # A function's result slot sits closest to bp, above
-    # the value-string temps (probes R1..R5 in
-    # probes/py/restemp_probe.py): one word for a Word
-    # result, one byte for a Boolean result with no string
-    # temps. String results already declined in
-    # frame_temp_bytes.
-    result = _result_temp_bytes(funct, slots)
-    if result is None:
-        cache_store(None, "temps")
-        return "temps"
-    temps += result
-    array = sub_sp - temps
-    # TPC rounds an odd frame up with a tail pad byte, so a
-    # stringless Boolean function (odd temps) owns an odd
-    # array; anything else odd is unbalanced books.
-    if array < 0 or (array % 2 and not (
-            funct == "Boolean" and result == 1)):
-        cache_store(None, "array")
-        return "array"
+    native_frame = (_enabled() and hasattr(_rust, "linked_span_frame")
+                    and type(instructions) in (list, tuple)
+                    and all(type(ins) is Insn for ins in instructions)
+                    and type(slots) in (list, tuple)
+                    and all(type(slot) is ParamSlot for slot in slots)
+                    and type(code_units) is dict)
+    relocation_gate = None
+    if native_frame:
+        frame_plan, gate = _rust.linked_span_frame(
+            instructions, slots, sub_sp, body_start, body_end, set(code_units), paragraph)
+        if gate is not None:
+            cache_store(None, gate)
+            return gate
+        funct, kept, body_start, body_end, temps, array, relocation_gate = frame_plan
+        if kept < len(instructions):
+            instructions = instructions[:kept]
+    else:
+        funct = _result_decl_text(slots, instructions)
+        if funct in ("Word", "Boolean"):
+            # TPC appends the scalar result reload outside the statement part.
+            body_end = instructions[-1].addr
+            instructions = instructions[:-1]
+            if not instructions:
+                body_start = body_end
+        temps = frame_temp_bytes(slots)
+        result = _result_temp_bytes(funct, slots)
+        if temps is None or result is None:
+            cache_store(None, "temps")
+            return "temps"
+        temps += result
+        array = sub_sp - temps
+        if array < 0 or (array % 2 and not (funct == "Boolean" and result == 1)):
+            cache_store(None, "array")
+            return "array"
     snapshot = None
     if fingerprint is not None:
         # Probe before the sweeps: the snapshot reads only
@@ -20872,7 +21056,23 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                 _copy_span_lines(hit_ids), list(hit_lines),
                 dict(hit_labels), _copy_span_shapes(hit_shapes),
                 probe, instructions)
+    var_decls, locals_map, partitioned, evidence = _linked_local_evidence(
+        instructions, helper_map, starts, callee_rets, paragraph, body_start,
+        cross_bytes, sub_sp, temps)
+    ctx = make_ctx(locals_map, evidence[0], body_start, body_end, slots)
+    ctx.allow_temps = allow_temps
+    ctx.funct = funct
+    ctx.sub_sp = sub_sp
+    return _convert_prepared_span(
+        instructions, ctx, sub_sp, crossed, native_frame, code_units, paragraph,
+        relocation_gate, cache_store, snapshot, fingerprint, funct, var_decls,
+        locals_map, partitioned, evidence, array, temps)
+
+
+def _linked_local_evidence_py(instructions, helper_map, starts, callee_rets,
+                              paragraph, body_start, cross_bytes, sub_sp, temps):
     from . import _accel
+    array = sub_sp - temps
     routed, bundle = _accel.try_sweep_bundle(
         instructions, helper_map, starts, callee_rets, paragraph,
         (paragraph, body_start), cross_bytes)
@@ -20942,43 +21142,22 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
                                  decl_types.get(name, ""))
                 if m is not None:
                     frame_caps[depth] = int(m.group(1))
-    ctx = make_ctx(locals_map, frame_caps, body_start, body_end, slots)
-    ctx.allow_temps = allow_temps
-    ctx.funct = funct
-    ctx.sub_sp = sub_sp
-    shapes = _span_shapes_fast(instructions, ctx)
-    if shapes is not None and _frame_fors(shapes):
-        # A `for` limit is a compiler temp at the frame bottom,
-        # and the statement temps sit 100h per level below the
-        # declared area or below the limit (probes FLA/FLC in
-        # probes/py/forlocal_probe.py). Asm inside the loop
-        # body can reach temps no converted statement makes TPC
-        # allocate, so the frame must come out at one of those
-        # depths; otherwise the loops stay asm. The middle
-        # depth is a single-byte limit temp at the frame
-        # bottom with no pad (OTCHLAN game code: sub sp,4
-        # with the limit at [bp-4], and sub sp,258h with
-        # the limit at [bp-258h); body asm then cannot
-        # reach below the frame, so the guard still holds.
-        deepest = max(l for *_, l in _frame_fors(shapes))
-        ws = ctx.frame_ws[0]
-        if sub_sp not in (deepest - 2 + 256 * ws,
-                          deepest - 1 + 256 * ws,
-                          deepest + 256 * ws):
-            ctx.allow_for = False
-            ctx.frame_ws[0] = 0
-            shapes = _span_shapes_fast(instructions, ctx)
+    return var_decls, locals_map, part is not None, (
+        frame_caps, op_depths, file_depths, untyped_depths, arg_depths,
+        word_depths, array_depths, buf_depths, ptr_depths, char_depths)
+
+
+def _convert_prepared_span(
+    instructions, ctx, sub_sp, crossed, native_frame, code_units, paragraph,
+    relocation_gate, cache_store, snapshot, fingerprint, funct, var_decls,
+    locals_map, partitioned, evidence, array, temps,
+):
+    (frame_caps, op_depths, file_depths, untyped_depths, arg_depths,
+     word_depths, array_depths, buf_depths, ptr_depths, char_depths) = evidence
+    shapes = _linked_span_shapes(instructions, ctx, sub_sp)
     if shapes is None:
-        # BASM fallback: vetoes demoted to pooling. Every
-        # veto guards Pascal naming, never bytes, while the
-        # order, stray-literal, and branch gates inside
-        # still decide - so a vetoed shape renders verbatim
-        # where a named one would have guessed, and an
-        # unhoisted run still keeps OMF.
-        shapes = _span_shapes_fast(instructions, ctx, soft_abort=True)
-        if shapes is None:
-            cache_store(snapshot, ("decline", "shapes", ()))
-            return "shapes"
+        cache_store(snapshot, ("decline", "shapes", ()))
+        return "shapes"
     if crossed is not None:
         crossed.update(shapes.crossed)
     # A far relocation must remain an assembler instruction to
@@ -20988,19 +21167,19 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
     # same-segment `lcall` (`call Name` assembles near by
     # site - byte-exact for the manual-far shape, wrong for
     # a true far transfer, whose fixup a `db` would drop).
-    for ins in instructions:
-        if ins.reloc and ins.far_call is None:
-            cache_store(snapshot, ("decline", "reloc",
-                                   tuple(sorted(shapes.crossed))))
-            return "reloc"
-        if ins.far_call is not None:
-            target_segment, target_offset = ins.far_call
-            if target_segment not in code_units \
-                    or target_segment == paragraph:
-                cache_store(snapshot, ("decline", "far-call",
-                                       tuple(sorted(
-                                           shapes.crossed))))
-                return "far-call"
+    if not native_frame:
+        for ins in instructions:
+            if ins.reloc and ins.far_call is None:
+                relocation_gate = "reloc"
+                break
+            if ins.far_call is not None:
+                target_segment, _ = ins.far_call
+                if target_segment not in code_units or target_segment == paragraph:
+                    relocation_gate = "far-call"
+                    break
+    if relocation_gate is not None:
+        cache_store(snapshot, ("decline", relocation_gate, tuple(sorted(shapes.crossed))))
+        return relocation_gate
     emitted = _emit_span(instructions, shapes, ctx)
     if emitted is None:
         cache_store(snapshot, ("decline", "emit",
@@ -21062,7 +21241,7 @@ def convert_span(instructions: Sequence[Insn], slots, sub_sp: int,
         # keep the original literal depth, which the
         # workspace then covers.
         target = array - 256 * ws
-        if part is not None and locals_map:
+        if partitioned and locals_map:
             trimmed = _partition_frame_locals(
                 instructions, sub_sp - 256 * ws, temps,
                 caps=frame_caps, op_depths=op_depths,
@@ -21397,20 +21576,36 @@ def reconstruct_linked_unit(
             buf_arrays = swept_bufs
         if buf_pointers is None:
             buf_pointers = swept_ptrs
-    carved_items = _carve_buf_arrays(_carve_buf_pointers(
-        _carve_untyped_cells(_carve_file_cells(
-            _carve_string_cells(
-                _carve_table_cells(
-                    _carve_pointer_cells(global_items, layouts),
-                    tables, record_tables),
-                string_caps), file_offs), untyped_offs),
-        buf_pointers), buf_arrays)
+    if (_enabled() and hasattr(_rust, "carve_linked_data")
+            and all(type(layout) is dict for layout in
+                    (layouts, tables, record_tables, string_caps, buf_arrays))
+            and type(buf_pointers) is set):
+        carved_items = _rust.carve_linked_data(
+            global_items, list(layouts), tables, record_tables, string_caps,
+            file_offs, untyped_offs, buf_pointers, buf_arrays)
+    else:
+        carved_items = _carve_string_cells(
+            _carve_table_cells(_carve_pointer_cells(global_items, layouts),
+                               tables, record_tables), string_caps)
+        carved_items = _carve_buf_arrays(_carve_buf_pointers(
+            _carve_untyped_cells(_carve_file_cells(carved_items, file_offs), untyped_offs),
+            buf_pointers), buf_arrays)
     type_lines: List[str] = []
     # With fields_range set only this unit's own block's cells
     # (pointer/record declares included) belong to these lines.
     # A blockless per-owner guest declares no var section and
     # needs none of these type declarations.
-    if name_prefix is None or fields_range is not None:
+    emit_types = name_prefix is None or fields_range is not None
+    if (emit_types and _enabled() and hasattr(_rust, "linked_type_declarations")
+            and all(type(layout) is dict for layout in (layouts, tables, record_tables))
+            and all(type(layout) is dict for layout in layouts.values())):
+        declared = _rust.linked_type_declarations(
+            carved_items, layouts, tables, record_tables, fields_range)
+        if declared is None:
+            note_span(None, "layouts")
+            return None
+        type_lines = declared
+    elif emit_types:
         emitted_type_names: Set[str] = set()
         for kind, off, size in carved_items:
             # Layout-backed pointer cells declare their
@@ -21689,11 +21884,32 @@ def reconstruct_linked_unit(
                             Optional[int], int, int, int, int,
                             int, bool]] = []
     special_shells: Dict[int, Tuple[str, List[Insn]]] = {}
+    native_middles = {}
+    native_calls = {} if _enabled() and hasattr(_rust, "linked_public_entries") else None
     for start, end in analysis.spans:
         procedure = entries.get(start, f"P{start:04X}")
-        full = disassemble(segment[start:end], start,
-                           {o for o in relocs if start <= o < end})
-        gplus_of[start] = _is_gplus(full)
+        span_relocs = {o for o in relocs if start <= o < end}
+        if _enabled() and hasattr(_rust, "decode_linked_span"):
+            full, gplus, shell, shell_range, shell_middles, *metadata = _rust.decode_linked_span(
+                segment[start:end], start, end, span_relocs, system_seg, data_para)
+            if native_calls is not None and metadata and metadata[0]:
+                native_calls[start] = metadata[0]
+            if shell_middles is not None:
+                native_middles[start] = shell_middles
+            special = None
+            if shell_range is not None:
+                kind, lo, hi = shell_range
+                special = kind, full[lo:hi]
+        else:
+            full = disassemble(segment[start:end], start, span_relocs)
+            gplus = _is_gplus(full)
+            # Near-model private routines have a different return opcode.
+            shell = (_split_span_shell(full, start, end, system_seg)
+                     or _split_span_shell(full, start, end, system_seg, near=True))
+            special = None if shell is not None else (
+                _split_raw_span_shell(full, start, end)
+                or _split_interrupt_span_shell(full, start, end, data_para))
+        gplus_of[start] = gplus
         if not full:
             note_span(start, "shell")
             if span_census is None and not partial:
@@ -21701,17 +21917,7 @@ def reconstruct_linked_unit(
             if partial:
                 partial_fallback(procedure, [])
             continue
-        # Interface routines are far; implementation-private
-        # routines in a near-model unit ({$F-}) end in a near
-        # `ret` instead - the ret opcode makes the two shell
-        # forms disjoint, so trying both is exact.
-        shell = _split_span_shell(full, start, end, system_seg) \
-            or _split_span_shell(full, start, end, system_seg,
-                                 near=True)
         if shell is None:
-            special = _split_raw_span_shell(full, start, end) \
-                or _split_interrupt_span_shell(full, start, end,
-                                               data_para)
             if special is not None:
                 kind, body = special
                 special_shells[start] = (kind, body)
@@ -21778,7 +21984,22 @@ def reconstruct_linked_unit(
                 # so the mismatch survives verbatim.
                 partial_fallback(procedure, full)
             continue
-        if check is not None and span_off == check:
+        needs = check is not None and span_off == check
+        if start in native_middles:
+            middle = native_middles[start][int(needs)]
+            if middle is None:
+                note_span(start, "empty")
+                if span_census is None and not partial:
+                    return None
+                if partial:
+                    partial_fallback(procedure, [], needs)
+                continue
+            indices, body_start, body_end, needs_rec = middle
+            kept = [full[index] for index in indices]
+            middles.append((procedure, start, end, kept, needs, sub_sp,
+                            ret, body_start, body_end, needs_rec))
+            continue
+        if needs:
             cut = True
             needs = True
             kept = [i for i in full if sub_end <= i.addr < epi_start]
@@ -22176,166 +22397,143 @@ def reconstruct_linked_unit(
             init_labels = dict(bodies[pos][1])
             sig_info.pop(cand, None)
 
-    lines: List[str] = []
-    if comments_enabled():
-        source_name, version = source_context()
-        if source_name:
-            lines.append(f"{{ tpdecomp: reconstructed from {source_name} "
-                         f"(Turbo Pascal {version}) }}")
-    lines.append(f"unit {unit_name};")
-    if unit_gplus:
-        # Recovered fact, header-adjacent because {$G} is a
-        # global directive (probes/py/gplusregen_probe.py
-        # GPOS): the whole unit regenerates 286 frames.
-        lines.append("{$G+}")
-    if unit_iminus and not unit_checked:
-        # Converted unchecked file statements regenerate
-        # their unchecked cores and no auto-check only under
-        # `{$I-}`. `{$I}` is scoped, so header placement
-        # covers the whole unit - but only a unit with no
-        # checked I/O anywhere (see unit_checked) shares it;
-        # mixed units wrap each unchecked statement instead
-        # (OTCHLAN TPD0D57.P48F0 mixes both mid-procedure).
-        lines.append("{$I-}")
-    if unit_vrelax:
-        # A sized actual at an open `var string` slot only
-        # compiles under `{$V-}` (probe
-        # varstrrelax_probe.py); scoped like `{$I}`, so the
-        # header covers the whole unit.
-        lines.append("{$V-}")
-    lines.append("interface")
-    if interface_deps:
-        # Split cycle member: these partners stay visible to the
-        # interface while the rest resolves lazily below.
-        lines.append("uses " + ", ".join(interface_deps) + ";")
-    if alias_type_lines:
-        # Named `string[N]` parameter types carry no bytes, so a
-        # guest unit declares them even when its data block lives
-        # elsewhere.
-        lines.append("type")
-        lines.extend(alias_type_lines)
     declare_block = fields_range is not None \
         if name_prefix is not None else host == unit_name
-    if declare_block:
-        # Plain vars, visible to guests and main through standard
-        # qualification: each unit's block keeps the shared
-        # data-segment tiling exact (see docs/analysis-log.md
-        # 2026-10-08 and the per-owner carve).
-        if type_lines:
-            # Pointer pointee types precede the var block (see
-            # pointer_type_decl): TPC lays no bytes for them.
+    comments = comments_enabled()
+    source = source_context() if comments else None
+    # $G must cover the whole unit; mixed I/O uses local $I transitions.
+    directives = (unit_gplus, unit_iminus and not unit_checked, unit_vrelax)
+    if _enabled() and hasattr(_rust, "linked_unit_preamble"):
+        lines = _rust.linked_unit_preamble(
+            unit_name, source, directives, interface_deps, alias_type_lines,
+            type_lines, fields, declare_block, comments)
+    else:
+        lines = []
+        if source and source[0]:
+            lines.append(f"{{ tpdecomp: reconstructed from {source[0]} "
+                         f"(Turbo Pascal {source[1]}) }}")
+        lines.append(f"unit {unit_name};")
+        lines.extend(directive for enabled, directive in
+                     zip(directives, ("{$G+}", "{$I-}", "{$V-}")) if enabled)
+        lines.append("interface")
+        if interface_deps:
+            lines.append("uses " + ", ".join(interface_deps) + ";")
+        if alias_type_lines:
             lines.append("type")
-            lines.extend(type_lines)
-        if fields:
-            # A block owning only standard-file Texts declares
-            # nothing (see _global_record): TPC links those, so
-            # the unit ships no var section at all - an empty
-            # one would not compile.
-            lines.append("var")
-            if comments_enabled():
-                lines.extend([
-                    "  { Synthetic globals reproduce the original data-segment layout;",
-                    "    names encode original ds offsets. TPC 7.0 starts",
-                    "    data at ds:0052h with file I/O and ds:0050h otherwise.",
-                    "    F names mark unreferenced gaps; their types are layout-only",
-                    "    placeholders, not recovered declarations. }",
-                ])
-            lines.extend(fields)
-    order_index = {start: pos for pos, (start, _)
-                 in enumerate(analysis.spans)}
-    forward_privates: Set[int] = set()
-    for _, start, _, full, _, _, _, _, _, _, _ in span_bodies:
-        for ins in full:
-            if (ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")) \
-                    and ins.branch_target in order_index \
-                    and order_index[ins.branch_target] \
-                    > order_index[start] \
-                    and ins.branch_target not in entries:
-                forward_privates.add(ins.branch_target)
-    publics = set(entries) | forward_privates
-    if init_start is not None:
-        # The init body is no callable entry: entry 0 of the
-        # compiled TPU names the section instead.
+            lines.extend(alias_type_lines)
+        if declare_block:
+            if type_lines:
+                lines.append("type")
+                lines.extend(type_lines)
+            if fields:
+                lines.append("var")
+                if comments:
+                    lines.extend([
+                        "  { Synthetic globals reproduce the original data-segment layout;",
+                        "    names encode original ds offsets. TPC 7.0 starts",
+                        "    data at ds:0052h with file I/O and ds:0050h otherwise.",
+                        "    F names mark unreferenced gaps; their types are layout-only",
+                        "    placeholders, not recovered declarations. }",
+                    ])
+                lines.extend(fields)
+    near_entries = {start for start, far in far_of.items() if not far}
+    if native_calls is not None:
+        publics, near_fwd = _rust.linked_public_entries(
+            starts, set(entries), native_calls, init_start, set(special_shells), near_entries)
+    else:
+        order_index = {start: pos for pos, (start, _) in enumerate(analysis.spans)}
+        forward_privates = {
+            ins.branch_target for _, start, _, full, *_ in span_bodies for ins in full
+            if ins.id == X86_INS_CALL and not _has_pfx(ins.raw, b"\xf2")
+            and ins.branch_target in order_index
+            and order_index[ins.branch_target] > order_index[start]
+            and ins.branch_target not in entries
+        }
+        publics = set(entries) | forward_privates
+        # Entry 0 names the init section; it is not a callable entry.
         publics.discard(init_start)
-    near_fwd = {start for start in forward_privates
-                if start != init_start
-                and start not in special_shells
-                and not far_of.get(start, True)}
+        near_fwd = {start for start in forward_privates if start != init_start
+                    and start not in special_shells and start in near_entries}
     # Near forward-called privates stay out of the interface:
     # an interface listing forces TPC far, regenerating a
     # near `ret N` tail as `retf N` (probe FWU/FWN in
     # probes/py/forward_probe.py). They forward-declare in
     # the implementation instead; far forward privates keep
     # the old interface listing (far either way).
-    for start, procedure, header, funct in zip(
-            starts, procedures, headers, functs):
-        # Interface publics are the observed entries plus any
-        # private span a same-unit call names before its
-        # definition (TPC is single-pass; backward references
-        # need nothing, and manual-far pairs render through the
-        # same near-call rows, so every same-unit `call`
-        # counts). Units that decoded before list entries only
-        # because every span was observed - the same set
-        # either way.
-        if start not in publics or start in near_fwd:
-            continue
-        if start in special_shells:
-            lines.append(
-                f"procedure {procedure}; {special_shells[start][0]};")
-        elif funct is None:
-            lines.append(f"procedure {procedure}{header};")
-        else:
-            lines.append(f"function {procedure}{header}: {funct};")
-    lines.append("implementation")
-    if dependencies:
-        lines.append("uses " + ", ".join(dependencies) + ";")
-    if (absolute_tables and low_unit is None) or absolute_vars \
-            or absolute_lines:
-        # Linked typed constants below the host block: an
-        # absolute view allocates no bytes and keeps the code
-        # address. Missing counters inside a host gap get the
-        # same treatment. A shared low unit supplies the tables
-        # when `low_unit` is set (see low_data_unit_source).
-        lines.append("var")
-        if low_unit is None:
-            for base, (count, factor) in sorted(absolute_tables.items()):
+    headings = list(zip(starts, procedures, headers, functs))
+    special_kinds = {start: kind for start, (kind, _) in special_shells.items()}
+    local_absolute_tables = absolute_tables if low_unit is None else {}
+    if _enabled() and hasattr(_rust, "linked_unit_declarations"):
+        lines.extend(_rust.linked_unit_declarations(
+            headings, publics, near_fwd, special_kinds, dependencies,
+            local_absolute_tables, absolute_vars, absolute_lines, init_labels))
+    else:
+        for start, procedure, header, funct in headings:
+            if start not in publics or start in near_fwd:
+                continue
+            if start in special_kinds:
+                lines.append(f"procedure {procedure}; {special_kinds[start]};")
+            elif funct is None:
+                lines.append(f"procedure {procedure}{header};")
+            else:
+                lines.append(f"function {procedure}{header}: {funct};")
+        lines.append("implementation")
+        if dependencies:
+            lines.append("uses " + ", ".join(dependencies) + ";")
+        if local_absolute_tables or absolute_vars or absolute_lines:
+            lines.append("var")
+            for base, (count, factor) in sorted(local_absolute_tables.items()):
                 lines.append(
                     f"  K{base:04X}: array[0..{count - 1}] of "
                     f"string[{factor - 1}] absolute $0000:${base:04X};")
-        for off, (name, _, typename) in sorted(absolute_vars.items()):
-            lines.append(
-                f"  {name}: {typename} absolute $0000:${off:04X};")
-        lines.extend(absolute_lines)
-    if init_labels:
-        # The init section's labels declare at implementation
-        # level, ahead of every procedure; procedure-level
-        # labels stay procedure-scoped, so no name collides.
-        lines.extend(_label_decl(init_labels))
-    if near_fwd:
-        # Full-header forwards for the near privates the
-        # interface no longer declares (short-forward plus
-        # full-body is rejected with Error 85; the bodies
-        # below repeat the name only - probe FWU in
-        # probes/py/forward_probe.py).
-        by_start = {start: (procedure, header, funct)
-                    for start, procedure, header, funct in
-                    zip(starts, procedures, headers, functs)}
-        for start in starts:
+            for off, (name, _, typename) in sorted(absolute_vars.items()):
+                lines.append(f"  {name}: {typename} absolute $0000:${off:04X};")
+            lines.extend(absolute_lines)
+        # Init labels are implementation-scoped.
+        if init_labels:
+            lines.extend(_label_decl(init_labels))
+        for start, procedure, header, funct in headings:
             if start not in near_fwd:
                 continue
-            procedure, header, funct = by_start[start]
             if funct is None:
-                lines.append(
-                    f"procedure {procedure}{header}; forward;")
+                lines.append(f"procedure {procedure}{header}; forward;")
             else:
-                lines.append(
-                    f"function {procedure}{header}: {funct}; forward;")
+                lines.append(f"function {procedure}{header}: {funct}; forward;")
     # Stack checking is on by default: emit transitions only,
     # and no dead restore (nothing follows the last procedure).
     state = True
     span_procs = list(zip(starts, procedures))
     slots = list(zip(span_procs, bodies, needs_check,
                      headers, functs, var_sections))
+
+    def finish_source(text):
+        return UnitSource(text,
+                          tuple(start for start, _ in analysis.spans),
+                          tuple(procedures), global_size,
+                          tuple((start, procedure, header, funct,
+                                 sum(s.size for s in params
+                                     if not getattr(s, "is_result", False))
+                                 // 2, params)
+                                for start, (procedure, header, funct, params)
+                                in sorted(sig_info.items())),
+                          tuple(sorted(unit_crossed)),
+                          bool(absolute_vars
+                               or (absolute_tables and low_unit is None)),
+                          tuple(unit_votes),
+                          tuple(span_cache_out.items())
+                          if span_cache_out else ())
+
+    if (_enabled() and hasattr(_rust, "finish_linked_unit")
+            and (line_tables is None or type(line_tables) is dict)):
+        text_slots = []
+        for (start, name), (statements, labels), needs, header, funct, decls in slots:
+            record = (line_tables.get(name) or line_tables.get(name.lower())) if line_tables else None
+            text_slots.append((start, name, header, funct, decls, statements,
+                               labels, needs, record.c if record is not None else None))
+        return finish_source(_rust.finish_linked_unit(
+            lines, text_slots, init_start,
+            special_kinds,
+            near_fwd, publics, near_entries))
 
     def emit_gap(pos, top):
         # Inter-procedure blanks from the tables: the next
@@ -22416,19 +22614,4 @@ def reconstruct_linked_unit(
     if init_start is None:
         lines.append("end.")
     text, _, _ = reindent_plan("\n".join(lines) + "\n", 127)
-    return UnitSource(text,
-                      tuple(start for start, _ in analysis.spans),
-                      tuple(procedures), global_size,
-                      tuple((start, procedure, header, funct,
-                             sum(s.size for s in slots
-                                 if not getattr(s, "is_result", False))
-                             // 2, slots)
-                            for start, (procedure, header, funct,
-                                        slots)
-                            in sorted(sig_info.items())),
-                      tuple(sorted(unit_crossed)),
-                      bool(absolute_vars
-                           or (absolute_tables and low_unit is None)),
-                      tuple(unit_votes),
-                      tuple(span_cache_out.items())
-                      if span_cache_out else ())
+    return finish_source(text)

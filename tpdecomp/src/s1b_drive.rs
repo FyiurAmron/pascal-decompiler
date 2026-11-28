@@ -539,6 +539,54 @@ pub fn shapes(engine: &mut Engine, soft: bool) -> bool {
     }
 }
 
+/// Recover linked shapes, retrying with frame loops disabled if their
+/// temporary layout disagrees with the allocated stack frame.
+pub fn linked_shapes(
+    insns: Vec<crate::s6::MInsn>,
+    ctx: crate::s1b::SpanCtx,
+    standard_files: std::collections::HashSet<i64>,
+) -> (Engine, bool) {
+    let replaced = !ctx.rtl_safe && !ctx.helpers.is_empty();
+    let original_allow_for = ctx.allow_for;
+    let mut engine = Engine::new(insns, ctx, false);
+    engine.standard_files = standard_files;
+    let mut ok = shapes(&mut engine, false);
+    let limit = engine.found.fors.values().filter_map(|row| row.6).max();
+    let mut allow_for = if replaced { original_allow_for } else { engine.ctx.allow_for };
+    if ok && limit.is_some_and(|limit| {
+        let allocated = engine.ctx.sub_sp as i128;
+        let bottom = limit as i128 + 256 * i128::from(engine.ctx.frame_ws[0]);
+        !(bottom - 2..=bottom).contains(&allocated)
+    }) {
+        allow_for = false;
+        engine.ctx.frame_ws[0] = 0;
+        engine = restart_linked(engine, allow_for, replaced, false);
+        ok = shapes(&mut engine, false);
+    }
+    if !ok {
+        if !replaced {
+            allow_for = engine.ctx.allow_for;
+        }
+        engine = restart_linked(engine, allow_for, replaced, true);
+        ok = shapes(&mut engine, true);
+    }
+    if replaced {
+        engine.ctx.allow_for = allow_for;
+    }
+    (engine, ok)
+}
+
+fn restart_linked(mut engine: Engine, allow_for: bool, replaced: bool, soft: bool) -> Engine {
+    engine.ctx.allow_for = allow_for;
+    if !replaced {
+        engine.ctx.span_set_memo = Some(engine.span_set);
+        engine.ctx.ret_of_memo = Some(engine.ret_of);
+    }
+    let mut next = Engine::new(engine.insns, engine.ctx, soft);
+    next.standard_files = engine.standard_files;
+    next
+}
+
 /// The S1 subsystem bridge: one call per span.
 #[cfg(feature = "python")]
 pub mod bridge {
@@ -645,9 +693,26 @@ pub mod bridge {
         Ok(Some(found_to_py(py, &engine.found)?))
     }
 
+    #[pyfunction]
+    fn linked_span_shapes(
+        py: Python<'_>, insns: &Bound<PyAny>, ctx: &Bound<PyAny>,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let insns = insns_from_list(insns)?;
+        let mirror = span_ctx_from_py(ctx)?;
+        let replaced = !mirror.rtl_safe && !mirror.helpers.is_empty();
+        let standard = py.import("tpdecomp.reconstruct")?.getattr("STANDARD_FILES")?.extract()?;
+        let (engine, ok) = linked_shapes(insns, mirror, standard);
+        write_back(py, ctx, &engine, replaced)?;
+        if replaced {
+            ctx.setattr("allow_for", engine.ctx.allow_for)?;
+        }
+        if ok { Ok(Some(found_to_py(py, &engine.found)?)) } else { Ok(None) }
+    }
+
     /// Register the bridge function.
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(span_shapes, m)?)?;
+        m.add_function(wrap_pyfunction!(linked_span_shapes, m)?)?;
         Ok(())
     }
 }

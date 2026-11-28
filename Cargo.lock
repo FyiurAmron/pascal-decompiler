@@ -348,6 +348,7 @@ version = "0.1.0"
 dependencies = [
  "capstone",
  "indexmap",
+ "libc",
  "memchr",
  "num-bigint",
  "num-rational",

@@ -9575,6 +9575,23 @@ def bench_reconstruct():
                              None)
     _rp2 = [ri("mov", "ax, [bp+4]", b"\x8b\x46\x04",
                id=R.X86_INS_MOV)]
+    assert r.parameter_evidence(_rp2) == ({4: (2, [0])}, {4: "Word"})
+    shape = [(("word", 1), ("far", 2))]
+    assert r.parameter_hole_cover(shape, 4, 10, 4, 8) == \
+        R._hole_covering_args(shape, 4, 10, 4, 8)
+    for code in (b"\xff\x76\x04\xff\x76\x06", b"\xd9\x46\x04", b"\x90"):
+        body = R.disassemble(code, 0, set())
+        longs, reals = r.parameter_wide_evidence(body, [4], [4], set(), set())
+        assert (4 in longs) == (R._classify_long_pair(body, 4, {}) is not None)
+        assert (4 in reals) == (R._classify_real_slot(body, 4, {}, {}) is not None)
+    for code, ret, pushes in (
+        (b"\xc5\x76\x04\xac\x3c\x05\xf3\xa4", 4, [4]),
+        (b"\xc4\x7e\x06\xa4", 2, [6]),
+        (b"\x90", 3, []),
+    ):
+        body = R.disassemble(code, 0, set())
+        got = R.recover_params(body, ret, False, pushes, {}, {})
+        assert got == R._recover_params_py(body, ret, False, pushes, {}, {})
     assert R.recover_params(_rp2, 2, False, [2], {},
                                {}) == r.recover_params(
                                    _rp2, 2, False, [2], {},
@@ -10079,10 +10096,118 @@ def bench_reconstruct():
 @bench
 def bench_unit_reconstruct():
     from types import SimpleNamespace
+    from unittest.mock import patch
     from tpdecomp import tpdecomp_rs as r
     from tpdecomp.disasm import Insn
 
     U = sys.modules["tpdecomp.unit_reconstruct"]
+
+    from pathlib import Path
+    from tpdecomp.mz import parse_mz
+    data = Path("corpus/BOMBKI/BOMBKI.EXE").read_bytes()
+    paragraphs = [start for start, _ in parse_mz(data).relocation_segment_ranges()]
+    assert r.linked_unit_returns(data, paragraphs) == U._unit_ret_map_py(data, paragraphs)
+    code = b"\x55\x89\xe5\x5d\xc2\x04\x00\x55\x89\xe5\x5d\xcb"
+    assert r.pre_entry_returns(code) == U._pre_entry_ret_map_py(code)
+
+    for files, untyped, pointers, buffers in (
+        ({2, 4}, {0}, {128}, {132: 60}),
+        ({0}, {256}, {384}, {388: 24, 412: 3}),
+        ({504}, {511}, {508, 510}, {0: 512}),
+    ):
+        items = [("filler", 0, 512), ("word", 512, 2)]
+        expected = U._carve_buf_arrays(U._carve_buf_pointers(
+            U._carve_untyped_cells(U._carve_file_cells(items, files), untyped),
+            pointers), buffers)
+        assert r.carve_io_cells(items, files, untyped, pointers, buffers) == expected
+
+    items = [("word", 0, 2), ("integer", 2, 2), ("filler", 4, 508)]
+    layouts = {4: {}, 8: {}}
+    tables = {4: (2, 4, "pointer", None)}
+    records = {0: (1, 4, ((0, "word", None), (2, "integer", None)))}
+    caps = {12: 15, 28: 7}
+    desired = U._carve_string_cells(U._carve_table_cells(
+        U._carve_pointer_cells(items, layouts), tables, records), caps)
+    assert r.carve_linked_data(
+        items, list(layouts), tables, records, caps, set(), set(), set(), {}) == desired
+
+    pointer = {0: ("string", 4), 8: ("byte", None)}
+    fields = ((0, "word", None), (2, "string", 3))
+    declarations = U.pointer_type_decl(4, pointer)[1] + U.record_type_decl(8, fields)[1]
+    assert r.linked_type_declarations(
+        [("pointer", 4, 4), ("record", 8, 6)], {4: pointer},
+        {4: (1, 4, "pointer", None)}, {8: (1, 6, fields)}, (4, 14),
+    ) == declarations
+
+    items = [("word", 0x53, 2), ("record", 0x56, 2), ("filler", 0x58, 4)]
+    records = {0x56: U.RecordLayout(1, 2, ((0, "word", None),), lo=1)}
+    tables = {0x58: U.OverlayLayout(2, 2, "word", None)}
+    assert r.linked_global_record(
+        items, 0x52, set(), {}, tables, records, {0x56: 1}, {0x58}, U.comments_enabled(),
+    ) == U._global_record_py(items, table_layouts=tables, record_layouts=records)
+
+    for data in (b"\x55\x89\xe5\x90\x5d\xc3", b"\xc8\x06\x00\x00\x90\xc9\xca\x04\x00",
+                 b"\x55\x89\xe5\x90\x5d\x90"):
+        full, gplus, shell, special, middles, calls = r.decode_linked_span(
+            data, 0, len(data), set(), None, 0)
+        assert full == U.disassemble(data, 0, set())
+        assert gplus == U._is_gplus(full)
+        assert shell == (U._split_span_shell(full, 0, len(data), None)
+                         or U._split_span_shell(full, 0, len(data), None, near=True))
+        assert special is None
+        assert calls == []
+        assert (middles is None) == (shell is None)
+        if shell is not None:
+            indices, lo, hi, needs_rec = middles[0]
+            kept = [ins for ins in full if 3 <= ins.addr < shell[0] or shell[1] <= ins.addr < shell[2]]
+            assert [full[index] for index in indices] == kept
+            assert (lo, hi) == (kept[0].addr, kept[-1].end)
+            assert needs_rec == (bool(U.frame_of(kept).params) or bool(shell[5]))
+
+    data = b"\x89\x46\xfe\x8b\x46\xfe"
+    body = U.disassemble(data, 0, set())
+    assert U._result_decl_text((), body) == "Word"
+    assert r.linked_span_frame(body, (), 4, 0, len(data), set(), 3) == \
+        (("Word", 1, 0, 3, 2, 2, None), None)
+    assert r.linked_span_frame(body, (), 3, 0, len(data), set(), 3) == (None, "array")
+
+    for body, size, temps, evidence in (
+        ([], 20, 0, dict(caps={10: 7}, word_depths={2}, ptr_depths={14}, buf_depths={20: 6})),
+        ([], 640, 0, dict(file_depths={256}, untyped_depths={384}, array_depths={(640, 8): 30})),
+        (U.disassemble(b"\x8d\x76\xf8", 0, set()), 12, 0, dict(op_depths={8})),
+        (U.disassemble(b"\x8b\x46\xfe\x99", 0, set()), 8, 0, {}),
+    ):
+        assert U._partition_frame_locals(body, size, temps, **evidence) == \
+            U._partition_frame_locals_py(body, size, temps, **evidence)
+
+    if hasattr(r, "prepare_linked_locals"):
+        frame_body = U.disassemble(b"\x8b\x46\xfe\x99", 0, set())
+        frame_args = (frame_body, {}, (), {}, 3, None, 8, 0)
+        assert r.prepare_linked_locals(*frame_args) == U._linked_local_evidence_py(
+            frame_body, {}, (), {}, 3, 0, None, 8, 0)
+
+    for body in (b"\xeb\x00\x90", b"\xe8\x0d\x00", b"\x9a\x01\x00\x04\x00",
+                 b"\xcd\x21\x66\x90"):
+        instructions = U.disassemble(body, 0, set())
+        args = ({4: ("Graphics", "GraphicsBase")}, {4: {1: "Refresh"}}, None)
+        kwargs = dict(own_para=2, proc_starts=frozenset((16,)))
+        assert U._asm_block(instructions, *args, **kwargs) == \
+            U._asm_block_py(instructions, *args, **kwargs)
+
+    for lines in (
+        ["  if Ready then", "  begin", "  asm", "    jmp L0010", "  end;", "  end;"],
+        ["  if Ready then", "  begin", "  if Set then", "  begin",
+         "  Inc(Counter);", "  end;", "  end;"],
+        ["  for I := 1 to 3 do", "  begin", "  end;"],
+    ):
+        def finish():
+            source = [U._Line(text, stmt=True, nbytes=index)
+                      for index, text in enumerate(lines)]
+            return U._finish_span_lines(source, SimpleNamespace(ors={}), {}, set())
+
+        native = finish()
+        with patch.object(U, "_enabled", return_value=False):
+            assert native == finish()
 
     spans = [(4, 8), (10, 14)]
     for args in (([], None, {}, None),
@@ -10522,7 +10647,7 @@ def bench_unit_reconstruct():
 
     try:
         for pp in ([7], [13], [7, 13], [14], []):
-            assert _outcome(U._unit_ret_map, b"D", pp) == \
+            assert _outcome(U._unit_ret_map_py, b"D", pp) == \
                 _outcome(r.unit_ret_map, b"D", pp)
     finally:
         U.parse_mz, U.analyse_unit = opmz, oana
@@ -10656,7 +10781,7 @@ def bench_unit_reconstruct():
     U.analyse_unit = lambda data, para: uana
     try:
         time_both("unit-retmap",
-                  lambda: U._unit_ret_map(b"D", [7]),
+                  lambda: U._unit_ret_map_py(b"D", [7]),
                   lambda: r.unit_ret_map(b"D", [7]), 2000, gate=False)
     finally:
         U.parse_mz, U.analyse_unit = opmz, oana

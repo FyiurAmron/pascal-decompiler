@@ -169,6 +169,43 @@ fn bp_size_reg_re() -> &'static Regex {
     })
 }
 
+pub(crate) fn first_frame_access(insn: &MInsn) -> Option<(i64, i64)> {
+    let operands = &insn.op_str;
+    if !operands.contains("[bp") {
+        return None;
+    }
+    let inner = bp_operand_re().captures(operands)?.get(1)?.as_str();
+    if bp_index_reg_re().is_match(inner) {
+        return None;
+    }
+    let number = bp_number_re().captures(inner)?;
+    let digits = number.get(2)?.as_str();
+    let value = if let Some(hex) = digits.strip_prefix("0x") {
+        i64::from_str_radix(hex, 16).ok()?
+    } else {
+        digits.parse::<i64>().ok()?
+    };
+    let offset = if number.get(1)?.as_str() == "-" { -value } else { value };
+    let width = if operands.contains("byte ptr") {
+        1
+    } else if operands.contains("dword ptr")
+        || matches!(insn.id, X86_INS_LDS | X86_INS_LES | X86_INS_LSS | X86_INS_LFS | X86_INS_LGS)
+    {
+        4
+    } else if operands.contains("word ptr") {
+        2
+    } else {
+        let (mut byte, mut word) = (false, false);
+        for register in bp_size_reg_re().find_iter(operands) {
+            let suffix = register.as_str().as_bytes()[1];
+            byte |= matches!(suffix, b'l' | b'h' | b'b');
+            word |= matches!(suffix, b'x' | b'p' | b's' | b'i');
+        }
+        if byte && !word { 1 } else { 2 }
+    };
+    Some((offset, width))
+}
+
 fn upcase_indexed_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -8151,7 +8188,7 @@ pub fn basm(
             let entry = unit_entries
                 .and_then(|units| units.get(&seg))
                 .and_then(|entries| entries.get(&off));
-            let target = entry.cloned().unwrap_or_else(|| symbol.clone());
+            let target = entry.filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| symbol.clone());
             let suffix = if off != 0 && entry.is_none() {
                 format!(" + {off:04X}h")
             } else {

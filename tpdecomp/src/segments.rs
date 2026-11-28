@@ -1805,13 +1805,6 @@ pub mod bridge {
     }
 
     /// Unpack one pair with exact errors.
-    fn unpack_pair_sg<'py>(
-        item: &Bound<'py, PyAny>,
-    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
-        let parts = crate::tpu::unpack_exact(item, 2)?;
-        Ok([parts[0].clone(), parts[1].clone()])
-    }
-
     #[pyfunction]
     fn analyse_unit(
         py: Python<'_>,
@@ -1819,60 +1812,21 @@ pub mod bridge {
         paragraph: i64,
     ) -> PyResult<super::UnitAnalysis> {
         use pyo3::exceptions::PyValueError;
-        use std::collections::HashSet;
-
         let segments = py.import("tpdecomp.segments")?;
-        let reconstruct = py.import("tpdecomp.reconstruct")?;
         let art = segments.getattr("detect")?.call1((data,))?;
         if !art.getattr("kind")?.eq("exe")? || !art.getattr("version")?.eq("7.0")? {
             return Err(PyValueError::new_err("unit analysis needs a TP 7.0 EXE"));
         }
         let mz = crate::mz::parse_mz(py, &super::bytes_of(data)?)?;
-        let end = mz.relocation_segment_ranges().into_iter()
-            .find_map(|(start, end)| (start == paragraph).then_some(end))
-            .ok_or_else(|| {
+        let code = crate::exe::analyse_linked_code(&mz, paragraph).ok_or_else(|| {
                 let sign = if paragraph < 0 { "-" } else { "" };
                 PyValueError::new_err(format!(
                     "paragraph {sign}{:#x} starts no segment", paragraph.unsigned_abs()
                 ))
             })?;
-        let base = paragraph * 16;
-        let size = (end - paragraph) * 16;
-        let segment = mz.image.get(base as usize..(end as usize * 16).min(mz.image.len()))
-            .unwrap_or_default();
-        let segment_arg = PyBytes::new(py, segment);
-        let relocs: HashSet<_> = mz.reloc_linear().into_iter()
-            .filter(|site| (base..base + size).contains(site))
-            .map(|site| site - base).collect();
-        let relocs = relocs.into_pyobject(py)?;
-        let mut spans: Vec<(i64, i64)> = Vec::new();
-        for item in reconstruct.getattr("_procedure_spans")?
-            .call1((&segment_arg,))?.try_iter()?
-        {
-            let (start, stop) = item?.extract()?;
-            if spans.last().is_none_or(|&(_, end)| start >= end) {
-                spans.push((start, stop));
-            }
-        }
-        let mut chunks = Vec::new();
-        let mut prev = 0;
-        let disassemble = segments.getattr("disassemble")?;
-        let chunk_bounds = reconstruct.getattr("_chunk_bounds")?;
-        for (start, stop) in spans.iter().copied().chain(std::iter::once((size, size))) {
-            if start > prev {
-                let lo = (prev as usize).min(segment.len());
-                let hi = (start as usize).min(segment.len());
-                let insns = disassemble.call1((PyBytes::new(py, &segment[lo..hi]),
-                                                prev, &relocs))?;
-                for result in chunk_bounds.call1((&segment_arg, insns, prev, start))?.try_iter()? {
-                    chunks.push(result?.extract()?);
-                }
-            }
-            prev = prev.max(stop);
-        }
         let init = segments.getattr("unit_init_entries")?.call1((data,))?
             .call_method1("get", (paragraph,))?.extract()?;
-        Ok(super::UnitAnalysis::new(paragraph, size, init, spans, chunks))
+        Ok(super::UnitAnalysis::new(paragraph, code.size, init, code.spans, code.chunks))
     }
 
     #[pyfunction]
@@ -2020,26 +1974,18 @@ pub mod bridge {
         reachability: Option<PyRef<'_, super::UnitReachability>>,
     ) -> PyResult<Vec<super::UnitString>> {
         use pyo3::exceptions::PyValueError;
-        use pyo3::types::{PyDict, PyList};
-        use std::collections::HashSet;
-
         let module = py.import("tpdecomp.segments")?;
-        let reconstruct = py.import("tpdecomp.reconstruct")?;
         let art = module.getattr("detect")?.call1((data,))?;
         if !art.getattr("kind")?.eq("exe")? || !art.getattr("version")?.eq("7.0")? {
             return Err(PyValueError::new_err("unit strings need a TP 7.0 EXE"));
         }
         let mz = crate::mz::parse_mz(py, &super::bytes_of(data)?)?;
-        let end = mz.relocation_segment_ranges().into_iter()
-            .find_map(|(start, end)| (start == paragraph).then_some(end))
-            .ok_or_else(|| {
+        let (size, records) = crate::exe::linked_strings(&mz, paragraph).ok_or_else(|| {
                 let sign = if paragraph < 0 { "-" } else { "" };
                 PyValueError::new_err(format!(
                     "paragraph {sign}{:#x} starts no segment", paragraph.unsigned_abs()
                 ))
             })?;
-        let segment = crate::stockunits::py_slice_bytes(&mz.image, paragraph * 16, end * 16);
-        let size = segment.len() as i64;
         if reachability.as_ref()
             .is_some_and(|trace| trace.paragraph != paragraph || trace.size != size)
         {
@@ -2047,88 +1993,19 @@ pub mod bridge {
                 "unit reachability does not match the requested segment"
             ));
         }
-        let bytes = PyBytes::new(py, &segment);
-        let spans: Vec<(i64, i64)> = reconstruct.getattr("_procedure_spans")?
-            .call1((&bytes,))?.extract()?;
-        let relocs: HashSet<_> = mz.relocs.iter().filter_map(|&(holder, offset)| {
-            (holder == paragraph && offset + 2 <= size).then_some(offset)
-        }).collect();
-        let mut blocked: HashSet<_> = spans.iter().flat_map(|&(start, end)| start..end).collect();
-        for &offset in &relocs {
-            blocked.extend((offset - 1).max(0)..offset + 2);
-        }
-        let disassemble = module.getattr("disassemble")?;
-        let reloc_args = relocs.into_pyobject(py)?;
-        let insns = PyList::empty(py);
-        let local = PyList::empty(py);
-        for (start, end) in spans {
-            let code = crate::stockunits::py_slice_bytes(&segment, start, end);
-            for ins in disassemble.call1((PyBytes::new(py, &code), start, &reloc_args))?.try_iter()? {
-                let ins = ins?;
-                if ins.getattr("far_call")?.is_none() {
-                    local.append(&ins)?;
-                }
-                insns.append(ins)?;
-            }
-        }
-        let referenced = reconstruct.getattr("_direct_references")?.call1((local,))?;
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("anchored_starts",
-                       reconstruct.getattr("_code_string_uses")?.call1((insns,))?)?;
-        let runs = reconstruct.getattr("_pascal_string_runs")?
-            .call((&bytes, blocked.clone(), &referenced), Some(&kwargs))?;
-        let string_kind = reconstruct.getattr("_string_kind")?;
-        let make = |offset, text: Vec<u8>, run| -> PyResult<super::UnitString> {
-            let end = offset + text.len() as i64 + 1;
+        Ok(records.into_iter().map(|record| {
+            let offset = record.offset;
+            let end = offset + record.bytes.len() as i64 + 1;
             let code = reachability.as_ref().is_some_and(|trace| {
                 (offset..end).any(|byte| trace.code_offsets.contains(&byte))
             });
             let ambiguous = reachability.as_ref().is_some_and(|trace| {
                 (offset..end).any(|byte| trace.ambiguous_offsets.contains(&byte))
             });
-            let kind = string_kind.call1((offset, PyBytes::new(py, &text), &referenced))?
-                .extract()?;
-            Ok(super::UnitString::new(offset, text, kind, run, code, ambiguous))
-        };
-        let mut records = Vec::new();
-        for item in runs.try_iter()? {
-            let (run, entries): (i64, Vec<(i64, Vec<u8>)>) = item?.extract()?;
-            for (offset, text) in entries {
-                records.push(make(offset, text, run)?);
-            }
-        }
-        let mut taken: Vec<_> = records.iter().map(|record| {
-            (record.offset, record.offset + record.text.len() as i64 + 1)
-        }).collect();
-        taken.sort_unstable();
-        let referenced = super::int_set(&referenced)?;
-        let mut tile = |lo, hi| -> PyResult<()> {
-            for (offset, text) in super::tile_tier2_rs(&segment, lo, hi, &blocked, &referenced)? {
-                records.push(make(offset, text, lo)?);
-            }
-            Ok(())
-        };
-        let analysis = module.getattr("analyse_unit")?.call1((data, paragraph))?;
-        let spans: Vec<(i64, i64)> = analysis.getattr("spans")?.extract()?;
-        let mut previous = 0;
-        for (start, stop) in spans {
-            let mut cursor = previous;
-            previous = stop;
-            for &(taken_lo, taken_hi) in &taken {
-                if taken_hi <= cursor || taken_lo >= start {
-                    continue;
-                }
-                if taken_lo > cursor {
-                    tile(cursor, taken_lo)?;
-                }
-                cursor = cursor.max(taken_hi);
-            }
-            if cursor < start {
-                tile(cursor, start)?;
-            }
-        }
-        records.sort_by_key(|record| record.offset);
-        Ok(records)
+            super::UnitString::new(
+                offset, record.bytes, record.kind.to_owned(), record.run, code, ambiguous,
+            )
+        }).collect())
     }
 
     #[pyfunction]
@@ -2233,7 +2110,6 @@ pub mod bridge {
         data: &Bound<PyAny>,
     ) -> PyResult<Py<PyAny>> {
         let segments = py.import("tpdecomp.segments")?;
-        let analyse = py.import("tpdecomp.reconstruct")?.getattr("analyse")?;
         let art = segments.getattr("detect")?.call1((data,))?;
         if !art.getattr("kind")?.eq("exe")?
             || !art.getattr("version")?.eq("7.0")?
@@ -2242,24 +2118,9 @@ pub mod bridge {
                 "unit init tracing needs a TP 7.0 EXE",
             ));
         }
-        let res = analyse.call1((data,))?;
-        let parts = crate::tpu::unpack_exact(&res, 5)?;
-        let split = &parts[1];
-        let inits = pyo3::types::PyDict::new(py);
-        for ins in split.getattr("prologue")?.try_iter()? {
-            let ins = ins?;
-            if ins.getattr("text")?.eq("push bp")?
-                || ins.getattr("id")?.eq(segments.getattr("X86_INS_ENTER")?)?
-            {
-                break;
-            }
-            if ins.getattr("far_call")?.is_none() {
-                continue;
-            }
-            let pair = unpack_pair_sg(&ins.getattr("far_call")?)?;
-            inits.call_method1("setdefault", (&pair[0], &pair[1]))?;
-        }
-        Ok(inits.into_any().unbind())
+        let mz = crate::mz::parse_mz(py, &super::bytes_of(data)?)?;
+        let main = crate::exe::decode_main(&mz);
+        Ok(crate::exe::unit_init_entries(&main.instructions).into_pyobject(py)?.into_any().unbind())
     }
 
     /// `segments.qualify_segments` twin: kind per relocation span.

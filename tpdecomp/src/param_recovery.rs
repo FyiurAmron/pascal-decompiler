@@ -1,0 +1,503 @@
+//! Native evidence for Turbo Pascal stack parameter recovery.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::s6::MInsn;
+use crate::span::has_pfx;
+use crate::x86_ids::*;
+use crate::model::ParamSlotMirror;
+
+pub type Accesses = BTreeMap<i64, (i64, Vec<usize>)>;
+pub type PushShape = Vec<(String, i64)>;
+
+pub(crate) fn parameter_operands(insn: &MInsn) -> Vec<(i64, i64)> {
+    let mnemonic_id = match insn.mnemonic.as_str() {
+        "lds" => X86_INS_LDS, "les" => X86_INS_LES, "lss" => X86_INS_LSS,
+        "lfs" => X86_INS_LFS, "lgs" => X86_INS_LGS, _ => 0,
+    };
+    crate::s1a::bp_operands(mnemonic_id, &insn.op_str)
+}
+
+/// Collect all plain BP-relative operand accesses in instruction order.
+pub fn access_inventory(body: &[MInsn]) -> Accesses {
+    let mut touched = Accesses::new();
+    for (position, insn) in body.iter().enumerate() {
+        for (offset, width) in parameter_operands(insn) {
+            if offset != 0 {
+                let (maximum, positions) = touched.entry(offset).or_default();
+                *maximum = (*maximum).max(width);
+                positions.push(position);
+            }
+        }
+    }
+    touched
+}
+
+pub type HelperNames = HashMap<i64, String>;
+
+fn string_copy(
+    body: &[MInsn], position: usize, helpers: &HelperNames,
+) -> Option<(bool, Option<i64>)> {
+    let incoming = match body.get(position)?.id {
+        X86_INS_LDS => true,
+        X86_INS_LES => false,
+        _ => return None,
+    };
+    let mut capacity = None;
+    let mut saw_length = false;
+    for insn in &body[position + 1..] {
+        saw_length |= insn.id == X86_INS_LODSB && !has_pfx(&insn.raw, b"\xf2\xf3");
+        let repeated = matches!(insn.id, X86_INS_MOVSB | X86_INS_MOVSW | X86_INS_STOSB |
+            X86_INS_STOSW | X86_INS_LODSB | X86_INS_LODSW | X86_INS_INSB | X86_INS_INSW |
+            X86_INS_OUTSB | X86_INS_OUTSW) && has_pfx(&insn.raw, b"\xf3");
+        let direct = matches!(insn.id, X86_INS_MOVSB | X86_INS_MOVSW)
+            && !has_pfx(&insn.raw, b"\xf2\xf3");
+        if repeated || direct {
+            return (!incoming || saw_length).then_some((incoming, capacity));
+        }
+        if !incoming && insn.id == X86_INS_LCALL
+            && insn.far_call.and_then(|(_, off)| helpers.get(&off))
+                .is_some_and(|name| name.starts_with("str_"))
+        {
+            return Some((false, capacity));
+        }
+        if incoming && insn.mnemonic == "cmp" {
+            if let Some(value) = insn.op_str.strip_prefix("al, ").and_then(unsigned_immediate) {
+                capacity = Some(value);
+            }
+        }
+    }
+    None
+}
+
+static ES_ACCESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bes:\[").unwrap());
+
+fn helper_kind(body: &[MInsn], position: usize, helpers: &HelperNames) -> Option<&'static str> {
+    let (mut segment, mut offset) = (false, false);
+    for insn in &body[position + 1..] {
+        let text = insn.text();
+        if ES_ACCESS.is_match(&text) {
+            return None;
+        }
+        if insn.id == X86_INS_PUSH {
+            if matches!(text.as_str(), "push es" | "push ds" | "push ss" | "push cs") {
+                segment = true;
+            } else if matches!(text.as_str(), "push si" | "push di" | "push bx")
+                || text.contains("di") || text.contains("si")
+            {
+                offset = true;
+            }
+        }
+        if insn.id == X86_INS_LCALL {
+            if let Some((_, target)) = insn.far_call {
+                if !segment || !offset {
+                    return None;
+                }
+                let name = helpers.get(&target)?;
+                if name.starts_with("str_") || name.starts_with("text_") {
+                    return Some("string");
+                }
+                if crate::helpers::UNTYPED.contains(&name.as_str()) {
+                    return None;
+                }
+                return (name.contains("file") || name == "io_check").then_some("Text");
+            }
+        }
+        let near_call = insn.id == X86_INS_CALL && !has_pfx(&insn.raw, b"\xf2");
+        if (insn.id == X86_INS_RET && !has_pfx(&insn.raw, b"\xf2\xf3"))
+            || (insn.id == X86_INS_RETF && !has_pfx(&insn.raw, b"\xf2"))
+            || insn.id == X86_INS_IRET
+            || insn.branch_target.is_some() && !near_call && insn.id != X86_INS_LCALL
+        {
+            return None;
+        }
+    }
+    None
+}
+
+fn slot(offset: i64, size: i64, is_var: bool, kind: &str, capacity: Option<i64>) -> ParamSlotMirror {
+    ParamSlotMirror {
+        offset, size, is_var, typename: kind.to_owned(), capacity, is_link: false, is_result: false,
+    }
+}
+
+/// Classify the layout and logged reason for a four-byte parameter.
+pub fn far_slot(
+    body: &[MInsn], offset: i64, helpers: &HelperNames,
+) -> Option<(ParamSlotMirror, String)> {
+    static INDEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[sd]i\b").unwrap());
+    static HIGH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bes:\[di \+ 2\]").unwrap());
+    static BYTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"es:\[[^\]]+\],\s*(al|ah|bl|bh|cl|ch|dl|dh)\b",
+    ).unwrap());
+    let mut loads = Vec::new();
+    let mut pointer = false;
+    for (position, insn) in body.iter().enumerate() {
+        if !matches!(insn.id, X86_INS_LDS | X86_INS_LES | X86_INS_MOV) {
+            continue;
+        }
+        let accesses = parameter_operands(insn);
+        if matches!(insn.id, X86_INS_LDS | X86_INS_LES) && accesses.contains(&(offset, 4)) {
+            loads.push((position, insn.id));
+        } else if insn.id == X86_INS_MOV && accesses.iter().any(|&(target, _)| target == offset)
+            && insn.op_str.split(',').any(|piece| !piece.contains("[bp") && INDEX.is_match(piece))
+        {
+            pointer = true;
+        }
+    }
+    let lds = || loads.iter().filter(|&&(_, id)| id == X86_INS_LDS).map(|&(position, _)| position);
+    let les = || loads.iter().filter(|&&(_, id)| id == X86_INS_LES).map(|&(position, _)| position);
+    for position in lds() {
+        if let Some((true, capacity)) = string_copy(body, position, helpers) {
+            let reason = capacity.map_or_else(|| format!("string@{offset}"), |cap| format!("string@{offset}[{cap}]"));
+            return Some((slot(offset, 4, false, "string", capacity), reason));
+        }
+    }
+    let var = |kind: &'static str, reason: &'static str| {
+        (slot(offset, 4, true, kind, None), format!("{reason}@{offset}"))
+    };
+    for position in les() {
+        match helper_kind(body, position, helpers) {
+            Some("string") => return Some(var("string", "var-string")),
+            Some("Text") => return Some(var("Text", "var-text")),
+            _ => {}
+        }
+    }
+    for position in les() {
+        let stores: Vec<_> = body.iter().skip(position + 1).take(13)
+            .take_while(|insn| insn.id != X86_INS_LES).map(MInsn::text)
+            .filter(|text| ES_ACCESS.is_match(text)).collect();
+        if stores.iter().any(|text| HIGH.is_match(text)) {
+            return Some(var("LongInt", "var-longint"));
+        }
+        if !stores.is_empty() {
+            return Some(if stores.iter().all(|text| text.contains("byte ptr") || BYTE.is_match(text)) {
+                var("Byte", "var-byte")
+            } else {
+                var("Word", "var-word")
+            });
+        }
+    }
+    if les().next().is_some() {
+        return Some(var("Word", "var-word"));
+    }
+    if lds().any(|position| helper_kind(body, position, helpers) == Some("string")) {
+        return Some(var("string", "var-string"));
+    }
+    (pointer || !loads.is_empty()).then(|| {
+        (slot(offset, 4, false, "Pointer", None), format!("pointer@{offset}"))
+    })
+}
+
+fn compared_immediate(insn: &MInsn) -> Option<i64> {
+    if !matches!(insn.id, X86_INS_CMP | X86_INS_TEST) {
+        return None;
+    }
+    let (_, operand) = insn.op_str.rsplit_once(", ")?;
+    unsigned_immediate(operand)
+}
+
+fn unsigned_immediate(operand: &str) -> Option<i64> {
+    if let Some(digits) = operand.strip_prefix("0x") {
+        if !digits.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')) {
+            return None;
+        }
+        i64::from_str_radix(digits, 16).ok()
+    } else if operand.bytes().all(|byte| byte.is_ascii_digit()) {
+        operand.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn signed_jump(insn: &MInsn) -> bool {
+    matches!(insn.id, X86_INS_JL | X86_INS_JLE | X86_INS_JG | X86_INS_JGE)
+        && !has_pfx(&insn.raw, b"\xf2")
+}
+
+/// Infer the scalar spelling of a two-byte slot from its consumers.
+pub fn scalar_kind(body: &[MInsn], offset: i64, width: i64, positions: &[usize]) -> &'static str {
+    if width == 1 || offset % 2 != 0 {
+        let comparisons: Vec<_> = positions.iter().filter_map(|&position| {
+            Some((position, compared_immediate(body.get(position)?)?))
+        }).collect();
+        let boolean = !comparisons.is_empty()
+            && comparisons.iter().all(|&(_, value)| matches!(value, 0 | 1));
+        for (position, value) in comparisons {
+            let jump = body.get(position + 1).is_some_and(|insn| {
+                (signed_jump(insn) || matches!(insn.id,
+                    X86_INS_JE | X86_INS_JNE | X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE))
+                    && !has_pfx(&insn.raw, b"\xf2")
+            });
+            if boolean && (jump || body[position].id == X86_INS_TEST) {
+                return "Boolean";
+            }
+            if jump && (0x20..=0x7E).contains(&value) {
+                return "Char";
+            }
+        }
+        let joined = positions.iter().filter_map(|&position| body.get(position))
+            .map(MInsn::text).collect::<Vec<_>>().join(" ");
+        if joined.chars().collect::<Vec<_>>().windows(3)
+            .any(|part| part[0] == '\'' && part[1] != '\'' && part[2] == '\'')
+        {
+            return "Char";
+        }
+        return "Byte";
+    }
+    let operand = format!("[bp + {offset}]");
+    for &position in positions {
+        let Some(insn) = body.get(position) else { continue };
+        if insn.raw == [0x99] && position.checked_sub(1).and_then(|index| body.get(index))
+            .is_some_and(|previous| previous.op_str.contains(&operand))
+        {
+            return "Integer";
+        }
+        if insn.id == X86_INS_MOV && insn.op_str.contains(&operand) {
+            for next in body.iter().skip(position + 1).take(3) {
+                if next.raw == [0x99] {
+                    return "Integer";
+                }
+                if matches!(next.id, X86_INS_MOV | X86_INS_PUSH | X86_INS_CMP |
+                    X86_INS_LES | X86_INS_LDS | X86_INS_LCALL)
+                    || matches!(next.id, X86_INS_ADD | X86_INS_SUB) && !has_pfx(&next.raw, b"\xf0")
+                    || next.id == X86_INS_CALL && !has_pfx(&next.raw, b"\xf2")
+                {
+                    break;
+                }
+            }
+        }
+        if insn.id == X86_INS_CMP && body.get(position + 1).is_some_and(signed_jump) {
+            return "Integer";
+        }
+    }
+    "Word"
+}
+
+fn moves(body: &[MInsn]) -> impl Iterator<Item = (&str, &str)> {
+    body.iter().filter(|insn| insn.id == X86_INS_MOV).filter_map(|insn| {
+        let (dst, src) = insn.op_str.split_once(',')?;
+        (!src.contains(',')).then_some((dst.trim(), src.trim()))
+    })
+}
+
+fn moved_halves<'a>(body: &'a [MInsn], halves: &[i64]) -> (HashMap<&'a str, i64>, BTreeMap<i64, i64>) {
+    static ADDRESS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[(0x[0-9a-f]+)\]").unwrap());
+    let operands: Vec<_> = halves.iter().map(|offset| format!("[bp + {offset}]")).collect();
+    let mut loads = HashMap::new();
+    for (dst, src) in moves(body) {
+        if matches!(dst, "ax" | "bx" | "cx" | "dx" | "si" | "di") {
+            for (&half, operand) in halves.iter().zip(&operands) {
+                if src.contains(operand) {
+                    loads.insert(dst, half);
+                }
+            }
+        }
+    }
+    let stores = moves(body).filter_map(|(dst, src)| {
+        let half = *loads.get(src)?;
+        let address = ADDRESS.captures(dst)?.get(1)?.as_str();
+        Some((i64::from_str_radix(&address[2..], 16).ok()?, half))
+    }).collect();
+    (loads, stores)
+}
+
+/// Check adjacent words for evidence that they travel as one LongInt.
+pub fn is_long_pair(body: &[MInsn], offset: i64, long_globals: &HashSet<i64>) -> bool {
+    static CMP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"cmp\s+(ax|dx),\s*(?:word ptr\s*)?\[bp \+ (\d+)\]").unwrap()
+    });
+    let Some(high) = offset.checked_add(2) else { return false };
+    let compared: HashMap<_, _> = body.iter().filter(|insn| insn.id == X86_INS_CMP)
+        .filter_map(|insn| {
+            let text = insn.text();
+            let groups = CMP.captures(&text)?;
+            Some((groups[2].parse::<i64>().ok()?, &groups[1] == "ax"))
+        }).collect();
+    if compared.get(&offset) == Some(&true) && compared.get(&high) == Some(&false) {
+        return true;
+    }
+    let (low_operand, high_operand) = (format!("[bp + {offset}]"), format!("[bp + {high}]"));
+    let (low_compact, high_compact) = (format!("[bp+{offset}]"), format!("[bp+{high}]"));
+    for (index, insn) in body.iter().enumerate() {
+        if matches!(insn.id, X86_INS_ADC | X86_INS_SBB) && !has_pfx(&insn.raw, b"\xf0") {
+            let operands = insn.op_str.replace(' ', "");
+            if operands.contains(&low_compact) || operands.contains(&high_compact) {
+                return true;
+            }
+        }
+        if insn.id == X86_INS_PUSH && insn.op_str.contains(&low_operand)
+            && body.get(index + 1).is_some_and(|next| {
+                next.id == X86_INS_PUSH && next.op_str.contains(&high_operand)
+            })
+        {
+            return true;
+        }
+    }
+    let (loads, stores) = moved_halves(body, &[offset, high]);
+    if !loads.values().any(|&half| half == offset) || !loads.values().any(|&half| half == high) {
+        return false;
+    }
+    if stores.keys().any(|address| long_globals.contains(address)) {
+        return true;
+    }
+    let stores: Vec<_> = stores.into_iter().collect();
+    stores.windows(2).any(|pair| pair[1].0 - pair[0].0 == 2 && pair[1].1 != pair[0].1)
+}
+
+/// Check three words for Real operations or a coherent six-byte transfer.
+pub fn is_real_slot(body: &[MInsn], offset: i64, real_helpers: &HashSet<i64>) -> bool {
+    static FPU: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b(fld|fstp|fadd|fsub|fmul|fdiv|fcomp)\b").unwrap());
+    if body.iter().any(|insn| {
+        FPU.is_match(&insn.text())
+            || insn.id == X86_INS_LCALL && insn.far_call.is_some_and(|(_, off)| real_helpers.contains(&off))
+    }) {
+        return true;
+    }
+    let Some(last) = offset.checked_add(4) else { return false };
+    let (loads, stores) = moved_halves(body, &[offset, offset + 2, last]);
+    if loads.values().collect::<HashSet<_>>().len() != 3 {
+        return false;
+    }
+    let stores: Vec<_> = stores.into_iter().collect();
+    stores.windows(3).any(|triple| {
+        let [(a, low), (b, mid), (c, high)] = triple else { unreachable!() };
+        b - a == 2 && c - b == 2 && low != mid && low != high && mid != high
+    })
+}
+
+/// Infer an unused slot only if all parsed callers cover it the same way.
+pub fn hole_cover(
+    shapes: &[PushShape], base: i64, top: i64, offset: i64, end: i64,
+) -> Vec<(i64, &'static str)> {
+    let mut agreed = None;
+    for site in shapes {
+        let mut hi = top;
+        let mut spans = Vec::new();
+        for (kind, count) in site {
+            let Some(lo) = count.checked_mul(2).and_then(|width| hi.checked_sub(width)) else {
+                return Vec::new();
+            };
+            if hi > offset && lo < end {
+                let spelling = match (kind.as_str(), *count) {
+                    ("far", 2) if offset <= lo && hi <= end => "Pointer",
+                    ("word", 1) if offset <= lo && hi <= end => "Word",
+                    _ => return Vec::new(),
+                };
+                spans.push((lo, hi, spelling));
+            }
+            hi = lo;
+        }
+        if hi != base {
+            return Vec::new();
+        }
+        spans.sort_unstable();
+        let mut cursor = offset;
+        let mut sequence = Vec::new();
+        for (lo, hi, kind) in spans {
+            if lo != cursor {
+                return Vec::new();
+            }
+            sequence.push((hi - lo, kind));
+            cursor = hi;
+        }
+        if cursor != end || agreed.as_ref().is_some_and(|previous| previous != &sequence) {
+            return Vec::new();
+        }
+        agreed = Some(sequence);
+    }
+    agreed.unwrap_or_default()
+}
+
+/// Resolve all recovered slots, requiring an exact callee and caller layout.
+pub fn recover_parameters(
+    body: &[MInsn], ret_bytes: i64, far: bool, pushes: &[i64],
+    long_globals: &HashSet<i64>, helpers: &HelperNames, push_shapes: &[PushShape],
+) -> Result<(Vec<ParamSlotMirror>, String), String> {
+    let base: i64 = if far { 6 } else { 4 };
+    let top = base.checked_add(ret_bytes).ok_or_else(|| "parameter extent overflow".to_owned())?;
+    let touched = access_inventory(body);
+    let real_helpers = helpers.iter().filter(|(_, name)| matches!(name.as_str(), "real_load" | "real_store"))
+        .map(|(&offset, _)| offset).collect();
+    let mut slots = Vec::new();
+    let mut reasons = Vec::new();
+    let mut cursor = base;
+    while cursor < top {
+        let Some((width, positions)) = touched.get(&cursor) else {
+            let end = touched.range(cursor + 1..).next().map_or(top, |(&next, _)| next.min(top));
+            let odd_inside = touched.range(cursor..end).any(|(&offset, _)| offset % 2 != 0);
+            let covered = if end - cursor == 2 && !odd_inside {
+                vec![(2, "Word")]
+            } else if !odd_inside {
+                hole_cover(push_shapes, base, top, cursor, end)
+            } else {
+                Vec::new()
+            };
+            if covered.is_empty() {
+                return Err(format!("unaccessed slot at +{cursor}"));
+            }
+            for (size, kind) in covered {
+                slots.push(slot(cursor, size, false, kind, None));
+                reasons.push(if kind == "Pointer" { format!("unused-ptr@{cursor}") }
+                             else { format!("unused@{cursor}") });
+                cursor += size;
+            }
+            continue;
+        };
+        if *width >= 4 || (top - cursor >= 4 && !touched.contains_key(&(cursor + 2))
+            && touched.range(cursor + 1..cursor + 4).next().is_some())
+        {
+            let Some((parameter, reason)) = far_slot(body, cursor, helpers) else {
+                return Err(reasons.pop().unwrap_or_else(|| format!("opaque far slot at +{cursor}")));
+            };
+            slots.push(parameter);
+            reasons.push(reason);
+            cursor += 4;
+            continue;
+        }
+        if *width == 2 && top - cursor >= 6 && touched.contains_key(&(cursor + 2))
+            && touched.contains_key(&(cursor + 4)) && is_real_slot(body, cursor, &real_helpers)
+        {
+            slots.push(slot(cursor, 6, false, "Real", None));
+            reasons.push(format!("real@{cursor}"));
+            cursor += 6;
+            continue;
+        }
+        if *width == 2 && top - cursor >= 4 && touched.get(&(cursor + 2)).is_some_and(|(width, _)| *width == 2)
+            && is_long_pair(body, cursor, long_globals)
+        {
+            slots.push(slot(cursor, 4, false, "LongInt", None));
+            reasons.push(format!("long@{cursor}"));
+            cursor += 4;
+            continue;
+        }
+        let kind = scalar_kind(body, cursor, *width, positions);
+        slots.push(slot(cursor, 2, false, kind, None));
+        reasons.push(format!("{kind}@{cursor}"));
+        cursor += 2;
+    }
+    if cursor != top {
+        return Err(format!("slots overshoot +{top}"));
+    }
+    for (&offset, (width, positions)) in touched.range(top..) {
+        if *width >= 4 && positions.iter().any(|&position| {
+            string_copy(body, position, helpers).is_some_and(|(incoming, _)| !incoming)
+        }) {
+            let mut parameter = slot(offset, 4, false, "string", None);
+            parameter.is_result = true;
+            slots.push(parameter);
+            reasons.push(format!("result@{offset}"));
+        }
+    }
+    let want = ret_bytes + if slots.iter().any(|parameter| parameter.is_result) { 4 } else { 0 };
+    if let Some(total) = pushes.iter().find(|&&total| total != want && total != ret_bytes) {
+        return Err(format!("caller pushes {total} != ret {ret_bytes}"));
+    }
+    slots.sort_by_key(|parameter| std::cmp::Reverse(parameter.offset));
+    Ok((slots, reasons.join("; ")))
+}

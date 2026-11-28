@@ -1,0 +1,427 @@
+//! Emit Pascal unit bodies from resolved declarations and procedure statements.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use indexmap::IndexMap;
+
+pub struct UnitPreamble<'a> {
+    pub unit_name: &'a str,
+    pub source: Option<(&'a str, &'a str)>,
+    pub directives: (bool, bool, bool),
+    pub interface_uses: &'a [String],
+    pub aliases: &'a [String],
+    pub types: &'a [String],
+    pub fields: &'a [String],
+    pub declares_block: bool,
+    pub comments: bool,
+}
+
+/// Emit the unit header and its interface declarations.
+pub fn unit_preamble(unit: UnitPreamble<'_>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if unit.comments {
+        if let Some((name, version)) = unit.source.filter(|(name, _)| !name.is_empty()) {
+            lines.push(format!("{{ tpdecomp: reconstructed from {name} (Turbo Pascal {version}) }}"));
+        }
+    }
+    lines.push(format!("unit {};", unit.unit_name));
+    for (enabled, directive) in [
+        (unit.directives.0, "{$G+}"), (unit.directives.1, "{$I-}"), (unit.directives.2, "{$V-}"),
+    ] {
+        if enabled {
+            lines.push(directive.into());
+        }
+    }
+    lines.push("interface".into());
+    if !unit.interface_uses.is_empty() {
+        lines.push(format!("uses {};", unit.interface_uses.join(", ")));
+    }
+    for types in [unit.aliases, if unit.declares_block { unit.types } else { &[] }] {
+        if !types.is_empty() {
+            lines.push("type".into());
+            lines.extend_from_slice(types);
+        }
+    }
+    if unit.declares_block && !unit.fields.is_empty() {
+        lines.push("var".into());
+        if unit.comments {
+            lines.extend([
+                "  { Synthetic globals reproduce the original data-segment layout;",
+                "    names encode original ds offsets. TPC 7.0 starts",
+                "    data at ds:0052h with file I/O and ds:0050h otherwise.",
+                "    F names mark unreferenced gaps; their types are layout-only",
+                "    placeholders, not recovered declarations. }",
+            ].into_iter().map(str::to_owned));
+        }
+        lines.extend_from_slice(unit.fields);
+    }
+    lines
+}
+
+pub struct ProcedureText {
+    pub start: i64,
+    pub name: String,
+    pub header: String,
+    pub result: Option<String>,
+    pub locals: Vec<(String, String, i64)>,
+    pub statements: Vec<String>,
+    pub labels: BTreeMap<i64, String>,
+    pub stack_check: bool,
+    pub recorded_line: Option<i64>,
+}
+
+pub struct LinkedProcedureOptions<'a> {
+    pub data_paragraph: i64,
+    pub slots: &'a IndexMap<i64, Vec<crate::model::ParamSlotMirror>>,
+    pub string_aliases: &'a BTreeMap<i64, String>,
+    pub recorded_lines: &'a BTreeMap<i64, i64>,
+    pub line_tables: &'a BTreeMap<String, crate::tpulines::ProcLines>,
+    pub comments: bool,
+}
+
+pub struct LinkedProcedureText {
+    pub procedures: Vec<ProcedureText>,
+    pub init: Option<i64>,
+    pub special: BTreeMap<i64, String>,
+    pub publics: HashSet<i64>,
+    pub near: HashSet<i64>,
+    pub near_forwards: HashSet<i64>,
+    pub io_checked: bool,
+    pub io_minus: bool,
+    pub var_relaxed: bool,
+    pub gplus: bool,
+}
+
+impl LinkedProcedureText {
+    /// Assemble the unit interface and implementation from the prepared declarations.
+    pub fn render(self, mut preamble: UnitPreamble<'_>, declarations: UnitDeclarations<'_>) -> String {
+        preamble.directives = (self.gplus, self.io_minus && !self.io_checked, self.var_relaxed);
+        let mut lines = unit_preamble(preamble);
+        let headings: Vec<_> = self.procedures.iter().map(|procedure| (
+            procedure.start, procedure.name.clone(), procedure.header.clone(), procedure.result.clone(),
+        )).collect();
+        let init_labels = self.init.and_then(|init| self.procedures.iter()
+            .find(|procedure| procedure.start == init)).map(|procedure| &procedure.labels);
+        lines.extend(unit_declarations(UnitDeclarations {
+            procedures: &headings, publics: &self.publics, near_forwards: &self.near_forwards,
+            special: &self.special, init_labels: init_labels.unwrap_or(declarations.init_labels),
+            ..declarations
+        }));
+        finish_unit(
+            lines, self.procedures, self.init,
+            &self.special, &self.near_forwards, &self.publics, &self.near,
+        )
+    }
+}
+
+/// Render every prepared body with unit-wide names, types, and aliases.
+pub fn render_linked_procedures(
+    plan: &crate::exe::LinkedUnitPlan,
+    bodies: crate::exe::LinkedUnitBodies,
+    mut context: crate::s1b::SpanCtx,
+    options: LinkedProcedureOptions<'_>,
+) -> Result<LinkedProcedureText, (i64, &'static str)> {
+    use crate::exe::{linked_public_entries, near_call_targets, rewrite_link_constants, SpanLinkSymbols};
+    use crate::span_text::{chain_temps_land, convert_linked_span, render_special_body};
+
+    context.system_seg = Some(plan.system);
+    context.helpers = plan.helpers.iter().map(|(&offset, shape)| {
+        (offset, crate::model::HelperMirror {
+            name: shape.name.clone(), pops: shape.pops, framed: shape.framed, note: shape.note.clone(),
+        })
+    }).collect();
+    context.spans.clone_from(&plan.starts);
+    context.run_ranges.clone_from(&plan.run_ranges);
+    context.params = options.slots.clone();
+    context.results = bodies.procedures.iter().filter_map(|body| {
+        let slots = options.slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
+        crate::exe::result_type(&body.instructions, slots).map(|kind| (body.start, kind.into()))
+    }).collect();
+    let io_checked = bodies.procedures.iter().flat_map(|body| &body.instructions).any(|insn| {
+        insn.far_call.is_some_and(|(segment, offset)| {
+            segment == plan.system && plan.helpers.get(&offset).is_some_and(|shape| shape.name == "io_check")
+        })
+    });
+    context.io_bare = !io_checked;
+    let returns: HashMap<_, _> = bodies.procedures.iter()
+        .map(|body| (body.start, body.return_bytes)).collect();
+    let calls = bodies.procedures.iter().map(|body| {
+        (body.start, near_call_targets(&body.instructions))
+    }).collect();
+    let code_names: IndexMap<_, _> = plan.starts.iter().copied().filter(|&start| Some(start) != plan.init)
+        .map(|start| (start, plan.entries.get(&start).cloned().unwrap_or_else(|| format!("P{start:04X}"))))
+        .collect();
+    let first_public = plan.entries.iter().min_by_key(|&(&address, _)| address)
+        .map(|(_, name)| name.as_str());
+    let mut procedures = Vec::with_capacity(bodies.procedures.len());
+    let mut special = BTreeMap::new();
+    let mut near = HashSet::new();
+    let mut io_minus = false;
+    let mut var_relaxed = false;
+    for (index, body) in bodies.procedures.into_iter().enumerate() {
+        let start = body.start;
+        let &(run_start, run_end) = plan.run_ranges.get(index).ok_or((start, "tiling"))?;
+        let name = plan.entries.get(&start).cloned().unwrap_or_else(|| format!("P{start:04X}"));
+        let code_symbol = if plan.init == Some(start) { first_public.unwrap_or(&name) } else { &name };
+        let mut ctx = context.clone();
+        ctx.body_start = body.body_start;
+        ctx.body_end = body.body_end;
+        ctx.sub_sp = body.sub_sp;
+        ctx.allow_for = true;
+        ctx.allow_temps = true;
+        ctx.record_text = plan.records.iter()
+            .filter(|record| (run_start..run_end).contains(&record.offset))
+            .map(|record| (record.offset, record.bytes.clone())).collect();
+        ctx.run_order = ctx.record_text.keys().copied().collect();
+        let data_symbol = ctx.variables.iter().filter(|(_, (name, _))| {
+            name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        }).min_by_key(|&(&offset, _)| offset).map(|(_, (name, _))| name.as_str());
+        let instructions = rewrite_link_constants(&body.instructions, SpanLinkSymbols {
+            paragraph: ctx.paragraph, data_paragraph: options.data_paragraph, data_symbol,
+            code_symbol, code_names: &code_names,
+        }).unwrap_or(body.instructions);
+        let recorded_line = options.recorded_lines.get(&start).copied();
+        if let Some(kind) = body.special {
+            let statements = render_special_body(&instructions, &ctx, options.comments)
+                .map_err(|reason| (start, reason))?;
+            procedures.push(ProcedureText {
+                start, name, header: String::new(), result: None, locals: Vec::new(),
+                statements, labels: BTreeMap::new(), stack_check: false, recorded_line,
+            });
+            special.insert(start, kind.to_owned());
+            continue;
+        }
+        let slots = options.slots.get(&start).cloned();
+        if body.needs_recovery && slots.is_none() {
+            return Err((start, "params"));
+        }
+        let slots = slots.unwrap_or_default();
+        let mut span = convert_linked_span(
+            instructions.clone(), ctx.clone(), &returns, slots.clone(), options.comments,
+        ).map_err(|reason| (start, reason))?;
+        if !chain_temps_land(&span.engine.ctx) {
+            ctx.allow_temps = false;
+            span = convert_linked_span(instructions, ctx, &returns, slots, options.comments)
+                .map_err(|reason| (start, reason))?;
+        }
+        io_minus |= !span.engine.ctx.i_minus.is_empty();
+        var_relaxed |= !span.engine.ctx.vrelax.is_empty();
+        if !body.far {
+            near.insert(start);
+        }
+        let table = options.line_tables.get(&name).or_else(|| options.line_tables.get(&name.to_lowercase()));
+        procedures.push(linked_procedure_text(
+            start, name, body.stack_check, recorded_line, span, options.string_aliases, table,
+        ));
+    }
+    let (publics, near_forwards) = linked_public_entries(
+        &plan.starts, &plan.entries.keys().copied().collect(), &calls,
+        plan.init, &special.keys().copied().collect(), &near,
+    );
+    Ok(LinkedProcedureText {
+        procedures, init: plan.init, special, publics, near, near_forwards,
+        io_checked, io_minus, var_relaxed, gplus: bodies.gplus,
+    })
+}
+
+/// Carry a converted body through header emission and optional TPU line relaying.
+pub fn linked_procedure_text(
+    start: i64,
+    name: String,
+    stack_check: bool,
+    recorded_line: Option<i64>,
+    span: crate::span_text::ConvertedSpan,
+    aliases: &BTreeMap<i64, String>,
+    table: Option<&crate::tpulines::ProcLines>,
+) -> ProcedureText {
+    let statements = table.and_then(|table| {
+        crate::tpulines::reflow_body(&span.line_identities, &table.entries, 8)
+    }).unwrap_or(span.lines);
+    ProcedureText {
+        start, name, stack_check, recorded_line,
+        header: parameter_declarations(&span.engine.ctx.slots, false, aliases),
+        result: span.function_type.map(str::to_owned),
+        locals: span.declarations,
+        statements,
+        labels: span.labels.into_iter().collect(),
+    }
+}
+
+pub type ProcedureHeading = (i64, String, String, Option<String>);
+
+/// Spell explicit parameters in declaration order, retaining slot numbering.
+pub fn parameter_declarations(
+    slots: &[crate::model::ParamSlotMirror],
+    const_strings: bool,
+    string_aliases: &BTreeMap<i64, String>,
+) -> String {
+    let mut declarations = Vec::new();
+    for (index, slot) in slots.iter().enumerate() {
+        if slot.is_link || slot.is_result {
+            continue;
+        }
+        let string = slot.typename == "string";
+        let mode = if slot.is_var { "var " } else if const_strings && string { "const " } else { "" };
+        let alias = slot.capacity.filter(|_| string).and_then(|cap| string_aliases.get(&cap));
+        let typename = match (alias, slot.capacity) {
+            (Some(alias), _) => alias.clone(),
+            (None, Some(capacity)) if capacity != 0 => format!("{}[{capacity}]", slot.typename),
+            _ => slot.typename.clone(),
+        };
+        let name = crate::s1b_help::param_slot_name(index as i64);
+        declarations.push(format!("{mode}{name}: {typename}"));
+    }
+    if declarations.is_empty() {
+        String::new()
+    } else {
+        format!("({})", declarations.join("; "))
+    }
+}
+
+pub struct UnitDeclarations<'a> {
+    pub procedures: &'a [ProcedureHeading],
+    pub publics: &'a HashSet<i64>,
+    pub near_forwards: &'a HashSet<i64>,
+    pub special: &'a BTreeMap<i64, String>,
+    pub implementation_uses: &'a [String],
+    pub absolute_tables: &'a BTreeMap<i64, (i64, i64)>,
+    pub absolute_vars: &'a BTreeMap<i64, (String, String, String)>,
+    pub absolute_lines: &'a [String],
+    pub init_labels: &'a BTreeMap<i64, String>,
+}
+
+fn procedure_heading(name: &str, header: &str, result: Option<&str>) -> String {
+    if let Some(kind) = result {
+        format!("function {name}{header}: {kind}")
+    } else {
+        format!("procedure {name}{header}")
+    }
+}
+
+/// Emit public signatures and the implementation declarations ahead of the bodies.
+pub fn unit_declarations(unit: UnitDeclarations<'_>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (start, name, header, result) in unit.procedures {
+        if !unit.publics.contains(start) || unit.near_forwards.contains(start) {
+            continue;
+        }
+        if let Some(kind) = unit.special.get(start) {
+            lines.push(format!("procedure {name}; {kind};"));
+        } else {
+            lines.push(format!("{};", procedure_heading(name, header, result.as_deref())));
+        }
+    }
+    lines.push("implementation".into());
+    if !unit.implementation_uses.is_empty() {
+        lines.push(format!("uses {};", unit.implementation_uses.join(", ")));
+    }
+    if !unit.absolute_tables.is_empty() || !unit.absolute_vars.is_empty() || !unit.absolute_lines.is_empty() {
+        lines.push("var".into());
+        for (&base, &(count, factor)) in unit.absolute_tables {
+            lines.push(format!(
+                "  K{base:04X}: array[0..{}] of string[{}] absolute $0000:${base:04X};",
+                count - 1, factor - 1,
+            ));
+        }
+        for (&offset, (name, _, spelling)) in unit.absolute_vars {
+            lines.push(format!("  {name}: {spelling} absolute $0000:${offset:04X};"));
+        }
+        lines.extend_from_slice(unit.absolute_lines);
+    }
+    if !unit.init_labels.is_empty() {
+        lines.extend(label_declaration(unit.init_labels));
+    }
+    for (start, name, header, result) in unit.procedures {
+        if unit.near_forwards.contains(start) {
+            lines.push(format!("{}; forward;", procedure_heading(name, header, result.as_deref())));
+        }
+    }
+    lines
+}
+
+fn label_declaration(labels: &BTreeMap<i64, String>) -> Vec<String> {
+    let mut lines = vec!["label".to_owned()];
+    for (index, name) in labels.values().enumerate() {
+        let punctuation = if index + 1 == labels.len() { ';' } else { ',' };
+        let line = lines.last_mut().unwrap();
+        if line.chars().count() + 2 + name.chars().count() > 100 {
+            lines.push(format!("  {name}{punctuation}"));
+        } else {
+            line.push(' ');
+            line.push_str(name);
+            line.push(punctuation);
+        }
+    }
+    lines
+}
+
+/// Append bodies, stack-check transitions and recorded source gaps, then indent.
+pub fn finish_unit(
+    mut lines: Vec<String>,
+    procedures: Vec<ProcedureText>,
+    init: Option<i64>,
+    special: &BTreeMap<i64, String>,
+    near_forwards: &HashSet<i64>,
+    publics: &HashSet<i64>,
+    near: &HashSet<i64>,
+) -> String {
+    let mut checking = true;
+    for (index, procedure) in procedures.iter().enumerate() {
+        let top = lines.len();
+        let start = procedure.start;
+        let name = &procedure.name;
+        if procedure.stack_check != checking {
+            checking = procedure.stack_check;
+            lines.push(if checking { "{$S+}" } else { "{$S-}" }.to_owned());
+        }
+        if init == Some(start) {
+            lines.push("begin".into());
+            lines.extend(procedure.statements.iter().cloned());
+            lines.push("end.".into());
+            continue;
+        }
+        if let Some(kind) = special.get(&start) {
+            lines.push(format!("procedure {name}; {kind};"));
+            if kind == "interrupt" {
+                lines.push("begin".into());
+            }
+            lines.extend(procedure.statements.iter().cloned());
+            if kind == "interrupt" {
+                lines.push("end;".into());
+            }
+        } else {
+            let header = &procedure.header;
+            let head = if near_forwards.contains(&start) {
+                if procedure.result.is_some() { format!("function {name}") }
+                else { format!("procedure {name}") }
+            } else {
+                procedure_heading(name, header, procedure.result.as_deref())
+            };
+            let model = if publics.contains(&start) || near.contains(&start) { "" } else { " far;" };
+            lines.push(format!("{head};{model}"));
+            if !procedure.locals.is_empty() {
+                lines.push("var".into());
+                lines.extend(procedure.locals.iter().map(|(name, kind, _)| format!("  {name}: {kind};")));
+            }
+            if !procedure.labels.is_empty() {
+                lines.extend(label_declaration(&procedure.labels));
+            }
+            lines.push("begin".into());
+            lines.extend(procedure.statements.iter().cloned());
+            lines.push("end;".into());
+        }
+        if let Some((here, next, there)) = procedure.recorded_line.and_then(|here| {
+            let next = procedures.get(index + 1)?;
+            Some((here, next, next.recorded_line?))
+        }) {
+            let taken = lines.len() - top + usize::from(next.stack_check != checking);
+            let blanks = there.saturating_sub(here).saturating_sub(taken as i64).max(0) as usize;
+            lines.extend(std::iter::repeat_n(String::new(), blanks));
+        }
+    }
+    if init.is_none() {
+        lines.push("end.".into());
+    }
+    crate::reindent::plan(&(lines.join("\n") + "\n"), 127).0
+}

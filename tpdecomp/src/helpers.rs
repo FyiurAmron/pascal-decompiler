@@ -217,7 +217,7 @@ static SHAPES_LONG: &[(&str, &str, i64, bool, &str)] = &[
     ("8bdc8cda36c5770a36c47f06368b4f04fc3bf7730703f103f94e4ffdf3a4fc8edaca0a00", "move", 10, false, "Move(src, dst, count): overlap-checked rep movsb (probe M1..M4 in probes/py/movefill_probe.py: same bytes in 7.0 and 7.01 links); the 16-byte prefix also opens an unchecked move worker and a lodsb worker, so the window runs through the retf"),
 ];
 
-static UNTYPED: &[&str] = &[
+pub(crate) static UNTYPED: &[&str] = &[
     "file_assign_untyped",
     "file_open_reset_untyped",
     "file_open_rewrite_untyped",

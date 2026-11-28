@@ -192,17 +192,21 @@ pub fn file_sha_at(path: &Path) -> std::io::Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-#[cfg(feature = "python")]
-fn path_key(py: Python<'_>, path: &str) -> String {
-    let absolute = PathBuf::from(path);
+fn path_key(root: &Path, path: &Path) -> String {
+    let absolute = path.to_path_buf();
     let resolved = absolute.canonicalize().unwrap_or(absolute);
-    match repo_root(py) {
-        Ok(root) => match resolved.strip_prefix(&root) {
-            Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
-            Err(_) => path.to_string(),
-        },
-        Err(_) => path.to_string(),
-    }
+    resolved.strip_prefix(root)
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+}
+
+/// True on match, false on mismatch, and None for an unrecorded file.
+pub fn verify_file_at(
+    root: &Path, path: &Path, expected: &IndexMap<String, String>,
+) -> Option<bool> {
+    let key = path_key(root, path);
+    let want = expected.get(&key).or_else(|| expected.get(path.to_string_lossy().as_ref()))?;
+    Some(file_sha_at(path).is_ok_and(|digest| digest == *want))
 }
 
 /// True on match, False on mismatch, None when not recorded.
@@ -212,9 +216,10 @@ pub fn verify_file(
     path: &str,
     expected: HashMap<String, String>,
 ) -> Option<bool> {
-    let key = path_key(py, path);
+    let key = repo_root(py).map(|root| path_key(&root, Path::new(path)))
+        .unwrap_or_else(|_| path.to_owned());
     let want = expected.get(&key).or_else(|| expected.get(path))?;
-    match file_sha(path) {
+    match file_sha_at(Path::new(path)) {
         Ok(digest) => Some(digest == *want),
         Err(_) => Some(false),
     }
