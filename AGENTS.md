@@ -40,21 +40,20 @@ instead, except when reproducing a direct quotation verbatim.
   user or kill unrelated pre-existing instances; orphaned/repeated instances
   can crash WSL.
 - Update `TODO.md` and the dated log as work is completed or priorities change.
-- Report `time de.py corpus/BOMBKI/BOMBKI.EXE --only-main -o /tmp/x.pas` smoke-test time
-  with every commit that modifies codegen (baseline 2026-10-05:
-  BOMBKI 13.0s, OTCHLAN 5.1s). Run test suites with `pytest -v`
-  and CLI checks with `de.py --only-main -v` so phase timings are visible.
-  Test budget is 5 min: plain `pytest` runs the core gate
-  (`extra`-marked heavy tests stay out; core is 731 tests in
-  about 2 min); the heavy tier runs with `pytest -m extra`,
-  and full verification of everything is `pytest -m ""`.
-  Tiering lives in `tests/conftest.py` (sweep-name rule
-  plus explicit slow list); new slow suites must tier
-  themselves there instead of inflating core. Heavy tier
-  runs parallel, emulator tests separately and serial:
+  This includes removing finished items from `TODO.md` as work is completed.
+- Report `time de.py corpus/BOMBKI/BOMBKI.EXE --only-main -o /tmp/x.pas`
+  smoke-test time with every commit that modifies codegen. Run test suites with
+  `pytest -v` and CLI checks with `de.py --only-main -v` so phase timings are
+  visible.
+  Test budget is 5 min: plain `pytest` runs the core gate (`extra`-marked heavy
+  tests stay out; core is 731 tests in about 2 min); the heavy tier runs with
+  `pytest -m extra`, and full verification of everything is `pytest -m ""`.
+  Tiering lives in `tests/conftest.py` (sweep-name rule plus explicit slow
+  list); new slow suites must tier themselves there instead of inflating core.
+  Heavy tier runs parallel, emulator tests separately and serial:
   `pytest -m "extra and not dosbox" -n 4 --dist loadgroup`
-  (xdist file-group pins keep each bundle/capture built
-  once); `pytest -m "extra and dosbox"` runs serially.
+  (xdist file-group pins keep each bundle/capture built once);
+  `pytest -m "extra and dosbox"` runs serially.
 - Verify the worktree, then commit and push when the current task is complete.
 
 ## Working practices
@@ -75,25 +74,19 @@ instead, except when reproducing a direct quotation verbatim.
 - Never set a command timeout above 600 s (600000 ms) without the human's
   explicit approval; ask first.
 
+- A finding or a commit is a milestone marker, not an excuse to stop work.
+  Continue along the current task if possible.
+
+- Temporary build and analysis files belong under the project-local
+  `build/tmp/` directory. Do not use a shared/global `/tmp` location.
+  Compiler probes live in the committed `probes/py/` directory (see
+  `CONTRIBUTING.md`); `build/tmp/` only holds their runtime output and other
+  throwaway files.
+
 ## Autonomy
 
 Do not stop after completing an intermediate task. Continue autonomously with
-the next useful step. Only stop when the entire requested objective is
-complete or you genuinely require information that cannot be obtained
-independently.
-
-Temporary build and analysis files belong under the project-local
-`build/tmp/` directory. Do not use a shared/global `/tmp` location.
-Compiler probes live in the committed `probes/py/` directory (see
-`CONTRIBUTING.md`); `build/tmp/` only holds their runtime output and
-other throwaway files.
-
-## Installing software
-
-- On Windows, prefer portable / temp-only solutions (download-and-extract into
-  a temp dir, then run from there) over system installs whenever possible.
-- On Windows, always ask the human for approval before installing software on
-  the machine (e.g. winget/choco installs).
+the next useful step.
 
 ## Branch workflow
 
@@ -115,8 +108,6 @@ other throwaway files.
   of commits, ideally one per subject. Use the affected-file sets and commit
   messages as a practical guide. These milestone squashes are pre-approved for
   local, unpushed commits on `dev`.
-- Reviews happen on GitHub: push `dev` and open the PR against `dev`; `main`
-  advances only through reviewed merges (fast-forward from `dev`), never by direct push.
 
 ## Committing
 

@@ -3,18 +3,41 @@
 # LF-only (no CR bytes), no trailing whitespace, newline at EOF.
 # Binary files (NUL-detected by git itself) are skipped.
 set -e
-for f in $(git diff --cached --numstat | awk '$1 != "-" {print $NF}'); do
-    [ -f "$f" ] || continue
-    if LC_ALL=C grep -q "$(printf '\r')" "$f"; then
-        echo "pre-commit: CR byte in $f (files must be LF-only)" >&2
-        exit 1
-    fi
-    if LC_ALL=C grep -q '[[:space:]]$' "$f"; then
-        echo "pre-commit: trailing whitespace in $f" >&2
-        exit 1
-    fi
-    if [ -n "$(tail -c 1 "$f")" ]; then
-        echo "pre-commit: missing newline at EOF in $f" >&2
-        exit 1
-    fi
-done
+check='
+function report(line, reason) {
+    printf "pre-commit: %s:%d: %s\n", ENVIRON["file"], line, reason
+    failed = 1
+}
+function scan(text, line) {
+    if (text ~ /\r/) report(line, "CR byte (files must be LF-only)")
+    sub(/\r+$/, "", text)
+    if (text ~ /[[:space:]]$/) report(line, "trailing whitespace")
+}
+NR > 1 { scan(previous, NR - 1) }
+{ previous = $0 }
+END {
+    # The marker is on its own line only if the blob ends in LF or is empty.
+    if (previous != ".") {
+        scan(substr(previous, 1, length(previous) - 1), NR)
+        report(NR, "missing newline at EOF")
+    }
+    exit failed
+}'
+export check
+
+git diff --cached --name-only --no-renames --diff-filter=ACMT -z |
+    xargs -0 sh -ec '
+        failed=0
+        for file do
+            stats=$(git --literal-pathspecs diff --cached --numstat --no-renames -- "$file")
+            if printf "%s\n" "$stats" | grep -q "^-[[:space:]]-"; then
+                continue
+            fi
+            # Read the index, even if unstaged edits have moved the line.
+            content=$(git show ":$file" && printf .)
+            if ! printf "%s" "$content" | LC_ALL=C file="$file" awk "$check" >&2; then
+                failed=1
+            fi
+        done
+        exit "$failed"
+    ' pre-commit
