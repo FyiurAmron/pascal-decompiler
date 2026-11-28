@@ -144,7 +144,7 @@ pub fn recover_system<'a>(image: &'a Mz, paragraph: i64, library: &[u8]) -> Opti
             }
         }
     }
-    let base = usize::try_from(base.filter(|&base| base > 2)?).ok()?;
+    let base = usize::try_from(base.filter(|&base| base >= 2)?).ok()?;
     let end = (paragraph * 16) as usize + code.len();
     let data = image.image.get(end..)?;
     let const_block = unit.layout.header["const_blocks"];
@@ -171,6 +171,7 @@ pub struct StockCoverage {
     pub missing: Vec<i64>,
     pub calls: usize,
     pub calls_to_missing: usize,
+    pub byte_perfect: bool,
 }
 
 impl StockCoverage {
@@ -185,11 +186,13 @@ impl StockCoverage {
 
 /// Count original blocks and call sites retained by a link using the stock library.
 pub fn stock_coverage(
-    original: &Mz, linked: &Mz, original_paragraph: i64, linked_paragraph: i64, library: &[u8],
+    original_exe: &[u8], linked_exe: &[u8], original_paragraph: i64, linked_paragraph: i64, library: &[u8],
 ) -> Option<StockCoverage> {
+    let original = crate::mz::parse_mz_bytes(original_exe).ok()?;
+    let linked = crate::mz::parse_mz_bytes(linked_exe).ok()?;
     let (_, unit) = system_unit(library)?;
-    let required = placements(&unit, segment(original, original_paragraph)?)?;
-    let kept = placements(&unit, segment(linked, linked_paragraph)?)?;
+    let required = placements(&unit, segment(&original, original_paragraph)?)?;
+    let kept = placements(&unit, segment(&linked, linked_paragraph)?)?;
     let mut missing: Vec<_> = required.keys().copied().filter(|index| !kept.contains_key(index)).collect();
     missing.sort_unstable();
     let mut calls = 0;
@@ -213,7 +216,20 @@ pub fn stock_coverage(
         }
     }
     Some(StockCoverage { kept: required.len() - missing.len(), required: required.len(),
-        missing, calls, calls_to_missing })
+        missing, calls, calls_to_missing, byte_perfect: original_exe == linked_exe })
+}
+
+pub(crate) fn initialized_prefix_source(prefix: &[u8]) -> String {
+    let mut source = format!("unit TPDLOW;\ninterface\nconst LinkedLowBytes: array[0..{}] of Byte = (\n", prefix.len() - 1);
+    for (index, row) in prefix.chunks(16).enumerate() {
+        if index != 0 {
+            source.push_str(",\n");
+        }
+        source.push_str("  ");
+        source.push_str(&row.iter().map(u8::to_string).collect::<Vec<_>>().join(","));
+    }
+    source.push_str("\n);\nimplementation\nend.\n");
+    source
 }
 
 fn restore_data_prefix(
@@ -234,7 +250,6 @@ fn restore_data_prefix(
     static EMPTY_VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(
         r"\nvar\n(?:  \{[^}]*\}\n)?(\{\$S-\})",
     ).unwrap());
-    static PROGRAM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^(program [^;\n]+;)$").unwrap());
     if prefix.len() <= 2 || prefix[..2] != [0, 0] {
         return None;
     }
@@ -300,13 +315,16 @@ fn restore_data_prefix(
         main.insert_str(declaration_at, &declaration);
     }
     let main = sources.get_mut(main_file)?;
-    let without_empty = EMPTY_VAR.replace(main, "\n${1}");
-    *main = if stack != 16384 && (1024..=65520).contains(&stack) {
-        PROGRAM.replace(&without_empty, format!("${{1}}\n{{$$M {stack},0,655360}}")).into_owned()
-    } else {
-        without_empty.into_owned()
-    };
+    *main = EMPTY_VAR.replace(main, "\n${1}").into_owned();
+    restore_stack(main, stack);
     Some(())
+}
+
+fn restore_stack(main: &mut String, stack: i64) {
+    static PROGRAM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^(program [^;\n]+;)$").unwrap());
+    if stack != 16384 && (1024..=65520).contains(&stack) {
+        *main = PROGRAM.replace(main, format!("${{1}}\n{{$$M {stack},0,655360}}")).into_owned();
+    }
 }
 
 /// Prepare a verification candidate carrying the original implicit System layout.
@@ -322,7 +340,18 @@ pub fn recovered_bundle(
     let paragraph = i64::from_str_radix(suffix, 16).ok()?;
     let system = recover_system(original, paragraph, library)?;
     let mut result = files.clone();
-    restore_data_prefix(&mut result.sources, main_file, system.data_prefix, system.stack)?;
+    let existing_prefix = system.data_prefix.strip_prefix(&[0, 0]).is_some_and(|prefix| {
+        !prefix.is_empty() && result.sources.get("TPDLOW.PAS")
+            .is_some_and(|source| *source == initialized_prefix_source(prefix))
+    });
+    let main = result.sources.get_mut(main_file)?;
+    if system.data_prefix == [0, 0] || existing_prefix && main.contains("offset LinkedLowBytes + ") {
+        // TPC owns the first word. An existing low-data unit also keeps
+        // its prefix in place, so neither case needs a new carrier.
+        restore_stack(main, system.stack);
+    } else {
+        restore_data_prefix(&mut result.sources, main_file, system.data_prefix, system.stack)?;
+    }
     let stem = "SYSLINK";
     if result.sources.keys().chain(result.binaries.keys()).any(|filename| {
         filename.split('.').next().is_some_and(|name| name.eq_ignore_ascii_case(stem))

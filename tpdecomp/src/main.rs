@@ -34,7 +34,7 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool)
 
     use sha2::{Digest, Sha256};
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
-    use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
+    use tpdecomp_rs::emu::{compiler_units_at, exe_compiler_at};
     use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle, reconstruct_exe_bundle_with_policy};
 
     let root = project_root()?;
@@ -42,10 +42,7 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool)
     let compiler = if no_ledger {
         None
     } else {
-        artifact::detect_exe_build(data).into_iter()
-            .chain(["7.01", "7.0"]).find_map(|version| {
-                verified_compiler_at(&root, version).ok().map(|compiler| (version, compiler))
-            })
+        exe_compiler_at(&root, data)
     };
     let (files, exact) = if let Some((version, compiler)) = compiler {
         let units = compiler_units_at(&compiler);
@@ -86,17 +83,10 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool)
         let output = directory.join(name);
         std::fs::write(&output, bytes).map_err(|error| format!("{}: {error}", output.display()))?;
     }
-    if let Some(source) = files.sources.get(tpdecomp_rs::system_recovery::SYSTEM_LINK_FILE)
-        .filter(|_| files.binaries.contains_key("SYSTEM.TPU"))
-    {
-        let marker = tpdecomp_rs::ledger::system_layout_marker(source);
-        if std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none()
-            && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
-        {
-            eprintln!("\x1b[38;2;0;255;255mSYSTEM.TPU {marker}\x1b[0m");
-        } else {
-            eprintln!("SYSTEM.TPU {marker}");
-        }
+    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
+    if let Some(status) = tpdecomp_rs::ledger::system_layout_status(&files, color) {
+        eprintln!("{status}");
     }
     let record = directory.join("byte-perfect.txt");
     if exact {

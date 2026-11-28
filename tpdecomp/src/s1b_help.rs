@@ -1793,6 +1793,25 @@ pub fn ptr_table_field(
     Some((format!("{element}^.F{field:04X}"), kind.clone(), *capacity))
 }
 
+/// The MUL-form string length load at the head of a Byte `for` loop.
+pub(crate) fn byte_for_table_bound(insns: &[MInsn]) -> Option<(&'static str, i64, i64, i64)> {
+    let [load, mul, mov_di, mov_al] = insns.get(..4)? else { return None };
+    if insns[..4].iter().any(|ins| ins.reloc) || load.id != X86_INS_MOV || mov_di.raw != [0x8b, 0xf8] {
+        return None;
+    }
+    let [0xb8, stride_lo, stride_hi] = load.raw.as_slice() else { return None };
+    let [0x8a, 0x85, base_lo, base_hi] = mov_al.raw.as_slice() else { return None };
+    let (space, offset) = match mul.raw.as_slice() {
+        [0xf7, 0xa6, lo, hi] => ("local", -i64::from(i16::from_le_bytes([*lo, *hi]))),
+        [0xf7, 0x66, disp] => ("local", -i64::from(*disp as i8)),
+        [0xf7, 0x26, lo, hi] => ("global", i64::from(u16::from_le_bytes([*lo, *hi]))),
+        _ => return None,
+    };
+    let stride = i64::from(u16::from_le_bytes([*stride_lo, *stride_hi]));
+    let base = i64::from(u16::from_le_bytes([*base_lo, *base_hi]));
+    (space == "global" || offset > 0).then_some((space, offset, stride, base))
+}
+
 /// Twin of `unit_reconstruct._table_source_text`: Pascal text
 /// for one scaled string-table or record field.
 pub fn table_source_text(

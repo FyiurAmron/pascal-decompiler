@@ -21,6 +21,7 @@ pub mod mz;
 pub mod omf;
 pub mod param_recovery;
 pub mod pre_entry_text;
+mod record_tables;
 pub mod reindent;
 pub mod s1a;
 pub mod s1b;

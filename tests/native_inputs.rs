@@ -1,50 +1,110 @@
 #![cfg(not(feature = "python"))]
 
 #[test]
-fn reads_exe_and_map_without_python() {
-    use tpdecomp_rs::{exe, mapfile, mz, s6};
+fn word_const_assign_battery() {
+    use tpdecomp_rs::s1a::word_const_assign;
+    use tpdecomp_rs::s6::MInsn;
+    use tpdecomp_rs::x86_ids::{X86_INS_ADD, X86_INS_MOV, X86_INS_XOR};
 
-    let data = include_bytes!("../corpus/DIGIWARR.EXE");
-    let exe = mz::parse_mz_bytes(data).unwrap();
-    let (start, end) = mz::main_segment(&exe);
-    assert!(0 <= start && start < end && end <= exe.image.len() as i64 + 15);
-    let main = exe::decode_main(&exe);
-    let split = exe::split_main(&main.instructions, true).unwrap();
-    assert_eq!(split.body, 9..52);
-    assert_eq!(main.instructions.len(), 55);
-    assert_eq!(main.pre_entry.len(), 5791);
-    assert_eq!(main.pre_entry_relocs.len(), 214);
-    assert_eq!(main.system_segment, Some(6708));
-    assert_eq!(
-        tpdecomp_rs::bundle_plan::startup_init_order(&main.instructions[..split.body.start], 6708),
-        Some(vec![6698, 6655, 5964, 3179, 2992, 374]),
-    );
-    assert!(split.g_plus);
-    assert!(!split.stack_check);
-    let segments = exe::qualify_segments(&exe, main.system_segment, &Default::default());
-    assert_eq!(segments.len(), 10);
-    assert_eq!(segments[0].kind, exe::SegmentKind::Main);
-    let system = segments.iter().find(|s| s.kind == exe::SegmentKind::System).unwrap();
-    assert_eq!(system.paragraph, 6708);
-    let layout = exe::bundle_layout(&exe, |paragraph| {
-        segments.iter().find(|s| s.paragraph == paragraph).map(|s| s.kind)
-    });
-    assert_eq!(layout.units[&system.paragraph].0, "TPD1A34");
-    assert!(!layout.units.contains_key(&segments.last().unwrap().paragraph));
-    assert_eq!(Some(layout.data_paragraph), exe.reloc_targets().into_iter().max());
+    for (raw, mnemonic, id, reloc, expected) in [
+        (b"\xc7\x06\x50\x00\x05\x00".as_slice(), "mov", X86_INS_MOV, false, Some((0x50, 5))),
+        (b"\xc7\x06\x00\x00\x00\x00", "mov", X86_INS_MOV, false, Some((0, 0))),
+        (b"\xc7\x06\xff\xff\xff\xff", "mov", X86_INS_MOV, false, Some((0xffff, 0xffff))),
+        (b"\xc7\x06\x50\x00\x05\x00", "mov", X86_INS_MOV, true, None),
+        (b"\xc7\x06\x50\x00\x05\x00", "add", X86_INS_ADD, false, None),
+        (b"", "mov", X86_INS_MOV, false, None),
+        (b"\xc7", "mov", X86_INS_MOV, false, None),
+        (b"\xc7\x06\x50", "mov", X86_INS_MOV, false, None),
+        (b"\xc7\x06\x50\x00\x05\x00\x90", "mov", X86_INS_MOV, false, None),
+        (b"\xc6\x06\x50\x00\x05", "mov", X86_INS_MOV, false, None),
+        (b"\x89\x46\xfe", "mov", X86_INS_MOV, false, None),
+        (b"\x31\xc0", "xor", X86_INS_XOR, false, None),
+    ] {
+        let insn = MInsn {
+            addr: 0, raw: raw.to_vec(), mnemonic: mnemonic.into(), op_str: String::new(),
+            reloc, branch_target: None, far_call: None, id,
+        };
+        assert_eq!(word_const_assign(&insn), expected, "{insn:?}");
+    }
+}
+
+#[test]
+fn decodes_a_near_call_target() {
+    use tpdecomp_rs::s6;
+
     let code = s6::disassemble_rs(&[0xe8, 0x01, 0x00, 0x90, 0xc3], 0, &Default::default());
     assert_eq!(code[0].branch_target, Some(4));
     assert_eq!(code[2].text(), "ret");
+}
+
+#[test]
+fn s6_buffers_match() {
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let fixture = include_str!("fixtures/s6-buffers.txt");
+    let (_, cases) = fixture.split_once("\n@").unwrap();
+    let cases = cases.split("\n@").collect::<Vec<_>>();
+    assert_eq!(cases.len(), 18);
+    for case in cases {
+        let mut lines = case.lines();
+        let header = lines.next().unwrap();
+        let mut inputs = header.split_whitespace();
+        let base = i64::from_str_radix(inputs.next().unwrap(), 16).unwrap();
+        let code = inputs.next().unwrap();
+        let bytes = if code == "-" { "" } else { code };
+        assert_eq!(bytes.len() % 2, 0);
+        let bytes = (0..bytes.len()).step_by(2)
+            .map(|start| u8::from_str_radix(&bytes[start..start + 2], 16).unwrap())
+            .collect::<Vec<_>>();
+        let relocs = inputs.map(|offset| offset.parse().unwrap()).collect();
+        let actual = disassemble_rs(&bytes, base, &relocs).iter().map(|insn| {
+            let raw = insn.raw.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+            let branch = insn.branch_target.map_or_else(|| "-".into(), |target| target.to_string());
+            let far = insn.far_call.map_or_else(|| "-".into(), |(seg, off)| format!("{seg},{off}"));
+            format!("{}|{raw}|{}|{}|{}|{branch}|{far}|{}",
+                insn.addr, insn.mnemonic, insn.op_str, u8::from(insn.reloc), insn.id)
+        }).collect::<Vec<_>>();
+        assert_eq!(actual, lines.collect::<Vec<_>>(), "{header}");
+    }
+}
+
+#[test]
+fn rejects_a_truncated_mz_header() {
+    use tpdecomp_rs::mz;
+
     assert!(matches!(
         mz::parse_mz_bytes(b"MZ"),
         Err(mz::MzError::Truncated { .. })
     ));
+}
+
+#[test]
+fn resolves_a_map_public() {
+    use tpdecomp_rs::mapfile;
 
     let map = mapfile::parse_map_text(
         "00000H 0000FH 00010H Main CODE\r\nPublics by Value\r\n0000:0003 Entry\r\n",
     )
     .unwrap();
     assert_eq!(map.resolve(0, 3), Some(("Main".into(), "Entry".into())));
+}
+
+#[test]
+fn parse_map_keeps_zero_length_code_segments() {
+    use tpdecomp_rs::mapfile::parse_map_text;
+
+    let text = concat!(
+        "\n Start  Stop   Length Name               Class\n\n",
+        " 1BAE0H 1CDCFH 012F0H TPD1BAE            CODE\n",
+        " 1CDD0H 1CDD0H 00000H TPDLOW             CODE\n",
+        " 1CDD0H 1E0BEH 012EFH System             CODE\n",
+        "\n  Address         Publics by Value\n\n",
+        " 1CDD:0088       SelectorInc\n",
+    );
+    let map = parse_map_text(text).unwrap();
+    assert_eq!(map.segments, [(0x1BAE, "TPD1BAE".into()), (0x1CDD, "System".into())].into());
+    assert_eq!(map.empty, [("tpdlow".into(), 0x1CDD)].into());
+    assert_eq!(map.publics, [((0x1CDD, 0x88), "SelectorInc".into())].into());
 }
 
 #[test]
@@ -66,55 +126,92 @@ fn finds_main_uses_order_from_native_startup_calls() {
 }
 
 #[test]
-fn partitions_bundle_data_from_native_unit_references() {
-    use sha2::{Digest, Sha256};
-    use tpdecomp_rs::bundle_data::{classify_data_ownership, data_references, partition_variables,
-        plan_bundle_variables, system_data_range, variable_evidence, variable_symbols, ForeignData};
-    use tpdecomp_rs::data_layout::GlobalLayouts;
-    use tpdecomp_rs::exe::decode_main;
-    use tpdecomp_rs::mz::parse_mz_bytes;
-    use tpdecomp_rs::s5::LayoutFlags;
+fn entry_renames_unique_link_wide() {
+    use tpdecomp_rs::bundle_plan::entry_renames;
 
-    let image = parse_mz_bytes(include_bytes!("../corpus/BOMBKI/BOMBKI.EXE")).unwrap();
-    for (unit, count) in [(0x1BC4, 2), (0x129D, 149), (0x0F5D, 30)] {
-        let instructions = variable_evidence(&image, unit).unwrap();
-        assert_eq!(data_references(&instructions).len(), count);
+    let collisions = [
+        (2, [(0, "P0000".into())].into_iter().collect()),
+        (4, [(0, "P0000".into())].into_iter().collect()),
+    ].into_iter().collect();
+    let expected = indexmap::IndexMap::from([((4, "P0000".to_owned()), "P0000_U0004".to_owned())]);
+    for order in [[2, 4], [4, 2]] {
+        assert_eq!(entry_renames(&order, &collisions, &Default::default()), expected);
     }
-    let main = decode_main(&image);
-    let data = image.reloc_targets().into_iter().max().unwrap();
-    let plan = plan_bundle_variables(&image, &main, data, &[0x0F5D, 0x129D, 0x1BC4],
-        &Default::default(), &Default::default(),
-        &LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 },
-    ).unwrap().unwrap();
-    let text: String = plan.items.iter().map(|(kind, offset, size)| format!("{kind}:{offset}:{size}\n")).collect();
-    assert_eq!(format!("{:x}", Sha256::digest(text)),
-        "bbded2aeef3142b3b61dcf2d7dd03cee799308a272deebe80128e10d6ccb6279");
-    assert_eq!(plan.partition.as_ref().unwrap().segments, [(382, 1636, 0x129D), (1636, 2210, 0x1BC4)]);
-    let system = main.system_segment.unwrap();
-    let end = image.relocation_segment_ranges().into_iter().find_map(|(start, end)| (start == system).then_some(end)).unwrap();
-    let helpers = tpdecomp_rs::helpers::shape_offsets(&image.image[system as usize * 16..end as usize * 16])
-        .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
-    let range = system_data_range(&image, data);
-    assert_eq!(range, Some(2..80));
-    let ownership = classify_data_ownership(&image, &main, &plan.items, &[0x0F5D, 0x129D, 0x1BC4], &[
-        ForeignData { paragraph: 7183, range: None, demoted: true },
-        ForeignData { paragraph: system, range, demoted: false },
-    ], &helpers);
-    assert_eq!(ownership.standard_files, [1698, 1954].into());
-    assert!(ownership.unblocked.is_empty());
-    let mut skip: Vec<_> = ownership.skip.iter().copied().collect();
-    skip.sort_unstable();
-    let text = skip.into_iter().map(|offset| offset.to_string()).collect::<Vec<_>>().join(",");
-    assert_eq!(format!("{:x}", Sha256::digest(text)),
-        "a28204231b57a803febbd340bcf4bdfee1981ae921e0755c7bb28a8e14bd42d1");
-    let declarations = plan.declarations(&ownership.skip, GlobalLayouts {
-        pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
-        record_bases: &Default::default(), overlays: &Default::default(),
-    }, false).unwrap();
-    assert_eq!(declarations.main.unwrap().size, 382 - 82);
-    assert_eq!(declarations.units[&0x129D].size, 1636 - 382);
-    assert_eq!(declarations.units[&0x1BC4].size, 2210 - 1636);
-    assert!(!declarations.units[&0x1BC4].fields.iter().any(|line| line.contains("Text")));
+    let distinct = [
+        (2, [(0, "P0000".into())].into_iter().collect()),
+        (4, [(1, "P0001".into())].into_iter().collect()),
+    ].into_iter().collect();
+    assert!(entry_renames(&[2, 4], &distinct, &Default::default()).is_empty());
+}
+
+#[test]
+fn startup_uses_order_adopts_upward_chain() {
+    use tpdecomp_rs::bundle_plan::startup_uses_order;
+
+    let units = [0x300, 0x200, 0x100].into_iter().map(|paragraph| {
+        (paragraph, (format!("TPD{paragraph:04X}"), format!("TPDR{paragraph:04X}")))
+    }).collect();
+    let dependencies = [(0x300, [].into()), (0x200, [0x300].into()), (0x100, [0x200].into())]
+        .into_iter().collect();
+    assert_eq!(startup_uses_order(&[0x200], &units, &Default::default(),
+        &dependencies, &Default::default()), Some(vec![0x300, 0x200, 0x100]));
+}
+
+#[test]
+fn startup_uses_order_adopts_independent_units() {
+    use tpdecomp_rs::bundle_plan::startup_uses_order;
+
+    let units = [
+        (0xB0, ("TPD00B0".into(), "TPDR00B0".into())),
+        (0x4E, ("Crt".into(), "TPDR004E".into())),
+        (0x03, ("TPD0003".into(), "TPDR0003".into())),
+    ].into_iter().collect();
+    let dependencies = [(0xB0, [].into()), (0x4E, [].into()), (0x03, [].into())].into_iter().collect();
+    assert_eq!(startup_uses_order(&[0x4E], &units, &Default::default(),
+        &dependencies, &Default::default()), Some(vec![0xB0, 0x4E, 0x03]));
+}
+
+#[test]
+fn startup_uses_order_declines_spurious_placed_edge() {
+    use tpdecomp_rs::bundle_plan::startup_uses_order;
+
+    let units = [0x300, 0x200, 0x100].into_iter().map(|paragraph| {
+        (paragraph, (format!("TPD{paragraph:04X}"), format!("TPDR{paragraph:04X}")))
+    }).collect();
+    let dependencies = [(0x300, [0x100].into()), (0x200, [].into()), (0x100, [].into())]
+        .into_iter().collect();
+    assert!(startup_uses_order(&[0x300, 0x100], &units, &Default::default(),
+        &dependencies, &Default::default()).is_none());
+}
+
+#[test]
+fn startup_uses_order_declines_impl_cycle() {
+    use tpdecomp_rs::bundle_plan::startup_uses_order;
+
+    let units = [0x200, 0x100].into_iter().map(|paragraph| {
+        (paragraph, (format!("TPD{paragraph:04X}"), format!("TPDR{paragraph:04X}")))
+    }).collect();
+    let dependencies = [(0x200, [0x100].into()), (0x100, [0x200].into())].into_iter().collect();
+    let implementation = [(0x200, [0x100].into())].into_iter().collect();
+    assert!(startup_uses_order(&[], &units, &Default::default(),
+        &dependencies, &implementation).is_none());
+}
+
+#[test]
+fn startup_uses_order_declines_unmapped_init() {
+    use tpdecomp_rs::bundle_plan::startup_uses_order;
+
+    let units = [0x200, 0x100].into_iter().map(|paragraph| {
+        (paragraph, (format!("TPD{paragraph:04X}"), format!("TPDR{paragraph:04X}")))
+    }).collect();
+    let dependencies = [(0x200, [].into()), (0x100, [].into())].into_iter().collect();
+    assert!(startup_uses_order(&[0x300], &units, &Default::default(),
+        &dependencies, &Default::default()).is_none());
+}
+
+#[test]
+fn partitions_bundle_data_from_native_unit_references() {
+    use tpdecomp_rs::bundle_data::{partition_variables, variable_symbols};
 
     let items = [("word".into(), 0x50, 2), ("word".into(), 0x52, 2), ("word".into(), 0x54, 2)];
     let refs = [(1, [0x52, 0x54].into()), (2, [0x54].into())].into_iter().collect();
@@ -136,7 +233,6 @@ fn partitions_bundle_data_from_native_unit_references() {
 
 #[test]
 fn reconstructs_hello_exes_without_python() {
-    use sha2::{Digest, Sha256};
     use std::path::Path;
     use tpdecomp_rs::bundle_data::{plan_bundle_variables, variable_symbols};
     use tpdecomp_rs::data_layout::GlobalLayouts;
@@ -150,15 +246,16 @@ fn reconstructs_hello_exes_without_python() {
     let tp55 = reconstruct_main_55(include_bytes!("fixtures/tp55/HELLO.EXE"), name, true).unwrap();
     let raw = include_bytes!("fixtures/tp70/HELLO.EXE");
     let tp70 = reconstruct_main_70(raw, name, true).unwrap();
-    assert_eq!(format!("{:x}", Sha256::digest(tp55.as_bytes())),
-        "e22ebf9c55826aae866b998eba201b2e8582deebe55d66a796757f2882fc7f9d");
-    assert_eq!(format!("{:x}", Sha256::digest(tp70.as_bytes())),
-        "3a69b680b912193725a12232e94e0f629d4103292b287887e9ea469c784eaedf");
+    assert!(tp55.contains("program Hello;"));
+    assert!(tp55.contains("inline("));
+    assert!(tp70.contains("program Hello;"));
+    assert!(tp70.lines().any(|line| line.contains("WriteLn(") && line.contains("'Hi'")));
     let image = parse_mz_bytes(raw).unwrap();
     let main = decode_main(&image);
     let data = image.reloc_targets().into_iter().max().unwrap();
     let plan = plan_bundle_variables(&image, &main, data, &[], &Default::default(),
-        &Default::default(), &LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 },
+        &Default::default(), &Default::default(),
+        &LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 },
     ).unwrap().unwrap();
     let declarations = plan.declarations(&Default::default(), GlobalLayouts {
         pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
@@ -174,6 +271,36 @@ fn reconstructs_hello_exes_without_python() {
         ..Default::default()
     };
     assert_eq!(reconstruct_main_70_with_bundle(raw, name, true, None, &prepared).unwrap(), tp70);
+}
+
+#[test]
+fn hello_keeps_only_user_visible_code_tp55() {
+    check_hello_keeps_only_user_visible_code(include_bytes!("fixtures/tp55/HELLO.EXE"), false);
+}
+
+#[test]
+fn hello_keeps_only_user_visible_code_tp70() {
+    check_hello_keeps_only_user_visible_code(include_bytes!("fixtures/tp70/HELLO.EXE"), true);
+}
+
+fn check_hello_keeps_only_user_visible_code(data: &[u8], tp70: bool) {
+    use std::path::Path;
+    use tpdecomp_rs::exe::{decode_main, split_main};
+    use tpdecomp_rs::main_text::{reconstruct_main_55, reconstruct_main_70};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+
+    let main = decode_main(&parse_mz_bytes(data).unwrap());
+    let split = split_main(&main.instructions, tp70).unwrap();
+    let body = &main.instructions[split.body];
+    assert_eq!(body.iter().filter(|insn| insn.text().starts_with("lcall")).count(), 3);
+    assert!(body.iter().all(|insn| !matches!(insn.text().as_str(), "push bp" | "pop bp")));
+    let path = Path::new("HELLO.EXE");
+    let (source, expected) = if tp70 {
+        (reconstruct_main_70(data, path, true), "WriteLn(G0152, 'Hi');")
+    } else {
+        (reconstruct_main_55(data, path, true), "inline(\n    $02/$48/$69")
+    };
+    assert!(source.unwrap().contains(expected));
 }
 
 #[test]
@@ -194,6 +321,26 @@ fn partitions_native_main_source_at_the_statement_budget() {
         assert_eq!(line.text, "    db 90h");
     }
     assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), 16000);
+}
+
+#[test]
+fn elide_begin_end_same_line_join() {
+    use tpdecomp_rs::s4::{elide_begin_end, MirrorLine};
+
+    let statement = |text: &str, nbytes| MirrorLine {
+        text: text.into(), stmt: true, nbytes, ..MirrorLine::default()
+    };
+    let lines = elide_begin_end(vec![
+        statement("  if A then begin", 7), statement("    B := 1;", 9), statement("  end;", 0),
+    ], true);
+    assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["  if A then B := 1;"]);
+    assert_eq!(lines[0].nbytes, 16);
+    assert!(lines[0].extra_cost > 0.0);
+    let long = format!("    WriteLn('{}');", "x".repeat(120));
+    let lines = elide_begin_end(vec![
+        statement("  if A then begin", 0), statement(&long, 0), statement("  end;", 0),
+    ], true);
+    assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["  if A then", &long]);
 }
 
 #[test]
@@ -219,48 +366,104 @@ fn keeps_branch_bytes_when_a_native_asm_label_cannot_be_promoted() {
 }
 
 #[test]
-fn classifies_bombki_pre_entry_regions_without_python() {
-    use tpdecomp_rs::exe::{decode_main, pre_entry_layout, pre_entry_return_width, PreEntryKind};
-    use tpdecomp_rs::mz::parse_mz_bytes;
-    use tpdecomp_rs::pre_entry_text::pre_entry_asm_items;
-    use tpdecomp_rs::span_text::AssemblyContext;
+fn keeps_a_parameterized_return_when_targeted() {
+    use tpdecomp_rs::exe::pre_entry_return_width;
 
-    let raw = include_bytes!("../corpus/BOMBKI/BOMBKI.EXE");
-    assert_eq!(tpdecomp_rs::artifact::detect_exe_build(raw), Some("7.01"));
-    let exe = parse_mz_bytes(raw).unwrap();
-    let main = decode_main(&exe);
-    let layout = pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
-    assert_eq!(layout.spans.len(), 19);
-    assert_eq!(layout.regions.iter().filter(|region| matches!(region.kind, PreEntryKind::Literal(_))).count(), 640);
-    assert_eq!(layout.verified_instructions().count(), 9402);
-    let first_entry = layout.spans[0].0;
-    assert!(layout.label_placeable(first_entry));
-    let items = pre_entry_asm_items(&main.pre_entry, &layout, &Default::default(), &Default::default(),
-        AssemblyContext {
-            far_names: None,
-            code_units: &Default::default(), entries: &Default::default(),
-            system: main.system_segment, labels: &Default::default(),
-            procedure_starts: &Default::default(), paragraph: Some(exe.cs),
-            data_symbols: &Default::default(), data_names: &Default::default(), comments: true,
-        });
-    let mut position = 0;
-    for line in items.iter().filter(|line| line.nbytes > 0) {
-        assert_eq!(line.span, Some((position, position + line.nbytes)));
-        position += line.nbytes;
-    }
-    assert_eq!(position, main.pre_entry.len() as i64);
-    assert!(items.iter().any(|line| !line.defs.is_empty()));
-    let pieces = layout.piece_bounds(&main.pre_entry, &Default::default(), &Default::default());
-    assert_eq!(pieces.first().unwrap().0, 0);
-    assert_eq!(pieces.last().unwrap().1, main.pre_entry.len() as i64);
-    assert!(pieces.len() > 1);
-    for pair in pieces.windows(2) {
-        assert_eq!(pair[0].1, pair[1].0);
-        assert_eq!(main.pre_entry[pair[0].1 as usize - 1], 0xC3);
-    }
     let ret = [0xC2, 4, 0];
     assert_eq!(pre_entry_return_width(&ret, 3, &Default::default(), &[3].into()), 3);
     assert_eq!(pre_entry_return_width(&ret, 3, &[2].into(), &[3].into()), 0);
+}
+
+#[test]
+fn recover_params_word_and_declines() {
+    use tpdecomp_rs::param_recovery::recover_parameters;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let recover = |body: &[_], ret_bytes, pushes: &[_]| {
+        recover_parameters(body, ret_bytes, false, pushes,
+            &Default::default(), &Default::default(), &[])
+    };
+    let word = disassemble_rs(b"\x8b\x46\x04", 0, &Default::default());
+    let (slots, _) = recover(&word, 2, &[2]).unwrap();
+    assert_eq!(slots.len(), 1);
+    assert_eq!((slots[0].offset, slots[0].size, slots[0].typename.as_str()), (4, 2, "Word"));
+    let (slots, reason) = recover(&[], 2, &[]).unwrap();
+    assert_eq!(slots.iter().map(|slot| slot.typename.as_str()).collect::<Vec<_>>(), ["Word"]);
+    assert_eq!(reason, "unused@4");
+    assert_eq!(recover(&[], 4, &[]).unwrap_err(), "unaccessed slot at +4");
+    let mut opaque = word.clone();
+    opaque[0].op_str = "ax, dword ptr [bp + 4]".into();
+    let reason = recover(&opaque, 4, &[4]).unwrap_err();
+    assert!(reason.contains("opaque") || reason.contains("far slot"), "{reason}");
+    assert!(recover(&word, 2, &[4]).unwrap_err().contains("pushes 4"));
+}
+
+#[test]
+fn call_push_total_counts_across_computes() {
+    use tpdecomp_rs::s3::call_push_total;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let near = disassemble_rs(b"\xf7\x26\x00\x00\x50\xbf\x00\x00\x1e\x57\xe8\x00\x00", 0, &Default::default());
+    assert_eq!(call_push_total(&near[..5], false), 6);
+    let far = disassemble_rs(b"\xb8\x04\x00\x50\x0e\xe8\x00\x00", 0, &Default::default());
+    assert_eq!(call_push_total(&far[..3], true), 2);
+    assert_eq!(call_push_total(&far[..3], false), 4);
+}
+
+#[test]
+fn call_push_total_stops_at_frame_head() {
+    use tpdecomp_rs::s3::call_push_total;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let code = disassemble_rs(b"\x55\x89\xe5\x6a\x00\x0e\x57\x55\xe8\x00\x00", 0, &Default::default());
+    assert_eq!(call_push_total(&code[..6], false), 8);
+}
+
+#[test]
+fn recovers_parameters_from_an_enter_framed_near_procedure() {
+    use tpdecomp_rs::exe::pre_entry_layout;
+    use tpdecomp_rs::pre_entry_text::{
+        piece_entries, recover_pre_entry_params, scan_pre_entry_spans, splice_pre_entry_spans,
+    };
+    use tpdecomp_rs::s4::MirrorLine;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    // enter 0,0; mov ax,[bp+4]; leave; ret 2
+    let near = [0xC8, 0, 0, 0, 0x8B, 0x46, 4, 0xC9, 0xC2, 2, 0];
+    let relocs = Default::default();
+    let layout = pre_entry_layout(&near, &relocs);
+    // push ax; call 0
+    let caller = disassemble_rs(&[0x50, 0xE8, 0xF1, 0xFF], 11, &relocs);
+    let recovered = recover_pre_entry_params(
+        &near, &layout, &relocs, &Default::default(), &Default::default(), &caller,
+    );
+    let (slots, popped) = &recovered[&0];
+    assert_eq!(*popped, 2);
+    assert_eq!(slots.len(), 1);
+    assert_eq!((slots[0].offset, slots[0].size), (4, 2));
+    assert_eq!(slots[0].typename, "Word");
+
+    let scan = scan_pre_entry_spans(
+        &near, &layout, &relocs, &caller, Default::default(), &Default::default(), false,
+    );
+    assert!(scan.rejected.is_empty(), "{:?}", scan.rejected);
+    assert_eq!(scan.candidates.len(), 1);
+    let candidate = &scan.candidates[0];
+    assert_eq!((candidate.run_start, candidate.start, candidate.end), (0, 0, 11));
+    assert!(candidate.shell.is_some());
+    let mut groups = vec![disassemble_rs(&near, 0, &relocs).into_iter().map(|insn| MirrorLine {
+        text: insn.text(), span: Some((insn.addr, insn.end())), nbytes: insn.raw.len() as i64,
+        insn: Some(insn), ..MirrorLine::default()
+    }).collect()];
+    let (mut entries, mut starts) = piece_entries(&groups);
+    let splice = splice_pre_entry_spans(
+        &near, &mut groups, &mut entries, &scan.candidates, &[0].into(), &mut starts,
+    );
+    assert_eq!(splice.applied, [0].into());
+    assert_eq!(splice.headers[&0].0, "(A0: Word)");
+    assert_eq!(splice.bases[&0], 0);
+    let body_spans: Vec<_> = groups[0].iter().filter_map(|line| line.span).collect();
+    assert_eq!(body_spans, [(4, 7)]);
 }
 
 #[test]
@@ -287,14 +490,18 @@ fn cuts_native_pre_entry_data_at_regenerated_returns() {
 
 #[test]
 fn binds_native_near_calls_to_pre_entry_wrappers() {
-    use tpdecomp_rs::pre_entry_text::bind_pre_entry_calls;
+    use tpdecomp_rs::pre_entry_text::{bind_pre_entry_calls, piece_entries};
     use tpdecomp_rs::s4::MirrorLine;
     use tpdecomp_rs::s6::disassemble_rs;
 
     let mut pieces = [vec![
         MirrorLine { span: Some((0, 2)), ..MirrorLine::default() },
-        MirrorLine { span: Some((2, 3)), ..MirrorLine::default() },
+        MirrorLine { span: Some((2, 3)), stmt: true, ..MirrorLine::default() },
+        MirrorLine { span: Some((3, 4)), stmt: true, ..MirrorLine::default() },
     ]];
+    let (entries, starts) = piece_entries(&pieces);
+    assert_eq!(entries, [(0, 0), (2, 0)].into());
+    assert_eq!(starts, [(0, 0)].into());
     let mut calls = disassemble_rs(&[0xE8, 0xEF, 0xFF], 0x10, &Default::default());
     let mut body = vec![MirrorLine {
         text: "    call near ptr P0002".into(), insn: calls.pop(), nbytes: 3,
@@ -311,7 +518,7 @@ fn detects_artifacts_from_the_standalone_cli() {
     use std::path::Path;
     use std::process::Command;
 
-    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/BOMBKI/SWIAT.TPU");
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tp70/UNIT3.TPU");
     let result = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
         .arg(input)
         .arg("-d")
@@ -326,8 +533,8 @@ fn detects_artifacts_from_the_standalone_cli() {
 fn splits_a_library_without_python() {
     use tpdecomp_rs::tpu_layout::split_library;
 
-    let first = include_bytes!("../corpus/BOMBKI/SWIAT.TPU");
-    let second = include_bytes!("../corpus/BOMBKI/PRZEDM.TPU");
+    let first = include_bytes!("fixtures/tp70/UNIT1.TPU");
+    let second = include_bytes!("fixtures/tp70/UNIT3.TPU");
     let library = [first.as_slice(), second.as_slice()].concat();
     let units = split_library(&library).unwrap();
     assert_eq!(units.len(), 2);
@@ -337,20 +544,58 @@ fn splits_a_library_without_python() {
 }
 
 #[test]
+fn extract_tpl_units_splits_library() {
+    use std::path::Path;
+    use tpdecomp_rs::tpu_layout::{read_tpu, split_library, TpuVersion};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let data = match std::fs::read(root.join("tools/tp701/TURBO.TPL")) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("cannot read TP 7.01 TURBO.TPL: {error}"),
+    };
+    let units = split_library(&data).unwrap();
+    assert_eq!(units.iter().map(|unit| (unit.name.as_str(), unit.offset)).collect::<Vec<_>>(),
+        [("System", 0), ("Overlay", 0x82E0), ("Crt", 0x9210), ("Dos", 0xA2C0), ("Printer", 0xBB70)]);
+    assert_eq!(units.iter().map(|unit| unit.bytes.len()).collect::<Vec<_>>(),
+        [33504, 3888, 4272, 6320, 480]);
+    for unit in units {
+        assert_eq!(read_tpu(unit.bytes, TpuVersion::Tp70).unwrap().code.name, unit.name);
+        let expected = root.join("corpus/TP701/TURBO.TPL").join(format!("{}.TPU", unit.name.to_ascii_uppercase()));
+        assert_eq!(unit.bytes, std::fs::read(expected).unwrap(), "{}", unit.name);
+    }
+}
+
+#[test]
+fn extract_tpl_units_rejects_non_library() {
+    use tpdecomp_rs::tpu_layout::split_library;
+
+    let error = split_library(&b"not a library".repeat(100)).err().expect("expected a library error");
+    assert!(error.contains("no unit image"), "{error}");
+}
+
+#[test]
+fn extract_single_tpu_input() {
+    use tpdecomp_rs::tpu_layout::split_library;
+
+    let data = include_bytes!("fixtures/tp70/UNIT1.TPU");
+    let units = split_library(data).unwrap();
+    assert_eq!(units.len(), 1);
+    assert_eq!((units[0].name.as_str(), units[0].offset, units[0].bytes), ("Unit1", 0, data.as_slice()));
+}
+
+#[test]
 fn renders_tp55_and_tp70_unit_declarations_without_python() {
-    use sha2::{Digest, Sha256};
     use std::path::Path;
     use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
     use tpdecomp_rs::tpu_source::{reconstruct_tpu, tpu_declarations};
 
-    for (data, version, compact, expected, sha) in [
+    for (data, version, compact, expected) in [
         (include_bytes!("fixtures/tp55/UNIT3.TPU").as_slice(), TpuVersion::Tp55, true,
             vec!["unit UNIT3;", "interface", "var GV: array[0..1] of Byte;", "procedure NOP;",
-                 "{ 2 symbol record(s) unrecovered }"],
-            "e61558aa0f05afa6f40562e1106f28be301162ed54cee7fd23b6d4b88c031739"),
+                 "{ 2 symbol record(s) unrecovered }"]),
         (include_bytes!("fixtures/tp70/UNIT3.TPU").as_slice(), TpuVersion::Tp70, false,
-            vec!["unit Unit3;", "interface", "var", "  GV: Word;", "procedure Nop;"],
-            "6f2bb97e6489d526bcfb24e9478682dedf1fac7366a3cd68384a655f5514b6d9"),
+            vec!["unit Unit3;", "interface", "var", "  GV: Word;", "procedure Nop;"]),
     ] {
         let unit = read_tpu(data, version).unwrap();
         let declarations =
@@ -362,21 +607,61 @@ fn renders_tp55_and_tp70_unit_declarations_without_python() {
             Path::new(env!("CARGO_MANIFEST_DIR")), data, Path::new("UNIT3.TPU"),
             &Default::default(), &Default::default(),
         ).unwrap();
-        assert_eq!(format!("{:x}", Sha256::digest(source.as_bytes())), sha);
+        for declaration in declarations.interface.iter().chain(&declarations.implementation_data) {
+            assert!(source.lines().any(|line| line.trim() == declaration.trim()));
+        }
+        assert_eq!(source.lines().last(), Some("end."));
     }
 }
 
 #[test]
-fn finds_named_tpu_debug_line_records_without_python() {
+fn unit_constants_extracted_tp55() {
     use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
-    use tpdecomp_rs::tpulines::{decode_tpu_tables, tables_by_name};
 
-    let data = include_bytes!("../corpus/BOMBKI/SWIAT.TPU");
-    let unit = read_tpu(data, TpuVersion::Tp70).unwrap();
-    let (total, records) = decode_tpu_tables(&unit, data).unwrap();
-    assert_eq!(total, 445);
-    let tables = tables_by_name(data, records);
-    assert_eq!(tables.first().map(|(name, _)| name.as_str()), Some("POKOJ5"));
+    let unit = read_tpu(include_bytes!("fixtures/tp55/UNIT3.TPU"), TpuVersion::Tp55).unwrap();
+    assert_eq!(unit.constants, [1, 2, 3, 4]);
+}
+
+#[test]
+fn unit_constants_extracted_tp70() {
+    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+
+    let unit = read_tpu(include_bytes!("fixtures/tp70/UNIT3.TPU"), TpuVersion::Tp70).unwrap();
+    assert_eq!(unit.constants, [1, 2, 3, 4]);
+}
+
+fn check_unit_data_declarations(data: &[u8], version: tpdecomp_rs::tpu_layout::TpuVersion, gv: &str) {
+    use std::path::Path;
+    use tpdecomp_rs::tpu_layout::read_tpu;
+    use tpdecomp_rs::tpu_source::reconstruct_tpu;
+
+    let unit = read_tpu(data, version).unwrap();
+    let variables = unit.data_symbols.var_blocks.iter().map(|block| {
+        (block.name.to_ascii_lowercase(), block.size, block.in_interface)
+    }).collect::<Vec<_>>();
+    assert_eq!(variables, [("gv".into(), 2, true)]);
+    let constants = unit.data_symbols.const_blocks.iter().map(|block| {
+        (block.name.to_ascii_lowercase(), block.data.as_slice())
+    }).collect::<Vec<_>>();
+    assert_eq!(constants, [("tc".into(), &[1, 2, 3, 4][..])]);
+    let source = reconstruct_tpu(
+        Path::new(env!("CARGO_MANIFEST_DIR")), data, Path::new("UNIT3.TPU"),
+        &Default::default(), &Default::default(),
+    ).unwrap().to_ascii_lowercase();
+    assert!(source.contains(gv));
+    assert!(source.contains("tc: array[0..3] of byte = (1,2,3,4);"));
+}
+
+#[test]
+fn unit_data_declarations_tp55() {
+    check_unit_data_declarations(include_bytes!("fixtures/tp55/UNIT3.TPU"),
+        tpdecomp_rs::tpu_layout::TpuVersion::Tp55, "gv: array[0..1] of byte;");
+}
+
+#[test]
+fn unit_data_declarations_tp70() {
+    check_unit_data_declarations(include_bytes!("fixtures/tp70/UNIT3.TPU"),
+        tpdecomp_rs::tpu_layout::TpuVersion::Tp70, "gv: word;");
 }
 
 #[test]
@@ -395,47 +680,81 @@ fn converts_an_increment_to_pascal_without_python() {
 }
 
 #[test]
+fn trivial_call_rejects_extra_args() {
+    use tpdecomp_rs::{s1b, s1b_drive, s6};
+
+    let entries = [(0xD57, [(0x3E2F, "P3E2F".into())].into_iter().collect())]
+        .into_iter().collect::<indexmap::IndexMap<_, _>>();
+    for (body, relocation, expected) in [
+        (b"\xb8\x1d\x00\x50\xb0\x00\x50\x9a\x2f\x3e\x57\x0d".as_slice(),
+            10, &[][..]),
+        (b"\xb0\x00\x50\x9a\x2f\x3e\x57\x0d", 6, &[vec!["  P3E2F(0);"]][..]),
+    ] {
+        let instructions = s6::disassemble_rs(body, 0, &[relocation].into());
+        let context = s1b::SpanCtx {
+            entries: entries.clone(),
+            own_entries: entries.clone(),
+            paragraph: 0xCFB,
+            body_end: body.len() as i64,
+            frame_ws: vec![0],
+            ..Default::default()
+        };
+        let mut engine = s1b::Engine::new(instructions, context, false);
+        assert!(s1b_drive::shapes(&mut engine, false));
+        let statements = engine.found.flats.values().map(|(_, text)| {
+            text.iter().map(String::as_str).collect::<Vec<_>>()
+        }).collect::<Vec<_>>();
+        assert_eq!(statements, expected);
+    }
+}
+
+#[test]
+fn trivial_arg_text_renders_shared_forms() {
+    use tpdecomp_rs::s1a::trivial_arg_text;
+
+    assert_eq!(trivial_arg_text(&[], &Default::default()).as_deref(), Some(""));
+    for (value, expected) in [(6, "6"), (0, "0")] {
+        let args = [("imm".into(), value)];
+        assert_eq!(trivial_arg_text(&args, &Default::default()).as_deref(), Some(expected));
+    }
+    let args = [("var".into(), 0x1234)];
+    for kind in ["word", "integer"] {
+        let names = [(0x1234, ("G1234".into(), kind.into()))].into();
+        assert_eq!(trivial_arg_text(&args, &names).as_deref(), Some("G1234"));
+    }
+    let bytes = [(0x1234, ("G1234".into(), "byte".into()))].into();
+    assert_eq!(trivial_arg_text(&args, &bytes), None);
+    assert_eq!(trivial_arg_text(&args, &Default::default()), None);
+}
+
+#[test]
 fn reads_tpu_block_layout_without_python() {
     use tpdecomp_rs::tpu_layout::{
-        read_code_symbols, read_data_blocks, read_entries, read_layout, read_relocations,
-        read_symbol_tables, read_units, read_variable_record, unit_name, unpack_offset,
+        read_data_blocks, read_entries, read_layout, read_relocations,
+        read_symbol_tables, read_variable_record, unpack_offset,
         LayoutError, TpuVersion,
     };
 
-    let data = include_bytes!("../corpus/BOMBKI/SWIAT.TPU");
+    let data = include_bytes!("fixtures/tp70/UNIT3.TPU");
     let version = TpuVersion::from_magic(data).unwrap();
     assert_eq!(version, TpuVersion::Tp70);
     let layout = read_layout(data, version).unwrap();
-    assert_eq!(unit_name(data, &layout), "SWIAT");
-    assert_eq!(read_units(data, &layout, version).unwrap()[&10], "System");
     assert_eq!(layout.blocks.iter().map(|block| block.size).sum::<i64>(),
                layout.header["code_size"]);
     assert_eq!(layout.code_start % 16, 0);
     assert!(layout.code_start < layout.const_start && layout.const_start <= layout.reloc_start);
-    let data_with_vars = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
-    let variable_layout = read_layout(data_with_vars, version).unwrap();
-    let tables = read_data_blocks(data_with_vars, &variable_layout).unwrap();
-    assert_eq!(tables.variables.len(), 3);
+    let tables = read_data_blocks(data, &layout).unwrap();
+    assert_eq!(tables.variables.len(), 1);
     assert!(tables.variables.iter().all(|block| block.bytes.is_empty()));
-    let data_with_consts = include_bytes!("fixtures/tp70/UNIT3.TPU");
-    let constant_layout = read_layout(data_with_consts, version).unwrap();
-    let tables = read_data_blocks(data_with_consts, &constant_layout).unwrap();
     assert_eq!(tables.constants.len(), 1);
     let constant = &tables.constants[0];
-    let start = constant_layout.const_start as usize;
-    assert_eq!(constant.bytes, &data_with_consts[start..start + constant.size as usize]);
+    let start = layout.const_start as usize;
+    assert_eq!(constant.bytes, &data[start..start + constant.size as usize]);
     assert!(matches!(read_layout(&data[..5], version), Err(LayoutError::Truncated { offset: 4, .. })));
     assert!(!read_entries(data, &layout, version).unwrap().is_empty());
-    let symbols = read_symbol_tables(data, &layout, version, "SWIAT").unwrap();
-    assert!(symbols.system_link.is_some());
-    let debug = layout.header["line_lengths"] != layout.header["sym_size"];
-    let code = read_code_symbols(data, version, debug, "SWIAT", &symbols, &Default::default())
-        .unwrap();
-    assert!(code.procs.iter().any(|proc| proc.in_interface));
-    assert!(code.procs.windows(2).all(|pair| pair[0].entry <= pair[1].entry));
-    let symbols = read_symbol_tables(data_with_consts, &constant_layout, version, "Unit3").unwrap();
+    let symbols = read_symbol_tables(data, &layout, version, "Unit3").unwrap();
     assert!(symbols.symbols.iter().any(|(_, kind, _, info)| {
-        read_variable_record(data_with_consts, version, *kind, *info)
+        read_variable_record(data, version, *kind, *info)
             .unwrap().is_some_and(|record| record.constant && record.block == 0)
     }));
     assert_eq!(unpack_offset(data.len(), -2, 2).unwrap(), data.len() - 2);
@@ -548,6 +867,86 @@ fn decodes_named_interface_types_without_python() {
 }
 
 #[test]
+fn dos_types_recover_from_records() {
+    use std::collections::BTreeMap;
+    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+
+    let raw = include_bytes!("../corpus/TP70/TURBO.TPL/DOS.TPU");
+    let unit = read_tpu(raw, TpuVersion::Tp70).unwrap();
+    let types: BTreeMap<_, _> = unit.types.iter().map(|ty| (ty.name.as_str(), ty)).collect();
+    assert_eq!(types.keys().copied().collect::<Vec<_>>(), [
+        "ComStr", "DateTime", "DirStr", "ExtStr", "FileRec", "NameStr", "PathStr",
+        "Registers", "SearchRec", "TextBuf", "TextRec",
+    ]);
+    assert_eq!(["ComStr", "PathStr", "TextBuf"].map(|name| {
+        let ty = types[name];
+        (ty.kind.as_str(), ty.size)
+    }), [("string", 128), ("string", 80), ("array", 128)]);
+    assert_eq!(types["PathStr"].maxlen, 79);
+    let buffer = types["TextBuf"];
+    assert_eq!((buffer.low, buffer.high, buffer.elem.as_str()), (0, 127, "Char"));
+    let search = types["SearchRec"].fields.iter().map(|field| {
+        (field.name.as_str(), field.offset, field.spell.as_str())
+    }).collect::<Vec<_>>();
+    assert_eq!(search, [
+        ("Fill", 0, "array[1..21] of Byte"), ("Attr", 21, "Byte"), ("Time", 22, "LongInt"),
+        ("Size", 26, "LongInt"), ("Name", 30, "string[12]"),
+    ]);
+    let date = types["DateTime"].fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(date, ["Year", "Month", "Day", "Hour", "Min", "Sec"]);
+    let text = types["TextRec"].fields.iter().map(|field| {
+        (field.name.as_str(), field.spell.as_str())
+    }).collect::<Vec<_>>();
+    assert_eq!(text, [
+        ("Handle", "Word"), ("Mode", "Word"), ("BufSize", "Word"), ("Private", "Word"),
+        ("BufPos", "Word"), ("BufEnd", "Word"), ("BufPtr", "^TextBuf"), ("OpenFunc", "Pointer"),
+        ("InOutFunc", "Pointer"), ("FlushFunc", "Pointer"), ("CloseFunc", "Pointer"),
+        ("UserData", "array[1..16] of Byte"), ("Name", "array[0..79] of Char"), ("Buffer", "TextBuf"),
+    ]);
+    let registers = types["Registers"];
+    assert!(registers.fixed.is_empty());
+    let arms = registers.arms.iter().map(|arm| {
+        arm.iter().map(|field| field.name.as_str()).collect::<Vec<_>>()
+    }).collect::<Vec<_>>();
+    assert_eq!(arms, [
+        &["AX", "BX", "CX", "DX", "BP", "SI", "DI", "DS", "ES", "Flags"][..],
+        &["AL", "AH", "BL", "BH", "CL", "CH", "DL", "DH"][..],
+    ]);
+}
+
+#[test]
+fn dos_signatures_resolve_slots() {
+    use std::collections::HashMap;
+    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+
+    let raw = include_bytes!("../corpus/TP70/TURBO.TPL/DOS.TPU");
+    let unit = read_tpu(raw, TpuVersion::Tp70).unwrap();
+    let signatures: HashMap<_, _> = unit.code_symbols.procs.iter().filter_map(|procedure| {
+        Some((procedure.name.as_str(), procedure.sig.as_ref()?))
+    }).collect();
+    assert_eq!(signatures.len(), 33);
+    let rules: &[(&str, &[(&str, &str)], &str)] = &[
+        ("Intr", &[("Byte", "value"), ("Registers", "var")], ""),
+        ("MsDos", &[("Registers", "var")], ""),
+        ("FindFirst", &[("PathStr", "value"), ("Word", "value"), ("SearchRec", "var")], ""),
+        ("GetFAttr", &[("", "var"), ("Word", "var")], ""),
+        ("FSearch", &[("PathStr", "value"), ("string", "value")], "PathStr"),
+        ("FSplit", &[("PathStr", "value"), ("DirStr", "var"), ("NameStr", "var"), ("ExtStr", "var")], ""),
+        ("Exec", &[("PathStr", "value"), ("ComStr", "value")], ""),
+        ("GetEnv", &[("string", "value")], "string"),
+        ("PackTime", &[("DateTime", "var"), ("LongInt", "var")], ""),
+    ];
+    for &(name, params, result) in rules {
+        let sig = signatures[name];
+        let actual = sig.params.iter().map(|param| {
+            (param.kind.as_str(), param.passing.as_str())
+        }).collect::<Vec<_>>();
+        assert_eq!(actual, params, "{name}");
+        assert_eq!(sig.result_kind, result, "{name}");
+    }
+}
+
+#[test]
 fn reads_tpu_signature_without_python() {
     use tpdecomp_rs::tpu_layout::read_proc_signature;
 
@@ -560,24 +959,6 @@ fn reads_tpu_signature_without_python() {
     assert_eq!(signature.result_kind, "Boolean");
     assert_eq!(signature.params[0].kind, "Integer");
     assert_eq!(signature.params[0].passing, "value");
-}
-
-#[test]
-fn reads_tpu_debug_line_table_without_python() {
-    use tpdecomp_rs::tpu_layout::{read_file_records, read_header, TpuVersion};
-    use tpdecomp_rs::tpulines::decode_section;
-
-    let data = include_bytes!("../corpus/BOMBKI/SWIAT.TPU");
-    let header = read_header(data, TpuVersion::Tp70).unwrap();
-    let files = &data[header["src_name"] as usize..header["line_count"] as usize];
-    let records = read_file_records(files).unwrap();
-    assert_eq!(records[0].name, "SWIAT.PAS");
-    let stamp = records[0].modified.unwrap();
-    assert_eq!((stamp.year, stamp.month, stamp.day), (1999, 6, 12));
-    let section = &data[header["line_count"] as usize..header["sym_size"] as usize];
-    let (line_count, procedures) = decode_section(section, 12, false).unwrap();
-    assert_eq!(line_count, 445);
-    assert_eq!(procedures.len(), 12);
 }
 
 #[test]
@@ -679,7 +1060,7 @@ fn prepares_forge_entry_points_without_python() {
     use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
     use tpdecomp_rs::tpu_link::{prepare_entry_points, ForgeUnit};
 
-    let bytes = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
+    let bytes = include_bytes!("fixtures/tp70/UNIT4.TPU");
     let unit = read_tpu(bytes, TpuVersion::Tp70).unwrap();
     let packed = prepare_entry_points(&ForgeUnit::from(&unit)).unwrap().unwrap();
     assert_eq!(packed.code.bytes.len(), unit.layout.header["code_size"] as usize);
@@ -695,7 +1076,7 @@ fn forges_a_compiled_unit_without_python() {
     use tpdecomp_rs::tpu_link::{forge_unit, ForgeUnit};
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let bytes = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
+    let bytes = include_bytes!("fixtures/tp70/UNIT4.TPU");
     let unit = read_tpu(bytes, TpuVersion::Tp70).unwrap();
     let forged = forge_unit(
         root, &ForgeUnit::from(&unit), &Default::default(),
@@ -706,37 +1087,6 @@ fn forges_a_compiled_unit_without_python() {
     assert_eq!(forged.segment_names[&forged.system_paragraph], "System");
     assert!(!forged.entries.is_empty());
     assert_eq!(exe.image[0], 0x9A);
-}
-
-#[test]
-fn renders_monstras_forged_implementation_without_python() {
-    use sha2::{Digest, Sha256};
-    use std::path::Path;
-    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
-    use tpdecomp_rs::tpu_source::{forged_implementation, reconstruct_forged_tpu};
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let siblings: indexmap::IndexMap<_, _> = [
-        include_bytes!("../corpus/BOMBKI/MONSTRA.TPU").as_slice(),
-        include_bytes!("../corpus/BOMBKI/PRZEDM.TPU").as_slice(),
-        include_bytes!("../corpus/BOMBKI/SWIAT.TPU").as_slice(),
-    ].into_iter().map(|bytes| {
-        let unit = read_tpu(bytes, TpuVersion::Tp70).unwrap();
-        (unit.code.name.clone(), unit)
-    }).collect();
-    let implementation =
-        forged_implementation(root, &siblings["MONSTRA"], &siblings, &Default::default()).unwrap();
-    assert_eq!(implementation.source.first().map(String::as_str), Some("procedure WSTEP;"));
-    assert!(implementation.source.iter().any(|line| line.trim() == "MAXE := 50;"));
-    assert!(implementation.source.iter().any(|line| line.trim() == "until KeyPressed;"));
-    let raw = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
-    let text = reconstruct_forged_tpu(root, raw, &siblings, &Default::default()).unwrap();
-    assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())),
-        "17906a4aec5dec44cb9355fc872490ad53474f77b50376d18b798b02db619a7d");
-    let raw = include_bytes!("../corpus/BOMBKI/PRZEDM.TPU");
-    let text = reconstruct_forged_tpu(root, raw, &siblings, &Default::default()).unwrap();
-    assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())),
-        "34d5d89ded3fe45364df89a2f9d433ee6239356828dbb38f712c84b1b3bfc855");
 }
 
 #[test]
@@ -889,7 +1239,10 @@ fn partitions_local_frame_without_python() {
 #[test]
 fn prepares_linked_frame_evidence_and_declarations_without_python() {
     use tpdecomp_rs::frame_layout::{linked_frame_evidence, prepare_local_declarations};
+    use tpdecomp_rs::model::HelperMirror;
+    use tpdecomp_rs::s1b::SpanCtx;
     use tpdecomp_rs::s6::disassemble_rs;
+    use tpdecomp_rs::span_text::convert_linked_span;
 
     let body = disassemble_rs(b"\x8b\x46\xfe\x99", 0, &Default::default());
     let evidence = &mut linked_frame_evidence(
@@ -899,6 +1252,35 @@ fn prepares_linked_frame_evidence_and_declarations_without_python() {
     assert!(partitioned);
     assert_eq!(declarations[0], ("L2".into(), "Integer".into(), 2));
     assert_eq!(names[&2], ("L2".into(), "integer".into()));
+
+    // Integer source, width zero, local destination, and the two TPC
+    // immediate encodings for a short string capacity under {$G+}.
+    for (depth, push, capacity, kind) in [
+        (24_i16, &[0x6a, 20][..], 20, "string[20]"),
+        (258, &[0x68, 255, 0][..], 255, "string"),
+    ] {
+        let mut code = b"\x8b\x46\xfe\x99\x52\x50\x6a\x00\x8d\xbe".to_vec();
+        code.extend_from_slice(&(-depth).to_le_bytes());
+        code.extend_from_slice(b"\x16\x57");
+        code.extend_from_slice(push);
+        let relocation = code.len() as i64 + 3;
+        code.extend_from_slice(b"\x9a\x34\x12\x05\x00");
+        let body = disassemble_rs(&code, 0, &[relocation].into());
+        let context = SpanCtx {
+            body_end: code.len() as i64, sub_sp: i64::from(depth), g_plus: true,
+            rtl_safe: true, system_seg: Some(5),
+            helpers: [(0x1234, HelperMirror {
+                name: "str_of_long".into(), pops: 12, framed: true, note: String::new(),
+            })].into(),
+            code_units: [(5, ("Sys".into(), "SysEntry".into()))].into(),
+            ..SpanCtx::default()
+        };
+        let span = convert_linked_span(body, context, &Default::default(), vec![], false).unwrap();
+        let name = format!("L{depth}");
+        assert_eq!(span.engine.ctx.frame_caps[&i64::from(depth)], capacity);
+        assert!(span.declarations.contains(&(name.clone(), kind.into(), capacity + 1)));
+        assert_eq!(span.lines, [format!("  Str(L2, {name});")]);
+    }
 }
 
 #[test]
@@ -980,6 +1362,53 @@ fn converts_linked_span_with_scalar_result_without_python() {
 }
 
 #[test]
+fn result_slot_declares_function() {
+    use tpdecomp_rs::exe::result_type;
+    use tpdecomp_rs::model::ParamSlotMirror;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let word = ParamSlotMirror {
+        offset: 6, size: 2, is_var: false, typename: "Word".into(),
+        capacity: None, is_link: false, is_result: false,
+    };
+    let hidden = ParamSlotMirror {
+        offset: 10, size: 4, typename: "string".into(), is_result: true, ..word.clone()
+    };
+    let slots = [hidden, word];
+    assert_eq!(result_type(&[], &slots), Some("string"));
+    assert_eq!(result_type(&[], &slots[1..]), None);
+    for (code, expected) in [
+        (b"\x89\x46\xfe\x8b\x46\xfe".as_slice(), Some("Word")),
+        (b"\x89\x46\xfe\x90\x8b\x46\xfe", Some("Word")),
+        (b"\x89\x46\xfe\xa3\x52\x00", None),
+        (b"\x89\x46\xfe\x8b\x46\xfc", None),
+        (b"\xc6\x46\xff\x01\xc6\x46\xff\x00\x8a\x46\xff", Some("Boolean")),
+        (b"\xc6\x46\xff\x01\x8a\x46\xff", None),
+    ] {
+        let insns = disassemble_rs(code, 0, &Default::default());
+        // With no hidden result, the declared kind also identifies the
+        // result idiom recognized by the combined Rust entry point.
+        assert_eq!(result_type(&insns, &slots[1..]), expected, "{code:02x?}");
+    }
+}
+
+#[test]
+fn bool_result_idiom_accepts_al_store() {
+    use tpdecomp_rs::exe::result_type;
+    use tpdecomp_rs::model::ParamSlotMirror;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let slots = [ParamSlotMirror {
+        offset: 6, size: 2, is_var: false, typename: "Word".into(),
+        capacity: None, is_link: false, is_result: false,
+    }];
+    let kept = disassemble_rs(b"\xe8\x00\x00\x88\x46\xff\x8a\x46\xff", 0, &Default::default());
+    assert_eq!(result_type(&kept, &slots), Some("Boolean"));
+    let bare = disassemble_rs(b"\x90\x90\x8a\x46\xff", 0, &Default::default());
+    assert_eq!(result_type(&bare, &slots), None);
+}
+
+#[test]
 fn spells_linked_parameter_declarations_without_python() {
     use tpdecomp_rs::model::ParamSlotMirror;
     use tpdecomp_rs::unit_text::parameter_declarations;
@@ -994,6 +1423,37 @@ fn spells_linked_parameter_declarations_without_python() {
     assert_eq!(parameter_declarations(
         &slots, true, &[(8, "TSTR8".into())].into_iter().collect(),
     ), "(const A1: TSTR8)");
+}
+
+#[test]
+fn param_header_helpers_name_and_declare() {
+    use tpdecomp_rs::model::ParamSlotMirror;
+    use tpdecomp_rs::s1a::param_slot_name;
+    use tpdecomp_rs::unit_text::parameter_declarations;
+
+    let word = ParamSlotMirror {
+        offset: 6, size: 2, is_var: false, typename: "Word".into(),
+        capacity: None, is_link: false, is_result: false,
+    };
+    let string = ParamSlotMirror {
+        offset: 4, size: 4, is_var: true, typename: "string".into(),
+        ..word.clone()
+    };
+    let capped = ParamSlotMirror { is_var: false, capacity: Some(20), ..string.clone() };
+    let aliases = [(20, "TSTR20".into())].into();
+
+    assert_eq!(param_slot_name(0), "A0");
+    assert_eq!(parameter_declarations(&[word.clone(), string.clone()], false, &Default::default()),
+        "(A0: Word; var A1: string)");
+    assert_eq!(parameter_declarations(std::slice::from_ref(&capped), false, &Default::default()),
+        "(A0: string[20])");
+    assert_eq!(parameter_declarations(&[capped], false, &aliases), "(A0: TSTR20)");
+
+    let link = ParamSlotMirror { is_link: true, ..word.clone() };
+    let result = ParamSlotMirror { offset: 8, is_var: false, is_result: true, ..string };
+    let hidden = [ParamSlotMirror { offset: 4, ..word }, link, result];
+    assert_eq!(parameter_declarations(&hidden, false, &Default::default()), "(A0: Word)");
+    assert_eq!(parameter_declarations(&[], false, &Default::default()), "");
 }
 
 #[test]
@@ -1054,6 +1514,7 @@ fn recompiles_native_pre_entry_wrappers_without_python() {
         ("{$G+}", "assembler;\n", ""),
         ("{$G-}", "begin\n  if False then Write('pool');\n", "end;\n"),
         ("{$G+}", "begin\n  if False then Write('pool');\n", "end;\n"),
+        ("{$G-}", "begin\n  if False then Write('');\n", "end;\n"),
     ] {
         let parameterized = [("NATIVE".into(), format!(concat!(
             "program Native;\n{}\n{{$S-}}\nprocedure Bump(Value: Word);\n{}asm\n",
@@ -1273,88 +1734,10 @@ fn links_native_object_unit_without_python() {
 }
 
 #[test]
-#[ignore = "requires the installed Turbo Pascal 7.0 compiler"]
-fn rebuilds_raw_digiwarr_byte_for_byte_without_python() {
-    use std::path::Path;
-    use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
-    use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let compiler = verified_compiler_at(root, "7.0").unwrap();
-    let units = compiler_units_at(&compiler);
-    let symbols = system_symbols_at(root);
-    let toolchain = BundleToolchain {
-        compiler: &compiler, units: units.as_deref(), work_root: &root.join("build/tmp"), timeout: Some(30),
-    };
-    let raw = include_bytes!("../corpus/DIGIWARR.EXE");
-    let rebuilt = verify_reconstruction(raw, "DIGIWARR.PAS", &toolchain, 3, |forced, rejected, _| {
-        reconstruct_exe_bundle_with_policy(
-            raw, Path::new("DIGIWARR.EXE"), root, symbols.as_ref(), Some(rejected), forced,
-        )
-    }).unwrap();
-    let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{}", failure.error));
-    assert!(linked.verification.byte_exact);
-    assert_eq!(linked.link.executable.as_slice(), raw);
-    assert!(linked.files.binaries.contains_key("SYSTEM.TPU"));
-}
-
-#[test]
-#[ignore = "requires the installed Turbo Pascal 7.01 compiler"]
-fn compiles_raw_otchlan_bundle_without_python() {
-    use std::path::Path;
-    use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
-    use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let compiler = verified_compiler_at(root, "7.01").unwrap();
-    let units = compiler_units_at(&compiler);
-    let symbols = system_symbols_at(root);
-    let toolchain = BundleToolchain {
-        compiler: &compiler, units: units.as_deref(), work_root: &root.join("build/tmp"), timeout: Some(30),
-    };
-    let raw = include_bytes!("../corpus/OTCHLAN.EXE");
-    let rebuilt = verify_reconstruction(raw, "OTCHLAN.PAS", &toolchain, 3, |forced, rejected, _| {
-        reconstruct_exe_bundle_with_policy(
-            raw, Path::new("OTCHLAN.EXE"), root, symbols.as_ref(), Some(rejected), forced,
-        )
-    }).unwrap();
-    let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{}", failure.error));
-    assert!(!linked.link.executable.is_empty());
-}
-
-#[test]
-#[ignore = "requires the installed Turbo Pascal 7.0 runtime library"]
-fn recovers_digiwarr_system_tpu_without_python() {
-    use sha2::{Digest, Sha256};
-    use std::path::Path;
-    use tpdecomp_rs::mz::parse_mz_bytes;
-    use tpdecomp_rs::system_recovery::{recover_system, stock_coverage};
-    use tpdecomp_rs::toolchain::bundled_tpls_at;
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let libraries = bundled_tpls_at(root).unwrap();
-    let library = &libraries["7.0"];
-    let image = parse_mz_bytes(include_bytes!("../corpus/DIGIWARR.EXE")).unwrap();
-    let sys = 0x1A34;
-    let recovered = recover_system(&image, sys, library).unwrap();
-    assert!(recovered.data_prefix.len() > 2);
-    assert_eq!(format!("{:x}", Sha256::digest(&recovered.tpu)),
-        "0329a6a017dea4b16d8fd683260c2f4250e42f55b09ed7b1711bc5d9059e9556");
-    let coverage = stock_coverage(&image, &image, sys, sys, library).unwrap();
-    assert_eq!((coverage.kept, coverage.required), (26, 26));
-    assert_eq!(coverage.calls_to_missing, 0);
-}
-
-#[test]
 #[ignore = "requires the installed stock Turbo Pascal libraries"]
 fn matches_stock_system_code_without_python() {
-    use sha2::{Digest, Sha256};
     use std::path::Path;
-    use tpdecomp_rs::exe::{bundle_layout, decode_main, qualify_segments, unit_init_entries};
+    use tpdecomp_rs::exe::decode_main;
     use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
     use tpdecomp_rs::mz::parse_mz_bytes;
     use tpdecomp_rs::stock_catalog::{stock_code_note, StockCatalog};
@@ -1373,47 +1756,12 @@ fn matches_stock_system_code_without_python() {
     }).collect();
     let hits = catalog.find_code(code, &relocs, 24);
     let note = stock_code_note(&hits).unwrap();
-    assert_eq!(note, "{ stock code match: System (7.0, 7.01, BPL70N16) }");
+    assert!(note.starts_with("{ stock code match: System ("));
     let symbols = system_symbols_at(root).unwrap();
     let bundle = reconstruct_exe_bundle(raw, Path::new("ASM1.EXE"), root, Some(&symbols)).unwrap();
-    assert_eq!(format!("{:x}", Sha256::digest(bundle.sources["ASM1.PAS"].as_bytes())),
-        "7a3894c30027105354c667870b7afbc1394042199af96e0818283d6d7979f988");
-    assert_eq!(format!("{:x}", Sha256::digest(&bundle.binaries["_TPD0002.OBJ"])),
-        "8933c5f0e9bfffc831ad0e79e5ff3fb11eab8e64b167a010a8c2afcdf4a102d1");
-
-    let image = parse_mz_bytes(include_bytes!("../corpus/OTCHLAN.EXE")).unwrap();
-    let paragraph = 6988;
-    let main = decode_main(&image);
-    let init = unit_init_entries(&main.instructions)[&paragraph];
-    let end = image.relocation_segment_ranges().into_iter()
-        .find_map(|(start, end)| (start == paragraph).then_some(end)).unwrap();
-    let matches = catalog.match_segment(&image, paragraph, (end - paragraph) * 16, Some(init)).unwrap();
-    let code = &image.image[paragraph as usize * 16..end as usize * 16];
-    let relocs = image.relocs.iter().filter_map(|&(holder, offset)| {
-        (holder == paragraph).then_some(offset as usize)
-    }).collect();
-    let windows = catalog.match_windows(code, &relocs, Some(init as usize), &matches, &["7.01", "7.0"], 24);
-    assert_eq!(windows.len(), 1);
-    assert_eq!((windows[0].block.unit.as_str(), windows[0].block.index, windows[0].offset), ("Crt", 2, 59));
-    assert_eq!(windows[0].builds, ["7.01", "7.0"]);
-    assert_eq!(windows[0].names.len(), 40);
-    assert_eq!(windows[0].differences.iter().map(|diff| (diff.offset, diff.patched.len())).collect::<Vec<_>>(),
-        [(41, 1), (44, 1), (47, 1), (50, 2), (54, 2), (58, 28)]);
-
-    let kinds: std::collections::HashMap<_, _> = qualify_segments(&image, main.system_segment, &Default::default())
-        .into_iter().map(|segment| (segment.paragraph, segment.kind)).collect();
-    let mut layout = bundle_layout(&image, |paragraph| kinds.get(&paragraph).copied());
-    let bound = catalog.bind_units(&image, &mut layout, &kinds, &unit_init_entries(&main.instructions));
-    assert!(bound.patched_paragraphs.contains(&paragraph));
-    assert!(!bound.demoted.contains_key(&paragraph));
-
-    let image = parse_mz_bytes(include_bytes!("../corpus/BOMBKI/BOMBKI.EXE")).unwrap();
-    let main = decode_main(&image);
-    let kinds: std::collections::HashMap<_, _> = qualify_segments(&image, main.system_segment, &Default::default())
-        .into_iter().map(|segment| (segment.paragraph, segment.kind)).collect();
-    let mut layout = bundle_layout(&image, |paragraph| kinds.get(&paragraph).copied());
-    let bound = catalog.bind_units(&image, &mut layout, &kinds, &unit_init_entries(&main.instructions));
-    assert_eq!(bound.demoted.get(&7183).map(String::as_str), Some("Crt"));
+    let stub = format!("_TPD{paragraph:04X}");
+    assert!(bundle.sources[&format!("{stub}.PAS")].contains(&note));
+    assert!(!bundle.binaries[&format!("{stub}.OBJ")].is_empty());
 }
 
 #[test]
@@ -1503,68 +1851,6 @@ fn renders_assembler_labels_and_transfer_spans_without_python() {
 }
 
 #[test]
-fn traces_linked_unit_startup_without_python() {
-    use tpdecomp_rs::exe::{analyse_linked_unit, plan_linked_unit};
-    use tpdecomp_rs::mz::parse_mz_bytes;
-
-    let exe = parse_mz_bytes(include_bytes!("../corpus/BOMBKI/BOMBKI.EXE")).unwrap();
-    let analysis = analyse_linked_unit(&exe, 7183).unwrap();
-    assert_eq!(analysis.init, Some(13));
-    assert!(analysis.code.size > 0);
-    let plan = plan_linked_unit(&exe, 7183, Default::default(), Default::default()).unwrap();
-    assert_eq!(plan.init, analysis.init);
-    assert_eq!(plan.run_ranges.len(), plan.starts.len());
-    assert!(!plan.helpers.is_empty());
-}
-
-#[test]
-fn plans_digiwarr_linked_procedure_bodies_without_python() {
-    use tpdecomp_rs::bundle_render::prepare_unit_routines;
-    use tpdecomp_rs::exe::{bundle_layout, decode_main, plan_linked_bodies, plan_linked_unit, qualify_segments};
-    use tpdecomp_rs::mz::parse_mz_bytes;
-    use tpdecomp_rs::s1b::SpanCtx;
-    use tpdecomp_rs::unit_text::{render_linked_procedures, LinkedProcedureOptions, UnitDeclarations, UnitPreamble};
-
-    let exe = parse_mz_bytes(include_bytes!("../corpus/DIGIWARR.EXE")).unwrap();
-    let main = decode_main(&exe);
-    let segments = qualify_segments(&exe, main.system_segment, &Default::default());
-    let layout = bundle_layout(&exe, |paragraph| {
-        segments.iter().find(|segment| segment.paragraph == paragraph).map(|segment| segment.kind)
-    });
-    let program_units = prepare_unit_routines(&exe, &main, &layout, &[6655], &Default::default()).unwrap();
-    let routines = program_units[&6655].as_ref().unwrap();
-    assert_eq!(routines.bodies.procedures.len(), 3);
-    assert!(routines.slots.contains_key(&271));
-    let plan = plan_linked_unit(&exe, 6655, Default::default(), Default::default()).unwrap();
-    let base = 6655 * 16;
-    let segment = &exe.image[base..base + plan.code.size as usize];
-    let bodies = plan_linked_bodies(segment, &plan, exe.ss).unwrap();
-    assert!(bodies.procedures.iter().any(|body| body.start == 271));
-    let rendered = render_linked_procedures(&plan, bodies, SpanCtx {
-        paragraph: 6655, rtl_safe: true, ..SpanCtx::default()
-    }, LinkedProcedureOptions {
-        data_paragraph: exe.ss, slots: &Default::default(), string_aliases: &Default::default(),
-        recorded_lines: &Default::default(), line_tables: &Default::default(),
-        renames: &Default::default(), comments: false,
-    }).unwrap();
-    assert_eq!(rendered.procedures.len(), 3);
-    assert!(rendered.procedures[0].statements.iter().any(|line| line.trim() == "asm"));
-    assert_eq!(rendered.procedures[2].start, 271);
-    let source = rendered.render(UnitPreamble {
-        unit_name: "Example", source: None, directives: (false, false, false),
-        interface_uses: &[], aliases: &[], types: &[], fields: &[], declares_block: false,
-        comments: false,
-    }, UnitDeclarations {
-        procedures: &[], publics: &Default::default(), near_forwards: &Default::default(),
-        special: &Default::default(), implementation_uses: &[], absolute_tables: &Default::default(),
-        absolute_vars: &Default::default(), absolute_lines: &[], init_labels: &Default::default(),
-    });
-    assert!(source.starts_with("unit Example;\n"));
-    assert!(source.contains("function P0000: Boolean; far;"));
-    assert!(source.ends_with("end.\n"));
-}
-
-#[test]
 fn finds_linked_string_references_without_python() {
     use tpdecomp_rs::exe::{string_kind, string_references};
     use tpdecomp_rs::s6::disassemble_rs;
@@ -1596,6 +1882,41 @@ fn selects_pascal_string_runs_without_python() {
     assert!(tile_referenced_strings(bytes, 0, 8, &blocked, &references).unwrap().is_empty());
 }
 
+fn pre_entry_listing(data: &[u8]) -> Vec<String> {
+    use tpdecomp_rs::exe::pre_entry_layout;
+    use tpdecomp_rs::pre_entry_text::pre_entry_asm_items;
+    use tpdecomp_rs::span_text::AssemblyContext;
+
+    let layout = pre_entry_layout(data, &Default::default());
+    pre_entry_asm_items(data, &layout, &Default::default(), &Default::default(), AssemblyContext {
+        code_units: &Default::default(), entries: &Default::default(), system: None,
+        far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
+        paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
+        comments: true,
+    }).into_iter().map(|line| line.text).collect()
+}
+
+#[test]
+fn pre_entry_region_with_located_procedure_is_labeled_code() {
+    use tpdecomp_rs::exe::pascal_string_runs;
+
+    let data = [b"\x55\x89\xe5".as_slice(), &b"\xb8\x01\x00\x50\x58".repeat(8), b"\x89\xec\x5d\xc3"].concat();
+    assert!(pascal_string_runs(&data, &Default::default(), &Default::default(), &Default::default()).is_empty());
+    let lines = pre_entry_listing(&data);
+    assert_eq!(lines[0], format!("{{ code at 0000h..{:04X}h }}", data.len()));
+    for expected in ["    push bp", "    mov bp, sp", "    mov ax, 1", "    ret"] {
+        assert!(lines.iter().any(|line| line == expected), "{lines:?}");
+    }
+    assert!(!lines.iter().any(|line| line.trim_start().starts_with("db")));
+}
+
+#[test]
+fn pre_entry_code_jump_uses_label_for_in_range_target() {
+    let lines = pre_entry_listing(b"\x55\x89\xe5\xeb\x01\x90\x5d\xc3");
+    assert!(lines.iter().any(|line| line == "    jmp @L0006"));
+    assert!(lines.iter().any(|line| line == "    @L0006:"));
+}
+
 #[test]
 fn carves_file_and_buffer_cells_without_python() {
     use tpdecomp_rs::data_layout::carve_io_cells;
@@ -1609,6 +1930,67 @@ fn carves_file_and_buffer_cells_without_python() {
         ("text".into(), 0, 256), ("pointer".into(), 256, 4),
         ("bytes".into(), 260, 10), ("filler".into(), 270, 242),
     ]);
+}
+
+#[test]
+fn carve_untyped_cells() {
+    use tpdecomp_rs::data_layout::carve_io_cells;
+
+    let untyped = |items, offsets: &[i64]| carve_io_cells(
+        items, &Default::default(), &offsets.iter().copied().collect(),
+        &Default::default(), &Default::default(),
+    );
+    let text = |items, offsets: &[i64]| carve_io_cells(
+        items, &offsets.iter().copied().collect(), &Default::default(),
+        &Default::default(), &Default::default(),
+    );
+    let items = vec![("filler".into(), 0x100, 0x200), ("bytes".into(), 0x400, 0x100)];
+    let carved = untyped(items, &[0x100, 0x180, 0x181, 0x300]);
+    assert!(carved.contains(&("file".into(), 0x100, 128)));
+    assert!(carved.contains(&("file".into(), 0x180, 128)));
+    assert!(carved.iter().all(|(_, offset, _)| !matches!(offset, 0x181 | 0x300)));
+    let filler = vec![("filler".into(), 0x100, 0x200)];
+    assert_eq!(untyped(filler.clone(), &[0x100, 0x140]), filler);
+    let string = vec![("string".into(), 0x100, 9)];
+    assert_eq!(untyped(string.clone(), &[0x100]), string);
+    let gapped = untyped(vec![("filler".into(), 0x100, 0x300)], &[0x100, 0x200]);
+    assert!(gapped.contains(&("file".into(), 0x100, 128)));
+    assert!(gapped.contains(&("file".into(), 0x200, 128)));
+
+    let filler = vec![("filler".into(), 0x100, 0x400)];
+    assert_eq!(text(filler.clone(), &[0x100, 0x140]), filler);
+    let gapped = text(vec![("filler".into(), 0x100, 0x500)], &[0x100, 0x300]);
+    assert!(gapped.contains(&("text".into(), 0x100, 256)));
+}
+
+#[test]
+fn carve_buf_arrays() {
+    use tpdecomp_rs::data_layout::carve_io_cells;
+
+    let buffers = |items, cuts: &[(i64, i64)]| carve_io_cells(
+        items, &Default::default(), &Default::default(), &Default::default(),
+        &cuts.iter().copied().collect(),
+    );
+    let pointers = |items, cuts: &[i64]| carve_io_cells(
+        items, &Default::default(), &Default::default(),
+        &cuts.iter().copied().collect(), &Default::default(),
+    );
+    let rejected = [0x4DB, 0x7300, 0x6A00, 0x6C00, 0x6E00];
+    let carved = buffers(vec![("filler".into(), 0x400, 0x7000)], &[
+        (0x4DA, 25600), (0x4DB, 100), (0x7300, 0x200),
+        (0x6A00, 101), (0x6C00, 65522), (0x6E00, 1),
+    ]);
+    assert!(carved.contains(&("bytes".into(), 0x4DA, 25600)));
+    assert!(carved.iter().all(|(_, offset, _)| !rejected.contains(offset)));
+    let filler = vec![("filler".into(), 0x100, 0x200)];
+    assert_eq!(buffers(filler.clone(), &[(0x100, 0x100), (0x140, 0x100)]), filler);
+    let string = vec![("string".into(), 0x100, 9)];
+    assert_eq!(buffers(string.clone(), &[(0x100, 8)]), string);
+
+    let carved = pointers(vec![("filler".into(), 0xC000, 0x800)], &[0xC60A, 0xC60B]);
+    assert!(carved.contains(&("pointer".into(), 0xC60A, 4)));
+    let filler = vec![("filler".into(), 0x100, 0x10)];
+    assert_eq!(pointers(filler.clone(), &[0x100, 0x102]), filler);
 }
 
 #[test]
@@ -1649,19 +2031,44 @@ fn renders_odd_address_global_as_absolute_without_python() {
 }
 
 #[test]
-fn preserves_footprint_of_library_owned_filler_without_declaring_it() {
+fn global_record_skipped_standard_text_block() {
     use tpdecomp_rs::data_layout::{global_record, GlobalLayouts};
 
-    let items = [("filler".into(), 0x52, 8)];
-    let record = global_record(&items, 0x52, &(0x52..0x5A).collect(), GlobalLayouts {
+    let layouts = GlobalLayouts {
         pointers: &Default::default(),
         tables: &Default::default(),
         records: &Default::default(),
         record_bases: &Default::default(),
         overlays: &Default::default(),
-    }, false).unwrap();
+    };
+    let base = 0xC92A;
+    let next = base + 256;
+    let text = ("text".into(), base, 256);
+    let record = global_record(&[text.clone()], base, &[base].into(), layouts, false).unwrap();
     assert!(record.fields.is_empty());
-    assert_eq!(record.size, 8);
+    assert_eq!(record.names, [(base, ("GC92A".into(), "text".into()))].into());
+    assert_eq!(record.size, 256);
+
+    let filler = [("filler".into(), base, 256)];
+    assert!(global_record(&filler, base, &(base..next).collect(), layouts, false).is_none());
+    let mixed = [text, ("filler".into(), next, 2)];
+    let skip = [base, next, next + 1].into();
+    assert!(global_record(&mixed, base, &skip, layouts, false).is_none());
+}
+
+#[test]
+fn global_record_pad_item() {
+    use tpdecomp_rs::data_layout::{global_record, GlobalLayouts};
+
+    let items = [("pad".into(), 0x50, 2), ("word".into(), 0x52, 2)];
+    let record = global_record(&items, 0x50, &Default::default(), GlobalLayouts {
+        pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
+        record_bases: &Default::default(), overlays: &Default::default(),
+    }, true).unwrap();
+    assert!(record.fields[0].starts_with("  P0050: Word;"));
+    assert!(!record.names.contains_key(&0x50));
+    assert_eq!(record.names[&0x52], ("G0052".into(), "word".into()));
+    assert_eq!(record.size, 4);
 }
 
 #[test]

@@ -252,6 +252,15 @@ per-call routing was measured and fully reverted.
   The CLI now runs the native verification retry loop. The main
   renderer accepts prepared shared variable declarations and can
   spell resolved far relocations in pre-entry procedures.
+  Pre-entry candidate conversion and whole-shell splicing run in the
+  standalone path with `TPDECOMP_MAIN_PROCS_AS_UNITS=1`. On identical
+  scan and grouping inputs, the candidate and replacement line traces
+  matched for OTCHLAN, DIGIWARR, and BOMBKI. The DIGIWARR trial linked with
+  recovered System and reached `7/26` stock coverage. The default OTCHLAN
+  bundle links byte-for-byte with recovered System and its existing
+  initialized-data carrier. The opt-in OTCHLAN splice also links
+  byte-for-byte after recovering the record-table bound of its nested
+  Byte `for` and regenerating the loop's compiler workspace.
   Native program-wide caller planning now feeds source-unit emission.
   Compiler probes linked a Pascal unit, an OBJ fallback after a
   failed source link, a stock Crt program, and a shared scalar owned
@@ -262,6 +271,15 @@ kind, public API changes.
 
 ## Validation Plan
 
+- Track at least one standalone Rust counterpart for each collected Python
+  test case in the [test census](rust-test-census.tsv). Parameterized cases
+  have separate rows. `verified` marks a passing standalone test with
+  equivalent inputs and assertions. `partial` marks reviewed assertion
+  overlap, `diverges` marks a known conflicting assertion, and `unmapped`
+  means no counterpart has been confirmed. Only `verified` counts as 1:1.
+  Refresh the inventories with `pytest --collect-only -q -m ""` and
+  `cargo test --no-default-features --tests -- --list`. List the Python
+  default selection and Rust `--ignored --list` separately for the tiers.
 - Per batch: the batch's differential or lockstep tests
   green, plus `pytest -q` (core gate) green.
 - Per slice: `pytest -q` green with `TPDECOMP_RUST=1` and

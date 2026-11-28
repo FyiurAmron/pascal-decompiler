@@ -460,6 +460,17 @@ pub fn system_layout_marker(text: &str) -> String {
     )
 }
 
+pub fn system_layout_status(files: &crate::bundle_render::BundleFiles, color: bool) -> Option<String> {
+    let source = files.sources.get(crate::system_recovery::SYSTEM_LINK_FILE)
+        .filter(|_| files.binaries.contains_key("SYSTEM.TPU"))?;
+    let marker = system_layout_marker(source);
+    Some(if color {
+        format!("\x1b[38;2;0;255;255mSYSTEM.TPU {marker}\x1b[0m")
+    } else {
+        format!("SYSTEM.TPU {marker}")
+    })
+}
+
 #[cfg(feature = "python")]
 pub fn tpu_side_text_dict(bundle: &Bound<PyDict>, stem: &str) -> PyResult<String> {
     if stem.eq_ignore_ascii_case("system") {

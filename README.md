@@ -119,3 +119,9 @@ library they stand for (`[PAS+OBJ == Crt equiv]`).
   `tools/bpo70.all`, `tools/bpo701.all` floppy archives) and `tools/fetch_tp55.sh`
   install the compilers; `tools/make_fixtures.py`
   regenerates fixtures. Env: `TP70_DIR`, `TP701_DIR`, `TP55_DIR`. Needs `dosbox-x` (+ `xvfb-run` headless), or `dosemu` as fallback (JIT, no KVM); `TPDECOMP_EMU=dosemu|dosbox` forces one.
+* `cargo test --no-default-features --tests` runs the Rust-only checks.
+  `tests/native_inputs.rs` uses synthetic inputs and compiler fixtures.
+  Corpus pins live in the dedicated `tests/native_<program>.rs` and
+  `tests/native_dosbox_<program>.rs` suites. Run the opt-in compiler and
+  stock-library checks serially with
+  `cargo test --no-default-features --tests -- --ignored --test-threads=1`.

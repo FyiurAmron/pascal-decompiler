@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use regex::Regex;
 
 use crate::bundle_plan::Dependencies;
-use crate::data_layout::{global_record, DataItem, GlobalLayouts, GlobalRecord};
+use crate::data_layout::{render_global_record, DataItem, GlobalLayouts, GlobalRecord};
 use crate::mz::Mz;
 use crate::s6::MInsn;
 
@@ -223,7 +223,7 @@ impl BundleVariables {
             return Some(BundleDeclarations { main: None, units });
         };
         let Some(partition) = &self.partition else {
-            let main = global_record(&self.items, start, skip, layouts, comments)?;
+            let main = render_global_record(&self.items, start, skip, layouts, comments)?;
             return Some(BundleDeclarations { main: Some(main), units });
         };
         let slice = |low: i64, high: i64| {
@@ -239,14 +239,14 @@ impl BundleVariables {
         let main = if main_items.is_empty() {
             None
         } else {
-            let block = global_record(main_items, start, skip, layouts, comments)?;
+            let block = render_global_record(main_items, start, skip, layouts, comments)?;
             if block.size != partition.cut - start {
                 return None;
             }
             Some(block)
         };
         for &(low, high, owner) in &partition.segments {
-            let block = global_record(slice(low, high)?, low, skip, layouts, comments)?;
+            let block = render_global_record(slice(low, high)?, low, skip, layouts, comments)?;
             if block.size != high - low || units.insert(owner, block).is_some() {
                 return None;
             }
@@ -258,7 +258,8 @@ impl BundleVariables {
 /// Infer the shared DS model and retain the caller evidence for unit rendering.
 pub fn plan_bundle_variables(
     image: &Mz, main: &crate::exe::MainCode, data_paragraph: i64, units: &[i64],
-    dependencies: &Dependencies, excluded: &HashSet<i64>, flags: &crate::s5::LayoutFlags,
+    dependencies: &Dependencies, excluded: &HashSet<i64>, patched: &HashSet<i64>,
+    flags: &crate::s5::LayoutFlags,
 ) -> Result<Option<BundleVariables>, &'static str> {
     let Some(system) = main.system_segment else { return Ok(None) };
     let Some(split) = crate::exe::split_main(&main.instructions, true) else { return Ok(None) };
@@ -286,10 +287,14 @@ pub fn plan_bundle_variables(
         return Ok(None);
     };
     let unit_refs: HashMap<_, _> = unit_streams.iter().filter_map(|(&paragraph, code)| {
+        if patched.contains(&paragraph) {
+            return None;
+        }
         let refs = data_references(code);
         (!refs.is_empty()).then_some((paragraph, refs))
     }).collect();
-    let partition = partition_variables(&items, &unit_refs, units, dependencies, excluded)?;
+    let candidates: Vec<_> = units.iter().copied().filter(|paragraph| !patched.contains(paragraph)).collect();
+    let partition = partition_variables(&items, &unit_refs, &candidates, dependencies, excluded)?;
     Ok(Some(BundleVariables { items, partition, unit_streams }))
 }
 

@@ -306,6 +306,7 @@ pub struct SpanCtx {
     pub cross_names: IndexMap<(i64, i64), String>,
     pub cross_results: IndexMap<(i64, i64), String>,
     pub results: IndexMap<i64, String>,
+    pub g_plus: bool,
     pub allow_for: bool,
     pub allow_temps: bool,
     pub funct: Option<String>,

@@ -1101,10 +1101,25 @@ fn tail_return_bytes(tail: &[u8]) -> Option<i64> {
     if matches!(tail.last(), Some(0xCB | 0xC3)) {
         return Some(0);
     }
-    if let [0xCA | 0xC2, lo, hi] = tail {
+    if let [.., 0xCA | 0xC2, lo, hi] = tail {
         return Some(i64::from(u16::from_le_bytes([*lo, *hi])));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tail_return_bytes;
+
+    #[test]
+    fn tail_ret_parses_shell_tails() {
+        assert_eq!(tail_return_bytes(b"\x5d\xcb"), Some(0));
+        assert_eq!(tail_return_bytes(b"\x5d\xc3"), Some(0));
+        assert_eq!(tail_return_bytes(b"\x5d\xca\x0c\x00"), Some(12));
+        assert_eq!(tail_return_bytes(b"\x5d\xc2\x04\x00"), Some(4));
+        assert_eq!(tail_return_bytes(b"\xe9\x10\x00"), None);
+        assert_eq!(tail_return_bytes(b"\x5d\xe8\x10\x00"), None);
+    }
 }
 
 fn span_returns(segment: &[u8], spans: Vec<(i64, i64)>) -> impl Iterator<Item = (i64, i64)> + '_ {

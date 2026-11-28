@@ -37,10 +37,13 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
-- Finish standalone Rust EXE reconstruction: shared-data layout parity,
-  pre-entry code and startup byte parity, and statement-budget sizing.
-  Require byte-exact raw corpus links. Match DIGIWARR's stock-System control
-  coverage (`11/26`); the raw recovered-System link is already byte-exact.
+- Finish standalone Rust EXE reconstruction: match the Python shared-data
+  layout, pre-entry conversion, and main statement groups before enabling
+  the whole-shell route by default.
+- Port standalone `--config` and verify its output and overrides against
+  the Python CLI.
+- Port unmapped Python assertions one case at a time. Record verified 1:1
+  counterparts in [the Rust test census](docs/rust-test-census.tsv).
 - Drop guest-host implementation uses edges the guest's emitted source never
   references (DIGIWARR TPD1A2A names TPD0176 but calls nothing from it; no
   relocation backs it): the artifact edge defeats init-order prediction, so

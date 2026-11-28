@@ -105,6 +105,20 @@ fn demotion_plan(
     (demote, escalated)
 }
 
+fn rejected_source_unit(error: &str, files: &BundleFiles) -> Option<i64> {
+    static UNIT_ERROR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(TPD([0-9A-F]{4})\.PAS)\(\d+\): Error\b").unwrap()
+    });
+    let capture = UNIT_ERROR.captures(error)?;
+    let name = &capture[1];
+    let source = files.sources.get(name)?;
+    let object = format!("{}.OBJ", name.strip_suffix(".PAS")?);
+    if !crate::ledger::is_program(source) && !files.binaries.contains_key(&object) {
+        return i64::from_str_radix(&capture[2], 16).ok();
+    }
+    None
+}
+
 fn verify_recovered_system(
     original: &[u8], files: &BundleFiles, main_file: &str, alias: &str, toolchain: &BundleToolchain<'_>,
 ) -> Option<(VerifiedBundleLink, Option<crate::system_recovery::StockCoverage>)> {
@@ -120,10 +134,11 @@ fn verify_recovered_system(
     candidate.binaries.shift_remove("SYSTEM.TPU");
     let coverage = (|| {
         let control = verify_prepared_bundle(original, &candidate, toolchain).ok()?;
-        let control = crate::mz::parse_mz_bytes(&control.link.executable).ok()?;
+        let executable = &control.link.executable;
+        let control = crate::mz::parse_mz_bytes(executable).ok()?;
         let original_system = i64::from_str_radix(alias.strip_prefix("TPD")?, 16).ok()?;
         let linked_system = crate::exe::decode_main(&control).system_segment?;
-        stock_coverage(&image, &control, original_system, linked_system, &library)
+        stock_coverage(original, executable, original_system, linked_system, &library)
     })();
     if let Some(coverage) = &coverage {
         coverage.annotate_bundle(&mut result.files);
@@ -140,7 +155,7 @@ pub fn verify_reconstruction(
         return Err("verification requires at least one round".into());
     }
     let mut report = VerificationReport::default();
-    for round in 1..=max_rounds {
+    'rounds: for round in 1..=max_rounds {
         report.rounds = round;
         let first = round == 1;
         let mut files = reconstruct(&report.rtl_unsafe, &report.alias_reverted, first)?;
@@ -164,6 +179,11 @@ pub fn verify_reconstruction(
             let link = match verify_prepared_bundle(original, &files, toolchain) {
                 Ok(link) => link,
                 Err(error) => {
+                    if round < max_rounds && rejected_source_unit(&error, &files)
+                        .is_some_and(|paragraph| report.rtl_unsafe.insert(paragraph))
+                    {
+                        continue 'rounds;
+                    }
                     report.escalated = vec![error.clone()];
                     return Ok(VerifiedReconstruction {
                         outcome: Err(FailedBundleLink { files, error }), report,

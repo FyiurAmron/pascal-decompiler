@@ -1903,6 +1903,12 @@ pub fn str_expr_tail(
     ctx: &ProbeCtx,
     index: i64,
 ) -> Option<(TailDst, i64, i64)> {
+    str_expr_tail_for_dialect(v, ctx, index, false)
+}
+
+pub(crate) fn str_expr_tail_for_dialect(
+    v: &[MInsn], ctx: &ProbeCtx, index: i64, g_plus: bool,
+) -> Option<(TailDst, i64, i64)> {
     let (dst, pos) = if let Some((kind, val, _)) = str_chain_arm(v, index)
     {
         (TailDst::Chain(kind, val), index + 3)
@@ -1934,18 +1940,8 @@ pub fn str_expr_tail(
             index + armlen,
         )
     };
-    if pos + 2 >= v.len() as i64 {
-        return None;
-    }
-    let [mov_ax, push_ax, call] = slice3(v, pos);
-    if mov_ax.raw.first() != Some(&0xb8)
-        || mov_ax.raw.len() != 3
-        || mov_ax.reloc
-        || push_ax.raw.as_slice() != b"\x50"
-        || push_ax.reloc
-    {
-        return None;
-    }
+    let (maxlen, call_at) = string_capacity_push(v, pos, g_plus)?;
+    let call = v.get(call_at as usize)?;
     if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
@@ -1954,13 +1950,25 @@ pub fn str_expr_tail(
         Some(name) if name == "str_insert" => {}
         _ => return None,
     }
-    let maxlen = u_le(&mov_ax.raw[1..3]);
-    let length: i64 = slice_span(v, index, pos + 2)
+    let length = slice_span(v, index, call_at + 1)
         .iter()
         .map(|m| m.raw.len() as i64)
-        .sum::<i64>()
-        + call.raw.len() as i64;
+        .sum();
     Some((dst, maxlen, length))
+}
+
+/// Read the bounded string's final argument, and return the call index.
+fn string_capacity_push(v: &[MInsn], pos: i64, g_plus: bool) -> Option<(i64, i64)> {
+    if g_plus {
+        let capacity = crate::s1a::gplus_push_constant(v.get(pos as usize)?)?;
+        return (0..=255).contains(&capacity).then_some((capacity, pos + 1));
+    }
+    let [mov_ax, push_ax] = v.get(pos as usize..pos as usize + 2)? else { return None };
+    let [0xb8, lo, hi] = mov_ax.raw.as_slice() else { return None };
+    if mov_ax.reloc || push_ax.raw != [0x50] || push_ax.reloc {
+        return None;
+    }
+    Some((i64::from(u16::from_le_bytes([*lo, *hi])), pos + 2))
 }
 
 /// One address arm of a `lea_str_assign` hit.
@@ -2513,6 +2521,12 @@ pub fn str_num_call(
     ctx: &ProbeCtx,
     index: i64,
 ) -> Option<(NumValue, (&'static str, i64), i64, i64)> {
+    str_num_call_for_dialect(v, ctx, index, false)
+}
+
+pub(crate) fn str_num_call_for_dialect(
+    v: &[MInsn], ctx: &ProbeCtx, index: i64, g_plus: bool,
+) -> Option<(NumValue, (&'static str, i64), i64, i64)> {
     let total = v.len() as i64;
     let mut pos = index;
     let mut value: Option<NumValue> = None;
@@ -2749,18 +2763,20 @@ pub fn str_num_call(
         }
     }
     let value = value?;
-    if pos + 2 > total {
-        return None;
-    }
-    let [xor_ax, push_ax] = slice2(v, pos);
-    if xor_ax.raw.as_slice() != b"\x31\xc0"
-        || xor_ax.reloc
-        || push_ax.raw.as_slice() != b"\x50"
-        || push_ax.reloc
-    {
-        return None;
-    }
-    pos += 2;
+    pos += if g_plus {
+        // TPC uses the shortest immediate encoding under {$G+}, even
+        // for the implicit zero width (strval_gplus_probe.py).
+        if crate::s1a::gplus_push_constant(v.get(pos as usize)?) != Some(0) {
+            return None;
+        }
+        1
+    } else {
+        let [xor_ax, push_ax] = v.get(pos as usize..pos as usize + 2)? else { return None };
+        if xor_ax.raw != [0x31, 0xc0] || xor_ax.reloc || push_ax.raw != [0x50] || push_ax.reloc {
+            return None;
+        }
+        2
+    };
     // `str_chain_arm` is total (proven by its sweep), so the
     // `try/except` around it is dead defense; call it directly.
     let (kind, val, _) = str_chain_arm(v, pos)?;
@@ -2768,18 +2784,8 @@ pub fn str_num_call(
         return None;
     }
     pos += 3;
-    if pos + 3 > total {
-        return None;
-    }
-    let [mov_ax, push_max, call] = slice3(v, pos);
-    if mov_ax.raw.first() != Some(&0xb8)
-        || mov_ax.raw.len() != 3
-        || mov_ax.reloc
-        || push_max.raw.as_slice() != b"\x50"
-        || push_max.reloc
-    {
-        return None;
-    }
+    let (maxlen, call_at) = string_capacity_push(v, pos, g_plus)?;
+    let call = v.get(call_at as usize)?;
     if call.far_call.is_none() || call.id != X86_INS_LCALL {
         return None;
     }
@@ -2788,12 +2794,10 @@ pub fn str_num_call(
         Some(name) if name == "str_of_long" => {}
         _ => return None,
     }
-    let maxlen = u_le(&mov_ax.raw[1..3]);
-    let length: i64 = slice_span(v, index, pos + 2)
+    let length = slice_span(v, index, call_at + 1)
         .iter()
         .map(|m| m.raw.len() as i64)
-        .sum::<i64>()
-        + call.raw.len() as i64;
+        .sum();
     Some((value, (kind, val), maxlen, length))
 }
 

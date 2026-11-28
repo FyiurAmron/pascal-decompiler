@@ -80,6 +80,15 @@ pub(crate) fn is_flow_op(id: i64, raw: &[u8]) -> bool {
         || (id == X86_INS_RET && !has_pfx(raw, &[0xF2, 0xF3]))
 }
 
+/// Count argument bytes before a call, excluding the synthetic far return word.
+pub fn call_push_total(before: &[MInsn], far: bool) -> i64 {
+    let pushes = before.iter().rev().take(40).take_while(|insn| {
+        insn.raw != [0x89, 0xE5] && !is_flow_op(insn.id, &insn.raw)
+    }).filter(|insn| insn.id == X86_INS_PUSH).count() as i64;
+    let synthetic_cs = far && before.last().is_some_and(|insn| insn.text() == "push cs");
+    2 * (pushes - i64::from(synthetic_cs))
+}
+
 /// Twin of `reconstruct._skip_pushed_args`.
 pub fn skip_pushed_args(
     code: &[MInsn],

@@ -1,0 +1,289 @@
+#![cfg(not(feature = "python"))]
+
+const RAW: &[u8] = include_bytes!("../corpus/BOMBKI/BOMBKI.EXE");
+const SWIAT: &[u8] = include_bytes!("../corpus/BOMBKI/SWIAT.TPU");
+const MONSTRA: &[u8] = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
+const PRZEDM: &[u8] = include_bytes!("../corpus/BOMBKI/PRZEDM.TPU");
+
+fn reconstruct_with_bombki_siblings(raw: &[u8]) -> String {
+    use std::path::Path;
+    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+    use tpdecomp_rs::tpu_source::reconstruct_forged_tpu;
+
+    let siblings = [MONSTRA, PRZEDM, SWIAT].into_iter().map(|bytes| {
+        let unit = read_tpu(bytes, TpuVersion::Tp70).unwrap();
+        (unit.code.name.clone(), unit)
+    }).collect();
+    reconstruct_forged_tpu(Path::new(env!("CARGO_MANIFEST_DIR")), raw, &siblings, &Default::default()).unwrap()
+}
+
+#[test]
+fn monstra_body_lifts_wstep() {
+    use std::path::Path;
+    use tpdecomp_rs::tpu_source::reconstruct_tpu;
+
+    let text = reconstruct_tpu(
+        Path::new(env!("CARGO_MANIFEST_DIR")), MONSTRA, Path::new("MONSTRA.TPU"),
+        &Default::default(), &Default::default(),
+    ).unwrap();
+    assert!(text.contains("procedure WSTEP;"));
+    assert!(text.contains("ClrScr;"));
+    assert!(text.contains("G0052 := 50;") || text.contains("MAXE := 50;"));
+    assert!(text.contains("until KeyPressed;"));
+    assert!(text.contains("NoSound;"));
+}
+
+#[test]
+fn przedm_lifts_with_siblings() {
+    let text = reconstruct_with_bombki_siblings(PRZEDM);
+    assert!(!text.lines().any(|line| {
+        line.trim_start().split(|character: char| !character.is_ascii_alphanumeric())
+            .next().is_some_and(|word| word.eq_ignore_ascii_case("asm"))
+    }));
+    assert!(text.contains("  until (JAMNIK > 19) and (OWCZAREK > 19) and (PIESEK > 19) and (SPANIEL > 19) and (PUDEL > 19);"));
+    assert!(!text.split("implementation").nth(1).unwrap().contains("MONSTRA."));
+    assert!(!text.contains("_PAD"));
+    assert!(text.contains(concat!("var REPORTER, PIGULKA, POTRAWKI, BIGOS, NOZYCE, LISTEK, ",
+        "POZIOM, POR, FIREBALL, POISON, ILEPOI, DUNCAN, DUNQ: ShortInt;")));
+    assert!(text.contains("    REPORTER := Random(7) + 60;"));
+    assert!(text.contains("  KUNSZT := KUNSZT - 250 + Random(50) - 5 * POZIOM;"));
+    assert!(text.contains("  save;"));
+    assert!(text.contains("  ReadLn;"));
+    assert_eq!(text.matches("procedure ").count(), 67);
+}
+
+#[test]
+fn partitions_bombki_bundle_data_from_unit_references() {
+    use sha2::{Digest, Sha256};
+    use tpdecomp_rs::bundle_data::{classify_data_ownership, data_references, plan_bundle_variables,
+        system_data_range, variable_evidence, ForeignData};
+    use tpdecomp_rs::data_layout::GlobalLayouts;
+    use tpdecomp_rs::exe::decode_main;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::s5::LayoutFlags;
+
+    let image = parse_mz_bytes(RAW).unwrap();
+    for (unit, count) in [(0x1BC4, 2), (0x129D, 149), (0x0F5D, 30)] {
+        let instructions = variable_evidence(&image, unit).unwrap();
+        assert_eq!(data_references(&instructions).len(), count);
+    }
+    let main = decode_main(&image);
+    let data = image.reloc_targets().into_iter().max().unwrap();
+    let plan = plan_bundle_variables(&image, &main, data, &[0x0F5D, 0x129D, 0x1BC4],
+        &Default::default(), &Default::default(), &Default::default(),
+        &LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 },
+    ).unwrap().unwrap();
+    let text: String = plan.items.iter().map(|(kind, offset, size)| format!("{kind}:{offset}:{size}\n")).collect();
+    assert_eq!(format!("{:x}", Sha256::digest(text)),
+        "bbded2aeef3142b3b61dcf2d7dd03cee799308a272deebe80128e10d6ccb6279");
+    assert_eq!(plan.partition.as_ref().unwrap().segments, [(382, 1636, 0x129D), (1636, 2210, 0x1BC4)]);
+    let system = main.system_segment.unwrap();
+    let end = image.relocation_segment_ranges().into_iter().find_map(|(start, end)| (start == system).then_some(end)).unwrap();
+    let helpers = tpdecomp_rs::helpers::shape_offsets(&image.image[system as usize * 16..end as usize * 16])
+        .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
+    let range = system_data_range(&image, data);
+    assert_eq!(range, Some(2..80));
+    let ownership = classify_data_ownership(&image, &main, &plan.items, &[0x0F5D, 0x129D, 0x1BC4], &[
+        ForeignData { paragraph: 7183, range: None, demoted: true },
+        ForeignData { paragraph: system, range, demoted: false },
+    ], &helpers);
+    assert_eq!(ownership.standard_files, [1698, 1954].into());
+    assert!(ownership.unblocked.is_empty());
+    let mut skip: Vec<_> = ownership.skip.iter().copied().collect();
+    skip.sort_unstable();
+    let text = skip.into_iter().map(|offset| offset.to_string()).collect::<Vec<_>>().join(",");
+    assert_eq!(format!("{:x}", Sha256::digest(text)),
+        "a28204231b57a803febbd340bcf4bdfee1981ae921e0755c7bb28a8e14bd42d1");
+    let declarations = plan.declarations(&ownership.skip, GlobalLayouts {
+        pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
+        record_bases: &Default::default(), overlays: &Default::default(),
+    }, false).unwrap();
+    assert_eq!(declarations.main.unwrap().size, 382 - 82);
+    assert_eq!(declarations.units[&0x129D].size, 1636 - 382);
+    assert_eq!(declarations.units[&0x1BC4].size, 2210 - 1636);
+    assert!(!declarations.units[&0x1BC4].fields.iter().any(|line| line.contains("Text")));
+}
+
+#[test]
+fn classifies_bombki_pre_entry_regions() {
+    use tpdecomp_rs::exe::{decode_main, pre_entry_layout, PreEntryKind};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::pre_entry_text::pre_entry_asm_items;
+    use tpdecomp_rs::span_text::AssemblyContext;
+
+    assert_eq!(tpdecomp_rs::artifact::detect_exe_build(RAW), Some("7.01"));
+    let exe = parse_mz_bytes(RAW).unwrap();
+    let main = decode_main(&exe);
+    let layout = pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+    assert_eq!(layout.spans.len(), 19);
+    assert_eq!(layout.regions.iter().filter(|region| matches!(region.kind, PreEntryKind::Literal(_))).count(), 640);
+    assert_eq!(layout.verified_instructions().count(), 9402);
+    let first_entry = layout.spans[0].0;
+    assert!(layout.label_placeable(first_entry));
+    let items = pre_entry_asm_items(&main.pre_entry, &layout, &Default::default(), &Default::default(),
+        AssemblyContext {
+            far_names: None,
+            code_units: &Default::default(), entries: &Default::default(),
+            system: main.system_segment, labels: &Default::default(),
+            procedure_starts: &Default::default(), paragraph: Some(exe.cs),
+            data_symbols: &Default::default(), data_names: &Default::default(), comments: true,
+        });
+    let mut position = 0;
+    for line in items.iter().filter(|line| line.nbytes > 0) {
+        assert_eq!(line.span, Some((position, position + line.nbytes)));
+        position += line.nbytes;
+    }
+    assert_eq!(position, main.pre_entry.len() as i64);
+    assert!(items.iter().any(|line| !line.defs.is_empty()));
+    let pieces = layout.piece_bounds(&main.pre_entry, &Default::default(), &Default::default());
+    assert_eq!(pieces.first().unwrap().0, 0);
+    assert_eq!(pieces.last().unwrap().1, main.pre_entry.len() as i64);
+    assert!(pieces.len() > 1);
+    for pair in pieces.windows(2) {
+        assert_eq!(pair[0].1, pair[1].0);
+        assert_eq!(main.pre_entry[pair[0].1 as usize - 1], 0xC3);
+    }
+}
+
+#[test]
+fn reads_swiat_debug_line_table() {
+    use tpdecomp_rs::tpu_layout::{read_file_records, read_header, read_tpu, TpuVersion};
+    use tpdecomp_rs::tpulines::{decode_section, decode_tpu_tables, tables_by_name};
+
+    let version = TpuVersion::Tp70;
+    let header = read_header(SWIAT, version).unwrap();
+    let files = &SWIAT[header["src_name"] as usize..header["line_count"] as usize];
+    let records = read_file_records(files).unwrap();
+    assert_eq!(records[0].name, "SWIAT.PAS");
+    let stamp = records[0].modified.unwrap();
+    assert_eq!((stamp.year, stamp.month, stamp.day), (1999, 6, 12));
+    let section = &SWIAT[header["line_count"] as usize..header["sym_size"] as usize];
+    let (line_count, procedures) = decode_section(section, 12, false).unwrap();
+    assert_eq!(line_count, 445);
+    assert_eq!(procedures.len(), 12);
+
+    let unit = read_tpu(SWIAT, version).unwrap();
+    let (total, records) = decode_tpu_tables(&unit, SWIAT).unwrap();
+    assert_eq!(total, 445);
+    let tables = tables_by_name(SWIAT, records);
+    assert_eq!(tables.first().map(|(name, _)| name.as_str()), Some("POKOJ5"));
+}
+
+#[test]
+fn reads_bombki_tpu_block_layouts() {
+    use tpdecomp_rs::tpu_layout::{read_code_symbols, read_data_blocks, read_layout,
+        read_relocations, read_symbol_tables, read_units, unit_name, TpuVersion};
+
+    let version = TpuVersion::Tp70;
+    let layout = read_layout(SWIAT, version).unwrap();
+    assert_eq!(unit_name(SWIAT, &layout), "SWIAT");
+    assert_eq!(read_units(SWIAT, &layout, version).unwrap()[&10], "System");
+    let symbols = read_symbol_tables(SWIAT, &layout, version, "SWIAT").unwrap();
+    assert!(symbols.system_link.is_some());
+    let debug = layout.header["line_lengths"] != layout.header["sym_size"];
+    let code = read_code_symbols(SWIAT, version, debug, "SWIAT", &symbols, &Default::default()).unwrap();
+    assert!(code.procs.iter().any(|proc| proc.in_interface));
+    assert!(code.procs.windows(2).all(|pair| pair[0].entry <= pair[1].entry));
+    let mut start = layout.reloc_start as usize;
+    for block in &layout.blocks {
+        let size = block.reloc_bytes as usize;
+        assert_eq!(read_relocations(SWIAT, start, size).unwrap().len(), size / 8);
+        start += size;
+    }
+
+    let variable_layout = read_layout(MONSTRA, version).unwrap();
+    let tables = read_data_blocks(MONSTRA, &variable_layout).unwrap();
+    assert_eq!(tables.variables.len(), 3);
+    assert!(tables.variables.iter().all(|block| block.bytes.is_empty()));
+}
+
+#[test]
+fn renders_bombki_forged_unit_implementations() {
+    use sha2::{Digest, Sha256};
+    use std::path::Path;
+    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+    use tpdecomp_rs::tpu_source::{forged_implementation, reconstruct_forged_tpu};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let siblings: indexmap::IndexMap<_, _> = [MONSTRA, PRZEDM, SWIAT].into_iter().map(|bytes| {
+        let unit = read_tpu(bytes, TpuVersion::Tp70).unwrap();
+        (unit.code.name.clone(), unit)
+    }).collect();
+    let implementation =
+        forged_implementation(root, &siblings["MONSTRA"], &siblings, &Default::default()).unwrap();
+    assert_eq!(implementation.source.first().map(String::as_str), Some("procedure WSTEP;"));
+    assert!(implementation.source.iter().any(|line| line.trim() == "MAXE := 50;"));
+    assert!(implementation.source.iter().any(|line| line.trim() == "until KeyPressed;"));
+    let text = reconstruct_forged_tpu(root, MONSTRA, &siblings, &Default::default()).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())),
+        "17906a4aec5dec44cb9355fc872490ad53474f77b50376d18b798b02db619a7d");
+    let text = reconstruct_forged_tpu(root, PRZEDM, &siblings, &Default::default()).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())),
+        "34d5d89ded3fe45364df89a2f9d433ee6239356828dbb38f712c84b1b3bfc855");
+}
+
+#[test]
+#[ignore = "requires the installed stock Turbo Pascal libraries"]
+fn binds_bombki_stock_crt() {
+    use std::path::Path;
+    use tpdecomp_rs::exe::{bundle_layout, decode_main, qualify_segments, unit_init_entries};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::stock_catalog::StockCatalog;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let catalog = StockCatalog::discover(root);
+    let image = parse_mz_bytes(RAW).unwrap();
+    let main = decode_main(&image);
+    let kinds: std::collections::HashMap<_, _> = qualify_segments(&image, main.system_segment, &Default::default())
+        .into_iter().map(|segment| (segment.paragraph, segment.kind)).collect();
+    let mut layout = bundle_layout(&image, |paragraph| kinds.get(&paragraph).copied());
+    let bound = catalog.bind_units(&image, &mut layout, &kinds, &unit_init_entries(&main.instructions));
+    assert_eq!(bound.demoted.get(&7183).map(String::as_str), Some("Crt"));
+}
+
+#[test]
+fn traces_bombki_crt_startup() {
+    use tpdecomp_rs::exe::{analyse_linked_unit, plan_linked_unit};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+
+    let exe = parse_mz_bytes(RAW).unwrap();
+    let analysis = analyse_linked_unit(&exe, 7183).unwrap();
+    assert_eq!(analysis.init, Some(13));
+    assert!(analysis.code.size > 0);
+    let plan = plan_linked_unit(&exe, 7183, Default::default(), Default::default()).unwrap();
+    assert_eq!(plan.init, analysis.init);
+    assert_eq!(plan.run_ranges.len(), plan.starts.len());
+    assert!(!plan.helpers.is_empty());
+}
+
+#[test]
+fn ledger_gives_data_only_unit_zero_size_row() {
+    use tpdecomp_rs::ledger::{build_ledger, LedgerFile};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+
+    let image = parse_mz_bytes(RAW).unwrap();
+    let files = [("TPDLOW.PAS".into(), LedgerFile::Source("unit TPDLOW;\ninterface\n".into()))]
+        .into_iter().collect();
+    let rows = build_ledger(&image, &image, &files, [], [("tpdlow".into(), 0x1CDD)]).unwrap();
+    let rows = rows.iter().filter(|row| row.filename == "TPDLOW.PAS").collect::<Vec<_>>();
+    let [row] = rows.as_slice() else { panic!("expected a single TPDLOW.PAS row") };
+    assert_eq!((row.orig_size, row.linked_size), (None, Some(0)));
+    assert_eq!(row.linked_para, Some(0x1CDD));
+    assert_eq!(row.content_diffs, None);
+    assert_eq!((row.orig_relocs, row.new_relocs), (None, None));
+}
+
+#[test]
+fn ledger_emits_shared_paragraph_once() {
+    use tpdecomp_rs::ledger::{build_ledger, LedgerFile};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+
+    let image = parse_mz_bytes(RAW).unwrap();
+    let files = [("TPDLOW.PAS".into(), LedgerFile::Source("unit TPDLOW;\ninterface\n".into()))]
+        .into_iter().collect();
+    let rows = build_ledger(&image, &image, &files,
+        [(0x1C71, "System".into())], [("tpdlow".into(), 0x1C71)]).unwrap();
+    assert_eq!(rows.iter().filter(|row| row.filename == "System").count(), 1);
+    let low = rows.iter().find(|row| row.filename == "TPDLOW.PAS").unwrap();
+    assert_eq!((low.linked_size, low.linked_para), (Some(0), Some(0x1C71)));
+}

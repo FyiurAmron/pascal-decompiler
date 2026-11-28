@@ -12,9 +12,9 @@ use crate::bundle_object::{emit_object_unit, object_init, ObjectInit, ObjectPubl
 use crate::bundle_plan::{bundle_relocations, group_units, resolve_entry_collisions,
     startup_init_order, startup_uses_order};
 use crate::bundle_render::{prepare_unit_routines, BundleFiles, PreparedUnitRoutines};
-use crate::data_layout::GlobalLayouts;
+use crate::data_layout::{GlobalLayouts, GlobalRecord};
 use crate::exe::{bundle_layout, decode_main, qualify_segments, split_main, unit_init_entries, SegmentKind};
-use crate::main_text::{reconstruct_main_70_with_bundle, MainBundleGlobals, MainBundleSymbols};
+use crate::main_text::{reconstruct_main_70_with_bundle, pre_entry_unit_splice_enabled, MainBundleGlobals, MainBundleSymbols};
 use crate::mz::{parse_mz_bytes, Mz};
 use crate::stock_catalog::StockCatalog;
 use crate::toolchain::{bundled_tpls_at, SystemSymbols};
@@ -45,6 +45,29 @@ pub fn reconstruct_exe_bundle_with_policy(
     let inits = unit_init_entries(&main.instructions);
     let catalog = StockCatalog::discover(root);
     let stock = catalog.bind_units(&image, &mut layout, &kinds, &inits);
+    let patches = crate::stock_catalog::PatchedUnit::discover(root);
+    let mut provided_tpus = IndexMap::new();
+    let mut repoints = stock.repoints;
+    for segment in &segments {
+        let paragraph = segment.paragraph;
+        if !stock.patched_paragraphs.contains(&paragraph)
+            || layout.entries.get(&paragraph).is_some_and(|entries| entries.iter().any(|(&offset, name)| {
+                inits.get(&paragraph) != Some(&offset) && *name == format!("P{offset:04X}")
+            }))
+        {
+            continue;
+        }
+        let Some(patch) = patches.iter().find(|patch| stock.providers.get(&paragraph).is_some_and(|provider| {
+            provider.eq_ignore_ascii_case(&patch.name) && patch.matches(&image, paragraph, segment.size)
+        })) else { continue };
+        let Some(fixups) = crate::stock_catalog::demotion_repoints(
+            &image, &layout, &kinds, paragraph, &stock.demoted,
+        ) else { continue };
+        repoints.extend(fixups);
+        layout.units[&paragraph].0.clone_from(&patch.name);
+        provided_tpus.insert(paragraph, patch);
+    }
+    let patched: HashSet<_> = provided_tpus.keys().copied().collect();
     let demoted: HashMap<_, _> = stock.demoted.into_iter().collect();
     let demoted_paragraphs: HashSet<_> = demoted.keys().copied().collect();
     let mut system_symbols = layout.units.shift_remove(&system).ok_or("missing System segment")?;
@@ -67,17 +90,20 @@ pub fn reconstruct_exe_bundle_with_policy(
     let mut check_data_base = false;
     if !layout.units.is_empty() {
         let requirements = unit_requirements(&image, &layout, system, &kinds, &demoted_paragraphs)?;
-        resolve_entry_collisions(&mut layout, &HashSet::new());
+        resolve_entry_collisions(&mut layout, &patched);
         layout.units.insert(system, system_symbols.clone());
-        let mut relocations = bundle_relocations(&image, &layout, &stock.repoints);
+        let mut relocations = bundle_relocations(&image, &layout, &repoints);
         layout.units.shift_remove(&system);
         relocations.dependencies.shift_remove(&system);
         for targets in relocations.dependencies.values_mut() {
             targets.remove(&system);
         }
-        let observed_object_targets: HashSet<_> = relocations.dependencies.iter()
-            .filter(|(holder, _)| !demoted_paragraphs.contains(holder))
-            .flat_map(|(_, targets)| targets.iter().copied()).collect();
+        // Without a verifier, keep the conservative route for units with
+        // inbound relocations that would require every caller to converge.
+        let unverified_object_targets: HashSet<_> = relocations.dependencies.iter()
+            .filter(|(holder, _)| rejected_aliases.is_none()
+                && !demoted_paragraphs.contains(holder) && !patched.contains(holder))
+            .flat_map(|(_, targets)| targets).copied().collect();
         for &paragraph in layout.units.keys() {
             relocations.set_data_carrier(&image, &layout, paragraph, "Input");
         }
@@ -90,7 +116,7 @@ pub fn reconstruct_exe_bundle_with_policy(
                 conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32,
             };
             let mut model = plan_bundle_variables(&image, &main, layout.data_paragraph, &units,
-                &relocations.dependencies, &HashSet::new(), &flags)?
+                &relocations.dependencies, &HashSet::new(), &patched, &flags)?
                 .ok_or("bundle requires a shared data model")?;
             let partition = model.partition.as_ref().ok_or("shared data ownership declines")?;
             if partition.legacy {
@@ -107,8 +133,9 @@ pub fn reconstruct_exe_bundle_with_policy(
             for &(source, target) in &partition.edges {
                 relocations.dependencies.entry(source).or_default().insert(target);
             }
-            let foreign: Vec<_> = demoted.keys().map(|&paragraph| ForeignData {
-                paragraph, range: None, demoted: true,
+            // Provided TPUs allocate their own globals, just like stock units.
+            let foreign: Vec<_> = demoted.keys().chain(patched.iter()).map(|&paragraph| ForeignData {
+                paragraph, range: None, demoted: demoted_paragraphs.contains(&paragraph),
             }).chain([ForeignData {
                 paragraph: system, range: system_data_range(&image, layout.data_paragraph), demoted: false,
             }]).collect();
@@ -116,13 +143,43 @@ pub fn reconstruct_exe_bundle_with_policy(
             let end = (start + size as usize).min(image.image.len());
             let helpers = crate::helpers::shape_offsets(&image.image[start..end]).into_iter()
                 .map(|(offset, shape)| (offset, shape.name)).collect();
-            let ownership = classify_data_ownership(&image, &main, &model.items, &units, &foreign, &helpers);
+            let app_units: Vec<_> = units.iter().copied().filter(|paragraph| !patched.contains(paragraph)).collect();
+            let ownership = classify_data_ownership(&image, &main, &model.items, &app_units, &foreign, &helpers);
             model.items = ownership.items;
-            let declarations = model.declarations(&ownership.skip, GlobalLayouts {
-                pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
-                record_bases: &Default::default(), overlays: &Default::default(),
+            if pre_entry_unit_splice_enabled() {
+                main_symbols.record_layouts = crate::record_tables::counted_loop_records(
+                    &main.pre_entry, &main.pre_entry_relocs, &helpers, &model.items, &ownership.skip,
+                );
+            }
+            let records: IndexMap<_, _> = main_symbols.record_layouts.iter().map(|(&base, record)| {
+                (base, (record.count, record.stride, record.fields.clone()))
+            }).collect();
+            let record_bases = main_symbols.record_layouts.iter().map(|(&base, record)| (base, record.lo)).collect();
+            if !records.is_empty() {
+                model.items = crate::data_layout::carve_table_cells(model.items, &Default::default(), &records);
+            }
+            let mut declarations = model.declarations(&ownership.skip, GlobalLayouts {
+                pointers: &Default::default(), tables: &Default::default(), records: &records,
+                record_bases: &record_bases, overlays: &Default::default(),
             }, true).ok_or("shared data declarations decline")?;
-            Some((model, declarations, ownership.standard_files))
+            let seed = system_data_range(&image, layout.data_paragraph)
+                .filter(|range| range.start > 2).map(|range| range.start + 0x3C)
+                .filter(|&seed| {
+                    for block in declarations.units.values_mut().chain(declarations.main.iter_mut()) {
+                        let low = format!("  G{seed:04X}: Integer;");
+                        let high = format!("  G{:04X}: Integer;", seed + 2);
+                        if let Some(index) = block.fields.windows(2).position(|pair| {
+                            pair[0].starts_with(&low) && pair[1].starts_with(&high)
+                        }) {
+                            block.fields.splice(index..index + 2, [
+                                format!("  G{seed:04X}: array[0..1] of Integer absolute System.RandSeed;"),
+                            ]);
+                            return true;
+                        }
+                    }
+                    false
+                });
+            Some((model, declarations, ownership.standard_files, seed))
         };
         let groups = group_units(&mut layout, &relocations.dependencies, &kinds, &demoted_paragraphs)?;
         let split = split_main(&main.instructions, true).ok_or("unrecognized Turbo Pascal main frame")?;
@@ -145,15 +202,15 @@ pub fn reconstruct_exe_bundle_with_policy(
             main_symbols.code_units[&paragraph].0.clone_from(name);
         }
         main_symbols.entries = layout.entries.clone();
-        if let Some((model, declarations, standard_files)) = &data_plan {
+        if let Some((model, declarations, standard_files, seed)) = &data_plan {
             check_data_base = model.items.first().is_some_and(|(_, offset, _)| *offset == 0x52);
             let partition = model.partition.as_ref().unwrap();
             let visible = main_symbols.uses.iter().cloned().collect();
             main_symbols.globals = Some(MainBundleGlobals {
-                variables: variable_symbols(&model.items, |address, kind| {
+                variables: bundle_variable_symbols(&model.items, *seed, |address, kind| {
                     partition.qualifier(address, kind, None, &layout.units, &visible)
                 }),
-                types: Vec::new(),
+                types: record_types_for(declarations.main.as_ref(), &main_symbols),
                 fields: declarations.main.as_ref().map(|block| block.fields.clone()).unwrap_or_default(),
                 standard_files: standard_files.clone(),
             });
@@ -188,7 +245,7 @@ pub fn reconstruct_exe_bundle_with_policy(
             }
         }
         let candidates: Vec<_> = layout.units.keys().copied().filter(|paragraph| {
-            !demoted_paragraphs.contains(paragraph)
+            !demoted_paragraphs.contains(paragraph) && !patched.contains(paragraph)
         }).collect();
         let mut routines = if candidates.is_empty() {
             IndexMap::new()
@@ -214,6 +271,9 @@ pub fn reconstruct_exe_bundle_with_policy(
                 let slots = slots.map(Vec::as_slice).unwrap_or_default();
                 let parameters = crate::unit_text::parameter_declarations(slots, false, &aliases);
                 let result = crate::exe::result_type(&body.instructions, slots);
+                if body.far && !declarations.contains_key(&(paragraph, name.clone())) {
+                    main_symbols.procedure_interfaces.insert((paragraph, body.start), (slots.to_vec(), result));
+                }
                 let declaration = match result {
                     Some(kind) => format!("function {name}{parameters}: {kind}"),
                     None => format!("procedure {name}{parameters}"),
@@ -231,6 +291,8 @@ pub fn reconstruct_exe_bundle_with_policy(
             }
         }
         members.sort_unstable_by_key(|group| group[0]);
+        let mut source_candidates = HashMap::new();
+        let mut unit_plans = Vec::new();
         for group in members {
             let mut interface = Vec::new();
             let mut implementation = Vec::new();
@@ -254,20 +316,9 @@ pub fn reconstruct_exe_bundle_with_policy(
                     }
                 }
             }
-            let mut notes = Vec::new();
-            if let [paragraph] = group.as_slice() {
-                if let Some(name) = demoted.get(paragraph) {
-                    notes.push(format!("{{ documentation only: stdlib {name} equivalent, never linked }}"));
-                }
-                if let Some(segment) = segments.iter().find(|segment| segment.paragraph == *paragraph) {
-                    let stock = catalog.match_segment(&image, *paragraph, segment.size, inits.get(paragraph).copied());
-                    notes.extend(stock.and_then(|matches| matches.note()));
-                }
-            }
-            let init = object_init(&group, &layout, &inits, &kinds, &demoted_paragraphs, &HashSet::new());
             if let [paragraph] = group.as_slice() {
                 let candidate = routines.shift_remove(paragraph).filter(|_| {
-                    !force_objects.contains(paragraph) && !observed_object_targets.contains(paragraph)
+                    !force_objects.contains(paragraph) && !unverified_object_targets.contains(paragraph)
                 });
                 if let Some(Ok(unit)) = candidate {
                     let name = &layout.units[paragraph].0;
@@ -276,50 +327,100 @@ pub fn reconstruct_exe_bundle_with_policy(
                         entries: main_symbols.entries.clone(), own_entries: main_symbols.entries.clone(),
                         sigs: main_symbols.signatures.clone(), ..Default::default()
                     };
-                    let mut fields = &[][..];
-                    if let Some((model, declarations, standard_files)) = &data_plan {
+                    for (&(segment, offset), (slots, _)) in &main_symbols.procedure_interfaces {
+                        if segment == *paragraph || slots.iter().any(|slot| slot.is_link || slot.is_result) {
+                            continue;
+                        }
+                        let Some((unit, _)) = main_symbols.code_units.get(&segment) else { continue };
+                        if !interface.contains(unit) && !implementation.contains(unit) {
+                            continue;
+                        }
+                        if let Some(name) = main_symbols.entries.get(&segment).and_then(|entries| entries.get(&offset)) {
+                            context.cross_names.insert((segment, offset), format!("{unit}.{name}"));
+                        }
+                    }
+                    let mut block = None;
+                    if let Some((model, declarations, standard_files, seed)) = &data_plan {
                         let partition = model.partition.as_ref().unwrap();
                         let visible = interface.iter().chain(&implementation).cloned().collect();
-                        let vars = variable_symbols(&model.items, |offset, kind| {
+                        let vars = bundle_variable_symbols(&model.items, *seed, |offset, kind| {
                             partition.qualifier(offset, kind, Some(*paragraph), &layout.units, &visible)
                         });
                         context.variables = vars.names;
                         context.arrays = vars.arrays;
                         context.standard_files = Some(standard_files.clone());
-                        if let Some(block) = declarations.units.get(paragraph) {
-                            fields = &block.fields;
-                        }
+                        block = declarations.units.get(paragraph);
                     }
-                    if let Some((source, uses_system)) = emit_independent_unit(
-                        unit, layout.data_paragraph, name, context, fields, &interface, &implementation,
+                    if let Some(source) = emit_independent_unit(
+                        unit, layout.data_paragraph, name, context, block,
+                        &record_types_for(block, &main_symbols), &interface, &implementation,
                         (&system_symbols.0, &system_symbols.1), &unit_aliases[paragraph],
                     ) {
-                        unit_uses_system |= uses_system;
-                        sources.insert(format!("{name}.PAS"), source);
-                        continue;
+                        source_candidates.insert(*paragraph, source);
                     }
                 }
             }
+            unit_plans.push((group, interface, implementation));
+        }
+
+        // An object's segment-base fixups cannot name the source unit's
+        // routines. Only linked objects impose that restriction; each
+        // candidate that falls back to OBJ can constrain others in turn.
+        loop {
+            let before = source_candidates.len();
+            let targets: HashSet<_> = relocations.dependencies.iter().filter(|(holder, _)| {
+                !demoted_paragraphs.contains(holder) && !patched.contains(holder)
+                    && !source_candidates.contains_key(holder)
+            }).flat_map(|(_, targets)| targets).copied().collect();
+            source_candidates.retain(|paragraph, _| !targets.contains(paragraph));
+            if source_candidates.len() == before {
+                break;
+            }
+        }
+
+        for (group, mut interface, implementation) in unit_plans {
+            let mut notes = Vec::new();
+            if let [paragraph] = group.as_slice() {
+                if let Some((source, uses_system)) = source_candidates.remove(paragraph) {
+                    unit_uses_system |= uses_system;
+                    sources.insert(format!("{}.PAS", layout.units[paragraph].0), source);
+                    continue;
+                }
+                if let Some(patch) = provided_tpus.get(paragraph) {
+                    notes.push(format!("{{ patch {}.{} }}", patch.name, patch.index));
+                    notes.push(format!("{{ original paragraph {paragraph:04X}h }}"));
+                }
+                if let Some(name) = demoted.get(paragraph) {
+                    notes.push(format!("{{ documentation only: stdlib {name} equivalent, never linked }}"));
+                }
+                if let Some(segment) = segments.iter().find(|segment| segment.paragraph == *paragraph) {
+                    let stock = catalog.match_segment(&image, *paragraph, segment.size, inits.get(paragraph).copied());
+                    notes.extend(stock.and_then(|matches| matches.note()));
+                }
+            }
+            let init = object_init(&group, &layout, &inits, &kinds, &demoted_paragraphs, &patched);
             let mut data_declarations = Vec::new();
             let aliases: std::collections::BTreeMap<_, _> = group.iter()
                 .filter_map(|paragraph| unit_aliases.get(paragraph))
                 .flat_map(|aliases| aliases.iter().map(|(&size, name)| (size, name.clone())))
                 .collect();
-            if !aliases.is_empty() {
+            let blocks: Vec<_> = data_plan.iter().flat_map(|(_, declarations, _, _)| {
+                group.iter().filter_map(|paragraph| declarations.units.get(paragraph))
+            }).collect();
+            let types: Vec<_> = string_alias_lines(&aliases).into_iter()
+                .chain(blocks.iter().flat_map(|&block| record_types_for(Some(block), &main_symbols))).collect();
+            if !types.is_empty() {
                 data_declarations.push("type".into());
-                data_declarations.extend(string_alias_lines(&aliases));
+                data_declarations.extend(types);
             }
-            if let Some((_, declarations, _)) = &data_plan {
-                let fields = group.iter().filter_map(|paragraph| declarations.units.get(paragraph))
-                    .flat_map(|block| block.fields.iter().cloned()).collect::<Vec<_>>();
-                if !fields.is_empty() {
-                    data_declarations.push("var".into());
-                    data_declarations.extend(fields);
-                }
+            let fields: Vec<_> = blocks.into_iter().flat_map(|block| block.fields.iter().cloned()).collect();
+            if !fields.is_empty() {
+                data_declarations.push("var".into());
+                data_declarations.extend(fields);
             }
             if group.iter().any(|paragraph| requirements.system_users.contains(paragraph)) {
                 interface.push(system_symbols.0.clone());
-                unit_uses_system = true;
+                unit_uses_system |= group.iter().any(|paragraph| !patched.contains(paragraph));
             }
             let unit = emit_object_unit(&image, &layout, &relocations, ObjectUnit {
                 members: &group, notes: &notes, interface_uses: &interface, implementation_uses: &implementation,
@@ -340,7 +441,20 @@ pub fn reconstruct_exe_bundle_with_policy(
     let used = source.contains(&system_symbols.1) || source.contains(&qualified)
         || unit_uses_system
         || extras.keys().any(|symbol| source.contains(symbol));
-    let alias = used && system_only && extras.is_empty() && !source.contains(&qualified)
+    let data_symbol = format!("TPDR{:04X}", layout.data_paragraph);
+    // A zero-filled initialized data head can be merged into the System
+    // object's range. A recovered System owns its DS references, and any
+    // stock units are relinked by TPC rather than using that extra public.
+    let runtime_data_head = extras.len() == 1 && extras.contains_key(&data_symbol)
+        && layout.hosts.get(&layout.data_paragraph) == Some(&system)
+        && image.relocs.iter().all(|&(holder, offset)| {
+            let site = (holder * 16 + offset) as usize;
+            holder == system || demoted_paragraphs.contains(&holder)
+                || image.image.get(site..site + 2).is_some_and(|word| {
+                    i64::from(u16::from_le_bytes([word[0], word[1]])) != layout.data_paragraph
+                })
+        });
+    let alias = used && system_only && (extras.is_empty() || runtime_data_head) && !source.contains(&qualified)
         && rejected_aliases.is_some_and(|names| !names.contains(&system_symbols.0));
     let marker = if used {
         main_symbols.uses.insert(0, system_symbols.0.clone());
@@ -348,6 +462,10 @@ pub fn reconstruct_exe_bundle_with_policy(
         if alias {
             let (start, _) = layout.bounds[&system];
             layout.bounds.insert(system, (start, start));
+            if runtime_data_head {
+                layout.extra_publics[&system].clear();
+                layout.hosts.shift_remove(&layout.data_paragraph);
+            }
             crate::system_recovery::ALIAS_NOTE
         } else {
             "{ System unit segment: binary object kept for linking, never decoded }"
@@ -356,6 +474,7 @@ pub fn reconstruct_exe_bundle_with_policy(
         system_symbols.0.insert(0, '_');
         "{ documentation only: System unit equivalent, never linked }"
     };
+    crate::bundle_plan::fix_link_order(&mut sources, &mut source, &main_symbols.code_units, &demoted);
     let mut notes = vec![marker.into()];
     notes.extend(matches.note());
     layout.units.insert(system, system_symbols);
@@ -367,14 +486,68 @@ pub fn reconstruct_exe_bundle_with_policy(
     })?;
     sources.insert(format!("{}.PAS", documentary.name), documentary.source);
     sources.insert(main_program_file(path), source);
+    if let Some(range) = system_data_range(&image, layout.data_paragraph) {
+        let base = (layout.data_paragraph * 16) as usize;
+        let has_low_tables = layout.units.keys().filter_map(|&paragraph| variable_evidence(&image, paragraph))
+            .any(|code| (0..code.len() as i64).any(|index| {
+                crate::m1::str_table_arm(&code, index)
+                    .is_some_and(|((_, _, _, stride, base), _)| stride >= 2 && base < range.start)
+            }));
+        if let Some(prefix) = image.image.get(base + 2..base + range.start as usize).filter(|_| has_low_tables) {
+            retain_initialized_prefix(&mut sources, &main_program_file(path), prefix);
+        }
+    }
     if check_data_base {
         pad_bundle_data_base(&mut sources);
     }
     for text in sources.values_mut() {
         *text = crate::unit_text::fold_long_headers(text);
     }
+    for patch in provided_tpus.into_values() {
+        binaries.insert(format!("{}.TPU", patch.name), patch.bytes.clone());
+    }
     binaries.extend(documentary.objects);
     Ok(BundleFiles { sources, binaries })
+}
+
+fn bundle_variable_symbols(
+    items: &[crate::data_layout::DataItem], seed: Option<i64>,
+    qualifier: impl Fn(i64, &str) -> String,
+) -> crate::bundle_data::VariableSymbols {
+    let mut symbols = variable_symbols(items, &qualifier);
+    if let Some(seed) = seed {
+        let prefix = qualifier(seed, "integer");
+        for index in 0..2 {
+            symbols.names.insert(seed + index * 2, (format!("{prefix}G{seed:04X}[{index}]"), "integer".into()));
+        }
+    }
+    symbols
+}
+
+fn retain_initialized_prefix(sources: &mut IndexMap<String, String>, main_file: &str, prefix: &[u8]) {
+    use std::sync::LazyLock;
+
+    static USES: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^uses [^;\n]+;").unwrap()
+    });
+    static IMMEDIATE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^    mov (?:ax|bx|cx|dx|si|di), ([0-9A-F]+)h(?:\s*\{[^\n]*\})?$").unwrap()
+    });
+    if prefix.is_empty() || sources.keys().any(|name| name.eq_ignore_ascii_case("TPDLOW.PAS")) {
+        return;
+    }
+    let main = &mut sources[main_file];
+    let Some(uses_end) = USES.find(main).map(|line| line.end() - 1) else { return };
+    let Some((operand, offset)) = IMMEDIATE.captures_iter(main).find_map(|captures| {
+        let operand = captures.get(1)?;
+        let offset = usize::from_str_radix(operand.as_str(), 16).ok()?.checked_sub(2)?;
+        (offset < prefix.len()).then_some((operand.start()..operand.end() + 1, offset))
+    }) else { return };
+    // A live offset operand retains the typed constant without changing the
+    // MOV instruction or adding a relocation to the linked program.
+    main.replace_range(operand, &format!("offset LinkedLowBytes + 0{offset:X}h"));
+    main.insert_str(uses_end, ", TPDLOW");
+    sources.insert("TPDLOW.PAS".into(), crate::system_recovery::initialized_prefix_source(prefix));
 }
 
 fn pad_bundle_data_base(sources: &mut IndexMap<String, String>) {
@@ -398,7 +571,8 @@ fn pad_bundle_data_base(sources: &mut IndexMap<String, String>) {
 
 fn emit_independent_unit(
     unit: PreparedUnitRoutines, data_paragraph: i64, name: &str,
-    context: crate::s1b::SpanCtx, fields: &[String], interface: &[String], implementation: &[String],
+    context: crate::s1b::SpanCtx, block: Option<&GlobalRecord>, types: &[String],
+    interface: &[String], implementation: &[String],
     system: (&str, &str),
     aliases: &std::collections::BTreeMap<i64, String>,
 ) -> Option<(String, bool)> {
@@ -414,9 +588,10 @@ fn emit_independent_unit(
     if uses_system {
         uses.push(system.0.to_owned());
     }
+    let fields = block.map_or(&[][..], |block| block.fields.as_slice());
     let source = rendered.render(UnitPreamble {
         unit_name: name, source: None, directives: (false, false, false),
-        interface_uses: interface, aliases: &string_alias_lines(aliases), types: &[], fields,
+        interface_uses: interface, aliases: &string_alias_lines(aliases), types, fields,
         declares_block: !fields.is_empty(), comments: true,
     }, UnitDeclarations {
         procedures: &[], publics: &HashSet::new(), near_forwards: &HashSet::new(),
@@ -429,6 +604,13 @@ fn emit_independent_unit(
 
 fn string_alias_lines(aliases: &std::collections::BTreeMap<i64, String>) -> Vec<String> {
     aliases.iter().map(|(size, name)| format!("  {name} = string[{size}];")).collect()
+}
+
+fn record_types_for(block: Option<&GlobalRecord>, symbols: &MainBundleSymbols) -> Vec<String> {
+    block.into_iter().flat_map(|block| block.names.keys()).filter_map(|&base| {
+        let layout = symbols.record_layouts.get(&base)?;
+        Some(crate::data_layout::record_type_decl(base, &layout.fields)?.1)
+    }).flatten().collect()
 }
 
 #[derive(Default)]

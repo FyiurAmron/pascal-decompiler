@@ -7391,6 +7391,21 @@ pub fn sweep_table_uses(
     uses
 }
 
+/// A canonical TPC {$G+} immediate push, interpreted as a signed word.
+pub(crate) fn gplus_push_constant(insn: &MInsn) -> Option<i64> {
+    if insn.reloc {
+        return None;
+    }
+    match insn.raw.as_slice() {
+        [0x6a, byte] => Some(i64::from(*byte as i8)),
+        [0x68, lo, hi] => {
+            let value = i16::from_le_bytes([*lo, *hi]);
+            i8::try_from(value).is_err().then_some(i64::from(value))
+        }
+        _ => None,
+    }
+}
+
 /// The source arm of a `val_call` hit: a plain arm or a char temp.
 pub enum ValSource {
     Arm(&'static str, i64),
@@ -8609,73 +8624,11 @@ pub fn sweep_table_bounds(
 ) -> HashMap<(Option<String>, String, i64), i64> {
     let mut bounds: HashMap<(Option<String>, String, i64), i64> = HashMap::new();
     for pair in v.windows(2) {
-        let (first, second) = (&pair[0], &pair[1]);
-        if first.id != X86_INS_CMP
-            || first.reloc
-            || second.reloc
-            || ((second.id != X86_INS_JE || has_pfx(&second.raw, &[0xF2])) && (second.id != X86_INS_JNE || has_pfx(&second.raw, &[0xF2])))
-            || second.branch_target.is_none()
-        {
+        let Some((space, offset, value)) = table_loop_test(&pair[0], &pair[1], scope.as_deref() != Some("main")) else {
             continue;
-        }
-        let mut counter = None;
-        let mut value = 0;
-        if first.raw.len() == 4 && first.raw.starts_with(b"\x80\x7e") {
-            let disp = i_le(&first.raw[2..3]);
-            if disp < 0 && scope.as_deref() != Some("main") {
-                counter = Some((scope.clone(), "local".to_string(), -disp));
-            }
-            value = first.raw[3] as i64;
-        } else if first.raw.len() == 5 && first.raw.starts_with(b"\x80\x3e") {
-            counter = Some((scope.clone(), "global".to_string(), u_le(&first.raw[2..4])));
-            value = first.raw[4] as i64;
-        } else if first.raw.len() == 4 && first.raw.starts_with(b"\x83\x7e") {
-            let disp = i_le(&first.raw[2..3]);
-            if disp < 0 && scope.as_deref() != Some("main") {
-                counter = Some((scope.clone(), "local".to_string(), -disp));
-            }
-            value = first.raw[3] as i64;
-        } else if first.raw.len() == 5 && first.raw.starts_with(b"\x83\x3e") {
-            counter = Some((scope.clone(), "global".to_string(), u_le(&first.raw[2..4])));
-            value = first.raw[4] as i64;
-        } else if first.raw.len() == 5 && first.raw.starts_with(b"\x80\xbe") {
-            let disp = i_le(&first.raw[2..4]);
-            if disp < 0 && scope.as_deref() != Some("main") {
-                counter = Some((scope.clone(), "local".to_string(), -disp));
-            }
-            value = first.raw[4] as i64;
-        } else if first.raw.len() == 5 && first.raw.starts_with(b"\x83\xbe") {
-            let disp = i_le(&first.raw[2..4]);
-            if disp < 0 && scope.as_deref() != Some("main") {
-                counter = Some((scope.clone(), "local".to_string(), -disp));
-            }
-            value = first.raw[4] as i64;
-        } else if first.raw.len() == 6 && first.raw.starts_with(b"\x81\xbe") {
-            let disp = i_le(&first.raw[2..4]);
-            if disp < 0 && scope.as_deref() != Some("main") {
-                counter = Some((scope.clone(), "local".to_string(), -disp));
-            } else {
-                continue;
-            }
-            value = u_le(&first.raw[4..6]);
-        } else if first.raw.len() == 5 && first.raw.starts_with(b"\x81\x7e") {
-            let disp = i_le(&first.raw[2..3]);
-            if disp < 0 && scope.as_deref() != Some("main") {
-                counter = Some((scope.clone(), "local".to_string(), -disp));
-            } else {
-                continue;
-            }
-            value = u_le(&first.raw[3..5]);
-        } else if first.raw.len() == 6 && first.raw.starts_with(b"\x81\x3e") {
-            counter = Some((scope.clone(), "global".to_string(), u_le(&first.raw[2..4])));
-            value = u_le(&first.raw[4..6]);
-        }
-        let counter = match counter {
-            Some(counter) => counter,
-            None => continue,
         };
         bounds
-            .entry(counter)
+            .entry((scope.clone(), space.to_owned(), offset))
             .and_modify(|old| {
                 if value > *old {
                     *old = value;
@@ -8684,6 +8637,39 @@ pub fn sweep_table_bounds(
             .or_insert(value);
     }
     bounds
+}
+
+fn table_loop_test(
+    cmp: &MInsn, jump: &MInsn, framed: bool,
+) -> Option<(&'static str, i64, i64)> {
+    if cmp.id != X86_INS_CMP || cmp.reloc || jump.reloc
+        || !matches!(jump.id, X86_INS_JE | X86_INS_JNE)
+        || has_pfx(&jump.raw, &[0xF2]) || jump.branch_target.is_none()
+    {
+        return None;
+    }
+    let (space, offset, value) = match cmp.raw.as_slice() {
+        [0x80 | 0x83, 0x7e, disp, value] => ("local", -i_le(&[*disp]), i64::from(*value)),
+        [0x80 | 0x83, 0xbe, lo, hi, value] => ("local", -i_le(&[*lo, *hi]), i64::from(*value)),
+        [0x80 | 0x83, 0x3e, lo, hi, value] => ("global", u_le(&[*lo, *hi]), i64::from(*value)),
+        [0x81, 0x7e, disp, lo, hi] => ("local", -i_le(&[*disp]), u_le(&[*lo, *hi])),
+        [0x81, 0xbe, lo, hi, val_lo, val_hi] => ("local", -i_le(&[*lo, *hi]), u_le(&[*val_lo, *val_hi])),
+        [0x81, 0x3e, lo, hi, val_lo, val_hi] => ("global", u_le(&[*lo, *hi]), u_le(&[*val_lo, *val_hi])),
+        _ => return None,
+    };
+    (space == "global" || framed && offset > 0).then_some((space, offset, value))
+}
+
+/// Twin of `unit_reconstruct._loop_bound_after` for a scoped table use.
+pub(crate) fn table_enclosing_bound(
+    body: &[MInsn], end: usize, space: &str, offset: i64, framed: bool,
+) -> Option<i64> {
+    let use_addr = body.get(end)?.addr;
+    body[end..].windows(2).take(256).find_map(|pair| {
+        let (found_space, found_offset, value) = table_loop_test(&pair[0], &pair[1], framed)?;
+        (found_space == space && found_offset == offset && pair[1].branch_target? <= use_addr)
+            .then_some(value)
+    })
 }
 
 /// Twin of `disasm.read_int_tablecell_call`.
@@ -10421,6 +10407,14 @@ pub fn str_expr_chain(
     ret_plus: Option<&HashMap<i64, i64>>,
     paragraph: Option<i64>,
 ) -> Option<(i64, Vec<ChainPart>, crate::m1::TailDst, i64, i64)> {
+    str_expr_chain_for_dialect(v, index, helper_names, span_starts, ret_plus, paragraph, false)
+}
+
+pub(crate) fn str_expr_chain_for_dialect(
+    v: &[MInsn], index: i64, helper_names: &HashMap<i64, String>,
+    span_starts: Option<&HashSet<i64>>, ret_plus: Option<&HashMap<i64, i64>>,
+    paragraph: Option<i64>, g_plus: bool,
+) -> Option<(i64, Vec<ChainPart>, crate::m1::TailDst, i64, i64)> {
     let ctx = crate::span::ProbeCtx {
         helper_names: helper_names.clone(),
         span_starts: span_starts.cloned().unwrap_or_default(),
@@ -10514,7 +10508,7 @@ pub fn str_expr_chain(
         parts.push(ChainPart::Append(part));
     }
     let (dst, maxlen, taillen) = std::panic::catch_unwind(|| {
-        crate::m1::str_expr_tail(v, &ctx, pos)
+        crate::m1::str_expr_tail_for_dialect(v, &ctx, pos, g_plus)
     })
     .ok()
     .flatten()?;

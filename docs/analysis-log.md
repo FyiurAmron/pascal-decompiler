@@ -13249,6 +13249,233 @@ at (8, 0) and (25, 0) throughout and are omitted.
   bundle linked byte-for-byte with the exact 11/26 marker; 54 native
   tests, seven opt-in probes, 1,068 core tests, and eight DOSBox checks
   passed. BOMBKI output matched in 2.73 s wall.
+- 2026-11-28 S7 counted-loop workspace: the same OTCHLAN pre-entry
+  instructions declined the Rust Byte `for` row without record evidence
+  and accepted it with Python's `G0346` layout. The native pre-entry
+  sweep found the two string fields and the enclosing bound 20, ahead of
+  the reused counter's fallback 200. Folding the straddled layout from
+  `02D6h` to `0346h` yielded the same `array[1..20]`, record fields, and
+  `TPD_CODE_PREFIX_26` locals as Python. The loop now bounds `L2843` by
+  `Length(G0346[L2824].F000B)` and TPC 7.01 puts the concatenation
+  temporary back at `[bp-0C5Ch]`. The standalone whole-shell route linked
+  with recovered System: 10 ledger files, zero differences, and equal
+  SHA-256 digests for the complete OTCHLAN EXEs. The BOMBKI Python
+  main smoke matched its saved output in 3.112 s wall.
+- 2026-11-28 S7 System recovery: OTCHLAN's generated `TPDLOW` constant
+  already owns the 134 initialized bytes before System's constants.
+  Reusing that exact carrier in the recovery candidate let TPC 7.01
+  reproduce the raw-route executable byte-for-byte. The standalone CLI
+  reported 10 ledger files and zero differences, and the compiler test
+  compared the entire EXE to the original.
+  With the splice enabled, the recovery probe matched the EXE length,
+  header layout, and relocations; its sole differing byte was `AA69h`,
+  the displacement of a string-concatenation temporary (`[bp-0C5Ah]`
+  rebuilt instead of `[bp-0C5Ch]`). The Python reference recovered the
+  enclosing counted loop over `G0346`; the Rust splice left it in BASM.
+  The BOMBKI Python main smoke matched its baseline in 3.001 s wall.
+- 2026-11-28 S7 whole-shell splice: the Rust and Python probes agreed on
+  46,171 trace lines across OTCHLAN, DIGIWARR, and BOMBKI. The comparison
+  used the same helper and synthetic unit-name maps, no variable map, and
+  identical raw span groups. It covered rejection reasons, candidate and
+  replacement text, line spans, instruction sites, and group boundaries.
+  Accepted counts were 28, 10, and 19 respectively. The
+  standalone route is opt-in (`TPDECOMP_MAIN_PROCS_AS_UNITS=1`). TPC 7.0
+  linked that DIGIWARR route byte-for-byte after restoring symbolic BASM
+  global references, with a `7/26` stock-System control. Compared with
+  the `11/26` Python bundle control, the Rust control omits blocks 30
+  (short strings), 36 (random numbers), 37, and 39 (Str/Val). The
+  OTCHLAN TPC 7.01 trial had 4,003 masked main differences; its first
+  System stack-check operand was `02CDh` in place of `0530h`. The
+  default route retained its 84-difference ledger. The BOMBKI standalone
+  splice trial still hit TPC error 124. The BOMBKI Python main smoke
+  matched its baseline in 2.717 s wall.
+- 2026-11-28 S7 standalone compiler ratchet: the 7 OTCHLAN, 5 BOMBKI,
+  and 9 DIGIWARR ratchet rows match Python on artifact name, size,
+  linked paragraph, relocation counts, and masked differences, and all
+  three reconstructed EXEs match their originals byte-for-byte. OTCHLAN
+  uses the same provided `Crt.TPU` as Python. The first recovered-System
+  trial with that TPU put its globals 20 bytes too late; treating the
+  provided unit as a library for data ownership removes the duplicated
+  allocation. The compiler rejects a native TPD0D57 source candidate
+  with Error 88; the verifier retries it as an object and links on the
+  second round. The OTCHLAN and BOMBKI System rows outside the ratchet
+  differ because the native link uses recovered System. DIGIWARR's
+  candidate set now considers only linked OBJ callers when eliminating
+  source candidates. TPC 7.0 links all four formerly repointed units
+  directly from Pascal and keeps the exact cyan `11/26` marker. The
+  single cross-program Rust test and the DIGIWARR empty-init data-reference
+  test bring the census to 58 verified mappings with no reviewed partials.
+  The BOMBKI Python `--only-main` smoke matched in 3.902 s wall.
+- 2026-11-28 S7 DIGIWARR System coverage: the {$G+} string probes accept
+  TPC's canonical immediate pushes for Str width and string capacities
+  (`probes/py/strval_gplus_probe.py`). The standalone linked-unit context
+  supplies qualified names from visible cross-unit interfaces. DIGIWARR
+  0176:8E8Ah now emits `TPD0BB0.P0000;`, as Python does, and TPC preserves
+  the far call. The unit remains Pascal source, so its `Randomize` keeps
+  the missing stock block. With the whole-shell route enabled, TPC 7.0
+  rebuilt the full EXE byte-for-byte in one round and the PTY printed the
+  cyan `[TPU req due to 11/26 blocks used]`. The compiler test verifies
+  the same 166 of 1,027 calls into missing stock blocks and no forced
+  unit demotions. The qualified-call and two trivial-argument tests
+  bring the census to 56 verified mappings. The BOMBKI Python
+  `--only-main` smoke matched in 3.758 s wall.
+- 2026-11-28 S7 BOMBKI System recovery: TPC 7.01's stock TPU matches
+  all 13 retained blocks, and its linked constant base is DS:0002h.
+  The recovery now accepts TPC's ordinary two-byte prefix. A merged
+  data head can be dropped from the symbol-only System alias when
+  only System and relinked stock units reference it. The standalone
+  compiler test and PTY trial both rebuilt BOMBKI byte-for-byte with
+  zero differences across six ledger files. The test pins all five
+  BOMBKI rows from the Python link ratchet. Stock System retained 12
+  of the 13 required blocks. The BOMBKI Python `--only-main` smoke
+  matched in 3.499 s wall.
+- 2026-11-28 S7 startup-order coverage: four standalone cases match the
+  Python verdict on independent units, a spurious placed edge, an
+  implementation cycle, and an unmapped initializer. The separate S4
+  capture-size check also has a counterpart. The census has 53 verified
+  mappings. The subsequent TPC 7.01 BOMBKI comparison places both entry
+  points at B0CFh. The pre-entry has zero masked differences, and all
+  446 masked main differences are far-call offset words re-bound to
+  the compiler's stock System at 1D4Fh. The first is Randomize at
+  B0E3h, `0C79h` to `0B50h`. The TPC 7.0 DIGIWARR PTY run reported
+  14 ledger files, zero differences, and the cyan `10/26` marker.
+- 2026-11-28 S7 BOMBKI statement elision: the Python reference pass
+  reduced the standalone main's 1,322 body lines to 1,036 without
+  changing the other generated files. That bundle passed TPC 7.01's
+  statement limit. The native port also linked under TPC 7.01, with
+  446 masked main differences and 96 System differences after retries.
+  The compiler test pins successful compilation and the main segment
+  size and relocation count. The same-line elision and S4 per-line
+  metric tests bring the census to 48 verified mappings; the latter
+  compares 50,351 line costs. The BOMBKI Python `--only-main` smoke
+  matched in 3.203 s wall.
+- 2026-11-28 S7 standalone matcher coverage: the word-constant tests
+  reproduce the 12 synthetic cases and all 846 hits across 151,769
+  instructions, with the three decoded input streams checked first.
+  Four S4 tests replay the data-byte, DB chunk, condition metric, and
+  label-name assertions on the original capture inputs. All six Python
+  reference tests and their standalone counterparts passed. The census
+  now records 46 verified mappings.
+- 2026-11-28 S7 standalone replays: the S4 test runs all 103 captured
+  splitter tapes and compares each replayed line and split outcome with
+  Python. The S5 test verifies the full instruction streams and helper
+  maps before comparing all 136 BOMBKI and 201 OTCHLAN layout cells.
+  Five formerly unmapped tests now cover global padding, computed Boolean
+  results, DOS signatures, and zero-length ledger rows. Collection
+  accounts for 40 verified Python cases and 110 standalone Rust tests.
+  The remaining reviewed partial is the compiler link ratchet. In the
+  unledgered BOMBKI bundles, the main statement part contains 1,003
+  Pascal lines in Python and 1,254 Pascal plus 70 assembly lines in
+  Rust. TPC 7.01 rejected the standalone main's final `until` with
+  Error 124. TPC 7.0 rebuilt DIGIWARR byte-for-byte and matched all
+  nine ratchet segments after pairing the units that Rust emits as
+  TPUs. The standalone verifier's stock marker remains below `11/26`.
+  The Rust core passed 97 tests and both Python ledger tests passed.
+- 2026-11-28 S7 standalone test parity: verified 33 Python cases against
+  standalone Rust counterparts, resolving the conflicting skipped-Text
+  assertion and 31 partial mappings. The declaration renderer rejects
+  wholly skipped filler and mixed blocks like Python. The standalone
+  bundle planner still accounts for their footprint, which the OTCHLAN
+  TPC 7.01 link needs. The raw return decoder accepts near and far
+  `RET imm16` with an epilogue prefix. The S6 fixture pins every
+  instruction field across 18 Python-reference buffers. TPC 7.01 rebuilt
+  `OTCHLAN.CRACKED.EXE` byte-for-byte in the new standalone test.
+  The batch passed 90 regular Rust tests, 13 opt-in tests, three
+  splice-enabled compiler tests, and 1,066 pure-Python core tests (two
+  skipped). The BOMBKI Python `--only-main` smoke matched in 3.330 s wall.
+- 2026-11-28 S7 test census: collected 1,440 pytest cases across both
+  tiers and 72 standalone Cargo tests including opt-ins. The census
+  records 34 reviewed partial overlaps and one conflicting skipped-filler
+  assertion. The other Python rows have no confirmed Rust counterpart.
+- 2026-11-28 S7 pre-entry scan inputs: the native parameter recovery pass
+  now runs before piece-cut eligibility, as in `recover_pre_entry_params`.
+  The OTCHLAN, DIGIWARR, and BOMBKI input traces agree on located spans,
+  literal runs, and near call entry hints. With the System helper maps
+  and an empty variable map, the recovered slots and return widths also
+  agree: 21 OTCHLAN frames, five DIGIWARR frames, and none for BOMBKI.
+  A synthetic `enter` / `leave` case recovers the expected Word slot.
+  The 61 native and eleven opt-in checks passed, including the OTCHLAN
+  TPC 7.01 link and DIGIWARR byte equality. The BOMBKI Python main smoke
+  matched its baseline in 2.93 s wall.
+- 2026-11-28 S7 Rust test scope: BOMBKI, DIGIWARR, and OTCHLAN assertions
+  now live in per-program suites, including separate opt-in compiler suites
+  for the raw DIGIWARR and OTCHLAN builds. The shared suite uses synthetic
+  inputs and compiler fixtures, with behavior checks in place of source
+  hashes. Sixty native checks and eleven serial opt-in checks passed,
+  including the DIGIWARR EXE byte comparison and OTCHLAN's TPC 7.01 link.
+- 2026-11-28 S7 final link ordering: the standalone bundle applies the
+  complete `_fix_link_order_py` operation through the same Rust core as
+  the Python extension. The functions agreed on 2,500 generated uses
+  graphs (681 changed). Python's reference applied to the former native
+  OTCHLAN bundle produced the same nine Pascal files as the new native
+  bundle. TPC 7.01 restored the original starts of TPD0D57, TPD13ED, and
+  TPD17C6. The main ledger remains at 84 masked differences. The 55 native
+  tests and nine compiler probes passed; BOMBKI's Python main smoke
+  matched its baseline in 2.85 s wall.
+- 2026-11-28 S7 OTCHLAN startup: the mismatch at C93Eh is the implicit
+  System stack-check call's offset (0530h original, 02CDh rebuilt).
+  The reference provides the recorded Crt TPU. Native ownership now
+  requires a match to a recorded changed block before excluding that
+  stock unit from the carve. A trial linking the provided TPU had
+  226 masked differences; the production link retains the current OBJ
+  route and measures 84. The native gate passed 55 tests and the
+  OTCHLAN compiler probe; BOMBKI smoke matched in 2.70 s wall.
+- 2026-11-28 S7 parameter cut boundaries: the reference permits a
+  branch to the final POP BP while rejecting references into RET N or
+  the middle of the prologue. The native cut now follows that rule.
+  OTCHLAN's 3F96h..7638h range cuts at 485Ah, 48E4h, 49BAh, and
+  676Ch, matching the reference. TPC 7.01 reports zero masked
+  differences in that range and 84 for the main, starting at C93Eh.
+- 2026-11-28 S7 whole-shell literal ownership: native pre-entry emission
+  checks a wrapper's claimed pool against the reference `_run_records_tile`
+  before dropping its raw bytes. The OTCHLAN trace shows a native piece
+  spanning 3F96h..7638h. The Python pre-splice groups already split that
+  range into five pieces, then splice their bodies. Rust and Python each
+  produce one main statement group; Rust has 436 input lines in that
+  group and Python reports 351 body lines. TPC 7.01 still reports 84
+  masked main differences.
+- 2026-11-28 S7 pre-entry scan inputs: the native parameter planner
+  visits non-overlapping located spans and collects unrelocated near
+  callers in main-then-span order, matching the reference scanner's
+  inputs. OTCHLAN still emits 35 native wrappers versus 38 in the
+  reference; the TPC 7.01 link has 84 masked main differences. The
+  native gate passed 55 tests and the wrapper compiler probe. BOMBKI
+  smoke matched in 2.90 s wall.
+- 2026-11-28 S7 pre-entry record gaps: native wrapper cuts accept empty
+  records and require a single statement per record like `_record_gap`.
+  TPC rebuilt the empty-record wrapper byte-for-byte. The fresh OTCHLAN
+  reference trace converted 39 pre-entry spans and reported 40 intermediate
+  pieces, then 39 pre-entry groups and one body group. Its final source has
+  38 wrapper declarations. The native project emits 35 declarations
+  and still links with 84 masked main differences. The native test gate
+  passed 55 tests; the BOMBKI smoke matched in 2.89 s wall.
+- 2026-11-28 S7 native piece entries: the port of `_piece_entries` maps
+  the piece start and first emitted instruction or statement. The
+  cross-chunk pass still tracks all surviving line starts, as the reference
+  does. Python and Rust agree on the checked piece with a leading data run.
+  The TPC 7.01 OTCHLAN ledger is unchanged at 84 masked main differences;
+  the native suite and OTCHLAN compiler probe passed. The BOMBKI smoke
+  matched in 2.79 s wall.
+- 2026-11-28 S7 OTCHLAN recursive wrapper: the call at AA64h now targets
+  the Pascal declaration, as the reference does, rather than a BASM label
+  after the regenerated frame. TPC 7.01 reports 84 masked main differences.
+- 2026-11-28 S7 OTCHLAN ownership inputs: the reference excludes renamed
+  patched units from the shared-data carve. The native plan now excludes
+  patched Crt from ownership while retaining its inference stream. It
+  preserves the leading filler at 58B6h, restoring the original 58CEh
+  store at 4CD5h and the earlier 58ACh load. TPC 7.01 reports 85 masked
+  main differences, starting at AA65h; all 224 initialized bytes match.
+- 2026-11-28 S7 OTCHLAN System data alias: the first masked main mismatch
+  at 04BFh is the address operand of `mov ax, word ptr [G58AC]`.
+  Declaring the two System-owned RandSeed words as an absolute array
+  moves the linked operand from 58B2h to 58AEh; the original is 58ACh.
+  The fresh TPC 7.01 link has 941 masked differences, with initialized
+  data still byte-for-byte equal. The native gate passed 55 tests and
+  nine compiler probes. BOMBKI smoke matched in 2.69 s wall.
+- 2026-11-28 S7 OTCHLAN initialized data: the native link retains the
+  134-byte typed-constant prefix when it detects low-table access. The
+  original and rebuilt initialized data segments are both 224 bytes and
+  match byte-for-byte. TPC 7.01 reports 943 masked main differences.
 - 2026-11-28 S7 raw OTCHLAN compilation: native parameter wrappers can now
   regenerate preceding literal pools. Linked stock providers retain their
   signatures even when their code stays in an OBJ, and long declarations

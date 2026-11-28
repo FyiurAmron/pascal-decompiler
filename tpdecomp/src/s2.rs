@@ -134,6 +134,12 @@ pub fn sweep_frame_caps(
     v: &[MInsn],
     helper_names: &HashMap<i64, String>,
 ) -> HashMap<i64, i64> {
+    sweep_frame_caps_for_dialect(v, helper_names, false)
+}
+
+pub(crate) fn sweep_frame_caps_for_dialect(
+    v: &[MInsn], helper_names: &HashMap<i64, String>, g_plus: bool,
+) -> HashMap<i64, i64> {
     let ctx = crate::span::ProbeCtx {
         helper_names: helper_names.clone(),
         span_starts: HashSet::new(),
@@ -163,7 +169,7 @@ pub fn sweep_frame_caps(
     };
     for pos in 0..v.len() as i64 {
         let got = std::panic::catch_unwind(|| {
-            crate::m1::str_expr_tail(v, &ctx, pos)
+            crate::m1::str_expr_tail_for_dialect(v, &ctx, pos, g_plus)
         })
         .ok()
         .flatten();
@@ -187,7 +193,7 @@ pub fn sweep_frame_caps(
             continue;
         }
         let called = std::panic::catch_unwind(|| {
-            crate::m1::str_num_call(v, &ctx, pos)
+            crate::m1::str_num_call_for_dialect(v, &ctx, pos, g_plus)
         })
         .ok()
         .flatten();

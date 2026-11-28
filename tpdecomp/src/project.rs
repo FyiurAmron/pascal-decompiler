@@ -635,26 +635,8 @@ fn rename_identifier(
     Ok(replaced)
 }
 
-static USES_LINE: OnceLock<regex::Regex> = OnceLock::new();
-static IMPL_LINE: OnceLock<regex::Regex> = OnceLock::new();
 static FOLD_HEAD: OnceLock<regex::Regex> = OnceLock::new();
 static UNIT_PAS_RE: OnceLock<regex::Regex> = OnceLock::new();
-
-fn uses_line() -> PyResult<&'static regex::Regex> {
-    if let Some(r) = USES_LINE.get() {
-        return Ok(r);
-    }
-    let r = compiled(r"(?mi)^uses\s+([^;]*);")?;
-    Ok(USES_LINE.get_or_init(|| r))
-}
-
-fn impl_line() -> PyResult<&'static regex::Regex> {
-    if let Some(r) = IMPL_LINE.get() {
-        return Ok(r);
-    }
-    let r = compiled(r"(?mi)^implementation[ \t]*\n")?;
-    Ok(IMPL_LINE.get_or_init(|| r))
-}
 
 fn fold_head() -> PyResult<&'static regex::Regex> {
     if let Some(r) = FOLD_HEAD.get() {
@@ -674,55 +656,10 @@ fn unit_pas_re() -> PyResult<&'static regex::Regex> {
     Ok(UNIT_PAS_RE.get_or_init(|| r))
 }
 
-static DECL_NAME: OnceLock<regex::Regex> = OnceLock::new();
-static RECORD_STRIP: OnceLock<regex::Regex> = OnceLock::new();
-static USES_INSERT: OnceLock<regex::Regex> = OnceLock::new();
-
-fn decl_name() -> PyResult<&'static regex::Regex> {
-    if let Some(r) = DECL_NAME.get() {
-        return Ok(r);
-    }
-    let r = compiled(r"(?mi)^\s*(?:procedure|function)\s+(\w+)|^\s+(\w+)\s*:")?;
-    Ok(DECL_NAME.get_or_init(|| r))
-}
-
-fn record_strip() -> PyResult<&'static regex::Regex> {
-    if let Some(r) = RECORD_STRIP.get() {
-        return Ok(r);
-    }
-    let r = compiled(r"(?is)\brecord\b.*?\bend;")?;
-    Ok(RECORD_STRIP.get_or_init(|| r))
-}
-
-fn uses_insert() -> PyResult<&'static regex::Regex> {
-    if let Some(r) = USES_INSERT.get() {
-        return Ok(r);
-    }
-    let r = compiled(r"(?i)uses\s+")?;
-    Ok(USES_INSERT.get_or_init(|| r))
-}
-
 /// `project._unit_uses` twin: (intf uses, impl uses, interface text).
 #[pyfunction]
-fn unit_uses(text: &str) -> PyResult<(Vec<String>, Vec<String>, String)> {
-    let found = impl_line()?.find(text);
-    let (head, tail) = match found {
-        Some(m) => (
-            text[..m.start()].to_string(),
-            text[m.start()..].to_string(),
-        ),
-        None => (text.to_string(), String::new()),
-    };
-    let rx = uses_line()?;
-    let names = |part: &str| -> Vec<String> {
-        match rx.captures(part).and_then(|c| c.get(1)) {
-            Some(g) => {
-                g.as_str().split(',').map(|n| n.trim().to_string()).collect()
-            }
-            None => Vec::new(),
-        }
-    };
-    Ok((names(&head), names(&tail), head))
+fn unit_uses(text: &str) -> (Vec<String>, Vec<String>, &str) {
+    crate::bundle_plan::unit_uses(text)
 }
 
 /// `project._fold_long_headers` twin: wrap overlong procedure headers.
@@ -1143,274 +1080,24 @@ fn fix_link_order(
     code_units: &Bound<'_, PyDict>,
     demoted: &Bound<'_, PyDict>,
 ) -> PyResult<(Py<PyAny>, Py<PyAny>, bool)> {
-    let mut units: HashMap<i64, (String, String)> = HashMap::new();
+    let mut units = IndexMap::new();
     for (k, v) in code_units.iter() {
         units.insert(k.extract()?, v.extract()?);
     }
-    let mut dmap: HashMap<i64, String> = HashMap::new();
+    let mut dmap = HashMap::new();
     for (k, v) in demoted.iter() {
         dmap.insert(k.extract()?, v.extract()?);
     }
-    let mut paras_sorted: Vec<i64> = units.keys().copied().collect();
-    paras_sorted.sort();
-    let mut para_of: HashMap<String, i64> = HashMap::new();
-    for para in &paras_sorted {
-        let unit = &units[para].0;
-        para_of
-            .entry(dmap.get(para).cloned().unwrap_or_else(|| unit.clone()).to_lowercase())
-            .or_insert(*para);
-    }
-    let main_str: String = main_source.extract()?;
-    let caps = uses_line()?.captures(&main_str);
-    let (found_start, found_end, main_uses) = match caps {
-        Some(c) => {
-            let m = c.get(0).unwrap();
-            let names = c
-                .get(1)
-                .map(|g| {
-                    g.as_str()
-                        .split(',')
-                        .map(|n| n.trim().to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            (m.start(), m.end(), names)
-        }
-        None => {
-            return Ok((
-                unit_sources.clone().unbind().into(),
-                main_source.clone().unbind(),
-                false,
-            ));
-        }
-    };
-    let main_uses: Vec<String> = main_uses;
-    let mut files: IndexMap<String, String> = IndexMap::new();
-    for (k, _) in unit_sources.iter() {
-        let stem: String = k.extract()?;
-        if stem.to_uppercase().ends_with(".PAS") {
-            files.insert(stem[..stem.len() - 4].to_lowercase(), stem);
-        }
-    }
-    let mut graph: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
-    for (name, stem) in &files {
-        let text: String = unit_sources
-            .get_item(stem)?
-            .ok_or_else(|| PyKeyError::new_err(stem.clone()))?
-            .extract()?;
-        let (intf, impl_, _) = unit_uses(&text)?;
-        graph.insert(name.clone(), (intf, impl_));
-    }
-    let linked = |order: &[String]| -> Vec<String> {
-        order
-            .iter()
-            .filter(|n| para_of.contains_key(&n.to_lowercase()))
-            .map(|n| n.to_lowercase())
-            .collect()
-    };
-    let uses_set: HashSet<String> = main_uses.iter().map(|u| u.to_lowercase()).collect();
-    let mut want: Vec<String> =
-        para_of.keys().filter(|n| uses_set.contains(*n)).cloned().collect();
-    want.sort_by_key(|n| para_of[n]);
-    let got = linked(&link_order_core(&main_uses, &graph));
-    let mut got_sorted = got.clone();
-    got_sorted.sort();
-    let mut want_sorted = want.clone();
-    want_sorted.sort();
-    if got == want || got_sorted != want_sorted {
+    let mut main_out = main_source.extract()?;
+    let mut sources = unit_sources.extract()?;
+    if !crate::bundle_plan::fix_link_order(&mut sources, &mut main_out, &units, &dmap) {
         return Ok((
             unit_sources.clone().unbind().into(),
             main_source.clone().unbind(),
             false,
         ));
     }
-    let wrong: Vec<usize> = got
-        .iter()
-        .zip(want.iter())
-        .enumerate()
-        .filter(|(_, (g, w))| g != w)
-        .map(|(k, _)| k)
-        .collect();
-    let (w0, w1) = match (wrong.first(), wrong.last()) {
-        (Some(a), Some(b)) => (*a, *b),
-        _ => return Err(PyIndexError::new_err("list index out of range")),
-    };
-    let chain: Vec<String> = want[w0..=w1].to_vec();
-    let mut chain_names: HashMap<String, String> = HashMap::new();
-    for n in &chain {
-        let u = main_uses
-            .iter()
-            .find(|u| u.to_lowercase() == *n)
-            .ok_or_else(|| pyo3::exceptions::PyStopIteration::new_err(()))?;
-        chain_names.insert(n.clone(), u.clone());
-    }
-    let slots: Vec<usize> = main_uses
-        .iter()
-        .enumerate()
-        .filter(|(_, u)| chain.iter().any(|n| &u.to_lowercase() == n))
-        .map(|(k, _)| k)
-        .collect();
-    let mut new_main = main_uses.clone();
-    for (k, n) in slots.into_iter().zip(chain.iter()) {
-        new_main[k] = chain_names[n].clone();
-    }
-    let mut added: Vec<(String, String)> = Vec::new();
-    let mut trial: HashMap<String, (Vec<String>, Vec<String>)> = graph
-        .iter()
-        .map(|(k, (a, b))| (k.clone(), (a.clone(), b.clone())))
-        .collect();
-    let mut sourced: Option<String> = None;
-    for pair in chain.windows(2) {
-        let (here, after) = (&pair[0], &pair[1]);
-        if trial.contains_key(here) {
-            sourced = Some(here.clone());
-        } else if sourced.is_none() {
-            continue;
-        }
-        let src =
-            sourced.clone().ok_or_else(|| PyKeyError::new_err(py.None()))?;
-        let (intf, impl_) = trial
-            .get_mut(&src)
-            .ok_or_else(|| PyKeyError::new_err(src.clone()))?;
-        let have: HashSet<String> =
-            intf.iter().chain(impl_.iter()).map(|d| d.to_lowercase()).collect();
-        if !have.contains(after) {
-            impl_.insert(0, chain_names[after].clone());
-            added.push((src, after.clone()));
-        }
-    }
-    if linked(&link_order_core(&new_main, &trial)) != want {
-        return Ok((
-            unit_sources.clone().unbind().into(),
-            main_source.clone().unbind(),
-            false,
-        ));
-    }
-    for edge in added.clone() {
-        let (here, after) = edge;
-        let impl_ = &mut trial
-            .get_mut(&here)
-            .ok_or_else(|| PyKeyError::new_err(here.clone()))?
-            .1;
-        if let Some(pos) = impl_.iter().position(|x| *x == chain_names[&after]) {
-            impl_.remove(pos);
-        } else {
-            return Err(PyValueError::new_err("list.remove(x): x not in list"));
-        }
-        if linked(&link_order_core(&new_main, &trial)) == want {
-            added.retain(|e| *e != (here.clone(), after.clone()));
-        } else {
-            trial
-                .get_mut(&here)
-                .ok_or_else(|| PyKeyError::new_err(here.clone()))?
-                .1
-                .insert(0, chain_names[&after].clone());
-        }
-    }
-
-    // Winners per scope (each unit and the program).
-    let decl_rx = decl_name()?;
-    let strip_rx = record_strip()?;
-    let mut declared: HashMap<String, HashSet<String>> = HashMap::new();
-    for (name, stem) in &files {
-        let text: String = unit_sources
-            .get_item(stem)?
-            .ok_or_else(|| PyKeyError::new_err(stem.clone()))?
-            .extract()?;
-        let (_, _, head) = unit_uses(&text)?;
-        let head = strip_rx.replace_all(&head, "").into_owned();
-        let mut idents = HashSet::new();
-        for caps in decl_rx.captures_iter(&head) {
-            let a = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let b = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            let ident = if !a.is_empty() { a } else { b };
-            idents.insert(ident.to_lowercase());
-        }
-        declared.insert(name.clone(), idents);
-    }
-    let winners = |order: &[String],
-                   graph_: &HashMap<String, (Vec<String>, Vec<String>)>|
-     -> HashMap<String, HashMap<String, String>> {
-        let mut scopes: IndexMap<String, Vec<String>> = IndexMap::new();
-        scopes.insert(String::new(), order.to_vec());
-        let mut keys: Vec<&String> = graph_.keys().collect();
-        keys.sort();
-        for name in keys {
-            let (intf, impl_) = &graph_[name];
-            scopes.insert(
-                name.clone(),
-                intf.iter().chain(impl_.iter()).cloned().collect(),
-            );
-        }
-        let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
-        for (scope, uses) in &scopes {
-            let mut table: HashMap<String, String> = HashMap::new();
-            for unit in uses {
-                if let Some(idents) = declared.get(&unit.to_lowercase()) {
-                    for ident in idents {
-                        table.insert(ident.clone(), unit.to_lowercase());
-                    }
-                }
-            }
-            out.insert(scope.clone(), table);
-        }
-        out
-    };
-    let before = winners(&main_uses, &graph);
-    let after_w = winners(&new_main, &trial);
-    for (scope, table) in &before {
-        for (ident, unit) in table {
-            let got_unit =
-                after_w.get(scope).and_then(|t| t.get(ident)).unwrap_or(unit);
-            if got_unit != unit {
-                return Ok((
-                    unit_sources.clone().unbind().into(),
-                    main_source.clone().unbind(),
-                    false,
-                ));
-            }
-        }
-    }
-    let mut sources: IndexMap<String, String> = IndexMap::new();
-    for (k, v) in unit_sources.iter() {
-        sources.insert(k.extract()?, v.extract()?);
-    }
-    let ins_rx = uses_insert()?;
-    for (here, after) in &added {
-        let stem = files[here].clone();
-        let text = sources[&stem].clone();
-        let impl_ = match impl_line()?.find(&text) {
-            Some(m) => m,
-            None => {
-                return Ok((
-                    unit_sources.clone().unbind().into(),
-                    main_source.clone().unbind(),
-                    false,
-                ));
-            }
-        };
-        let rest = text[impl_.end()..].to_string();
-        let existing = ins_rx.find(&rest).filter(|m| m.start() == 0);
-        let head = text[..impl_.end()].to_string();
-        let text = match existing {
-            Some(m) => {
-                head + &rest[..m.end()] + &chain_names[after] + ", "
-                    + &rest[m.end()..]
-            }
-            None => head + &format!("uses {};\n", chain_names[after]) + &rest,
-        };
-        sources.insert(stem, text);
-    }
-    let main_out = main_str[..found_start].to_string()
-        + "uses "
-        + &new_main.join(", ")
-        + ";"
-        + &main_str[found_end..];
-    let out_dict = PyDict::new(py);
-    for (k, v) in &sources {
-        out_dict.set_item(k, v)?;
-    }
-    Ok((out_dict.into_any().unbind(), main_out.into_pyobject(py)?.into_any().unbind(), true))
+    Ok((sources.into_pyobject(py)?.into_any().unbind(), main_out.into_pyobject(py)?.into_any().unbind(), true))
 }
 
 static WORD_RE: OnceLock<regex::Regex> = OnceLock::new();

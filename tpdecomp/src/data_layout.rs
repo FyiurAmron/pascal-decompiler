@@ -546,6 +546,19 @@ fn gap_note(offset: i64, padding: bool) -> String {
 pub fn global_record(
     items: &[DataItem], base: i64, skip: &HashSet<i64>, layouts: GlobalLayouts<'_>, comments: bool,
 ) -> Option<GlobalRecord> {
+    let record = render_global_record(items, base, skip, layouts, comments)?;
+    if !items.is_empty() && record.fields.is_empty()
+        && !items.iter().all(|(kind, offset, _)| kind == "text" && skip.contains(offset))
+    {
+        return None;
+    }
+    Some(record)
+}
+
+/// Keep the footprint of skipped cells for bundle-level data placement.
+pub(crate) fn render_global_record(
+    items: &[DataItem], base: i64, skip: &HashSet<i64>, layouts: GlobalLayouts<'_>, comments: bool,
+) -> Option<GlobalRecord> {
     let mut fields = Vec::new();
     let mut names = IndexMap::new();
     if items.is_empty() {

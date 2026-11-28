@@ -80,6 +80,69 @@ pub struct StockBindings {
     pub repoints: HashMap<(i64, i64), String>,
 }
 
+pub(crate) struct PatchedUnit {
+    pub name: String,
+    pub index: i64,
+    pub bytes: Vec<u8>,
+    catalog: StockCatalog,
+}
+
+impl PatchedUnit {
+    pub(crate) fn discover(root: &Path) -> Vec<Self> {
+        fn children(path: &Path) -> Vec<PathBuf> {
+            let mut paths: Vec<_> = std::fs::read_dir(path).into_iter().flatten()
+                .filter_map(Result::ok).map(|entry| entry.path()).collect();
+            paths.sort();
+            paths
+        }
+        let mut result = Vec::new();
+        for directory in children(&root.join("tools")).into_iter().filter(|path| {
+            path.is_dir() && path.extension().is_some_and(|extension| extension == "patches")
+        }) {
+            for path in children(&directory) {
+                let Some(filename) = path.file_name().and_then(|name| name.to_str()) else { continue };
+                let Some((stem, suffix)) = filename.rsplit_once(".tpu.patch.") else { continue };
+                let Ok(index) = suffix.parse::<i64>() else { continue };
+                let Ok(record) = std::fs::read_to_string(&path) else { continue };
+                let Some(name) = record.lines().filter_map(|line| line.split_once('='))
+                    .find_map(|(key, value)| (key.trim() == "unit").then_some(value.trim())) else { continue };
+                let Some(changed_block) = record.lines().filter_map(|line| line.split_once('='))
+                    .find_map(|(key, value)| (key.trim() == "block").then(|| value.trim().parse::<i64>().ok()).flatten())
+                    else { continue };
+                if !record.lines().filter_map(|line| line.split_once('=')).any(|(key, value)| {
+                    key.trim() == "builds" && value.split(',').any(|build| matches!(build.trim(), "5.5" | "7.0" | "7.01"))
+                }) {
+                    continue;
+                }
+                let provider_path = directory.join(format!("{stem}.tpu.{index}"));
+                let Ok(bytes) = std::fs::read(&provider_path) else { continue };
+                let Some(version) = TpuVersion::from_magic(&bytes) else { continue };
+                let Ok(unit) = read_tpu(&bytes, version) else { continue };
+                if !unit.code.name.eq_ignore_ascii_case(name) {
+                    continue;
+                }
+                let provider = Arc::new(StockProvider { build: "patch", path: provider_path, sha256: String::new() });
+                let mut catalog = StockCatalog::default();
+                for block in unit.code.blocks.iter().filter(|block| block.index == changed_block && !block.code.is_empty()) {
+                    let mut entries: Vec<_> = unit.code_symbols.procs.iter()
+                        .filter_map(|procedure| {
+                            let entry = unit.code.entries.get(procedure.entry as usize)?;
+                            (entry.block == Some(block.index)).then(|| (procedure.name.clone(), entry.offset))
+                        }).collect();
+                    entries.sort_unstable();
+                    catalog.blocks.push(StockBlock::new(name, &provider, block, entries));
+                }
+                result.push(Self { name: unit.code.name, index, bytes, catalog });
+            }
+        }
+        result
+    }
+
+    pub(crate) fn matches(&self, image: &Mz, paragraph: i64, size: i64) -> bool {
+        self.catalog.match_segment(image, paragraph, size, None).is_some_and(|segment| !segment.code.is_empty())
+    }
+}
+
 impl StockBlock {
     fn new(unit: &str, provider: &Arc<StockProvider>, block: &Block, entries: Vec<(String, i64)>) -> Self {
         let mut mask = vec![false; block.code.len()];
@@ -444,7 +507,7 @@ fn agreed_names<'a>(
     }).collect()
 }
 
-fn demotion_repoints(
+pub(crate) fn demotion_repoints(
     image: &Mz, layout: &BundleLayout, kinds: &HashMap<i64, SegmentKind>,
     candidate: i64, demoted: &indexmap::IndexMap<i64, String>,
 ) -> Option<HashMap<(i64, i64), String>> {

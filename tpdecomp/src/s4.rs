@@ -8,7 +8,11 @@
 //! conversion exists. Float ops mirror in identical
 //! order; metric constants cross as inputs.
 
-use std::collections::{HashMap, HashSet};
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_corpus/split_replay.rs"]
+mod split_replay;
+
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::span::{MInsn, has_pfx};
 use crate::x86_ids::{X86_INS_CALL, X86_INS_LCALL};
@@ -149,7 +153,7 @@ pub struct SplitTape {
 /// `"db "` prefix (cost branch; every other predicate
 /// skips them via insn/defs/stmt first) - while plabel
 /// lines carry their exact deterministic text.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MirrorLine {
     pub text: String,
     pub nbytes: i64,
@@ -164,6 +168,103 @@ pub struct MirrorLine {
     pub site: Option<i64>,
     pub extra_cost: f64,
     pub cont: bool,
+}
+
+const STATEMENT_METRIC: MetricConsts = MetricConsts {
+    def_extra: 1.9, stmt_extra: 5.0, if_extra: 18.3, numif_extra: 13.0,
+};
+const BLOCK_EXTRA: f64 = 6.06;
+pub(crate) const STATEMENT_TARGET: f64 = 32700.0;
+
+/// Remove structural begin/end pairs around a single Pascal statement.
+pub fn elide_begin_end(mut items: Vec<MirrorLine>, same_line: bool) -> Vec<MirrorLine> {
+    loop {
+        let mut out: Vec<MirrorLine> = Vec::with_capacity(items.len());
+        let mut pending = VecDeque::from(items);
+        let mut changed = false;
+        while let (Some(open), Some(body), Some(close)) = (pending.front(), pending.get(1), pending.get(2)) {
+            let open_text = open.text.trim_end_matches(crate::span::py_space);
+            let standalone = open_text.trim_start_matches(crate::span::py_space) == "begin";
+            let fused = open_text.strip_suffix(" begin").map(str::len);
+            if !open.stmt || !(standalone || fused.is_some())
+                || !(body.stmt || body.call_to.is_some())
+                || body.text.trim_start_matches(crate::span::py_space).starts_with("if ")
+                || !close.stmt || close.text.trim_matches(crate::span::py_space) != "end;"
+                || !close.refs.is_empty() || !close.defs.is_empty()
+            {
+                out.push(pending.pop_front().unwrap());
+                continue;
+            }
+
+            let mut open = pending.pop_front().unwrap();
+            let mut body = pending.pop_front().unwrap();
+            let close = pending.pop_front().unwrap();
+            // A case arm or loop can associate compiler-generated tail
+            // bytes with its closing line. Those bytes still compile.
+            body.nbytes += close.nbytes;
+            if let Some((start, end)) = close.span {
+                body.span = Some((body.span.map_or(start, |span| span.0), end));
+            }
+            let head = if standalone {
+                out.last_mut().filter(|line| line.stmt)
+            } else {
+                open.text.truncate(fused.unwrap());
+                Some(&mut open)
+            };
+            let joined = same_line && head.is_some_and(|head| join_body_line(head, &body));
+            if !standalone {
+                out.push(open);
+            }
+            if !joined {
+                out.push(body);
+            }
+            changed = true;
+        }
+        out.extend(pending);
+        if !changed {
+            return out;
+        }
+        items = out;
+    }
+}
+
+fn join_body_line(head: &mut MirrorLine, body: &MirrorLine) -> bool {
+    let prefix = head.text.trim_end_matches(crate::span::py_space);
+    let statement = body.text.trim_matches(crate::span::py_space);
+    if !["then", "do", "else", ":"].iter().any(|end| prefix.ends_with(end))
+        || !body.defs.is_empty() || prefix.chars().count() + 1 + statement.chars().count() >= 127
+    {
+        return false;
+    }
+    head.text = format!("{prefix} {statement}");
+    head.nbytes += body.nbytes;
+    head.extra_cost += body.extra_cost + 1.5 + STATEMENT_METRIC.stmt_extra;
+    head.refs.extend(&body.refs);
+    head.site = body.site.or(head.site);
+    head.call_to = body.call_to.or(head.call_to);
+    if let (Some((start, _)), Some((_, end))) = (head.span, body.span) {
+        head.span = Some((start, end));
+    }
+    true
+}
+
+/// Meter a complete procedure statement part, including each BASM opener.
+pub(crate) fn group_metric(group: &[MirrorLine]) -> f64 {
+    let definitions = group.iter().enumerate().flat_map(|(index, line)| {
+        line.defs.iter().map(move |&target| (target, index))
+    }).collect();
+    let mut open = false;
+    let mut runs = 0;
+    let cost: f64 = group.iter().enumerate().map(|(index, line)| {
+        if line.call_to.is_some() || line.stmt || line.plabel {
+            open = false;
+        } else if !open {
+            runs += 1;
+            open = true;
+        }
+        line.cost(&definitions, index, &STATEMENT_METRIC)
+    }).sum();
+    cost + BLOCK_EXTRA * f64::from(runs)
 }
 
 impl MirrorLine {
@@ -744,9 +845,7 @@ fn split_items(
 pub fn split_main_source(
     items: Vec<MirrorLine>, comments: bool,
 ) -> Result<Vec<Vec<MirrorLine>>, SplitOutcome> {
-    let (tape, items) = split_items(items, 6.06, 36800.0, &MetricConsts {
-        def_extra: 1.9, stmt_extra: 5.0, if_extra: 18.3, numif_extra: 13.0,
-    }, false, Some(comments));
+    let (tape, items) = split_items(items, BLOCK_EXTRA, 36800.0, &STATEMENT_METRIC, false, Some(comments));
     let SplitOutcome::Groups(groups) = tape.outcome else {
         return Err(tape.outcome);
     };

@@ -8,6 +8,7 @@ use regex::Regex;
 
 use crate::frame_layout::{self, LocalDeclarations};
 use crate::model::ParamSlotMirror;
+use crate::s4::MirrorLine;
 use crate::s1b::{Engine, Found, SpanCtx};
 use crate::s6::MInsn;
 use crate::span::has_pfx;
@@ -40,6 +41,7 @@ pub struct ConvertedSpan {
     pub declarations: LocalDeclarations,
     pub lines: Vec<String>,
     pub line_identities: Vec<LineView>,
+    pub(crate) source_ids: Vec<MirrorLine>,
     pub labels: IndexMap<i64, String>,
     pub engine: Engine,
 }
@@ -59,9 +61,11 @@ pub fn convert_linked_span(
     let helpers = context.helpers.iter()
         .map(|(&offset, helper)| (offset, helper.name.clone())).collect();
     let starts = context.spans.iter().copied().collect();
-    // Physical units use same-paragraph call sites for local argument evidence.
-    let mut evidence = frame_layout::linked_frame_evidence(
-        &insns, &helpers, &starts, returns, context.paragraph, None,
+    let cross_bytes = (!context.cross_bytes.is_empty()).then(|| {
+        context.cross_bytes.iter().map(|(&site, &bytes)| (site, bytes)).collect()
+    });
+    let mut evidence = frame_layout::linked_frame_evidence_for_dialect(
+        &insns, &helpers, &starts, returns, context.paragraph, cross_bytes.as_ref(), context.g_plus,
     );
     let (mut declarations, locals, partitioned) =
         frame_layout::prepare_local_declarations(&insns, context.sub_sp, frame.temps, &mut evidence);
@@ -89,18 +93,20 @@ pub fn convert_linked_span(
     let data_symbols = ctx.data_syms.iter().map(|(&offset, &segment)| (offset, segment)).collect();
     let data_names = ctx.variables.iter()
         .map(|(&offset, (name, _))| (offset, format!("{}{name}", ctx.prefix))).collect();
-    let line_identities = render_span_lines(&engine.insns, span, &engine.found, AssemblyContext {
+    let rendered = render_span_source(&engine.insns, span, &engine.found, AssemblyContext {
         code_units: &code_units, entries: &entries, system: ctx.system_seg,
         far_names: None,
         labels: &Default::default(), procedure_starts: &starts, paragraph: Some(ctx.paragraph),
         data_symbols: &data_symbols, data_names: &data_names, comments,
     }).ok_or("emit")?;
+    let line_identities: Vec<_> = rendered.iter().map(SpanSourceLine::view).collect();
     let lines = line_identities.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
     frame_layout::trim_local_declarations(
         &engine.insns, ctx, &engine.found, &lines, frame.temps,
         &mut declarations, partitioned, &evidence,
     )?;
-    Ok(ConvertedSpan { function_type: frame.result, declarations, lines, line_identities, labels, engine })
+    let source_ids = rendered.into_iter().map(|line| line.identity).collect();
+    Ok(ConvertedSpan { function_type: frame.result, declarations, lines, line_identities, source_ids, labels, engine })
 }
 
 /// Whether Turbo Pascal can recreate the inferred string-chain workspace.
@@ -155,14 +161,40 @@ pub fn render_span_text(
 pub fn render_span_lines(
     insns: &[MInsn], span: SpanText, shapes: &Found, assembly: AssemblyContext<'_>,
 ) -> Option<Vec<LineView>> {
+    Some(render_span_source(insns, span, shapes, assembly)?.iter().map(SpanSourceLine::view).collect())
+}
+
+struct SpanSourceLine {
+    identity: MirrorLine,
+    and_parts: Vec<String>,
+}
+
+impl SpanSourceLine {
+    fn view(&self) -> LineView {
+        let line = &self.identity;
+        LineView {
+            text: line.text.clone(), nbytes: line.nbytes, is_comment: line.is_comment,
+            has_insn: line.insn.is_some(), plabel: line.plabel, cont: line.cont,
+            and_parts: self.and_parts.clone(),
+        }
+    }
+}
+
+fn render_span_source(
+    insns: &[MInsn], span: SpanText, shapes: &Found, assembly: AssemblyContext<'_>,
+) -> Option<Vec<SpanSourceLine>> {
     let labels = span.labels.into_iter().collect();
     let mut lines = Vec::new();
     for operation in span.operations {
         match operation {
-            SpanOp::Line(line) => lines.push(LineView {
-                text: line.text, nbytes: line.span.map_or(0, |(start, end)| end - start),
-                is_comment: false, has_insn: false, plabel: line.defines.is_some(),
-                cont: line.continuation, and_parts: Vec::new(),
+            SpanOp::Line(line) => lines.push(SpanSourceLine {
+                identity: MirrorLine {
+                    text: line.text, nbytes: line.span.map_or(0, |(start, end)| end - start),
+                    defs: line.defines.into_iter().collect(), refs: line.references.into_iter().collect(),
+                    span: line.span, stmt: line.defines.is_none(), plabel: line.defines.is_some(),
+                    cont: line.continuation, ..Default::default()
+                },
+                and_parts: Vec::new(),
             }),
             SpanOp::Assembler(indices) => {
                 let run: Vec<_> = indices.into_iter()
@@ -170,9 +202,13 @@ pub fn render_span_lines(
                 lines.extend(assembler_lines(&run, AssemblyContext {
                     labels: &labels,
                     ..assembly
-                }).into_iter().map(|line| LineView {
-                    text: line.text, nbytes: line.bytes as i64, is_comment: false,
-                    has_insn: line.instruction.is_some(), plabel: false, cont: false,
+                }).into_iter().map(|line| SpanSourceLine {
+                    identity: MirrorLine {
+                        text: line.text, nbytes: line.bytes as i64, stmt: true,
+                        span: line.span.filter(|_| line.instruction.is_some()),
+                        insn: line.instruction.map(|index| run[index].clone()),
+                        refs: line.reference.into_iter().collect(), ..Default::default()
+                    },
                     and_parts: Vec::new(),
                 }));
             }
@@ -180,36 +216,42 @@ pub fn render_span_lines(
     }
     let excluded = shapes.ors.values()
         .flat_map(|(_, _, header)| header.iter().cloned()).collect();
-    lines.retain(|line| !span.dead.contains(&line.text));
-    let text = lines.iter().map(|line| line.text.clone()).collect();
+    lines.retain(|line| !span.dead.contains(&line.identity.text));
+    let text = lines.iter().map(|line| line.identity.text.clone()).collect();
     for edit in fold_linked_lines(text, &excluded) {
         match edit {
             LineRewrite::Goto { index, jump, count, text } => {
-                let nbytes = lines[index].nbytes + lines[jump].nbytes;
-                lines[index] = folded_line(text, nbytes, Vec::new());
+                let transfer = &lines[jump].identity;
+                lines[index] = merge_source_line(text, &lines[index].identity, transfer, &transfer.refs, Vec::new());
                 lines.drain(index + 1..index + count);
             }
             LineRewrite::And { index, inner_end, text, parts } => {
-                let nbytes = lines[index].nbytes + lines[index + 2].nbytes;
-                lines[index] = folded_line(text, nbytes, parts);
+                let outer = &lines[index].identity;
+                lines[index] = merge_source_line(text, outer, &lines[index + 2].identity, &outer.refs, parts);
                 for drop in [inner_end, index + 3, index + 2] {
                     lines.remove(drop);
                 }
             }
             LineRewrite::Begin { index, text } => {
-                lines[index].text = text;
+                lines[index].identity.text = text;
                 lines.remove(index + 1);
             }
         }
     }
-    lines.retain(|line| !span.dead.contains(&line.text));
+    lines.retain(|line| !span.dead.contains(&line.identity.text));
     Some(lines)
 }
 
-fn folded_line(text: String, nbytes: i64, and_parts: Vec<String>) -> LineView {
-    LineView {
-        text, nbytes, and_parts, is_comment: false,
-        has_insn: false, plabel: false, cont: false,
+fn merge_source_line(
+    text: String, head: &MirrorLine, tail: &MirrorLine, refs: &[i64], and_parts: Vec<String>,
+) -> SpanSourceLine {
+    SpanSourceLine {
+        identity: MirrorLine {
+            text, nbytes: head.nbytes + tail.nbytes,
+            span: head.span.zip(tail.span).map(|((start, _), (_, end))| (start, end)),
+            refs: refs.to_vec(), defs: head.defs.clone(), stmt: true, ..Default::default()
+        },
+        and_parts,
     }
 }
 

@@ -12785,7 +12785,7 @@ impl Engine {
     /// Twin of `attempt_str_num`: `Str(v, s)`.
     pub fn attempt_str_num(&mut self, pos: i64) -> RowVerdict {
         let got = std::panic::catch_unwind(|| {
-            crate::m1::str_num_call(&self.insns, &self.probe_ctx, pos)
+            crate::m1::str_num_call_for_dialect(&self.insns, &self.probe_ctx, pos, self.ctx.g_plus)
         })
         .ok()
         .flatten();
@@ -14038,13 +14038,14 @@ impl Engine {
         }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let chain = std::panic::catch_unwind(|| {
-            s1a::str_expr_chain(
+            s1a::str_expr_chain_for_dialect(
                 &self.insns,
                 pos,
                 &self.helper_names,
                 Some(&self.span_set),
                 Some(&self.ret_plus),
                 Some(self.ctx.paragraph),
+                self.ctx.g_plus,
             )
         })
         .ok()
@@ -14578,70 +14579,13 @@ impl Engine {
             && load.raw.first() == Some(&0xb8)
             && load.raw.len() == 3
         {
-            let mul = &self.insns[cur as usize + 1];
-            let mov_di = &self.insns[cur as usize + 2];
-            let moval = &self.insns[cur as usize + 3];
-            let mut space = None;
-            let mut ident = 0;
-            if mul.raw.len() == 4
-                && mul.raw[0] == 0xf7
-                && mul.raw[1] == 0xa6
-                && !mul.reloc
-            {
-                let disp = i64::from(i16::from_le_bytes([
-                    mul.raw[2],
-                    mul.raw[3],
-                ]));
-                if disp < 0 {
-                    space = Some("local");
-                    ident = -disp;
-                }
-            } else if mul.raw.len() == 4
-                && mul.raw[0] == 0xf7
-                && mul.raw[1] == 0x26
-                && !mul.reloc
-            {
-                space = Some("global");
-                ident = i64::from(mul.raw[2])
-                    | (i64::from(mul.raw[3]) << 8);
-            } else if mul.raw.len() == 3
-                && mul.raw[0] == 0xf7
-                && mul.raw[1] == 0x66
-                && !mul.reloc
-            {
-                let disp = i64::from(mul.raw[2] as i8);
-                if disp < 0 {
-                    space = Some("local");
-                    ident = -disp;
-                }
-            }
-            let factor =
-                i64::from(load.raw[1]) | (i64::from(load.raw[2]) << 8);
-            let mut field = None;
-            if space.is_some()
-                && !mov_di.reloc
-                && mov_di.raw == [0x8b, 0xf8]
-                && !moval.reloc
-                && moval.raw.len() == 4
-                && moval.raw[0] == 0x8a
-                && moval.raw[1] == 0x85
-            {
-                let base = i64::from(moval.raw[2])
-                    | (i64::from(moval.raw[3]) << 8);
-                field = s1b_help::table_source_text(
-                    &self.ctx,
-                    space.unwrap(),
-                    ident,
-                    0,
-                    factor,
-                    base,
-                    None,
-                );
-            }
-            if field.is_none() {
+            let Some((space, ident, factor, base)) = s1b_help::byte_for_table_bound(&self.insns[cur as usize..]) else {
                 return RowVerdict::Next;
-            }
-            limit = Some(format!("Length({})", field.unwrap()));
+            };
+            let Some(field) = s1b_help::table_source_text(&self.ctx, space, ident, 0, factor, base, None) else {
+                return RowVerdict::Next;
+            };
+            limit = Some(format!("Length({field})"));
             cur += 4;
         } else if !load.reloc
             && load.id == X86_INS_LES

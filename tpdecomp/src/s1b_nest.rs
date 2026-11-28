@@ -577,7 +577,7 @@ impl Engine {
             }
         }
         let tail = std::panic::catch_unwind(|| {
-            crate::m1::str_expr_tail(&self.insns, &self.probe_ctx, n)
+            crate::m1::str_expr_tail_for_dialect(&self.insns, &self.probe_ctx, n, self.ctx.g_plus)
         })
         .ok()
         .flatten();
@@ -1804,7 +1804,7 @@ impl Engine {
             parts.push(part.val());
         }
         let (dst, maxlen, taillen) = std::panic::catch_unwind(|| {
-            crate::m1::str_expr_tail(&self.insns, &self.probe_ctx, apos)
+            crate::m1::str_expr_tail_for_dialect(&self.insns, &self.probe_ctx, apos, self.ctx.g_plus)
         })
         .ok()
         .flatten()?;

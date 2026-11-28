@@ -60,6 +60,14 @@ pub fn verified_compiler_at(
     Ok(compiler)
 }
 
+/// Prefer the input's compiler build, then the default verification toolchains.
+pub fn exe_compiler_at(
+    root: &std::path::Path, data: &[u8],
+) -> Option<(&'static str, PathBuf)> {
+    crate::artifact::detect_exe_build(data).into_iter().chain(["7.01", "7.0"])
+        .find_map(|version| verified_compiler_at(root, version).ok().map(|path| (version, path)))
+}
+
 /// Installed compiler directory for a toolchain version, if present.
 #[cfg(feature = "python")]
 pub fn compiler_dir<'a>(py: Python<'a>, version: &str) -> PyResult<Option<Bound<'a, PyAny>>> {

@@ -1,8 +1,10 @@
 //! Plan link-time dependencies and grouping for a compiled program's code units.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
 
 use indexmap::IndexMap;
+use regex::Regex;
 
 use crate::exe::{BundleLayout, SegmentKind};
 use crate::mz::Mz;
@@ -81,6 +83,161 @@ pub fn predicted_link_order(
     }
     post.reverse();
     post
+}
+
+static USES_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?mi)^uses\s+([^;]*);").unwrap());
+static IMPL_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?mi)^implementation[ \t]*\n").unwrap());
+
+fn uses_names(names: &str) -> Vec<String> {
+    names.split(',').map(|name| name.trim().to_owned()).collect()
+}
+
+/// Return the two uses lists and the interface text of an emitted unit.
+pub(crate) fn unit_uses(text: &str) -> (Vec<String>, Vec<String>, &str) {
+    let (head, tail) = text.split_at(IMPL_LINE.find(text).map_or(text.len(), |line| line.start()));
+    let names = |part: &str| USES_LINE.captures(part)
+        .map_or_else(Vec::new, |capture| uses_names(&capture[1]));
+    (names(head), names(tail), head)
+}
+
+/// Correct the emitted uses graph to place units in their original paragraph order.
+///
+/// As in `project._fix_link_order_py`, commit the edits only when the new graph
+/// predicts the desired order and preserves the winning unit for each visible name.
+pub fn fix_link_order(
+    sources: &mut IndexMap<String, String>, main_source: &mut String,
+    units: &IndexMap<i64, (String, String)>, demoted: &HashMap<i64, String>,
+) -> bool {
+    static DECL_NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?mi)^\s*(?:procedure|function)\s+(\w+)|^\s+(\w+)\s*:").unwrap()
+    });
+    static RECORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)\brecord\b.*?\bend;").unwrap());
+    static USES_INSERT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^uses\s+").unwrap());
+
+    let mut paragraphs: Vec<_> = units.keys().copied().collect();
+    paragraphs.sort_unstable();
+    let mut para_of = IndexMap::new();
+    for paragraph in paragraphs {
+        let name = demoted.get(&paragraph).unwrap_or(&units[&paragraph].0);
+        para_of.entry(name.to_lowercase()).or_insert(paragraph);
+    }
+    let Some(found) = USES_LINE.captures(main_source) else { return false };
+    let main_range = found.get(0).unwrap().range();
+    let main_uses = uses_names(&found[1]);
+    let files: IndexMap<_, _> = sources.keys()
+        .filter(|name| name.to_uppercase().ends_with(".PAS"))
+        .map(|name| (name[..name.len() - 4].to_lowercase(), name))
+        .collect();
+    let graph: HashMap<_, _> = files.iter().map(|(name, file)| {
+        let (interface, implementation, _) = unit_uses(&sources[*file]);
+        (name.clone(), (interface, implementation))
+    }).collect();
+    let linked = |order: &[String], graph: &_| {
+        predicted_link_order(order, graph).into_iter().map(|name| name.to_lowercase())
+            .filter(|name| para_of.contains_key(name)).collect::<Vec<_>>()
+    };
+    let main_names: HashSet<_> = main_uses.iter().map(|name| name.to_lowercase()).collect();
+    let want: Vec<_> = para_of.keys().filter(|name| main_names.contains(*name)).cloned().collect();
+    let got = linked(&main_uses, &graph);
+    if got == want || got.iter().collect::<HashSet<_>>() != want.iter().collect::<HashSet<_>>() {
+        return false;
+    }
+    let mut wrong = got.iter().zip(&want).enumerate().filter_map(|(index, (g, w))| (g != w).then_some(index));
+    let first = wrong.next().unwrap();
+    let last = wrong.last().unwrap_or(first);
+    let chain = &want[first..=last];
+    let chain_names: HashMap<_, _> = chain.iter().map(|name| {
+        (name, main_uses.iter().find(|unit| unit.to_lowercase() == *name).unwrap())
+    }).collect();
+    let mut new_main = main_uses.clone();
+    let slots = new_main.iter_mut().filter(|unit| chain_names.contains_key(&unit.to_lowercase()));
+    for (slot, name) in slots.zip(chain) {
+        slot.clone_from(chain_names[name]);
+    }
+
+    // Unsourced units still move in the main uses list; their edge belongs to
+    // the preceding sourced unit so the DFS can visit the successor.
+    let mut added = Vec::new();
+    let mut trial = graph.clone();
+    let mut sourced = None;
+    for pair in chain.windows(2) {
+        let (here, after) = (&pair[0], &pair[1]);
+        if trial.contains_key(here) {
+            sourced = Some(here);
+        }
+        let Some(here) = sourced else { continue };
+        let (interface, implementation) = trial.get_mut(here).unwrap();
+        if !interface.iter().chain(implementation.iter()).any(|unit| unit.to_lowercase() == *after) {
+            implementation.insert(0, chain_names[after].clone());
+            added.push((here, after));
+        }
+    }
+    if linked(&new_main, &trial) != want {
+        return false;
+    }
+    added.retain(|&(here, after)| {
+        let implementation = &mut trial.get_mut(here).unwrap().1;
+        let index = implementation.iter().position(|name| name == chain_names[after]).unwrap();
+        let name = implementation.remove(index);
+        let needed = linked(&new_main, &trial) != want;
+        if needed {
+            trial.get_mut(here).unwrap().1.insert(0, name);
+        }
+        needed
+    });
+
+    // Record fields are not visible as unqualified names in either scope.
+    let declared: HashMap<_, HashSet<_>> = files.iter().map(|(name, file)| {
+        let (_, _, head) = unit_uses(&sources[*file]);
+        let text = RECORD.replace_all(head, "");
+        let names = DECL_NAME.captures_iter(&text).map(|capture| {
+            capture.get(1).or_else(|| capture.get(2)).unwrap().as_str().to_lowercase()
+        }).collect();
+        (name.as_str(), names)
+    }).collect();
+    let winners = |uses: Vec<&String>| {
+        let mut table = HashMap::new();
+        for unit in uses {
+            let name = unit.to_lowercase();
+            if let Some(names) = declared.get(name.as_str()) {
+                for ident in names {
+                    table.insert(ident, name.clone());
+                }
+            }
+        }
+        table
+    };
+    let same_winners = |before, after| {
+        let after = winners(after);
+        winners(before).into_iter().all(|(ident, unit)| after.get(ident).is_none_or(|name| *name == unit))
+    };
+    if !same_winners(main_uses.iter().collect(), new_main.iter().collect())
+        || graph.iter().any(|(name, (interface, implementation))| {
+            let (new_interface, new_implementation) = &trial[name];
+            !same_winners(interface.iter().chain(implementation).collect(),
+                new_interface.iter().chain(new_implementation).collect())
+        })
+    {
+        return false;
+    }
+
+    let mut edits = HashMap::<String, String>::new();
+    for (here, after) in added {
+        let file = files[here];
+        let text = edits.entry(file.clone()).or_insert_with(|| sources[file].clone());
+        let Some(line) = IMPL_LINE.find(text) else { return false };
+        let at = line.end();
+        if let Some(existing) = USES_INSERT.find(&text[at..]) {
+            text.insert_str(at + existing.end(), &format!("{}, ", chain_names[after]));
+        } else {
+            text.insert_str(at, &format!("uses {};\n", chain_names[after]));
+        }
+    }
+    for (file, text) in edits {
+        sources[&file] = text;
+    }
+    main_source.replace_range(main_range, &format!("uses {};", new_main.join(", ")));
+    true
 }
 
 /// Extract the observed init-bearing uses units before the main frame.

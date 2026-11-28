@@ -126,6 +126,7 @@ pub fn render_linked_procedures(
     use crate::span_text::{chain_temps_land, convert_linked_span, render_special_body};
 
     context.system_seg = Some(plan.system);
+    context.g_plus = bodies.gplus;
     context.helpers = plan.helpers.iter().map(|(&offset, shape)| {
         (offset, crate::model::HelperMirror {
             name: shape.name.clone(), pops: shape.pops, framed: shape.framed, note: shape.note.clone(),
