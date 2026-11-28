@@ -498,6 +498,7 @@ pub fn linked_type_declarations(
     Some(lines)
 }
 
+#[derive(Clone, Copy)]
 pub struct GlobalLayouts<'a> {
     pub pointers: &'a IndexMap<i64, PointerLayout>,
     pub tables: &'a IndexMap<i64, TableLayout>,
@@ -661,10 +662,8 @@ pub fn global_record(
                             count.checked_sub(1)?, hex_name('F', offset)));
         names.insert(offset, (name, "table".to_owned()));
     }
-    if cursor == base || fields.is_empty() {
-        if cursor <= base || !items.iter().all(|(kind, offset, _)| kind == "text" && skip.contains(offset)) {
-            return None;
-        }
+    if cursor <= base {
+        return None;
     }
     Some(GlobalRecord { fields, names, size: cursor.checked_sub(base)? })
 }

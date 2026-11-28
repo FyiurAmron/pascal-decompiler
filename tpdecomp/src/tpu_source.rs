@@ -313,19 +313,6 @@ impl DirectBody {
     }
 }
 
-fn tpu_identifier(filename: &Path) -> String {
-    let mut name: String = filename.file_stem().unwrap_or_default().to_string_lossy().chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' }).collect();
-    if name.is_empty() {
-        return "Unit1".into();
-    }
-    if name.as_bytes()[0].is_ascii_digit() {
-        name.insert(0, 'U');
-    }
-    let name = &name[..name.len().min(8)];
-    name[..1].to_ascii_uppercase() + &name[1..].to_ascii_lowercase()
-}
-
 fn insert_dangling_standins(
     lines: &mut Vec<String>, at: usize, model: &crate::tpu_body::TpuBodyModel<'_>,
 ) {
@@ -377,7 +364,11 @@ fn reconstruct_direct_tpu(
     let version = TpuVersion::from_magic(raw).ok_or("unknown TPU header")?;
     let unit = crate::tpu_layout::read_tpu(raw, version).map_err(|error| error.to_string())?;
     let tpu70 = version == TpuVersion::Tp70;
-    let unit_name = if unit.code.name.is_empty() { tpu_identifier(filename) } else { unit.code.name.clone() };
+    let unit_name = if unit.code.name.is_empty() {
+        crate::artifact::pascal_identifier(filename, 'U', "Unit1")
+    } else {
+        unit.code.name.clone()
+    };
     let model = TpuBodyModel::new(&unit, version);
     let external = model.external_entries()?;
     let procs: HashMap<_, _> = unit.code_symbols.procs.iter().map(|proc| (proc.entry, proc)).collect();

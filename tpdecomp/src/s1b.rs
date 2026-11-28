@@ -631,6 +631,9 @@ impl Engine {
     /// Build the engine over converted instructions and ctx
     /// (prologue maps derive exactly like `_span_shapes`).
     pub fn new(insns: Vec<MInsn>, mut ctx: SpanCtx, soft: bool) -> Self {
+        if ctx.frame_ws.is_empty() {
+            ctx.frame_ws.push(0);
+        }
         if !ctx.rtl_safe && !ctx.helpers.is_empty() {
             // No RTL-naming conversion may fire: the prologue
             // swaps in an empty fingerprint map while the rest

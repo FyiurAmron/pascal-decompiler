@@ -1,19 +1,26 @@
 //! Rust core and optional Python compatibility bindings for tpdecomp.
 
 pub mod artifact;
+pub mod bundle_data;
 pub mod bundle_link;
+pub mod bundle_object;
+pub mod bundle_plan;
+pub mod bundle_render;
 pub mod data_layout;
 pub mod emu;
 pub mod exe;
+pub mod exe_bundle;
 pub mod frame_layout;
 pub mod helpers;
 pub mod ledger;
+pub mod main_text;
 pub mod m1;
 pub mod mapfile;
 pub mod model;
 pub mod mz;
 pub mod omf;
 pub mod param_recovery;
+pub mod pre_entry_text;
 pub mod reindent;
 pub mod s1a;
 pub mod s1b;
@@ -28,7 +35,9 @@ pub mod s5;
 pub mod s6;
 pub mod span;
 pub mod span_text;
+pub mod stock_catalog;
 pub mod sysentries;
+pub mod system_recovery;
 pub mod toolchain;
 pub mod tpu_body;
 pub mod tpu_checksum;

@@ -20704,6 +20704,39 @@ fn pre_entry_segments(
         .unbind())
 }
 
+#[pyfunction]
+fn native_pre_entry_segments(
+    py: Python<'_>, data: &[u8], relocs: std::collections::HashSet<i64>,
+) -> PyResult<(
+    Vec<(&'static str, i64, i64, Option<Py<pyo3::types::PyBytes>>)>,
+    indexmap::IndexMap<i64, (i64, &'static str)>,
+    indexmap::IndexMap<i64, Vec<Py<PyAny>>>,
+)> {
+    use crate::exe::PreEntryKind;
+    let layout = crate::exe::pre_entry_layout(data, &relocs);
+    let mut segments = Vec::with_capacity(layout.regions.len());
+    let mut gaps = indexmap::IndexMap::new();
+    let mut code = indexmap::IndexMap::new();
+    for region in layout.regions {
+        let (start, end) = (region.start, region.end);
+        let kind = match region.kind {
+            PreEntryKind::Literal(bytes) => {
+                segments.push(("string", start, end, Some(pyo3::types::PyBytes::new(py, &bytes).unbind())));
+                continue;
+            }
+            PreEntryKind::Code(instructions) => {
+                code.insert(start, crate::s6::bridge::python_insns(py, instructions)?);
+                "code"
+            }
+            PreEntryKind::Relocations => "relocation fixups",
+            PreEntryKind::Unclassified => "unclassified",
+        };
+        segments.push(("gap", start, end, None));
+        gaps.insert(start, (end, kind));
+    }
+    Ok((segments, gaps, code))
+}
+
 /// `reconstruct._span_pieces` twin.
 ///
 /// Pre-entry lines as one piece per span end a
@@ -34155,6 +34188,7 @@ pub mod bridge {
         m.add_function(wrap_pyfunction!(piece_call_span, m)?)?;
         m.add_function(wrap_pyfunction!(chain_push_total, m)?)?;
         m.add_function(wrap_pyfunction!(procedure_spans, m)?)?;
+        m.add_function(wrap_pyfunction!(native_pre_entry_segments, m)?)?;
         m.add_function(wrap_pyfunction!(and_string_at, m)?)?;
         m.add_function(wrap_pyfunction!(qualify_chunk_cond_sites, m)?)?;
         m.add_function(wrap_pyfunction!(or_ands_text, m)?)?;

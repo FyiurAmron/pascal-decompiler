@@ -124,6 +124,46 @@ pub fn bundled_tpls_at(root: &Path) -> std::io::Result<IndexMap<String, Vec<u8>>
     Ok(libraries)
 }
 
+pub struct SystemSymbols {
+    pub offsets: std::collections::HashMap<i64, String>,
+    pub filename: String,
+    pub sha256: String,
+}
+
+/// Locate the TP 7.0 System symbol provider in the CLI's reference order.
+pub fn system_symbols_at(root: &Path) -> Option<SystemSymbols> {
+    use sha2::{Digest, Sha256};
+    use crate::tpu_layout::{read_tpu, TpuVersion};
+
+    let override_root = std::env::var_os("TP70_DIR").filter(|path| !path.is_empty()).map(PathBuf::from);
+    for directory in override_root.into_iter().chain([root.join("tools/tp70")]) {
+        let parent = directory.parent().unwrap_or(Path::new("."));
+        let mut candidates = Vec::new();
+        for units in [directory.join("units"), directory.join("UNITS"), parent.join("UNITS")] {
+            if let Ok(entries) = std::fs::read_dir(units) {
+                let found = entries.flatten().find(|entry| entry.file_name().eq_ignore_ascii_case("SYSTEM.TPU"));
+                candidates.extend(found.map(|entry| entry.path()));
+            }
+        }
+        candidates.extend([directory.join("TURBO.TPL"), parent.join("TURBO.TPL")]);
+        for path in candidates {
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            if TpuVersion::from_magic(&bytes) != Some(TpuVersion::Tp70) {
+                continue;
+            }
+            let Ok(unit) = read_tpu(&bytes, TpuVersion::Tp70) else { continue };
+            if unit.code.name.eq_ignore_ascii_case("System") {
+                return Some(SystemSymbols {
+                    offsets: unit.code_symbols.public_offsets.into_iter().collect(),
+                    filename: path.file_name()?.to_string_lossy().into_owned(),
+                    sha256: format!("{:x}", Sha256::digest(&bytes)),
+                });
+            }
+        }
+    }
+    None
+}
+
 /// Runtime libraries and standalone units scanned in provider order.
 pub const STOCK_FILENAMES: [&str; 4] = ["TURBO.TPL", "TPP.TPL", "TPW.TPL", "MATH.TPU"];
 

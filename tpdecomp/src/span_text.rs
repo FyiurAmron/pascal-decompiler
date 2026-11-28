@@ -91,6 +91,7 @@ pub fn convert_linked_span(
         .map(|(&offset, (name, _))| (offset, format!("{}{name}", ctx.prefix))).collect();
     let line_identities = render_span_lines(&engine.insns, span, &engine.found, AssemblyContext {
         code_units: &code_units, entries: &entries, system: ctx.system_seg,
+        far_names: None,
         labels: &Default::default(), procedure_starts: &starts, paragraph: Some(ctx.paragraph),
         data_symbols: &data_symbols, data_names: &data_names, comments,
     }).ok_or("emit")?;
@@ -133,6 +134,7 @@ pub struct AssemblyContext<'a> {
     pub code_units: &'a HashMap<i64, (String, String)>,
     pub entries: &'a HashMap<i64, HashMap<i64, String>>,
     pub system: Option<i64>,
+    pub far_names: Option<&'a HashMap<i64, String>>,
     pub labels: &'a HashMap<i64, String>,
     pub procedure_starts: &'a HashSet<i64>,
     pub paragraph: Option<i64>,
@@ -216,6 +218,22 @@ pub struct AssemblyLine {
     pub bytes: usize,
     pub instruction: Option<usize>,
     pub reference: Option<i64>,
+    pub definition: Option<i64>,
+    pub span: Option<(i64, i64)>,
+}
+
+impl AssemblyLine {
+    pub(crate) fn into_budget_line(self, insns: &[MInsn]) -> crate::s4::MirrorLine {
+        crate::s4::MirrorLine {
+            text: self.text,
+            nbytes: self.bytes as i64,
+            defs: self.definition.into_iter().collect(),
+            refs: self.reference.into_iter().collect(),
+            insn: self.instruction.map(|index| insns[index].clone()),
+            span: self.span,
+            ..Default::default()
+        }
+    }
 }
 
 pub fn render_special_body(
@@ -233,13 +251,17 @@ pub fn render_special_body(
     let starts = context.spans.iter().copied().collect();
     Ok(assembler_lines(insns, AssemblyContext {
         code_units: &code_units, entries: &entries, system: context.system_seg,
+        far_names: None,
         labels: &Default::default(), procedure_starts: &starts, paragraph: Some(context.paragraph),
         data_symbols: &Default::default(), data_names: &Default::default(), comments,
     }).into_iter().map(|line| line.text).collect())
 }
 
 fn asm_text(text: impl Into<String>) -> AssemblyLine {
-    AssemblyLine { text: text.into(), bytes: 0, instruction: None, reference: None }
+    AssemblyLine {
+        text: text.into(), bytes: 0, instruction: None, reference: None,
+        definition: None, span: None,
+    }
 }
 
 fn raw_assembler(insn: &MInsn, note: Option<&str>) -> AssemblyLine {
@@ -254,25 +276,36 @@ fn raw_assembler(insn: &MInsn, note: Option<&str>) -> AssemblyLine {
             text = short;
         }
     }
-    AssemblyLine { text, bytes: insn.raw.len(), instruction: None, reference: None }
+    AssemblyLine { text, bytes: insn.raw.len(), span: Some((insn.addr, insn.end())), ..asm_text("") }
 }
 
 /// Format a run as BASM, preserving relocation-bearing instructions and line identities.
 pub fn assembler_lines(insns: &[MInsn], context: AssemblyContext<'_>) -> Vec<AssemblyLine> {
+    let mut lines = assembler_items(insns, context, true);
+    if !lines.is_empty() {
+        lines.insert(0, asm_text("  asm"));
+        lines.push(asm_text("  end;"));
+    }
+    lines
+}
+
+pub(crate) fn assembler_items(
+    insns: &[MInsn], context: AssemblyContext<'_>, local_labels: bool,
+) -> Vec<AssemblyLine> {
     let Some(last) = insns.last() else { return Vec::new() };
     let end = last.end();
     let starts: HashSet<_> = insns.iter().map(|insn| insn.addr).collect();
     let labels: HashMap<_, _> = insns.iter().filter_map(|insn| {
         let target = insn.branch_target?;
-        ((target == end || starts.contains(&target)) && !context.labels.contains_key(&target))
+        (local_labels && (target == end || starts.contains(&target)) && !context.labels.contains_key(&target))
             .then(|| (target, format!("@L{target:04X}")))
     }).collect();
     let mut rendered = labels.clone();
     rendered.extend(context.labels.iter().map(|(&offset, name)| (offset, name.clone())));
-    let mut lines = vec![asm_text("  asm")];
+    let mut lines = Vec::new();
     for (index, insn) in insns.iter().enumerate() {
         if let Some(label) = labels.get(&insn.addr) {
-            lines.push(asm_text(format!("    {label}:")));
+            lines.push(AssemblyLine { definition: Some(insn.addr), ..asm_text(format!("    {label}:")) });
         }
         let target = insn.branch_target;
         let resolved = target.filter(|target| rendered.contains_key(target));
@@ -285,14 +318,14 @@ pub fn assembler_lines(insns: &[MInsn], context: AssemblyContext<'_>) -> Vec<Ass
                     .unwrap_or_else(|| format!("P{target:04X}"));
                 lines.push(AssemblyLine {
                     text: format!("    call near ptr {name}"), bytes: insn.raw.len(),
-                    instruction: Some(index), reference: None,
+                    instruction: Some(index), span: Some((insn.addr, insn.end())), ..asm_text("")
                 });
                 continue;
             }
         }
         if insn.id == 0 || target.is_some() && resolved.is_none() {
             let note = if insn.id != 0 && context.comments {
-                crate::s1a::db_note(insn, &rendered, context.system, None)
+                crate::s1a::db_note(insn, &rendered, context.system, context.far_names)
             } else {
                 None
             };
@@ -304,13 +337,14 @@ pub fn assembler_lines(insns: &[MInsn], context: AssemblyContext<'_>) -> Vec<Ass
                 && i64::from((target - insn.end()) as i16).abs() > 127
         });
         if !unshortenable && insn.far_call.is_none() {
-            if let Some(note) = crate::s1a::db_note(insn, &rendered, context.system, None) {
+            if let Some(note) = crate::s1a::db_note(insn, &rendered, context.system, context.far_names) {
                 lines.push(raw_assembler(insn, context.comments.then_some(note.as_str())));
                 continue;
             }
         }
         let mut text = format!("    {}", crate::s1a::basm(
-            insn, &rendered, context.system, Some(context.code_units), None,
+            insn, &rendered, context.system, Some(context.code_units),
+            context.far_names.filter(|_| context.comments),
             Some(context.entries), Some(context.data_symbols), Some(context.data_names),
         ));
         if !unshortenable && matches!(insn.id, X86_INS_INT | X86_INS_INT3) && context.comments {
@@ -321,13 +355,50 @@ pub fn assembler_lines(insns: &[MInsn], context: AssemblyContext<'_>) -> Vec<Ass
         }
         lines.push(AssemblyLine {
             text, bytes: insn.raw.len(), instruction: Some(index), reference: resolved,
+            span: Some((insn.addr, insn.end())), definition: None,
         });
     }
     if let Some(label) = labels.get(&end) {
-        lines.push(asm_text(format!("    {label}:")));
+        lines.push(AssemblyLine { definition: Some(end), ..asm_text(format!("    {label}:")) });
     }
-    lines.push(asm_text("  end;"));
     lines
+}
+
+/// Build the pre-split tape, before adding delimiters around assembler runs.
+pub fn span_budget_items(
+    insns: &[MInsn], span: SpanText, assembly: AssemblyContext<'_>,
+) -> Option<Vec<crate::s4::MirrorLine>> {
+    use crate::s4::MirrorLine;
+
+    let labels = span.labels.into_iter().collect();
+    let mut items = Vec::new();
+    for operation in span.operations {
+        match operation {
+            SpanOp::Line(line) => {
+                if span.dead.contains(&line.text) {
+                    continue;
+                }
+                items.push(MirrorLine {
+                    text: line.text,
+                    nbytes: line.span.map_or(0, |(start, end)| end - start),
+                    defs: line.defines.into_iter().collect(),
+                    refs: line.references.into_iter().collect(),
+                    span: line.span,
+                    stmt: line.defines.is_none() && !line.continuation,
+                    plabel: line.defines.is_some(),
+                    cont: line.continuation,
+                    ..MirrorLine::default()
+                });
+            }
+            SpanOp::Assembler(indices) => {
+                let run: Vec<_> = indices.into_iter()
+                    .map(|index| insns.get(index).cloned()).collect::<Option<_>>()?;
+                items.extend(assembler_items(&run, AssemblyContext { labels: &labels, ..assembly }, true)
+                    .into_iter().map(|line| line.into_budget_line(&run)));
+            }
+        }
+    }
+    Some(items)
 }
 
 fn is_call(insn: &MInsn) -> bool {
@@ -654,7 +725,7 @@ pub fn fold_linked_lines(mut lines: Vec<String>, excluded: &HashSet<String>) -> 
     fold_linked_lines_in_place(&mut lines, excluded)
 }
 
-fn fold_linked_lines_in_place(lines: &mut Vec<String>, excluded: &HashSet<String>) -> Vec<LineRewrite> {
+pub(crate) fn fold_linked_lines_in_place(lines: &mut Vec<String>, excluded: &HashSet<String>) -> Vec<LineRewrite> {
     let mut operations = Vec::new();
     let mut index = 0;
     while index + 4 < lines.len() {

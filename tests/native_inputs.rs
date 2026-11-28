@@ -15,6 +15,10 @@ fn reads_exe_and_map_without_python() {
     assert_eq!(main.pre_entry.len(), 5791);
     assert_eq!(main.pre_entry_relocs.len(), 214);
     assert_eq!(main.system_segment, Some(6708));
+    assert_eq!(
+        tpdecomp_rs::bundle_plan::startup_init_order(&main.instructions[..split.body.start], 6708),
+        Some(vec![6698, 6655, 5964, 3179, 2992, 374]),
+    );
     assert!(split.g_plus);
     assert!(!split.stack_check);
     let segments = exe::qualify_segments(&exe, main.system_segment, &Default::default());
@@ -41,6 +45,265 @@ fn reads_exe_and_map_without_python() {
     )
     .unwrap();
     assert_eq!(map.resolve(0, 3), Some(("Main".into(), "Entry".into())));
+}
+
+#[test]
+fn finds_main_uses_order_from_native_startup_calls() {
+    use tpdecomp_rs::bundle_plan::{entry_renames, startup_uses_order};
+
+    let units = [(1, ("First".into(), "FirstEntry".into())),
+        (2, ("Second".into(), "SecondEntry".into()))].into_iter().collect();
+    let dependencies = [(1, [2].into())].into_iter().collect();
+    assert_eq!(startup_uses_order(&[2, 1], &units, &Default::default(), &dependencies,
+        &Default::default()), Some(vec![2, 1]));
+    assert_eq!(startup_uses_order(&[1, 2], &units, &Default::default(), &dependencies,
+        &Default::default()), None);
+    let entries = [(1, [(0, "P0000".into())].into_iter().collect()),
+        (2, [(0, "P0000".into())].into_iter().collect())].into_iter().collect();
+    let renames = entry_renames(&[2, 1], &entries, &Default::default());
+    assert_eq!(renames.len(), 1);
+    assert_eq!(renames[&(2, "P0000".into())], "P0000_U0002");
+}
+
+#[test]
+fn partitions_bundle_data_from_native_unit_references() {
+    use sha2::{Digest, Sha256};
+    use tpdecomp_rs::bundle_data::{classify_data_ownership, data_references, partition_variables,
+        plan_bundle_variables, system_data_range, variable_evidence, variable_symbols, ForeignData};
+    use tpdecomp_rs::data_layout::GlobalLayouts;
+    use tpdecomp_rs::exe::decode_main;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::s5::LayoutFlags;
+
+    let image = parse_mz_bytes(include_bytes!("../corpus/BOMBKI/BOMBKI.EXE")).unwrap();
+    for (unit, count) in [(0x1BC4, 2), (0x129D, 149), (0x0F5D, 30)] {
+        let instructions = variable_evidence(&image, unit).unwrap();
+        assert_eq!(data_references(&instructions).len(), count);
+    }
+    let main = decode_main(&image);
+    let data = image.reloc_targets().into_iter().max().unwrap();
+    let plan = plan_bundle_variables(&image, &main, data, &[0x0F5D, 0x129D, 0x1BC4],
+        &Default::default(), &Default::default(),
+        &LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 },
+    ).unwrap().unwrap();
+    let text: String = plan.items.iter().map(|(kind, offset, size)| format!("{kind}:{offset}:{size}\n")).collect();
+    assert_eq!(format!("{:x}", Sha256::digest(text)),
+        "bbded2aeef3142b3b61dcf2d7dd03cee799308a272deebe80128e10d6ccb6279");
+    assert_eq!(plan.partition.as_ref().unwrap().segments, [(382, 1636, 0x129D), (1636, 2210, 0x1BC4)]);
+    let system = main.system_segment.unwrap();
+    let end = image.relocation_segment_ranges().into_iter().find_map(|(start, end)| (start == system).then_some(end)).unwrap();
+    let helpers = tpdecomp_rs::helpers::shape_offsets(&image.image[system as usize * 16..end as usize * 16])
+        .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
+    let range = system_data_range(&image, data);
+    assert_eq!(range, Some(2..80));
+    let ownership = classify_data_ownership(&image, &main, &plan.items, &[0x0F5D, 0x129D, 0x1BC4], &[
+        ForeignData { paragraph: 7183, range: None, demoted: true },
+        ForeignData { paragraph: system, range, demoted: false },
+    ], &helpers);
+    assert_eq!(ownership.standard_files, [1698, 1954].into());
+    assert!(ownership.unblocked.is_empty());
+    let mut skip: Vec<_> = ownership.skip.iter().copied().collect();
+    skip.sort_unstable();
+    let text = skip.into_iter().map(|offset| offset.to_string()).collect::<Vec<_>>().join(",");
+    assert_eq!(format!("{:x}", Sha256::digest(text)),
+        "a28204231b57a803febbd340bcf4bdfee1981ae921e0755c7bb28a8e14bd42d1");
+    let declarations = plan.declarations(&ownership.skip, GlobalLayouts {
+        pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
+        record_bases: &Default::default(), overlays: &Default::default(),
+    }, false).unwrap();
+    assert_eq!(declarations.main.unwrap().size, 382 - 82);
+    assert_eq!(declarations.units[&0x129D].size, 1636 - 382);
+    assert_eq!(declarations.units[&0x1BC4].size, 2210 - 1636);
+    assert!(!declarations.units[&0x1BC4].fields.iter().any(|line| line.contains("Text")));
+
+    let items = [("word".into(), 0x50, 2), ("word".into(), 0x52, 2), ("word".into(), 0x54, 2)];
+    let refs = [(1, [0x52, 0x54].into()), (2, [0x54].into())].into_iter().collect();
+    let carve = partition_variables(&items, &refs, &[1, 2], &Default::default(), &Default::default())
+        .unwrap().unwrap();
+    assert!(!carve.legacy);
+    assert_eq!(carve.segments, [(0x52, 0x54, 1), (0x54, 0x56, 2)]);
+    assert_eq!(carve.edges, [(1, 2)]);
+    let units = [(1, ("U1".into(), "P1".into())), (2, ("U2".into(), "P2".into()))]
+        .into_iter().collect();
+    let visible = ["U2".into()].into();
+    let symbols = variable_symbols(&[("bytes".into(), 0x54, 2)], |offset, kind| {
+        carve.qualifier(offset, kind, Some(1), &units, &visible)
+    });
+    assert_eq!(symbols.arrays[&0x54].0, "U2.B0054");
+    assert_eq!(symbols.names[&0x55].0, "U2.B0054[1]");
+    assert!(carve.qualifier(0x54, "word", Some(1), &units, &visible).is_empty());
+}
+
+#[test]
+fn reconstructs_hello_exes_without_python() {
+    use sha2::{Digest, Sha256};
+    use std::path::Path;
+    use tpdecomp_rs::bundle_data::{plan_bundle_variables, variable_symbols};
+    use tpdecomp_rs::data_layout::GlobalLayouts;
+    use tpdecomp_rs::exe::decode_main;
+    use tpdecomp_rs::main_text::{reconstruct_main_55, reconstruct_main_70, reconstruct_main_70_with_bundle,
+        MainBundleGlobals, MainBundleSymbols};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::s5::LayoutFlags;
+
+    let name = Path::new("HELLO.EXE");
+    let tp55 = reconstruct_main_55(include_bytes!("fixtures/tp55/HELLO.EXE"), name, true).unwrap();
+    let raw = include_bytes!("fixtures/tp70/HELLO.EXE");
+    let tp70 = reconstruct_main_70(raw, name, true).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(tp55.as_bytes())),
+        "e22ebf9c55826aae866b998eba201b2e8582deebe55d66a796757f2882fc7f9d");
+    assert_eq!(format!("{:x}", Sha256::digest(tp70.as_bytes())),
+        "3a69b680b912193725a12232e94e0f629d4103292b287887e9ea469c784eaedf");
+    let image = parse_mz_bytes(raw).unwrap();
+    let main = decode_main(&image);
+    let data = image.reloc_targets().into_iter().max().unwrap();
+    let plan = plan_bundle_variables(&image, &main, data, &[], &Default::default(),
+        &Default::default(), &LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 },
+    ).unwrap().unwrap();
+    let declarations = plan.declarations(&Default::default(), GlobalLayouts {
+        pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
+        record_bases: &Default::default(), overlays: &Default::default(),
+    }, true).unwrap();
+    let prepared = MainBundleSymbols {
+        globals: Some(MainBundleGlobals {
+            variables: variable_symbols(&plan.items, |_, _| String::new()),
+            types: Vec::new(),
+            fields: declarations.main.unwrap().fields,
+            standard_files: Default::default(),
+        }),
+        ..Default::default()
+    };
+    assert_eq!(reconstruct_main_70_with_bundle(raw, name, true, None, &prepared).unwrap(), tp70);
+}
+
+#[test]
+fn partitions_native_main_source_at_the_statement_budget() {
+    use tpdecomp_rs::s4::{split_main_source, MirrorLine};
+
+    let items = (0..16000).map(|offset| MirrorLine {
+        text: "    db 90h".into(),
+        nbytes: 1,
+        span: Some((offset, offset + 1)),
+        ..MirrorLine::default()
+    }).collect();
+    let groups = split_main_source(items, false).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert!(groups.iter().all(|group| !group.is_empty()));
+    for (offset, line) in groups.iter().flatten().enumerate() {
+        assert_eq!(line.span, Some((offset as i64, offset as i64 + 1)));
+        assert_eq!(line.text, "    db 90h");
+    }
+    assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), 16000);
+}
+
+#[test]
+fn keeps_branch_bytes_when_a_native_asm_label_cannot_be_promoted() {
+    use tpdecomp_rs::s4::{split_main_source, MirrorLine};
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let mut instructions = disassemble_rs(&[0x74, 0x02], 0x1C, &Default::default());
+    let items = vec![
+        MirrorLine {
+            text: "    je @L0020".into(), nbytes: 2, refs: vec![0x20],
+            insn: instructions.pop(), span: Some((0x1C, 0x1E)),
+            ..MirrorLine::default()
+        },
+        MirrorLine { text: "  G := 1;".into(), stmt: true, ..MirrorLine::default() },
+        MirrorLine { text: "    @L0020:".into(), defs: vec![0x20], ..MirrorLine::default() },
+    ];
+    let groups = split_main_source(items, false).unwrap();
+    let branch = &groups[0][0];
+    assert_eq!(branch.text, "    db 74h, 02h");
+    assert_eq!(branch.span, Some((0x1C, 0x1E)));
+    assert!(branch.refs.is_empty());
+}
+
+#[test]
+fn classifies_bombki_pre_entry_regions_without_python() {
+    use tpdecomp_rs::exe::{decode_main, pre_entry_layout, pre_entry_return_width, PreEntryKind};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::pre_entry_text::pre_entry_asm_items;
+    use tpdecomp_rs::span_text::AssemblyContext;
+
+    let raw = include_bytes!("../corpus/BOMBKI/BOMBKI.EXE");
+    assert_eq!(tpdecomp_rs::artifact::detect_exe_build(raw), Some("7.01"));
+    let exe = parse_mz_bytes(raw).unwrap();
+    let main = decode_main(&exe);
+    let layout = pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+    assert_eq!(layout.spans.len(), 19);
+    assert_eq!(layout.regions.iter().filter(|region| matches!(region.kind, PreEntryKind::Literal(_))).count(), 640);
+    assert_eq!(layout.verified_instructions().count(), 9402);
+    let first_entry = layout.spans[0].0;
+    assert!(layout.label_placeable(first_entry));
+    let items = pre_entry_asm_items(&main.pre_entry, &layout, &Default::default(), &Default::default(),
+        AssemblyContext {
+            far_names: None,
+            code_units: &Default::default(), entries: &Default::default(),
+            system: main.system_segment, labels: &Default::default(),
+            procedure_starts: &Default::default(), paragraph: Some(exe.cs),
+            data_symbols: &Default::default(), data_names: &Default::default(), comments: true,
+        });
+    let mut position = 0;
+    for line in items.iter().filter(|line| line.nbytes > 0) {
+        assert_eq!(line.span, Some((position, position + line.nbytes)));
+        position += line.nbytes;
+    }
+    assert_eq!(position, main.pre_entry.len() as i64);
+    assert!(items.iter().any(|line| !line.defs.is_empty()));
+    let pieces = layout.piece_bounds(&main.pre_entry, &Default::default(), &Default::default());
+    assert_eq!(pieces.first().unwrap().0, 0);
+    assert_eq!(pieces.last().unwrap().1, main.pre_entry.len() as i64);
+    assert!(pieces.len() > 1);
+    for pair in pieces.windows(2) {
+        assert_eq!(pair[0].1, pair[1].0);
+        assert_eq!(main.pre_entry[pair[0].1 as usize - 1], 0xC3);
+    }
+    let ret = [0xC2, 4, 0];
+    assert_eq!(pre_entry_return_width(&ret, 3, &Default::default(), &[3].into()), 3);
+    assert_eq!(pre_entry_return_width(&ret, 3, &[2].into(), &[3].into()), 0);
+}
+
+#[test]
+fn cuts_native_pre_entry_data_at_regenerated_returns() {
+    use tpdecomp_rs::exe::PreEntryLayout;
+    use tpdecomp_rs::pre_entry_text::split_pre_entry_pieces;
+    use tpdecomp_rs::s4::MirrorLine;
+
+    let data = [b'A', 0xC3, b'\'', 0xC2, 4, 0, 0x90, 0xC3];
+    let layout = PreEntryLayout { spans: vec![(0, 2), (2, 6), (6, 8)], regions: Vec::new() };
+    let items = vec![MirrorLine {
+        text: "    db ...".into(), nbytes: 8, span: Some((0, 8)),
+        ..MirrorLine::default()
+    }];
+    let pieces = split_pre_entry_pieces(&data, &layout, items, &[6].into()).unwrap();
+    assert_eq!(pieces.len(), 3);
+    let actual: Vec<_> = pieces.iter().flatten().map(|line| (line.text.as_str(), line.span)).collect();
+    assert_eq!(actual, [
+        ("    db 'A'", Some((0, 1))),
+        ("    db ''''", Some((2, 3))),
+        ("    db 90h", Some((6, 7))),
+    ]);
+}
+
+#[test]
+fn binds_native_near_calls_to_pre_entry_wrappers() {
+    use tpdecomp_rs::pre_entry_text::bind_pre_entry_calls;
+    use tpdecomp_rs::s4::MirrorLine;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let mut pieces = [vec![
+        MirrorLine { span: Some((0, 2)), ..MirrorLine::default() },
+        MirrorLine { span: Some((2, 3)), ..MirrorLine::default() },
+    ]];
+    let mut calls = disassemble_rs(&[0xE8, 0xEF, 0xFF], 0x10, &Default::default());
+    let mut body = vec![MirrorLine {
+        text: "    call near ptr P0002".into(), insn: calls.pop(), nbytes: 3,
+        span: Some((0x10, 0x13)), refs: vec![2], ..MirrorLine::default()
+    }];
+    assert_eq!(bind_pre_entry_calls(&mut pieces, &mut body, false), [0].into());
+    assert_eq!(body[0].text, "    call TPD_CODE_PREFIX_00 + 2h");
+    assert!(body[0].refs.is_empty());
+    assert_eq!(body[0].nbytes, 3);
 }
 
 #[test]
@@ -670,6 +933,7 @@ fn preserves_folded_span_line_bytes_for_debug_relay() {
     shapes.flats.insert(2, (3, vec!["  Inc(Counter);".into()]));
     let span = structure_span(&insns, &shapes, 0, 3).unwrap();
     let lines = render_span_lines(&insns, span, &shapes, AssemblyContext {
+        far_names: None,
         code_units: &Default::default(), entries: &Default::default(), system: None,
         labels: &Default::default(), procedure_starts: &Default::default(), paragraph: None,
         data_symbols: &Default::default(), data_names: &Default::default(), comments: false,
@@ -688,9 +952,11 @@ fn recovers_prepared_span_text_without_python() {
     let insns = disassemble_rs(b"\x90", 0, &Default::default());
     let context = SpanCtx { body_end: 1, ..SpanCtx::default() };
     let (engine, text) = recover_span_text(insns, context);
+    assert_eq!(engine.ctx.frame_ws, [0]);
     let text = text.unwrap();
     assert!(matches!(text.operations.as_slice(), [SpanOp::Assembler(indices)] if indices == &[0]));
     let lines = render_span_text(&engine.insns, text, &engine.found, AssemblyContext {
+        far_names: None,
         code_units: &Default::default(), entries: &Default::default(), system: None,
         labels: &Default::default(), procedure_starts: &Default::default(), paragraph: None,
         data_symbols: &Default::default(), data_names: &Default::default(), comments: false,
@@ -751,6 +1017,403 @@ fn compiles_pascal_without_python() {
     let made = compile_make(&build, "NATIVE").unwrap();
     assert!(all["NATIVE.EXE"].starts_with(b"MZ"));
     assert_eq!(all["NATIVE.EXE"], made["NATIVE.EXE"]);
+}
+
+#[test]
+#[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
+fn recompiles_native_pre_entry_wrappers_without_python() {
+    use std::path::Path;
+    use tpdecomp_rs::emu::{compile_make, compiler_units_at, verified_compiler_at, CompilerBuild};
+    use tpdecomp_rs::exe::decode_main;
+    use tpdecomp_rs::main_text::{reconstruct_main_70, reconstruct_main_70_with_bundle, MainBundleSymbols};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = verified_compiler_at(root, "7.0").unwrap();
+    let units = compiler_units_at(&compiler);
+    let work_root = root.join("build/tmp");
+    let sources = [("NATIVE".into(), concat!(
+        "program Native;\n{$S-}\nprocedure Bump;\nbegin\n",
+        "  asm inc ax end;\nend;\nbegin\n  Bump;\nend.\n",
+    ).into())].into_iter().collect();
+    let build = CompilerBuild {
+        compiler: &compiler, units: units.as_deref(), work_root: &work_root,
+        sources: &sources, timeout: Some(30), objects: None, mtimes: &Default::default(),
+    };
+    let original = compile_make(&build, "NATIVE").unwrap();
+    let source = reconstruct_main_70(&original["NATIVE.EXE"], Path::new("NATIVE.EXE"), true).unwrap();
+    assert!(source.contains("procedure TPD_CODE_PREFIX_00;"));
+    let sources = [("NATIVE".into(), source)].into_iter().collect();
+    let rebuilt = compile_make(&CompilerBuild { sources: &sources, ..build }, "NATIVE").unwrap();
+    let first = parse_mz_bytes(&original["NATIVE.EXE"]).unwrap();
+    let second = parse_mz_bytes(&rebuilt["NATIVE.EXE"]).unwrap();
+    assert_eq!((first.ip, first.image, first.relocs), (second.ip, second.image, second.relocs));
+
+    for (directive, opening, closing) in [
+        ("{$G-}", "assembler;\n", ""),
+        ("{$G+}", "assembler;\n", ""),
+        ("{$G-}", "begin\n  if False then Write('pool');\n", "end;\n"),
+        ("{$G+}", "begin\n  if False then Write('pool');\n", "end;\n"),
+    ] {
+        let parameterized = [("NATIVE".into(), format!(concat!(
+            "program Native;\n{}\n{{$S-}}\nprocedure Bump(Value: Word);\n{}asm\n",
+            "  mov ax, Value\nend;\n{}begin\n  Bump(42);\nend.\n",
+        ), directive, opening, closing))].into_iter().collect();
+        let original = compile_make(&CompilerBuild { sources: &parameterized, ..build }, "NATIVE").unwrap();
+        let source = reconstruct_main_70(&original["NATIVE.EXE"], Path::new("NATIVE.EXE"), false).unwrap();
+        assert!(source.contains("procedure TPD_CODE_PREFIX_00(A0: Word);"));
+        let sources = [("NATIVE".into(), source)].into_iter().collect();
+        let rebuilt = compile_make(&CompilerBuild { sources: &sources, ..build }, "NATIVE").unwrap();
+        assert_eq!(original["NATIVE.EXE"], rebuilt["NATIVE.EXE"]);
+    }
+
+    let checked = [("NATIVE".into(), concat!(
+        "program Native;\nprocedure Bump;\nbegin\n",
+        "  asm inc ax end;\nend;\nbegin\n  Bump;\nend.\n",
+    ).into())].into_iter().collect();
+    let checked = compile_make(&CompilerBuild { sources: &checked, ..build }, "NATIVE").unwrap();
+    let raw = &checked["NATIVE.EXE"];
+    let image = parse_mz_bytes(raw).unwrap();
+    let main = decode_main(&image);
+    assert!(!main.pre_entry_relocs.is_empty());
+    let system = main.system_segment.unwrap();
+    let scope = MainBundleSymbols {
+        uses: vec!["SystemAlias".into()],
+        code_units: [(system, ("SystemAlias".into(), "SystemBase".into()))].into_iter().collect(),
+        ..Default::default()
+    };
+    let source = reconstruct_main_70_with_bundle(raw, Path::new("NATIVE.EXE"), false, None, &scope).unwrap();
+    assert!(source.contains("call SystemBase + "));
+}
+
+#[test]
+#[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
+fn links_native_object_unit_without_python() {
+    use std::path::Path;
+    use tpdecomp_rs::bundle_link::{link_bundle, verify_prepared_bundle, verify_reconstruction, BundleToolchain};
+    use tpdecomp_rs::bundle_object::{object_init, ObjectUnit};
+    use tpdecomp_rs::bundle_plan::bundle_relocations;
+    use tpdecomp_rs::bundle_render::{emit_bundle_unit, BundleUnit, SourceUnit};
+    use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at, CompilerBuild};
+    use tpdecomp_rs::exe::{decode_main, unit_init_entries, BundleLayout, SegmentKind};
+    use tpdecomp_rs::exe_bundle::{reconstruct_exe_bundle, reconstruct_exe_bundle_with_policy};
+    use tpdecomp_rs::main_text::{reconstruct_main_70_with_bundle, MainBundleSymbols};
+    use tpdecomp_rs::mz::{parse_mz_bytes, Mz};
+    use tpdecomp_rs::unit_text::{LinkedProcedureOptions, UnitDeclarations, UnitPreamble};
+
+    let code = [0xB8, 0x34, 0x12, 0x40, 0x48, 0x90, 0x40, 0x48, 0x90, 0x40, 0x48, 0xCB];
+    let mut bytes = vec![0; 16];
+    bytes.extend(code);
+    let image = Mz { image: bytes, relocs: Vec::new(), cs: 0, ip: 0, ss: 2, sp: 0 };
+    let layout = BundleLayout {
+        data_paragraph: 2,
+        units: [(1, ("TPD0001".into(), "TPDR0001".into()))].into_iter().collect(),
+        bounds: [(1, (16, 16 + code.len() as i64))].into_iter().collect(),
+        extra_publics: [(1, [("Entry".into(), 0)].into_iter().collect())].into_iter().collect(),
+        hosts: Default::default(),
+        entries: [(1, [(0, "Entry".into())].into_iter().collect())].into_iter().collect(),
+    };
+    let relocations = bundle_relocations(&image, &layout, &Default::default());
+    let inits = [(1, 0)].into_iter().collect();
+    let kinds = [(1, SegmentKind::Unit)].into_iter().collect();
+    let init = object_init(&[1], &layout, &inits, &kinds, &Default::default(), &Default::default());
+    let source = SourceUnit {
+        entries: Default::default(), extra_entries: Default::default(), context: Default::default(),
+        options: LinkedProcedureOptions {
+            data_paragraph: 2, slots: &Default::default(), string_aliases: &Default::default(),
+            recorded_lines: &Default::default(), line_tables: &Default::default(),
+            renames: &Default::default(), comments: false,
+        },
+        preamble: UnitPreamble {
+            unit_name: "TPD0001", source: None, directives: (false, false, false),
+            interface_uses: &[], aliases: &[], types: &[], fields: &[], declares_block: false,
+            comments: false,
+        },
+        declarations: UnitDeclarations {
+            procedures: &[], publics: &Default::default(), near_forwards: &Default::default(),
+            special: &Default::default(), implementation_uses: &[], absolute_tables: &Default::default(),
+            absolute_vars: &Default::default(), absolute_lines: &[], init_labels: &Default::default(),
+        },
+    };
+    let result = emit_bundle_unit(&image, &layout, &relocations, Some(source), ObjectUnit {
+        members: &[1], notes: &[], interface_uses: &[], implementation_uses: &[],
+        data_declarations: &[], public_declarations: &Default::default(), init,
+    }).unwrap();
+    let BundleUnit::Object { unit, source_decline: Some(_) } = result else {
+        panic!("expected the native OBJ fallback");
+    };
+    assert!(unit.source.contains("{ tpdecomp init-entry: Entry }"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = verified_compiler_at(root, "7.0").unwrap();
+    let units = compiler_units_at(&compiler);
+    let work_root = root.join("build/tmp");
+    let sources = [
+        ("NATIVE".into(), "program Native;\nuses TPD0001;\nbegin\n  Entry;\nend.\n".into()),
+        (unit.name, unit.source),
+    ].into_iter().collect();
+    let build = CompilerBuild {
+        compiler: &compiler, units: units.as_deref(), work_root: &work_root,
+        sources: &sources, timeout: Some(30), objects: Some(&unit.objects), mtimes: &Default::default(),
+    };
+    let repoints = [("TPD0001".into(), "Entry".into())].into_iter().collect();
+    let outputs = link_bundle(&build, "NATIVE", &Default::default(), &repoints).unwrap();
+    let linked = parse_mz_bytes(&outputs.executable).unwrap();
+    let main = decode_main(&linked);
+    let (paragraph, offset) = unit_init_entries(&main.instructions).into_iter()
+        .find(|(segment, _)| Some(*segment) != main.system_segment).unwrap();
+    assert_eq!(offset, 0);
+    let start = (paragraph * 16) as usize;
+    assert_eq!(&linked.image[start..start + code.len()], &code);
+    let body = reconstruct_main_70_with_bundle(
+        &outputs.executable, Path::new("NATIVE.EXE"), false, None, &MainBundleSymbols {
+            uses: vec!["TPD0001".into()],
+            code_units: [(paragraph, ("TPD0001".into(), "TPDR0001".into()))].into_iter().collect(),
+            entries: [(paragraph, [(offset, "Entry".into())].into_iter().collect())].into_iter().collect(),
+            ..MainBundleSymbols::default()
+        },
+    ).unwrap();
+    assert!(body.contains("uses TPD0001;"));
+    assert!(body.contains("Entry"));
+    let mut reconstructed = sources.clone();
+    reconstructed.insert("NATIVE".into(), body);
+    let rebuilt = link_bundle(&CompilerBuild { sources: &reconstructed, ..build },
+        "NATIVE", &Default::default(), &repoints).unwrap();
+    assert_eq!(rebuilt.executable, outputs.executable);
+    let bundle = reconstruct_exe_bundle(&outputs.executable, Path::new("NATIVE.EXE"), root, None).unwrap();
+    let toolchain = BundleToolchain {
+        compiler: &compiler, units: units.as_deref(), work_root: &work_root, timeout: Some(30),
+    };
+    let verified = verify_prepared_bundle(&outputs.executable, &bundle, &toolchain).unwrap();
+    assert!(verified.verification.byte_exact);
+
+    let stock = [("NATIVE".into(), "program Native;\nuses Crt;\nbegin\n  ClrScr;\n  TextColor(4);\nend.\n".into())]
+        .into_iter().collect();
+    let stock = tpdecomp_rs::emu::compile_make(&CompilerBuild {
+        sources: &stock, objects: None, ..build
+    }, "NATIVE").unwrap();
+    let original = &stock["NATIVE.EXE"];
+    let bundle = reconstruct_exe_bundle(original, Path::new("NATIVE.EXE"), root, None).unwrap();
+    assert!(bundle.sources["NATIVE.PAS"].contains("uses Crt;"));
+    assert!(bundle.sources.values().any(|text| text.contains("stdlib Crt equivalent")));
+    let verified = verify_prepared_bundle(original, &bundle, &toolchain).unwrap();
+    assert!(verified.verification.byte_exact);
+
+    let project: indexmap::IndexMap<String, String> = [
+        ("NATIVE".into(), "program Native;\nuses NativeU;\nbegin\n  Bump;\nend.\n".into()),
+        ("NATIVEU".into(), concat!(
+            "unit NativeU;\n{$S-}\ninterface\nprocedure Bump;\nimplementation\n",
+            "procedure Bump;\nbegin\n  asm\n",
+            "    inc ax\n    dec ax\n    inc cx\n    dec cx\n    inc dx\n    dec dx\n",
+            "  end;\nend;\nend.\n",
+        ).into()),
+    ].into_iter().collect();
+    let mut checked = project.clone();
+    checked["NATIVEU"] = checked["NATIVEU"].replace("{$S-}\n", "");
+    let project = tpdecomp_rs::emu::compile_make(&CompilerBuild {
+        sources: &project, objects: None, ..build
+    }, "NATIVE").unwrap();
+    let original = &project["NATIVE.EXE"];
+    let bundle = reconstruct_exe_bundle(original, Path::new("NATIVE.EXE"), root, None).unwrap();
+    assert!(bundle.sources.keys().any(|name| name.starts_with("TPD")));
+    assert!(bundle.binaries.keys().all(|name| name.starts_with('_')));
+    let verified = verify_prepared_bundle(original, &bundle, &toolchain).unwrap();
+    assert!(verified.verification.byte_exact);
+    let retried = verify_reconstruction(original, "NATIVE.PAS", &toolchain, 3, |unsafe_units, rejected, first| {
+        let mut files = reconstruct_exe_bundle_with_policy(original, Path::new("NATIVE.EXE"), root, None,
+            Some(rejected), unsafe_units)?;
+        if first {
+            let text = files.sources.iter_mut().find(|(name, _)| name.starts_with("TPD")).unwrap().1;
+            let changed = text.replacen("inc ax", "inc bx", 1);
+            assert_ne!(changed, *text);
+            *text = changed;
+        }
+        Ok(files)
+    }).unwrap();
+    assert!(retried.report.verified);
+    assert_eq!(retried.report.rounds, 2);
+    assert_eq!(retried.report.rtl_unsafe.len(), 1);
+    assert!(retried.outcome.unwrap_or_else(|failure| panic!("{}", failure.error)).verification.byte_exact);
+
+    let shared = [
+        ("NATIVE".into(), "program Native;\nuses NativeU;\nbegin\n  Value := 7;\n  Bump;\nend.\n".into()),
+        ("NATIVEU".into(), concat!(
+            "unit NativeU;\n{$S-}\ninterface\nvar Value: Word;\nprocedure Bump;\n",
+            "implementation\nprocedure Bump;\nbegin\n  Value := 42;\nend;\nend.\n",
+        ).into()),
+    ].into_iter().collect();
+    let shared = tpdecomp_rs::emu::compile_make(&CompilerBuild {
+        sources: &shared, objects: None, ..build
+    }, "NATIVE").unwrap();
+    let original = &shared["NATIVE.EXE"];
+    let bundle = reconstruct_exe_bundle(original, Path::new("NATIVE.EXE"), root, None).unwrap();
+    let unit = bundle.sources.iter().find(|(name, _)| name.starts_with("TPD")).unwrap().1;
+    assert!(unit.contains("  G0050: "));
+    assert!(!bundle.sources["NATIVE.PAS"].contains("  G0050: "));
+    let verified = verify_prepared_bundle(original, &bundle, &toolchain).unwrap();
+    assert!(verified.verification.byte_exact);
+    let forced = bundle.sources.keys().filter_map(|name| {
+        let paragraph = name.strip_prefix("TPD")?.strip_suffix(".PAS")?;
+        i64::from_str_radix(paragraph, 16).ok()
+    }).collect();
+    let bundle = reconstruct_exe_bundle_with_policy(
+        original, Path::new("NATIVE.EXE"), root, None, None, &forced,
+    ).unwrap();
+    assert!(bundle.binaries.keys().any(|name| name.starts_with("TPD")));
+    let verified = verify_prepared_bundle(original, &bundle, &toolchain).unwrap();
+    assert!(verified.verification.byte_exact);
+
+    let checked = tpdecomp_rs::emu::compile_make(&CompilerBuild {
+        sources: &checked, objects: None, ..build
+    }, "NATIVE").unwrap();
+    let original = &checked["NATIVE.EXE"];
+    let bundle = reconstruct_exe_bundle(original, Path::new("NATIVE.EXE"), root, None).unwrap();
+    assert!(bundle.binaries.keys().all(|name| name.starts_with('_')));
+    let verified = verify_prepared_bundle(original, &bundle, &toolchain).unwrap();
+    assert!(verified.verification.byte_exact);
+}
+
+#[test]
+#[ignore = "requires the installed Turbo Pascal 7.0 compiler"]
+fn rebuilds_raw_digiwarr_byte_for_byte_without_python() {
+    use std::path::Path;
+    use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
+    use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = verified_compiler_at(root, "7.0").unwrap();
+    let units = compiler_units_at(&compiler);
+    let symbols = system_symbols_at(root);
+    let toolchain = BundleToolchain {
+        compiler: &compiler, units: units.as_deref(), work_root: &root.join("build/tmp"), timeout: Some(30),
+    };
+    let raw = include_bytes!("../corpus/DIGIWARR.EXE");
+    let rebuilt = verify_reconstruction(raw, "DIGIWARR.PAS", &toolchain, 3, |forced, rejected, _| {
+        reconstruct_exe_bundle_with_policy(
+            raw, Path::new("DIGIWARR.EXE"), root, symbols.as_ref(), Some(rejected), forced,
+        )
+    }).unwrap();
+    let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{}", failure.error));
+    assert!(linked.verification.byte_exact);
+    assert_eq!(linked.link.executable.as_slice(), raw);
+    assert!(linked.files.binaries.contains_key("SYSTEM.TPU"));
+}
+
+#[test]
+#[ignore = "requires the installed Turbo Pascal 7.01 compiler"]
+fn compiles_raw_otchlan_bundle_without_python() {
+    use std::path::Path;
+    use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
+    use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = verified_compiler_at(root, "7.01").unwrap();
+    let units = compiler_units_at(&compiler);
+    let symbols = system_symbols_at(root);
+    let toolchain = BundleToolchain {
+        compiler: &compiler, units: units.as_deref(), work_root: &root.join("build/tmp"), timeout: Some(30),
+    };
+    let raw = include_bytes!("../corpus/OTCHLAN.EXE");
+    let rebuilt = verify_reconstruction(raw, "OTCHLAN.PAS", &toolchain, 3, |forced, rejected, _| {
+        reconstruct_exe_bundle_with_policy(
+            raw, Path::new("OTCHLAN.EXE"), root, symbols.as_ref(), Some(rejected), forced,
+        )
+    }).unwrap();
+    let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{}", failure.error));
+    assert!(!linked.link.executable.is_empty());
+}
+
+#[test]
+#[ignore = "requires the installed Turbo Pascal 7.0 runtime library"]
+fn recovers_digiwarr_system_tpu_without_python() {
+    use sha2::{Digest, Sha256};
+    use std::path::Path;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::system_recovery::{recover_system, stock_coverage};
+    use tpdecomp_rs::toolchain::bundled_tpls_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let libraries = bundled_tpls_at(root).unwrap();
+    let library = &libraries["7.0"];
+    let image = parse_mz_bytes(include_bytes!("../corpus/DIGIWARR.EXE")).unwrap();
+    let sys = 0x1A34;
+    let recovered = recover_system(&image, sys, library).unwrap();
+    assert!(recovered.data_prefix.len() > 2);
+    assert_eq!(format!("{:x}", Sha256::digest(&recovered.tpu)),
+        "0329a6a017dea4b16d8fd683260c2f4250e42f55b09ed7b1711bc5d9059e9556");
+    let coverage = stock_coverage(&image, &image, sys, sys, library).unwrap();
+    assert_eq!((coverage.kept, coverage.required), (26, 26));
+    assert_eq!(coverage.calls_to_missing, 0);
+}
+
+#[test]
+#[ignore = "requires the installed stock Turbo Pascal libraries"]
+fn matches_stock_system_code_without_python() {
+    use sha2::{Digest, Sha256};
+    use std::path::Path;
+    use tpdecomp_rs::exe::{bundle_layout, decode_main, qualify_segments, unit_init_entries};
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::stock_catalog::{stock_code_note, StockCatalog};
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let catalog = StockCatalog::discover(root);
+    let raw = include_bytes!("fixtures/tp70/ASM1.EXE");
+    let image = parse_mz_bytes(raw).unwrap();
+    let paragraph = decode_main(&image).system_segment.unwrap();
+    let end = image.relocation_segment_ranges().into_iter()
+        .find_map(|(start, end)| (start == paragraph).then_some(end)).unwrap();
+    let code = &image.image[paragraph as usize * 16..end as usize * 16];
+    let relocs = image.relocs.iter().filter_map(|&(holder, offset)| {
+        (holder == paragraph).then_some(offset as usize)
+    }).collect();
+    let hits = catalog.find_code(code, &relocs, 24);
+    let note = stock_code_note(&hits).unwrap();
+    assert_eq!(note, "{ stock code match: System (7.0, 7.01, BPL70N16) }");
+    let symbols = system_symbols_at(root).unwrap();
+    let bundle = reconstruct_exe_bundle(raw, Path::new("ASM1.EXE"), root, Some(&symbols)).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(bundle.sources["ASM1.PAS"].as_bytes())),
+        "7a3894c30027105354c667870b7afbc1394042199af96e0818283d6d7979f988");
+    assert_eq!(format!("{:x}", Sha256::digest(&bundle.binaries["_TPD0002.OBJ"])),
+        "8933c5f0e9bfffc831ad0e79e5ff3fb11eab8e64b167a010a8c2afcdf4a102d1");
+
+    let image = parse_mz_bytes(include_bytes!("../corpus/OTCHLAN.EXE")).unwrap();
+    let paragraph = 6988;
+    let main = decode_main(&image);
+    let init = unit_init_entries(&main.instructions)[&paragraph];
+    let end = image.relocation_segment_ranges().into_iter()
+        .find_map(|(start, end)| (start == paragraph).then_some(end)).unwrap();
+    let matches = catalog.match_segment(&image, paragraph, (end - paragraph) * 16, Some(init)).unwrap();
+    let code = &image.image[paragraph as usize * 16..end as usize * 16];
+    let relocs = image.relocs.iter().filter_map(|&(holder, offset)| {
+        (holder == paragraph).then_some(offset as usize)
+    }).collect();
+    let windows = catalog.match_windows(code, &relocs, Some(init as usize), &matches, &["7.01", "7.0"], 24);
+    assert_eq!(windows.len(), 1);
+    assert_eq!((windows[0].block.unit.as_str(), windows[0].block.index, windows[0].offset), ("Crt", 2, 59));
+    assert_eq!(windows[0].builds, ["7.01", "7.0"]);
+    assert_eq!(windows[0].names.len(), 40);
+    assert_eq!(windows[0].differences.iter().map(|diff| (diff.offset, diff.patched.len())).collect::<Vec<_>>(),
+        [(41, 1), (44, 1), (47, 1), (50, 2), (54, 2), (58, 28)]);
+
+    let kinds: std::collections::HashMap<_, _> = qualify_segments(&image, main.system_segment, &Default::default())
+        .into_iter().map(|segment| (segment.paragraph, segment.kind)).collect();
+    let mut layout = bundle_layout(&image, |paragraph| kinds.get(&paragraph).copied());
+    let bound = catalog.bind_units(&image, &mut layout, &kinds, &unit_init_entries(&main.instructions));
+    assert!(bound.patched_paragraphs.contains(&paragraph));
+    assert!(!bound.demoted.contains_key(&paragraph));
+
+    let image = parse_mz_bytes(include_bytes!("../corpus/BOMBKI/BOMBKI.EXE")).unwrap();
+    let main = decode_main(&image);
+    let kinds: std::collections::HashMap<_, _> = qualify_segments(&image, main.system_segment, &Default::default())
+        .into_iter().map(|segment| (segment.paragraph, segment.kind)).collect();
+    let mut layout = bundle_layout(&image, |paragraph| kinds.get(&paragraph).copied());
+    let bound = catalog.bind_units(&image, &mut layout, &kinds, &unit_init_entries(&main.instructions));
+    assert_eq!(bound.demoted.get(&7183).map(String::as_str), Some("Crt"));
 }
 
 #[test]
@@ -828,6 +1491,7 @@ fn renders_assembler_labels_and_transfer_spans_without_python() {
 
     let insns = disassemble_rs(b"\xeb\x00\x90", 0, &Default::default());
     let lines = assembler_lines(&insns, AssemblyContext {
+        far_names: None,
         code_units: &Default::default(), entries: &Default::default(), system: None,
         labels: &Default::default(), procedure_starts: &Default::default(), paragraph: None,
         data_symbols: &Default::default(), data_names: &Default::default(), comments: false,
@@ -855,12 +1519,22 @@ fn traces_linked_unit_startup_without_python() {
 
 #[test]
 fn plans_digiwarr_linked_procedure_bodies_without_python() {
-    use tpdecomp_rs::exe::{plan_linked_bodies, plan_linked_unit};
+    use tpdecomp_rs::bundle_render::prepare_unit_routines;
+    use tpdecomp_rs::exe::{bundle_layout, decode_main, plan_linked_bodies, plan_linked_unit, qualify_segments};
     use tpdecomp_rs::mz::parse_mz_bytes;
     use tpdecomp_rs::s1b::SpanCtx;
     use tpdecomp_rs::unit_text::{render_linked_procedures, LinkedProcedureOptions, UnitDeclarations, UnitPreamble};
 
     let exe = parse_mz_bytes(include_bytes!("../corpus/DIGIWARR.EXE")).unwrap();
+    let main = decode_main(&exe);
+    let segments = qualify_segments(&exe, main.system_segment, &Default::default());
+    let layout = bundle_layout(&exe, |paragraph| {
+        segments.iter().find(|segment| segment.paragraph == paragraph).map(|segment| segment.kind)
+    });
+    let program_units = prepare_unit_routines(&exe, &main, &layout, &[6655], &Default::default()).unwrap();
+    let routines = program_units[&6655].as_ref().unwrap();
+    assert_eq!(routines.bodies.procedures.len(), 3);
+    assert!(routines.slots.contains_key(&271));
     let plan = plan_linked_unit(&exe, 6655, Default::default(), Default::default()).unwrap();
     let base = 6655 * 16;
     let segment = &exe.image[base..base + plan.code.size as usize];
@@ -972,6 +1646,22 @@ fn renders_odd_address_global_as_absolute_without_python() {
     assert_eq!(record.fields[2], "  G0053: Word absolute F0053;");
     assert_eq!(record.names[&0x56], ("G0056".into(), "integer".into()));
     assert_eq!(record.size, 5);
+}
+
+#[test]
+fn preserves_footprint_of_library_owned_filler_without_declaring_it() {
+    use tpdecomp_rs::data_layout::{global_record, GlobalLayouts};
+
+    let items = [("filler".into(), 0x52, 8)];
+    let record = global_record(&items, 0x52, &(0x52..0x5A).collect(), GlobalLayouts {
+        pointers: &Default::default(),
+        tables: &Default::default(),
+        records: &Default::default(),
+        record_bases: &Default::default(),
+        overlays: &Default::default(),
+    }, false).unwrap();
+    assert!(record.fields.is_empty());
+    assert_eq!(record.size, 8);
 }
 
 #[test]

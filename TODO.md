@@ -37,6 +37,10 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
+- Finish standalone Rust EXE reconstruction: shared-data layout parity,
+  pre-entry code and startup byte parity, and statement-budget sizing.
+  Require byte-exact raw corpus links. Match DIGIWARR's stock-System control
+  coverage (`11/26`); the raw recovered-System link is already byte-exact.
 - Drop guest-host implementation uses edges the guest's emitted source never
   references (DIGIWARR TPD1A2A names TPD0176 but calls nothing from it; no
   relocation backs it): the artifact edge defeats init-order prediction, so

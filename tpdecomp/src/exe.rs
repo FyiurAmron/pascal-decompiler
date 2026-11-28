@@ -673,6 +673,154 @@ pub fn tile_referenced_strings(
     Some(records)
 }
 
+pub enum PreEntryKind {
+    Literal(Vec<u8>),
+    Code(Vec<MInsn>),
+    Relocations,
+    Unclassified,
+}
+
+pub struct PreEntryRegion {
+    pub start: i64,
+    pub end: i64,
+    pub kind: PreEntryKind,
+}
+
+pub struct PreEntryLayout {
+    pub spans: Vec<(i64, i64)>,
+    pub regions: Vec<PreEntryRegion>,
+}
+
+/// RET bytes that the compiler can regenerate at the end of a pre-entry piece.
+pub fn pre_entry_return_width(
+    data: &[u8], end: i64, references: &HashSet<i64>, parameter_ends: &HashSet<i64>,
+) -> i64 {
+    let Ok(limit) = usize::try_from(end) else { return 0 };
+    let Some(prefix) = data.get(..limit) else { return 0 };
+    let width = if parameter_ends.contains(&end)
+        && prefix.len() >= 3 && prefix[prefix.len() - 3] == 0xC2
+    {
+        3
+    } else if prefix.last() == Some(&0xC3) {
+        1
+    } else {
+        0
+    };
+    if (end - width..end).any(|offset| references.contains(&offset)) {
+        return 0;
+    }
+    width
+}
+
+impl PreEntryLayout {
+    /// Keep each span with its preceding literal pool and cut on regenerable returns.
+    pub fn piece_bounds(
+        &self, data: &[u8], references: &HashSet<i64>, parameter_ends: &HashSet<i64>,
+    ) -> Vec<(i64, i64)> {
+        let total = data.len() as i64;
+        if self.spans.is_empty() {
+            let code: Vec<_> = self.regions.iter().filter_map(|region| match &region.kind {
+                PreEntryKind::Code(instructions) => Some(instructions.as_slice()),
+                _ => None,
+            }).flatten().cloned().collect();
+            return chunk_bounds(data, &code, 0, total);
+        }
+        let mut bounds = Vec::new();
+        let mut piece_start = 0;
+        let mut span_end = 0;
+        for &(start, end) in &self.spans {
+            if start < span_end {
+                continue;
+            }
+            span_end = end;
+            if end < total && pre_entry_return_width(data, end, references, parameter_ends) != 0 {
+                bounds.push((piece_start, end));
+                piece_start = end;
+            }
+        }
+        bounds.push((piece_start, total));
+        bounds
+    }
+
+    /// Gather only the instructions supported by a located procedure frame.
+    pub fn verified_instructions(&self) -> impl Iterator<Item = &MInsn> {
+        self.regions.iter().filter_map(|region| {
+            if let PreEntryKind::Code(instructions) = &region.kind { Some(instructions) } else { None }
+        }).flatten().filter(|insn| {
+            self.spans.iter().any(|&(start, end)| (start..end).contains(&insn.addr))
+        })
+    }
+
+    /// Raw data can be split at any site; code labels need an instruction boundary.
+    pub fn label_placeable(&self, offset: i64) -> bool {
+        self.regions.iter().find(|region| (region.start..region.end).contains(&offset))
+            .is_some_and(|region| match &region.kind {
+                PreEntryKind::Code(instructions) =>
+                    instructions.binary_search_by_key(&offset, |insn| insn.addr).is_ok(),
+                _ => true,
+            })
+    }
+}
+
+/// Identify pooled literals and verified code in the bytes before the EXE entry.
+pub fn pre_entry_layout(data: &[u8], relocs: &HashSet<i64>) -> PreEntryLayout {
+    let spans = procedure_spans(data, 0x10000);
+    let mut claimed = relocs.clone();
+    for &(start, end) in &spans {
+        claimed.extend(start..end);
+    }
+    let whole = disassemble_rs(data, 0, relocs);
+    let preferred = whole.windows(2).filter_map(|pair| {
+        let [0xBF, lo, hi] = pair[0].raw.as_slice() else { return None };
+        (pair[0].id == X86Insn::X86_INS_MOV as i64 && !pair[0].reloc
+            && pair[1].id == X86Insn::X86_INS_PUSH as i64)
+            .then_some(i64::from(u16::from_le_bytes([*lo, *hi])))
+    }).collect();
+    let mut anchored = HashSet::new();
+    let mut previous = 0;
+    for &(start, end) in &spans {
+        let mut cursor = previous;
+        let mut offsets = Vec::new();
+        while cursor < start {
+            offsets.push(cursor);
+            cursor += 1 + i64::from(data[cursor as usize]);
+        }
+        if cursor == start {
+            anchored.extend(offsets);
+        }
+        previous = previous.max(end);
+    }
+    let classify_gap = |start: i64, end: i64| {
+        let fixes = relocs.iter().filter(|&&offset| start <= offset && offset < end - 1).count() as i64;
+        let coverage: i64 = spans.iter()
+            .map(|&(lo, hi)| (end.min(hi) - start.max(lo)).max(0)).sum();
+        let kind = if fixes * 2 >= end - start {
+            PreEntryKind::Relocations
+        } else if coverage * 2 >= end - start {
+            PreEntryKind::Code(disassemble_rs(&data[start as usize..end as usize], start, relocs))
+        } else {
+            PreEntryKind::Unclassified
+        };
+        PreEntryRegion { start, end, kind }
+    };
+    let mut regions = Vec::new();
+    let mut position = 0;
+    for (start, strings) in pascal_string_runs(data, &claimed, &preferred, &anchored) {
+        if position < start {
+            regions.push(classify_gap(position, start));
+        }
+        for (start, bytes) in strings {
+            let end = start + 1 + bytes.len() as i64;
+            regions.push(PreEntryRegion { start, end, kind: PreEntryKind::Literal(bytes) });
+            position = end;
+        }
+    }
+    if position < data.len() as i64 {
+        regions.push(classify_gap(position, data.len() as i64));
+    }
+    PreEntryLayout { spans, regions }
+}
+
 pub struct LinkedString {
     pub offset: i64,
     pub bytes: Vec<u8>,

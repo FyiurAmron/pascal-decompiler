@@ -149,6 +149,7 @@ pub struct SplitTape {
 /// `"db "` prefix (cost branch; every other predicate
 /// skips them via insn/defs/stmt first) - while plabel
 /// lines carry their exact deterministic text.
+#[derive(Default)]
 pub struct MirrorLine {
     pub text: String,
     pub nbytes: i64,
@@ -383,14 +384,7 @@ fn try_pascal_label(
         }
     }
     // The drop predicate, shared by both paths below.
-    let keep = |other: &MirrorLine| {
-        !(other.insn.is_none()
-            && !other.stmt
-            && other.call_to.is_none()
-            && !other.is_comment
-            && !other.plabel
-            && other.defs.as_slice() == [target])
-    };
+    let keep = |other: &MirrorLine| !drop_asm_def(other, target);
     if plabel_def {
         for pos in users.iter() {
             let text = items[*pos].text.replace(&token, &name);
@@ -462,6 +456,7 @@ fn convert_crossed(
     cut: i64,
     def_index: &HashMap<i64, usize>,
     ops: &mut Vec<SplitOp>,
+    source_comments: Option<bool>,
 ) -> HashSet<usize> {
     let mut crossed = HashSet::new();
     for (idx, line) in items.iter().enumerate() {
@@ -485,24 +480,51 @@ fn convert_crossed(
     let mut ordered: Vec<usize> = crossed.iter().copied().collect();
     ordered.sort_unstable_by(|a, b| b.cmp(a));
     for idx in ordered.iter() {
-        splice_db(items, *idx);
+        splice_db(items, *idx, source_comments);
         ops.push(SplitOp::DbFallback(*idx));
     }
     crossed
 }
 
-/// Model one `emit_db(idx)` splice on the mirror: replace
-/// line idx with its db-line models (fake `"db "` texts).
-fn splice_db(items: &mut Vec<MirrorLine>, idx: usize) {
-    let line = &items[idx];
+fn drop_asm_def(line: &MirrorLine, target: i64) -> bool {
+    line.insn.is_none() && !line.stmt && line.call_to.is_none()
+        && !line.is_comment && !line.plabel && line.defs.as_slice() == [target]
+}
+
+/// Preserve bytes for native source, or just their cost for bridge replay.
+fn splice_db(items: &mut Vec<MirrorLine>, idx: usize, source_comments: Option<bool>) {
+    let fresh = instruction_as_data(&items[idx], source_comments);
+    items.splice(idx..idx + 1, fresh);
+}
+
+pub(crate) fn instruction_as_data(line: &MirrorLine, source_comments: Option<bool>) -> Vec<MirrorLine> {
     let sizes = match line.insn.as_ref() {
         Some(ins) => db_nbytes_split(&ins.raw),
         None => Vec::new(),
     };
     let mut fresh = Vec::with_capacity(sizes.len());
+    let mut offset = 0;
     for nbytes in sizes.into_iter() {
+        let mut text = "db ".to_string();
+        if let (Some(comments), Some(insn)) = (source_comments, &line.insn) {
+            let end = offset + nbytes as usize;
+            let bytes = insn.raw[offset..end].iter().copied()
+                .map(data_byte_text).collect::<Vec<_>>().join(", ");
+            text = format!("    db {bytes}");
+            if comments && offset == 0 {
+                let note = "label in another asm statement, emitted as data";
+                let full = format!("{text} {{ {} -- {note} }}", insn.text());
+                let short = format!("{text} {{ {note} }}");
+                if full.chars().count() <= 120 {
+                    text = full;
+                } else if short.chars().count() <= 120 {
+                    text = short;
+                }
+            }
+            offset = end;
+        }
         fresh.push(MirrorLine {
-            text: "db ".to_string(),
+            text,
             nbytes,
             is_comment: false,
             defs: Vec::new(),
@@ -517,7 +539,7 @@ fn splice_db(items: &mut Vec<MirrorLine>, idx: usize) {
             cont: false,
         });
     }
-    items.splice(idx..idx + 1, fresh);
+    fresh
 }
 
 /// Twin of `reconstruct._split_statements`, recording the
@@ -530,7 +552,17 @@ pub fn split_tape(
     consts: &MetricConsts,
     has_progress: bool,
 ) -> SplitTape {
-    let mut items = lines;
+    split_items(lines, block_extra, stmt_cap, consts, has_progress, None).0
+}
+
+fn split_items(
+    mut items: Vec<MirrorLine>,
+    block_extra: f64,
+    stmt_cap: f64,
+    consts: &MetricConsts,
+    has_progress: bool,
+    source_comments: Option<bool>,
+) -> (SplitTape, Vec<MirrorLine>) {
     let mut ops = Vec::new();
     let mut notes = Vec::new();
     let mut converted: HashSet<i64> = HashSet::new();
@@ -567,7 +599,7 @@ pub fn split_tape(
             for idx in ordered.into_iter() {
                 if !try_pascal_label(&mut items, idx, &mut converted, &mut ops)
                 {
-                    splice_db(&mut items, idx);
+                    splice_db(&mut items, idx, source_comments);
                     ops.push(SplitOp::DbFallback(idx));
                 }
             }
@@ -580,7 +612,7 @@ pub fn split_tape(
             for idx in ordered.into_iter() {
                 if !try_pascal_label(&mut items, idx, &mut converted, &mut ops)
                 {
-                    splice_db(&mut items, idx);
+                    splice_db(&mut items, idx, source_comments);
                     ops.push(SplitOp::DbFallback(idx));
                 }
             }
@@ -676,9 +708,9 @@ pub fn split_tape(
         }
         if blocked_at.is_none() {
             groups.push((start, items.len()));
-            return SplitTape { ops, outcome: SplitOutcome::Groups(groups), notes };
+            return (SplitTape { ops, outcome: SplitOutcome::Groups(groups), notes }, items);
         }
-        let crossed = convert_crossed(&mut items, blocked_at.unwrap(), &def_index, &mut ops);
+        let crossed = convert_crossed(&mut items, blocked_at.unwrap(), &def_index, &mut ops, source_comments);
         if crossed.is_empty() {
             let mut pins: Vec<i64> = ranges
                 .iter()
@@ -693,19 +725,33 @@ pub fn split_tape(
             pins.sort_unstable();
             pins.dedup();
             if !pins.is_empty() {
-                return SplitTape {
+                return (SplitTape {
                     ops,
                     outcome: SplitOutcome::FarBlocked(pins),
                     notes,
-                };
+                }, items);
             }
-            return SplitTape {
+            return (SplitTape {
                 ops,
                 outcome: SplitOutcome::Irreducible,
                 notes,
-            };
+            }, items);
         }
     }
+}
+
+/// Split native main-body items and apply the fixpoint's edits to real source.
+pub fn split_main_source(
+    items: Vec<MirrorLine>, comments: bool,
+) -> Result<Vec<Vec<MirrorLine>>, SplitOutcome> {
+    let (tape, items) = split_items(items, 6.06, 36800.0, &MetricConsts {
+        def_extra: 1.9, stmt_extra: 5.0, if_extra: 18.3, numif_extra: 13.0,
+    }, false, Some(comments));
+    let SplitOutcome::Groups(groups) = tape.outcome else {
+        return Err(tape.outcome);
+    };
+    let mut lines = items.into_iter();
+    Ok(groups.into_iter().map(|(start, end)| lines.by_ref().take(end - start).collect()).collect())
 }
 
 /// Test-only probes (leaf differentials; the fixpoint

@@ -1,0 +1,345 @@
+//! Recover the implicit System unit matching an EXE's linked block layout.
+
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use indexmap::IndexMap;
+use regex::Regex;
+
+use crate::bundle_render::BundleFiles;
+use crate::mz::Mz;
+use crate::tpu_layout::{read_tpu, split_library, ParsedTpu, TpuVersion};
+
+pub const ALIAS_NOTE: &str =
+    "{ System unit segment: symbol-only alias, stock System provides the bytes }";
+pub const SYSTEM_LINK_FILE: &str = "SYSLINK.PAS";
+pub const SYSTEM_LINK_NOTE: &str = "{ Symbol-only link to the recovered SYSTEM.TPU layout }";
+
+fn system_unit(library: &[u8]) -> Option<(&[u8], ParsedTpu)> {
+    let unit = split_library(library).ok()?.into_iter()
+        .find(|unit| unit.name.eq_ignore_ascii_case("System"))?;
+    let stock = read_tpu(unit.bytes, TpuVersion::Tp70).ok()?;
+    Some((unit.bytes, stock))
+}
+
+fn segment(image: &Mz, paragraph: i64) -> Option<&[u8]> {
+    let (_, end) = image.relocation_segment_ranges().into_iter()
+        .find(|&(start, _)| start == paragraph)?;
+    image.image.get((paragraph * 16) as usize..(end * 16).min(image.image.len() as i64) as usize)
+}
+
+fn aligned(size: usize) -> usize {
+    (size + 15) & !15
+}
+
+fn placements(unit: &ParsedTpu, segment: &[u8]) -> Option<IndexMap<i64, usize>> {
+    let mut placed = IndexMap::new();
+    let mut cursor = 0;
+    for block in &unit.code.blocks {
+        let size = usize::try_from(block.size).ok()?;
+        if size == 0 || block.code.len() != size {
+            continue;
+        }
+        let Some(linked) = segment.get(cursor..cursor + size) else { continue };
+        let mut masked = HashSet::new();
+        for reloc in &block.relocs {
+            let width = if (reloc.rtype >> 4) & 3 == 3 { 4 } else { 2 };
+            masked.extend(reloc.offset..reloc.offset + width);
+        }
+        if block.code.iter().zip(linked).enumerate().all(|(offset, (stock, linked))| {
+            stock == linked || masked.contains(&(offset as i64))
+        }) {
+            placed.insert(block.index, cursor);
+            cursor += size;
+        }
+    }
+    (placed.contains_key(&0) && aligned(cursor) == segment.len()
+        && segment[cursor..].iter().all(|&byte| byte == 0)).then_some(placed)
+}
+
+fn word(data: &[u8], offset: usize) -> Option<i64> {
+    let pair: [u8; 2] = data.get(offset..offset + 2)?.try_into().ok()?;
+    Some(i64::from(u16::from_le_bytes(pair)))
+}
+
+fn words(out: &mut [u8], offset: i64, values: &[i64]) -> Option<()> {
+    let mut offset = usize::try_from(offset).ok()?;
+    for &value in values {
+        out.get_mut(offset..offset + 2)?.copy_from_slice(&u16::try_from(value).ok()?.to_le_bytes());
+        offset += 2;
+    }
+    Some(())
+}
+
+fn coalesce_startup(stock: &[u8], unit: &ParsedTpu, selected: &IndexMap<i64, usize>) -> Option<Vec<u8>> {
+    let kept: Vec<_> = unit.code.blocks.iter().filter(|block| selected.contains_key(&block.index)).collect();
+    let header = &unit.layout.header;
+    let mut out = stock.to_vec();
+    for entry in &unit.code.entries {
+        if let Some(offset) = entry.block.and_then(|block| selected.get(&block)) {
+            words(&mut out, header["entry_pts"] + 8 * entry.index + 4, &[0, *offset as i64 + entry.offset])?;
+        }
+    }
+    let mut code = Vec::new();
+    let mut relocs = Vec::new();
+    for block in &unit.code.blocks {
+        let single = [block];
+        let members: &[_] = if block.index == 0 {
+            &kept[..]
+        } else if selected.contains_key(&block.index) {
+            &[]
+        } else {
+            &single
+        };
+        let start = relocs.len();
+        for member in members {
+            code.extend_from_slice(&member.code);
+            for reloc in &member.relocs {
+                let (mut target, mut offset) = (reloc.rblock, reloc.roffset);
+                if reloc.rtype == 0x50 && reloc.unit_num == 0 && target % 8 == 0 {
+                    if let Some(base) = selected.get(&(target / 8)) {
+                        offset += *base as i64;
+                        target = 0;
+                    }
+                }
+                relocs.extend([reloc.unit_num as u8, reloc.rtype as u8]);
+                let at = reloc.offset + selected.get(&member.index).copied().unwrap_or(0) as i64;
+                for value in [target, offset, at] {
+                    relocs.extend(u16::try_from(value).ok()?.to_le_bytes());
+                }
+            }
+        }
+        words(&mut out, header["code_blocks"] + block.index * 8 + 2,
+            &[members.iter().map(|member| member.size).sum(), (relocs.len() - start) as i64])?;
+    }
+    let reloc_start = usize::try_from(unit.layout.reloc_start).ok()?;
+    let reloc_end = reloc_start.checked_add(header["reloc_size"] as usize)?.min(out.len());
+    out.splice(reloc_start.min(out.len())..reloc_end, relocs);
+    let code_start = usize::try_from(unit.layout.code_start).ok()?;
+    let code_end = code_start.checked_add(header["code_size"] as usize)?.min(out.len());
+    out.splice(code_start.min(out.len())..code_end, code);
+    Some(out)
+}
+
+pub struct RecoveredSystem<'a> {
+    pub tpu: Vec<u8>,
+    pub data_prefix: &'a [u8],
+    pub stack: i64,
+}
+
+/// Recover System's retained blocks and the linked data before its constants.
+pub fn recover_system<'a>(image: &'a Mz, paragraph: i64, library: &[u8]) -> Option<RecoveredSystem<'a>> {
+    let code = segment(image, paragraph)?;
+    let (stock, unit) = system_unit(library)?;
+    let placed = placements(&unit, code)?;
+    let mut base = None;
+    for (&index, &offset) in &placed {
+        for reloc in &unit.code.blocks.get(index as usize)?.relocs {
+            if reloc.rtype == 0xD0 && reloc.unit_num == 0 && reloc.rblock == 0 {
+                let at = offset.checked_add(usize::try_from(reloc.offset).ok()?)?;
+                let current = word(code, at)? - reloc.roffset;
+                if base.replace(current).is_some_and(|prior| current != prior) {
+                    return None;
+                }
+            }
+        }
+    }
+    let base = usize::try_from(base.filter(|&base| base > 2)?).ok()?;
+    let end = (paragraph * 16) as usize + code.len();
+    let data = image.image.get(end..)?;
+    let const_block = unit.layout.header["const_blocks"];
+    if const_block >= unit.layout.header["var_blocks"] {
+        return None;
+    }
+    let const_size = usize::try_from(word(stock, const_block as usize + 2)?).ok()?;
+    let constants = unit.constants.get(..const_size.min(unit.constants.len()))?;
+    if base >= data.len() || !data[base..].starts_with(constants)
+        || image.reloc_linear().iter().any(|site| (end as i64..(end + base) as i64).contains(site))
+    {
+        return None;
+    }
+    Some(RecoveredSystem {
+        tpu: coalesce_startup(stock, &unit, &placed)?,
+        data_prefix: &data[..base],
+        stack: image.sp,
+    })
+}
+
+pub struct StockCoverage {
+    pub kept: usize,
+    pub required: usize,
+    pub missing: Vec<i64>,
+    pub calls: usize,
+    pub calls_to_missing: usize,
+}
+
+impl StockCoverage {
+    pub fn annotate_bundle(&self, bundle: &mut BundleFiles) {
+        if let Some(text) = bundle.sources.get_mut(SYSTEM_LINK_FILE) {
+            let marker = format!("{SYSTEM_LINK_NOTE}\n{{ Stock System coverage: {}/{} blocks }}",
+                self.kept, self.required);
+            *text = text.replacen(SYSTEM_LINK_NOTE, &marker, 1);
+        }
+    }
+}
+
+/// Count original blocks and call sites retained by a link using the stock library.
+pub fn stock_coverage(
+    original: &Mz, linked: &Mz, original_paragraph: i64, linked_paragraph: i64, library: &[u8],
+) -> Option<StockCoverage> {
+    let (_, unit) = system_unit(library)?;
+    let required = placements(&unit, segment(original, original_paragraph)?)?;
+    let kept = placements(&unit, segment(linked, linked_paragraph)?)?;
+    let mut missing: Vec<_> = required.keys().copied().filter(|index| !kept.contains_key(index)).collect();
+    missing.sort_unstable();
+    let mut calls = 0;
+    let mut calls_to_missing = 0;
+    for site in original.reloc_linear() {
+        if site < 3 || site >= original_paragraph * 16 {
+            continue;
+        }
+        let site = site as usize;
+        if original.image.get(site - 3) != Some(&0x9A) || word(&original.image, site)? != original_paragraph {
+            continue;
+        }
+        let target = word(&original.image, site - 2)? as usize;
+        for (&index, &start) in &required {
+            let size = unit.code.blocks.get(index as usize)?.size as usize;
+            if (start..start + size).contains(&target) {
+                calls += 1;
+                calls_to_missing += usize::from(missing.binary_search(&index).is_ok());
+                break;
+            }
+        }
+    }
+    Some(StockCoverage { kept: required.len() - missing.len(), required: required.len(),
+        missing, calls, calls_to_missing })
+}
+
+fn restore_data_prefix(
+    sources: &mut IndexMap<String, String>, main_file: &str, prefix: &[u8], stack: i64,
+) -> Option<()> {
+    static FILLER: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?m)^  (?:F[0-9A-F]{4}: (?:Integer|Word|array\[0\.\.(\d+)\] of Byte); \{ unreferenced gap at ds:([0-9A-F]+)h \}|P0050: Word; \{ pads TPC's ds:0050h base to ds:0052h [^\n]*\})\n",
+    ).unwrap());
+    static DS_BYTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?m)^ +(?:mov|cmp) [^\n]*\bbyte ptr \[([0-9A-F]+)h\]",
+    ).unwrap());
+    static MOV_IMMEDIATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?mi)^ +mov (?:ax|bx|cx|dx|si|di), ([0-9a-f]+)h[ \t]*$",
+    ).unwrap());
+    static USES: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?mi)^uses[ \t]+[^;]+;[ \t]*\n",
+    ).unwrap());
+    static EMPTY_VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"\nvar\n(?:  \{[^}]*\}\n)?(\{\$S-\})",
+    ).unwrap());
+    static PROGRAM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^(program [^;\n]+;)$").unwrap());
+    if prefix.len() <= 2 || prefix[..2] != [0, 0] {
+        return None;
+    }
+    let mut covered = vec![false; prefix.len()];
+    let mut owner = None;
+    for (filename, text) in &mut *sources {
+        if !filename.ends_with(".PAS") {
+            continue;
+        }
+        let removed: Vec<_> = FILLER.captures_iter(text).filter_map(|capture| {
+            let offset = capture.get(2).map_or(Some(0x50), |value| usize::from_str_radix(value.as_str(), 16).ok())?;
+            let size = capture.get(1).map_or(Some(2), |value| value.as_str().parse::<usize>().ok()?.checked_add(1))?;
+            let end = offset.checked_add(size)?;
+            if !(0x50..end).contains(&offset) || end > prefix.len() + 0x50 {
+                return None;
+            }
+            covered[offset - 0x50..end - 0x50].fill(true);
+            Some(capture[0].to_owned())
+        }).collect();
+        if removed.is_empty() {
+            continue;
+        }
+        for filler in removed {
+            *text = text.replacen(&filler, "", 1);
+        }
+        if text.contains("\nvar\n") {
+            for capture in DS_BYTE.captures_iter(text) {
+                let value = capture.get(1).unwrap();
+                let offset = usize::from_str_radix(value.as_str(), 16).unwrap_or(usize::MAX);
+                if (2..prefix.len()).contains(&offset) {
+                    owner = Some((filename.clone(), value.range(), offset));
+                    break;
+                }
+            }
+        }
+    }
+    if !covered.iter().all(|&byte| byte) {
+        return None;
+    }
+    let payload = &prefix[2..];
+    let lines: Vec<_> = payload.chunks(16).map(|row| {
+        let bytes = row.iter().map(|byte| format!("${byte:02X}")).collect::<Vec<_>>().join(", ");
+        format!("    {bytes}")
+    }).collect();
+    let declaration = format!("const\n  LinkedDataPrefix: array[0..{}] of Byte = (\n{});\n",
+        payload.len() - 1, lines.join(",\n"));
+    if let Some((filename, at, offset)) = owner {
+        let text = sources.get_mut(&filename)?;
+        text.replace_range(at, &format!("LinkedDataPrefix + 0{:X}", offset - 2));
+        *text = text.replacen("\nvar\n", &format!("\n{declaration}var\n"), 1);
+    } else {
+        // An OBJ owner may have no source operand to keep the prefix live.
+        // The typed constant lands at DS:0002h; anchor it with a word MOV
+        // immediate that has the same value once the compiler links it.
+        let main = sources.get_mut(main_file)?;
+        let (at, offset) = MOV_IMMEDIATE.captures_iter(main).find_map(|capture| {
+            let operand = capture.get(1)?;
+            let offset = usize::from_str_radix(operand.as_str(), 16).ok()?;
+            (2..prefix.len()).contains(&offset).then_some((operand.range(), offset))
+        })?;
+        let declaration_at = USES.find(main)?.end();
+        main.replace_range(at, &format!("offset LinkedDataPrefix + 0{:X}", offset - 2));
+        main.insert_str(declaration_at, &declaration);
+    }
+    let main = sources.get_mut(main_file)?;
+    let without_empty = EMPTY_VAR.replace(main, "\n${1}");
+    *main = if stack != 16384 && (1024..=65520).contains(&stack) {
+        PROGRAM.replace(&without_empty, format!("${{1}}\n{{$$M {stack},0,655360}}")).into_owned()
+    } else {
+        without_empty.into_owned()
+    };
+    Some(())
+}
+
+/// Prepare a verification candidate carrying the original implicit System layout.
+pub fn recovered_bundle(
+    original: &Mz, files: &BundleFiles, main_file: &str, alias: &str, library: &[u8],
+) -> Option<BundleFiles> {
+    let suffix = alias.strip_prefix("TPD")?;
+    if suffix.len() != 4 || !suffix.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'A'..=b'F'))
+        || files.binaries.contains_key("SYSTEM.TPU")
+    {
+        return None;
+    }
+    let paragraph = i64::from_str_radix(suffix, 16).ok()?;
+    let system = recover_system(original, paragraph, library)?;
+    let mut result = files.clone();
+    restore_data_prefix(&mut result.sources, main_file, system.data_prefix, system.stack)?;
+    let stem = "SYSLINK";
+    if result.sources.keys().chain(result.binaries.keys()).any(|filename| {
+        filename.split('.').next().is_some_and(|name| name.eq_ignore_ascii_case(stem))
+    }) {
+        return None;
+    }
+    let source = result.sources.shift_remove(&format!("{alias}.PAS"))?;
+    let object = result.binaries.shift_remove(&format!("{alias}.OBJ"))?;
+    result.sources.insert(SYSTEM_LINK_FILE.into(), source.replace(ALIAS_NOTE,
+        &format!("{SYSTEM_LINK_NOTE}\n{{ original paragraph {paragraph:04X}h }}")));
+    result.binaries.insert(format!("{stem}.OBJ"), object);
+    let unit_name = Regex::new(&format!(r"\b{alias}\b")).ok()?;
+    for (filename, source) in &mut result.sources {
+        if filename.ends_with(".PAS") {
+            *source = unit_name.replace_all(source, stem).into_owned();
+        }
+    }
+    result.binaries.insert("SYSTEM.TPU".into(), system.tpu);
+    Some(result)
+}

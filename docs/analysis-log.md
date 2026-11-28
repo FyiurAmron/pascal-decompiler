@@ -13190,6 +13190,126 @@ at (8, 0) and (25, 0) throughout and are omitted.
   Thirty-seven native tests, 1,068 core tests, both differential suites,
   and eight DOSBox checks passed. DIGIWARR retained the exact link and
   cyan System comment; BOMBKI output matched in 2.85 s wall.
+- 2026-11-28 S7 standalone EXE fixtures: `--only-main` matched the
+  Python output for the ten TP 5.5 and TP 7.0 EXE fixtures. The native
+  input suite, reconstruction and unit differentials, 1,068 core tests,
+  and eight DOSBox checks passed. DIGIWARR retained its exact link and
+  cyan System comment; BOMBKI output matched in 3.39 s wall.
+- 2026-11-28 S7 EXE pre-entry and bundle planning: Rust classifies the
+  pre-entry regions and plans bundle relocation dependencies and unit
+  groups. Pre-entry output matched Python for ten fixtures and five
+  corpus EXEs. All 1,068 core tests and eight DOSBox checks passed,
+  including DIGIWARR's exact link and cyan System comment. BOMBKI
+  output matched in 2.99 s wall.
+- 2026-11-28 S7 native EXE statement groups and pre-entry wrappers:
+  body items retain instruction spans and label ownership through the
+  statement splitter. The ten EXE fixtures still matched Python.
+  TPC 7.0 recompiled a standalone pre-entry wrapper probe to the same
+  image, entry point, and relocation table. Fifty-two native tests,
+  four native compiler probes, both differentials, 1,068 core tests,
+  and eight DOSBox checks passed. DIGIWARR retained the exact link and
+  cyan System comment; BOMBKI output matched in 2.85 s wall.
+- 2026-11-28 S7 native uses order and OMF fallback: native bundle
+  planning matches startup calls to link order and renders PAS+OBJ
+  unit wrappers. A Python-free TPC 7.0 probe preserved the OBJ code
+  and initialized it at offset zero. The project differential, 1,068
+  core tests, and eight DOSBox checks passed. DIGIWARR retained its
+  exact link and cyan System comment; BOMBKI output matched in 2.84 s
+  wall.
+- 2026-11-28 S7 native data ownership and unit fallback: Rust gathers
+  DS references, partitions shared globals, and qualifies their names.
+  A prepared source candidate that declined conversion linked as
+  PAS+OBJ at the original init offset. Fifty-four native tests, five
+  compiler probes, the project differential, 1,068 core tests, and
+  eight DOSBox checks passed. DIGIWARR retained its exact link and
+  cyan System comment; BOMBKI output matched in 2.96 s wall.
+- 2026-11-28 S7 native verification and System recovery: the native
+  retry driver recovered and linked a prepared DIGIWARR bundle
+  byte-for-byte, including the exact `[TPU req due to 11/26 blocks used]`
+  marker. The starting source bundle came from the Python reference.
+  Fifty-four native tests, six opt-in probes, the project differential,
+  1,068 core tests, and eight DOSBox checks passed. BOMBKI output
+  matched in 2.67 s wall.
+- 2026-11-28 S7 standalone EXE project CLI: the default CLI now emits
+  System symbol provenance and matches the ten EXE main-source
+  fixtures. All five TP 7.0 fixture bundles matched Python, including
+  their ledgers' byte-perfect records where present. TPC 7.01
+  reproduced ASM1, ASM2, EMPTY, and NOSC exactly; HELLO matched the
+  reference's zero-diff ledger without byte equality. A native
+  compiler probe rebuilt a linked OBJ unit from its EXE byte-for-byte.
+  Fifty-four native tests, seven opt-in probes, the differentials,
+  1,068 core tests, and eight DOSBox checks passed. DIGIWARR retained
+  its exact link and cyan comment; BOMBKI output matched in 3.85 s wall.
+- 2026-11-28 S7 shared declarations and native CLI retries: the native
+  variable plan matched the checked BOMBKI DS model and ownership
+  ranges, and HELLO's prepared globals emitted the same main source.
+  A TPC probe preserved the symbolic stack-check call in a relocated
+  pre-entry wrapper. Fixture project directories still matched Python
+  after switching the CLI to native retries. The prepared DIGIWARR
+  bundle linked byte-for-byte with the exact 11/26 marker; 54 native
+  tests, seven opt-in probes, 1,068 core tests, and eight DOSBox checks
+  passed. BOMBKI output matched in 2.73 s wall.
+- 2026-11-28 S7 raw OTCHLAN compilation: native parameter wrappers can now
+  regenerate preceding literal pools. Linked stock providers retain their
+  signatures even when their code stays in an OBJ, and long declarations
+  wrap before the TPC column limit. The raw OTCHLAN bundle linked with
+  TPC 7.01 through the native retries, with 946 masked main differences
+  remaining. Fifty-five native tests and nine compiler probes passed.
+  The BOMBKI Python smoke matched in 2.67 s wall.
+- 2026-11-28 S7 native parameter wrappers: framed near procedures that
+  begin at a pre-entry piece boundary recover their parameters from caller
+  pushes and frame accesses. TPC regenerated their frames and `ret N` tails
+  byte-for-byte in $G- and $G+ probes. The native gate passed 55 tests and
+  eight opt-in probes; the BOMBKI Python smoke matched in 3.07 s wall.
+- 2026-11-28 S7 raw DIGIWARR recovery: the verifier retries recovered System
+  after source demotions. A live BASM immediate keeps the initialized DS
+  prefix in the compiler output when the declaration owner is an OBJ stub.
+  The native CLI rebuilt raw DIGIWARR byte-for-byte. Its stock-System
+  control retains 4/26 blocks, so the 11/26 marker remains open for raw
+  reconstruction. The native gate passed 55 tests and eight compiler
+  probes; the Python CLI BOMBKI smoke matched in 2.83 s wall.
+- 2026-11-28 S7 native bundle data placement: the program-wide 0050h/0052h
+  check adds the pad to the sole declaration block that needs it. Symbolic
+  BASM operands keep named scalar data live without changing instruction
+  widths. The raw DIGIWARR native compiler ledger now reports zero masked
+  content differences. Whole-EXE equality and the cyan marker remain open:
+  the measured link still uses the System OBJ, and the initialized DS prefix
+  lacks a source reference in the native candidate that would keep it live
+  as a typed constant. Fifty-five native tests and eight opt-in probes passed;
+  the Python CLI BOMBKI smoke matched in 2.87 s wall.
+- 2026-11-28 S7 native main literal pools: main emission now accepts the
+  recovered statements that regenerate literal pools in original order.
+  Raw OTCHLAN reaches the next check: its pre-entry wrappers project one
+  extra byte because the last span ends in `ret 4` and has no recovered
+  parameterized wrapper. The native gate passed 55 tests and eight opt-in
+  probes; the Python CLI BOMBKI smoke matched in 2.67 s wall.
+- 2026-11-28 S7 raw EXE parity: DIGIWARR's low numeric DS operands no longer
+  require application declarations. Native OBJ fallback preserves recovered
+  procedure signatures, including aliases for bounded string parameters.
+  TPC 7.0 compiled the raw DIGIWARR bundle through the native retry driver;
+  the measured ledger has four main differences and two in the demoted
+  stock unit. The raw workflow has not reproduced the cyan marker.
+  OTCHLAN's empty main data slice is valid because its filler belongs to
+  the library. Using the reference's descending-paragraph fallback when
+  startup ordering declines reaches the pre-entry data renderer gate.
+  The Python CLI BOMBKI `--only-main` smoke output matched in 2.85 s wall.
+- 2026-11-28 S7 shared data and System bindings: native bundles now exclude
+  recognized library-owned data from declarations and carry unit-owned fields
+  through OBJ fallback. TPC rebuilt the checked source unit and forced-OBJ
+  shared-scalar probes byte-for-byte. The raw BOMBKI project emits, but TPC
+  reports error 124 in its generated main. Raw DIGIWARR stops at DS offset
+  001Ch, outside the inferred data items; OTCHLAN stops at shared declarations.
+  The Python CLI BOMBKI `--only-main` smoke output matched its baseline
+  in 2.86 s wall.
+- 2026-11-28 S7 native source units and stock bindings: TPC probes
+  rebuilt programs with a linked source unit, stock Crt, and a unit-
+  owned shared scalar. When one generated unit instruction differed,
+  the native verifier retried with an OBJ and reached byte equality.
+  Native stock windows matched the checked OTCHLAN Crt difference
+  ranges; the BOMBKI data-skip set matched the Python reference.
+  Fifty-four native tests, seven opt-in probes, 1,068 core tests, and
+  eight DOSBox checks passed. DIGIWARR retained the exact link and
+  cyan comment; BOMBKI output matched in 2.66 s wall.
 - 2026-11-27 S7 linked-unit text: native source assembly emits final
   procedures, assembly and interrupt wrappers, stack-check transitions,
   debug line gaps, and the init tail. Twenty-eight native tests,

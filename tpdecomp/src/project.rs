@@ -19,6 +19,8 @@ use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use crate::bundle_plan::predicted_link_order as link_order_core;
+
 fn ord_err(op: pyo3::pyclass::CompareOp, cls: &str) -> pyo3::PyErr {
     let sym = match op {
         pyo3::pyclass::CompareOp::Lt => "<",
@@ -1058,113 +1060,12 @@ fn cycle_impl_edges(
     members: Vec<i64>,
     edges: &Bound<'_, PyDict>,
 ) -> PyResult<IndexMap<i64, HashSet<i64>>> {
-    let mut emap: HashMap<i64, HashSet<i64>> = HashMap::new();
+    let mut emap = IndexMap::new();
     for (k, v) in edges.iter() {
         emap.insert(k.extract()?, iset(&v)?);
     }
-    let scope: HashSet<i64> = members.iter().copied().collect();
-    let mut inner: Vec<(i64, i64)> = Vec::new();
-    for source in &members {
-        if let Some(targets) = emap.get(source) {
-            for target in targets {
-                if scope.contains(target) && *target != *source {
-                    inner.push((*source, *target));
-                }
-            }
-        }
-    }
-    inner.sort();
-    inner.dedup();
-
-    fn visit(
-        node: i64,
-        emap: &HashMap<i64, HashSet<i64>>,
-        scope: &HashSet<i64>,
-        removed: &HashSet<(i64, i64)>,
-        stack: &mut HashSet<i64>,
-        seen: &mut HashSet<i64>,
-    ) -> bool {
-        if stack.contains(&node) {
-            return false;
-        }
-        if seen.contains(&node) {
-            return true;
-        }
-        stack.insert(node);
-        let mut targets: Vec<i64> = emap
-            .get(&node)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default();
-        targets.sort();
-        for target in targets {
-            if !scope.contains(&target) || removed.contains(&(node, target)) {
-                continue;
-            }
-            if !visit(target, emap, scope, removed, stack, seen) {
-                return false;
-            }
-        }
-        stack.remove(&node);
-        seen.insert(node);
-        true
-    }
-
-    fn acyclic(
-        emap: &HashMap<i64, HashSet<i64>>,
-        scope: &HashSet<i64>,
-        removed: &HashSet<(i64, i64)>,
-    ) -> bool {
-        let mut ordered: Vec<i64> = scope.iter().copied().collect();
-        ordered.sort();
-        let mut seen = HashSet::new();
-        for node in ordered {
-            if !visit(node, emap, scope, removed, &mut HashSet::new(), &mut seen) {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Lexicographic index combinations (itertools.combinations order).
-    fn combos(n: usize, k: usize) -> Vec<Vec<usize>> {
-        let mut out = Vec::new();
-        if k > n {
-            return out;
-        }
-        let mut idx: Vec<usize> = (0..k).collect();
-        loop {
-            out.push(idx.clone());
-            let mut i = k;
-            while i > 0 && idx[i - 1] + 1 > n - k + (i - 1) {
-                i -= 1;
-            }
-            if i == 0 {
-                return out;
-            }
-            idx[i - 1] += 1;
-            for j in i..k {
-                idx[j] = idx[j - 1] + 1;
-            }
-        }
-    }
-
-    for size in 0..=inner.len() {
-        for combo in combos(inner.len(), size) {
-            let removed: HashSet<(i64, i64)> =
-                combo.iter().map(|&i| inner[i]).collect();
-            if acyclic(&emap, &scope, &removed) {
-                let mut out: IndexMap<i64, HashSet<i64>> = IndexMap::new();
-                for &i in &combo {
-                    let (source, target) = inner[i];
-                    out.entry(source).or_default().insert(target);
-                }
-                return Ok(out);
-            }
-        }
-    }
-    Err(PyValueError::new_err(
-        "no implementation-uses split acyclicizes the cycle",
-    ))
+    crate::bundle_plan::cycle_implementation_edges(&members, &emap)
+        .ok_or_else(|| PyValueError::new_err("no implementation-uses split acyclicizes the cycle"))
 }
 
 /// `project._strongly_connected` twin: SCC paragraph groups.
@@ -1176,83 +1077,7 @@ fn strongly_connected(
     for (k, v) in dependencies.iter() {
         deps.insert(k.extract()?, iset(&v)?);
     }
-    let mut reach: HashMap<i64, HashSet<i64>> = HashMap::new();
-    for node in deps.keys() {
-        let mut seen: HashSet<i64> = HashSet::new();
-        let mut stack = vec![*node];
-        while let Some(cur) = stack.pop() {
-            if let Some(nexts) = deps.get(&cur) {
-                for nxt in nexts {
-                    if !seen.contains(nxt) {
-                        seen.insert(*nxt);
-                        stack.push(*nxt);
-                    }
-                }
-            }
-        }
-        reach.insert(*node, seen);
-    }
-    let mut groups: Vec<Vec<i64>> = Vec::new();
-    let mut used: HashSet<i64> = HashSet::new();
-    let mut ordered: Vec<i64> = deps.keys().copied().collect();
-    ordered.sort();
-    for node in ordered {
-        if used.contains(&node) {
-            continue;
-        }
-        let group: Vec<i64> = {
-            let mut g: Vec<i64> = deps
-                .keys()
-                .filter(|n| {
-                    let nn = **n;
-                    nn == node
-                        || (reach.get(&node).is_some_and(|r| r.contains(&nn))
-                            && reach.get(&nn).is_some_and(|r| r.contains(&node)))
-                })
-                .copied()
-                .collect();
-            g.sort();
-            g
-        };
-        for n in &group {
-            used.insert(*n);
-        }
-        groups.push(group);
-    }
-    Ok(groups)
-}
-
-/// Link-order core over a native graph (native callers + wrapper share it).
-fn link_order_core(
-    main_uses: &[String],
-    graph: &HashMap<String, (Vec<String>, Vec<String>)>,
-) -> Vec<String> {
-    fn visit(
-        name: &str,
-        graph: &HashMap<String, (Vec<String>, Vec<String>)>,
-        seen: &mut HashSet<String>,
-        post: &mut Vec<String>,
-    ) {
-        let key = name.to_lowercase();
-        if seen.contains(&key) {
-            return;
-        }
-        seen.insert(key.clone());
-        if let Some((intf, impl_)) = graph.get(&key) {
-            for dep in intf.iter().chain(impl_.iter()) {
-                visit(dep, graph, seen, post);
-            }
-        }
-        post.push(name.to_string());
-    }
-
-    let mut seen = HashSet::new();
-    let mut post = Vec::new();
-    for name in main_uses {
-        visit(name, graph, &mut seen, &mut post);
-    }
-    post.reverse();
-    post
+    Ok(crate::bundle_plan::strongly_connected(&deps))
 }
 
 /// `project._predicted_link_order` twin: TPC unit link order.
@@ -1290,7 +1115,7 @@ fn startup_uses_order(
         Some(v) => v,
         None => return Ok(None),
     };
-    let mut units: HashMap<i64, (String, String)> = HashMap::new();
+    let mut units = IndexMap::new();
     for (k, v) in code_units.iter() {
         units.insert(k.extract()?, v.extract()?);
     }
@@ -1298,184 +1123,15 @@ fn startup_uses_order(
     for (k, v) in demoted.iter() {
         dmap.insert(k.extract()?, v.extract()?);
     }
-    let mut deps: HashMap<i64, HashSet<i64>> = HashMap::new();
+    let mut deps = IndexMap::new();
     for (k, v) in dependencies.iter() {
         deps.insert(k.extract()?, iset(&v)?);
     }
-    let mut implm: HashMap<i64, HashSet<i64>> = HashMap::new();
+    let mut implm = IndexMap::new();
     for (k, v) in impl_partners.iter() {
         implm.insert(k.extract()?, iset(&v)?);
     }
-    let members: HashSet<i64> = units.keys().copied().collect();
-    let mut placed: Vec<i64> = Vec::new();
-    for seg in &inits {
-        if !members.contains(seg) {
-            return Ok(None);
-        }
-        if placed.contains(seg) {
-            continue;
-        }
-        placed.push(*seg);
-    }
-    let pos_of: HashMap<i64, usize> = placed
-        .iter()
-        .enumerate()
-        .map(|(k, para)| (*para, k))
-        .collect();
-
-    fn merge(
-        intf_only: bool,
-        units: &HashMap<i64, (String, String)>,
-        members: &HashSet<i64>,
-        deps: &HashMap<i64, HashSet<i64>>,
-        implm: &HashMap<i64, HashSet<i64>>,
-        placed: &[i64],
-        pos_of: &HashMap<i64, usize>,
-    ) -> Option<Vec<i64>> {
-        let mut merged: Vec<i64> = Vec::new();
-        let mut emitted: HashSet<i64> = HashSet::new();
-        let mut todo: Vec<i64> = units.keys().copied().collect();
-        todo.sort_by(|a, b| b.cmp(a));
-        while !todo.is_empty() {
-            let mut progressed = false;
-            let snapshot = todo.clone();
-            for para in snapshot {
-                let mut cur: HashSet<i64> = deps
-                    .get(&para)
-                    .map(|s| {
-                        s.iter()
-                            .filter(|dep| {
-                                members.contains(dep)
-                                    && (!pos_of.contains_key(dep)
-                                        || !pos_of.contains_key(&para))
-                            })
-                            .copied()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if intf_only {
-                    if let Some(impl_) = implm.get(&para) {
-                        cur.retain(|dep| !impl_.contains(dep));
-                    }
-                }
-                if !cur.iter().all(|dep| emitted.contains(dep)) {
-                    continue;
-                }
-                if let Some(pos) = pos_of.get(&para) {
-                    if placed[..*pos].iter().any(|other| todo.contains(other)) {
-                        continue;
-                    }
-                }
-                merged.push(para);
-                emitted.insert(para);
-                todo.retain(|&x| x != para);
-                progressed = true;
-                break;
-            }
-            if !progressed {
-                return None;
-            }
-        }
-        Some(merged)
-    }
-
-    let mut members_sorted: Vec<i64> = members.iter().copied().collect();
-    members_sorted.sort();
-    let mut names: HashMap<i64, String> = HashMap::new();
-    for para in &members_sorted {
-        let unit = &units[para].0;
-        names.insert(*para, dmap.get(para).cloned().unwrap_or_else(|| unit.clone()));
-    }
-    let mut para_of: HashMap<String, i64> = HashMap::new();
-    for para in &members_sorted {
-        para_of
-            .entry(names[para].to_lowercase())
-            .or_insert(*para);
-    }
-    let uses_set: HashSet<String> =
-        members.iter().map(|para| names[para].to_lowercase()).collect();
-    let mut want: Vec<String> =
-        para_of.keys().filter(|n| uses_set.contains(*n)).cloned().collect();
-    want.sort_by_key(|n| para_of[n]);
-    for intf_only in [false, true] {
-        let merged = match merge(
-            intf_only, &units, &members, &deps, &implm, &placed, &pos_of,
-        ) {
-            Some(m) => m,
-            None => continue,
-        };
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut uses_names: Vec<String> = Vec::new();
-        for para in &merged {
-            let low = names[para].to_lowercase();
-            if !seen.contains(&low) {
-                seen.insert(low);
-                uses_names.push(names[para].clone());
-            }
-        }
-        let mut graph: HashMap<String, (Vec<String>, Vec<String>)> =
-            HashMap::new();
-        for para in &members_sorted {
-            let mut dsp: Vec<i64> = deps
-                .get(para)
-                .map(|s| s.iter().copied().collect())
-                .unwrap_or_default();
-            dsp.sort();
-            let ipset: HashSet<i64> = implm
-                .get(para)
-                .map(|s| s.iter().copied().collect())
-                .unwrap_or_default();
-            let dset: HashSet<i64> = dsp.iter().copied().collect();
-            let mut impl_: Vec<i64> =
-                ipset.intersection(&dset).copied().collect();
-            impl_.sort();
-            let iset: HashSet<i64> = impl_.iter().copied().collect();
-            let intf: Vec<i64> =
-                dsp.iter().filter(|d| !iset.contains(d)).copied().collect();
-            let key = names[para].to_lowercase();
-            graph.insert(
-                key,
-                (
-                    intf.iter()
-                        .filter_map(|dep| names.get(dep).cloned())
-                        .collect(),
-                    impl_
-                        .iter()
-                        .filter_map(|dep| names.get(dep).cloned())
-                        .collect(),
-                ),
-            );
-        }
-        let got: Vec<String> = link_order_core(&uses_names, &graph)
-            .into_iter()
-            .map(|n| n.to_lowercase())
-            .filter(|n| para_of.contains_key(n))
-            .collect();
-        if got != want {
-            continue;
-        }
-        let post: Vec<String> = {
-            let mut p = got.clone();
-            p.reverse();
-            p
-        };
-        let mut cursor = 0usize;
-        let mut broken = false;
-        for seg in &placed {
-            let low = names[seg].to_lowercase();
-            match post[cursor..].iter().position(|n| *n == low) {
-                Some(p) => cursor += p + 1,
-                None => {
-                    broken = true;
-                    break;
-                }
-            }
-        }
-        if !broken {
-            return Ok(Some(merged));
-        }
-    }
-    Ok(None)
+    Ok(crate::bundle_plan::startup_uses_order(&inits, &units, &dmap, &deps, &implm))
 }
 
 /// `project._fix_link_order` twin: link in paragraph order.
@@ -2071,12 +1727,12 @@ fn var_carve_optimize(
     if global_items.is_empty() {
         return Ok(None);
     }
-    let main_refs = iset(main_refs)?;
+    iset(main_refs)?;
     let mut urefs: HashMap<i64, HashSet<i64>> = HashMap::new();
     for (k, v) in unit_refs.iter() {
         urefs.insert(k.extract()?, iset(&v)?);
     }
-    let mut deps: HashMap<i64, HashSet<i64>> = HashMap::new();
+    let mut deps = IndexMap::new();
     for (k, v) in dependencies.iter() {
         deps.insert(k.extract()?, iset(&v)?);
     }
@@ -2084,287 +1740,17 @@ fn var_carve_optimize(
         Some(e) => iset(e)?,
         None => HashSet::new(),
     };
-    let covers = |lo: i64, hi: i64, pool: &HashSet<i64>| -> bool {
-        pool.iter().any(|r| lo <= *r && *r < hi)
+    let Some(carve) = crate::bundle_data::partition_variables(
+        &global_items, &urefs, &ordered, &deps, &excluded,
+    ).map_err(PyValueError::new_err)? else {
+        return Ok(None);
     };
-    let mut top = None;
-    for (_, off, size) in &global_items {
-        if urefs.values().any(|refs| covers(*off, *off + *size, refs)) {
-            top = Some(*off);
-            break;
-        }
-    }
-    let top = match top {
-        Some(t) => t,
-        None => return Ok(None),
-    };
-    for (_, off, size) in &global_items {
-        if *off >= top {
-            continue;
-        }
-        if covers(*off, *off + *size, &main_refs)
-            && urefs.values().any(|refs| covers(*off, *off + *size, refs))
-        {
-            return Ok(None);
-        }
-        if urefs.values().any(|refs| covers(*off, *off + *size, refs)) {
-            return Ok(None);
-        }
-        if *off + *size > top {
-            return Ok(None);
-        }
-    }
-    let model_end: i64 =
-        global_items.iter().map(|(_, off, size)| *off + *size).max().unwrap();
-    let legacy_host = |ordered: &[i64],
-                       urefs: &HashMap<i64, HashSet<i64>>,
-                       deps: &HashMap<i64, HashSet<i64>>|
-     -> PyResult<Option<VarCarve>> {
-        let owner = match ordered.iter().max() {
-            Some(o) => *o,
-            None => {
-                return Err(PyValueError::new_err(
-                    "max() iterable argument is empty",
-                ));
-            }
-        };
-        let mut sources: HashSet<i64> = HashSet::new();
-        for (para, refs) in urefs {
-            if global_items.iter().any(|(_, off, size)| {
-                *off >= top && covers(*off, *off + *size, refs)
-            }) {
-                sources.insert(*para);
-            }
-        }
-        sources.remove(&owner);
-        if sources.iter().any(|s| {
-            deps.get(&owner).is_some_and(|d| d.contains(s))
-        }) {
-            return Ok(None);
-        }
-        let segs = pyo3::types::PyTuple::new(
-            py,
-            [(top, model_end, owner)],
-        )?;
-        Ok(Some(VarCarve {
-            cut: top,
-            model_end,
-            segments: segs.into_any().unbind(),
-            legacy: true,
-            edges: pyo3::types::PyTuple::empty(py).into_any().unbind(),
-        }))
-    };
-
-    let mut carve_units: Vec<i64> = urefs
-        .keys()
-        .filter(|para| !excluded.contains(para))
-        .copied()
-        .collect();
-    carve_units.sort();
-    if carve_units.is_empty() {
-        return legacy_host(&ordered, &urefs, &deps);
-    }
-    let sub: Vec<(String, i64, i64)> = global_items
-        .iter()
-        .filter(|(_, off, _)| *off >= top)
-        .cloned()
-        .collect();
-    if sub.is_empty() || sub[0].1 != top {
-        return legacy_host(&ordered, &urefs, &deps);
-    }
-    let starts: Vec<i64> = sub.iter().map(|(_, off, _)| *off).collect();
-    let count = sub.len();
-    let mut consumers: Vec<HashSet<i64>> = vec![HashSet::new(); count];
-    for para in &carve_units {
-        if let Some(refs) = urefs.get(para) {
-            for r in refs {
-                let pos = starts.partition_point(|&x| x <= *r) as i64 - 1;
-                if pos < 0 {
-                    continue;
-                }
-                let (_, off, size) = &sub[pos as usize];
-                if *off <= *r && *r < *off + *size {
-                    consumers[pos as usize].insert(*para);
-                }
-            }
-        }
-    }
-    let deps_of: HashMap<i64, HashSet<i64>> = carve_units
-        .iter()
-        .map(|para| (*para, deps.get(para).cloned().unwrap_or_default()))
-        .collect();
-
-    fn reaches(
-        start: i64,
-        target: i64,
-        dependencies: &HashMap<i64, HashSet<i64>>,
-    ) -> bool {
-        let mut stack: Vec<i64> = dependencies
-            .get(&start)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default();
-        let mut seen: HashSet<i64> = HashSet::new();
-        while let Some(node) = stack.pop() {
-            if node == target {
-                return true;
-            }
-            if !seen.insert(node) {
-                continue;
-            }
-            if let Some(nexts) = dependencies.get(&node) {
-                stack.extend(nexts.iter().copied());
-            }
-        }
-        false
-    }
-
-    let mut addable: HashMap<i64, HashSet<i64>> = HashMap::new();
-    for para in &carve_units {
-        let mut visible = deps_of[para].clone();
-        visible.insert(*para);
-        let mut set = HashSet::new();
-        for owner in &carve_units {
-            if visible.contains(owner)
-                || (*owner > *para && !reaches(*owner, *para, &deps))
-            {
-                set.insert(*owner);
-            }
-        }
-        addable.insert(*para, set);
-    }
-    let mut cost_pref: HashMap<i64, Vec<i64>> = HashMap::new();
-    let mut forced_pref: HashMap<i64, Vec<i64>> = HashMap::new();
-    let mut valid_pref: HashMap<i64, Vec<i64>> = HashMap::new();
-    for owner in &carve_units {
-        let mut costs = vec![0];
-        let mut forced = vec![0];
-        let mut valid = vec![0];
-        for refs in &consumers {
-            let ok = refs.iter().all(|r| *r == *owner || addable[r].contains(owner));
-            valid.push(valid[valid.len() - 1] + if ok { 0 } else { 1 });
-            let weight: i64 = refs
-                .iter()
-                .map(|r| {
-                    if *r == *owner {
-                        0
-                    } else if deps_of[r].contains(owner) {
-                        1
-                    } else {
-                        2
-                    }
-                })
-                .sum();
-            costs.push(costs[costs.len() - 1] + weight);
-            forced.push(
-                forced[forced.len() - 1]
-                    + if !refs.is_empty() && !refs.contains(owner) {
-                        1
-                    } else {
-                        0
-                    },
-            );
-        }
-        cost_pref.insert(*owner, costs);
-        forced_pref.insert(*owner, forced);
-        valid_pref.insert(*owner, valid);
-    }
-    let mut dp: Vec<IndexMap<usize, (i64, i64, i64)>> = Vec::new();
-    for _ in 0..=carve_units.len() {
-        dp.push(IndexMap::new());
-    }
-    dp[0].insert(0, (0, 0, -1));
-    for (layer, owner) in carve_units.iter().enumerate() {
-        let costs = &cost_pref[owner];
-        let forced = &forced_pref[owner];
-        let valid = &valid_pref[owner];
-        let starts_here: Vec<(usize, (i64, i64, i64))> = dp[layer]
-            .iter()
-            .map(|(s, v)| (*s, *v))
-            .collect();
-        for (start, (cost, force, _)) in starts_here {
-            let base_valid = valid[start];
-            for end in start..=count {
-                if valid[end] != base_valid {
-                    continue;
-                }
-                let value = (
-                    cost + costs[end] - costs[start],
-                    force + forced[end] - forced[start],
-                    start as i64,
-                );
-                let replace = match dp[layer + 1].get(&end) {
-                    None => true,
-                    Some(current) => (value.0, value.1) < (current.0, current.1),
-                };
-                if replace {
-                    dp[layer + 1].insert(end, value);
-                }
-            }
-        }
-    }
-    if !dp[dp.len() - 1].contains_key(&count) {
-        return legacy_host(&ordered, &urefs, &deps);
-    }
-    let mut bounds = vec![count];
-    let mut position = count;
-    for layer in (1..=carve_units.len()).rev() {
-        let start = dp[layer][&position].2;
-        if start < 0 {
-            return legacy_host(&ordered, &urefs, &deps);
-        }
-        bounds.push(start as usize);
-        position = start as usize;
-    }
-    bounds.reverse();
-    let mut segments: Vec<(i64, i64, i64)> = Vec::new();
-    for (index, owner) in carve_units.iter().enumerate() {
-        let (begin, end) = (bounds[index], bounds[index + 1]);
-        if begin == end {
-            continue;
-        }
-        let (_, last_off, last_size) = &sub[end - 1];
-        segments.push((sub[begin].1, *last_off + *last_size, *owner));
-    }
-    if segments.is_empty() || segments[0].0 != top || segments[segments.len() - 1].1 != model_end
-    {
-        return legacy_host(&ordered, &urefs, &deps);
-    }
-    for pair in segments.windows(2) {
-        if pair[0].1 != pair[1].0 {
-            return legacy_host(&ordered, &urefs, &deps);
-        }
-    }
-    let mut additions: BTreeSet<(i64, i64)> = BTreeSet::new();
-    for (index, owner) in carve_units.iter().enumerate() {
-        for item_index in bounds[index]..bounds[index + 1] {
-            for r in &consumers[item_index] {
-                if *r != *owner && !deps_of[r].contains(owner) {
-                    additions.insert((*r, *owner));
-                }
-            }
-        }
-    }
-    let mut graph: HashMap<i64, HashSet<i64>> = deps.clone();
-    for (source, target) in additions.iter() {
-        if graph.get(source).is_some_and(|s| s.contains(target)) {
-            continue;
-        }
-        if reaches(*target, *source, &graph) {
-            return legacy_host(&ordered, &urefs, &deps);
-        }
-        graph.entry(*source).or_default().insert(*target);
-    }
-    let segs = pyo3::types::PyTuple::new(py, segments)?;
-    let edges = pyo3::types::PyTuple::new(
-        py,
-        additions.into_iter().collect::<Vec<_>>(),
-    )?;
     Ok(Some(VarCarve {
-        cut: top,
-        model_end,
-        segments: segs.into_any().unbind(),
-        legacy: false,
-        edges: edges.into_any().unbind(),
+        cut: carve.cut,
+        model_end: carve.model_end,
+        segments: pyo3::types::PyTuple::new(py, carve.segments)?.into_any().unbind(),
+        legacy: carve.legacy,
+        edges: pyo3::types::PyTuple::new(py, carve.edges)?.into_any().unbind(),
     }))
 }
 

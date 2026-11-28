@@ -43,7 +43,7 @@ pub fn pops_resolve(
 }
 
 /// The `reconstruct._FLOW_OPS` membership.
-fn is_flow_op(id: i64, raw: &[u8]) -> bool {
+pub(crate) fn is_flow_op(id: i64, raw: &[u8]) -> bool {
     // First group ignores F2 (renders plain). "lret" and the
     // jcc aliases never render; "ljmp" was never listed either,
     // and the migration preserves the set as-is.

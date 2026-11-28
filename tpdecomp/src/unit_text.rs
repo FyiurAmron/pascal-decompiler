@@ -263,6 +263,39 @@ pub fn linked_procedure_text(
 
 pub type ProcedureHeading = (i64, String, String, Option<String>);
 
+/// Wrap a declaration at parameter separators for the compiler's line limit.
+pub(crate) fn fold_long_headers(source: &str) -> String {
+    static HEADER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(\s*(?:procedure|function) \w+\()(.*)(\)(?:\s*:\s*\w+)?\s*;\s*(?:(?:external|far|forward)\s*;)?\s*)$",
+        ).unwrap()
+    });
+    let mut out = Vec::new();
+    for line in source.split('\n') {
+        let Some(captures) = (line.chars().count() > 127).then(|| HEADER.captures(line)).flatten() else {
+            out.push(line.to_owned());
+            continue;
+        };
+        let (head, params, tail) = (&captures[1], &captures[2], &captures[3]);
+        let mut chunk = head.to_owned();
+        let mut params = params.split_inclusive(';').peekable();
+        while let Some(parameter) = params.next() {
+            let parameter = parameter.trim();
+            let separator = if chunk == head { "" } else { " " };
+            let closing = if params.peek().is_none() { tail.chars().count() } else { 0 };
+            if chunk.chars().count() + separator.len() + parameter.chars().count() + closing > 127 {
+                out.push(chunk);
+                chunk = format!("  {parameter}");
+            } else {
+                chunk.push_str(separator);
+                chunk.push_str(parameter);
+            }
+        }
+        out.push(chunk + tail);
+    }
+    out.join("\n")
+}
+
 /// Spell explicit parameters in declaration order, retaining slot numbering.
 pub fn parameter_declarations(
     slots: &[crate::model::ParamSlotMirror],

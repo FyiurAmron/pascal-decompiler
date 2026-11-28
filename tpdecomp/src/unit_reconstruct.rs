@@ -23457,6 +23457,7 @@ pub mod bridge {
         let insns = crate::span::insns_from_list(instructions)?;
         let context = crate::span_text::AssemblyContext {
             code_units: &code_units, entries: &entries, system, labels: &labels,
+            far_names: None,
             procedure_starts: &starts, paragraph, data_symbols: &data_symbols,
             data_names: &data_names, comments,
         };

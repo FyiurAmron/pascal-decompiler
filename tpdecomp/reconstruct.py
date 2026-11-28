@@ -3665,6 +3665,17 @@ def _pre_entry_segments(data: bytes, code_offsets: Optional[Set[int]] = None):
 @lru_cache(maxsize=32)
 def _pre_entry_segments_cached(data: bytes,
                                code_offsets: Optional[FrozenSet[int]]):
+    if (_enabled() and hasattr(_rust, "native_pre_entry_segments")
+            and type(data) is bytes
+            and (code_offsets is None or type(code_offsets) is frozenset)):
+        try:
+            return _rust.native_pre_entry_segments(data, code_offsets or frozenset())
+        except (TypeError, OverflowError):
+            pass
+    return _pre_entry_segments_py(data, code_offsets)
+
+
+def _pre_entry_segments_py(data: bytes, code_offsets: Optional[FrozenSet[int]]):
     """Split pre-entry bytes into string records and gaps; disassemble code gaps.
 
     Returns (segments, gaps, code_insns): ordered (kind, start, end, payload)

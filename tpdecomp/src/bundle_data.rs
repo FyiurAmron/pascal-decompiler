@@ -1,0 +1,512 @@
+//! Assign shared data cells to linked units without changing their offsets.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use indexmap::IndexMap;
+use regex::Regex;
+
+use crate::bundle_plan::Dependencies;
+use crate::data_layout::{global_record, DataItem, GlobalLayouts, GlobalRecord};
+use crate::mz::Mz;
+use crate::s6::MInsn;
+
+/// Gather the unit body instructions used as DS-reference evidence.
+pub fn variable_evidence(image: &Mz, paragraph: i64) -> Option<Vec<MInsn>> {
+    Some(variable_bodies(image, paragraph)?.into_iter().flatten().collect())
+}
+
+fn variable_bodies(image: &Mz, paragraph: i64) -> Option<Vec<Vec<MInsn>>> {
+    let code = crate::exe::analyse_linked_code(image, paragraph)?;
+    let base = paragraph * 16;
+    let relocations = image.relocs.iter().filter_map(|&(holder, offset)| {
+        (holder == paragraph).then_some(offset)
+    }).collect();
+    let mut instructions = Vec::new();
+    for (start, end) in code.spans {
+        let body_start = start + 3;
+        let body_end = end - 2;
+        if body_start >= body_end {
+            continue;
+        }
+        let bytes = image.image.get((base + body_start) as usize..(base + body_end) as usize)?;
+        let body = crate::s6::disassemble_rs(bytes, body_start, &relocations);
+        if body.first()?.addr != body_start
+            || body.last()?.end() != body_end
+            || body.windows(2).any(|pair| pair[0].end() != pair[1].addr)
+        {
+            return None;
+        }
+        instructions.push(body);
+    }
+    Some(instructions)
+}
+
+pub struct ForeignData {
+    pub paragraph: i64,
+    pub range: Option<Range<i64>>,
+    pub demoted: bool,
+}
+
+pub struct DataOwnership {
+    pub skip: HashSet<i64>,
+    pub standard_files: HashSet<i64>,
+    pub items: Vec<DataItem>,
+    pub unblocked: HashSet<i64>,
+}
+
+/// Measure the initialized System data range from its selector and FileMode cells.
+pub fn system_data_range(image: &Mz, data_paragraph: i64) -> Option<Range<i64>> {
+    const FINGERPRINT: &[u8] = b"\x00\x10\x40\x00\x00\xa0\x00\xb0\x00\xb8\x00\x00\x02\x00";
+    let base = usize::try_from(data_paragraph.checked_mul(16)?).ok()?;
+    let size = ((image.ss - data_paragraph) * 16).max(2) as usize;
+    let end = base.checked_add(size)?.min(image.image.len());
+    let relative = memchr::memmem::find(image.image.get(base + 2..end)?, FINGERPRINT)? + 2;
+    let data = relative.checked_sub(0x40)?;
+    (data >= 2 && data < end - base).then(|| data as i64..(relative + FINGERPRINT.len()) as i64)
+}
+
+fn written_cells(code: &[MInsn]) -> impl Iterator<Item = i64> + '_ {
+    static MEMORY: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"^(?:mov|add|sub|adc|sbb|and|or|xor|xchg|pop)\s+(?:word|byte|dword)?\s*ptr\s*\[(0x[0-9a-f]+)\]",
+    ).unwrap());
+    static SINGLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"^(?:inc|dec|neg|not|shl|shr|sar|rol|ror|rcl|rcr)\s+(?:word|byte)?\s*ptr\s*\[(0x[0-9a-f]+)\]",
+    ).unwrap());
+    code.iter().filter(|insn| !insn.reloc).filter_map(|insn| {
+        let text = insn.text();
+        if text.contains("ss:") {
+            return None;
+        }
+        let matched = MEMORY.captures(&text).or_else(|| SINGLE.captures(&text))?;
+        i64::from_str_radix(matched[1].trim_start_matches("0x"), 16).ok()
+    })
+}
+
+/// Keep standard Texts and library-owned filler outside application declarations.
+pub fn classify_data_ownership(
+    image: &Mz, main: &crate::exe::MainCode, items: &[DataItem],
+    app_units: &[i64], foreign_units: &[ForeignData], helpers: &HashMap<i64, String>,
+) -> DataOwnership {
+    use crate::exe::PreEntryKind;
+    use crate::s1a::{assign_call, reset_rewrite_call, reset_rewrite_unchecked};
+
+    let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+    let split = crate::exe::split_main(&main.instructions, true);
+    let body = split.as_ref().map_or(main.instructions.as_slice(), |split| &main.instructions[split.body.clone()]);
+    let program: Vec<_> = prefix.verified_instructions().chain(body).cloned().collect();
+    let mut memory_refs = HashSet::new();
+    let mut pushed = HashSet::new();
+    let mut assigned = HashSet::new();
+    let mut assigned_direct = HashSet::new();
+    for region in &prefix.regions {
+        let PreEntryKind::Code(code) = &region.kind else { continue };
+        for index in 0..code.len() as i64 {
+            let offset = assign_call(code, index, helpers).map(|hit| hit.0)
+                .or_else(|| reset_rewrite_call(code, index, helpers).map(|hit| hit.0));
+            assigned_direct.extend(offset);
+        }
+    }
+    assigned.extend(&assigned_direct);
+    let mut app_code = vec![program];
+    let main_end = app_code.len();
+    for &paragraph in app_units {
+        app_code.extend(variable_bodies(image, paragraph).into_iter().flatten());
+    }
+    for (index, code) in app_code.iter().enumerate() {
+        let (words, bytes, sites) = crate::s5::collect_ds_refs(code);
+        memory_refs.extend(words);
+        memory_refs.extend(bytes);
+        pushed.extend(sites.into_iter().map(|(offset, _)| offset));
+        if index < main_end {
+            continue;
+        }
+        for index in 0..code.len() as i64 {
+            if let Some((offset, _, _)) = assign_call(code, index, helpers) {
+                assigned_direct.insert(offset);
+                assigned.insert(offset);
+            } else {
+                assigned.extend(reset_rewrite_call(code, index, helpers).map(|hit| hit.0)
+                    .or_else(|| reset_rewrite_unchecked(code, index, helpers).map(|hit| hit.0)));
+            }
+        }
+    }
+    let app_refs: HashSet<_> = memory_refs.union(&pushed).copied().collect();
+    let mut library_refs = HashSet::new();
+    let mut library_writes = HashSet::new();
+    let bounds: HashMap<_, _> = image.relocation_segment_ranges().into_iter().collect();
+    for unit in foreign_units {
+        let paragraph = unit.paragraph;
+        let Some(&end) = bounds.get(&paragraph) else { continue };
+        let base = paragraph * 16;
+        let Some(raw) = image.image.get(base as usize..((end * 16) as usize).min(image.image.len())) else {
+            continue;
+        };
+        let relocs = image.relocs.iter().filter_map(|&(holder, offset)| (holder == paragraph).then_some(offset)).collect();
+        let code = crate::s6::disassemble_rs(raw, base, &relocs);
+        let (words, bytes, sites) = crate::s5::collect_ds_refs(&code);
+        library_refs.extend(words.into_iter().filter(|word| word % 2 == 0)
+            .chain(bytes).chain(sites.into_iter().map(|(offset, _)| offset))
+            .filter(|offset| unit.range.as_ref().is_none_or(|range| range.contains(offset))));
+        if unit.demoted {
+            library_writes.extend(written_cells(&code));
+        }
+    }
+    let blockers: HashSet<_> = app_refs.difference(&library_writes).copied().collect();
+    let text: HashSet<_> = items.iter().filter_map(|(kind, offset, _)| (kind == "text").then_some(*offset)).collect();
+    let mut standard_files: HashSet<_> = pushed.difference(&assigned).copied().collect();
+    let candidates: HashSet<_> = pushed.iter().copied()
+        .filter(|offset| text.contains(offset) && !assigned_direct.contains(offset) && !memory_refs.contains(offset)).collect();
+    for offset in &candidates {
+        if candidates.contains(&(offset + 256)) {
+            standard_files.extend([*offset, offset + 256]);
+        }
+    }
+    standard_files.retain(|offset| text.contains(offset));
+    let includes = |pool: &HashSet<i64>, low, high| pool.iter().any(|&address| (low..high).contains(&address));
+    let mut clipped = items.to_vec();
+    for (index, (kind, offset, size)) in items.iter().enumerate().rev() {
+        if kind == "text" && standard_files.contains(offset) {
+            continue;
+        }
+        let end = offset + size;
+        if kind == "filler" && !includes(&blockers, *offset, end) {
+            if let Some(&first) = library_refs.iter().filter(|&&address| (*offset..end).contains(&address)).min() {
+                if first > *offset {
+                    clipped.splice(index..index + 1, [
+                        (kind.clone(), *offset, first - offset),
+                        (kind.clone(), first, end - first),
+                    ]);
+                }
+            }
+        }
+        break;
+    }
+    let mut skip = standard_files.clone();
+    let mut unblocked = HashSet::new();
+    for (kind, offset, size) in &clipped {
+        let end = offset + size;
+        if kind == "filler" && includes(&library_refs, *offset, end) && !includes(&blockers, *offset, end) {
+            skip.extend(*offset..end);
+            if includes(&app_refs, *offset, end) {
+                unblocked.extend(*offset..end);
+            }
+        }
+    }
+    DataOwnership { skip, standard_files, items: clipped, unblocked }
+}
+
+pub fn data_references(instructions: &[MInsn]) -> HashSet<i64> {
+    let (words, bytes, sites) = crate::s5::collect_ds_refs(instructions);
+    words.into_iter().chain(bytes).chain(sites.into_iter().map(|(offset, _)| offset)).collect()
+}
+
+pub struct BundleVariables {
+    pub items: Vec<DataItem>,
+    pub partition: Option<VarPartition>,
+    pub unit_streams: IndexMap<i64, Vec<MInsn>>,
+}
+
+pub struct BundleDeclarations {
+    pub main: Option<GlobalRecord>,
+    pub units: IndexMap<i64, GlobalRecord>,
+}
+
+impl BundleVariables {
+    /// Render declaration blocks without moving the start or end of an owned cell.
+    pub fn declarations(
+        &self, skip: &HashSet<i64>, layouts: GlobalLayouts<'_>, comments: bool,
+    ) -> Option<BundleDeclarations> {
+        let mut units = IndexMap::new();
+        let Some(&(_, start, _)) = self.items.first() else {
+            return Some(BundleDeclarations { main: None, units });
+        };
+        let Some(partition) = &self.partition else {
+            let main = global_record(&self.items, start, skip, layouts, comments)?;
+            return Some(BundleDeclarations { main: Some(main), units });
+        };
+        let slice = |low: i64, high: i64| {
+            let range_start = self.items.partition_point(|(_, offset, _)| *offset < low);
+            let range_end = self.items.partition_point(|(_, offset, _)| *offset < high);
+            let items = self.items.get(range_start..range_end)?;
+            if items.iter().any(|(_, offset, size)| *offset + *size > high) {
+                return None;
+            }
+            Some(items)
+        };
+        let main_items = slice(start, partition.cut)?;
+        let main = if main_items.is_empty() {
+            None
+        } else {
+            let block = global_record(main_items, start, skip, layouts, comments)?;
+            if block.size != partition.cut - start {
+                return None;
+            }
+            Some(block)
+        };
+        for &(low, high, owner) in &partition.segments {
+            let block = global_record(slice(low, high)?, low, skip, layouts, comments)?;
+            if block.size != high - low || units.insert(owner, block).is_some() {
+                return None;
+            }
+        }
+        Some(BundleDeclarations { main, units })
+    }
+}
+
+/// Infer the shared DS model and retain the caller evidence for unit rendering.
+pub fn plan_bundle_variables(
+    image: &Mz, main: &crate::exe::MainCode, data_paragraph: i64, units: &[i64],
+    dependencies: &Dependencies, excluded: &HashSet<i64>, flags: &crate::s5::LayoutFlags,
+) -> Result<Option<BundleVariables>, &'static str> {
+    let Some(system) = main.system_segment else { return Ok(None) };
+    let Some(split) = crate::exe::split_main(&main.instructions, true) else { return Ok(None) };
+    let data_size = (image.ss - data_paragraph) * 16;
+    if data_size <= 0 {
+        return Ok(None);
+    }
+    let (_, system_end) = image.relocation_segment_ranges().into_iter()
+        .find(|&(start, _)| start == system).ok_or("missing System bounds")?;
+    let system_code = image.image.get((system * 16) as usize..((system_end * 16) as usize).min(image.image.len()))
+        .ok_or("invalid System bounds")?;
+    let helpers = crate::helpers::shape_offsets(system_code).into_iter()
+        .map(|(offset, shape)| (offset, shape.name)).collect();
+    let pre_entry = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+    let program: Vec<_> = pre_entry.verified_instructions()
+        .chain(&main.instructions[split.body]).cloned().collect();
+    if program.is_empty() {
+        return Ok(None);
+    }
+    let unit_streams: IndexMap<_, _> = units.iter().filter_map(|&paragraph| {
+        variable_evidence(image, paragraph).map(|instructions| (paragraph, instructions))
+    }).collect();
+    let unit_code: Vec<_> = unit_streams.values().flatten().cloned().collect();
+    let Some(items) = crate::s5::var_core(&program, &unit_code, data_size, &helpers, flags) else {
+        return Ok(None);
+    };
+    let unit_refs: HashMap<_, _> = unit_streams.iter().filter_map(|(&paragraph, code)| {
+        let refs = data_references(code);
+        (!refs.is_empty()).then_some((paragraph, refs))
+    }).collect();
+    let partition = partition_variables(&items, &unit_refs, units, dependencies, excluded)?;
+    Ok(Some(BundleVariables { items, partition, unit_streams }))
+}
+
+pub struct VarPartition {
+    pub cut: i64,
+    pub model_end: i64,
+    pub segments: Vec<(i64, i64, i64)>,
+    pub legacy: bool,
+    pub edges: Vec<(i64, i64)>,
+}
+
+impl VarPartition {
+    /// Qualify names that are outside the current unit's visible scope.
+    pub fn qualifier(
+        &self, offset: i64, kind: &str, paragraph: Option<i64>,
+        units: &IndexMap<i64, (String, String)>, visible: &HashSet<String>,
+    ) -> String {
+        let Some(&(_, _, owner)) = self.segments.iter().find(|&&(low, high, _)| {
+            (low..high).contains(&offset)
+        }) else {
+            return String::new();
+        };
+        let Some((name, _)) = units.get(&owner) else { return String::new() };
+        if paragraph == Some(owner)
+            || (visible.contains(name) && !matches!(kind, "file" | "bytes" | "byte" | "pointer"))
+        {
+            return String::new();
+        }
+        format!("{name}.")
+    }
+}
+
+pub struct VariableSymbols {
+    pub names: IndexMap<i64, (String, String)>,
+    pub arrays: IndexMap<i64, (String, i64)>,
+}
+
+/// Share variable and element names across the main program and its units.
+pub fn variable_symbols(
+    items: &[DataItem], qualifier: impl Fn(i64, &str) -> String,
+) -> VariableSymbols {
+    let mut names = IndexMap::new();
+    let mut arrays = IndexMap::new();
+    for (kind, offset, size) in items {
+        let (offset, size) = (*offset, *size);
+        let prefix = qualifier(offset, kind);
+        match kind.as_str() {
+            "filler" | "pad" => {}
+            "byte" | "shortint" => {
+                names.insert(offset, (format!("{prefix}B{offset:04X}"), kind.clone()));
+            }
+            "bytes" | "shbytes" => {
+                let name = format!("{prefix}B{offset:04X}");
+                let element = if kind == "shbytes" { "shortint" } else { "byte" };
+                for index in 0..size {
+                    names.entry(offset + index).or_insert_with(|| (format!("{name}[{index}]"), element.into()));
+                }
+                arrays.insert(offset, (name, size));
+            }
+            "string" => {
+                let name = format!("{prefix}G{offset:04X}");
+                names.insert(offset, (name.clone(), kind.clone()));
+                for index in 1..size {
+                    names.entry(offset + index).or_insert_with(|| {
+                        (format!("ShortInt({name}[{index}])"), "shortint".into())
+                    });
+                }
+            }
+            _ => {
+                names.insert(offset, (format!("{prefix}G{offset:04X}"), kind.clone()));
+            }
+        }
+    }
+    VariableSymbols { names, arrays }
+}
+
+fn reaches(start: i64, target: i64, graph: &Dependencies) -> bool {
+    let mut pending: Vec<_> = graph.get(&start).into_iter().flatten().copied().collect();
+    let mut seen = HashSet::new();
+    while let Some(node) = pending.pop() {
+        if node == target {
+            return true;
+        }
+        if seen.insert(node) {
+            pending.extend(graph.get(&node).into_iter().flatten().copied());
+        }
+    }
+    false
+}
+
+/// Choose contiguous ownership ranges and the additional edges to expose them.
+pub fn partition_variables(
+    items: &[DataItem], unit_refs: &HashMap<i64, HashSet<i64>>, ordered: &[i64],
+    dependencies: &Dependencies, excluded: &HashSet<i64>,
+) -> Result<Option<VarPartition>, &'static str> {
+    let covers = |offset, size, refs: &HashSet<i64>| {
+        refs.iter().any(|&address| offset <= address && address < offset + size)
+    };
+    let Some((_, cut, _)) = items.iter().find(|(_, offset, size)| {
+        unit_refs.values().any(|refs| covers(*offset, *size, refs))
+    }) else {
+        return Ok(None);
+    };
+    let cut = *cut;
+    if items.iter().any(|(_, offset, size)| *offset < cut &&
+        (*offset + *size > cut || unit_refs.values().any(|refs| covers(*offset, *size, refs))))
+    {
+        return Ok(None);
+    }
+    let model_end = items.iter().map(|(_, offset, size)| offset + size).max().unwrap();
+    let legacy_host = || {
+        let &host = ordered.iter().max().ok_or("max() iterable argument is empty")?;
+        if unit_refs.iter().any(|(&source, refs)| source != host
+            && dependencies.get(&host).is_some_and(|targets| targets.contains(&source))
+            && items.iter().any(|(_, offset, size)| *offset >= cut && covers(*offset, *size, refs)))
+        {
+            return Ok(None);
+        }
+        Ok(Some(VarPartition {
+            cut, model_end, segments: vec![(cut, model_end, host)], legacy: true, edges: Vec::new(),
+        }))
+    };
+
+    let mut owners: Vec<_> = unit_refs.keys().copied().filter(|owner| !excluded.contains(owner)).collect();
+    owners.sort_unstable();
+    let shared: Vec<_> = items.iter().filter(|(_, offset, _)| *offset >= cut).collect();
+    if owners.is_empty() || shared.first().is_none_or(|(_, offset, _)| *offset != cut) {
+        return legacy_host();
+    }
+    let count = shared.len();
+    let mut consumers = vec![HashSet::new(); count];
+    for &owner in &owners {
+        for &address in &unit_refs[&owner] {
+            let end = shared.partition_point(|(_, offset, _)| *offset <= address);
+            if end > 0 && address < shared[end - 1].1 + shared[end - 1].2 {
+                consumers[end - 1].insert(owner);
+            }
+        }
+    }
+
+    let uses = |source, target| dependencies.get(&source).is_some_and(|targets| targets.contains(&target));
+    // Some owner ranges may be empty. Preserve the first equally good solution
+    // by visiting each layer in the insertion order of the original DP.
+    let mut layers = vec![IndexMap::from([(0, (0, 0, 0))])];
+    for &owner in &owners {
+        let costs: HashMap<_, _> = owners.iter().map(|&source| {
+            let cost = if source == owner {
+                Some(0)
+            } else if uses(source, owner) {
+                Some(1)
+            } else if owner > source && !reaches(owner, source, dependencies) {
+                Some(2)
+            } else {
+                None
+            };
+            (source, cost)
+        }).collect();
+        let mut prefix = vec![(0, 0, 0)];
+        for refs in &consumers {
+            let (mut weight, mut forced, mut blocked) = *prefix.last().unwrap();
+            for source in refs {
+                if let Some(cost) = costs[source] {
+                    weight += cost;
+                } else {
+                    blocked += 1;
+                }
+            }
+            forced += usize::from(!refs.is_empty() && !refs.contains(&owner));
+            prefix.push((weight, forced, blocked));
+        }
+        let mut next = IndexMap::new();
+        for (&start, &(weight, forced, _)) in layers.last().unwrap() {
+            let (base_weight, base_forced, base_blocked) = prefix[start];
+            for (end, &(last_weight, last_forced, blocked)) in prefix.iter().enumerate().skip(start) {
+                if blocked != base_blocked {
+                    break;
+                }
+                let score = (weight + last_weight - base_weight, forced + last_forced - base_forced);
+                if next.get(&end).is_none_or(|&(weight, forced, _)| score < (weight, forced)) {
+                    next.insert(end, (score.0, score.1, start));
+                }
+            }
+        }
+        layers.push(next);
+    }
+    if !layers.last().unwrap().contains_key(&count) {
+        return legacy_host();
+    }
+    let mut segments = Vec::new();
+    let mut edges = BTreeSet::new();
+    let mut end = count;
+    for (&owner, layer) in owners.iter().zip(layers.iter().skip(1)).rev() {
+        let start = layer[&end].2;
+        if start != end {
+            let (_, offset, size) = shared[end - 1];
+            segments.push((shared[start].1, offset + size, owner));
+            for &source in consumers[start..end].iter().flatten() {
+                if source != owner && !uses(source, owner) {
+                    edges.insert((source, owner));
+                }
+            }
+        }
+        end = start;
+    }
+    segments.reverse();
+    if segments.first().is_none_or(|segment| segment.0 != cut)
+        || segments.last().is_none_or(|segment| segment.1 != model_end)
+        || segments.windows(2).any(|pair| pair[0].1 != pair[1].0)
+    {
+        return legacy_host();
+    }
+    let mut graph = dependencies.clone();
+    for &(source, target) in &edges {
+        if reaches(target, source, &graph) {
+            return legacy_host();
+        }
+        graph.entry(source).or_default().insert(target);
+    }
+    Ok(Some(VarPartition { cut, model_end, segments, legacy: false, edges: edges.into_iter().collect() }))
+}

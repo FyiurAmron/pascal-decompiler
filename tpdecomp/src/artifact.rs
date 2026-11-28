@@ -11,6 +11,90 @@ pub struct Artifact {
 
 pub const TP70_EXE_SIGNATURE: &[u8] = b"Portions Copyright (c) 1983,92 Borland";
 
+/// Identify the System build from its stack-check and long-shift helper forms.
+pub fn detect_exe_build(raw: &[u8]) -> Option<&'static str> {
+    use std::collections::{HashMap, HashSet};
+    use crate::x86_ids::{X86_INS_IRET, X86_INS_JB, X86_INS_LCALL, X86_INS_RET, X86_INS_RETF};
+
+    if detect_default(raw)?.version.as_deref() != Some("7.0") {
+        return None;
+    }
+    let image = crate::mz::parse_mz_bytes(raw).ok()?;
+    let main = crate::exe::decode_main(&image);
+    let system = main.system_segment?;
+    let mut layout = None;
+    if let Some(split) = crate::exe::split_main(&main.instructions, true) {
+        let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+        let code: HashMap<_, _> = main.instructions[..split.body.end].iter()
+            .chain(prefix.verified_instructions()).map(|insn| (insn.addr, insn)).collect();
+        let checks: HashSet<_> = code.values().filter_map(|insn| {
+            let (target, offset) = insn.far_call?;
+            (insn.id == X86_INS_LCALL && target == system
+                && [(5, "push bp"), (4, "mov bp, sp"), (2, "xor ax, ax")].iter().all(|&(back, text)| {
+                    code.get(&(insn.addr - back)).is_some_and(|insn| insn.text() == text)
+                })).then_some(offset)
+        }).collect();
+        if checks.len() == 1 {
+            match checks.into_iter().next() {
+                Some(0x03C0) => return Some("BPL70N16"),
+                Some(0x02CD) => layout = Some("7.0/7.01"),
+                _ => {}
+            }
+        }
+    }
+    let (_, end) = image.relocation_segment_ranges().into_iter().find(|&(start, _)| start == system)?;
+    let start = system * 16;
+    let code = image.image.get(start as usize..(end as usize * 16).min(image.image.len()))?;
+    let insns = crate::s6::disassemble_rs(code, start, &HashSet::new());
+    let mut votes = HashSet::new();
+    for (index, pair) in insns.windows(2).enumerate() {
+        let [compare, jump] = pair else { continue };
+        if !matches!(compare.raw.as_slice(), [0x80, 0x3E, _, _, 0x02])
+            || jump.id != X86_INS_JB || crate::span::has_pfx(&jump.raw, b"\xf2")
+        {
+            continue;
+        }
+        let mut body = Vec::new();
+        let mut terminated = false;
+        for insn in insns.iter().skip(index + 2).take(16) {
+            body.push(insn.mnemonic.as_str());
+            if insn.id == X86_INS_RET && !crate::span::has_pfx(&insn.raw, b"\xf2\xf3")
+                || insn.id == X86_INS_RETF && !crate::span::has_pfx(&insn.raw, b"\xf2")
+                || insn.id == X86_INS_IRET
+            {
+                terminated = true;
+                break;
+            }
+        }
+        if body.len() == 16 && !terminated
+            || !body.last().is_some_and(|&name| matches!(name, "ret" | "retf" | "iret"))
+            || body.iter().any(|&name| matches!(name, "imul" | "idiv"))
+        {
+            continue;
+        }
+        if body.iter().any(|&name| matches!(name, "shld" | "shrd")) {
+            votes.insert("7.0");
+        } else if body.iter().any(|&name| matches!(name, "shl" | "shr")) {
+            votes.insert("7.01");
+        }
+    }
+    if votes.len() == 1 { votes.into_iter().next() } else { layout }
+}
+
+/// Derive a Pascal identifier that also fits the compiler's DOS filename stem.
+pub fn pascal_identifier(path: &std::path::Path, digit_prefix: char, fallback: &str) -> String {
+    let mut stem: String = path.file_stem().unwrap_or_default().to_string_lossy().chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' }).collect();
+    if stem.is_empty() {
+        return fallback.into();
+    }
+    if stem.as_bytes()[0].is_ascii_digit() {
+        stem.insert(0, digit_prefix);
+    }
+    let stem = &stem[..stem.len().min(8)];
+    stem[..1].to_ascii_uppercase() + &stem[1..].to_ascii_lowercase()
+}
+
 /// Classify an input using the bundled Turbo Pascal signatures.
 pub fn detect_default(data: &[u8]) -> Option<Artifact> {
     detect(

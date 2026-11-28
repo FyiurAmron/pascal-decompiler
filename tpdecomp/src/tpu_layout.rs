@@ -1363,6 +1363,18 @@ pub fn split_library(data: &[u8]) -> Result<Vec<LibraryUnit<'_>>, String> {
     }).collect()
 }
 
+/// Replace the matching stock unit so the compiler finds it in the library.
+pub fn splice_library_unit(library: &[u8], replacement: &[u8]) -> Option<Vec<u8>> {
+    let (name, _, _) = library_header(replacement)?;
+    let unit = split_library(library).ok()?.into_iter()
+        .find(|unit| unit.name.eq_ignore_ascii_case(&name))?;
+    let mut output = Vec::new();
+    output.extend_from_slice(&library[..unit.offset]);
+    output.extend_from_slice(replacement);
+    output.extend_from_slice(&library[unit.offset + unit.bytes.len()..]);
+    Some(output)
+}
+
 /// Direct dependencies keyed by the offsets used in relocation records.
 pub fn read_units(
     data: &[u8],

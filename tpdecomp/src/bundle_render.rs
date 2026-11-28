@@ -1,0 +1,134 @@
+//! Render an EXE bundle unit from prepared program-wide declarations.
+
+use std::collections::BTreeMap;
+
+use indexmap::IndexMap;
+
+use crate::bundle_object::{emit_object_unit, EmittedObjectUnit, ObjectUnit};
+use crate::bundle_plan::BundleRelocations;
+use crate::exe::{plan_linked_bodies, plan_linked_unit, BundleLayout, LinkedUnitBodies, LinkedUnitPlan, MainCode};
+use crate::model::ParamSlotMirror;
+use crate::mz::Mz;
+use crate::s1b::SpanCtx;
+use crate::unit_text::{render_linked_procedures, LinkedProcedureOptions, UnitDeclarations, UnitPreamble};
+
+#[derive(Clone, Default)]
+pub struct BundleFiles {
+    pub sources: IndexMap<String, String>,
+    pub binaries: IndexMap<String, Vec<u8>>,
+}
+
+impl BundleFiles {
+    pub fn ledger_files(&self) -> IndexMap<String, crate::ledger::LedgerFile> {
+        use crate::ledger::LedgerFile;
+        self.sources.iter().map(|(name, source)| (name.clone(), LedgerFile::Source(source.clone())))
+            .chain(self.binaries.keys().map(|name| (name.clone(), LedgerFile::Binary))).collect()
+    }
+}
+
+pub struct SourceUnit<'a> {
+    pub entries: IndexMap<i64, String>,
+    pub extra_entries: BTreeMap<i64, String>,
+    pub context: SpanCtx,
+    pub options: LinkedProcedureOptions<'a>,
+    pub preamble: UnitPreamble<'a>,
+    pub declarations: UnitDeclarations<'a>,
+}
+
+pub enum BundleUnit {
+    Pascal { name: String, source: String },
+    Object { unit: EmittedObjectUnit, source_decline: Option<(i64, &'static str)> },
+}
+
+pub struct PreparedUnitRoutines {
+    pub layout: LinkedUnitPlan,
+    pub bodies: LinkedUnitBodies,
+    pub slots: IndexMap<i64, Vec<ParamSlotMirror>>,
+}
+
+/// Recover each source candidate with the whole program's known call cleanup.
+pub fn prepare_unit_routines(
+    image: &Mz, main: &MainCode, layout: &BundleLayout, candidates: &[i64],
+    variables: &IndexMap<i64, (String, String)>,
+) -> Result<IndexMap<i64, Result<PreparedUnitRoutines, (i64, &'static str)>>, &'static str> {
+    use crate::exe::{pre_entry_layout, pre_entry_return_map, recover_linked_body_parameters, split_main, unit_return_map};
+
+    let split = split_main(&main.instructions, true).ok_or("main frame")?;
+    let prefix = pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+    let program = prefix.verified_instructions().chain(&main.instructions[split.body]).cloned().collect();
+    let streams = [("main".into(), program)];
+    let paragraphs: Vec<_> = layout.units.keys().copied().collect();
+    let mut pops = crate::s3::PopsMaps {
+        paragraph: 0,
+        system_seg: main.system_segment.ok_or("System segment")?,
+        unit_rets: unit_return_map(image, &paragraphs).into_iter().collect(),
+        pre_rets: pre_entry_return_map(&main.pre_entry).into_iter().collect(),
+        helper_pops: Default::default(),
+    };
+    let mut prepared = IndexMap::new();
+    for &paragraph in candidates {
+        let result = (|| {
+            let entries = layout.entries.get(&paragraph).cloned().unwrap_or_default();
+            let extra = layout.extra_publics.get(&paragraph).into_iter().flatten()
+                .map(|(name, &offset)| (offset, name.clone())).collect();
+            let plan = plan_linked_unit(image, paragraph, entries, extra).map_err(|reason| (0, reason))?;
+            let start = paragraph * 16;
+            let end = (start + plan.code.size).min(image.image.len() as i64);
+            let bytes = image.image.get(start as usize..end as usize).ok_or((0, "bounds"))?;
+            let bodies = plan_linked_bodies(bytes, &plan, layout.data_paragraph)?;
+            pops.paragraph = paragraph;
+            if pops.helper_pops.is_empty() {
+                pops.helper_pops = plan.helpers.iter().map(|(&offset, shape)| (offset, shape.pops)).collect();
+            }
+            let slots = recover_linked_body_parameters(&plan, &bodies, &pops, &streams, variables);
+            Ok(PreparedUnitRoutines { layout: plan, bodies, slots })
+        })();
+        prepared.insert(paragraph, result);
+    }
+    Ok(prepared)
+}
+
+fn emit_source_unit(
+    image: &Mz, layout: &BundleLayout, paragraph: i64, mut input: SourceUnit<'_>,
+) -> Result<BundleUnit, (i64, &'static str)> {
+    let (name, _) = layout.units.get(&paragraph).ok_or((0, "unit name"))?;
+    input.context.paragraph = paragraph;
+    if input.context.code_units.is_empty() {
+        input.context.code_units.clone_from(&layout.units);
+    }
+    if input.context.entries.is_empty() {
+        input.context.entries.clone_from(&layout.entries);
+    }
+    if input.context.own_entries.is_empty() {
+        input.context.own_entries.clone_from(&input.context.entries);
+    }
+    input.options.data_paragraph = layout.data_paragraph;
+    let plan = plan_linked_unit(image, paragraph, input.entries, input.extra_entries)
+        .map_err(|reason| (0, reason))?;
+    let start = paragraph * 16;
+    let end = (start + plan.code.size).min(image.image.len() as i64);
+    let bytes = image.image.get(start as usize..end as usize).ok_or((0, "bounds"))?;
+    let bodies = plan_linked_bodies(bytes, &plan, layout.data_paragraph)?;
+    let rendered = render_linked_procedures(&plan, bodies, input.context, input.options)?;
+    Ok(BundleUnit::Pascal {
+        name: name.clone(),
+        source: rendered.render(UnitPreamble { unit_name: name, ..input.preamble }, input.declarations),
+    })
+}
+
+/// Try a source unit when its declarations are ready, falling back as one
+/// operation to the existing code ranges, publics, and relocation targets.
+pub fn emit_bundle_unit(
+    image: &Mz, layout: &BundleLayout, relocations: &BundleRelocations,
+    source: Option<SourceUnit<'_>>, object: ObjectUnit<'_>,
+) -> Result<BundleUnit, String> {
+    let mut source_decline = None;
+    if let (Some(source), [paragraph]) = (source, object.members) {
+        match emit_source_unit(image, layout, *paragraph, source) {
+            Ok(unit) => return Ok(unit),
+            Err(reason) => source_decline = Some(reason),
+        }
+    }
+    let unit = emit_object_unit(image, layout, relocations, object)?;
+    Ok(BundleUnit::Object { unit, source_decline })
+}

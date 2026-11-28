@@ -1,9 +1,13 @@
 //! Link prepared Pascal sources and retain the compiler's EXE, MAP, and TPU outputs.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+use std::sync::LazyLock;
 
 use indexmap::IndexMap;
+use regex::Regex;
 
+use crate::bundle_render::BundleFiles;
 use crate::emu::{compile_all, compile_make, CompileError, CompilerBuild};
 use crate::ledger::{build_ledger, LedgerFile, LedgerRow};
 
@@ -16,6 +20,269 @@ pub struct LinkedBundle {
 pub struct BundleVerification {
     pub byte_exact: bool,
     pub rows: Vec<LedgerRow>,
+}
+
+pub struct BundleToolchain<'a> {
+    pub compiler: &'a Path,
+    pub units: Option<&'a Path>,
+    pub work_root: &'a Path,
+    pub timeout: Option<i64>,
+}
+
+pub struct VerifiedBundleLink {
+    pub files: BundleFiles,
+    pub link: LinkedBundle,
+    pub verification: BundleVerification,
+}
+
+#[derive(Default)]
+pub struct VerificationReport {
+    pub verified: bool,
+    pub rounds: usize,
+    pub rtl_unsafe: BTreeSet<i64>,
+    pub escalated: Vec<String>,
+    pub aliases: BTreeSet<String>,
+    pub alias_reverted: BTreeSet<String>,
+    pub stock_system: Option<crate::system_recovery::StockCoverage>,
+}
+
+pub struct FailedBundleLink {
+    pub files: BundleFiles,
+    pub error: String,
+}
+
+pub struct VerifiedReconstruction {
+    pub outcome: Result<VerifiedBundleLink, FailedBundleLink>,
+    pub report: VerificationReport,
+}
+
+fn kept_aliases(files: &BundleFiles) -> BTreeSet<String> {
+    files.sources.iter().filter_map(|(name, source)| {
+        name.strip_suffix(".PAS")
+            .filter(|_| source.contains(crate::system_recovery::ALIAS_NOTE))
+            .map(str::to_owned)
+    }).collect()
+}
+
+fn red_aliases(link: &VerifiedBundleLink) -> Vec<String> {
+    let rows: HashMap<_, _> = link.verification.rows.iter().map(|row| (row.filename.as_str(), row)).collect();
+    kept_aliases(&link.files).into_iter().filter(|name| {
+        rows.get(format!("{name}.PAS").as_str()).is_none_or(|row| {
+            row.content_diffs.unwrap_or(0) != 0 || row.orig_size != row.linked_size
+        })
+    }).collect()
+}
+
+fn demotion_plan(
+    rows: &[LedgerRow], unsafe_units: &BTreeSet<i64>, main_file: &str,
+) -> (BTreeSet<i64>, Vec<String>) {
+    static UNIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"TPD([0-9A-F]{4})\.PAS$").unwrap());
+    let mut demote = BTreeSet::new();
+    let mut escalated = Vec::new();
+    for row in rows {
+        let diffs = row.content_diffs.unwrap_or(0);
+        if diffs == 0 {
+            continue;
+        }
+        let filename = &row.filename;
+        if filename == main_file {
+            escalated.push(format!("{filename}: {diffs} main diffs"));
+        } else if row.orig_size != row.linked_size {
+            let size = |value: Option<i64>| value.map_or_else(|| "None".to_owned(), |size| size.to_string());
+            escalated.push(format!("{filename}: size {}/{}", size(row.orig_size), size(row.linked_size)));
+        } else if let Some(paragraph) = UNIT.captures(filename).and_then(|capture| {
+            i64::from_str_radix(&capture[1], 16).ok()
+        }) {
+            if unsafe_units.contains(&paragraph) {
+                escalated.push(format!("{filename}: {diffs} diffs while demoted"));
+            } else {
+                demote.insert(paragraph);
+            }
+        } else {
+            escalated.push(format!("{filename}: {diffs} diffs (no row demote)"));
+        }
+    }
+    (demote, escalated)
+}
+
+fn verify_recovered_system(
+    original: &[u8], files: &BundleFiles, main_file: &str, alias: &str, toolchain: &BundleToolchain<'_>,
+) -> Option<(VerifiedBundleLink, Option<crate::system_recovery::StockCoverage>)> {
+    use crate::system_recovery::{recovered_bundle, stock_coverage};
+
+    let library = std::fs::read(toolchain.compiler.join("TURBO.TPL")).ok()?;
+    let image = crate::mz::parse_mz_bytes(original).ok()?;
+    let mut candidate = recovered_bundle(&image, files, main_file, alias, &library)?;
+    let mut result = verify_prepared_bundle(original, &candidate, toolchain).ok()?;
+    if !result.verification.byte_exact {
+        return None;
+    }
+    candidate.binaries.shift_remove("SYSTEM.TPU");
+    let coverage = (|| {
+        let control = verify_prepared_bundle(original, &candidate, toolchain).ok()?;
+        let control = crate::mz::parse_mz_bytes(&control.link.executable).ok()?;
+        let original_system = i64::from_str_radix(alias.strip_prefix("TPD")?, 16).ok()?;
+        let linked_system = crate::exe::decode_main(&control).system_segment?;
+        stock_coverage(&image, &control, original_system, linked_system, &library)
+    })();
+    if let Some(coverage) = &coverage {
+        coverage.annotate_bundle(&mut result.files);
+    }
+    Some((result, coverage))
+}
+
+/// Rebuild until the compiler ledger stops identifying changes to the source plan.
+pub fn verify_reconstruction(
+    original: &[u8], main_file: &str, toolchain: &BundleToolchain<'_>, max_rounds: usize,
+    mut reconstruct: impl FnMut(&BTreeSet<i64>, &BTreeSet<String>, bool) -> Result<BundleFiles, String>,
+) -> Result<VerifiedReconstruction, String> {
+    if max_rounds == 0 {
+        return Err("verification requires at least one round".into());
+    }
+    let mut report = VerificationReport::default();
+    for round in 1..=max_rounds {
+        report.rounds = round;
+        let first = round == 1;
+        let mut files = reconstruct(&report.rtl_unsafe, &report.alias_reverted, first)?;
+        // An alias can fail against stock System before a source demotion fixes
+        // the rest of the image. Give recovered System the updated plan.
+        let retried_alias = (!first && report.alias_reverted.len() == 1)
+            .then(|| reconstruct(&report.rtl_unsafe, &BTreeSet::new(), false).ok()).flatten();
+        let recovery_files = retried_alias.as_ref().unwrap_or(&files);
+        let aliases = kept_aliases(recovery_files);
+        if let Some(alias) = aliases.first().filter(|_| aliases.len() == 1) {
+            if let Some((result, coverage)) = verify_recovered_system(original, recovery_files, main_file, alias, toolchain) {
+                report.verified = true;
+                report.escalated.clear();
+                report.aliases.insert("SYSLINK".into());
+                report.stock_system = coverage;
+                return Ok(VerifiedReconstruction { outcome: Ok(result), report });
+            }
+        }
+        let mut red_round = 0;
+        let link = loop {
+            let link = match verify_prepared_bundle(original, &files, toolchain) {
+                Ok(link) => link,
+                Err(error) => {
+                    report.escalated = vec![error.clone()];
+                    return Ok(VerifiedReconstruction {
+                        outcome: Err(FailedBundleLink { files, error }), report,
+                    });
+                }
+            };
+            if red_round == 3 {
+                break link;
+            }
+            let red = red_aliases(&link);
+            if red.is_empty() {
+                break link;
+            }
+            report.alias_reverted.extend(red);
+            files = reconstruct(&report.rtl_unsafe, &report.alias_reverted, false)?;
+            red_round += 1;
+        };
+        let (new, notes) = demotion_plan(&link.verification.rows, &report.rtl_unsafe, main_file);
+        for note in &notes {
+            if !report.escalated.contains(note) {
+                report.escalated.push(note.clone());
+            }
+        }
+        if new.is_empty() || round == max_rounds {
+            report.aliases = kept_aliases(&link.files);
+            if new.is_empty() {
+                report.verified = notes.is_empty();
+                if report.verified {
+                    report.escalated.clear();
+                }
+            } else {
+                report.rtl_unsafe.extend(new);
+                report.escalated.push("max rounds reached".into());
+            }
+            return Ok(VerifiedReconstruction { outcome: Ok(link), report });
+        }
+        report.rtl_unsafe.extend(new);
+    }
+    unreachable!("verification is bounded by a positive round count")
+}
+
+/// Link a prepared bundle with provided TPUs and its original init entries.
+pub fn verify_prepared_bundle(
+    original: &[u8], files: &BundleFiles, toolchain: &BundleToolchain<'_>,
+) -> Result<VerifiedBundleLink, String> {
+    static PATCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{\s*patch\s+([A-Za-z_]\w*)\.(\d+)\s*\}").unwrap());
+    static INIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{\s*tpdecomp init-entry:\s*([A-Za-z_]\w*)\s*\}").unwrap());
+    let backed: HashSet<_> = files.binaries.keys().filter_map(|name| {
+        name.strip_suffix(".TPU").map(str::to_lowercase)
+    }).collect();
+    let main = files.sources.iter().find_map(|(filename, source)| {
+        filename.strip_suffix(".PAS").filter(|_| crate::ledger::is_program(source))
+    }).ok_or("link produced no EXE")?;
+    let mut sources = IndexMap::new();
+    let mut init_entries = IndexMap::new();
+    let mut patch_units = HashSet::new();
+    for (filename, source) in &files.sources {
+        let Some(stem) = filename.strip_suffix(".PAS") else { continue };
+        if let Some(capture) = INIT.captures(source) {
+            init_entries.insert(stem.to_owned(), capture[1].to_owned());
+        }
+        if PATCH.is_match(source) {
+            patch_units.insert(stem.to_owned());
+        }
+        if !backed.contains(stem.trim_start_matches('_').to_lowercase().as_str()) {
+            sources.insert(stem.to_owned(), source.clone());
+        }
+    }
+    let mut objects = IndexMap::new();
+    for (filename, bytes) in &files.binaries {
+        if filename.starts_with('_') {
+            continue;
+        }
+        if filename.ends_with(".TPU") {
+            objects.insert(filename.to_uppercase(), bytes.clone());
+        } else if filename.strip_suffix(".OBJ").is_some_and(|stem| !backed.contains(&stem.to_lowercase())) {
+            objects.insert(filename.clone(), bytes.clone());
+        }
+    }
+    if let Ok(mut library) = std::fs::read(toolchain.compiler.join("TURBO.TPL")) {
+        let mut provided: Vec<_> = files.binaries.iter().filter(|(name, _)| name.ends_with(".TPU")).collect();
+        provided.sort_unstable_by_key(|(name, _)| *name);
+        let mut changed = false;
+        for (_, bytes) in provided {
+            if let Some(patched) = crate::tpu_layout::splice_library_unit(&library, bytes) {
+                library = patched;
+                changed = true;
+            }
+        }
+        if changed {
+            objects.insert("TURBO.TPL".into(), library);
+        }
+    }
+    let build = CompilerBuild {
+        compiler: toolchain.compiler, units: toolchain.units, work_root: toolchain.work_root,
+        sources: &sources, timeout: toolchain.timeout, objects: Some(&objects), mtimes: &HashMap::new(),
+    };
+    let link = link_bundle(&build, main, &patch_units, &init_entries).map_err(|error| error.to_string())?;
+    let mut applied = files.clone();
+    let mut provided: Vec<_> = files.binaries.iter().filter(|(name, _)| name.ends_with(".TPU")).collect();
+    provided.sort_unstable_by_key(|(name, _)| *name);
+    for (name, bytes) in link.minted_tpus.iter().chain(provided.into_iter()
+        .filter(|(name, _)| !link.minted_tpus.contains_key(*name)))
+    {
+        let Some(stem) = name.strip_suffix(".TPU") else { continue };
+        let pas = format!("{stem}.PAS");
+        let object = format!("{stem}.OBJ");
+        if let Some(source) = applied.sources.shift_remove(&pas) {
+            let audit = source.replacen(&format!("unit {stem};"), &format!("unit _{stem};"), 1)
+                .replace(&format!("{{$L {object}}}"), &format!("{{$L _{object}}}"));
+            applied.sources.insert(format!("_{pas}"), audit);
+            if let Some(bytes) = applied.binaries.shift_remove(&object) {
+                applied.binaries.insert(format!("_{object}"), bytes);
+            }
+        }
+        applied.binaries.insert(name.clone(), bytes.clone());
+    }
+    let verification = link.verify(original, &applied.ledger_files())?;
+    Ok(VerifiedBundleLink { files: applied, link, verification })
 }
 
 impl LinkedBundle {

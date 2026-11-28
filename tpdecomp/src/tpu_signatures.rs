@@ -8,6 +8,32 @@ use crate::span::has_pfx;
 use crate::tpu_layout::{read_symbol_tables, read_tpu, split_library, ParsedTpu, TpuVersion};
 use crate::x86_ids::{X86_INS_JMP, X86_INS_RETF};
 
+/// Spell a stock parameter list only when every descriptor has a known type.
+pub fn signature_text(signature: &SigMirror) -> Option<String> {
+    if !(1..=26).contains(&signature.params.len()) || signature.nargs != signature.params.len() as i64 {
+        return None;
+    }
+    let mut params = Vec::new();
+    for (index, &(tag, kind)) in signature.params.iter().enumerate() {
+        let typename = scalar_type(tag)?;
+        let name = char::from(b'A' + index as u8);
+        let passing = if kind == 6 { "var " } else { "" };
+        params.push(format!("{passing}{name}: {typename}"));
+    }
+    Some(format!("({})", params.join("; ")))
+}
+
+pub(crate) fn scalar_type(tag: i64) -> Option<&'static str> {
+    Some(match tag {
+        0x0116 => "Byte",
+        0x013E => "Word",
+        0x012A => "Integer",
+        0x0172 => "Boolean",
+        0x01CE => "Char",
+        _ => return None,
+    })
+}
+
 fn callee_cleanup(unit: &ParsedTpu, entry: i64) -> Option<i64> {
     let entry = unit.code.entries.get(entry as usize)?;
     let block = unit.code.blocks.get(entry.block? as usize)?;

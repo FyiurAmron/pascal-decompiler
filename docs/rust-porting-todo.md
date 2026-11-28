@@ -221,11 +221,41 @@ per-call routing was measured and fully reverted.
   and SWIAT corpus TPUs. Twenty-two OMF companions matched byte-for-byte.
   The native checksum solver and compiler verification rebuilt CRT,
   DOS, OVERLAY, MONSTRA, PRZEDM, and SWIAT byte-for-byte via the
-  standalone binary. EXE output and bundle reconstruction remain.
+  standalone binary. Standalone `--only-main` matches the ten checked-in
+  TP 5.5 and TP 7.0 EXE fixtures. The native main renderer now splits
+  statement-budget groups and can emit relocation-free pre-entry
+  assembler procedures whose callers keep them linked. A TPC 7.0
+  probe reproduced the original image, entry point, and relocations.
+  Pre-entry spans with literal pools or relocations, and program-wide
+  bundle reconstruction, still need orchestration.
+  Native bundle planning now predicts startup `uses` order and emits
+  PAS+OBJ fallbacks from prepared segment bounds, symbols, and fixups.
+  TPC 7.0 linked the native fallback with its init repointed to the
+  original offset. The bundle driver still needs to supply this plan.
+  The native bundle code also gathers linked unit data references,
+  partitions shared variables, and qualifies names by ownership.
+  A prepared unit now tries Pascal emission and uses the OMF fallback
+  if its code declines conversion.
   Compiler discovery, compiler execution, link and init-repoint
   relinking, and byte and MAP verification now work on a prepared
-  bundle without Python. Full reconstruction and the verification
-  loop that rebuilds failed bundles still require the Python driver.
+  bundle without Python. The native verification loop now accepts a
+  reconstruction callback and retries links, alias reversions, and
+  demotions. With prepared DIGIWARR sources, it recovered SYSTEM.TPU
+  and linked byte-for-byte with the exact 11/26 coverage marker.
+  The standalone driver still needs to reconstruct the full bundle
+  and supply it on each retry.
+  The default standalone CLI matches the ten EXE main-source fixtures
+  and all files in the five TP 7.0 fixture bundles. Four fixtures
+  linked byte-for-byte under TPC 7.01; HELLO had zero ledger diffs
+  without a byte-perfect record, matching the reference. A synthetic
+  linked OBJ unit also rebuilt byte-for-byte from its EXE in Rust.
+  The CLI now runs the native verification retry loop. The main
+  renderer accepts prepared shared variable declarations and can
+  spell resolved far relocations in pre-entry procedures.
+  Native program-wide caller planning now feeds source-unit emission.
+  Compiler probes linked a Pascal unit, an OBJ fallback after a
+  failed source link, a stock Crt program, and a shared scalar owned
+  by a unit. Stock windows retain evidence of changed library code.
 
 Out of scope for this program: behavior changes of any
 kind, public API changes.
