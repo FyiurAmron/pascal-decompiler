@@ -317,6 +317,7 @@ pub struct SpanCtx {
     pub i_minus: Vec<bool>,
     pub io_bare: bool,
     pub rtl_safe: bool,
+    pub standard_files: Option<HashSet<i64>>,
     pub declined_calls: IndexMap<i64, i64>,
     pub expr_names_memo: Option<IndexMap<i64, (String, String)>>,
     pub span_set_memo: Option<HashSet<i64>>,

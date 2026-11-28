@@ -74,6 +74,49 @@ fn splits_a_library_without_python() {
 }
 
 #[test]
+fn renders_tp55_and_tp70_unit_declarations_without_python() {
+    use sha2::{Digest, Sha256};
+    use std::path::Path;
+    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+    use tpdecomp_rs::tpu_source::{reconstruct_tpu, tpu_declarations};
+
+    for (data, version, compact, expected, sha) in [
+        (include_bytes!("fixtures/tp55/UNIT3.TPU").as_slice(), TpuVersion::Tp55, true,
+            vec!["unit UNIT3;", "interface", "var GV: array[0..1] of Byte;", "procedure NOP;",
+                 "{ 2 symbol record(s) unrecovered }"],
+            "e61558aa0f05afa6f40562e1106f28be301162ed54cee7fd23b6d4b88c031739"),
+        (include_bytes!("fixtures/tp70/UNIT3.TPU").as_slice(), TpuVersion::Tp70, false,
+            vec!["unit Unit3;", "interface", "var", "  GV: Word;", "procedure Nop;"],
+            "6f2bb97e6489d526bcfb24e9478682dedf1fac7366a3cd68384a655f5514b6d9"),
+    ] {
+        let unit = read_tpu(data, version).unwrap();
+        let declarations =
+            tpu_declarations(data, &unit, version, &unit.code.name, compact, &Default::default()).unwrap();
+        assert_eq!(declarations.interface, expected);
+        assert_eq!(declarations.implementation_data,
+            ["const", "  TC: array[0..3] of byte = (1,2,3,4);"]);
+        let source = reconstruct_tpu(
+            Path::new(env!("CARGO_MANIFEST_DIR")), data, Path::new("UNIT3.TPU"),
+            &Default::default(), &Default::default(),
+        ).unwrap();
+        assert_eq!(format!("{:x}", Sha256::digest(source.as_bytes())), sha);
+    }
+}
+
+#[test]
+fn finds_named_tpu_debug_line_records_without_python() {
+    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+    use tpdecomp_rs::tpulines::{decode_tpu_tables, tables_by_name};
+
+    let data = include_bytes!("../corpus/BOMBKI/SWIAT.TPU");
+    let unit = read_tpu(data, TpuVersion::Tp70).unwrap();
+    let (total, records) = decode_tpu_tables(&unit, data).unwrap();
+    assert_eq!(total, 445);
+    let tables = tables_by_name(data, records);
+    assert_eq!(tables.first().map(|(name, _)| name.as_str()), Some("POKOJ5"));
+}
+
+#[test]
 fn converts_an_increment_to_pascal_without_python() {
     use tpdecomp_rs::{s1b, s1b_drive, s6};
 
@@ -403,6 +446,37 @@ fn forges_a_compiled_unit_without_python() {
 }
 
 #[test]
+fn renders_monstras_forged_implementation_without_python() {
+    use sha2::{Digest, Sha256};
+    use std::path::Path;
+    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+    use tpdecomp_rs::tpu_source::{forged_implementation, reconstruct_forged_tpu};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let siblings: indexmap::IndexMap<_, _> = [
+        include_bytes!("../corpus/BOMBKI/MONSTRA.TPU").as_slice(),
+        include_bytes!("../corpus/BOMBKI/PRZEDM.TPU").as_slice(),
+        include_bytes!("../corpus/BOMBKI/SWIAT.TPU").as_slice(),
+    ].into_iter().map(|bytes| {
+        let unit = read_tpu(bytes, TpuVersion::Tp70).unwrap();
+        (unit.code.name.clone(), unit)
+    }).collect();
+    let implementation =
+        forged_implementation(root, &siblings["MONSTRA"], &siblings, &Default::default()).unwrap();
+    assert_eq!(implementation.source.first().map(String::as_str), Some("procedure WSTEP;"));
+    assert!(implementation.source.iter().any(|line| line.trim() == "MAXE := 50;"));
+    assert!(implementation.source.iter().any(|line| line.trim() == "until KeyPressed;"));
+    let raw = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
+    let text = reconstruct_forged_tpu(root, raw, &siblings, &Default::default()).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())),
+        "17906a4aec5dec44cb9355fc872490ad53474f77b50376d18b798b02db619a7d");
+    let raw = include_bytes!("../corpus/BOMBKI/PRZEDM.TPU");
+    let text = reconstruct_forged_tpu(root, raw, &siblings, &Default::default()).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())),
+        "34d5d89ded3fe45364df89a2f9d433ee6239356828dbb38f712c84b1b3bfc855");
+}
+
+#[test]
 fn checks_linked_unit_spans_without_python() {
     use tpdecomp_rs::exe::{linked_entries, tiled_literal_ranges, EntryGate};
 
@@ -725,6 +799,29 @@ fn links_pascal_bundle_and_repoints_unit_init_without_python() {
 }
 
 #[test]
+#[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
+fn solves_and_verifies_overlay_tpu_without_python() {
+    use std::{path::Path, time::Duration};
+    use tpdecomp_rs::tpu_layout::split_library;
+    use tpdecomp_rs::tpu_objects::unit_objects;
+    use tpdecomp_rs::tpu_solve::reconstruct_solved;
+    use tpdecomp_rs::tpu_verify::verify_unit_rebuild;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = tpdecomp_rs::emu::verified_compiler_at(root, "7.0").unwrap();
+    let library = std::fs::read(compiler.join("TURBO.TPL")).unwrap();
+    let image = split_library(&library).unwrap().into_iter()
+        .find(|image| image.name.eq_ignore_ascii_case("overlay")).unwrap();
+    let path = root.join("build/tmp/OVERLAY.TPU");
+    let work = root.join("build/tmp");
+    let source = reconstruct_solved(
+        root, &work, image.bytes, &path, &Default::default(), Duration::from_secs(30),
+    ).unwrap();
+    let rebuilt = verify_unit_rebuild(root, &work, image.bytes, &path, &source, unit_objects(image.bytes)).unwrap();
+    assert_eq!(rebuilt.fresh.as_deref(), Some(image.bytes));
+}
+
+#[test]
 fn renders_assembler_labels_and_transfer_spans_without_python() {
     use tpdecomp_rs::s6::disassemble_rs;
     use tpdecomp_rs::span_text::{assembler_lines, AssemblyContext};
@@ -773,7 +870,8 @@ fn plans_digiwarr_linked_procedure_bodies_without_python() {
         paragraph: 6655, rtl_safe: true, ..SpanCtx::default()
     }, LinkedProcedureOptions {
         data_paragraph: exe.ss, slots: &Default::default(), string_aliases: &Default::default(),
-        recorded_lines: &Default::default(), line_tables: &Default::default(), comments: false,
+        recorded_lines: &Default::default(), line_tables: &Default::default(),
+        renames: &Default::default(), comments: false,
     }).unwrap();
     assert_eq!(rendered.procedures.len(), 3);
     assert!(rendered.procedures[0].statements.iter().any(|line| line.trim() == "asm"));

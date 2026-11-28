@@ -6142,7 +6142,17 @@ pub mod bridge {
     fn unit_objects<'py>(
         py: Python<'py>, data: &Bound<PyAny>,
     ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
-        use pyo3::types::PyDict;
+        use pyo3::types::{PyBytes, PyDict};
+        if let Ok(bytes) = data.cast::<PyBytes>() {
+            let objects = crate::tpu_objects::unit_objects(bytes.as_bytes());
+            if !objects.is_empty() {
+                let result = PyDict::new(py);
+                for (name, bytes) in objects {
+                    result.set_item(name, PyBytes::new(py, &bytes))?;
+                }
+                return Ok(result);
+            }
+        }
         let module = py.import("tpdecomp.tpu")?;
         let empty = PyDict::new(py);
         let parsed = match module.getattr("parse_tpu")?.call1((data,)) {

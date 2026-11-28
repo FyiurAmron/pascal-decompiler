@@ -11,12 +11,28 @@ pub struct ForgedUnit {
     pub image: Vec<u8>,
     pub unit_paragraph: i64,
     pub system_paragraph: i64,
+    pub data_paragraph: i64,
     pub entries: IndexMap<i64, String>,
     pub pseudo_entries: IndexMap<i64, IndexMap<i64, String>>,
     pub segment_names: IndexMap<i64, String>,
     pub variables: ForgedVariables,
     pub data_symbols: IndexMap<i64, i64>,
     pub declined_calls: IndexMap<i64, i64>,
+}
+
+/// Forge a TP 7.0 unit using the built-in declaration tags and address range.
+pub fn forge_default(
+    root: &Path, unit: &ParsedTpu, siblings: &IndexMap<String, ParsedTpu>,
+) -> Result<Option<ForgedUnit>, FixupError> {
+    let tags = [
+        (0x02, "shortint"), (0x16, "byte"), (0x72, "byte"), (0xCE, "byte"),
+        (0x2A, "integer"), (0x3E, "word"), (0x52, "longint"), (0xAE, "pointer"),
+        (0x8A, "file"), (0x96, "text"),
+    ].into_iter().map(|(tag, kind)| (tag, kind.to_owned())).collect();
+    let views = siblings.iter().map(|(name, unit)| {
+        (name.to_lowercase(), ForgeUnit::from(unit))
+    }).collect();
+    forge_unit(root, &ForgeUnit::from(unit), &views, crate::artifact::TP70_EXE_SIGNATURE, 0xF000, &tags)
 }
 
 /// Build the synthetic EXE and its reconstruction metadata for a TP 7.0 unit.
@@ -134,6 +150,7 @@ pub fn forge_unit(
     let variables = model_variables(unit.data.symbols, &bases, &sibling_data, imports.bases, &offsets, tags);
     Ok(Some(ForgedUnit {
         image, unit_paragraph: layout.unit_paragraph, system_paragraph: layout.system_paragraph,
+        data_paragraph: layout.data_paragraph,
         entries, pseudo_entries, segment_names, variables,
         data_symbols: fixed.data_symbols, declined_calls: fixed.declined_calls,
     }))

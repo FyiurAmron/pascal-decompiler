@@ -215,6 +215,13 @@ per-call routing was measured and fully reverted.
   Pascal unit given the prepared program-wide symbols and declarations.
   The standalone bundle and TPU drivers still need to supply that
   context and handle declined units.
+  Standalone `--no-solve` now runs both TPU body renderers and emits
+  OMF companions. Its source matched Python for the ten TP 5.5/7.0
+  UNIT fixtures, five TP 7.0 TURBO.TPL units, and the MONSTRA, PRZEDM,
+  and SWIAT corpus TPUs. Twenty-two OMF companions matched byte-for-byte.
+  The native checksum solver and compiler verification rebuilt CRT,
+  DOS, OVERLAY, MONSTRA, PRZEDM, and SWIAT byte-for-byte via the
+  standalone binary. EXE output and bundle reconstruction remain.
   Compiler discovery, compiler execution, link and init-repoint
   relinking, and byte and MAP verification now work on a prepared
   bundle without Python. Full reconstruction and the verification

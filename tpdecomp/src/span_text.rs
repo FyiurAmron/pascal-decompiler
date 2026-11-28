@@ -71,9 +71,8 @@ pub fn convert_linked_span(
     context.slots = slots;
     context.frame_locals = locals;
     context.frame_caps = evidence.caps.iter().map(|(&depth, &cap)| (depth, cap)).collect();
-    let (engine, ok) = crate::s1b_drive::linked_shapes(
-        insns, context, [0x06A2, 0x07A2].into_iter().collect(),
-    );
+    let standard = context.standard_files.clone().unwrap_or_else(|| [0x06A2, 0x07A2].into_iter().collect());
+    let (engine, ok) = crate::s1b_drive::linked_shapes(insns, context, standard);
     if !ok {
         return Err("shapes");
     }
@@ -118,9 +117,8 @@ pub fn chain_temps_land(context: &SpanCtx) -> bool {
 pub fn recover_span_text(
     insns: Vec<MInsn>, context: SpanCtx,
 ) -> (Engine, Option<SpanText>) {
-    let (engine, ok) = crate::s1b_drive::linked_shapes(
-        insns, context, [0x06A2, 0x07A2].into_iter().collect(),
-    );
+    let standard = context.standard_files.clone().unwrap_or_else(|| [0x06A2, 0x07A2].into_iter().collect());
+    let (engine, ok) = crate::s1b_drive::linked_shapes(insns, context, standard);
     let text = if ok {
         structure_span(
             &engine.insns, &engine.found, engine.ctx.body_start, engine.ctx.body_end,

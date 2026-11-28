@@ -13100,6 +13100,23 @@ at (8, 0) and (25, 0) throughout and are omitted.
   tests, both differential suites, 1,068 core tests, and eight DOSBox
   checks passed. DIGIWARR retained its exact link and cyan System
   comment; BOMBKI output matched in 2.70 s wall.
+- 2026-11-28 S7 standalone forged TPU: native declarations, signature
+  lookup, debug tables, and forged bodies reproduced MONSTRA.TPU's
+  Pascal byte-for-byte. Forty-six native tests, both differential suites,
+  1,068 core tests, and eight DOSBox checks passed. DIGIWARR retained
+  the exact link and cyan System comment; BOMBKI output matched in
+  3.10 s wall.
+- 2026-11-28 S7 direct TPU source and objects: standalone output
+  matched Python on eighteen TPU inputs and twenty-two OMF sidecars.
+  Forty-six native tests, both differential suites, 1,068 core tests,
+  and eight DOSBox checks passed. DIGIWARR retained its exact link and
+  cyan System comment; BOMBKI output matched in 2.70 s wall.
+- 2026-11-28 S7 TPU checksum and verification: the standalone
+  compiler path rebuilt CRT, DOS, OVERLAY, MONSTRA, PRZEDM, and SWIAT
+  byte-for-byte. Three native compiler probes, both differential
+  suites, 1,068 core tests, and eight DOSBox checks passed. DIGIWARR
+  retained its exact link and cyan System comment; BOMBKI output
+  matched in 2.76 s wall.
 - 2026-11-27 S7 linked-unit data carving: native code carves pointer,
   table, record, string, file, and buffer cells. Twenty-four native
   tests, 1,068 core tests, both differential suites, and eight DOSBox

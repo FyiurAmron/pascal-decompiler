@@ -775,6 +775,43 @@ pub struct LinkedUnitBodies {
     pub procedures: Vec<LinkedProcedureBody>,
 }
 
+/// Recover each planned callee's stack slots from the available caller streams.
+pub fn recover_linked_body_parameters(
+    plan: &LinkedUnitPlan,
+    bodies: &LinkedUnitBodies,
+    maps: &crate::s3::PopsMaps,
+    sibling_streams: &[(String, Vec<MInsn>)],
+    variables: &IndexMap<i64, (String, String)>,
+) -> IndexMap<i64, Vec<crate::model::ParamSlotMirror>> {
+    let mut caller_shapes = HashMap::new();
+    if bodies.procedures.iter().any(|body| body.needs_recovery) {
+        let routines = bodies.procedures.iter()
+            .map(|body| (body.start, body.instructions.clone())).collect();
+        let returns = bodies.procedures.iter().map(|body| (body.start, body.return_bytes)).collect();
+        let far = bodies.procedures.iter().map(|body| (body.start, body.far)).collect();
+        let streams: Vec<_> = bodies.procedures.iter()
+            .map(|body| ("unit".into(), body.instructions.clone()))
+            .chain(sibling_streams.iter().cloned()).collect();
+        caller_shapes = crate::s3::unit_caller_shapes(
+            maps.paragraph, &routines, &returns, &far, &streams, maps,
+        );
+    }
+    let globals: HashSet<_> = variables.iter()
+        .filter_map(|(&address, (_, kind))| (kind == "longint").then_some(address)).collect();
+    let no_globals = HashSet::new();
+    let helpers = plan.helpers.iter().map(|(&offset, helper)| (offset, helper.name.clone())).collect();
+    bodies.procedures.iter().filter_map(|body| {
+        if !body.needs_recovery {
+            return Some((body.start, Vec::new()));
+        }
+        let (pushes, shapes) = caller_shapes.remove(&body.start).unwrap_or_default();
+        let long_globals = if body.return_bytes >= 4 { &globals } else { &no_globals };
+        crate::param_recovery::recover_parameters(
+            &body.instructions, body.return_bytes, body.far, &pushes, long_globals, &helpers, &shapes,
+        ).ok().map(|(slots, _)| (body.start, slots))
+    }).collect()
+}
+
 enum UnitBodyShell {
     Frame(SpanShell),
     Special(&'static str, Range<usize>),

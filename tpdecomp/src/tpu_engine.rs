@@ -1205,6 +1205,7 @@ pub mod bridge {
             image, unit_paragraph, system_paragraph, entries, pseudo_entries, segment_names,
             variables: ForgedVariables { items, names, caps, skip, standards },
             data_symbols, declined_calls,
+            ..
         }) = forge_unit(&root, &ForgeUnit::from(unit), &views, signature, fake_start, &tags)
             .map_err(error)?
         else {

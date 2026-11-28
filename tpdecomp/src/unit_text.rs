@@ -76,6 +76,7 @@ pub struct LinkedProcedureOptions<'a> {
     pub string_aliases: &'a BTreeMap<i64, String>,
     pub recorded_lines: &'a BTreeMap<i64, i64>,
     pub line_tables: &'a BTreeMap<String, crate::tpulines::ProcLines>,
+    pub renames: &'a IndexMap<String, String>,
     pub comments: bool,
 }
 
@@ -143,8 +144,12 @@ pub fn render_linked_procedures(
         })
     });
     context.io_bare = !io_checked;
-    let returns: HashMap<_, _> = bodies.procedures.iter()
-        .map(|body| (body.start, body.return_bytes)).collect();
+    let returns: HashMap<_, _> = bodies.procedures.iter().filter_map(|body| {
+        if let Some(slots) = options.slots.get(&body.start) {
+            return Some((body.start, slots.iter().filter(|slot| !slot.is_result).map(|slot| slot.size).sum()));
+        }
+        (!body.needs_recovery).then_some((body.start, 0))
+    }).collect();
     let calls = bodies.procedures.iter().map(|body| {
         (body.start, near_call_targets(&body.instructions))
     }).collect();
@@ -207,6 +212,14 @@ pub fn render_linked_procedures(
         }
         io_minus |= !span.engine.ctx.i_minus.is_empty();
         var_relaxed |= !span.engine.ctx.vrelax.is_empty();
+        if !options.renames.is_empty() {
+            for line in &mut span.line_identities {
+                for (placeholder, name) in options.renames {
+                    line.text = line.text.replace(placeholder, name);
+                }
+            }
+            span.lines = span.line_identities.iter().map(|line| line.text.clone()).collect();
+        }
         if !body.far {
             near.insert(start);
         }

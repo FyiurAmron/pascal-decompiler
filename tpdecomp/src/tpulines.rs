@@ -23,6 +23,45 @@ pub struct ProcLines {
     pub entries: Vec<i64>,
 }
 
+/// Decode the recorded source line count and procedure tables from a compiled unit.
+pub fn decode_tpu_tables(
+    unit: &crate::tpu_layout::ParsedTpu, raw: &[u8],
+) -> Result<(i64, Vec<ProcLines>), String> {
+    let header = &unit.layout.header;
+    let (Some(&start), Some(&end)) = (header.get("line_count"), header.get("sym_size")) else {
+        return Ok((0, Vec::new()));
+    };
+    let length = raw.len() as i64;
+    let offset = |value: i64| {
+        (if value < 0 { length.saturating_add(value).max(0) } else { value.min(length) }) as usize
+    };
+    let section = raw.get(offset(start)..offset(end)).unwrap_or_default();
+    let has_init = unit.code.entries.first().is_some_and(|entry| entry.block.is_some());
+    decode_section(section, unit.code_symbols.procs.len() as i64, has_init)
+}
+
+/// Identify named procedure tables by their symbol record offsets.
+pub fn tables_by_name(
+    raw: &[u8], records: impl IntoIterator<Item = ProcLines>,
+) -> indexmap::IndexMap<String, ProcLines> {
+    let mut tables = indexmap::IndexMap::new();
+    for record in records {
+        if record.c == 1 {
+            continue;
+        }
+        let Some(position) = record.a.checked_add(3).and_then(|pos| usize::try_from(pos).ok()) else {
+            continue;
+        };
+        let Some((&length, rest)) = raw.get(position..).and_then(<[u8]>::split_first) else {
+            continue;
+        };
+        if let Some(name) = rest.get(..usize::from(length)).filter(|name| name.is_ascii()) {
+            tables.insert(String::from_utf8_lossy(name).into_owned(), record);
+        }
+    }
+    tables
+}
+
 #[cfg(feature = "python")]
 #[pymethods]
 impl ProcLines {
