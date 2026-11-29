@@ -21,6 +21,137 @@ fn variable_bodies(image: &Mz, paragraph: i64) -> Option<Vec<Vec<MInsn>>> {
     unit_span_bodies(image, paragraph, 3, 2)
 }
 
+/// Collect typed variable evidence within each independently decoded unit body.
+pub fn unit_var_evidence(
+    image: &Mz, paragraph: i64, helpers: &HashMap<i64, String>,
+) -> Option<IndexMap<i64, &'static str>> {
+    Some(body_var_evidence(&variable_bodies(image, paragraph)?, helpers))
+}
+
+fn body_var_evidence(bodies: &[Vec<MInsn>], helpers: &HashMap<i64, String>) -> IndexMap<i64, &'static str> {
+    use crate::s1a::{self, WriteGroup};
+    use crate::x86_ids::{X86_INS_CMP, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE};
+
+    let mut evidence = IndexMap::new();
+    let mut note = |address, kind| {
+        if kind == "integer" {
+            evidence.insert(address, kind);
+        } else {
+            evidence.entry(address).or_insert(kind);
+        }
+    };
+    for body in bodies {
+        for (index, insn) in body.iter().enumerate() {
+            let pos = index as i64;
+            if let Some((_, groups, _, _)) = s1a::write_stmt(body, pos, helpers, None, None, None, None) {
+                for group in groups {
+                    if let WriteGroup::Long(address, _) = group {
+                        note(address, "integer");
+                    }
+                }
+            } else if let Some((dst, limit, is_var, _, _, length)) = s1a::random_call(body, pos, helpers) {
+                let last = body[index..].iter().find(|tail| tail.end() >= insn.addr + length);
+                if last.is_some_and(|tail| tail.raw.starts_with(b"\xa3")) {
+                    note(dst, "word");
+                }
+                if is_var {
+                    note(limit, "word");
+                }
+            } else if let Some((dst, _)) = s1a::word_const_assign(insn) {
+                note(dst, "word");
+            } else if let Some((dst, src, _)) = s1a::word_copy(body, pos) {
+                note(dst, "word");
+                note(src, "word");
+            } else if let Some((dst, src, _, arg, immediate, _)) = s1a::word_arith_assign(body, pos) {
+                note(dst, "word");
+                note(src, "word");
+                if !immediate {
+                    note(arg, "word");
+                }
+            } else if let Some((ptr, _, false, _)) = s1a::les_ptr_load(body, pos) {
+                note(ptr, "pointer");
+            } else if insn.id == X86_INS_CMP && !insn.reloc && body.get(index + 1).is_some_and(|jump| {
+                jump.branch_target.is_some() && !jump.reloc && jump.raw.len() == 2
+                    && !crate::span::has_pfx(&jump.raw, b"\xf2")
+                    && matches!(jump.id, X86_INS_JL | X86_INS_JGE | X86_INS_JLE | X86_INS_JG)
+            }) {
+                if let [0x83, 0x3e, lo, hi, _] | [0x81, 0x3e, lo, hi, _, _] = insn.raw.as_slice() {
+                    note(i64::from(u16::from_le_bytes([*lo, *hi])), "integer");
+                }
+            }
+        }
+        let (_, bytes, _) = crate::s5::collect_ds_refs(body);
+        let mut bytes: Vec<_> = bytes.into_iter().collect();
+        bytes.sort_unstable();
+        for address in bytes {
+            note(address, "byte");
+        }
+        for (address, kind) in val_evidence(body, helpers) {
+            note(address, kind);
+        }
+    }
+    evidence
+}
+
+fn val_evidence(code: &[MInsn], helpers: &HashMap<i64, String>) -> IndexMap<i64, &'static str> {
+    let mut evidence = IndexMap::new();
+    for pos in 0..code.len() as i64 {
+        let Some(((kind, value), (space, dst), _, _)) = crate::s1a::val_call(code, pos, helpers) else { continue };
+        if space == "global" {
+            evidence.insert(dst, "word");
+        }
+        if kind == "word" {
+            evidence.insert(value, "word");
+        }
+    }
+    evidence
+}
+
+/// Refine the owned declarations after record and file layouts have claimed their cells.
+pub(crate) fn refine_bundle_cells(
+    items: &mut Vec<DataItem>, image: &Mz, main: &crate::exe::MainCode, units: &[i64],
+    helpers: &HashMap<i64, String>, skip: &HashSet<i64>, initialized_prefix_end: i64,
+) {
+    let mut evidence = IndexMap::new();
+    let mut unsigned = HashSet::new();
+    let mut signed = HashSet::new();
+    let mut merge = |notes: IndexMap<i64, &'static str>| {
+        for (address, kind) in notes {
+            let entry = evidence.entry(address).or_insert(kind);
+            if kind == "integer" || (*entry == "byte" && kind == "word") {
+                *entry = kind;
+            }
+        }
+    };
+    let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+    if let Some(split) = crate::exe::split_main(&main.instructions, true) {
+        let program: Vec<_> = prefix.verified_instructions().chain(&main.instructions[split.body]).cloned().collect();
+        unsigned.extend(crate::s5::unsigned_word_refs(&program));
+        signed.extend(crate::s5::integer_refs(&program));
+        merge(val_evidence(&program, helpers));
+    }
+    for &paragraph in units {
+        if let Some(bodies) = variable_bodies(image, paragraph) {
+            merge(body_var_evidence(&bodies, helpers));
+            for code in &bodies {
+                unsigned.extend(crate::s5::unsigned_word_refs(code));
+                signed.extend(crate::s5::integer_refs(code));
+            }
+        }
+    }
+    unsigned.retain(|address| !signed.contains(address));
+    evidence.retain(|address, kind| {
+        let width = match *kind { "byte" => 1, "pointer" => 4, _ => 2 };
+        // The linker must be able to restore the initialized prefix from its
+        // image bytes. Replacing its filler with variables would allocate BSS.
+        *address >= initialized_prefix_end && (*address..*address + width).all(|offset| !skip.contains(&offset))
+    });
+    let evidence = crate::data_layout::scrub_var_evidence(items, &evidence, skip);
+    if let Some(refined) = crate::data_layout::refine_global_items(items, &evidence, Some(&unsigned)) {
+        *items = refined;
+    }
+}
+
 fn unit_span_bodies(image: &Mz, paragraph: i64, head: i64, tail: i64) -> Option<Vec<Vec<MInsn>>> {
     let code = crate::exe::analyse_linked_code(image, paragraph)?;
     let base = paragraph * 16;
@@ -341,14 +472,21 @@ pub fn plan_bundle_variables(
     let pre_entry = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
     let program: Vec<_> = pre_entry.verified_instructions()
         .chain(&main.instructions[split.body]).cloned().collect();
-    if program.is_empty() {
-        return Ok(None);
-    }
     let unit_streams: IndexMap<_, _> = units.iter().filter_map(|&paragraph| {
         variable_evidence(image, paragraph).map(|instructions| (paragraph, instructions))
     }).collect();
     let unit_code: Vec<_> = unit_streams.values().flatten().cloned().collect();
-    let Some(items) = crate::s5::var_core(&program, &unit_code, data_size, &helpers, flags) else {
+    let items = crate::s5::var_core(&program, &unit_code, data_size, &helpers, flags)
+        .filter(|items| !items.is_empty())
+        .or_else(|| {
+            let (words, bytes, sites) = crate::s5::collect_ds_refs(&program);
+            if unit_code.is_empty() || !(words.is_empty() && bytes.is_empty() && sites.is_empty()) {
+                return None;
+            }
+            crate::s5::var_core(&unit_code, &[], data_size, &helpers, flags)
+                .filter(|items| !items.is_empty())
+        });
+    let Some(items) = items else {
         return Ok(None);
     };
     let unit_refs: HashMap<_, _> = unit_streams.iter().filter_map(|(&paragraph, code)| {

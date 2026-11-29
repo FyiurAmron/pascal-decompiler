@@ -97,6 +97,7 @@ pub fn reconstruct_exe_bundle_with_splice(
     let mut main_symbols = MainBundleSymbols::default();
     let mut unit_uses_system = false;
     let mut check_data_base = false;
+    let mut padding = HashSet::new();
     let system_range = system_data_range(&image, layout.data_paragraph);
     if !layout.units.is_empty() {
         let requirements = unit_requirements(&image, &layout, system, &kinds, &demoted_paragraphs)?;
@@ -122,9 +123,7 @@ pub fn reconstruct_exe_bundle_with_splice(
         } else {
             let units: Vec<_> = layout.units.keys().copied()
                 .filter(|paragraph| !demoted_paragraphs.contains(paragraph)).collect();
-            let flags = crate::s5::LayoutFlags {
-                conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32,
-            };
+            let flags = crate::config::active().layout_flags();
             let mut model = plan_bundle_variables(&image, &main, layout.data_paragraph, &units,
                 &relocations.dependencies, &HashSet::new(), &patched, &flags)?
                 .ok_or("bundle requires a shared data model")?;
@@ -171,6 +170,10 @@ pub fn reconstruct_exe_bundle_with_splice(
             model.items = crate::bundle_data::carve_bundle_io_cells(
                 model.items, &image, &main, &app_units, system, &helpers,
             );
+            crate::bundle_data::refine_bundle_cells(
+                &mut model.items, &image, &main, &app_units, &helpers, &ownership.skip,
+                system_range.as_ref().map_or(0, |range| range.start),
+            );
             if let Some(range) = &system_range {
                 // Keep the low-data and System placeholders separately addressable.
                 if let Some(index) = model.items.iter().position(|(kind, offset, width)| {
@@ -182,6 +185,15 @@ pub fn reconstruct_exe_bundle_with_splice(
                         (kind.clone(), *offset, left),
                         (kind.clone(), range.start, width - left),
                     ]);
+                }
+            }
+            if crate::config::active().drop_padding {
+                let ranges = std::iter::once((i64::MIN, partition.cut))
+                    .chain(partition.segments.iter().map(|&(low, high, _)| (low, high)));
+                for (low, high) in ranges {
+                    let items = model.items.iter().filter(|(_, offset, size)| low <= *offset && *offset + *size <= high)
+                        .cloned().collect();
+                    padding.extend(crate::data_layout::padding_filler_offsets(items, ownership.skip.clone()));
                 }
             }
             let mut declarations = model.declarations(&ownership.skip, GlobalLayouts {
@@ -457,7 +469,8 @@ pub fn reconstruct_exe_bundle_with_splice(
         }
     }
     main_symbols.code_units.insert(system, system_symbols.clone());
-    let mut source = reconstruct_main_70_with_splice(raw, path, true, symbols, &main_symbols, splice_main)?;
+    let comments = crate::config::active().comments;
+    let mut source = reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
     if source.contains("far reloc: not assemblable as-is") {
         return Err("main block requires a linked System symbol".into());
     }
@@ -484,7 +497,7 @@ pub fn reconstruct_exe_bundle_with_splice(
         && rejected_aliases.is_some_and(|names| !names.contains(&system_symbols.0));
     let marker = if used {
         main_symbols.uses.insert(0, system_symbols.0.clone());
-        source = reconstruct_main_70_with_splice(raw, path, true, symbols, &main_symbols, splice_main)?;
+        source = reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
         if alias {
             let (start, _) = layout.bounds[&system];
             layout.bounds.insert(system, (start, start));
@@ -533,6 +546,9 @@ pub fn reconstruct_exe_bundle_with_splice(
         binaries.insert(format!("{}.TPU", patch.name), patch.bytes.clone());
     }
     binaries.extend(documentary.objects);
+    crate::data_layout::drop_padding_from_sources(&mut sources, &padding, crate::config::active().drop_padding);
+    let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources);
     Ok(BundleFiles { sources, binaries })
 }
 
@@ -602,10 +618,11 @@ fn emit_independent_unit(
     system: (&str, &str),
     aliases: &std::collections::BTreeMap<i64, String>,
 ) -> Option<(String, bool)> {
+    let comments = crate::config::active().comments;
     let rendered = render_linked_procedures(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
         data_paragraph, slots: &unit.slots, string_aliases: aliases,
         recorded_lines: &Default::default(), line_tables: &Default::default(),
-        renames: &Default::default(), comments: true,
+        renames: &Default::default(), comments,
     }).ok()?;
     let mut uses = implementation.to_vec();
     let qualified = format!("{}.", system.0);
@@ -618,7 +635,7 @@ fn emit_independent_unit(
     let source = rendered.render(UnitPreamble {
         unit_name: name, source: None, directives: (false, false, false),
         interface_uses: interface, aliases: &string_alias_lines(aliases), types, fields,
-        declares_block: !fields.is_empty(), comments: true,
+        declares_block: !fields.is_empty(), comments,
     }, UnitDeclarations {
         procedures: &[], publics: &HashSet::new(), near_forwards: &HashSet::new(),
         special: &Default::default(), implementation_uses: &uses,

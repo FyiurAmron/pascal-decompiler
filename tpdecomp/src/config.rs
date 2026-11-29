@@ -1,5 +1,154 @@
-//! Native twins for tpdecomp.config.
+//! Decompiler output and compiler settings.
 
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{LazyLock, OnceLock};
+
+pub const DEFAULT_TOOLCHAINS: [&str; 2] = ["7.01", "7.0"];
+const KNOWN_TOOLCHAINS: [&str; 3] = ["7.01", "7.0", "5.5"];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Elide {
+    None,
+    NextLine,
+    SameLine,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Config {
+    pub comments: bool,
+    pub system_names: bool,
+    pub scalar_bytes: bool,
+    pub conservative_bytes: bool,
+    pub unused_byte_type: &'static str,
+    pub drop_padding: bool,
+    pub elide_begin_end: Elide,
+    pub solve_checksums: bool,
+    pub toolchains: Vec<&'static str>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            comments: true, system_names: true, scalar_bytes: true, conservative_bytes: false,
+            unused_byte_type: "shortint", drop_padding: true, elide_begin_end: Elide::SameLine,
+            solve_checksums: false, toolchains: DEFAULT_TOOLCHAINS.to_vec(),
+        }
+    }
+}
+
+impl Config {
+    /// Load the override in place of the shipped file, merging omitted keys with defaults.
+    pub fn load(root: &Path, override_path: Option<&Path>) -> Result<Self, String> {
+        let default = root.join("tpdecomp.ini");
+        let path = override_path.unwrap_or(&default);
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(path, &text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if override_path.is_some() {
+                    Err(format!("config not found: {}", path.display()))
+                } else {
+                    Ok(Self::default())
+                }
+            }
+            Err(error) => Err(format!("config {}: {error}", path.display())),
+        }
+    }
+
+    fn parse(path: &Path, text: &str) -> Result<Self, String> {
+        let error = |detail: &str| format!("config {}: {detail}", path.display());
+        let mut config = Self::default();
+        let mut section = "";
+        let mut seen_sections = HashSet::new();
+        let mut seen_keys = HashSet::new();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with(['#', ';']) {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|line| line.split_once(']')).map(|(name, _)| name) {
+                if !matches!(name, "output" | "compiler") {
+                    return Err(error(&format!("unknown section [{name}]")));
+                }
+                if !seen_sections.insert(name) {
+                    return Err(error(&format!("duplicate section [{name}]")));
+                }
+                section = name;
+                continue;
+            }
+            let Some((key, value)) = line.split_once(['=', ':']).filter(|_| !section.is_empty()) else {
+                return Err(error(&format!("invalid setting on line {}", index + 1)));
+            };
+            let key = key.trim().to_ascii_lowercase();
+            let value = value.trim();
+            if !seen_keys.insert((section, key.clone())) {
+                return Err(error(&format!("duplicate key [{section}] {key}")));
+            }
+            if section == "compiler" {
+                if key != "toolchains" {
+                    return Err(error(&format!("unknown key [compiler] {key}")));
+                }
+                config.toolchains = value.split(',').map(str::trim).filter(|item| !item.is_empty()).map(|item| {
+                    KNOWN_TOOLCHAINS.into_iter().find(|&known| known == item).ok_or_else(|| {
+                        error(&format!("unknown toolchain '{item}' (known: {})", KNOWN_TOOLCHAINS.join(", ")))
+                    })
+                }).collect::<Result<_, _>>()?;
+                if config.toolchains.is_empty() {
+                    return Err(error("[compiler] toolchains is empty"));
+                }
+                continue;
+            }
+            let value = value.to_ascii_lowercase();
+            let boolean = || match value.as_str() {
+                "1" | "yes" | "true" | "on" => Ok(true),
+                "0" | "no" | "false" | "off" => Ok(false),
+                _ => Err(error(&format!("[output] {key} must be a boolean (yes/no)"))),
+            };
+            match key.as_str() {
+                "comments" => config.comments = boolean()?,
+                "system_names" => config.system_names = boolean()?,
+                "scalar_bytes" => config.scalar_bytes = boolean()?,
+                "conservative_bytes" => config.conservative_bytes = boolean()?,
+                "drop_padding" => config.drop_padding = boolean()?,
+                "solve_checksums" => config.solve_checksums = boolean()?,
+                "unused_byte_type" => config.unused_byte_type = match value.as_str() {
+                    "shortint" => "shortint",
+                    "byte" => "byte",
+                    _ => return Err(error("[output] unused_byte_type must be one of shortint (ShortInt), byte (Byte)")),
+                },
+                "elide_begin_end" => config.elide_begin_end = match value.as_str() {
+                    "none" => Elide::None,
+                    "next-line" => Elide::NextLine,
+                    "same-line" => Elide::SameLine,
+                    _ => return Err(error("[output] elide_begin_end must be one of none, next-line, same-line")),
+                },
+                _ => return Err(error(&format!("unknown key [output] {key}"))),
+            }
+        }
+        Ok(config)
+    }
+
+    pub(crate) fn layout_flags(&self) -> crate::s5::LayoutFlags {
+        crate::s5::LayoutFlags {
+            conservative_bytes: self.conservative_bytes, scalar_bytes: self.scalar_bytes, scalar_run_max: 32,
+        }
+    }
+}
+
+static DEFAULT_CONFIG: LazyLock<Config> = LazyLock::new(Config::default);
+static CLI_CONFIG: OnceLock<Config> = OnceLock::new();
+
+/// Install the standalone command's settings before reconstructing any input.
+pub fn install_cli_config(config: Config) {
+    let installed = CLI_CONFIG.get_or_init(|| config);
+    crate::data_layout::set_unused_byte_type(installed.unused_byte_type).expect("validated configuration");
+}
+
+pub(crate) fn active() -> &'static Config {
+    CLI_CONFIG.get().unwrap_or(&DEFAULT_CONFIG)
+}
+
+#[cfg(feature = "python")]
 pub mod bridge {
     use pyo3::exceptions::{PyOSError, PyValueError};
     use pyo3::prelude::*;

@@ -15,11 +15,11 @@ fn plan_demotion_picks_units_escalates_rest() {
         row("TPD0BB0.PAS", Some(100), 100),
         row("TPD174C.PAS", Some(0), 100),
         row("TPD19FF.PAS", None, 100),
-    ], &BTreeSet::new(), "");
+    ], &BTreeSet::new(), "", &Default::default());
     assert_eq!(demote, [0x0BB0].into());
     assert!(notes.is_empty());
 
-    let (demote, notes) = demotion_plan(&[row("TPD0BB0.PAS", Some(4), 100)], &[0x0BB0].into(), "");
+    let (demote, notes) = demotion_plan(&[row("TPD0BB0.PAS", Some(4), 100)], &[0x0BB0].into(), "", &Default::default());
     assert!(demote.is_empty());
     assert_eq!(notes, ["TPD0BB0.PAS: 4 diffs while demoted"]);
 
@@ -27,7 +27,7 @@ fn plan_demotion_picks_units_escalates_rest() {
         row("DIGIWARR.PAS", Some(3), 100),
         row("TPD0C6B.TPU", Some(5), 100),
         row("TPD0176.PAS", Some(7), 104),
-    ], &BTreeSet::new(), "");
+    ], &BTreeSet::new(), "", &Default::default());
     assert!(demote.is_empty());
     assert_eq!(notes, [
         "DIGIWARR.PAS: 3 diffs (no row demote)",
@@ -42,7 +42,7 @@ fn plan_demotion_reports_main_without_demoting_it() {
         let (demote, notes) = demotion_plan(&[
             row("MAIN.PAS", Some(3), size),
             row("TPD0BB0.PAS", Some(1), 100),
-        ], &BTreeSet::new(), "MAIN.PAS");
+        ], &BTreeSet::new(), "MAIN.PAS", &Default::default());
         assert_eq!(demote, [0x0BB0].into());
         assert_eq!(notes, ["MAIN.PAS: 3 main diffs"]);
     }

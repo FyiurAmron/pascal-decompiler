@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::LazyLock;
 
 use indexmap::IndexMap;
 
@@ -127,6 +128,31 @@ pub fn padding_filler_offsets(
     out
 }
 
+/// Remove declarations for the alignment bytes TPC recreates itself.
+pub fn drop_filler_lines(text: &str, offsets: &HashSet<i64>) -> String {
+    static FILLER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^\s*F([0-9A-F]+):").unwrap()
+    });
+    if offsets.is_empty() {
+        return text.to_owned();
+    }
+    text.split_inclusive('\n').filter(|line| {
+        !FILLER.captures(line).and_then(|capture| i64::from_str_radix(&capture[1], 16).ok())
+            .is_some_and(|offset| offsets.contains(&offset))
+    }).collect()
+}
+
+/// A BASM block can pin padding bytes. Drop them only for all-Pascal source.
+pub fn drop_padding_from_sources(
+    sources: &mut IndexMap<String, String>, offsets: &HashSet<i64>, enabled: bool,
+) {
+    if enabled && !offsets.is_empty() && sources.values().all(|text| crate::reindent::code_ratio(text).1 == 0) {
+        for source in sources.values_mut() {
+            *source = drop_filler_lines(source, offsets);
+        }
+    }
+}
+
 /// Choose the one-byte filler spelling process-wide.
 pub fn set_unused_byte_type(kind: &str) -> Result<(), &'static str> {
     let value = kind.trim().to_lowercase();
@@ -225,6 +251,74 @@ pub mod bridge {
 }
 /// A declared or not-yet-classified span of the data segment.
 pub type DataItem = (String, i64, i64);
+
+/// Keep evidence that can be honored without splitting a declaration.
+pub fn scrub_var_evidence<'a>(
+    items: &[DataItem], evidence: &IndexMap<i64, &'a str>, reserved: &HashSet<i64>,
+) -> IndexMap<i64, &'a str> {
+    evidence.iter().filter_map(|(&address, &kind)| {
+        let (owner, _, _) = items.iter().find(|(_, offset, size)| (*offset..*offset + *size).contains(&address))?;
+        let fits = if kind == "byte" {
+            owner == "filler" && !reserved.contains(&address)
+        } else {
+            address % 2 == 0 && matches!(owner.as_str(), "filler" | "integer" | "word")
+        };
+        fits.then_some((address, kind))
+    }).collect()
+}
+
+/// Split exact cells out of filler and upgrade words with signed evidence.
+pub fn refine_global_items(
+    original: &[DataItem], evidence: &IndexMap<i64, &str>, word_cells: Option<&HashSet<i64>>,
+) -> Option<Vec<DataItem>> {
+    let mut items = original.to_vec();
+    let mut hits = HashMap::<usize, Vec<(i64, &str)>>::new();
+    for (&address, &kind) in evidence {
+        if !matches!(kind, "byte" | "word" | "integer" | "pointer") {
+            return None;
+        }
+        let index = items.iter().position(|(_, offset, size)| (*offset..*offset + *size).contains(&address))?;
+        let (owner, offset, size) = &mut items[index];
+        match (owner.as_str(), kind) {
+            ("filler", _) => hits.entry(index).or_default().push((address, kind)),
+            (_, "byte") | ("integer" | "bytes" | "longint", _) | ("word", "word") | ("pointer", "pointer") => {}
+            ("word", "integer") if address == *offset && *size == 2 => *owner = kind.to_owned(),
+            _ => return None,
+        }
+    }
+    let mut refined = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        let Some(mut cells) = hits.remove(&index) else {
+            refined.push(item);
+            continue;
+        };
+        cells.sort_unstable();
+        let (_, offset, size) = item;
+        let end = offset + size;
+        let mut cursor = offset;
+        for (address, mut kind) in cells {
+            let width = match kind { "byte" => 1, "pointer" => 4, _ => 2 };
+            if address < cursor || address + width > end || (width > 1 && address % 2 != 0) {
+                if kind == "byte" {
+                    continue;
+                }
+                return None;
+            }
+            if kind == "word" && word_cells.is_some_and(|cells| !cells.contains(&address)) {
+                kind = "integer";
+            }
+            if address > cursor {
+                refined.push(("filler".into(), cursor, address - cursor));
+            }
+            refined.push((kind.into(), address, width));
+            cursor = address + width;
+        }
+        if cursor < end {
+            refined.push(("filler".into(), cursor, end - cursor));
+        }
+    }
+    Some(refined)
+}
 
 fn append_carved(
     carved: &mut Vec<DataItem>, kind: String, offset: i64, end: i64,

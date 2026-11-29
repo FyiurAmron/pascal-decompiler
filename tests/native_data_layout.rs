@@ -155,6 +155,31 @@ fn items<const N: usize>(data: [(&str, i64, i64); N]) -> Vec<DataItem> {
     data.into_iter().map(|(kind, off, size)| (kind.into(), off, size)).collect()
 }
 
+#[test]
+fn scrub_var_evidence_keeps_honest() {
+    use tpdecomp_rs::data_layout::scrub_var_evidence;
+
+    let model = items([("filler", 0x100, 8), ("string", 0x200, 256), ("word", 0x300, 2)]);
+    let evidence = [(0x102, "word"), (0x103, "word"), (0x204, "word"), (0x300, "word"), (0x400, "word")].into();
+    assert_eq!(scrub_var_evidence(&model, &evidence, &Default::default()), [(0x102, "word"), (0x300, "word")].into());
+}
+
+#[test]
+fn byte_evidence_carves_one_byte_cells() {
+    use tpdecomp_rs::data_layout::{refine_global_items, scrub_var_evidence};
+
+    let model = items([("filler", 0x100, 4), ("word", 0x110, 2)]);
+    let evidence = [(0x101, "byte")].into();
+    assert_eq!(refine_global_items(&model, &evidence, None).unwrap(), items([
+        ("filler", 0x100, 1), ("byte", 0x101, 1), ("filler", 0x102, 2), ("word", 0x110, 2),
+    ]));
+    assert!(scrub_var_evidence(&model, &evidence, &[0x101].into()).is_empty());
+    assert!(scrub_var_evidence(&model, &[(0x110, "byte")].into(), &Default::default()).is_empty());
+    assert_eq!(refine_global_items(
+        &items([("filler", 0x100, 4)]), &[(0x100, "word"), (0x101, "byte")].into(), None,
+    ).unwrap(), items([("word", 0x100, 2), ("filler", 0x102, 2)]));
+}
+
 fn record(data: &[DataItem], base: i64, skip: &HashSet<i64>) -> Option<GlobalRecord> {
     record_with_layouts(data, base, skip, &IndexMap::new(), &IndexMap::new())
 }

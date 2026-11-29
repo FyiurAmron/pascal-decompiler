@@ -1,13 +1,20 @@
 //! Identify sibling TPU units by matching their linked code blocks.
 
-use std::collections::{HashSet, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use indexmap::IndexMap;
 use memchr::memmem;
+use regex::Regex;
 
 use crate::tpu_layout::{read_tpu, Block, ParsedTpu, TpuVersion};
+
+static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[A-Za-z_][A-Za-z0-9_]*\b").unwrap());
+static PROCEDURE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^(?:procedure|function) (P[0-9A-F]{4})\b").unwrap());
+static DATA: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^  ([GBF][0-9A-F]{4}): ([^;]+); \{ (?:unreferenced gap at )?ds:([0-9A-F]+)h \}$").unwrap()
+});
 
 const MIN_COVERAGE: f64 = 0.90;
 const MIN_SEGMENT_SHARE: f64 = 0.50;
@@ -146,4 +153,229 @@ pub fn match_tpu_units(
         }
     }
     matches
+}
+
+fn usable(name: &str) -> bool {
+    name.len() <= 127 && IDENTIFIER.find(name).is_some_and(|hit| hit.as_str() == name)
+        && !matches!(name.to_ascii_lowercase().as_str(),
+            "and" | "array" | "asm" | "begin" | "case" | "const" | "constructor" | "destructor"
+            | "div" | "do" | "downto" | "else" | "end" | "file" | "for" | "function" | "goto"
+            | "if" | "implementation" | "in" | "inline" | "interface" | "label" | "library"
+            | "mod" | "nil" | "not" | "object" | "of" | "or" | "packed" | "procedure" | "program"
+            | "record" | "repeat" | "set" | "shl" | "shr" | "string" | "then" | "to" | "type"
+            | "unit" | "until" | "uses" | "var" | "while" | "with" | "xor")
+}
+
+fn blank_source(source: &str) -> String {
+    let lines: Vec<_> = source.split('\n').map(str::to_owned).collect();
+    let blanked = crate::reindent::blank_lines(&lines).join("\n");
+    source.chars().zip(blanked.chars()).flat_map(|(original, code)| {
+        std::iter::once(code).chain(std::iter::repeat_n(' ', original.len_utf8() - code.len_utf8()))
+    }).collect()
+}
+
+impl TpuMatch {
+    fn linked_procedures(&self) -> BTreeMap<i64, &str> {
+        let mut names = BTreeMap::new();
+        let mut ambiguous = HashSet::new();
+        for procedure in &self.unit.code_symbols.procs {
+            let Some(entry) = self.unit.code.entries.get(procedure.entry as usize) else { continue };
+            let Some(start) = entry.block.and_then(|block| self.hits.get(&block)) else { continue };
+            let address = *start as i64 + entry.offset;
+            if names.insert(address, procedure.name.as_str()).is_some_and(|old| old != procedure.name) {
+                ambiguous.insert(address);
+            }
+        }
+        names.retain(|address, _| !ambiguous.contains(address));
+        names
+    }
+
+    fn linked_data_votes(&self, segment: &[u8], owner: &str, votes: &mut HashMap<i64, HashSet<i64>>) {
+        let code = &self.unit.code;
+        for (block, &start) in code.blocks.iter().filter_map(|block| {
+            Some((block, self.hits.get(&block.index)?))
+        }) {
+            for reloc in &block.relocs {
+                if reloc.rtype >> 6 != 2 || !matches!((reloc.rtype >> 4) & 3, 1 | 3)
+                    || reloc.rblock % 8 != 0
+                    || !code.units.get(&reloc.unit_num).is_some_and(|name| name.eq_ignore_ascii_case(owner))
+                {
+                    continue;
+                }
+                let index = reloc.rblock / 8;
+                let site = start + reloc.offset as usize;
+                let Some(bytes) = segment.get(site..site + 2) else { continue };
+                let address = i64::from(u16::from_le_bytes([bytes[0], bytes[1]])) - reloc.roffset;
+                votes.entry(index).or_default().insert(address);
+            }
+        }
+    }
+}
+
+/// Name emitted source units and their callers using only unambiguous linked symbols.
+pub(crate) fn name_linked_sources(
+    image: &crate::mz::Mz, units: &IndexMap<i64, (String, String)>, directory: &Path,
+    sources: &mut IndexMap<String, String>,
+) {
+    let segments: IndexMap<_, _> = image.relocation_segment_ranges().into_iter()
+        .filter(|(paragraph, _)| units.get(paragraph).is_some_and(|(name, _)| {
+            sources.get(&format!("{name}.PAS")).is_some_and(|source| !source.contains("{$L "))
+        }))
+        .map(|(start, end)| (start, (start * 16, end * 16))).collect();
+    if segments.is_empty() {
+        return;
+    }
+    let matches = match_tpu_units(&image.image, &image.reloc_linear(), &segments, directory);
+    if matches.is_empty() {
+        return;
+    }
+    let data_size = image.reloc_targets().into_iter().max().map_or(0, |paragraph| (image.ss - paragraph) * 16);
+    let code: IndexMap<_, _> = sources.iter().map(|(file, source)| (file.clone(), blank_source(source))).collect();
+    let mut counts = HashMap::new();
+    let mut procedures = HashMap::<&str, HashSet<&str>>::new();
+    let mut data_declarations = HashMap::<String, usize>::new();
+    for (file, text) in &code {
+        for token in IDENTIFIER.find_iter(text) {
+            *counts.entry(token.as_str().to_ascii_lowercase()).or_insert(0) += 1;
+        }
+        for declaration in PROCEDURE.captures_iter(text) {
+            procedures.entry(declaration.get(1).unwrap().as_str()).or_default().insert(file);
+        }
+        for declaration in sources[file].lines().filter_map(|line| DATA.captures(line)) {
+            *data_declarations.entry(declaration[1].to_owned()).or_default() += 1;
+        }
+    }
+    let available = |name: &str, counts: &HashMap<String, usize>| {
+        usable(name) && !counts.contains_key(&name.to_ascii_lowercase())
+    };
+    let mut named_sources = sources.clone();
+    let mut files = HashMap::new();
+    let mut swaps = HashMap::new();
+    for (&paragraph, matched) in &matches {
+        let name = &matched.unit.code.name;
+        let old = &units[&paragraph].0;
+        let file = format!("{old}.PAS");
+        if !available(name, &counts) || name.len() > 8 {
+            continue;
+        }
+        counts.insert(name.to_ascii_lowercase(), 1);
+        swaps.insert(old.clone(), name.clone());
+        for (address, name) in matched.linked_procedures() {
+            let old = format!("P{address:04X}");
+            if procedures.get(old.as_str()).is_some_and(|owners| owners.len() == 1 && owners.contains(file.as_str()))
+                && available(name, &counts)
+            {
+                counts.insert(name.to_ascii_lowercase(), 1);
+                swaps.insert(old, name.to_owned());
+            }
+        }
+        let mut votes = HashMap::new();
+        for (&holder, sibling) in &matches {
+            let (start, end) = segments[&holder];
+            let segment = &image.image[start as usize..(end as usize).min(image.image.len())];
+            sibling.linked_data_votes(segment, name, &mut votes);
+        }
+        let fitted: HashMap<_, _> = votes.into_iter().filter_map(|(block, addresses)| {
+            if addresses.len() != 1 {
+                return None;
+            }
+            let address = addresses.into_iter().next()?;
+            let size = matched.unit.data_symbols.var_blocks.get(block as usize)?.size;
+            (address >= 0 && address + size <= data_size).then_some((block, address))
+        }).collect();
+        let source = &mut named_sources[&file];
+        let mut lines: Vec<_> = source.lines().map(str::to_owned).collect();
+        let string_tags: HashSet<_> = source.lines().filter_map(|line| {
+            let declaration = DATA.captures(line)?;
+            let kind = &declaration[2];
+            kind.starts_with("string").then(|| {
+                (i64::from_str_radix(&declaration[3], 16).unwrap(),
+                    crate::tpu_line_budget::declaration_size(kind))
+            })
+        }).collect();
+        let strings: HashSet<_> = matched.unit.data_symbols.variables.iter().filter_map(|var| {
+            let address = fitted.get(&var.block)? + var.offset;
+            (var.kind.is_empty() && string_tags.contains(&(address, Some(var.size)))).then_some(var.tag)
+        }).collect();
+        for line in &mut lines {
+            let Some(decl) = DATA.captures(line) else { continue };
+            let old = &decl[1];
+            if data_declarations[old] != 1 {
+                continue;
+            }
+            let kind = &decl[2];
+            let Some(size) = crate::tpu_line_budget::declaration_size(kind) else { continue };
+            let address = i64::from_str_radix(&decl[3], 16).unwrap();
+            let mut vars: Vec<_> = matched.unit.data_symbols.variables.iter().filter_map(|var| {
+                let start = fitted.get(&var.block)? + var.offset;
+                let spelling = if var.kind.is_empty() && var.size == 256 && strings.contains(&var.tag) {
+                    "string"
+                } else {
+                    var.kind.as_str()
+                };
+                (address <= start && start < address + size).then_some((start, var, spelling))
+            }).collect();
+            vars.sort_by_key(|&(start, _, _)| start);
+            if counts.get(&old.to_ascii_lowercase()) == Some(&1) && old.starts_with('F') {
+                let mut names = HashSet::new();
+                let end = vars.iter().try_fold(address, |next, &(start, var, spelling)| {
+                    (next == start && available(&var.name, &counts)
+                        && names.insert(var.name.to_ascii_lowercase())
+                        && crate::tpu_line_budget::declaration_size(spelling) == Some(var.size)
+                        && (var.size == 1 || start % 2 == 0)).then_some(next + var.size)
+                });
+                if end == Some(address + size) {
+                    *line = vars.iter().map(|&(start, var, spelling)| {
+                        counts.insert(var.name.to_ascii_lowercase(), 1);
+                        format!("  {}: {spelling}; {{ ds:{start:04X}h }}", var.name)
+                    }).collect::<Vec<_>>().join("\n");
+                }
+            } else if let [(start, var, spelling)] = vars.as_slice() {
+                if *start == address && var.size == size && kind.eq_ignore_ascii_case(spelling)
+                    && !swaps.contains_key(old) && available(&var.name, &counts)
+                {
+                    counts.insert(var.name.to_ascii_lowercase(), 1);
+                    swaps.insert(old.to_owned(), var.name.clone());
+                }
+            }
+        }
+        *source = format!("{{ TPU symbols from {} }}\n{{ original paragraph {paragraph:04X}h }}\n{}\n",
+            matched.filename, lines.join("\n"));
+        files.insert(file, (name, matched, fitted));
+    }
+    let renamed: IndexMap<_, _> = named_sources.into_iter().map(|(file, source)| {
+        let code = blank_source(&source);
+        let mut rewritten = String::new();
+        let mut end = 0;
+        for token in IDENTIFIER.find_iter(&code) {
+            if let Some(name) = swaps.get(token.as_str()) {
+                rewritten.push_str(&source[end..token.start()]);
+                rewritten.push_str(name);
+                end = token.end();
+            }
+        }
+        rewritten.push_str(&source[end..]);
+        let text = crate::unit_text::fold_long_headers(&rewritten);
+        let Some((name, matched, fitted)) = files.get(&file) else { return (file, text) };
+        let budgeted = std::fs::read(directory.join(&matched.filename)).ok().and_then(|raw| {
+            let (total, records) = crate::tpulines::decode_tpu_tables(&matched.unit, &raw).ok()?;
+            let first = records.iter().filter_map(|record| (record.c > 1).then_some(record.c)).min()?;
+            let source = crate::tpu_line_budget::fit_interface_budget(
+                &text, &matched.unit.data_symbols.variables, fitted, first,
+            )?;
+            Some(crate::tpu_line_budget::pad_to_total(&source, total))
+        });
+        let source = budgeted.unwrap_or_else(|| {
+            let mut lines = text.splitn(4, '\n');
+            let symbols = lines.next().unwrap();
+            let origin = lines.next().unwrap();
+            let unit = lines.next().unwrap();
+            let header = crate::tpu_line_budget::trail_banners(unit, &[origin, symbols]).unwrap();
+            format!("{header}\n{}", lines.next().unwrap_or_default())
+        });
+        (format!("{name}.PAS"), source)
+    }).collect();
+    if renamed.values().all(|source| source.lines().all(|line| line.chars().count() <= 127)) {
+        *sources = renamed;
+    }
 }

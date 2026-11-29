@@ -64,19 +64,27 @@ pub fn verified_compiler_at(
 pub fn exe_compiler_at(
     root: &std::path::Path, data: &[u8],
 ) -> Option<(&'static str, PathBuf)> {
-    select_exe_compiler(data, |version| verified_compiler_at(root, version).ok())
+    select_exe_compiler(data, &crate::config::active().toolchains, |version| {
+        verified_compiler_at(root, version).ok()
+    })
 }
 
 fn select_exe_compiler<T>(
-    data: &[u8], mut locate: impl FnMut(&str) -> Option<T>,
+    data: &[u8], toolchains: &[&'static str], mut locate: impl FnMut(&str) -> Option<T>,
 ) -> Option<(&'static str, T)> {
-    crate::artifact::detect_exe_build(data).into_iter().chain(["7.01", "7.0"])
+    let detected = if toolchains == crate::config::DEFAULT_TOOLCHAINS {
+        crate::artifact::detect_exe_build(data)
+    } else {
+        None
+    };
+    detected.into_iter().chain(toolchains.iter().copied())
         .find_map(|version| locate(version).map(|path| (version, path)))
 }
 
 #[cfg(all(test, not(feature = "python")))]
 mod native_ledger_compiler_choice {
     use super::select_exe_compiler;
+    use crate::config::DEFAULT_TOOLCHAINS;
 
     const DIGIWARR: &[u8] = include_bytes!("../../corpus/DIGIWARR.EXE");
     const BOMBKI: &[u8] = include_bytes!("../../corpus/BOMBKI/BOMBKI.EXE");
@@ -88,13 +96,18 @@ mod native_ledger_compiler_choice {
 
     #[test]
     fn ledger_prefers_detected_toolchain() {
-        assert_eq!(select_exe_compiler(DIGIWARR, installed), Some(("7.0", ())));
-        assert_eq!(select_exe_compiler(BOMBKI, installed), Some(("7.01", ())));
+        assert_eq!(select_exe_compiler(DIGIWARR, &DEFAULT_TOOLCHAINS, installed), Some(("7.0", ())));
+        assert_eq!(select_exe_compiler(BOMBKI, &DEFAULT_TOOLCHAINS, installed), Some(("7.01", ())));
     }
 
     #[test]
     fn ledger_falls_back_without_detected_toolchain() {
-        assert_eq!(select_exe_compiler(OTCHLAN, installed), Some(("7.01", ())));
+        assert_eq!(select_exe_compiler(OTCHLAN, &DEFAULT_TOOLCHAINS, installed), Some(("7.01", ())));
+    }
+
+    #[test]
+    fn ledger_explicit_toolchains_win() {
+        assert_eq!(select_exe_compiler(DIGIWARR, &["7.01"], installed), Some(("7.01", ())));
     }
 }
 

@@ -333,9 +333,8 @@ pub(crate) fn reconstruct_main_70_with_splice(
         body
     };
     let mut items = if bundle.globals.is_none() && data_size > 0 && !verified_code.is_empty() {
-        crate::s5::var_core(verified_code, &[], data_size, &helper_names, &crate::s5::LayoutFlags {
-            conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32,
-        }).unwrap_or_default()
+        crate::s5::var_core(verified_code, &[], data_size, &helper_names, &crate::config::active().layout_flags())
+            .unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -537,7 +536,11 @@ pub(crate) fn reconstruct_main_70_with_splice(
     } else {
         Vec::new()
     };
-    let tape = crate::s4::elide_begin_end(tape, true);
+    let tape = match crate::config::active().elide_begin_end {
+        crate::config::Elide::None => tape,
+        crate::config::Elide::NextLine => crate::s4::elide_begin_end(tape, false),
+        crate::config::Elide::SameLine => crate::s4::elide_begin_end(tape, true),
+    };
     let groups = crate::s4::split_main_source(tape, comments)
         .map_err(|reason| format!("main statement split declined: {reason:?}"))?;
     let excluded = engine.found.ors.values()
@@ -666,7 +669,12 @@ pub(crate) fn reconstruct_main_70_with_splice(
         source.extend(lines);
     }
     source.push("end.".into());
-    Ok(crate::reindent::plan(&(source.join("\n") + "\n"), 127).0)
+    let mut source = crate::reindent::plan(&(source.join("\n") + "\n"), 127).0;
+    if crate::config::active().drop_padding && crate::reindent::code_ratio(&source).1 == 0 {
+        let offsets = crate::data_layout::padding_filler_offsets(items, Default::default());
+        source = crate::data_layout::drop_filler_lines(&source, &offsets);
+    }
+    Ok(source)
 }
 
 pub(crate) fn pre_entry_unit_splice_enabled() -> bool {

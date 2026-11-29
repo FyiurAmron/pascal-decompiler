@@ -13289,6 +13289,70 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-11-29 Standalone shared data refinement: unit statement evidence
+  and main `Val` operands now refine owned filler cells after record and
+  file layouts have claimed their storage. OTCHLAN kept the word evidence
+  at 31E4h and 586Eh, rejected the unaligned 1747h word, and emitted
+  Integer declarations at 31E4h, 586Ah, and 586Ch in TPD0D57.PAS.
+  The new source emitted 45 `Val` statements across the four checked
+  files. The initial DIGIWARR capture had split the initialized prefix's
+  filler, preventing System recovery from restoring the original data.
+  Reserving the prefix kept F0052 intact. A direct recovered-System
+  rebuild then matched the EXE exactly and had zero masked differences
+  in every ledger segment. The full DIGIWARR verifier retained the
+  exact cyan `[TPU req due to 11/26 blocks used]` marker. The unnamed
+  and sibling-named BOMBKI verifier cases both rebuilt byte for byte;
+  its main-only smoke matched the baseline in 3.303 s wall.
+  Eleven cases in the 100-case EXE group passed in standalone Rust
+  and with `TPDECOMP_RUST=0`. The census reached 1,280 of 1,440 Python
+  cases. The core gates passed 1,068 Python and 1,220 standalone Rust
+  tests.
+- 2026-11-29 Standalone parameter corpus tests: Python and Rust consumed the
+  same byte-unchanged `tests/fixtures/PARAM.PAS`. The Turbo Pascal 7.01
+  compile exposed 28 frames. The Rust tests matched the return and frame
+  allocation expectations for 27 routines, the pinned string and nested
+  call bytes, and all seven fields of each recovered parameter slot.
+  Both Python references passed with `TPDECOMP_RUST=0`, and both
+  standalone Rust counterparts passed in the serial compiler run. The
+  census reached 1,269 of 1,440 Python cases. The core gates passed
+  1,068 Python and 1,209 standalone Rust tests.
+- 2026-11-29 Standalone configuration tests: the Rust CLI loads the shipped
+  INI or an explicit replacement, validates options and compiler versions,
+  and passes the configured compiler order to the ledger. HELLO's main
+  source kept its provenance header by default and started at `program`
+  with `comments = no`. The native alignment pass removed the exact
+  F0051 pad in PADW1 only when enabled and the source was pure Pascal.
+  Turbo Pascal 7.0 and 7.01 each rebuilt the kept and dropped forms to their
+  original EXE bytes.
+  The census gained 10 reciprocal mappings, including two live compiler
+  cases, for 1,267 of 1,440 Python cases. All new reference cases passed
+  with `TPDECOMP_RUST=0`. The core gates passed 1,068 Python and 1,209
+  standalone Rust tests. The BOMBKI main-only smoke matched its baseline
+  in 12.763 s wall while the core gates ran. DIGIWARR's opt-in pre-link
+  files also matched their baseline; the live rebuild passed byte equality
+  and the exact cyan `[TPU req due to 11/26 blocks used]` marker assertion.
+- 2026-11-29 Standalone EXE test ports: the DS model now uses linked unit
+  bodies when the main has no DS references. MONSTRAM emits WSTEP as
+  Pascal, with the nine linked MONSTRA block-zero variables and no
+  names from its other blocks. The WSTEP body matches the standalone
+  TPU lift. Both MONSTRAM source projects rebuilt byte for byte with
+  Turbo Pascal 7.01.
+  BOMBKI's pre-link plan now names SWIAT, PRZEDM, and MONSTRA and follows
+  their procedure entries and linked DS fixups through to the callers.
+  The first named link differed; routing verifier retries by original
+  paragraph lets it fall back to objects and rebuild the exact EXE.
+  Full named declaration and body layout parity remains open.
+  OTCHLAN preserved its Input/Output pair at 5902h and 5A02h and cut
+  40 pre-entry pieces with the 21 recovered RET N ends, versus 19
+  without those ends.
+  DIGIWARR's opt-in pre-link files matched the baseline, and the live
+  rebuild retained byte equality and the cyan
+  `[TPU req due to 11/26 blocks used]` marker. The BOMBKI main-only
+  smoke matched its baseline in 3.320 s wall.
+  The census gained 11 reciprocal mappings (eight core and three
+  opt-in in Rust), reaching 1,257 of 1,440 Python cases. All 11
+  references passed with `TPDECOMP_RUST=0`; the core gates passed
+  1,068 Python and 1,201 standalone Rust tests.
 - 2026-11-29 Rust test ports: sibling TPU matching recovered SWIAT,
   PRZEDM, and MONSTRA for BOMBKI and matched MONSTRAM paragraph 0003h
   to the complete MONSTRA code. PRZEDM matched 33 blocks with block 3

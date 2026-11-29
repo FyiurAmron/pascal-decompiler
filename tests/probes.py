@@ -26,6 +26,8 @@ byte plus its neighbour (`mov ax,[Hi]`).
 DECDD: BASM `DD 666777` stores the full dword on 7.01 but
 only the low word on 7.0 (high word zero).
 """
+from pathlib import Path
+
 SHLMAT_SRC = """program SHLMAT;
 var x: LongInt; c: Byte;
 begin
@@ -150,70 +152,6 @@ end.
 # Parameter/frame/call corpus for ret-N recovery: one procedure per
 # parameter/result/frame shape, each body touching every declared slot,
 # every routine called from the main block. Expected TPC 7.01 bytes
-# are asserted in test_dosbox.py (prologue/epilogue/call shapes).
-PARAM_SRC = """program PARAM;
-type S20 = string[20];
-var GW: Word; GL: LongInt; GR: Real; GS: string; GB: Byte;
-procedure VB(b: Byte);
-begin GB := b; end;
-procedure VI(i: Integer);
-begin GW := i; end;
-procedure VW(w: Word);
-begin GW := w; end;
-procedure VL(x: LongInt);
-begin GL := x; end;
-procedure VR(r: Real);
-begin GR := r; end;
-procedure VB2(b: Boolean);
-begin if b then GW := 1; end;
-procedure VC(c: Char);
-begin if c = 'a' then GW := 2; end;
-procedure WV(var w: Word);
-begin w := 3; end;
-procedure WL(var l: LongInt);
-begin l := 4; end;
-procedure WS(var s: string);
-begin s := 's'; end;
-procedure VS(s: string);
-begin GS := s; end;
-procedure VS20(s: S20);
-begin GS := s; end;
-procedure PM(a, b: Integer; var c: LongInt; s: string);
-begin GW := a + b; c := GW; WriteLn(s); end;
-function FB: Byte;
-begin FB := 5; end;
-function FW: Word;
-begin FW := 6; end;
-function FL: LongInt;
-begin FL := 7; end;
-function FR: Real;
-begin FR := 8.5; end;
-function FS: string;
-begin FS := 'fs'; end;
-function FS2(x: Word): string;
-begin if x = 0 then FS2 := 'z'; end;
-function FP: Pointer;
-begin FP := nil; end;
-procedure FFar(a: Word; var l: LongInt); far;
-begin l := a; end;
-function FFarF(x: Integer): LongInt; far;
-begin FFarF := x; end;
-procedure LP(a: Word; b: Byte);
-var v: Word; t: Byte;
-begin v := a; t := b; GW := v + t; end;
-procedure Outer(a: Word);
-  procedure Inner(b: Word);
-  begin GW := a + b; end;
-begin Inner(a); end;
-procedure PC(const c: Word);
-begin GW := c; end;
-procedure PU(var u);
-begin GW := Word(u); end;
-begin
- VB(1); VI(-2); VW(3); VL(100000); VR(1.5); VB2(True); VC('z');
- WV(GW); WL(GL); WS(GS); VS('vs'); VS20('vs20');
- PM(1, 2, GL, 'hi'); GB := FB; if FP = nil then GW := 10; GW := FW; GS := FS2(7); GL := FL; GR := FR; GS := FS;
- FFar(4, GL); GL := FFarF(5); LP(6, 7); Outer(8); PC(9);
- PU(GW);
-end.
-"""
+# are asserted in test_dosbox_common.py and native_param_corpus.rs.
+PARAM_SRC = (Path(__file__).parent / "fixtures" / "PARAM.PAS").read_text(
+    encoding="ascii")

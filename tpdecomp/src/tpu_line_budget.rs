@@ -31,7 +31,7 @@ pub fn trail_banners(unit_line: &str, banners: &[&str]) -> Option<String> {
     Some(line)
 }
 
-fn declaration_size(kind: &str) -> Option<i64> {
+pub(crate) fn declaration_size(kind: &str) -> Option<i64> {
     static EXTENT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:array\[0\.\.(\d+)\] of byte|string\[(\d+)\])$").unwrap()
     });

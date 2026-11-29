@@ -40,17 +40,19 @@ No explanations, finished items or narration shall be placed here.
 - Finish standalone Rust EXE reconstruction: match the Python shared-data
   layout, pre-entry conversion, and main statement groups before enabling
   the whole-shell route by default.
-- Port standalone `--config` and verify its output and overrides against
-  the Python CLI.
+- Finish standalone configuration parity for the TPU checksum toggle and
+  comment-free bundle output.
 - Feed native unit span counts into the standalone CLI ledger and verify
   BOMBKI's named source rows.
-- Apply the native sibling TPU matches to EXE unit names, declarations,
-  callers, and line budgets.
-- Model unit-owned globals when the native EXE main does not reference
-  data, and verify the MONSTRAM bundle with its sibling TPU.
+- Complete sibling TPU naming for BOMBKI: preserve dropped declaration
+  groups and interface order, relay procedure bodies, and verify the
+  named source rebuild without the verifier's object fallback.
 - Port unmapped Python tests in batches of about 100 independent cases,
   sized to the code under test. Run the batch together and record passing,
   assertion-equivalent counterparts in [the Rust test census](docs/rust-test-census.tsv).
+  Prioritize EXE source contracts and their shared data-layout dependencies.
+- Port pointer, array, and record layout sweeps into the standalone bundle
+  model so shared declarations reach unit and main statement rendering.
 - Drop guest-host implementation uses edges the guest's emitted source never
   references (DIGIWARR TPD1A2A names TPD0176 but calls nothing from it; no
   relocation backs it): the artifact edge defeats init-order prediction, so

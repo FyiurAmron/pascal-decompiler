@@ -1,7 +1,6 @@
 use pyo3::prelude::*;
 
 mod accel;
-mod config;
 mod detect;
 mod disasm;
 mod extract;

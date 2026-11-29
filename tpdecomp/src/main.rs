@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use tpdecomp_rs::{artifact, report};
+use tpdecomp_rs::{artifact, config, report};
 use tpdecomp_rs::tpu_layout::{read_tpu, split_library, TpuVersion};
 use tpdecomp_rs::tpu_source::{reconstruct_tpu as reconstruct_unit, sibling_units};
 
@@ -62,13 +62,13 @@ fn remove_exact_record(directory: &Path) -> Result<(), String> {
     }
 }
 
-fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool) -> Result<(), String> {
+fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool, system_names: bool) -> Result<(), String> {
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
     use tpdecomp_rs::emu::{compiler_units_at, exe_compiler_at};
     use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle, reconstruct_exe_bundle_with_policy};
 
     let root = project_root()?;
-    let symbols = tpdecomp_rs::toolchain::system_symbols_at(&root);
+    let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
     let compiler = if no_ledger {
         None
     } else {
@@ -128,6 +128,7 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool)
 fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     let (mut input, mut output, mut project) = (None, None, None);
     let mut no_solve = false;
+    let mut config_path = None;
     let mut no_ledger = false;
     let mut verbose = false;
     let mut only_main = false;
@@ -136,6 +137,9 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-m" | "--only-main") => only_main = true,
+            Some("--config") => config_path = Some(Path::new(args.next().ok_or(USAGE)?)),
+            Some(arg) if arg.starts_with("--config=") =>
+                config_path = Some(Path::new(&arg["--config=".len()..])),
             Some("--no-solve") => no_solve = true,
             Some("--no-ledger") => no_ledger = true,
             Some("-y" | "--yes") => yes = true,
@@ -157,6 +161,11 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     }
     let path = Path::new(input.ok_or(USAGE)?);
     let data = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let root = project_root()?;
+    let settings = config::Config::load(&root, config_path)?;
+    let comments = settings.comments;
+    let system_names = settings.system_names;
+    config::install_cli_config(settings);
     if let Some(info) = artifact::detect_default(&data).filter(|info| info.kind == "exe") {
         if let Some(directory) = project {
             if only_main {
@@ -165,18 +174,17 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
             if info.version.as_deref() != Some("7.0") {
                 return Err("multi-segment project bundles currently require TP 7.0".into());
             }
-            return write_exe_bundle(&data, path, directory, no_ledger);
+            return write_exe_bundle(&data, path, directory, no_ledger, system_names);
         }
         if !(only_main || output.is_some()) {
             return Err("EXE input requires --project-dir or --only-main".into());
         }
         let start = start_report(path);
         let source = match info.version.as_deref() {
-            Some("5.5") => tpdecomp_rs::main_text::reconstruct_main_55(&data, path, true),
+            Some("5.5") => tpdecomp_rs::main_text::reconstruct_main_55(&data, path, comments),
             Some("7.0") => {
-                let root = project_root()?;
-                let symbols = tpdecomp_rs::toolchain::system_symbols_at(&root);
-                tpdecomp_rs::main_text::reconstruct_main_70_with_symbols(&data, path, true, symbols.as_ref())
+                let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
+                tpdecomp_rs::main_text::reconstruct_main_70_with_symbols(&data, path, comments, symbols.as_ref())
                     .or_else(|_| {
                         let mut bundle = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle(&data, path, &root, symbols.as_ref())?;
                         bundle.sources.shift_remove(&tpdecomp_rs::exe_bundle::main_program_file(path))
@@ -207,7 +215,6 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     for (name, reason) in skipped {
         eprintln!("tpdecomp: skipping sibling {name}: {reason}");
     }
-    let root = project_root()?;
     let work = root.join("build/tmp");
     let start = start_report(path);
     let plain = || reconstruct_unit(&root, &data, path, &siblings, &Default::default());

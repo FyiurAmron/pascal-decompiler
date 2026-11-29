@@ -77,10 +77,19 @@ fn red_aliases(link: &VerifiedBundleLink) -> Vec<String> {
 #[path = "../../tests/native_helpers/demotion.rs"]
 mod native_demotion;
 
-fn demotion_plan(
-    rows: &[LedgerRow], unsafe_units: &BTreeSet<i64>, main_file: &str,
-) -> (BTreeSet<i64>, Vec<String>) {
+fn source_paragraph(filename: &str, sources: &IndexMap<String, String>) -> Option<i64> {
     static UNIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"TPD([0-9A-F]{4})\.PAS$").unwrap());
+    if let Some(capture) = UNIT.captures(filename) {
+        return i64::from_str_radix(&capture[1], 16).ok();
+    }
+    let source = sources.get(filename)?;
+    crate::ledger::tpu_symbols_source(source)?;
+    crate::ledger::origin_paragraph(source)
+}
+
+fn demotion_plan(
+    rows: &[LedgerRow], unsafe_units: &BTreeSet<i64>, main_file: &str, sources: &IndexMap<String, String>,
+) -> (BTreeSet<i64>, Vec<String>) {
     let mut demote = BTreeSet::new();
     let mut escalated = Vec::new();
     for row in rows {
@@ -94,9 +103,7 @@ fn demotion_plan(
         } else if row.orig_size != row.linked_size {
             let size = |value: Option<i64>| value.map_or_else(|| "None".to_owned(), |size| size.to_string());
             escalated.push(format!("{filename}: size {}/{}", size(row.orig_size), size(row.linked_size)));
-        } else if let Some(paragraph) = UNIT.captures(filename).and_then(|capture| {
-            i64::from_str_radix(&capture[1], 16).ok()
-        }) {
+        } else if let Some(paragraph) = source_paragraph(filename, sources) {
             if unsafe_units.contains(&paragraph) {
                 escalated.push(format!("{filename}: {diffs} diffs while demoted"));
             } else {
@@ -111,14 +118,13 @@ fn demotion_plan(
 
 fn rejected_source_unit(error: &str, files: &BundleFiles) -> Option<i64> {
     static UNIT_ERROR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\b(TPD([0-9A-F]{4})\.PAS)\(\d+\): Error\b").unwrap()
+        Regex::new(r"(?i)\b([A-Z_][A-Z0-9_]*\.PAS)\(\d+\): Error\b").unwrap()
     });
     let capture = UNIT_ERROR.captures(error)?;
-    let name = &capture[1];
-    let source = files.sources.get(name)?;
+    let (name, source) = files.sources.iter().find(|(name, _)| name.eq_ignore_ascii_case(&capture[1]))?;
     let object = format!("{}.OBJ", name.strip_suffix(".PAS")?);
     if !crate::ledger::is_program(source) && !files.binaries.contains_key(&object) {
-        return i64::from_str_radix(&capture[2], 16).ok();
+        return source_paragraph(name, &files.sources);
     }
     None
 }
@@ -205,7 +211,7 @@ pub fn verify_reconstruction(
             files = reconstruct(&report.rtl_unsafe, &report.alias_reverted, false)?;
             red_round += 1;
         };
-        let (new, notes) = demotion_plan(&link.verification.rows, &report.rtl_unsafe, main_file);
+        let (new, notes) = demotion_plan(&link.verification.rows, &report.rtl_unsafe, main_file, &link.files.sources);
         for note in &notes {
             if !report.escalated.contains(note) {
                 report.escalated.push(note.clone());

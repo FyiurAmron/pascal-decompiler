@@ -76,6 +76,59 @@ const MONSTRA: &[u8] = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
 const PRZEDM: &[u8] = include_bytes!("../corpus/BOMBKI/PRZEDM.TPU");
 
 #[test]
+fn tpu_names_apply_to_bombki_bundle() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = system_symbols_at(root);
+    let reconstruct = |path: &Path| reconstruct_exe_bundle_with_splice(
+        RAW, path, root, symbols.as_ref(), Some(&Default::default()), &Default::default(), false,
+    ).unwrap().sources;
+    let plain = reconstruct(Path::new("BOMBKI.EXE"));
+    assert!(plain.contains_key("TPD129D.PAS"));
+    let named = reconstruct(&root.join("corpus/BOMBKI/BOMBKI.EXE"));
+    assert!(named.contains_key("PRZEDM.PAS") && !named.contains_key("TPD129D.PAS"));
+    assert!(named.contains_key("MONSTRA.PAS") && named.contains_key("SWIAT.PAS"));
+    for (name, paragraph) in [("PRZEDM", "129D"), ("MONSTRA", "1BC4"), ("SWIAT", "0F5D")] {
+        let source = &named[&format!("{name}.PAS")];
+        let origin = format!("{{ original paragraph {paragraph}h }}");
+        assert!(source.lines().next().unwrap().starts_with(&format!("unit {name}; {origin}")));
+        assert!(source.contains(&origin));
+    }
+    let przedm = &named["PRZEDM.PAS"];
+    let monstra = &named["MONSTRA.PAS"];
+    let main = &named["BOMBKI.PAS"];
+    assert!(przedm.lines().next().unwrap().contains("{ TPU symbols from PRZEDM.TPU }"));
+    assert!(!main.contains("TPU symbols"));
+    let has_name = |source: &str, name: &str| {
+        regex::Regex::new(&format!(r"\b{name}\b")).unwrap().is_match(source)
+    };
+    for (source, present, absent) in [
+        (przedm, &["unit PRZEDM;", "procedure TRAIN;", "var MMIECZ, MIECHO2", "var wpisz: string;",
+                   ", DUNQ: ShortInt;"][..],
+            &["P07B5", "procedure SMIERC", "G0564", "F0364", "B0262"][..]),
+        (monstra, &["unit MONSTRA;", "procedure WSTEP;", "var SILNY: Integer;"][..], &["G0664"][..]),
+        (main, &["PRZEDM"][..], &["TPD129D", "G0664", "G067C"][..]),
+    ] {
+        for item in present {
+            assert!(source.contains(item), "{item}");
+        }
+        for item in absent {
+            assert!(!source.contains(item), "{item}");
+        }
+    }
+    for name in ["PIESEK", "GRUBAS"] {
+        assert!(has_name(monstra, name), "{name}");
+        assert!(has_name(main, name), "{name}");
+    }
+    for name in ["JAKABRON", "JAKATAR"] {
+        assert!(has_name(przedm, name), "{name}");
+    }
+}
+
+#[test]
 fn tpu_units_match_bombki_segments() {
     use std::path::Path;
     use tpdecomp_rs::mz::parse_mz_bytes;
@@ -152,37 +205,79 @@ fn scan_stock_windows_empty_for_stock_crt() {
     assert!(anchors > 0);
 }
 
-#[test]
-fn ledger_marks_link_only_segments() {
+fn bombki_unnamed_bundle(splice: bool) -> &'static tpdecomp_rs::bundle_render::BundleFiles {
     use std::path::Path;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
-    use tpdecomp_rs::ledger::{build_ledger, LedgerFile};
-    use tpdecomp_rs::mz::parse_mz_bytes;
+    use std::sync::LazyLock;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
     use tpdecomp_rs::toolchain::system_symbols_at;
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let symbols = system_symbols_at(root);
-    let bundle = reconstruct_exe_bundle_with_policy(
-        RAW, Path::new("BOMBKI.EXE"), root, symbols.as_ref(),
-        Some(&Default::default()), &Default::default(),
-    ).unwrap();
-    let files = bundle.sources.into_iter().map(|(name, source)| (name, LedgerFile::Source(source)))
-        .chain(bundle.binaries.into_keys().map(|name| (name, LedgerFile::Binary))).collect();
+    fn build(splice: bool) -> tpdecomp_rs::bundle_render::BundleFiles {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let symbols = system_symbols_at(root);
+        reconstruct_exe_bundle_with_splice(
+            RAW, Path::new("BOMBKI.EXE"), root, symbols.as_ref(),
+            Some(&Default::default()), &Default::default(), splice,
+        ).unwrap()
+    }
+    static PLAIN: LazyLock<tpdecomp_rs::bundle_render::BundleFiles> = LazyLock::new(|| build(false));
+    static SPLICED: LazyLock<tpdecomp_rs::bundle_render::BundleFiles> = LazyLock::new(|| build(true));
+    if splice { &SPLICED } else { &PLAIN }
+}
+
+fn original_ledger(filler: bool) -> Vec<tpdecomp_rs::ledger::LedgerRow> {
+    use tpdecomp_rs::ledger::build_ledger;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+
     let image = parse_mz_bytes(RAW).unwrap();
     let names: std::collections::HashMap<_, _> = [
         (0, "Bombki"), (0x0f5d, "TPD0F5D"), (0x129d, "TPD129D"), (0x1bc4, "TPD1BC4"),
         (0x1c0f, "Crt"), (0x1c71, "System"), (0x1d49, "Filler"),
     ].into();
     let segments = image.relocation_segment_ranges().into_iter().filter_map(|(paragraph, _)| {
+        if !filler && paragraph == 0x1d49 {
+            return None;
+        }
         Some((paragraph, names.get(&paragraph)?.to_string()))
     });
-    let rows = build_ledger(&image, &image, &files, segments, []).unwrap();
+    build_ledger(&image, &image, &bombki_unnamed_bundle(!filler).ledger_files(), segments, []).unwrap()
+}
+
+#[test]
+fn ledger_marks_link_only_segments() {
+    let rows = original_ledger(true);
     let extra = rows.iter().find(|row| row.filename == "Filler").unwrap();
     assert_eq!((extra.orig_size, extra.linked_size, extra.linked_para), (None, Some(96), Some(0x1d49)));
     assert_eq!((extra.orig_relocs, extra.new_relocs), (None, None));
     let system = rows.iter().find(|row| row.filename == "System").unwrap();
     assert_eq!((system.orig_size, system.linked_size, system.linked_para), (None, Some(3456), Some(0x1c71)));
     assert_eq!(system.new_relocs, None);
+}
+
+#[test]
+fn ledger_pairs_bundle_files_to_segments() {
+    let rows = original_ledger(false);
+    let by_file: std::collections::HashMap<_, _> = rows.iter().map(|row| (row.filename.as_str(), row)).collect();
+    for (file, size) in [
+        ("BOMBKI.PAS", 62928), ("TPD0F5D.PAS", 13312), ("TPD129D.PAS", 37488),
+        ("TPD1BC4.PAS", 1200), ("_TPD1C71.PAS", 3456), ("_TPD1C0F.PAS", 1568),
+    ] {
+        assert_eq!(by_file[file].orig_size, Some(size), "{file}");
+    }
+    assert_eq!(by_file["BOMBKI.PAS"].linked_para, Some(0));
+    assert_eq!(by_file["_TPD1C71.PAS"].linked_size, None);
+    assert_eq!(by_file["_TPD1C71.PAS"].new_relocs, Some(0));
+    let system = by_file["System"];
+    assert_eq!((system.orig_size, system.linked_size, system.linked_para), (None, Some(3456), Some(0x1c71)));
+    assert_eq!((system.orig_relocs, system.new_relocs), (None, None));
+    assert_eq!(by_file["_TPD1C0F.PAS"].linked_para, Some(0x1c0f));
+    assert!(rows.iter().all(|row| row.content_diffs.is_none_or(|diffs| diffs == 0)));
+    assert!(rows.iter().all(|row| row.linked_size.zip(row.orig_size).is_none_or(|(linked, orig)| linked == orig)));
+    assert!(!rows.iter().any(|row| row.filename.contains("1D49")));
+}
+
+#[test]
+fn bombki_main_uses_follows_evidence_order() {
+    assert!(bombki_unnamed_bundle(true).sources["BOMBKI.PAS"].contains("uses Crt, TPD1BC4, TPD129D, TPD0F5D;"));
 }
 
 fn reconstruct_with_bombki_siblings(raw: &[u8]) -> String {

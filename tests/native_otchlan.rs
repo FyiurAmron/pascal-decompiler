@@ -29,6 +29,172 @@ mod splice_source {
     }
 
     #[test]
+    fn word_refinement_declares_index() {
+        use tpdecomp_rs::{bundle_data, data_layout, exe, helpers, mz, s5};
+
+        let image = mz::parse_mz_bytes(include_bytes!("../corpus/OTCHLAN.EXE")).unwrap();
+        let main = exe::decode_main(&image);
+        let system = main.system_segment.unwrap();
+        let (_, end) = image.relocation_segment_ranges().into_iter().find(|&(start, _)| start == system).unwrap();
+        let names = helpers::shape_offsets(&image.image[(system * 16) as usize..(end * 16) as usize])
+            .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
+        let prefix = exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+        let split = exe::split_main(&main.instructions, true).unwrap();
+        let code: Vec<_> = prefix.verified_instructions().chain(&main.instructions[split.body]).cloned().collect();
+        let data = image.reloc_targets().into_iter().max().unwrap();
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let items = s5::var_core(&code, &[], (image.ss - data) * 16, &names, &flags).unwrap();
+        let mut merged = indexmap::IndexMap::new();
+        for paragraph in [0x0d57, 0x13ed, 0x17c6] {
+            for (offset, kind) in bundle_data::unit_var_evidence(&image, paragraph, &names).unwrap_or_default() {
+                if kind == "integer" {
+                    merged.insert(offset, kind);
+                } else {
+                    merged.entry(offset).or_insert(kind);
+                }
+            }
+        }
+        for address in [0x31e4, 0x1747, 0x586e] {
+            assert_eq!(merged.get(&address), Some(&"word"), "{address:04X}h");
+        }
+        let clean = data_layout::scrub_var_evidence(&items, &merged, &Default::default());
+        assert_eq!(clean.get(&0x31e4), Some(&"word"));
+        assert_eq!(clean.get(&0x586e), Some(&"word"));
+        assert!(!clean.contains_key(&0x1747));
+        let refined = data_layout::refine_global_items(&items, &clean, None).unwrap();
+        for address in [0x31e4, 0x586a, 0x586e] {
+            assert!(refined.contains(&("word".into(), address, 2)), "{address:04X}h");
+        }
+    }
+
+    #[test]
+    fn word_refinement_declares_shared() {
+        for declaration in ["  G31E4: Integer;", "  G586A: Integer;", "  G586C: Integer;"] {
+            assert!(host().contains(declaration), "{declaration}");
+        }
+    }
+
+    #[test]
+    fn val_rows_convert_unit_sites() {
+        let main = main_source();
+        let host = host();
+        let middle = &plan().sources["TPD13ED.PAS"];
+        let last = &plan().sources["TPD17C6.PAS"];
+        for (source, count) in [(host, 26), (middle, 4), (last, 4), (main, 11)] {
+            assert_eq!(source.matches("Val(").count(), count);
+        }
+        assert!(!host.contains("1299h"));
+        assert!(!middle.contains("1299h"));
+        for line in [
+            "G2D38: Integer; { ds:2D38h }", "G3740: Integer; { ds:3740h }",
+            "G4578: Integer; { ds:4578h }", "G02F8: Integer; { ds:02F8h }",
+            "  Val(A0, L1038, G2D38);",
+        ] {
+            assert!(host.contains(line), "{line}");
+        }
+        for line in ["  Val(L74, L2, G02F8);", "  Val(A2, A5, L772);", "    Val(L560, L562, G02F8);"] {
+            assert!(main.contains(line), "{line}");
+        }
+        assert!(middle.contains("  Val(A1, L774, G3740);"));
+        assert!(last.contains("  Val(L1282, L1540, G4578);"));
+    }
+
+    #[test]
+    fn unit_0d57_val_char_source_materializes() {
+        assert!(host().contains("Val(A0[L278], L280, G2D38);"));
+        assert_eq!(host().matches("call TPDR1BAE + 1299h").count(), 0);
+    }
+
+    #[test]
+    fn randomize_statement_rows() {
+        for (name, statement, count) in [
+            ("OTCHLAN.PAS", "  Randomize;", 9), ("TPD13ED.PAS", "  Randomize;", 7),
+            ("TPD17C6.PAS", "  Randomize;", 1), ("TPD0CFB.PAS", "        Randomize;", 1),
+        ] {
+            assert_eq!(plan().sources[name].matches(statement).count(), count, "{name}");
+        }
+    }
+
+    #[test]
+    fn word_zero_local_spells_zero() {
+        assert!(main_source().contains("  L90 := 0;\n  L20 := Copy(G01B0, 1, 1);\n"));
+        assert!(host().contains("  L1038 := 0;\n  Val(A0, L1038, G2D38);\n"));
+    }
+
+    #[test]
+    fn standard_pair_drops_even_when_the_crt_opens_it() {
+        use tpdecomp_rs::bundle_data::{classify_data_ownership, plan_bundle_variables,
+            system_data_range, ForeignData};
+        use tpdecomp_rs::{exe, helpers, mz, s5};
+
+        let image = mz::parse_mz_bytes(include_bytes!("../corpus/OTCHLAN.EXE")).unwrap();
+        let main = exe::decode_main(&image);
+        let system = main.system_segment.unwrap();
+        let bounds: std::collections::HashMap<_, _> = image.relocation_segment_ranges().into_iter().collect();
+        let names = helpers::shape_offsets(&image.image[(system * 16) as usize..(bounds[&system] * 16) as usize])
+            .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
+        let data = image.reloc_targets().into_iter().max().unwrap();
+        let units = [0x0cfb, 0x0d57, 0x13ed, 0x17c6];
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let model = plan_bundle_variables(&image, &main, data, &units,
+            &Default::default(), &Default::default(), &Default::default(), &flags,
+        ).unwrap().unwrap();
+        let foreign = [
+            ForeignData { paragraph: system, range: system_data_range(&image, data), demoted: false },
+            ForeignData { paragraph: 0x1b44, range: None, demoted: true },
+        ];
+        let ownership = classify_data_ownership(&image, &main, &model.items, &units, &foreign, &names);
+        assert_eq!(ownership.standard_files, [0x5902, 0x5a02].into());
+        let source = &plan().sources["TPD13ED.PAS"];
+        assert!(!source.lines().any(|line| line == "  G5902: Text;"));
+        assert!(!source.lines().any(|line| line == "  G5A02: Text;"));
+        assert!(!source.contains("WriteLn(G5A02"));
+        assert!(source.contains("WriteLn('Nie starcza ci many.');"));
+    }
+
+    #[test]
+    fn span_pieces_cut_recovered_ret_n() {
+        use tpdecomp_rs::pre_entry_text::{pre_entry_asm_items, recover_pre_entry_params, split_pre_entry_pieces};
+        use tpdecomp_rs::span_text::AssemblyContext;
+        use tpdecomp_rs::{bundle_data, exe, helpers, mz, s5};
+
+        let image = mz::parse_mz_bytes(include_bytes!("../corpus/OTCHLAN.EXE")).unwrap();
+        let main = exe::decode_main(&image);
+        let system = main.system_segment.unwrap();
+        let layout = exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+        let items = pre_entry_asm_items(&main.pre_entry, &layout, &Default::default(), &Default::default(),
+            AssemblyContext {
+                code_units: &Default::default(), entries: &Default::default(), system: Some(system),
+                far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
+                paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(), comments: true,
+            });
+        assert_eq!(split_pre_entry_pieces(&main.pre_entry, &layout, items.clone(), &Default::default()).unwrap().len(), 19);
+        let bounds: std::collections::HashMap<_, _> = image.relocation_segment_ranges().into_iter().collect();
+        let helpers = helpers::shape_offsets(&image.image[(system * 16) as usize..(bounds[&system] * 16) as usize])
+            .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
+        let body = &main.instructions[exe::split_main(&main.instructions, true).unwrap().body];
+        let code: Vec<_> = layout.verified_instructions().chain(body).cloned().collect();
+        let data = image.reloc_targets().into_iter().max().unwrap();
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let globals = s5::var_core(&code, &[], (image.ss - data) * 16, &helpers, &flags).unwrap();
+        let variables = bundle_data::variable_symbols(&globals, |_, _| String::new());
+        let recovered = recover_pre_entry_params(
+            &main.pre_entry, &layout, &main.pre_entry_relocs, &helpers, &variables.names, body,
+        );
+        assert_eq!(recovered.len(), 21);
+        let mut previous_end = 0;
+        let ends: std::collections::HashSet<_> = layout.spans.iter().filter_map(|&(start, end)| {
+            if start < previous_end {
+                return None;
+            }
+            previous_end = end;
+            recovered.contains_key(&start).then_some(end)
+        }).collect();
+        assert_eq!(ends.len(), 21);
+        assert_eq!(split_pre_entry_pieces(&main.pre_entry, &layout, items, &ends).unwrap().len(), 40);
+    }
+
+    #[test]
     fn cracked_bundle_stays_dos_83_linkable() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let files = reconstruct_exe_bundle_with_splice(

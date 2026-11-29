@@ -54,6 +54,17 @@ fn digiwarr_source_plan() -> &'static BundleFiles {
 }
 
 #[test]
+fn digiwarr_byte_copies_render() {
+    let files = &digiwarr_source_plan().sources;
+    let main = &files["DIGIWARR.PAS"];
+    assert!(main.lines().any(|line| line == "  B85FA := B04A6;"));
+    assert!(!main.contains("mov byte ptr [85FAh], al"));
+    let unit = &files["TPD174C.PAS"];
+    assert!(unit.lines().any(|line| line == "  TPD19FF.BA7A6 := TPD19FF.B8657;"));
+    assert!(unit.lines().any(|line| line == "  TPD19FF.BC816 := TPD19FF.B8656;"));
+}
+
+#[test]
 fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
     let mut total = 0;
