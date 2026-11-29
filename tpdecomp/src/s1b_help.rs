@@ -25,6 +25,13 @@ use crate::s1b::SpanCtx;
 use crate::span::{MInsn, has_pfx};
 use crate::x86_ids::{X86_INS_CALL, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JNE, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_MOV, X86_INS_PUSH, X86_INS_XOR};
 
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/render.rs"]
+mod native_render_helpers;
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/span.rs"]
+mod native_span_helpers;
+
 /// Twin of `reconstruct.param_slot_name`: Pascal name of the
 /// index-th recovered parameter.
 pub fn param_slot_name(index: i64) -> String {

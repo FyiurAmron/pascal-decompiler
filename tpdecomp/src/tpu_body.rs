@@ -11,6 +11,10 @@ use crate::span::has_pfx;
 use crate::tpu_layout::{Block, ParsedTpu, Reloc, TpuVersion};
 use crate::x86_ids::*;
 
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/tpu_fixture_bodies.rs"]
+mod fixture_bodies;
+
 pub struct TpuBody<'a> {
     pub entry: i64,
     pub block: i64,

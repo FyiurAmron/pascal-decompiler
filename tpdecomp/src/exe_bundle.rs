@@ -88,6 +88,7 @@ pub fn reconstruct_exe_bundle_with_policy(
     let mut main_symbols = MainBundleSymbols::default();
     let mut unit_uses_system = false;
     let mut check_data_base = false;
+    let system_range = system_data_range(&image, layout.data_paragraph);
     if !layout.units.is_empty() {
         let requirements = unit_requirements(&image, &layout, system, &kinds, &demoted_paragraphs)?;
         resolve_entry_collisions(&mut layout, &patched);
@@ -137,7 +138,7 @@ pub fn reconstruct_exe_bundle_with_policy(
             let foreign: Vec<_> = demoted.keys().chain(patched.iter()).map(|&paragraph| ForeignData {
                 paragraph, range: None, demoted: demoted_paragraphs.contains(&paragraph),
             }).chain([ForeignData {
-                paragraph: system, range: system_data_range(&image, layout.data_paragraph), demoted: false,
+                paragraph: system, range: system_range.clone(), demoted: false,
             }]).collect();
             let start = system as usize * 16;
             let end = (start + size as usize).min(image.image.len());
@@ -158,11 +159,27 @@ pub fn reconstruct_exe_bundle_with_policy(
             if !records.is_empty() {
                 model.items = crate::data_layout::carve_table_cells(model.items, &Default::default(), &records);
             }
+            model.items = crate::bundle_data::carve_bundle_io_cells(
+                model.items, &image, &main, &app_units, system, &helpers,
+            );
+            if let Some(range) = &system_range {
+                // Keep the low-data and System placeholders separately addressable.
+                if let Some(index) = model.items.iter().position(|(kind, offset, width)| {
+                    kind == "filler" && *offset < range.start && range.start < offset + width
+                }) {
+                    let (kind, offset, width) = &model.items[index];
+                    let left = range.start - offset;
+                    model.items.splice(index..=index, [
+                        (kind.clone(), *offset, left),
+                        (kind.clone(), range.start, width - left),
+                    ]);
+                }
+            }
             let mut declarations = model.declarations(&ownership.skip, GlobalLayouts {
                 pointers: &Default::default(), tables: &Default::default(), records: &records,
                 record_bases: &record_bases, overlays: &Default::default(),
             }, true).ok_or("shared data declarations decline")?;
-            let seed = system_data_range(&image, layout.data_paragraph)
+            let seed = system_range.as_ref()
                 .filter(|range| range.start > 2).map(|range| range.start + 0x3C)
                 .filter(|&seed| {
                     for block in declarations.units.values_mut().chain(declarations.main.iter_mut()) {
@@ -486,7 +503,7 @@ pub fn reconstruct_exe_bundle_with_policy(
     })?;
     sources.insert(format!("{}.PAS", documentary.name), documentary.source);
     sources.insert(main_program_file(path), source);
-    if let Some(range) = system_data_range(&image, layout.data_paragraph) {
+    if let Some(range) = system_range {
         let base = (layout.data_paragraph * 16) as usize;
         let has_low_tables = layout.units.keys().filter_map(|&paragraph| variable_evidence(&image, paragraph))
             .any(|code| (0..code.len() as i64).any(|index| {

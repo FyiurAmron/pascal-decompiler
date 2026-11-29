@@ -18,6 +18,10 @@ pub fn variable_evidence(image: &Mz, paragraph: i64) -> Option<Vec<MInsn>> {
 }
 
 fn variable_bodies(image: &Mz, paragraph: i64) -> Option<Vec<Vec<MInsn>>> {
+    unit_span_bodies(image, paragraph, 3, 2)
+}
+
+fn unit_span_bodies(image: &Mz, paragraph: i64, head: i64, tail: i64) -> Option<Vec<Vec<MInsn>>> {
     let code = crate::exe::analyse_linked_code(image, paragraph)?;
     let base = paragraph * 16;
     let relocations = image.relocs.iter().filter_map(|&(holder, offset)| {
@@ -25,8 +29,8 @@ fn variable_bodies(image: &Mz, paragraph: i64) -> Option<Vec<Vec<MInsn>>> {
     }).collect();
     let mut instructions = Vec::new();
     for (start, end) in code.spans {
-        let body_start = start + 3;
-        let body_end = end - 2;
+        let body_start = start + head;
+        let body_end = end - tail;
         if body_start >= body_end {
             continue;
         }
@@ -41,6 +45,50 @@ fn variable_bodies(image: &Mz, paragraph: i64) -> Option<Vec<Vec<MInsn>>> {
         instructions.push(body);
     }
     Some(instructions)
+}
+
+/// Recover file and transfer-buffer declarations from the main body and linked units.
+pub(crate) fn carve_bundle_io_cells(
+    items: Vec<DataItem>,
+    image: &Mz, main: &crate::exe::MainCode, units: &[i64],
+    system: i64, helpers: &HashMap<i64, String>,
+) -> Vec<DataItem> {
+    let split = crate::exe::split_main(&main.instructions, true);
+    let main_body = split.as_ref().map_or(&[][..], |split| &main.instructions[split.body.clone()]);
+    let unit_bodies: Vec<_> = units.iter()
+        .flat_map(|&paragraph| unit_span_bodies(image, paragraph, 0, 0).into_iter().flatten())
+        .collect();
+    let bodies: Vec<_> = std::iter::once(main_body).chain(unit_bodies.iter().map(Vec::as_slice)).collect();
+    let files = sweep_untyped_files(&bodies, system, helpers);
+    let (buffers, pointers) = crate::s2::sweep_buf_offsets(bodies, helpers);
+    crate::data_layout::carve_io_cells(items, &HashSet::new(), &files, &pointers, &buffers)
+}
+
+/// Name globals backed by untyped-file helpers and reject conflicting Text evidence.
+fn sweep_untyped_files(
+    bodies: &[&[MInsn]], system: i64, helpers: &HashMap<i64, String>,
+) -> HashSet<i64> {
+    let mut files = crate::s2::sweep_untyped_offsets(bodies, system, helpers);
+    if files.is_empty() {
+        return files;
+    }
+    // Unit-side references can name cells inside an otherwise unmodeled
+    // filler run. Do not replace those cells with a file record.
+    let references: HashSet<_> = bodies.iter().flat_map(|body| data_references(body)).collect();
+    files.retain(|&offset| !(offset + 1..offset + 128).any(|byte| references.contains(&byte)));
+    for body in bodies {
+        for position in 0..body.len() as i64 {
+            let Some((offset, _)) = crate::m1::text_file_arm(body, position) else { continue };
+            if !files.contains(&offset) {
+                continue;
+            }
+            // An inconclusive Text probe also blocks a declaration carve.
+            if crate::s2::text_file_use(body, position, helpers, true) {
+                files.remove(&offset);
+            }
+        }
+    }
+    files
 }
 
 pub struct ForeignData {

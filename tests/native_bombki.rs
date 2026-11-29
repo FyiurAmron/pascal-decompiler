@@ -1,5 +1,75 @@
 #![cfg(not(feature = "python"))]
 
+fn bombki_tpu_line_tables(raw: &[u8]) -> (i64, Vec<tpdecomp_rs::tpulines::ProcLines>) {
+    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+    let unit = read_tpu(raw, TpuVersion::Tp70).unwrap();
+    tpdecomp_rs::tpulines::decode_tpu_tables(&unit, raw).unwrap()
+}
+
+#[test]
+fn decode_monstra_table_exact() {
+    let (total, records) = bombki_tpu_line_tables(include_bytes!("../corpus/BOMBKI/MONSTRA.TPU"));
+    assert_eq!(total, 53);
+    assert_eq!(records.len(), 1);
+    let r = &records[0];
+    assert_eq!((r.a, r.c, r.eoff, r.begin, r.nlines, r.prologue), (726, 9, 555, 10, 42, 10));
+    let entries = [&[5, 6][..], &[28; 14], &[0], &[9; 20], &[28, 12, 5]].concat();
+    assert_eq!(r.entries, entries);
+}
+
+#[test]
+fn decode_przedm_two_byte_sizes() {
+    let (total, records) = bombki_tpu_line_tables(include_bytes!("../corpus/BOMBKI/PRZEDM.TPU"));
+    assert_eq!(total, 1575);
+    assert_eq!(records.len(), 34);
+    let por = records.iter().find(|r| r.c == 384).unwrap();
+    assert_eq!((por.begin, por.nlines), (385, 88));
+    assert_eq!(por.entries.len(), 86);
+    assert_eq!(por.entries[16], 176);
+    assert_eq!(por.entries[23], 259);
+    assert_eq!(por.entries[47], 236);
+    assert_eq!(por.entries[54], 139);
+    assert_eq!(por.entries.iter().max(), Some(&259));
+}
+
+#[test]
+fn decode_covers_begin_plus_one_to_end_minus_one() {
+    for (name, raw) in [
+        ("MONSTRA", include_bytes!("../corpus/BOMBKI/MONSTRA.TPU").as_slice()),
+        ("PRZEDM", include_bytes!("../corpus/BOMBKI/PRZEDM.TPU").as_slice()),
+        ("SWIAT", include_bytes!("../corpus/BOMBKI/SWIAT.TPU").as_slice()),
+    ] {
+        let (_, records) = bombki_tpu_line_tables(raw);
+        assert!(!records.is_empty(), "{name}");
+        for r in records {
+            assert_eq!(r.entries.len() as i64, r.nlines - 2, "{name}:{}", r.c);
+        }
+    }
+}
+
+#[test]
+fn chain_smierc_island() {
+    use tpdecomp_rs::s1a::{long_expr_chain, LongDst, LongNode};
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let hex = "a0de00988bf0d1e0d1e001f0995250b83200509a4751510931d28bc88bdaa156002dfa009903c113d3595b2bc11bd3a35600";
+    let raw: Vec<_> = (0..hex.len()).step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let insns = disassemble_rs(&raw, 0xB89, &Default::default());
+    let (dst, tree, size) = long_expr_chain(
+        &insns, 0, &[(0x5147, "random_limit".into())].into(), None,
+    ).unwrap();
+    assert!(matches!(dst, LongDst::Global(0x56)));
+    assert_eq!(size as usize, raw.len());
+    let LongNode::Bin(op, left, right) = tree else { panic!("expected subtraction") };
+    assert_eq!(op, "-");
+    let LongNode::Bin(op, mem, random) = *left else { panic!("expected addition") };
+    assert_eq!(op, "+");
+    assert!(matches!(*mem, LongNode::Mem(0x56, ref op, 250, ref width) if op == "-" && width == "cwd"));
+    assert!(matches!(*random, LongNode::Random(ref kind, 50, 0, 0, 0) if kind == "imm"));
+    assert!(matches!(*right, LongNode::ByteProd(0xDE, 5, true)));
+}
+
 const RAW: &[u8] = include_bytes!("../corpus/BOMBKI/BOMBKI.EXE");
 const SWIAT: &[u8] = include_bytes!("../corpus/BOMBKI/SWIAT.TPU");
 const MONSTRA: &[u8] = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");

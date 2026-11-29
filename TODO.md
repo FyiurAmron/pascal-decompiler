@@ -42,8 +42,9 @@ No explanations, finished items or narration shall be placed here.
   the whole-shell route by default.
 - Port standalone `--config` and verify its output and overrides against
   the Python CLI.
-- Port unmapped Python assertions one case at a time. Record verified 1:1
-  counterparts in [the Rust test census](docs/rust-test-census.tsv).
+- Port unmapped Python tests in batches of about 100 independent cases,
+  sized to the code under test. Run the batch together and record passing,
+  assertion-equivalent counterparts in [the Rust test census](docs/rust-test-census.tsv).
 - Drop guest-host implementation uses edges the guest's emitted source never
   references (DIGIWARR TPD1A2A names TPD0176 but calls nothing from it; no
   relocation backs it): the artifact edge defeats init-order prediction, so

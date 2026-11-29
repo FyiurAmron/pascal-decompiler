@@ -1,5 +1,8 @@
 //! Rust core and optional Python compatibility bindings for tpdecomp.
 
+#[cfg(all(test, not(feature = "python")))]
+extern crate self as tpdecomp_rs;
+
 pub mod artifact;
 pub mod bundle_data;
 pub mod bundle_link;

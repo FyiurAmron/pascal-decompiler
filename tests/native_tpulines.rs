@@ -1,0 +1,196 @@
+#![cfg(not(feature = "python"))]
+
+use tpdecomp_rs::tpulines::{decode_section, reflow_body, LineView};
+
+fn stmt(text: &str, nbytes: i64) -> LineView {
+    LineView {
+        text: text.into(), nbytes, is_comment: false, has_insn: false,
+        plabel: false, cont: false, and_parts: Vec::new(),
+    }
+}
+
+fn structural(text: &str) -> LineView {
+    stmt(text, 0)
+}
+
+fn reflow(lines: &[LineView], entries: &[i64]) -> Option<Vec<String>> {
+    reflow_body(lines, entries, 8)
+}
+
+#[test]
+fn decode_declines_framed_record() {
+    let section = b"\x00\x00\x00\x00\x0d\x00\
+        \x35\x01\x00\x00\x06\x00\x00\x00\x08\x00\x04\x00\
+        \x0e\x05\x06\x04\x00\x00\x00\x00\x01\x00\x00\x00\
+        \x0c\x00\x02\x00\x0a\x02";
+    assert!(decode_section(section, 1, true).is_err());
+}
+
+#[test]
+fn decode_single_line_bodies_are_bare_headers() {
+    let section = b"\x00\x00\x00\x00\x08\x00\
+        \xaa\x01\x00\x00\x06\x00\x00\x00\x06\x00\x01\x00\x06\
+        \x07\x01\x00\x00\x07\x00\x00\x00\x07\x00\x01\x00\x08\
+        \x00\x00\x00\x00\x01\x00\x00\x00\x08\x00\x01\x00\x06";
+    let (total, records) = decode_section(section, 2, true).unwrap();
+    assert_eq!(total, 8);
+    let fields: Vec<_> = records.iter().map(|r| {
+        (r.a, r.c, r.eoff, r.begin, r.nlines, r.prologue, r.entries.as_slice())
+    }).collect();
+    assert_eq!(fields, [(426, 6, 0, 6, 1, 6, &[][..]), (263, 7, 0, 7, 1, 8, &[]), (0, 1, 0, 8, 1, 6, &[])]);
+}
+
+#[test]
+fn decode_two_line_body_terminates_empty() {
+    let section = b"\x00\x00\x00\x00\x08\x00\x03\x01\x00\x00\x05\x00\x00\x00\x06\x00\x02\x00\x0a\x02";
+    let (total, records) = decode_section(section, 1, false).unwrap();
+    assert_eq!(total, 8);
+    let fields: Vec<_> = records.iter().map(|r| (r.a, r.c, r.begin, r.nlines, r.entries.as_slice())).collect();
+    assert_eq!(fields, [(259, 5, 6, 2, &[][..])]);
+}
+
+#[test]
+fn reflow_identity() {
+    let lines = [stmt("  A := 1;", 6), stmt("  B := 2;", 6)];
+    assert_eq!(reflow(&lines, &[6, 6]).unwrap(), ["  A := 1;", "  B := 2;"]);
+}
+
+#[test]
+fn reflow_inserts_blanks_for_zero_runs() {
+    let lines = [stmt("  A := 1;", 6), stmt("  B := 2;", 6)];
+    assert_eq!(reflow(&lines, &[6, 0, 0, 6]).unwrap(), ["  A := 1;", "", "", "  B := 2;"]);
+}
+
+#[test]
+fn reflow_structural_lines_take_zeros() {
+    let lines = [stmt("  if C then Exit;", 10), structural("  begin"),
+        stmt("    A := 1;", 6), structural("  end;")];
+    assert_eq!(reflow(&lines, &[10, 0, 6, 0]).unwrap(),
+        ["  if C then Exit;", "  begin", "    A := 1;", "  end;"]);
+}
+
+#[test]
+fn reflow_merges_structural_onto_previous() {
+    let lines = [stmt("  if C then", 10), structural("  begin"),
+        stmt("    A := 1;", 6), structural("  end;")];
+    assert_eq!(reflow(&lines, &[10, 6, 0]).unwrap(), ["  if C then begin", "    A := 1;", "  end;"]);
+}
+
+#[test]
+fn reflow_packs_statement_onto_leading_structural() {
+    let lines = [structural("  repeat"), stmt("    A := 1;", 5)];
+    assert_eq!(reflow(&lines, &[5, 0]).unwrap(), ["  repeat A := 1;", ""]);
+}
+
+#[test]
+fn reflow_packs_statements_to_a_sum() {
+    let lines = [stmt("  A := 1;", 6), stmt("  B := 2;", 6)];
+    assert_eq!(reflow(&lines, &[12]).unwrap(), ["  A := 1; B := 2;"]);
+}
+
+#[test]
+fn reflow_folds_long_statements() {
+    let long = "  if (AAAA = 1) or (BBBB = 2) or (CCCC = 3) or (DDDD = 4) or \
+        (EEEE = 5) or (FFFF = 6) or (GGGG = 7) or (HHHH = 8) or (IIII = 9) then X := 1;";
+    assert!(long.len() > 127);
+    let out = reflow(&[stmt(long, 90)], &[90, 0, 0]).unwrap();
+    assert_eq!(out.len(), 3);
+    assert!(out.iter().all(|line| line.len() <= 127));
+    assert!(out[0].starts_with("  if (AAAA"));
+    assert_eq!([out[0].trim(), out[1].trim()].join(" "), long.trim());
+}
+
+#[test]
+fn reflow_declines_over_budget() {
+    let lines = [stmt("  A := 1;", 6), stmt("  B := 2;", 6)];
+    assert!(reflow(&lines, &[6]).is_none());
+}
+
+#[test]
+fn reflow_declines_size_mismatch() {
+    assert!(reflow(&[stmt("  A := 1;", 99)], &[6]).is_none());
+}
+
+#[test]
+fn reflow_retro_packs_trailing_structural() {
+    let lines = [structural("  begin"), stmt("    A := 1;", 6), structural("  end;"), structural("  end;")];
+    assert_eq!(reflow(&lines, &[0, 6, 0]).unwrap(), ["  begin", "    A := 1;", "  end; end;"]);
+}
+
+#[test]
+fn reflow_keeps_asm_blocks_verbatim() {
+    let nop = LineView { has_insn: true, ..stmt("    nop", 1) };
+    let asm = [structural("  asm"), nop.clone(), nop, structural("  end;")];
+    assert_eq!(reflow(&asm, &[2, 0, 0, 0]).unwrap(), ["  asm", "    nop", "    nop", "  end;"]);
+    assert!(reflow(&asm, &[2, 0, 5, 0]).is_none());
+}
+
+#[test]
+fn reflow_tolerates_boundary_bytes() {
+    assert_eq!(reflow(&[stmt("  A := 1;", 24)], &[28]).unwrap(), ["  A := 1;"]);
+    assert!(reflow(&[stmt("  A := 1;", 10)], &[28]).is_none());
+}
+
+fn fused_header(nbytes: i64) -> LineView {
+    LineView {
+        and_parts: vec!["A = 1".into(), "B = 2".into()],
+        ..stmt("  if (A = 1) and (B = 2) then begin", nbytes)
+    }
+}
+
+#[test]
+fn reflow_keeps_fused_header_on_single_entry() {
+    let lines = [fused_header(33), stmt("    X := 1;", 6), structural("  end;")];
+    assert_eq!(reflow(&lines, &[33, 6, 0]).unwrap(),
+        ["  if (A = 1) and (B = 2) then begin", "    X := 1;", "  end;"]);
+}
+
+#[test]
+fn reflow_splits_fused_header_on_two_entries() {
+    let lines = [fused_header(30), stmt("    X := 1;", 6), structural("  end;")];
+    assert_eq!(reflow(&lines, &[12, 18, 6, 0]).unwrap(),
+        ["  if (A = 1) then begin", "    if (B = 2) then begin", "    X := 1;", "    end; end;"]);
+}
+
+#[test]
+fn reflow_unbraces_single_if_to_pack() {
+    let tail = format!("X := '{}';", "p".repeat(104));
+    assert!(format!("if C then begin {tail}").len() > 127);
+    let expected = format!("  if C then {tail}");
+    assert!(expected.len() <= 127);
+    let lines = [stmt("  if C then begin", 26), stmt(&format!("    {tail}"), 28), structural("  end;")];
+    assert_eq!(reflow(&lines, &[54]).unwrap(), [expected]);
+}
+
+#[test]
+fn reflow_unbraces_separate_begin_end() {
+    let lines = [stmt("  if C then", 20), structural("  begin"),
+        stmt("    X := 1;", 28), structural("  end;")];
+    assert_eq!(reflow(&lines, &[48]).unwrap(), ["  if C then X := 1;"]);
+}
+
+#[test]
+fn reflow_declines_unbalanced_unbrace() {
+    let lines = [stmt("  X := 1;", 6), structural("  end;"), stmt("  Y := 2;", 6)];
+    assert!(reflow(&lines, &[12]).is_none());
+}
+
+#[test]
+fn reflow_packs_at_column_zero_to_fit() {
+    let text = "if (wpisz = 'ZACHOD') and (PRZEPUSTKA = 0) then \
+        WriteLn('QUEST-MASTER MOWI CI : BARDZO MI PRZYKRO ALE MUSISZ MIEC PRZEPUSTKE');";
+    assert_eq!(text.len(), 127);
+    let (head, tail) = text.split_once(" then ").unwrap();
+    let lines = [stmt(&format!("  {head} then begin"), 26),
+        stmt(&format!("    {tail}"), 28), structural("  end;")];
+    assert_eq!(reflow(&lines, &[54]).unwrap(), [text]);
+}
+
+#[test]
+fn reflow_end_else_begin_carries_jump_bytes() {
+    let lines = [stmt("  if A > 1 then", 7), structural("  begin"),
+        stmt("    A := 2;", 6), stmt("  end else begin", 2),
+        stmt("    B := 3;", 6), structural("  end;")];
+    assert_eq!(reflow(&lines, &[7, 0, 6, 2, 6, 0]).unwrap(),
+        ["  if A > 1 then", "  begin", "    A := 2;", "  end else begin", "    B := 3;", "  end;"]);
+}

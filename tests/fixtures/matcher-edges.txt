@@ -1,0 +1,2332 @@
+# Synthetic M1 and S1a matcher inputs and pure-Python expectations.
+# @test count; %instruction-count opens a window.
+# Instructions: address, raw hex, mnemonic, operands, relocation, target, far segment:offset, ID.
+# Calls: position, additional argument, typed result (or panic).
+@m1_ifield_adjust_edges 24
+%4
+0	2d3412	mov		false	-	-	460
+0	050100	mov		false	-	-	460
+0	2d34	mov		false	-	-	460
+0	90	mov		false	-	-	460
+-1	0	(0,-1)
+-1	1	(0,-1)
+-1	2	(0,-1)
+-1	4	(0,-1)
+0	0	(0,0)
+0	1	(-4660,1)
+0	2	(-4660,1)
+0	4	(-4660,1)
+1	0	(0,1)
+1	1	(0,1)
+1	2	(1,2)
+1	4	(1,2)
+2	0	(0,2)
+2	1	(0,2)
+2	2	(0,2)
+2	4	(0,2)
+3	0	(0,3)
+3	1	(0,3)
+3	2	(0,3)
+3	4	(0,3)
+4	0	(0,4)
+4	1	(0,4)
+4	2	(0,4)
+4	4	(0,4)
+@m1_ifield_consumer_edges 11
+%7
+0	8b851000	mov		false	-	-	460
+0	8b45f0	mov		false	-	-	460
+0	8a851000	mov		false	-	-	460
+0	8a45f0	mov		false	-	-	460
+0	8b8510	mov		false	-	-	460
+0	8b85	add		false	-	-	8
+0	8b851000	mov		true	-	-	460
+-1	7	null
+0	7	(16,2,1)
+1	7	(240,2,2)
+2	7	(16,1,3)
+3	7	(240,1,4)
+4	7	(16,2,5)
+5	7	null
+6	7	null
+7	7	null
+0	0	null
+2	2	null
+@m1_ifield_outer_mul_edges 5
+%6
+0	b80600	mov		false	-	-	460
+0	f7a51000	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	b80000	mov		false	-	-	460
+0	f76510	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	6	(6,16,3)
+3	6	null
+0	2	null
+4	6	null
+-1	6	panic
+@m1_index_di_load_edges 10
+%1
+0	8b3e3412	mov		false	-	-	460
+0	-	(s6:global,4660)
+%1
+0	8bbef0ff	mov		false	-	-	460
+0	-	(s5:local,16)
+%1
+0	8bbe1000	mov		false	-	-	460
+0	-	(s5:param,16)
+%1
+0	8bbe0000	mov		false	-	-	460
+0	-	null
+%1
+0	8b7ef0	mov		false	-	-	460
+0	-	(s5:local,16)
+%1
+0	8b7e10	mov		false	-	-	460
+0	-	(s5:param,16)
+%1
+0	8b7e00	mov		false	-	-	460
+0	-	null
+%1
+0	8b3e34	mov		false	-	-	460
+0	-	null
+%1
+0	8b3e3412	add		false	-	-	8
+0	-	null
+%1
+0	8b3e3412	mov		true	-	-	460
+0	-	null
+@m1_ifield_shifts_edges 14
+%12
+0	8bf7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	01f7	mov		false	-	-	460
+0	8bf7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	03f7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	12	(3,3)
+1	12	(2,2)
+2	12	null
+3	12	(3,6)
+4	12	(2,5)
+5	12	null
+6	12	(32,11)
+7	12	(16,11)
+8	12	(8,11)
+9	12	(4,11)
+10	12	(2,11)
+11	12	null
+0	2	null
+6	7	(2,7)
+@m1_word_push_cell_edges 12
+%10
+0	8a46f0	mov		false	-	-	460
+0	8a8600f0	mov		false	-	-	460
+0	8b46f0	mov		false	-	-	460
+0	8b8600f0	mov		false	-	-	460
+0	8a4610	mov		false	-	-	460
+0	a03412	mov		false	-	-	460
+0	a13412	mov		false	-	-	460
+0	a034	mov		false	-	-	460
+0	8a46f0	add		false	-	-	8
+0	8a46f0	mov		true	-	-	460
+-1	-	null
+0	-	(s5:local,16,s4:byte)
+1	-	(s5:local,4096,s4:byte)
+2	-	(s5:local,16,s4:word)
+3	-	(s5:local,4096,s4:word)
+4	-	null
+5	-	(s6:global,4660,s4:byte)
+6	-	(s6:global,4660,s4:word)
+7	-	null
+8	-	null
+9	-	null
+10	-	null
+@m1_lea_str_arm_edges 15
+%13
+0	8d7ef0	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	8dbe00f0	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	8d7e10	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	8d76f0	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	90	mov		false	-	-	460
+0	-	(16,5)
+3	-	(4096,6)
+1	-	null
+2	-	null
+4	-	null
+5	-	null
+6	-	null
+7	-	null
+8	-	null
+9	-	null
+10	-	null
+11	-	null
+12	-	null
+13	-	null
+-1	-	panic
+@m1_text_file_arm_edges 12
+%10
+0	bf3412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	8dbe00f0	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	8d7e10	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	90	mov		false	-	-	460
+-1	-	null
+0	-	(4660,3)
+1	-	null
+2	-	null
+3	-	(-4096,3)
+4	-	null
+5	-	null
+6	-	null
+7	-	null
+8	-	null
+9	-	null
+10	-	null
+@m1_word_push_adjust_edges 11
+%9
+0	050300	mov		false	-	-	460
+0	40	mov		false	-	-	460
+0	40	mov		false	-	-	460
+0	48	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	2d0200	mov		false	-	-	460
+0	48	mov		false	-	-	460
+0	0503	mov		false	-	-	460
+0	40	mov		true	-	-	460
+-1	-	(0,0,-1)
+0	-	(3,1,4)
+1	-	(0,1,4)
+2	-	(0,0,4)
+3	-	(0,-1,4)
+4	-	(0,0,4)
+5	-	(-2,-1,7)
+6	-	(0,-1,7)
+7	-	(0,0,7)
+8	-	(0,0,8)
+9	-	(0,0,9)
+@m1_index_counter_load_edges 14
+%1
+0	a13412	mov		false	-	-	460
+0	-	(s6:global,4660,2)
+%1
+0	a03412	mov		false	-	-	460
+0	-	(s6:global,4660,1)
+%1
+0	8b8600f0	mov		false	-	-	460
+0	-	(s5:local,4096,2)
+%1
+0	8b861000	mov		false	-	-	460
+0	-	(s5:param,16,2)
+%1
+0	8b860000	mov		false	-	-	460
+0	-	null
+%1
+0	8b46f0	mov		false	-	-	460
+0	-	(s5:local,16,2)
+%1
+0	8b4610	mov		false	-	-	460
+0	-	(s5:param,16,2)
+%1
+0	8a8600f0	mov		false	-	-	460
+0	-	(s5:local,4096,1)
+%1
+0	8a861000	mov		false	-	-	460
+0	-	(s5:param,16,1)
+%1
+0	8a46f0	mov		false	-	-	460
+0	-	(s5:local,16,1)
+%1
+0	8a4610	mov		false	-	-	460
+0	-	(s5:param,16,1)
+%1
+0	8a4600	mov		false	-	-	460
+0	-	null
+%1
+0	a13412	add		false	-	-	8
+0	-	null
+%1
+0	a13412	mov		true	-	-	460
+0	-	null
+@m1_frame_array_arm_edges 15
+%11
+0	8b46fa	mov		false	-	-	460
+0	ba0600	mov		false	-	-	460
+0	f7e2	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	8dbb00f0	lea		false	-	-	332
+0	8a46fc	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	b90600	mov		false	-	-	460
+0	f7e1	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	8dbb00f0	lea		false	-	-	332
+0	-	(4096,6,(s5:local,6),5)
+5	-	(4096,6,(s5:local,4),6)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+6	-	null
+7	-	null
+8	-	null
+9	-	null
+10	-	null
+%5
+0	8b46fa	mov		false	-	-	460
+0	ba0200	mov		false	-	-	460
+0	f7e2	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	8dbb00f0	lea		false	-	-	332
+0	-	null
+%5
+0	8b46fa	mov		false	-	-	460
+0	ba0600	mov		false	-	-	460
+0	f7e2	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	8dbb0000	lea		false	-	-	332
+0	-	null
+%5
+0	8b46fa	mov		false	-	-	460
+0	ba0600	mov		false	-	-	460
+0	f7e2	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	8db800f0	lea		false	-	-	332
+0	-	null
+%6
+0	8a46fc	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	ba0600	mov		false	-	-	460
+0	f7e2	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	8dbb00f0	lea		false	-	-	332
+0	-	null
+@m1_str_char_operand_edges 23
+%19
+0	8b7efc	mov		false	-	-	460
+0	8a8300f0	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	8bbe00f0	mov		false	-	-	460
+0	8a8300f0	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	8a46fc	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	8a8300f0	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	8a46fc	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	8a8600f0	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	a03412	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	-	((s7:indexed,4096,4),3)
+3	-	((s7:indexed,4096,4096),4)
+7	-	((s7:indexed,4096,4),5)
+12	-	((s5:local,4,0),2)
+1	-	null
+2	-	null
+4	-	null
+5	-	null
+6	-	null
+8	-	null
+9	-	null
+10	-	null
+11	-	null
+13	-	null
+14	-	((s5:local,4096,0),3)
+15	-	null
+16	-	null
+17	-	((s6:global,4660,0),2)
+18	-	null
+%2
+0	8a4610	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	-	null
+%2
+0	8a063412	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	-	null
+%2
+0	a03412	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	-	null
+%3
+0	8b7efc	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	-	null
+@m1_ptr_table_arm_edges 18
+%14
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	c47d34	les		false	-	-	334
+0	8a46fc	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	-	((s6:ptable,s5:local,6,0,4,4660),4)
+4	-	((s6:ptable,s5:local,6,0,4,52),4)
+8	-	((s6:ptable,s5:local,4,0,4,4660),6)
+1	-	null
+2	-	null
+3	-	null
+5	-	null
+6	-	null
+7	-	null
+9	-	null
+10	-	null
+11	-	null
+12	-	null
+13	-	null
+%5
+0	8b46fa	mov		false	-	-	460
+0	8bf7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	01f7	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	-	null
+%3
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	-	null
+%5
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	-	null
+%2
+0	8b46fa	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	-	null
+@m1_str_table_arm_edges 51
+%48
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	81c73412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	8b46fa	mov		false	-	-	460
+0	8bf7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	01f7	mov		false	-	-	460
+0	81c73412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	8a46fc	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	81c73412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	b80600	mov		false	-	-	460
+0	f7a600f0	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	81c73412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	b80600	mov		false	-	-	460
+0	f7263412	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	81c73412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	8b46fa	mov		false	-	-	460
+0	2d0200	mov		false	-	-	460
+0	ba0600	mov		false	-	-	460
+0	f7e2	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	81c73412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	8a46fc	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	ba0600	mov		false	-	-	460
+0	f7e2	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	81c73412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	((s5:table,s5:local,6,0,2,4660),5)
+5	-	((s5:table,s5:local,6,0,3,4660),7)
+12	-	((s5:table,s5:local,4,0,4,4660),8)
+20	-	((s5:table,s5:local,4096,0,6,4660),6)
+26	-	((s5:table,s6:global,4660,0,6,4660),6)
+32	-	((s5:table,s5:local,6,-2,6,4660),8)
+40	-	((s5:table,s5:local,4,0,6,4660),8)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+6	-	null
+7	-	null
+8	-	null
+9	-	null
+10	-	null
+11	-	null
+13	-	null
+14	-	null
+15	-	null
+16	-	null
+17	-	null
+18	-	null
+19	-	null
+21	-	null
+22	-	null
+23	-	null
+24	-	null
+25	-	null
+27	-	null
+28	-	null
+29	-	null
+30	-	null
+31	-	null
+33	-	null
+34	-	null
+35	-	null
+36	-	null
+37	-	null
+38	-	null
+39	-	null
+41	-	null
+42	-	null
+43	-	null
+44	-	null
+45	-	null
+46	-	null
+47	-	null
+%6
+0	b80000	mov		false	-	-	460
+0	f7a600f0	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	81c73412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	null
+%5
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	81c73412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	90	mov		false	-	-	460
+0	-	null
+%8
+0	8a46fc	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	ba0600	mov		false	-	-	460
+0	f7e2	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	81c73412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	null
+@m1_ifield_chain_edges 23
+%18
+0	8b7efc	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	8b7efc	mov		false	-	-	460
+0	8bf7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	01f7	mov		false	-	-	460
+0	8b46fa	mov		false	-	-	460
+0	2d0200	mov		false	-	-	460
+0	ba0600	mov		false	-	-	460
+0	f7e2	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	8a46fc	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	8b7efc	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	18	((s7:counter,s5:local,4,0),4,3)
+3	18	((s7:counter,s5:local,4,0),3,7)
+7	18	((s7:counter,s5:local,6,-2),6,12)
+12	18	((s7:counter,s5:local,4,0),2,16)
+16	18	null
+-1	18	null
+1	18	null
+2	18	null
+4	18	null
+5	18	null
+6	18	null
+8	18	null
+9	18	null
+10	18	null
+11	18	null
+13	18	null
+14	18	null
+15	18	null
+17	18	null
+0	0	null
+0	2	((s7:counter,s5:local,4,0),2,2)
+7	9	null
+18	18	panic
+@m1_word_push_diff_edges 10
+%7
+0	8b46fa	mov		false	-	-	460
+0	050300	mov		false	-	-	460
+0	40	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	8a46fc	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	-	((s5:local,6,s4:word,3,1),3)
+4	-	((s5:local,4,s4:byte,0,0),6)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+5	-	null
+6	-	null
+7	-	null
+%2
+0	8a46fc	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	-	null
+@m1_ptr_table_field_arm_edges 17
+%15
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	81c71000	add		false	-	-	8
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	83c710	add		false	-	-	8
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	90	mov		false	-	-	460
+0	-	((s6:ptable,s5:local,6,0,4,4660),16,5)
+5	-	((s6:ptable,s5:local,6,0,4,4660),16,5)
+10	-	((s6:ptable,s5:local,6,0,4,4660),0,4)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+6	-	null
+7	-	null
+8	-	null
+9	-	null
+11	-	null
+12	-	null
+13	-	null
+14	-	null
+15	-	null
+@m1_str_chain_arm_edges 15
+%12
+0	bf3412	mov		false	-	-	460
+0	0e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	bf3412	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	8d7ef0	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	c47e04	les		false	-	-	334
+0	06	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s3:lit,4660,5)
+3	-	(s3:mov,4660,5)
+6	-	(s3:lea,16,5)
+9	-	(s3:ptr,4,5)
+1	-	null
+2	-	null
+4	-	null
+5	-	null
+7	-	null
+8	-	null
+10	-	null
+11	-	null
+12	-	null
+-1	-	panic
+%3
+0	c47e00	les		false	-	-	334
+0	06	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	null
+@m1_ptr_table_push_arm_edges 10
+%7
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	81c71000	add		false	-	-	8
+0	06	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	((s6:ptable,s5:local,6,0,4,4660),16,7)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
+7	-	null
+%6
+0	8b46fa	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	c4bd3412	les		false	-	-	334
+0	81c71000	add		false	-	-	8
+0	06	push		false	-	-	609
+0	-	null
+@word_index_load_edges 24
+%1
+0	8b7ef0	mov		false	-	-	460
+0	unit	(s4:unit,s5:local,16)
+0	main	null
+0	-	(null,s5:local,16)
+0		(s0:,s5:local,16)
+%1
+0	8b7e10	mov		false	-	-	460
+0	unit	null
+0	main	null
+0	-	null
+0		null
+%1
+0	8b7e00	mov		false	-	-	460
+0	unit	null
+0	main	null
+0	-	null
+0		null
+%1
+0	8b3e3412	mov		false	-	-	460
+0	unit	(s4:unit,s6:global,4660)
+0	main	(s4:main,s6:global,4660)
+0	-	(null,s6:global,4660)
+0		(s0:,s6:global,4660)
+%1
+0	8b7ef000	mov		false	-	-	460
+0	unit	null
+0	main	null
+0	-	null
+0		null
+%1
+0	90	mov		false	-	-	460
+0	unit	null
+0	main	null
+0	-	null
+0		null
+@byte_const_assign_edges 6
+%1
+0	c606341207	mov		false	-	-	460
+0	-	(4660,7)
+%1
+0	c6063412	mov		false	-	-	460
+0	-	null
+%1
+0	c60634120700	mov		false	-	-	460
+0	-	null
+%1
+0	c70634120700	mov		false	-	-	460
+0	-	null
+%1
+0	c606341207	mov		true	-	-	460
+0	-	null
+%1
+0	c606341207	add		false	-	-	8
+0	-	null
+@byte_index_load_edges 21
+%1
+0	a03412	mov		false	-	-	460
+0	unit	(s4:unit,s6:global,4660)
+0	main	(s4:main,s6:global,4660)
+0	-	(null,s6:global,4660)
+%1
+0	8a46f0	mov		false	-	-	460
+0	unit	(s4:unit,s5:local,16)
+0	main	null
+0	-	(null,s5:local,16)
+%1
+0	8a4610	mov		false	-	-	460
+0	unit	null
+0	main	null
+0	-	null
+%1
+0	8a8600f0	mov		false	-	-	460
+0	unit	(s4:unit,s5:local,4096)
+0	main	null
+0	-	(null,s5:local,4096)
+%1
+0	8a861000	mov		false	-	-	460
+0	unit	null
+0	main	null
+0	-	null
+%1
+0	8b46f0	mov		false	-	-	460
+0	unit	null
+0	main	null
+0	-	null
+%1
+0	a03412	add		false	-	-	8
+0	unit	null
+0	main	null
+0	-	null
+@ifield_mul_consumer_edges 7
+%5
+0	b80600	mov		false	-	-	460
+0	f7a51000	mov		false	-	-	460
+0	b80000	mov		false	-	-	460
+0	f76510	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	5	(6,16,2)
+1	5	null
+2	5	null
+3	5	null
+4	5	null
+5	5	null
+-1	5	panic
+@block_abs_ptr_edges 6
+%4
+0	bf3401	mov		false	-	-	460
+0	b80020	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(8192,308,4)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+-1	-	panic
+@far_slot_ptr_load_edges 6
+%4
+0	c47ef0	les		false	-	-	334
+0	c4be00f0	les		false	-	-	334
+0	c47ef0	mov		false	-	-	460
+0	c47ef000	les		false	-	-	334
+0	-	(240,3)
+1	-	(61440,4)
+-1	-	null
+2	-	null
+3	-	null
+4	-	null
+@shortenable_jump_edges 7
+%1
+4096	e90001	jmp		false	4355	-	172
+0	-	false
+%1
+4096	e90001	jmp		false	4226	-	172
+0	-	true
+%1
+4096	0f840001	je		false	4356	-	260
+0	-	false
+%1
+4096	0f8f0001	jg		false	3844	-	262
+0	-	false
+%1
+4096	e90001	jmp		false	-	-	172
+0	-	false
+%1
+4096	eb10	jmp		false	4114	-	172
+0	-	false
+%1
+4096	0f900001	seto		false	4356	-	670
+0	-	false
+@long_wordside_leaf_edges 4
+%2
+0	a13412	mov		false	-	-	460
+0	31d2	xor		false	-	-	1503
+0	-	(4660,5)
+-1	-	null
+1	-	null
+2	-	null
+@long_fold_side_edges 5
+%5
+0	03063412	mov		false	-	-	460
+0	2b063412	mov		false	-	-	460
+0	03463412	mov		false	-	-	460
+0	030634	mov		false	-	-	460
+0	13063412	mov		false	-	-	460
+0	-	(s1:+,4660)
+1	-	(s1:-,4660)
+2	-	null
+3	-	null
+4	-	null
+@width_at_edges 7
+%4
+0	31c0	xor		false	-	-	1503
+0	50	push		false	-	-	609
+0	b80a00	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	4	(0,2)
+2	4	(10,4)
+-1	4	null
+1	4	null
+3	4	null
+4	4	null
+0	1	null
+@const_word_push_edges 7
+%5
+0	6a05	push		false	-	-	609
+0	6aff	push		false	-	-	609
+0	683412	push		false	-	-	609
+0	b83412	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	-	(5,1)
+1	-	(65535,1)
+2	-	(4660,1)
+3	-	(4660,2)
+-1	-	null
+4	-	null
+5	-	null
+@fill_value_word_edges 6
+%4
+0	6a07	push		false	-	-	609
+0	b007	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	b00700	mov		false	-	-	460
+0	-	(7,1)
+1	-	(7,3)
+-1	-	null
+2	-	null
+3	-	null
+4	-	null
+@long_constside_leaf_edges 7
+%5
+0	b83412	mov		false	-	-	460
+0	31d2	xor		false	-	-	1503
+0	b80080	mov		false	-	-	460
+0	baffff	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	-	(4660,5)
+2	-	(32768,6)
+-1	-	null
+1	-	null
+3	-	null
+4	-	null
+5	-	null
+@len_cond_edges 5
+%2
+0	803e44010a	cmp		false	-	-	105
+0	7510	jne		false	80	-	265
+0	-	(s3:len,324,10,true,0,s3:jne,80,7)
+-1	-	null
+1	-	null
+2	-	null
+%2
+0	803e44010a	cmp		false	-	-	105
+0	7010	jo		false	80	-	269
+0	-	null
+@move_count_word_edges 7
+%5
+0	6a05	push		false	-	-	609
+0	683412	push		false	-	-	609
+0	b83412	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	6a0500	push		false	-	-	609
+0	-	(5,1)
+1	-	(4660,2)
+2	-	(4660,4)
+-1	-	null
+3	-	null
+4	-	null
+5	-	null
+@byte_add_word_edges 6
+%4
+0	a03401	mov		false	-	-	460
+0	98	mov		false	-	-	460
+0	03064402	add		false	-	-	8
+0	a35403	mov		false	-	-	460
+0	-	(852,580,308,11)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+-1	-	panic
+@frame_byte_const_edges 8
+%1
+0	c646f007	mov		false	-	-	460
+0	-	(16,7,4)
+%1
+0	c68600f007	mov		false	-	-	460
+0	-	(4096,7,5)
+%1
+0	c6461007	mov		false	-	-	460
+0	-	null
+%1
+0	c64ef007	mov		false	-	-	460
+0	-	null
+%1
+0	c606341207	mov		false	-	-	460
+0	-	null
+%1
+0	c6	mov		false	-	-	460
+0	-	null
+%1
+0		mov		false	-	-	460
+0	-	null
+%1
+0	c646f007	mov		true	-	-	460
+0	-	null
+@randomize_call_edges 5
+%2
+0	9a00200030	lcall		true	-	12288:512	170
+0	90	mov		false	-	-	460
+0	512:randomize	5
+-1	512:randomize	null
+1	512:randomize	null
+2	512:randomize	null
+0	512:str_insert	null
+@word_zero_assign_edges 4
+%2
+0	31c0	xor		false	-	-	1503
+0	a33412	mov		false	-	-	460
+0	-	(4660,5)
+-1	-	null
+1	-	null
+2	-	null
+@block_mem_ptr_edges 8
+%6
+0	b80020	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	bf3401	mov		false	-	-	460
+0	07	pop		false	-	-	585
+0	06	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(8192,308,6)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
+-1	-	panic
+@byte_copy_edges 4
+%2
+0	a03401	mov		false	-	-	460
+0	a25402	mov		false	-	-	460
+0	-	(596,308,6)
+-1	-	null
+1	-	null
+2	-	null
+@bytefed_cond_edges 6
+%4
+0	a03401	mov		false	-	-	460
+0	98	mov		false	-	-	460
+0	3b064402	cmp		false	-	-	105
+0	7510	jne		false	80	-	265
+0	-	(s4:breg,308,580,false,0,s3:jne,80,10)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+-1	-	panic
+@word_copy_edges 4
+%2
+0	a13401	mov		false	-	-	460
+0	a35402	mov		false	-	-	460
+0	-	(596,308,6)
+-1	-	null
+1	-	null
+2	-	null
+@case_test_edges 12
+%2
+0	3d3412	cmp		false	-	-	105
+0	7510	jne		false	80	-	265
+0	-	(4660,false,2,2,80)
+-1	-	null
+1	-	null
+2	-	null
+%2
+0	83f8ff	cmp		false	-	-	105
+0	7510	jne		false	80	-	265
+0	-	(-1,false,2,2,80)
+-1	-	null
+1	-	null
+2	-	null
+%2
+256	3c41	cmp		false	-	-	105
+258	7510	jne		false	80	-	265
+0	-	(65,true,2,260,80)
+-1	-	null
+1	-	null
+2	-	null
+@string_ptr_arm_edges 13
+%3
+0	bf3401	mov		false	-	-	460
+0	0e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s2:cs,308,3)
+1	-	null
+2	-	null
+3	-	null
+-1	-	panic
+%3
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s2:ds,308,3)
+1	-	null
+2	-	null
+3	-	null
+%3
+0	8d7ef0	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s2:ss,16,3)
+1	-	null
+2	-	null
+3	-	null
+@les_ptr_load_edges 7
+%1
+0	c43e3401	les		false	-	-	334
+0	-	(308,0,false,4)
+-1	-	(308,0,false,4)
+1	-	null
+%2
+0	c4bd3401	les		false	-	-	334
+0	81c71000	add		false	-	-	8
+0	-	(308,16,true,8)
+-1	-	null
+1	-	null
+2	-	null
+@long_paramside_leaf_edges 9
+%2
+0	8b4610	mov		false	-	-	460
+0	99	cdq		false	-	-	64
+0	-	(16,s0:,0,4)
+-1	-	null
+1	-	null
+2	-	null
+%3
+0	8b4610	mov		false	-	-	460
+0	2d0500	sub		false	-	-	715
+0	99	cdq		false	-	-	64
+0	-	(16,s1:-,5,7)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+@widened_minteger_edges 9
+%2
+0	a13401	mov		false	-	-	460
+0	99	cdq		false	-	-	64
+0	-	(308,s0:,0,4)
+-1	-	null
+1	-	null
+2	-	null
+%3
+0	a13401	mov		false	-	-	460
+0	050500	add		false	-	-	8
+0	99	cdq		false	-	-	64
+0	-	(308,s1:+,5,7)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+@and_head_edges 5
+%3
+0	833e44010a	cmp		false	-	-	105
+0	7506	jne		false	259	-	265
+256	e90010	jmp		false	512	-	172
+0	-	((s3:mem,324,10,true,1,s3:jne,259,10),259,512)
+1	-	null
+2	-	null
+3	-	null
+-1	-	panic
+@byte_self_arith_edges 6
+%4
+0	a03401	mov		false	-	-	460
+0	98	mov		false	-	-	460
+0	2d0500	sub		false	-	-	715
+0	a23401	mov		false	-	-	460
+0	-	(308,s1:-,5,10)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+-1	-	panic
+@upcase_assign_edges 12
+%4
+0	a03401	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	a23401	mov		false	-	-	460
+0	512:upcase	(s3:mem,308,12)
+1	512:upcase	null
+2	512:upcase	null
+3	512:upcase	null
+4	512:upcase	null
+0	512:str_insert	null
+-1	512:upcase	panic
+%4
+0	8a46f0	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	8846f0	mov		false	-	-	460
+0	512:upcase	(s5:frame,16,12)
+1	512:upcase	null
+2	512:upcase	null
+3	512:upcase	null
+4	512:upcase	null
+@dword_copy_edges 6
+%4
+0	a13401	mov		false	-	-	460
+0	8b163601	mov		false	-	-	460
+0	a35402	mov		false	-	-	460
+0	89165602	mov		false	-	-	460
+0	-	(596,308,14)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+-1	-	panic
+@word_mod_assign_edges 8
+%6
+0	a13401	mov		false	-	-	460
+0	99	mov		false	-	-	460
+0	b90400	mov		false	-	-	460
+0	f7f9	idiv		false	-	-	226
+0	92	mov		false	-	-	460
+0	a33401	mov		false	-	-	460
+0	-	(308,308,4,13)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
+-1	-	panic
+@byte_counter_load_edges 10
+%3
+0	8a46f0	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	unit	((s4:unit,s5:local,16),true,3)
+-1	unit	null
+1	unit	null
+2	unit	null
+3	unit	null
+4	unit	null
+%1
+0	8b7ef0	mov		false	-	-	460
+0	unit	((s4:unit,s5:local,16),false,1)
+-1	unit	((s4:unit,s5:local,16),false,0)
+1	unit	null
+2	unit	null
+@local_cmp_cond_edges 8
+%2
+0	837ef00a	cmp		false	-	-	105
+0	7510	jne		false	80	-	265
+0	-	(s3:mem,16,10,true,1,s3:jne,80,6)
+-1	-	null
+1	-	null
+2	-	null
+%2
+0	81be00f03412	cmp		false	-	-	105
+0	7410	je		false	80	-	260
+0	-	(s3:mem,4096,4660,true,2,s2:je,80,8)
+-1	-	null
+1	-	null
+2	-	null
+@random_index_use_edges 10
+%3
+0	8bf8	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	8b853401	mov		false	-	-	460
+0	-	(s7:wordtab,308,2,8)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+%3
+0	8bf8	mov		false	-	-	460
+0	8a853401	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	-	(s7:bytetab,308,1,8)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+@word_div_assign_edges 7
+%5
+0	a13401	mov		false	-	-	460
+0	99	cwd		false	-	-	0
+0	b90800	mov		false	-	-	460
+0	f7f9	idiv		false	-	-	226
+0	a35402	mov		false	-	-	460
+0	-	(596,308,8,12)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+@random_word_sink_edges 13
+%1
+0	a33401	mov		false	-	-	460
+0	-	(s6:global,308,2,3)
+-1	-	(s6:global,308,2,3)
+1	-	null
+%1
+0	8946f0	mov		false	-	-	460
+0	-	(s5:frame,16,2,3)
+-1	-	(s5:frame,16,2,3)
+1	-	null
+%2
+0	c47e04	les		false	-	-	334
+0	268905	mov		false	-	-	460
+0	-	(s3:far,4,2,6)
+-1	-	null
+1	-	null
+2	-	null
+%1
+0	50	push		false	-	-	609
+0	-	(s4:push,0,2,1)
+-1	-	(s4:push,0,2,1)
+1	-	null
+@plaintable_byte_arm_edges 18
+%4
+0	a03401	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	-	((s6:global,308),4)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+%4
+0	8a46f0	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	-	((s5:local,16),4)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+%4
+0	8a861000	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	d1e7	mov		false	-	-	460
+0	-	((s5:param,16),4)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+@word_sub_mul_assign_edges 11
+%9
+0	a10101	mov		false	-	-	460
+0	2b060202	mov		false	-	-	460
+0	ba0600	mov		false	-	-	460
+0	f7e2	mov		false	-	-	460
+0	8bd0	mov		false	-	-	460
+0	a10303	mov		false	-	-	460
+0	2bc2	mov		false	-	-	460
+0	a30303	mov		false	-	-	460
+0	90	mov		false	-	-	460
+0	-	(771,257,514,6,22)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
+7	-	null
+8	-	null
+9	-	null
+-1	-	panic
+@word_shr_div_assign_edges 12
+%4
+0	a13401	mov		false	-	-	460
+0	d1e8	mov		false	-	-	460
+0	d1e8	mov		false	-	-	460
+0	a33401	mov		false	-	-	460
+0	-	(308,308,4,10)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+%4
+0	a13401	mov		false	-	-	460
+0	b103	mov		false	-	-	460
+0	d3e8	mov		false	-	-	460
+0	a33401	mov		false	-	-	460
+0	-	(308,308,8,10)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+@long_byteprod_leaf_edges 9
+%7
+0	a03401	mov		false	-	-	460
+0	98	cwde		false	-	-	143
+0	8bf0	mov		false	-	-	460
+0	d1e0	shl		false	-	-	683
+0	d1e0	shl		false	-	-	683
+0	01f0	add		false	-	-	8
+0	99	cdq		false	-	-	64
+0	-	(308,5,true,13)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
+7	-	null
+@long_div_assign_edges 11
+%9
+0	a13401	mov		false	-	-	460
+0	99	mov		false	-	-	460
+0	8bc8	mov		false	-	-	460
+0	8bda	mov		false	-	-	460
+0	a14402	mov		false	-	-	460
+0	8b164602	mov		false	-	-	460
+0	9a00200030	lcall		false	-	12288:512	170
+0	a34402	mov		false	-	-	460
+0	89164602	mov		false	-	-	460
+0	512:long_div	(580,308,27)
+1	512:long_div	null
+2	512:long_div	null
+3	512:long_div	null
+4	512:long_div	null
+5	512:long_div	null
+6	512:long_div	null
+7	512:long_div	null
+8	512:long_div	null
+9	512:long_div	null
+-1	512:long_div	panic
+@upcase_indexed_assign_edges 13
+%11
+0	a03401	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	8a851000	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	8ad0	mov		false	-	-	460
+0	a03401	mov		false	-	-	460
+0	30e4	mov		false	-	-	460
+0	8bf8	mov		false	-	-	460
+0	88951000	mov		false	-	-	460
+0	512:upcase	(s3:mem,308,16,30)
+-1	512:upcase	null
+1	512:upcase	null
+2	512:upcase	null
+3	512:upcase	null
+4	512:upcase	null
+5	512:upcase	null
+6	512:upcase	null
+7	512:upcase	null
+8	512:upcase	null
+9	512:upcase	null
+10	512:upcase	null
+11	512:upcase	null
+@word_sub_byte_assign_edges 10
+%8
+0	a03401	mov		false	-	-	460
+0	98	mov		false	-	-	460
+0	d1e0	mov		false	-	-	460
+0	8bd0	mov		false	-	-	460
+0	a14402	mov		false	-	-	460
+0	2d0500	mov		false	-	-	460
+0	2bc2	mov		false	-	-	460
+0	a34402	mov		false	-	-	460
+0	-	(580,308,true,5,true,19)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
+7	-	null
+8	-	null
+-1	-	panic
+@byte_expr_word_edges 19
+%5
+0	a03401	mov		false	-	-	460
+0	98	mov		false	-	-	460
+0	03064402	add		false	-	-	8
+0	40	mov		false	-	-	460
+0	a23401	mov		false	-	-	460
+0	-	(308,null,580,s1:+,1,12)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+-1	-	panic
+%10
+0	a15505	mov		false	-	-	460
+0	8bf0	mov		false	-	-	460
+0	d1e0	mov		false	-	-	460
+0	01f0	mov		false	-	-	460
+0	8bd0	mov		false	-	-	460
+0	a03401	mov		false	-	-	460
+0	98	mov		false	-	-	460
+0	03c2	add		false	-	-	8
+0	48	mov		false	-	-	460
+0	a23401	mov		false	-	-	460
+0	-	(308,3,1365,s1:-,1,21)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
+7	-	null
+8	-	null
+9	-	null
+10	-	null
+-1	-	panic
+@random_add_call_edges 13
+%11
+0	a03401	mov		false	-	-	460
+0	98	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	50	push		false	-	-	609
+0	b80a00	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	5a	pop		false	-	-	585
+0	03c2	add		false	-	-	8
+0	a34402	mov		false	-	-	460
+0	512:random_limit	(580,308,10,26)
+1	512:random_limit	null
+2	512:random_limit	null
+3	512:random_limit	null
+4	512:random_limit	null
+5	512:random_limit	null
+6	512:random_limit	null
+7	512:random_limit	null
+8	512:random_limit	null
+9	512:random_limit	null
+10	512:random_limit	null
+11	512:random_limit	null
+-1	512:random_limit	panic
+@byte_arith_test_edges 18
+%5
+0	a03401	mov		false	-	-	460
+0	98	mov		false	-	-	460
+0	050500	add		false	-	-	8
+0	3b064402	cmp		false	-	-	105
+0	7510	jne		false	80	-	265
+0	-	(s3:add,308,5,580,s3:jne,80,13)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+-1	-	panic
+%9
+0	a03401	mov		false	-	-	460
+0	98	mov		false	-	-	460
+0	8bd0	mov		false	-	-	460
+0	a03401	mov		false	-	-	460
+0	98	mov		false	-	-	460
+0	050500	add		false	-	-	8
+0	03c2	add		false	-	-	8
+0	3b064402	cmp		false	-	-	105
+0	7510	jne		false	80	-	265
+0	-	(s3:dbl,308,5,580,s3:jne,80,21)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
+7	-	null
+8	-	null
+9	-	null
+-1	-	panic
+@random_sub_call_edges 15
+%13
+0	b80a00	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	31d2	xor		false	-	-	1503
+0	8bc8	mov		false	-	-	460
+0	8bda	mov		false	-	-	460
+0	a13401	mov		false	-	-	460
+0	99	mov		false	-	-	460
+0	2bc1	sub		false	-	-	715
+0	1bd3	mov		false	-	-	460
+0	2d0500	sub		false	-	-	715
+0	83da00	mov		false	-	-	460
+0	a33401	mov		false	-	-	460
+0	512:random_limit	(308,10,5,32)
+1	512:random_limit	null
+2	512:random_limit	null
+3	512:random_limit	null
+4	512:random_limit	null
+5	512:random_limit	null
+6	512:random_limit	null
+7	512:random_limit	null
+8	512:random_limit	null
+9	512:random_limit	null
+10	512:random_limit	null
+11	512:random_limit	null
+12	512:random_limit	null
+13	512:random_limit	null
+-1	512:random_limit	panic
+@word_arith_assign_edges 15
+%3
+0	a13401	mov		false	-	-	460
+0	40	inc		false	-	-	230
+0	a35402	mov		false	-	-	460
+0	-	(596,308,s1:+,1,true,7)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+%3
+0	a13401	mov		false	-	-	460
+0	050a00	add		false	-	-	8
+0	a35402	mov		false	-	-	460
+0	-	(596,308,s1:+,10,true,9)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+%3
+0	a13401	mov		false	-	-	460
+0	03064402	add		false	-	-	8
+0	a35402	mov		false	-	-	460
+0	-	(596,308,s1:+,580,false,10)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+@repeat_cond_end_edges 5
+%3
+0	833e44010a	cmp		false	-	-	105
+0	7706	ja		false	259	-	255
+256	e9f0ff	jmp		false	243	-	172
+0	-	(s3:mem,324,10,1,s2:ja,243,259,10)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+@arith_test_edges 6
+%4
+0	b80a00	mov		false	-	-	460
+0	f7264401	mul		false	-	-	498
+0	3b065402	cmp		false	-	-	105
+0	7c10	jl		false	80	-	264
+0	-	(s3:mul,10,324,596,s2:jl,80,13)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+-1	-	panic
+@num_cond_edges 28
+%3
+0	a13401	mov		false	-	-	460
+0	3b064402	cmp		false	-	-	105
+0	7510	jne		false	80	-	265
+0	false	(s3:reg,308,580,false,0,s3:jne,80,9)
+-1	false	null
+1	false	null
+2	false	null
+3	false	null
+-1	true	null
+0	true	(s3:reg,308,580,false,0,s3:jne,80,9)
+1	true	null
+2	true	null
+3	true	null
+%2
+0	833e44010a	cmp		false	-	-	105
+0	7510	jne		false	80	-	265
+0	false	(s3:mem,324,10,true,1,s3:jne,80,7)
+-1	false	null
+1	false	null
+2	false	null
+-1	true	null
+0	true	(s3:mem,324,10,true,1,s3:jne,80,7)
+1	true	null
+2	true	null
+%3
+0	833e44010a	cmp		false	-	-	105
+0	7403	je		false	264	-	260
+261	e90010	jmp		false	512	-	172
+0	false	(s3:mem,324,10,true,1,s7:je-over,512,10)
+-1	false	null
+1	false	null
+2	false	null
+3	false	null
+-1	true	null
+0	true	(s3:mem,324,10,true,1,s7:je-over,512,10)
+1	true	null
+2	true	null
+3	true	null
+@long_cmp_edges 6
+%1
+0	833e44010a	cmp		false	-	-	105
+0	-	(324,10)
+%1
+0	833e4401fa	cmp		false	-	-	105
+0	-	(324,-6)
+%1
+0	813e44010080	cmp		false	-	-	105
+0	-	(324,-32768)
+%1
+0	833e44010a	cmp		true	-	-	105
+0	-	null
+%1
+0	833e4401	cmp		false	-	-	105
+0	-	null
+%1
+0	39064401	cmp		false	-	-	105
+0	-	null
+@index_di_load_edges 8
+%1
+0	8b3e3401	mov		false	-	-	460
+0	-	(s6:global,308)
+%1
+0	8bbef8ff	mov		false	-	-	460
+0	-	(s5:local,8)
+%1
+0	8bbe0800	mov		false	-	-	460
+0	-	(s5:param,8)
+%1
+0	8b7e04	mov		false	-	-	460
+0	-	(s5:param,4)
+%1
+0	8b7ef8	mov		false	-	-	460
+0	-	(s5:local,8)
+%1
+0	8b7e00	mov		false	-	-	460
+0	-	null
+%1
+0	8b3e3401	mov		true	-	-	460
+0	-	null
+%1
+0	8b1e3401	mov		false	-	-	460
+0	-	null
+@ptr_byte_store_edges 9
+%2
+0	c43e3401	les		false	-	-	334
+0	26c6450209	mov		false	-	-	460
+0	-	(308,0,2,9,9)
+-1	-	null
+1	-	null
+2	-	null
+%3
+0	c4bd3401	les		false	-	-	334
+0	81c70600	add		false	-	-	8
+0	26c6450209	mov		false	-	-	460
+0	-	(308,6,2,9,13)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+@far_slot_store_edges 17
+%2
+0	c47e04	les		false	-	-	334
+0	26c60507	mov		false	-	-	460
+0	-	(4,s4:byte,7,7)
+-1	-	null
+1	-	null
+2	-	null
+%3
+0	c47e04	les		false	-	-	334
+0	31c0	xor		false	-	-	1503
+0	268905	mov		false	-	-	460
+0	-	(4,s4:word,0,8)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+%2
+0	c47e04	les		false	-	-	334
+0	26c7053412	mov		false	-	-	460
+0	-	(4,s4:word,4660,8)
+-1	-	null
+1	-	null
+2	-	null
+%2
+0	c4be3401	les		false	-	-	334
+0	26c60507	mov		false	-	-	460
+0	-	(308,s4:byte,7,8)
+-1	-	null
+1	-	null
+2	-	null
+@long_helpcall_leaf_edges 5
+%3
+0	9a00200030	lcall		false	-	12288:512	170
+0	03064402	add		false	-	-	8
+0	99	cdq		false	-	-	64
+0	512:ioresult	(s8:IOResult,s1:+,580,10)
+-1	512:ioresult	null
+1	512:ioresult	null
+2	512:ioresult	null
+3	512:ioresult	null
+@assign_file_depth_edges 9
+%7
+0	8d7ef8	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	90	nop		false	-	-	510
+0	90	nop		false	-	-	510
+0	90	nop		false	-	-	510
+0	9a00200030	lcall		false	-	12288:512	170
+0	512:file_assign	8
+1	512:file_assign	null
+2	512:file_assign	null
+3	512:file_assign	null
+4	512:file_assign	null
+5	512:file_assign	null
+6	512:file_assign	null
+7	512:file_assign	null
+-1	512:file_assign	panic
+@assign_variable_call_edges 9
+%7
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	bf5505	mov		false	-	-	460
+0	0e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	512:file_assign	(308,s2:cs,1365,15)
+-1	512:file_assign	null
+1	512:file_assign	null
+2	512:file_assign	null
+3	512:file_assign	null
+4	512:file_assign	null
+5	512:file_assign	null
+6	512:file_assign	null
+7	512:file_assign	null
+@close_call_unchecked_edges 6
+%4
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	512:file_close	(308,10)
+-1	512:file_close	null
+1	512:file_close	null
+2	512:file_close	null
+3	512:file_close	null
+4	512:file_close	null
+@index_counter_load_edges 12
+%1
+0	a13401	mov		false	-	-	460
+0	-	(s6:global,308,2)
+%1
+0	a03401	mov		false	-	-	460
+0	-	(s6:global,308,1)
+%1
+0	8b86f8ff	mov		false	-	-	460
+0	-	(s5:local,8,2)
+%1
+0	8b860800	mov		false	-	-	460
+0	-	(s5:param,8,2)
+%1
+0	8b46f8	mov		false	-	-	460
+0	-	(s5:local,8,2)
+%1
+0	8b4608	mov		false	-	-	460
+0	-	(s5:param,8,2)
+%1
+0	8a86f8ff	mov		false	-	-	460
+0	-	(s5:local,8,1)
+%1
+0	8a860800	mov		false	-	-	460
+0	-	(s5:param,8,1)
+%1
+0	8a46f8	mov		false	-	-	460
+0	-	(s5:local,8,1)
+%1
+0	8a4608	mov		false	-	-	460
+0	-	(s5:param,8,1)
+%1
+0	8b4600	mov		false	-	-	460
+0	-	null
+%1
+0	a13401	mov		true	-	-	460
+0	-	null
+@block_far_ptr_edges 25
+%3
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s6:global,308,3)
+1	-	null
+2	-	null
+3	-	null
+-1	-	panic
+%3
+0	8d7ef8	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s5:frame,-8,3)
+1	-	null
+2	-	null
+3	-	null
+-1	-	panic
+%3
+0	c43e3401	les		false	-	-	334
+0	06	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s4:gles,308,3)
+1	-	null
+2	-	null
+3	-	null
+-1	-	panic
+%3
+0	c47ef8	les		false	-	-	334
+0	06	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s4:fles,-8,3)
+1	-	null
+2	-	null
+3	-	null
+-1	-	panic
+%3
+0	c4bef8ff	les		false	-	-	334
+0	06	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s4:fles,-8,3)
+1	-	null
+2	-	null
+3	-	null
+-1	-	panic
+@move_buf_ptr_edges 11
+%3
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s6:global,308,3)
+1	-	null
+2	-	null
+3	-	null
+-1	-	panic
+%4
+0	bf3401	mov		false	-	-	460
+0	b80030	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	57	push		false	-	-	609
+0	-	(s3:abs,(12288,308),4)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+-1	-	panic
+@ptr_table_byte_store_edges 7
+%5
+0	a13401	mov		false	-	-	460
+0	d1e7	shl		false	-	-	683
+0	d1e7	shl		false	-	-	683
+0	c4bd1000	les		false	-	-	334
+0	26c6450209	mov		false	-	-	460
+0	-	((s6:ptable,s6:global,308,0,4,16),2,9,5)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+@ptr_table_empty_cmp_edges 7
+%5
+0	a13401	mov		false	-	-	460
+0	d1e7	shl		false	-	-	683
+0	d1e7	shl		false	-	-	683
+0	c4bd1000	les		false	-	-	334
+0	26807d0200	cmp		false	-	-	105
+0	-	((s6:ptable,s6:global,308,0,4,16),2,0,5)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+@read_bare_call_edges 7
+%5
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	9a00200030	lcall		false	-	12288:513	170
+0	512:text_readln 513:io_check	(308,15)
+-1	512:text_readln 513:io_check	null
+1	512:text_readln 513:io_check	null
+2	512:text_readln 513:io_check	null
+3	512:text_readln 513:io_check	null
+4	512:text_readln 513:io_check	null
+5	512:text_readln 513:io_check	null
+@close_call_edges 7
+%5
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	9a00200030	lcall		false	-	12288:513	170
+0	512:file_close 513:io_check	(308,15)
+-1	512:file_close 513:io_check	null
+1	512:file_close 513:io_check	null
+2	512:file_close 513:io_check	null
+3	512:file_close 513:io_check	null
+4	512:file_close 513:io_check	null
+5	512:file_close 513:io_check	null
+@byte_counter_load_adjust_edges 39
+%1
+0	8b7ef8	mov		false	-	-	460
+0	u1	((s2:u1,s5:local,8),false,0,1)
+0	-	((null,s5:local,8),false,0,1)
+0	main	null
+-1	-	((null,s5:local,8),false,0,0)
+1	-	null
+-1	u1	((s2:u1,s5:local,8),false,0,0)
+1	u1	null
+%3
+0	8b46f8	mov		false	-	-	460
+0	050a00	add		false	-	-	8
+0	8bf8	mov		false	-	-	460
+0	u1	((s2:u1,s5:local,8),false,10,3)
+-1	-	null
+0	-	((null,s5:local,8),false,10,3)
+1	-	null
+2	-	null
+3	-	null
+-1	u1	null
+1	u1	null
+2	u1	null
+3	u1	null
+%4
+0	8a46f8	mov		false	-	-	460
+0	30e4	xor		false	-	-	1503
+0	050a00	add		false	-	-	8
+0	8bf8	mov		false	-	-	460
+0	u1	((s2:u1,s5:local,8),true,10,4)
+-1	-	null
+0	-	((null,s5:local,8),true,10,4)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+-1	u1	null
+1	u1	null
+2	u1	null
+3	u1	null
+4	u1	null
+%3
+0	8b46f8	mov		false	-	-	460
+0	050000	add		false	-	-	8
+0	8bf8	mov		false	-	-	460
+0	u1	null
+-1	-	null
+0	-	null
+1	-	null
+2	-	null
+3	-	null
+-1	u1	null
+1	u1	null
+2	u1	null
+3	u1	null
+@assign_local_call_edges 9
+%7
+0	8d7ef8	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	bf5505	mov		false	-	-	460
+0	0e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	512:file_assign	(8,1365,15)
+1	512:file_assign	null
+2	512:file_assign	null
+3	512:file_assign	null
+4	512:file_assign	null
+5	512:file_assign	null
+6	512:file_assign	null
+7	512:file_assign	null
+-1	512:file_assign	panic
+@widened_byteprod_edges 8
+%6
+0	a03401	mov		false	-	-	460
+0	98	cwde		false	-	-	143
+0	8bf0	mov		false	-	-	460
+0	d1e0	shl		false	-	-	683
+0	01f0	add		false	-	-	8
+0	99	cdq		false	-	-	64
+0	-	(308,3,11)
+-1	-	null
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
+@assign_call_edges 9
+%7
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	bf5505	mov		false	-	-	460
+0	0e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	512:file_assign	(308,1365,15)
+-1	512:file_assign	null
+1	512:file_assign	null
+2	512:file_assign	null
+3	512:file_assign	null
+4	512:file_assign	null
+5	512:file_assign	null
+6	512:file_assign	null
+7	512:file_assign	null
+@ptr_str_assign_edges 11
+%9
+0	bf5505	mov		false	-	-	460
+0	0e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	c43e3401	les		false	-	-	334
+0	06	push		false	-	-	609
+0	57	push		false	-	-	609
+0	b82000	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	512:str_insert	(308,0,1365,32,20)
+-1	512:str_insert	null
+1	512:str_insert	null
+2	512:str_insert	null
+3	512:str_insert	null
+4	512:str_insert	null
+5	512:str_insert	null
+6	512:str_insert	null
+7	512:str_insert	null
+8	512:str_insert	null
+9	512:str_insert	null
+@ptr_str_source_edges 11
+%9
+0	c43e3401	les		false	-	-	334
+0	06	push		false	-	-	609
+0	57	push		false	-	-	609
+0	bf4402	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	b82000	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	512:str_insert	(308,580,32,20)
+-1	512:str_insert	null
+1	512:str_insert	null
+2	512:str_insert	null
+3	512:str_insert	null
+4	512:str_insert	null
+5	512:str_insert	null
+6	512:str_insert	null
+7	512:str_insert	null
+8	512:str_insert	null
+9	512:str_insert	null
+@readln_frame_array_call_edges 18
+%16
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	a04402	mov		false	-	-	460
+0	30e4	xor		false	-	-	1503
+0	ba0400	mov		false	-	-	460
+0	f7e2	mul		false	-	-	498
+0	8bf8	mov		false	-	-	460
+0	8dbbf0ff	lea		false	-	-	332
+0	16	push		false	-	-	609
+0	57	push		false	-	-	609
+0	b82000	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	9a00200030	lcall		false	-	12288:513	170
+0	9a00200030	lcall		false	-	12288:514	170
+0	512:text_read_str 513:text_readln 514:io_check	(308,16,4,(s6:global,580),32,42)
+-1	512:text_read_str 513:text_readln 514:io_check	null
+1	512:text_read_str 513:text_readln 514:io_check	null
+2	512:text_read_str 513:text_readln 514:io_check	null
+3	512:text_read_str 513:text_readln 514:io_check	null
+4	512:text_read_str 513:text_readln 514:io_check	null
+5	512:text_read_str 513:text_readln 514:io_check	null
+6	512:text_read_str 513:text_readln 514:io_check	null
+7	512:text_read_str 513:text_readln 514:io_check	null
+8	512:text_read_str 513:text_readln 514:io_check	null
+9	512:text_read_str 513:text_readln 514:io_check	null
+10	512:text_read_str 513:text_readln 514:io_check	null
+11	512:text_read_str 513:text_readln 514:io_check	null
+12	512:text_read_str 513:text_readln 514:io_check	null
+13	512:text_read_str 513:text_readln 514:io_check	null
+14	512:text_read_str 513:text_readln 514:io_check	null
+15	512:text_read_str 513:text_readln 514:io_check	null
+16	512:text_read_str 513:text_readln 514:io_check	null
+@repeat_bool_end_edges 6
+%3
+256	9a00200030	lcall		false	-	16384:4660	170
+261	08c0	or		false	-	-	512
+263	74f6	je		false	-	-	260
+0	-	(16384,4660,255,9,s2:je)
+1	-	null
+2	-	null
+3	-	null
+-1	-	panic
+%3
+256	9a00200030	lcall		false	-	16384:4660	170
+261	08c0	or		false	-	-	512
+263	7406	je		false	-	-	260
+0	-	null
+@read_str_call_edges 13
+%11
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	bf5505	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	b8ff00	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	9a00200030	lcall		false	-	12288:515	170
+0	9a00200030	lcall		false	-	12288:514	170
+0	512:text_read_str 514:io_check 515:text_write_close	(308,1365,255,29)
+-1	512:text_read_str 514:io_check 515:text_write_close	null
+1	512:text_read_str 514:io_check 515:text_write_close	null
+2	512:text_read_str 514:io_check 515:text_write_close	null
+3	512:text_read_str 514:io_check 515:text_write_close	null
+4	512:text_read_str 514:io_check 515:text_write_close	null
+5	512:text_read_str 514:io_check 515:text_write_close	null
+6	512:text_read_str 514:io_check 515:text_write_close	null
+7	512:text_read_str 514:io_check 515:text_write_close	null
+8	512:text_read_str 514:io_check 515:text_write_close	null
+9	512:text_read_str 514:io_check 515:text_write_close	null
+10	512:text_read_str 514:io_check 515:text_write_close	null
+11	512:text_read_str 514:io_check 515:text_write_close	null
+@repeat_bool_far_end_edges 6
+%4
+256	9a00200030	lcall		false	-	16384:4660	170
+261	08c0	or		false	-	-	512
+263	7503	jne		false	268	-	265
+265	e938ff	jmp		false	68	-	172
+0	-	(16384,4660,68,12,s3:jne)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+-1	-	panic
+@fillchar_call_edges 18
+%6
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	682000	push		false	-	-	609
+0	6a09	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	512:fill_char	(s6:global,308,32,9,15)
+1	512:fill_char	null
+2	512:fill_char	null
+3	512:fill_char	null
+4	512:fill_char	null
+5	512:fill_char	null
+6	512:fill_char	null
+-1	512:fill_char	panic
+%8
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	b82000	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	b009	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	512:fill_char	(s6:global,308,32,9,17)
+1	512:fill_char	null
+2	512:fill_char	null
+3	512:fill_char	null
+4	512:fill_char	null
+5	512:fill_char	null
+6	512:fill_char	null
+7	512:fill_char	null
+8	512:fill_char	null
+-1	512:fill_char	panic
+@move_call_edges 10
+%8
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	682000	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	512:move	(s6:global,308,s6:global,308,32,18)
+1	512:move	null
+2	512:move	null
+3	512:move	null
+4	512:move	null
+5	512:move	null
+6	512:move	null
+7	512:move	null
+8	512:move	null
+-1	512:move	panic
+@readln_farparam_call_edges 13
+%11
+0	bf3401	mov		false	-	-	460
+0	1e	push		false	-	-	609
+0	57	push		false	-	-	609
+0	c47e04	les		false	-	-	334
+0	06	push		false	-	-	609
+0	57	push		false	-	-	609
+0	b8ff00	mov		false	-	-	460
+0	50	push		false	-	-	609
+0	9a00200030	lcall		false	-	12288:512	170
+0	9a00200030	lcall		false	-	12288:513	170
+0	9a00200030	lcall		false	-	12288:514	170
+0	512:text_read_str 513:text_readln 514:io_check	(308,4,255,29)
+-1	512:text_read_str 513:text_readln 514:io_check	null
+1	512:text_read_str 513:text_readln 514:io_check	null
+2	512:text_read_str 513:text_readln 514:io_check	null
+3	512:text_read_str 513:text_readln 514:io_check	null
+4	512:text_read_str 513:text_readln 514:io_check	null
+5	512:text_read_str 513:text_readln 514:io_check	null
+6	512:text_read_str 513:text_readln 514:io_check	null
+7	512:text_read_str 513:text_readln 514:io_check	null
+8	512:text_read_str 513:text_readln 514:io_check	null
+9	512:text_read_str 513:text_readln 514:io_check	null
+10	512:text_read_str 513:text_readln 514:io_check	null
+11	512:text_read_str 513:text_readln 514:io_check	null

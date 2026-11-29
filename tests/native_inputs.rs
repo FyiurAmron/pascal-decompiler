@@ -1,6 +1,71 @@
 #![cfg(not(feature = "python"))]
 
 #[test]
+fn version_specific_glue_shapes() {
+    use tpdecomp_rs::exe::{decode_main, split_main};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+
+    let decode = |raw| decode_main(&parse_mz_bytes(raw).unwrap());
+    let normal = decode(include_bytes!("fixtures/tp70/ASM1.EXE").as_slice());
+    let split = split_main(&normal.instructions, true).unwrap();
+    assert_eq!(split.body.start, 5);
+    let epilogue = &normal.instructions[split.body.end..];
+    let lines: Vec<_> = epilogue.iter().map(|insn| insn.text()).collect();
+    assert_eq!(lines, ["pop bp".into(), "xor ax, ax".into(), epilogue[2].text()]);
+
+    let no_check = decode(include_bytes!("fixtures/tp70/NOSC.EXE"));
+    assert_eq!(split_main(&no_check.instructions, true).unwrap().body.start, 3);
+    let older = decode(include_bytes!("fixtures/tp55/ASM1.EXE"));
+    let split = split_main(&older.instructions, false).unwrap();
+    assert_eq!(split.body.start, 3);
+    let lines: Vec<_> = older.instructions[split.body.end..].iter().take(3).map(|insn| insn.text()).collect();
+    assert_eq!(lines, ["mov sp, bp", "pop bp", "xor ax, ax"]);
+}
+
+#[test]
+fn dialects() {
+    use std::path::Path;
+    use tpdecomp_rs::main_text::{reconstruct_main_55, reconstruct_main_70};
+
+    let name = Path::new("ASM1.EXE");
+    let newer = reconstruct_main_70(include_bytes!("fixtures/tp70/ASM1.EXE"), name, true).unwrap();
+    assert!(newer.contains("  asm\n"));
+    let older = reconstruct_main_55(include_bytes!("fixtures/tp55/ASM1.EXE"), name, true).unwrap();
+    assert!(older.contains("inline("));
+    assert!(older.contains("$B8/$01/$00"));
+    assert!(!older.replace("Asm1", "").contains("asm"));
+}
+
+#[test]
+fn helper_shapes_survive_small_fixtures() {
+    use tpdecomp_rs::helpers::shape_offsets;
+
+    let shapes = shape_offsets(include_bytes!("fixtures/tp70/HELLO.EXE"));
+    for helper in ["file_assign", "file_open_reset", "file_open_rewrite",
+        "text_write_str", "text_writeln", "io_check"] {
+        assert!(shapes.values().any(|shape| shape.name == helper), "{helper}");
+    }
+}
+
+#[test]
+fn tpu_repoint_init() {
+    use tpdecomp_rs::tpu_layout::{read_tpu, repoint_init, TpuVersion};
+
+    let raw = include_bytes!("fixtures/tp70/UNIT2.TPU");
+    let parsed = read_tpu(raw, TpuVersion::Tp70).unwrap();
+    assert!(parsed.code.entries[0].block.is_none());
+    let target = parsed.code_symbols.procs.iter().find(|proc| proc.name == "B").unwrap();
+    let patched = repoint_init(raw, "B").unwrap();
+    assert_eq!(patched.len(), raw.len());
+    let again = read_tpu(&patched, TpuVersion::Tp70).unwrap();
+    assert_eq!(again.code.entries[0].block, again.code.entries[target.entry as usize].block);
+    assert_eq!(again.code.entries[0].offset, again.code.entries[target.entry as usize].offset);
+    assert!(repoint_init(raw, "Missing").is_none());
+    assert!(repoint_init(&patched, "B").is_none());
+    assert!(repoint_init(b"not a tpu", "B").is_none());
+}
+
+#[test]
 fn word_const_assign_battery() {
     use tpdecomp_rs::s1a::word_const_assign;
     use tpdecomp_rs::s6::MInsn;
@@ -725,6 +790,39 @@ fn trivial_arg_text_renders_shared_forms() {
     let bytes = [(0x1234, ("G1234".into(), "byte".into()))].into();
     assert_eq!(trivial_arg_text(&args, &bytes), None);
     assert_eq!(trivial_arg_text(&args, &Default::default()), None);
+}
+
+#[test]
+fn trivial_call_edges() {
+    use std::collections::HashMap;
+    use tpdecomp_rs::{s1a::trivial_call, s6::disassemble_rs};
+
+    let entries = HashMap::from([(0x3000, HashMap::from([(0x200, "Halt".into())]))]);
+    let sigs = HashMap::from([(0x3000, HashMap::from([(0x200, (1, Some(2)))]))]);
+    let no_args = HashMap::from([(0x3000, HashMap::from([(0x200, (0, Some(0)))]))]);
+    let mut imm = disassemble_rs(b"\xb8\x0a\x00\x50\x9a\x00\x20\x00\x30", 0, &Default::default());
+    for instruction in &mut imm {
+        instruction.addr = 0;
+        instruction.op_str.clear();
+    }
+    // The Python fixture supplies this decoded target separately from the call bytes.
+    imm[2].far_call = Some((0x3000, 0x200));
+    let bare = &imm[2..];
+
+    let bare_hit = Some(("Halt".into(), Vec::new(), 5));
+    let imm_hit = Some(("Halt".into(), vec![("imm".into(), 10)], 9));
+    let no_sigs = HashMap::new();
+    assert_eq!(trivial_call(bare, 0, &entries, &no_sigs, false), None);
+    assert_eq!(trivial_call(&imm, 0, &entries, &no_args, false), None);
+    for (code, signatures, custom, expected) in [
+        (bare, &no_sigs, true, vec![bare_hit.clone(), bare_hit, None]),
+        (imm.as_slice(), &sigs, false, vec![None, imm_hit, None, None, None]),
+    ] {
+        let actual: Vec<_> = (-1..=code.len() as i64).map(|position| {
+            trivial_call(code, position, &entries, signatures, custom)
+        }).collect();
+        assert_eq!(actual, expected);
+    }
 }
 
 #[test]
@@ -1545,6 +1643,41 @@ fn recompiles_native_pre_entry_wrappers_without_python() {
     };
     let source = reconstruct_main_70_with_bundle(raw, Path::new("NATIVE.EXE"), false, None, &scope).unwrap();
     assert!(source.contains("call SystemBase + "));
+}
+
+#[test]
+fn init_tail_marks_verbatim_wrapper() {
+    use tpdecomp_rs::bundle_object::{emit_object_unit, object_init, ObjectUnit};
+    use tpdecomp_rs::bundle_plan::bundle_relocations;
+    use tpdecomp_rs::exe::{BundleLayout, SegmentKind};
+    use tpdecomp_rs::mz::Mz;
+
+    let paragraph = 0xC6B;
+    let init_offset = 0xADFE;
+    let start = paragraph * 16;
+    let end = start + init_offset + 1;
+    let mut bytes = vec![0; end as usize];
+    bytes[(end - 1) as usize] = 0xCB; // retf at the synthetic init entry
+    let image = Mz { image: bytes, relocs: Vec::new(), cs: 0, ip: 0, ss: 0, sp: 0 };
+    let layout = BundleLayout {
+        data_paragraph: 0,
+        units: [(paragraph, ("TPD0C6B".into(), "TPDR0C6B".into()))].into_iter().collect(),
+        bounds: [(paragraph, (start, end))].into_iter().collect(),
+        extra_publics: [(paragraph, [("PADFE".into(), init_offset)].into())].into(),
+        hosts: Default::default(),
+        entries: [(paragraph, [(init_offset, "PADFE".into())].into())].into(),
+    };
+    let members = [paragraph];
+    let inits = [(paragraph, init_offset)].into();
+    let kinds = [(paragraph, SegmentKind::Unit)].into();
+    let init = object_init(&members, &layout, &inits, &kinds, &Default::default(), &Default::default());
+    let relocations = bundle_relocations(&image, &layout, &Default::default());
+    let unit = emit_object_unit(&image, &layout, &relocations, ObjectUnit {
+        members: &members, notes: &[], interface_uses: &[], implementation_uses: &[],
+        data_declarations: &[], public_declarations: &Default::default(), init,
+    }).unwrap();
+    let (_, tail) = unit.source.rsplit_once("procedure PADFE; external;\n").unwrap();
+    assert_eq!(tail, "{ tpdecomp init-entry: PADFE }\nend.\n");
 }
 
 #[test]

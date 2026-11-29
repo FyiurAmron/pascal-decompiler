@@ -246,22 +246,52 @@ pub fn sweep_frame_bufs(
     v: &[MInsn],
     helper_names: &HashMap<i64, String>,
 ) -> (HashMap<i64, i64>, HashSet<i64>, HashSet<i64>) {
-    let recsize = block_recsize_span(v, helper_names);
     let mut bufs: HashMap<i64, i64> = HashMap::new();
     let mut ptrs: HashSet<i64> = HashSet::new();
-    let mut results: HashSet<i64> = HashSet::new();
-    let mut note = |kind: &str,
-                    target: &crate::s1a::MoveBufTarget,
-                    extent: i64| {
-        let crate::s1a::MoveBufTarget::Addr(depth) = target else {
-            return;
-        };
+    let results = sweep_transfer_buffers(v, helper_names, |kind, depth, extent| {
         if kind == "frame" && (1..=65520).contains(&extent) {
             if extent > bufs.get(&-depth).copied().unwrap_or(0) {
                 bufs.insert(-depth, extent);
             }
         } else if kind == "fles" {
             ptrs.insert(-depth);
+        }
+    });
+    (bufs, ptrs, results)
+}
+
+/// Twin of `unit_reconstruct.sweep_buf_offsets` over decoded scopes.
+pub fn sweep_buf_offsets<'a>(
+    bodies: impl IntoIterator<Item = &'a [MInsn]>,
+    helper_names: &HashMap<i64, String>,
+) -> (indexmap::IndexMap<i64, i64>, HashSet<i64>) {
+    let mut buffers = indexmap::IndexMap::new();
+    let mut pointers = HashSet::new();
+    for body in bodies {
+        sweep_transfer_buffers(body, helper_names, |kind, offset, extent| {
+            if kind == "global" && (1..=65520).contains(&extent) {
+                let widest = buffers.entry(offset).or_insert(0);
+                *widest = (*widest).max(extent);
+            } else if kind == "gles" {
+                pointers.insert(offset);
+            }
+        });
+    }
+    (buffers, pointers)
+}
+
+/// Pair block transfers with record sizes within each scope before
+/// collecting buffer addresses from block transfers, Move, and FillChar.
+fn sweep_transfer_buffers(
+    v: &[MInsn],
+    helper_names: &HashMap<i64, String>,
+    mut note: impl FnMut(&str, i64, i64),
+) -> HashSet<i64> {
+    let recsize = block_recsize_span(v, helper_names);
+    let mut results = HashSet::new();
+    let mut note = |kind, target, extent| {
+        if let crate::s1a::MoveBufTarget::Addr(offset) = target {
+            note(kind, offset, extent);
         }
     };
     for pos in 0..v.len() as i64 {
@@ -283,7 +313,7 @@ pub fn sweep_frame_bufs(
         let Some(extent) = count.checked_mul(*size) else {
             continue;
         };
-        note(buf_kind, &buf_target, extent);
+        note(buf_kind, buf_target, extent);
         if res_kind == Some("frame") {
             if let Some(target) = res_target {
                 results.insert(-target);
@@ -299,8 +329,8 @@ pub fn sweep_frame_bufs(
         if let Some(moved) = moved {
             let (src_kind, src_target, dst_kind, dst_target, count,
                  _length) = moved;
-            note(src_kind, &src_target, count);
-            note(dst_kind, &dst_target, count);
+            note(src_kind, src_target, count);
+            note(dst_kind, dst_target, count);
             continue;
         }
         let filled = std::panic::catch_unwind(|| {
@@ -312,9 +342,9 @@ pub fn sweep_frame_bufs(
             continue;
         };
         let (dst_kind, dst_target, count, _fill, _length) = filled;
-        note(dst_kind, &dst_target, count);
+        note(dst_kind, dst_target, count);
     }
-    (bufs, ptrs, results)
+    results
 }
 
 /// Twin of `unit_reconstruct.sweep_frame_arrays`.
@@ -509,42 +539,83 @@ pub fn sweep_string_op_depths(
     depths
 }
 
+/// Find DS offsets backed by Text-only I/O helpers in the supplied scopes.
+pub fn sweep_file_offsets(
+    bodies: &[&[MInsn]], helper_names: &HashMap<i64, String>,
+) -> HashSet<i64> {
+    let mut offsets = HashSet::new();
+    for body in bodies {
+        for pos in 0..body.len() as i64 {
+            if let Some((offset, _)) = crate::m1::text_file_arm(body, pos) {
+                if offset >= 0 && text_file_use(body, pos, helper_names, false) {
+                    offsets.insert(offset);
+                }
+            }
+        }
+    }
+    offsets
+}
+
+/// Probe one file setup; layout callers can treat a failed probe as a veto.
+pub(crate) fn text_file_use(
+    body: &[MInsn], pos: i64, helpers: &HashMap<i64, String>, on_panic: bool,
+) -> bool {
+    use crate::s1a::{read_char_call, read_int_call, read_str_local_call, readln_call,
+        readln_local_call, write_stmt};
+    use std::panic::{catch_unwind, UnwindSafe};
+
+    fn matched<T>(probe: impl FnOnce() -> Option<T> + UnwindSafe, on_panic: bool) -> bool {
+        catch_unwind(probe).map_or(on_panic, |result| result.is_some())
+    }
+
+    matched(|| readln_call(body, pos, helpers), on_panic)
+        || matched(|| readln_local_call(body, pos, helpers), on_panic)
+        || matched(|| read_str_local_call(body, pos, helpers), on_panic)
+        || matched(|| read_int_call(body, pos, helpers), on_panic)
+        || matched(|| read_char_call(body, pos, helpers), on_panic)
+        || matched(|| write_stmt(body, pos, helpers, None, None, None, None), on_panic)
+}
+
+/// Find DS offsets passed to System untyped-file helpers, before layout checks.
+pub fn sweep_untyped_offsets(
+    bodies: &[&[MInsn]], system: i64, helper_names: &HashMap<i64, String>,
+) -> HashSet<i64> {
+    bodies.iter().flat_map(|body| untyped_file_arms(body, helper_names, Some(system)))
+        .filter(|&offset| offset >= 0).collect()
+}
+
 /// Twin of `unit_reconstruct.sweep_frame_untyped`.
 pub fn sweep_frame_untyped(
     v: &[MInsn],
     helper_names: &HashMap<i64, String>,
 ) -> HashSet<i64> {
-    let mut found = HashSet::new();
-    for (pos, ins) in v.iter().enumerate() {
+    untyped_file_arms(v, helper_names, None)
+        .filter(|&offset| offset < 0).map(|offset| -offset).collect()
+}
+
+/// File arms of the untyped helper family within a single span.
+fn untyped_file_arms<'a>(
+    v: &'a [MInsn], helper_names: &'a HashMap<i64, String>, system: Option<i64>,
+) -> impl Iterator<Item = i64> + 'a {
+    v.iter().enumerate().filter_map(move |(pos, ins)| {
         let pos = pos as i64;
-        let step = std::panic::catch_unwind(|| {
+        std::panic::catch_unwind(|| {
             if ins.id != X86_INS_LCALL {
                 return None;
             }
-            let (_seg, off) = ins.far_call?;
+            let (segment, off) = ins.far_call?;
+            if system.is_some_and(|system| system != segment) {
+                return None;
+            }
             let helper = helper_names.get(&off)?;
             if !is_untyped_file_helper(helper) {
                 return None;
             }
-            let back = (pos - 10).max(0);
-            for at in back..pos {
-                // Under the outer per-pos catch: a panic
-                // aborts the window like the original's
-                // try (which wraps the whole pos body).
-                let arm = crate::m1::text_file_arm(v, at);
-                if let Some(arm) = arm {
-                    return if arm.0 < 0 { Some(-arm.0) } else { None };
-                }
-            }
-            None
-        });
-        // A `break` after the first arm is folded into the
-        // early return above (found or not, the window ends).
-        if let Ok(Some(depth)) = step {
-            found.insert(depth);
-        }
-    }
-    found
+            // The first recognized arm ends the search, even when
+            // it is not in the address space requested by the caller.
+            ((pos - 10).max(0)..pos).find_map(|at| crate::m1::text_file_arm(v, at).map(|arm| arm.0))
+        }).ok().flatten()
+    })
 }
 
 /// Test-only probes (differentials; production uses the

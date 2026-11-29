@@ -13289,6 +13289,200 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-11-29 Rust test port batch: 34 checked-in compiler fixture cases
+  now run in standalone Rust, with separate names for each TP 5.5 and
+  TP 7.0 parameter case. The Rust tests compare visible EXE and TPU
+  bodies as well as detection, glue, symbol and reconstruction checks.
+  Python passed in 0.25 s, and both standalone Rust targets passed.
+  The census has 648 verified Python mappings.
+- 2026-11-29 Rust test port batch: 53 standalone text and span helper
+  cases passed, including 20,000 exact Turbo Real literal spellings.
+  Python passed the reference batch in 7.97 s. The first Rust comparison
+  exposed an incorrect port of the two adjacent immediate operands
+  FF80h and FF7Fh; the fixture now preserves the Python miss and unsigned
+  value, respectively. The full standalone Rust gate passed 670 tests
+  with 15 opt-in tests ignored. The census has 614 verified Python mappings.
+- 2026-11-29 Rust test port batch: 100 more synthetic matcher cases (84
+  S1a and 16 M1) now run in standalone Rust. They replay 2,088 distinct
+  inputs, including 20 expected panics. The threaded string append case
+  required the probe's `char` tuple tag in the standalone comparison.
+  Python passed all 100 in 0.22 s; Rust passed all 100 in 0.02 s. The
+  census has 561 verified Python mappings.
+- 2026-11-29 Rust test port batch: 100 synthetic matcher edge cases now
+  run in standalone Rust (19 M1 and 81 S1a). They check the same explicit
+  instruction metadata and 1,134 distinct input combinations, including 39
+  expected panics. The selected Python tests passed in 0.18 s and the Rust
+  edges passed in 0.01 s. The census has 461 verified Python mappings.
+- 2026-11-29 Rust test port batch: 91 additional corpus sweeps (58 S1a,
+  33 M1) now run in standalone Rust. The fixtures pin 1,805,625 sampled
+  matcher calls across the corpus EXEs. The first Rust run found that the
+  Delete probe checks a flattened kind and value for each argument. The
+  standalone test now checks those same fields and the total byte length.
+  Python passed all 91 in 27.70 s. The census has 361 verified Python mappings.
+- 2026-11-29 Rust test port batch: 100 S1a corpus sweeps now run
+  independently in standalone Rust. The input digests cover the eight
+  instruction fields passed to the Python probes for BOMBKI.EXE, OTCHLAN.EXE,
+  and DIGIWARR.EXE. Each case compares every sampled hit and miss against
+  Python results, including tuple shape and scalar types. Python passed all
+  100 in 16.76 s; Rust passed the 100 sweeps in 0.77 s, covering 1,588,950
+  matcher calls. The census has 270 verified Python mappings.
+- 2026-11-29 Rust test port batch: 92 Python cases now have independent
+  standalone counterparts: 32 LongInt expression cases, 25 TPU line-table
+  and reflow cases, 33 common cases, and two disassembly cases. The first
+  Rust run found a fixture mismatch: the near-jump test needed the explicit
+  branch targets supplied by Python. The seven affected targets passed
+  together after the correction (191 tests), and the Python reference
+  batch passed all 92. The census has 170 verified mappings.
+- 2026-11-29 DIGIWARR frame buffer partition: all eleven Python
+  assertions pass in standalone Rust. TPD0BB0's spans at 0346h and
+  0771h declare 768-byte buffers and account for the full 1666- and
+  2438-byte frames. At 0771h the pointer evidence replaces the word
+  pair at depths 898 and 900 with `L900: Pointer;`. With only the
+  file and argument evidence, `L1668` is a string and `L900` a word.
+  The census has 78 verified mappings.
+- 2026-11-29 DIGIWARR global buffer sweep: the standalone test matches
+  both Python assertions. The main body and the TPD0176, TPD0BB0, and
+  TPD174C spans yield exactly one buffer, 25600 bytes at DS:04DAh, and
+  pointers at DS:03BCh and DS:C60Ah. Including TPD0C6B in the Python
+  sweep raises the extent to 32768 bytes, as seen in the bundle. The
+  census has 77 verified mappings.
+- 2026-11-29 DIGIWARR frame file evidence: Python and standalone Rust
+  produced identical span bounds and depth sets for the 96 TPD0176,
+  11 TPD0BB0, and 35 TPD174C spans in the disjointness test. Eight
+  spans have untyped-file evidence, none have Text evidence, and all
+  142 disjointness checks pass. The census has 76 verified mappings.
+- 2026-11-29 DIGIWARR tiled data layout: the Rust pre-link plan initially
+  passed three of four Python assertions. The leading filler crossed the
+  measured System boundary at DS:0368h. Splitting it at that boundary
+  preserves its size and owner. TPD0C6B.PAS now matches the Python
+  `P0050`, `F0052` (790 bytes), and `F0368` (80 bytes) declarations.
+  TPD1A2A.PAS retains the pre-opened Text reference without a `var`
+  section. All four assertions pass with the whole-shell splice enabled
+  or disabled. The compiler ratchet passed: DIGIWARR rebuilt byte-for-byte
+  in one verification round and kept the exact cyan `11/26` marker.
+  The census has 75 verified mappings. The BOMBKI `--only-main` smoke
+  matched in 3.952 s wall.
+- 2026-11-29 DIGIWARR global file sweeps: Rust and Python find the same
+  raw untyped offsets (DS:04C4h, DS:8600h, DS:C612h) and no Text
+  offsets in the main body and the three tested units. All three
+  reference assertions pass in standalone Rust. The bundle still
+  checks for interior references and conflicting Text evidence before
+  carving a declaration. The no-ledger DIGIWARR bundle matches its
+  previous standalone output, and the compiler ratchet passed with the
+  exact cyan `11/26` marker. The census has 74 verified mappings.
+  The BOMBKI `--only-main` smoke matched in 3.333 s wall.
+- 2026-11-29 DIGIWARR untyped-file frame partition: the Rust test passes
+  all seven Python assertions using the standalone span locator, file
+  sweep, and frame partitioner. In TPD0BB0 the span covering 0389h
+  starts at 0346h. The sweep finds exactly depths 1536 and 1666;
+  both map to named 128-byte `file` declarations, and the declaration
+  sizes sum to 0682h. The census has 73 verified mappings.
+- 2026-11-29 DIGIWARR IOResult rows: the standalone pre-link bundle
+  passes all four Python assertions. TPD174C.PAS emits three
+  `P064B(True)` and three `P064B(False)` calls guarded by
+  `IOResult <> 0`. TPD0176.PAS emits the `IOResult = 0` block and
+  keeps the nested static-link call to `P08B4` in BASM. TPC 7.0
+  rebuilt DIGIWARR byte-for-byte with the whole-shell splice enabled
+  and preserved the `11/26` System marker. The census has 72 verified
+  mappings.
+- 2026-11-29 DIGIWARR Move and FillChar rows: the pre-link Rust source
+  plan passes all three Python assertions for TPD0BB0.PAS, including
+  the qualified pointer in `FillChar(TPD0C6B.G03BC^, 4092, 128);`.
+  The source tests share one read-only pre-link bundle per test run.
+  TPC 7.0 rebuilt DIGIWARR byte-for-byte with the whole-shell splice
+  enabled and preserved the `11/26` System marker. The census has
+  71 verified mappings.
+- 2026-11-29 DIGIWARR block-file rows: the standalone port initially
+  passed eight of eleven source assertions. The three missing calls
+  use a shared byte array or an untyped far pointer. Python and Rust
+  recovered the same transfer evidence: a 32768-byte buffer at DS:04DAh
+  and pointers at DS:03BCh and DS:C60Ah. The standalone bundle carves
+  those declarations within the existing data ranges; block transfers
+  still pair counts with record sizes in the same procedure. The
+  pre-link source plan now passes all eleven assertions, including
+  `BlockRead(L140, TPD19FF.GC60A^, 40000, L2);`. The verified CLI
+  output passes the same assertions. The compiler ratchet passed,
+  and TPC 7.0 rebuilt DIGIWARR byte-for-byte with the exact cyan
+  `11/26` System marker. The census has 70 verified mappings.
+  The BOMBKI `--only-main` smoke matched in 3.003 s wall.
+- 2026-11-28 DIGIWARR untyped file rows: the standalone port initially
+  passed ten assertions and left `TPD174C`'s global `Seek` in BASM.
+  The Python sweep identified untyped arms at DS:04C4h, DS:8600h,
+  and DS:C612h, and no Text offsets. Rust now scans the main body and
+  linked unit spans for the untyped helper family and carves 128-byte
+  file cells from the existing data layout when the evidence permits.
+  The DS:8600h candidate overlaps other referenced cells and stays
+  uncarved, as it does in the Python bundle.
+  `TPD174C.PAS` emits `Seek(TPD19FF.GC612, 1165824);`, and all eleven
+  assertions pass with the whole-shell splice enabled or disabled.
+  TPC 7.0 rebuilt the EXE byte-for-byte with the splice enabled.
+  The census now has 69 verified mappings. The BOMBKI Python
+  `--only-main` smoke matched in 4.517 s wall.
+- 2026-11-28 DIGIWARR odd-offset word field: the standalone test feeds
+  the verified pre-entry instructions and main body, with no unit-side
+  evidence, into the variable model. The model succeeds, places no Word
+  or Integer cell at DS:04A7h, and covers DS:04A6h through DS:04A8h,
+  matching all three Python assertions. TPC 7.0 rebuilt the EXE
+  byte-for-byte with the whole-shell splice enabled. The census now
+  has 68 verified mappings.
+- 2026-11-28 DIGIWARR link order: the standalone no-ledger bundle
+  matches the Python main `uses` line exactly, including `Dos` between
+  `TPD1A2A` and `TPD19FF`, and `TPD19FF.PAS` has no `uses` clause.
+  Both assertions pass with the whole-shell splice enabled and disabled.
+  TPC 7.0 rebuilt the EXE byte-for-byte on the splice-enabled verification
+  path. The census now has 67 verified mappings.
+- 2026-11-28 Verbatim wrapper initialization: the standalone synthetic
+  test uses the Python fixture's paragraph, startup entry, and declared
+  public. The Rust object wrapper ends with exactly the `PADFE`
+  init-entry marker and `end.` on consecutive lines. The TPC 7.0
+  object-unit test also passes its startup-entry and code-byte checks.
+  The census now has 66 verified mappings.
+- 2026-11-28 DIGIWARR decoded unit initialization: the standalone
+  pre-link verification plan emits `TPD0C6B.PAS`, `TPD174C.PAS`, and
+  `TPD0176.PAS` with `begin` and a final `end.`, and without an
+  init-entry marker. All Python assertions pass with the whole-shell
+  splice enabled or disabled. The native no-ledger plan still emits
+  wrappers for `TPD0C6B` and `TPD174C`. TPC 7.0 rebuilt the EXE
+  byte-for-byte with the splice enabled. The census now has 65
+  verified mappings.
+- 2026-11-28 DIGIWARR data-base padding: the standalone no-ledger
+  `TPD0C6B.PAS` declares `P0050: Word;` before `F0052:`, matching both
+  Python reference assertions with the whole-shell splice enabled or
+  disabled. The CLI renders still differ in the length of `F0052`
+  (`array[0..789]` in Python, `array[0..869]` in Rust). TPC 7.0 rebuilt
+  the EXE byte-for-byte on the splice-enabled verification path.
+  The census now has 64 verified mappings.
+- 2026-11-28 DIGIWARR initialization sections: the standalone pre-link
+  verification plan satisfies all seven reference assertions for
+  `TPD1A2A.PAS`, `TPD19FF.PAS`, and `TPD0BB0.PAS` with the whole-shell
+  splice enabled or disabled. `TPD19FF` has an empty `begin`/`end.`
+  section, and `TPD0BB0` retains `call near ptr P00DB`. TPC 7.0
+  rebuilt the EXE byte-for-byte with the splice enabled. The census
+  now has 63 verified mappings.
+- 2026-11-28 DIGIWARR OBJ data-segment carrier: the standalone no-ledger
+  `TPD1A34.OBJ` contains the length-prefixed `INPUT` symbol and the
+  bundle contains no `TPDLOW.PAS`. Both reference assertions pass,
+  and the Python and Rust CLI outputs for `TPD1A34.OBJ` are
+  byte-identical. The census now has 62 verified mappings.
+- 2026-11-28 DIGIWARR pre-entry pieces: the standalone no-ledger
+  `DIGIWARR.PAS` passes the five Python source assertions with the
+  whole-shell splice enabled and disabled. It contains `{$G+}`, `{$S-}`,
+  and `procedure TPD_CODE_PREFIX_00;`, with no compiler-glue warning
+  or unclassified or possible-short-string marker. The Rust compiler
+  check with the splice enabled still rebuilds the EXE byte-for-byte.
+  The census now has 61 verified mappings.
+- 2026-11-28 DIGIWARR push-immediate calls: the standalone source plan
+  submitted for verification emits `P0214(3)`, has no bare `P0214;` or
+  `P0313;` in the main file, and emits five `P0313(` sites in
+  `TPD0BB0.PAS`. All four Python assertions pass with and without Rust's
+  whole-shell splice. The no-ledger plan keeps `TPD0BB0` as an OBJ
+  wrapper, so the source test uses the pre-link verification plan.
+  The census now has 60 verified mappings.
+- 2026-11-28 S1a trivial-call edges: the standalone synthetic fixture
+  matches the Python positions from -1 through one past the last
+  instruction. A bare signature-less call resolves only in custom mode;
+  a one-word immediate call resolves only with the matching signature.
+  The census now has 59 verified mappings.
 - 2026-11-28 S7 standalone compiler ratchet: the 7 OTCHLAN, 5 BOMBKI,
   and 9 DIGIWARR ratchet rows match Python on artifact name, size,
   linked paragraph, relocation counts, and masked differences, and all

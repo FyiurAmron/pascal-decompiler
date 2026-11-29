@@ -1,6 +1,27 @@
 #![cfg(not(feature = "python"))]
 
+use tpdecomp_rs::bundle_render::BundleFiles;
+
 const RAW: &[u8] = include_bytes!("../corpus/DIGIWARR.EXE");
+
+// Share the source plan submitted to verification. The no-ledger plan
+// keeps some units, including TPD0BB0, as OBJ wrappers.
+fn digiwarr_source_plan() -> &'static BundleFiles {
+    use std::path::Path;
+    use std::sync::OnceLock;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    static BUNDLE: OnceLock<BundleFiles> = OnceLock::new();
+    BUNDLE.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let symbols = system_symbols_at(root);
+        reconstruct_exe_bundle_with_policy(
+            RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref(), Some(&Default::default()),
+            &Default::default(),
+        ).unwrap()
+    })
+}
 
 #[test]
 fn decodes_digiwarr_startup_and_segments() {
@@ -96,6 +117,386 @@ fn digiwarr_trivial_cross_call_renders_qualified() {
     let text = &bundle.sources["TPD0176.PAS"];
     assert!(text.contains("  TPD0BB0.P0000;"));
     assert!(!text.lines().any(|line| line == "  P0000;"));
+}
+
+#[test]
+fn trivial_push_imm_args() {
+    let bundle = digiwarr_source_plan();
+    let main = &bundle.sources["DIGIWARR.PAS"];
+    assert!(main.contains("P0214(3)"));
+    assert!(!main.lines().any(|line| line == "  P0214;"));
+    assert!(!main.lines().any(|line| line == "  P0313;"));
+    assert_eq!(bundle.sources["TPD0BB0.PAS"].matches("P0313(").count(), 5);
+}
+
+#[test]
+fn digiwarr_decompiles_with_pieces() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = system_symbols_at(root);
+    let bundle = reconstruct_exe_bundle(RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref()).unwrap();
+    let text = &bundle.sources["DIGIWARR.PAS"];
+    assert!(!text.contains("WARNING: compiler glue"));
+    assert!(!text.contains("unclassified"));
+    assert!(text.contains("{$G+}") && text.contains("{$S-}"));
+    assert!(text.contains("procedure TPD_CODE_PREFIX_00;"));
+    assert!(!text.contains("possible Pascal short string"));
+}
+
+#[test]
+fn digiwarr_obj_ds_fixup_uses_input_carrier() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = system_symbols_at(root);
+    let bundle = reconstruct_exe_bundle(RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref()).unwrap();
+    let object = &bundle.binaries["TPD1A34.OBJ"];
+    let input_symbol = b"\x05INPUT";
+    assert!(object.windows(input_symbol.len()).any(|bytes| bytes == input_symbol));
+    assert!(!bundle.sources.contains_key("TPDLOW.PAS") && !bundle.binaries.contains_key("TPDLOW.PAS"));
+}
+
+#[test]
+fn digiwarr_init_spans_become_init_sections() {
+    let bundle = digiwarr_source_plan();
+    let unit = &bundle.sources["TPD1A2A.PAS"];
+    assert!(!unit.contains("procedure P002F"));
+    assert!(unit.rsplit_once("end.").is_some_and(|(_, tail)| tail.chars().count() <= 4));
+    assert!(unit.contains("\nbegin\n"));
+    let unit = &bundle.sources["TPD19FF.PAS"];
+    assert!(!unit.contains("procedure P010F"));
+    assert!(unit.trim_end().ends_with("begin\nend."));
+    let unit = &bundle.sources["TPD0BB0.PAS"];
+    assert!(!unit.contains("procedure P0B8F"));
+    assert!(unit.contains("call near ptr P00DB"));
+}
+
+#[test]
+fn digiwarr_data_base_pad() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = system_symbols_at(root);
+    let bundle = reconstruct_exe_bundle(RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref()).unwrap();
+    let unit = &bundle.sources["TPD0C6B.PAS"];
+    assert!(unit.contains("  P0050: Word;"));
+    let pad = unit.find("P0050: Word;").unwrap();
+    let first_field = unit.find("F0052:").expect("missing field at DS:0052h");
+    assert!(pad < first_field);
+}
+
+#[test]
+fn digiwarr_tiled_shape_needs_no_retry() {
+    let sources = &digiwarr_source_plan().sources;
+    let unit = &sources["TPD1A2A.PAS"];
+    assert!(unit.contains("0C92Ah"));
+    assert!(!unit.lines().any(|line| line == "var"));
+    let host = &sources["TPD0C6B.PAS"];
+    assert!(host.contains("  P0050: Word;"));
+    assert!(host.contains("  F0052: array[0..789] of Byte;"));
+}
+
+#[test]
+fn digiwarr_decoded_units_carry_init_sections() {
+    let bundle = digiwarr_source_plan();
+    for name in ["TPD0C6B.PAS", "TPD174C.PAS", "TPD0176.PAS"] {
+        let unit = &bundle.sources[name];
+        assert!(!unit.contains("{ tpdecomp init-entry:"), "{name}: has an init-entry marker");
+        assert!(unit.contains("\nbegin\n") && unit.trim_end().ends_with("end."),
+            "{name}: missing begin or final end.");
+    }
+}
+
+#[test]
+fn digiwarr_link_order_is_paragraph_order() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = system_symbols_at(root);
+    let bundle = reconstruct_exe_bundle(RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref()).unwrap();
+    let main_uses = bundle.sources["DIGIWARR.PAS"].lines().find(|line| line.starts_with("uses "));
+    assert_eq!(main_uses, Some(concat!(
+        "uses TPD1A34, TPD1A2A, Dos, TPD19FF, TPD174C, ",
+        "TPD0C6B, TPD0BB0, TPD0176;",
+    )));
+    assert!(!bundle.sources["TPD19FF.PAS"].lines().any(|line| line.starts_with("uses ")));
+}
+
+#[test]
+fn digiwarr_var_model_survives_odd_word_field() {
+    use tpdecomp_rs::exe::{decode_main, pre_entry_layout, split_main};
+    use tpdecomp_rs::helpers::shape_offsets;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::s5::{var_core, LayoutFlags};
+
+    let image = parse_mz_bytes(RAW).unwrap();
+    let main = decode_main(&image);
+    let split = split_main(&main.instructions, true).unwrap();
+    let prefix = pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+    let code: Vec<_> = prefix.verified_instructions().chain(&main.instructions[split.body])
+        .cloned().collect();
+
+    let system = main.system_segment.unwrap();
+    let system_end = image.relocation_segment_ranges().into_iter()
+        .find_map(|(start, end)| (start == system).then_some(end)).unwrap();
+    let helpers = shape_offsets(&image.image[(system * 16) as usize..(system_end * 16) as usize])
+        .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
+    let data_paragraph = image.reloc_targets().into_iter().max().unwrap();
+    let data_size = (image.ss - data_paragraph) * 16;
+    let flags = LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+    let items = var_core(&code, &[], data_size, &helpers, &flags).expect("variable model declined");
+
+    assert!(!items.iter().any(|(kind, offset, _)| {
+        *offset == 0x4A7 && matches!(kind.as_str(), "word" | "integer")
+    }));
+    for address in 0x4A6..=0x4A8 {
+        assert!(items.iter().any(|(_, offset, size)| (*offset..*offset + size).contains(&address)),
+            "no variable-model item covers DS:{address:04X}h");
+    }
+}
+
+#[test]
+fn untyped_file_rows_convert() {
+    let bundle = digiwarr_source_plan();
+    let text = &bundle.sources["TPD0176.PAS"];
+    assert!(text.contains("  Assign(L128, 'digiwarr.dat');"));
+    assert!(text.contains("  Reset(L128, 1);"));
+    assert!(text.contains("  Close(L128);"));
+    assert!(text.contains("  Seek(L128, 0);"));
+    assert!(text.contains("{$I-}\ninterface"));
+    assert!(!text.contains("{$I+}"));
+    let other = &bundle.sources["TPD0BB0.PAS"];
+    assert!(other.contains("  Close(L1666);"));
+    assert!(other.contains("  Seek(L1666, 518144);"));
+    assert!(other.contains("{$I-}"));
+    let global = &bundle.sources["TPD174C.PAS"];
+    assert!(global.contains("{$I-}"));
+    assert!(global.contains("  Seek(TPD19FF.GC612, 1165824);"));
+}
+
+#[test]
+fn block_file_rows_convert() {
+    let bundle = digiwarr_source_plan();
+    let text = &bundle.sources["TPD0176.PAS"];
+    assert!(text.contains("  BlockRead(L128, L132^, 64000);"));
+    assert!(text.contains("  BlockRead(L128, TPD0C6B.B04DA, 9600);"));
+    assert!(text.contains("  BlockRead(L128, L904, 768);"));
+    let other = &bundle.sources["TPD0BB0.PAS"];
+    assert!(other.contains("  BlockRead(L1666, Ptr($A000, 0)^, 64000);"));
+    assert!(other.contains("  BlockRead(L1666, L768, 768);"));
+    assert!(other.contains("  BlockRead(L896, L900^, 64000);"));
+    assert!(other.contains("  BlockRead(L896, L1668, 768);"));
+    assert!(other.contains("  BlockRead(L896, TPD0C6B.B04DA, 25600);"));
+    assert!(other.contains("  BlockRead(L1664, Ptr($A000, 0)^, 64000);"));
+    assert!(other.contains("  BlockRead(L1664, L768, 768);"));
+    assert!(bundle.sources["TPD174C.PAS"].contains("  BlockRead(L140, TPD19FF.GC60A^, 40000, L2);"));
+}
+
+#[test]
+fn move_fillchar_rows_convert() {
+    let unit = &digiwarr_source_plan().sources["TPD0BB0.PAS"];
+    assert!(unit.contains("  Move(L900^, Ptr($A000, 0)^, 64000);"));
+    assert!(unit.contains("  FillChar(TPD0C6B.G03BC^, 4092, 128);"));
+    assert!(unit.contains("  FillChar(Ptr($A000, 0)^, 64000, 0);"));
+}
+
+#[test]
+fn ioresult_near_zero_rows_convert() {
+    let sources = &digiwarr_source_plan().sources;
+    let error_unit = &sources["TPD174C.PAS"];
+    assert_eq!(error_unit.matches("  if IOResult <> 0 then P064B(True);").count(), 3);
+    assert_eq!(error_unit.matches("  if IOResult <> 0 then P064B(False);").count(), 3);
+    let retry_unit = &sources["TPD0176.PAS"];
+    assert!(retry_unit.contains("  if IOResult = 0 then begin"));
+    assert!(retry_unit.contains("    push bp\n    call near ptr P08B4"));
+}
+
+#[test]
+fn frame_untyped_partition() {
+    use std::collections::HashSet;
+    use tpdecomp_rs::exe::analyse_linked_code;
+    use tpdecomp_rs::frame_layout::{partition_locals, FrameEvidence};
+    use tpdecomp_rs::helpers::shape_offsets;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::s2::sweep_frame_untyped;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let image = parse_mz_bytes(RAW).unwrap();
+    let paragraph = 0xBB0;
+    let code = analyse_linked_code(&image, paragraph).unwrap();
+    let base = (paragraph * 16) as usize;
+    let segment = &image.image[base..base + code.size as usize];
+    let (start, body) = code.spans.into_iter().find_map(|(start, end)| {
+        let body = disassemble_rs(&segment[start as usize..end as usize], start, &HashSet::new());
+        body.iter().any(|insn| insn.addr == 0x389).then_some((start, body))
+    }).expect("missing span with instruction at 0389h");
+    assert_eq!(start, 0x346);
+
+    let system = 0x1A34;
+    let system_end = image.relocation_segment_ranges().into_iter()
+        .find_map(|(start, end)| (start == system).then_some(end)).unwrap();
+    let helpers = shape_offsets(&image.image[(system * 16) as usize..(system_end * 16) as usize])
+        .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
+    let files = sweep_frame_untyped(&body, &helpers);
+    assert_eq!(files, HashSet::from([1536, 1666]));
+
+    let evidence = FrameEvidence { untyped: files.into_iter().collect(), ..Default::default() };
+    let (decls, locals) = partition_locals(&body, 0x682, 0, &evidence).expect("frame partition declined");
+    assert!(decls.contains(&("L1536".into(), "file".into(), 128)));
+    assert!(decls.contains(&("L1666".into(), "file".into(), 128)));
+    assert_eq!(locals[&1536], ("L1536".into(), "file".into()));
+    assert_eq!(locals[&1666], ("L1666".into(), "file".into()));
+    assert_eq!(decls.iter().map(|(_, _, size)| size).sum::<i64>(), 0x682);
+}
+
+#[test]
+fn frame_buf_partition() {
+    use std::collections::HashSet;
+    use tpdecomp_rs::exe::analyse_linked_code;
+    use tpdecomp_rs::frame_layout::{partition_locals, FrameEvidence};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let image = parse_mz_bytes(RAW).unwrap();
+    let paragraph = 0xBB0;
+    let code = analyse_linked_code(&image, paragraph).unwrap();
+    let base = (paragraph * 16) as usize;
+    let segment = &image.image[base..base + code.size as usize];
+    let body_at = |start| {
+        let end = code.spans.iter()
+            .find_map(|&(lo, hi)| (lo == start).then_some(hi)).unwrap();
+        disassemble_rs(&segment[start as usize..end as usize], start, &HashSet::new())
+    };
+
+    let evidence = FrameEvidence {
+        untyped: [1536, 1666].into(),
+        buffers: [(768, 768)].into(),
+        ..Default::default()
+    };
+    let (decls, locals) = partition_locals(&body_at(0x346), 0x682, 0, &evidence).unwrap();
+    assert!(decls.contains(&("L768".into(), "array[0..767] of Byte".into(), 768)));
+    assert_eq!(locals[&768], ("L768".into(), "buf".into()));
+    assert_eq!(decls.iter().map(|(_, _, size)| size).sum::<i64>(), 0x682);
+
+    let body = body_at(0x771);
+    let arguments_only = FrameEvidence {
+        untyped: [896].into(),
+        arguments: [1668].into(),
+        ..Default::default()
+    };
+    let evidence = FrameEvidence {
+        buffers: [(1668, 768)].into(),
+        pointers: [900].into(),
+        ..arguments_only.clone()
+    };
+    let (decls, locals) = partition_locals(&body, 2438, 0, &evidence).unwrap();
+    assert!(decls.contains(&("L1668".into(), "array[0..767] of Byte".into(), 768)));
+    assert_eq!(locals[&1668], ("L1668".into(), "buf".into()));
+    assert!(decls.contains(&("L900".into(), "Pointer".into(), 4)));
+    assert_eq!(locals[&900], ("L900".into(), "pointer".into()));
+    assert!(!locals.contains_key(&898));
+    assert_eq!(decls.iter().map(|(_, _, size)| size).sum::<i64>(), 2438);
+
+    let (decls, locals) = partition_locals(&body, 2438, 0, &arguments_only).unwrap();
+    assert!(decls.contains(&("L1668".into(), "string".into(), 256)));
+    assert_eq!(locals[&900], ("L900".into(), "word".into()));
+}
+
+fn digiwarr_global_sweep_inputs() -> (
+    i64,
+    std::collections::HashMap<i64, String>,
+    Vec<Vec<tpdecomp_rs::s6::MInsn>>,
+) {
+    use tpdecomp_rs::exe::{analyse_linked_code, decode_main, split_main};
+    use tpdecomp_rs::helpers::shape_offsets;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let image = parse_mz_bytes(RAW).unwrap();
+    let main = decode_main(&image);
+    let split = split_main(&main.instructions, true).unwrap();
+    let system = main.system_segment.unwrap();
+    let system_end = image.relocation_segment_ranges().into_iter()
+        .find_map(|(start, end)| (start == system).then_some(end)).unwrap();
+    let helpers = shape_offsets(&image.image[(system * 16) as usize..(system_end * 16) as usize])
+        .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
+
+    let mut bodies = vec![main.instructions[split.body].to_vec()];
+    for paragraph in [0x176, 0xBB0, 0x174C] {
+        let code = analyse_linked_code(&image, paragraph).unwrap();
+        let base = paragraph * 16;
+        let relocations = image.relocs.iter()
+            .filter_map(|&(holder, offset)| (holder == paragraph).then_some(offset)).collect();
+        for (start, end) in code.spans {
+            let bytes = &image.image[(base + start) as usize..(base + end) as usize];
+            bodies.push(disassemble_rs(bytes, start, &relocations));
+        }
+    }
+    (system, helpers, bodies)
+}
+
+#[test]
+fn sweep_untyped_offsets_globals() {
+    use std::collections::HashSet;
+    use tpdecomp_rs::s2::{sweep_file_offsets, sweep_untyped_offsets};
+
+    let (system, helpers, bodies) = digiwarr_global_sweep_inputs();
+    let bodies: Vec<_> = bodies.iter().map(Vec::as_slice).collect();
+    let untyped = sweep_untyped_offsets(&bodies, system, &helpers);
+    assert!(HashSet::from([0x4C4, 0x8600, 0xC612]).is_subset(&untyped));
+    assert!(!untyped.contains(&0xC92A));
+    let text = sweep_file_offsets(&bodies, &helpers);
+    assert!(untyped.is_disjoint(&text));
+}
+
+#[test]
+fn sweep_buf_offsets_globals() {
+    use indexmap::IndexMap;
+    use std::collections::HashSet;
+    use tpdecomp_rs::s2::sweep_buf_offsets;
+
+    let (_, helpers, bodies) = digiwarr_global_sweep_inputs();
+    let (buffers, pointers) = sweep_buf_offsets(bodies.iter().map(Vec::as_slice), &helpers);
+    assert_eq!(buffers, IndexMap::from([(0x4DA, 25600)]));
+    assert_eq!(pointers, HashSet::from([0x3BC, 0xC60A]));
+}
+
+#[test]
+fn untyped_text_spans_disjoint() {
+    use std::collections::HashSet;
+    use tpdecomp_rs::exe::analyse_linked_code;
+    use tpdecomp_rs::helpers::shape_offsets;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::s2::{sweep_frame_files, sweep_frame_untyped};
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let image = parse_mz_bytes(RAW).unwrap();
+    let system = 0x1A34;
+    let system_end = image.relocation_segment_ranges().into_iter()
+        .find_map(|(start, end)| (start == system).then_some(end)).unwrap();
+    let helpers = shape_offsets(&image.image[(system * 16) as usize..(system_end * 16) as usize])
+        .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
+    let relocations = HashSet::new();
+    for paragraph in [0x176, 0xBB0, 0x174C] {
+        let code = analyse_linked_code(&image, paragraph).unwrap();
+        let base = paragraph * 16;
+        for (start, end) in code.spans {
+            let bytes = &image.image[(base + start) as usize..(base + end) as usize];
+            let body = disassemble_rs(bytes, start, &relocations);
+            let text = sweep_frame_files(&body, &helpers);
+            let untyped = sweep_frame_untyped(&body, &helpers);
+            assert!(text.is_disjoint(&untyped), "overlapping file depths at {paragraph:04X}h:{start:04X}h");
+        }
+    }
 }
 
 #[test]
