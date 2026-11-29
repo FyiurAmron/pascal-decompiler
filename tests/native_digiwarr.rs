@@ -4,6 +4,36 @@ use tpdecomp_rs::bundle_render::BundleFiles;
 
 const RAW: &[u8] = include_bytes!("../corpus/DIGIWARR.EXE");
 
+#[test]
+fn digiwarr_main_shell_procedures_keep_headers() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = reconstruct_exe_bundle_with_splice(
+        RAW, Path::new("DIGIWARR.EXE"), root, system_symbols_at(root).as_ref(),
+        Some(&Default::default()), &Default::default(), true,
+    ).unwrap();
+    let headers: Vec<_> = files.sources["DIGIWARR.PAS"].lines().filter(|line| {
+        line.starts_with("procedure TPD_CODE_PREFIX") || line.starts_with("function TPD_CODE_PREFIX")
+    }).collect();
+    assert_eq!(headers, [
+        "procedure TPD_CODE_PREFIX_00;",
+        "procedure TPD_CODE_PREFIX_01;",
+        "procedure TPD_CODE_PREFIX_02(A0: Word; A1: Word; A2: Byte; A3: Word);",
+        "procedure TPD_CODE_PREFIX_03(A0: Word; A1: Word; A2: string; A3: Word);",
+        "function TPD_CODE_PREFIX_04(A0: Word): Boolean;",
+        "procedure TPD_CODE_PREFIX_05(A0: Word);",
+        "procedure TPD_CODE_PREFIX_06;",
+        "procedure TPD_CODE_PREFIX_07;",
+        "procedure TPD_CODE_PREFIX_08;",
+        "procedure TPD_CODE_PREFIX_09;",
+        "procedure TPD_CODE_PREFIX_0A(A0: Byte; A1: string; A2: Word);",
+        "procedure TPD_CODE_PREFIX_0B;",
+    ]);
+}
+
 // Share the source plan submitted to verification. The no-ledger plan
 // keeps some units, including TPD0BB0, as OBJ wrappers.
 fn digiwarr_source_plan() -> &'static BundleFiles {
@@ -21,6 +51,55 @@ fn digiwarr_source_plan() -> &'static BundleFiles {
             &Default::default(),
         ).unwrap()
     })
+}
+
+#[test]
+fn kept_system_refs_ratchet() {
+    let files = &digiwarr_source_plan().sources;
+    let mut total = 0;
+    for (file, limit) in [
+        ("DIGIWARR.PAS", 157), ("TPD0176.PAS", 88), ("TPD0BB0.PAS", 7),
+        ("TPD174C.PAS", 80), ("TPD1A2A.PAS", 7),
+    ] {
+        let calls = files[file].matches("call TPDR1A34").count();
+        assert!(calls <= limit, "{file}: {calls} > {limit}");
+        total += calls;
+    }
+    assert!(total <= 339);
+}
+
+#[test]
+fn harvested_params_win_over_unanimous() {
+    let text = &digiwarr_source_plan().sources["TPD0C6B.PAS"];
+    for needle in [
+        "procedure P0214(A0: Byte);", "procedure P0313(A0: Byte);",
+        "procedure P0000_U0C6B(A0: Byte);",
+        "function P03A0(A0: Word; A1: Word; A2: Integer; A3: Integer): Boolean;",
+        "procedure P0422(A0: Integer);", "procedure P044B(A0: Pointer);",
+        "procedure P0104;", "procedure P04CB;",
+    ] {
+        assert!(text.contains(needle), "{needle}");
+    }
+}
+
+#[test]
+fn c7_zero_word_store_stays_basm() {
+    let text = &digiwarr_source_plan().sources["TPD0176.PAS"];
+    for depth in ["6", "8", "0Ah", "0Ch"] {
+        assert!(text.contains(&format!("    mov word ptr [bp - {depth}], 0\n")), "{depth}");
+    }
+}
+
+#[test]
+fn ioresult_check_converts() {
+    let files = &digiwarr_source_plan().sources;
+    let unit = &files["TPD0BB0.PAS"];
+    assert!(unit.contains("  if IOResult <> 0 then P0214(1);"));
+    assert!(!unit.contains("call TPDR1A34 + 04EDh"));
+    let unit = &files["TPD0176.PAS"];
+    assert_eq!(unit.matches("if IOResult <> 0 then P0214(").count(), 11);
+    assert!(unit.contains("  if IOResult <> 0 then begin"));
+    assert!(!unit.contains("call TPDR1A34 + 04EDh"));
 }
 
 #[test]

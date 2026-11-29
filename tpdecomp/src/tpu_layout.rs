@@ -18,7 +18,7 @@ impl TpuVersion {
         }
     }
 
-    fn fields(self) -> &'static [&'static str] {
+    pub(crate) fn fields(self) -> &'static [&'static str] {
         match self {
             Self::Tp55 => FIELDS_55,
             Self::Tp70 => FIELDS_70,

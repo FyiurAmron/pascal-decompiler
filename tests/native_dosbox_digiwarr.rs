@@ -41,6 +41,12 @@ use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
             tpdecomp_rs::ledger::system_layout_marker(&linked.files.sources["SYSLINK.PAS"]),
             "[TPU req due to 11/26 blocks used]",
         );
+        let table = tpdecomp_rs::report::bundle_table(
+            &linked.files.ledger_files(), &linked.verification.rows, &Default::default(), true,
+        );
+        let system_row = table.lines().find(|line| line.contains("SYSTEM.TPU")).unwrap();
+        assert!(system_row.contains("\x1b[38;2;0;255;255m[TPU req due to 11/26 blocks used]\x1b[0m"));
+        assert!(!table.contains("SYSLINK.PAS"));
     }
     assert!(!linked.files.sources.contains_key("TPD1A34.PAS"));
     assert!(!linked.verification.rows.iter().any(|row| row.filename == "SYSLINK.PAS"));

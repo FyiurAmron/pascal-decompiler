@@ -82,6 +82,38 @@ impl Fixture {
         configurations: impl Fn(&[MInsn]) -> Vec<(&'static str, C)>,
         matcher: impl Fn(&[MInsn], i64, &C) -> R,
     ) {
+        self.check_calls(test, minimum, configurations, |insns, _| {
+            positions(insns.len()).map(|pos| (pos, pos as i64))
+        }, matcher);
+    }
+
+    #[allow(dead_code)]
+    pub fn check_indexed<C, A, I, R>(
+        &self,
+        test: &'static str,
+        minimum: usize,
+        configurations: impl Fn(&[MInsn]) -> Vec<(&'static str, C)>,
+        calls: impl Fn(&[MInsn], &C) -> I,
+        matcher: impl Fn(&[MInsn], A, &C) -> R,
+    ) where
+        I: IntoIterator<Item = A>,
+        R: SweepValue,
+    {
+        self.check_calls(test, minimum, configurations,
+            |insns, config| calls(insns, config).into_iter().enumerate(), matcher);
+    }
+
+    fn check_calls<C, A, I, R>(
+        &self,
+        test: &'static str,
+        minimum: usize,
+        configurations: impl Fn(&[MInsn]) -> Vec<(&'static str, C)>,
+        calls: impl Fn(&[MInsn], &C) -> I,
+        matcher: impl Fn(&[MInsn], A, &C) -> R,
+    ) where
+        I: IntoIterator<Item = (usize, A)>,
+        R: SweepValue,
+    {
         let mut checked = 0;
         let mut groups = 0;
         for (image, insns) in self.streams {
@@ -91,15 +123,14 @@ impl Fixture {
                     let (index, value) = row.split_once('\t').unwrap();
                     (index.parse::<usize>().unwrap(), value)
                 }).peekable();
-                let positions = (0..insns.len().min(1000)).chain((1000..insns.len()).step_by(13));
                 let mut count = 0;
                 let mut encoded = String::new();
-                for pos in positions {
-                    let expected = hits.next_if(|&(index, _)| index == pos)
+                for (index, args) in calls(insns, &config) {
+                    let expected = hits.next_if(|&(pos, _)| pos == index)
                         .map_or(group.default, |(_, value)| value);
                     encoded.clear();
-                    matcher(insns, pos as i64, &config).encode(&mut encoded);
-                    assert_eq!(encoded, expected, "{test}: {image} {setting}, index {pos}");
+                    matcher(insns, args, &config).encode(&mut encoded);
+                    assert_eq!(encoded, expected, "{test}: {image} {setting}, call {index}");
                     count += 1;
                 }
                 assert!(hits.next().is_none(), "{test}: {image} {setting}, unused expected hit");
@@ -111,4 +142,8 @@ impl Fixture {
         assert_eq!(groups, self.groups.keys().filter(|&&(name, _, _)| name == test).count());
         assert!(checked > minimum, "{test}: checked {checked} positions");
     }
+}
+
+pub fn positions(len: usize) -> impl Iterator<Item = usize> {
+    (0..len.min(1000)).chain((1000..len).step_by(13))
 }

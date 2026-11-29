@@ -11,7 +11,7 @@ use crate::exe::{decode_main, split_main};
 use crate::s1b::SpanCtx;
 use crate::s4::MirrorLine;
 
-fn render_data_inline(data: &[u8], indent: &str) -> Vec<String> {
+pub(crate) fn render_data_inline(data: &[u8], indent: &str) -> Vec<String> {
     if data.is_empty() {
         return Vec::new();
     }
@@ -147,6 +147,77 @@ fn pascal_line(line: &MirrorLine) -> bool {
     line.stmt || line.call_to.is_some() || line.plabel || line.cont
 }
 
+#[cfg(all(test, not(feature = "python")))]
+mod native_main_groups {
+    use super::*;
+    use crate::s6::disassemble_rs;
+
+    #[test]
+    fn visible_file_io_text() {
+        for (source, expected) in [
+            ("begin\n  Write('x');\nend.\n", true),
+            ("begin\n  ReadLn;\nend.\n", true),
+            ("begin\n  if False then Write('x');\nend.\n", false),
+            ("begin\n  Assign(F, 'x');\n  Rewrite(F);\nend.\n", false),
+            ("begin\n  asm\n    call Write\n  end;\nend.\n", false),
+        ] {
+            assert_eq!(source_has_visible_io(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn visible_file_io_counts_read_write_transfers() {
+        for (text, expected) in [
+            ("  G01D6 := 11;", false),
+            ("  Writeln(T, S);", true),
+            ("  Assign(G2D3A, 'book.dat');", false),
+        ] {
+            let groups = [vec![MirrorLine { text: text.into(), stmt: true, ..Default::default() }]];
+            assert_eq!(visible_io(groups.iter().flatten().filter(|line| line.stmt)
+                .map(|line| line.text.as_str())), expected);
+        }
+    }
+
+    #[test]
+    fn stmt_lines_break_asm_blocks() {
+        use crate::s4::{group_metric, split_main_source};
+        let mov = MirrorLine {
+            text: "    mov word ptr [50h], 0Ah".into(), nbytes: 6,
+            insn: disassemble_rs(b"\xc7\x06\x50\x00\x0a\x00", 0, &Default::default()).pop(),
+            ..Default::default()
+        };
+        let stmt = MirrorLine { text: "  G0050 := 10;".into(), nbytes: 6, stmt: true, ..Default::default() };
+        let lines = vec![mov.clone(), stmt.clone(), mov.clone()];
+        assert_eq!(render_body_group(&lines, "  "), [
+            "  asm", "    mov word ptr [50h], 0Ah", "  end;", "  G0050 := 10;",
+            "  asm", "    mov word ptr [50h], 0Ah", "  end;",
+        ]);
+        assert_eq!(group_metric(std::slice::from_ref(&stmt)), 6.0 + 1.5 + 5.0);
+        assert_eq!(group_metric(std::slice::from_ref(&mov)), 5.0 + 6.06);
+        assert!((group_metric(&lines) - group_metric(&[mov.clone(), mov.clone(), mov]) - 13.56).abs() < 1e-6);
+        let split = split_main_source(lines.clone(), true).unwrap();
+        assert_eq!(split.len(), 1);
+        assert_eq!(split[0].iter().map(|line| &line.text).collect::<Vec<_>>(),
+            lines.iter().map(|line| &line.text).collect::<Vec<_>>());
+
+        let head = MirrorLine { text: "  @L0010:".into(), defs: vec![16], ..Default::default() };
+        let mut insn = disassemble_rs(b"\x74\x00", 20, &Default::default()).remove(0);
+        insn.branch_target = Some(16);
+        insn.op_str = "0x10".into();
+        let jump = MirrorLine {
+            text: "    je @L0010".into(), nbytes: 2, refs: vec![16], insn: Some(insn),
+            ..Default::default()
+        };
+        let groups = split_main_source(vec![head, stmt, jump], true).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0][0].text, "  @L0010:");
+        assert_eq!(groups[0][0].defs, [16]);
+        assert_eq!(groups[0][1].text, "  G0050 := 10;");
+        assert!(groups[0][1].stmt);
+        assert!(groups[0].iter().all(|line| line.refs.is_empty()));
+    }
+}
+
 fn declare_body_labels(source: &mut Vec<String>, group: &[MirrorLine]) {
     let names: HashMap<_, _> = group.iter().filter(|line| line.plabel).flat_map(|line| &line.defs)
         .map(|&target| (target, format!("L{target:04X}"))).collect();
@@ -197,6 +268,13 @@ struct PreEntryProcedure {
 pub fn reconstruct_main_70_with_bundle(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: &MainBundleSymbols,
+) -> Result<String, String> {
+    reconstruct_main_70_with_splice(raw, path, comments, symbols, bundle, pre_entry_unit_splice_enabled())
+}
+
+pub(crate) fn reconstruct_main_70_with_splice(
+    raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
+    bundle: &MainBundleSymbols, splice_main: bool,
 ) -> Result<String, String> {
     use crate::data_layout::{global_record, GlobalLayouts};
     use crate::pre_entry_text::{
@@ -347,7 +425,7 @@ pub fn reconstruct_main_70_with_bundle(
         let mut splice = PreEntrySplice::default();
         // Keep the main-layer route as the default while the splice's
         // compiler and stock-System checks are being brought to parity.
-        if pre_entry_unit_splice_enabled() {
+        if splice_main {
             let pre_context = prepare_pre_entry_context(pre_context, bundle);
             let mut scan = scan_pre_entry_spans(
                 procedure_bytes, &pre_layout, &main.pre_entry_relocs, body, pre_context,
@@ -597,6 +675,9 @@ pub(crate) fn pre_entry_unit_splice_enabled() -> bool {
 
 fn prepare_pre_entry_context(mut context: SpanCtx, bundle: &MainBundleSymbols) -> SpanCtx {
     context.record_layouts.clone_from(&bundle.record_layouts);
+    if let Some(globals) = &bundle.globals {
+        context.string_caps.clone_from(&globals.variables.string_caps);
+    }
     let mut far_arity = IndexMap::new();
     for (&key, (slots, result)) in &bundle.procedure_interfaces {
         let (segment, offset) = key;

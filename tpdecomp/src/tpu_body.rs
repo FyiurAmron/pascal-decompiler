@@ -14,6 +14,12 @@ use crate::x86_ids::*;
 #[cfg(all(test, not(feature = "python")))]
 #[path = "../../tests/native_helpers/tpu_fixture_bodies.rs"]
 mod fixture_bodies;
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/live_compiler.rs"]
+mod native_live_compiler;
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/tpu_body_cases.rs"]
+mod native_body_cases;
 
 pub struct TpuBody<'a> {
     pub entry: i64,

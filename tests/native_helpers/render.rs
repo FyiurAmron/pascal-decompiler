@@ -7,6 +7,11 @@ use tpdecomp_rs::model::{ParamSlotMirror, SigMin};
 use tpdecomp_rs::span::Val;
 use tpdecomp_rs::{s1a, s1b_help};
 
+#[path = "write_groups.rs"]
+mod write_groups;
+#[path = "typed_operands.rs"]
+mod typed_operands;
+
 #[path = "../support/match_value.rs"]
 #[allow(dead_code)]
 mod match_value;
@@ -599,4 +604,54 @@ fn s1b_pool_statement_lines() {
     check_literal_results("pool_statement_lines", 30, |raw, var| {
         s1b_help::pool_statement_lines(raw, var).map(List)
     });
+}
+
+#[test]
+fn real_literal_shortest_decimal() {
+    for (bytes, expected) in [
+        (b"\x7a\x71\x3d\x0a\xd7\x23".as_slice(), "0.01"),
+        (b"\x7d\xcd\xcc\xcc\xcc\x4c", "0.1"),
+        (b"\x7e\x9a\x99\x99\x99\x19\x99", "0.15"),
+        (b"\x81\x00\x00\x00\x00\x00", "1.0"),
+        (b"\x81\x00\x00\x00\x00\x40", "1.5"),
+        (b"\x81\x00\x00\x00\x00\xc0", "-1.5"),
+        (b"\x82\x00\x00\x00\x00\x00", "2.0"),
+        (b"\x82\x00\x00\x00\x00\x20", "2.5"),
+        (b"\x84\x00\x00\x00\x00\x20", "10.0"),
+        (b"\x87\x00\x00\x00\x00\x48", "100.0"),
+        (b"\x80\x00\x00\x00\x00\x00", "0.5"),
+        (b"\x00\x00\x00\x00\x00\x00", "0.0"),
+    ] {
+        assert_eq!(s1b_help::real_literal(bytes), expected);
+    }
+}
+
+#[test]
+fn frame_temp_bytes_pins_frm_probe() {
+    let open = ParamSlotMirror { offset: 6, size: 4, ..string_slot(None) };
+    assert_eq!(s1a::frame_temp_bytes(std::slice::from_ref(&open)), 256);
+    assert_eq!(s1a::frame_temp_bytes(&[open.clone(), open.clone()]), 512);
+    let capped = ParamSlotMirror { capacity: Some(20), ..open };
+    assert_eq!(s1a::frame_temp_bytes(&[capped]), 22);
+    let scalar_slots = [
+        ParamSlotMirror { offset: 6, typename: "Word".into(), ..string_slot(None) },
+        ParamSlotMirror { offset: 8, size: 4, is_var: true, ..string_slot(None) },
+        ParamSlotMirror { offset: 12, size: 4, typename: "LongInt".into(), ..string_slot(None) },
+        ParamSlotMirror { offset: 16, typename: "Word".into(), is_link: true, ..string_slot(None) },
+        ParamSlotMirror { offset: 18, size: 4, is_result: true, ..string_slot(None) },
+    ];
+    assert_eq!(s1a::frame_temp_bytes(&scalar_slots), 0);
+    assert_eq!(s1a::frame_temp_bytes(&[]), 0);
+}
+
+#[test]
+fn or_rung_text_taken_meaning() {
+    for (jcc, kind, expected) in [
+        ("ja", "word", Some("G > 10")), ("je", "word", Some("G = 10")),
+        ("jg", "integer", Some("G > 10")), ("jg", "word", None), ("jo", "word", None),
+    ] {
+        let vars = names([(0, "G", kind)]).collect();
+        assert_eq!(s1a::or_rung_text(("mem".into(), 0, 10, true, 1, jcc.into(), 0, 0), &vars, "").as_deref(),
+            expected, "{jcc}, {kind}");
+    }
 }

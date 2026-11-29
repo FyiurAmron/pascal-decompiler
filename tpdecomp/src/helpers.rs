@@ -177,6 +177,36 @@ static SHAPES: &[(&str, &str, i64, bool, &str)] = &[
     ("8bdc36c47f08368b4f06368a4704fcf3", "fill_char", 8, false, "FillChar(dst, count, value) entry: rep stosb (probe F1..F5 in probes/py/movefill_probe.py: same bytes in 7.0 and 7.01 links); the callee pops destination, count and value"),
 ];
 
+#[cfg(all(test, not(feature = "python")))]
+mod native_catalog {
+    use super::{SHAPES, SHAPES_INNER, SHAPES_LONG, SHAPES_MASKED, UNTYPED};
+    use std::collections::HashSet;
+
+    #[test]
+    fn helper_catalog_windows_well_formed() {
+        let mut seen = HashSet::new();
+        for (hex, ..) in SHAPES {
+            assert_eq!(hex.len(), 32, "{hex}");
+            assert!(seen.insert(hex), "{hex}");
+        }
+        for (hex, mask, ..) in SHAPES_MASKED {
+            assert!(!hex.is_empty() && hex.len() == mask.len(), "{hex}");
+            assert_eq!(hex.len() % 2, 0, "{hex}");
+        }
+        for (hex, ..) in SHAPES_INNER {
+            assert_eq!(hex.len() % 2, 0, "{hex}");
+        }
+        for (hex, ..) in SHAPES_LONG {
+            assert!(hex.len() > 32, "{hex}");
+            assert_eq!(hex.len() % 2, 0, "{hex}");
+        }
+        let names: HashSet<_> = SHAPES.iter().chain(SHAPES_INNER).chain(SHAPES_LONG)
+            .map(|&(_, name, ..)| name)
+            .chain(SHAPES_MASKED.iter().map(|&(_, _, name, ..)| name)).collect();
+        assert!(UNTYPED.iter().all(|name| names.contains(name)));
+    }
+}
+
 // (16-byte core hex at entry + 3, name, pops, framed, note)
 static SHAPES_INNER: &[(&str, &str, i64, bool, &str)] = &[
     ("8bdc8bca36f767048bc18bca36f76704", "random_limit", 2, false, "Random(limit): 32-bit seed multiply, word result, one word arg"),

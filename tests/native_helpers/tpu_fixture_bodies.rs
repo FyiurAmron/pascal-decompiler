@@ -10,7 +10,7 @@ fn visible_texts(items: TpuBodyItems) -> Vec<String> {
     }).collect()
 }
 
-fn check_unit_bodies(
+pub(super) fn check_unit_bodies(
     raw: &[u8], version: TpuVersion, expected: Option<&[(&str, &[&str])]>, init: Option<&[&str]>,
 ) {
     let unit = read_tpu(raw, version).unwrap();
@@ -43,10 +43,10 @@ macro_rules! unit_case {
     };
 }
 
-const UNIT1: &[(&str, &[&str])] = &[("Nop", &["nop", "nop"])];
-const UNIT2: &[(&str, &[&str])] = &[("A", &["inc ax"]), ("B", &["dec bx", "nop"]), ("C", &["xor cx, cx"])];
-const UNIT3: &[(&str, &[&str])] = &[("Nop", &["nop"])];
-const UNIT4: &[(&str, &[&str])] = &[("Inner", &["nop"]), ("Outer", &["call Inner"])];
+pub(super) const UNIT1: &[(&str, &[&str])] = &[("Nop", &["nop", "nop"])];
+pub(super) const UNIT2: &[(&str, &[&str])] = &[("A", &["inc ax"]), ("B", &["dec bx", "nop"]), ("C", &["xor cx, cx"])];
+pub(super) const UNIT3: &[(&str, &[&str])] = &[("Nop", &["nop"])];
+pub(super) const UNIT4: &[(&str, &[&str])] = &[("Inner", &["nop"]), ("Outer", &["call Inner"])];
 
 unit_case!(unit_routines_match_source_unit1_tp55, "tp55", TpuVersion::Tp55, "UNIT1", Some(UNIT1), None);
 unit_case!(unit_routines_match_source_unit1_tp70, "tp70", TpuVersion::Tp70, "UNIT1", Some(UNIT1), None);

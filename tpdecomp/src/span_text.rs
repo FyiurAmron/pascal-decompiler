@@ -309,14 +309,8 @@ fn asm_text(text: impl Into<String>) -> AssemblyLine {
 fn raw_assembler(insn: &MInsn, note: Option<&str>) -> AssemblyLine {
     let bytes = insn.raw.iter().map(|byte| format!("${byte:02X}")).collect::<Vec<_>>().join(", ");
     let mut text = format!("    db {bytes}");
-    if let Some(note) = note {
-        let full = format!("{text} {{ {} -- {note} }}", insn.text());
-        let short = format!("{text} {{ {note} }}");
-        if full.chars().count() <= 120 {
-            text = full;
-        } else if short.chars().count() <= 120 {
-            text = short;
-        }
+    if let Some(annotated) = note.and_then(|note| crate::s4::trailing_note(&text, &insn.text(), note, 120)) {
+        text = annotated;
     }
     AssemblyLine { text, bytes: insn.raw.len(), span: Some((insn.addr, insn.end())), ..asm_text("") }
 }

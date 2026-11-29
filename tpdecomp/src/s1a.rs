@@ -9649,9 +9649,9 @@ pub fn random_frame_call(
     if doublings != 0 || computed != 0 || !callee.is_random_limit() {
         return None;
     }
-    // The `lkind` map is the identity on this gated set.
     let lkind = match kind {
-        "imm" | "varpush" | "local" | "mem" | "byte" | "cbwbyte" | "frame" => kind,
+        "varpush" => "var",
+        "imm" | "local" | "mem" | "byte" | "cbwbyte" | "frame" => kind,
         _ => return None,
     };
     let pos = random_head_end(v, index, head_len)?;

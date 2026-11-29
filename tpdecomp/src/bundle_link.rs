@@ -73,6 +73,10 @@ fn red_aliases(link: &VerifiedBundleLink) -> Vec<String> {
     }).collect()
 }
 
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/demotion.rs"]
+mod native_demotion;
+
 fn demotion_plan(
     rows: &[LedgerRow], unsafe_units: &BTreeSet<i64>, main_file: &str,
 ) -> (BTreeSet<i64>, Vec<String>) {
@@ -225,6 +229,97 @@ pub fn verify_reconstruction(
     unreachable!("verification is bounded by a positive round count")
 }
 
+fn prepared_objects(files: &BundleFiles, compiler: &Path, backed: &HashSet<String>) -> IndexMap<String, Vec<u8>> {
+    let mut objects = IndexMap::new();
+    for (filename, bytes) in &files.binaries {
+        if filename.starts_with('_') {
+            continue;
+        }
+        if filename.ends_with(".TPU") {
+            objects.insert(filename.to_uppercase(), bytes.clone());
+        } else if filename.strip_suffix(".OBJ").is_some_and(|stem| !backed.contains(&stem.to_lowercase())) {
+            objects.insert(filename.clone(), bytes.clone());
+        }
+    }
+    if let Ok(mut library) = std::fs::read(compiler.join("TURBO.TPL")) {
+        let mut provided: Vec<_> = files.binaries.iter().filter(|(name, _)| name.ends_with(".TPU")).collect();
+        provided.sort_unstable_by_key(|(name, _)| *name);
+        let mut changed = false;
+        for (_, bytes) in provided {
+            if let Some(patched) = crate::tpu_layout::splice_library_unit(&library, bytes) {
+                library = patched;
+                changed = true;
+            }
+        }
+        if changed {
+            objects.insert("TURBO.TPL".into(), library);
+        }
+    }
+    objects
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_otchlan_objects {
+    use super::*;
+    use std::sync::OnceLock;
+
+    fn bundle() -> &'static BundleFiles {
+        static FILES: OnceLock<BundleFiles> = OnceLock::new();
+        FILES.get_or_init(|| {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            crate::exe_bundle::reconstruct_exe_bundle_with_splice(
+                include_bytes!("../../corpus/OTCHLAN.EXE"), Path::new("OTCHLAN.EXE"), root,
+                crate::toolchain::system_symbols_at(root).as_ref(), Some(&Default::default()),
+                &Default::default(), false,
+            ).unwrap()
+        })
+    }
+
+    #[test]
+    fn otchlan_demotes_stock_dos_unit() {
+        let files = bundle();
+        assert!(!files.sources.contains_key("TPD1B44.PAS"));
+        assert!(files.sources.contains_key("_TPD1B44.PAS"));
+        assert!(!files.binaries.contains_key("TPD1B44.OBJ"));
+        assert!(files.binaries.contains_key("_TPD1B44.OBJ"));
+        assert!(!prepared_objects(files, Path::new(""), &["crt".into()].into()).contains_key("_TPD1B44.OBJ"));
+        assert!(!files.sources.contains_key("TPD1B4C.PAS"));
+        assert!(files.binaries.contains_key("Crt.TPU"));
+        assert!(files.sources.contains_key("Crt.PAS"));
+        assert!(files.binaries.contains_key("Crt.OBJ"));
+        for filename in ["OTCHLAN.PAS", "TPD0D57.PAS"] {
+            assert!(files.sources[filename].lines().filter_map(|line| {
+                line.strip_prefix("uses ")?.strip_suffix(';')
+            }).flat_map(|line| line.split(',')).any(|unit| unit.trim() == "Dos"), "{filename}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the installed Turbo Pascal 7.01 compiler library"]
+    fn library_carries_the_provided_crt_unit() {
+        use crate::tpu_layout::split_library;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let compiler = crate::emu::verified_compiler_at(root, "7.01").unwrap();
+        let stock = std::fs::read(compiler.join("TURBO.TPL")).unwrap();
+        let files = bundle();
+        let objects = prepared_objects(files, &compiler, &["crt".into()].into());
+        assert!(objects.contains_key("TURBO.TPL"));
+        let patched = split_library(&objects["TURBO.TPL"]).unwrap();
+        let stock = split_library(&stock).unwrap();
+        assert_eq!(patched.iter().map(|image| &image.name).collect::<Vec<_>>(),
+            stock.iter().map(|image| &image.name).collect::<Vec<_>>());
+        for (new, original) in patched.iter().zip(stock.iter()) {
+            if new.name == "Crt" {
+                assert_eq!(new.bytes, files.binaries["Crt.TPU"]);
+                assert_ne!(original.bytes, files.binaries["Crt.TPU"]);
+            } else {
+                assert_eq!(new.bytes, original.bytes, "{}", new.name);
+            }
+        }
+    }
+}
+
 /// Link a prepared bundle with provided TPUs and its original init entries.
 pub fn verify_prepared_bundle(
     original: &[u8], files: &BundleFiles, toolchain: &BundleToolchain<'_>,
@@ -252,31 +347,7 @@ pub fn verify_prepared_bundle(
             sources.insert(stem.to_owned(), source.clone());
         }
     }
-    let mut objects = IndexMap::new();
-    for (filename, bytes) in &files.binaries {
-        if filename.starts_with('_') {
-            continue;
-        }
-        if filename.ends_with(".TPU") {
-            objects.insert(filename.to_uppercase(), bytes.clone());
-        } else if filename.strip_suffix(".OBJ").is_some_and(|stem| !backed.contains(&stem.to_lowercase())) {
-            objects.insert(filename.clone(), bytes.clone());
-        }
-    }
-    if let Ok(mut library) = std::fs::read(toolchain.compiler.join("TURBO.TPL")) {
-        let mut provided: Vec<_> = files.binaries.iter().filter(|(name, _)| name.ends_with(".TPU")).collect();
-        provided.sort_unstable_by_key(|(name, _)| *name);
-        let mut changed = false;
-        for (_, bytes) in provided {
-            if let Some(patched) = crate::tpu_layout::splice_library_unit(&library, bytes) {
-                library = patched;
-                changed = true;
-            }
-        }
-        if changed {
-            objects.insert("TURBO.TPL".into(), library);
-        }
-    }
+    let objects = prepared_objects(files, toolchain.compiler, &backed);
     let build = CompilerBuild {
         compiler: toolchain.compiler, units: toolchain.units, work_root: toolchain.work_root,
         sources: &sources, timeout: toolchain.timeout, objects: Some(&objects), mtimes: &HashMap::new(),

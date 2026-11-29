@@ -8398,60 +8398,9 @@ fn apply_split_tape(
 /// `_code_part` seam like `_py`).
 #[pyfunction]
 fn code_ratio(
-    py: Python<'_>,
-    text: &Bound<'_, PyAny>,
-) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
-    let rc = py.import("tpdecomp.reconstruct")?;
-    let mut pascal: i64 = 0;
-    let mut asm: i64 = 0;
-    let mut in_asm = false;
-    let mut in_comment: Bound<'_, PyAny> =
-        py.None().into_bound(py).into_any();
-    for line in
-        text.call_method0("splitlines")?.try_iter()?
-    {
-        let pair = unpack_n(
-            &rc.getattr("_code_part")?.call1((
-                line?,
-                &in_comment,
-            ))?,
-            2,
-        )?;
-        let code = pair[0].clone();
-        in_comment = pair[1].clone();
-        if !code.call_method0("strip")?.is_truthy()? {
-            continue;
-        }
-        if !in_asm
-            && rc
-                .getattr("_ASM_OPEN")?
-                .call_method1("match", (&code,))?
-                .is_truthy()?
-        {
-            asm += 1;
-            in_asm = rc
-                .getattr("_ASM_END_TAIL")?
-                .call_method1("search", (&code,))?
-                .is_none();
-            continue;
-        }
-        if in_asm {
-            asm += 1;
-            if rc
-                .getattr("_ASM_CLOSE")?
-                .call_method1("match", (&code,))?
-                .is_truthy()?
-            {
-                in_asm = false;
-            }
-            continue;
-        }
-        pascal += 1;
-    }
-    Ok((
-        pascal.into_pyobject(py)?.into_any().unbind(),
-        asm.into_pyobject(py)?.into_any().unbind(),
-    ))
+    text: &str,
+) -> (usize, usize) {
+    crate::reindent::code_ratio(text)
 }
 
 /// `reconstruct.split_main` twin: main peel.

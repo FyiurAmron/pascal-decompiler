@@ -20,6 +20,50 @@ const L26: &str = "b81400509a8005070005140031d28bc88bdaa15000992bc11bd3a35000";
 const L28: &str = "b80500509a8005070031d28bc88bda9a8a020700030650009903c113d3a35000";
 const L29: &str = "b80500509a8005090031d25250b8050050e892ff0306500099595b03c113d3a35000";
 
+#[test]
+fn longexpr_funccall_edges() {
+    use tpdecomp_rs::s1a::{longexpr_funccall, FunccallCtx};
+
+    let insn = |raw: &[u8], mnemonic: &str, id, branch_target| MInsn {
+        addr: 0, raw: raw.to_vec(), mnemonic: mnemonic.into(), op_str: String::new(),
+        reloc: false, branch_target, far_call: None, id,
+    };
+    let call = insn(b"\xe8\x00\x10", "call", 62, Some(0x100));
+    let bare = [call.clone(), insn(b"\x31\xd2", "xor", 1503, None)];
+    let fold = [call, insn(b"\x03\x06\x44\x02", "add", 8, None), insn(b"\x99", "cwd", 0, None)];
+    let helpers = Default::default();
+    for (code, observed, body_start, result, tail) in [
+        (bare.as_slice(), true, 0x60, "Word", 5), (&bare, false, 0x200, "Word", 5),
+        (&fold, true, 0x60, "Integer", 8),
+    ] {
+        let ctx = FunccallCtx {
+            span_set: [0x100].into(), ret_of: [(0x100, 0)].into(),
+            params: [(0x100, Vec::new())].into(), results: [(0x100, result.into())].into(),
+            entries: if observed { [(0x50, [(0x100, "F".into())].into())].into() } else { HashMap::new() },
+            paragraph: 0x50, body_start, cross_bytes: None,
+        };
+        let run = |pos| longexpr_funccall(code, pos, &helpers, &ctx);
+        for pos in -1..code.len() as i64 {
+            if pos != 0 {
+                assert!(run(pos).is_none(), "{result} at {pos}");
+                continue;
+            }
+            let (node, bytes) = run(pos).unwrap();
+            assert_eq!(bytes, tail);
+            let is_call = |node| matches!(node, LongNode::FuncCall(0x100, args) if args.is_empty());
+            if result == "Word" {
+                assert!(is_call(node));
+            } else {
+                let LongNode::Bin(op, left, right) = node else { panic!("missing folded addition") };
+                assert_eq!(op, "+");
+                assert!(is_call(*left));
+                assert!(matches!(*right, LongNode::FMem(0x244)));
+            }
+        }
+        assert!(std::panic::catch_unwind(|| run(code.len() as i64)).is_err());
+    }
+}
+
 fn instructions(base: i64, hex: &str) -> Vec<MInsn> {
     let raw: Vec<_> = (0..hex.len()).step_by(2)
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();

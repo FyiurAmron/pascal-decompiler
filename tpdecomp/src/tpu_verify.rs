@@ -10,6 +10,10 @@ use regex::Regex;
 use crate::emu::{compile_all, compiler_dir_at, compiler_units_at, verified_compiler_at, CompileError, CompilerBuild};
 use crate::tpu_layout::{read_tpu, DosDateTime, ParsedTpu, TpuVersion};
 
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/tpu_verify_cases.rs"]
+mod native_tpu_verify;
+
 pub struct TpuRebuild {
     pub fresh: Option<Vec<u8>>,
     pub version: Option<&'static str>,

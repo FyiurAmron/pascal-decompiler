@@ -1,0 +1,173 @@
+# Turbo Pascal inputs from tests/samples.py. Each section is a full source.
+@5.5 EMPTY
+program Empty;
+begin
+end.
+@5.5 ASM1
+program Asm1;
+begin
+  inline($B8/$01/$00/$05/$02/$00/$90);
+end.
+@5.5 ASM2
+program Asm2;
+begin
+  inline($B9/$05/$00/$31/$C0/$01/$C8/$E2/$FC/$EB/$01/$90/$89/$C3);
+end.
+@5.5 NOSC
+{$S-}
+program Nosc;
+begin
+  inline($40/$4B);
+end.
+@5.5 HELLO
+program Hello;
+begin
+  WriteLn('Hi');
+end.
+@5.5 UNIT1
+unit Unit1;
+interface
+procedure Nop;
+implementation
+procedure Nop;
+begin
+  inline($90/$90);
+end;
+end.
+@5.5 UNIT2
+{$S-}
+unit Unit2;
+interface
+procedure A;
+procedure B;
+procedure C;
+implementation
+procedure A; begin inline($40); end;
+procedure B; begin inline($4B/$90); end;
+procedure C; begin inline($31/$C9); end;
+end.
+@5.5 UNIT3
+unit Unit3;
+interface
+var GV: word;
+procedure Nop;
+implementation
+const TC: array[0..3] of byte = (1,2,3,4);
+procedure Nop;
+begin
+  inline($90);
+end;
+end.
+@5.5 UNIT4
+{$S-}
+unit Unit4;
+interface
+procedure Outer;
+implementation
+procedure Inner; begin inline($90); end;
+procedure Outer; begin Inner; end;
+begin inline($40); end.
+@5.5 UNIT5
+unit Unit5;
+interface
+function F(a: integer): integer;
+procedure G;
+implementation
+function F(a: integer): integer; begin F := a + 1; end;
+procedure G; begin WriteLn('x'); end;
+end.
+@7.0 EMPTY
+program Empty;
+begin
+end.
+@7.0 ASM1
+program Asm1;
+begin
+  asm
+    mov ax, 1
+    add ax, 2
+    nop
+  end;
+end.
+@7.0 ASM2
+program Asm2;
+begin
+  asm
+    mov cx, 5
+    xor ax, ax
+  @1:
+    add ax, cx
+    loop @1
+    jmp @2
+    nop
+  @2:
+    mov bx, ax
+  end;
+end.
+@7.0 NOSC
+{$S-}
+program Nosc;
+begin
+  asm
+    inc ax
+    dec bx
+  end;
+end.
+@7.0 HELLO
+program Hello;
+begin
+  WriteLn('Hi');
+end.
+@7.0 UNIT1
+unit Unit1;
+interface
+procedure Nop;
+implementation
+procedure Nop; assembler;
+asm
+  nop
+  nop
+end;
+end.
+@7.0 UNIT2
+{$S-}
+unit Unit2;
+interface
+procedure A;
+procedure B;
+procedure C;
+implementation
+procedure A; begin asm inc ax end; end;
+procedure B; begin asm dec bx; nop end; end;
+procedure C; begin asm xor cx, cx end; end;
+end.
+@7.0 UNIT3
+unit Unit3;
+interface
+var GV: word;
+procedure Nop;
+implementation
+const TC: array[0..3] of byte = (1,2,3,4);
+procedure Nop; assembler;
+asm
+  nop
+end;
+end.
+@7.0 UNIT4
+{$S-}
+unit Unit4;
+interface
+procedure Outer;
+implementation
+procedure Inner; begin asm nop end; end;
+procedure Outer; begin asm call Inner end; end;
+begin asm inc ax end; end.
+@7.0 UNIT5
+unit Unit5;
+interface
+function F(a: integer): integer;
+procedure G;
+implementation
+function F(a: integer): integer; begin F := a + 1; end;
+procedure G; begin WriteLn('x'); end;
+end.

@@ -214,7 +214,7 @@ pub fn found_to_py(py: Python<'_>, found: &Found) -> PyResult<Py<PyAny>> {
 /// kind, var)` recorded for a flippable slot (see
 /// `_record_slot_vote`). Any other shape is a converter error:
 /// the corpus fixtures pin the covered shapes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VsinkVote {
     Var(i64, String),
     Slot(i64, i64, i64, String, i64),

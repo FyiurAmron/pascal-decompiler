@@ -11,6 +11,57 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+/// Count non-comment Pascal and assembler lines in emitted source.
+pub fn code_ratio(text: &str) -> (usize, usize) {
+    static ASM_OPEN: OnceLock<Regex> = OnceLock::new();
+    static ASM_END: OnceLock<Regex> = OnceLock::new();
+    let opens_asm = ASM_OPEN.get_or_init(|| Regex::new(r"(?i)^\s*asm\b").unwrap());
+    let ends_asm = ASM_END.get_or_init(|| Regex::new(r"(?i)\bend;\s*$").unwrap());
+    let mut pascal = 0;
+    let mut asm = 0;
+    let mut in_asm = false;
+    let mut comment: Option<&str> = None;
+    for line in text.split(['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}']) {
+        let mut code = String::new();
+        let mut rest = line;
+        while !rest.is_empty() {
+            if let Some(end) = comment {
+                let Some(index) = rest.find(end) else { break };
+                rest = &rest[index + end.len()..];
+                comment = None;
+            } else if rest.starts_with('\'') {
+                // Two successive quoted pieces also preserve a doubled quote.
+                let end = rest[1..].find('\'').map_or(rest.len(), |index| index + 2);
+                code.push_str(&rest[..end]);
+                rest = &rest[end..];
+            } else if let Some(tail) = rest.strip_prefix('{') {
+                comment = Some("}");
+                rest = tail;
+            } else if let Some(tail) = rest.strip_prefix("(*") {
+                comment = Some("*)");
+                rest = tail;
+            } else {
+                let character = rest.chars().next().unwrap();
+                code.push(character);
+                rest = &rest[character.len_utf8()..];
+            }
+        }
+        if code.trim().is_empty() {
+            continue;
+        }
+        if in_asm {
+            asm += 1;
+            in_asm = !code.trim().eq_ignore_ascii_case("end;");
+        } else if opens_asm.is_match(&code) {
+            asm += 1;
+            in_asm = !ends_asm.is_match(&code);
+        } else {
+            pascal += 1;
+        }
+    }
+    (pascal, asm)
+}
+
 fn openers_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\b(begin|asm|repeat|case)\b").expect("re"))

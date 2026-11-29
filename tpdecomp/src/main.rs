@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tpdecomp_rs::artifact;
+use tpdecomp_rs::{artifact, report};
 use tpdecomp_rs::tpu_layout::{read_tpu, split_library, TpuVersion};
 use tpdecomp_rs::tpu_source::{reconstruct_tpu as reconstruct_unit, sibling_units};
 
@@ -29,10 +30,39 @@ fn project_root() -> Result<PathBuf, String> {
         .find(|directory| directory.join("tools").is_dir()).unwrap_or(&current).to_path_buf())
 }
 
-fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool) -> Result<(), String> {
-    use std::io::IsTerminal;
+fn terminal_color() -> bool {
+    std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
+}
 
-    use sha2::{Digest, Sha256};
+fn start_report(path: &Path) -> Instant {
+    let filename = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    eprintln!("{}", report::banner(&filename, terminal_color()));
+    Instant::now()
+}
+
+fn source_report(source: &str, output: Option<&Path>, start: Instant, verbose: bool) {
+    let color = terminal_color();
+    if verbose {
+        let step = format!("[{:>6.1}s] emit: {} PAS lines", start.elapsed().as_secs_f64(), source.lines().count());
+        eprintln!("{}", if color { report::color_verbose(&step) } else { step });
+    } else {
+        eprintln!("{}", if color { report::progress_dot(0) } else { ".".into() });
+    }
+    let filename = output.map_or_else(|| "<stdout>".into(), Path::to_string_lossy);
+    eprint!("{}", report::unit_ratio(&filename, source, false, color));
+}
+
+fn remove_exact_record(directory: &Path) -> Result<(), String> {
+    let record = directory.join("byte-perfect.txt");
+    match std::fs::remove_file(&record) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{}: {error}", record.display())),
+    }
+}
+
+fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool) -> Result<(), String> {
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
     use tpdecomp_rs::emu::{compiler_units_at, exe_compiler_at};
     use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle, reconstruct_exe_bundle_with_policy};
@@ -44,7 +74,7 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool)
     } else {
         exe_compiler_at(&root, data)
     };
-    let (files, exact) = if let Some((version, compiler)) = compiler {
+    let (files, rows, exact) = if let Some((version, compiler)) = compiler {
         let units = compiler_units_at(&compiler);
         let work_root = root.join("build/tmp");
         std::fs::create_dir_all(&work_root).map_err(|error| format!("{}: {error}", work_root.display()))?;
@@ -63,18 +93,18 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool)
             Ok(verified) => {
                 let diffs: i64 = verified.verification.rows.iter().filter_map(|row| row.content_diffs).sum();
                 eprintln!("ledger (linked with {version}): {} files, {diffs} diffs", verified.verification.rows.len());
-                (verified.files, verified.verification.byte_exact)
+                (verified.files, verified.verification.rows, verified.verification.byte_exact)
             }
             Err(failure) => {
                 eprintln!("ledger skipped: {}", failure.error);
-                (failure.files, false)
+                (failure.files, Vec::new(), false)
             }
         }
     } else {
         if !no_ledger {
             eprintln!("ledger skipped: no Turbo Pascal toolchain or DOSBox-X");
         }
-        (reconstruct_exe_bundle(data, path, &root, symbols.as_ref())?, false)
+        (reconstruct_exe_bundle(data, path, &root, symbols.as_ref())?, Vec::new(), false)
     };
     std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     for (name, bytes) in files.sources.iter().map(|(name, contents)| (name, contents.as_bytes()))
@@ -83,21 +113,14 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool)
         let output = directory.join(name);
         std::fs::write(&output, bytes).map_err(|error| format!("{}: {error}", output.display()))?;
     }
-    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none()
-        && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
-    if let Some(status) = tpdecomp_rs::ledger::system_layout_status(&files, color) {
-        eprintln!("{status}");
-    }
-    let record = directory.join("byte-perfect.txt");
+    let color = terminal_color();
+    eprint!("{}", report::bundle_table(&files.ledger_files(), &rows, &Default::default(), color));
     if exact {
-        let sha = format!("{:x}", Sha256::digest(data));
-        std::fs::write(&record, format!("SHA256 EXE source: {sha}\nSHA256 EXE decomp: {sha}\n"))
-            .map_err(|error| format!("{}: {error}", record.display()))?;
-        eprintln!("Decompiled byte-perfect.");
-    } else if std::fs::read_to_string(&record).is_ok_and(|text| {
-        text.starts_with("SHA256 EXE source: ") && text.contains("\nSHA256 EXE decomp: ")
-    }) {
-        std::fs::remove_file(&record).map_err(|error| format!("{}: {error}", record.display()))?;
+        let message = report::byte_perfect(data, data, Some(directory), color, "EXE")
+            .map_err(|error| format!("{}: {error}", directory.join("byte-perfect.txt").display()))?;
+        eprint!("{message}");
+    } else {
+        remove_exact_record(directory)?;
     }
     Ok(())
 }
@@ -147,6 +170,7 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
         if !(only_main || output.is_some()) {
             return Err("EXE input requires --project-dir or --only-main".into());
         }
+        let start = start_report(path);
         let source = match info.version.as_deref() {
             Some("5.5") => tpdecomp_rs::main_text::reconstruct_main_55(&data, path, true),
             Some("7.0") => {
@@ -161,7 +185,9 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
             }
             _ => Err(format!("unsupported/unknown Turbo Pascal version: {}", info.detail)),
         }?;
-        return write_source(&source, output.as_deref());
+        write_source(&source, output.as_deref())?;
+        source_report(&source, output.as_deref(), start, verbose);
+        return Ok(());
     }
     let version = TpuVersion::from_magic(&data).ok_or("not a supported TPU input")?;
     if let Some(directory) = project {
@@ -183,6 +209,7 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     }
     let root = project_root()?;
     let work = root.join("build/tmp");
+    let start = start_report(path);
     let plain = || reconstruct_unit(&root, &data, path, &siblings, &Default::default());
     let source = if no_solve || version == TpuVersion::Tp55 {
         plain()?
@@ -214,12 +241,26 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     } else {
         write_source(&source, None)?;
     }
+    source_report(&source, output.as_deref(), start, verbose);
     let rebuilt = tpdecomp_rs::tpu_verify::verify_unit_rebuild(&root, &work, &data, path, &source, objects)
         .map_err(|error| error.to_string())?;
-    match rebuilt.fresh {
-        Some(bytes) if bytes == data => eprintln!("TPU verification: byte-perfect (TPC {})", rebuilt.version.unwrap_or("?")),
-        Some(_) => eprintln!("TPU verification: rebuilt TPU differs (TPC {})", rebuilt.version.unwrap_or("?")),
-        None => eprintln!("TPU verification skipped: {}", rebuilt.note.unwrap_or_default()),
+    let directory = output.as_deref().map(|path| {
+        path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    });
+    if let Some(bytes) = rebuilt.fresh.filter(|bytes| *bytes == data) {
+        let message = report::byte_perfect(&data, &bytes, directory, terminal_color(), "TPU")
+            .map_err(|error| format!("byte-perfect.txt: {error}"))?;
+        eprint!("{message}");
+    } else {
+        if let Some(directory) = directory {
+            remove_exact_record(directory)?;
+        }
+        if rebuilt.version.is_none() {
+            eprintln!("TPU verify skipped: {}", rebuilt.note.unwrap_or_default());
+        } else if verbose {
+            eprintln!("TPU verification: {} (TPC {})",
+                rebuilt.note.as_deref().unwrap_or("rebuilt TPU differs"), rebuilt.version.unwrap());
+        }
     }
     Ok(())
 }

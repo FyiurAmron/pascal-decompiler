@@ -64,8 +64,38 @@ pub fn verified_compiler_at(
 pub fn exe_compiler_at(
     root: &std::path::Path, data: &[u8],
 ) -> Option<(&'static str, PathBuf)> {
+    select_exe_compiler(data, |version| verified_compiler_at(root, version).ok())
+}
+
+fn select_exe_compiler<T>(
+    data: &[u8], mut locate: impl FnMut(&str) -> Option<T>,
+) -> Option<(&'static str, T)> {
     crate::artifact::detect_exe_build(data).into_iter().chain(["7.01", "7.0"])
-        .find_map(|version| verified_compiler_at(root, version).ok().map(|path| (version, path)))
+        .find_map(|version| locate(version).map(|path| (version, path)))
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_ledger_compiler_choice {
+    use super::select_exe_compiler;
+
+    const DIGIWARR: &[u8] = include_bytes!("../../corpus/DIGIWARR.EXE");
+    const BOMBKI: &[u8] = include_bytes!("../../corpus/BOMBKI/BOMBKI.EXE");
+    const OTCHLAN: &[u8] = include_bytes!("../../corpus/OTCHLAN.EXE");
+
+    fn installed(version: &str) -> Option<()> {
+        matches!(version, "7.0" | "7.01").then_some(())
+    }
+
+    #[test]
+    fn ledger_prefers_detected_toolchain() {
+        assert_eq!(select_exe_compiler(DIGIWARR, installed), Some(("7.0", ())));
+        assert_eq!(select_exe_compiler(BOMBKI, installed), Some(("7.01", ())));
+    }
+
+    #[test]
+    fn ledger_falls_back_without_detected_toolchain() {
+        assert_eq!(select_exe_compiler(OTCHLAN, installed), Some(("7.01", ())));
+    }
 }
 
 /// Installed compiler directory for a toolchain version, if present.
@@ -212,6 +242,10 @@ impl From<CompileError> for PyErr {
 
 type CheckSignals = dyn FnMut() -> Result<(), CompileError>;
 
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/dos_runtime.rs"]
+mod native_dos_runtime;
+
 /// Run a command headless with a timeout, killing on expiry.
 fn run_timed(
     check_signals: &mut CheckSignals,
@@ -268,6 +302,7 @@ fn run_dosbox(
     check_signals: &mut CheckSignals,
     work: &std::path::Path,
     lines: &[String],
+    stdin_null: bool,
     timeout: Option<i64>,
 ) -> Result<(), CompileError> {
     let conf = format!(
@@ -288,7 +323,7 @@ fn run_dosbox(
         ],
     ]
     .concat();
-    run_timed(check_signals, &full, &[("SDL_VIDEODRIVER", "dummy")], false, timeout)
+    run_timed(check_signals, &full, &[("SDL_VIDEODRIVER", "dummy")], stdin_null, timeout)
 }
 
 fn latin1(text: &str) -> Result<Vec<u8>, CompileError> {
@@ -352,7 +387,7 @@ fn run_session(
     if emu_flavor()? == "dosemu" {
         run_dosemu(check_signals, work, lines, timeout)
     } else {
-        run_dosbox(check_signals, work, lines, timeout)
+        run_dosbox(check_signals, work, lines, false, timeout)
     }
 }
 
@@ -506,6 +541,16 @@ fn compile_all_checked(
     extra_units: &IndexMap<String, Vec<u8>>,
     check_signals: &mut CheckSignals,
 ) -> Result<IndexMap<String, Vec<u8>>, CompileError> {
+    compile_all_using(build, extra_units, |work, commands, timeout| {
+        run_session(check_signals, work, commands, timeout)
+    })
+}
+
+fn compile_all_using(
+    build: &CompilerBuild<'_>,
+    extra_units: &IndexMap<String, Vec<u8>>,
+    run: impl FnOnce(&std::path::Path, &[String], Option<i64>) -> Result<(), CompileError>,
+) -> Result<IndexMap<String, Vec<u8>>, CompileError> {
     let tmp = TempWork::create(build.work_root)?;
     let work = &tmp.path;
     let empty = IndexMap::new();
@@ -516,7 +561,7 @@ fn compile_all_checked(
         .keys()
         .map(|name| format!("tpc{} {}.PAS > {}.LOG", gd, name, name))
         .collect();
-    run_session(check_signals, work, &lines, build.timeout)?;
+    run(work, &lines, build.timeout)?;
     let mut out = IndexMap::new();
     for name in build.sources.keys() {
         let mut produced = false;
@@ -533,6 +578,51 @@ fn compile_all_checked(
         }
     }
     Ok(out)
+}
+
+#[cfg(all(unix, test, not(feature = "python")))]
+mod native_emulator_parity {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    #[ignore = "requires both DOSBox-X and DOSEMU2 plus the Turbo Pascal 7.0 compiler"]
+    fn dosemu_matches_dosbox() {
+        assert!(dosemu_cmd().is_some());
+        assert!(dosbox_cmd().is_some());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let compiler = verified_compiler_at(root, "7.0").unwrap();
+        let units = compiler_units_at(&compiler);
+        let work = root.join("build/tmp");
+        std::fs::create_dir_all(&work).unwrap();
+        let mut time: libc::tm = unsafe { std::mem::zeroed() };
+        time.tm_year = 92;
+        time.tm_mday = 1;
+        time.tm_hour = 12;
+        time.tm_isdst = -1;
+        let stamp = unsafe { libc::mktime(&mut time) };
+        assert_ne!(stamp, -1);
+        let build = CompilerBuild {
+            compiler: &compiler, units: units.as_deref(), work_root: &work,
+            sources: &[
+                ("U1".into(), "unit U1;\ninterface\nvar A: Integer;\nimplementation\nend.\n".into()),
+                ("P1".into(), "program P1;\nbegin\nend.\n".into()),
+                ("U2".into(), "unit U2 BROKEN {;\n".into()),
+            ].into(),
+            timeout: Some(30), objects: None,
+            mtimes: &["U1", "P1", "U2"].into_iter().map(|name| (name.into(), stamp as f64)).collect(),
+        };
+        let dosemu = compile_all_using(&build, &Default::default(), |work, commands, timeout| {
+            run_dosemu(&mut || Ok(()), work, commands, timeout)
+        }).unwrap();
+        let dosbox = compile_all_using(&build, &Default::default(), |work, commands, timeout| {
+            run_dosbox(&mut || Ok(()), work, commands, false, timeout)
+        }).unwrap();
+        let mut files: Vec<_> = dosemu.keys().map(String::as_str).collect();
+        files.sort_unstable();
+        assert_eq!(files, ["P1.EXE", "U1.TPU", "U2.LOG"]);
+        assert_eq!(dosemu, dosbox);
+    }
 }
 
 /// Build a Pascal program and its dependencies in the compiler's make mode.

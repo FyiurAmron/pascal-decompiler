@@ -62,7 +62,7 @@ impl ParamSlotMirror {
 /// (all ten fields; rows consult name/nargs/params/result_tag/
 /// arg_bytes/returns_bool across the engine, and the rest rides
 /// along so the converter never depends on a field audit).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SigMirror {
     pub unit: String,
     pub name: String,

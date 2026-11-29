@@ -31,6 +31,9 @@ mod native_render_helpers;
 #[cfg(all(test, not(feature = "python")))]
 #[path = "../../tests/native_helpers/span.rs"]
 mod native_span_helpers;
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/tpu_sweeps.rs"]
+mod native_tpu_helpers;
 
 /// Twin of `reconstruct.param_slot_name`: Pascal name of the
 /// index-th recovered parameter.
@@ -1245,20 +1248,10 @@ pub fn param_arg_text(
                     }
                     return None;
                 }
-                if slot.typename == "string"
-                    && string_caps.map_or(0xff, |caps| {
-                        caps.get(&value).copied().unwrap_or(0xff)
-                    }) != 0xff
-                {
-                    if string_caps
-                        .and_then(|caps| caps.get(&value))
-                        .is_none()
-                    {
-                        return None;
-                    }
-                    match sink {
-                        Some(list) => list.push(true),
-                        None => return None,
+                if slot.typename == "string" {
+                    let capacity = string_caps?.get(&value)?;
+                    if *capacity != 0xff {
+                        sink?.push(true);
                     }
                 }
             } else if slot.typename != "Pointer"

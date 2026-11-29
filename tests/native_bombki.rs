@@ -75,6 +75,116 @@ const SWIAT: &[u8] = include_bytes!("../corpus/BOMBKI/SWIAT.TPU");
 const MONSTRA: &[u8] = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
 const PRZEDM: &[u8] = include_bytes!("../corpus/BOMBKI/PRZEDM.TPU");
 
+#[test]
+fn tpu_units_match_bombki_segments() {
+    use std::path::Path;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::tpu_match::match_tpu_units;
+
+    let image = parse_mz_bytes(RAW).unwrap();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/BOMBKI");
+    let units = [(0x0f5d, 13312), (0x129d, 37488), (0x1bc4, 1200)].into_iter()
+        .map(|(paragraph, size)| (paragraph, (paragraph * 16, paragraph * 16 + size))).collect();
+    let matches = match_tpu_units(&image.image, &image.reloc_linear(), &units, &directory);
+    let monstra = &matches[&0x1bc4];
+    let swiat = &matches[&0x0f5d];
+    let przedm = &matches[&0x129d];
+    assert_eq!(monstra.unit.code.name, "MONSTRA");
+    assert_eq!(swiat.unit.code.name, "SWIAT");
+    assert_eq!(przedm.unit.code.name, "PRZEDM");
+    assert_eq!(monstra.coverage, 1.0);
+    assert_eq!(swiat.coverage, 1.0);
+    assert!(przedm.coverage > 0.98);
+    assert!(!przedm.hits.contains_key(&3));
+    assert_eq!(przedm.hits.len(), 33);
+    assert_eq!(przedm.unit.data_symbols.variables.len(), 129);
+    assert_eq!(monstra.unit.data_symbols.variables.len(), 21);
+    assert!(swiat.unit.data_symbols.variables.is_empty());
+    let variables = &przedm.unit.data_symbols.variables;
+    let get = |name| variables.iter().find(|var| var.name == name).unwrap();
+    assert_eq!((get("DUNQ").size, get("DUNQ").kind.as_str()), (1, "ShortInt"));
+    assert_eq!((get("plik").size, get("plik").kind.as_str()), (256, "Text"));
+    assert_eq!(get("JAKABRON").size, 256);
+}
+
+#[test]
+fn monstram_monstra_is_bombki_monstra_bytes() {
+    use std::path::Path;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::tpu_match::match_tpu_units;
+
+    let image = parse_mz_bytes(include_bytes!("../corpus/BOMBKI/MONSTRAM.EXE")).unwrap();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/BOMBKI");
+    let units = [(3, (48, 48 + 1200))].into();
+    let matches = match_tpu_units(&image.image, &image.reloc_linear(), &units, &directory);
+    assert_eq!(matches[&3].unit.code.name, "MONSTRA");
+    assert_eq!(matches[&3].coverage, 1.0);
+}
+
+#[test]
+fn scan_stock_windows_empty_for_stock_crt() {
+    use std::path::Path;
+    use tpdecomp_rs::exe::{decode_main, qualify_segments, unit_init_entries, SegmentKind};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::stock_catalog::StockCatalog;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let image = parse_mz_bytes(RAW).unwrap();
+    let main = decode_main(&image);
+    let libraries = tpdecomp_rs::toolchain::bundled_tpls_at(root).unwrap();
+    let catalog = StockCatalog::discover(root);
+    let segments = qualify_segments(&image, main.system_segment, &libraries);
+    let inits = unit_init_entries(&main.instructions);
+    let mut anchors = 0;
+    for segment in segments.into_iter().filter(|segment| segment.kind == SegmentKind::Unit) {
+        let start = segment.paragraph as usize * 16;
+        let end = (start + segment.size as usize).min(image.image.len());
+        let init = inits.get(&segment.paragraph).copied();
+        let matched = catalog.match_segment(&image, segment.paragraph, segment.size, init).unwrap();
+        anchors += matched.code.len() + matched.initializers.len();
+        let relocs = image.relocs.iter().filter_map(|&(holder, offset)| {
+            (holder == segment.paragraph).then_some(offset as usize)
+        }).collect();
+        let windows = catalog.match_windows(&image.image[start..end], &relocs, init.map(|offset| offset as usize),
+            &matched, &["7.01", "7.0"], 24);
+        assert!(windows.is_empty(), "{:04x}: {} windows", segment.paragraph, windows.len());
+    }
+    assert!(anchors > 0);
+}
+
+#[test]
+fn ledger_marks_link_only_segments() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
+    use tpdecomp_rs::ledger::{build_ledger, LedgerFile};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = system_symbols_at(root);
+    let bundle = reconstruct_exe_bundle_with_policy(
+        RAW, Path::new("BOMBKI.EXE"), root, symbols.as_ref(),
+        Some(&Default::default()), &Default::default(),
+    ).unwrap();
+    let files = bundle.sources.into_iter().map(|(name, source)| (name, LedgerFile::Source(source)))
+        .chain(bundle.binaries.into_keys().map(|name| (name, LedgerFile::Binary))).collect();
+    let image = parse_mz_bytes(RAW).unwrap();
+    let names: std::collections::HashMap<_, _> = [
+        (0, "Bombki"), (0x0f5d, "TPD0F5D"), (0x129d, "TPD129D"), (0x1bc4, "TPD1BC4"),
+        (0x1c0f, "Crt"), (0x1c71, "System"), (0x1d49, "Filler"),
+    ].into();
+    let segments = image.relocation_segment_ranges().into_iter().filter_map(|(paragraph, _)| {
+        Some((paragraph, names.get(&paragraph)?.to_string()))
+    });
+    let rows = build_ledger(&image, &image, &files, segments, []).unwrap();
+    let extra = rows.iter().find(|row| row.filename == "Filler").unwrap();
+    assert_eq!((extra.orig_size, extra.linked_size, extra.linked_para), (None, Some(96), Some(0x1d49)));
+    assert_eq!((extra.orig_relocs, extra.new_relocs), (None, None));
+    let system = rows.iter().find(|row| row.filename == "System").unwrap();
+    assert_eq!((system.orig_size, system.linked_size, system.linked_para), (None, Some(3456), Some(0x1c71)));
+    assert_eq!(system.new_relocs, None);
+}
+
 fn reconstruct_with_bombki_siblings(raw: &[u8]) -> String {
     use std::path::Path;
     use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};

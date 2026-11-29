@@ -587,7 +587,7 @@ pub enum LedgerFile {
 }
 
 impl LedgerFile {
-    fn source(&self) -> Option<&str> {
+    pub(crate) fn source(&self) -> Option<&str> {
         match self { Self::Source(text) => Some(text), _ => None }
     }
 }
@@ -600,7 +600,7 @@ fn system_source(bundle: &IndexMap<String, LedgerFile>) -> Option<&str> {
         .filter(|text| text.contains("{ Symbol-only link to the recovered SYSTEM.TPU layout }"))
 }
 
-fn shadowed(filename: &str, bundle: &IndexMap<String, LedgerFile>) -> bool {
+pub(crate) fn shadowed(filename: &str, bundle: &IndexMap<String, LedgerFile>) -> bool {
     if filename == "SYSLINK.PAS" {
         return system_source(bundle).is_some();
     }
@@ -610,7 +610,7 @@ fn shadowed(filename: &str, bundle: &IndexMap<String, LedgerFile>) -> bool {
         }))
 }
 
-fn tpu_source<'a>(bundle: &'a IndexMap<String, LedgerFile>, stem: &str) -> &'a str {
+pub(crate) fn tpu_source<'a>(bundle: &'a IndexMap<String, LedgerFile>, stem: &str) -> &'a str {
     if stem.eq_ignore_ascii_case("system") {
         if let Some(text) = system_source(bundle) {
             return text;

@@ -13,38 +13,49 @@ pub const TP70_EXE_SIGNATURE: &[u8] = b"Portions Copyright (c) 1983,92 Borland";
 
 /// Identify the System build from its stack-check and long-shift helper forms.
 pub fn detect_exe_build(raw: &[u8]) -> Option<&'static str> {
-    use std::collections::{HashMap, HashSet};
-    use crate::x86_ids::{X86_INS_IRET, X86_INS_JB, X86_INS_LCALL, X86_INS_RET, X86_INS_RETF};
-
     if detect_default(raw)?.version.as_deref() != Some("7.0") {
         return None;
     }
     let image = crate::mz::parse_mz_bytes(raw).ok()?;
     let main = crate::exe::decode_main(&image);
     let system = main.system_segment?;
-    let mut layout = None;
-    if let Some(split) = crate::exe::split_main(&main.instructions, true) {
-        let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
-        let code: HashMap<_, _> = main.instructions[..split.body.end].iter()
-            .chain(prefix.verified_instructions()).map(|insn| (insn.addr, insn)).collect();
-        let checks: HashSet<_> = code.values().filter_map(|insn| {
-            let (target, offset) = insn.far_call?;
-            (insn.id == X86_INS_LCALL && target == system
-                && [(5, "push bp"), (4, "mov bp, sp"), (2, "xor ax, ax")].iter().all(|&(back, text)| {
-                    code.get(&(insn.addr - back)).is_some_and(|insn| insn.text() == text)
-                })).then_some(offset)
-        }).collect();
-        if checks.len() == 1 {
-            match checks.into_iter().next() {
-                Some(0x03C0) => return Some("BPL70N16"),
-                Some(0x02CD) => layout = Some("7.0/7.01"),
-                _ => {}
-            }
-        }
+    let stackcheck = stackcheck_offset(&main, system);
+    if stackcheck == Some(0x03C0) {
+        return Some("BPL70N16");
     }
+    let (code, start) = system_code(&image, system)?;
+    shift_helper_form(code, start).or_else(|| (stackcheck == Some(0x02CD)).then_some("7.0/7.01"))
+}
+
+fn stackcheck_offset(main: &crate::exe::MainCode, system: i64) -> Option<i64> {
+    use std::collections::{HashMap, HashSet};
+    use crate::x86_ids::X86_INS_LCALL;
+
+    let split = crate::exe::split_main(&main.instructions, true)?;
+    let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+    let code: HashMap<_, _> = main.instructions[..split.body.end].iter()
+        .chain(prefix.verified_instructions()).map(|insn| (insn.addr, insn)).collect();
+    let checks: HashSet<_> = code.values().filter_map(|insn| {
+        let (target, offset) = insn.far_call?;
+        (insn.id == X86_INS_LCALL && target == system
+            && [(5, "push bp"), (4, "mov bp, sp"), (2, "xor ax, ax")].iter().all(|&(back, text)| {
+                code.get(&(insn.addr - back)).is_some_and(|insn| insn.text() == text)
+            })).then_some(offset)
+    }).collect();
+    if checks.len() == 1 { checks.into_iter().next() } else { None }
+}
+
+fn system_code(image: &crate::mz::Mz, system: i64) -> Option<(&[u8], i64)> {
     let (_, end) = image.relocation_segment_ranges().into_iter().find(|&(start, _)| start == system)?;
     let start = system * 16;
     let code = image.image.get(start as usize..(end as usize * 16).min(image.image.len()))?;
+    Some((code, start))
+}
+
+fn shift_helper_form(code: &[u8], start: i64) -> Option<&'static str> {
+    use std::collections::HashSet;
+    use crate::x86_ids::{X86_INS_IRET, X86_INS_JB, X86_INS_RET, X86_INS_RETF};
+
     let insns = crate::s6::disassemble_rs(code, start, &HashSet::new());
     let mut votes = HashSet::new();
     for (index, pair) in insns.windows(2).enumerate() {
@@ -78,7 +89,28 @@ pub fn detect_exe_build(raw: &[u8]) -> Option<&'static str> {
             votes.insert("7.01");
         }
     }
-    if votes.len() == 1 { votes.into_iter().next() } else { layout }
+    if votes.len() == 1 { votes.into_iter().next() } else { None }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_build_detection {
+    use super::*;
+
+    #[test]
+    fn detect_build_matches_sample_exes() {
+        for (raw, offset, form) in [
+            (include_bytes!("../../corpus/BOMBKI/BOMBKI.EXE").as_slice(), 0x2cd, Some("7.01")),
+            (include_bytes!("../../corpus/OTCHLAN.EXE").as_slice(), 0x530, None),
+        ] {
+            let image = crate::mz::parse_mz_bytes(raw).unwrap();
+            let main = crate::exe::decode_main(&image);
+            let system = main.system_segment.unwrap();
+            assert_eq!(stackcheck_offset(&main, system), Some(offset));
+            let (code, start) = system_code(&image, system).unwrap();
+            assert_eq!(shift_helper_form(code, start), form);
+            assert_eq!(detect_exe_build(raw), form);
+        }
+    }
 }
 
 /// Derive a Pascal identifier that also fits the compiler's DOS filename stem.

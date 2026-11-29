@@ -38,6 +38,10 @@ pub fn access_inventory(body: &[MInsn]) -> Accesses {
 
 pub type HelperNames = HashMap<i64, String>;
 
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/param_recovery_cases.rs"]
+mod native_parameters;
+
 fn string_copy(
     body: &[MInsn], position: usize, helpers: &HelperNames,
 ) -> Option<(bool, Option<i64>)> {

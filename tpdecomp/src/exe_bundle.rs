@@ -14,7 +14,7 @@ use crate::bundle_plan::{bundle_relocations, group_units, resolve_entry_collisio
 use crate::bundle_render::{prepare_unit_routines, BundleFiles, PreparedUnitRoutines};
 use crate::data_layout::{GlobalLayouts, GlobalRecord};
 use crate::exe::{bundle_layout, decode_main, qualify_segments, split_main, unit_init_entries, SegmentKind};
-use crate::main_text::{reconstruct_main_70_with_bundle, pre_entry_unit_splice_enabled, MainBundleGlobals, MainBundleSymbols};
+use crate::main_text::{reconstruct_main_70_with_splice, pre_entry_unit_splice_enabled, MainBundleGlobals, MainBundleSymbols};
 use crate::mz::{parse_mz_bytes, Mz};
 use crate::stock_catalog::StockCatalog;
 use crate::toolchain::{bundled_tpls_at, SystemSymbols};
@@ -34,6 +34,15 @@ pub fn reconstruct_exe_bundle(
 pub fn reconstruct_exe_bundle_with_policy(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>,
+) -> Result<BundleFiles, String> {
+    reconstruct_exe_bundle_with_splice(raw, path, root, symbols, rejected_aliases, force_objects,
+        pre_entry_unit_splice_enabled())
+}
+
+/// Build the plan with an explicit whole-shell splice choice.
+pub fn reconstruct_exe_bundle_with_splice(
+    raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
+    rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
 ) -> Result<BundleFiles, String> {
     let image = parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;
     let main = decode_main(&image);
@@ -147,7 +156,7 @@ pub fn reconstruct_exe_bundle_with_policy(
             let app_units: Vec<_> = units.iter().copied().filter(|paragraph| !patched.contains(paragraph)).collect();
             let ownership = classify_data_ownership(&image, &main, &model.items, &app_units, &foreign, &helpers);
             model.items = ownership.items;
-            if pre_entry_unit_splice_enabled() {
+            if splice_main {
                 main_symbols.record_layouts = crate::record_tables::counted_loop_records(
                     &main.pre_entry, &main.pre_entry_relocs, &helpers, &model.items, &ownership.skip,
                 );
@@ -448,7 +457,7 @@ pub fn reconstruct_exe_bundle_with_policy(
         }
     }
     main_symbols.code_units.insert(system, system_symbols.clone());
-    let mut source = reconstruct_main_70_with_bundle(raw, path, true, symbols, &main_symbols)?;
+    let mut source = reconstruct_main_70_with_splice(raw, path, true, symbols, &main_symbols, splice_main)?;
     if source.contains("far reloc: not assemblable as-is") {
         return Err("main block requires a linked System symbol".into());
     }
@@ -475,7 +484,7 @@ pub fn reconstruct_exe_bundle_with_policy(
         && rejected_aliases.is_some_and(|names| !names.contains(&system_symbols.0));
     let marker = if used {
         main_symbols.uses.insert(0, system_symbols.0.clone());
-        source = reconstruct_main_70_with_bundle(raw, path, true, symbols, &main_symbols)?;
+        source = reconstruct_main_70_with_splice(raw, path, true, symbols, &main_symbols, splice_main)?;
         if alias {
             let (start, _) = layout.bounds[&system];
             layout.bounds.insert(system, (start, start));

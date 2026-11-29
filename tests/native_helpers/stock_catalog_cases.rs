@@ -1,0 +1,59 @@
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use super::StockCatalog;
+use crate::exe::{decode_main, qualify_segments};
+use crate::mz::parse_mz_bytes;
+use crate::toolchain::bundled_tpls_at;
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn catalog() -> &'static StockCatalog {
+    static CATALOG: OnceLock<StockCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| StockCatalog::discover(root()))
+}
+
+#[test]
+#[ignore = "requires the installed stock toolchains"]
+fn stock_init_registry_covers_bundled_toolchains() {
+    let registry = &catalog().initializers;
+    let names: HashSet<_> = registry.iter().map(|entry| {
+        (entry.unit.to_ascii_lowercase(), entry.provider.build)
+    }).collect();
+    for (unit, build) in [("crt", "7.0"), ("crt", "7.01"), ("printer", "7.0")] {
+        assert!(names.contains(&(unit.into(), build)));
+    }
+    let crt = registry.iter().find(|entry| entry.unit == "Crt" && entry.provider.build == "7.01").unwrap();
+    assert_eq!(crt.code.len(), 46);
+    for missing in ["system", "overlay", "dos", "strings", "math", "windos", "winapi", "wintypes", "winprocs", "win31"] {
+        assert!(!names.iter().any(|(name, _)| name == missing), "{missing}");
+    }
+}
+
+#[test]
+#[ignore = "requires the installed stock toolchains"]
+fn stock_code_identifies_dos_date_block() {
+    let raw = include_bytes!("../../corpus/OTCHLAN.EXE");
+    let mz = parse_mz_bytes(raw).unwrap();
+    let main = decode_main(&mz);
+    let libraries = bundled_tpls_at(root()).unwrap();
+    let segments = qualify_segments(&mz, main.system_segment, &libraries);
+    let dos = segments.iter().find(|seg| seg.paragraph == 0x1b44).unwrap();
+    let crt = segments.iter().find(|seg| seg.paragraph == 0x1b4c).unwrap();
+    let catalog = catalog();
+    let hits = catalog.match_segment(&mz, dos.paragraph, dos.size, None).unwrap().code;
+    let units: HashSet<_> = hits.iter().map(|hit| (hit.block.unit.as_str(), hit.block.provider.build)).collect();
+    for unit in [("Dos", "7.0"), ("Dos", "7.01"), ("DOS", "5.5")] {
+        assert!(units.contains(&unit), "{unit:?}");
+    }
+    let placed: Vec<_> = hits.iter().filter(|hit| hit.block.unit == "Dos" && hit.block.provider.build == "7.01").collect();
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].offset, 0);
+    let names: Vec<_> = placed[0].block.entries.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["GetDate", "GetTime", "SetDate", "SetTime"]);
+    let hits = catalog.match_segment(&mz, crt.paragraph, crt.size, None).unwrap().code;
+    assert!(!hits.iter().any(|hit| hit.block.unit == "Crt" && matches!(hit.block.provider.build, "7.0" | "7.01")));
+}

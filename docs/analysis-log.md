@@ -13289,6 +13289,165 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-11-29 Rust test ports: sibling TPU matching recovered SWIAT,
+  PRZEDM, and MONSTRA for BOMBKI and matched MONSTRAM paragraph 0003h
+  to the complete MONSTRA code. PRZEDM matched 33 blocks with block 3
+  absent. Applying those matches to emitted unit names and declarations
+  remains open. The native MONSTRAM pre-link plan currently declines
+  shared-data ownership before emission.
+  OTCHLAN caller recovery matched the pinned push totals and parameter
+  types at 0D57:0573/1A17/1F34/47F5/55CA and the unused pointer at
+  17C6:2C8E. The stock Crt library staging check compared every unit
+  image against the 7.01 library and the provided patch.
+  The Turbo Pascal 7.0 emulator check matched the EXE, TPU, and error
+  log between DOSEMU2 and DOSBox-X. The DIGIWARR pre-link files matched
+  the baseline; the opt-in rebuild matched the original EXE and kept
+  the cyan `[TPU req due to 11/26 blocks used]` marker.
+  The BOMBKI main-only smoke took 2.834 s wall and matched its baseline.
+  The census gained 33 reciprocal mappings (28 core, five opt-in),
+  for 1,246 verified of 1,440 Python cases. The core gates passed
+  1,068 Python and 1,193 standalone Rust tests. All five new opt-in
+  counterparts passed separately.
+- 2026-11-29 Rust test port batch: 50 cases covering operand and frame
+  evidence, pre-entry splice and jump decisions, sibling-TPU line budgets,
+  stock patch records, and live checksum rules. Seven RTE200 patch
+  definitions rebuilt their exact stored TPUs. The OTCHLAN Crt patch also
+  rebuilt exactly with its three moved relocations, and its linked block
+  matched outside those words.
+  Standalone var-string argument rendering now requires capacity evidence.
+  Passing the model's declared capacities to the pre-entry renderer
+  restored OTCHLAN's `{$V-}` call rendering. DIGIWARR's pre-link diff
+  lifted six string assignments; the live EXE rebuild still matched byte
+  for byte and kept the cyan `[TPU req due to 11/26 blocks used]` marker.
+  The BOMBKI main-only smoke took 4.147 s wall and matched its baseline.
+  The core gates passed 1,068 Python and 1,165 standalone Rust tests.
+  All 13 opt-in counterparts passed separately. The census has 1,213
+  verified Python mappings.
+- 2026-11-29 Rust test port batch: six runtime cases passed with
+  Turbo Pascal 7.01 and DOSBox-X. Standalone Rust compiles the original
+  Pascal inputs in one batch, then checks exact DOS stdout, including
+  CRLF and scripted string and integer input. The cases cover file I/O,
+  arithmetic, numeric and string conditions, and repeat loops.
+  The census has 1,163 verified Python mappings.
+- 2026-11-29 Rust test port batch: 50 additional cases passed in Python
+  and standalone Rust. Reporting replays 12 byte-for-byte Python table
+  outputs, including ANSI colors, row order, and alignment. Native CLI
+  tests exercise a live PTY and two live TPU rebuild verdicts. The
+  corpus checks use explicit whole-shell source plans for 21 OTCHLAN
+  cases and DIGIWARR's twelve recovered procedure headers. The opt-in
+  DIGIWARR rebuild matched the original EXE and rendered the cyan
+  `[TPU req due to 11/26 blocks used]` cell in the native ledger.
+  BOMBKI's ledger-pairing case remains unmapped: the native source
+  plan retained `TPD1C71.PAS`, so the expected `_TPD1C71.PAS` row
+  was absent. The BOMBKI Python main-only smoke took 4.950 s wall.
+  The Python core gate passed 1,068 tests; the standalone gate
+  passed 1,128 tests with 99 opt-in cases excluded.
+  The census has 1,157 verified Python mappings.
+- 2026-11-29 Rust test port batch: all six typed S1b row cases passed
+  in standalone Rust. The replay checks 4,121 scan positions across
+  156 dispatched rows, and 128 hand-built commit or decline inputs.
+  It compares each verdict, then ordered found state, consumed
+  positions and context sinks. The Python reference passed in 9.01 s;
+  Rust passed in 5.89 s. The census has 1,107 verified Python mappings.
+- 2026-11-29 Rust test port batches: 10 more CLI, solver, ledger and
+  Capstone cases passed in both backends. The live checks include the
+  BOMBKI byte-identical link, seven fresh solver units, OVERLAY's
+  checksum repair and the System compile alias. The disassembly replay
+  covers 621 distinct DIGIWARR buffers with all instruction fields
+  pinned. The census has 1,101 verified Python mappings.
+- 2026-11-29 Rust test port batch: 15 argument, frame, and repeat-row
+  cases now run in standalone Rust. The argument fixture replays 3,730
+  calls across 68 contexts, preserving literal order, relaxation and
+  kind votes, negative positions and both bounds failures. All 15
+  Python and Rust counterparts passed. The full standalone gate
+  passed 1,070 tests with 92 opt-in cases ignored. The census has
+  1,091 verified Python mappings.
+- 2026-11-29 Rust test port batches: 39 more Python cases have verified
+  standalone counterparts. Two operand batteries replay every 97th
+  decoded instruction with the original raw bytes, and the caller edge
+  pins negative positions and the end-of-stream panic. The corpus cases
+  check stock System fingerprints and OTCHLAN and DIGIWARR pre-link
+  source plans. Nine opt-in cases compile short strings, alignment and
+  filler declarations, and TP 7.0/7.01 helper and frame probes. The full
+  standalone gate passed 1,055 tests before adding those nine opt-in
+  cases, which passed separately. The census has 1,076 verified Python
+  mappings.
+- 2026-11-29 Rust test port batch: 11 caller-shape, data-layout and
+  literal cases now run in standalone Rust. The replay preserves 12
+  caller epochs, 77 instruction streams, two harvested layouts and all
+  300 seeded layout trials. Each counterpart passed. The census has
+  1,037 verified Python mappings.
+- 2026-11-29 Rust test port batch: 33 TPU, startup, Capstone and CLI
+  cases now run in standalone Rust. The TPU cases cover symbol records,
+  relocation-aware bodies, OMF DATA sizes and fixups, sibling source
+  rendering, and an exact PRINTER.TPU rebuild using TP 7.01 and the
+  recorded timestamp. The Pascal/ASM line counter now also serves the
+  Python extension. All 33 Python and standalone counterparts passed.
+  The full Rust gate passed 1,014 tests with 83 opt-in cases ignored;
+  DIGIWARR's opt-in spliced rebuild matched the EXE byte for byte and
+  retained the `11/26` marker text. The BOMBKI main-only Python smoke
+  took 2.89 s wall. The census has 1,026 verified Python mappings.
+- 2026-11-29 Rust test port batch: 63 live Turbo Pascal cases now run
+  in standalone Rust. TP 5.5 and 7.0 cover separate detection, glue,
+  source-body, stability and round-trip cases over shared compiler
+  outputs. The added rebuild checks compare TPU line tables, timestamps
+  and interface checksums. Python passed all 63 in 8.85 s; standalone
+  Rust passed all 63 in 8.21 s. The DOSBox-X process list was unchanged
+  after each run. The census has 993 verified Python mappings.
+- 2026-11-29 Rust test port batch: 15 artifact and compiler-fixture
+  cases now run in standalone Rust. They cover TPL extraction through
+  the CLI, sibling discovery, PRINTER.TPU source and line placement,
+  installed toolchain hashes and exact checksum vectors. Python passed
+  in 1.79 s. All 15 Rust cases passed, including the opt-in toolchain
+  hash test. The census has 930 verified Python mappings.
+- 2026-11-29 Rust test port batch: 33 nested span and ledger cases now
+  run in standalone Rust. The fixture checks 4,215 calls, including
+  ordered shapes, consumed positions and context sinks. Real parsing
+  reuses the same engine for the original cache-hit calls. Python passed
+  in 10.00 s; the targeted Rust tests passed in 2.16 s. The full
+  standalone gate passed 971 tests with 15 opt-in tests ignored. The
+  census has 915 verified Python mappings.
+- 2026-11-29 Rust test port batch: 22 helper tests over captured TPU spans
+  and their hand cases now run in standalone Rust. The fixture records
+  95,261 calls, including ordered memo maps, Real expression candidates
+  and var-parameter relaxation sinks. Python passed in 45.58 s; the
+  targeted Rust tests passed in 0.92 s. The census has 882 verified
+  Python mappings.
+- 2026-11-29 Rust test port batch: 111 synthetic matcher and span cases
+  now run in standalone Rust. The fixtures replay 464 distinct matcher
+  inputs plus 94 span and table-check inputs. The span tests check rendered
+  shapes, ordering and context mutations. The Random frame matcher now
+  returns the Python `var` tag for a pushed global Word; its renderer
+  already handled that tag through the common global branch. The previously
+  deferred call-argument case also checks the unknown-target miss.
+  Python passed all 111 in 0.47 s. The full standalone gate passed 916
+  tests with 15 opt-in tests ignored. BOMBKI.EXE, OTCHLAN.EXE and
+  DIGIWARR.EXE had identical native main-only source before and after the
+  matcher change. The Python BOMBKI.EXE smoke took 8.15 s wall.
+  The census has 860 verified Python mappings.
+- 2026-11-29 Rust test port batch: 38 corpus sweeps now run in standalone
+  Rust (25 S1a, one M1, and 12 S5). The fixture pins the decoded streams,
+  sampled calls, and exact typed results, including prefix scanner maps,
+  store instruction addresses and bytes, and the sparse Write call path.
+  Python passed in 85.13 s; the new Rust target passed in 15.37 s.
+  The full standalone gate passed 805 tests with 15 opt-in tests ignored.
+  The census has 749 verified Python mappings.
+- 2026-11-29 Rust test port batch: 15 OTCHLAN.EXE and DIGIWARR.EXE corpus
+  cases now run in standalone Rust. They pin frames, shell boundaries,
+  string pools, System fingerprints, capacity evidence and block buffers.
+  Python passed all 15 in 2.63 s; the Rust target passed 18 tests in
+  1.37 s with one opt-in test ignored. The census has 711 verified Python
+  mappings.
+- 2026-11-29 Rust test port batch: all nine individual S2 sweeps now run
+  in standalone Rust over the 316 BOMBKI.EXE and OTCHLAN.EXE span epochs
+  captured by the Python tests. The cases check the sets, maps and buffer
+  results for every epoch. Python passed in 39.84 s; Rust passed in 0.49 s.
+  The census has 696 verified Python mappings.
+- 2026-11-29 Rust test port batch: 39 synthetic reconstruction cases
+  now run in standalone Rust. They pin pre-entry strings and references,
+  frame declarations, instruction forms, OMF fixups, and source metadata.
+  Python passed all 39 in 0.14 s, and the affected Rust targets passed.
+  The census has 687 verified Python mappings.
 - 2026-11-29 Rust test port batch: 34 checked-in compiler fixture cases
   now run in standalone Rust, with separate names for each TP 5.5 and
   TP 7.0 parameter case. The Rust tests compare visible EXE and TPU

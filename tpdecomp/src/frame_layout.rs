@@ -496,6 +496,26 @@ fn render_locals(
         .then_some((declarations, names))
 }
 
+#[cfg(all(test, not(feature = "python")))]
+mod native_array_layout {
+    use super::carve_frame_arrays;
+
+    #[test]
+    fn carve_frame_arrays_splits_pad() {
+        let mut decls = vec![
+            ("L1".into(), "Byte".into(), 4), ("Pad1".into(), "array[0..1625] of Byte".into(), 1626),
+        ];
+        let mut names = [(1, ("L1".into(), "byte".into()))].into();
+        carve_frame_arrays(&mut decls, &mut names, &[((0x6af, 0x51), 15)].into());
+        assert_eq!(decls, [
+            ("L1".into(), "Byte".into(), 4),
+            ("Pad1".into(), "array[0..491] of Byte".into(), 492),
+            ("L65E".into(), "array[1..14] of string[80]".into(), 1134),
+        ]);
+        assert_eq!(names[&1630], ("L65E".into(), "array:1711:81:1".into()));
+    }
+}
+
 fn carve_frame_arrays(
     declarations: &mut LocalDeclarations, names: &mut LocalNames,
     arrays: &IndexMap<(i64, i64), i64>,

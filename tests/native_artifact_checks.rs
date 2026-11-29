@@ -1,0 +1,481 @@
+#![cfg(not(feature = "python"))]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tpdecomp_rs::toolchain::{expected_hashes_at, verify_file_at};
+use tpdecomp_rs::tpu_checksum::{interface_checksum, ChecksumScorer};
+use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+use tpdecomp_rs::tpu_source::{reconstruct_tpu, sibling_units};
+
+const UNIT1: &[u8] = include_bytes!("fixtures/tp70/UNIT1.TPU");
+const DOS: &[u8] = include_bytes!("../corpus/TP70/TURBO.TPL/DOS.TPU");
+const CRT: &[u8] = include_bytes!("../corpus/TP70/TURBO.TPL/CRT.TPU");
+const OVERLAY: &[u8] = include_bytes!("../corpus/TP70/TURBO.TPL/OVERLAY.TPU");
+const PRINTER: &[u8] = include_bytes!("../corpus/TP701/TURBO.TPL/PRINTER.TPU");
+const MONSTRA: &[u8] = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
+const PRZEDM: &[u8] = include_bytes!("../corpus/BOMBKI/PRZEDM.TPU");
+const SYSTEM: &[u8] = include_bytes!("../corpus/TP70/TURBO.TPL/SYSTEM.TPU");
+const SYSTEM_NOTE: &str = concat!(
+    "{ NOTE: exceptional case - TPC cannot compile a unit named System }\n",
+    "{ (reserved name); rebuild checks run against unit Systex instead. }",
+);
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let base = root().join("build/tmp");
+        fs::create_dir_all(&base).unwrap();
+        let pid = std::process::id();
+        let path = loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("native-artifact-{pid}-{id}"));
+            match fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("{}: {error}", path.display()),
+            }
+        };
+        Self(path)
+    }
+
+    fn write(&self, name: &str, contents: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        fs::write(&path, contents).unwrap();
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn extract(src: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+        .arg(src).arg("-e").args(args).output().unwrap()
+}
+
+#[test]
+#[ignore = "requires the DOSBox-X toolchain environment"]
+fn toolchain_mismatch_fails_compile() {
+    use tpdecomp_rs::emu::{dosbox_cmd, verified_compiler_at, CompileError};
+
+    assert!(dosbox_cmd().is_some());
+    let scratch = Scratch::new();
+    let compiler = scratch.0.join("tools/tp70");
+    fs::create_dir_all(&compiler).unwrap();
+    fs::write(compiler.join("TPC.EXE"), b"tampered").unwrap();
+    fs::write(scratch.0.join("tools/test.sha256"), format!("{} tools/tp70/TPC.EXE\n", "0".repeat(64))).unwrap();
+    let error = verified_compiler_at(&scratch.0, "7.0").unwrap_err();
+    assert!(matches!(error, CompileError::HashMismatch(_)));
+    assert!(error.to_string().contains("recorded SHA"));
+}
+
+fn tpu_cli(scratch: &Scratch, input: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tpdecomp"));
+    command.arg(input).arg("-p").arg(scratch.0.join("project"));
+    command
+}
+
+#[test]
+#[ignore = "requires a local Turbo Pascal compiler and emulator"]
+fn cli_tpu_reports_byte_perfect() {
+    use sha2::{Digest, Sha256};
+    let scratch = Scratch::new();
+    let input = scratch.write("MONSTRA.TPU", MONSTRA);
+    let output = tpu_cli(&scratch, &input).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Decompiled byte-perfect."), "{stderr}");
+    let digest = format!("{:x}", Sha256::digest(MONSTRA));
+    let record = fs::read_to_string(scratch.0.join("project/byte-perfect.txt")).unwrap();
+    assert_eq!(record.matches(&digest).count(), 2);
+}
+
+#[test]
+#[ignore = "requires a local Turbo Pascal compiler and emulator"]
+fn cli_tpu_stays_silent_unless_exact() {
+    let scratch = Scratch::new();
+    let input = scratch.write("UNIT4.TPU", include_bytes!("fixtures/tp70/UNIT4.TPU"));
+    let output = tpu_cli(&scratch, &input).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.to_ascii_lowercase().contains("byte-perfect"), "{stderr}");
+    assert!(!scratch.0.join("project/byte-perfect.txt").exists());
+}
+
+#[test]
+fn cli_tpu_skips_verify_without_toolchain() {
+    let scratch = Scratch::new();
+    let input = scratch.write("u.tpu", UNIT1);
+    let output = tpu_cli(&scratch, &input).env("PATH", &scratch.0).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("byte-perfect"), "{stderr}");
+    assert!(stderr.contains("verify skipped"), "{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dots_color_only_on_live_terminal() {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    use std::process::Stdio;
+
+    let scratch = Scratch::new();
+    let input = scratch.write("x.exe", include_bytes!("fixtures/tp70/HELLO.EXE"));
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tpdecomp"));
+        command.arg(&input).arg("--only-main").arg("-o").arg(scratch.0.join("x.pas"));
+        command.env_remove("NO_COLOR").env("TERM", "xterm");
+        command
+    };
+    let piped = command().output().unwrap();
+    assert!(piped.status.success());
+    assert!(!piped.stderr.windows(2).any(|bytes| bytes == b"\x1b["));
+
+    let terminal = |term, no_color| {
+        let (mut master, mut slave) = (-1, -1);
+        // openpty returns two newly owned descriptors on success.
+        assert_eq!(unsafe {
+            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(),
+                std::ptr::null(), std::ptr::null())
+        }, 0);
+        let mut master = unsafe { fs::File::from_raw_fd(master) };
+        let slave = unsafe { fs::File::from_raw_fd(slave) };
+        let mut command = command();
+        command.env("TERM", term).stderr(Stdio::from(slave));
+        if no_color {
+            command.env("NO_COLOR", "1");
+        }
+        let mut child = command.spawn().unwrap();
+        drop(command);
+        let mut output = Vec::new();
+        let result = master.read_to_end(&mut output);
+        // Linux reports EIO once every handle to the slave has closed.
+        if let Err(error) = result {
+            assert_eq!(error.raw_os_error(), Some(libc::EIO));
+        }
+        assert!(child.wait().unwrap().success());
+        String::from_utf8(output).unwrap()
+    };
+    let plain = terminal("xterm", true);
+    assert!(!plain.contains("\x1b["));
+    assert!(plain.matches('.').count() >= 3);
+    let color = terminal("xterm", false);
+    assert!(color.matches("\x1b[38;2;").count() >= 3);
+    assert!(color.matches("\x1b[0m").count() >= 3);
+    assert!(color.contains("\x1b[38;2;255;0;0mt\x1b[0m"));
+    assert!(color.contains("\x1b[97mx.exe\x1b[0m"));
+    assert!(!terminal("dumb", false).contains("\x1b["));
+}
+
+#[test]
+fn cli_extract_tpl_writes_units() {
+    let scratch = Scratch::new();
+    let src = scratch.write("lib.tpl", UNIT1);
+    let out = scratch.0.join("units");
+    let result = extract(&src, &["-p", out.to_str().unwrap()]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(fs::read(out.join("UNIT1.TPU")).unwrap(), fs::read(src).unwrap());
+    assert!(String::from_utf8(result.stdout).unwrap().contains("UNIT1.TPU"));
+}
+
+#[test]
+fn cli_extract_tpl_requires_project_dir() {
+    let scratch = Scratch::new();
+    let src = scratch.write("lib.tpl", UNIT1);
+    assert_eq!(extract(&src, &[]).status.code(), Some(2));
+}
+
+#[test]
+fn cli_extract_tpl_rejects_duplicates() {
+    let scratch = Scratch::new();
+    let src = scratch.write("dup.tpl", &[UNIT1, UNIT1].concat());
+    let out = scratch.0.join("u");
+    assert_eq!(extract(&src, &["-p", out.to_str().unwrap()]).status.code(), Some(2));
+}
+
+#[test]
+fn cli_extract_tpl_rejects_combo() {
+    let scratch = Scratch::new();
+    let src = scratch.write("lib.tpl", UNIT1);
+    let units = scratch.0.join("u");
+    let pas = scratch.0.join("x.pas");
+    let result = extract(&src, &["-p", units.to_str().unwrap(), "-o", pas.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(2));
+}
+
+#[test]
+#[ignore = "the TPU CLI attempts verification when a compiler is installed"]
+fn cli_requires_project_dir_or_only_main() {
+    let scratch = Scratch::new();
+    let exe = scratch.write("x.exe", include_bytes!("fixtures/tp70/HELLO.EXE"));
+    let bundle = scratch.0.join("bundle");
+    let pas = scratch.0.join("x.pas");
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+            .arg(&exe).args(args).output().unwrap()
+    };
+    let output = pas.to_str().unwrap();
+    let project = bundle.to_str().unwrap();
+    for args in [&[][..], &["--only-main", "--project-dir", project], &["-o", output, "--project-dir", project]] {
+        assert_eq!(invoke(args).status.code(), Some(2));
+    }
+    assert!(invoke(&["-o", output]).status.success());
+    assert!(fs::read_to_string(pas).unwrap().starts_with("{ tpdecomp:"));
+
+    let tpu = scratch.write("u.tpu", UNIT1);
+    let result = Command::new(env!("CARGO_BIN_EXE_tpdecomp")).arg(tpu).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(String::from_utf8(result.stdout).unwrap().starts_with("unit Unit1;"));
+}
+
+#[test]
+#[ignore = "the TPU CLI attempts verification when a compiler is installed"]
+fn cli_project_dir_is_shorthand_for_tpu() {
+    let scratch = Scratch::new();
+    let tpu = scratch.write("u.tpu", UNIT1);
+    for (name, optional) in [("proj", &[][..]), ("proj2", &["-m"][..])] {
+        let dir = scratch.0.join(name);
+        let result = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+            .arg(&tpu).args(optional).arg("-p").arg(&dir).output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let sources: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "PAS")).collect();
+        assert_eq!(sources.len(), 1);
+        if optional.is_empty() {
+            assert!(fs::read_to_string(&sources[0]).unwrap().starts_with("unit Unit1;"));
+        }
+    }
+}
+
+fn invoke_cli(args: &[&std::ffi::OsStr]) -> Output {
+    let result = Command::new(env!("CARGO_BIN_EXE_tpdecomp")).args(args).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    result
+}
+
+#[test]
+fn cli() {
+    let scratch = Scratch::new();
+    let hello = scratch.write("x.exe", include_bytes!("fixtures/tp70/HELLO.EXE"));
+    let result = invoke_cli(&["--detect".as_ref(), hello.as_os_str()]);
+    assert!(String::from_utf8(result.stdout).unwrap().contains("version=7.0"));
+    let result = invoke_cli(&[hello.as_os_str(), "--only-main".as_ref()]);
+    assert!(String::from_utf8(result.stdout).unwrap().contains("program X;"));
+
+    let bombki = root().join("corpus/BOMBKI/BOMBKI.EXE");
+    let out = scratch.0.join("bombki.pas");
+    invoke_cli(&[bombki.as_os_str(), "--only-main".as_ref(), "-o".as_ref(), out.as_os_str()]);
+    let text = fs::read(out).unwrap();
+    assert!(text.starts_with(b"{ tpdecomp: reconstructed from"));
+    assert!(text.windows(b"program Bombki;".len()).any(|bytes| bytes == b"program Bombki;"));
+
+    let tpu = scratch.write("u.tpu", include_bytes!("fixtures/tp55/UNIT1.TPU"));
+    let result = invoke_cli(&[tpu.as_os_str(), "--only-main".as_ref()]);
+    assert!(String::from_utf8(result.stdout).unwrap().to_ascii_lowercase().contains("unit u"));
+}
+
+#[test]
+#[ignore = "the project CLI links when a compiler is installed"]
+fn cli_short_flags_match_long_ones() {
+    let scratch = Scratch::new();
+    let hello = scratch.write("x.exe", include_bytes!("fixtures/tp70/HELLO.EXE"));
+    let result = invoke_cli(&["-d".as_ref(), hello.as_os_str()]);
+    assert!(String::from_utf8(result.stdout).unwrap().contains("version=7.0"));
+    let bundle = scratch.0.join("bundle");
+    invoke_cli(&[hello.as_os_str(), "-p".as_ref(), bundle.as_os_str()]);
+    assert!(bundle.join("X.PAS").is_file() || fs::read_dir(bundle).unwrap().next().is_some());
+    let out = scratch.0.join("m.pas");
+    invoke_cli(&[hello.as_os_str(), "-m".as_ref(), "-o".as_ref(), out.as_os_str()]);
+    assert!(fs::read_to_string(out).unwrap().starts_with("{ tpdecomp:"));
+}
+
+#[test]
+#[ignore = "requires installed Turbo Pascal 7.0 and a DOS emulator"]
+fn cli_system_reports_alias_note() {
+    let scratch = Scratch::new();
+    let tpu = scratch.write("SYSTEM.TPU", SYSTEM);
+    let out = scratch.0.join("SYSTEM.PAS");
+    let result = invoke_cli(&[tpu.as_os_str(), "--only-main".as_ref(), "-o".as_ref(), out.as_os_str()]);
+    let text = fs::read_to_string(out).unwrap();
+    assert!(text.contains("unit System;"));
+    assert!(text.contains(SYSTEM_NOTE));
+    assert!(!scratch.0.join("byte-perfect.txt").exists());
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(stderr.contains("System is a reserved unit name (compile-checked as Systex, no byte-compare)"));
+}
+
+#[test]
+#[ignore = "requires installed Turbo Pascal 7.0 and a DOS emulator"]
+fn system_unit_verifies_through_alias() {
+    let text = tpdecomp_rs::tpu_solve::reconstruct_solved(
+        root(), &root().join("build/tmp"), SYSTEM, Path::new("SYSTEM.TPU"),
+        &Default::default(), std::time::Duration::from_secs(45),
+    ).unwrap();
+    assert!(text.contains("unit System;"));
+    assert!(!text.contains("unit Systex;"));
+    assert!(text.contains(SYSTEM_NOTE));
+    assert!(unit_source("SYSTEM.TPU", SYSTEM).contains(SYSTEM_NOTE));
+}
+
+#[test]
+#[ignore = "requires installed TP 7.0 system symbols"]
+fn system_symbols_load_from_bundled_toolchain() {
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root()).unwrap();
+    assert_eq!(symbols.offsets[&0x59d], "ParamCount");
+    assert_eq!(symbols.sha256.len(), 64);
+    assert!(symbols.filename.ends_with(".TPL") || symbols.filename.ends_with(".TPU"));
+}
+
+#[test]
+fn sibling_tpus_skips_self_and_garbage() {
+    let scratch = Scratch::new();
+    let target = scratch.write("PRZEDM.TPU", PRZEDM);
+    scratch.write("MONSTRA.TPU", MONSTRA);
+    scratch.write("junk.TPU", b"not a tpu at all");
+    let (siblings, skipped) = sibling_units(&target);
+    assert_eq!(siblings.keys().map(String::as_str).collect::<Vec<_>>(), ["monstra"]);
+    assert_eq!(skipped.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["junk.TPU"]);
+}
+
+#[test]
+fn toolchain_verify_file() {
+    use sha2::{Digest, Sha256};
+
+    let scratch = Scratch::new();
+    let bytes = b"fake-toolchain";
+    let path = scratch.write("TPC.EXE", bytes);
+    let key = path.to_str().unwrap().to_owned();
+    for (digest, expected) in [(format!("{:x}", Sha256::digest(bytes)), true), ("0".repeat(64), false)] {
+        assert_eq!(verify_file_at(root(), &path, &[(key.clone(), digest)].into()), Some(expected));
+    }
+    assert_eq!(verify_file_at(root(), &path, &Default::default()), None);
+}
+
+#[test]
+#[ignore = "requires installed Turbo Pascal toolchain files"]
+fn toolchain_live_pins() {
+    let pins = expected_hashes_at(root());
+    let files: Vec<_> = pins.keys().map(|path| root().join(path)).filter(|path| path.exists()).collect();
+    assert!(!files.is_empty());
+    for file in files {
+        assert_eq!(verify_file_at(root(), &file, &pins), Some(true), "{}", file.display());
+    }
+}
+
+fn unit_source(name: &str, raw: &[u8]) -> String {
+    reconstruct_tpu(root(), raw, Path::new(name), &Default::default(), &Default::default()).unwrap()
+}
+
+#[test]
+fn printer_init_lifts_file_intrinsics() {
+    let text = unit_source("PRINTER.TPU", PRINTER);
+    for required in [
+        "  Lst: Text;", "  Assign(Lst, 'LPT1');", "  Rewrite(Lst);",
+        "    mov bx, word ptr [Lst]", "{$I-}", "{$D-}",
+    ] {
+        assert!(text.contains(required), "{required}\n{text}");
+    }
+    assert!(!text.contains("TPDR"));
+    assert_eq!(text.matches("int 21h { non-liftable, no pure Pascal spelling }").count(), 2);
+    assert!(text.find("{$D-}").unwrap() < text.find("{$I-}").unwrap());
+    assert!(text.find("{$I-}").unwrap() < text.find("unit Printer;").unwrap());
+}
+
+#[test]
+fn printer_output_lands_end_on_recorded_line() {
+    let text = unit_source("PRINTER.TPU", PRINTER);
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 36);
+    assert_eq!(lines[35], "end.");
+}
+
+#[test]
+fn monstra_ignores_siblings() {
+    let path = root().join("corpus/BOMBKI/MONSTRA.TPU");
+    let (siblings, skipped) = sibling_units(&path);
+    assert!(skipped.is_empty());
+    let with_siblings = reconstruct_tpu(root(), MONSTRA, &path, &siblings, &Default::default()).unwrap();
+    assert_eq!(with_siblings, unit_source("MONSTRA.TPU", MONSTRA));
+}
+
+fn checksum(raw: &[u8]) -> Option<u16> {
+    let unit = read_tpu(raw, TpuVersion::Tp70).ok()?;
+    interface_checksum(raw, &unit, TpuVersion::Tp70)
+}
+
+#[test]
+fn try_read_checksum_tolerates_corrupt() {
+    assert_eq!(checksum(OVERLAY), Some(21818));
+    assert_eq!(checksum(&OVERLAY[..1024]), None);
+    assert_eq!(checksum(&[0; 100]), None);
+}
+
+fn score(raw: &[u8], params: &[(&str, usize)]) -> Option<u16> {
+    let unit = read_tpu(raw, TpuVersion::Tp70).ok()?;
+    let names: Vec<_> = params.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let lengths: Vec<_> = params.iter().map(|(_, length)| *length).collect();
+    ChecksumScorer::new(raw, &unit, &names)?.score(&lengths)
+}
+
+const DOS_MINS: &[(&str, usize)] = &[
+    ("intr", 2), ("msdos", 1), ("getdate", 4), ("setdate", 3), ("gettime", 4), ("settime", 4),
+    ("getcbreak", 1), ("setcbreak", 1), ("getverify", 1), ("setverify", 1), ("diskfree", 1),
+    ("disksize", 1), ("getfattr", 2), ("setfattr", 2), ("getftime", 2), ("setftime", 2),
+    ("findfirst", 3), ("findnext", 1), ("unpacktime", 2), ("packtime", 2), ("getintvec", 2),
+    ("setintvec", 2), ("fsearch", 2), ("fexpand", 1), ("fsplit", 4), ("envstr", 1),
+    ("getenv", 1), ("keep", 1), ("exec", 2),
+];
+
+#[test]
+fn predict_mins_pins() {
+    let crt = [
+        ("assigncrt", 1), ("textmode", 1), ("window", 4), ("gotoxy", 2),
+        ("textcolor", 1), ("textbackground", 1), ("delay", 1), ("sound", 1),
+    ];
+    let overlay = [("ovrinit", 1), ("ovrsetbuf", 1), ("ovrsetretry", 1)];
+    for (raw, minimums, expected) in [(DOS, DOS_MINS, 0xaf17), (CRT, &crt, 0x8195), (OVERLAY, &overlay, 0x064a)] {
+        assert_eq!(score(raw, minimums), Some(expected));
+    }
+}
+
+#[test]
+fn scorer_matches_scalar() {
+    let unit = read_tpu(DOS, TpuVersion::Tp70).unwrap();
+    let names: Vec<_> = DOS_MINS.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let scorer = ChecksumScorer::new(DOS, &unit, &names).unwrap();
+    let mut checked = 0;
+    for row in include_str!("fixtures/dos-checksum-vectors.txt").lines().filter(|row| !row.starts_with('#')) {
+        let (lengths, expected) = row.split_once('\t').unwrap();
+        let lengths: Vec<_> = lengths.split_whitespace().map(|value| value.parse().unwrap()).collect();
+        assert_eq!(lengths.len(), DOS_MINS.len());
+        let input: Vec<_> = names.iter().map(String::as_str).zip(lengths.iter().copied()).collect();
+        let expected = Some(u16::from_str_radix(expected, 16).unwrap());
+        assert_eq!(scorer.score(&lengths), expected, "vector {checked}");
+        assert_eq!(score(DOS, &input), expected, "scalar vector {checked}");
+        checked += 1;
+    }
+    assert_eq!(checked, 64);
+}
+
+#[test]
+fn predict_declines() {
+    assert_eq!(score(DOS, &[]), None);
+    let mut altered = DOS.to_vec();
+    altered[44..46].copy_from_slice(&1000u16.to_le_bytes());
+    assert_eq!(score(&altered, &[]), None);
+    let corrupt = [b"junk".as_slice(), &[0; 200]].concat();
+    assert_eq!(score(&corrupt, &[]), None);
+}

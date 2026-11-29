@@ -1,0 +1,105 @@
+# Held-out unit sources from tests/test_dosbox_heldout.py.
+@H1
+unit H1;
+{$D-}
+interface
+procedure X(ABCDE: Byte);
+procedure Y(ABC: Byte);
+implementation
+procedure X(ABCDE: Byte);
+begin
+end;
+procedure Y(ABC: Byte);
+begin
+end;
+end.
+@H2
+unit H2;
+{$D-}
+interface
+procedure M(ABCD: Byte);
+procedure N(AB: Byte);
+procedure O(ABCDEF: Byte);
+implementation
+procedure M(ABCD: Byte);
+begin
+end;
+procedure N(AB: Byte);
+begin
+end;
+procedure O(ABCDEF: Byte);
+begin
+end;
+end.
+@H3
+unit H3;
+{$D-}
+interface
+procedure P(A: Byte; BB: Byte; CCC: Byte);
+procedure Q(D: Byte);
+implementation
+procedure P(A: Byte; BB: Byte; CCC: Byte);
+begin
+end;
+procedure Q(D: Byte);
+begin
+end;
+end.
+@H4
+unit H4;
+{$D-}
+interface
+const A = 1;
+procedure P(ABCDE: Byte);
+procedure Q(FG: Byte);
+implementation
+procedure P(ABCDE: Byte);
+begin
+end;
+procedure Q(FG: Byte);
+begin
+end;
+end.
+@H5
+unit H5;
+{$D-}
+interface
+
+implementation
+
+end.
+@H6
+unit H6;
+{$D+}
+interface
+procedure X(ABCDE: Byte);
+procedure Y(ABC: Byte);
+implementation
+procedure X(ABCDE: Byte);
+begin
+end;
+procedure Y(ABC: Byte);
+begin
+end;
+end.
+@H7
+unit H7;
+{$D-}
+interface
+type
+TextBuf = array[0..127] of Char;
+R = record
+ BufPtr: ^TextBuf;
+end;
+
+procedure P(ABCDE: Byte);
+procedure Q(FG: Byte);
+
+implementation
+procedure P(ABCDE: Byte);
+begin
+end;
+procedure Q(FG: Byte);
+begin
+end;
+end.

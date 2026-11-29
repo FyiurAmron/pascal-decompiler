@@ -1,0 +1,113 @@
+# Exact compiler fingerprint sources from tests/probes.py.
+@@ SHLMAT
+program SHLMAT;
+var x: LongInt; c: Byte;
+begin
+  x := 1;
+  Writeln(x shl 0);
+  Writeln(x shr 0);
+  Writeln(x shl 1);
+  Writeln(x shr 1);
+  Writeln(x shl 7);
+  Writeln(x shr 7);
+  Writeln(x shl 8);
+  Writeln(x shr 8);
+  Writeln(x shl 15);
+  Writeln(x shr 15);
+  Writeln(x shl 16);
+  Writeln(x shr 16);
+  Writeln(x shl 17);
+  Writeln(x shr 17);
+  Writeln(x shl 23);
+  Writeln(x shr 23);
+  Writeln(x shl 24);
+  Writeln(x shr 24);
+  Writeln(x shl 31);
+  Writeln(x shr 31);
+  c := 17;
+  Writeln(x shl c);
+  Writeln(x shr c);
+end.
+@@ RNGCHK
+program RNGCHK;
+{$R+}{$Q+}
+var B: Byte; S: ShortInt; I: Integer; W: Word;
+begin
+  I := 127; B := I;
+  I := 128; B := I;
+  I := 255; B := I;
+  I := -1; B := I;
+  I := 127; S := I;
+  I := 128; S := I;
+  I := -128; S := I;
+  I := -129; S := I;
+  B := B + 1;
+  S := S - 1;
+  W := 65535; I := W;
+end.
+@@ HIBYTE
+program HIBYTE;
+var W, R: Word;
+begin
+  W := $1234;
+  R := Word(Hi(W));
+end.
+@@ DECDD
+program DECDD;
+function GetDD46: Longint; assembler;
+asm
+  JMP @Skip
+@Val:
+  DD 666777
+@Skip:
+  MOV AX, WORD PTR @Val
+  MOV DX, WORD PTR @Val+2
+end;
+var L: LongInt;
+begin
+  L := GetDD46;
+end.
+@@ ASNSHF
+program ASNSHF;
+var L, R: LongInt;
+begin
+  L := $12345678;
+  R := L shl 17;
+  R := L shr 17;
+end.
+@@ FRAME
+program FRAME;
+var GW: Word;
+procedure NOARG;
+begin GW := 1; end;
+procedure PWORD1(x: Word);
+begin GW := x; end;
+procedure PWORD2(x, y: Word);
+begin GW := x + y; end;
+procedure PMIX1(b: Byte; w: Word);
+begin GW := b + w; end;
+procedure PMIX2(w: Word; b: Byte);
+begin GW := w + b; end;
+procedure PBYTE3(x, y, z: Byte);
+begin GW := x + y + z; end;
+procedure PSTR2(s1, s2: string);
+begin GW := length(s1) + length(s2); end;
+procedure PVAR(var x: Word);
+begin x := 1; end;
+procedure LWORD2;
+var a, b: Word;
+begin a := 1; b := 2; GW := a + b; end;
+procedure LSTR1;
+var s: string;
+begin s := 'x'; GW := length(s); end;
+procedure LBYTE3;
+var b1, b2, b3: Byte;
+begin b1 := 1; b2 := 2; b3 := 3; GW := b1 + b2 + b3; end;
+procedure LMIX(b: Byte; w: Word);
+var v: Byte;
+begin v := b; GW := v + w; end;
+begin
+ NOARG; PWORD1(1); PWORD2(1, 2); PMIX1(1, 2); PMIX2(2, 1);
+ PBYTE3(1, 2, 3); PSTR2('a', 'b'); PVAR(GW); LWORD2; LSTR1;
+ LBYTE3; LMIX(1, 2);
+end.

@@ -3689,20 +3689,7 @@ pub fn var_decl_rs(name: &str, addr: i64, size: i64, kind: &str, note: &str) -> 
 }
 
 pub fn pad_to_total_rs(text: &str, total: i64) -> String {
-    let lines = splitlines_py(text, false);
-    let mut lines = lines;
-    if (lines.len() as i64) < total && !lines.is_empty() && lines[lines.len() - 1] == "end." {
-        let need = (total - lines.len() as i64) as usize;
-        let mut grown = lines[..lines.len() - 1].to_vec();
-        grown.extend(std::iter::repeat(String::new()).take(need));
-        grown.push(lines[lines.len() - 1].clone());
-        lines = grown;
-    }
-    let mut out = lines.join("\n");
-    if text.ends_with('\n') {
-        out.push('\n');
-    }
-    out
+    crate::tpulines::pad_to_total(text, total)
 }
 
 pub fn split_leading_banners_rs(

@@ -11,6 +11,10 @@ use pyo3::prelude::*;
 #[cfg(feature = "python")]
 use pyo3::types::PyTuple;
 
+#[path = "tpu_line_budget.rs"]
+mod budget;
+pub use budget::{fit_interface_budget, pad_to_total, trail_banners};
+
 #[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs"))]
 #[derive(Debug, Clone)]
 pub struct ProcLines {

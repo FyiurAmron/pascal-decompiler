@@ -42,6 +42,12 @@ No explanations, finished items or narration shall be placed here.
   the whole-shell route by default.
 - Port standalone `--config` and verify its output and overrides against
   the Python CLI.
+- Feed native unit span counts into the standalone CLI ledger and verify
+  BOMBKI's named source rows.
+- Apply the native sibling TPU matches to EXE unit names, declarations,
+  callers, and line budgets.
+- Model unit-owned globals when the native EXE main does not reference
+  data, and verify the MONSTRAM bundle with its sibling TPU.
 - Port unmapped Python tests in batches of about 100 independent cases,
   sized to the code under test. Run the batch together and record passing,
   assertion-equivalent counterparts in [the Rust test census](docs/rust-test-census.tsv).

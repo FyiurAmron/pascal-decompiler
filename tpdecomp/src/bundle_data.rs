@@ -132,6 +132,23 @@ fn written_cells(code: &[MInsn]) -> impl Iterator<Item = i64> + '_ {
     })
 }
 
+#[cfg(all(test, not(feature = "python")))]
+mod native_data {
+    use std::collections::HashSet;
+
+    #[test]
+    fn collect_ds_writes_sees_destinations_only() {
+        let raw = b"\xa3\x28\xc8\x01\x06\x2a\xc9\xff\x06\x00\xcb\x8f\x06\x02\xcb\
+            \x8b\x06\x28\xc8\x83\x3e\x28\xc8\x00\xff\x36\x28\xc8\x8d\x06\x28\xc8\x89\x46\xfe";
+        let writes = |reloc| {
+            let code = crate::s6::disassemble_rs(raw, 0, &reloc);
+            super::written_cells(&code).collect::<HashSet<_>>()
+        };
+        assert_eq!(writes(HashSet::new()), [0xC828, 0xC92A, 0xCB00, 0xCB02].into());
+        assert_eq!(writes([0].into()), [0xC92A, 0xCB00, 0xCB02].into());
+    }
+}
+
 /// Keep standard Texts and library-owned filler outside application declarations.
 pub fn classify_data_ownership(
     image: &Mz, main: &crate::exe::MainCode, items: &[DataItem],
@@ -378,6 +395,7 @@ impl VarPartition {
 pub struct VariableSymbols {
     pub names: IndexMap<i64, (String, String)>,
     pub arrays: IndexMap<i64, (String, i64)>,
+    pub string_caps: IndexMap<i64, i64>,
 }
 
 /// Share variable and element names across the main program and its units.
@@ -386,6 +404,7 @@ pub fn variable_symbols(
 ) -> VariableSymbols {
     let mut names = IndexMap::new();
     let mut arrays = IndexMap::new();
+    let mut string_caps = IndexMap::new();
     for (kind, offset, size) in items {
         let (offset, size) = (*offset, *size);
         let prefix = qualifier(offset, kind);
@@ -405,6 +424,9 @@ pub fn variable_symbols(
             "string" => {
                 let name = format!("{prefix}G{offset:04X}");
                 names.insert(offset, (name.clone(), kind.clone()));
+                if (1..=256).contains(&size) {
+                    string_caps.insert(offset, size - 1);
+                }
                 for index in 1..size {
                     names.entry(offset + index).or_insert_with(|| {
                         (format!("ShortInt({name}[{index}])"), "shortint".into())
@@ -416,7 +438,7 @@ pub fn variable_symbols(
             }
         }
     }
-    VariableSymbols { names, arrays }
+    VariableSymbols { names, arrays, string_caps }
 }
 
 fn reaches(start: i64, target: i64, graph: &Dependencies) -> bool {

@@ -60,15 +60,15 @@ pub fn debug_parameter_names(raw: &[u8], unit: &ParsedTpu) -> Option<BTreeMap<St
 
 const ANONYMOUS_POINTER: &[u8] = &[8, 13, 4, 0, 0, 0, 0, 0];
 
-fn pointer_costs(
-    raw: &[u8], tables: &SymbolTables, start: usize, end: usize,
-) -> Option<Vec<(usize, usize)>> {
+fn caret_sites<'a>(
+    raw: &[u8], tables: &'a SymbolTables, start: usize, end: usize,
+) -> Option<Vec<(usize, &'a str)>> {
     let mut offsets: Vec<_> = tables.symbols.iter().map(|(offset, _, _, _)| *offset as usize).collect();
     offsets.sort_unstable();
     let type_names: HashMap<_, _> = tables.symbols.iter().filter(|(_, kind, _, _)| *kind == 0x50)
         .map(|(_, _, name, info)| Some((word(raw, *info as usize)?, name.as_str())))
         .collect::<Option<_>>()?;
-    let target_cost = |offset| {
+    let resolve = |offset| {
         let target = word(raw, offset)?;
         let scope = i64::from(word(raw, offset + 2)?);
         let name = if Some(scope) == tables.system_link && matches!(target & 0xFF00, 0 | 0x0100) {
@@ -78,9 +78,9 @@ fn pointer_costs(
         } else {
             return None;
         };
-        Some(name.chars().count() + 3)
+        Some(name)
     };
-    let mut costs = Vec::new();
+    let mut sites = Vec::new();
     let mut claimed = HashSet::new();
     for &(offset, kind, _, info) in &tables.symbols {
         if !matches!(kind, 0x50 | 0x51) {
@@ -94,7 +94,7 @@ fn pointer_costs(
         for relative in memchr::memmem::find_iter(record, ANONYMOUS_POINTER) {
             let at = offset + relative;
             claimed.insert(at);
-            costs.push((offset, target_cost(at + 8)?));
+            sites.push((offset, resolve(at + 8)?));
             anonymous = true;
         }
         let info = info as usize;
@@ -102,7 +102,7 @@ fn pointer_costs(
             if word(raw, info + 6)? != 4 {
                 return None;
             }
-            costs.push((offset, target_cost(info + 12)?));
+            sites.push((offset, resolve(info + 12)?));
         }
     }
     // The Python scan allows a signature beginning before the end of the
@@ -113,8 +113,8 @@ fn pointer_costs(
     {
         return None;
     }
-    costs.sort_unstable_by_key(|&(offset, _)| offset);
-    Some(costs)
+    sites.sort_by_key(|&(offset, _)| offset);
+    Some(sites)
 }
 
 struct Follower {
@@ -130,6 +130,44 @@ pub struct ChecksumScorer {
     followers: Vec<Follower>,
 }
 
+#[cfg(all(test, not(feature = "python")))]
+mod native_checksum {
+    use super::{caret_sites, read_symbol_tables, ChecksumScorer, TpuVersion};
+
+    #[test]
+    fn caret_sites_tpl_units() {
+        for (raw, expected) in [
+            (include_bytes!("../../corpus/TP70/TURBO.TPL/DOS.TPU").as_slice(), &[(1511, "TextBuf")][..]),
+            (include_bytes!("../../corpus/TP70/TURBO.TPL/CRT.TPU").as_slice(), &[]),
+            (include_bytes!("../../corpus/TP70/TURBO.TPL/OVERLAY.TPU").as_slice(), &[]),
+            (include_bytes!("../../corpus/TP70/TURBO.TPL/PRINTER.TPU").as_slice(), &[]),
+        ] {
+            let version = TpuVersion::Tp70;
+            let unit = crate::tpu_layout::read_tpu(raw, version).unwrap();
+            let header = &unit.layout.header;
+            let tables = read_symbol_tables(raw, &unit.layout, version, &unit.code.name).unwrap();
+            let start = header["hashtable"];
+            let full = header["full_hash"];
+            let end = if full != 0 && full != start { full } else { header["entry_pts"] };
+            assert_eq!(caret_sites(raw, &tables, start as usize, end as usize).unwrap(), expected, "{}", unit.code.name);
+        }
+    }
+
+    #[test]
+    fn stream_vectors() {
+        for (value, expected) in [(0u16, 0), (1, 2), (0x8000, 1)] {
+            assert_eq!(value.rotate_left(1), expected);
+        }
+        for (bytes, expected) in [
+            (b"".as_slice(), 0), (b"\x01\x00", 1), (b"\x01\x00\x02\x00", 4),
+            (b"\x01\x00\xff", 1), (b"\xff\xff\x01\x00", 0),
+        ] {
+            let scorer = ChecksumScorer { message: bytes.to_vec(), followers: Vec::new() };
+            assert_eq!(scorer.score(&[]), Some(expected));
+        }
+    }
+}
+
 impl ChecksumScorer {
     pub fn new(raw: &[u8], unit: &ParsedTpu, names: &[String]) -> Option<Self> {
         if TpuVersion::from_magic(raw) != Some(TpuVersion::Tp70) {
@@ -143,7 +181,8 @@ impl ChecksumScorer {
         }
         let tables = read_symbol_tables(raw, &unit.layout, TpuVersion::Tp70, &unit.code.name).ok()?;
         let own = own_checksum(&tables, &unit.code.name)?.checked_sub(start)?;
-        let pointers = pointer_costs(raw, &tables, start, end)?;
+        let pointers: Vec<_> = caret_sites(raw, &tables, start, end)?.into_iter()
+            .map(|(offset, name)| (offset, name.chars().count() + 3)).collect();
         let mut procedures: Vec<_> = tables.symbols.iter().filter(|(_, kind, _, _)| *kind == 0x52).collect();
         procedures.sort_by_key(|(offset, ..)| *offset);
         let mut message = raw.get(start..end)?.to_vec();

@@ -12,6 +12,10 @@ use crate::mz::Mz;
 use crate::toolchain::{stock_roots_at, STOCK_FILENAMES};
 use crate::tpu_layout::{read_tpu, unit_offsets, Block, TpuVersion};
 
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/stock_catalog_cases.rs"]
+mod native_stock_catalog;
+
 pub struct StockProvider {
     pub build: &'static str,
     pub path: PathBuf,
@@ -104,33 +108,27 @@ impl PatchedUnit {
                 let Some((stem, suffix)) = filename.rsplit_once(".tpu.patch.") else { continue };
                 let Ok(index) = suffix.parse::<i64>() else { continue };
                 let Ok(record) = std::fs::read_to_string(&path) else { continue };
-                let Some(name) = record.lines().filter_map(|line| line.split_once('='))
-                    .find_map(|(key, value)| (key.trim() == "unit").then_some(value.trim())) else { continue };
-                let Some(changed_block) = record.lines().filter_map(|line| line.split_once('='))
-                    .find_map(|(key, value)| (key.trim() == "block").then(|| value.trim().parse::<i64>().ok()).flatten())
-                    else { continue };
-                if !record.lines().filter_map(|line| line.split_once('=')).any(|(key, value)| {
-                    key.trim() == "builds" && value.split(',').any(|build| matches!(build.trim(), "5.5" | "7.0" | "7.01"))
-                }) {
+                let Ok(record) = crate::stock_patch::parse_stock_patch(&record) else { continue };
+                if !record.builds.iter().any(|build| matches!(build.as_str(), "5.5" | "7.0" | "7.01")) {
                     continue;
                 }
                 let provider_path = directory.join(format!("{stem}.tpu.{index}"));
                 let Ok(bytes) = std::fs::read(&provider_path) else { continue };
                 let Some(version) = TpuVersion::from_magic(&bytes) else { continue };
                 let Ok(unit) = read_tpu(&bytes, version) else { continue };
-                if !unit.code.name.eq_ignore_ascii_case(name) {
+                if !unit.code.name.eq_ignore_ascii_case(&record.unit) {
                     continue;
                 }
                 let provider = Arc::new(StockProvider { build: "patch", path: provider_path, sha256: String::new() });
                 let mut catalog = StockCatalog::default();
-                for block in unit.code.blocks.iter().filter(|block| block.index == changed_block && !block.code.is_empty()) {
+                for block in unit.code.blocks.iter().filter(|block| block.index as usize == record.block && !block.code.is_empty()) {
                     let mut entries: Vec<_> = unit.code_symbols.procs.iter()
                         .filter_map(|procedure| {
                             let entry = unit.code.entries.get(procedure.entry as usize)?;
                             (entry.block == Some(block.index)).then(|| (procedure.name.clone(), entry.offset))
                         }).collect();
                     entries.sort_unstable();
-                    catalog.blocks.push(StockBlock::new(name, &provider, block, entries));
+                    catalog.blocks.push(StockBlock::new(&record.unit, &provider, block, entries));
                 }
                 result.push(Self { name: unit.code.name, index, bytes, catalog });
             }

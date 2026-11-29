@@ -176,6 +176,60 @@ const STATEMENT_METRIC: MetricConsts = MetricConsts {
 const BLOCK_EXTRA: f64 = 6.06;
 pub(crate) const STATEMENT_TARGET: f64 = 32700.0;
 
+pub(crate) fn trailing_note(code: &str, decoded: &str, reason: &str, limit: usize) -> Option<String> {
+    let full = format!("{code} {{ {decoded} -- {reason} }}");
+    if full.chars().count() <= limit {
+        return Some(full);
+    }
+    let short = format!("{code} {{ {reason} }}");
+    (short.chars().count() <= limit).then_some(short)
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_group_metrics {
+    use super::*;
+
+    #[test]
+    fn trailing_note_shortens_then_stays_silent() {
+        let code = "    db 74h, 00h";
+        assert_eq!(trailing_note(code, "je 0x10", "label in another asm statement, emitted as data", 120),
+            Some(format!("{code} {{ je 0x10 -- label in another asm statement, emitted as data }}")));
+        let code = format!("    db {}", ["0FFh"; 12].join(", "));
+        let reason = "segment reloc, emitted as data";
+        assert_eq!(trailing_note(&code, "mov ax, ds", reason, 120), Some(format!("{code} {{ {reason} }}")));
+        assert_eq!(trailing_note(&code, "mov ax, ds", reason, 60), None);
+    }
+
+    #[test]
+    fn first_crossed_matches_convert_crossed() {
+        let def = |target| MirrorLine { defs: vec![target], ..Default::default() };
+        let jump = |address, target| MirrorLine {
+            text: format!("    je @L{target:04X}"), nbytes: 2, refs: vec![target],
+            insn: Some(MInsn {
+                addr: address, raw: vec![0x74, 0], mnemonic: "je".into(), op_str: format!("{target:#x}"),
+                reloc: false, branch_target: Some(target), far_call: None, id: crate::x86_ids::X86_INS_JE,
+            }),
+            ..Default::default()
+        };
+        let call = || MirrorLine { text: "  P;".into(), nbytes: 3, call_to: Some(0), ..Default::default() };
+        for items in [
+            vec![def(16), jump(0, 20), call(), jump(2, 16), def(20)],
+            vec![def(16), jump(0, 16), def(20), jump(2, 20)],
+            vec![jump(0, 16), call(), def(16)],
+        ] {
+            let definitions = items.iter().enumerate()
+                .flat_map(|(index, line)| line.defs.iter().map(move |&target| (target, index))).collect();
+            let marks: Vec<_> = items.iter().enumerate()
+                .filter_map(|(index, line)| line.call_to.map(|_| index)).collect();
+            let oracle = marks.iter().find_map(|&mark| {
+                let crossed = convert_crossed(&mut items.clone(), mark as i64 - 1, &definitions, &mut vec![], Some(true));
+                (!crossed.is_empty()).then_some((mark, crossed))
+            });
+            assert_eq!(first_crossed(&items, &marks, &definitions, &Default::default()), oracle);
+        }
+    }
+}
+
 /// Remove structural begin/end pairs around a single Pascal statement.
 pub fn elide_begin_end(mut items: Vec<MirrorLine>, same_line: bool) -> Vec<MirrorLine> {
     loop {
@@ -319,14 +373,13 @@ impl MirrorLine {
     }
 }
 
-/// Twin of `reconstruct._first_crossed` (the crossing set
-/// only; the caller ignores the first mark).
+/// Find the first statement boundary crossed by an unresolved assembly reference.
 fn first_crossed(
     items: &[MirrorLine],
     marks: &[usize],
     def_index: &HashMap<i64, usize>,
     converted: &HashSet<i64>,
-) -> HashSet<usize> {
+) -> Option<(usize, HashSet<usize>)> {
     let mut by_mark: HashMap<usize, HashSet<usize>> = HashMap::new();
     for (idx, line) in items.iter().enumerate() {
         if line.insn.is_none() || line.refs.is_empty() {
@@ -347,11 +400,7 @@ fn first_crossed(
             }
         }
     }
-    if by_mark.is_empty() {
-        return HashSet::new();
-    }
-    let first = by_mark.keys().min().copied().unwrap();
-    by_mark.remove(&first).unwrap_or_default()
+    by_mark.into_iter().min_by_key(|&(mark, _)| mark)
 }
 
 /// Twin of `reconstruct._severed_asm_pairs`.
@@ -614,12 +663,8 @@ pub(crate) fn instruction_as_data(line: &MirrorLine, source_comments: Option<boo
             text = format!("    db {bytes}");
             if comments && offset == 0 {
                 let note = "label in another asm statement, emitted as data";
-                let full = format!("{text} {{ {} -- {note} }}", insn.text());
-                let short = format!("{text} {{ {note} }}");
-                if full.chars().count() <= 120 {
-                    text = full;
-                } else if short.chars().count() <= 120 {
-                    text = short;
+                if let Some(annotated) = trailing_note(&text, &insn.text(), note, 120) {
+                    text = annotated;
                 }
             }
             offset = end;
@@ -693,8 +738,7 @@ fn split_items(
                 (line.call_to.is_some() || line.stmt).then_some(mark)
             })
             .collect();
-        let crossed = first_crossed(&items, &marks, &def_index, &converted);
-        if !crossed.is_empty() {
+        if let Some((_, crossed)) = first_crossed(&items, &marks, &def_index, &converted) {
             let mut ordered: Vec<usize> = crossed.into_iter().collect();
             ordered.sort_unstable_by(|a, b| b.cmp(a));
             for idx in ordered.into_iter() {

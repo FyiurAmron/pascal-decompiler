@@ -2381,3 +2381,7 @@ impl Engine {
         Some(format!("  {full} := UpCase({full});"))
     }
 }
+
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/nested.rs"]
+mod native_nested_helpers;

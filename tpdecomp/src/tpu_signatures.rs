@@ -123,6 +123,19 @@ pub fn extract_signatures(
 pub fn stock_signatures_at(
     root: &Path, units: &HashSet<String>,
 ) -> HashMap<(String, String), SigMirror> {
+    let mut candidates: HashMap<_, Option<SigMirror>> = HashMap::new();
+    for sig in stock_signature_records(root, Some(units)) {
+        let key = (sig.unit.clone(), sig.name.clone());
+        match candidates.entry(key).or_insert_with(|| Some(sig.clone())) {
+            Some(first) if first.nargs == sig.nargs && first.params == sig.params
+                && first.result_tag == sig.result_tag && first.arg_bytes == sig.arg_bytes => {}
+            value => *value = None,
+        }
+    }
+    candidates.into_iter().filter_map(|(key, value)| value.map(|value| (key, value))).collect()
+}
+
+fn stock_signature_records(root: &Path, units: Option<&HashSet<String>>) -> Vec<SigMirror> {
     let mut files = Vec::new();
     for (provider, build) in crate::toolchain::stock_roots_at(root) {
         files.extend(crate::toolchain::STOCK_FILENAMES.into_iter().map(|name| {
@@ -131,23 +144,80 @@ pub fn stock_signatures_at(
             (source, path, build)
         }));
     }
-    files.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut candidates: HashMap<_, Option<SigMirror>> = HashMap::new();
+    let mut signatures = Vec::new();
     for (source, path, build) in files {
         let Ok(data) = std::fs::read(path) else { continue };
         let Ok(images) = split_library(&data) else { continue };
-        for image in images.into_iter().filter(|image| units.contains(&image.name)) {
+        for image in images.into_iter().filter(|image| {
+            units.map_or(image.name != "System", |names| names.contains(&image.name))
+        }) {
             let Some(version) = TpuVersion::from_magic(image.bytes) else { continue };
             let Ok(unit) = read_tpu(image.bytes, version) else { continue };
-            for sig in extract_signatures(image.bytes, &unit, version, build, &source) {
-                let key = (sig.unit.clone(), sig.name.clone());
-                match candidates.entry(key).or_insert_with(|| Some(sig.clone())) {
-                    Some(first) if first.nargs == sig.nargs && first.params == sig.params
-                        && first.result_tag == sig.result_tag && first.arg_bytes == sig.arg_bytes => {}
-                    value => *value = None,
-                }
+            signatures.extend(extract_signatures(image.bytes, &unit, version, build, &source));
+        }
+    }
+    signatures.sort_by(|left, right| {
+        (&left.source, &left.unit, &left.name, &left.build).cmp(&(&right.source, &right.unit, &right.name, &right.build))
+    });
+    signatures
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_stock_signature_checks {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the installed stock Turbo Pascal compiler libraries"]
+    fn extractor_signatures_deterministic() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let first = stock_signature_records(root, None);
+        assert_eq!(stock_signature_records(root, None), first);
+        assert!(first.len() > 1000, "got {} signatures", first.len());
+        assert!(first.iter().all(|sig| !Path::new(&sig.source).is_absolute()));
+        assert!(first.iter().any(|sig| sig.source.contains("tp701")));
+        let signatures = stock_signatures_at(root, &["Crt".into(), "Dos".into(), "NoSuchUnit".into()].into());
+        let at = |unit: &str, name: &str| signatures.get(&(unit.into(), name.into()));
+        let delay = at("Crt", "Delay").unwrap();
+        assert_eq!((delay.nargs, delay.arg_bytes), (1, Some(2)));
+        assert_eq!(delay.params, [(0x013e, 2)]);
+        assert_eq!(delay.result_tag, None);
+        assert!(!delay.returns_bool);
+        let key = at("Crt", "KeyPressed").unwrap();
+        assert_eq!((key.nargs, key.arg_bytes), (0, Some(0)));
+        assert!(key.params.is_empty());
+        assert_eq!(key.result_tag, Some(0x0172));
+        assert!(key.returns_bool);
+        let read = at("Crt", "ReadKey").unwrap();
+        assert!(!read.returns_bool);
+        assert_eq!(read.result_tag, Some(0x01ce));
+        assert_eq!(at("Crt", "TextColor").unwrap().params, [(0x0116, 2)]);
+        let window = at("Crt", "Window").unwrap();
+        assert_eq!((window.nargs, window.arg_bytes), (4, Some(8)));
+        let time = at("Dos", "GetTime").unwrap();
+        assert_eq!((time.nargs, time.arg_bytes), (4, Some(16)));
+        assert!(time.params.iter().all(|&(_, kind)| kind == 6));
+        assert!(at("Crt", "NoSuchRoutine").is_none());
+        assert!(at("NoSuchUnit", "Delay").is_none());
+    }
+
+    #[test]
+    #[ignore = "requires the installed stock Turbo Pascal compiler libraries"]
+    fn anchor_type_ids_stable() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(scalar_type(0x0172), Some("Boolean"));
+        let probes = [("Delay", 0x013e), ("TextColor", 0x0116), ("TextMode", 0x012a), ("KeyPressed", 0x0172)];
+        let signatures = stock_signature_records(root, Some(&["Crt".into()].into()));
+        let providers: HashSet<_> = signatures.iter().filter(|sig| sig.build != "5.5")
+            .map(|sig| (&sig.source, &sig.build)).collect();
+        assert!(!providers.is_empty());
+        for (source, build) in providers {
+            for (name, tag) in probes {
+                let row = signatures.iter().find(|sig| sig.source == *source && sig.build == *build && sig.name == name);
+                let actual = row.and_then(|sig| {
+                    if name == "KeyPressed" { sig.result_tag } else { sig.params.first().map(|&(tag, _)| tag) }
+                });
+                assert_eq!(actual, Some(tag), "{build}, {source}, {name}");
             }
         }
     }
-    candidates.into_iter().filter_map(|(key, value)| value.map(|value| (key, value))).collect()
 }

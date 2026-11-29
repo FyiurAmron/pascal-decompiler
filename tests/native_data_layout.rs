@@ -1,5 +1,148 @@
 #![cfg(not(feature = "python"))]
 
+use tpdecomp_rs::frame_layout::{partition_locals, FrameEvidence};
+use tpdecomp_rs::s6::disassemble_rs;
+
+#[test]
+fn string_chain_levels_pin_frame_workspaces() {
+    use tpdecomp_rs::s1a::string_chain_levels;
+    use tpdecomp_rs::span::Val;
+    let source = Val::Tuple(vec![Val::Str("src".into()), Val::Str("global".into()), Val::Int(0x1234)]);
+    let call = Val::Tuple(vec![Val::Str("callsrc".into()), Val::Int(0x6912), Val::Tuple(vec![])]);
+    let one = Val::Tuple(vec![Val::Str("lit".into()), Val::Int(1)]);
+    let copy = Val::Tuple(vec![
+        Val::Str("copyfn".into()), Val::Tuple(vec![Val::Str("frame".into()), Val::Int(0x100)]),
+        one.clone(), one,
+    ]);
+    for (parts, expected) in [
+        (vec![source.clone()], 0), (vec![source.clone(), source.clone()], 1),
+        (vec![source.clone(), call.clone()], 2), (vec![call.clone(), source], 1),
+        (vec![call.clone(), call.clone()], 2), (vec![call], 1), (vec![copy], 1),
+    ] {
+        assert_eq!(string_chain_levels(&parts), expected, "{parts:?}");
+    }
+}
+
+#[test]
+fn sweep_string_op_depths_names_operands() {
+    use tpdecomp_rs::s2::sweep_string_op_depths;
+    let helpers = [
+        (0xb5b, "str_eq".into()), (0x964, "text_write_str".into()),
+        (0x840, "text_writeln".into()), (0x4f4, "io_check".into()),
+    ].into();
+    let compare = disassemble_rs(
+        b"\x8d\xbe\xfe\xfd\x16\x57\xbf\x42\x00\x0e\x57\x9a\x5b\x0b\xae\x1b\x74\x03",
+        0, &[14].into(),
+    );
+    assert_eq!(sweep_string_op_depths(&compare, &helpers), [0x202].into());
+    assert!(sweep_string_op_depths(&compare[..6], &helpers).is_empty());
+    let write = disassemble_rs(
+        b"\xbf\x02\x00\x1e\x57\x8d\xbe\xfe\xfd\x16\x57\x31\xc0\x50\
+          \x9a\x64\x09\xae\x1b\x9a\x40\x08\xae\x1b\x9a\xf4\x04\xae\x1b",
+        0, &[17, 22, 27].into(),
+    );
+    let depths = sweep_string_op_depths(&write, &helpers);
+    assert_eq!(depths, [0x202].into());
+    let evidence = FrameEvidence { operations: depths.into_iter().collect(), ..Default::default() };
+    let (_, locals) = partition_locals(&write, 0x400, 0, &evidence).unwrap();
+    assert_eq!(locals[&0x202], ("L514".into(), "string".into()));
+}
+
+#[test]
+fn sweep_frame_caps_from_str_calls() {
+    use tpdecomp_rs::s2::sweep_frame_caps;
+    let helpers = [(0x124e, "str_of_long".into())].into();
+    // The fixture supplies the resolved target separately from the raw
+    // operand, including when the body is appended behind the setup.
+    let mut body = disassemble_rs(
+        b"\x8d\xbe\xf2\xfb\x16\x57\xb8\xff\x00\x50\x9a\x84\x0a\xae\x1b",
+        0, &[13].into(),
+    );
+    body.last_mut().unwrap().far_call = Some((0x1bae, 0x124e));
+    assert!(sweep_frame_caps(&body, &helpers).is_empty());
+    let mut full = disassemble_rs(
+        b"\x8a\x86\xff\xfd\x30\xe4\x31\xd2\x52\x50\x31\xc0\x50", 0, &Default::default(),
+    );
+    full.extend(body);
+    let caps = sweep_frame_caps(&full, &helpers);
+    assert_eq!(caps, [(0x40e, 0xff)].into());
+    let evidence = FrameEvidence { caps: caps.into_iter().collect(), ..Default::default() };
+    let (_, locals) = partition_locals(&full, 0x500, 0, &evidence).unwrap();
+    assert_eq!(locals[&0x40e], ("L1038".into(), "string".into()));
+}
+
+#[test]
+fn sweep_frame_arrays_sizes_from_bounds() {
+    use tpdecomp_rs::s2::sweep_frame_arrays;
+    let mut body = disassemble_rs(
+        b"\x8a\x46\xfe\x30\xe4\xba\x51\x00\xf7\xe2\x8b\xf8\x8d\xbb\x51\xf9\x80\x7e\xfe\x0f\x75\xa0",
+        0, &Default::default(),
+    );
+    body.last_mut().unwrap().branch_target = Some(0);
+    assert_eq!(sweep_frame_arrays(&body, false), [((0x6af, 0x51), 15)].into());
+    assert!(sweep_frame_arrays(&body[..body.len() - 2], false).is_empty());
+}
+
+#[test]
+fn cdq_promotes_frame_integer() {
+    let body = disassemble_rs(b"\x8b\x86\x00\xfe\x99\x8b\x9e\xfd\xfd\x99", 0x300, &Default::default());
+    let (_, locals) = partition_locals(&body, 0x300, 0, &FrameEvidence::default()).unwrap();
+    assert_eq!(locals[&0x200], ("L512".into(), "integer".into()));
+    assert_eq!(locals[&0x203], ("L515".into(), "word".into()));
+}
+
+#[test]
+fn partition_ff_tail_declares_open_string() {
+    let instructions = disassemble_rs(
+        b"\x8d\xbe\x00\xfd\x16\x57\xb8\xff\x00\x50\x9a\x84\x0a\xae\x1b", 0, &[13].into(),
+    );
+    let evidence = FrameEvidence { caps: [(0x300, 0xff)].into(), ..FrameEvidence::default() };
+    let (decls, locals) = partition_locals(&instructions, 0x400, 0, &evidence).unwrap();
+    assert_eq!(locals[&0x300], ("L768".into(), "string".into()));
+    assert!(decls.contains(&("L768".into(), "string".into(), 256)));
+    assert_eq!(decls.iter().map(|(_, _, size)| size).sum::<i64>(), 0x400);
+}
+
+#[test]
+fn partition_no_phantom_byte_on_adjacent_entries() {
+    let instructions = disassemble_rs(
+        b"\xc6\x46\xff\x00\xc6\x46\xfe\x00", 0, &Default::default(),
+    );
+    let (decls, locals) = partition_locals(&instructions, 4, 0, &FrameEvidence::default()).unwrap();
+    assert_eq!(locals, [(1, ("L1".into(), "byte".into())), (2, ("L2".into(), "byte".into()))].into());
+    assert_eq!(decls.iter().map(|(_, _, size)| size).sum::<i64>(), 4);
+}
+
+#[test]
+fn partition_sized_wins_over_open() {
+    let instructions = disassemble_rs(b"\xc6\x86\xfa\xfd\x09\x8d\xbe\xfa\xfd", 0, &Default::default());
+    let evidence = FrameEvidence { caps: [(0x206, 9)].into(), ..FrameEvidence::default() };
+    let (decls, locals) = partition_locals(&instructions, 0x300, 0, &evidence).unwrap();
+    assert_eq!(locals[&0x206], ("L518".into(), "string".into()));
+    assert!(decls.contains(&("L518".into(), "string[9]".into(), 10)));
+    assert_eq!(decls.iter().map(|(_, _, size)| size).sum::<i64>(), 0x300);
+}
+
+#[test]
+fn pair_compare_sides_evidence_frame_strings() {
+    let instructions = disassemble_rs(
+        b"\x8d\x7e\xb6\x16\x57\x8d\xbe\x6e\xff\x16\x57\x9a\x5b\x0b\xae\x1b\x75\x03",
+        0, &[14].into(),
+    );
+    let helpers = [(0x0b5b, "str_eq".into())].into();
+    assert_eq!(tpdecomp_rs::s2::sweep_string_op_depths(&instructions, &helpers), [74, 146].into());
+}
+
+#[test]
+fn partition_leaves_arg_only_byte_uncarved() {
+    let instructions = disassemble_rs(b"\xc6\x46\xfe\x00\x8d\x7e\xfe\x16\x57", 0, &Default::default());
+    let evidence = FrameEvidence { arguments: [2].into(), ..FrameEvidence::default() };
+    let (decls, locals) = partition_locals(&instructions, 4, 0, &evidence).unwrap();
+    assert!(decls.contains(&("L2".into(), "Byte".into(), 1)));
+    assert_eq!(locals[&2], ("L2".into(), "byte".into()));
+    assert!(locals.values().all(|(_, kind)| kind != "string"));
+}
+
 use std::collections::HashSet;
 
 use indexmap::IndexMap;

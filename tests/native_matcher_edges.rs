@@ -2,6 +2,8 @@
 
 use tpdecomp_rs::{m1, s1a};
 
+#[path = "support/instruction_rows.rs"]
+mod instruction_rows;
 #[path = "support/match_value.rs"]
 #[allow(dead_code)]
 mod match_value;

@@ -148,6 +148,32 @@ pub fn split_pre_entry_pieces(
 ) -> Result<Vec<Vec<MirrorLine>>, &'static str> {
     let references = items.iter().flat_map(|line| line.refs.iter().copied()).collect();
     let bounds = layout.piece_bounds(data, &references, parameter_ends);
+    let mut pieces = split_chunks(data, items, &bounds)?;
+    for (piece, &(_, end)) in pieces.iter_mut().zip(&bounds) {
+        let width = pre_entry_return_width(data, end, &references, parameter_ends);
+        if width == 0 {
+            continue;
+        }
+        let start = end - width;
+        while piece.last().is_some_and(|line| line.span == Some((start, end))) {
+            piece.pop();
+        }
+        if let Some(line) = piece.last().filter(|line| line.insn.is_none() && !line.stmt) {
+            if let Some((low, high)) = line.span.filter(|&(_, high)| high == end) {
+                if low < start && start < high {
+                    piece.pop();
+                    piece.extend(data_lines(data, low, start, "    ", low));
+                }
+            }
+        }
+    }
+    pieces.retain(|piece| !piece.is_empty());
+    Ok(pieces)
+}
+
+fn split_chunks(
+    data: &[u8], items: Vec<MirrorLine>, bounds: &[(i64, i64)],
+) -> Result<Vec<Vec<MirrorLine>>, &'static str> {
     let mut pieces: Vec<_> = bounds.iter().map(|_| Vec::new()).collect();
     let mut pending = Vec::new();
     for line in items {
@@ -179,26 +205,25 @@ pub fn split_pre_entry_pieces(
         }
     }
     pieces.last_mut().unwrap().append(&mut pending);
-    for (piece, &(_, end)) in pieces.iter_mut().zip(&bounds) {
-        let width = pre_entry_return_width(data, end, &references, parameter_ends);
-        if width == 0 {
-            continue;
-        }
-        let start = end - width;
-        while piece.last().is_some_and(|line| line.span == Some((start, end))) {
-            piece.pop();
-        }
-        if let Some(line) = piece.last().filter(|line| line.insn.is_none() && !line.stmt) {
-            if let Some((low, high)) = line.span.filter(|&(_, high)| high == end) {
-                if low < start && start < high {
-                    piece.pop();
-                    piece.extend(data_lines(data, low, start, "    ", low));
-                }
-            }
-        }
-    }
-    pieces.retain(|piece| !piece.is_empty());
     Ok(pieces)
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_chunk_grouping {
+    use super::*;
+
+    #[test]
+    fn split_chunks_flushes_notes_with_content() {
+        let items = vec![
+            MirrorLine { text: "{ rec }".into(), is_comment: true, ..Default::default() },
+            MirrorLine { text: "    db 01h".into(), nbytes: 1, span: Some((0, 1)), ..Default::default() },
+            MirrorLine { text: "  @L0001:".into(), defs: vec![1], ..Default::default() },
+            MirrorLine { text: "    ret".into(), nbytes: 1, span: Some((1, 2)), ..Default::default() },
+        ];
+        let parts = split_chunks(b"\x01\xc3", items, &[(0, 1), (1, 2)]).unwrap();
+        let text: Vec<Vec<_>> = parts.iter().map(|part| part.iter().map(|line| line.text.as_str()).collect()).collect();
+        assert_eq!(text, [["{ rec }", "    db 01h"], ["  @L0001:", "    ret"]]);
+    }
 }
 
 pub(crate) struct ParameterHeader {

@@ -2,6 +2,91 @@
 
 use tpdecomp_rs::tpulines::{decode_section, reflow_body, LineView};
 
+use tpdecomp_rs::tpu_layout::VarSym;
+use tpdecomp_rs::tpulines::{fit_interface_budget, pad_to_total, trail_banners};
+
+const SHORT_UNIT: &str = "unit U;\ninterface\nprocedure P;\nimplementation\nprocedure P;\nbegin\nend.\n";
+const UNIT_TAIL: &str = "procedure P;\nimplementation\nprocedure P;\nbegin\nend.\n";
+
+fn integer(name: &str, offset: i64) -> VarSym {
+    VarSym {
+        name: name.into(), block: 0, offset, size: 2, in_interface: true,
+        kind: "integer".into(), tag: 0,
+    }
+}
+
+#[test]
+fn fit_joins_block_drops_comments() {
+    let source = concat!(
+        "{ TPU symbols from U.TPU }\n{ original paragraph 1BC4h }\nunit U;\ninterface\nuses crt;\nvar\n",
+        "  { Synthetic globals reproduce x;\n    more words. }\n",
+        "  A: Integer; { ds:0100h }\n  B: Integer; { ds:0102h }\n",
+        "procedure P;\nimplementation\nprocedure P;\nbegin\nend.\n",
+    );
+    let vars = [integer("A", 0), integer("B", 2)];
+    let output = fit_interface_budget(source, &vars, &[(0, 0x100)].into(), 7).unwrap();
+    assert_eq!(output.lines().take(8).collect::<Vec<_>>(), [
+        "unit U; { original paragraph 1BC4h } { TPU symbols from U.TPU }",
+        "interface", "uses crt;", "var A, B: Integer;", "procedure P;",
+        "implementation", "procedure P;", "begin",
+    ]);
+}
+
+#[test]
+fn fit_unit_line_drops_lowest_priority() {
+    let unit = format!("unit {};", "U".repeat(60));
+    let notes = [
+        "{ original paragraph 1BC4h }", "{ TPU symbols from U.TPU }",
+        "{ tpdecomp: reconstructed from X.EXE (Turbo Pascal 7.0) }",
+    ];
+    let output = trail_banners(&unit, &notes).unwrap();
+    assert!(output.contains(notes[0]));
+    assert!(output.contains(notes[1]));
+    assert!(!output.contains("reconstructed from"));
+    assert!(output.chars().count() <= 127);
+}
+
+#[test]
+fn fit_pads_short_interface() {
+    let output = fit_interface_budget(SHORT_UNIT, &[], &Default::default(), 8).unwrap();
+    assert_eq!(output.lines().take(8).collect::<Vec<_>>(),
+        ["unit U;", "interface", "procedure P;", "", "", "", "implementation", "procedure P;"]);
+}
+
+#[test]
+fn fit_aborts_over_budget() {
+    assert!(fit_interface_budget(SHORT_UNIT, &[], &Default::default(), 2).is_none());
+}
+
+#[test]
+fn fit_keeps_unmapped_verbatim() {
+    let source = format!("unit U;\ninterface\nvar\n  F00: array[0..3] of Byte;\n{UNIT_TAIL}");
+    let output = fit_interface_budget(&source, &[], &Default::default(), 8).unwrap();
+    assert!(output.lines().any(|line| line == "var F00: array[0..3] of Byte;"));
+}
+
+#[test]
+fn fit_declines_long_join() {
+    let names: Vec<_> = (0..30).map(|i| format!("V{i:04}")).collect();
+    assert!(format!("var {}: Integer;", names.join(", ")).chars().count() > 127);
+    let mut body = String::from("unit U;\ninterface\nvar\n");
+    let vars: Vec<_> = names.iter().enumerate().map(|(i, name)| {
+        let offset = i as i64 * 2;
+        body.push_str(&format!("  {name}: Integer; {{ ds:{offset:04X}h }}\n"));
+        integer(name, offset)
+    }).collect();
+    body.push_str(UNIT_TAIL);
+    assert!(fit_interface_budget(&body, &vars, &[(0, 0)].into(), 9).is_none());
+}
+
+#[test]
+fn pad_to_total_pads_pre_end() {
+    assert_eq!(pad_to_total("a\nend.\n", 4), "a\n\n\nend.\n");
+    assert_eq!(pad_to_total("a\nend.\n", 2), "a\nend.\n");
+    assert_eq!(pad_to_total("a\nend.\n", 1), "a\nend.\n");
+    assert_eq!(pad_to_total("a\nend;", 4), "a\nend;");
+}
+
 fn stmt(text: &str, nbytes: i64) -> LineView {
     LineView {
         text: text.into(), nbytes, is_comment: false, has_insn: false,
