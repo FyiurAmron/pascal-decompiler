@@ -16,6 +16,114 @@ fn decode(raw: &[u8], start: i64, relocs: &[i64]) -> Vec<MInsn> {
     disassemble_rs(raw, start, &relocs.iter().copied().collect())
 }
 
+#[test]
+fn real_operator_helpers_do_not_type_slots() {
+    use tpdecomp_rs::param_recovery::{is_real_slot, real_slot_helpers};
+
+    let body = decode(b"\x9a\xa3\x10\xae\x1b\x9a\x95\x10\xae\x1b", 0x100, &[0x103, 0x108]);
+    let helpers = [(0x10a3, "int_to_real".into()), (0x1095, "real_div".into())].into();
+    assert!(!is_real_slot(&body, 0x56, &real_slot_helpers(&helpers)));
+}
+
+#[test]
+fn random_head_and_tail_shapes() {
+    use s1a::{ArithOp, LongDst, LongNode, RandomCallee, TruncRef};
+
+    let helpers = [
+        (0x10c9, "random_limit"), (0x10a3, "int_to_real"),
+        (0x108f, "real_mul"), (0x10a7, "real_trunc"),
+    ].map(|(offset, name)| (offset, name.to_owned())).into();
+    let decode_hex = |text: &str| {
+        let bytes: Vec<_> = text.split_whitespace().map(|s| u8::from_str_radix(s, 16).unwrap()).collect();
+        decode(&bytes, 0, &[])
+    };
+    let call = "9a c9 10 ae 1b";
+    let with_call = |before, after| decode_hex(&format!("{before} {call} {after}"));
+    for (setup, expected) in [
+        ("b8 0a 00 50", ("imm", 10, 0, 0)), ("ff 36 34 12", ("varpush", 0x1234, 0, 0)),
+        ("a1 34 12 d1 e0 50", ("mem", 0x1234, 1, 0)), ("a0 34 12 30 e4 50", ("byte", 0x1234, 0, 0)),
+        ("a0 34 12 98 50", ("cbwbyte", 0x1234, 0, 0)), ("ff 76 fe", ("frame", 2, 0, 0)),
+        ("ff 76 06", ("local", 6, 0, 0)), ("50", ("regax", 0, 0, 0)),
+        ("a1 34 12 05 0a 00 50", ("mem", 0x1234, 0, 10)),
+    ] {
+        let code = with_call(setup, "a3 78 56");
+        let (kind, value, doubling, computed, _, _, _) = s1a::random_head(&code, 0, &helpers).unwrap();
+        assert_eq!((kind, value, doubling, computed), expected, "{setup}");
+    }
+    let zero = decode_hex("31 d2 9a e4 0b 71 1c 9a f0 0b 71 1c");
+    assert!(s1a::random_arith_tail(&zero, 0, None, false).is_none());
+    assert!(matches!(s1a::random_arith_tail(&zero, 0, None, true), Some((ops, 2)) if ops.is_empty()));
+    let immediate = with_call("b8 0a 00 50", "a3 78 56");
+    assert!(matches!(s1a::random_head(&immediate, 0, &Default::default()),
+        Some((_, _, _, _, _, RandomCallee::Far(_, _), _))));
+    assert!(s1a::random_head(&with_call("90", "a3 78 56"), 0, &helpers).is_none());
+    let tail = decode_hex("40 48 05 14 00 2d 05 00 03 06 34 12 2b 06 34 12 d1 e0 d1 e8 f7 26 34 12 a3 78 56");
+    let (ops, _) = s1a::random_arith_tail(&tail, 0, None, false).unwrap();
+    assert!(matches!(ops.as_slice(), [ArithOp::Inc, ArithOp::Dec, ArithOp::AddImm(20), ArithOp::SubImm(5),
+        ArithOp::AddMem(0x1234), ArithOp::SubMem(0x1234), ArithOp::Shl, ArithOp::Shr, ArithOp::Mul(0x1234)]));
+    assert!(s1a::random_arith_tail(&tail, 1, None, false).is_some());
+    for text in ["05 01 00 a3 78 56", "a3 78 56"] {
+        assert!(s1a::random_arith_tail(&decode_hex(text), 0, None, false).is_none());
+    }
+    for (raw, expected) in [
+        ("a3 78 56", ("global", 0x5678, 2, 3)), ("89 46 fc", ("frame", 4, 2, 3)),
+        ("88 46 fd", ("frame", 3, 1, 3)), ("c4 7e 0a 26 89 05", ("far", 10, 2, 6)),
+        ("50 9a c9 10 ae 1b", ("push", 0, 2, 1)),
+    ] {
+        assert_eq!(s1a::random_word_sink(&decode_hex(raw), 0), Some(expected), "{raw}");
+    }
+    let stash = with_call("b8 0a 00 50", "05 14 00 31 d2 8b c8 8b da a1 34 12 99 03 c1 13 d3 a3 34 12");
+    let mem = |node: &LongNode| matches!(node, LongNode::Mem(0x1234, op, 0, widen) if op.is_empty() && widen == "cwd");
+    assert!(matches!(s1a::long_expr_chain(&stash, 0, &helpers, None),
+        Some((_, LongNode::Bin(op, left, right), _)) if op == "+" && mem(&left)
+            && matches!(right.as_ref(), LongNode::Random(kind, 10, 0, 0, 20) if kind == "imm")));
+    let pushed = with_call(concat!("8b 46 1c 99 9a a3 10 ae 1b b9 7e cd be cc cc bf cc 4c ",
+        "9a 8f 10 ae 1b 9a a7 10 ae 1b 50"),
+        concat!("31 d2 52 50 8b 46 1c 99 9a a3 10 ae 1b b9 7f cd be cc cc bf cc 4c ",
+            "9a 8f 10 ae 1b 9a a7 10 ae 1b 8b c8 8b da 8b 46 1c 99 03 c1 13 d3 59 5b 03 c1 13 d3"));
+    let (source, signed, left, right, doubling, reverse, length) =
+        s1a::random_pushed_trunc_long(&pushed, 0, &helpers).unwrap();
+    assert!(matches!(source, TruncRef::FramePlus(0x1c)));
+    assert_eq!((signed, doubling, reverse, length), (true, 0, true, 84));
+    assert_eq!(left, [0x7e, 0xcd, 0xcc, 0xcc, 0xcc, 0x4c]);
+    assert_eq!(right, [0x7f, 0xcd, 0xcc, 0xcc, 0xcc, 0x4c]);
+    assert!(!decode_hex("8b 46 5e").is_empty());
+    for (tail, expected) in [
+        ("8b d0 b8 64 00 2b c2", ("imm", 10, ("imm", 100), "-", 16)),
+        ("8b d0 a0 34 12 30 e4 03 c2", ("imm", 10, ("mem", 0x1234), "+", 18)),
+    ] {
+        assert_eq!(s1a::random_rev_sub(&with_call("b8 0a 00 50", tail), 0, &helpers), Some(expected));
+    }
+    let reversed = with_call("a1 34 12 99 52 50 b8 0a 00 50", "31 d2 59 5b 2b c1 1b d3 a3 34 12");
+    assert!(matches!(s1a::long_expr_chain(&reversed, 0, &helpers, None),
+        Some((_, LongNode::Bin(op, left, right), _)) if op == "-" && mem(&right)
+            && matches!(left.as_ref(), LongNode::Random(kind, 10, 0, 0, 0) if kind == "imm")));
+    let far = with_call("b8 14 00 50", "05 14 00 31 d2 8b c8 8b da 8b 46 5e 99 2b c1 1b d3 c4 7e 36 26 89 05");
+    let (destination, tree, _) = s1a::long_expr_chain(&far, 0, &helpers, None).unwrap();
+    assert!(matches!(destination, LongDst::Far(0x36)));
+    assert!(matches!(tree, LongNode::Bin(op, left, right) if op == "-"
+        && matches!(left.as_ref(), LongNode::Param(0x5e, adjustment, 0) if adjustment.is_empty())
+        && matches!(right.as_ref(), LongNode::Random(kind, 20, 0, 0, 20) if kind == "imm")));
+    for (first, second, expected) in [
+        ("b8 14 00 50", "b8 0a 00 50", (("imm", 20, 0), ("imm", 10, 0), "add")),
+        ("b8 0a 00 50", "b8 14 00 50", (("imm", 10, 0), ("imm", 20, 0), "add")),
+        ("a0 54 00 98 50", "b8 0a 00 50", (("cbwbyte", 0x54, 0), ("imm", 10, 0), "add")),
+    ] {
+        let code = decode_hex(&format!("{first} {call} 50 {second} {call} 5a 03 c2"));
+        let (left, right, operator, _) = s1a::random_two_call(&code, 0, &helpers).unwrap();
+        assert_eq!((left, right, operator), expected);
+    }
+    assert_eq!(s1a::random_call_push(&with_call("b8 0a 00 50", "50"), 0, &helpers), Some(("imm", 10, 0, 10)));
+    assert_eq!(s1a::random_cond_cmp(&with_call("b8 0a 00 50", "3d 05 00"), 0, &helpers), Some(("imm", 10, 0, 5, 12)));
+    let word_table = decode_hex("8b f8 d1 e7 8b 85 64 00");
+    assert_eq!(s1a::random_index_use(&word_table, 0), Some(("wordtab", 0x64, 2, 8)));
+    let byte_table = decode_hex("8b f8 8a 85 78 00 30 e4");
+    assert_eq!(s1a::random_index_use(&byte_table, 0), Some(("bytetab", 0x78, 1, 8)));
+    let modulo = with_call("b8 0a 00 50", "31 d2 b9 07 00 f7 f1 92");
+    assert_eq!(s1a::random_divmod(&modulo, 0, &helpers), Some(("imm", 10, 0, "mod", ("imm", 7), 17)));
+    assert_eq!(s1a::random_index_use(&word_table, 0), Some(("wordtab", 0x64, 2, 8)));
+}
+
 struct Otchlan {
     image: Mz,
     main: MainCode,

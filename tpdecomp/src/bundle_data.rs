@@ -152,7 +152,7 @@ pub(crate) fn refine_bundle_cells(
     }
 }
 
-fn unit_span_bodies(image: &Mz, paragraph: i64, head: i64, tail: i64) -> Option<Vec<Vec<MInsn>>> {
+pub(crate) fn unit_span_bodies(image: &Mz, paragraph: i64, head: i64, tail: i64) -> Option<Vec<Vec<MInsn>>> {
     let code = crate::exe::analyse_linked_code(image, paragraph)?;
     let base = paragraph * 16;
     let relocations = image.relocs.iter().filter_map(|&(holder, offset)| {
@@ -244,6 +244,68 @@ pub fn system_data_range(image: &Mz, data_paragraph: i64) -> Option<Range<i64>> 
     let relative = memchr::memmem::find(image.image.get(base + 2..end)?, FINGERPRINT)? + 2;
     let data = relative.checked_sub(0x40)?;
     (data >= 2 && data < end - base).then(|| data as i64..(relative + FINGERPRINT.len()) as i64)
+}
+
+/// Split layout cells around the compiler-owned System block.
+pub fn trim_system_items(items: Vec<DataItem>, range: Range<i64>, base: i64) -> (Vec<DataItem>, Vec<DataItem>) {
+    let filler = |kind: &str| matches!(kind, "filler" | "bytes" | "shbytes");
+    let mut kept = Vec::new();
+    let mut system = Vec::new();
+    for (kind, offset, size) in items {
+        let end = offset + size;
+        if offset >= range.end || end <= range.start {
+            kept.push((kind, offset, size));
+            continue;
+        }
+        if !filler(&kind) && range.start <= offset && end <= range.end {
+            system.push((kind.clone(), offset, size));
+        }
+        if offset < range.start {
+            kept.push((kind.clone(), offset, range.start - offset));
+        }
+        if end > range.end {
+            let tail = if filler(&kind) { "filler".into() } else { kind };
+            kept.push((tail, range.end, end - range.end));
+        }
+    }
+    kept.sort_by_key(|item| item.1);
+    let next = kept.iter().find(|item| item.1 >= range.end).map_or(range.end, |item| item.1);
+    if next > range.end && range.end >= base
+        && !kept.iter().any(|(_, offset, size)| *offset <= range.end && offset + size >= next)
+    {
+        kept.push(("filler".into(), range.end, next - range.end));
+        kept.sort_by_key(|item| item.1);
+    }
+    let first = kept.iter().find(|(kind, offset, _)| *offset >= range.end && !filler(kind))
+        .map_or(range.end, |item| item.1);
+    if first > range.end && first == (range.end + 3) & !3 {
+        kept.retain(|(kind, offset, _)| !filler(kind) || !(range.end..first).contains(offset));
+    }
+    (kept, system)
+}
+
+/// Name the two words of System.RandSeed when the layout and a reference agree.
+pub fn system_aliases(
+    items: &[DataItem], range: Option<Range<i64>>, refs: &HashSet<i64>,
+) -> (IndexMap<i64, (String, String)>, Vec<String>) {
+    let Some(seed) = system_seed_offset(items, range) else { return Default::default() };
+    if !refs.contains(&seed) && !refs.contains(&(seed + 2)) {
+        return Default::default();
+    }
+    let name = format!("G{seed:04X}");
+    let names = [
+        (seed, (format!("{name}[0]"), "integer".into())),
+        (seed + 2, (format!("{name}[1]"), "integer".into())),
+    ].into();
+    let line = format!("  {name}: array[0..1] of Integer absolute System.RandSeed;");
+    (names, vec![line])
+}
+
+pub(crate) fn system_seed_offset(items: &[DataItem], range: Option<Range<i64>>) -> Option<i64> {
+    let seed = range?.start + 0x3c;
+    let word = |address| items.iter().rev().find(|item| item.1 == address)
+        .is_some_and(|(kind, _, _)| matches!(kind.as_str(), "word" | "integer"));
+    (word(seed) && word(seed + 2)).then_some(seed)
 }
 
 fn written_cells(code: &[MInsn]) -> impl Iterator<Item = i64> + '_ {

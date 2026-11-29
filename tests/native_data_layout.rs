@@ -4,6 +4,52 @@ use tpdecomp_rs::frame_layout::{partition_locals, FrameEvidence};
 use tpdecomp_rs::s6::disassemble_rs;
 
 #[test]
+fn system_data_range_split_and_randseed_alias() {
+    use tpdecomp_rs::{bundle_data, mz::Mz};
+
+    let mut image = Mz { image: vec![0; 0x200], relocs: vec![], cs: 0, ip: 0, ss: 0x20, sp: 0 };
+    let fingerprint = b"\x00\x10\x40\x00\x00\xa0\x00\xb0\x00\xb8\x00\x00\x02\x00";
+    image.image[0xc8..0xc8 + fingerprint.len()].copy_from_slice(fingerprint);
+    let range = bundle_data::system_data_range(&image, 0).unwrap();
+    assert_eq!(range, 0x88..0xd6);
+    let items = vec![
+        ("filler".into(), 0x52, 0x36), ("integer".into(), 0xc4, 2),
+        ("integer".into(), 0xc6, 2), ("filler".into(), 0xc8, 0x10), ("byte".into(), 0xd8, 1),
+    ];
+    let (kept, system) = bundle_data::trim_system_items(items, range.clone(), 0);
+    assert_eq!(system, [("integer".into(), 0xc4, 2), ("integer".into(), 0xc6, 2)]);
+    assert_eq!(kept, [("filler".into(), 0x52, 0x36), ("byte".into(), 0xd8, 1)]);
+    let (names, lines) = bundle_data::system_aliases(&system, Some(range), &[0xc4, 0xc6].into());
+    assert_eq!(names, indexmap::IndexMap::from([
+        (0xc4, ("G00C4[0]".to_owned(), "integer".to_owned())),
+        (0xc6, ("G00C4[1]".to_owned(), "integer".to_owned())),
+    ]));
+    assert_eq!(lines, ["  G00C4: array[0..1] of Integer absolute System.RandSeed;"]);
+}
+
+#[test]
+fn select_kind_votes_split_var_and_slot() {
+    use tpdecomp_rs::{data_layout::select_kind_votes, s1b::VsinkVote};
+
+    let items = [
+        ("shortint".into(), 0x100, 1), ("integer".into(), 0x200, 2), ("integer".into(), 0x202, 2),
+    ];
+    let votes = [
+        VsinkVote::Var(0x100, "byte".into()),
+        VsinkVote::Slot(0xd57, 0x55ca, 6, "Integer".into(), 0x200),
+        VsinkVote::Slot(-1, 0xa803, 6, "Integer".into(), 0x202),
+    ];
+    let (globals, slots) = select_kind_votes(&votes, &items, &Default::default(), &[0x200].into(),
+        &Default::default(), &Default::default());
+    assert_eq!(globals, indexmap::IndexMap::from([(0x100, "byte".to_owned())]));
+    assert_eq!(slots, indexmap::IndexMap::from([((0xd57, 0x55ca, 6), "Integer".to_owned())]));
+    let (globals, slots) = select_kind_votes(&votes, &items, &[(0x100, (1, 0, 0))].into(),
+        &Default::default(), &Default::default(), &Default::default());
+    assert!(globals.is_empty());
+    assert!(slots.is_empty());
+}
+
+#[test]
 fn string_chain_levels_pin_frame_workspaces() {
     use tpdecomp_rs::s1a::string_chain_levels;
     use tpdecomp_rs::span::Val;

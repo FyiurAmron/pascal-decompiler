@@ -5,6 +5,7 @@ extern crate self as tpdecomp_rs;
 
 pub mod artifact;
 pub mod bundle_data;
+pub mod bundle_layout_evidence;
 pub mod bundle_link;
 pub mod bundle_object;
 pub mod bundle_plan;
@@ -17,6 +18,7 @@ pub mod exe_bundle;
 pub mod frame_layout;
 pub mod helpers;
 pub mod ledger;
+pub mod low_data;
 pub mod main_text;
 pub mod m1;
 pub mod mapfile;

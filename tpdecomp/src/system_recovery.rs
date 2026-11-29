@@ -340,12 +340,17 @@ pub fn recovered_bundle(
     let paragraph = i64::from_str_radix(suffix, 16).ok()?;
     let system = recover_system(original, paragraph, library)?;
     let mut result = files.clone();
-    let existing_prefix = system.data_prefix.strip_prefix(&[0, 0]).is_some_and(|prefix| {
-        !prefix.is_empty() && result.sources.get("TPDLOW.PAS")
-            .is_some_and(|source| *source == initialized_prefix_source(prefix))
-    });
+    let original_main = result.sources.get(main_file)?;
+    let retained_prefix = system.data_prefix.strip_prefix(&[0, 0]).filter(|prefix| !prefix.is_empty())
+        .zip(result.sources.get("TPDLOW.PAS")).is_some_and(|(prefix, source)| {
+            if crate::low_data::initializes_prefix(source, prefix) {
+                result.sources.values().any(|source| crate::low_data::uses_table_views(source))
+            } else {
+                *source == initialized_prefix_source(prefix) && original_main.contains("offset LinkedLowBytes + ")
+            }
+        });
     let main = result.sources.get_mut(main_file)?;
-    if system.data_prefix == [0, 0] || existing_prefix && main.contains("offset LinkedLowBytes + ") {
+    if system.data_prefix == [0, 0] || retained_prefix {
         // TPC owns the first word. An existing low-data unit also keeps
         // its prefix in place, so neither case needs a new carrier.
         restore_stack(main, system.stack);

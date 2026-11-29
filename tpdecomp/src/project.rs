@@ -238,38 +238,11 @@ fn system_aliases(
     system_range: Option<(i64, i64)>,
     refs: &Bound<'_, PyAny>,
 ) -> PyResult<(IndexMap<i64, (String, String)>, Vec<String>)> {
-    if system_items.is_empty() || system_range.is_none() {
-        return Ok((IndexMap::new(), Vec::new()));
+    let range = system_range.map(|(start, end)| start..end);
+    if crate::bundle_data::system_seed_offset(&system_items, range.clone()).is_none() {
+        return Ok(Default::default());
     }
-    let (base, _) = system_range.unwrap();
-    let cells: HashMap<i64, (String, i64)> = system_items
-        .into_iter()
-        .map(|(kind, off, size)| (off, (kind, size)))
-        .collect();
-    let (lo, hi) = (base + 0x3C, base + 0x3E);
-    let (klo, khi) = match (cells.get(&lo), cells.get(&hi)) {
-        (Some(a), Some(b)) => (a, b),
-        _ => return Ok((IndexMap::new(), Vec::new())),
-    };
-    if !matches!(klo.0.as_str(), "word" | "integer")
-        || !matches!(khi.0.as_str(), "word" | "integer")
-    {
-        return Ok((IndexMap::new(), Vec::new()));
-    }
-    let refs = iset(refs)?;
-    if !refs.contains(&lo) && !refs.contains(&hi) {
-        return Ok((IndexMap::new(), Vec::new()));
-    }
-    let name = format!("G{lo:04X}");
-    let mut names = IndexMap::new();
-    names.insert(lo, (format!("{name}[0]"), "integer".to_string()));
-    names.insert(hi, (format!("{name}[1]"), "integer".to_string()));
-    Ok((
-        names,
-        vec![format!(
-            "  {name}: array[0..1] of Integer absolute System.RandSeed;"
-        )],
-    ))
+    Ok(crate::bundle_data::system_aliases(&system_items, range, &iset(refs)?))
 }
 
 /// `project._trim_system_items` twin: split the record at the block.
@@ -281,56 +254,7 @@ fn trim_system_items(
     end: i64,
     base: i64,
 ) -> PyResult<(Vec<(String, i64, i64)>, Vec<(String, i64, i64)>)> {
-    let filler = |k: &str| k == "filler" || k == "bytes" || k == "shbytes";
-    let mut kept: Vec<(String, i64, i64)> = Vec::new();
-    let mut system: Vec<(String, i64, i64)> = Vec::new();
-    for (kind, off, size) in items {
-        let stop = off + size;
-        if off < end && stop > start {
-            if !filler(&kind) && start <= off && stop <= end {
-                system.push((kind.clone(), off, size));
-            }
-            if off < start {
-                kept.push((kind.clone(), off, start - off));
-            }
-            if stop > end {
-                if filler(&kind) {
-                    kept.push(("filler".to_string(), end, stop - end));
-                } else {
-                    kept.push((kind, end, stop - end));
-                }
-            }
-        } else {
-            kept.push((kind, off, size));
-        }
-    }
-    kept.sort_by_key(|&(_, off, _)| off);
-    let next_off = kept
-        .iter()
-        .filter(|(_, off, _)| *off >= end)
-        .map(|(_, off, _)| *off)
-        .min()
-        .unwrap_or(end);
-    if next_off > end
-        && end >= base
-        && !kept.iter().any(|(_, off, size)| *off <= end && *off + *size >= next_off)
-    {
-        kept.push(("filler".to_string(), end, next_off - end));
-        kept.sort_by_key(|&(_, off, _)| off);
-    }
-    let first = kept
-        .iter()
-        .filter(|(kind, off, _)| *off >= end && !filler(kind))
-        .map(|(_, off, _)| *off)
-        .min()
-        .unwrap_or(end);
-    let aligned = (end + 3) & !3;
-    if first == aligned && first > end {
-        kept.retain(|(kind, off, _)| {
-            !(filler(kind) && *off >= end && *off < first)
-        });
-    }
-    Ok((kept, system))
+    Ok(crate::bundle_data::trim_system_items(items, start..end, base))
 }
 
 // ---------------------------------------------------------------------------
@@ -1451,31 +1375,21 @@ fn select_kind_votes(
     unsigned_words: &Bound<'_, PyAny>,
     merged: &Bound<'_, PyDict>,
 ) -> PyResult<(IndexMap<i64, String>, IndexMap<(i64, i64, i64), String>)> {
-    let mut by_off: IndexMap<i64, HashSet<String>> = IndexMap::new();
-    let mut by_slot: IndexMap<(i64, i64, i64), HashSet<(String, i64)>> =
-        IndexMap::new();
+    use crate::s1b::VsinkVote;
+
+    let mut typed = Vec::new();
     for vote in votes.try_iter()? {
         let vote = vote?;
         let tag = vote.get_item(0)?;
         if tag.eq("var")? {
             let parts = crate::tpu::unpack_exact(&vote, 3)?;
-            let off: i64 = parts[1].extract()?;
-            let kind: String = parts[2].extract()?;
-            by_off.entry(off).or_default().insert(kind);
+            typed.push(VsinkVote::Var(parts[1].extract()?, parts[2].extract()?));
         } else if tag.eq("slot")? {
             let parts = crate::tpu::unpack_exact(&vote, 6)?;
-            let seg: i64 = parts[1].extract()?;
-            let tgt: i64 = parts[2].extract()?;
-            let soff: i64 = parts[3].extract()?;
-            let kind: String = parts[4].extract()?;
-            let var_off: i64 = parts[5].extract()?;
-            by_slot.entry((seg, tgt, soff)).or_default().insert((kind, var_off));
+            typed.push(VsinkVote::Slot(parts[1].extract()?, parts[2].extract()?,
+                parts[3].extract()?, parts[4].extract()?, parts[5].extract()?));
         }
     }
-    let layout: HashMap<i64, (String, i64)> = items
-        .into_iter()
-        .map(|(kind, off, size)| (off, (kind, size)))
-        .collect();
     let mut weights: HashMap<i64, (i64, i64, i64)> = HashMap::new();
     for (k, v) in byte_weights.iter() {
         weights.insert(k.extract()?, v.extract()?);
@@ -1486,68 +1400,7 @@ fn select_kind_votes(
     for (k, v) in merged.iter() {
         mgd.insert(k.extract()?, v.extract()?);
     }
-    let mut firing: IndexMap<i64, String> = IndexMap::new();
-    for (off, kinds) in &by_off {
-        if kinds.len() != 1 {
-            continue;
-        }
-        let kind = kinds.iter().next().unwrap();
-        if !matches!(kind.as_str(), "byte" | "shortint" | "word" | "integer") {
-            continue;
-        }
-        let (have, size) = match layout.get(off) {
-            Some(c) => c.clone(),
-            None => continue,
-        };
-        if !matches!(have.as_str(), "byte" | "shortint" | "word" | "integer") {
-            continue;
-        }
-        if size != (if kind == "byte" || kind == "shortint" { 1 } else { 2 }) {
-            continue;
-        }
-        if have == *kind {
-            continue;
-        }
-        if kind == "byte" || kind == "shortint" {
-            let (signed_w, unsigned_w, widened) =
-                weights.get(off).copied().unwrap_or((0, 0, 0));
-            if kind == "byte" && signed_w + widened > 0 {
-                continue;
-            }
-            if kind == "shortint" && unsigned_w > 0 {
-                continue;
-            }
-        } else if kind == "word"
-            && (signed.contains(off) || mgd.get(off).is_some_and(|k| k == "integer"))
-        {
-            continue;
-        } else if kind == "integer" && unsigned.contains(off) {
-            continue;
-        }
-        firing.insert(*off, kind.clone());
-    }
-    let mut slot_firing: IndexMap<(i64, i64, i64), String> = IndexMap::new();
-    for (key, wants) in &by_slot {
-        let kinds: HashSet<&String> =
-            wants.iter().map(|(kind, _)| kind).collect();
-        if kinds.len() != 1 {
-            continue;
-        }
-        let kind = kinds.into_iter().next().unwrap();
-        if kind != "Integer" || key.0 < 0 {
-            continue;
-        }
-        let measured = wants.iter().any(|(_, var_off)| {
-            layout.get(var_off).is_some_and(|(k, s)| k == "integer" && *s == 2)
-                && (signed.contains(var_off)
-                    || mgd.get(var_off).is_some_and(|k| k == "integer"))
-        });
-        if !measured {
-            continue;
-        }
-        slot_firing.insert(*key, kind.clone());
-    }
-    Ok((firing, slot_firing))
+    Ok(crate::data_layout::select_kind_votes(&typed, &items, &weights, &signed, &unsigned, &mgd))
 }
 
 /// Filler-subdivide plan: exact hit, splice, or miss (shared logic).

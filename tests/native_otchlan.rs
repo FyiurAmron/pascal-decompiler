@@ -1,5 +1,102 @@
 #![cfg(not(feature = "python"))]
 
+mod layout_evidence {
+    use std::collections::HashMap;
+    use std::sync::LazyLock;
+
+    use tpdecomp_rs::{bundle_layout_evidence::LayoutEvidence, data_layout, exe, helpers, mz, s5};
+
+    #[test]
+    fn low_data_unit_source_variant_views() {
+        use tpdecomp_rs::low_data::low_data_unit_source;
+
+        let raw: Vec<u8> = (0..194).collect();
+        let source = low_data_unit_source(
+            &raw, &[(0, (98, 2)), (0x2e, (75, 2)), (0x5b, (35, 3))].into(), "TPDLOW",
+        ).unwrap();
+        for line in [
+            "unit TPDLOW;", "0: (Bytes: array[0..193] of Byte);",
+            "1: (K0000: array[1..97] of string[1]);",
+            "2: (Pad002E: array[0..45] of Byte; K002E: array[1..74] of string[1]);",
+            "3: (Pad005C: array[0..91] of Byte; K005B: array[1..34] of string[2]);",
+            "const Low: TLow = (Bytes: (", "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+        ] {
+            assert!(source.contains(line), "{line}");
+        }
+        assert!(low_data_unit_source(&[0; 10], &[(0, (100, 2))].into(), "X").is_none());
+        assert!(low_data_unit_source(&[0; 10], &[(0, (1, 2))].into(), "X").is_none());
+    }
+
+    static IMAGE: LazyLock<mz::Mz> =
+        LazyLock::new(|| mz::parse_mz_bytes(include_bytes!("../corpus/OTCHLAN.EXE")).unwrap());
+    pub(super) static MAIN: LazyLock<exe::MainCode> = LazyLock::new(|| exe::decode_main(&IMAGE));
+    pub(super) static HELPERS: LazyLock<HashMap<i64, String>> = LazyLock::new(|| {
+        let system = MAIN.system_segment.unwrap();
+        let (_, end) = IMAGE.relocation_segment_ranges().into_iter()
+            .find(|&(start, _)| start == system).unwrap();
+        helpers::shape_offsets(&IMAGE.image[(system * 16) as usize..(end * 16) as usize])
+            .into_iter().map(|(offset, shape)| (offset, shape.name)).collect()
+    });
+
+    #[test]
+    fn pointer_layouts_and_string_caps_0d57() {
+        let evidence = LayoutEvidence::new(&IMAGE, &MAIN, &[0x0d57], false);
+        let layouts = evidence.pointer_fields(&HELPERS);
+        let expected = [(0, ("string".into(), Some(8))), (9, ("string".into(), Some(28)))].into();
+        assert_eq!(layouts[&0x304c], expected);
+        assert_eq!(layouts[&0x3050], expected);
+        let capacities = evidence.string_capacities(&HELPERS);
+        assert_eq!(capacities[&0x16e2], 100);
+        assert_eq!(capacities[&0x174a], 100);
+    }
+
+    #[test]
+    fn data_tables_declare_exact_arrays() {
+        let tables = LayoutEvidence::new(&IMAGE, &MAIN, &[0x17c6], false).data_tables(&HELPERS);
+        assert_eq!(tables[&0x457b], (11, 31, "string".into(), Some(30)));
+        let prefix = exe::pre_entry_layout(&MAIN.pre_entry, &MAIN.pre_entry_relocs);
+        let split = exe::split_main(&MAIN.instructions, true).unwrap();
+        let code: Vec<_> = prefix.verified_instructions().chain(&MAIN.instructions[split.body]).cloned().collect();
+        let data = IMAGE.reloc_targets().into_iter().max().unwrap();
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let items = s5::var_core(&code, &[], (IMAGE.ss - data) * 16, &HELPERS, &flags).unwrap();
+        let carved = data_layout::carve_table_cells(items, &tables, &Default::default());
+        assert!(carved.contains(&("table".into(), 0x457b, 341)));
+        let layouts = data_layout::GlobalLayouts {
+            tables: &tables, pointers: &Default::default(), records: &Default::default(),
+            record_bases: &Default::default(), overlays: &Default::default(),
+        };
+        let record = data_layout::global_record(&carved, carved[0].1, &Default::default(),
+            layouts, false).unwrap();
+        assert_eq!(record.names[&0x457b], ("G457B".into(), "table".into()));
+        assert!(record.fields.iter().any(|line| line == "  F457B: ShortInt;"));
+        assert!(record.fields.iter().any(|line| line == "  F457C: array[0..339] of Byte;"));
+        assert!(record.fields.iter().any(|line| line == "  G457B: array[0..10] of string[30] absolute F457B;"));
+        assert!(data_layout::global_record(&[("table".into(), 0x300, 341)], 0x300,
+            &Default::default(), data_layout::GlobalLayouts { tables: &Default::default(), ..layouts },
+            false).is_none());
+    }
+
+    #[test]
+    fn record_tables_fold_to_actual_base() {
+        let mut tables = LayoutEvidence::new(&IMAGE, &MAIN, &[0x17c6], false).data_tables(&HELPERS);
+        assert_eq!(tables[&0x457b], (11, 31, "string".into(), Some(30)));
+        assert_eq!(tables[&0x1229], (6, 71, "string".into(), Some(70)));
+        let records = LayoutEvidence::new(&IMAGE, &MAIN, &[0x17c6], true)
+            .record_tables(&HELPERS, &mut tables);
+        assert!(!records.contains_key(&0x46c1));
+        let actual: HashMap<_, _> = records.into_iter()
+            .map(|(base, record)| (base, (record.count, record.stride, record.fields))).collect();
+        assert_eq!(actual, HashMap::from([
+            (0x58ca, (9, 4, vec![(0, "integer".into(), None), (2, "integer".into(), None)])),
+            (0x46d0, (210, 15, vec![(0, "integer".into(), None), (2, "integer".into(), None),
+                (4, "integer".into(), None), (6, "string".into(), Some(8))])),
+            (0x1270, (5, 71, vec![(0, "string".into(), Some(70))])),
+            (0x02d6, (21, 112, vec![(0, "string".into(), Some(10)), (11, "string".into(), Some(100))])),
+        ]));
+    }
+}
+
 mod splice_source {
     use std::path::Path;
     use std::sync::OnceLock;
@@ -26,6 +123,303 @@ mod splice_source {
 
     fn host() -> &'static str {
         &plan().sources["TPD0D57.PAS"]
+    }
+
+    #[test]
+    fn lone_inc_spells_inc_call() {
+        assert!(plan().sources["TPD13ED.PAS"].contains("    Inc(L257);\n    L0499:\n    G3732[L257] := 0;"));
+        assert!(host().contains("Inc(G31E4);"));
+    }
+
+    #[test]
+    fn unit_0d57_breakout_callconds_convert() {
+        assert!(host().contains("if TPD13ED.P3645('s', L288) then begin"));
+        assert!(host().contains("if TPD13ED.P3645('s', L1554) then begin"));
+        assert_eq!(host().matches("or al, al").count(), 0);
+    }
+
+    #[test]
+    fn byte_table_adjust_spells_adjust() {
+        let unit = &plan().sources["TPD17C6.PAS"];
+        assert!(unit.contains("    G37AD[L1 + 1000] := 0;\n"));
+        assert!(unit.contains("    G37AD[L1 + 1000] := 1;\n"));
+        assert_eq!(unit.matches(concat!("    if (G37AD[L770 + 1000] <> 0) and ",
+            "(not TPD13ED.P3645('w', L768)) then begin\n")).count(), 3);
+        assert!(unit.contains("  if (G46D0[L513].F0006 = A1) and (G37AD[L513 + 1000] <> 0) then begin\n"));
+        assert!(host().contains(concat!("  if (G46D0[L1546].F0006 = A4) and ",
+            "(G37AD[L1546 + 1000] <> 0) and (TPD13ED.P3645('s', L1536)) then begin\n")));
+    }
+
+    #[test]
+    fn fit_string_writeln() {
+        let unit = &plan().sources["TPD17C6.PAS"];
+        assert!(unit.contains("  L1638: string[90];"));
+        assert!(unit.contains("TPD0D57.P1F34(G457B[L514 - 200], 8, 2, L1638);"));
+        assert!(unit.contains("    WriteLn(L1638);"));
+    }
+
+    #[test]
+    fn word_copy_frame_spells_copy() {
+        let main = main_source();
+        assert_eq!(main.matches(concat!("  L258 := G02FA;\n  L260 := G02FC;\n",
+            "  L262 := G02FE;\n  L264 := G0300;\n")).count(), 2);
+        assert!(main.contains(concat!("    G02FA := L2828;\n    G02FC := L2830;\n",
+            "    G02FE := L2832;\n    G0300 := L2834;\n")));
+        let unit = &plan().sources["TPD17C6.PAS"];
+        assert!(unit.contains("  L1640 := L518;\n"));
+        assert_eq!(unit.matches("      G587C := L514;\n").count(), 2);
+        assert!(unit.contains("  goto L290B;\n"));
+    }
+
+    #[test]
+    fn otchlan_main_names_linked_low_tables() {
+        let text = main_source();
+        let uses = text.lines().find_map(|line| line.strip_prefix("uses ")).unwrap();
+        assert!(uses.trim_end_matches(';').split(", ").any(|name| name == "TPDLOW"));
+        assert!(text.contains("TPDLOW.Low.K0000["));
+        assert!(text.contains("TPDLOW.Low.K005B["));
+    }
+
+    #[test]
+    fn main_strtable_append_chain() {
+        let main = main_source();
+        assert!(main.contains("  Str(Integer(G3F82[L80]), L10);"));
+        assert!(main.contains(concat!("  L60 := TPDLOW.Low.K0000[L76] + ",
+            "TPDLOW.Low.K002E[L78] + L10 + TPDLOW.Low.K005B[L82] + ';';")));
+        assert!(host().contains("G3F82: array[0..700] of Word;"));
+    }
+
+    #[test]
+    fn main_prefix07_streq_demotes_via_kview() {
+        let main = main_source();
+        assert!(main.contains("procedure TPD_CODE_PREFIX_07(A0: string; A1: string;"));
+        assert!(main.contains("    if A0 = TPDLOW.Low.K0000[L769] then begin"));
+        assert!(main.contains("    if A1 = TPDLOW.Low.K0000[L769] then begin"));
+        assert!(!main.contains("G0000"));
+    }
+
+    #[test]
+    fn unit_0d57_varvar_streq_claims_operand() {
+        assert!(host().contains("G2F3A: string;"));
+        assert_eq!(host().matches("  until G2E3A = G2F3A;").count(), 2);
+        assert_eq!(host().matches("call TPDR1BAE + 0B5Bh").count(), 0);
+    }
+
+    #[test]
+    fn unit_0d57_callres_streq_threads_result() {
+        assert_eq!(host().matches("if (L92 = ';') and (L84 = P6912(A2)) then begin").count(), 2);
+        assert_eq!(host().matches("call TPDR1BAE + 0B5Bh").count(), 0);
+    }
+
+    #[test]
+    fn unit_0d57_charelem_streq_threads_char() {
+        assert!(host().contains("if A1[L516] = A0 then begin"));
+        assert!(host().contains("for L516 := 1 to Length(A1) do begin"));
+        assert_eq!(host().matches("call TPDR1BAE + 0B5Bh").count(), 0);
+    }
+
+    #[test]
+    fn unit_0d57_p22fd_streq_demotes_via_param_goto() {
+        for line in ["  if G3048[L782]^.F0000 = A2 then goto L2393;",
+            "  if A0 <> 1 then goto L261D;", "  if A0 <> 2 then goto L2B7E;",
+            "  if A0 <> 3 then goto L2D22;", "  if A0 <> 4 then goto L2F86;"] {
+            assert!(host().contains(line), "{line}");
+        }
+        assert_eq!(host().matches("call TPDR1BAE + 0B5Bh").count(), 0);
+    }
+
+    #[test]
+    fn main_framepair_streq_converts_loop() {
+        let main = main_source();
+        for line in ["  L146: string[71];", "  TPD0D57.P47F5(True, G01B0 + 'zarcie', L146);",
+            "  until L74 = L146;"] {
+            assert!(main.contains(line), "{line}");
+        }
+        assert_eq!(main.matches("call TPDR1BAE + 0B5Bh").count(), 0);
+    }
+
+    #[test]
+    fn file_call_rows() {
+        for line in [
+            "  Assign(G2D3A, L512);", "  Assign(L256, L272);", "  Rewrite(L256);",
+            "  Close(L256);", "  Assign(L1942, 'book.dat');", "  Reset(L1942);",
+            "  Assign(G2D3A, 'book.dat');",
+        ] {
+            assert!(main_source().contains(line), "{line}");
+        }
+        for line in ["  Assign(L768, A1);", "  Assign(G2D3A, A2);", "  Reset(G2D3A);", "  Close(G2D3A);"] {
+            assert!(host().contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn ptr_table_copy_source_rows() {
+        assert!(host().contains("  L832 := Copy(G3048[L782]^.F0009, L774, 1);"));
+    }
+
+    #[test]
+    fn frame_array_read_rows() {
+        let main = main_source();
+        for line in ["  ReadLn(L1942, L65E[L2]);", "  L65E: array[1..14] of string[80];",
+            "  L692: array[1..4] of string[8];"] {
+            assert!(main.contains(line), "{line}");
+        }
+        assert!(!main.contains("lea di, [bp - 796h]"));
+    }
+
+    #[test]
+    fn frame_array_elements_as_call_args() {
+        for line in ["  TPD_CODE_PREFIX_03(L65E[L2]);", "  TPD_CODE_PREFIX_02(L65E[L2]);",
+            "  TPD0D57.P65FA(L65E[L2]);", "bp + di - 665h"] {
+            assert!(main_source().contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn chunk_funcall_shapes() {
+        use super::layout_evidence::{HELPERS, MAIN};
+        use tpdecomp_rs::{exe, s1a, s6::disassemble_rs};
+
+        let helper = disassemble_rs(
+            b"\xb8\x02\x00\x50\x9a\xa7\x66\x57\x0d\x05\x10\x00\xa3\x88\x58",
+            0, &Default::default(),
+        );
+        assert!(s1a::random_call(&helper, 0, &HELPERS).is_some());
+        let shape = disassemble_rs(
+            b"\xb8\x64\x00\x50\x9a\xa7\x66\x57\x0d\x31\xd2\x8b\xc8\x8b\xda\xa1\xa8\x58\x8b\x16\xaa\x58\x2b\xc1\x1b\xd3\xa3\xa8\x58\x89\x16\xaa\x58",
+            0, &Default::default(),
+        );
+        assert!(matches!(s1a::long_sub_call_assign(&shape, 0, &HELPERS),
+            Some((0x58a8, "imm", 100, s1a::RandomCallee::Far(0x0d57, 0x66a7), 33))));
+        assert!(s1a::long_sub_call_assign(&shape, 2, &HELPERS).is_none());
+        let (start, end) = exe::procedure_spans(&MAIN.pre_entry, 0x10000).into_iter()
+            .find(|&(start, _)| start == 0x30e2).unwrap();
+        let code = disassemble_rs(&MAIN.pre_entry[start as usize..end as usize], start, &MAIN.pre_entry_relocs);
+        let at = code.iter().position(|insn| insn.addr == 0x3181).unwrap();
+        assert_eq!(s1a::long_sub_call_assign(&code, at as i64, &HELPERS).unwrap().0, 0x58a8);
+        let main = main_source();
+        for line in ["G5888 := TPD0D57.P66A7(2) + 16;", "G1048 := TPD0D57.P66A7(100);",
+            "G0302 := TPD0D57.P66A7(2);", "G0C12 := TPD0D57.P66A7(35) + 70;",
+            "G58A8 := G58A8 - P66A7(100);",
+            concat!("L1568 := Trunc(G46D0[G58CA[L1566].F0000].F0002 / 2.0) + ",
+                "TPD0D57.P66A7(Trunc(G46D0[G58CA[L1566].F0000].F0002 / 2.0));")] {
+            assert!(main.contains(line), "{line}");
+        }
+        assert_eq!(main.lines().filter(|line| line.contains("P66A7(") && line.contains(":=")).count(), 11);
+    }
+
+    #[test]
+    fn folded_record_table_declares_one_based_array() {
+        let user = &plan().sources["TPD13ED.PAS"];
+        assert!(Regex::new(r"G31EA: array\[1\.\.\d+\] of T31EA").unwrap().is_match(host()));
+        assert!(!Regex::new(r"G31EA\[[^\]]* - 1\]").unwrap().is_match(user));
+        assert!(user.contains("G31EA[1].F0000 :="));
+    }
+
+    #[test]
+    fn main_threaded_copy_chain() {
+        let main = main_source();
+        assert!(main.contains("  G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L692[L3], 3, Length(L692[L3])));"));
+        assert!(main.contains("  G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L65E[L2], 2, Length(L65E[L2])));"));
+    }
+
+    #[test]
+    fn main_farray_tail_copy_chain() {
+        assert!(main_source().contains("  L692[L4] := Copy(L332, 1, L3 - 1);"));
+        assert!(!main_source().contains("lea di, [bp - 898h]"));
+    }
+
+    #[test]
+    fn frame_array_copy_source_renders_element() {
+        assert!(main_source().contains("  L332 := L65E[L2];"));
+        assert!(!main_source().contains("lea di, [bp - 14Ch]"));
+    }
+
+    #[test]
+    fn stride104_record_declares_and_converts() {
+        for line in ["  T16E2 = record\n    F0000: string[100];\n",
+            "  G16E2: array[1..30] of T16E2; { ds:16E2h }",
+            "  L548 := G16E2[L262].F0000;", "  L1042 := G16E2[L1578].F0000;"] {
+            assert!(host().contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn word_const_frame_spells_const() {
+        assert!(main_source().contains("  L292 := 200;\n  goto L0FA3;\n"));
+    }
+
+    #[test]
+    fn ifield_zero_store_spells_zero() {
+        let main = main_source();
+        assert!(main.contains(concat!("  G58CA[L1567].F0002 := 0;\n", "  G58CA[L1566].F0000 := 0;\n",
+            "  G58CA[L1567].F0000 := 0;\n", "  G58CA[L1566].F0002 := 0;\n")));
+        assert_eq!(main.matches("G58CA[L1566].F0000 := 0;").count(), 5);
+        assert_eq!(main.matches("G58CA[L1566].F0002 := 0;").count(), 4);
+        let unit = &plan().sources["TPD17C6.PAS"];
+        for line in ["  G46D0[L257 + 200].F0002 := 0;\n", "  G46D0[L257 + 200].F0000 := 0;\n",
+            "    G46D0[L1].F0004 := 0;\n", "  G58CA[L1].F0002 := 0;\n"] {
+            assert!(unit.contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn ifield_word_read_spells_read() {
+        assert!(main_source().contains("  L1554 := G46D0[A0].F0002;\n"));
+        assert!(main_source().contains("  L1564 := G46D0[A0].F0000;\n"));
+    }
+
+    #[test]
+    fn ifield_byte_field_spells_byte() {
+        let unit = &plan().sources["TPD13ED.PAS"];
+        for line in ["    if G31EA[L259].F0001 > 100 then begin\n",
+            "    if (G31EA[L259].F0001 < 100) and (L261 = 1) then begin\n",
+            "    if G31EA[L516].F0001 >= 75 then goto L33F0;\n",
+            "    G31EA[L257].F0001 := 1;\n", "    G31EA[L1].F0021 := 0;\n"] {
+            assert!(unit.contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn unit_13ed_readln_tablecell_byte() {
+        let user = &plan().sources["TPD13ED.PAS"];
+        assert!(user.contains("ReadLn(L514, G31EA[L257].F0001);"));
+        assert_eq!(user.matches("call TPDR1BAE + 0990h").count(), 0);
+    }
+
+    #[test]
+    fn unit_13ed_indexed_file_io_demotes_via_overlay() {
+        let user = &plan().sources["TPD13ED.PAS"];
+        assert!(host().contains("G31EA: array[1..39] of T31EA; { ds:31EAh }"));
+        assert!(host().contains("G3732: array[0..30] of Integer absolute F3732;"));
+        assert!(user.contains("      WriteLn(L514, G3732[L257]);"));
+        assert!(user.contains("      ReadLn(L514, G3732[L257]);"));
+        for helper in ["09EC", "0840", "0800", "0990", "04F4"] {
+            assert_eq!(user.matches(&format!("call TPDR1BAE + {helper}h")).count(), 0, "{helper}");
+        }
+    }
+
+    #[test]
+    fn word_table_shapes_convert() {
+        let unit = &plan().sources["TPD13ED.PAS"];
+        for line in ["G3732[L257] := 0;", "G3732[L1538] := L1540;", "L4 := G3732[L2];",
+            "G3732[L2] := G3732[L2] - A0;", "G3732[L2] := 0;", "cmp word ptr [di + 3732h], 0"] {
+            assert_eq!(unit.matches(line).count(), 1, "{line}");
+        }
+        assert_eq!(main_source().matches("G3F82[L2] := L2;").count(), 1);
+    }
+
+    #[test]
+    fn byte_table_shapes_convert() {
+        let unit = &plan().sources["TPD13ED.PAS"];
+        for line in ["G37AD[L1538] := 1;", "G37AD[L1544] := 0;", "G37AD[L1538] := 0;",
+            "if (A0) and (G37AD[L1538] = 0) then begin", "if G37AD[L1544] <> 0 then begin",
+            "if (not A0) and (G37AD[L1538] <> 0) then begin",
+            "if (G3732[L2] < 0) and (G37AD[L2] <> 0) then begin", "cmp byte ptr [di + 37ADh], 0"] {
+            assert_eq!(unit.matches(line).count(), 1, "{line}");
+        }
+        assert_eq!(host().matches("G37AD: array[0..60] of Byte absolute F37AD;").count(), 1);
+        assert_eq!(host().matches("B37AE: ShortInt;").count(), 1);
     }
 
     #[test]

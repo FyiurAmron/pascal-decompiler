@@ -353,6 +353,13 @@ pub fn is_long_pair(body: &[MInsn], offset: i64, long_globals: &HashSet<i64>) ->
     stores.windows(2).any(|pair| pair[1].0 - pair[0].0 == 2 && pair[1].1 != pair[0].1)
 }
 
+/// Helpers that move a Real slot, rather than operating on Real registers.
+pub fn real_slot_helpers(helpers: &HelperNames) -> HashSet<i64> {
+    helpers.iter().filter_map(|(&offset, name)| {
+        matches!(name.as_str(), "real_load" | "real_store").then_some(offset)
+    }).collect()
+}
+
 /// Check three words for Real operations or a coherent six-byte transfer.
 pub fn is_real_slot(body: &[MInsn], offset: i64, real_helpers: &HashSet<i64>) -> bool {
     static FPU: LazyLock<Regex> =
@@ -426,8 +433,7 @@ pub fn recover_parameters(
     let base: i64 = if far { 6 } else { 4 };
     let top = base.checked_add(ret_bytes).ok_or_else(|| "parameter extent overflow".to_owned())?;
     let touched = access_inventory(body);
-    let real_helpers = helpers.iter().filter(|(_, name)| matches!(name.as_str(), "real_load" | "real_store"))
-        .map(|(&offset, _)| offset).collect();
+    let real_helpers = real_slot_helpers(helpers);
     let mut slots = Vec::new();
     let mut reasons = Vec::new();
     let mut cursor = base;

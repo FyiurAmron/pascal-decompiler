@@ -320,6 +320,57 @@ pub fn refine_global_items(
     Some(refined)
 }
 
+/// Select type changes supported by a call site's exact `var` argument type.
+pub fn select_kind_votes(
+    votes: &[crate::s1b::VsinkVote], items: &[DataItem],
+    weights: &HashMap<i64, (i64, i64, i64)>, signed: &HashSet<i64>, unsigned: &HashSet<i64>,
+    merged: &HashMap<i64, String>,
+) -> (IndexMap<i64, String>, IndexMap<(i64, i64, i64), String>) {
+    use crate::s1b::VsinkVote;
+
+    let mut by_offset = IndexMap::<_, HashSet<_>>::new();
+    let mut by_slot = IndexMap::<_, HashSet<_>>::new();
+    for vote in votes {
+        match vote {
+            VsinkVote::Var(offset, kind) => {
+                by_offset.entry(*offset).or_default().insert(kind.as_str());
+            }
+            VsinkVote::Slot(segment, target, slot, kind, offset) => {
+                by_slot.entry((*segment, *target, *slot)).or_default().insert((kind.as_str(), *offset));
+            }
+        }
+    }
+    let layout: HashMap<_, _> = items.iter().map(|(kind, offset, size)| (*offset, (kind.as_str(), *size))).collect();
+    let measured_integer = |offset| signed.contains(&offset) || merged.get(&offset).is_some_and(|kind| kind == "integer");
+    let scalar = |kind| matches!(kind, "byte" | "shortint" | "word" | "integer");
+    let globals = by_offset.into_iter().filter_map(|(offset, kinds)| {
+        let (have, width) = *layout.get(&offset)?;
+        if kinds.len() != 1 || !scalar(have) {
+            return None;
+        }
+        let kind = kinds.into_iter().next()?;
+        if have == kind {
+            return None;
+        }
+        let (signed_byte, unsigned_byte, widened) = weights.get(&offset).copied().unwrap_or_default();
+        let allowed = match kind {
+            "byte" => width == 1 && signed_byte + widened <= 0,
+            "shortint" => width == 1 && unsigned_byte <= 0,
+            "word" => width == 2 && !measured_integer(offset),
+            "integer" => width == 2 && !unsigned.contains(&offset),
+            _ => false,
+        };
+        allowed.then(|| (offset, kind.to_owned()))
+    }).collect();
+    let slots = by_slot.into_iter().filter_map(|(key, wants)| {
+        (key.0 >= 0 && wants.iter().all(|(kind, _)| *kind == "Integer")
+            && wants.iter().any(|(_, offset)| layout.get(offset) == Some(&("integer", 2))
+                && measured_integer(*offset)))
+            .then(|| (key, "Integer".into()))
+    }).collect();
+    (globals, slots)
+}
+
 fn append_carved(
     carved: &mut Vec<DataItem>, kind: String, offset: i64, end: i64,
     spans: &[(i64, i64)], label: &str,
@@ -887,4 +938,23 @@ pub fn carve_table_cells(
         }
     }
     carved
+}
+
+/// Split a filler so an absolute declaration can use its address as an anchor.
+pub(crate) fn subdivide_filler(items: &mut Vec<DataItem>, base: i64, width: i64) -> bool {
+    let end = base + width;
+    let Some(index) = items.iter().position(|(kind, offset, size)| {
+        kind == "filler" && *offset <= base && end <= offset + size
+    }) else { return false };
+    let (kind, offset, size) = &items[index];
+    let mut split = Vec::new();
+    if *offset < base {
+        split.push((kind.clone(), *offset, base - offset));
+    }
+    split.push((kind.clone(), base, width));
+    if end < offset + size {
+        split.push((kind.clone(), end, offset + size - end));
+    }
+    items.splice(index..=index, split);
+    true
 }

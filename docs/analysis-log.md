@@ -13289,6 +13289,96 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-11-29 Standalone data and matcher assertions: System cell
+  trimming, RandSeed alias selection, and the `var` vote selector
+  share typed Rust helpers with the Python extension. The vote
+  battery pins a default byte cell, a measured Integer actual, and
+  rejection when signedness evidence changes. The Random battery
+  checks its typed heads, arithmetic tails, destinations, and long
+  expression trees. The Real-slot battery rejects register-only
+  operator helpers. The OTCHLAN source case pins the emitted `Inc`
+  of the table-fill counter and the global cell. A freshly built
+  Python extension matched the Python System trim, alias, and vote
+  outputs across 200 seeded input sets. The OTCHLAN, DIGIWARR, and
+  BOMBKI pre-link captures each matched their baseline. The BOMBKI
+  main-only smoke matched in 2.864 s wall. Five assertion-equivalent
+  cases passed, bringing the census to 1,319 of 1,440 Python cases
+  and 47 of the current 100-case EXE group. The core gates passed
+  1,068 Python and 1,259 standalone Rust tests.
+- 2026-11-29 Standalone cross-unit signatures: the unit renderer now
+  binds the recovered signature for a visible far entry, including
+  its parameter slots, argument byte count, and result type. In the
+  OTCHLAN capture, TPD0D57.PAS converted both breakout conditions
+  and had no `or al, al` left. TPD17C6.PAS emitted the scaled-table
+  actual to P3645 and all three adjusted-index guards fused with the
+  negated call. The extra-tier Boolean-call reference still expects
+  the negated call as a separate condition; it failed at that
+  assertion with acceleration disabled, so its census row stays
+  unmapped. The DIGIWARR changes in TPD0176.PAS and TPD0BB0.PAS
+  include the Boolean call to P03A0 and ordinary calls with
+  recovered scalar or pointer actuals. The live splice rebuild
+  matched the original EXE in one round and retained the exact cyan
+  `[TPU req due to 11/26 blocks used]` marker. The raw and cracked
+  OTCHLAN rebuilds matched their EXEs, including the separate raw
+  splice run. The BOMBKI pre-link files matched their baseline and
+  its main-only smoke took 3.647 s wall. Four OTCHLAN source cases
+  passed in both backends, bringing the census to 1,314 of 1,440
+  Python cases and 44 of the current 100-case EXE group. The core
+  gates passed 1,068 Python and 1,254 Rust tests.
+- 2026-11-29 Standalone low-data table views: unit spans nominate the
+  shared table layouts and the System data boundary caps their extent.
+  The native OTCHLAN `TPDLOW.PAS` matches the Python pre-link source
+  byte for byte, with one 134-byte initializer and the 0000h, 002Eh,
+  and 005Bh one-based views. The `PREFIX_07` comparisons and the
+  `Str`-fed append chain name the typed constant directly. TPC 7.01
+  rejected the unqualified and qualified BASM offset operands for
+  `Low` with error 5. The emitted Pascal table references retain the
+  prefix without changing the original numeric operand; the raw
+  and cracked OTCHLAN rebuilds matched their original EXEs, including
+  the separate raw run with whole-shell splicing. The DIGIWARR and
+  BOMBKI pre-link bundles matched their preceding captures. The
+  DIGIWARR rebuild matched the EXE and kept the exact cyan
+  `[TPU req due to 11/26 blocks used]` marker. BOMBKI's main-only
+  smoke matched in 3.604 s wall. One synthetic emitter
+  case and eight OTCHLAN source cases passed in both Python with
+  acceleration disabled and standalone Rust. The census reached
+  1,310 of 1,440 Python cases, including 40 of the current 100-case
+  EXE group. The core gates passed 1,068 Python and 1,250 Rust tests.
+- 2026-11-29 Standalone table overlays: the OTCHLAN unit-body sweep
+  found the word table at 3732h and the byte table at 37ADh. The
+  word overlay shortens G31EA to 39 elements and uses an absolute
+  Integer array; the byte overlay keeps B37AE as ShortInt and uses
+  an absolute Byte array. The matching file reads and writes render
+  through G3732. The native TPD17C6.PAS capture renders the adjusted
+  index but still emits the P3645 branch in assembly, leaving the
+  fused adjusted-index case unmapped. The DIGIWARR pre-link files
+  matched the earlier capture; the live rebuild matched the EXE and
+  retained its exact cyan marker. The raw OTCHLAN splice rebuild
+  matched the EXE under Turbo Pascal 7.01. The BOMBKI main-only
+  smoke matched its baseline in 3.380 s wall. Four assertion-equivalent
+  ports brought the census to 1,301 of 1,440 Python cases, including
+  32 of the current 100-case EXE group. The standalone core gate
+  passed 1,241 tests.
+- 2026-11-29 Standalone shared layout sweeps: the bundle planner now
+  collects pointer fields, string capacities, scaled array uses and
+  record clusters from separately scoped bodies. It keeps initialized
+  prefix bytes and ownership cuts outside the carve ranges. OTCHLAN's
+  457Bh string array still uses its odd-address alias. TPD0D57.PAS
+  declares the folded 1270h, 16E2h and 31EAh records with lower bound
+  one, and the pointer-table field at 3048h renders as a Copy source.
+  TPD13ED.PAS declares the nine-element 58CAh record from its local
+  loop bound. The DIGIWARR pre-link files matched the preceding
+  capture, and the live rebuild retained the exact cyan
+  `[TPU req due to 11/26 blocks used]` marker and original EXE bytes.
+  Turbo Pascal 7.01 rebuilt raw and cracked OTCHLAN byte for byte;
+  the raw case passed separately with whole-shell splicing enabled.
+  BOMBKI's pre-link files and main-only smoke matched their preceding
+  captures. Its unnamed and sibling-named live rebuilds passed; the
+  main-only smoke took 9.031 s wall with other checks running.
+  Seventeen cases passed in Python with acceleration disabled and in
+  standalone Rust. The census reached 1,297 of 1,440 Python cases,
+  including 28 of the current 100-case EXE group. The core gates
+  passed 1,068 Python and 1,237 standalone Rust tests.
 - 2026-11-29 Standalone shared data refinement: unit statement evidence
   and main `Val` operands now refine owned filler cells after record and
   file layouts have claimed their storage. OTCHLAN kept the word evidence

@@ -8,13 +8,15 @@ use indexmap::IndexMap;
 use crate::artifact::pascal_identifier;
 use crate::bundle_data::{classify_data_ownership, plan_bundle_variables, system_data_range,
     variable_evidence, variable_symbols, ForeignData};
+use crate::bundle_layout_evidence::LayoutEvidence;
 use crate::bundle_object::{emit_object_unit, object_init, ObjectInit, ObjectPublic, ObjectUnit};
 use crate::bundle_plan::{bundle_relocations, group_units, resolve_entry_collisions,
     startup_init_order, startup_uses_order};
 use crate::bundle_render::{prepare_unit_routines, BundleFiles, PreparedUnitRoutines};
-use crate::data_layout::{GlobalLayouts, GlobalRecord};
+use crate::data_layout::{DataItem, GlobalLayouts, GlobalRecord, TableLayout};
 use crate::exe::{bundle_layout, decode_main, qualify_segments, split_main, unit_init_entries, SegmentKind};
 use crate::main_text::{reconstruct_main_70_with_splice, pre_entry_unit_splice_enabled, MainBundleGlobals, MainBundleSymbols};
+use crate::low_data::{self, LowDataPlan};
 use crate::mz::{parse_mz_bytes, Mz};
 use crate::stock_catalog::StockCatalog;
 use crate::toolchain::{bundled_tpls_at, SystemSymbols};
@@ -95,6 +97,7 @@ pub fn reconstruct_exe_bundle_with_splice(
     let mut sources = IndexMap::new();
     let mut binaries = IndexMap::new();
     let mut main_symbols = MainBundleSymbols::default();
+    let mut low_data_plan = None;
     let mut unit_uses_system = false;
     let mut check_data_base = false;
     let mut padding = HashSet::new();
@@ -155,25 +158,87 @@ pub fn reconstruct_exe_bundle_with_splice(
             let app_units: Vec<_> = units.iter().copied().filter(|paragraph| !patched.contains(paragraph)).collect();
             let ownership = classify_data_ownership(&image, &main, &model.items, &app_units, &foreign, &helpers);
             model.items = ownership.items;
+            let evidence = LayoutEvidence::new(&image, &main, &app_units, splice_main);
+            let prefix_end = system_range.as_ref().map_or(0, |range| range.start);
+            if prefix_end > 2 && main_program_file(path) != "TPDLOW.PAS"
+                && !layout.units.values().any(|(name, _)| name.eq_ignore_ascii_case(low_data::UNIT))
+            {
+                low_data_plan = LowDataPlan::collect(&image, &app_units, layout.data_paragraph, prefix_end);
+            }
+            let owned = |base: i64, width: i64| {
+                let end = base + width;
+                width > 0 && base >= prefix_end && end <= partition.model_end
+                    && (end <= partition.cut || partition.segments.iter().any(|&(low, high, _)| {
+                        low <= base && end <= high
+                    }))
+                    && !(base..end).any(|offset| ownership.skip.contains(&offset))
+            };
+            main_symbols.pointer_layouts = evidence.pointer_fields(&helpers);
+            main_symbols.pointer_layouts.retain(|base, fields| {
+                owned(*base, 4) && crate::data_layout::pointer_type_decl(*base, fields).is_some()
+            });
+            main_symbols.table_layouts = evidence.data_tables(&helpers);
+            main_symbols.record_layouts = evidence.record_tables(&helpers, &mut main_symbols.table_layouts);
+            crate::record_tables::fold_straddled_records(&mut main_symbols.record_layouts, &model.items);
             if splice_main {
-                main_symbols.record_layouts = crate::record_tables::counted_loop_records(
+                let counted = crate::record_tables::counted_loop_records(
                     &main.pre_entry, &main.pre_entry_relocs, &helpers, &model.items, &ownership.skip,
                 );
+                for (base, layout) in counted {
+                    main_symbols.record_layouts.entry(base).or_insert(layout);
+                }
             }
+            main_symbols.table_layouts.retain(|base, (count, stride, kind, cap)| {
+                owned(*base, *count * *stride) && match (kind.as_str(), *stride) {
+                    ("byte", 1) | ("word", 2) | ("pointer", 4) => true,
+                    ("string", stride) => cap.is_some_and(|cap| (0..=255).contains(&cap) && cap + 1 == stride),
+                    _ => false,
+                }
+            });
+            main_symbols.record_layouts.retain(|base, record| owned(*base, record.count * record.stride));
+            let mut capacities = evidence.string_capacities(&helpers);
+            capacities.retain(|base, cap| owned(*base, *cap + 1));
+            let (file_overlays, mut byte_overlays) = evidence.overlay_tables(&helpers);
+            byte_overlays.retain(|base, (count, _, _, _)| owned(*base, *count)
+                && !overlaps_table(*base, *count, &main_symbols.table_layouts)
+                && !main_symbols.record_layouts.iter().any(|(&start, record)| {
+                    start < *base + *count && *base < start + record.count * record.stride
+                })
+            );
+            let mut overlays = apply_file_overlays(&mut model.items, &mut main_symbols, file_overlays, &owned);
+            // The absolute array aliases existing bytes. Reserve its anchor,
+            // leaving the remaining scalar storage available to refinement.
+            let mut reserved = ownership.skip.clone();
+            reserved.extend(overlays.keys().copied());
             let records: IndexMap<_, _> = main_symbols.record_layouts.iter().map(|(&base, record)| {
                 (base, (record.count, record.stride, record.fields.clone()))
             }).collect();
             let record_bases = main_symbols.record_layouts.iter().map(|(&base, record)| (base, record.lo)).collect();
-            if !records.is_empty() {
-                model.items = crate::data_layout::carve_table_cells(model.items, &Default::default(), &records);
-            }
+            let pointers: Vec<_> = main_symbols.pointer_layouts.keys().copied().collect();
+            model.items = crate::data_layout::carve_pointer_cells(model.items, &pointers);
+            model.items = crate::data_layout::carve_table_cells(model.items, &main_symbols.table_layouts, &records);
+            model.items = crate::data_layout::carve_string_cells(model.items, &capacities);
             model.items = crate::bundle_data::carve_bundle_io_cells(
                 model.items, &image, &main, &app_units, system, &helpers,
             );
             crate::bundle_data::refine_bundle_cells(
-                &mut model.items, &image, &main, &app_units, &helpers, &ownership.skip,
-                system_range.as_ref().map_or(0, |range| range.start),
+                &mut model.items, &image, &main, &app_units, &helpers, &reserved,
+                prefix_end,
             );
+            let declared = |kind: &str, base| model.items.iter().any(|item| item.0 == kind && item.1 == base);
+            main_symbols.table_layouts.retain(|base, _| declared("table", *base));
+            main_symbols.record_layouts.retain(|base, _| declared("record", *base));
+            main_symbols.pointer_layouts.retain(|base, _| {
+                declared("pointer", *base) || main_symbols.table_layouts.iter().any(|(&start, (count, stride, kind, _))| {
+                    kind == "pointer" && (start..start + count * stride).contains(base) && (*base - start) % stride == 0
+                })
+            });
+            overlays.retain(|base, _| declared("filler", *base));
+            overlays.extend(byte_overlays.into_iter().filter(|(base, _)| {
+                crate::data_layout::subdivide_filler(&mut model.items, *base, 1)
+            }));
+            let overlay_bases: HashSet<_> = overlays.keys().copied().collect();
+            main_symbols.table_layouts.extend(overlays);
             if let Some(range) = &system_range {
                 // Keep the low-data and System placeholders separately addressable.
                 if let Some(index) = model.items.iter().position(|(kind, offset, width)| {
@@ -195,10 +260,11 @@ pub fn reconstruct_exe_bundle_with_splice(
                         .cloned().collect();
                     padding.extend(crate::data_layout::padding_filler_offsets(items, ownership.skip.clone()));
                 }
+                padding.retain(|offset| !overlay_bases.contains(offset));
             }
             let mut declarations = model.declarations(&ownership.skip, GlobalLayouts {
-                pointers: &Default::default(), tables: &Default::default(), records: &records,
-                record_bases: &record_bases, overlays: &Default::default(),
+                pointers: &main_symbols.pointer_layouts, tables: &main_symbols.table_layouts, records: &records,
+                record_bases: &record_bases, overlays: &overlay_bases,
             }, true).ok_or("shared data declarations decline")?;
             let seed = system_range.as_ref()
                 .filter(|range| range.start > 2).map(|range| range.start + 0x3C)
@@ -217,7 +283,7 @@ pub fn reconstruct_exe_bundle_with_splice(
                     }
                     false
                 });
-            Some((model, declarations, ownership.standard_files, seed))
+            Some((model, declarations, ownership.standard_files, seed, overlay_bases))
         };
         let groups = group_units(&mut layout, &relocations.dependencies, &kinds, &demoted_paragraphs)?;
         let split = split_main(&main.instructions, true).ok_or("unrecognized Turbo Pascal main frame")?;
@@ -234,21 +300,24 @@ pub fn reconstruct_exe_bundle_with_splice(
             let name = demoted.get(paragraph).unwrap_or(&layout.units[paragraph].0);
             seen.insert(name.clone()).then(|| name.clone())
         }).collect();
+        if let Some(plan) = &low_data_plan {
+            main_symbols.low_tables.clone_from(&plan.tables);
+        }
         main_symbols.code_units = layout.units.clone();
         main_symbols.code_units.insert(system, system_symbols.clone());
         for (&paragraph, name) in &demoted {
             main_symbols.code_units[&paragraph].0.clone_from(name);
         }
         main_symbols.entries = layout.entries.clone();
-        if let Some((model, declarations, standard_files, seed)) = &data_plan {
+        if let Some((model, declarations, standard_files, seed, overlays)) = &data_plan {
             check_data_base = model.items.first().is_some_and(|(_, offset, _)| *offset == 0x52);
             let partition = model.partition.as_ref().unwrap();
             let visible = main_symbols.uses.iter().cloned().collect();
             main_symbols.globals = Some(MainBundleGlobals {
-                variables: bundle_variable_symbols(&model.items, *seed, |address, kind| {
+                variables: bundle_variable_symbols(&model.items, *seed, overlays, |address, kind| {
                     partition.qualifier(address, kind, None, &layout.units, &visible)
                 }),
-                types: record_types_for(declarations.main.as_ref(), &main_symbols),
+                types: data_types_for(declarations.main.as_ref(), &main_symbols),
                 fields: declarations.main.as_ref().map(|block| block.fields.clone()).unwrap_or_default(),
                 standard_files: standard_files.clone(),
             });
@@ -363,10 +432,14 @@ pub fn reconstruct_exe_bundle_with_splice(
                     let mut context = crate::s1b::SpanCtx {
                         paragraph: *paragraph, rtl_safe: true, code_units: main_symbols.code_units.clone(),
                         entries: main_symbols.entries.clone(), own_entries: main_symbols.entries.clone(),
-                        sigs: main_symbols.signatures.clone(), ..Default::default()
+                        sigs: main_symbols.signatures.clone(),
+                        pointer_layouts: main_symbols.pointer_layouts.clone(),
+                        table_layouts: main_symbols.table_layouts.clone(),
+                        record_layouts: main_symbols.record_layouts.clone(),
+                        ..Default::default()
                     };
-                    for (&(segment, offset), (slots, _)) in &main_symbols.procedure_interfaces {
-                        if segment == *paragraph || slots.iter().any(|slot| slot.is_link || slot.is_result) {
+                    for (&(segment, offset), (slots, result)) in &main_symbols.procedure_interfaces {
+                        if segment == *paragraph {
                             continue;
                         }
                         let Some((unit, _)) = main_symbols.code_units.get(&segment) else { continue };
@@ -374,24 +447,28 @@ pub fn reconstruct_exe_bundle_with_splice(
                             continue;
                         }
                         if let Some(name) = main_symbols.entries.get(&segment).and_then(|entries| entries.get(&offset)) {
-                            context.cross_names.insert((segment, offset), format!("{unit}.{name}"));
+                            crate::main_text::bind_cross_call(&mut context, (segment, offset), unit, name, slots, *result);
                         }
                     }
                     let mut block = None;
-                    if let Some((model, declarations, standard_files, seed)) = &data_plan {
+                    if let Some((model, declarations, standard_files, seed, overlays)) = &data_plan {
                         let partition = model.partition.as_ref().unwrap();
                         let visible = interface.iter().chain(&implementation).cloned().collect();
-                        let vars = bundle_variable_symbols(&model.items, *seed, |offset, kind| {
+                        let vars = bundle_variable_symbols(&model.items, *seed, overlays, |offset, kind| {
                             partition.qualifier(offset, kind, Some(*paragraph), &layout.units, &visible)
                         });
                         context.variables = vars.names;
                         context.arrays = vars.arrays;
+                        context.string_caps = vars.string_caps;
                         context.standard_files = Some(standard_files.clone());
                         block = declarations.units.get(paragraph);
                     }
+                    if let Some(plan) = &low_data_plan {
+                        plan.bind_unit(&mut context, *paragraph);
+                    }
                     if let Some(source) = emit_independent_unit(
                         unit, layout.data_paragraph, name, context, block,
-                        &record_types_for(block, &main_symbols), &interface, &implementation,
+                        &data_types_for(block, &main_symbols), &interface, &implementation,
                         (&system_symbols.0, &system_symbols.1), &unit_aliases[paragraph],
                     ) {
                         source_candidates.insert(*paragraph, source);
@@ -442,11 +519,11 @@ pub fn reconstruct_exe_bundle_with_splice(
                 .filter_map(|paragraph| unit_aliases.get(paragraph))
                 .flat_map(|aliases| aliases.iter().map(|(&size, name)| (size, name.clone())))
                 .collect();
-            let blocks: Vec<_> = data_plan.iter().flat_map(|(_, declarations, _, _)| {
+            let blocks: Vec<_> = data_plan.iter().flat_map(|(_, declarations, _, _, _)| {
                 group.iter().filter_map(|paragraph| declarations.units.get(paragraph))
             }).collect();
             let types: Vec<_> = string_alias_lines(&aliases).into_iter()
-                .chain(blocks.iter().flat_map(|&block| record_types_for(Some(block), &main_symbols))).collect();
+                .chain(blocks.iter().flat_map(|&block| data_types_for(Some(block), &main_symbols))).collect();
             if !types.is_empty() {
                 data_declarations.push("type".into());
                 data_declarations.extend(types);
@@ -525,7 +602,12 @@ pub fn reconstruct_exe_bundle_with_splice(
     })?;
     sources.insert(format!("{}.PAS", documentary.name), documentary.source);
     sources.insert(main_program_file(path), source);
-    if let Some(range) = system_range {
+    if let Some(plan) = low_data_plan.filter(|_| sources.values().any(|source| low_data::uses_table_views(source))) {
+        let main = &mut sources[&main_program_file(path)];
+        let uses_end = main_uses_end(main).ok_or("low-data views require a linked unit list")?;
+        main.insert_str(uses_end, ", TPDLOW");
+        sources.insert("TPDLOW.PAS".into(), plan.source);
+    } else if let Some(range) = system_range {
         let base = (layout.data_paragraph * 16) as usize;
         let has_low_tables = layout.units.keys().filter_map(|&paragraph| variable_evidence(&image, paragraph))
             .any(|code| (0..code.len() as i64).any(|index| {
@@ -553,10 +635,16 @@ pub fn reconstruct_exe_bundle_with_splice(
 }
 
 fn bundle_variable_symbols(
-    items: &[crate::data_layout::DataItem], seed: Option<i64>,
+    items: &[DataItem], seed: Option<i64>, overlays: &HashSet<i64>,
     qualifier: impl Fn(i64, &str) -> String,
 ) -> crate::bundle_data::VariableSymbols {
     let mut symbols = variable_symbols(items, &qualifier);
+    let mut overlays: Vec<_> = overlays.iter().copied().collect();
+    overlays.sort_unstable();
+    for offset in overlays {
+        let prefix = qualifier(offset, "table");
+        symbols.names.insert(offset, (format!("{prefix}G{offset:04X}"), "table".into()));
+    }
     if let Some(seed) = seed {
         let prefix = qualifier(seed, "integer");
         for index in 0..2 {
@@ -566,30 +654,80 @@ fn bundle_variable_symbols(
     symbols
 }
 
-fn retain_initialized_prefix(sources: &mut IndexMap<String, String>, main_file: &str, prefix: &[u8]) {
-    use std::sync::LazyLock;
+fn overlaps_table(base: i64, width: i64, tables: &IndexMap<i64, TableLayout>) -> bool {
+    tables.iter().any(|(&start, (count, stride, _, _))| {
+        start < base + width && base < start + count * stride
+    })
+}
 
-    static USES: LazyLock<regex::Regex> = LazyLock::new(|| {
+fn apply_file_overlays(
+    items: &mut Vec<DataItem>, symbols: &mut MainBundleSymbols, overlays: IndexMap<i64, TableLayout>,
+    owned: impl Fn(i64, i64) -> bool,
+) -> IndexMap<i64, TableLayout> {
+    let mut kept = IndexMap::new();
+    let mut claimed = HashSet::new();
+    for (base, layout) in overlays {
+        let width = layout.0 * layout.1;
+        if !owned(base, width) || overlaps_table(base, width, &symbols.table_layouts) {
+            continue;
+        }
+        let Some((&host, record)) = symbols.record_layouts.iter().find(|(&start, record)| {
+            !claimed.contains(&start) && start < base && base < start + record.count * record.stride
+        }) else { continue };
+        let count = (base - host) / record.stride;
+        if count < 1 || symbols.record_layouts.iter().any(|(&start, other)| {
+            start != host && start < base + width && base < start + other.count * other.stride
+        }) {
+            continue;
+        }
+        let split = host + count * record.stride;
+        let tail_end = host + record.count * record.stride;
+        // Commit the record shortening and both filler cuts together.
+        let mut trial = items.clone();
+        if (split == base || crate::data_layout::subdivide_filler(&mut trial, split, base - split))
+            && crate::data_layout::subdivide_filler(&mut trial, base, tail_end - base)
+        {
+            *items = trial;
+            symbols.record_layouts[&host].count = count;
+            claimed.insert(host);
+            kept.insert(base, layout);
+        }
+    }
+    kept
+}
+
+fn main_uses_end(main: &str) -> Option<usize> {
+    static USES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?m)^uses [^;\n]+;").unwrap()
     });
-    static IMMEDIATE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?m)^    mov (?:ax|bx|cx|dx|si|di), ([0-9A-F]+)h(?:\s*\{[^\n]*\})?$").unwrap()
-    });
+    USES.find(main).map(|line| line.end() - 1)
+}
+
+fn retain_initialized_prefix(sources: &mut IndexMap<String, String>, main_file: &str, prefix: &[u8]) {
     if prefix.is_empty() || sources.keys().any(|name| name.eq_ignore_ascii_case("TPDLOW.PAS")) {
         return;
     }
     let main = &mut sources[main_file];
-    let Some(uses_end) = USES.find(main).map(|line| line.end() - 1) else { return };
+    let Some(uses_end) = main_uses_end(main) else { return };
+    if retain_prefix_operand(main, prefix.len()) {
+        main.insert_str(uses_end, ", TPDLOW");
+        sources.insert("TPDLOW.PAS".into(), crate::system_recovery::initialized_prefix_source(prefix));
+    }
+}
+
+fn retain_prefix_operand(main: &mut String, size: usize) -> bool {
+    static IMMEDIATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^    mov (?:ax|bx|cx|dx|si|di), ([0-9A-F]+)h(?:\s*\{[^\n]*\})?$").unwrap()
+    });
     let Some((operand, offset)) = IMMEDIATE.captures_iter(main).find_map(|captures| {
         let operand = captures.get(1)?;
         let offset = usize::from_str_radix(operand.as_str(), 16).ok()?.checked_sub(2)?;
-        (offset < prefix.len()).then_some((operand.start()..operand.end() + 1, offset))
-    }) else { return };
+        (offset < size).then_some((operand.start()..operand.end() + 1, offset))
+    }) else { return false };
     // A live offset operand retains the typed constant without changing the
     // MOV instruction or adding a relocation to the linked program.
     main.replace_range(operand, &format!("offset LinkedLowBytes + 0{offset:X}h"));
-    main.insert_str(uses_end, ", TPDLOW");
-    sources.insert("TPDLOW.PAS".into(), crate::system_recovery::initialized_prefix_source(prefix));
+    true
 }
 
 fn pad_bundle_data_base(sources: &mut IndexMap<String, String>) {
@@ -625,6 +763,11 @@ fn emit_independent_unit(
         renames: &Default::default(), comments,
     }).ok()?;
     let mut uses = implementation.to_vec();
+    if rendered.procedures.iter().flat_map(|body| &body.statements)
+        .any(|line| low_data::uses_table_views(line))
+    {
+        uses.push(low_data::UNIT.into());
+    }
     let qualified = format!("{}.", system.0);
     let uses_system = rendered.procedures.iter().flat_map(|body| &body.statements)
         .any(|line| line.contains(system.1) || line.contains(&qualified));
@@ -649,11 +792,16 @@ fn string_alias_lines(aliases: &std::collections::BTreeMap<i64, String>) -> Vec<
     aliases.iter().map(|(size, name)| format!("  {name} = string[{size}];")).collect()
 }
 
-fn record_types_for(block: Option<&GlobalRecord>, symbols: &MainBundleSymbols) -> Vec<String> {
-    block.into_iter().flat_map(|block| block.names.keys()).filter_map(|&base| {
-        let layout = symbols.record_layouts.get(&base)?;
-        Some(crate::data_layout::record_type_decl(base, &layout.fields)?.1)
-    }).flatten().collect()
+fn data_types_for(block: Option<&GlobalRecord>, symbols: &MainBundleSymbols) -> Vec<String> {
+    let Some(block) = block else { return Vec::new() };
+    let tables = symbols.table_layouts.iter().filter(|(base, _)| block.names.contains_key(*base))
+        .map(|(&base, layout)| (base, layout.clone())).collect();
+    let records = symbols.record_layouts.iter().filter(|(base, _)| block.names.contains_key(*base))
+        .map(|(&base, record)| (base, (record.count, record.stride, record.fields.clone()))).collect();
+    let items: Vec<_> = block.names.iter()
+        .map(|(&base, (_, kind))| (kind.clone(), base, 0)).collect();
+    crate::data_layout::linked_type_declarations(&items, &symbols.pointer_layouts, &tables, &records, None)
+        .unwrap_or_default()
 }
 
 #[derive(Default)]

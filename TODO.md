@@ -51,8 +51,8 @@ No explanations, finished items or narration shall be placed here.
   sized to the code under test. Run the batch together and record passing,
   assertion-equivalent counterparts in [the Rust test census](docs/rust-test-census.tsv).
   Prioritize EXE source contracts and their shared data-layout dependencies.
-- Port pointer, array, and record layout sweeps into the standalone bundle
-  model so shared declarations reach unit and main statement rendering.
+- Apply accepted `var` type votes to standalone bundle declarations
+  and recovered signatures, then rerender affected call sites.
 - Drop guest-host implementation uses edges the guest's emitted source never
   references (DIGIWARR TPD1A2A names TPD0176 but calls nothing from it; no
   relocation backs it): the artifact edge defeats init-order prediction, so

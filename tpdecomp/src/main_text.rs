@@ -245,6 +245,9 @@ pub struct MainBundleSymbols {
     pub signatures: IndexMap<i64, IndexMap<i64, crate::model::SigMirror>>,
     pub procedure_interfaces: IndexMap<(i64, i64), (Vec<crate::model::ParamSlotMirror>, Option<&'static str>)>,
     pub record_layouts: IndexMap<i64, crate::model::RecordLayoutMirror>,
+    pub pointer_layouts: IndexMap<i64, crate::data_layout::PointerLayout>,
+    pub table_layouts: IndexMap<i64, crate::data_layout::TableLayout>,
+    pub low_tables: std::collections::BTreeMap<i64, (i64, i64)>,
     pub data_symbols: IndexMap<i64, i64>,
     pub data_names: HashMap<i64, String>,
     pub globals: Option<MainBundleGlobals>,
@@ -255,6 +258,21 @@ pub struct MainBundleGlobals {
     pub types: Vec<String>,
     pub fields: Vec<String>,
     pub standard_files: HashSet<i64>,
+}
+
+pub(crate) fn bind_cross_call(
+    context: &mut SpanCtx, key: (i64, i64), unit: &str, name: &str,
+    slots: &[crate::model::ParamSlotMirror], result: Option<&str>,
+) {
+    if slots.iter().any(|slot| slot.is_link || slot.is_result) {
+        return;
+    }
+    context.cross_slots.insert(key, slots.to_vec());
+    context.cross_bytes.insert(key.0 << 16 | key.1, slots.iter().map(|slot| slot.size).sum());
+    context.cross_names.insert(key, format!("{unit}.{name}"));
+    if let Some(result) = result {
+        context.cross_results.insert(key, result.into());
+    }
 }
 
 struct PreEntryProcedure {
@@ -360,12 +378,14 @@ pub(crate) fn reconstruct_main_70_with_splice(
     }
     let hoisted = literals.iter().map(|(offset, _)| *offset).collect();
     let run_order = literals.iter().map(|(offset, _)| *offset).collect();
-    let context = SpanCtx {
+    let mut context = SpanCtx {
         helpers, variables, arrays, paragraph: exe.cs, system_seg: Some(system),
         code_units: bundle.code_units.clone(),
         entries: bundle.entries.clone(), own_entries: bundle.entries.clone(),
         sigs: bundle.signatures.clone(),
         data_syms: bundle.data_symbols.clone(),
+        pointer_layouts: bundle.pointer_layouts.clone(), table_layouts: bundle.table_layouts.clone(),
+        record_layouts: bundle.record_layouts.clone(),
         body_start: body.first().map_or(body_end, |insn| insn.addr), body_end,
         record_text: literals.into_iter().collect(), run_order,
         run_ranges: vec![(pool_start, prefix_end)],
@@ -373,6 +393,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
         rtl_safe: true, g_plus: split.g_plus, allow_for: true, allow_temps: true, frame_ws: vec![0],
         ..SpanCtx::default()
     };
+    crate::low_data::bind_low_tables(&mut context, &bundle.low_tables);
     let pre_context = context.clone();
     let (engine, span) = recover_span_text(body.to_vec(), context);
     let span = span.ok_or("main body shape recovery declined")?;
@@ -682,7 +703,6 @@ pub(crate) fn pre_entry_unit_splice_enabled() -> bool {
 }
 
 fn prepare_pre_entry_context(mut context: SpanCtx, bundle: &MainBundleSymbols) -> SpanCtx {
-    context.record_layouts.clone_from(&bundle.record_layouts);
     if let Some(globals) = &bundle.globals {
         context.string_caps.clone_from(&globals.variables.string_caps);
     }
@@ -699,15 +719,7 @@ fn prepare_pre_entry_context(mut context: SpanCtx, bundle: &MainBundleSymbols) -
         if !parameters.clone().any(|slot| slot.is_var || slot.size > 2) {
             far_arity.insert(key, bytes / 2);
         }
-        if slots.iter().any(|slot| slot.is_link || slot.is_result) {
-            continue;
-        }
-        context.cross_slots.insert(key, slots.clone());
-        context.cross_bytes.insert(segment << 16 | offset, bytes);
-        context.cross_names.insert(key, format!("{unit}.{name}"));
-        if let Some(result) = result {
-            context.cross_results.insert(key, (*result).into());
-        }
+        bind_cross_call(&mut context, key, unit, name, slots, *result);
     }
     context.far_arity = Some(far_arity);
     context
