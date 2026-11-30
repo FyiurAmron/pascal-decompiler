@@ -303,6 +303,42 @@ mod splice_source {
     }
 
     #[test]
+    fn readln_farparam_dest_0d57() {
+        let source = host();
+        assert!(source.contains("ReadLn(G2B32, A3);"));
+        assert!(source.contains("ReadLn(L514, G3048[L257]^.F0009);"));
+        assert!(source.contains("ReadLn(L514, G3048[L257]^.F0000);"));
+        assert_eq!(source.matches("call TPDR1BAE + 0929h").count(), 0);
+    }
+
+    #[test]
+    fn folded_record_table_game_site() {
+        let follower = &plan().sources["TPD17C6.PAS"];
+        assert!(!follower.contains("Partial reconstruction"));
+        for statement in [
+            "G46D0[L1].F0006 := 'ks332;';",
+            "G46D0[1].F0002 := 4;",
+            "G46D0[1].F0006 := 'ky348;';",
+            "G46D0[67].F0004 := 70;",
+        ] {
+            assert!(follower.contains(statement), "{statement}");
+        }
+        assert!(host().contains("G46D0: array[1..210] of T46D0;"));
+        assert!(host().contains("F0006: string[8];"));
+        assert!(!host().contains("G4966: Integer;"));
+        assert!(main_source().contains("G46D0[45].F0002 := G58AC + 1;"));
+    }
+
+    #[test]
+    fn byte_widen_spells_widen() {
+        assert!(main_source().contains("  L7 := 0;\n  G58CA[1].F0000 := A0;\n"));
+        assert!(plan().sources["TPD17C6.PAS"].contains(concat!(
+            "      WriteLn(L2596, ' rzuca sie na Ciebie!!!');\n",
+            "      G587C := L1281;\n",
+        )));
+    }
+
+    #[test]
     fn char_arg_call_with_kind_votes() {
         let main = main_source();
         let call = "TPD0D57.P55CA(G00DC[1], B0C08, G0C12);";

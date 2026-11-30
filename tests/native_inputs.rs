@@ -264,14 +264,57 @@ fn startup_uses_order_declines_impl_cycle() {
 
 #[test]
 fn startup_uses_order_declines_unmapped_init() {
-    use tpdecomp_rs::bundle_plan::startup_uses_order;
+    use tpdecomp_rs::bundle_plan::{startup_init_order, startup_uses_order};
+    use tpdecomp_rs::s6::disassemble_rs;
 
     let units = [0x200, 0x100].into_iter().map(|paragraph| {
         (paragraph, (format!("TPD{paragraph:04X}"), format!("TPDR{paragraph:04X}")))
     }).collect();
     let dependencies = [(0x200, [].into()), (0x100, [].into())].into_iter().collect();
-    assert!(startup_uses_order(&[0x300], &units, &Default::default(),
+    let code = b"\x9a\x0d\x00\x00\x04\x9a\x0d\x00\x00\x03\x55\x89\xe5";
+    let prologue = disassemble_rs(code, 0x100, &[0x103, 0x108].into());
+    let inits = startup_init_order(&prologue, 0x400).unwrap();
+    assert_eq!(inits, [0x300]);
+    assert!(startup_uses_order(&inits, &units, &Default::default(),
         &dependencies, &Default::default()).is_none());
+}
+
+#[test]
+fn unit_base_alias_renames_unreferenced_entry() {
+    use tpdecomp_rs::bundle_plan::alias_unit_base_publics;
+
+    let src = concat!("unit U1;\ninterface\nprocedure P0001;\nprocedure P0002;\n",
+        "implementation\nprocedure P0001;\nbegin\nend;\n",
+        "procedure P0002;\nbegin\nend;\nend.\n");
+    let entries = [(0x100, [(1, "P0001".into()), (2, "P0002".into())].into())].into();
+    let units = [(0x100, ("U1".into(), "TPDRU1".into()))].into();
+    let targets = [(0x200, [(0, "TPDRU1".into())].into())].into();
+    let run = |text: &str, additional: Option<&str>, rewrite| {
+        let mut sources = indexmap::IndexMap::from([("U1.PAS".into(), src.into())]);
+        if let Some(additional) = additional {
+            sources.insert("U2.PAS".into(), additional.into());
+        }
+        let mut main = text.to_owned();
+        let aliases = alias_unit_base_publics(&mut sources, &mut main, &[0x100].into(),
+            &entries, &units, &targets, rewrite);
+        (aliases, main, sources)
+    };
+
+    let main = "program M;\nuses U1;\nbegin\n{ P0001 is free }\nP0002;\nend.\n";
+    let (aliases, output, sources) = run(main, None, false);
+    assert_eq!(aliases, [(0x100, "P0001".into(), "TPDRU1".into())]);
+    assert!(sources["U1.PAS"].contains("procedure TPDRU1;"));
+    assert!(!sources["U1.PAS"].contains("P0001"));
+    assert_eq!(output, main);
+
+    let (aliases, _, sources) = run("program M;\nuses U1;\nbegin\nP0001;\nP0002;\nend.\n", None, false);
+    assert!(aliases.is_empty());
+    assert_eq!(sources["U1.PAS"], src);
+
+    let guest = "unit U2;\ninterface\nuses U1;\nimplementation\nprocedure Q;\nbegin\nU1.P0002;\nend;\nend.\n";
+    let (aliases, _, sources) = run("program M;\nuses U1;\nbegin\nP0001;\nend.\n", Some(guest), true);
+    assert_eq!(aliases, [(0x100, "P0002".into(), "TPDRU1".into())]);
+    assert!(sources["U2.PAS"].contains("U1.TPDRU1;"));
 }
 
 #[test]

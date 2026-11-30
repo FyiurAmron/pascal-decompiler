@@ -126,7 +126,7 @@ fn word_const_assign_corpus_sweep() {
         assert_eq!(header[0], name);
         let image = parse_mz_bytes(raw).unwrap();
         let insns = disassemble_rs(&image.image, 0, &Default::default());
-        assert_eq!(insns.len(), header[1].parse().unwrap(), "{name}");
+        assert_eq!(insns.len(), header[1].parse::<usize>().unwrap(), "{name}");
         assert_eq!(instruction_digest(&insns), header[2], "{name}");
         let expected = lines.map(|row| {
             let mut values = row.split_whitespace().map(|value| value.parse::<i64>().unwrap());
@@ -204,12 +204,12 @@ fn var_bundle_ledger() {
                 .flat_map(move |(start, end)| decode(paragraph, start, end))
         }).collect::<Vec<_>>();
         for (stream, expected) in [(&code, &code_info), (&kind, &kind_info)] {
-            assert_eq!(stream.len(), expected[0].parse().unwrap(), "{name}");
+            assert_eq!(stream.len(), expected[0].parse::<usize>().unwrap(), "{name}");
             assert_eq!(instruction_digest(stream), expected[1], "{name}");
         }
 
         let data_size = (image.ss - image.reloc_targets().into_iter().max().unwrap()) * 16;
-        assert_eq!(data_size, lines.next().unwrap().strip_prefix("data ").unwrap().parse().unwrap());
+        assert_eq!(data_size, lines.next().unwrap().strip_prefix("data ").unwrap().parse::<i64>().unwrap());
         let system = decode_main(&image).system_segment.unwrap();
         let helpers: std::collections::HashMap<_, _> =
             shape_offsets(&image.image[(system * 16) as usize..(bounds[&system] * 16) as usize])

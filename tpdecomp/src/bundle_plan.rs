@@ -11,6 +11,110 @@ use crate::mz::Mz;
 
 pub type Dependencies = IndexMap<i64, HashSet<i64>>;
 
+fn code_only(source: &str) -> String {
+    static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?s)\{.*?\}|\(\*.*?\*\)|//[^\n]*|'(?:''|[^'\n])*'").unwrap()
+    });
+    TOKENS.replace_all(source, " ").into_owned()
+}
+
+pub(crate) fn main_base_references(source: &str, units: &IndexMap<i64, (String, String)>)
+    -> IndexMap<i64, String>
+{
+    static TRANSFERS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?mi)^[ \t]*(?:call|jmp)[ \t]+([A-Za-z_][A-Za-z_0-9]*)\b").unwrap()
+    });
+    let names: HashSet<_> = units.values().map(|(_, name)| name.as_str()).collect();
+    TRANSFERS.captures_iter(&code_only(source)).filter_map(|capture| {
+        let name = capture.get(1)?;
+        names.contains(name.as_str()).then(|| (name.start() as i64, name.as_str().to_owned()))
+    }).collect()
+}
+
+/// Export the segment base through a compiled public without inserting a stub.
+///
+/// The relocation callers retain their segment-relative offsets. An entry named by
+/// an already-emitted object cannot move; source consumers may be rewritten only
+/// when every occurrence is qualified and none is in a comment or literal.
+pub fn alias_unit_base_publics(
+    sources: &mut IndexMap<String, String>, main: &mut String,
+    decoded: &HashSet<i64>, entries: &IndexMap<i64, IndexMap<i64, String>>,
+    units: &IndexMap<i64, (String, String)>, targets: &IndexMap<i64, IndexMap<i64, String>>,
+    allow_rewrite: bool,
+) -> Vec<(i64, String, String)> {
+    let mut aliases = Vec::new();
+    let object_names: HashSet<_> = targets.iter().filter(|(holder, _)| !decoded.contains(holder))
+        .flat_map(|(_, names)| names.values().map(|name| name.to_ascii_lowercase())).collect();
+    let mut ordered: Vec<_> = decoded.iter().copied().collect();
+    ordered.sort_unstable();
+    for paragraph in ordered {
+        let Some((unit, symbol)) = units.get(&paragraph) else { continue };
+        if !targets.iter().any(|(&holder, names)| {
+            holder != paragraph && names.values().any(|name| name == symbol)
+        }) {
+            continue;
+        }
+        let filename = format!("{unit}.PAS");
+        let Some(source) = sources.get(&filename) else { continue };
+        let Some(entries) = entries.get(&paragraph) else { continue };
+        let code = code_only(source);
+        let declaration = |name: &str| {
+            let name = regex::escape(name);
+            Regex::new(&format!(r"(?i)\b(?:procedure|function)\s+{name}\b")).unwrap().is_match(&code)
+        };
+        if declaration(symbol) {
+            continue;
+        }
+        let consumers: Vec<_> = sources.iter().filter(|(name, _)| *name != &filename)
+            .map(|(_, source)| source.as_str()).chain(std::iter::once(main.as_str()))
+            .map(|source| (source, code_only(source))).collect();
+        let mut seen = HashSet::new();
+        let mut best = None::<(usize, &str, Regex)>;
+        for name in entries.values().filter(|name| seen.insert(name.as_str())) {
+            if name == symbol || object_names.contains(&name.to_ascii_lowercase()) || !declaration(name) {
+                continue;
+            }
+            let escaped = regex::escape(name);
+            let words = Regex::new(&format!(r"(?i)\b{escaped}\b")).unwrap();
+            if words.find_iter(source).count() != words.find_iter(&code).count() {
+                continue;
+            }
+            let qualified = Regex::new(&format!(r"(?i)\b{}\s*\.\s*{escaped}\b", regex::escape(unit))).unwrap();
+            let mut refs = 0;
+            let mut excluded = false;
+            let mut non_code = false;
+            for (raw, code) in &consumers {
+                let uses = words.find_iter(code).count();
+                if uses != qualified.find_iter(code).count() {
+                    excluded = true;
+                    break;
+                }
+                refs += uses;
+                non_code |= uses != words.find_iter(raw).count();
+            }
+            if excluded || refs > 0 && (!allow_rewrite || non_code) {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(prior, _, _)| refs <= *prior) {
+                best = Some((refs, name, words));
+            }
+        }
+        let Some((refs, alias, words)) = best else { continue };
+        let rename = |source: &str| words.replace_all(source, regex::NoExpand(symbol)).into_owned();
+        if refs > 0 {
+            for source in sources.values_mut() {
+                *source = rename(source);
+            }
+            *main = rename(main);
+        } else {
+            let updated = rename(source);
+            sources.insert(filename, updated);
+        }
+        aliases.push((paragraph, alias.to_owned(), symbol.clone()));
+    }
+    aliases
+}
+
 /// Resolve the link-wide public namespace, keeping declared stock names intact.
 pub fn entry_renames(
     paragraphs: &[i64], entries: &IndexMap<i64, IndexMap<i64, String>>, keep: &HashSet<i64>,

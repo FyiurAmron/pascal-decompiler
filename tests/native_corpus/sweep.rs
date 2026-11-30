@@ -55,7 +55,7 @@ impl Fixture {
             let prefix = format!("# {name} ");
             let expected = text.lines().find_map(|line| line.strip_prefix(&prefix)).unwrap();
             let (count, expected_digest) = expected.split_once(' ').unwrap();
-            assert_eq!(insns.len(), count.parse().unwrap(), "{name}");
+            assert_eq!(insns.len(), count.parse::<usize>().unwrap(), "{name}");
             assert_eq!(digest, expected_digest, "{name}: decoded instruction stream");
         }
 

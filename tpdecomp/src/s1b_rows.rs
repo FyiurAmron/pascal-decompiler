@@ -2699,48 +2699,31 @@ impl Engine {
             return RowVerdict::Abort;
         }
         let stop = stop.unwrap();
-        let entry = self.ctx.variables.get(&dst);
-        let sentry = self.ctx.variables.get(&src);
-        if entry.is_none_or(|entry| {
-            entry.1 != "word" && entry.1 != "integer"
-        }) || sentry.is_none_or(|entry| {
-            entry.1 != "word" && entry.1 != "integer"
-        }) {
+        let word = |offset| s1b_help::word_ref_entry(&self.ctx, "mem", offset)
+            .filter(|(_, kind)| matches!(kind.as_str(), "word" | "integer"));
+        let destination = word(dst).or_else(|| {
+            let (name, kind, _) = s1b_help::record_field_at(&self.ctx, dst)?;
+            matches!(kind.as_str(), "word" | "integer").then_some((name, kind))
+        });
+        let (Some((target, kind)), Some((source, source_kind))) = (destination, word(src)) else {
             return RowVerdict::Skip;
-        }
-        let entry = entry.unwrap();
-        let sentry = sentry.unwrap();
-        let rhs;
-        if is_imm {
+        };
+        let rhs = if is_imm {
             let mut value = arg;
-            if entry.1 == "integer" && value >= 0x8000 {
+            if kind == "integer" && value >= 0x8000 {
                 value -= 0x10000;
             }
-            rhs = format!(
-                "{} {op} {value}",
-                s1b_help::var_text(&self.ctx, src, sentry)
-            );
+            format!("{source} {op} {value}")
         } else {
-            let aentry = self.ctx.variables.get(&arg);
-            if aentry.is_none_or(|entry| {
-                entry.1 != "word" && entry.1 != "integer"
-            }) {
+            let Some((operand, operand_kind)) = word(arg) else {
+                return RowVerdict::Skip;
+            };
+            if operand_kind != source_kind {
                 return RowVerdict::Skip;
             }
-            let aentry = aentry.unwrap();
-            if aentry.1 != sentry.1 {
-                return RowVerdict::Skip;
-            }
-            rhs = format!(
-                "{} {op} {}",
-                s1b_help::var_text(&self.ctx, src, sentry),
-                s1b_help::var_text(&self.ctx, arg, aentry)
-            );
-        }
-        let line = format!(
-            "  {} := {rhs};",
-            s1b_help::var_text(&self.ctx, dst, entry)
-        );
+            format!("{source} {op} {operand}")
+        };
+        let line = format!("  {target} := {rhs};");
         self.commit_flat(pos, stop, line);
         RowVerdict::Commit(stop)
     }
@@ -3200,8 +3183,14 @@ impl Engine {
         let sname =
             s1b_help::widen_name(&self.ctx, src_scope, src_key, &kinds);
         let kinds = ["word", "integer"];
-        let dname =
-            s1b_help::widen_name(&self.ctx, dst_scope, dst_key, &kinds);
+        let dname = s1b_help::widen_name(&self.ctx, dst_scope, dst_key, &kinds)
+            .or_else(|| {
+                if dst_scope != "global" {
+                    return None;
+                }
+                let (name, kind, _) = s1b_help::record_field_at(&self.ctx, dst_key)?;
+                kinds.contains(&kind.as_str()).then_some(name)
+            });
         if sname.is_none() || dname.is_none() {
             return RowVerdict::Skip;
         }

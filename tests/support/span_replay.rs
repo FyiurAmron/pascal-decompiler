@@ -33,11 +33,11 @@ impl Corpus {
             let fields: Vec<_> = header.split_whitespace().collect();
             match fields.as_slice() {
                 ["ctx", index] => {
-                    assert_eq!(contexts.len(), index.parse().unwrap());
+                    assert_eq!(contexts.len(), index.parse::<usize>().unwrap());
                     contexts.push(fixture_value::from(fixture_value::parse(rows.trim_end_matches('\n'))));
                 }
                 ["insns", index] => {
-                    assert_eq!(streams.len(), index.parse().unwrap());
+                    assert_eq!(streams.len(), index.parse::<usize>().unwrap());
                     streams.push(rows.lines().map(instruction_rows::instruction).collect());
                 }
                 ["test", name, count] => {

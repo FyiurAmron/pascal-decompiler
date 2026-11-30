@@ -361,6 +361,38 @@ impl StockCatalog {
         Some(StockSegment { initializers, code: self.find_code(bytes, &relocs, 24) })
     }
 
+    /// Find anchored stock patches in linked application units.
+    pub fn scan_patch_windows<'a>(
+        &'a self, image: &'a crate::mz::Mz, libraries: &indexmap::IndexMap<String, Vec<u8>>,
+    ) -> Vec<(i64, StockWindow<'a>)> {
+        use crate::exe::{decode_main, qualify_segments, unit_init_entries, SegmentKind};
+
+        let main = decode_main(image);
+        let inits = unit_init_entries(&main.instructions);
+        let ranges: BTreeMap<_, _> = image.relocation_segment_ranges().into_iter().collect();
+        let mut scans = Vec::new();
+        for segment in qualify_segments(image, main.system_segment, libraries) {
+            if segment.kind != SegmentKind::Unit {
+                continue;
+            }
+            let paragraph = segment.paragraph;
+            let Some(&end) = ranges.get(&paragraph) else { continue };
+            let end = (end as usize * 16).min(image.image.len());
+            let Some(code) = image.image.get(paragraph as usize * 16..end) else { continue };
+            let relocs = image.relocs.iter().filter_map(|&(holder, offset)| {
+                (holder == paragraph).then_some(offset as usize)
+            }).collect();
+            let init = inits.get(&paragraph).copied();
+            let Some(matched) = self.match_segment(image, paragraph, code.len() as i64, init) else {
+                continue;
+            };
+            scans.extend(self.match_windows(code, &relocs, init.map(|at| at as usize),
+                &matched, &["7.01", "7.0"], 24).into_iter()
+                .filter(|window| !window.differences.is_empty()).map(|window| (paragraph, window)));
+        }
+        scans
+    }
+
     /// Read the same providers used for unit imports and runtime fingerprints.
     pub fn discover(root: &Path) -> Self {
         let mut catalog = Self::default();

@@ -12,8 +12,119 @@ use crate::tpu_layout::{read_tpu, split_library, ParsedTpu, TpuVersion};
 
 pub const ALIAS_NOTE: &str =
     "{ System unit segment: symbol-only alias, stock System provides the bytes }";
+pub const LINKED_NOTE: &str = "{ System unit segment: binary object kept for linking, never decoded }";
+const DOCUMENTARY_NOTE: &str = "{ documentation only: System unit equivalent, never linked }";
 pub const SYSTEM_LINK_FILE: &str = "SYSLINK.PAS";
 pub const SYSTEM_LINK_NOTE: &str = "{ Symbol-only link to the recovered SYSTEM.TPU layout }";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemPlacement {
+    Linked,
+    Documentary,
+    Alias,
+}
+
+/// Decide whether the extracted System is needed by source or linked OMF.
+pub fn place_system_unit<'a>(
+    unit: &str, public: &str, extras: &'a IndexMap<String, i64>,
+    consumers: impl IntoIterator<Item = &'a str>, pinned: bool, alias_evidence: Option<&str>,
+    runtime_data_head: bool,
+) -> SystemPlacement {
+    if pinned {
+        return SystemPlacement::Linked;
+    }
+    let qualified = format!("{unit}.");
+    let mut demanded = false;
+    for source in consumers {
+        if source.contains(&qualified) {
+            return SystemPlacement::Linked;
+        }
+        demanded |= source.contains(public) || extras.keys().any(|name| source.contains(name));
+    }
+    if !demanded {
+        SystemPlacement::Documentary
+    } else if (extras.is_empty() || runtime_data_head) && alias_evidence.is_some_and(|note| {
+        crate::ledger::stock_evidence_units(note) == ["System"]
+    }) {
+        SystemPlacement::Alias
+    } else {
+        SystemPlacement::Linked
+    }
+}
+
+impl SystemPlacement {
+    fn note(self) -> &'static str {
+        match self {
+            Self::Linked => LINKED_NOTE,
+            Self::Documentary => DOCUMENTARY_NOTE,
+            Self::Alias => ALIAS_NOTE,
+        }
+    }
+
+    /// Update the extracted pair and all consumers for the chosen placement.
+    pub fn apply(
+        self, unit: &str, public: &str,
+        sources: &mut IndexMap<String, String>, binaries: &mut IndexMap<String, Vec<u8>>,
+    ) -> Result<(), String> {
+        let pas = format!("{unit}.PAS");
+        let obj = format!("{unit}.OBJ");
+        match self {
+            Self::Linked => {}
+            Self::Documentary => {
+                if let Some(mut source) = sources.shift_remove(&pas) {
+                    source = source.replace(&format!("unit {unit};"), &format!("unit _{unit};"))
+                        .replace(&format!("{{$L {obj}}}"), &format!("{{$L _{obj}}}"))
+                        .replacen(LINKED_NOTE, self.note(), 1);
+                    sources.insert(format!("_{pas}"), source);
+                }
+                if let Some(object) = binaries.shift_remove(&obj) {
+                    binaries.insert(format!("_{obj}"), object);
+                }
+                for source in sources.values_mut() {
+                    self.update_uses(source, unit);
+                }
+            }
+            Self::Alias => {
+                let empty = crate::omf::make_binary_object(
+                    &[], public, 0x400, 0, IndexMap::new(), IndexMap::new(), "CODE", 0x28,
+                    IndexMap::new(), IndexMap::new(), 0, Vec::new(), Vec::new(), None,
+                ).map_err(|error| format!("OBJ {public}: {error}"))?;
+                if let Some(source) = sources.get_mut(&pas) {
+                    *source = source.replacen(LINKED_NOTE, self.note(), 1);
+                }
+                if let Some(object) = binaries.get_mut(&obj) {
+                    *object = empty;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove a documentary unit from generated uses clauses.
+    pub(crate) fn update_uses(self, source: &mut String, unit: &str) {
+        if self != Self::Documentary {
+            return;
+        }
+        static USES: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?m)^([ \t]*)uses[ \t]+([^;\r\n]+);[ \t]*(?:\r?\n|$)").unwrap()
+        });
+        let updated = USES.replace_all(source, |caps: &regex::Captures<'_>| {
+            if !caps[2].split(',').any(|name| name.trim() == unit) {
+                return caps[0].to_owned();
+            }
+            let names: Vec<_> = caps[2].split(',').map(str::trim)
+                .filter(|name| !name.is_empty() && *name != unit).collect();
+            if names.is_empty() {
+                String::new()
+            } else {
+                format!("{}uses {};\n", &caps[1], names.join(", "))
+            }
+        });
+        if let std::borrow::Cow::Owned(updated) = updated {
+            *source = updated;
+        }
+    }
+}
 
 fn system_unit(library: &[u8]) -> Option<(&[u8], ParsedTpu)> {
     let unit = split_library(library).ok()?.into_iter()

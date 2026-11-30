@@ -62,6 +62,37 @@ fn remove_exact_record(directory: &Path) -> Result<(), String> {
     }
 }
 
+fn offer_stock_patches(data: &[u8], root: &Path, accept: Option<bool>) {
+    use tpdecomp_rs::stock_catalog::StockCatalog;
+    use tpdecomp_rs::stock_patch::{stock_image_at, StockPatch};
+
+    let Ok(image) = tpdecomp_rs::mz::parse_mz_bytes(data) else { return };
+    let libraries = tpdecomp_rs::toolchain::bundled_tpls_at(root).unwrap_or_default();
+    let catalog = StockCatalog::discover(root);
+    let stdin = std::io::stdin();
+    let terminal = stdin.is_terminal();
+    let mut input = stdin.lock();
+    let mut diagnostics = std::io::stderr().lock();
+    let start = Instant::now();
+    for (paragraph, window) in catalog.scan_patch_windows(&image, &libraries) {
+        let build = window.builds[0];
+        let unit = &window.block.unit;
+        let tag: String = build.chars().filter(char::is_ascii_digit).collect();
+        let directory = root.join(format!("tools/tp{tag}.patches"));
+        let result = (|| {
+            let stock = stock_image_at(root, unit, build).ok_or("stock TPU provider is absent")?;
+            StockPatch::from_window(&window, &stock)?.offer(
+                &directory, &stock.bytes, paragraph, accept, terminal, &mut input, &mut diagnostics,
+                || start.elapsed(),
+            )
+        })();
+        if let Err(error) = result {
+            use std::io::Write;
+            let _ = writeln!(diagnostics, "  patch skipped ({unit}: {error})");
+        }
+    }
+}
+
 fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool, system_names: bool) -> Result<(), String> {
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
     use tpdecomp_rs::emu::{compiler_units_at, exe_compiler_at};
@@ -128,6 +159,7 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool,
 fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     let (mut input, mut output, mut project) = (None, None, None);
     let mut no_solve = false;
+    let mut force_signatures = false;
     let mut config_path = None;
     let mut no_ledger = false;
     let mut verbose = false;
@@ -141,6 +173,7 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
             Some(arg) if arg.starts_with("--config=") =>
                 config_path = Some(Path::new(&arg["--config=".len()..])),
             Some("--no-solve") => no_solve = true,
+            Some("--force-extract-signatures") => force_signatures = true,
             Some("--no-ledger") => no_ledger = true,
             Some("-y" | "--yes") => yes = true,
             Some("-n" | "--no") => no = true,
@@ -166,6 +199,9 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     let comments = settings.comments;
     let system_names = settings.system_names;
     config::install_cli_config(settings);
+    if force_signatures {
+        tpdecomp_rs::tpu_signatures::refresh_signature_cache(&root);
+    }
     if let Some(info) = artifact::detect_default(&data).filter(|info| info.kind == "exe") {
         if let Some(directory) = project {
             if only_main {
@@ -174,6 +210,7 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
             if info.version.as_deref() != Some("7.0") {
                 return Err("multi-segment project bundles currently require TP 7.0".into());
             }
+            offer_stock_patches(&data, &root, (yes || no).then_some(yes));
             return write_exe_bundle(&data, path, directory, no_ledger, system_names);
         }
         if !(only_main || output.is_some()) {

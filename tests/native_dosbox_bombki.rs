@@ -33,6 +33,32 @@ fn bombki_tpu_names_stay_byte_perfect() {
     assert_eq!(linked.link.executable.as_slice(), include_bytes!("../corpus/BOMBKI/BOMBKI.EXE"));
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
+fn cli_force_extract_signatures() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::process::Command;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = root.join(format!("build/tmp/native-force-signatures-{}", std::process::id()));
+    fs::create_dir_all(directory.parent().unwrap()).unwrap();
+    fs::create_dir(&directory).unwrap();
+    symlink(root.join("tools"), directory.join("tools")).unwrap();
+    let cache = tpdecomp_rs::tpu_signatures::signature_cache_path(&directory);
+    assert!(!cache.exists());
+    let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp")).current_dir(&directory)
+        .arg(root.join("corpus/BOMBKI/BOMBKI.EXE"))
+        .args(["--project-dir", "bundle", "--force-extract-signatures"])
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(cache.is_file());
+    assert!(directory.join("bundle/BOMBKI.PAS").is_file());
+    fs::remove_dir_all(directory).unwrap();
+}
+
 #[test]
 #[ignore = "requires the installed Turbo Pascal 7.01 compiler and a DOS emulator"]
 fn bombki_tpu_units_list_segment_rows() {

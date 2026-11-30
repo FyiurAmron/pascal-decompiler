@@ -219,9 +219,10 @@ pub(crate) fn carve_bundle_io_cells(
         .flat_map(|&paragraph| unit_span_bodies(image, paragraph, 0, 0).into_iter().flatten())
         .collect();
     let bodies: Vec<_> = std::iter::once(main_body).chain(unit_bodies.iter().map(Vec::as_slice)).collect();
+    let text = crate::s2::sweep_file_offsets(&bodies, helpers);
     let files = sweep_untyped_files(&bodies, system, helpers);
     let (buffers, pointers) = crate::s2::sweep_buf_offsets(bodies, helpers);
-    crate::data_layout::carve_io_cells(items, &HashSet::new(), &files, &pointers, &buffers)
+    crate::data_layout::carve_io_cells(items, &text, &files, &pointers, &buffers)
 }
 
 /// Name globals backed by untyped-file helpers and reject conflicting Text evidence.

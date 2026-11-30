@@ -1,7 +1,10 @@
 //! Raw interface signatures and agreement across bundled TPU providers.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::model::SigMirror;
 use crate::span::has_pfx;
@@ -123,8 +126,19 @@ pub fn extract_signatures(
 pub fn stock_signatures_at(
     root: &Path, units: &HashSet<String>,
 ) -> HashMap<(String, String), SigMirror> {
+    if units.is_empty() {
+        return HashMap::new();
+    }
+    let providers = signature_providers(root);
+    let signatures = if units.contains("System") {
+        extract_provider_records(&providers, Some(units))
+    } else {
+        cached_signatures(&providers, &signature_cache_path(root), false, |providers| {
+            extract_provider_records(providers, None)
+        })
+    };
     let mut candidates: HashMap<_, Option<SigMirror>> = HashMap::new();
-    for sig in stock_signature_records(root, Some(units)) {
+    for sig in signatures.into_iter().filter(|sig| units.contains(&sig.unit)) {
         let key = (sig.unit.clone(), sig.name.clone());
         match candidates.entry(key).or_insert_with(|| Some(sig.clone())) {
             Some(first) if first.nargs == sig.nargs && first.params == sig.params
@@ -135,25 +149,35 @@ pub fn stock_signatures_at(
     candidates.into_iter().filter_map(|(key, value)| value.map(|value| (key, value))).collect()
 }
 
-fn stock_signature_records(root: &Path, units: Option<&HashSet<String>>) -> Vec<SigMirror> {
+struct SignatureProvider {
+    source: String,
+    build: &'static str,
+    bytes: Vec<u8>,
+}
+
+fn signature_providers(root: &Path) -> Vec<SignatureProvider> {
     let mut files = Vec::new();
     for (provider, build) in crate::toolchain::stock_roots_at(root) {
-        files.extend(crate::toolchain::STOCK_FILENAMES.into_iter().map(|name| {
+        files.extend(crate::toolchain::STOCK_FILENAMES.into_iter().filter_map(|name| {
             let path = provider.join(name);
             let source = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned();
-            (source, path, build)
+            Some(SignatureProvider { source, build, bytes: std::fs::read(path).ok()? })
         }));
     }
+    files.sort_by(|left, right| left.source.cmp(&right.source));
+    files
+}
+
+fn extract_provider_records(providers: &[SignatureProvider], units: Option<&HashSet<String>>) -> Vec<SigMirror> {
     let mut signatures = Vec::new();
-    for (source, path, build) in files {
-        let Ok(data) = std::fs::read(path) else { continue };
-        let Ok(images) = split_library(&data) else { continue };
+    for SignatureProvider { source, build, bytes } in providers {
+        let Ok(images) = split_library(bytes) else { continue };
         for image in images.into_iter().filter(|image| {
             units.map_or(image.name != "System", |names| names.contains(&image.name))
         }) {
             let Some(version) = TpuVersion::from_magic(image.bytes) else { continue };
             let Ok(unit) = read_tpu(image.bytes, version) else { continue };
-            signatures.extend(extract_signatures(image.bytes, &unit, version, build, &source));
+            signatures.extend(extract_signatures(image.bytes, &unit, version, build, source));
         }
     }
     signatures.sort_by(|left, right| {
@@ -162,9 +186,121 @@ fn stock_signature_records(root: &Path, units: Option<&HashSet<String>>) -> Vec<
     signatures
 }
 
+#[derive(Deserialize, PartialEq, Serialize)]
+struct ProviderDigest {
+    path: String,
+    build: String,
+    sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SignatureCache {
+    version: u32,
+    inputs: Vec<ProviderDigest>,
+    signatures: Vec<SigMirror>,
+}
+
+pub fn signature_cache_path(root: &Path) -> PathBuf {
+    root.join("build/signatures-rust.json")
+}
+
+pub fn refresh_signature_cache(root: &Path) {
+    let providers = signature_providers(root);
+    cached_signatures(&providers, &signature_cache_path(root), true, |providers| {
+        extract_provider_records(providers, None)
+    });
+}
+
+fn cached_signatures(
+    providers: &[SignatureProvider], path: &Path, force: bool,
+    extract: impl FnOnce(&[SignatureProvider]) -> Vec<SigMirror>,
+) -> Vec<SigMirror> {
+    const VERSION: u32 = 1;
+    let inputs: Vec<_> = providers.iter().map(|provider| ProviderDigest {
+        path: provider.source.clone(),
+        build: provider.build.to_owned(),
+        sha256: format!("{:x}", Sha256::digest(&provider.bytes)),
+    }).collect();
+    if !force {
+        if let Ok(file) = std::fs::File::open(path) {
+            if let Ok(cache) = serde_json::from_reader::<_, SignatureCache>(std::io::BufReader::new(file)) {
+                if cache.version == VERSION && cache.inputs == inputs {
+                    return cache.signatures;
+                }
+            }
+        }
+    }
+    let cache = SignatureCache { version: VERSION, inputs, signatures: extract(providers) };
+    let _ = save_signature_cache(path, &cache);
+    cache.signatures
+}
+
+fn save_signature_cache(path: &Path, cache: &SignatureCache) -> std::io::Result<()> {
+    use std::fs::{self, OpenOptions};
+    use std::io::{BufWriter, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let index = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".signatures-{}-{index}.tmp", std::process::id()));
+    let file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let mut output = BufWriter::new(file);
+    let result = serde_json::to_writer(&mut output, cache).map_err(std::io::Error::other)
+        .and_then(|_| output.flush());
+    drop(output);
+    let result = result.and_then(|_| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
 #[cfg(all(test, not(feature = "python")))]
 mod native_stock_signature_checks {
     use super::*;
+
+    fn stock_signature_records(root: &Path, units: Option<&HashSet<String>>) -> Vec<SigMirror> {
+        extract_provider_records(&signature_providers(root), units)
+    }
+
+    #[test]
+    #[ignore = "requires the installed stock Turbo Pascal compiler libraries"]
+    fn signature_cache_reuse() {
+        use std::cell::Cell;
+        use std::fs;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let providers = signature_providers(root);
+        let directory = root.join(format!("build/tmp/signature-cache-{}", std::process::id()));
+        fs::create_dir_all(directory.parent().unwrap()).unwrap();
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("signatures.json");
+        let extracts = Cell::new(0);
+        let run = |force| cached_signatures(&providers, &path, force, |providers| {
+            extracts.set(extracts.get() + 1);
+            extract_provider_records(providers, None)
+        });
+        let first = run(false);
+        assert!(first.len() > 1000);
+        assert_eq!(extracts.get(), 1);
+        assert!(path.is_file());
+        assert_eq!(run(false), first);
+        assert_eq!(extracts.get(), 1);
+        run(true);
+        assert_eq!(extracts.get(), 2);
+        let mut payload: SignatureCache = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        payload.inputs[0].sha256 = "0".repeat(64);
+        fs::write(&path, serde_json::to_vec(&payload).unwrap()).unwrap();
+        assert_eq!(run(false), first);
+        assert_eq!(extracts.get(), 3);
+        fs::write(&path, "{ not json").unwrap();
+        assert_eq!(run(false), first);
+        assert_eq!(extracts.get(), 4);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
 
     #[test]
     #[ignore = "requires the installed stock Turbo Pascal compiler libraries"]

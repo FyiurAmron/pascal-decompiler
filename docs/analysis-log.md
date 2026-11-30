@@ -13289,6 +13289,48 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-11-30 Standalone unit-base aliases and System placement:
+  the native planner keeps object-named publics and renames a free
+  entry or, when allowed, one with only qualified source callers.
+  System demand includes linked OMF externals; unused extractions
+  keep their documentary bytes, while a verified stock candidate
+  may use a zero-width alias. Four reciprocal mappings passed,
+  bringing the census to 1,402 of 1,440. Planning decisions and
+  emitted files matched the BOMBKI, OTCHLAN, and DIGIWARR baselines
+  with main-procedure splicing both off and on. The native core
+  passed 1,328 tests, all ten live compiler cases passed, and
+  the BOMBKI main-only smoke matched in 3.409 s wall.
+- 2026-11-30 Standalone record-field stores: direct record fields
+  accept word arithmetic and byte-to-word widening. The OTCHLAN
+  pre-link comparison changed three stores in OTCHLAN.PAS and kept
+  the same 39 pre-entry candidates and unit span counts. The
+  BOMBKI and DIGIWARR source and planning captures matched.
+  Two reciprocal test mappings brought the census to 1,398 of
+  1,440. The native core passed 1,324 tests across 43 suites;
+  all ten live tests passed, including the raw and cracked OTCHLAN
+  rebuilds and the byte-exact DIGIWARR rebuild with the cyan 11/26
+  marker. BOMBKI main-only output matched in 3.231 s wall.
+- 2026-11-30 Standalone signature cache: the native CLI can force
+  extraction, and stock lookups reuse a disk cache while all provider
+  SHA-256 digests match. The tests verified disk reuse, a forced
+  extraction, a stale digest, invalid JSON, and BOMBKI project
+  output after a forced refresh. Both Python references passed,
+  bringing verified coverage to 1,396 of 1,440.
+- 2026-11-30 Standalone linked Text recovery: Text-only I/O helpers
+  recover the record at OTCHLAN ds:2B32h and convert its Assign,
+  Reset, ReadLn and Close calls in TPD0D57. The pre-link comparison
+  changed only TPD0D57.PAS. Raw and cracked OTCHLAN still rebuilt
+  byte-for-byte, and DIGIWARR preserved its exact EXE and cyan 11/26
+  marker. The native core passed 1,322 cases across 43 suites; the
+  census reached 1,394 of 1,440. BOMBKI main-only output matched
+  in 3.155 s wall.
+- 2026-11-30 Standalone stock-patch contracts: the native CLI scans
+  anchored stock windows and offers to record patches for project
+  bundles. The writer restores moved TPU relocations and reuses an
+  identical record and TPU. The OTCHLAN Crt test found one changed
+  window with six spans; the offer test checked terminal and
+  nonterminal responses, elapsed prompt time, repeated offers, and
+  conflicting flags. The census verified 1,393 of 1,440 Python cases.
 - 2026-11-30 Standalone decode, loop, and reachability contracts:
   text-built instructions derive IDs from the observed mnemonic
   table and shared decodes preserve instruction identity across

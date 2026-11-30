@@ -1,11 +1,13 @@
 //! Read and verify recorded changes to a compiled stock unit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::tpu_layout::{read_tpu, unit_offsets, Reloc, TpuVersion};
+use crate::stock_catalog::StockWindow;
+use crate::tpu_layout::{read_tpu, unit_offsets, Block, Reloc, TpuVersion};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PatchSpan {
@@ -206,7 +208,243 @@ pub fn find_matching_record(directory: &Path, stem: &str, text: &str) -> Option<
     None
 }
 
+fn moved_relocations(window: &StockWindow<'_>, block: &Block) -> Result<Option<PatchRelocations>, String> {
+    let start = window.differences.iter().map(|span| span.offset).min().ok_or("no patch spans")?;
+    let end = window.differences.iter().map(|span| span.offset + span.patched.len())
+        .max().ok_or("no patch spans")?;
+    let slots: Vec<_> = block.relocs.iter().map(|reloc| {
+        let at = reloc.offset as usize;
+        let width = if (reloc.rtype >> 4) & 3 < 2 { 2 } else { 4 };
+        (at..at + width, reloc)
+    }).collect();
+    let overlaps = |a: &std::ops::Range<usize>, b: &std::ops::Range<usize>| {
+        a.start < b.end && b.start < a.end
+    };
+    let mut range = start..end;
+    if !slots.iter().any(|(slot, _)| overlaps(slot, &range)) {
+        return Ok(None);
+    }
+    loop {
+        let mut grown = range.clone();
+        for (slot, _) in &slots {
+            if overlaps(slot, &range) {
+                grown = grown.start.min(slot.start)..grown.end.max(slot.end);
+            }
+        }
+        if grown == range {
+            break;
+        }
+        range = grown;
+    }
+    if window.relocations.iter().any(|&at| overlaps(&(at..at + 2), &range)) {
+        return Err("a loader relocation sits in the patch window".into());
+    }
+    let read_word = |code: &[u8], at| {
+        code.get(at..at + 2).map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .ok_or("relocation operand exceeds patch block")
+    };
+    let mut targets = BTreeMap::new();
+    for (slot, reloc) in &slots {
+        if !range.contains(&slot.start) && (reloc.rtype >> 4) & 3 == 1 {
+            let value = read_word(window.linked, slot.start)?;
+            targets.entry(value).or_insert(*reloc);
+        }
+    }
+    let mut code = window.linked.get(range.clone()).ok_or("patch window exceeds linked block")?.to_vec();
+    let mut entries = Vec::new();
+    for insn in crate::s6::disassemble_rs(window.linked, 0, &HashSet::new()) {
+        let prefix = usize::from(matches!(insn.raw.first(), Some(0x26 | 0x2e | 0x36 | 0x3e)));
+        let operand = match insn.raw.get(prefix..) {
+            Some([0xa0..=0xa3, ..]) => prefix + 1,
+            Some([opcode, modrm, _, _, ..]) if modrm & 0xc7 == 0x06
+                && !matches!(opcode, 0xe8 | 0xe9 | 0xeb) => prefix + 2,
+            _ => continue,
+        };
+        let at = insn.addr as usize + operand;
+        if !range.contains(&at) || at + 2 > insn.end() as usize {
+            continue;
+        }
+        let value = read_word(window.linked, at)?;
+        let source = targets.get(&value)
+            .ok_or_else(|| format!("unresolved memory operand {value:#06X} at {at:#X}"))?;
+        let word = read_word(&block.code, source.offset as usize)?;
+        let start = at - range.start;
+        code.get_mut(start..start + 2).ok_or("operand crosses the patch window")?
+            .copy_from_slice(&word.to_le_bytes());
+        entries.push((Reloc { offset: at as i64, ..(*source).clone() }, word));
+    }
+    Ok(Some(PatchRelocations { start: range.start, end: range.end, entries, code }))
+}
+
 impl StockPatch {
+    /// Build a record from a placed stock window and its original provider.
+    pub fn from_window(window: &StockWindow<'_>, stock: &StockImage) -> Result<Self, String> {
+        let version = TpuVersion::from_magic(&stock.bytes).ok_or("unsupported stock TPU")?;
+        let unit = read_tpu(&stock.bytes, version).map_err(|error| error.to_string())?;
+        let block = usize::try_from(window.block.index).map_err(|_| "invalid stock block index")?;
+        let parsed = unit.code.blocks.get(block).ok_or("missing stock block")?;
+        if window.block.code.is_empty() {
+            return Err("stock block has no code".into());
+        }
+        let mut matches = stock.bytes.windows(window.block.code.len()).enumerate()
+            .filter_map(|(offset, code)| (code == window.block.code).then_some(offset));
+        let block_tpu_offset = matches.next().ok_or("stock block is absent")?;
+        if matches.next().is_some() || parsed.code != window.block.code {
+            return Err("stock block placement is ambiguous or disagrees with its index".into());
+        }
+        Ok(Self {
+            unit: window.block.unit.clone(),
+            builds: window.builds.iter().filter(|&&build| window.names.iter().any(|name| name.2 == build))
+                .map(|&build| build.to_owned()).collect(),
+            source: stock.source.clone(),
+            source_sha256: stock.sha256.clone(),
+            tpu_offset: stock.offset,
+            block, block_tpu_offset, base: window.offset,
+            spans: window.differences.iter().map(|span| PatchSpan {
+                offset: span.offset, original: span.original.clone(), patched: span.patched.clone(),
+            }).collect(),
+            relocations: moved_relocations(window, parsed)?,
+        })
+    }
+
+    fn render(&self) -> String {
+        fn hex_bytes(bytes: &[u8]) -> String {
+            let mut text = String::with_capacity(2 * bytes.len());
+            for byte in bytes {
+                write!(text, "{byte:02x}").unwrap();
+            }
+            text
+        }
+
+        let mut text = format!(
+            "# Stock-unit patch record. Provenance unknown: TPL/TPU\n\
+             # edit versus post-link EXE patch. Review before use.\n\
+             [patch]\nunit = {}\nbuilds = {}\nsource = {}\nsource_sha256 = {}\n\
+             tpu_offset = 0x{:X}\nblock = {}\nblock_tpu_offset = 0x{:X}\nbase = 0x{:X}\n",
+            self.unit, self.builds.join(", "), self.source.display(), self.source_sha256,
+            self.tpu_offset, self.block, self.block_tpu_offset, self.base,
+        );
+        for (index, span) in self.spans.iter().enumerate() {
+            write!(text, "[span.{}]\noffset = 0x{:X}\noriginal = {}\npatched = {}\n",
+                index + 1, span.offset, hex_bytes(&span.original), hex_bytes(&span.patched)).unwrap();
+        }
+        if let Some(patch) = &self.relocations {
+            let entries: Vec<_> = patch.entries.iter().map(|(reloc, word)| {
+                format!("0x{:X}:{}:0x{:X}:{}:0x{:X}:0x{word:04X}",
+                    reloc.offset, reloc.unit_num, reloc.rtype, reloc.rblock, reloc.roffset)
+            }).collect();
+            write!(text, "[relocs]\nwindow = 0x{:X}..0x{:X}\nentries = {}\ncode = {}\n",
+                patch.start, patch.end, entries.join(", "), hex_bytes(&patch.code)).unwrap();
+        }
+        text
+    }
+
+    /// Offer a detected patch and return only time spent waiting for the answer.
+    pub fn offer(
+        &self, directory: &Path, stock: &[u8], paragraph: i64, accept: Option<bool>,
+        terminal: bool, input: &mut impl std::io::BufRead, diagnostics: &mut impl std::io::Write,
+        mut elapsed: impl FnMut() -> std::time::Duration,
+    ) -> Result<std::time::Duration, String> {
+        use std::time::Duration;
+
+        if find_matching_record(directory, &self.unit.to_ascii_lowercase(), &self.render()).is_some() {
+            return Ok(Duration::ZERO);
+        }
+        let bytes: usize = self.spans.iter().map(|span| span.patched.len()).sum();
+        let io_error = |error: std::io::Error| error.to_string();
+        let waited = match (accept, terminal) {
+            (Some(true), _) => Duration::ZERO,
+            (None, true) => {
+                write!(diagnostics, "  Stock patch detected: {} block {}, {} spans ({bytes} bytes) at {paragraph:04X}h. Create patch entry? [y/N] ",
+                    self.unit, self.block, self.spans.len()).map_err(io_error)?;
+                diagnostics.flush().map_err(io_error)?;
+                let asked = elapsed();
+                let mut answer = String::new();
+                input.read_line(&mut answer).map_err(io_error)?;
+                let waited = elapsed().saturating_sub(asked);
+                if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    return Ok(waited);
+                }
+                waited
+            }
+            _ => {
+                writeln!(diagnostics, "  patch available: {} block {} ({bytes} bytes); -y records it",
+                    self.unit, self.block).map_err(io_error)?;
+                return Ok(Duration::ZERO);
+            }
+        };
+        match self.write(directory, stock) {
+            Ok((record, tpu, true)) => {
+                let name = directory.file_name().unwrap_or(directory.as_os_str()).to_string_lossy();
+                writeln!(diagnostics, "  patch recorded: {name}/{record} + {tpu}").map_err(io_error)?;
+            }
+            Ok(_) => {}
+            Err(error) => writeln!(diagnostics, "  patch skipped ({}: {error})", self.unit).map_err(io_error)?,
+        }
+        Ok(waited)
+    }
+
+    /// Store a verified record and TPU, reusing an identical existing pair.
+    pub fn write(&self, directory: &Path, stock: &[u8]) -> Result<(String, String, bool), String> {
+        use std::fs::{self, OpenOptions};
+        use std::io::{ErrorKind, Write};
+
+        let stem = self.unit.to_ascii_lowercase();
+        if stem.is_empty() || !stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+            return Err("invalid stock unit name".into());
+        }
+        let text = self.render();
+        if parse_stock_patch(&text)? != *self {
+            return Err("stock patch fields do not round-trip".into());
+        }
+        let patched = self.recreate(stock)?;
+        let io_error = |error: std::io::Error| error.to_string();
+        fs::create_dir_all(directory).map_err(io_error)?;
+        // Serialize publication of a pair; the record is the last file written.
+        let lock = directory.join(format!(".{stem}.tpu.patch.lock"));
+        let guard = OpenOptions::new().write(true).create_new(true).open(&lock).map_err(io_error)?;
+        let result = (|| {
+            for index in 1.. {
+                let record = format!("{stem}.tpu.patch.{index}");
+                let tpu = format!("{stem}.tpu.{index}");
+                let record_path = directory.join(&record);
+                let tpu_path = directory.join(&tpu);
+                match fs::read_to_string(&record_path) {
+                    Ok(existing) if parse_stock_patch(&existing).is_ok_and(|existing| existing == *self) => {
+                        if fs::read(&tpu_path).map_err(io_error)? != patched {
+                            return Err("existing patch TPU does not match the record".into());
+                        }
+                        return Ok((record, tpu, false));
+                    }
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(io_error(error)),
+                }
+                let mut output = OpenOptions::new().write(true).create_new(true).open(&tpu_path)
+                    .map_err(io_error)?;
+                let publish = output.write_all(&patched).and_then(|_| {
+                    let mut record = OpenOptions::new().write(true).create_new(true).open(&record_path)?;
+                    if let Err(error) = record.write_all(text.as_bytes()) {
+                        drop(record);
+                        let _ = fs::remove_file(&record_path);
+                        return Err(error);
+                    }
+                    Ok(())
+                });
+                if let Err(error) = publish {
+                    drop(output);
+                    let _ = fs::remove_file(tpu_path);
+                    return Err(io_error(error));
+                }
+                return Ok((record, tpu, true));
+            }
+            unreachable!()
+        })();
+        drop(guard);
+        let cleanup = fs::remove_file(lock).map_err(io_error);
+        result.and_then(|pair| cleanup.map(|_| pair))
+    }
+
     /// Recreate the unit from the stock library pinned by this record.
     pub fn recreate_from_provider(&self, root: &Path) -> Result<Vec<u8>, String> {
         let path = root.join(&self.source);

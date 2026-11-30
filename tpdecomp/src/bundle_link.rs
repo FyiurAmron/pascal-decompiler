@@ -292,6 +292,10 @@ fn apply_tpu_images<'a>(
 }
 
 #[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/system_placement.rs"]
+mod system_placement_tests;
+
+#[cfg(all(test, not(feature = "python")))]
 mod tpu_exclusion_tests {
     use super::*;
     use crate::ledger::{patch_tag_name, shadowed, tpu_source};

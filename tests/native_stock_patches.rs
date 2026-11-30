@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use tpdecomp_rs::stock_patch::{find_matching_record, parse_stock_patch, stock_image_at, StockImage};
+use tpdecomp_rs::stock_patch::{find_matching_record, parse_stock_patch, stock_image_at, StockImage, StockPatch};
 use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
 
 fn root() -> &'static Path {
@@ -17,6 +17,105 @@ fn patches() -> std::path::PathBuf {
 fn stock() -> &'static StockImage {
     static STOCK: OnceLock<StockImage> = OnceLock::new();
     STOCK.get_or_init(|| stock_image_at(root(), "Crt", "7.01").unwrap())
+}
+
+fn detected_patch() -> (i64, StockPatch, StockImage) {
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::stock_catalog::StockCatalog;
+
+    let image = parse_mz_bytes(include_bytes!("../corpus/OTCHLAN.EXE")).unwrap();
+    let catalog = StockCatalog::discover(root());
+    let libraries = tpdecomp_rs::toolchain::bundled_tpls_at(root()).unwrap();
+    let scans = catalog.scan_patch_windows(&image, &libraries);
+    assert_eq!(scans.len(), 1);
+    let (paragraph, scan) = &scans[0];
+    let stock = stock_image_at(root(), &scan.block.unit, scan.builds[0]).unwrap();
+    let record = StockPatch::from_window(scan, &stock).unwrap();
+    (*paragraph, record, stock)
+}
+
+#[test]
+#[ignore = "requires stock Turbo Pascal 7.01 library"]
+fn stock_patch_roundtrip() {
+    let (paragraph, record, stock) = detected_patch();
+    assert_eq!(paragraph, 0x1b4c);
+    let directory = root().join(format!("build/tmp/native-stock-roundtrip-{}", std::process::id()));
+    std::fs::create_dir_all(directory.parent().unwrap()).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+
+    let (record_name, tpu_name, created) = record.write(&directory, &stock.bytes).unwrap();
+    assert!(created);
+    assert_eq!(record.write(&directory, &stock.bytes).unwrap(),
+        (record_name.clone(), tpu_name.clone(), false));
+    let mut actual: Vec<_> = std::fs::read_dir(&directory).unwrap()
+        .map(|entry| entry.unwrap().file_name()).collect();
+    actual.sort();
+    let mut expected = [std::ffi::OsString::from(&record_name), std::ffi::OsString::from(&tpu_name)];
+    expected.sort();
+    assert_eq!(actual, expected);
+    let record_path = directory.join(record_name);
+    let tpu_path = directory.join(tpu_name);
+    let patch = parse_stock_patch(&std::fs::read_to_string(&record_path).unwrap()).unwrap();
+    assert_eq!(patch.unit, "Crt");
+    assert_eq!(patch.spans.len(), 6);
+    assert_eq!(patch.recreate(&stock.bytes).unwrap(), std::fs::read(&tpu_path).unwrap());
+    assert!(parse_stock_patch("[patch]\nunit = Crt\n").is_err());
+    std::fs::remove_file(record_path).unwrap();
+    std::fs::remove_file(tpu_path).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+#[ignore = "requires stock Turbo Pascal 7.01 library"]
+fn patch_cli_flags_and_refusal() {
+    use std::fs;
+    use std::process::Command;
+    use std::time::Duration;
+
+    let (paragraph, record, stock) = detected_patch();
+    let directory = root().join(format!("build/tmp/native-stock-offer-{}", std::process::id()));
+    fs::create_dir_all(directory.parent().unwrap()).unwrap();
+    fs::create_dir(&directory).unwrap();
+    let run = |accept, terminal, mut answer: &[u8]| {
+        let mut diagnostics = Vec::new();
+        let mut ticks = [100, 105].into_iter();
+        let waited = record.offer(&directory, &stock.bytes, paragraph, accept, terminal,
+            &mut answer, &mut diagnostics, || Duration::from_secs(ticks.next().unwrap())).unwrap();
+        (waited, String::from_utf8(diagnostics).unwrap())
+    };
+    let record_path = directory.join("crt.tpu.patch.1");
+    let tpu_path = directory.join("crt.tpu.1");
+    let remove_pair = || {
+        fs::remove_file(&record_path).unwrap();
+        fs::remove_file(&tpu_path).unwrap();
+    };
+    assert!(run(Some(false), true, b"").1.contains("patch available"));
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+    assert!(run(None, false, b"").1.contains("-y records it"));
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+    for answer in [b"y\n".as_slice(), b"YES\n"] {
+        run(None, true, answer);
+        assert!(record_path.is_file());
+        remove_pair();
+    }
+    assert!(!run(None, true, b"n\n").1.contains("patch available"));
+    assert_eq!(run(None, true, b"y\n").0, Duration::from_secs(5));
+    assert!(record_path.is_file());
+    for accept in [Some(true), Some(false), None] {
+        assert_eq!(run(accept, false, b"").1, "");
+    }
+    let mut names: Vec<_> = fs::read_dir(&directory).unwrap()
+        .map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["crt.tpu.1", "crt.tpu.patch.1"]);
+    let conflict = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+        .arg(root().join("corpus/BOMBKI/BOMBKI.EXE"))
+        .arg("-p").arg(directory.join("bundle")).args(["--yes", "--no"])
+        .output().unwrap();
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8(conflict.stderr).unwrap().contains("--yes and --no cannot be combined"));
+    remove_pair();
+    fs::remove_dir(directory).unwrap();
 }
 
 fn check(index: usize, pins: &[(usize, Option<&[u8]>, &[u8])]) {

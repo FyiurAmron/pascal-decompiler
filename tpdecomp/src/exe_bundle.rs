@@ -128,7 +128,7 @@ fn reconstruct_bundle_attempt(
     let patched: HashSet<_> = provided_tpus.keys().copied().collect();
     let demoted: HashMap<_, _> = stock.demoted.into_iter().collect();
     let demoted_paragraphs: HashSet<_> = demoted.keys().copied().collect();
-    let mut system_symbols = layout.units.shift_remove(&system).ok_or("missing System segment")?;
+    let system_symbols = layout.units.shift_remove(&system).ok_or("missing System segment")?;
     let size = segments.iter().find(|segment| segment.paragraph == system)
         .ok_or("missing System code segment")?.size;
     let init = inits.get(&system).copied();
@@ -136,17 +136,13 @@ fn reconstruct_bundle_attempt(
     if !matches.code.iter().any(|hit| hit.block.unit.eq_ignore_ascii_case("System")) {
         return Err("cannot identify the linked stock System code".into());
     }
-    let system_only = if matches.initializers.is_empty() {
-        matches.code.iter().all(|hit| hit.block.unit.eq_ignore_ascii_case("System"))
-    } else {
-        matches.initializers.iter().all(|block| block.unit.eq_ignore_ascii_case("System"))
-    };
+    let stock_note = matches.note();
     let mut sources = IndexMap::new();
     let mut binaries = IndexMap::new();
     let mut span_counts = std::collections::BTreeMap::new();
     let mut main_symbols = MainBundleSymbols::default();
     let mut low_data_plan = None;
-    let mut unit_uses_system = false;
+    let mut system_pinned = false;
     let mut check_data_base = false;
     let mut padding = HashSet::new();
     let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -578,8 +574,7 @@ fn reconstruct_bundle_attempt(
         for (group, mut interface, implementation) in unit_plans {
             let mut notes = Vec::new();
             if let [paragraph] = group.as_slice() {
-                if let Some((source, uses_system, unit_votes, count)) = source_candidates.remove(paragraph) {
-                    unit_uses_system |= uses_system;
+                if let Some((source, unit_votes, count)) = source_candidates.remove(paragraph) {
                     votes.extend(unit_votes);
                     let file = format!("{}.PAS", layout.units[paragraph].0);
                     span_counts.insert(file.clone(), count);
@@ -620,8 +615,11 @@ fn reconstruct_bundle_attempt(
             }
             if group.iter().any(|paragraph| requirements.system_users.contains(paragraph)) {
                 interface.push(system_symbols.0.clone());
-                unit_uses_system |= group.iter().any(|paragraph| !patched.contains(paragraph));
             }
+            system_pinned |= group.iter().filter(|paragraph| {
+                !patched.contains(paragraph) && !demoted_paragraphs.contains(paragraph)
+            }).any(|paragraph| relocations.targets.get(paragraph).into_iter().flat_map(IndexMap::values)
+                .any(|target| target == &system_symbols.1 || layout.extra_publics[&system].contains_key(target)));
             let unit = emit_object_unit(&image, &layout, &relocations, ObjectUnit {
                 members: &group, notes: &notes, interface_uses: &interface, implementation_uses: &implementation,
                 data_declarations: &data_declarations, public_declarations: &declarations, init,
@@ -638,11 +636,8 @@ fn reconstruct_bundle_attempt(
         return Err("main block requires a linked System symbol".into());
     }
 
-    let qualified = format!("{}.", system_symbols.0);
+    use crate::system_recovery::{place_system_unit, SystemPlacement, LINKED_NOTE};
     let extras = &layout.extra_publics[&system];
-    let used = source.contains(&system_symbols.1) || source.contains(&qualified)
-        || unit_uses_system
-        || extras.keys().any(|symbol| source.contains(symbol));
     let data_symbol = format!("TPDR{:04X}", layout.data_paragraph);
     // A zero-filled initialized data head can be merged into the System
     // object's range. A recovered System owns its DS references, and any
@@ -656,31 +651,30 @@ fn reconstruct_bundle_attempt(
                     i64::from(u16::from_le_bytes([word[0], word[1]])) != layout.data_paragraph
                 })
         });
-    let alias = used && system_only && (extras.is_empty() || runtime_data_head) && !source.contains(&qualified)
-        && rejected_aliases.is_some_and(|names| !names.contains(&system_symbols.0));
-    let marker = if used {
+    let alias_evidence = stock_note.as_deref()
+        .filter(|_| rejected_aliases.is_some_and(|names| !names.contains(&system_symbols.0)));
+    let provided_sources: HashSet<_> = provided_tpus.values().map(|patch| format!("{}.PAS", patch.name)).collect();
+    let placement = place_system_unit(&system_symbols.0, &system_symbols.1, extras,
+        std::iter::once(source.as_str()).chain(sources.iter().filter_map(|(file, source)| {
+            (!file.starts_with('_') && !provided_sources.contains(file)).then_some(source.as_str())
+        })),
+        system_pinned, alias_evidence, runtime_data_head);
+    if placement != SystemPlacement::Documentary {
         main_symbols.uses.insert(0, system_symbols.0.clone());
         MainEmission { source, votes: main_votes, pre_entry_scan, group_metrics: main_group_metrics } =
             reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
-        if alias {
-            let (start, _) = layout.bounds[&system];
-            layout.bounds.insert(system, (start, start));
-            if runtime_data_head {
-                layout.extra_publics[&system].clear();
-                layout.hosts.shift_remove(&layout.data_paragraph);
-            }
-            crate::system_recovery::ALIAS_NOTE
-        } else {
-            "{ System unit segment: binary object kept for linking, never decoded }"
+    }
+    if placement == SystemPlacement::Alias {
+        let bounds = &mut layout.bounds[&system];
+        bounds.1 = bounds.0;
+        if runtime_data_head {
+            layout.extra_publics[&system].clear();
+            layout.hosts.shift_remove(&layout.data_paragraph);
         }
-    } else {
-        system_symbols.0.insert(0, '_');
-        "{ documentation only: System unit equivalent, never linked }"
-    };
-    crate::bundle_plan::fix_link_order(&mut sources, &mut source, &main_symbols.code_units, &demoted);
-    let mut notes = vec![marker.into()];
-    notes.extend(matches.note());
-    layout.units.insert(system, system_symbols);
+    }
+    let mut notes = vec![LINKED_NOTE.into()];
+    notes.extend(stock_note);
+    layout.units.insert(system, system_symbols.clone());
     let mut relocations = bundle_relocations(&image, &layout, &Default::default());
     relocations.set_data_carrier(&image, &layout, system, "Input");
     let documentary = emit_object_unit(&image, &layout, &relocations, ObjectUnit {
@@ -688,6 +682,27 @@ fn reconstruct_bundle_attempt(
         data_declarations: &[], public_declarations: &Default::default(), init: ObjectInit::Empty,
     })?;
     sources.insert(format!("{}.PAS", documentary.name), documentary.source);
+    binaries.extend(documentary.objects);
+    placement.apply(&system_symbols.0, &system_symbols.1, &mut sources, &mut binaries)?;
+    placement.update_uses(&mut source, &system_symbols.0);
+    if placement == SystemPlacement::Documentary {
+        layout.units[&system].0.insert(0, '_');
+    }
+    if rejected_aliases.is_some() {
+        // A BASM caller in the final program can retain a segment-base
+        // operand even when its target unit was regenerated as Pascal.
+        let targets = crate::bundle_plan::main_base_references(&source, &layout.units);
+        if !targets.is_empty() {
+            let decoded = layout.units.iter().filter_map(|(&paragraph, (unit, _))| {
+                span_counts.contains_key(&format!("{unit}.PAS")).then_some(paragraph)
+            }).collect();
+            crate::bundle_plan::alias_unit_base_publics(
+                &mut sources, &mut source, &decoded, &layout.entries, &layout.units,
+                &[(image.cs, targets)].into(), true,
+            );
+        }
+    }
+    crate::bundle_plan::fix_link_order(&mut sources, &mut source, &main_symbols.code_units, &demoted);
     sources.insert(main_program_file(path), source);
     if let Some(plan) = low_data_plan.filter(|_| sources.values().any(|source| low_data::uses_table_views(source))) {
         let main = &mut sources[&main_program_file(path)];
@@ -714,7 +729,6 @@ fn reconstruct_bundle_attempt(
     for patch in provided_tpus.into_values() {
         binaries.insert(format!("{}.TPU", patch.name), patch.bytes.clone());
     }
-    binaries.extend(documentary.objects);
     crate::data_layout::drop_padding_from_sources(&mut sources, &padding, crate::config::active().drop_padding);
     for (original, renamed) in crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources) {
         if let Some(count) = span_counts.remove(&original) {
@@ -849,7 +863,7 @@ fn emit_independent_unit(
     system: (&str, &str),
     aliases: &std::collections::BTreeMap<i64, String>,
     line_tables: &std::collections::BTreeMap<String, crate::tpulines::ProcLines>,
-) -> Option<(String, bool, Vec<crate::s1b::VsinkVote>, crate::report::SpanCount)> {
+) -> Option<(String, Vec<crate::s1b::VsinkVote>, crate::report::SpanCount)> {
     let comments = true;
     let total = unit.bodies.procedures.len();
     let mut rendered = render_linked_procedures(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
@@ -882,7 +896,7 @@ fn emit_independent_unit(
         absolute_tables: &Default::default(), absolute_vars: &Default::default(),
         absolute_lines: &[], init_labels: &Default::default(),
     });
-    Some((source, uses_system, votes, count))
+    Some((source, votes, count))
 }
 
 fn string_alias_lines(aliases: &std::collections::BTreeMap<i64, String>) -> Vec<String> {
