@@ -19,7 +19,7 @@ fn decode_hex(text: &str) -> Vec<u8> {
 fn s6_ids_match_known_values() {
     use tpdecomp_rs::s6::disassemble_rs;
 
-    let pinned: BTreeMap<_, _> = include_str!("fixtures/s6-mnemonic-ids.txt").lines().skip(1)
+    let pinned: BTreeMap<_, _> = include_str!("../tpdecomp/src/s6-mnemonic-ids.txt").lines().skip(1)
         .map(|row| {
             let (id, name) = row.split_once('\t').unwrap();
             (name, id.parse::<i64>().unwrap())
@@ -40,6 +40,35 @@ fn s6_ids_match_known_values() {
     for dead in ["db", "cbw", "cwd", "pusha", "rep", "repne", "retn", "lret", "iretd"] {
         assert!(!pinned.contains_key(dead), "{dead}");
     }
+}
+
+#[test]
+fn s6_id_derivation() {
+    use tpdecomp_rs::s6::MInsn;
+
+    for (raw, mnemonic, operand, explicit, expected) in [
+        (0x90, "nop", "", None, 510),
+        (0x90, "nop", "", Some(7), 7),
+        (0x00, "db", "00h", None, 0),
+        (0x98, "cbw", "", None, 0),
+        (0x90, "", "", None, 0),
+    ] {
+        assert_eq!(MInsn::from_text(0, vec![raw], mnemonic, operand, explicit).id, expected);
+    }
+}
+
+#[test]
+fn disassemble_memoizes_shared_objects() {
+    use std::sync::Arc;
+    use tpdecomp_rs::s6::disassemble_shared;
+
+    let code = b"\x90\x90";
+    let mut first = disassemble_shared(code, 0, &Default::default());
+    let second = disassemble_shared(code, 0, &Default::default());
+    assert_eq!(first, second);
+    assert!(first.iter().zip(&second).all(|(a, b)| Arc::ptr_eq(a, b)));
+    first.push(Arc::clone(&second[0]));
+    assert_eq!(disassemble_shared(code, 0, &Default::default()).len(), 2);
 }
 
 #[test]
@@ -121,7 +150,7 @@ fn s6_prefix_guard_table() {
 fn s6_map_matches_live_capstone() {
     use std::{fs, path::Path};
 
-    let pinned: BTreeMap<&str, u32> = include_str!("fixtures/s6-mnemonic-ids.txt").lines().skip(1)
+    let pinned: BTreeMap<&str, u32> = include_str!("../tpdecomp/src/s6-mnemonic-ids.txt").lines().skip(1)
         .map(|row| {
             let (id, mnemonic) = row.split_once('\t').unwrap();
             (mnemonic, id.parse().unwrap())

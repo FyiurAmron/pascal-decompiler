@@ -1,4 +1,4 @@
-# Capstone 5.0.x mnemonic and ID pins from tpdecomp.mnemonic_ids.
+# Observed Capstone 5.0.x mnemonic and ID pairs from tpdecomp.mnemonic_ids.
 1	aaa
 2	aad
 3	aam

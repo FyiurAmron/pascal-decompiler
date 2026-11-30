@@ -190,6 +190,51 @@ mod native_group_metrics {
     use super::*;
 
     #[test]
+    fn trivial_jump_conversion() {
+        use crate::x86_ids::X86_INS_JMP;
+
+        let jump = |addr, target, short| {
+            let raw = if short {
+                vec![0xeb, (target - addr - 2) as u8]
+            } else {
+                [&[0xe9], &((target - addr - 3) as i16).to_le_bytes()[..]].concat()
+            };
+            MirrorLine {
+                text: format!("    jmp L{target:04X}"), nbytes: raw.len() as i64,
+                insn: Some(MInsn { addr, raw, mnemonic: "jmp".into(), op_str: format!("{target:#x}"),
+                    reloc: false, branch_target: Some(target), far_call: None, id: X86_INS_JMP }),
+                ..Default::default()
+            }
+        };
+        let label = |target| MirrorLine {
+            text: format!("  L{target:04X}:"), defs: vec![target], refs: vec![target], plabel: true,
+            ..Default::default()
+        };
+        let header = MirrorLine { text: "  if G0052 = 1 then".into(), nbytes: 8, stmt: true, ..Default::default() };
+        let far = label(0x1000);
+        let mut long = vec![header.clone(), far.clone(), jump(0x200, 0x1000, false)];
+        goto_trivial_jumps(&mut long);
+        assert_eq!(long[2].text, "  goto L1000;");
+        assert!(long[2].stmt);
+        assert_eq!(long[2].refs, [0x1000]);
+        let mut short = vec![header.clone(), far.clone(), jump(0x200, 0x1000, true)];
+        goto_trivial_jumps(&mut short);
+        assert_eq!(short[2].text, "  goto L1000;");
+        let mut near = vec![header.clone(), label(0x210), jump(0x200, 0x210, false)];
+        goto_trivial_jumps(&mut near);
+        assert!(near[2].text.trim_start().starts_with("jmp"));
+        let mut asm_only = vec![far.clone(), jump(0x200, 0x1000, false)];
+        goto_trivial_jumps(&mut asm_only);
+        assert!(asm_only[1].text.trim_start().starts_with("jmp"));
+        let mut local = jump(0x1f0, 0x300, false);
+        local.text = "    jmp @L0300".into();
+        let asm_label = MirrorLine { text: "    @L0300:".into(), ..Default::default() };
+        let mut crossing = vec![header, far, local, jump(0x200, 0x1000, false), asm_label];
+        goto_trivial_jumps(&mut crossing);
+        assert!(crossing[3].text.trim_start().starts_with("jmp"));
+    }
+
+    #[test]
     fn trailing_note_shortens_then_stays_silent() {
         let code = "    db 74h, 00h";
         assert_eq!(trailing_note(code, "je 0x10", "label in another asm statement, emitted as data", 120),
@@ -898,7 +943,52 @@ pub fn split_main_source(
         return Err(tape.outcome);
     };
     let mut lines = items.into_iter();
-    Ok(groups.into_iter().map(|(start, end)| lines.by_ref().take(end - start).collect()).collect())
+    Ok(groups.into_iter().map(|(start, end)| {
+        let mut group: Vec<_> = lines.by_ref().take(end - start).collect();
+        goto_trivial_jumps(&mut group);
+        group
+    }).collect())
+}
+
+/// Render same-part jumps to Pascal labels without splitting an ASM-local edge.
+fn goto_trivial_jumps(group: &mut [MirrorLine]) {
+    use crate::x86_ids::X86_INS_JMP;
+
+    if !group.iter().any(|line| line.stmt) || !group.iter().any(|line| line.plabel) {
+        return;
+    }
+    let targets: HashSet<_> = group.iter().filter(|line| line.plabel)
+        .flat_map(|line| line.defs.iter().copied()).collect();
+    let asm_labels: HashMap<_, _> = group.iter().enumerate().filter_map(|(index, line)| {
+        let name = line.text.trim().strip_prefix("@L")?.strip_suffix(':')?;
+        Some((name, index))
+    }).collect();
+    let mut pairs = Vec::new();
+    for (user, line) in group.iter().enumerate() {
+        let line = line.text.trim();
+        if line.starts_with("@L") && line.ends_with(':') {
+            continue;
+        }
+        pairs.extend(line.match_indices("@L").filter_map(|(offset, _)| {
+            let name = line.get(offset + 2..offset + 6)?;
+            let &definition = asm_labels.get(name)?;
+            Some((user.min(definition), user.max(definition)))
+        }));
+    }
+    for (index, line) in group.iter_mut().enumerate() {
+        let Some(insn) = line.insn.as_ref() else { continue };
+        let Some(target) = insn.branch_target else { continue };
+        if line.stmt || !line.text.trim_start().starts_with("jmp")
+            || insn.id != X86_INS_JMP || has_pfx(&insn.raw, &[0xf2])
+            || !targets.contains(&target) || crate::s1a::shortenable_jump(insn)
+            || pairs.iter().any(|&(start, end)| start < index && index < end)
+        {
+            continue;
+        }
+        line.text = format!("  goto {};", pascal_label_name(target));
+        line.stmt = true;
+        line.refs = vec![target];
+    }
 }
 
 /// Test-only probes (leaf differentials; the fixpoint

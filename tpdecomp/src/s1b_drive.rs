@@ -186,10 +186,7 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
         let mut advanced = false;
         for name in TABLE.iter() {
             let mark = engine.found.order.len();
-            let mut verdict = engine.step(name, pos);
-            if soft && verdict == RowVerdict::Abort {
-                verdict = RowVerdict::Next;
-            }
+            let verdict = soften_abort(soft, || engine.step(name, pos));
             if !matches!(verdict, RowVerdict::Commit(_)) {
                 engine.found.order.truncate(mark);
             }
@@ -211,6 +208,30 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
         }
     }
     Some(true)
+}
+
+fn soften_abort(soft: bool, attempt: impl FnOnce() -> RowVerdict) -> RowVerdict {
+    match attempt() {
+        RowVerdict::Abort if soft => RowVerdict::Next,
+        verdict => verdict,
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_tests {
+    use super::*;
+
+    #[test]
+    fn soften_abort_demotes_vetoes_only() {
+        let mut calls = Vec::new();
+        let mut attempt = |pos: i64| {
+            calls.push(pos);
+            if pos == 0 { RowVerdict::Abort } else { RowVerdict::Commit(pos + 1) }
+        };
+        assert_eq!(soften_abort(true, || attempt(0)), RowVerdict::Next);
+        assert_eq!(soften_abort(true, || attempt(3)), RowVerdict::Commit(4));
+        assert_eq!(calls, [0, 3]);
+    }
 }
 
 /// Twin of the `_span_shapes` post-scan tail: goto-loop

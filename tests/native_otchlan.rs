@@ -51,6 +51,183 @@ mod layout_evidence {
     }
 
     #[test]
+    fn str_eq_local_names_frame_string() {
+        use tpdecomp_rs::frame_layout::{partition_locals, FrameEvidence};
+        use tpdecomp_rs::model::HelperMirror;
+        use tpdecomp_rs::s1b::{Engine, SpanCtx};
+        use tpdecomp_rs::s6::disassemble_rs;
+
+        let unit = 0x17c6;
+        let start = 4;
+        let system = MAIN.system_segment.unwrap();
+        let analysis = exe::analyse_linked_code(&IMAGE, unit).unwrap();
+        let &(_, end) = analysis.spans.iter().find(|&&(entry, _)| entry == start).unwrap();
+        let base = (unit * 16) as usize;
+        let relocations = IMAGE.relocs.iter().filter_map(|&(holder, offset)| {
+            (holder == unit && (start..end).contains(&offset)).then_some(offset)
+        }).collect();
+        let full = disassemble_rs(&IMAGE.image[base + start as usize..base + end as usize],
+            start, &relocations);
+        let shell = exe::split_span_shell(&full, start, end, Some(system)).unwrap();
+        let middle: Vec<_> = full.into_iter().filter(|insn| {
+            (shell.local_end..shell.epilogue).contains(&insn.addr)
+        }).collect();
+        let (_, frame_locals) = partition_locals(&middle, shell.local_bytes, 256,
+            &FrameEvidence::default()).unwrap();
+        let (_, records) = exe::linked_strings(&IMAGE, unit).unwrap();
+        let mut previous = 0;
+        let ranges = analysis.spans.iter().map(|&(start, end)| {
+            let run = (previous, start);
+            previous = end;
+            run
+        }).collect();
+        let record_text: indexmap::IndexMap<_, _> = records.into_iter()
+            .filter(|record| record.offset < start).map(|record| (record.offset, record.bytes)).collect();
+        let run_order: Vec<_> = record_text.keys().copied().collect();
+        assert_eq!(run_order, [0, 2]);
+        let (_, end) = IMAGE.relocation_segment_ranges().into_iter()
+            .find(|&(paragraph, _)| paragraph == system).unwrap();
+        let helpers = helpers::shape_offsets(&IMAGE.image[(system * 16) as usize..(end * 16) as usize])
+            .into_iter().map(|(offset, shape)| (offset, HelperMirror {
+                name: shape.name, pops: shape.pops, framed: shape.framed, note: shape.note,
+            })).collect();
+        let context = SpanCtx {
+            helpers, record_text, run_order, run_ranges: ranges,
+            spans: analysis.spans.iter().map(|&(start, _)| start).collect(),
+            system_seg: Some(system), paragraph: unit, body_start: shell.local_end,
+            body_end: shell.epilogue, frame_locals, rtl_safe: true, ..SpanCtx::default()
+        };
+        let mut engine = Engine::new(middle, context, false);
+        assert!(tpdecomp_rs::s1b_drive::shapes(&mut engine, false));
+        assert!(engine.found.conds.is_empty());
+        assert_eq!(engine.found.ors.keys().copied().collect::<Vec<_>>(), [0x187]);
+        let (body, join, header) = &engine.found.ors[&0x187];
+        assert_eq!((*body, *join), (0x1ae, 0x235));
+        assert_eq!(header, &["  if (L1282 = '+') or (L1282 = '-') then"]);
+        assert_eq!(engine.found.order, [0, 2]);
+    }
+
+    #[test]
+    fn packed_pushes_withdraw_instead_of_failing_model() {
+        let pre = exe::pre_entry_layout(&MAIN.pre_entry, &MAIN.pre_entry_relocs);
+        let split = exe::split_main(&MAIN.instructions, true).unwrap();
+        let code: Vec<_> = pre.verified_instructions().chain(&MAIN.instructions[split.body])
+            .cloned().collect();
+        let data = IMAGE.reloc_targets().into_iter().max().unwrap();
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let model = s5::var_core(&code, &[], (IMAGE.ss - data) * 16, &HELPERS, &flags).unwrap();
+        assert_eq!(model.len(), 180);
+        let named: HashMap<_, _> = model.into_iter().map(|(kind, offset, _)| (offset, kind)).collect();
+        for (offset, kind) in [
+            (0x00dc, "string"), (0x0142, "string"), (0x0c38, "string"),
+            (0x0d38, "string"), (0x5a02, "text"), (0x0216, "string"),
+            (0x01b0, "string"), (0x01ae, "word"), (0x1256, "longint"),
+            (0x58a8, "longint"), (0x5884, "integer"), (0x5886, "integer"),
+        ] {
+            assert_eq!(named[&offset], kind, "DS:{offset:04X}");
+        }
+        assert!(!named.contains_key(&0x58aa));
+    }
+
+    #[test]
+    fn trivial_pre_sites_name_otchlan_textcolor() {
+        use std::collections::HashSet;
+        use tpdecomp_rs::s1a::{trivial_arg_text, trivial_call};
+        use tpdecomp_rs::x86_ids::X86_INS_PUSH;
+
+        let layout = exe::pre_entry_layout(&MAIN.pre_entry, &MAIN.pre_entry_relocs);
+        let groups: Vec<_> = layout.regions.iter().filter_map(|region| match &region.kind {
+            exe::PreEntryKind::Code(code) => Some(code.as_slice()),
+            _ => None,
+        }).collect();
+        let names = HashMap::from([(0x1b4c, [
+            (0x0d, "P000D"), (0x1cc, "ClrScr"), (0x263, "TextColor"),
+            (0x27d, "TextBackground"), (0x2a8, "Delay"), (0x308, "KeyPressed"), (0x31a, "ReadKey"),
+        ].into_iter().map(|(entry, name)| (entry, name.to_owned())).collect())]);
+        // Stock Crt declarations give these arities and stack sizes at the relocated entries.
+        let sigs = [(0x1b4c, [
+            (0x1cc, (0, Some(0))), (0x263, (1, Some(2))), (0x27d, (1, Some(2))),
+            (0x2a8, (1, Some(2))), (0x308, (0, Some(0))), (0x31a, (0, Some(0))),
+        ].into())].into();
+        let sites = |names, sigs| {
+            let mut hits = HashMap::new();
+            for group in &groups {
+                for (index, insn) in group.iter().enumerate() {
+                    let Some((name, args, length)) = trivial_call(group, index as i64, names, sigs, false)
+                    else { continue };
+                    if index > 0 && group[index - 1].id == X86_INS_PUSH {
+                        continue;
+                    }
+                    if let Some(arg) = trivial_arg_text(&args, &Default::default()) {
+                        hits.insert(insn.addr, (name, arg, length));
+                    }
+                }
+            }
+            hits
+        };
+        let actual = sites(&names, &sigs);
+        let mut tally = HashMap::new();
+        let mut colors = HashMap::new();
+        let mut widths = HashSet::new();
+        for (name, arg, width) in actual.values() {
+            *tally.entry(name.as_str()).or_insert(0) += 1;
+            if name == "TextColor" {
+                *colors.entry(arg.as_str()).or_insert(0) += 1;
+            }
+            widths.insert(*width);
+        }
+        assert_eq!(tally, [
+            ("TextColor", 44), ("Delay", 12), ("ClrScr", 4), ("KeyPressed", 2), ("ReadKey", 2),
+        ].into());
+        assert_eq!(colors, [
+            ("7", 18), ("15", 14), ("8", 4), ("3", 2), ("6", 2), ("132", 1), ("10", 1), ("11", 1), ("4", 1),
+        ].into());
+        assert_eq!(widths, [5, 8, 9].into());
+
+        let body = exe::split_main(&MAIN.instructions, true).unwrap().body;
+        let targets: HashSet<_> = groups.iter().flat_map(|group| group.iter())
+            .chain(&MAIN.instructions[body]).filter_map(|insn| insn.branch_target).collect();
+        let qualified = actual.iter().filter(|&(&addr, (_, _, width))| {
+            let end = addr + width;
+            !(addr + 1..end).any(|address| targets.contains(&address))
+                && layout.spans.iter().any(|&(start, stop)| start <= addr && end <= stop)
+        }).count();
+        assert_eq!(qualified, 64);
+        let empty_names = HashMap::new();
+        let empty_sigs = HashMap::new();
+        assert!(sites(&empty_names, &empty_sigs).is_empty());
+    }
+
+    #[test]
+    fn unit_reachability_marks_otchlan_frameless_code_candidates() {
+        use tpdecomp_rs::reachability::{unit_reachability, unit_routines};
+
+        let paragraph = 0x1b4c;
+        let result = unit_reachability(&IMAGE, paragraph).unwrap();
+        assert_eq!(result.roots, [0, 0x000d, 0x01cc, 0x0263, 0x02a8, 0x0308, 0x031a]);
+        assert_eq!(result.instructions.len(), 296);
+        assert_eq!(result.code_offsets.len(), 698);
+        assert_eq!(result.unknown_offsets.len(), 870);
+        assert!(result.ambiguous_offsets.is_empty());
+        assert!(result.unresolved.is_empty());
+        let (_, records) = exe::linked_strings(&IMAGE, paragraph).unwrap();
+        assert_eq!(records.len(), 27);
+        let overlapping: Vec<_> = records.iter().filter(|record| {
+            (record.offset..record.offset + record.bytes.len() as i64 + 1)
+                .any(|offset| result.code_offsets.contains(&offset))
+        }).map(|record| record.offset).collect();
+        assert_eq!(overlapping, [
+            0x0097, 0x0119, 0x016b, 0x016f, 0x01d4, 0x0250, 0x029c,
+            0x0322, 0x032d, 0x0353, 0x0493, 0x049b, 0x04bf, 0x04e9,
+        ]);
+        assert_eq!(records.len() - overlapping.len(), 13);
+        let routines = unit_routines(&result);
+        assert_eq!(routines.routines.len(), 19);
+        assert!(routines.unowned_code_offsets.is_empty());
+        assert_eq!(routines.shared_offsets, (0x0489..0x04e2).collect());
+    }
+
+    #[test]
     fn data_tables_declare_exact_arrays() {
         let tables = LayoutEvidence::new(&IMAGE, &MAIN, &[0x17c6], false).data_tables(&HELPERS);
         assert_eq!(tables[&0x457b], (11, 31, "string".into(), Some(30)));
@@ -151,6 +328,123 @@ mod splice_source {
             assert!(!text.contains(&format!("call TPD_CODE_PREFIX_{suffix}")), "{call}");
         }
         assert!(text.contains("call TPD_CODE_PREFIX_14"));
+    }
+
+    #[test]
+    fn large_executable_pre_entry_data_is_compiled_and_wrapped() {
+        let text = main_source();
+        assert!(text.contains("if False then Write('****');"));
+        assert!(text.contains("0F8h"));
+        for line in text.lines() {
+            assert!(line.chars().count() <= 127, "{line}");
+        }
+    }
+
+    #[test]
+    fn main_block_pools_its_trailing_records() {
+        let text = main_source();
+        let (_, main) = text.rsplit_once("\nbegin\n").unwrap();
+        assert!(main.contains("pool the main block's string records"));
+        assert!(main.find("if False then Write('****');").unwrap()
+            < main.find("if False then Write('lekcja22');").unwrap());
+        assert!(text.contains("  WriteLn('');"));
+        assert!(!text.contains("if False then G01B0 := '';"));
+    }
+
+    #[test]
+    fn cbw_far_ifelse_renders() {
+        let text = main_source();
+        assert!(text.lines().any(|line| line == "  if G1262 >= 1260 then begin"));
+        assert!(!text.contains("goto LCBA6"));
+    }
+
+    #[test]
+    fn piece_call_args_render() {
+        let text = main_source();
+        for (call, count) in [
+            ("TPD_CODE_PREFIX_17(Byte(G587C));", 2),
+            ("TPD_CODE_PREFIX_17(Byte(L2906));", 1),
+            ("TPD_CODE_PREFIX_26(L1536);", 1),
+            ("TPD_CODE_PREFIX_26(G027C);", 2),
+            ("TPD_CODE_PREFIX_1F(A0, A0);", 2),
+            ("call TPD_CODE_PREFIX_14", 2),
+        ] {
+            assert_eq!(text.matches(call).count(), count, "{call}");
+        }
+        for suffix in ["17", "26", "1F"] {
+            assert!(!text.contains(&format!("call TPD_CODE_PREFIX_{suffix}")));
+        }
+        for call in [
+            "TPD0D57.P22FD(L2817, G0142, G01B0, G0216);",
+            "TPD0D57.P4FA1(A0, False);",
+            "TPD13ED.P3082(A0, False);",
+            "TPD0D57.P5EBF('wsp:', 'wsp::', A0, A0, L257);",
+            "TPD13ED.P3466(A0, B030D, B030C);",
+        ] {
+            assert!(text.contains(call), "{call}");
+        }
+    }
+
+    #[test]
+    fn unit_span_census_reports_progress() {
+        use std::path::Path;
+        use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
+        use tpdecomp_rs::report::SpanCount;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+        let bombki = reconstruct_exe_bundle_with_splice(
+            include_bytes!("../corpus/BOMBKI/BOMBKI.EXE"), Path::new("BOMBKI.EXE"),
+            root, symbols.as_ref(), Some(&Default::default()), &Default::default(), true,
+        ).unwrap();
+        for unit in ["TPD0F5D.PAS", "TPD129D.PAS"] {
+            let count = bombki.span_counts[unit];
+            assert_eq!(count.converted, count.total, "{unit}");
+            assert!(!count.blocked, "{unit}");
+        }
+
+        let bundle = plan();
+        for (unit, total) in [("TPD0CFB.PAS", 1), ("TPD0D57.PAS", 49), ("TPD13ED.PAS", 15), ("TPD17C6.PAS", 11)] {
+            assert_eq!(bundle.span_counts[unit], SpanCount { converted: total, total, blocked: false }, "{unit}");
+        }
+    }
+
+    #[test]
+    fn pre_entry_unit_scan_pins() {
+        let scan = plan().pre_entry_scan.as_ref().unwrap();
+        let converted = [
+            0x0005, 0x00b1, 0x013a, 0x0399, 0x04e2, 0x095b, 0x0a41, 0x130d, 0x13e0, 0x14de,
+            0x1ad5, 0x2440, 0x288c, 0x30e2, 0x3255, 0x35d2, 0x389d, 0x396e, 0x3d40, 0x3eed,
+            0x40b0, 0x486f, 0x4919, 0x4cbd, 0x6b23, 0x76d7, 0x7a33, 0x7d85, 0x7e85, 0x7f44,
+            0x8172, 0x899e, 0x8bba, 0x8de0, 0x9029, 0x92ba, 0x9537, 0x9b08, 0xa803,
+        ];
+        assert_eq!(scan.entries, 39);
+        assert_eq!(scan.candidates, converted);
+        assert!(scan.rejected.is_empty(), "{:?}", scan.rejected);
+        assert_eq!(scan.rejected.len(), 39 - converted.len());
+    }
+
+    #[test]
+    fn unit_1ad0_expression_chain_game_site() {
+        use tpdecomp_rs::report::SpanCount;
+
+        let bundle = plan();
+        assert_eq!(bundle.span_counts["TPD17C6.PAS"], SpanCount { converted: 11, total: 11, blocked: false });
+        let unit = &bundle.sources["TPD17C6.PAS"];
+        for line in ["Full reconstruction parked", "absolute $0000:", "W5870"] {
+            assert!(!unit.contains(line), "{line}");
+        }
+        for line in [
+            "TPDLOW",
+            "G5870 := G5870 + 1;",
+            concat!("G46D0[L1281].F0006 := ",
+                "TPDLOW.Low.K0000[G586A] + TPDLOW.Low.K002E[G586C] + ",
+                "L1024 + TPDLOW.Low.K005B[G5870] + ';';"),
+            "if G46D0[L1281].F0006 = 'le345;' then begin",
+            "G46D0[L1281].F0006 := 'ld345;';",
+        ] {
+            assert!(unit.contains(line), "{line}");
+        }
     }
 
     #[test]
@@ -1048,6 +1342,17 @@ fn source_plan() -> &'static tpdecomp_rs::bundle_render::BundleFiles {
             symbols.as_ref(), Some(&Default::default()), &Default::default(),
         ).unwrap()
     })
+}
+
+#[test]
+fn large_executable_chunk_procedures_fit_metric_otchlan() {
+    let bundle = source_plan();
+    assert!(bundle.sources["OTCHLAN.PAS"].contains("procedure TPD_CODE_PREFIX_00(const A0: string);"));
+    let costs = &bundle.main_group_metrics;
+    assert!(!costs.pre_entry.is_empty());
+    for cost in costs.pre_entry.iter().chain(&costs.body) {
+        assert!(*cost < 32700.0, "{cost}");
+    }
 }
 
 #[test]

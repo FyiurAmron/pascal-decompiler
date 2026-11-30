@@ -20,6 +20,52 @@ fn instructions(raw: &[u8]) -> MainCode {
     decode_main(&parse_mz_bytes(raw).unwrap())
 }
 
+#[test]
+fn analyse_progress_is_opt_in() {
+    use tpdecomp_rs::exe::analyse_main;
+
+    let raw = fixture!("tp70", "HELLO.EXE");
+    analyse_main(raw, None).unwrap();
+    let mut phases = Vec::new();
+    analyse_main(raw, Some(&mut |line| phases.push(line.to_owned()))).unwrap();
+    assert_eq!(phases, ["analyse: disassembling main code segment"]);
+}
+
+#[test]
+fn qualify_segments_rejects_non_70() {
+    assert!(tpdecomp_rs::exe::qualify_executable_segments(
+        fixture!("tp55", "EMPTY.EXE"), &Default::default(),
+    ).is_err());
+}
+
+#[test]
+fn reconstruct_progress_lists_phases() {
+    use tpdecomp_rs::main_text::reconstruct_main_70_with_progress;
+
+    let raw = fixture!("tp70", "HELLO.EXE");
+    let path = Path::new("HELLO.EXE");
+    let plain = reconstruct_main_70(raw, path, true).unwrap();
+    let mut phases = Vec::new();
+    let reported = reconstruct_main_70_with_progress(raw, path, true, None,
+        &mut |line| phases.push(line.to_owned())).unwrap();
+    assert_eq!(plain, reported);
+    let mut leads = Vec::new();
+    for phase in &phases {
+        let (subject, _) = phase.trim_start().split_once(':').unwrap();
+        if phase.starts_with(' ') {
+            assert_eq!(Some(&subject), leads.last());
+        } else {
+            leads.push(subject);
+        }
+    }
+    assert_eq!(leads, ["analyse", "groups", "var", "emit"]);
+    assert_eq!(phases[0], "analyse: disassembling main code segment");
+    assert_eq!(phases.iter().filter(|line| *line == &phases[0]).count(), 1);
+    assert!(phases.iter().any(|line| line.starts_with("  analyse: ") && line.contains("pre-entry bytes")));
+    assert!(phases.iter().any(|line| line == "groups:"));
+    assert!(phases.iter().any(|line| line.starts_with("  groups: ") && line.contains("statements")));
+}
+
 fn main_source(raw: &[u8], name: &str, tp70: bool) -> String {
     let render = if tp70 { reconstruct_main_70 } else { reconstruct_main_55 };
     render(raw, Path::new(name), true).unwrap()

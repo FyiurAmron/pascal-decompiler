@@ -264,6 +264,86 @@ fn prepared_objects(files: &BundleFiles, compiler: &Path, backed: &HashSet<Strin
     objects
 }
 
+fn prepared_sources(files: &BundleFiles, backed: &HashSet<String>) -> IndexMap<String, String> {
+    files.sources.iter().filter_map(|(filename, source)| {
+        let stem = filename.strip_suffix(".PAS")?;
+        (!backed.contains(stem.trim_start_matches('_').to_lowercase().as_str()))
+            .then(|| (stem.to_owned(), source.clone()))
+    }).collect()
+}
+
+fn apply_tpu_images<'a>(
+    files: &mut BundleFiles, images: impl IntoIterator<Item = (&'a String, &'a Vec<u8>)>,
+) {
+    for (name, bytes) in images {
+        let Some(stem) = name.strip_suffix(".TPU") else { continue };
+        let pas = format!("{stem}.PAS");
+        let object = format!("{stem}.OBJ");
+        if let Some(source) = files.sources.shift_remove(&pas) {
+            let audit = source.replacen(&format!("unit {stem};"), &format!("unit _{stem};"), 1)
+                .replace(&format!("{{$L {object}}}"), &format!("{{$L _{object}}}"));
+            files.sources.insert(format!("_{pas}"), audit);
+            if let Some(bytes) = files.binaries.shift_remove(&object) {
+                files.binaries.insert(format!("_{object}"), bytes);
+            }
+        }
+        files.binaries.insert(name.clone(), bytes.clone());
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod tpu_exclusion_tests {
+    use super::*;
+    use crate::ledger::{patch_tag_name, shadowed, tpu_source};
+
+    #[test]
+    fn bundle_tpu_wins_by_exclusion() {
+        let mut files = BundleFiles {
+            sources: [
+                ("OTCHLAN.PAS", "program Otchlan;\nuses Crt1;\nbegin\nend.\n"),
+                ("Crt1.PAS", concat!("unit Crt1;\n{ patch Crt.1 }\n{ original paragraph 1B4Ch }\n",
+                    "interface\nprocedure ClrScr; far;\n{$L Crt1.OBJ}\nimplementation\n",
+                    "procedure ClrScr; external;\nbegin\n  P000D;\nend.\n")),
+                ("TPD0CFB.PAS", concat!("unit TPD0CFB;\ninterface\nprocedure TPDR0CFB;\n",
+                    "{$L TPD0CFB.OBJ}\nimplementation\nprocedure TPDR0CFB; external;\nend.\n")),
+                ("_TPD1B44.PAS", concat!("unit _TPD1B44;\n",
+                    "{ documentation only: stdlib Dos equivalent, never linked }\ninterface\nend.\n")),
+            ].into_iter().map(|(name, text)| (name.into(), text.into())).collect(),
+            binaries: ["Crt1.OBJ", "TPD0CFB.OBJ", "_TPD1B44.OBJ"].into_iter()
+                .map(|name| (name.into(), b"obj".to_vec())).collect(),
+            ..BundleFiles::default()
+        };
+        let filename = "Crt1.TPU".to_owned();
+        apply_tpu_images(&mut files, [(&filename, &b"tpu".to_vec())]);
+        assert_eq!(files.binaries[&filename], b"tpu");
+        assert!(!files.sources.contains_key("Crt1.PAS"));
+        assert!(!files.binaries.contains_key("Crt1.OBJ"));
+        let side = files.sources["_Crt1.PAS"].clone();
+        assert!(side.starts_with("unit _Crt1;\n"));
+        assert!(side.contains("{$L _Crt1.OBJ}"));
+        assert!(side.contains("{ patch Crt.1 }"));
+        assert!(side.contains("{ original paragraph 1B4Ch }"));
+        assert_eq!(files.binaries["_Crt1.OBJ"], b"obj");
+        let ledger = files.ledger_files();
+        assert!(shadowed("_Crt1.PAS", &ledger));
+        assert!(!shadowed("_TPD1B44.PAS", &ledger));
+        assert!(!shadowed("TPD0CFB.PAS", &ledger));
+        assert_eq!(tpu_source(&ledger, "Crt1"), side);
+        assert_eq!(patch_tag_name(&side).as_deref(), Some("Crt.1"));
+        assert_eq!(patch_tag_name("unit X;\n"), None);
+        let backed = ["crt1".into()].into();
+        assert_eq!(prepared_objects(&files, Path::new(""), &backed), [
+            ("CRT1.TPU".into(), b"tpu".to_vec()), ("TPD0CFB.OBJ".into(), b"obj".to_vec()),
+        ].into());
+        let sources = prepared_sources(&files, &backed);
+        assert_eq!(sources.keys().map(String::as_str).collect::<HashSet<_>>(),
+            HashSet::from(["OTCHLAN", "TPD0CFB", "_TPD1B44"]));
+        assert!(!sources.contains_key("Crt1") && !sources.contains_key("_Crt1"));
+        apply_tpu_images(&mut files, [(&filename, &b"tpu2".to_vec())]);
+        assert_eq!(files.sources["_Crt1.PAS"], side);
+    }
+}
+
 #[cfg(all(test, not(feature = "python")))]
 mod native_otchlan_objects {
     use super::*;
@@ -338,7 +418,7 @@ pub fn verify_prepared_bundle(
     let main = files.sources.iter().find_map(|(filename, source)| {
         filename.strip_suffix(".PAS").filter(|_| crate::ledger::is_program(source))
     }).ok_or("link produced no EXE")?;
-    let mut sources = IndexMap::new();
+    let sources = prepared_sources(files, &backed);
     let mut init_entries = IndexMap::new();
     let mut patch_units = HashSet::new();
     for (filename, source) in &files.sources {
@@ -348,9 +428,6 @@ pub fn verify_prepared_bundle(
         }
         if PATCH.is_match(source) {
             patch_units.insert(stem.to_owned());
-        }
-        if !backed.contains(stem.trim_start_matches('_').to_lowercase().as_str()) {
-            sources.insert(stem.to_owned(), source.clone());
         }
     }
     let objects = prepared_objects(files, toolchain.compiler, &backed);
@@ -362,22 +439,8 @@ pub fn verify_prepared_bundle(
     let mut applied = files.clone();
     let mut provided: Vec<_> = files.binaries.iter().filter(|(name, _)| name.ends_with(".TPU")).collect();
     provided.sort_unstable_by_key(|(name, _)| *name);
-    for (name, bytes) in link.minted_tpus.iter().chain(provided.into_iter()
-        .filter(|(name, _)| !link.minted_tpus.contains_key(*name)))
-    {
-        let Some(stem) = name.strip_suffix(".TPU") else { continue };
-        let pas = format!("{stem}.PAS");
-        let object = format!("{stem}.OBJ");
-        if let Some(source) = applied.sources.shift_remove(&pas) {
-            let audit = source.replacen(&format!("unit {stem};"), &format!("unit _{stem};"), 1)
-                .replace(&format!("{{$L {object}}}"), &format!("{{$L _{object}}}"));
-            applied.sources.insert(format!("_{pas}"), audit);
-            if let Some(bytes) = applied.binaries.shift_remove(&object) {
-                applied.binaries.insert(format!("_{object}"), bytes);
-            }
-        }
-        applied.binaries.insert(name.clone(), bytes.clone());
-    }
+    apply_tpu_images(&mut applied, link.minted_tpus.iter().chain(provided.into_iter()
+        .filter(|(name, _)| !link.minted_tpus.contains_key(*name))));
     let verification = link.verify(original, &applied.ledger_files())?;
     Ok(VerifiedBundleLink { files: applied, link, verification })
 }

@@ -186,7 +186,13 @@ fn fold_renamed_controls(source: String) -> String {
     // Split after the control keyword, ignoring keywords inside literals.
     let code = blank_source(&source);
     let mut out = String::new();
+    let mut in_asm = false;
     for (line, code) in source.split('\n').zip(code.split('\n')) {
+        match code.trim() {
+            "asm" => in_asm = true,
+            "end;" if in_asm => in_asm = false,
+            _ => {}
+        }
         if line.chars().count() > MAX_WIDTH {
             if let Some(head) = CONTROL.find(code) {
                 let (prefix, body) = line.split_at(head.end());
@@ -202,12 +208,135 @@ fn fold_renamed_controls(source: String) -> String {
                     continue;
                 }
             }
+            if !in_asm {
+                // Debug-line relaying can put several Pascal statements on
+                // one line. A restored identifier may make that line too wide.
+                let mut rest = line;
+                let mut visible = code.as_bytes();
+                let indent = line.len() - line.trim_start_matches(' ').len();
+                let mut padding = 0;
+                while padding + rest.chars().count() > MAX_WIDTH {
+                    let cut = rest.char_indices().enumerate().take(MAX_WIDTH - padding + 1)
+                        .filter_map(|(_, (at, ch))| {
+                            (ch == ' ' && at > indent
+                                && visible.get(at - 1).is_some_and(|byte| !byte.is_ascii_whitespace())
+                                && visible.get(at + 1).is_some_and(|byte| !byte.is_ascii_whitespace())).then_some(at)
+                        }).last();
+                    let Some(cut) = cut else { break };
+                    out.extend(std::iter::repeat_n(' ', padding));
+                    out.push_str(&rest[..cut]);
+                    out.push('\n');
+                    rest = &rest[cut + 1..];
+                    visible = &visible[cut + 1..];
+                    padding = (indent + 2).min(MAX_WIDTH);
+                }
+                out.extend(std::iter::repeat_n(' ', padding));
+                out.push_str(rest);
+                out.push('\n');
+                continue;
+            }
         }
         out.push_str(line);
         out.push('\n');
     }
     out.pop();
     out
+}
+
+/// Restore the TPU's simple interface procedure list without moving code.
+fn restore_interface_procedures(lines: &mut Vec<String>, unit: &ParsedTpu) {
+    static SIMPLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^procedure ([A-Za-z_][A-Za-z0-9_]*);( far;)?$").unwrap()
+    });
+    let (Some(interface), Some(implementation)) = (
+        lines.iter().position(|line| line == "interface"),
+        lines.iter().position(|line| line == "implementation"),
+    ) else { return };
+    if implementation <= interface {
+        return;
+    }
+    let mut want: Vec<_> = unit.code_symbols.procs.iter().filter(|proc| proc.in_interface).collect();
+    want.sort_by_key(|proc| proc.entry);
+    let want_names: HashSet<_> = want.iter().map(|proc| proc.name.to_ascii_lowercase()).collect();
+    let Some(first) = lines[interface + 1..implementation].iter()
+        .position(|line| line.starts_with("procedure ")).map(|index| interface + 1 + index)
+    else { return };
+    let end = first + lines[first..implementation].iter().take_while(|line| line.starts_with("procedure ")).count();
+    if lines[end..implementation].iter().any(|line| !line.trim().is_empty()) {
+        return;
+    }
+    let Some(have) = lines[first..end].iter().map(|line| {
+        let found = SIMPLE.captures(line)?;
+        (found.get(2).is_none()).then(|| (found[1].to_ascii_lowercase(), line.clone()))
+    }).collect::<Option<HashMap<_, _>>>() else { return };
+    if have.len() != end - first || want_names.len() != want.len()
+        || !have.keys().all(|name| want_names.contains(name))
+    {
+        return;
+    }
+    if have.len() < want_names.len() {
+        let bodies: HashSet<_> = lines[implementation + 1..].iter().filter_map(|line| {
+            SIMPLE.captures(line).map(|found| found[1].to_ascii_lowercase())
+        }).collect();
+        if bodies != want_names {
+            return;
+        }
+        for line in &mut lines[implementation + 1..] {
+            if let Some(found) = SIMPLE.captures(line) {
+                if found.get(2).is_some() && !have.contains_key(&found[1].to_ascii_lowercase()) {
+                    line.truncate(line.len() - " far;".len());
+                }
+            }
+        }
+    }
+    lines.splice(first..end, want.into_iter().map(|proc| {
+        have.get(&proc.name.to_ascii_lowercase()).cloned()
+            .unwrap_or_else(|| format!("procedure {};", proc.name))
+    }));
+}
+
+/// Restore the compiler's two uses lists when every emitted dependency is covered.
+fn restore_uses(lines: &mut Vec<String>, unit: &ParsedTpu, raw: &[u8]) {
+    use crate::tpu_layout::read_symbol_tables;
+
+    if TpuVersion::from_magic(raw) != Some(TpuVersion::Tp70) {
+        return;
+    }
+    let Ok(symbols) = read_symbol_tables(raw, &unit.layout, TpuVersion::Tp70, &unit.code.name) else { return };
+    let (Some(interface), Some(implementation)) = (
+        lines.iter().position(|line| line == "interface"),
+        lines.iter().position(|line| line == "implementation"),
+    ) else { return };
+    let mut units: Vec<_> = symbols.symbols.iter().filter(|(_, kind, name, _)| {
+        *kind == 0x53 && !name.eq_ignore_ascii_case("System") && !name.eq_ignore_ascii_case(&unit.code.name)
+    }).collect();
+    units.sort_by_key(|(offset, ..)| *offset);
+    let listed: HashSet<_> = units.iter().map(|(_, _, name, _)| name.to_ascii_lowercase()).collect();
+    if listed.len() != units.len() || units.iter().any(|(_, _, name, _)| !usable(name)) {
+        return;
+    }
+    let mut clauses = Vec::new();
+    for (start, stop, in_interface) in [
+        (interface, implementation, true), (implementation, lines.len(), false),
+    ] {
+        let mut have = (start + 1..stop).filter(|&index| lines[index].starts_with("uses "));
+        let position = have.next();
+        if have.next().is_some() || position.is_some_and(|index| {
+            lines[index].strip_prefix("uses ").and_then(|rest| rest.strip_suffix(';'))
+                .is_none_or(|names| names.split(',').any(|name| !listed.contains(&name.trim().to_ascii_lowercase())))
+        }) {
+            return;
+        }
+        let want: Vec<_> = units.iter().filter_map(|(offset, _, name, _)| {
+            (symbols.interface.contains(offset) == in_interface).then_some(name.as_str())
+        }).collect();
+        let index = position.unwrap_or(start + 1);
+        let replacement = (!want.is_empty()).then(|| format!("uses {};", want.join(", ")));
+        clauses.push((index, position.is_some(), replacement));
+    }
+    for (index, replace, clause) in clauses.into_iter().rev() {
+        lines.splice(index..index + usize::from(replace), clause);
+    }
 }
 
 impl TpuMatch {
@@ -248,22 +377,48 @@ impl TpuMatch {
     }
 }
 
+/// Match sibling debug tables to the linked routine names used during emission.
+pub(crate) fn sibling_line_tables(
+    image: &crate::mz::Mz, layout: &crate::exe::BundleLayout, candidates: &[i64], directory: &Path,
+) -> HashMap<i64, BTreeMap<String, crate::tpulines::ProcLines>> {
+    let segments = image.relocation_segment_ranges().into_iter()
+        .filter(|(paragraph, _)| candidates.contains(paragraph))
+        .map(|(start, end)| (start, (start * 16, end * 16))).collect();
+    match_tpu_units(&image.image, &image.reloc_linear(), &segments, directory).into_iter().filter_map(|(paragraph, matched)| {
+        let raw = std::fs::read(directory.join(&matched.filename)).ok()?;
+        let (_, records) = crate::tpulines::decode_tpu_tables(&matched.unit, &raw).ok()?;
+        let mut tables = crate::tpulines::tables_by_name(&raw, records);
+        let mut emitted = BTreeMap::new();
+        let mut ambiguous = HashSet::new();
+        for (offset, name) in matched.linked_procedures() {
+            let Some(table) = tables.shift_remove(name) else { continue };
+            let key = layout.entries.get(&paragraph).and_then(|entries| entries.get(&offset))
+                .cloned().unwrap_or_else(|| format!("P{offset:04X}"));
+            if emitted.insert(key.clone(), table).is_some() {
+                ambiguous.insert(key);
+            }
+        }
+        emitted.retain(|name, _| !ambiguous.contains(name));
+        (!emitted.is_empty()).then_some((paragraph, emitted))
+    }).collect()
+}
+
 /// Name emitted source units and their callers using only unambiguous linked symbols.
 pub(crate) fn name_linked_sources(
     image: &crate::mz::Mz, units: &IndexMap<i64, (String, String)>, directory: &Path,
     sources: &mut IndexMap<String, String>,
-) {
+) -> HashMap<String, String> {
     let segments: IndexMap<_, _> = image.relocation_segment_ranges().into_iter()
         .filter(|(paragraph, _)| units.get(paragraph).is_some_and(|(name, _)| {
             sources.get(&format!("{name}.PAS")).is_some_and(|source| !source.contains("{$L "))
         }))
         .map(|(start, end)| (start, (start * 16, end * 16))).collect();
     if segments.is_empty() {
-        return;
+        return HashMap::new();
     }
     let matches = match_tpu_units(&image.image, &image.reloc_linear(), &segments, directory);
     if matches.is_empty() {
-        return;
+        return HashMap::new();
     }
     let data_size = image.reloc_targets().into_iter().max().map_or(0, |paragraph| (image.ss - paragraph) * 16);
     let code: IndexMap<_, _> = sources.iter().map(|(file, source)| (file.clone(), blank_source(source))).collect();
@@ -396,9 +551,20 @@ pub(crate) fn name_linked_sources(
         let budgeted = std::fs::read(directory.join(&matched.filename)).ok().and_then(|raw| {
             let (total, records) = crate::tpulines::decode_tpu_tables(&matched.unit, &raw).ok()?;
             let first = records.iter().filter_map(|record| (record.c > 1).then_some(record.c)).min()?;
+            let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+            restore_interface_procedures(&mut lines, &matched.unit);
+            restore_uses(&mut lines, &matched.unit, &raw);
+            let mut restored_fit = fitted.clone();
+            crate::tpu_line_budget::insert_dropped_blocks(
+                &mut lines, &matched.unit.data_symbols, &mut restored_fit, matched.coverage == 1.0,
+                |name| available(name, &counts),
+            );
+            let restored = lines.join("\n") + "\n";
             let source = crate::tpu_line_budget::fit_interface_budget(
+                &restored, &matched.unit.data_symbols.variables, &restored_fit, first,
+            ).or_else(|| crate::tpu_line_budget::fit_interface_budget(
                 &text, &matched.unit.data_symbols.variables, fitted, first,
-            )?;
+            ))?;
             Some(crate::tpu_line_budget::pad_to_total(&source, total))
         });
         let source = budgeted.unwrap_or_else(|| {
@@ -413,5 +579,7 @@ pub(crate) fn name_linked_sources(
     }).collect();
     if renamed.values().all(|source| source.lines().all(|line| line.chars().count() <= 127)) {
         *sources = renamed;
+        return files.into_iter().map(|(source, (name, _, _))| (source, format!("{name}.PAS"))).collect();
     }
+    HashMap::new()
 }

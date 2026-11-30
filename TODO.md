@@ -40,11 +40,8 @@ No explanations, finished items or narration shall be placed here.
 - Finish standalone Rust EXE reconstruction: match the Python shared-data
   layout, pre-entry conversion, and main statement groups before enabling
   the whole-shell route by default.
-- Finish standalone configuration parity for the TPU checksum toggle and
-  comment-free bundle output.
-- Feed native unit span counts into the standalone CLI ledger.
-- Complete sibling TPU source layout for BOMBKI: preserve dropped
-  declaration groups and interface order, and relay procedure bodies.
+- Track converted and blocked spans in object-backed native units for the
+  CLI ledger.
 - Port unmapped Python tests in batches of about 100 independent cases,
   sized to the code under test. Run the batch together and record passing,
   assertion-equivalent counterparts in [the Rust test census](docs/rust-test-census.tsv).

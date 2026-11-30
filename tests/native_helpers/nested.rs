@@ -240,6 +240,88 @@ fn unpack(value: &str) -> String {
     String::from_utf8(fv::from(fv::parse(value))).unwrap()
 }
 
+type SpanSetup = (i64, i64, i64, HashSet<i64>, bool);
+
+fn full_span_records() -> impl Iterator<Item = (SpanSetup, &'static str)> {
+    corpus().tests["span_shapes_ledger"].rows.lines().map(|row| {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [method, setup, _, _, expected] = fields.as_slice() else { panic!("{row}") };
+        let (method, setup, expected) = (*method, *setup, *expected);
+        assert_eq!(method, "full_span");
+        (fv::from(fv::parse(setup)), expected)
+    })
+}
+
+#[test]
+fn capture_spans() {
+    let fixture = corpus();
+    let setups: Vec<_> = full_span_records().map(|(setup, _)| setup).collect();
+    let mut spans = setups.chunks_exact(2);
+    assert_eq!(spans.len(), 62);
+    for pair in &mut spans {
+        let [(_, first_ctx, first_stream, first_files, first_soft),
+            (_, second_ctx, second_stream, second_files, second_soft)] = pair else { unreachable!() };
+        assert_eq!((first_ctx, first_stream, first_files), (second_ctx, second_stream, second_files));
+        assert!(!first_soft && *second_soft);
+        assert!((*first_ctx as usize) < fixture.contexts.len());
+        assert!((*first_stream as usize) < fixture.streams.len());
+    }
+    assert!(spans.remainder().is_empty());
+}
+
+#[test]
+fn ctx_convert() {
+    let want_variables = [131; 37].into_iter().chain([2; 24]).chain([22]);
+    let mut checked = 0;
+    for (((_, ctx, _, _, _), _), variables) in full_span_records().step_by(2).zip(want_variables) {
+        let ctx = &corpus().contexts[ctx as usize];
+        assert_eq!((ctx.variables.len(), ctx.helpers.len(), ctx.slots.len()), (variables, 52, 0),
+            "span {checked}: ctx shape");
+        checked += 1;
+    }
+    assert_eq!(checked, 62);
+}
+
+#[test]
+fn found_roundtrip() {
+    // Production TPU renders retry just these spans in soft mode.
+    const SOFT: &[usize] = &[2, 5, 30, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60];
+    let fixture = corpus();
+    let mut checked = 0;
+    for (index, ((_, ctx, stream, files, soft), expected)) in full_span_records().enumerate() {
+        if soft != SOFT.contains(&(index / 2)) {
+            continue;
+        }
+        let mut engine = Engine::new(fixture.streams[stream as usize].clone(),
+            fixture.contexts[ctx as usize].clone(), soft);
+        engine.standard_files = files;
+        let (want, _): (Option<Val>, Val) = fv::from(fv::parse(&unpack(expected)));
+        let actual = s1b_drive::shapes(&mut engine, soft).then(|| encoded(&engine.found));
+        assert_eq!(actual, want.as_ref().map(encoded), "span {}", index / 2);
+        if let Some(actual) = actual {
+            let found: Found = fv::from(fv::parse(&actual));
+            // Encoding keeps each sink's insertion order as well as its values.
+            assert_eq!(encoded(&found), actual, "span {}", index / 2);
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn vsink_shapes() {
+    use tpdecomp_rs::s1b::SpanCtx;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let instructions = disassemble_rs(b"\x90", 0, &Default::default());
+    let engine = |votes| Engine::new(instructions.clone(), SpanCtx {
+        body_end: 1, vsink: fv::from(fv::parse(votes)), ..SpanCtx::default()
+    }, false);
+    let votes = "[(s3:var,10,s4:word),(s4:slot,1,2,3,s7:Integer,4)]";
+    assert_eq!(encoded(&engine(votes).ctx.vsink), votes);
+    assert!(std::panic::catch_unwind(|| engine("[(s5:bogus,1)]")).is_err());
+}
+
 macro_rules! cases {
     ($($name:ident ($min:literal)),+ $(,)?) => {
         $(

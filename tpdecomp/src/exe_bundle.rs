@@ -14,10 +14,10 @@ use crate::bundle_plan::{bundle_relocations, group_units, resolve_entry_collisio
     startup_init_order, startup_uses_order};
 use crate::bundle_render::{prepare_unit_routines, BundleFiles, PreparedUnitRoutines};
 use crate::data_layout::{DataItem, GlobalLayouts, GlobalRecord, KindChanges, TableLayout};
-use crate::exe::{bundle_layout, decode_main, qualify_segments, split_main, unit_init_entries, SegmentKind};
-use crate::main_text::{reconstruct_main_70_with_splice, pre_entry_unit_splice_enabled, MainBundleGlobals, MainBundleSymbols};
+use crate::exe::{bundle_layout, qualify_segments, split_main, unit_init_entries, SegmentKind};
+use crate::main_text::{reconstruct_main_70_with_splice, pre_entry_unit_splice_enabled, MainBundleGlobals, MainBundleSymbols, MainEmission};
 use crate::low_data::{self, LowDataPlan};
-use crate::mz::{parse_mz_bytes, Mz};
+use crate::mz::Mz;
 use crate::stock_catalog::StockCatalog;
 use crate::toolchain::{bundled_tpls_at, SystemSymbols};
 use crate::unit_text::{render_linked_procedures, LinkedProcedureOptions, UnitDeclarations, UnitPreamble};
@@ -30,6 +30,14 @@ pub fn reconstruct_exe_bundle(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
 ) -> Result<BundleFiles, String> {
     reconstruct_exe_bundle_with_policy(raw, path, root, symbols, None, &BTreeSet::new())
+}
+
+/// Announce the analysis and segment classification for the initial plan.
+pub fn reconstruct_exe_bundle_with_progress(
+    raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>, progress: &mut dyn FnMut(&str),
+) -> Result<BundleFiles, String> {
+    reconstruct_bundle_plan(raw, path, root, symbols, None, &BTreeSet::new(),
+        pre_entry_unit_splice_enabled(), Some(progress))
 }
 
 /// Keep System aliases only when the verifier can confirm or revert them.
@@ -46,29 +54,50 @@ pub fn reconstruct_exe_bundle_with_splice(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
 ) -> Result<BundleFiles, String> {
+    reconstruct_bundle_plan(raw, path, root, symbols, rejected_aliases, force_objects, splice_main, None)
+}
+
+fn reconstruct_bundle_plan(
+    raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
+    rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
+    progress: Option<&mut dyn FnMut(&str)>,
+) -> Result<BundleFiles, String> {
     let (original, changes) = reconstruct_bundle_attempt(
-        raw, path, root, symbols, rejected_aliases, force_objects, splice_main, None,
+        raw, path, root, symbols, rejected_aliases, force_objects, splice_main, None, progress,
     )?;
     if let Some(changes) = changes {
         if let Ok((refined, _)) = reconstruct_bundle_attempt(
-            raw, path, root, symbols, rejected_aliases, force_objects, splice_main, Some(&changes),
+            raw, path, root, symbols, rejected_aliases, force_objects, splice_main, Some(&changes), None,
         ) {
-            return Ok(refined);
+            return Ok(present_bundle(refined));
         }
     }
-    Ok(original)
+    Ok(present_bundle(original))
+}
+
+fn present_bundle(files: BundleFiles) -> BundleFiles {
+    if crate::config::active().comments {
+        files
+    } else {
+        files.without_notes()
+    }
 }
 
 fn reconstruct_bundle_attempt(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
-    kind_changes: Option<&KindChanges>,
+    kind_changes: Option<&KindChanges>, mut progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<(BundleFiles, Option<KindChanges>), String> {
-    let image = parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;
-    let main = decode_main(&image);
+    let announcement = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
+    let (image, main) = crate::exe::analyse_main(raw, announcement)?;
     let system = main.system_segment.ok_or("main block has no System segment")?;
     let libraries = bundled_tpls_at(root).map_err(|error| error.to_string())?;
     let segments = qualify_segments(&image, Some(system), &libraries);
+    if let Some(callback) = progress {
+        let units = segments.iter().filter(|segment| segment.kind == SegmentKind::Unit).count();
+        let systems = segments.iter().filter(|segment| segment.kind == SegmentKind::System).count();
+        callback(&format!("bundle: {units} unit segments, {systems} System segments"));
+    }
     let kinds: HashMap<_, _> = segments.iter().map(|segment| (segment.paragraph, segment.kind)).collect();
     let mut layout = bundle_layout(&image, |paragraph| kinds.get(&paragraph).copied());
     let inits = unit_init_entries(&main.instructions);
@@ -114,11 +143,13 @@ fn reconstruct_bundle_attempt(
     };
     let mut sources = IndexMap::new();
     let mut binaries = IndexMap::new();
+    let mut span_counts = std::collections::BTreeMap::new();
     let mut main_symbols = MainBundleSymbols::default();
     let mut low_data_plan = None;
     let mut unit_uses_system = false;
     let mut check_data_base = false;
     let mut padding = HashSet::new();
+    let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut vote_layout = None;
     let mut votes = Vec::new();
     let mut original_kinds = HashMap::new();
@@ -386,6 +417,8 @@ fn reconstruct_bundle_attempt(
         let candidates: Vec<_> = layout.units.keys().copied().filter(|paragraph| {
             !demoted_paragraphs.contains(paragraph) && !patched.contains(paragraph)
         }).collect();
+        let line_tables = crate::tpu_match::sibling_line_tables(&image, &layout, &candidates, directory);
+        let no_tables = std::collections::BTreeMap::new();
         let mut routines = if candidates.is_empty() {
             IndexMap::new()
         } else {
@@ -518,6 +551,7 @@ fn reconstruct_bundle_attempt(
                         unit, layout.data_paragraph, name, context, block,
                         &data_types_for(block, &main_symbols), &interface, &implementation,
                         (&system_symbols.0, &system_symbols.1), &unit_aliases[paragraph],
+                        line_tables.get(paragraph).unwrap_or(&no_tables),
                     ) {
                         source_candidates.insert(*paragraph, source);
                     }
@@ -544,10 +578,12 @@ fn reconstruct_bundle_attempt(
         for (group, mut interface, implementation) in unit_plans {
             let mut notes = Vec::new();
             if let [paragraph] = group.as_slice() {
-                if let Some((source, uses_system, unit_votes)) = source_candidates.remove(paragraph) {
+                if let Some((source, uses_system, unit_votes, count)) = source_candidates.remove(paragraph) {
                     unit_uses_system |= uses_system;
                     votes.extend(unit_votes);
-                    sources.insert(format!("{}.PAS", layout.units[paragraph].0), source);
+                    let file = format!("{}.PAS", layout.units[paragraph].0);
+                    span_counts.insert(file.clone(), count);
+                    sources.insert(file, source);
                     continue;
                 }
                 if let Some(patch) = provided_tpus.get(paragraph) {
@@ -595,8 +631,8 @@ fn reconstruct_bundle_attempt(
         }
     }
     main_symbols.code_units.insert(system, system_symbols.clone());
-    let comments = crate::config::active().comments;
-    let (mut source, mut main_votes) =
+    let comments = true;
+    let MainEmission { mut source, votes: mut main_votes, mut pre_entry_scan, group_metrics: mut main_group_metrics } =
         reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
     if source.contains("far reloc: not assemblable as-is") {
         return Err("main block requires a linked System symbol".into());
@@ -624,7 +660,8 @@ fn reconstruct_bundle_attempt(
         && rejected_aliases.is_some_and(|names| !names.contains(&system_symbols.0));
     let marker = if used {
         main_symbols.uses.insert(0, system_symbols.0.clone());
-        (source, main_votes) = reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
+        MainEmission { source, votes: main_votes, pre_entry_scan, group_metrics: main_group_metrics } =
+            reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
         if alias {
             let (start, _) = layout.bounds[&system];
             layout.bounds.insert(system, (start, start));
@@ -679,12 +716,15 @@ fn reconstruct_bundle_attempt(
     }
     binaries.extend(documentary.objects);
     crate::data_layout::drop_padding_from_sources(&mut sources, &padding, crate::config::active().drop_padding);
-    let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources);
+    for (original, renamed) in crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources) {
+        if let Some(count) = span_counts.remove(&original) {
+            span_counts.insert(renamed, count);
+        }
+    }
     votes.extend(main_votes);
     let changes = vote_layout.filter(|_| !votes.is_empty()).map(|(items, evidence)| evidence.select(&votes, &items))
         .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
-    Ok((BundleFiles { sources, binaries }, changes))
+    Ok((BundleFiles { sources, binaries, span_counts, pre_entry_scan, main_group_metrics }, changes))
 }
 
 fn bundle_variable_symbols(
@@ -808,11 +848,13 @@ fn emit_independent_unit(
     interface: &[String], implementation: &[String],
     system: (&str, &str),
     aliases: &std::collections::BTreeMap<i64, String>,
-) -> Option<(String, bool, Vec<crate::s1b::VsinkVote>)> {
-    let comments = crate::config::active().comments;
+    line_tables: &std::collections::BTreeMap<String, crate::tpulines::ProcLines>,
+) -> Option<(String, bool, Vec<crate::s1b::VsinkVote>, crate::report::SpanCount)> {
+    let comments = true;
+    let total = unit.bodies.procedures.len();
     let mut rendered = render_linked_procedures(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
         data_paragraph, slots: &unit.slots, string_aliases: aliases,
-        recorded_lines: &Default::default(), line_tables: &Default::default(),
+        recorded_lines: &Default::default(), line_tables,
         renames: &Default::default(), comments,
     }).ok()?;
     let mut uses = implementation.to_vec();
@@ -829,6 +871,7 @@ fn emit_independent_unit(
     }
     let fields = block.map_or(&[][..], |block| block.fields.as_slice());
     let votes = std::mem::take(&mut rendered.votes);
+    let count = crate::report::SpanCount { converted: rendered.procedures.len(), total, blocked: false };
     let source = rendered.render(UnitPreamble {
         unit_name: name, source: None, directives: (false, false, false),
         interface_uses: interface, aliases: &string_alias_lines(aliases), types, fields,
@@ -839,7 +882,7 @@ fn emit_independent_unit(
         absolute_tables: &Default::default(), absolute_vars: &Default::default(),
         absolute_lines: &[], init_labels: &Default::default(),
     });
-    Some((source, uses_system, votes))
+    Some((source, uses_system, votes, count))
 }
 
 fn string_alias_lines(aliases: &std::collections::BTreeMap<i64, String>) -> Vec<String> {

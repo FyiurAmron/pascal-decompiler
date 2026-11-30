@@ -114,7 +114,7 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool,
         std::fs::write(&output, bytes).map_err(|error| format!("{}: {error}", output.display()))?;
     }
     let color = terminal_color();
-    eprint!("{}", report::bundle_table(&files.ledger_files(), &rows, &Default::default(), color));
+    eprint!("{}", report::bundle_table(&files.ledger_files(), &rows, &files.span_counts, color));
     if exact {
         let message = report::byte_perfect(data, data, Some(directory), color, "EXE")
             .map_err(|error| format!("{}: {error}", directory.join("byte-perfect.txt").display()))?;
@@ -180,21 +180,48 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
             return Err("EXE input requires --project-dir or --only-main".into());
         }
         let start = start_report(path);
+        let color = terminal_color();
+        let mut phase = 0;
+        let mut progress = |message: &str| {
+            if verbose {
+                let step = format!("[{:>6.1}s] {message}", start.elapsed().as_secs_f64());
+                eprintln!("{}", if color { report::color_verbose(&step) } else { step });
+            } else if !message.starts_with(' ') {
+                eprint!("{}", if color { report::progress_dot(phase) } else { ".".into() });
+                phase += 1;
+            }
+        };
         let source = match info.version.as_deref() {
             Some("5.5") => tpdecomp_rs::main_text::reconstruct_main_55(&data, path, comments),
             Some("7.0") => {
                 let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
-                tpdecomp_rs::main_text::reconstruct_main_70_with_symbols(&data, path, comments, symbols.as_ref())
+                tpdecomp_rs::main_text::reconstruct_main_70_with_progress(&data, path, comments, symbols.as_ref(), &mut progress)
                     .or_else(|_| {
                         let mut bundle = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle(&data, path, &root, symbols.as_ref())?;
-                        bundle.sources.shift_remove(&tpdecomp_rs::exe_bundle::main_program_file(path))
-                            .ok_or_else(|| "bundle has no main program source".into())
+                        let source = bundle.sources.shift_remove(&tpdecomp_rs::exe_bundle::main_program_file(path))
+                            .ok_or("bundle has no main program source")?;
+                        progress(&format!("emit: {} lines", source.lines().count()));
+                        Ok(source)
                     })
             }
             _ => Err(format!("unsupported/unknown Turbo Pascal version: {}", info.detail)),
         }?;
         write_source(&source, output.as_deref())?;
-        source_report(&source, output.as_deref(), start, verbose);
+        if info.version.as_deref() == Some("7.0") {
+            if !verbose && phase > 0 {
+                eprintln!();
+            }
+            let target = output.as_deref().map_or_else(|| "on stdout".into(), |path| {
+                format!("in {}", path.display())
+            });
+            eprintln!("{}: {} PAS lines {target} in {:.1}s",
+                path.file_name().unwrap_or(path.as_os_str()).to_string_lossy(),
+                source.lines().count(), start.elapsed().as_secs_f64());
+            let filename = output.as_deref().map_or_else(|| "<stdout>".into(), Path::to_string_lossy);
+            eprint!("{}", report::unit_ratio(&filename, &source, false, color));
+        } else {
+            source_report(&source, output.as_deref(), start, verbose);
+        }
         return Ok(());
     }
     let version = TpuVersion::from_magic(&data).ok_or("not a supported TPU input")?;

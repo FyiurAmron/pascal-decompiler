@@ -45,28 +45,27 @@ pub(crate) fn linked_frame_evidence_for_dialect(
     returns: &HashMap<i64, i64>, paragraph: i64, cross_bytes: Option<&HashMap<i64, i64>>,
     g_plus: bool,
 ) -> FrameEvidence {
-    let mut files = s2::sweep_frame_files(body, helpers);
-    let mut untyped = s2::sweep_frame_untyped(body, helpers);
+    let s2::FrameSweeps {
+        mut files, mut untyped, mut words, buffers: (buffers, pointers, block_results),
+        caps, string_ops, arguments, arrays, chars,
+    } = s2::sweep_bundle(body, helpers, starts, returns, Some(paragraph), false, cross_bytes, g_plus);
     let clashes: Vec<_> = files.intersection(&untyped).copied().collect();
     for depth in clashes {
         files.remove(&depth);
         untyped.remove(&depth);
     }
-    let (buffers, pointers, block_results) = s2::sweep_frame_bufs(body, helpers);
-    let mut words = s2::sweep_val_word_depths(body, helpers);
     words.extend(block_results);
     FrameEvidence {
-        caps: s2::sweep_frame_caps_for_dialect(body, helpers, g_plus).into_iter().collect(),
-        operations: s2::sweep_string_op_depths(body, helpers).into_iter().collect(),
+        caps: caps.into_iter().collect(),
+        operations: string_ops.into_iter().collect(),
         files: files.into_iter().collect(),
         untyped: untyped.into_iter().collect(),
-        arguments: s2::sweep_callarg_strings(body, starts, returns, Some(paragraph), cross_bytes)
-            .into_iter().collect(),
+        arguments: arguments.into_iter().collect(),
         words: words.into_iter().collect(),
-        arrays: s2::sweep_frame_arrays(body, false).into_iter().collect(),
+        arrays: arrays.into_iter().collect(),
         buffers: buffers.into_iter().collect(),
         pointers: pointers.into_iter().collect(),
-        chars: s2::sweep_frame_chars(body, helpers).into_iter().collect(),
+        chars: chars.into_iter().collect(),
     }
 }
 

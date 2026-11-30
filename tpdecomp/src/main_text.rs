@@ -297,6 +297,16 @@ pub fn reconstruct_main_70_with_symbols(
     reconstruct_main_70_with_bundle(raw, path, comments, symbols, &MainBundleSymbols::default())
 }
 
+/// Report the main-source phases to the caller as they run.
+pub fn reconstruct_main_70_with_progress(
+    raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    reconstruct_main_70_with_splice_and_progress(raw, path, comments, symbols,
+        &MainBundleSymbols::default(), pre_entry_unit_splice_enabled(), Some(progress))
+        .map(|emission| emission.source)
+}
+
 #[derive(Default)]
 pub struct MainBundleSymbols {
     pub uses: Vec<String>,
@@ -342,29 +352,54 @@ struct PreEntryProcedure {
     body: Vec<MirrorLine>,
 }
 
+/// Statement-part costs after all inter-group references have been resolved.
+#[derive(Clone, Debug, Default)]
+pub struct MainGroupMetrics {
+    pub pre_entry: Vec<f64>,
+    pub body: Vec<f64>,
+}
+
+pub(crate) struct MainEmission {
+    pub source: String,
+    pub votes: Vec<crate::s1b::VsinkVote>,
+    pub pre_entry_scan: Option<crate::pre_entry_text::PreEntryScanSummary>,
+    pub group_metrics: MainGroupMetrics,
+}
+
 /// Render the main source using the same resolved names as the unit writers.
 pub fn reconstruct_main_70_with_bundle(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: &MainBundleSymbols,
 ) -> Result<String, String> {
     reconstruct_main_70_with_splice(raw, path, comments, symbols, bundle, pre_entry_unit_splice_enabled())
-        .map(|(source, _)| source)
+        .map(|emission| emission.source)
 }
 
 pub(crate) fn reconstruct_main_70_with_splice(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: &MainBundleSymbols, splice_main: bool,
-) -> Result<(String, Vec<crate::s1b::VsinkVote>), String> {
+) -> Result<MainEmission, String> {
+    reconstruct_main_70_with_splice_and_progress(raw, path, comments, symbols, bundle, splice_main, None)
+}
+
+fn reconstruct_main_70_with_splice_and_progress(
+    raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
+    bundle: &MainBundleSymbols, splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
+) -> Result<MainEmission, String> {
     use crate::data_layout::{global_record, GlobalLayouts};
     use crate::pre_entry_text::{
-        bind_pre_entry_calls_at, piece_entries, pre_entry_asm_items, scan_pre_entry_spans,
-        splice_pre_entry_spans, split_pre_entry_pieces, PreEntrySplice,
+        bind_body_string_calls, bind_pre_entry_calls_at, piece_entries, pre_entry_asm_items, scan_pre_entry_spans,
+        splice_pre_entry_spans, split_pre_entry_pieces, PreEntryScanSummary, PreEntrySplice,
     };
     use crate::span_text::{recover_span_text, span_budget_items, AssemblyContext};
 
-    let exe = crate::mz::parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;
-    let main = decode_main(&exe);
+    let announcement = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
+    let (exe, main) = crate::exe::analyse_main(raw, announcement)?;
     let split = split_main(&main.instructions, true).ok_or("unrecognized Turbo Pascal main frame")?;
+    if let Some(callback) = progress.as_mut() {
+        callback(&format!("  analyse: {} pre-entry bytes, {} body insns", main.pre_entry.len(), split.body.len()));
+        callback("groups:");
+    }
     let pre_layout = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
     let pre_procedures = !pre_layout.spans.is_empty();
     if pre_procedures && !main.pre_entry_relocs.is_empty() {
@@ -456,11 +491,16 @@ pub(crate) fn reconstruct_main_70_with_splice(
     };
     crate::low_data::bind_low_tables(&mut context, &bundle.low_tables);
     let pre_context = context.clone();
+    context.allow_near_long_else = true;
     let (mut engine, span) = recover_span_text(body.to_vec(), context);
     let span = span.ok_or("main body shape recovery declined")?;
     if engine.found.pool.is_empty() && engine.found.order != engine.ctx.run_order {
         return Err("main block emits pre-entry literals in a different order".into());
     }
+    let pool_note = (comments && !engine.found.pool.is_empty()).then(|| {
+        format!("  {{ {} dead statements: they only make TPC pool the main block's string records ahead of its entry and generate no code }}",
+            engine.found.pool.len())
+    });
     let procedure_starts = pre_layout.spans.iter().map(|&(start, _)| start).collect();
     let code_units = bundle.code_units.clone().into_iter().collect();
     let entries = bundle.entries.iter().map(|(&paragraph, names)| {
@@ -480,6 +520,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
         bind_accumulator_globals(&mut tape, &globals.variables.names);
     }
     let mut pre_vrelax = false;
+    let mut pre_entry_scan = None;
     let pre_groups = if pre_procedures {
         let mut pre_items = pre_entry_asm_items(&main.pre_entry, &pre_layout, &references, &hoisted, assembly);
         if let Some(globals) = &bundle.globals {
@@ -505,6 +546,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
         let (mut entries, mut starts) = piece_entries(&pieces);
         let cut_starts = headers.values().map(|header| header.start).collect();
         let mut splice = PreEntrySplice::default();
+        let mut string_entries = HashSet::new();
         // Keep the main-layer route as the default while the splice's
         // compiler and stock-System checks are being brought to parity.
         if splice_main {
@@ -513,6 +555,11 @@ pub(crate) fn reconstruct_main_70_with_splice(
                 procedure_bytes, &pre_layout, &main.pre_entry_relocs, body, pre_context,
                 &references, comments,
             );
+            pre_entry_scan = Some(PreEntryScanSummary {
+                entries: scan.entries.len(),
+                candidates: scan.candidates.iter().map(|candidate| candidate.start).collect(),
+                rejected: std::mem::take(&mut scan.rejected),
+            });
             if let Some(globals) = &bundle.globals {
                 for candidate in &mut scan.candidates {
                     bind_accumulator_globals(&mut candidate.lines, &globals.variables.names);
@@ -525,6 +572,13 @@ pub(crate) fn reconstruct_main_70_with_splice(
             pre_vrelax = scan.candidates.iter().any(|candidate| {
                 splice.applied.contains(&candidate.start) && candidate.needs_vrelax
             });
+            string_entries.extend(scan.candidates.iter().filter_map(|candidate| {
+                let [slot] = candidate.slots.as_slice() else { return None };
+                (splice.applied.contains(&candidate.start) && slot.size == 4 && !slot.is_var
+                    && !slot.is_link && !slot.is_result && slot.typename == "string"
+                    && candidate.shell.as_ref().is_none_or(|shell| shell.result.is_none()))
+                    .then_some(candidate.start)
+            }));
             votes.extend(scan.candidates.into_iter().filter(|candidate| {
                 splice.applied.contains(&candidate.start)
             }).flat_map(|candidate| candidate.votes));
@@ -570,6 +624,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
         let bare_spliced = splice.applied.iter().copied().filter(|start| {
             !splice.headers.contains_key(start) && splice.frames.get(start).is_none_or(|frame| frame.result.is_none())
         }).collect();
+        bind_body_string_calls(body, &mut tape, &engine.ctx.variables, &string_entries, &entries, &starts);
         let called = bind_pre_entry_calls_at(&mut pieces, &mut tape, comments, &entries, &starts, &bare_spliced);
         if called.len() != pieces.len() {
             return Err("main block requires a pre-entry procedure keepalive".into());
@@ -627,6 +682,16 @@ pub(crate) fn reconstruct_main_70_with_splice(
     };
     let groups = crate::s4::split_main_source(apply_begin_end_policy(tape), comments)
         .map_err(|reason| format!("main statement split declined: {reason:?}"))?;
+    let group_metrics = MainGroupMetrics {
+        pre_entry: pre_groups.iter().map(|group| crate::s4::group_metric(&group.body)).collect(),
+        body: groups.iter().map(|group| crate::s4::group_metric(group)).collect(),
+    };
+    if let Some(callback) = progress.as_mut() {
+        let statements = groups.iter().flatten().filter(|line| line.stmt).count()
+            + pre_groups.iter().flat_map(|group| &group.body).filter(|line| line.stmt).count();
+        callback(&format!("  groups: {statements} statements"));
+        callback(&format!("var: {} named data items", engine.ctx.variables.len()));
+    }
     let excluded = engine.found.ors.values()
         .flat_map(|(_, _, header)| header.iter().cloned()).collect();
     let mut groups: Vec<_> = groups.into_iter().filter(|group| !group.is_empty())
@@ -693,10 +758,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
         }
         source.extend(fields);
     }
-    if !pre_groups.is_empty() || groups.len() > 1 {
-        source.push("{$S-}".into());
-    }
-    let mut checked = false;
+    let mut checked = true;
     for (index, procedure) in pre_groups.iter().enumerate() {
         let needs_check = procedure.shell.as_ref().is_some_and(|shell| shell.checked);
         if checked != needs_check {
@@ -734,6 +796,9 @@ pub(crate) fn reconstruct_main_70_with_splice(
             source.push(format!("procedure _C{index};"));
             declare_body_labels(&mut source, &items);
             source.push("begin".into());
+            if index == 0 {
+                source.extend(pool_note.iter().cloned());
+            }
             source.extend(lines);
             source.push("end;".into());
         }
@@ -750,6 +815,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
             source.push(if split.stack_check { "{$S+}" } else { "{$S-}" }.into());
         }
         source.push("begin".into());
+        source.extend(pool_note);
         source.extend(lines);
     }
     source.push("end.".into());
@@ -758,7 +824,10 @@ pub(crate) fn reconstruct_main_70_with_splice(
         let offsets = crate::data_layout::padding_filler_offsets(items, Default::default());
         source = crate::data_layout::drop_filler_lines(&source, &offsets);
     }
-    Ok((source, votes))
+    if let Some(callback) = progress {
+        callback(&format!("emit: {} lines", source.lines().count()));
+    }
+    Ok(MainEmission { source, votes, pre_entry_scan, group_metrics })
 }
 
 pub(crate) fn pre_entry_unit_splice_enabled() -> bool {

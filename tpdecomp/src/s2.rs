@@ -828,6 +828,40 @@ pub mod probe {
     }
 }
 
+pub type FrameBufferSweep = (HashMap<i64, i64>, HashSet<i64>, HashSet<i64>);
+
+/// The raw frame evidence before declaration-specific conflict resolution.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FrameSweeps {
+    pub words: HashSet<i64>,
+    pub chars: HashSet<i64>,
+    pub caps: HashMap<i64, i64>,
+    pub files: HashSet<i64>,
+    pub untyped: HashSet<i64>,
+    pub buffers: FrameBufferSweep,
+    pub arrays: HashMap<(i64, i64), i64>,
+    pub arguments: HashSet<i64>,
+    pub string_ops: HashSet<i64>,
+}
+
+pub fn sweep_bundle(
+    body: &[MInsn], helpers: &HashMap<i64, String>, starts: &HashSet<i64>,
+    returns: &HashMap<i64, i64>, paragraph: Option<i64>, scope_is_main: bool,
+    cross_bytes: Option<&HashMap<i64, i64>>, g_plus: bool,
+) -> FrameSweeps {
+    FrameSweeps {
+        words: sweep_val_word_depths(body, helpers),
+        chars: sweep_frame_chars(body, helpers),
+        caps: sweep_frame_caps_for_dialect(body, helpers, g_plus),
+        files: sweep_frame_files(body, helpers),
+        untyped: sweep_frame_untyped(body, helpers),
+        buffers: sweep_frame_bufs(body, helpers),
+        arrays: sweep_frame_arrays(body, scope_is_main),
+        arguments: sweep_callarg_strings(body, starts, returns, paragraph, cross_bytes),
+        string_ops: sweep_string_op_depths(body, helpers),
+    }
+}
+
 /// The S2 subsystem bridge: all 9 span sweeps in one FFI
 /// crossing. Output order matches the `SWEEPS` ledger
 /// order: val, chars, caps, files, untyped, bufs triple,
@@ -887,21 +921,9 @@ pub mod bridge {
         }
         let is_main =
             scope.extract::<String>().map(|s| s == "main").unwrap_or(false);
-        let val = twin::sweep_val_word_depths(&v, &names);
-        let chars = twin::sweep_frame_chars(&v, &names);
-        let caps = twin::sweep_frame_caps(&v, &names);
-        let files = twin::sweep_frame_files(&v, &names);
-        let untyped = twin::sweep_frame_untyped(&v, &names);
-        let (bufs, ptrs, block) = twin::sweep_frame_bufs(&v, &names);
-        let arrays = twin::sweep_frame_arrays(&v, is_main);
-        let callarg = twin::sweep_callarg_strings(
-            &v,
-            &span_set,
-            &rets,
-            paragraph,
-            cross.as_ref(),
-        );
-        let string_op = twin::sweep_string_op_depths(&v, &names);
+        let sweeps = twin::sweep_bundle(&v, &names, &span_set, &rets, paragraph, is_main,
+            cross.as_ref(), false);
+        let (bufs, ptrs, block) = sweeps.buffers;
         let pydict = |map: &HashMap<i64, i64>| -> PyResult<Py<PyDict>> {
             let out = PyDict::new(py);
             for (key, value) in map.iter() {
@@ -913,7 +935,7 @@ pub mod bridge {
             PySet::new(py, items.iter()).unwrap().unbind()
         };
         let arrays_dict = PyDict::new(py);
-        for ((folded, stride), bound) in arrays.iter() {
+        for ((folded, stride), bound) in sweeps.arrays.iter() {
             arrays_dict.set_item((folded, stride), bound)?;
         }
         let arrays_dict = arrays_dict.unbind().into_any();
@@ -930,15 +952,15 @@ pub mod bridge {
         let out = PyTuple::new(
             py,
             [
-                pyset(&val).into_any(),
-                pyset(&chars).into_any(),
-                pydict(&caps)?.into_any(),
-                pyset(&files).into_any(),
-                pyset(&untyped).into_any(),
+                pyset(&sweeps.words).into_any(),
+                pyset(&sweeps.chars).into_any(),
+                pydict(&sweeps.caps)?.into_any(),
+                pyset(&sweeps.files).into_any(),
+                pyset(&sweeps.untyped).into_any(),
                 bufs_out,
                 arrays_dict,
-                pyset(&callarg).into_any(),
-                pyset(&string_op).into_any(),
+                pyset(&sweeps.arguments).into_any(),
+                pyset(&sweeps.string_ops).into_any(),
             ],
         )?;
         Ok(out.unbind())

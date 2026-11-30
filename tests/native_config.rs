@@ -75,6 +75,38 @@ fn config_toolchains_reach_the_ledger() {
 }
 
 #[test]
+#[ignore = "requires a local Turbo Pascal compiler and emulator"]
+fn config_solve_checksums_reaches_reconstruct() {
+    use std::time::Duration;
+    use tpdecomp_rs::{tpu_objects::unit_objects, tpu_source::reconstruct_tpu_with_config,
+        tpu_verify::verify_unit_rebuild};
+
+    let root = Path::new(ROOT);
+    let work = scratch("solve");
+    let config = work.join("custom.ini");
+    std::fs::write(&config, "[output]\nsolve_checksums = yes\n").unwrap();
+    let default = Config::load(root, None).unwrap();
+    let enabled = Config::load(root, Some(&config)).unwrap();
+    assert!(!default.solve_checksums);
+    assert!(enabled.solve_checksums);
+
+    let path = Path::new("OVERLAY.TPU");
+    let raw = include_bytes!("../corpus/TP70/TURBO.TPL/OVERLAY.TPU");
+    let render = |settings| {
+        reconstruct_tpu_with_config(root, &work, raw, path, &Default::default(),
+            settings, Duration::from_secs(30)).unwrap()
+    };
+    let plain = render(&default);
+    let solved = render(&enabled);
+    assert_ne!(plain, solved);
+    for (source, expect_exact) in [(&plain, false), (&solved, true)] {
+        let rebuilt = verify_unit_rebuild(root, &work, raw, path, source, unit_objects(raw)).unwrap();
+        let fresh = rebuilt.fresh.unwrap_or_else(|| panic!("{:?}", rebuilt.note));
+        assert_eq!(fresh == raw, expect_exact);
+    }
+}
+
+#[test]
 fn cli_config_override_drives_the_render() {
     let root = scratch("cli");
     let input = root.join("x.exe");

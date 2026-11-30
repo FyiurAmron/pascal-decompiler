@@ -76,6 +76,34 @@ const MONSTRA: &[u8] = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
 const PRZEDM: &[u8] = include_bytes!("../corpus/BOMBKI/PRZEDM.TPU");
 
 #[test]
+fn bundle_progress_callback_reports_kinds() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::{reconstruct_exe_bundle, reconstruct_exe_bundle_with_progress};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = Path::new("BOMBKI.EXE");
+    let first = reconstruct_exe_bundle(RAW, path, root, None).unwrap();
+    let mut seen = Vec::new();
+    let second = reconstruct_exe_bundle_with_progress(RAW, path, root, None, &mut |line| {
+        seen.push(line.to_owned());
+    }).unwrap();
+    assert_eq!(first.sources, second.sources);
+    assert_eq!(first.binaries, second.binaries);
+    let bundle = seen.iter().find(|line| line.starts_with("bundle: ")).unwrap();
+    assert!(bundle.contains("unit"));
+    let mut lead = None;
+    for line in &seen {
+        let (subject, _) = line.trim_start().split_once(':').unwrap();
+        if line.starts_with(' ') {
+            assert_eq!(Some(subject), lead);
+        } else {
+            lead = Some(subject);
+        }
+    }
+    assert_eq!(seen.iter().filter(|line| *line == "analyse: disassembling main code segment").count(), 1);
+}
+
+#[test]
 fn tpu_names_apply_to_bombki_bundle() {
     use std::path::Path;
     use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
@@ -92,10 +120,13 @@ fn tpu_names_apply_to_bombki_bundle() {
     let named = reconstruct(&path, false);
     assert!(named.contains_key("PRZEDM.PAS") && !named.contains_key("TPD129D.PAS"));
     assert!(named.contains_key("MONSTRA.PAS") && named.contains_key("SWIAT.PAS"));
-    let spliced = reconstruct(&path, true);
+    let spliced = &bombki_named_spliced_bundle().sources;
     assert!(spliced["BOMBKI.PAS"].contains("uses Crt, MONSTRA, PRZEDM, SWIAT;"));
     assert!(spliced["BOMBKI.PAS"].contains("  if POZIOM = 10 then\n    WriteLn('JESTES NA DZIESIATYM LEVELU"));
     assert!(spliced.values().all(|source| source.lines().all(|line| line.chars().count() <= 127)));
+    let census = &bombki_named_spliced_bundle().span_counts;
+    assert!(census.contains_key("PRZEDM.PAS"));
+    assert!(!census.contains_key("TPD129D.PAS"));
     for (name, paragraph) in [("PRZEDM", "129D"), ("MONSTRA", "1BC4"), ("SWIAT", "0F5D")] {
         let source = &named[&format!("{name}.PAS")];
         let origin = format!("{{ original paragraph {paragraph}h }}");
@@ -229,6 +260,86 @@ fn bombki_unnamed_bundle(splice: bool) -> &'static tpdecomp_rs::bundle_render::B
     if splice { &SPLICED } else { &PLAIN }
 }
 
+#[test]
+fn large_executable_chunk_procedures_fit_metric_bombki() {
+    let bundle = bombki_unnamed_bundle(false);
+    assert!(bundle.sources["BOMBKI.PAS"].contains("procedure TPD_CODE_PREFIX_00;"));
+    let costs = &bundle.main_group_metrics;
+    assert!(!costs.pre_entry.is_empty());
+    for cost in costs.pre_entry.iter().chain(&costs.body) {
+        assert!(*cost < 32700.0, "{cost}");
+    }
+}
+
+fn bombki_named_spliced_bundle() -> &'static tpdecomp_rs::bundle_render::BundleFiles {
+    use std::path::Path;
+    use std::sync::LazyLock;
+    use tpdecomp_rs::bundle_render::BundleFiles;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    static BUNDLE: LazyLock<BundleFiles> = LazyLock::new(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let symbols = system_symbols_at(root);
+        reconstruct_exe_bundle_with_splice(
+            RAW, &root.join("corpus/BOMBKI/BOMBKI.EXE"), root, symbols.as_ref(),
+            Some(&Default::default()), &Default::default(), true,
+        ).unwrap()
+    });
+    &BUNDLE
+}
+
+#[test]
+fn tpu_bundle_matches_tpu_layout() {
+    let bundle = &bombki_named_spliced_bundle().sources;
+    let split = |unit: &str| {
+        bundle[unit].split_once("\ninterface\n").unwrap().1.split_once("\nimplementation\n").unwrap()
+    };
+    let (interface, implementation) = split("MONSTRA.PAS");
+    assert_eq!(interface.lines().filter(|line| line.starts_with("var ")).count(), 3);
+    assert!(interface.lines().any(|line| line == "uses crt;"));
+    assert!(!implementation.lines().any(|line| line.starts_with("uses ")));
+
+    let (interface, implementation) = split("PRZEDM.PAS");
+    assert_eq!(interface.lines().filter(|line| line.starts_with("var ")).count(), 15);
+    let procs: Vec<_> = interface.lines().filter_map(|line| {
+        line.strip_prefix("procedure ").and_then(|name| name.strip_suffix(';'))
+    }).collect();
+    assert_eq!(&procs[..3], ["BRANIE", "UZYWANIE", "PIERDOLY"]);
+    assert_eq!(procs.len(), 33);
+    assert!(procs.contains(&"TARCZA") && procs.contains(&"KTO"));
+    assert!(interface.lines().any(|line| line == "uses crt, monstra, dos;"));
+    assert!(!implementation.lines().any(|line| line.starts_with("uses ")));
+
+    let (interface, implementation) = split("SWIAT.PAS");
+    let procs: Vec<_> = interface.lines().filter_map(|line| {
+        line.strip_prefix("procedure ").and_then(|name| name.strip_suffix(';'))
+    }).collect();
+    assert_eq!(&procs[..2], ["POKOJ0", "POKOJ1"]);
+    assert!(interface.lines().any(|line| line == "uses crt, monstra, przedm;"));
+    assert!(!implementation.lines().any(|line| line.starts_with("uses ")));
+}
+
+#[test]
+fn link_drops_unreferenced_var_section() {
+    use std::path::Path;
+    use tpdecomp_rs::tpu_source::reconstruct_tpu;
+
+    let bundle = &bombki_named_spliced_bundle().sources;
+    assert!(bundle["PRZEDM.PAS"].contains("var plik: Text;"));
+    assert!(bundle["BOMBKI.PAS"].contains("  G007E: Text; { ds:007Eh }"));
+    let solo = reconstruct_tpu(Path::new(env!("CARGO_MANIFEST_DIR")), PRZEDM,
+        Path::new("PRZEDM.TPU"), &Default::default(), &Default::default()).unwrap();
+    assert!(solo.contains("var plik: Text;"));
+}
+
+#[test]
+fn tpu_line_tables_relay_bundle_bodies() {
+    let source = &bombki_named_spliced_bundle().sources["PRZEDM.PAS"];
+    assert!(source.contains(concat!("    if FUKS < 5 then begin SERCE := MIECHO; ",
+        "WriteLn('WYCIAGASZ ZAKRWAWIONE SERCE Z CIALA PSA');")));
+}
+
 fn original_ledger(filler: bool) -> Vec<tpdecomp_rs::ledger::LedgerRow> {
     use tpdecomp_rs::ledger::build_ledger;
     use tpdecomp_rs::mz::parse_mz_bytes;
@@ -309,6 +420,36 @@ fn bombki_decompiles_to_pure_pascal() {
     }
     let objects: Vec<_> = bundle.binaries.keys().filter(|name| name.ends_with(".OBJ")).collect();
     assert!(objects.iter().all(|name| matches!(name.as_str(), "_TPD1C0F.OBJ" | "_TPD1C71.OBJ")), "{objects:?}");
+}
+
+#[test]
+fn no_comments_render_is_code_identical() {
+    fn code(source: &str) -> Vec<String> {
+        let mut in_comment = false;
+        source.lines().filter_map(|line| {
+            let text: String = line.chars().filter(|&ch| {
+                if in_comment {
+                    in_comment = ch != '}';
+                    false
+                } else if ch == '{' {
+                    in_comment = true;
+                    false
+                } else {
+                    true
+                }
+            }).collect();
+            (!text.trim().is_empty()).then(|| text.trim_end().to_owned())
+        }).collect()
+    }
+
+    let bundle = bombki_unnamed_bundle(true);
+    let plain = bundle.clone().without_notes();
+    for (name, default) in &bundle.sources {
+        assert_eq!(code(&plain.sources[name]), code(default), "{name}");
+    }
+    assert!(!plain.sources["TPD129D.PAS"].contains("{ ds:"));
+    assert!(plain.sources["_TPD1C71.PAS"].contains("{$L _TPD1C71.OBJ}"));
+    assert!(!plain.sources["BOMBKI.PAS"].contains("{$S-}"));
 }
 
 fn reconstruct_with_bombki_siblings(raw: &[u8]) -> String {

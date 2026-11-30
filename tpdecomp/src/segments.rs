@@ -1395,167 +1395,33 @@ fn reachability_view(reachability: &Bound<PyAny>) -> PyResult<ReachView> {
     })
 }
 
-fn edge_key(edge: &(i64, String, Option<i64>)) -> (i64, &str, i64) {
-    (edge.0, edge.1.as_str(), edge.2.unwrap_or(-1))
-}
-
 pub fn unit_routines_rs(
     py: Python<'_>,
     reachability: &Bound<PyAny>,
 ) -> PyResult<UnitRoutineAnalysis> {
     let view = reachability_view(reachability)?;
-    let mut instructions: HashMap<i64, usize> = HashMap::new();
-    for (idx, ins) in view.insns.iter().enumerate() {
-        instructions.insert(ins.addr, idx);
-    }
-    let mut entries: HashSet<i64> = view.roots.iter().copied().collect();
-    for ins in &view.insns {
-        if ins.id == x86_ids::X86_INS_CALL && !has_pfx(&ins.raw, b"\xf2") {
-            if let Some(target) = ins.branch_target {
-                if 0 <= target && target < view.size {
-                    entries.insert(target);
-                }
-            }
-        }
-        if let Some(far) = &ins.far_call {
-            let bound = far.bind_borrowed(py);
-            let seg: i64 = bound.get_item(0)?.extract()?;
-            if seg == view.paragraph {
-                let off: i64 = bound.get_item(1)?.extract()?;
-                if 0 <= off && off < view.size {
-                    entries.insert(off);
-                }
-            }
-        }
-    }
-    let mut routines: Vec<UnitRoutine> = Vec::new();
-    let mut owners: HashMap<i64, HashSet<i64>> = HashMap::new();
-    let mut sorted_entries: Vec<i64> = entries.iter().copied().collect();
-    sorted_entries.sort();
-    for entry in sorted_entries {
-        let mut pending = vec![entry];
-        let mut seen: HashSet<i64> = HashSet::new();
-        let mut calls: HashSet<(i64, i64)> = HashSet::new();
-        let mut exits: HashSet<(i64, String, Option<i64>)> = HashSet::new();
-        let mut unresolved: HashSet<(i64, String, Option<i64>)> = HashSet::new();
-        while let Some(cursor) = pending.pop() {
-            let mut cursor = cursor;
-            loop {
-                if !(0 <= cursor && cursor < view.size) || seen.contains(&cursor) {
-                    break;
-                }
-                let ins = match instructions.get(&cursor) {
-                    Some(idx) => &view.insns[*idx],
-                    None => {
-                        unresolved.insert((cursor, "instruction not reached".to_string(), None));
-                        break;
-                    }
-                };
-                seen.insert(cursor);
-                for offset in ins.addr..ins.end {
-                    owners.entry(offset).or_default().insert(entry);
-                }
-                if let Some(far) = &ins.far_call {
-                    let bound = far.bind_borrowed(py);
-                    let (target_segment, target_offset) = far_pair(&bound)?;
-                    let is_far_jump = ins.raw.first() == Some(&0xEA);
-                    if is_far_jump {
-                        if target_segment != view.paragraph {
-                            exits.insert((ins.addr, "external far jump".to_string(), None));
-                        } else if entries.contains(&target_offset) && target_offset != entry {
-                            exits.insert((ins.addr, "tail jump".to_string(), Some(target_offset)));
-                        } else {
-                            pending.push(target_offset);
-                        }
-                        break;
-                    }
-                    cursor = ins.end;
-                    continue;
-                }
-                if let Some(target) = ins.branch_target {
-                    if ins.id == x86_ids::X86_INS_CALL && !has_pfx(&ins.raw, b"\xf2") {
-                        calls.insert((ins.addr, target));
-                        cursor = ins.end;
-                        continue;
-                    }
-                    if ins.id == x86_ids::X86_INS_JMP && !has_pfx(&ins.raw, b"\xf2") {
-                        if entries.contains(&target) && target != entry {
-                            exits.insert((ins.addr, "tail jump".to_string(), Some(target)));
-                        } else if 0 <= target && target < view.size {
-                            pending.push(target);
-                        } else {
-                            unresolved.insert((
-                                ins.addr,
-                                "jump target outside unit".to_string(),
-                                Some(target),
-                            ));
-                        }
-                        break;
-                    }
-                    if 0 <= target && target < view.size {
-                        pending.push(target);
-                    } else {
-                        unresolved.insert((
-                            ins.addr,
-                            "branch target outside unit".to_string(),
-                            Some(target),
-                        ));
-                    }
-                } else if (ins.id == x86_ids::X86_INS_JMP && !has_pfx(&ins.raw, b"\xf2"))
-                    || ins.id == x86_ids::X86_INS_LJMP
-                {
-                    exits.insert((ins.addr, "indirect jump".to_string(), None));
-                    unresolved.insert((ins.addr, "indirect jump".to_string(), None));
-                    break;
-                } else if (ins.id == x86_ids::X86_INS_CALL && !has_pfx(&ins.raw, b"\xf2"))
-                    || ins.id == x86_ids::X86_INS_LCALL
-                {
-                    unresolved.insert((ins.addr, "indirect call".to_string(), None));
-                }
-                if (ins.id == x86_ids::X86_INS_RET && !has_pfx(&ins.raw, b"\xf2\xf3"))
-                    || (ins.id == x86_ids::X86_INS_RETF && !has_pfx(&ins.raw, b"\xf2"))
-                    || ins.id == x86_ids::X86_INS_IRET
-                    || ins.id == x86_ids::X86_INS_HLT
-                {
-                    exits.insert((ins.addr, ins.mnemonic.clone(), None));
-                    break;
-                }
-                cursor = ins.end;
-            }
-        }
-        let mut calls: Vec<(i64, i64)> = calls.into_iter().collect();
-        calls.sort();
-        let mut exits: Vec<(i64, String, Option<i64>)> = exits.into_iter().collect();
-        exits.sort_by(|a, b| edge_key(a).cmp(&edge_key(b)));
-        let mut unresolved: Vec<(i64, String, Option<i64>)> =
-            unresolved.into_iter().collect();
-        unresolved.sort_by(|a, b| edge_key(a).cmp(&edge_key(b)));
-        routines.push(UnitRoutine {
-            entry,
-            code_offsets: owners
-                .iter()
-                .filter(|(_, starts)| starts.contains(&entry))
-                .map(|(offset, _)| *offset)
-                .collect(),
-            calls,
-            exits,
-            unresolved,
-        });
-    }
-    let shared: HashSet<i64> = owners
-        .iter()
-        .filter(|(_, starts)| starts.len() > 1)
-        .map(|(offset, _)| *offset)
-        .collect();
-    let owned: HashSet<i64> = owners.keys().copied().collect();
-    let mut wrapped: Vec<Py<PyAny>> = Vec::with_capacity(routines.len());
-    for routine in routines {
-        wrapped.push(Py::new(py, routine)?.into_any());
+    let instructions: Vec<_> = view.insns.into_iter().map(|ins| {
+        let far_call = ins.far_call.as_ref().map(|far| far_pair(far.bind(py))).transpose()?;
+        Ok((crate::s6::MInsn {
+            addr: ins.addr, raw: ins.raw, mnemonic: ins.mnemonic, op_str: String::new(),
+            reloc: false, branch_target: ins.branch_target, far_call, id: ins.id,
+        }, ins.end))
+    }).collect::<PyResult<_>>()?;
+    let analysis = crate::reachability::routine_coverage(
+        view.paragraph, view.size, &view.roots, instructions.iter().map(|(insn, end)| (insn, *end)),
+        &view.code_offsets,
+    );
+    let mut routines = Vec::with_capacity(analysis.routines.len());
+    for routine in analysis.routines {
+        routines.push(Py::new(py, UnitRoutine {
+            entry: routine.entry, code_offsets: routine.code_offsets, calls: routine.calls,
+            exits: routine.exits, unresolved: routine.unresolved,
+        })?.into_any());
     }
     Ok(UnitRoutineAnalysis {
-        routines: wrapped,
-        shared_offsets: shared,
-        unowned_code_offsets: view.code_offsets.difference(&owned).copied().collect(),
+        routines,
+        shared_offsets: analysis.shared_offsets,
+        unowned_code_offsets: analysis.unowned_code_offsets,
     })
 }
 
@@ -1835,133 +1701,24 @@ pub mod bridge {
         data: &Bound<PyAny>,
         paragraph: i64,
     ) -> PyResult<super::UnitReachability> {
-        use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-        use super::has_pfx;
-        use crate::x86_ids::*;
-
         let module = py.import("tpdecomp.segments")?;
         let analysis = module.getattr("analyse_unit")?.call1((data, paragraph))?;
         let analysis = analysis.extract::<PyRef<'_, super::UnitAnalysis>>()?;
-        let size = analysis.size;
         let mz = crate::mz::parse_mz(py, &super::bytes_of(data)?)?;
-        let base = paragraph * 16;
-        let segment = mz.image.get(base as usize..(base + size) as usize)
-            .unwrap_or_else(|| mz.image.get(base as usize..).unwrap_or_default());
-        let relocs: HashSet<_> = mz.relocs.iter()
-            .filter_map(|&(holder, offset)| (holder == paragraph).then_some(offset))
-            .collect();
-
-        let mut roots = BTreeSet::new();
-        let mut unresolved = BTreeSet::new();
-        for target in analysis.spans.iter().map(|&(start, _)| start).chain(analysis.init) {
-            if (0..size).contains(&target) {
-                roots.insert(target);
-            } else {
-                unresolved.insert((target, "entry outside unit", Some(target)));
-            }
-        }
-        for &(holder, offset) in &mz.relocs {
-            let site = holder * 16 + offset;
-            if site < 3 || site + 2 > mz.image.len() as i64
-                || mz.image[site as usize - 3] != 0x9a
-                || i64::from(mz.word(py, site)?) != paragraph
-            {
-                continue;
-            }
-            let target = i64::from(mz.word(py, site - 2)?);
-            if (0..size).contains(&target) {
-                roots.insert(target);
-            } else {
-                unresolved.insert((target, "entry outside unit", Some(target)));
-            }
-        }
-
-        let mut pending: VecDeque<_> = roots.iter().copied().collect();
-        let mut scheduled: HashSet<_> = roots.iter().copied().collect();
-        let mut decoded = BTreeMap::new();
-        let mut owners = HashMap::<i64, usize>::new();
-        while let Some(mut cursor) = pending.pop_front() {
-            while (0..size).contains(&cursor) && !decoded.contains_key(&cursor) {
-                let code = segment.get(cursor as usize..).unwrap_or_default();
-                let instruction = crate::s6::disassemble_rs(
-                    &code[..code.len().min(15)], cursor, &relocs
-                ).into_iter().next();
-                let Some(ins) = instruction.filter(|ins| ins.addr == cursor && ins.id != 0)
-                    else {
-                        unresolved.insert((cursor, "undecodable byte", None));
-                        break;
-                    };
-                let end = cursor + ins.raw.len() as i64;
-                for offset in cursor..end {
-                    *owners.entry(offset).or_default() += 1;
-                }
-                let jump = ins.id == X86_INS_JMP && !has_pfx(&ins.raw, b"\xf2");
-                let call = ins.id == X86_INS_CALL && !has_pfx(&ins.raw, b"\xf2");
-                let mut schedule = |target, reason| {
-                    if (0..size).contains(&target) {
-                        if scheduled.insert(target) {
-                            pending.push_back(target);
-                        }
-                    } else {
-                        unresolved.insert((cursor, reason, Some(target)));
-                    }
-                };
-                let mut stop = false;
-                if let Some((target_segment, target)) = ins.far_call {
-                    stop = ins.raw.first() == Some(&0xea);
-                    if target_segment == paragraph {
-                        schedule(target, "far target outside unit");
-                    } else if stop {
-                        unresolved.insert((cursor, "external far jump", None));
-                    }
-                } else if let Some(target) = ins.branch_target {
-                    let reason = if jump {
-                        "jump target outside unit"
-                    } else if call {
-                        "call target outside unit"
-                    } else {
-                        "branch target outside unit"
-                    };
-                    schedule(target, reason);
-                    stop = jump;
-                } else if jump || ins.id == X86_INS_LJMP {
-                    unresolved.insert((cursor, "indirect jump", None));
-                    stop = true;
-                } else if call || ins.id == X86_INS_LCALL {
-                    unresolved.insert((cursor, "indirect call", None));
-                }
-                stop |= (ins.id == X86_INS_RET && !has_pfx(&ins.raw, b"\xf2\xf3"))
-                    || (ins.id == X86_INS_RETF && !has_pfx(&ins.raw, b"\xf2"))
-                    || ins.id == X86_INS_IRET || ins.id == X86_INS_HLT;
-                decoded.insert(cursor, ins);
-                if stop {
-                    break;
-                }
-                cursor = end;
-            }
-        }
-        let mut code_offsets = HashSet::new();
-        let mut ambiguous_offsets = HashSet::new();
-        let unknown_offsets = (0..size).filter(|offset| !owners.contains_key(offset)).collect();
-        for (offset, count) in owners {
-            if count == 1 {
-                code_offsets.insert(offset);
-            } else {
-                ambiguous_offsets.insert(offset);
-            }
-        }
+        let starts = analysis.spans.iter().map(|&(start, _)| start).chain(analysis.init);
+        let trace = crate::reachability::trace_unit(&mz, paragraph, analysis.size, starts)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("invalid unit reachability range"))?;
         let cls = py.import("tpdecomp.disasm")?.getattr("Insn")?;
-        let mut instructions = Vec::with_capacity(decoded.len());
-        for ins in decoded.into_values() {
+        let mut instructions = Vec::with_capacity(trace.instructions.len());
+        for ins in trace.instructions {
             instructions.push(cls.call1((ins.addr, PyBytes::new(py, &ins.raw),
                 ins.mnemonic, ins.op_str, ins.reloc, ins.branch_target, ins.far_call, ins.id,
             ))?.unbind());
         }
         Ok(super::UnitReachability {
-            paragraph, size, roots: roots.into_iter().collect(), instructions,
-            code_offsets, ambiguous_offsets, unknown_offsets,
-            unresolved: unresolved.into_iter()
-                .map(|(source, reason, target)| (source, reason.to_owned(), target)).collect(),
+            paragraph, size: trace.size, roots: trace.roots, instructions,
+            code_offsets: trace.code_offsets, ambiguous_offsets: trace.ambiguous_offsets,
+            unknown_offsets: trace.unknown_offsets, unresolved: trace.unresolved,
         })
     }
 

@@ -115,6 +115,25 @@ fn cli_tpu_stays_silent_unless_exact() {
 }
 
 #[test]
+#[ignore = "requires a local Turbo Pascal compiler and emulator"]
+fn cli_tpu_defaults_to_byte_perfect() {
+    let scratch = Scratch::new();
+    let input = scratch.write("OVERLAY.TPU", OVERLAY);
+    let source = scratch.0.join("OVERLAY.PAS");
+    let record = scratch.0.join("byte-perfect.txt");
+    let command = |extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+            .arg(&input).arg("--only-main").arg("-o").arg(&source).args(extra).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+    command(&[]);
+    assert!(record.exists());
+    fs::remove_file(&record).unwrap();
+    command(&["--no-solve"]);
+    assert!(!record.exists());
+}
+
+#[test]
 fn cli_tpu_skips_verify_without_toolchain() {
     let scratch = Scratch::new();
     let input = scratch.write("u.tpu", UNIT1);
@@ -178,6 +197,28 @@ fn dots_color_only_on_live_terminal() {
     assert!(color.contains("\x1b[38;2;255;0;0mt\x1b[0m"));
     assert!(color.contains("\x1b[97mx.exe\x1b[0m"));
     assert!(!terminal("dumb", false).contains("\x1b["));
+}
+
+#[test]
+fn cli_progress_reports_phases() {
+    let scratch = Scratch::new();
+    let input = scratch.write("x.exe", include_bytes!("fixtures/tp70/HELLO.EXE"));
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+            .arg(&input).arg("--only-main").args(args).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        (String::from_utf8(output.stdout).unwrap(), stderr)
+    };
+    let (source, stderr) = run(&[]);
+    assert!(source.contains("program X;"));
+    assert!(!stderr.contains("analyse:"));
+    assert!(stderr.contains("tpdecomp: x.exe"));
+    assert!(stderr.contains("PAS lines on stdout"));
+    assert!(stderr.matches('.').count() >= 3);
+    let (verbose_source, verbose_stderr) = run(&["-v"]);
+    assert!(verbose_stderr.contains("s] analyse:"));
+    assert_eq!(source, verbose_source);
 }
 
 #[test]
@@ -257,6 +298,35 @@ fn cli_project_dir_is_shorthand_for_tpu() {
         if optional.is_empty() {
             assert!(fs::read_to_string(&sources[0]).unwrap().starts_with("unit Unit1;"));
         }
+    }
+}
+
+#[test]
+fn cli_project_dir_writes_bundle() {
+    use std::collections::BTreeMap;
+
+    let scratch = Scratch::new();
+    let path = root().join("corpus/BOMBKI/BOMBKI.EXE");
+    let raw = fs::read(&path).unwrap();
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root()).unwrap();
+    let plan = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice(
+        &raw, &path, root(), Some(&symbols), None, &Default::default(), true,
+    ).unwrap();
+    let project = scratch.0.join("bundle");
+    let run = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+        .arg(&path).arg("--project-dir").arg(&project).arg("--no-ledger")
+        .env("TPDECOMP_MAIN_PROCS_AS_UNITS", "1").output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let actual: BTreeMap<_, _> = fs::read_dir(project).unwrap().map(|entry| {
+        let entry = entry.unwrap();
+        (entry.file_name().into_string().unwrap(), fs::read(entry.path()).unwrap())
+    }).collect();
+    let expected: BTreeMap<_, _> = plan.sources.into_iter()
+        .map(|(name, text)| (name, text.replace("\r\n", "\n").into_bytes()))
+        .chain(plan.binaries).collect();
+    assert_eq!(actual.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>());
+    for (name, content) in expected {
+        assert!(actual[&name] == content, "{name}");
     }
 }
 

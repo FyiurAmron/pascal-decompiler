@@ -5,12 +5,15 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::tpu_layout::VarSym;
+use crate::tpu_layout::{DataSymbols, VarSym};
 
 const MAX_LINE: usize = 127;
 const BANNER_ORDER: [&str; 3] = [
     "{ original paragraph ", "{ TPU symbols from ", "{ tpdecomp: reconstructed from ",
 ];
+static DECL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^  ([A-Za-z_][A-Za-z0-9_]*): (.+?);").unwrap()
+});
 
 fn banner_rank(line: &str) -> Option<usize> {
     BANNER_ORDER.iter().position(|prefix| line.starts_with(prefix))
@@ -95,13 +98,82 @@ fn regroup(declarations: &[Declaration<'_>]) -> Option<Vec<String>> {
     lines.iter().all(|line| line.chars().count() <= MAX_LINE).then_some(lines)
 }
 
+/// Insert unreferenced TPU blocks only where the linked layout proves the drop.
+pub(crate) fn insert_dropped_blocks(
+    lines: &mut Vec<String>, symbols: &DataSymbols, fitted: &mut HashMap<i64, i64>,
+    full_match: bool, available: impl Fn(&str) -> bool,
+) {
+    let mut relative = 0;
+    let offsets: Vec<_> = symbols.var_blocks.iter().map(|block| {
+        let start = relative;
+        relative += block.size;
+        start
+    }).collect();
+    let mut bases = HashMap::<_, usize>::new();
+    let mut by_address = HashMap::<_, Vec<_>>::new();
+    let mut kept = Vec::new();
+    for (&block, &address) in fitted.iter() {
+        let Some(&offset) = offsets.get(block as usize) else { continue };
+        *bases.entry(address - offset).or_default() += 1;
+        kept.push(address..address + symbols.var_blocks[block as usize].size);
+    }
+    for var in &symbols.variables {
+        if let Some(&address) = fitted.get(&var.block) {
+            by_address.entry(address + var.offset).or_default().push(var);
+        }
+    }
+    let max_votes = bases.values().copied().max().unwrap_or(0);
+    let mut best = bases.into_iter().filter(|&(_, votes)| votes == max_votes);
+    let base = match best.next() {
+        Some((base, votes)) if votes >= 2 && best.next().is_none() => base,
+        _ if full_match => match fitted.get(&0) {
+            Some(&base) => base,
+            None => return,
+        },
+        _ => return,
+    };
+    let Some(end) = lines.iter().position(|line| line == "implementation") else { return };
+    let Some(start) = lines[..end].iter().position(|line| line == "var") else { return };
+    let end = (start + 1..end).find(|&index| {
+        lines[index].starts_with("procedure ") || lines[index].starts_with("function ")
+    }).unwrap_or(end);
+    let Some(placed) = (start + 1..end).filter_map(|index| {
+        let line = &lines[index];
+        let parts = DECL.captures(line)?;
+        Some(decl_block(line, &parts[1], &parts[2], &by_address).map(|block| (index, block)))
+    }).collect::<Option<Vec<_>>>() else { return };
+    if placed.is_empty() || !placed.windows(2).all(|pair| pair[0].1 <= pair[1].1) {
+        return;
+    }
+    let mut inserted = Vec::new();
+    for (index, block) in symbols.var_blocks.iter().enumerate() {
+        let id = index as i64;
+        let address = base + offsets[index];
+        if !block.in_interface || fitted.contains_key(&id) || !kept.iter().any(|extent| extent.contains(&address)) {
+            continue;
+        }
+        let Some(declarations) = symbols.variables.iter().filter(|var| var.block == id).map(|var| {
+            (available(&var.name) && declaration_size(&var.kind) == Some(var.size)).then(|| {
+                format!("  {}: {}; {{ ds:{:04X}h }}", var.name, var.kind, address + var.offset)
+            })
+        }).collect::<Option<Vec<_>>>() else { continue };
+        if !declarations.is_empty() {
+            let position = placed.iter().find_map(|&(index, block)| (block > id).then_some(index)).unwrap_or(end);
+            inserted.push((position, declarations));
+            fitted.insert(id, address);
+        }
+    }
+    for (position, declarations) in inserted.into_iter().rev() {
+        lines.splice(position..position, declarations);
+    }
+}
+
 /// Reflow the interface so the first non-forward implementation routine
 /// lands on `first_c`. A declaration without unique block evidence stays verbatim.
 pub fn fit_interface_budget(
     text: &str, vars: &[VarSym], fitted: &HashMap<i64, i64>, first_c: i64,
 ) -> Option<String> {
     static VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^var\b").unwrap());
-    static DECL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^  ([A-Za-z_][A-Za-z0-9_]*): (.+?);").unwrap());
 
     let normalized = text.replace("\r\n", "\n");
     let lines: Vec<_> = source_lines(&normalized).collect();

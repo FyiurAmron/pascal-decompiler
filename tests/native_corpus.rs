@@ -142,6 +142,27 @@ fn word_const_assign_corpus_sweep() {
 }
 
 #[test]
+fn slice_index_equivalence() {
+    use tpdecomp_rs::m1::{str_char_operand, str_table_arm};
+    use tpdecomp_rs::mz::parse_mz_bytes;
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    let mut checked = 0;
+    for (name, raw) in [("BOMBKI", BOMBKI), ("OTCHLAN", OTCHLAN), ("DIGIWARR", DIGIWARR)] {
+        let image = parse_mz_bytes(raw).unwrap();
+        let insns = disassemble_rs(&image.image, 0, &Default::default());
+        let positions = (0..insns.len().min(1000)).chain((1000..insns.len()).step_by(13));
+        for pos in positions {
+            let suffix = &insns[pos..];
+            assert_eq!(str_table_arm(suffix, 0), str_table_arm(&insns, pos as i64), "{name}:{pos}");
+            assert_eq!(str_char_operand(suffix, 0), str_char_operand(&insns, pos as i64), "{name}:{pos}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 10000);
+}
+
+#[test]
 fn var_bundle_ledger() {
     use tpdecomp_rs::exe::{analyse_linked_code, decode_main};
     use tpdecomp_rs::helpers::shape_offsets;

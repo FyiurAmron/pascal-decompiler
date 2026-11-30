@@ -16,9 +16,20 @@ use crate::unit_text::{render_linked_procedures, LinkedProcedureOptions, UnitDec
 pub struct BundleFiles {
     pub sources: IndexMap<String, String>,
     pub binaries: IndexMap<String, Vec<u8>>,
+    pub span_counts: BTreeMap<String, crate::report::SpanCount>,
+    pub pre_entry_scan: Option<crate::pre_entry_text::PreEntryScanSummary>,
+    pub main_group_metrics: crate::main_text::MainGroupMetrics,
 }
 
 impl BundleFiles {
+    /// Drop explanatory notes after source planning and sibling naming.
+    pub fn without_notes(mut self) -> Self {
+        for source in self.sources.values_mut() {
+            *source = crate::bundle_object::without_notes(source);
+        }
+        self
+    }
+
     pub fn ledger_files(&self) -> IndexMap<String, crate::ledger::LedgerFile> {
         use crate::ledger::LedgerFile;
         self.sources.iter().map(|(name, source)| (name.clone(), LedgerFile::Source(source.clone())))

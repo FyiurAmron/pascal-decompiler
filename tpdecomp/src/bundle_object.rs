@@ -9,6 +9,137 @@ use crate::exe::{BundleLayout, SegmentKind};
 use crate::mz::Mz;
 use crate::omf::make_binary_object;
 
+/// Python `str.splitlines` boundaries, including CRLF as one separator.
+pub(crate) fn splitlines(source: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut chars = source.char_indices().peekable();
+    while let Some((offset, ch)) = chars.next() {
+        if !matches!(ch, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e'
+            | '\u{85}' | '\u{2028}' | '\u{2029}')
+        {
+            continue;
+        }
+        lines.push(&source[start..offset]);
+        start = offset + ch.len_utf8();
+        if ch == '\r' && chars.next_if(|&(_, next)| next == '\n').is_some() {
+            start += 1;
+        }
+    }
+    if start < source.len() {
+        lines.push(&source[start..]);
+    }
+    lines
+}
+
+/// Keep recovered source visible in an OBJ-backed unit without compiling it.
+pub fn audit_comment(
+    source: &str, converted: i64, total: i64, gate: Option<&str>, parked_full: bool, reason: &str,
+) -> String {
+    let lines = splitlines(source);
+    let changed = source.chars().filter(|&ch| matches!(ch, '{' | '}')).count();
+    let mut banner = if parked_full {
+        format!("{{ Full reconstruction parked: {converted}/{total} spans convert; \
+            {reason}, OBJ-backed audit copy, not compiled")
+    } else {
+        let gate = gate.unwrap_or("None");
+        format!("{{ Partial reconstruction: {converted}/{total} spans convert \
+            (first gate: {gate}); OBJ-backed audit copy, not compiled")
+    };
+    if changed != 0 {
+        banner.push_str(&format!("; braces substituted: {changed}"));
+    }
+    banner.push_str(". }\n");
+    if !lines.is_empty() {
+        banner.push_str("{ ");
+        for line in lines {
+            banner.push_str(&line.replace('{', "[").replace('}', "]"));
+            banner.push('\n');
+        }
+        banner.push_str("}\n");
+    }
+    banner
+}
+
+/// Keep directives and link metadata while removing explanatory comments.
+pub(crate) fn without_notes(source: &str) -> String {
+    const METADATA: &[&str] = &[
+        "{ original paragraph ", "{ TPU symbols from ", "{ patch ",
+        "{ tpdecomp init-entry: ", "{ Stock System coverage: ",
+        "{ documentation only: ", "{ stock code match: ",
+        crate::system_recovery::SYSTEM_LINK_NOTE,
+    ];
+    let mut output = String::with_capacity(source.len());
+    let (mut skip_until, mut string, mut audit_next) = (0, false, false);
+    for (offset, ch) in source.char_indices() {
+        if offset < skip_until {
+            continue;
+        }
+        let rest = &source[offset..];
+        if ch == '\'' {
+            string = !string;
+        } else if !string && (ch == '{' || rest.starts_with("(*")) {
+            let (opening, closing) = if ch == '{' { (1, "}") } else { (2, "*)") };
+            let end = rest[opening..].find(closing).map_or(rest.len(), |at| opening + at + closing.len());
+            let comment = &rest[..end];
+            skip_until = offset + end;
+            let audit_banner = comment.starts_with("{ Partial reconstruction:")
+                || comment.starts_with("{ Full reconstruction parked:");
+            if comment[opening..].starts_with('$') || METADATA.iter().any(|prefix| comment.starts_with(prefix))
+                || audit_banner || audit_next
+            {
+                output.push_str(comment);
+            } else {
+                let breaks = comment.bytes().filter(|byte| *byte == b'\n').count();
+                if breaks != 0 {
+                    output.extend(std::iter::repeat_n('\n', breaks));
+                } else if output.chars().next_back().is_some_and(|last| !last.is_whitespace())
+                    && rest[end..].chars().next().is_some_and(|next| !next.is_whitespace())
+                {
+                    output.push(' ');
+                }
+            }
+            audit_next = audit_banner;
+            continue;
+        } else if !string && rest.starts_with("//") {
+            skip_until = offset + rest.find('\n').unwrap_or(rest.len());
+            continue;
+        }
+        output.push(ch);
+    }
+    output.split_inclusive('\n').flat_map(|line| {
+        let body = line.trim_end();
+        [body, if line.ends_with('\n') { "\n" } else { "" }]
+    }).collect()
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod audit_tests {
+    use super::audit_comment;
+
+    #[test]
+    fn audit_comment_wraps_partial_text() {
+        let render = |source, converted, total, gate, full| {
+            audit_comment(source, converted, total, gate, full, "absolute data view")
+        };
+        let text = render("unit X;\nprocedure P;\nbegin\nend.", 1, 2, Some("shapes"), false);
+        assert!(text.starts_with(
+            "{ Partial reconstruction: 1/2 spans convert (first gate: shapes); OBJ-backed audit copy, not compiled. }\n",
+        ));
+        assert_eq!(text.matches('{').count(), text.matches('}').count());
+        let tricky = render("S := '}';", 1, 2, None, false);
+        assert!(!tricky.lines().nth(1).unwrap().contains('}'));
+        assert!(tricky.contains("braces substituted: 1"));
+        assert_eq!(render("", 0, 1, Some("shapes"), false).matches('{').count(), 1);
+        let full = render("unit X;\nend.", 11, 11, None, true);
+        assert!(full.starts_with(concat!(
+            "{ Full reconstruction parked: 11/11 spans convert; ",
+            "absolute data view, OBJ-backed audit copy, not compiled",
+        )));
+        assert_eq!(full.matches('{').count(), full.matches('}').count());
+    }
+}
+
 pub enum ObjectInit<'a> {
     Empty,
     Call(&'a str),

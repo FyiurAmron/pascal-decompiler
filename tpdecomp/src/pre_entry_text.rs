@@ -121,7 +121,7 @@ pub fn pre_entry_asm_items(
             lines.push(MirrorLine { text: note, is_comment: true, ..MirrorLine::default() });
         }
         if let PreEntryKind::Code(code) = &region.kind {
-            for line in assembler_items(code, AssemblyContext { labels: &labels, ..context }, false) {
+            for line in assembler_items(code, AssemblyContext { labels: &labels, ..context }, false, true) {
                 if let Some((offset, _)) = line.span {
                     define(&mut lines, offset);
                 }
@@ -373,6 +373,13 @@ pub struct PreEntryCandidate {
 pub struct PreEntryScan {
     pub entries: BTreeSet<i64>,
     pub candidates: Vec<PreEntryCandidate>,
+    pub rejected: Vec<(i64, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PreEntryScanSummary {
+    pub entries: usize,
+    pub candidates: Vec<i64>,
     pub rejected: Vec<(i64, String)>,
 }
 
@@ -912,6 +919,76 @@ pub fn bind_pre_entry_calls(
     bind_pre_entry_calls_at(pieces, body, comments, &entries, &starts, &HashSet::new())
 }
 
+/// Name a single global string actual when its complete push run is still raw.
+fn body_string_call<'a>(
+    body: &[MInsn], pos: usize, variables: &'a IndexMap<i64, (String, String)>,
+    labels: &HashSet<i64>, items: &[MirrorLine],
+) -> Option<(usize, &'a str, i64, i64)> {
+    let first = pos.checked_sub(3)?;
+    let run = body.get(first..=pos)?;
+    let ("ds", address, 3) = crate::s1a::string_ptr_arm(body, first as i64)? else { return None };
+    let operand = run[0].op_str.strip_prefix("di, ")?;
+    let parsed = if let Some(hex) = operand.strip_prefix("0x") {
+        i64::from_str_radix(hex, 16).ok()?
+    } else {
+        operand.parse().ok()?
+    };
+    if parsed != address || run.iter().any(|insn| labels.contains(&insn.addr))
+        || run.windows(2).any(|pair| pair[0].end() != pair[1].addr)
+    {
+        return None;
+    }
+    let (name, kind) = variables.get(&address)?;
+    let tail = items.get(items.len().checked_sub(3)?..)?;
+    if !matches!(kind.as_str(), "string" | "text") || tail.iter().zip(run).any(|(line, insn)| {
+        line.insn.as_ref().is_none_or(|source| source.addr != insn.addr)
+            || !line.defs.is_empty() || line.is_comment || line.site.is_some()
+    }) {
+        return None;
+    }
+    Some((3, name, run[0].addr, run[3].end() - run[0].addr))
+}
+
+/// Bind global-string pushes at call sites whose spliced source owns the slot.
+pub(crate) fn bind_body_string_calls(
+    body: &[MInsn], tape: &mut Vec<MirrorLine>, variables: &IndexMap<i64, (String, String)>,
+    string_entries: &HashSet<i64>, entries: &HashMap<i64, usize>, starts: &HashMap<usize, i64>,
+) {
+    use crate::x86_ids::X86_INS_CALL;
+
+    if string_entries.is_empty() {
+        return;
+    }
+    let labels = tape.iter().flat_map(|line| line.defs.iter().copied()).collect();
+    let mut output = Vec::with_capacity(tape.len());
+    for line in std::mem::take(tape) {
+        let actual = (|| {
+            let insn = line.insn.as_ref()?;
+            if insn.id != X86_INS_CALL || insn.reloc || insn.raw.first() != Some(&0xe8) {
+                return None;
+            }
+            let target = insn.branch_target.filter(|target| string_entries.contains(target))?;
+            let owner = entries.get(&target)?;
+            if starts.get(owner) != Some(&target) {
+                return None;
+            }
+            let pos = body.binary_search_by_key(&insn.addr, |insn| insn.addr).ok()?;
+            let (remove, name, first, size) = body_string_call(body, pos, variables, &labels, &output)?;
+            Some((remove, MirrorLine {
+                text: format!("  TPD_CODE_PREFIX_{owner:02X}({name});"), span: Some((first, first + size)),
+                nbytes: size, call_to: Some(*owner as i64), ..Default::default()
+            }))
+        })();
+        if let Some((remove, call)) = actual {
+            output.truncate(output.len() - remove);
+            output.push(call);
+        } else {
+            output.push(line);
+        }
+    }
+    *tape = output;
+}
+
 /// Replace one call, preserving both sides of its assembler run.
 fn splice_bare_call(lines: &mut Vec<MirrorLine>, at: usize, owner: usize) {
     use crate::x86_ids::X86_INS_PUSH;
@@ -991,6 +1068,33 @@ fn splice_bare_call(lines: &mut Vec<MirrorLine>, at: usize, owner: usize) {
 #[cfg(all(test, not(feature = "python")))]
 mod bare_piece_tests {
     use super::*;
+
+    #[test]
+    fn body_string_call_matches_global_run() {
+        let body = disassemble_rs(b"\xbf\x7c\x02\x1e\x57\xe8\x00\x00", 0, &Default::default());
+        let items: Vec<_> = body[..3].iter().map(|insn| MirrorLine {
+            text: format!("    {}", insn.text()), nbytes: insn.raw.len() as i64,
+            insn: Some(insn.clone()), ..Default::default()
+        }).collect();
+        let names = [(0x27c, ("G027C".into(), "string".into()))].into();
+        let empty = HashSet::new();
+        assert_eq!(body_string_call(&body, 3, &names, &empty, &items), Some((3, "G027C", 0, 8)));
+        assert_eq!(body_string_call(&body, 3, &names, &[0].into(), &items), None);
+        let words = [(0x27c, ("W".into(), "word".into()))].into();
+        assert_eq!(body_string_call(&body, 3, &words, &empty, &items), None);
+        let mut db = items.clone();
+        db[0] = MirrorLine { text: "    db 0BFh".into(), nbytes: 1, ..Default::default() };
+        assert_eq!(body_string_call(&body, 3, &names, &empty, &db), None);
+        let mut wide = body.clone();
+        wide[0].raw = b"\xc7\x05\x7c\x02".to_vec();
+        wide[0].op_str = "word ptr [di], 0x27c".into();
+        assert_eq!(body_string_call(&wide, 3, &names, &empty, &items), None);
+        let mut gap = body.clone();
+        gap[3].addr = 6;
+        gap[3].branch_target = Some(9);
+        assert_eq!(body_string_call(&gap, 3, &names, &empty, &items), None);
+        assert_eq!(body_string_call(&body, 2, &names, &empty, &items), None);
+    }
 
     #[test]
     fn piece_bare_call_span() {

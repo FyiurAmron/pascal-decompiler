@@ -61,6 +61,25 @@ fn caller_epochs() -> &'static [CallerEpoch] {
 }
 
 #[test]
+fn capture_caller_epochs() {
+    let epochs = caller_epochs();
+    assert!(epochs.len() > 5);
+    for epoch in epochs {
+        // The fixture reader validates the original five closure keys.
+        assert_eq!(epoch.maps.paragraph, epoch.paragraph);
+    }
+}
+
+#[test]
+fn capture_layout_epochs() {
+    let entries = include_str!("fixtures/s5-var-bundle.txt").lines()
+        .filter(|line| line.starts_with('@')).count();
+    let layouts = inflate(include_bytes!("fixtures/s5-layout-harvested.txt.zlib"));
+    assert!(entries >= 2);
+    assert!(layouts.lines().count() >= 2);
+}
+
+#[test]
 fn recorded_pops_matches_driver() {
     let mut checked = 0;
     for (epoch, inputs) in caller_epochs().iter().enumerate() {

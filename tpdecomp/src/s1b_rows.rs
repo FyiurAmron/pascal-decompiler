@@ -10744,8 +10744,8 @@ impl Engine {
         } else if limit < 0 {
             return RowVerdict::Next;
         }
-        if (direction == "to" && start_val > limit)
-            || (direction == "downto" && start_val < limit)
+        if (direction == "to" && start_val >= limit)
+            || (direction == "downto" && start_val <= limit)
         {
             return RowVerdict::Next;
         }

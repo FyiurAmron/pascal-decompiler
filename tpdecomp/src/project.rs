@@ -20,6 +20,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::bundle_plan::predicted_link_order as link_order_core;
+use crate::bundle_object::splitlines;
 
 fn ord_err(op: pyo3::pyclass::CompareOp, cls: &str) -> pyo3::PyErr {
     let sym = match op {
@@ -356,49 +357,6 @@ fn link_objects(files: &Bound<'_, PyDict>) -> PyResult<IndexMap<String, Py<PyAny
 // text helpers
 // ---------------------------------------------------------------------------
 
-/// Python `str.splitlines` boundaries.
-fn splitlines(s: &str) -> Vec<&str> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let skip = match bytes[i] {
-            b'\n' => Some(1),
-            b'\r' => {
-                if bytes.get(i + 1) == Some(&b'\n') {
-                    Some(2)
-                } else {
-                    Some(1)
-                }
-            }
-            0x0B | 0x0C | 0x1C | 0x1D | 0x1E => Some(1),
-            0xC2 if bytes.get(i + 1) == Some(&0x85) => Some(2),
-            0xE2
-                if bytes.get(i + 1) == Some(&0x80)
-                    && matches!(bytes.get(i + 2), Some(0xA8 | 0xA9)) =>
-            {
-                Some(3)
-            }
-            _ => None,
-        };
-        match skip {
-            Some(n) => {
-                out.push(&s[start..i]);
-                i += n;
-                start = i;
-            }
-            None => {
-                i += s[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-            }
-        }
-    }
-    if start < s.len() {
-        out.push(&s[start..]);
-    }
-    out
-}
-
 /// `project._audit_comment` twin: partial reconstruction as comments.
 #[pyfunction]
 #[pyo3(signature = (source, converted, total, gate, parked_full = false,
@@ -411,35 +369,7 @@ fn audit_comment(
     parked_full: bool,
     reason: &str,
 ) -> PyResult<String> {
-    let lines = splitlines(source);
-    let changed: usize = lines
-        .iter()
-        .map(|l| l.chars().filter(|&c| c == '{' || c == '}').count())
-        .sum();
-    let gate_s = gate.as_deref().unwrap_or("None");
-    let mut banner = if parked_full {
-        format!(
-            "{{ Full reconstruction parked: {converted}/{total} spans convert; \
-             {reason}, OBJ-backed audit copy, not compiled"
-        )
-    } else {
-        format!(
-            "{{ Partial reconstruction: {converted}/{total} spans convert \
-             (first gate: {gate_s}); OBJ-backed audit copy, not compiled"
-        )
-    };
-    if changed != 0 {
-        banner.push_str(&format!("; braces substituted: {changed}"));
-    }
-    banner.push_str(". }");
-    let body: Vec<String> = lines
-        .iter()
-        .map(|l| l.replace('{', "[").replace('}', "]"))
-        .collect();
-    if body.is_empty() {
-        return Ok(banner + "\n");
-    }
-    Ok(banner + "\n{ " + &body.join("\n") + "\n}\n")
+    Ok(crate::bundle_object::audit_comment(source, converted, total, gate.as_deref(), parked_full, reason))
 }
 
 /// `project._interface_data_declarations` twin: interface type/var text.

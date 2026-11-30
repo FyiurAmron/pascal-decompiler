@@ -8,7 +8,8 @@
 //! detail stays off except on the fallback handle.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use capstone::arch::x86::{ArchMode, X86OperandType};
 use capstone::arch::ArchDetail;
@@ -16,7 +17,7 @@ use capstone::prelude::*;
 use capstone::{InsnGroupId, InsnGroupType};
 
 /// Decoded instruction and the relocation or branch metadata used by reconstruction.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MInsn {
     pub addr: i64,
     pub raw: Vec<u8>,
@@ -29,6 +30,26 @@ pub struct MInsn {
 }
 
 impl MInsn {
+    /// Construct an instruction from text, deriving the ID only when it is absent or zero.
+    pub fn from_text(
+        addr: i64, raw: Vec<u8>, mnemonic: impl Into<String>, op_str: impl Into<String>,
+        id: Option<i64>,
+    ) -> Self {
+        static IDS: LazyLock<HashMap<&str, i64>> = LazyLock::new(|| {
+            include_str!("s6-mnemonic-ids.txt").lines().skip(1).map(|line| {
+                let (id, mnemonic) = line.split_once('\t').expect("mnemonic ID table");
+                (mnemonic, id.parse().expect("numeric instruction ID"))
+            }).collect()
+        });
+        let mnemonic = mnemonic.into();
+        let id = id.filter(|&id| id != 0)
+            .unwrap_or_else(|| IDS.get(mnemonic.as_str()).copied().unwrap_or_default());
+        Self {
+            addr, raw, mnemonic, op_str: op_str.into(), id,
+            reloc: false, branch_target: None, far_call: None,
+        }
+    }
+
     pub fn text(&self) -> String {
         format!("{} {}", self.mnemonic, self.op_str)
             .trim_matches(py_space)
@@ -38,6 +59,33 @@ impl MInsn {
     pub fn end(&self) -> i64 {
         self.addr + self.raw.len() as i64
     }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct DecodeKey {
+    code: Vec<u8>,
+    base: i64,
+    relocs: Vec<i64>,
+}
+
+/// Decode a buffer into shared immutable instructions with an independent list per call.
+pub fn disassemble_shared(code: &[u8], base: i64, relocs: &HashSet<i64>) -> Vec<Arc<MInsn>> {
+    type Cache = indexmap::IndexMap<DecodeKey, Vec<Arc<MInsn>>>;
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::new()));
+    const CAPACITY: usize = 512;
+
+    let mut offsets: Vec<_> = relocs.iter().copied().collect();
+    offsets.sort_unstable();
+    let key = DecodeKey { code: code.to_vec(), base, relocs: offsets };
+    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let instructions = cache.shift_remove(&key).unwrap_or_else(|| {
+        disassemble_rs(code, base, relocs).into_iter().map(Arc::new).collect()
+    });
+    if cache.len() == CAPACITY {
+        cache.shift_remove_index(0);
+    }
+    cache.insert(key, instructions.clone());
+    instructions
 }
 
 /// Python `str.strip()` also removes the four ASCII information separators.

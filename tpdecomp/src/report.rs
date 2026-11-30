@@ -134,7 +134,7 @@ pub fn byte_perfect(
     Ok(if color { paint(message, GREEN) + "\n" } else { format!("{message}\n") })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpanCount {
     pub converted: usize,
     pub total: usize,

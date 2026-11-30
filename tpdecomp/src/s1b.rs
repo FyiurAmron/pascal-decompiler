@@ -309,6 +309,7 @@ pub struct SpanCtx {
     pub g_plus: bool,
     pub allow_for: bool,
     pub allow_temps: bool,
+    pub allow_near_long_else: bool,
     pub funct: Option<String>,
     pub frame_ws: Vec<i64>,
     pub chain_temps: Vec<(i64, i64)>,
@@ -954,10 +955,47 @@ impl Engine {
     /// Twin of `attempt_long_if`: LongInt relational header if.
     pub fn attempt_long_if(&mut self, pos: i64) -> RowVerdict {
         let got = s1a::long_cond(&self.insns, pos);
-        match self.commit_cond(got, pos, None) {
+        let alternative = self.ctx.allow_near_long_else.then(|| got.clone()).flatten();
+        let stop = self.commit_cond(got, pos, None)
+            .or_else(|| self.commit_near_long_else(pos, alternative));
+        match stop {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,
         }
+    }
+
+    fn commit_near_long_else(
+        &mut self, pos: i64, got: Option<(String, i64, i64, bool, i64, String, i64, i64)>,
+    ) -> Option<i64> {
+        let got = got?;
+        let else_start = got.6;
+        let stop = self.take(pos, got.7)?;
+        if stop - pos != 5 {
+            return None;
+        }
+        let (_, tail, _, _) = s1a::check_then_else_body(
+            &self.insns, pos, stop - pos, else_start, self.ctx.body_end,
+            &self.by_addr, &self.label_addrs, &self.jumpers, true,
+        )?;
+        let trailing = &self.insns[tail as usize];
+        let join = trailing.branch_target?;
+        let first = self.insns[pos as usize].addr;
+        if self.consumed.contains(&tail) || s1a::shortenable_jump(trailing)
+            || self.cond_crossed(first, join)
+        {
+            return None;
+        }
+        let text = s1a::if_cond_text(got, &self.variables_hm, &self.ctx.prefix)?;
+        let header = format!("  if {text} then");
+        if header.len() > STATEMENT_CAP {
+            return None;
+        }
+        let header_stop = self.insns[(stop - 1) as usize].end();
+        self.consumed.extend(pos..stop);
+        self.consumed.insert(tail);
+        self.found.conds.insert(first, (join, header, header_stop));
+        self.found.elses.insert(first, (else_start, join, trailing.addr));
+        Some(stop)
     }
 
     /// Step one row by table name, with the `_rolled_back`

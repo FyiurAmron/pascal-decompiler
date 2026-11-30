@@ -306,8 +306,10 @@ fn asm_text(text: impl Into<String>) -> AssemblyLine {
     }
 }
 
-fn raw_assembler(insn: &MInsn, note: Option<&str>) -> AssemblyLine {
-    let bytes = insn.raw.iter().map(|byte| format!("${byte:02X}")).collect::<Vec<_>>().join(", ");
+fn raw_assembler(insn: &MInsn, note: Option<&str>, program_listing: bool) -> AssemblyLine {
+    let bytes = insn.raw.iter().map(|&byte| {
+        if program_listing { crate::s4::data_byte_text(byte) } else { format!("${byte:02X}") }
+    }).collect::<Vec<_>>().join(", ");
     let mut text = format!("    db {bytes}");
     if let Some(annotated) = note.and_then(|note| crate::s4::trailing_note(&text, &insn.text(), note, 120)) {
         text = annotated;
@@ -317,7 +319,7 @@ fn raw_assembler(insn: &MInsn, note: Option<&str>) -> AssemblyLine {
 
 /// Format a run as BASM, preserving relocation-bearing instructions and line identities.
 pub fn assembler_lines(insns: &[MInsn], context: AssemblyContext<'_>) -> Vec<AssemblyLine> {
-    let mut lines = assembler_items(insns, context, true);
+    let mut lines = assembler_items(insns, context, true, false);
     if !lines.is_empty() {
         lines.insert(0, asm_text("  asm"));
         lines.push(asm_text("  end;"));
@@ -326,7 +328,7 @@ pub fn assembler_lines(insns: &[MInsn], context: AssemblyContext<'_>) -> Vec<Ass
 }
 
 pub(crate) fn assembler_items(
-    insns: &[MInsn], context: AssemblyContext<'_>, local_labels: bool,
+    insns: &[MInsn], context: AssemblyContext<'_>, local_labels: bool, program_listing: bool,
 ) -> Vec<AssemblyLine> {
     let Some(last) = insns.last() else { return Vec::new() };
     let end = last.end();
@@ -365,7 +367,7 @@ pub(crate) fn assembler_items(
             } else {
                 None
             };
-            lines.push(raw_assembler(insn, note.as_deref()));
+            lines.push(raw_assembler(insn, note.as_deref(), program_listing));
             continue;
         }
         let unshortenable = resolved.is_some_and(|target| {
@@ -374,7 +376,7 @@ pub(crate) fn assembler_items(
         });
         if !unshortenable && insn.far_call.is_none() {
             if let Some(note) = crate::s1a::db_note(insn, &rendered, context.system, context.far_names) {
-                lines.push(raw_assembler(insn, context.comments.then_some(note.as_str())));
+                lines.push(raw_assembler(insn, context.comments.then_some(note.as_str()), program_listing));
                 continue;
             }
         }
@@ -429,7 +431,7 @@ pub fn span_budget_items(
             SpanOp::Assembler(indices) => {
                 let run: Vec<_> = indices.into_iter()
                     .map(|index| insns.get(index).cloned()).collect::<Option<_>>()?;
-                items.extend(assembler_items(&run, AssemblyContext { labels: &labels, ..assembly }, true)
+                items.extend(assembler_items(&run, AssemblyContext { labels: &labels, ..assembly }, true, true)
                     .into_iter().map(|line| line.into_budget_line(&run)));
             }
         }

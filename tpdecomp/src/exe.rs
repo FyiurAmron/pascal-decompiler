@@ -1383,6 +1383,20 @@ pub struct Segment {
     pub tpl_hit: Option<String>,
 }
 
+/// Classify the relocation-delimited segments of a Turbo Pascal 7 executable.
+pub fn qualify_executable_segments(
+    raw: &[u8], libraries: &IndexMap<String, Vec<u8>>,
+) -> Result<Vec<Segment>, String> {
+    let is_tp7 = crate::artifact::detect_default(raw).is_some_and(|artifact| {
+        artifact.kind == "exe" && artifact.version.as_deref() == Some("7.0")
+    });
+    if !is_tp7 {
+        return Err("segment qualification needs a TP 7.0 EXE".into());
+    }
+    let (exe, main) = analyse_main(raw, None)?;
+    Ok(qualify_segments(&exe, main.system_segment, libraries))
+}
+
 pub fn qualify_segments(
     exe: &Mz,
     system_segment: Option<i64>,
@@ -1425,6 +1439,18 @@ pub fn qualify_segments(
             tpl_hit,
         }
     }).collect()
+}
+
+/// Read the executable's main segment, optionally announcing the decode.
+pub fn analyse_main(
+    raw: &[u8], progress: Option<&mut dyn FnMut(&str)>,
+) -> Result<(Mz, MainCode), String> {
+    let exe = crate::mz::parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;
+    if let Some(progress) = progress {
+        progress("analyse: disassembling main code segment");
+    }
+    let main = decode_main(&exe);
+    Ok((exe, main))
 }
 
 pub fn decode_main(exe: &Mz) -> MainCode {

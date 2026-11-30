@@ -299,6 +299,22 @@ pub fn reconstruct_tpu(
     reconstruct_direct_tpu(raw, filename, parameter_names)
 }
 
+/// Reconstruct a TPU using the caller's checksum policy.
+pub fn reconstruct_tpu_with_config(
+    root: &Path, work_root: &Path, raw: &[u8], filename: &Path,
+    siblings: &IndexMap<String, ParsedTpu>, settings: &crate::config::Config,
+    budget: std::time::Duration,
+) -> Result<String, String> {
+    if settings.solve_checksums {
+        match crate::tpu_solve::reconstruct_solved(root, work_root, raw, filename, siblings, budget) {
+            Ok(source) => return Ok(source),
+            Err(crate::tpu_solve::SolveError::Budget) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    reconstruct_tpu(root, raw, filename, siblings, &BTreeMap::new())
+}
+
 struct DirectBody {
     entry: i64,
     name: String,

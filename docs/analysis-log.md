@@ -13289,6 +13289,110 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-11-30 Standalone decode, loop, and reachability contracts:
+  text-built instructions derive IDs from the observed mnemonic
+  table and shared decodes preserve instruction identity across
+  independent lists. The native OVERLAY compiler batch evaluated
+  all 350 vectors. The counted-loop test checks byte ownership
+  and leaves equal bounds and externally targeted increments
+  unfused. Native Crt reachability and routine ownership use the
+  same traversal as the extension; the OTCHLAN fixture pinned
+  296 instructions and 19 routines. The Python core passed all
+  1,068 cases, and the preceding native core passed 1,316 cases
+  across 43 suites. The census reached 1,391 of 1,440; the
+  BOMBKI main-only smoke matched in 3.031 s wall.
+- 2026-11-30 Standalone pre-entry listing and branch contracts:
+  main-program BASM data uses `h` bytes and describes the dead
+  statements that pool trailing records. Same-part jumps convert
+  when they leave ASM-local pairs intact. The LongInt header at
+  OTCHLAN CB46h owns its if/else join and renders without the
+  LCBA6 goto. The compared DIGIWARR source changes only DB spelling;
+  the exact EXE and cyan 11/26-block marker passed the compiler gate.
+  Raw and cracked OTCHLAN rebuilt exactly after the control-flow
+  change. The frame-string, packed-push, Crt-call, and bare WriteLn
+  ports brought the census to 1,385 of 1,440. The BOMBKI main-only
+  smoke matched in 2.683 s wall.
+- 2026-11-30 Standalone statement budgets, TPU exclusion, and span
+  replay: every main and pre-entry group in the checked BOMBKI and
+  OTCHLAN plans meters below 32,700. A supplied TPU excludes its PAS
+  and OBJ from compilation, leaving an idempotent audit wrapper.
+  Six CRT vectors scored equally in batched and individual compiler
+  runs. The corpus matcher slice check and ordered TPU span result
+  round trips also passed. Live BOMBKI and OTCHLAN suites passed
+  all eight cases, and the BOMBKI main-only smoke matched in 2.665 s
+  wall. The census reached 1,377 of 1,440 Python cases.
+- 2026-11-30 Standalone progress and patched Crt contracts: main analysis
+  announces once, the CLI keeps progress on stderr, and a bundle callback
+  reports unit kinds without changing the files. Segment qualification
+  rejects the TP 5.5 fixture. The three OTCHLAN Crt tests share a TP 7.01
+  build: patch bytes match outside relocation words, the loose TPU
+  relinks with the patched library, and the applied ledger records Crt
+  once at 1B4Ch with both sizes at 1568 bytes. The census reached 1,370
+  of 1,440 Python cases. BOMBKI's main-only smoke matched in 4.182 s
+  wall. The opt-in DIGIWARR gate passed with its exact EXE and cyan
+  11/26-block marker.
+- 2026-11-30 Standalone frame sweeps and compiler contracts: the native
+  frame planner and extension share the ordered nine-sweep operation.
+  The checked frame, caller, and layout captures passed along with the
+  62 captured TPU spans and the soft-abort verdict test. The standalone
+  library honors the TPU checksum setting: OVERLAY rebuilt exactly
+  with solving enabled and differed with the default setting. The
+  TP 7.01 Dos and cyclic-unit round trips passed. The BOMBKI, OTCHLAN,
+  and DIGIWARR source captures were unchanged, and the BOMBKI main-only
+  smoke matched in 3.692 s wall. The census reached 1,362 of 1,440
+  Python cases.
+- 2026-11-30 Standalone project output and pre-entry census: BOMBKI's
+  native CLI writes the same filenames and contents as its bundle plan.
+  OTCHLAN's plan exposes the ordered list of 39 converted pre-entry
+  candidates and reports zero rejections. Both reciprocal cases passed,
+  bringing the census to 1,353 of 1,440 Python cases. The three opt-in
+  BOMBKI compiler tests passed, and the main-only smoke matched in
+  3.898 s wall.
+- 2026-11-30 Standalone pre-entry call arguments: the main renderer
+  consumes the contiguous global-string push run only for a bound
+  single string slot at a spliced entry. OTCHLAN now emits the two
+  `TPD_CODE_PREFIX_26(G027C)` calls; the raw and cracked EXEs still
+  rebuild exactly. The BOMBKI and DIGIWARR captures are unchanged.
+  Both reciprocal cases passed, bringing the census to 1,351 of
+  1,440 Python cases. The BOMBKI main-only smoke matched in 3.671 s
+  wall.
+- 2026-11-30 Standalone comment-free bundles: strip notes after source
+  planning, preserving compiler directives, linker metadata, string
+  literals and TPU line positions. Checked BOMBKI and OTCHLAN pre-entry
+  sources lose an adjacent stack-check toggle pair; the DIGIWARR
+  capture is unchanged. Native BOMBKI with `comments = no` linked
+  byte-perfectly and retained `{$L _TPD1C71.OBJ}`. The raw and cracked
+  OTCHLAN compiler gates passed. The matching Python and standalone
+  assertions bring the census to 1,349 of 1,440. The BOMBKI main-only
+  smoke matched in 4.839 s wall.
+- 2026-11-30 Standalone audit and checksum contracts: audit comments
+  keep their Pascal delimiters balanced and report substituted braces.
+  The checksum solver's synthetic checks pin the last-interface
+  procedure rule and the fallback from 64 lucky candidates to the
+  full small domain. The opt-in OVERLAY CLI test creates the exact
+  record with the default solver and leaves it absent with `--no-solve`.
+  All four Python and standalone Rust cases passed, bringing the census
+  to 1,348 of 1,440 Python cases.
+- 2026-11-30 Standalone EXE span counts: emitted source units report
+  converted/total spans through the CLI ledger. Sibling naming carries
+  the counts to the final filenames. A linked BOMBKI CLI run with TPC
+  7.01 verified 0 differences and showed SWIAT `12 / 12`, PRZEDM
+  `33 / 33` and MONSTRA `1 / 1`. The OTCHLAN reference and native
+  plan agree on `1 / 1`, `49 / 49`, `15 / 15` and `11 / 11`.
+  The 17C6 pre-link check also pins the typed low-table expression.
+  Two reciprocal Python/Rust cases bring the census to 1,344 of
+  1,440 Python cases. The BOMBKI main-only smoke matched in 3.103 s
+  wall.
+- 2026-11-30 Standalone BOMBKI sibling TPU layout: recover the original
+  interface procedure order and uses clauses, reinsert the link-dropped
+  PRZEDM `plik: Text` block, and relay body lines using matched TPU
+  debug records. PRZEDM now emits the pinned single-line SERCE assignment
+  and WriteLn. Lines that lengthen after naming wrap at Pascal token
+  boundaries within the 127-column limit. The named bundle still compiles
+  directly to the original EXE and the named TPU ledger rows match.
+  Three reciprocal Python/Rust cases bring the census to 1,342 of
+  1,440 Python cases. The BOMBKI main-only smoke matched in 3.125 s
+  wall.
 - 2026-11-30 Standalone BOMBKI pure Pascal: lift argumentless calls to
   earlier spliced entries, retaining assembler labels across any proposed
   split, and lift short Boolean repeat backedges. The BOMBKI main has
