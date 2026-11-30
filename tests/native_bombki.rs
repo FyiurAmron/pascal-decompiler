@@ -271,6 +271,48 @@ fn large_executable_chunk_procedures_fit_metric_bombki() {
     }
 }
 
+#[test]
+fn probe_split_far_goto_pins_do_not_dissolve_with_spans() {
+    use tpdecomp_rs::s4::{split_main_source, MirrorLine, SplitOutcome};
+
+    // The native renderer splits located procedures separately from the body;
+    // it never runs the Python reference's throwaway combined split.
+    let groups = &bombki_unnamed_bundle(false).main_group_metrics;
+    assert!(!groups.pre_entry.is_empty());
+    assert_eq!(groups.body.len(), 1);
+
+    // For the unspanned case, drive the real statement splitter rather than
+    // injecting its result. The middle line forces a cut across the goto.
+    let mut unspanned = vec![
+        MirrorLine {
+            text: "  if G0050 = 0 then goto LB390;".into(),
+            stmt: true,
+            refs: vec![0xB390],
+            site: Some(0xB385),
+            ..Default::default()
+        },
+        MirrorLine {
+            text: "  Inc(G0050);".into(),
+            stmt: true,
+            ..Default::default()
+        },
+        MirrorLine {
+            text: "  LB390:".into(),
+            defs: vec![0xB390],
+            plabel: true,
+            ..Default::default()
+        },
+    ];
+    let within_one_part = split_main_source(unspanned.clone(), false).unwrap();
+    assert_eq!(within_one_part.len(), 1);
+    assert_eq!(within_one_part[0][0].text, "  if G0050 = 0 then goto LB390;");
+    unspanned[1].extra_cost = 36_790.0;
+    assert!(matches!(
+        split_main_source(unspanned, false),
+        Err(SplitOutcome::FarBlocked(pins)) if pins == [0xB385]
+    ));
+}
+
 fn bombki_named_spliced_bundle() -> &'static tpdecomp_rs::bundle_render::BundleFiles {
     use std::path::Path;
     use std::sync::LazyLock;

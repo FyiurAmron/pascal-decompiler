@@ -222,6 +222,94 @@ fn cli_progress_reports_phases() {
 }
 
 #[test]
+#[ignore = "requires the local Turbo Pascal compiler and DOS emulator"]
+fn cli_ratio_marks_binary_objects() {
+    use sha2::{Digest, Sha256};
+
+    let scratch = Scratch::new();
+    let input = root().join("corpus/BOMBKI/BOMBKI.EXE");
+    let project = scratch.0.join("bundle");
+    let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+        .current_dir(root())
+        .env("NO_COLOR", "1")
+        .env("TPDECOMP_MAIN_PROCS_AS_UNITS", "1")
+        .arg(&input).arg("--project-dir").arg(&project)
+        .output().unwrap();
+    let report = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{report}");
+    let rows: std::collections::HashMap<_, _> = report.lines().filter_map(|line| {
+        let mut cells = line.split_whitespace();
+        let name = cells.next()?;
+        (name.ends_with(".PAS") || name == "System").then(|| (name, cells.collect::<Vec<_>>()))
+    }).collect();
+
+    let przedm = &rows["PRZEDM.PAS"];
+    assert_eq!(&przedm[..3], ["1529", "0", "100.0"]);
+    assert_eq!(&przedm[3..6], ["37488", "/", "37488"]);
+    assert_eq!(przedm[6], "129D");
+    assert_eq!(przedm[7], "0");
+    assert_eq!(&przedm[8..11], ["1288", "/", "1288"]);
+    assert_eq!(&przedm[11..14], ["33", "/", "33"]);
+    assert_eq!(&rows["SWIAT.PAS"][..3], ["434", "0", "100.0"]);
+    assert_eq!(&rows["MONSTRA.PAS"][..3], ["52", "0", "100.0"]);
+    let crt = &rows["_TPD1C0F.PAS"];
+    assert_eq!(&crt[..3], ["24", "0", "100.0"]);
+    assert_eq!(&crt[12..], ["[PAS+OBJ", "==", "Crt", "equiv]"]);
+    let shim = &rows["_TPD1C71.PAS"];
+    assert_eq!(&shim[..3], ["8", "0", "100.0"]);
+    assert_eq!(&shim[3..6], ["3456", "/", "-"]);
+    assert_eq!(shim[8], "7");
+    assert_eq!(shim[10], "0");
+    assert_eq!(&shim[12..], ["[PAS+OBJ", "==", "System", "equiv]"]);
+    assert_eq!(&rows["BOMBKI.PAS"][..3], ["2277", "0", "100.0"]);
+    assert_eq!(rows["BOMBKI.PAS"].len(), 12);
+    let system = &rows["System"];
+    assert_eq!(&system[..3], ["-", "-", "-"]);
+    assert_eq!(&system[3..6], ["-", "/", "3456"]);
+    assert_eq!(system[6], "1C71");
+    assert_eq!(system[8], "-");
+
+    let digest = format!("{:x}", Sha256::digest(fs::read(input).unwrap()));
+    assert!(report.contains("Decompiled byte-perfect."));
+    assert!(!report.contains("SHA256"));
+    assert_eq!(fs::read_to_string(project.join("byte-perfect.txt")).unwrap(),
+        format!("SHA256 EXE source: {digest}\nSHA256 EXE decomp: {digest}\n"));
+    let widths: std::collections::HashSet<_> = report.lines().filter_map(|line| {
+        let name = line.split_whitespace().next()?;
+        rows.contains_key(name).then(|| line.split("  [").next().unwrap().trim_end().chars().count())
+    }).collect();
+    assert_eq!(widths.len(), 1, "{report}");
+}
+
+#[test]
+fn cli_table_without_link_has_dashes() {
+    let scratch = Scratch::new();
+    let stale = scratch.write("byte-perfect.txt", b"SHA256 EXE source: old\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+        .current_dir(root())
+        .env("NO_COLOR", "1")
+        .arg(root().join("corpus/BOMBKI/BOMBKI.EXE"))
+        .arg("--project-dir").arg(&scratch.0)
+        .arg("--no-ledger")
+        .output().unwrap();
+    let report = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{report}");
+    assert!(!stale.exists());
+    assert!(!report.contains("linked with"));
+    let rows: std::collections::HashMap<_, _> = report.lines().filter_map(|line| {
+        let mut cells = line.split_whitespace();
+        let name = cells.next()?;
+        name.ends_with(".PAS").then(|| (name, cells.collect::<Vec<_>>()))
+    }).collect();
+    assert_eq!(rows["PRZEDM.PAS"], [
+        "1529", "0", "100.0", "-", "-", "-", "-", "33", "/", "33",
+        "[symbol", "names", "from", "TPU]",
+    ]);
+    assert_eq!(rows["_TPD1C0F.PAS"][8..], ["[PAS+OBJ", "==", "Crt", "equiv]"]);
+    assert!(!rows.contains_key("System"));
+}
+
+#[test]
 fn cli_extract_tpl_writes_units() {
     let scratch = Scratch::new();
     let src = scratch.write("lib.tpl", UNIT1);
@@ -309,13 +397,13 @@ fn cli_project_dir_writes_bundle() {
     let path = root().join("corpus/BOMBKI/BOMBKI.EXE");
     let raw = fs::read(&path).unwrap();
     let symbols = tpdecomp_rs::toolchain::system_symbols_at(root()).unwrap();
-    let plan = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice(
-        &raw, &path, root(), Some(&symbols), None, &Default::default(), true,
+    let plan = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger(
+        &raw, &path, root(), Some(&symbols),
     ).unwrap();
     let project = scratch.0.join("bundle");
     let run = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
         .arg(&path).arg("--project-dir").arg(&project).arg("--no-ledger")
-        .env("TPDECOMP_MAIN_PROCS_AS_UNITS", "1").output().unwrap();
+        .output().unwrap();
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     let actual: BTreeMap<_, _> = fs::read_dir(project).unwrap().map(|entry| {
         let entry = entry.unwrap();

@@ -71,7 +71,7 @@ mod crt {
     use std::sync::OnceLock;
 
     use indexmap::IndexMap;
-    use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain};
+    use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain, VerifiedBundleLink};
     use tpdecomp_rs::bundle_render::BundleFiles;
     use tpdecomp_rs::emu::{compile_make, compiler_units_at, verified_compiler_at, CompilerBuild};
     use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
@@ -133,6 +133,144 @@ mod crt {
             build.direct = build.compile(&build.sources, &build.objects);
             build
         })
+    }
+
+    fn verified_link() -> &'static VerifiedBundleLink {
+        static LINK: OnceLock<VerifiedBundleLink> = OnceLock::new();
+        LINK.get_or_init(|| {
+            let build = build();
+            verify_prepared_bundle(RAW, &build.bundle, &BundleToolchain {
+                compiler: &build.compiler, units: build.units.as_deref(), work_root: &build.work_root,
+                timeout: Some(30),
+            }).unwrap()
+        })
+    }
+
+    fn data_segment(image: &Mz) -> Vec<u8> {
+        let target = image.reloc_targets().into_iter().max().unwrap();
+        let base = (target * 16) as usize;
+        let size = ((image.ss - target) * 16) as usize;
+        let mut data = image.image[base..(base + size).min(image.image.len())].to_vec();
+        data.resize(size, 0);
+        data
+    }
+
+    #[test]
+    #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
+    fn otchlan_bundle_links_split_units() {
+        use tpdecomp_rs::exe::{analyse_linked_unit, frame_of};
+        use tpdecomp_rs::ledger::build_ledger;
+        use tpdecomp_rs::mapfile::parse_map_text;
+        use tpdecomp_rs::s6::disassemble_rs;
+
+        let build = build();
+        let rebuilt = &build.direct;
+        let original = parse_mz_bytes(RAW).unwrap();
+        let linked = parse_mz_bytes(&rebuilt["OTCHLAN.EXE"]).unwrap();
+        for filename in ["TPD0D57.TPU", "TPD13ED.TPU", "Crt.TPU"] {
+            assert!(rebuilt.contains_key(filename), "missing {filename}");
+        }
+        let map = parse_map_text(&String::from_utf8_lossy(&rebuilt["OTCHLAN.MAP"])).unwrap();
+        let rows = build_ledger(&original, &linked, &build.bundle.ledger_files(),
+            map.segments.clone(), map.empty.clone()).unwrap();
+        let main_row = rows.iter().find(|row| row.filename == "OTCHLAN.PAS").unwrap();
+        assert_eq!(main_row.content_diffs, Some(0));
+
+        let main = &build.sources["OTCHLAN"];
+        assert!(build.sources["TPD0D57"].contains("function P66A7(A0: Word): Word;"));
+        assert_eq!(main.lines().filter(|line| line.contains("P66A7(") && line.contains(":=")).count(), 11);
+        assert!(main.contains("G5888 := TPD0D57.P66A7(2) + 16;"));
+        assert!(main.contains("G58A8 := G58A8 - P66A7(100);"));
+        assert_eq!(main.matches("G58A8 := 1000;").count(), 2);
+
+        let mut segments: Vec<_> = map.segments.iter().collect();
+        segments.sort_unstable_by_key(|(&paragraph, _)| paragraph);
+        let order: Vec<_> = segments.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(order, ["Otchlan", "TPD0CFB", "TPD0D57", "TPD13ED", "TPD17C6", "Dos", "Crt", "System"]);
+
+        let mut checked = 0;
+        for (stem, paragraph) in [("TPD0D57", 0x0d57), ("TPD13ED", 0x13ed),
+            ("TPD17C6", 0x17c6), ("TPD0CFB", 0x0cfb)] {
+            let analysis = analyse_linked_unit(&original, paragraph).unwrap();
+            let base = (paragraph * 16) as usize;
+            let expected: IndexMap<_, _> = analysis.code.spans.into_iter().map(|(start, end)| {
+                let raw = &original.image[base + start as usize..base + end as usize];
+                let frame = frame_of(&disassemble_rs(raw, start, &Default::default()));
+                (format!("P{start:04X}"), frame.size)
+            }).collect();
+            let tpu = read_tpu(&rebuilt[&format!("{stem}.TPU")], TpuVersion::Tp70).unwrap();
+            for proc in &tpu.code_symbols.procs {
+                let Some(size) = expected.get(&proc.name) else { continue };
+                let entry = &tpu.code.entries[proc.entry as usize];
+                let block = &tpu.code.blocks[entry.block.unwrap() as usize];
+                // The TPU may prefix the prologue. As in the reference,
+                // decode only the last byte when there is no prologue.
+                let start = block.code.windows(3).position(|bytes| bytes == b"\x55\x89\xe5")
+                    .unwrap_or_else(|| block.code.len().saturating_sub(1));
+                let frame = frame_of(&disassemble_rs(&block.code[start..], 0, &Default::default()));
+                assert_eq!(frame.size, *size, "{stem}:{}", proc.name);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 74);
+
+        let start = (linked.cs * 16 + linked.ip) as usize;
+        let head = disassemble_rs(&linked.image[start..start + 32], linked.ip, &Default::default());
+        assert!(head.len() >= 2);
+        assert_eq!(head[0].mnemonic, "lcall");
+        assert_eq!(head[0].far_call.unwrap().1, 0);
+        assert_eq!(head[1].mnemonic, "lcall");
+        assert_eq!(head[1].far_call.unwrap().1, 0x0d);
+        let paragraph = |name| *map.segments.iter().find(|(_, unit)| unit.as_str() == name).unwrap().0;
+        assert_eq!(map.resolve(paragraph("Dos"), 0x36), Some(("Dos".into(), "GetTime".into())));
+        let original_host = analyse_linked_unit(&original, 0x0d57).unwrap().code;
+        let linked_host = analyse_linked_unit(&linked, paragraph("TPD0D57")).unwrap().code;
+        assert_eq!((original_host.spans.len(), linked_host.spans.len()), (49, 49));
+        assert_eq!((original_host.size, linked_host.size), (26976, 26976));
+
+        assert!(data_segment(&linked).starts_with(&data_segment(&original)));
+    }
+
+    #[test]
+    #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
+    fn otchlan_per_owner_13ed_links() {
+        let sources = &build().bundle.sources;
+        assert!(sources.contains_key("TPDLOW.PAS"));
+        let guest = &sources["TPD13ED.PAS"];
+        assert!(!guest.contains("Full reconstruction parked"));
+        assert!(guest.contains("procedure TPDR13ED(A0: Boolean; A1: string);"));
+        assert!(!guest.contains("P3A1E"));
+        assert!(!guest.lines().any(|line| line == "G5A02: Text;"));
+        assert!(guest.contains("WriteLn('"));
+
+        let host = &sources["TPD0D57.PAS"];
+        assert!(!host.contains("Full reconstruction parked"));
+        assert!(host.contains("function P6877(A0: string; A1: string): Word;"));
+        assert!(host.contains("G16E2: array[1..30] of T16E2; { ds:16E2h }"));
+        assert!(!host.contains("G174A: string[100]; { ds:174Ah }"));
+        assert!(host.contains("G5870: Integer; { ds:5870h }"));
+        assert!(host.contains("G586E: Word; { ds:586Eh }"));
+        assert!(host.contains("G00C4: array[0..1] of Integer absolute System.RandSeed;"));
+
+        let guest = &sources["TPD17C6.PAS"];
+        assert!(!guest.contains("Full reconstruction parked"));
+        assert!(!guest.contains("absolute $"));
+        assert!(!guest.contains("{$L TPD17C6.OBJ}"));
+        assert!(guest.contains("K005B[G5870]"));
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(tpdecomp_rs::emu::exe_compiler_at(root, RAW).unwrap().0, "7.01");
+        let verified = verified_link();
+        let rows = &verified.verification.rows;
+        let row = |name| rows.iter().find(|row| row.filename == name).unwrap();
+        for name in ["TPD0D57.PAS", "TPD13ED.PAS", "TPD17C6.PAS"] {
+            assert!(row(name).content_diffs.is_some(), "{name}");
+        }
+        assert!(row("TPD17C6.PAS").linked_size.unwrap() > 0);
+
+        let original = parse_mz_bytes(RAW).unwrap();
+        let linked = parse_mz_bytes(&verified.link.executable).unwrap();
+        assert!(data_segment(&linked).starts_with(&data_segment(&original)));
     }
 
     #[test]
@@ -209,10 +347,7 @@ mod crt {
     #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
     fn otchlan_link_ledger_applies_tpu_bundle() {
         let build = build();
-        let verified = verify_prepared_bundle(RAW, &build.bundle, &BundleToolchain {
-            compiler: &build.compiler, units: build.units.as_deref(), work_root: &build.work_root,
-            timeout: Some(30),
-        }).unwrap();
+        let verified = verified_link();
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!(tpdecomp_rs::emu::exe_compiler_at(root, RAW).unwrap().0, "7.01");
         let files = &verified.files;

@@ -303,6 +303,169 @@ mod splice_source {
     }
 
     #[test]
+    fn no_bare_gotos_in_reconstruction() {
+        let goto = Regex::new(r"\bgoto L[0-9A-F]{4};").unwrap();
+        assert_eq!(goto.find_iter(main_source()).count(), 98);
+    }
+
+    #[test]
+    fn otchlan_counted_loops_render_as_for() {
+        let main = main_source();
+        for line in [
+            "  for G104E := 1 to 210 do ReadLn(L512, G46D0[G104E].F0006);",
+            "  for G104E := 1 to 210 do ReadLn(L512, G46D0[G104E].F0000);",
+            "  for G104E := 200 to 210 do ReadLn(L512, G46D0[G104E].F0002);",
+            "  for G104E := 1 to 5 do ReadLn(L512, G1270[G104E].F0000);",
+        ] {
+            assert!(main.contains(line), "{line}");
+        }
+        let multi = Regex::new(r"(?m)^\s*for G[0-9A-F]{4} := \d+ (?:to|downto) \d+ do begin$").unwrap();
+        assert_eq!(multi.find_iter(main).count(), 2);
+    }
+
+    #[test]
+    fn no_multi_test_until_in_main() {
+        let multi = Regex::new(r"^until \(.*\) and ").unwrap();
+        let local = Regex::new(r"^until L\d+ ").unwrap();
+        let lines = || main_source().lines().map(str::trim);
+        assert!(!lines().any(|line| multi.is_match(line)));
+        let untils: Vec<_> = lines()
+            .filter(|line| line.starts_with("until ") && !local.is_match(line))
+            .collect();
+        assert_eq!(untils, [
+            "until (G0C36 = 'm') or (G0C36 = 'k');",
+            "until (L1 = 't') or (L1 = 'n');",
+            "until KeyPressed;",
+            "until (L1290 = L778) or (L1290 = L1034);",
+            "until (L1290 = L778) or (L1290 = L1034);",
+            "until G02FA = 5;",
+        ]);
+    }
+
+    #[test]
+    fn otchlan_main_var_section() {
+        let main = main_source();
+        assert!(main.contains("\nvar\n"));
+        assert!(main.contains("  F0052: array[0..53] of Byte;"));
+        assert!(main.contains("  F0088: array[0..79] of Byte;"));
+        assert!(main.contains("  G5888 := TPD0D57.P66A7(2) + 16;"));
+    }
+
+    #[test]
+    fn string_or_of_ands_render_as_one_if() {
+        let source = main_source();
+        assert!(source.contains("if (G0D38 = 'WAR') and (G01B0 = 'kr342;')"));
+        assert!(source.contains(concat!(
+            "if ((G01B0 = 'kr332;') and (G0D38 = 'WAR')) or ",
+            "((G01B0 = 'ku334;') and (G0D38 = 'MAG')) then begin",
+        )));
+    }
+
+    #[test]
+    fn one_sided_boolean_result_declares_function() {
+        assert!(host().contains("function TPDR0D57(A0: string): Boolean;"));
+    }
+
+    #[test]
+    fn otchlan_bundle_splits_cyclic_units() {
+        use std::collections::HashSet;
+        use tpdecomp_rs::ledger::is_program;
+
+        let bundle = plan();
+        for unit in ["TPD0D57", "TPD13ED", "TPD17C6"] {
+            assert!(bundle.sources.contains_key(&format!("{unit}.PAS")));
+            assert!(!bundle.binaries.contains_key(&format!("{unit}.OBJ")));
+        }
+        let (interface, implementation) = host().split_once("\nimplementation\n").unwrap();
+        assert!(implementation.contains("uses TPD13ED, TPDLOW;"));
+        assert!(!interface.contains("uses TPD13ED"));
+
+        let (interface, implementation) = bundle.sources["TPD13ED.PAS"]
+            .split_once("\nimplementation\n").unwrap();
+        assert!(!interface.contains("uses"));
+        let uses = implementation.lines().find_map(|line| line.strip_prefix("uses ")).unwrap();
+        assert!(uses.trim_end_matches(';').split(", ").any(|unit| unit == "TPD0D57"));
+        assert!(bundle.sources["TPD17C6.PAS"].contains("uses TPD0D57, TPD13ED, Crt, TPDLOW;"));
+
+        let uses = Regex::new(r"^\s*uses\s+(.*?);\s*$").unwrap();
+        for (filename, source) in &bundle.sources {
+            for line in source.lines() {
+                if let Some(clause) = uses.captures(line) {
+                    let names: Vec<_> = clause[1].split(',').map(str::trim).collect();
+                    assert_eq!(names.len(), names.iter().collect::<HashSet<_>>().len(), "{filename}: {line}");
+                }
+            }
+        }
+        let mains: Vec<_> = bundle.sources.iter().filter_map(|(name, source)| {
+            is_program(source).then_some(name.as_str())
+        }).collect();
+        assert_eq!(mains, ["OTCHLAN.PAS"]);
+        assert!(main_source().contains("TPD0D57"));
+    }
+
+    #[test]
+    fn parked_wrappers_carry_audit_reconstruction() {
+        use tpdecomp_rs::report::SpanCount;
+
+        let bundle = plan();
+        for (filename, total) in [("TPD0D57.PAS", 49), ("TPD13ED.PAS", 15), ("TPD17C6.PAS", 11)] {
+            let source = &bundle.sources[filename];
+            assert!(!source.contains("Full reconstruction parked"));
+            assert!(!source.contains("Partial reconstruction"));
+            assert_eq!(bundle.span_counts[filename], SpanCount { converted: total, total, blocked: false });
+        }
+        let source = &bundle.sources["TPD13ED.PAS"];
+        assert!(source.contains("procedure P16CF(A0: Byte;"));
+        assert!(source.contains("A22: Pointer"));
+        assert!(source.contains("A29: Pointer"));
+        let uses_host = |line: &str| {
+            line.trim().to_ascii_lowercase().starts_with("uses") && line.contains("TPD0D57")
+        };
+        assert!(source.lines().any(uses_host));
+        let (interface, _) = source.split_once("\nimplementation").unwrap();
+        assert!(!interface.lines().any(uses_host));
+        assert!(!bundle.sources["TPD0CFB.PAS"].contains("Partial reconstruction"));
+        for filename in ["TPD0D57.PAS", "TPD17C6.PAS"] {
+            assert!(!bundle.sources[filename].contains("absolute $0000:"));
+        }
+    }
+
+    #[test]
+    fn otchlan_pocket_literal_assigns_convert() {
+        let main = main_source();
+        assert!(main.contains("G1270[Byte(B00DA)].F0000 := '****';"));
+        assert!(main.contains("G1270[1].F0000 := '0001;1';"));
+        assert_eq!(main.matches("G0216 := 'miasto.are';").count(), 11);
+        assert!(!main.contains("call TPDR1BAE + 0A84h"));
+    }
+
+    #[test]
+    fn otchlan_system_demotes_without_demand() {
+        let bundle = plan();
+        assert!(!bundle.sources.contains_key("TPD1BAE.PAS"));
+        assert!(!bundle.binaries.contains_key("TPD1BAE.OBJ"));
+        assert!(bundle.sources["_TPD1BAE.PAS"]
+            .contains("{ documentation only: System unit equivalent, never linked }"));
+        assert!(main_source().contains("uses Crt, Dos, TPD0D57, TPD13ED, TPD17C6, TPD0CFB, TPDLOW;"));
+        let name = Regex::new(r"\bTPD1BAE\b").unwrap();
+        for (filename, source) in &bundle.sources {
+            if filename == "_TPD1BAE.PAS" {
+                continue;
+            }
+            for line in source.lines().filter(|line| line.starts_with("uses ")) {
+                assert!(!name.is_match(line), "{filename}: {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn linked_obj_data_segment_words_relocate_to_the_data_unit() {
+        let bundle = plan();
+        assert!(bundle.sources["_TPD1BAE.PAS"].contains("uses TPDLOW;"));
+        assert!(bundle.binaries["_TPD1BAE.OBJ"].windows(4).any(|word| word == b"\x03LOW"));
+    }
+
+    #[test]
     fn readln_farparam_dest_0d57() {
         let source = host();
         assert!(source.contains("ReadLn(G2B32, A3);"));
@@ -665,6 +828,15 @@ mod splice_source {
         assert!(host().contains("if TPD13ED.P3645('s', L288) then begin"));
         assert!(host().contains("if TPD13ED.P3645('s', L1554) then begin"));
         assert_eq!(host().matches("or al, al").count(), 0);
+    }
+
+    #[test]
+    fn boolean_call_condition_game_sites() {
+        let text = &plan().sources["TPD17C6.PAS"];
+        assert!(!text.contains("Partial reconstruction"));
+        assert!(text.contains("if TPD13ED.P3645('a', G457B[L514 - 200]) then begin"));
+        assert!(text.contains(concat!("if (G37AD[L770 + 1000] <> 0) and ",
+            "(not TPD13ED.P3645('w', L768)) then begin")));
     }
 
     #[test]
@@ -1604,4 +1776,37 @@ fn matches_otchlan_patched_crt() {
     let bound = catalog.bind_units(&image, &mut layout, &kinds, &unit_init_entries(&main.instructions));
     assert!(bound.patched_paragraphs.contains(&paragraph));
     assert!(!bound.demoted.contains_key(&paragraph));
+}
+
+#[test]
+fn far_names_name_system_calls() {
+    use std::path::Path;
+    use tpdecomp_rs::main_text::{reconstruct_main_70, reconstruct_main_70_with_symbols};
+    use tpdecomp_rs::toolchain::SystemSymbols;
+
+    let input = include_bytes!("../corpus/OTCHLAN.EXE");
+    let path = Path::new("OTCHLAN.EXE");
+    let plain = reconstruct_main_70(input, path, true).unwrap();
+    assert!(!plain.contains("-- far transfer to System."));
+
+    let symbols = SystemSymbols {
+        offsets: [(0x530, "SomeHelper".into())].into(),
+        filename: String::new(),
+        sha256: String::new(),
+    };
+    let named = reconstruct_main_70_with_symbols(input, path, true, Some(&symbols)).unwrap();
+    assert!(named.contains("{ lcall 0x1bae, 0x530 -- far transfer to System.SomeHelper"));
+    assert!(!named.contains("sha256"));
+
+    let proven = SystemSymbols {
+        filename: "/x/TURBO.TPL".into(),
+        sha256: "ab".repeat(32),
+        ..symbols
+    };
+    let proven = reconstruct_main_70_with_symbols(input, path, true, Some(&proven)).unwrap();
+    assert!(proven.contains("{ System routine names from TURBO.TPL sha256:"));
+
+    let strip = |text: &str| text.lines().map(|line| line.split('{').next().unwrap())
+        .collect::<Vec<_>>().join("\n");
+    assert_eq!(strip(&named), strip(&plain));
 }

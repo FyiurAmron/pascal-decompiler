@@ -45,8 +45,7 @@ No explanations, finished items or narration shall be placed here.
 - Port unmapped Python tests in batches of about 100 independent cases,
   sized to the code under test. Run the batch together and record passing,
   assertion-equivalent counterparts in [the Rust test census](docs/rust-test-census.tsv).
-  Prioritize EXE source contracts, including OTCHLAN's remaining System
-  demand and compiler assertions.
+  Prioritize the DIGIWARR bare piece-call source contract.
 - Drop guest-host implementation uses edges the guest's emitted source never
   references (DIGIWARR TPD1A2A names TPD0176 but calls nothing from it; no
   relocation backs it): the artifact edge defeats init-order prediction, so

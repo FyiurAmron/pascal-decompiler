@@ -114,10 +114,15 @@ fn bind_accumulator_globals(lines: &mut [MirrorLine], variables: &IndexMap<i64, 
     }
 }
 
+const MAIN_BRANCH_BOUNDARY: &str = "{ main branch boundary }";
+
 fn render_body_group(group: &[MirrorLine], indent: &str) -> Vec<String> {
     let mut out = Vec::new();
     for run in group.chunk_by(|left, right| !left.is_pascal() && !right.is_pascal()) {
         if run[0].is_pascal() {
+            if run[0].main_branch_target {
+                out.push(MAIN_BRANCH_BOUNDARY.into());
+            }
             out.push(run[0].text.clone());
             continue;
         }
@@ -291,10 +296,12 @@ pub fn reconstruct_main_70(raw: &[u8], path: &Path, comments: bool) -> Result<St
     reconstruct_main_70_with_symbols(raw, path, comments, None)
 }
 
+/// Render a standalone listing, with optional comments naming System offsets.
 pub fn reconstruct_main_70_with_symbols(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
 ) -> Result<String, String> {
-    reconstruct_main_70_with_bundle(raw, path, comments, symbols, &MainBundleSymbols::default())
+    reconstruct_main_70_with_splice_and_progress(raw, path, comments, symbols,
+        None, pre_entry_unit_splice_enabled(), None).map(|emission| emission.source)
 }
 
 /// Report the main-source phases to the caller as they run.
@@ -303,7 +310,7 @@ pub fn reconstruct_main_70_with_progress(
     progress: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
     reconstruct_main_70_with_splice_and_progress(raw, path, comments, symbols,
-        &MainBundleSymbols::default(), pre_entry_unit_splice_enabled(), Some(progress))
+        Some(&MainBundleSymbols::default()), pre_entry_unit_splice_enabled(), Some(progress))
         .map(|emission| emission.source)
 }
 
@@ -379,12 +386,12 @@ pub(crate) fn reconstruct_main_70_with_splice(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: &MainBundleSymbols, splice_main: bool,
 ) -> Result<MainEmission, String> {
-    reconstruct_main_70_with_splice_and_progress(raw, path, comments, symbols, bundle, splice_main, None)
+    reconstruct_main_70_with_splice_and_progress(raw, path, comments, symbols, Some(bundle), splice_main, None)
 }
 
 fn reconstruct_main_70_with_splice_and_progress(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
-    bundle: &MainBundleSymbols, splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
+    bundle: Option<&MainBundleSymbols>, splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<MainEmission, String> {
     use crate::data_layout::{global_record, GlobalLayouts};
     use crate::pre_entry_text::{
@@ -393,6 +400,9 @@ fn reconstruct_main_70_with_splice_and_progress(
     };
     use crate::span_text::{recover_span_text, span_budget_items, AssemblyContext};
 
+    let require_link_symbols = bundle.is_some();
+    let empty_bundle = MainBundleSymbols::default();
+    let bundle = bundle.unwrap_or(&empty_bundle);
     let announcement = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
     let (exe, main) = crate::exe::analyse_main(raw, announcement)?;
     let split = split_main(&main.instructions, true).ok_or("unrecognized Turbo Pascal main frame")?;
@@ -402,7 +412,7 @@ fn reconstruct_main_70_with_splice_and_progress(
     }
     let pre_layout = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
     let pre_procedures = !pre_layout.spans.is_empty();
-    if pre_procedures && !main.pre_entry_relocs.is_empty() {
+    if require_link_symbols && pre_procedures && !main.pre_entry_relocs.is_empty() {
         let representable: HashSet<_> = pre_layout.regions.iter().filter_map(|region| {
             match &region.kind {
                 crate::exe::PreEntryKind::Code(code) => Some(code),
@@ -433,7 +443,7 @@ fn reconstruct_main_70_with_splice_and_progress(
     let data_size = (exe.ss - data_paragraph) * 16;
     let body = &main.instructions[split.body.clone()];
     let body_end = main.instructions[split.body.end].addr;
-    if main.instructions[..split.body.start].iter().chain(body).any(|insn| {
+    if require_link_symbols && main.instructions[..split.body.start].iter().chain(body).any(|insn| {
         insn.far_call.is_some_and(|(target, _)| target != system && !bundle.code_units.contains_key(&target))
     }) {
         return Err("main block requires linked-unit names".into());
@@ -491,7 +501,11 @@ fn reconstruct_main_70_with_splice_and_progress(
     };
     crate::low_data::bind_low_tables(&mut context, &bundle.low_tables);
     let pre_context = context.clone();
+    if let Some(globals) = &bundle.globals {
+        context.string_caps.clone_from(&globals.variables.string_caps);
+    }
     context.allow_near_long_else = true;
+    context.main_body = true;
     let (mut engine, span) = recover_span_text(body.to_vec(), context);
     let span = span.ok_or("main body shape recovery declined")?;
     if engine.found.pool.is_empty() && engine.found.order != engine.ctx.run_order {
@@ -698,14 +712,18 @@ fn reconstruct_main_70_with_splice_and_progress(
         .map(|group| {
             let mut lines = render_body_group(&group, "  ");
             crate::span_text::fold_linked_lines_in_place(&mut lines, &excluded);
+            lines.retain(|line| line != MAIN_BRANCH_BOUNDARY);
             (group, lines)
         }).collect();
     let mut source = Vec::new();
     if comments {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         source.push(format!("{{ tpdecomp: reconstructed from {name} (Turbo Pascal 7.0) }}"));
-        if let Some(symbols) = symbols.filter(|symbols| !symbols.offsets.is_empty()) {
-            source.push(format!("{{ System routine names from {} sha256:{} }}", symbols.filename, symbols.sha256));
+        if let Some(symbols) = symbols.filter(|symbols| {
+            !symbols.offsets.is_empty() && !symbols.filename.is_empty() && !symbols.sha256.is_empty()
+        }) {
+            let filename = Path::new(&symbols.filename).file_name().unwrap_or_default().to_string_lossy();
+            source.push(format!("{{ System routine names from {filename} sha256:{} }}", symbols.sha256));
         }
         source.push("{ dropped synthetic code: System init call, main frame (push/pop bp), stack check, Halt epilogue }".into());
         if prefix_end > 0 {

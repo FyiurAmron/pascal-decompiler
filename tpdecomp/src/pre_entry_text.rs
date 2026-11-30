@@ -209,6 +209,83 @@ fn split_chunks(
 }
 
 #[cfg(all(test, not(feature = "python")))]
+mod native_otchlan_piece_coverage {
+    use super::*;
+
+    #[test]
+    fn body_calls_cover_pieces_and_begin_calls_the_rest() {
+        let raw = include_bytes!("../../corpus/OTCHLAN.EXE");
+        let (image, main) = crate::exe::analyse_main(raw, None).unwrap();
+        let split = crate::exe::split_main(&main.instructions, true).unwrap();
+        let body = &main.instructions[split.body];
+        let system = main.system_segment.unwrap();
+        let system_end = image.relocation_segment_ranges().into_iter()
+            .find(|&(start, _)| start == system).unwrap().1;
+        let helpers = crate::helpers::shape_offsets(
+            &image.image[(system * 16) as usize..(system_end * 16) as usize],
+        ).into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
+        let layout = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+        let procedure_starts = layout.spans.iter().map(|&(start, _)| start).collect();
+        let context = AssemblyContext {
+            code_units: &HashMap::new(), entries: &HashMap::new(), system: Some(system),
+            far_names: None, labels: &HashMap::new(), procedure_starts: &procedure_starts,
+            paragraph: Some(image.cs), data_symbols: &HashMap::new(), data_names: &HashMap::new(),
+            comments: false,
+        };
+        let (direct, anchored) = crate::exe::string_references(body);
+        let references = direct.union(&anchored).copied().collect();
+        let items = pre_entry_asm_items(
+            &main.pre_entry, &layout, &references, &HashSet::new(), AssemblyContext { ..context },
+        );
+        let targets = items.iter().flat_map(|line| line.refs.iter().copied()).collect();
+        let headers = parameter_headers(
+            &main.pre_entry, &layout, &targets, &main.pre_entry_relocs, body,
+            &IndexMap::new(), &helpers, if split.g_plus { 0xc9 } else { 0x5d },
+        );
+        let parameter_ends = headers.keys().copied().collect();
+        let mut pieces = split_pre_entry_pieces(&main.pre_entry, &layout, items, &parameter_ends).unwrap();
+        let (entries, starts) = piece_entries(&pieces);
+        let mut body_lines: Vec<_> = assembler_items(body, context, true, false).into_iter()
+            .map(|line| line.into_budget_line(body)).collect();
+        let kept = bind_pre_entry_calls_at(
+            &mut pieces, &mut body_lines, false, &entries, &starts, &HashSet::new(),
+        );
+        let pre_groups: Vec<_> = pieces.into_iter()
+            .flat_map(|piece| crate::s4::split_main_source(piece, false).unwrap()).collect();
+        let body_groups = crate::s4::split_main_source(body_lines, false).unwrap();
+
+        assert!(pre_groups.iter().flatten().all(|line| line.call_to.is_none()));
+        let mut body_calls = Vec::new();
+        for line in body_groups.iter().flatten() {
+            let call = line.call_to.map(|index| index as usize).or_else(|| {
+                // The native tape retains symbolic BASM calls as instructions.
+                // Only a target at a piece entry counts as a body entry call.
+                let insn = line.insn.as_ref()?;
+                if insn.id != crate::x86_ids::X86_INS_CALL || insn.raw.first() != Some(&0xe8) {
+                    return None;
+                }
+                let target = insn.branch_target?;
+                let &index = entries.get(&target)?;
+                assert_eq!(line.text, piece_call(index, target - starts[&index]));
+                Some(index)
+            });
+            if let Some(index) = call {
+                assert_eq!(line.nbytes, 3);
+                body_calls.push(index);
+            }
+        }
+        assert_eq!(body_calls.len(), 4);
+        let called: HashSet<_> = body_calls.into_iter().collect();
+        let begin = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18,
+            19, 20, 21, 22, 23, 24, 27, 28, 29];
+        let remaining: Vec<_> = (0..pre_groups.len()).filter(|index| !called.contains(index)).collect();
+        assert_eq!(remaining, begin);
+        assert_eq!(called.union(&HashSet::from(begin)).count(), pre_groups.len());
+        assert_eq!(kept, (0..pre_groups.len()).collect());
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
 mod native_chunk_grouping {
     use super::*;
 

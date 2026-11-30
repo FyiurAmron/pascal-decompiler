@@ -310,6 +310,7 @@ pub struct SpanCtx {
     pub allow_for: bool,
     pub allow_temps: bool,
     pub allow_near_long_else: bool,
+    pub main_body: bool,
     pub funct: Option<String>,
     pub frame_ws: Vec<i64>,
     pub chain_temps: Vec<(i64, i64)>,

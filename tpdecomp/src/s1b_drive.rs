@@ -234,6 +234,28 @@ mod native_tests {
     }
 }
 
+/// A short entry jump over the step of a raw main-body byte loop.
+fn near_byte_loop_entry(engine: &Engine, address: i64, target: i64) -> Option<[u8; 2]> {
+    let pos = *engine.by_addr.get(&address)? as usize;
+    let [jump, step] = engine.insns.get(pos..pos + 2)? else { return None };
+    let &[0xeb, displacement] = jump.raw.as_slice() else { return None };
+    let &[0xfe, 0x06, low, high] = step.raw.as_slice() else { return None };
+    if jump.end() != step.addr || step.end() != target || step.reloc {
+        return None;
+    }
+    let loops_back = engine.jumpers.get(&step.addr)?.iter().any(|origin| {
+        let branch = engine.by_addr[origin] as usize;
+        branch.checked_sub(1).is_some_and(|test| {
+            let cmp = &engine.insns[test];
+            let jump = &engine.insns[branch];
+            cmp.raw.len() == 5 && cmp.raw.starts_with(&[0x80, 0x3e, low, high])
+                && cmp.end() == jump.addr && !cmp.reloc && !jump.reloc
+                && matches!(jump.raw.as_slice(), [0x75, _])
+        })
+    });
+    loops_back.then_some([0xeb, displacement])
+}
+
 /// Twin of the `_span_shapes` post-scan tail: goto-loop
 /// rewrite, forward-goto fixup, stray-literal and pool
 /// gates, for-closure retry, and the landing gate. Returns
@@ -366,6 +388,15 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
     let gotos: Vec<i64> = engine.found.gotos.keys().copied().collect();
     for addr in gotos {
         let (target, _, end) = engine.found.gotos[&addr].clone();
+        if engine.ctx.main_body && starts.contains(&target) {
+            if let Some(bytes) = near_byte_loop_entry(engine, addr, target) {
+                let [opcode, displacement] = bytes.map(crate::s4::data_byte_text);
+                let statement = vec!["  asm".into(), format!("    db {opcode}, {displacement}"), "  end;".into()];
+                engine.found.gotos.shift_remove(&addr);
+                engine.found.flats.insert(addr, (end, statement));
+                continue;
+            }
+        }
         if target != engine.ctx.body_end
             && !starts.contains(&target)
             && !engine.found.gotos.contains_key(&target)

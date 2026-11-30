@@ -80,6 +80,11 @@ pub struct LinkedProcedureOptions<'a> {
     pub comments: bool,
 }
 
+pub(crate) struct RelayNames {
+    pub restored: HashMap<String, String>,
+    pub placeholders: HashMap<String, String>,
+}
+
 pub struct LinkedProcedureText {
     pub procedures: Vec<ProcedureText>,
     pub init: Option<i64>,
@@ -96,7 +101,14 @@ pub struct LinkedProcedureText {
 
 impl LinkedProcedureText {
     /// Assemble the unit interface and implementation from the prepared declarations.
-    pub fn render(self, mut preamble: UnitPreamble<'_>, declarations: UnitDeclarations<'_>) -> String {
+    pub fn render(self, preamble: UnitPreamble<'_>, declarations: UnitDeclarations<'_>) -> String {
+        self.render_with_relay(preamble, declarations, None)
+    }
+
+    pub(crate) fn render_with_relay(
+        self, mut preamble: UnitPreamble<'_>, declarations: UnitDeclarations<'_>,
+        relay_names: Option<&RelayNames>,
+    ) -> String {
         preamble.directives = (self.gplus, self.io_minus && !self.io_checked, self.var_relaxed);
         let mut lines = unit_preamble(preamble);
         let headings: Vec<_> = self.procedures.iter().map(|procedure| (
@@ -109,10 +121,16 @@ impl LinkedProcedureText {
             special: &self.special, init_labels: init_labels.unwrap_or(declarations.init_labels),
             ..declarations
         }));
-        finish_unit(
+        let source = assemble_unit(
             lines, self.procedures, self.init,
             &self.special, &self.near_forwards, &self.publics, &self.near,
-        )
+        );
+        let Some(names) = relay_names else {
+            return crate::reindent::plan(&source, 127).0;
+        };
+        let restored = crate::tpu_match::rename_source(&source, &names.restored);
+        let indented = crate::reindent::plan(&restored, 127).0;
+        crate::tpu_match::rename_source(&indented, &names.placeholders)
     }
 }
 
@@ -120,8 +138,18 @@ impl LinkedProcedureText {
 pub fn render_linked_procedures(
     plan: &crate::exe::LinkedUnitPlan,
     bodies: crate::exe::LinkedUnitBodies,
+    context: crate::s1b::SpanCtx,
+    options: LinkedProcedureOptions<'_>,
+) -> Result<LinkedProcedureText, (i64, &'static str)> {
+    render_linked_procedures_with_relay(plan, bodies, context, options, None)
+}
+
+pub(crate) fn render_linked_procedures_with_relay(
+    plan: &crate::exe::LinkedUnitPlan,
+    bodies: crate::exe::LinkedUnitBodies,
     mut context: crate::s1b::SpanCtx,
     options: LinkedProcedureOptions<'_>,
+    relay_names: Option<&RelayNames>,
 ) -> Result<LinkedProcedureText, (i64, &'static str)> {
     use crate::exe::{linked_public_entries, near_call_targets, rewrite_link_constants, SpanLinkSymbols};
     use crate::span_text::{chain_temps_land, convert_linked_span, render_special_body};
@@ -228,6 +256,24 @@ pub fn render_linked_procedures(
             near.insert(start);
         }
         let table = options.line_tables.get(&name).or_else(|| options.line_tables.get(&name.to_lowercase()));
+        let table = if let (Some(table), Some(names)) = (table, relay_names) {
+            // Meter restored names; keep placeholders in the emitted text so
+            // the final bundle pass can rename declarations and callers together.
+            let rename = crate::tpu_match::rename_source;
+            let source = span.line_identities.iter().map(|row| row.text.as_str())
+                .collect::<Vec<_>>().join("\n");
+            let restored = rename(&source, &names.restored);
+            for (row, text) in span.line_identities.iter_mut().zip(restored.split('\n')) {
+                row.text = text.to_owned();
+            }
+            if let Some(lines) = crate::tpulines::reflow_body(&span.line_identities, &table.entries, 8) {
+                let emitted = rename(&lines.join("\n"), &names.placeholders);
+                span.lines = emitted.split('\n').map(str::to_owned).collect();
+            }
+            None
+        } else {
+            table
+        };
         procedures.push(linked_procedure_text(
             start, name, body.stack_check, recorded_line, span, options.string_aliases, table,
         ));
@@ -408,6 +454,19 @@ fn label_declaration(labels: &BTreeMap<i64, String>) -> Vec<String> {
 
 /// Append bodies, stack-check transitions and recorded source gaps, then indent.
 pub fn finish_unit(
+    lines: Vec<String>,
+    procedures: Vec<ProcedureText>,
+    init: Option<i64>,
+    special: &BTreeMap<i64, String>,
+    near_forwards: &HashSet<i64>,
+    publics: &HashSet<i64>,
+    near: &HashSet<i64>,
+) -> String {
+    let source = assemble_unit(lines, procedures, init, special, near_forwards, publics, near);
+    crate::reindent::plan(&source, 127).0
+}
+
+fn assemble_unit(
     mut lines: Vec<String>,
     procedures: Vec<ProcedureText>,
     init: Option<i64>,
@@ -473,5 +532,5 @@ pub fn finish_unit(
     if init.is_none() {
         lines.push("end.".into());
     }
-    crate::reindent::plan(&(lines.join("\n") + "\n"), 127).0
+    lines.join("\n") + "\n"
 }

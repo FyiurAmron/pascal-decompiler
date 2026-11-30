@@ -1293,9 +1293,14 @@ impl Engine {
         let Some((seg, off, top, byte_length, inverted)) =
             s1a::repeat_bool_far_end(&self.insns, pos).map(|(seg, off, top, bytes, jump)| {
                 (seg, off, top, bytes, jump != "jne")
-            }).or_else(|| s1a::repeat_bool_end(&self.insns, pos).map(|(seg, off, top, bytes, jump)| {
-                (seg, off, top, bytes, jump != "je")
-            }))
+            }).or_else(|| {
+                if !self.ctx.main_body {
+                    return None;
+                }
+                s1a::repeat_bool_end(&self.insns, pos).map(|(seg, off, top, bytes, jump)| {
+                    (seg, off, top, bytes, jump != "je")
+                })
+            })
         else {
             return RowVerdict::Next;
         };
@@ -3070,17 +3075,15 @@ impl Engine {
         for (off, pair) in self.ctx.variables.iter() {
             var_names.insert(*off, pair.clone());
         }
-        let lines = s1b_help::or_ands_text(
+        let Some(header) = s1b_help::or_ands_text(
             &owned,
             &var_names,
             &self.ctx.record_text,
             &self.ctx.prefix,
-        );
-        if lines.is_none() {
+            self.ctx.main_body,
+        ) else {
             return RowVerdict::Next;
-        }
-        let header: Vec<String> =
-            lines.unwrap().iter().map(|line| format!("  {line}")).collect();
+        };
         if header.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
             return RowVerdict::Next;
         }
@@ -4225,6 +4228,10 @@ impl Engine {
 
     /// Twin of `attempt_repeat_near`: near repeat terminator.
     pub fn attempt_repeat_near(&mut self, pos: i64) -> RowVerdict {
+        // The main-body renderer leaves near numeric loop tails in BASM.
+        if self.ctx.main_body {
+            return RowVerdict::Next;
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = s1a::repeat_cond_near_end(&self.insns, pos);
         let Some((tests, top, byte_length, xfer_term)) = got else {
@@ -7260,7 +7267,16 @@ impl Engine {
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
-        let index_text = self.counter_text(counter.0, counter.1);
+        let index_text = self.counter_text(counter.0, counter.1).or_else(|| {
+            if counter.0 != "global" {
+                return None;
+            }
+            let entry = self.ctx.variables.get(&counter.1)?;
+            // The indexed assignment zero-extends the loaded byte.
+            (entry.1 == "shortint").then(|| {
+                format!("Byte({})", s1b_help::var_text(&self.ctx, counter.1, entry))
+            })
+        });
         if index_text.is_none() {
             return RowVerdict::Next;
         }
@@ -10552,6 +10568,11 @@ impl Engine {
 
     /// Twin of `attempt_for_global`: global-counter for loop.
     pub fn attempt_for_global(&mut self, pos: i64) -> RowVerdict {
+        // The reference main renderer fuses already lifted loop tails.
+        // A raw short JNE stays in BASM; the unit row consumes it directly.
+        if self.ctx.main_body {
+            return RowVerdict::Next;
+        }
         let total = self.insns.len() as i64;
         if pos + 3 > total {
             return RowVerdict::Next;
@@ -10847,14 +10868,20 @@ impl Engine {
         };
         let dest = match &dst_arm {
             crate::m1::AsgArm::Mov(val) => {
-                let var = self.ctx.variables.get(val);
-                if var.is_none_or(|var| var.1 != "string")
-                    || self.ctx.string_caps.get(val).copied().unwrap_or(0xff)
-                        != maxlen
-                {
-                    return RowVerdict::Next;
+                if let Some((target, kind, capacity)) = s1b_help::record_field_at(&self.ctx, *val) {
+                    if kind != "string" || capacity != Some(maxlen) {
+                        return RowVerdict::Next;
+                    }
+                    target
+                } else {
+                    let var = self.ctx.variables.get(val);
+                    if var.is_none_or(|var| var.1 != "string")
+                        || self.ctx.string_caps.get(val).copied().unwrap_or(0xff) != maxlen
+                    {
+                        return RowVerdict::Next;
+                    }
+                    format!("{}{}", self.ctx.prefix, var.unwrap().0)
                 }
-                format!("{}{}", self.ctx.prefix, var.unwrap().0)
             }
             crate::m1::AsgArm::Ptable(part) => {
                 match s1b_help::ptr_table_text(

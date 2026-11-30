@@ -454,9 +454,10 @@ pub struct BundleRelocations {
 
 impl BundleRelocations {
     /// Bind a unit's data-segment fixups through a variable already in scope.
-    pub fn set_data_carrier(&mut self, image: &Mz, layout: &BundleLayout, holder: i64, carrier: &str) {
-        let Some(&(start, end)) = layout.bounds.get(&holder) else { return };
-        let Some(relocs) = self.targets.get_mut(&holder) else { return };
+    pub fn set_data_carrier(&mut self, image: &Mz, layout: &BundleLayout, holder: i64, carrier: &str) -> bool {
+        let Some(&(start, end)) = layout.bounds.get(&holder) else { return false };
+        let Some(relocs) = self.targets.get_mut(&holder) else { return false };
+        let mut found = false;
         for &(paragraph, offset) in &image.relocs {
             let site = paragraph * 16 + offset;
             if site < start || site + 2 > end {
@@ -465,8 +466,10 @@ impl BundleRelocations {
             let Some(bytes) = image.image.get(site as usize..site as usize + 2) else { continue };
             if i64::from(u16::from_le_bytes([bytes[0], bytes[1]])) == layout.data_paragraph {
                 relocs.insert(site - start, carrier.to_owned());
+                found = true;
             }
         }
+        found
     }
 
     /// Keep source-emitted callees linked by naming their entry public at OBJ call sites.

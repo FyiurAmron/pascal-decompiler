@@ -46,6 +46,63 @@ pub struct ConvertedSpan {
     pub engine: Engine,
 }
 
+#[cfg(all(test, not(feature = "python")))]
+mod native_guard_rendering {
+    use super::*;
+    use crate::s6::disassemble_rs;
+
+    #[test]
+    fn long_cond_goto_twin() {
+        let (start, join, length, transfer) = (0x100, 0x200, 16, 0x300);
+        let row = ("long".into(), 0x50, 480, true, 2, "ge".into(), join, length);
+        let variables = [(0x50, ("L0050".into(), "longint".into()))].into();
+        let condition = crate::s1a::if_cond_text(row, &variables, "").unwrap();
+        let header = format!("  if {condition} then");
+        assert_eq!(header, "  if L0050 >= 480 then");
+
+        let render = |body: &[u8], bind_transfer: bool| {
+            let mut shapes = Found::default();
+            shapes.conds.insert(start, (join, header.clone(), start + length));
+            if bind_transfer {
+                shapes.flats.insert(transfer, (transfer + 1, vec!["  L0050 := 0;".into()]));
+            }
+            // The guard is already recognized. Only its start and the
+            // emitted body and join need instruction identities here.
+            let nop = [0x90];
+            let insns: Vec<_> = [(start, nop.as_slice()), (start + length, body),
+                (join, &nop), (transfer, &nop)].into_iter()
+                .flat_map(|(address, bytes)| disassemble_rs(bytes, address, &HashSet::new()))
+                .collect();
+            let span = structure_span(&insns, &shapes, start, transfer + 1).unwrap();
+            let SpanOp::Line(guard) = &span.operations[0] else { panic!("missing structured guard") };
+            assert_eq!(guard.text, header);
+            assert_eq!(guard.span, Some((start, start + length)));
+            assert!(matches!(&span.operations[4], SpanOp::Assembler(indices)
+                if insns[indices[0]].addr == join));
+            let context = AssemblyContext {
+                code_units: &HashMap::new(), entries: &HashMap::new(), system: None,
+                far_names: None, labels: &HashMap::new(), procedure_starts: &HashSet::new(),
+                paragraph: None, data_symbols: &HashMap::new(), data_names: &HashMap::new(),
+                comments: false,
+            };
+            render_span_source(&insns, span, &shapes, context).unwrap()
+        };
+
+        let jump = [0xe9, 0xed, 0x01]; // 0110h -> 0300h
+        let lines = render(&jump, true);
+        let goto = &lines[0].identity;
+        assert_eq!(goto.text, "  if L0050 >= 480 then goto L0300;");
+        assert_eq!(goto.refs, [0x300]);
+        assert_eq!(goto.span, Some((0x100, 0x113)));
+        assert_eq!(goto.nbytes, length + 3);
+        for (body, bound) in [([0x90].as_slice(), true), (jump.as_slice(), false)] {
+            let lines = render(body, bound);
+            assert_eq!(lines[0].identity.text, "  if L0050 >= 480 then begin");
+            assert!(lines.iter().all(|line| !line.identity.text.contains("goto ")));
+        }
+    }
+}
+
 /// Convert a linked body once its unit-wide symbol context is available.
 pub fn convert_linked_span(
     mut insns: Vec<MInsn>,
@@ -374,7 +431,10 @@ pub(crate) fn assembler_items(
             crate::s1a::shortenable_jump(insn)
                 && i64::from((target - insn.end()) as i16).abs() > 127
         });
-        if !unshortenable && insn.far_call.is_none() {
+        let unbound_far = program_listing && insn.far_call.is_some_and(|(target, _)| {
+            !context.code_units.contains_key(&target)
+        });
+        if unbound_far || !unshortenable && insn.far_call.is_none() {
             if let Some(note) = crate::s1a::db_note(insn, &rendered, context.system, context.far_names) {
                 lines.push(raw_assembler(insn, context.comments.then_some(note.as_str()), program_listing));
                 continue;
@@ -409,6 +469,7 @@ pub fn span_budget_items(
     use crate::s4::MirrorLine;
 
     let labels = span.labels.into_iter().collect();
+    let targets: HashSet<_> = insns.iter().filter_map(|insn| insn.branch_target).collect();
     let mut items = Vec::new();
     for operation in span.operations {
         match operation {
@@ -425,6 +486,9 @@ pub fn span_budget_items(
                     stmt: line.defines.is_none() && !line.continuation,
                     plabel: line.defines.is_some(),
                     cont: line.continuation,
+                    // Keep the label boundary for layout even when the
+                    // original jump is now a Pascal statement.
+                    main_branch_target: line.span.is_some_and(|(start, _)| targets.contains(&start)),
                     ..MirrorLine::default()
                 });
             }

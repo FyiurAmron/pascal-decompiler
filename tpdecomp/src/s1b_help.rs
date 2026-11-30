@@ -3618,14 +3618,14 @@ pub fn arith_guard_text(
     Some(format!("{prefix}{} {} {expr}", wentry.0, rel_flip(&rel)?))
 }
 
-/// Twin of `reconstruct.or_ands_text`: condition lines for
-/// one or_ands_chain hit (the 118 listing width is the
-/// original's literal, not the statement cap).
+/// Render an OR-of-ANDs header, using the main body's folding
+/// convention or the unit renderer's 118-column listing width.
 pub fn or_ands_text(
     disjuncts: &[Vec<(String, s1a::OrGuard, String, i64)>],
     var_names: &HashMap<i64, (String, String)>,
     literals: &IndexMap<i64, Vec<u8>>,
     prefix: &str,
+    fold: bool,
 ) -> Option<Vec<String>> {
     let mut parts = Vec::new();
     for run in disjuncts.iter() {
@@ -3735,10 +3735,16 @@ pub fn or_ands_text(
             }
             terms.push(format!("({text})"));
         }
-        parts.push(terms.join(" and "));
+        let part = terms.join(" and ");
+        parts.push(if fold && terms.len() > 1 { format!("({part})") } else { part });
     }
     if parts.is_empty() {
         return None;
+    }
+    if fold {
+        return Some(s1a::fold_call(
+            "  if ", &parts, " then", " or", 100, crate::s1b::STATEMENT_CAP as i64,
+        ));
     }
     let mut cond_lines = Vec::new();
     for (n, part) in parts.iter().enumerate() {
@@ -3749,7 +3755,7 @@ pub fn or_ands_text(
         if line.len() > 118 {
             return None;
         }
-        cond_lines.push(line);
+        cond_lines.push(format!("  {line}"));
     }
     Some(cond_lines)
 }

@@ -96,7 +96,8 @@ fn offer_stock_patches(data: &[u8], root: &Path, accept: Option<bool>) {
 fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool, system_names: bool) -> Result<(), String> {
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
     use tpdecomp_rs::emu::{compiler_units_at, exe_compiler_at};
-    use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle, reconstruct_exe_bundle_with_policy};
+    use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle, reconstruct_exe_bundle_with_policy,
+        reconstruct_exe_bundle_without_ledger};
 
     let root = project_root()?;
     let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
@@ -131,10 +132,10 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool,
                 (failure.files, Vec::new(), false)
             }
         }
+    } else if no_ledger {
+        (reconstruct_exe_bundle_without_ledger(data, path, &root, symbols.as_ref())?, Vec::new(), false)
     } else {
-        if !no_ledger {
-            eprintln!("ledger skipped: no Turbo Pascal toolchain or DOSBox-X");
-        }
+        eprintln!("ledger skipped: no Turbo Pascal toolchain or DOSBox-X");
         (reconstruct_exe_bundle(data, path, &root, symbols.as_ref())?, Vec::new(), false)
     };
     std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;

@@ -13289,6 +13289,181 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-11-30 OTCHLAN Boolean-call test parity: the P273F scaled-string
+  call still renders as expected. At the three P1570 negated-call sites,
+  the adjusted byte-table JE and the Boolean-result JNE skip to the
+  same join. The Python trace shows the two nested conditions before
+  the existing AND fold and the compound guard afterward, matching
+  the Rust listing and the byte-table test. The stale separate-header
+  assertion now pins that compound guard in both tests. The census
+  reached 1,422 of 1,440; all 1,345 Rust core tests and the spliced raw
+  and cracked OTCHLAN rebuilds passed. Production rendering was unchanged.
+- 2026-11-30 Standalone System names parity: the OTCHLAN library listing
+  keeps unresolved far transfers as assembler data and can annotate
+  them with System symbols. The provenance header needs both a source
+  filename and a digest. Python and standalone Rust passed all five
+  assertions, including equality after stripping brace comments. The
+  census reached 1,421 of 1,440, and all 1,344 Rust core tests passed.
+  BOMBKI, OTCHLAN, and DIGIWARR pre-link files and decisions matched in
+  both splice modes. Six live compiler checks passed, including the
+  exact DIGIWARR EXE and cyan 11/26 marker. BOMBKI main-only output
+  matched in 3.128 s wall.
+- 2026-11-30 BOMBKI linked CLI parity: the native main renderer retains
+  original branch-target boundaries through block elision and condition
+  folding, matching the Python pass order. The BOMBKI main count rose
+  from 2,262 to 2,277 Pascal lines across six sites. Both report tests
+  passed the exact unit and System rows, column alignment, and SHA-256
+  receipt assertions. Only BOMBKI.PAS changed in the pre-link source
+  captures; the OTCHLAN and DIGIWARR sources and decisions matched
+  in both splice modes. The census reached 1,420 of 1,440, all 1,343
+  Rust core tests passed, and the compiler checks retained the exact
+  BOMBKI, raw and cracked OTCHLAN, and DIGIWARR rebuilds. DIGIWARR
+  retained the cyan 11/26 marker. BOMBKI main-only output matched in
+  11.442 s wall.
+- 2026-11-30 BOMBKI no-ledger CLI parity: the native planner lets the
+  source candidates converge before applying object relocation constraints.
+  Relaying and indenting with restored TPU symbols eliminated the six
+  extra PRZEDM lines. Python and standalone Rust passed the exact
+  no-ledger report contract, bringing the census to 1,419 of 1,440.
+  In the pre-link plans, only PRZEDM and SWIAT changed, both in
+  whitespace. OTCHLAN and DIGIWARR source and decisions matched the
+  previous captures with splicing enabled and disabled. Three BOMBKI
+  compiler checks passed, including the named byte-exact rebuild.
+  The spliced raw and cracked OTCHLAN compiler checks also passed.
+  DIGIWARR retained its exact EXE and cyan 11/26 marker. BOMBKI
+  main-only output matched in 3.048 s wall.
+- 2026-11-30 BOMBKI no-ledger CLI parity trace: the Python reference passed
+  with 1,529 Pascal lines, zero ASM lines and 33/33 spans for PRZEDM.PAS.
+  Both CLIs removed the stale verdict, skipped linking, and printed the
+  Crt object marker. The native no-ledger path kept TPD129D.PAS as
+  PAS+OBJ because the unverified plan excludes inbound relocation
+  targets before source-candidate convergence. The verifier's pre-link
+  plan admitted all 33 PRZEDM spans, but counted 1,535 Pascal lines.
+  On that plan, TPU renaming left the count unchanged and made six
+  condition lines exceed 127 columns. The post-rename fold added one
+  counted line at each site: two in POTWORY and four in MINIARENA.
+  Interface fitting and blank padding left both sources at 1,575 physical
+  lines. The native metric reproduced both counts from the saved sources.
+  The no-ledger test remains unmapped at 1,418 of 1,440 verified.
+- 2026-11-30 Far-goto split test parity: standalone BOMBKI reconstruction
+  produced nonempty pre-entry groups and one main-body group. The native
+  renderer splits those groups independently, so the test uses an unspanned
+  synthetic tape to exercise the actual splitter: it retains the goto
+  within budget and reports the B385h pin when a cut is required. The
+  Python reference and Rust counterpart passed, bringing the census to
+  1,418 of 1,440. Production rendering was unchanged.
+- 2026-11-30 LongInt guard goto test parity: the standalone synthetic
+  case checks the native formatted header, the 16-byte guard span
+  and its structured join at 0200h, and the fused jump to L0300.
+  A body without a transfer and a jump without a bound label both
+  retain the structured guard. Python and Rust passed, bringing
+  the census to 1,417 of 1,440. All 1,341 Rust core tests and the
+  Python-feature build passed. Production rendering was unchanged.
+- 2026-11-30 OTCHLAN counted-loop parity: the raw global-counter
+  matcher stays available to units and pre-entry procedures.
+  Two main-body loops with short backward branches now keep their
+  assembler tails, matching the Python loop census. Both tests
+  passed all four ReadLn assertions and counted exactly two
+  multi-statement global for loops. The census reached 1,416 of
+  1,440. The pre-link changes in the OTCHLAN capture were confined
+  to the two loops and their labels; BOMBKI and DIGIWARR captures
+  matched in both modes. All 1,340 Rust core and ten live compiler
+  checks passed. Raw and cracked OTCHLAN rebuilt byte-for-byte in
+  both modes; spliced DIGIWARR retained its exact EXE and cyan
+  11/26 marker. BOMBKI main-only output matched in 11.774 s wall.
+- 2026-11-30 OTCHLAN loop-exit parity: keep the short backward
+  Boolean exit matcher in the main body and use the far-branch
+  matcher in units and pre-entry procedures, as in Python. The
+  spliced capture now renders the short KeyPressed exit as a
+  call and a raw back branch. Python and Rust agree on the six
+  ordered non-local until lines, with no AND-chain untils.
+  The census reached 1,415 of 1,440. Default OTCHLAN and both
+  BOMBKI and DIGIWARR captures matched before linking. All 1,339
+  Rust core tests and eight live checks passed. Raw and cracked
+  spliced OTCHLAN rebuilt byte-for-byte, and DIGIWARR kept the
+  exact EXE and cyan 11/26 marker. BOMBKI main-only output matched
+  in 7.123 s wall.
+- 2026-11-30 OTCHLAN bare-goto parity: the main variable map omits
+  byte-table aliases over scalar storage, and the main renderer
+  leaves near numeric loop tails in BASM. The short jump over a
+  direct byte increment at loop entry keeps its encoded bytes.
+  The spliced OTCHLAN capture dropped exactly L10B6 and LC972,
+  from 100 gotos to the Python reference's 98. Both tests passed,
+  bringing the census to 1,414 of 1,440. BOMBKI and DIGIWARR
+  pre-link captures matched in both modes. All 1,338 Rust core
+  tests and ten live compiler checks passed. Raw and cracked
+  OTCHLAN rebuilt byte-for-byte in both modes; spliced DIGIWARR
+  retained its exact EXE and cyan 11/26 marker. BOMBKI main-only
+  output matched in 5.896 s wall.
+- 2026-11-30 OTCHLAN procedure-piece call parity: the standalone
+  corpus test checks the native bound and split line records. All
+  four direct body entry calls retain their three-byte widths,
+  the pre-entry groups carry no Pascal call markers, and the
+  reference's 26 remaining indices complete the set of 30 pieces.
+  Native cross-piece references keep every piece live. The Python
+  and Rust tests passed, bringing the census to 1,413 of 1,440.
+- 2026-11-30 OTCHLAN main variable section parity: render unused
+  declarations for the low-data gap and the aligned System footprint
+  when the linked units supply those bytes. `F0052` and `F0088` now
+  precede the procedures; the qualified `P66A7` assignment still
+  renders. The Python reference and standalone Rust test passed,
+  bringing the census to 1,412 of 1,440. Pre-link decisions matched
+  in both modes; the only file difference in the OTCHLAN, BOMBKI,
+  and DIGIWARR captures was the added OTCHLAN variable section.
+  All 1,336 Rust core tests and ten live compiler checks passed.
+  Raw and cracked OTCHLAN rebuilt byte-for-byte with splicing off
+  and on. Spliced DIGIWARR retained its exact EXE and cyan 11/26
+  marker. BOMBKI main-only output matched in 4.339 s wall.
+- 2026-11-30 Main-body OR-of-ANDs source parity: group each AND leg and
+  fold the header to one line when it fits. The OTCHLAN pre-entry
+  header kept its unit-renderer layout. The native captures, with
+  splicing off and on, changed only the affected main headers in
+  OTCHLAN and BOMBKI and reduced each main-body group cost by 7.56.
+  The DIGIWARR captures matched. The string OR-of-ANDs test passed
+  in Python and standalone Rust, bringing the census to 1,411 of
+  1,440. All 1,335 Rust core tests, 968 non-emulator Python core
+  tests, and 15 live compiler checks passed. Raw and cracked
+  OTCHLAN and raw BOMBKI rebuilt byte-for-byte in both modes;
+  spliced DIGIWARR retained its exact EXE and cyan 11/26 marker.
+  BOMBKI main-only smoke output matched in 3.549 s wall.
+- 2026-11-30 OTCHLAN cyclic-unit linker parity: the unit-base alias pass
+  now considers unit relocation targets. The spliced source renames
+  P6710 and P3A1E and updates their qualified callers. The split-unit
+  TPC 7.01 test checks 74 compiled frames, original unit order and
+  startup calls, and the original data bytes. The per-owner test
+  verifies the data layout through the prepared bundle link. Those
+  two opt-in mappings and the Boolean header mapping bring the census
+  to 1,410 of 1,440. Native pre-link decisions matched the prior
+  BOMBKI, OTCHLAN, and DIGIWARR captures in both modes; only identifier
+  renames changed the OTCHLAN and DIGIWARR source files. All 1,334
+  Rust core and 968 non-emulator Python core tests passed. The live
+  compiler gates passed 12 spliced and eight default-mode tests.
+  Raw and cracked OTCHLAN and raw DIGIWARR rebuilt exactly in both
+  modes; the spliced DIGIWARR gate also checked the cyan 11/26 marker.
+  BOMBKI main-only output matched in 4.937 s wall.
+- 2026-11-30 OTCHLAN cyclic-unit source parity: source units with a
+  designated implementation partner retain the cycle split;
+  TPD13ED's imports now appear under implementation. The native
+  captures changed only the two uses clauses in TPD13ED.PAS, with
+  main-procedure splicing both off and on. All 91 native OTCHLAN
+  source checks, 1,333 Rust core tests, and 15 live compiler tests
+  passed. Raw and cracked OTCHLAN rebuilt exactly in both modes;
+  DIGIWARR retained its exact EXE and cyan 11/26 marker. Two
+  reciprocal mappings bring the census to 1,407 of 1,440.
+  BOMBKI main-only output matched in 4.906 s wall.
+- 2026-11-30 OTCHLAN documentary System: the main-body renderer uses
+  declared string capacities and the byte cast required by a
+  zero-extended ShortInt index. A framed string assignment can name
+  a fixed-capacity record field. With main-procedure splicing active,
+  these three stores remove the last rendered calls to the extracted
+  System in OTCHLAN.PAS. The documentary OBJ's DS fixup now names
+  `Low` from TPDLOW. Three reciprocal mappings bring the census to
+  1,405 of 1,440. Pre-link decisions and files matched for the
+  BOMBKI and DIGIWARR captures. The Rust core passed 1,331 tests
+  and the non-emulator Python core passed 968. All ten spliced live
+  compiler tests and five default-mode OTCHLAN tests passed. DIGIWARR
+  kept its byte-identical EXE and cyan 11/26 marker. BOMBKI main-only
+  output matched in 3.350 s wall.
 - 2026-11-30 Standalone unit-base aliases and System placement:
   the native planner keeps object-named publics and renames a free
   entry or, when allowed, one with only qualified source callers.

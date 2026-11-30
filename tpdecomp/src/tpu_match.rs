@@ -174,6 +174,21 @@ fn blank_source(source: &str) -> String {
     }).collect()
 }
 
+pub(crate) fn rename_source(source: &str, swaps: &HashMap<String, String>) -> String {
+    let code = blank_source(source);
+    let mut rewritten = String::new();
+    let mut end = 0;
+    for token in IDENTIFIER.find_iter(&code) {
+        if let Some(name) = swaps.get(token.as_str()) {
+            rewritten.push_str(&source[end..token.start()]);
+            rewritten.push_str(name);
+            end = token.end();
+        }
+    }
+    rewritten.push_str(&source[end..]);
+    rewritten
+}
+
 fn fold_renamed_controls(source: String) -> String {
     const MAX_WIDTH: usize = 127;
     static CONTROL: LazyLock<Regex> = LazyLock::new(|| {
@@ -407,18 +422,18 @@ pub(crate) fn sibling_line_tables(
 pub(crate) fn name_linked_sources(
     image: &crate::mz::Mz, units: &IndexMap<i64, (String, String)>, directory: &Path,
     sources: &mut IndexMap<String, String>,
-) -> HashMap<String, String> {
+) -> (HashMap<String, String>, HashMap<String, String>) {
     let segments: IndexMap<_, _> = image.relocation_segment_ranges().into_iter()
         .filter(|(paragraph, _)| units.get(paragraph).is_some_and(|(name, _)| {
             sources.get(&format!("{name}.PAS")).is_some_and(|source| !source.contains("{$L "))
         }))
         .map(|(start, end)| (start, (start * 16, end * 16))).collect();
     if segments.is_empty() {
-        return HashMap::new();
+        return Default::default();
     }
     let matches = match_tpu_units(&image.image, &image.reloc_linear(), &segments, directory);
     if matches.is_empty() {
-        return HashMap::new();
+        return Default::default();
     }
     let data_size = image.reloc_targets().into_iter().max().map_or(0, |paragraph| (image.ss - paragraph) * 16);
     let code: IndexMap<_, _> = sources.iter().map(|(file, source)| (file.clone(), blank_source(source))).collect();
@@ -535,17 +550,7 @@ pub(crate) fn name_linked_sources(
         files.insert(file, (name, matched, fitted));
     }
     let renamed: IndexMap<_, _> = named_sources.into_iter().map(|(file, source)| {
-        let code = blank_source(&source);
-        let mut rewritten = String::new();
-        let mut end = 0;
-        for token in IDENTIFIER.find_iter(&code) {
-            if let Some(name) = swaps.get(token.as_str()) {
-                rewritten.push_str(&source[end..token.start()]);
-                rewritten.push_str(name);
-                end = token.end();
-            }
-        }
-        rewritten.push_str(&source[end..]);
+        let rewritten = rename_source(&source, &swaps);
         let text = fold_renamed_controls(crate::unit_text::fold_long_headers(&rewritten));
         let Some((name, matched, fitted)) = files.get(&file) else { return (file, text) };
         let budgeted = std::fs::read(directory.join(&matched.filename)).ok().and_then(|raw| {
@@ -579,7 +584,12 @@ pub(crate) fn name_linked_sources(
     }).collect();
     if renamed.values().all(|source| source.lines().all(|line| line.chars().count() <= 127)) {
         *sources = renamed;
-        return files.into_iter().map(|(source, (name, _, _))| (source, format!("{name}.PAS"))).collect();
+        let filenames = files.into_iter()
+            .map(|(source, (name, _, _))| (source, format!("{name}.PAS"))).collect();
+        static RELAY_SYMBOL: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^[GBP][0-9A-F]{4}$").unwrap());
+        swaps.retain(|name, _| RELAY_SYMBOL.is_match(name));
+        return (filenames, swaps);
     }
-    HashMap::new()
+    Default::default()
 }

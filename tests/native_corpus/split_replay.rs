@@ -79,6 +79,7 @@ fn decoded_line(row: &str) -> CapturedLine<'_> {
             stmt: flags & 2 != 0,
             plabel: flags & 4 != 0,
             cont: flags & 8 != 0,
+            main_branch_target: false,
             nbytes: fields[1].parse().unwrap(),
             defs: numbers(fields[2]),
             refs: numbers(fields[3]),

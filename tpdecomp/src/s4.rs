@@ -168,6 +168,8 @@ pub struct MirrorLine {
     pub site: Option<i64>,
     pub extra_cost: f64,
     pub cont: bool,
+    /// A main-body statement whose original label must survive through layout.
+    pub main_branch_target: bool,
 }
 
 const STATEMENT_METRIC: MetricConsts = MetricConsts {
@@ -286,7 +288,7 @@ pub fn elide_begin_end(mut items: Vec<MirrorLine>, same_line: bool) -> Vec<Mirro
             let standalone = open_text.trim_start_matches(crate::span::py_space) == "begin";
             let fused = open_text.strip_suffix(" begin").map(str::len);
             if !open.stmt || !(standalone || fused.is_some())
-                || !(body.stmt || body.call_to.is_some())
+                || !(body.stmt || body.call_to.is_some()) || body.main_branch_target
                 || body.text.trim_start_matches(crate::span::py_space).starts_with("if ")
                 || !close.stmt || close.text.trim_matches(crate::span::py_space) != "end;"
                 || !close.refs.is_empty() || !close.defs.is_empty()
@@ -638,6 +640,7 @@ fn try_pascal_label(
             site: None,
             extra_cost: 0.0,
             cont: false,
+            main_branch_target: false,
         },
     );
     ops.push(SplitOp::InsertPlabel(tpos, target));
@@ -732,6 +735,7 @@ pub(crate) fn instruction_as_data(line: &MirrorLine, source_comments: Option<boo
             site: None,
             extra_cost: 0.0,
             cont: false,
+            main_branch_target: false,
         });
     }
     fresh
@@ -1042,6 +1046,7 @@ pub mod probe {
             site: obj.getattr("site")?.extract()?,
             extra_cost: obj.getattr("extra_cost")?.extract()?,
             cont: obj.getattr("cont")?.extract()?,
+            main_branch_target: false,
         })
     }
 

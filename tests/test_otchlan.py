@@ -3770,24 +3770,20 @@ def test_55ca_pointer_table_and_far_params(
 @pytest.mark.extra
 def test_boolean_call_condition_game_sites(
         otchlan_census_bundle):
-    """OTCHLAN 17C6:273F conditions call the Boolean function P3645.
+    """OTCHLAN 17C6:P273F and P1570 call the Boolean function P3645.
 
-    The second site passes the scaled `G457B[L514 - 200]`
-    table element as the second string argument, and both
-    sites test the AX result with `or al, al ; je`. The
-    Boolean call-condition row plus the shared scaled-table
-    argument arm render the source; probe BCT in
-    probes/py/boolcall_probe.py reproduces the call, table
-    setup, and result test. The unit now converts whole (the
-    complete source is parked in the OBJ-backed audit comment).
+    P273F passes the scaled string-table element (probe BCT in
+    probes/py/boolcall_probe.py). In P1570 the adjusted byte-table
+    check and the negated call skip to the same join, so the
+    nested conditions render as one short-circuit guard.
     """
     bundle, census = otchlan_census_bundle
     text = bundle["TPD17C6.PAS"]
     assert "Partial reconstruction" not in text
     assert ("if TPD13ED.P3645('a', "
             "G457B[L514 - 200]) then begin" in text)
-    assert ("if not TPD13ED.P3645('w', L768) then begin"
-            in text)
+    assert ("if (G37AD[L770 + 1000] <> 0) and "
+            "(not TPD13ED.P3645('w', L768)) then begin" in text)
 
 
 @pytest.mark.slow

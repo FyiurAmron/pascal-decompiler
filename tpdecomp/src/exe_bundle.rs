@@ -20,7 +20,7 @@ use crate::low_data::{self, LowDataPlan};
 use crate::mz::Mz;
 use crate::stock_catalog::StockCatalog;
 use crate::toolchain::{bundled_tpls_at, SystemSymbols};
-use crate::unit_text::{render_linked_procedures, LinkedProcedureOptions, UnitDeclarations, UnitPreamble};
+use crate::unit_text::{render_linked_procedures_with_relay, LinkedProcedureOptions, RelayNames, UnitDeclarations, UnitPreamble};
 
 pub fn main_program_file(path: &Path) -> String {
     format!("{}.PAS", pascal_identifier(path, 'P', "Prog").to_ascii_uppercase())
@@ -32,12 +32,20 @@ pub fn reconstruct_exe_bundle(
     reconstruct_exe_bundle_with_policy(raw, path, root, symbols, None, &BTreeSet::new())
 }
 
+/// Plan an explicitly unlinked project, allowing dependencies between source units.
+pub fn reconstruct_exe_bundle_without_ledger(
+    raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
+) -> Result<BundleFiles, String> {
+    reconstruct_bundle_plan(raw, path, root, symbols, None, &BTreeSet::new(),
+        pre_entry_unit_splice_enabled(), true, None)
+}
+
 /// Announce the analysis and segment classification for the initial plan.
 pub fn reconstruct_exe_bundle_with_progress(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>, progress: &mut dyn FnMut(&str),
 ) -> Result<BundleFiles, String> {
     reconstruct_bundle_plan(raw, path, root, symbols, None, &BTreeSet::new(),
-        pre_entry_unit_splice_enabled(), Some(progress))
+        pre_entry_unit_splice_enabled(), false, Some(progress))
 }
 
 /// Keep System aliases only when the verifier can confirm or revert them.
@@ -54,25 +62,45 @@ pub fn reconstruct_exe_bundle_with_splice(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
 ) -> Result<BundleFiles, String> {
-    reconstruct_bundle_plan(raw, path, root, symbols, rejected_aliases, force_objects, splice_main, None)
+    reconstruct_bundle_plan(raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
+        rejected_aliases.is_some(), None)
 }
 
 fn reconstruct_bundle_plan(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
-    progress: Option<&mut dyn FnMut(&str)>,
+    allow_source_dependencies: bool, progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<BundleFiles, String> {
-    let (original, changes) = reconstruct_bundle_attempt(
-        raw, path, root, symbols, rejected_aliases, force_objects, splice_main, None, progress,
+    let (mut files, changes, mut names) = reconstruct_bundle_attempt(
+        raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
+        allow_source_dependencies, None, None, progress,
     )?;
-    if let Some(changes) = changes {
-        if let Ok((refined, _)) = reconstruct_bundle_attempt(
-            raw, path, root, symbols, rejected_aliases, force_objects, splice_main, Some(&changes), None,
+    let mut applied_changes = None;
+    if let Some(changes) = changes.as_ref() {
+        if let Ok((refined, _, refined_names)) = reconstruct_bundle_attempt(
+            raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
+            allow_source_dependencies, Some(changes), None, None,
         ) {
-            return Ok(present_bundle(refined));
+            files = refined;
+            names = refined_names;
+            applied_changes = Some(changes);
         }
     }
-    Ok(present_bundle(original))
+    if !names.is_empty() {
+        let relay = RelayNames {
+            placeholders: names.iter().map(|(old, new)| (new.clone(), old.clone())).collect(),
+            restored: names,
+        };
+        if let Ok((relaid, _, relaid_names)) = reconstruct_bundle_attempt(
+            raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
+            allow_source_dependencies, applied_changes, Some(&relay), None,
+        ) {
+            if relaid_names == relay.restored {
+                files = relaid;
+            }
+        }
+    }
+    Ok(present_bundle(files))
 }
 
 fn present_bundle(files: BundleFiles) -> BundleFiles {
@@ -83,11 +111,14 @@ fn present_bundle(files: BundleFiles) -> BundleFiles {
     }
 }
 
+type BundleAttempt = (BundleFiles, Option<KindChanges>, HashMap<String, String>);
+
 fn reconstruct_bundle_attempt(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
-    kind_changes: Option<&KindChanges>, mut progress: Option<&mut dyn FnMut(&str)>,
-) -> Result<(BundleFiles, Option<KindChanges>), String> {
+    allow_source_dependencies: bool, kind_changes: Option<&KindChanges>, relay_names: Option<&RelayNames>,
+    mut progress: Option<&mut dyn FnMut(&str)>,
+) -> Result<BundleAttempt, String> {
     let announcement = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
     let (image, main) = crate::exe::analyse_main(raw, announcement)?;
     let system = main.system_segment.ok_or("main block has no System segment")?;
@@ -142,6 +173,7 @@ fn reconstruct_bundle_attempt(
     let mut span_counts = std::collections::BTreeMap::new();
     let mut main_symbols = MainBundleSymbols::default();
     let mut low_data_plan = None;
+    let mut main_prefix_fields = Vec::new();
     let mut system_pinned = false;
     let mut check_data_base = false;
     let mut padding = HashSet::new();
@@ -149,6 +181,7 @@ fn reconstruct_bundle_attempt(
     let mut vote_layout = None;
     let mut votes = Vec::new();
     let mut original_kinds = HashMap::new();
+    let mut unit_relocation_targets = IndexMap::new();
     let system_range = system_data_range(&image, layout.data_paragraph);
     if !layout.units.is_empty() {
         let requirements = unit_requirements(&image, &layout, system, &kinds, &demoted_paragraphs)?;
@@ -160,10 +193,10 @@ fn reconstruct_bundle_attempt(
         for targets in relocations.dependencies.values_mut() {
             targets.remove(&system);
         }
-        // Without a verifier, keep the conservative route for units with
-        // inbound relocations that would require every caller to converge.
+        // Keep the conservative plan unless the caller allows candidate
+        // dependencies. The object fallback below still checks actual holders.
         let unverified_object_targets: HashSet<_> = relocations.dependencies.iter()
-            .filter(|(holder, _)| rejected_aliases.is_none()
+            .filter(|(holder, _)| !allow_source_dependencies
                 && !demoted_paragraphs.contains(holder) && !patched.contains(holder))
             .flat_map(|(_, targets)| targets).copied().collect();
         for &paragraph in layout.units.keys() {
@@ -320,10 +353,12 @@ fn reconstruct_bundle_attempt(
                 }
                 padding.retain(|offset| !overlay_bases.contains(offset));
             }
-            let mut declarations = model.declarations(&ownership.skip, GlobalLayouts {
+            let layouts = GlobalLayouts {
                 pointers: &main_symbols.pointer_layouts, tables: &main_symbols.table_layouts, records: &records,
                 record_bases: &record_bases, overlays: &overlay_bases,
-            }, true).ok_or("shared data declarations decline")?;
+            };
+            let mut declarations = model.declarations(&ownership.skip, layouts, true)
+                .ok_or("shared data declarations decline")?;
             let seed = system_range.as_ref()
                 .filter(|range| range.start > 2).map(|range| range.start + 0x3C)
                 .filter(|&seed| {
@@ -341,6 +376,11 @@ fn reconstruct_bundle_attempt(
                     }
                     false
                 });
+            if low_data_plan.is_some() && declarations.main.as_ref().is_some_and(|block| block.fields.is_empty()) {
+                main_prefix_fields = system_range.as_ref().and_then(|range| {
+                    main_prefix_gaps(&model.items, &ownership.skip, range, seed, layouts)
+                }).unwrap_or_default();
+            }
             Some((model, declarations, ownership.standard_files, seed, overlay_bases))
         };
         let groups = group_units(&mut layout, &relocations.dependencies, &kinds, &demoted_paragraphs)?;
@@ -371,8 +411,13 @@ fn reconstruct_bundle_attempt(
             check_data_base = model.items.first().is_some_and(|(_, offset, _)| *offset == 0x52);
             let partition = model.partition.as_ref().unwrap();
             let visible = main_symbols.uses.iter().cloned().collect();
+            // The main variable map names declared cells. Unit renderers
+            // also bind the byte-table aliases over scalar storage.
+            let main_overlays = overlays.iter().copied().filter(|offset| {
+                main_symbols.table_layouts[offset].2 != "byte"
+            });
             main_symbols.globals = Some(MainBundleGlobals {
-                variables: bundle_variable_symbols(&model.items, *seed, overlays, |address, kind| {
+                variables: bundle_variable_symbols(&model.items, *seed, main_overlays, |address, kind| {
                     let original = original_kinds.get(&address).map_or(kind, String::as_str);
                     partition.qualifier(address, original, None, &layout.units, &visible)
                 }),
@@ -530,7 +575,7 @@ fn reconstruct_bundle_attempt(
                     if let Some((model, declarations, standard_files, seed, overlays)) = &data_plan {
                         let partition = model.partition.as_ref().unwrap();
                         let visible = interface.iter().chain(&implementation).cloned().collect();
-                        let vars = bundle_variable_symbols(&model.items, *seed, overlays, |offset, kind| {
+                        let vars = bundle_variable_symbols(&model.items, *seed, overlays.iter().copied(), |offset, kind| {
                             let original = original_kinds.get(&offset).map_or(kind, String::as_str);
                             partition.qualifier(offset, original, Some(*paragraph), &layout.units, &visible)
                         });
@@ -543,11 +588,20 @@ fn reconstruct_bundle_attempt(
                     if let Some(plan) = &low_data_plan {
                         plan.bind_unit(&mut context, *paragraph);
                     }
+                    // Apply the cycle's interface/implementation split only to
+                    // source units with a designated implementation partner.
+                    // The other source units use their imports in implementation.
+                    let (source_interface, source_implementation) = if implementation.is_empty() {
+                        (&[][..], interface.as_slice())
+                    } else {
+                        (interface.as_slice(), implementation.as_slice())
+                    };
                     if let Some(source) = emit_independent_unit(
                         unit, layout.data_paragraph, name, context, block,
-                        &data_types_for(block, &main_symbols), &interface, &implementation,
+                        &data_types_for(block, &main_symbols), source_interface, source_implementation,
                         (&system_symbols.0, &system_symbols.1), &unit_aliases[paragraph],
                         line_tables.get(paragraph).unwrap_or(&no_tables),
+                        relay_names,
                     ) {
                         source_candidates.insert(*paragraph, source);
                     }
@@ -627,6 +681,12 @@ fn reconstruct_bundle_attempt(
             sources.insert(format!("{}.PAS", unit.name), unit.source);
             binaries.extend(unit.objects);
         }
+        unit_relocation_targets = relocations.targets;
+    }
+    if !main_prefix_fields.is_empty() && sources.values().any(|source| low_data::uses_table_views(source)) {
+        if let Some(globals) = &mut main_symbols.globals {
+            globals.fields = main_prefix_fields;
+        }
     }
     main_symbols.code_units.insert(system, system_symbols.clone());
     let comments = true;
@@ -675,10 +735,16 @@ fn reconstruct_bundle_attempt(
     let mut notes = vec![LINKED_NOTE.into()];
     notes.extend(stock_note);
     layout.units.insert(system, system_symbols.clone());
+    let low_data_plan = low_data_plan.filter(|_| std::iter::once(&source).chain(sources.values())
+        .any(|source| low_data::uses_table_views(source)));
+    let documentary_low_data = placement == SystemPlacement::Documentary && low_data_plan.is_some();
     let mut relocations = bundle_relocations(&image, &layout, &Default::default());
-    relocations.set_data_carrier(&image, &layout, system, "Input");
+    let data_carrier = if documentary_low_data { "Low" } else { "Input" };
+    let has_data_fixups = relocations.set_data_carrier(&image, &layout, system, data_carrier);
+    let interface: Vec<_> = (documentary_low_data && has_data_fixups).then(|| low_data::UNIT.to_owned())
+        .into_iter().collect();
     let documentary = emit_object_unit(&image, &layout, &relocations, ObjectUnit {
-        members: &[system], notes: &notes, interface_uses: &[], implementation_uses: &[],
+        members: &[system], notes: &notes, interface_uses: &interface, implementation_uses: &[],
         data_declarations: &[], public_declarations: &Default::default(), init: ObjectInit::Empty,
     })?;
     sources.insert(format!("{}.PAS", documentary.name), documentary.source);
@@ -689,22 +755,22 @@ fn reconstruct_bundle_attempt(
         layout.units[&system].0.insert(0, '_');
     }
     if rejected_aliases.is_some() {
-        // A BASM caller in the final program can retain a segment-base
-        // operand even when its target unit was regenerated as Pascal.
-        let targets = crate::bundle_plan::main_base_references(&source, &layout.units);
-        if !targets.is_empty() {
-            let decoded = layout.units.iter().filter_map(|(&paragraph, (unit, _))| {
-                span_counts.contains_key(&format!("{unit}.PAS")).then_some(paragraph)
-            }).collect();
-            crate::bundle_plan::alias_unit_base_publics(
-                &mut sources, &mut source, &decoded, &layout.entries, &layout.units,
-                &[(image.cs, targets)].into(), true,
-            );
-        }
+        // Preserve segment-base publics observed in unit relocations and
+        // explicit BASM operands retained in the final program.
+        unit_relocation_targets.insert(
+            image.cs, crate::bundle_plan::main_base_references(&source, &layout.units),
+        );
+        let decoded = layout.units.iter().filter_map(|(&paragraph, (unit, _))| {
+            span_counts.contains_key(&format!("{unit}.PAS")).then_some(paragraph)
+        }).collect();
+        crate::bundle_plan::alias_unit_base_publics(
+            &mut sources, &mut source, &decoded, &layout.entries, &layout.units,
+            &unit_relocation_targets, true,
+        );
     }
     crate::bundle_plan::fix_link_order(&mut sources, &mut source, &main_symbols.code_units, &demoted);
     sources.insert(main_program_file(path), source);
-    if let Some(plan) = low_data_plan.filter(|_| sources.values().any(|source| low_data::uses_table_views(source))) {
+    if let Some(plan) = low_data_plan {
         let main = &mut sources[&main_program_file(path)];
         let uses_end = main_uses_end(main).ok_or("low-data views require a linked unit list")?;
         main.insert_str(uses_end, ", TPDLOW");
@@ -730,7 +796,8 @@ fn reconstruct_bundle_attempt(
         binaries.insert(format!("{}.TPU", patch.name), patch.bytes.clone());
     }
     crate::data_layout::drop_padding_from_sources(&mut sources, &padding, crate::config::active().drop_padding);
-    for (original, renamed) in crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources) {
+    let (renamed_files, names) = crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources);
+    for (original, renamed) in renamed_files {
         if let Some(count) = span_counts.remove(&original) {
             span_counts.insert(renamed, count);
         }
@@ -738,15 +805,40 @@ fn reconstruct_bundle_attempt(
     votes.extend(main_votes);
     let changes = vote_layout.filter(|_| !votes.is_empty()).map(|(items, evidence)| evidence.select(&votes, &items))
         .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
-    Ok((BundleFiles { sources, binaries, span_counts, pre_entry_scan, main_group_metrics }, changes))
+    Ok((BundleFiles { sources, binaries, span_counts, pre_entry_scan, main_group_metrics }, changes, names))
+}
+
+/// Keep the unused main declarations for bytes supplied by the low-data
+/// unit and System. TPC discards these unreferenced program variables.
+fn main_prefix_gaps(
+    items: &[DataItem], skip: &HashSet<i64>, system: &std::ops::Range<i64>,
+    seed: Option<i64>, layouts: GlobalLayouts<'_>,
+) -> Option<Vec<String>> {
+    let (kind, base, size) = items.first()?;
+    let end = (system.end + 3) & !3;
+    let prefix_end = items.partition_point(|(_, offset, _)| *offset < end);
+    if kind != "filler" || base + size != system.start
+        || items.get(prefix_end).is_none_or(|(_, offset, _)| *offset != end)
+        || items[..prefix_end].iter().any(|(kind, offset, size)| {
+            let skipped = kind == "filler" && offset + size <= end
+                && (*offset..offset + size).all(|byte| skip.contains(&byte));
+            let seed_alias = *size == 2 && seed.is_some_and(|seed| *offset == seed || *offset == seed + 2);
+            !skipped && !seed_alias
+        })
+    {
+        return None;
+    }
+    let gaps = [items[0].clone(), ("filler".into(), system.start, end - system.start)];
+    let layouts = GlobalLayouts { overlays: &HashSet::new(), ..layouts };
+    crate::data_layout::global_record(&gaps, *base, &HashSet::new(), layouts, true).map(|block| block.fields)
 }
 
 fn bundle_variable_symbols(
-    items: &[DataItem], seed: Option<i64>, overlays: &HashSet<i64>,
+    items: &[DataItem], seed: Option<i64>, overlays: impl IntoIterator<Item = i64>,
     qualifier: impl Fn(i64, &str) -> String,
 ) -> crate::bundle_data::VariableSymbols {
     let mut symbols = variable_symbols(items, &qualifier);
-    let mut overlays: Vec<_> = overlays.iter().copied().collect();
+    let mut overlays: Vec<_> = overlays.into_iter().collect();
     overlays.sort_unstable();
     for offset in overlays {
         let prefix = qualifier(offset, "table");
@@ -863,14 +955,15 @@ fn emit_independent_unit(
     system: (&str, &str),
     aliases: &std::collections::BTreeMap<i64, String>,
     line_tables: &std::collections::BTreeMap<String, crate::tpulines::ProcLines>,
+    relay_names: Option<&RelayNames>,
 ) -> Option<(String, Vec<crate::s1b::VsinkVote>, crate::report::SpanCount)> {
     let comments = true;
     let total = unit.bodies.procedures.len();
-    let mut rendered = render_linked_procedures(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
+    let mut rendered = render_linked_procedures_with_relay(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
         data_paragraph, slots: &unit.slots, string_aliases: aliases,
         recorded_lines: &Default::default(), line_tables,
         renames: &Default::default(), comments,
-    }).ok()?;
+    }, relay_names).ok()?;
     let mut uses = implementation.to_vec();
     if rendered.procedures.iter().flat_map(|body| &body.statements)
         .any(|line| low_data::uses_table_views(line))
@@ -886,7 +979,7 @@ fn emit_independent_unit(
     let fields = block.map_or(&[][..], |block| block.fields.as_slice());
     let votes = std::mem::take(&mut rendered.votes);
     let count = crate::report::SpanCount { converted: rendered.procedures.len(), total, blocked: false };
-    let source = rendered.render(UnitPreamble {
+    let source = rendered.render_with_relay(UnitPreamble {
         unit_name: name, source: None, directives: (false, false, false),
         interface_uses: interface, aliases: &string_alias_lines(aliases), types, fields,
         declares_block: !fields.is_empty(), comments,
@@ -895,7 +988,7 @@ fn emit_independent_unit(
         special: &Default::default(), implementation_uses: &uses,
         absolute_tables: &Default::default(), absolute_vars: &Default::default(),
         absolute_lines: &[], init_labels: &Default::default(),
-    });
+    }, relay_names);
     Some((source, votes, count))
 }
 
