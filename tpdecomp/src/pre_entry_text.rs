@@ -909,12 +909,153 @@ pub fn bind_pre_entry_calls(
     pieces: &mut [Vec<MirrorLine>], body: &mut Vec<MirrorLine>, comments: bool,
 ) -> HashSet<usize> {
     let (entries, starts) = piece_entries(pieces);
-    bind_pre_entry_calls_at(pieces, body, comments, &entries, &starts)
+    bind_pre_entry_calls_at(pieces, body, comments, &entries, &starts, &HashSet::new())
+}
+
+/// Replace one call, preserving both sides of its assembler run.
+fn splice_bare_call(lines: &mut Vec<MirrorLine>, at: usize, owner: usize) {
+    use crate::x86_ids::X86_INS_PUSH;
+
+    let (before, rest) = lines.split_at(at);
+    let (line, after) = rest.split_first().unwrap();
+    if !line.defs.is_empty() {
+        return;
+    }
+    let delimiter = |line: &MirrorLine| line.insn.is_none()
+        && matches!(line.text.as_str(), "  asm" | "  end;");
+    if before.iter().rev().find(|line| !line.is_comment
+        && !delimiter(line)
+        && (line.insn.is_some() || !line.defs.is_empty() || line.is_pascal()))
+        .is_some_and(|line| !line.defs.is_empty()
+            || line.cont || line.insn.as_ref().is_some_and(|insn| insn.id == X86_INS_PUSH))
+    {
+        return;
+    }
+    let wrapper = if line.stmt {
+        before.iter().rposition(delimiter).filter(|&open| lines[open].text == "  asm")
+            .zip(after.iter().position(delimiter).map(|close| at + 1 + close)
+                .filter(|&close| lines[close].text == "  end;"))
+    } else {
+        None
+    };
+    let asm_label = |text: &str| {
+        i64::from_str_radix(text.trim().strip_prefix("@L")?.strip_suffix(':')?.trim_end(), 16).ok()
+    };
+    let crosses = |from: &[MirrorLine], to: &[MirrorLine]| {
+        from.iter().flat_map(|line| &line.refs).any(|target| {
+            to.iter().any(|line| line.defs.contains(target) || asm_label(&line.text) == Some(*target))
+        })
+    };
+    let call = MirrorLine {
+        text: format!("  TPD_CODE_PREFIX_{owner:02X};"),
+        nbytes: line.nbytes, span: line.span, call_to: Some(owner as i64),
+        ..Default::default()
+    };
+    if let Some((open, close)) = wrapper {
+        let before = &lines[open + 1..at];
+        let after = &lines[at + 1..close];
+        if !lines[open].defs.is_empty() || !lines[close].defs.is_empty()
+            || before.iter().chain(after).any(|line| line.plabel || line.cont)
+            || crosses(before, after) || crosses(after, before)
+        {
+            return;
+        }
+        let mut replacement = Vec::new();
+        let mut append = |part: &[MirrorLine], call: Option<MirrorLine>| {
+            let has_content = part.iter().any(|line| {
+                line.insn.is_some() || !line.defs.is_empty() || line.text.trim_start().starts_with("db ")
+            });
+            if has_content {
+                replacement.push(lines[open].clone());
+            }
+            replacement.extend_from_slice(part);
+            if has_content {
+                replacement.push(lines[close].clone());
+            }
+            replacement.extend(call);
+        };
+        append(before, Some(call));
+        append(after, None);
+        lines.splice(open..=close, replacement);
+    } else if !line.is_pascal() {
+        let after = &after[..after.iter().position(MirrorLine::is_pascal).unwrap_or(after.len())];
+        let before = &before[before.iter().rposition(MirrorLine::is_pascal).map_or(0, |index| index + 1)..];
+        if before.last().is_none_or(|line| asm_label(&line.text).is_none())
+            && !crosses(before, after) && !crosses(after, before)
+        {
+            lines[at] = call;
+        }
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod bare_piece_tests {
+    use super::*;
+
+    #[test]
+    fn piece_bare_call_span() {
+        let code = |text: &str, bytes: &[u8], addr| MirrorLine {
+            text: text.into(), nbytes: bytes.len() as i64, stmt: true,
+            insn: disassemble_rs(bytes, addr, &Default::default()).pop(),
+            ..Default::default()
+        };
+        let line = |text: &str| MirrorLine { text: text.into(), stmt: true, ..Default::default() };
+        let asm = line("  asm");
+        let end = line("  end;");
+        let call = code("    call near ptr P04E2", b"\xe8\x00\x00", 0x100);
+        let mov = code("    mov ax, 1", b"\xb8\x01\x00", 0x103);
+        let xor = code("    xor ah, ah", b"\x30\xe4", 0xfe);
+        let target = "  TPD_CODE_PREFIX_04;";
+        let replace = |mut lines: Vec<MirrorLine>, index, expected: &[&str]| {
+            splice_bare_call(&mut lines, index, 4);
+            assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), expected);
+            lines
+        };
+        let whole = replace(vec![asm.clone(), call.clone(), end.clone()], 1, &[target]);
+        assert_eq!((whole[0].call_to, whole[0].nbytes), (Some(4), 3));
+        replace(vec![asm.clone(), call.clone(), mov.clone(), end.clone()], 1,
+            &[target, "  asm", "    mov ax, 1", "  end;"]);
+        replace(vec![asm.clone(), xor, call.clone(), mov, end.clone()], 2,
+            &["  asm", "    xor ah, ah", "  end;", target, "  asm", "    mov ax, 1", "  end;"]);
+
+        let unchanged = |lines: Vec<MirrorLine>, index| {
+            let expected = lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+            let text = expected.iter().map(String::as_str).collect::<Vec<_>>();
+            assert!(replace(lines, index, &text).iter().all(|line| line.call_to.is_none()));
+        };
+        let push = code("    push ax", b"\x50", 0xff);
+        unchanged(vec![asm.clone(), push, call.clone(), end.clone()], 2);
+        let mut jump = code("    jmp @L0F06", b"\xe9\x00\x00", 0xf0);
+        jump.refs.push(0x0f06);
+        unchanged(vec![asm.clone(), jump, call.clone(), line("    @L0F06:"), end.clone()], 2);
+        let mut branch = code("    je @L5565", b"\x74\x00", 0xf0);
+        branch.refs.push(0x5565);
+        replace(vec![asm.clone(), branch, line("    @L5565:"), call.clone(), end.clone()], 3,
+            &["  asm", "    je @L5565", "    @L5565:", "  end;", target]);
+        let plabel = MirrorLine { plabel: true, ..line("  L1:") };
+        unchanged(vec![asm, call.clone(), plabel, end], 1);
+        let tagged = MirrorLine { defs: vec![20], ..line("  @L0014:") };
+        unchanged(vec![tagged, call.clone()], 1);
+
+        for (target, entry, spliced, expected) in [
+            (0x04e3, 0x04e2, 0x04e3, "    call TPD_CODE_PREFIX_00 + 1h"),
+            (0x0500, 0x0500, 0x04e2, "    call TPD_CODE_PREFIX_00"),
+        ] {
+            let mut raw = call.clone();
+            raw.insn.as_mut().unwrap().branch_target = Some(target);
+            let mut pieces = [vec![], vec![raw]];
+            bind_pre_entry_calls_at(&mut pieces, &mut Vec::new(), true,
+                &[(target, 0)].into(), &[(0, entry)].into(), &[spliced].into());
+            assert_eq!(pieces[1][0].text, expected);
+            assert!(pieces[1][0].call_to.is_none());
+        }
+    }
 }
 
 pub(crate) fn bind_pre_entry_calls_at(
     pieces: &mut [Vec<MirrorLine>], body: &mut Vec<MirrorLine>, comments: bool,
     entries: &HashMap<i64, usize>, starts: &HashMap<usize, i64>,
+    bare_spliced: &HashSet<i64>,
 ) -> HashSet<usize> {
     use crate::x86_ids::X86_INS_CALL;
 
@@ -942,6 +1083,7 @@ pub(crate) fn bind_pre_entry_calls_at(
     let pieces_count = pieces.len();
     for (index, piece) in pieces.iter_mut().chain(std::iter::once(&mut *body)).enumerate() {
         let mut lines = Vec::with_capacity(piece.len());
+        let mut bare_calls = Vec::new();
         for mut line in std::mem::take(piece) {
             let Some(insn) = line.insn.as_ref() else {
                 lines.push(line);
@@ -955,6 +1097,9 @@ pub(crate) fn bind_pre_entry_calls_at(
             });
             if let Some((owner, target)) = destination.filter(|&(owner, _)| owner < index) {
                 if let Some(&base) = starts.get(&owner).filter(|&&base| base <= target) {
+                    if !insn.reloc && target == base && bare_spliced.contains(&target) {
+                        bare_calls.push((lines.len(), owner));
+                    }
                     line.text = piece_call(owner, target - base);
                     line.refs.clear();
                     lines.push(line);
@@ -969,6 +1114,10 @@ pub(crate) fn bind_pre_entry_calls_at(
             } else {
                 lines.push(line);
             }
+        }
+        // Splitting a later call leaves the indexes of earlier calls intact.
+        for (at, owner) in bare_calls.into_iter().rev() {
+            splice_bare_call(&mut lines, at, owner);
         }
         *piece = lines;
     }

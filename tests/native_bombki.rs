@@ -83,14 +83,19 @@ fn tpu_names_apply_to_bombki_bundle() {
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let symbols = system_symbols_at(root);
-    let reconstruct = |path: &Path| reconstruct_exe_bundle_with_splice(
-        RAW, path, root, symbols.as_ref(), Some(&Default::default()), &Default::default(), false,
+    let reconstruct = |path: &Path, splice| reconstruct_exe_bundle_with_splice(
+        RAW, path, root, symbols.as_ref(), Some(&Default::default()), &Default::default(), splice,
     ).unwrap().sources;
-    let plain = reconstruct(Path::new("BOMBKI.EXE"));
+    let plain = reconstruct(Path::new("BOMBKI.EXE"), false);
     assert!(plain.contains_key("TPD129D.PAS"));
-    let named = reconstruct(&root.join("corpus/BOMBKI/BOMBKI.EXE"));
+    let path = root.join("corpus/BOMBKI/BOMBKI.EXE");
+    let named = reconstruct(&path, false);
     assert!(named.contains_key("PRZEDM.PAS") && !named.contains_key("TPD129D.PAS"));
     assert!(named.contains_key("MONSTRA.PAS") && named.contains_key("SWIAT.PAS"));
+    let spliced = reconstruct(&path, true);
+    assert!(spliced["BOMBKI.PAS"].contains("uses Crt, MONSTRA, PRZEDM, SWIAT;"));
+    assert!(spliced["BOMBKI.PAS"].contains("  if POZIOM = 10 then\n    WriteLn('JESTES NA DZIESIATYM LEVELU"));
+    assert!(spliced.values().all(|source| source.lines().all(|line| line.chars().count() <= 127)));
     for (name, paragraph) in [("PRZEDM", "129D"), ("MONSTRA", "1BC4"), ("SWIAT", "0F5D")] {
         let source = &named[&format!("{name}.PAS")];
         let origin = format!("{{ original paragraph {paragraph}h }}");
@@ -278,6 +283,32 @@ fn ledger_pairs_bundle_files_to_segments() {
 #[test]
 fn bombki_main_uses_follows_evidence_order() {
     assert!(bombki_unnamed_bundle(true).sources["BOMBKI.PAS"].contains("uses Crt, TPD1BC4, TPD129D, TPD0F5D;"));
+}
+
+#[test]
+fn bombki_has_no_gotos() {
+    let bundle = bombki_unnamed_bundle(true);
+    let goto = regex::Regex::new(r"\bgoto L[0-9A-F]{4};").unwrap();
+    for (name, source) in &bundle.sources {
+        assert!(!goto.is_match(source), "{name}: {:?}", goto.find(source));
+    }
+}
+
+#[test]
+fn bombki_decompiles_to_pure_pascal() {
+    use tpdecomp_rs::reindent::code_ratio;
+
+    let bundle = bombki_unnamed_bundle(true);
+    for name in ["BOMBKI.PAS", "TPD0F5D.PAS", "TPD129D.PAS", "TPD1BC4.PAS"] {
+        let (pascal, asm) = code_ratio(&bundle.sources[name]);
+        assert!(pascal > 0, "{name}");
+        assert_eq!(asm, 0, "{name}");
+    }
+    for (name, text) in &bundle.sources {
+        assert_eq!(code_ratio(text).1, 0, "{name}");
+    }
+    let objects: Vec<_> = bundle.binaries.keys().filter(|name| name.ends_with(".OBJ")).collect();
+    assert!(objects.iter().all(|name| matches!(name.as_str(), "_TPD1C0F.OBJ" | "_TPD1C71.OBJ")), "{objects:?}");
 }
 
 fn reconstruct_with_bombki_siblings(raw: &[u8]) -> String {

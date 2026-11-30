@@ -1290,8 +1290,12 @@ impl Engine {
 
     /// Twin of `attempt_repeat_bool_far`.
     pub fn attempt_repeat_bool_far(&mut self, pos: i64) -> RowVerdict {
-        let Some((seg, off, top, byte_length, bjcc)) =
-            s1a::repeat_bool_far_end(&self.insns, pos)
+        let Some((seg, off, top, byte_length, inverted)) =
+            s1a::repeat_bool_far_end(&self.insns, pos).map(|(seg, off, top, bytes, jump)| {
+                (seg, off, top, bytes, jump != "jne")
+            }).or_else(|| s1a::repeat_bool_end(&self.insns, pos).map(|(seg, off, top, bytes, jump)| {
+                (seg, off, top, bytes, jump != "je")
+            }))
         else {
             return RowVerdict::Next;
         };
@@ -1320,10 +1324,10 @@ impl Engine {
             return RowVerdict::Next;
         }
         let name = name.unwrap();
-        let cond = if bjcc == "jne" {
-            name
-        } else {
+        let cond = if inverted {
             format!("not {name}")
+        } else {
+            name
         };
         let first_addr = self.insns[pos as usize].addr;
         for n in pos..stop {
@@ -8373,7 +8377,13 @@ impl Engine {
         }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let cond = std::panic::catch_unwind(|| {
-            s1a::num_cond(&self.insns, pos, false)
+            s1a::num_cond(&self.insns, pos, false).or_else(|| {
+                s1a::bytefed_cond(&self.insns, pos).map(
+                    |(form, left, right, immediate, width, jump, target, bytes)| {
+                        (form.into(), left, right, immediate, width, jump, target, bytes)
+                    },
+                )
+            })
         })
         .ok()
         .flatten();

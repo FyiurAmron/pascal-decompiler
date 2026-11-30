@@ -27,7 +27,7 @@ mod layout_evidence {
         assert!(low_data_unit_source(&[0; 10], &[(0, (1, 2))].into(), "X").is_none());
     }
 
-    static IMAGE: LazyLock<mz::Mz> =
+    pub(super) static IMAGE: LazyLock<mz::Mz> =
         LazyLock::new(|| mz::parse_mz_bytes(include_bytes!("../corpus/OTCHLAN.EXE")).unwrap());
     pub(super) static MAIN: LazyLock<exe::MainCode> = LazyLock::new(|| exe::decode_main(&IMAGE));
     pub(super) static HELPERS: LazyLock<HashMap<i64, String>> = LazyLock::new(|| {
@@ -123,6 +123,205 @@ mod splice_source {
 
     fn host() -> &'static str {
         &plan().sources["TPD0D57.PAS"]
+    }
+
+    #[test]
+    fn char_arg_call_with_kind_votes() {
+        let main = main_source();
+        let call = "TPD0D57.P55CA(G00DC[1], B0C08, G0C12);";
+        assert!(main.contains(call));
+        assert!(main.contains(&format!("if G0302 = 0 then {call}")));
+        assert!(host().contains("procedure P55CA(A0: string; var A1: Byte; var A2: Integer);"));
+        assert!(host().contains("B0C08: Byte; { ds:0C08h }"));
+        assert!(host().contains("G0C12: Integer; { ds:0C12h }"));
+    }
+
+    #[test]
+    fn p66a7_declares_word_function() {
+        assert!(host().contains("function P66A7(A0: Word): Word;"));
+        assert!(host().contains("G31DC := P66A7(7) + 80;"));
+    }
+
+    #[test]
+    fn bare_piece_calls_render_pascal() {
+        let text = main_source();
+        for (suffix, count) in [("04", 3), ("05", 2), ("10", 2), ("13", 2), ("1E", 6), ("22", 1)] {
+            let call = format!("TPD_CODE_PREFIX_{suffix};");
+            assert_eq!(text.lines().filter(|line| line.trim() == call).count(), count, "{call}");
+            assert!(!text.contains(&format!("call TPD_CODE_PREFIX_{suffix}")), "{call}");
+        }
+        assert!(text.contains("call TPD_CODE_PREFIX_14"));
+    }
+
+    #[test]
+    fn unit_string_chain_game_sites() {
+        let unit = host();
+        for line in [
+            "function P6912(A1: Word): string;",
+            "G15DA := Concat(G15DA, P6912(L1026), ';');",
+            "G457B[L1038 - 200]",
+            "L824 := P6912(",
+            "G14DA := Concat(G14DA, P6912(L776), ';');",
+            "TPD13ED.P3466('targowanie', L1572, L1573);",
+            "function P6779(A0: Word; A1: Byte): Word;",
+            "WriteLn('[', P6779(L260, 1)",
+            "  L266 := Concat(L266, A0[L278]);",
+            "G31EA: array[1..39] of T31EA;",
+        ] {
+            assert!(unit.contains(line), "{line}");
+        }
+        assert!(plan().sources["TPD17C6.PAS"].contains("  G457B[L257] := L770;"));
+        let unit = &plan().sources["TPD13ED.PAS"];
+        for line in [
+            "procedure P3466(A0: string; var A1: Byte; var A2: Byte);",
+            "G31EA[L257].F0002", "G31EA[L259].F0002", "G31EA[1].F0002 := 'miecze';",
+            "G31EA[L1].F0001",
+        ] {
+            assert!(unit.contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn unit_55ca_pointer_table_and_far_params() {
+        use super::layout_evidence::{HELPERS, IMAGE};
+        use tpdecomp_rs::{bundle_layout_evidence::LayoutEvidence, exe::MainCode};
+
+        for line in [
+            "G3048: array[0..100] of ^T304C;", "T304C = record",
+            "procedure P55CA(A0: string; var A1: Byte; var A2: Integer);",
+            "G3048[G31E4]^.F0000 := L802;",
+            "G3048[G31E4]^.F0009 := Concat(G3048[G31E4]^.F0009, P6912(G31DC), ';');",
+            "P1A17('wstep' + L286);", "P1F34(P6912(G31DC), 1, 1, L1058);",
+            "A1 := P66A7(30) + 50;", "A2 := P66A7(20) + 20;", "A1 := '';",
+            "A3 := '';", "WriteLn('Zdobywasz ', A1, ' punkty doswiadczenia');",
+        ] {
+            assert!(host().contains(line), "{line}");
+        }
+        let empty = MainCode {
+            instructions: vec![], pre_entry: vec![], pre_entry_relocs: Default::default(),
+            system_segment: Some(0x1bae),
+        };
+        let tables = LayoutEvidence::new(&IMAGE, &empty, &[0xd57], false).data_tables(&HELPERS);
+        assert_eq!(tables[&0x3048], (101, 4, "pointer".into(), None));
+    }
+
+    #[test]
+    fn delete_statement_rows() {
+        for line in ["  Delete(L332, 1, 1);", "  Delete(L332, 1, L3);", "    Delete(A0, L513, 1);",
+            "if L512 = ' ' then Delete(A0, Length(A0), 1);", "if A1[1] = ' ' then Delete(A1, 1, 1);"] {
+            assert!(main_source().contains(line), "{line}");
+        }
+        for line in ["  Delete(A0, 1, L262);", "  Delete(A1, 1, L516);", "  Delete(L514, 1, L541);",
+            "  Delete(L272, Length(L272), 1);", "Delete(A1, L532 - Length(L524) + 1, Length(L524));"] {
+            assert!(host().contains(line), "{line}");
+        }
+        assert!(!main_source().contains("lea di, [bp - 14Ch]"));
+        assert!(!main_source().contains("TPDR1BAE + 0C12h"));
+        assert!(!host().contains("TPDR1BAE + 0C12h"));
+        assert!(plan().sources["TPD13ED.PAS"].contains("    Delete(L768, 1, 1);"));
+        let unit = &plan().sources["TPD17C6.PAS"];
+        assert!(unit.contains("Delete(L1282, 1, 1);"));
+        assert!(unit.contains("  Delete(L770, Length(L770), 1);"));
+    }
+
+    #[test]
+    fn str_pair_rows() {
+        for line in ["  if L514 = A0 then G1270[L257].F0000 := '****';", "  until L86 = G1270[L1].F0000;",
+            "  for G104E := 1 to 5 do ReadLn(L512, G1270[G104E].F0000);",
+            "  until (L1290 = L778) or (L1290 = L1034);", "  if (B16DA <> 0) and (L2560 <> G01B0) then begin"] {
+            assert!(main_source().contains(line), "{line}");
+        }
+        for line in ["  if L524 = A0 then begin", "  if G46D0[L264].F0006 = A0 then begin", "  until L512 = A0;",
+            "  if G3048[L514]^.F0000 = A1 then begin", "  if A0 = L772 then begin", "  until G2E3A = L516;",
+            "  if (L272 = ';') and (L282 = L794) then begin", "  P6912 := L256;"] {
+            assert!(host().contains(line), "{line}");
+        }
+        let unit = &plan().sources["TPD13ED.PAS"];
+        assert!(unit.contains("  until L514 = L770;"));
+        assert!(unit.contains("  until L768 = A1;"));
+        let unit = &plan().sources["TPD17C6.PAS"];
+        for line in ["  if (G46D0[L1281].F0006 <> L2328) and (G46D0[L1281].F0006 = A0) then begin",
+            "  if L1038 <> L2318 then goto L3648;", "  if (L2328 = A0) and (G46D0[L1281].F0006 <> A0) then begin"] {
+            assert!(unit.contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn folded_string_table_rows() {
+        assert!(host().contains("  G1270: array[1..5] of T1270;"));
+        assert!(host().contains("  T1270 = record\n    F0000: string[70];\n  end;"));
+        for line in ["  if L514 = A0 then G1270[L257].F0000 := '****';",
+            "  if G1270[L1].F0000 = '****' then goto L090D;", "  WriteLn(L256, G1270[L292].F0000);",
+            "L514 := Copy(G1270[L257].F0000, 1, 4);", "  for G104E := 1 to 5 do ReadLn(L512, G1270[G104E].F0000);"] {
+            assert!(main_source().contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn recovered_ret_n_spans_cut_their_own_headered_pieces() {
+        let text = main_source();
+        let header = text.find("(A0: string; A1: string; A2: string; var A3: Word; var A4: Word; var A5: Word);").unwrap();
+        let start = text[..header].rfind("\nprocedure ").map_or(0, |start| start + 1);
+        let end = header + text[header..].find("\nend;\n").unwrap() + 6;
+        let block = &text[start..end];
+        assert_eq!(block.lines().nth(1), Some("var"));
+        for line in ["push bp", "pop bp", "mov ax, 304h"] {
+            assert!(!block.contains(line), "{line}");
+        }
+        let thirteen = procedure_holding(text, "{ code at 13E0h..148Eh }");
+        assert_eq!(thirteen.lines().next(), Some("procedure TPD_CODE_PREFIX_08(A0: string; var A1: Word);"));
+        for (value, literal) in ["dd;", "d;", ";", "u;", "uu;"].into_iter().enumerate() {
+            let line = format!("  if A0 = '{literal}' then A1 := {};", value + 1);
+            assert!(thirteen.contains(&line), "{line}");
+        }
+        assert!(!thirteen.contains("if False then"));
+        assert!(!thirteen.contains("call TPDR1BAE + 0B5Bh"));
+    }
+
+    #[test]
+    fn case_dispatches_render() {
+        let unit = &plan().sources["TPD17C6.PAS"];
+        assert!(unit.contains("case Trunc(10 * G46D0[L513].F0000 / (20 * G46D0[L513].F0002)) of"));
+        assert!(unit.contains("10: begin"));
+        for line in ["case G0302 of", "else WriteLn('kicha');", "'t': B37B0 := 1;"] {
+            assert!(main_source().contains(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn upcase_helper_and_sites() {
+        let body = b"\x8b\xdc\x36\x8a\x47\x04\x3c\x61\x72\x06\x3c\x7a\x77\x02\x2c\x20";
+        assert_eq!(tpdecomp_rs::helpers::helper_shape(body, 0).unwrap().name, "upcase");
+        for line in ["G0D38[1] := UpCase(G0D38[1]);", "  L264[1] := UpCase(L264[1]);", "  A0[1] := UpCase(A0[1]);",
+            "for L3 := 1 to Length(G0C2A) do G0C2A[L3] := UpCase(G0C2A[L3]);", "G0C38[1] := UpCase(G0C38[1]);"] {
+            assert!(main_source().contains(line), "{line}");
+        }
+        assert!(host().contains("    L804[1] := UpCase(L804[1]);"));
+        assert!(plan().sources["TPD17C6.PAS"].contains("  L2596[1] := UpCase(L2596[1]);"));
+        assert!(!main_source().contains("TPDR1BAE + 12CAh"));
+    }
+
+    #[test]
+    fn string_element_accesses_keep_their_string() {
+        assert!(host().contains("G00DC: string[100]; { ds:00DCh }"));
+        assert!(host().contains("G0D38: string; { ds:0D38h }"));
+        assert!(main_source().contains("if Length(G0142) > 0 then B030F := 1;"));
+    }
+
+    #[test]
+    fn word_self_arith_spells_self_add() {
+        assert!(main_source().contains("    L78 := L78 + 1;\n    L90 := L90 + 1;\n"));
+        assert!(main_source().contains("  if A0 = 'e' then L260 := L260 + 1;"));
+        assert!(host().contains("      A1 := A1 + 1;"));
+    }
+
+    #[test]
+    fn ifield_word_if_spells_if() {
+        assert!(main_source().contains(
+            "  if G46D0[A0].F0004 <> 0 then begin\n    L520 := '';\n    Str(G46D0[A0].F0004, L2094);\n  end;\n",
+        ));
+        assert!(main_source().contains("  if G46D0[A0].F0004 <> 0 then TPD0D57.P595B(L264, G01B0);\n"));
+        assert!(plan().sources["TPD17C6.PAS"].contains("  goto L36FC;\n"));
     }
 
     #[test]

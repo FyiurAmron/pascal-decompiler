@@ -360,6 +360,59 @@ pub fn real_slot_helpers(helpers: &HelperNames) -> HashSet<i64> {
     }).collect()
 }
 
+/// A zero-extended word read through a var slot vetoes changing it to Integer.
+pub fn var_word_slot_unsigned(body: &[MInsn], slot_offset: i64) -> bool {
+    static LOAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"^mov (?:ax|bx|cx|dx|si|di), (?:word ptr )?es:\[(ax|bx|cx|dx|si|di|bp)\]$",
+    ).unwrap());
+    static LES: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"^les (ax|bx|cx|dx|si|di|bp), .*\[bp \+ (0x[0-9a-f]+|\d+)\]$",
+    ).unwrap());
+    static WRITE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"^(?:mov|lea|pop|xchg|add|adc|sub|sbb|and|or|xor|shl|shr|sar|rol|ror|rcl|rcr|inc|dec|neg|not) (ax|bx|cx|dx|si|di|bp|sp)\b",
+    ).unwrap());
+    for (index, pair) in body.windows(2).enumerate() {
+        if pair[1].mnemonic != "xor" || pair[1].op_str != "dx, dx" {
+            continue;
+        }
+        let load = pair[0].text();
+        let Some(read) = LOAD.captures(&load) else { continue };
+        let reg = &read[1];
+        for insn in body[..index].iter().rev() {
+            if match insn.id {
+                X86_INS_LCALL | X86_INS_IRET => true,
+                X86_INS_CALL | X86_INS_RETF => !has_pfx(&insn.raw, b"\xf2"),
+                X86_INS_RET => !has_pfx(&insn.raw, b"\xf2\xf3"),
+                X86_INS_DIV | X86_INS_IDIV | X86_INS_MUL | X86_INS_IMUL => matches!(reg, "ax" | "dx"),
+                _ => false,
+            } {
+                break;
+            }
+            let text = insn.text();
+            if insn.id == X86_INS_LES {
+                if insn.op_str.split_once(',').map(|(dst, _)| dst) != Some(reg) {
+                    continue;
+                }
+                let read_offset = LES.captures(&text).and_then(|parts| {
+                    let offset = &parts[2];
+                    match offset.strip_prefix("0x") {
+                        Some(hex) => i64::from_str_radix(hex, 16).ok(),
+                        None => offset.parse().ok(),
+                    }
+                });
+                if read_offset == Some(slot_offset) {
+                    return true;
+                }
+                break;
+            }
+            if WRITE.captures(&text).is_some_and(|parts| &parts[1] == reg) {
+                break;
+            }
+        }
+    }
+    false
+}
+
 /// Check three words for Real operations or a coherent six-byte transfer.
 pub fn is_real_slot(body: &[MInsn], offset: i64, real_helpers: &HashSet<i64>) -> bool {
     static FPU: LazyLock<Regex> =

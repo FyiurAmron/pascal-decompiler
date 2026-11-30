@@ -13,7 +13,7 @@ use crate::bundle_object::{emit_object_unit, object_init, ObjectInit, ObjectPubl
 use crate::bundle_plan::{bundle_relocations, group_units, resolve_entry_collisions,
     startup_init_order, startup_uses_order};
 use crate::bundle_render::{prepare_unit_routines, BundleFiles, PreparedUnitRoutines};
-use crate::data_layout::{DataItem, GlobalLayouts, GlobalRecord, TableLayout};
+use crate::data_layout::{DataItem, GlobalLayouts, GlobalRecord, KindChanges, TableLayout};
 use crate::exe::{bundle_layout, decode_main, qualify_segments, split_main, unit_init_entries, SegmentKind};
 use crate::main_text::{reconstruct_main_70_with_splice, pre_entry_unit_splice_enabled, MainBundleGlobals, MainBundleSymbols};
 use crate::low_data::{self, LowDataPlan};
@@ -46,6 +46,24 @@ pub fn reconstruct_exe_bundle_with_splice(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
 ) -> Result<BundleFiles, String> {
+    let (original, changes) = reconstruct_bundle_attempt(
+        raw, path, root, symbols, rejected_aliases, force_objects, splice_main, None,
+    )?;
+    if let Some(changes) = changes {
+        if let Ok((refined, _)) = reconstruct_bundle_attempt(
+            raw, path, root, symbols, rejected_aliases, force_objects, splice_main, Some(&changes),
+        ) {
+            return Ok(refined);
+        }
+    }
+    Ok(original)
+}
+
+fn reconstruct_bundle_attempt(
+    raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
+    rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
+    kind_changes: Option<&KindChanges>,
+) -> Result<(BundleFiles, Option<KindChanges>), String> {
     let image = parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;
     let main = decode_main(&image);
     let system = main.system_segment.ok_or("main block has no System segment")?;
@@ -101,6 +119,9 @@ pub fn reconstruct_exe_bundle_with_splice(
     let mut unit_uses_system = false;
     let mut check_data_base = false;
     let mut padding = HashSet::new();
+    let mut vote_layout = None;
+    let mut votes = Vec::new();
+    let mut original_kinds = HashMap::new();
     let system_range = system_data_range(&image, layout.data_paragraph);
     if !layout.units.is_empty() {
         let requirements = unit_requirements(&image, &layout, system, &kinds, &demoted_paragraphs)?;
@@ -221,10 +242,20 @@ pub fn reconstruct_exe_bundle_with_splice(
             model.items = crate::bundle_data::carve_bundle_io_cells(
                 model.items, &image, &main, &app_units, system, &helpers,
             );
-            crate::bundle_data::refine_bundle_cells(
+            let kind_evidence = crate::bundle_data::refine_bundle_cells(
                 &mut model.items, &image, &main, &app_units, &helpers, &reserved,
-                prefix_end,
+                prefix_end, kind_changes.is_none(),
             );
+            if let Some((globals, _)) = kind_changes {
+                for (kind, offset, _) in &mut model.items {
+                    if let Some(new_kind) = globals.get(offset) {
+                        original_kinds.insert(*offset, kind.clone());
+                        kind.clone_from(new_kind);
+                    }
+                }
+            } else {
+                vote_layout = Some((model.items.clone(), kind_evidence));
+            }
             let declared = |kind: &str, base| model.items.iter().any(|item| item.0 == kind && item.1 == base);
             main_symbols.table_layouts.retain(|base, _| declared("table", *base));
             main_symbols.record_layouts.retain(|base, _| declared("record", *base));
@@ -315,7 +346,8 @@ pub fn reconstruct_exe_bundle_with_splice(
             let visible = main_symbols.uses.iter().cloned().collect();
             main_symbols.globals = Some(MainBundleGlobals {
                 variables: bundle_variable_symbols(&model.items, *seed, overlays, |address, kind| {
-                    partition.qualifier(address, kind, None, &layout.units, &visible)
+                    let original = original_kinds.get(&address).map_or(kind, String::as_str);
+                    partition.qualifier(address, original, None, &layout.units, &visible)
                 }),
                 types: data_types_for(declarations.main.as_ref(), &main_symbols),
                 fields: declarations.main.as_ref().map(|block| block.fields.clone()).unwrap_or_default(),
@@ -361,6 +393,21 @@ pub fn reconstruct_exe_bundle_with_splice(
             let variables = main_symbols.globals.as_ref().map(|globals| &globals.variables.names).unwrap_or(&empty);
             prepare_unit_routines(&image, &main, &layout, &candidates, variables)?
         };
+        if let Some((_, changes)) = kind_changes {
+            for (&(paragraph, target, offset), kind) in changes {
+                let Some(Ok(unit)) = routines.get_mut(&paragraph) else { continue };
+                let Some(body) = unit.bodies.procedures.iter().find(|body| body.start == target) else { continue };
+                let slot = unit.slots.get_mut(&target).and_then(|slots| slots.iter_mut().find(|slot| {
+                    slot.offset == offset && slot.is_var && !slot.is_link && !slot.is_result
+                        && slot.size == 4 && slot.typename == "Word"
+                }));
+                if let Some(slot) = slot {
+                    if !crate::param_recovery::var_word_slot_unsigned(&body.instructions, offset) {
+                        slot.typename.clone_from(kind);
+                    }
+                }
+            }
+        }
         let mut unit_aliases = HashMap::new();
         for (&paragraph, candidate) in &routines {
             let Ok(unit) = candidate else { continue };
@@ -455,7 +502,8 @@ pub fn reconstruct_exe_bundle_with_splice(
                         let partition = model.partition.as_ref().unwrap();
                         let visible = interface.iter().chain(&implementation).cloned().collect();
                         let vars = bundle_variable_symbols(&model.items, *seed, overlays, |offset, kind| {
-                            partition.qualifier(offset, kind, Some(*paragraph), &layout.units, &visible)
+                            let original = original_kinds.get(&offset).map_or(kind, String::as_str);
+                            partition.qualifier(offset, original, Some(*paragraph), &layout.units, &visible)
                         });
                         context.variables = vars.names;
                         context.arrays = vars.arrays;
@@ -496,8 +544,9 @@ pub fn reconstruct_exe_bundle_with_splice(
         for (group, mut interface, implementation) in unit_plans {
             let mut notes = Vec::new();
             if let [paragraph] = group.as_slice() {
-                if let Some((source, uses_system)) = source_candidates.remove(paragraph) {
+                if let Some((source, uses_system, unit_votes)) = source_candidates.remove(paragraph) {
                     unit_uses_system |= uses_system;
+                    votes.extend(unit_votes);
                     sources.insert(format!("{}.PAS", layout.units[paragraph].0), source);
                     continue;
                 }
@@ -547,7 +596,8 @@ pub fn reconstruct_exe_bundle_with_splice(
     }
     main_symbols.code_units.insert(system, system_symbols.clone());
     let comments = crate::config::active().comments;
-    let mut source = reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
+    let (mut source, mut main_votes) =
+        reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
     if source.contains("far reloc: not assemblable as-is") {
         return Err("main block requires a linked System symbol".into());
     }
@@ -574,7 +624,7 @@ pub fn reconstruct_exe_bundle_with_splice(
         && rejected_aliases.is_some_and(|names| !names.contains(&system_symbols.0));
     let marker = if used {
         main_symbols.uses.insert(0, system_symbols.0.clone());
-        source = reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
+        (source, main_votes) = reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
         if alias {
             let (start, _) = layout.bounds[&system];
             layout.bounds.insert(system, (start, start));
@@ -631,7 +681,10 @@ pub fn reconstruct_exe_bundle_with_splice(
     crate::data_layout::drop_padding_from_sources(&mut sources, &padding, crate::config::active().drop_padding);
     let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources);
-    Ok(BundleFiles { sources, binaries })
+    votes.extend(main_votes);
+    let changes = vote_layout.filter(|_| !votes.is_empty()).map(|(items, evidence)| evidence.select(&votes, &items))
+        .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
+    Ok((BundleFiles { sources, binaries }, changes))
 }
 
 fn bundle_variable_symbols(
@@ -755,9 +808,9 @@ fn emit_independent_unit(
     interface: &[String], implementation: &[String],
     system: (&str, &str),
     aliases: &std::collections::BTreeMap<i64, String>,
-) -> Option<(String, bool)> {
+) -> Option<(String, bool, Vec<crate::s1b::VsinkVote>)> {
     let comments = crate::config::active().comments;
-    let rendered = render_linked_procedures(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
+    let mut rendered = render_linked_procedures(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
         data_paragraph, slots: &unit.slots, string_aliases: aliases,
         recorded_lines: &Default::default(), line_tables: &Default::default(),
         renames: &Default::default(), comments,
@@ -775,6 +828,7 @@ fn emit_independent_unit(
         uses.push(system.0.to_owned());
     }
     let fields = block.map_or(&[][..], |block| block.fields.as_slice());
+    let votes = std::mem::take(&mut rendered.votes);
     let source = rendered.render(UnitPreamble {
         unit_name: name, source: None, directives: (false, false, false),
         interface_uses: interface, aliases: &string_alias_lines(aliases), types, fields,
@@ -785,7 +839,7 @@ fn emit_independent_unit(
         absolute_tables: &Default::default(), absolute_vars: &Default::default(),
         absolute_lines: &[], init_labels: &Default::default(),
     });
-    Some((source, uses_system))
+    Some((source, uses_system, votes))
 }
 
 fn string_alias_lines(aliases: &std::collections::BTreeMap<i64, String>) -> Vec<String> {

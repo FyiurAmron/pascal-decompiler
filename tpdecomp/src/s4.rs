@@ -322,6 +322,10 @@ pub(crate) fn group_metric(group: &[MirrorLine]) -> f64 {
 }
 
 impl MirrorLine {
+    pub(crate) fn is_pascal(&self) -> bool {
+        self.stmt || self.call_to.is_some() || self.plabel || self.cont
+    }
+
     fn cost(
         &self,
         def_index: &HashMap<i64, usize>,

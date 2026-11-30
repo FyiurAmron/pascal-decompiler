@@ -174,6 +174,42 @@ fn blank_source(source: &str) -> String {
     }).collect()
 }
 
+fn fold_renamed_controls(source: String) -> String {
+    const MAX_WIDTH: usize = 127;
+    static CONTROL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^ +(?:if\b.*?\bthen|(?:for|while)\b.*?\bdo|else)\b").unwrap()
+    });
+    if source.lines().all(|line| line.chars().count() <= MAX_WIDTH) {
+        return source;
+    }
+    // A sibling's original names may no longer fit on an elided line.
+    // Split after the control keyword, ignoring keywords inside literals.
+    let code = blank_source(&source);
+    let mut out = String::new();
+    for (line, code) in source.split('\n').zip(code.split('\n')) {
+        if line.chars().count() > MAX_WIDTH {
+            if let Some(head) = CONTROL.find(code) {
+                let (prefix, body) = line.split_at(head.end());
+                let indent = line.len() - line.trim_start_matches(' ').len();
+                if body.starts_with(' ') && prefix.chars().count() <= MAX_WIDTH
+                    && indent + 2 + body.trim_start().chars().count() <= MAX_WIDTH
+                {
+                    out.push_str(prefix);
+                    out.push('\n');
+                    out.extend(std::iter::repeat_n(' ', indent + 2));
+                    out.push_str(body.trim_start());
+                    out.push('\n');
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.pop();
+    out
+}
+
 impl TpuMatch {
     fn linked_procedures(&self) -> BTreeMap<i64, &str> {
         let mut names = BTreeMap::new();
@@ -355,7 +391,7 @@ pub(crate) fn name_linked_sources(
             }
         }
         rewritten.push_str(&source[end..]);
-        let text = crate::unit_text::fold_long_headers(&rewritten);
+        let text = fold_renamed_controls(crate::unit_text::fold_long_headers(&rewritten));
         let Some((name, matched, fitted)) = files.get(&file) else { return (file, text) };
         let budgeted = std::fs::read(directory.join(&matched.filename)).ok().and_then(|raw| {
             let (total, records) = crate::tpulines::decode_tpu_tables(&matched.unit, &raw).ok()?;

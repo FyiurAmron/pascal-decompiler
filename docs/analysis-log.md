@@ -13289,6 +13289,45 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-11-30 Standalone BOMBKI pure Pascal: lift argumentless calls to
+  earlier spliced entries, retaining assembler labels across any proposed
+  split, and lift short Boolean repeat backedges. The BOMBKI main has
+  zero assembly lines and zero Pascal gotos. The named and unnamed
+  spliced rebuilds are byte-identical. The named plan compiles directly
+  with TPC 7.01, and the MONSTRA, PRZEDM and SWIAT TPU ledger rows
+  match their source rows on all six fields. The raw and cracked
+  OTCHLAN compiler checks and the DIGIWARR byte-exact and cyan-marker
+  gate passed. The BOMBKI Python main-only smoke matched in 2.713 s
+  wall. Four synthetic or pre-link source cases and one live compiler
+  case now have verified standalone counterparts, bringing the census
+  to 1,339 of 1,440 Python cases.
+- 2026-11-30 Standalone BOMBKI near conditional: the numeric if/else
+  row now also recognizes a byte-fed word compare. The BOMBKI pre-link
+  plan emits `if POR > FUKS` and drops its last Pascal goto. Named and
+  unnamed BOMBKI rebuilds on the default route matched the original EXE.
+  The spliced pre-link artifacts for OTCHLAN and DIGIWARR were unchanged.
+  The BOMBKI main-only smoke matched in 3.074 s wall. This case and two
+  OTCHLAN source cases passed in Python and standalone Rust, bringing
+  the census to 1,334 of 1,440 Python cases. The Python core gate passed
+  1,068 tests.
+- 2026-11-30 Standalone `var` vote adoption: collect votes from emitted
+  unit and main spans, select width-preserving changes from the shared
+  data layout, and rerender once. The taint scan vetoes an Integer
+  slot if an unsigned ES read links back to its `les`. OTCHLAN's
+  pre-link plan agrees with the Python vote decisions for the six
+  Byte cells and the three Integer slots; both P55CA calls now render
+  in Pascal. Pre-entry singleton blocks honor the configured elision
+  policy. BOMBKI's sibling names lengthened three elided lines to
+  128 characters, so the renderer splits each at `then`; the named
+  unit files match the preceding capture.
+  The live raw and cracked OTCHLAN and raw DIGIWARR rebuilds match
+  the original EXEs. DIGIWARR retains the exact cyan
+  `[TPU req due to 11/26 blocks used]` marker in one round.
+  Twelve Python cases passed against standalone Rust (one synthetic
+  and eleven corpus cases), bringing the census to 1,331 of 1,440
+  Python cases and 58 of the current 100-case EXE group. The standalone
+  core gate passed 1,271 tests. The BOMBKI main-only smoke matched in
+  4.928 s wall.
 - 2026-11-29 Standalone data and matcher assertions: System cell
   trimming, RandSeed alias selection, and the `var` vote selector
   share typed Rust helpers with the Python extension. The vote

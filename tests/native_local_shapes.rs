@@ -17,6 +17,35 @@ fn decode(raw: &[u8], start: i64, relocs: &[i64]) -> Vec<MInsn> {
 }
 
 #[test]
+fn var_word_slot_unsigned_taint() {
+    use tpdecomp_rs::{param_recovery::var_word_slot_unsigned, x86_ids::*};
+
+    let les6 = (X86_INS_LES, "les", "di, ptr [bp + 6]");
+    let les10 = (X86_INS_LES, "les", "di, ptr [bp + 10]");
+    let read = (X86_INS_MOV, "mov", "ax, word ptr es:[di]");
+    let zero = (X86_INS_XOR, "xor", "dx, dx");
+    let body = |rows: &[(i64, &str, &str)]| rows.iter().enumerate().map(|(index, &(id, mnemonic, operands))| {
+        MInsn {
+            addr: index as i64, raw: vec![0x90], mnemonic: mnemonic.into(), op_str: operands.into(),
+            reloc: false, branch_target: None, far_call: None, id,
+        }
+    }).collect::<Vec<_>>();
+
+    let xor_read = body(&[les6, read, zero]);
+    assert!(var_word_slot_unsigned(&xor_read, 6));
+    assert!(!var_word_slot_unsigned(&xor_read, 8));
+    let cwd_read = body(&[les6, read, (decode(&[0x99], 0, &[])[0].id, "cwd", "")]);
+    assert!(!var_word_slot_unsigned(&cwd_read, 6));
+    let stores = body(&[les6, (X86_INS_XOR, "xor", "ax, ax"), (X86_INS_MOV, "mov", "word ptr es:[di], ax")]);
+    assert!(!var_word_slot_unsigned(&stores, 6));
+    let superseded = body(&[les6, les10, read, zero]);
+    assert!(!var_word_slot_unsigned(&superseded, 6));
+    assert!(var_word_slot_unsigned(&superseded, 10));
+    let split = body(&[les6, (X86_INS_LCALL, "lcall", "0x1bae, 0x530"), read, zero]);
+    assert!(!var_word_slot_unsigned(&split, 6));
+}
+
+#[test]
 fn real_operator_helpers_do_not_type_slots() {
     use tpdecomp_rs::param_recovery::{is_real_slot, real_slot_helpers};
 

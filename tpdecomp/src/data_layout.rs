@@ -320,12 +320,14 @@ pub fn refine_global_items(
     Some(refined)
 }
 
+pub(crate) type KindChanges = (IndexMap<i64, String>, IndexMap<(i64, i64, i64), String>);
+
 /// Select type changes supported by a call site's exact `var` argument type.
 pub fn select_kind_votes(
     votes: &[crate::s1b::VsinkVote], items: &[DataItem],
     weights: &HashMap<i64, (i64, i64, i64)>, signed: &HashSet<i64>, unsigned: &HashSet<i64>,
     merged: &HashMap<i64, String>,
-) -> (IndexMap<i64, String>, IndexMap<(i64, i64, i64), String>) {
+) -> KindChanges {
     use crate::s1b::VsinkVote;
 
     let mut by_offset = IndexMap::<_, HashSet<_>>::new();

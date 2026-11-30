@@ -91,6 +91,7 @@ pub struct LinkedProcedureText {
     pub io_minus: bool,
     pub var_relaxed: bool,
     pub gplus: bool,
+    pub votes: Vec<crate::s1b::VsinkVote>,
 }
 
 impl LinkedProcedureText {
@@ -164,6 +165,7 @@ pub fn render_linked_procedures(
     let mut near = HashSet::new();
     let mut io_minus = false;
     let mut var_relaxed = false;
+    let mut votes = Vec::new();
     for (index, body) in bodies.procedures.into_iter().enumerate() {
         let start = body.start;
         let &(run_start, run_end) = plan.run_ranges.get(index).ok_or((start, "tiling"))?;
@@ -213,6 +215,7 @@ pub fn render_linked_procedures(
         }
         io_minus |= !span.engine.ctx.i_minus.is_empty();
         var_relaxed |= !span.engine.ctx.vrelax.is_empty();
+        votes.append(&mut span.engine.ctx.vsink);
         if !options.renames.is_empty() {
             for line in &mut span.line_identities {
                 for (placeholder, name) in options.renames {
@@ -235,7 +238,7 @@ pub fn render_linked_procedures(
     );
     Ok(LinkedProcedureText {
         procedures, init: plan.init, special, publics, near, near_forwards,
-        io_checked, io_minus, var_relaxed, gplus: bodies.gplus,
+        io_checked, io_minus, var_relaxed, gplus: bodies.gplus, votes,
     })
 }
 

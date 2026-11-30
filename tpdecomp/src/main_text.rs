@@ -116,10 +116,8 @@ fn bind_accumulator_globals(lines: &mut [MirrorLine], variables: &IndexMap<i64, 
 
 fn render_body_group(group: &[MirrorLine], indent: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for run in group.chunk_by(|left, right| {
-        !pascal_line(left) && !pascal_line(right)
-    }) {
-        if pascal_line(&run[0]) {
+    for run in group.chunk_by(|left, right| !left.is_pascal() && !right.is_pascal()) {
+        if run[0].is_pascal() {
             out.push(run[0].text.clone());
             continue;
         }
@@ -143,8 +141,12 @@ fn render_body_group(group: &[MirrorLine], indent: &str) -> Vec<String> {
     out
 }
 
-fn pascal_line(line: &MirrorLine) -> bool {
-    line.stmt || line.call_to.is_some() || line.plabel || line.cont
+fn apply_begin_end_policy(tape: Vec<MirrorLine>) -> Vec<MirrorLine> {
+    match crate::config::active().elide_begin_end {
+        crate::config::Elide::None => tape,
+        crate::config::Elide::NextLine => crate::s4::elide_begin_end(tape, false),
+        crate::config::Elide::SameLine => crate::s4::elide_begin_end(tape, true),
+    }
 }
 
 #[cfg(all(test, not(feature = "python")))]
@@ -215,6 +217,64 @@ mod native_main_groups {
         assert_eq!(groups[0][1].text, "  G0050 := 10;");
         assert!(groups[0][1].stmt);
         assert!(groups[0].iter().all(|line| line.refs.is_empty()));
+    }
+
+    #[test]
+    fn convert_cross_chunk_bare_call_to_spliced_start_is_pascal() {
+        use crate::pre_entry_text::bind_pre_entry_calls_at;
+
+        let instruction = |text: &str, bytes: &[u8], address| MirrorLine {
+            text: text.into(), nbytes: bytes.len() as i64,
+            insn: disassemble_rs(bytes, address, &Default::default()).pop(),
+            span: Some((address, address + bytes.len() as i64)),
+            ..Default::default()
+        };
+        let nop = instruction("    nop", b"\x90", 19);
+        let mut call = instruction("    call @L0000", b"\xe8\xeb\xff", 20);
+        call.insn.as_mut().unwrap().branch_target = Some(0);
+        call.refs.push(0);
+        let bind = |lines: Vec<MirrorLine>, target, spliced: bool| {
+            let mut pieces = [vec![instruction("    nop", b"\x90", 0)], lines];
+            let spliced = if spliced { [target].into() } else { HashSet::new() };
+            bind_pre_entry_calls_at(&mut pieces, &mut Vec::new(), true,
+                &[(target, 0)].into(), &[(0, 0)].into(), &spliced);
+            std::mem::take(&mut pieces[1])
+        };
+        let text = "  TPD_CODE_PREFIX_00;";
+        let bare = bind(vec![call.clone()], 0, true);
+        assert_eq!(render_body_group(&bare, "  "), [text]);
+        assert_eq!(bare[0].text, text);
+        assert_eq!(bare[0].call_to, Some(0));
+        assert!(bare[0].insn.is_none());
+        assert_eq!(bare[0].span, Some((20, 23)));
+
+        let delimiter = |text: &str| MirrorLine { text: text.into(), stmt: true, ..Default::default() };
+        let wrapped = |mut middle: Vec<MirrorLine>| {
+            for line in &mut middle {
+                line.stmt = true;
+            }
+            middle.insert(0, delimiter("  asm"));
+            middle.push(delimiter("  end;"));
+            middle
+        };
+        let whole = bind(wrapped(vec![call.clone()]), 0, true);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(whole[0].text, text);
+        assert_eq!(whole[0].call_to, Some(0));
+        assert!(whole[0].insn.is_none());
+        assert_eq!(whole[0].span, Some((20, 23)));
+        let mid = bind(wrapped(vec![nop, call.clone()]), 0, true);
+        assert_eq!(render_body_group(&mid, "  "), ["  asm", "    nop", "  end;", text]);
+        assert_eq!(mid[3].call_to, Some(0));
+
+        let push = instruction("    push ax", b"\x50", 19);
+        assert_eq!(bind(vec![push, call.clone()], 0, true)[1].text, "    call TPD_CODE_PREFIX_00");
+        let mut offset = instruction("    call @L0004", b"\xe8\xef\xff", 20);
+        offset.insn.as_mut().unwrap().branch_target = Some(4);
+        assert_eq!(bind(vec![offset], 4, true)[0].text, "    call TPD_CODE_PREFIX_00 + 4h");
+        assert_eq!(bind(vec![call.clone()], 0, false)[0].text, "    call TPD_CODE_PREFIX_00");
+        let label = MirrorLine { text: "  @L0014:".into(), defs: vec![20], ..Default::default() };
+        assert_eq!(bind(vec![label, call], 0, true)[1].text, "    call TPD_CODE_PREFIX_00");
     }
 }
 
@@ -288,12 +348,13 @@ pub fn reconstruct_main_70_with_bundle(
     bundle: &MainBundleSymbols,
 ) -> Result<String, String> {
     reconstruct_main_70_with_splice(raw, path, comments, symbols, bundle, pre_entry_unit_splice_enabled())
+        .map(|(source, _)| source)
 }
 
 pub(crate) fn reconstruct_main_70_with_splice(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: &MainBundleSymbols, splice_main: bool,
-) -> Result<String, String> {
+) -> Result<(String, Vec<crate::s1b::VsinkVote>), String> {
     use crate::data_layout::{global_record, GlobalLayouts};
     use crate::pre_entry_text::{
         bind_pre_entry_calls_at, piece_entries, pre_entry_asm_items, scan_pre_entry_spans,
@@ -395,7 +456,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
     };
     crate::low_data::bind_low_tables(&mut context, &bundle.low_tables);
     let pre_context = context.clone();
-    let (engine, span) = recover_span_text(body.to_vec(), context);
+    let (mut engine, span) = recover_span_text(body.to_vec(), context);
     let span = span.ok_or("main body shape recovery declined")?;
     if engine.found.pool.is_empty() && engine.found.order != engine.ctx.run_order {
         return Err("main block emits pre-entry literals in a different order".into());
@@ -414,6 +475,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
     };
     let mut tape = span_budget_items(&engine.insns, span, AssemblyContext { ..assembly })
         .ok_or("main body emission declined")?;
+    let mut votes = std::mem::take(&mut engine.ctx.vsink);
     if let Some(globals) = &bundle.globals {
         bind_accumulator_globals(&mut tape, &globals.variables.names);
     }
@@ -463,6 +525,9 @@ pub(crate) fn reconstruct_main_70_with_splice(
             pre_vrelax = scan.candidates.iter().any(|candidate| {
                 splice.applied.contains(&candidate.start) && candidate.needs_vrelax
             });
+            votes.extend(scan.candidates.into_iter().filter(|candidate| {
+                splice.applied.contains(&candidate.start)
+            }).flat_map(|candidate| candidate.votes));
         }
         let headered: HashMap<_, _> = bounds.iter().filter_map(|&(low, end)| {
             let header = headers.get(&end)?;
@@ -502,7 +567,10 @@ pub(crate) fn reconstruct_main_70_with_splice(
             entries.retain(|_, owner| *owner != index);
             entries.insert(header.start, index);
         }
-        let called = bind_pre_entry_calls_at(&mut pieces, &mut tape, comments, &entries, &starts);
+        let bare_spliced = splice.applied.iter().copied().filter(|start| {
+            !splice.headers.contains_key(start) && splice.frames.get(start).is_none_or(|frame| frame.result.is_none())
+        }).collect();
+        let called = bind_pre_entry_calls_at(&mut pieces, &mut tape, comments, &entries, &starts, &bare_spliced);
         if called.len() != pieces.len() {
             return Err("main block requires a pre-entry procedure keepalive".into());
         }
@@ -546,7 +614,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
                     text: text.clone(), stmt: true, ..MirrorLine::default()
                 }));
             }
-            let mut group = crate::s4::split_main_source(piece, comments)
+            let mut group = crate::s4::split_main_source(apply_begin_end_policy(piece), comments)
                 .map_err(|reason| format!("pre-entry statement split declined: {reason:?}"))?;
             if group.len() != 1 {
                 return Err("pre-entry procedure exceeds the assembler statement budget".into());
@@ -557,12 +625,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
     } else {
         Vec::new()
     };
-    let tape = match crate::config::active().elide_begin_end {
-        crate::config::Elide::None => tape,
-        crate::config::Elide::NextLine => crate::s4::elide_begin_end(tape, false),
-        crate::config::Elide::SameLine => crate::s4::elide_begin_end(tape, true),
-    };
-    let groups = crate::s4::split_main_source(tape, comments)
+    let groups = crate::s4::split_main_source(apply_begin_end_policy(tape), comments)
         .map_err(|reason| format!("main statement split declined: {reason:?}"))?;
     let excluded = engine.found.ors.values()
         .flat_map(|(_, _, header)| header.iter().cloned()).collect();
@@ -695,7 +758,7 @@ pub(crate) fn reconstruct_main_70_with_splice(
         let offsets = crate::data_layout::padding_filler_offsets(items, Default::default());
         source = crate::data_layout::drop_filler_lines(&source, &offsets);
     }
-    Ok(source)
+    Ok((source, votes))
 }
 
 pub(crate) fn pre_entry_unit_splice_enabled() -> bool {

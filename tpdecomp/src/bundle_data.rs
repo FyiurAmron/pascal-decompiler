@@ -107,14 +107,41 @@ fn val_evidence(code: &[MInsn], helpers: &HashMap<i64, String>) -> IndexMap<i64,
     evidence
 }
 
+#[derive(Default)]
+pub(crate) struct KindVoteEvidence {
+    weights: HashMap<i64, (i64, i64, i64)>,
+    signed: HashSet<i64>,
+    unsigned: HashSet<i64>,
+    merged: HashMap<i64, String>,
+}
+
+impl KindVoteEvidence {
+    fn add_code(&mut self, code: &[MInsn], collect_weights: bool) {
+        self.unsigned.extend(crate::s5::unsigned_word_refs(code));
+        self.signed.extend(crate::s5::integer_refs(code));
+        if collect_weights {
+            for (offset, (signed, unsigned, widened)) in crate::s5::byte_kind_weights(code) {
+                let weights = self.weights.entry(offset).or_default();
+                weights.0 += signed;
+                weights.1 += unsigned;
+                weights.2 += widened;
+            }
+        }
+    }
+
+    pub(crate) fn select(&self, votes: &[crate::s1b::VsinkVote], items: &[DataItem]) -> crate::data_layout::KindChanges {
+        crate::data_layout::select_kind_votes(votes, items, &self.weights, &self.signed, &self.unsigned, &self.merged)
+    }
+}
+
 /// Refine the owned declarations after record and file layouts have claimed their cells.
 pub(crate) fn refine_bundle_cells(
     items: &mut Vec<DataItem>, image: &Mz, main: &crate::exe::MainCode, units: &[i64],
     helpers: &HashMap<i64, String>, skip: &HashSet<i64>, initialized_prefix_end: i64,
-) {
+    collect_votes: bool,
+) -> KindVoteEvidence {
     let mut evidence = IndexMap::new();
-    let mut unsigned = HashSet::new();
-    let mut signed = HashSet::new();
+    let mut kinds = KindVoteEvidence::default();
     let mut merge = |notes: IndexMap<i64, &'static str>| {
         for (address, kind) in notes {
             let entry = evidence.entry(address).or_insert(kind);
@@ -126,20 +153,18 @@ pub(crate) fn refine_bundle_cells(
     let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
     if let Some(split) = crate::exe::split_main(&main.instructions, true) {
         let program: Vec<_> = prefix.verified_instructions().chain(&main.instructions[split.body]).cloned().collect();
-        unsigned.extend(crate::s5::unsigned_word_refs(&program));
-        signed.extend(crate::s5::integer_refs(&program));
+        kinds.add_code(&program, collect_votes);
         merge(val_evidence(&program, helpers));
     }
     for &paragraph in units {
         if let Some(bodies) = variable_bodies(image, paragraph) {
             merge(body_var_evidence(&bodies, helpers));
             for code in &bodies {
-                unsigned.extend(crate::s5::unsigned_word_refs(code));
-                signed.extend(crate::s5::integer_refs(code));
+                kinds.add_code(code, collect_votes);
             }
         }
     }
-    unsigned.retain(|address| !signed.contains(address));
+    let unsigned_only = kinds.unsigned.difference(&kinds.signed).copied().collect();
     evidence.retain(|address, kind| {
         let width = match *kind { "byte" => 1, "pointer" => 4, _ => 2 };
         // The linker must be able to restore the initialized prefix from its
@@ -147,9 +172,13 @@ pub(crate) fn refine_bundle_cells(
         *address >= initialized_prefix_end && (*address..*address + width).all(|offset| !skip.contains(&offset))
     });
     let evidence = crate::data_layout::scrub_var_evidence(items, &evidence, skip);
-    if let Some(refined) = crate::data_layout::refine_global_items(items, &evidence, Some(&unsigned)) {
+    if let Some(refined) = crate::data_layout::refine_global_items(items, &evidence, Some(&unsigned_only)) {
         *items = refined;
     }
+    if collect_votes {
+        kinds.merged = evidence.into_iter().map(|(offset, kind)| (offset, kind.into())).collect();
+    }
+    kinds
 }
 
 pub(crate) fn unit_span_bodies(image: &Mz, paragraph: i64, head: i64, tail: i64) -> Option<Vec<Vec<MInsn>>> {
