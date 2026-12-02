@@ -7,7 +7,7 @@ use std::process::Command;
 use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
 use tpdecomp_rs::emu::{compiler_units_at, exe_compiler_at};
 use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle_with_policy};
-use tpdecomp_rs::ledger::system_layout_status;
+use tpdecomp_rs::report::bundle_table;
 use tpdecomp_rs::toolchain::system_symbols_at;
 
 // Mirrors _LINK_RATCHET in tests/test_dosbox_common.py. Every size and
@@ -39,11 +39,11 @@ const LINK_RATCHET: &[(&str, &str)] = &[
 #[test]
 #[ignore = "requires Turbo Pascal 7.0 and 7.01 and a DOS emulator"]
 fn link_ratchet_only_improves() {
-    // Enable whole-shell reconstruction without changing the test runner's environment.
-    if std::env::var("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() != Ok("1") {
+    // Exercise defaults even if the caller runs opt-in splice experiments.
+    if std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").is_some() {
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "link_ratchet_only_improves"])
-            .env("TPDECOMP_MAIN_PROCS_AS_UNITS", "1")
+            .env_remove("TPDECOMP_MAIN_PROCS_AS_UNITS")
             .output().unwrap();
         assert!(child.status.success(), "{}\n{}",
             String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
@@ -52,6 +52,7 @@ fn link_ratchet_only_improves() {
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let work_root = root.join("build/tmp");
+    std::fs::create_dir_all(&work_root).unwrap();
     let symbols = system_symbols_at(root);
     let mut seen = HashSet::new();
     let inputs: [(&str, &[u8], &str); 3] = [
@@ -88,8 +89,11 @@ fn link_ratchet_only_improves() {
             assert!(!rows.iter().any(|row| row.filename == "SYSLINK.PAS"));
             let system = rows.iter().find(|row| row.filename == "SYSTEM.TPU").unwrap();
             assert_eq!((system.orig_relocs, system.new_relocs), (Some(7), Some(7)));
-            let status = system_layout_status(&linked.files, true).unwrap();
-            assert_eq!(status, "\x1b[38;2;0;255;255mSYSTEM.TPU [TPU req due to 11/26 blocks used]\x1b[0m");
+            let table = bundle_table(&linked.files.ledger_files(), rows, &linked.files.span_counts, true);
+            assert!(!table.contains("SYSLINK.PAS"), "{table}");
+            let system_line = table.lines().find(|line| line.contains("SYSTEM.TPU")).unwrap();
+            assert!(system_line.contains("\x1b[38;2;0;255;255m[TPU req due to 11/26 blocks used]\x1b[0m"),
+                "{system_line}");
         }
 
         for &(game, expected) in LINK_RATCHET.iter().filter(|&&(game, _)| game == filename) {

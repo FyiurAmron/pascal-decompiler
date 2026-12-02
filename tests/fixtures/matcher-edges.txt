@@ -66,36 +66,27 @@
 4	6	null
 -1	6	panic
 @m1_index_di_load_edges 10
-%1
+%10
 0	8b3e3412	mov		false	-	-	460
-0	-	(s6:global,4660)
-%1
 0	8bbef0ff	mov		false	-	-	460
-0	-	(s5:local,16)
-%1
 0	8bbe1000	mov		false	-	-	460
-0	-	(s5:param,16)
-%1
 0	8bbe0000	mov		false	-	-	460
-0	-	null
-%1
 0	8b7ef0	mov		false	-	-	460
-0	-	(s5:local,16)
-%1
 0	8b7e10	mov		false	-	-	460
-0	-	(s5:param,16)
-%1
 0	8b7e00	mov		false	-	-	460
-0	-	null
-%1
 0	8b3e34	mov		false	-	-	460
-0	-	null
-%1
 0	8b3e3412	add		false	-	-	8
-0	-	null
-%1
 0	8b3e3412	mov		true	-	-	460
-0	-	null
+0	-	(s6:global,4660)
+1	-	(s5:local,16)
+2	-	(s5:param,16)
+3	-	null
+4	-	(s5:local,16)
+5	-	(s5:param,16)
+6	-	null
+7	-	null
+8	-	null
+9	-	null
 @m1_ifield_shifts_edges 14
 %12
 0	8bf7	mov		false	-	-	460
@@ -225,48 +216,35 @@
 8	-	(0,0,8)
 9	-	(0,0,9)
 @m1_index_counter_load_edges 14
-%1
+%14
 0	a13412	mov		false	-	-	460
-0	-	(s6:global,4660,2)
-%1
 0	a03412	mov		false	-	-	460
-0	-	(s6:global,4660,1)
-%1
 0	8b8600f0	mov		false	-	-	460
-0	-	(s5:local,4096,2)
-%1
 0	8b861000	mov		false	-	-	460
-0	-	(s5:param,16,2)
-%1
 0	8b860000	mov		false	-	-	460
-0	-	null
-%1
 0	8b46f0	mov		false	-	-	460
-0	-	(s5:local,16,2)
-%1
 0	8b4610	mov		false	-	-	460
-0	-	(s5:param,16,2)
-%1
 0	8a8600f0	mov		false	-	-	460
-0	-	(s5:local,4096,1)
-%1
 0	8a861000	mov		false	-	-	460
-0	-	(s5:param,16,1)
-%1
 0	8a46f0	mov		false	-	-	460
-0	-	(s5:local,16,1)
-%1
 0	8a4610	mov		false	-	-	460
-0	-	(s5:param,16,1)
-%1
 0	8a4600	mov		false	-	-	460
-0	-	null
-%1
 0	a13412	add		false	-	-	8
-0	-	null
-%1
 0	a13412	mov		true	-	-	460
-0	-	null
+0	-	(s6:global,4660,2)
+1	-	(s6:global,4660,1)
+2	-	(s5:local,4096,2)
+3	-	(s5:param,16,2)
+4	-	null
+5	-	(s5:local,16,2)
+6	-	(s5:param,16,2)
+7	-	(s5:local,4096,1)
+8	-	(s5:param,16,1)
+9	-	(s5:local,16,1)
+10	-	(s5:param,16,1)
+11	-	null
+12	-	null
+13	-	null
 @m1_frame_array_arm_edges 15
 %11
 0	8b46fa	mov		false	-	-	460
@@ -712,97 +690,81 @@
 0	06	push		false	-	-	609
 0	-	null
 @word_index_load_edges 24
-%1
+%6
 0	8b7ef0	mov		false	-	-	460
+0	8b7e10	mov		false	-	-	460
+0	8b7e00	mov		false	-	-	460
+0	8b3e3412	mov		false	-	-	460
+0	8b7ef000	mov		false	-	-	460
+0	90	mov		false	-	-	460
 0	unit	(s4:unit,s5:local,16)
 0	main	null
 0	-	(null,s5:local,16)
 0		(s0:,s5:local,16)
-%1
-0	8b7e10	mov		false	-	-	460
-0	unit	null
-0	main	null
-0	-	null
-0		null
-%1
-0	8b7e00	mov		false	-	-	460
-0	unit	null
-0	main	null
-0	-	null
-0		null
-%1
-0	8b3e3412	mov		false	-	-	460
-0	unit	(s4:unit,s6:global,4660)
-0	main	(s4:main,s6:global,4660)
-0	-	(null,s6:global,4660)
-0		(s0:,s6:global,4660)
-%1
-0	8b7ef000	mov		false	-	-	460
-0	unit	null
-0	main	null
-0	-	null
-0		null
-%1
-0	90	mov		false	-	-	460
-0	unit	null
-0	main	null
-0	-	null
-0		null
+1	unit	null
+1	main	null
+1	-	null
+1		null
+2	unit	null
+2	main	null
+2	-	null
+2		null
+3	unit	(s4:unit,s6:global,4660)
+3	main	(s4:main,s6:global,4660)
+3	-	(null,s6:global,4660)
+3		(s0:,s6:global,4660)
+4	unit	null
+4	main	null
+4	-	null
+4		null
+5	unit	null
+5	main	null
+5	-	null
+5		null
 @byte_const_assign_edges 6
-%1
+%6
 0	c606341207	mov		false	-	-	460
-0	-	(4660,7)
-%1
 0	c6063412	mov		false	-	-	460
-0	-	null
-%1
 0	c60634120700	mov		false	-	-	460
-0	-	null
-%1
 0	c70634120700	mov		false	-	-	460
-0	-	null
-%1
 0	c606341207	mov		true	-	-	460
-0	-	null
-%1
 0	c606341207	add		false	-	-	8
-0	-	null
+0	-	(4660,7)
+1	-	null
+2	-	null
+3	-	null
+4	-	null
+5	-	null
 @byte_index_load_edges 21
-%1
+%7
 0	a03412	mov		false	-	-	460
+0	8a46f0	mov		false	-	-	460
+0	8a4610	mov		false	-	-	460
+0	8a8600f0	mov		false	-	-	460
+0	8a861000	mov		false	-	-	460
+0	8b46f0	mov		false	-	-	460
+0	a03412	add		false	-	-	8
 0	unit	(s4:unit,s6:global,4660)
 0	main	(s4:main,s6:global,4660)
 0	-	(null,s6:global,4660)
-%1
-0	8a46f0	mov		false	-	-	460
-0	unit	(s4:unit,s5:local,16)
-0	main	null
-0	-	(null,s5:local,16)
-%1
-0	8a4610	mov		false	-	-	460
-0	unit	null
-0	main	null
-0	-	null
-%1
-0	8a8600f0	mov		false	-	-	460
-0	unit	(s4:unit,s5:local,4096)
-0	main	null
-0	-	(null,s5:local,4096)
-%1
-0	8a861000	mov		false	-	-	460
-0	unit	null
-0	main	null
-0	-	null
-%1
-0	8b46f0	mov		false	-	-	460
-0	unit	null
-0	main	null
-0	-	null
-%1
-0	a03412	add		false	-	-	8
-0	unit	null
-0	main	null
-0	-	null
+1	unit	(s4:unit,s5:local,16)
+1	main	null
+1	-	(null,s5:local,16)
+2	unit	null
+2	main	null
+2	-	null
+3	unit	(s4:unit,s5:local,4096)
+3	main	null
+3	-	(null,s5:local,4096)
+4	unit	null
+4	main	null
+4	-	null
+5	unit	null
+5	main	null
+5	-	null
+6	unit	null
+6	main	null
+6	-	null
 @ifield_mul_consumer_edges 7
 %5
 0	b80600	mov		false	-	-	460
@@ -842,27 +804,21 @@
 3	-	null
 4	-	null
 @shortenable_jump_edges 7
-%1
+%7
 4096	e90001	jmp		false	4355	-	172
-0	-	false
-%1
 4096	e90001	jmp		false	4226	-	172
-0	-	true
-%1
 4096	0f840001	je		false	4356	-	260
-0	-	false
-%1
 4096	0f8f0001	jg		false	3844	-	262
-0	-	false
-%1
 4096	e90001	jmp		false	-	-	172
-0	-	false
-%1
 4096	eb10	jmp		false	4114	-	172
-0	-	false
-%1
 4096	0f900001	seto		false	4356	-	670
 0	-	false
+1	-	true
+2	-	false
+3	-	false
+4	-	false
+5	-	false
+6	-	false
 @long_wordside_leaf_edges 4
 %2
 0	a13412	mov		false	-	-	460
@@ -975,30 +931,23 @@
 4	-	null
 -1	-	panic
 @frame_byte_const_edges 8
-%1
+%8
 0	c646f007	mov		false	-	-	460
-0	-	(16,7,4)
-%1
 0	c68600f007	mov		false	-	-	460
-0	-	(4096,7,5)
-%1
 0	c6461007	mov		false	-	-	460
-0	-	null
-%1
 0	c64ef007	mov		false	-	-	460
-0	-	null
-%1
 0	c606341207	mov		false	-	-	460
-0	-	null
-%1
 0	c6	mov		false	-	-	460
-0	-	null
-%1
 0		mov		false	-	-	460
-0	-	null
-%1
 0	c646f007	mov		true	-	-	460
-0	-	null
+0	-	(16,7,4)
+1	-	(4096,7,5)
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
+7	-	null
 @randomize_call_edges 5
 %2
 0	9a00200030	lcall		true	-	12288:512	170
@@ -1699,50 +1648,39 @@
 1	true	null
 2	true	null
 3	true	null
-@long_cmp_edges 6
-%1
+@long_cmp_edges 7
+%6
 0	833e44010a	cmp		false	-	-	105
-0	-	(324,10)
-%1
 0	833e4401fa	cmp		false	-	-	105
-0	-	(324,-6)
-%1
 0	813e44010080	cmp		false	-	-	105
-0	-	(324,-32768)
-%1
 0	833e44010a	cmp		true	-	-	105
-0	-	null
-%1
 0	833e4401	cmp		false	-	-	105
-0	-	null
-%1
 0	39064401	cmp		false	-	-	105
-0	-	null
+0	-	(324,10)
+1	-	(324,-6)
+2	-	(324,-32768)
+3	-	null
+4	-	null
+5	-	null
+-1	-	null
 @index_di_load_edges 8
-%1
+%8
 0	8b3e3401	mov		false	-	-	460
-0	-	(s6:global,308)
-%1
 0	8bbef8ff	mov		false	-	-	460
-0	-	(s5:local,8)
-%1
 0	8bbe0800	mov		false	-	-	460
-0	-	(s5:param,8)
-%1
 0	8b7e04	mov		false	-	-	460
-0	-	(s5:param,4)
-%1
 0	8b7ef8	mov		false	-	-	460
-0	-	(s5:local,8)
-%1
 0	8b7e00	mov		false	-	-	460
-0	-	null
-%1
 0	8b3e3401	mov		true	-	-	460
-0	-	null
-%1
 0	8b1e3401	mov		false	-	-	460
-0	-	null
+0	-	(s6:global,308)
+1	-	(s5:local,8)
+2	-	(s5:param,8)
+3	-	(s5:param,4)
+4	-	(s5:local,8)
+5	-	null
+6	-	null
+7	-	null
 @ptr_byte_store_edges 9
 %2
 0	c43e3401	les		false	-	-	334
@@ -1850,42 +1788,31 @@
 3	512:file_close	null
 4	512:file_close	null
 @index_counter_load_edges 12
-%1
+%12
 0	a13401	mov		false	-	-	460
-0	-	(s6:global,308,2)
-%1
 0	a03401	mov		false	-	-	460
-0	-	(s6:global,308,1)
-%1
 0	8b86f8ff	mov		false	-	-	460
-0	-	(s5:local,8,2)
-%1
 0	8b860800	mov		false	-	-	460
-0	-	(s5:param,8,2)
-%1
 0	8b46f8	mov		false	-	-	460
-0	-	(s5:local,8,2)
-%1
 0	8b4608	mov		false	-	-	460
-0	-	(s5:param,8,2)
-%1
 0	8a86f8ff	mov		false	-	-	460
-0	-	(s5:local,8,1)
-%1
 0	8a860800	mov		false	-	-	460
-0	-	(s5:param,8,1)
-%1
 0	8a46f8	mov		false	-	-	460
-0	-	(s5:local,8,1)
-%1
 0	8a4608	mov		false	-	-	460
-0	-	(s5:param,8,1)
-%1
 0	8b4600	mov		false	-	-	460
-0	-	null
-%1
 0	a13401	mov		true	-	-	460
-0	-	null
+0	-	(s6:global,308,2)
+1	-	(s6:global,308,1)
+2	-	(s5:local,8,2)
+3	-	(s5:param,8,2)
+4	-	(s5:local,8,2)
+5	-	(s5:param,8,2)
+6	-	(s5:local,8,1)
+7	-	(s5:param,8,1)
+8	-	(s5:local,8,1)
+9	-	(s5:param,8,1)
+10	-	null
+11	-	null
 @block_far_ptr_edges 25
 %3
 0	bf3401	mov		false	-	-	460

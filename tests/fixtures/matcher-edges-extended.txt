@@ -909,38 +909,31 @@
 5	512:text_read_char 513:text_readln 514:io_check 515:text_write_close	null
 6	512:text_read_char 513:text_readln 514:io_check 515:text_write_close	null
 7	512:text_read_char 513:text_readln 514:io_check 515:text_write_close	null
-@string_op_text_edges 6
-%1
+@string_op_text_edges 7
+%6
 0	f3a4	rep movsb		false	-	-	485
-0	-	s9:rep movsb
-%1
 0	a4	movsb		false	-	-	485
-0	-	s5:movsb
-%1
 0	f3a4	movsb		false	-	-	485
-0	-	null
-%1
 0	90	nop		false	-	-	510
-0	-	null
-%1
 0	26f3a4	rep movsb		false	-	-	485
-0	-	null
-%1
 0	f2ae	repne scasb		false	-	-	653
-0	-	s11:repne scasb
+0	-	s9:rep movsb
+1	-	s5:movsb
+2	-	null
+3	-	null
+4	-	null
+5	-	s11:repne scasb
+-1	-	s11:repne scasb
 @word_const_assign_edges 4
-%1
+%4
 0	c70634010a00	mov		false	-	-	460
-0	-	(308,10)
-%1
 0	c70634010a00	mov		true	-	-	460
-0	-	null
-%1
 0	c7063401	mov		false	-	-	460
-0	-	null
-%1
 0	c746f80a00	mov		false	-	-	460
-0	-	null
+0	-	(308,10)
+1	-	null
+2	-	null
+3	-	null
 @str_pair_cmp_edges 10
 %8
 0	bf3401	mov		false	-	-	460
@@ -1287,24 +1280,19 @@
 6	512:text_read_int 513:text_readln 514:io_check	null
 7	512:text_read_int 513:text_readln 514:io_check	null
 @pas_text_edges 6
-%1
+%6
 0	99	cdq		false	-	-	64
-0	-	s3:cwd
-%1
 0	98	cwde		false	-	-	143
-0	-	s3:cbw
-%1
 0	d7	xlatb		false	-	-	1502
-0	-	s4:xlat
-%1
 0	cc	int3		false	-	-	240
-0	-	s5:int 3
-%1
 0	f3a4	rep movsb	byte ptr es:[di]	false	-	-	485
-0	-	s9:rep movsb
-%1
 0	8b46f8	mov	ax, word ptr [bp-8]	false	-	-	460
-0	-	s23:mov ax, word ptr [bp-8]
+0	-	s3:cwd
+1	-	s3:cbw
+2	-	s4:xlat
+3	-	s5:int 3
+4	-	s9:rep movsb
+5	-	s23:mov ax, word ptr [bp-8]
 @param_copy_prologue_edges 14
 %12
 0	8cd3	mov		false	-	-	460
@@ -1334,84 +1322,59 @@
 11	-	null
 12	-	null
 @form_db_reason_edges 26
-%1
+%26
 0	d6	salc		false	-	-	648
-0	-	s41:mnemonic rejected by TPC, emitted as data
-%1
 0	d40a	aam	0x0a	false	-	-	3
-0	-	null
-%1
 0	d480	aam	0x80	false	-	-	3
-0	-	s41:aam/aad operand over 7Fh, emitted as data
-%1
 0	648b00	mov	ax, fs:[bx]	false	-	-	460
-0	-	s33:fs:/gs: override, emitted as data
-%1
 0	6690	nop		false	-	-	510
-0	-	s27:80386 form, emitted as data
-%1
 0	d9c0	fld		false	-	-	331
-0	-	s25:x87 form, emitted as data
-%1
 0	0f84	je		false	-	-	260
-0	-	s28:80286+ form, emitted as data
-%1
 0	6c	insb		false	-	-	233
-0	-	s35:needs G+ directive, emitted as data
-%1
 0	60	pusha		false	-	-	0
-0	-	s28:80186+ form, emitted as data
-%1
 0	8bc8	mov		false	-	-	460
-0	-	s40:non-canonical direction, emitted as data
-%1
 0	89c8	mov		false	-	-	460
-0	-	null
-%1
 0	81c00500	add		false	-	-	8
-0	-	s49:word immediate TPC would shorten, emitted as data
-%1
 0	8b860500	mov		false	-	-	460
-0	-	s47:displacement TPC would shorten, emitted as data
-%1
 0	267510	jne		false	80	-	265
-0	-	s41:redundant segment prefix, emitted as data
-%1
 0	90	nop		false	-	-	510
-0	-	null
-%1
 0	d40a	aam	garbage	false	-	-	3
-0	-	null
-%1
 0	d40a	aam	1_0	false	-	-	3
-0	-	null
-%1
 0	268b063401	mov	ax, es:[134h]	false	-	-	460
-0	-	null
-%1
 0	d480	aam	8_0	false	-	-	3
-0	-	s41:aam/aad operand over 7Fh, emitted as data
-%1
 0	d480	aam	0x_80	false	-	-	3
-0	-	s41:aam/aad operand over 7Fh, emitted as data
-%1
 0	d480	aam	0x__80	false	-	-	3
-0	-	null
-%1
 0	d480	aam	 0x80 	false	-	-	3
-0	-	s41:aam/aad operand over 7Fh, emitted as data
-%1
 0	d480	aam	-0x80	false	-	-	3
-0	-	null
-%1
 0	368b46f8	mov	ax, word ptr ss:[bp - 8]	false	-	-	460
-0	-	s41:redundant segment prefix, emitted as data
-%1
 0	3e8b063401	mov	ax, word ptr ds:[134h]	false	-	-	460
-0	-	s41:redundant segment prefix, emitted as data
-%1
 0	268b46f8	mov	ax, word ptr es:[bp - 8]	false	-	-	460
-0	-	null
+0	-	s41:mnemonic rejected by TPC, emitted as data
+1	-	null
+2	-	s41:aam/aad operand over 7Fh, emitted as data
+3	-	s33:fs:/gs: override, emitted as data
+4	-	s27:80386 form, emitted as data
+5	-	s25:x87 form, emitted as data
+6	-	s28:80286+ form, emitted as data
+7	-	s35:needs G+ directive, emitted as data
+8	-	s28:80186+ form, emitted as data
+9	-	s40:non-canonical direction, emitted as data
+10	-	null
+11	-	s49:word immediate TPC would shorten, emitted as data
+12	-	s47:displacement TPC would shorten, emitted as data
+13	-	s41:redundant segment prefix, emitted as data
+14	-	null
+15	-	null
+16	-	null
+17	-	null
+18	-	s41:aam/aad operand over 7Fh, emitted as data
+19	-	s41:aam/aad operand over 7Fh, emitted as data
+20	-	null
+21	-	s41:aam/aad operand over 7Fh, emitted as data
+22	-	null
+23	-	s41:redundant segment prefix, emitted as data
+24	-	s41:redundant segment prefix, emitted as data
+25	-	null
 @seek_const_call_edges 19
 %7
 0	bf3401	mov		false	-	-	460
@@ -1540,7 +1503,7 @@
 4	-	null
 5	-	null
 6	-	null
--1	-	panic
+-1	-	panic: index out of bounds
 %6
 0	a15505	mov		false	-	-	460
 0	99	cwd		false	-	-	0
@@ -1555,7 +1518,7 @@
 4	-	null
 5	-	null
 6	-	null
--1	-	panic
+-1	-	panic: index out of bounds
 %6
 0	a1feff	mov		false	-	-	460
 0	8b160000	mov		false	-	-	460
@@ -1563,7 +1526,7 @@
 0	83d200	adc		false	-	-	6
 0	a3feff	mov		false	-	-	460
 0	89160000	mov		false	-	-	460
-0	-	panic
+0	-	panic: long_arith_assign lo to_bytes overflow
 @expr_store_assign_edges 12
 %4
 256	a13401	mov		false	-	-	460
@@ -2399,183 +2362,129 @@
 %0
 0	0	0
 @reg_zero_edges 36
-%1
+%36
 0	29c0	mov		false	-	-	460
-0	-	0
-%1
 0	29c9	mov		false	-	-	460
-0	-	1
-%1
 0	29d2	mov		false	-	-	460
-0	-	2
-%1
 0	29db	mov		false	-	-	460
-0	-	3
-%1
 0	29e4	mov		false	-	-	460
-0	-	4
-%1
 0	29ed	mov		false	-	-	460
-0	-	5
-%1
 0	29f6	mov		false	-	-	460
-0	-	6
-%1
 0	29ff	mov		false	-	-	460
-0	-	7
-%1
 0	2bc0	mov		false	-	-	460
-0	-	0
-%1
 0	2bc9	mov		false	-	-	460
-0	-	1
-%1
 0	2bd2	mov		false	-	-	460
-0	-	2
-%1
 0	2bdb	mov		false	-	-	460
-0	-	3
-%1
 0	2be4	mov		false	-	-	460
-0	-	4
-%1
 0	2bed	mov		false	-	-	460
-0	-	5
-%1
 0	2bf6	mov		false	-	-	460
-0	-	6
-%1
 0	2bff	mov		false	-	-	460
-0	-	7
-%1
 0	31c0	mov		false	-	-	460
-0	-	0
-%1
 0	31c9	mov		false	-	-	460
-0	-	1
-%1
 0	31d2	mov		false	-	-	460
-0	-	2
-%1
 0	31db	mov		false	-	-	460
-0	-	3
-%1
 0	31e4	mov		false	-	-	460
-0	-	4
-%1
 0	31ed	mov		false	-	-	460
-0	-	5
-%1
 0	31f6	mov		false	-	-	460
-0	-	6
-%1
 0	31ff	mov		false	-	-	460
-0	-	7
-%1
 0	33c0	mov		false	-	-	460
-0	-	0
-%1
 0	33c9	mov		false	-	-	460
-0	-	1
-%1
 0	33d2	mov		false	-	-	460
-0	-	2
-%1
 0	33db	mov		false	-	-	460
-0	-	3
-%1
 0	33e4	mov		false	-	-	460
-0	-	4
-%1
 0	33ed	mov		false	-	-	460
-0	-	5
-%1
 0	33f6	mov		false	-	-	460
-0	-	6
-%1
 0	33ff	mov		false	-	-	460
-0	-	7
-%1
 0	31c8	mov		false	-	-	460
-0	-	null
-%1
 0	31c000	mov		false	-	-	460
-0	-	null
-%1
 0	31	mov		false	-	-	460
-0	-	null
-%1
 0	29c0	mov		true	-	-	460
-0	-	null
+0	-	0
+1	-	1
+2	-	2
+3	-	3
+4	-	4
+5	-	5
+6	-	6
+7	-	7
+8	-	0
+9	-	1
+10	-	2
+11	-	3
+12	-	4
+13	-	5
+14	-	6
+15	-	7
+16	-	0
+17	-	1
+18	-	2
+19	-	3
+20	-	4
+21	-	5
+22	-	6
+23	-	7
+24	-	0
+25	-	1
+26	-	2
+27	-	3
+28	-	4
+29	-	5
+30	-	6
+31	-	7
+32	-	null
+33	-	null
+34	-	null
+35	-	null
 @reg_load_edges 7
-%1
+%7
 0	a13412	mov		false	-	-	460
-0	-	(0,(s3:mem,4660))
-%1
 0	b83412	mov		false	-	-	460
-0	-	(0,(s3:imm,4660))
-%1
 0	bf3412	mov		false	-	-	460
-0	-	(7,(s3:imm,4660))
-%1
 0	8b8600f0	mov		false	-	-	460
-0	-	(0,(s5:frame,-4096))
-%1
 0	8b46f0	mov		false	-	-	460
-0	-	(0,(s5:frame,-16))
-%1
 0	8b3e3412	mov		false	-	-	460
-0	-	(7,(s3:mem,4660))
-%1
 0	8b8600f000	mov		false	-	-	460
-0	-	null
+0	-	(0,(s3:mem,4660))
+1	-	(0,(s3:imm,4660))
+2	-	(7,(s3:imm,4660))
+3	-	(0,(s5:frame,-4096))
+4	-	(0,(s5:frame,-16))
+5	-	(7,(s3:mem,4660))
+6	-	null
 @byte_load_edges 8
-%1
+%8
 0	a03412	mov		false	-	-	460
-0	-	(s3:mem,4660)
-%1
 0	8a063412	mov		false	-	-	460
-0	-	(s3:mem,4660)
-%1
 0	8a46f0	mov		false	-	-	460
-0	-	(s5:frame,-16)
-%1
 0	8a4610	mov		false	-	-	460
-0	-	(s5:frame,16)
-%1
 0	8a8600f0	mov		false	-	-	460
-0	-	(s5:frame,-4096)
-%1
 0	8a861000	mov		false	-	-	460
-0	-	(s5:frame,16)
-%1
 0	8a1e3412	mov		false	-	-	460
-0	-	null
-%1
 0	8a46f000	mov		false	-	-	460
-0	-	null
+0	-	(s3:mem,4660)
+1	-	(s3:mem,4660)
+2	-	(s5:frame,-16)
+3	-	(s5:frame,16)
+4	-	(s5:frame,-4096)
+5	-	(s5:frame,16)
+6	-	null
+7	-	null
 @frame_word_const_edges 7
-%1
+%7
 0	c746f03412	mov		false	-	-	460
-0	-	(16,4660,5)
-%1
 0	c78600f03412	mov		false	-	-	460
-0	-	(4096,4660,6)
-%1
 0	c746103412	mov		false	-	-	460
-0	-	null
-%1
 0	c74ef03412	mov		false	-	-	460
-0	-	null
-%1
 0	c70634120700	mov		false	-	-	460
-0	-	null
-%1
 0	c7	mov		false	-	-	460
-0	-	null
-%1
 0		mov		false	-	-	460
-0	-	null
+0	-	(16,4660,5)
+1	-	(4096,4660,6)
+2	-	null
+3	-	null
+4	-	null
+5	-	null
+6	-	null
 @real_const_triple_edges 5
 %3
 0	b93412	mov		false	-	-	460
@@ -4342,7 +4251,7 @@
 %1
 0	e80010	call		false	256	-	62
 0	256|256:4|512:str_copy|-|	null
-@m1_str_mixed_arg_call_edges 12
+@m1_str_mixed_arg_call_edges 14
 %10
 0	8d7ef0	lea		false	-	-	332
 0	16	push		false	-	-	609
@@ -4374,11 +4283,13 @@
 0	9a00200030	lcall		false	-	12288:512	170
 0	e80010	call		false	256	-	62
 0	256|256:6|512:str_copy|-|	null
+0	256|256:4|512:str_copy|-|	null
 %3
 0	b80100	mov		false	-	-	460
 0	50	push		false	-	-	609
 0	e80010	call		false	256	-	62
 0	256|256:6|512:str_copy|-|	null
+0	256|256:2|512:str_copy|-|	null
 @m1_call_with_args_lcall 5
 %3
 0	b80100	mov		false	-	-	460

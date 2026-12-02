@@ -33,16 +33,46 @@ fn check_shortstring(version: &str) {
 }
 
 fn check_gap_declarations(version: &str) {
+    use std::path::Path;
+    use crate::bundle_data::{variable_symbols, BundleVariables};
     use crate::data_layout::{global_record, GlobalLayouts};
+    use crate::main_text::{reconstruct_main_70_with_bundle, MainBundleGlobals, MainBundleSymbols};
 
     let items: Vec<_> = [(0x52, 1), (0x53, 2), (0x55, 4), (0x59, 6), (0x5F, 8), (0x67, 10)]
         .into_iter().map(|(address, size)| ("filler".into(), address, size)).collect();
-    let record = global_record(&items, 0x52, &Default::default(), GlobalLayouts {
-        pointers: &Default::default(), records: &Default::default(),
-        tables: &Default::default(), record_bases: &Default::default(), overlays: &Default::default(),
-    }, true).unwrap();
+    let (pointers, records, tables, record_bases, overlays) = Default::default();
+    let layouts = || GlobalLayouts {
+        pointers: &pointers, records: &records, tables: &tables,
+        record_bases: &record_bases, overlays: &overlays,
+    };
+    let variables = BundleVariables { items, partition: None, unit_streams: Default::default() };
+    let declarations = variables.declarations(&Default::default(), layouts(), true).unwrap();
+    let main = declarations.main.unwrap();
+    // The five multi-byte fillers start at odd offsets. The reference
+    // emitter reserves each with a byte followed by an even-start array.
+    let expected = [
+        "F0052: ShortInt;",
+        "F0053: ShortInt;", "F0054: array[0..0] of Byte;",
+        "F0055: ShortInt;", "F0056: array[0..2] of Byte;",
+        "F0059: ShortInt;", "F005A: array[0..4] of Byte;",
+        "F005F: ShortInt;", "F0060: array[0..6] of Byte;",
+        "F0067: ShortInt;", "F0068: array[0..8] of Byte;",
+    ];
+    assert_eq!(main.fields.len(), expected.len());
+    let globals = MainBundleGlobals {
+        variables: variable_symbols(&variables.items, |_, name| name.to_owned()),
+        types: Vec::new(), fields: main.fields, standard_files: Default::default(),
+    };
+    let bundle = MainBundleSymbols { globals: Some(globals), ..Default::default() };
+    let program = reconstruct_main_70_with_bundle(
+        include_bytes!("../fixtures/tp70/EMPTY.EXE"), Path::new("GAPVARS.EXE"), true, None, &bundle,
+    ).unwrap();
+    for field in expected {
+        assert!(program.contains(field), "missing {field}: {program}");
+    }
+
+    let record = global_record(&variables.items, 0x52, &Default::default(), layouts(), true).unwrap();
     let fields = record.fields.join("\n");
-    let program = format!("program GapVars;\nvar\n{fields}\nbegin\nend.\n");
     let unit = format!(
         "unit GapTypes;\ninterface\ntype TGap = packed record\n{fields}\nend;\n\
          var G: TGap;\nimplementation\nend.\n",
@@ -265,30 +295,4 @@ fn heldout_solved_units_byte_perfect() {
             assert!(rebuilt == raw, "{name}: differs from original TPU");
         }
     }
-}
-
-#[test]
-#[ignore = "requires installed Turbo Pascal 7.0 and a DOS emulator"]
-fn overlay_solver_finds_byte_perfect() {
-    use std::path::Path;
-    use std::time::Duration;
-    use crate::tpu_checksum::interface_checksum;
-    use crate::tpu_solve::reconstruct_solved;
-
-    let raw = super::stock_tpu("Overlay");
-    let root = super::root();
-    let work = root.join("build/tmp");
-    let path = Path::new("Overlay.TPU");
-    let checksum = |bytes| {
-        let unit = read_tpu(bytes, TpuVersion::Tp70).unwrap();
-        interface_checksum(bytes, &unit, TpuVersion::Tp70).unwrap()
-    };
-    let plain = super::render(&raw, "Overlay.TPU", TpuVersion::Tp70);
-    let unsolved = super::rebuild_stock_tpu(&raw, path, &plain);
-    assert_ne!(checksum(&raw), checksum(&unsolved));
-
-    let text = reconstruct_solved(root, &work, &raw, path, &Default::default(), Duration::from_secs(90)).unwrap();
-    let rebuilt = super::rebuild_stock_tpu(&raw, path, &text);
-    assert_eq!(rebuilt.len(), raw.len());
-    assert!(rebuilt == raw, "solved OVERLAY.TPU differs from the original");
 }

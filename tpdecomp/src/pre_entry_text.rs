@@ -118,7 +118,11 @@ pub fn pre_entry_asm_items(
             }
         };
         if context.comments {
-            lines.push(MirrorLine { text: note, is_comment: true, ..MirrorLine::default() });
+            lines.push(MirrorLine {
+                text: note, is_comment: true,
+                literal_note_at: matches!(&region.kind, PreEntryKind::Literal(_)).then_some(start),
+                ..MirrorLine::default()
+            });
         }
         if let PreEntryKind::Code(code) = &region.kind {
             for line in assembler_items(code, AssemblyContext { labels: &labels, ..context }, false, true) {
@@ -212,8 +216,7 @@ fn split_chunks(
 mod native_otchlan_piece_coverage {
     use super::*;
 
-    #[test]
-    fn body_calls_cover_pieces_and_begin_calls_the_rest() {
+    fn otchlan_legacy_groups(legacy_markers: bool) -> (Vec<Vec<MirrorLine>>, Vec<Vec<MirrorLine>>, HashMap<i64, usize>, HashMap<usize, i64>, HashSet<usize>) {
         let raw = include_bytes!("../../corpus/OTCHLAN.EXE");
         let (image, main) = crate::exe::analyse_main(raw, None).unwrap();
         let split = crate::exe::split_main(&main.instructions, true).unwrap();
@@ -247,13 +250,28 @@ mod native_otchlan_piece_coverage {
         let (entries, starts) = piece_entries(&pieces);
         let mut body_lines: Vec<_> = assembler_items(body, context, true, false).into_iter()
             .map(|line| line.into_budget_line(body)).collect();
+        if legacy_markers {
+            let headered = headers.values().filter_map(|header| entries.get(&header.start).copied()).collect();
+            bind_body_piece_calls(body, &mut body_lines, &entries, &starts, &headered);
+        }
         let kept = bind_pre_entry_calls_at(
             &mut pieces, &mut body_lines, false, &entries, &starts, &HashSet::new(),
         );
         let pre_groups: Vec<_> = pieces.into_iter()
             .flat_map(|piece| crate::s4::split_main_source(piece, false).unwrap()).collect();
         let body_groups = crate::s4::split_main_source(body_lines, false).unwrap();
+        (pre_groups, body_groups, entries, starts, kept)
+    }
 
+    #[test]
+    fn native_symbolic_calls_cover_legacy_pieces() {
+        let (pre_groups, body_groups, entries, starts, kept) = otchlan_legacy_groups(false);
+
+        assert!(!pre_groups.is_empty());
+        for group in pre_groups.iter().chain(&body_groups) {
+            let cost = crate::s4::group_metric(group);
+            assert!(cost < 32700.0, "{cost}");
+        }
         assert!(pre_groups.iter().flatten().all(|line| line.call_to.is_none()));
         let mut body_calls = Vec::new();
         for line in body_groups.iter().flatten() {
@@ -282,6 +300,50 @@ mod native_otchlan_piece_coverage {
         assert_eq!(remaining, begin);
         assert_eq!(called.union(&HashSet::from(begin)).count(), pre_groups.len());
         assert_eq!(kept, (0..pre_groups.len()).collect());
+    }
+
+    #[test]
+    fn plain_otchlan_source_keeps_every_declared_piece_live() {
+        let source = crate::main_text::reconstruct_main_70(
+            include_bytes!("../../corpus/OTCHLAN.EXE"), std::path::Path::new("OTCHLAN.EXE"), true,
+        ).unwrap();
+        let piece = Regex::new(r"\bTPD_CODE_PREFIX_([0-9A-F]{2})\b").unwrap();
+        let mut declarations = HashSet::new();
+        let mut references = HashSet::new();
+        for line in source.lines() {
+            let names = piece.captures_iter(line).map(|name| u8::from_str_radix(&name[1], 16).unwrap());
+            if line.starts_with("procedure ") || line.starts_with("function ") {
+                declarations.extend(names);
+            } else {
+                references.extend(names);
+            }
+        }
+        assert!(!declarations.is_empty());
+        assert_eq!(references, declarations);
+    }
+
+    #[test]
+    fn body_calls_cover_pieces_and_begin_calls_the_rest() {
+        let (pre, body, _, _, _) = otchlan_legacy_groups(true);
+        assert_eq!(pre.len(), 30);
+        assert!(pre.iter().flatten().all(|line| line.call_to.is_none()));
+        let calls: Vec<_> = body.iter().flatten().filter(|line| line.call_to.is_some()).collect();
+        assert_eq!(calls.len(), 4, "{:?}", calls.iter().map(|line| &line.text).collect::<Vec<_>>());
+        assert!(calls.iter().all(|line| line.nbytes == 3));
+        assert_eq!(calls.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), [
+            "  asm call TPD_CODE_PREFIX_09 + 236h end;",
+            "  TPD_CODE_PREFIX_19;",
+            "  asm call TPD_CODE_PREFIX_1A + 1FFh end;",
+            "  asm call TPD_CODE_PREFIX_0F + 54h end;",
+        ]);
+        let called: HashSet<_> = calls.iter().map(|line| line.call_to.unwrap() as usize).collect();
+        // The reference test computes this complement before it accounts for
+        // symbolic cross-piece calls, which can keep all the wrappers live.
+        let begin = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18,
+            19, 20, 21, 22, 23, 24, 27, 28, 29];
+        let remaining: Vec<_> = (0..pre.len()).filter(|index| !called.contains(index)).collect();
+        assert_eq!(remaining, begin);
+        assert_eq!(called.union(&HashSet::from(begin)).count(), pre.len());
     }
 }
 
@@ -876,7 +938,8 @@ pub fn splice_pre_entry_spans(
     let by_start: HashMap<_, _> = candidates.iter().map(|candidate| (candidate.start, candidate)).collect();
     for start in result.applied.iter().copied().collect::<Vec<_>>() {
         let Some(&index) = entries.get(&start) else { continue };
-        let records = &by_start[&start].records;
+        let candidate = by_start[&start];
+        let records = &candidate.records;
         let resolved = groups[index].iter().map(|line| {
             let target = P_CALL.captures(&line.text).and_then(|name| i64::from_str_radix(&name[1], 16).ok());
             let Some(target) = target.filter(|target| located_starts.contains(target)) else {
@@ -896,6 +959,12 @@ pub fn splice_pre_entry_spans(
         }).collect::<Option<Vec<_>>>();
         if let Some(replacements) = resolved {
             groups[index] = replacements.into_iter().flatten().collect();
+            if candidate.shell.is_some() {
+                // Pascal now pools the records whose raw bytes this shell replaced.
+                groups[index].retain(|line| {
+                    line.literal_note_at.is_none_or(|offset| !records.contains(&offset))
+                });
+            }
         } else {
             groups[index] = backup.remove(&index).unwrap();
             result.applied.remove(&start);
@@ -994,6 +1063,102 @@ pub fn bind_pre_entry_calls(
 ) -> HashSet<usize> {
     let (entries, starts) = piece_entries(pieces);
     bind_pre_entry_calls_at(pieces, body, comments, &entries, &starts, &HashSet::new())
+}
+
+/// Bind the main body directly to declared wrapper entries. The shape
+/// split that follows repairs any BASM label edge cut by the call marker.
+pub(crate) fn bind_body_piece_calls(
+    instructions: &[MInsn], body: &mut [MirrorLine], entries: &HashMap<i64, usize>,
+    starts: &HashMap<usize, i64>, headered: &HashSet<usize>,
+) {
+    for line in body {
+        let Some((start, end)) = line.span.filter(|_| !line.is_pascal() && line.nbytes == 3) else { continue };
+        // The unbound assembler listing can already have printed this E8 as
+        // data; the exact byte span still identifies its original instruction.
+        let Ok(position) = instructions.binary_search_by_key(&start, |insn| insn.addr) else { continue };
+        let insn = &instructions[position];
+        // A named near call emits three unrelocated bytes. Keep prefixed
+        // transfers and any relocation-bearing word in their original form.
+        if insn.end() != end || insn.raw.len() != 3 || insn.id != crate::x86_ids::X86_INS_CALL
+            || crate::span::has_pfx(&insn.raw, &[0xf2]) || insn.reloc
+        {
+            continue;
+        }
+        let Some(target) = insn.branch_target else { continue };
+        let Some(&owner) = entries.get(&target) else { continue };
+        let Some(&base) = starts.get(&owner).filter(|&&base| base <= target) else { continue };
+        let text = if target == base && !headered.contains(&owner) {
+            format!("  TPD_CODE_PREFIX_{owner:02X};")
+        } else {
+            format!("  asm {} end;", piece_call(owner, target - base).trim())
+        };
+        *line = MirrorLine {
+            text, nbytes: 3, span: line.span,
+            defs: std::mem::take(&mut line.defs), call_to: Some(owner as i64),
+            ..Default::default()
+        };
+    }
+}
+
+/// Numeric compare shape and qualified chunk line, in the reference field order.
+pub type ChunkNumericCondition = (String, i64, i64, bool, i64, String, i64, i64);
+pub type QualifiedChunkCondition = (String, Option<String>, i64, i64, i64);
+
+/// Port of `reconstruct._qualify_chunk_num_conds`.
+///
+/// Long conditions can form a goto twin only when the optional map names
+/// the transfer at the end of the compare shape.
+pub fn qualify_chunk_num_conds(
+    sites: &IndexMap<i64, ChunkNumericCondition>,
+    var_names: &HashMap<i64, (String, String)>,
+    targets: &HashSet<i64>,
+    spans: &[(i64, i64)],
+    body_jumps: Option<&HashMap<i64, i64>>,
+) -> IndexMap<i64, QualifiedChunkCondition> {
+    let mut qualified = IndexMap::new();
+    for (&addr, site) in sites {
+        let (form, _, _, _, _, jcc, target, length) = site;
+        let Some(end) = addr.checked_add(*length) else { continue };
+        if targets.iter().any(|&target| addr < target && target < end)
+            || !spans.iter().any(|&(lo, hi)| lo <= addr && end <= hi)
+            || !spans.iter().any(|&(lo, hi)| lo <= addr && *target < hi)
+        {
+            continue;
+        }
+        let Some(text) = crate::s1a::if_cond_text(site.clone(), var_names, "") else { continue };
+        let header = format!("  if {text} then");
+        if header.chars().count() > 127 {
+            continue;
+        }
+        let twin = if form == "long" {
+            body_jumps.and_then(|jumps| jumps.get(&end)).map(|&transfer| (text, transfer))
+        } else if jcc != "je-over" {
+            let skip = match jcc.as_str() {
+                "je" => "jne", "jne" => "je",
+                "ja" => "jbe", "jbe" => "ja",
+                "jae" => "jb", "jb" => "jae",
+                "jg" => "jle", "jle" => "jg",
+                "jge" => "jl", "jl" => "jge",
+                _ => continue,
+            };
+            let mut taken = site.clone();
+            taken.5 = skip.into();
+            crate::s1a::if_cond_text(taken, var_names, "").map(|text| (text, *target))
+        } else {
+            None
+        };
+        let twin = twin.and_then(|(text, target)| {
+            let label = crate::s4::pascal_label_name(target);
+            let line = format!("  if {text} then goto {label};");
+            (line.chars().count() <= 127).then_some((line, target))
+        });
+        if twin.is_none() && jcc != "je-over" && form != "long" {
+            continue;
+        }
+        let (goto, twin_target) = twin.map_or((None, *target), |(line, target)| (Some(line), target));
+        qualified.insert(addr, (header, goto, *length, *target, twin_target));
+    }
+    qualified
 }
 
 /// Name a single global string actual when its complete push run is still raw.

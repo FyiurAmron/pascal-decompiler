@@ -26,7 +26,7 @@ def _insn(raw, mnemonic="mov", reloc=False):
                 op_str="", reloc=reloc)
 
 
-def test_word_const_assign_battery():
+def test_word_const_assign_battery(native_alignment, monkeypatch):
     """Hand-picked hit/miss/edge shapes agree (both modes)."""
     cases = [
         # (raw, mnemonic, reloc)
@@ -43,28 +43,51 @@ def test_word_const_assign_battery():
         (b"\x89\x46\xfe", "mov", False),
         (b"\x31\xc0", "xor", False),
     ]
-    for raw, mnemonic, reloc in cases:
-        ins = _insn(raw, mnemonic, reloc)
-        assert _accel.word_const_assign(ins) == \
-            disasm.word_const_assign(ins)
+    instructions = [_insn(raw, mnemonic, reloc) for raw, mnemonic, reloc in cases]
+    expected = [disasm.word_const_assign(ins) for ins in instructions]
+    for ins, want in zip(instructions, expected):
+        assert _accel.word_const_assign(ins) == want
+    if native_alignment is not None:
+        assert _accel._rust is not None, "build the Python extension for shim parity"
+        for enabled in (False, True):
+            monkeypatch.setenv("TPDECOMP_RUST", str(int(enabled)))
+            assert _accel._enabled() is enabled
+            for ins, want in zip(instructions, expected):
+                assert _accel.word_const_assign(ins) == want
+        native_alignment("native_inputs", "word_const_assign_battery", [
+            (list(ins.raw), ins.mnemonic, ins.id, ins.reloc, want)
+            for ins, want in zip(instructions, expected)
+        ])
 
 
-@NEEDS_RUST
-def test_word_const_assign_corpus_sweep():
+def test_word_const_assign_corpus_sweep(native_alignment):
     """Every instruction byte window of all three games agrees."""
+    if _accel._rust is None:
+        if native_alignment is not None:
+            pytest.fail("build the Python extension for shim parity")
+        pytest.skip("Rust extension not built")
     blobs = []
     for path in ("corpus/BOMBKI/BOMBKI.EXE", "corpus/OTCHLAN.EXE",
                  "corpus/DIGIWARR.EXE"):
         with open(path, "rb") as handle:
             blobs.append(handle.read())
     checked = 0
+    reference = []
     for data in blobs:
         image = bytes(parse_mz(data).image)
-        for ins in disassemble(image, 0, set()):
-            assert _accel.word_const_assign(ins) == \
-                disasm.word_const_assign(ins)
+        decode = disassemble if native_alignment is None else disasm._disassemble_py
+        rows = []
+        for ins in decode(image, 0, set()):
+            want = disasm.word_const_assign(ins)
+            assert _accel.word_const_assign(ins) == want
+            if native_alignment is not None:
+                rows.append((ins.addr, list(ins.raw), ins.id, ins.reloc, want))
             checked += 1
+        reference.append(rows)
     assert checked > 10000
+    if native_alignment is not None:
+        assert _accel._enabled(), "run corpus parity with TPDECOMP_RUST enabled"
+        native_alignment("native_corpus", "word_const_assign_corpus_sweep", reference)
 
 
 def test_accel_fallback_when_disabled(monkeypatch):

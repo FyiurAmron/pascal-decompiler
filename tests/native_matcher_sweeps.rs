@@ -32,7 +32,7 @@ fn fixture() -> &'static Fixture {
             ).unwrap();
             String::from_utf8(bytes).unwrap()
         });
-        Fixture::load(text)
+        Fixture::from_reference(text)
     })
 }
 

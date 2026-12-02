@@ -33,6 +33,15 @@ pub(crate) struct TpuCompiler {
 }
 
 impl TpuCompiler {
+    #[cfg(all(test, not(feature = "python")))]
+    pub(crate) fn unused_in_test() -> Self {
+        Self {
+            version: "7.0", name: String::new(), alias: false, compiler: PathBuf::new(),
+            units: None, work_root: PathBuf::new(), objects: IndexMap::new(),
+            siblings: IndexMap::new(), mtimes: HashMap::new(),
+        }
+    }
+
     pub fn prepare(
         root: &Path, work_root: &Path, path: &Path, version: TpuVersion, unit: &ParsedTpu,
         objects: IndexMap<String, Vec<u8>>,

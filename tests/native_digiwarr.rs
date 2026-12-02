@@ -6,16 +6,12 @@ const RAW: &[u8] = include_bytes!("../corpus/DIGIWARR.EXE");
 
 #[test]
 fn digiwarr_main_shell_procedures_keep_headers() {
-    use std::path::Path;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let files = reconstruct_exe_bundle_with_splice(
-        RAW, Path::new("DIGIWARR.EXE"), root, system_symbols_at(root).as_ref(),
-        Some(&Default::default()), &Default::default(), true,
-    ).unwrap();
-    let headers: Vec<_> = files.sources["DIGIWARR.PAS"].lines().filter(|line| {
+    if std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").is_some() {
+        run_default_route_case("digiwarr_main_shell_procedures_keep_headers", None);
+        return;
+    }
+    let bundle = digiwarr_source_plan();
+    let headers: Vec<_> = bundle.sources["DIGIWARR.PAS"].lines().filter(|line| {
         line.starts_with("procedure TPD_CODE_PREFIX") || line.starts_with("function TPD_CODE_PREFIX")
     }).collect();
     assert_eq!(headers, [
@@ -34,23 +30,54 @@ fn digiwarr_main_shell_procedures_keep_headers() {
     ]);
 }
 
-// Share the source plan submitted to verification. The no-ledger plan
-// keeps some units, including TPD0BB0, as OBJ wrappers.
+#[test]
+fn bare_piece_call_across_label_declines() {
+    if std::env::var_os("TPDECOMP_TEST_DIGIWARR_ROUTE").is_none() {
+        for mode in ["0", "1"] {
+            run_default_route_case("bare_piece_call_across_label_declines", Some(mode));
+        }
+        return;
+    }
+
+    let mode = std::env::var("TPDECOMP_MAIN_PROCS_AS_UNITS").unwrap();
+    let bundle = digiwarr_source_plan();
+    let text = &bundle.sources["DIGIWARR.PAS"];
+    if mode == "0" {
+        assert!(text.contains("call TPD_CODE_PREFIX_01"));
+        assert!(text.contains("call TPD_CODE_PREFIX_01 + 1Ch"));
+        assert!(!text.lines().any(|line| line.trim() == "TPD_CODE_PREFIX_01;"));
+    } else {
+        assert_eq!(mode, "1");
+        assert!(text.contains("    jne L0F06\n  end;\n  TPD_CODE_PREFIX_01;\n  L0F06:\n"));
+        assert!(!text.contains("call TPD_CODE_PREFIX_01"));
+    }
+}
+
+fn run_default_route_case(test: &str, mode: Option<&str>) {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", test]);
+    if let Some(mode) = mode {
+        command.env("TPDECOMP_TEST_DIGIWARR_ROUTE", "1").env("TPDECOMP_MAIN_PROCS_AS_UNITS", mode);
+    } else {
+        command.env_remove("TPDECOMP_MAIN_PROCS_AS_UNITS");
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
 fn digiwarr_source_plan() -> &'static BundleFiles {
-    use std::path::Path;
-    use std::sync::OnceLock;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
+    use std::{path::Path, sync::LazyLock};
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
     use tpdecomp_rs::toolchain::system_symbols_at;
 
-    static BUNDLE: OnceLock<BundleFiles> = OnceLock::new();
-    BUNDLE.get_or_init(|| {
+    static SOURCE: LazyLock<BundleFiles> = LazyLock::new(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let symbols = system_symbols_at(root);
-        reconstruct_exe_bundle_with_policy(
-            RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref(), Some(&Default::default()),
-            &Default::default(),
+        reconstruct_exe_bundle_without_ledger(
+            RAW, Path::new("DIGIWARR.EXE"), root, system_symbols_at(root).as_ref(),
         ).unwrap()
-    })
+    });
+    &SOURCE
 }
 
 #[test]
@@ -81,7 +108,18 @@ fn kept_system_refs_ratchet() {
 
 #[test]
 fn harvested_params_win_over_unanimous() {
-    let text = &digiwarr_source_plan().sources["TPD0C6B.PAS"];
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    // The reference checks the ordinary bundle, before link verification
+    // can alias a unit's public entry points.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = system_symbols_at(root);
+    let files = reconstruct_exe_bundle_without_ledger(
+        RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref(),
+    ).unwrap();
+    let text = &files.sources["TPD0C6B.PAS"];
     for needle in [
         "procedure P0214(A0: Byte);", "procedure P0313(A0: Byte);",
         "procedure P0000_U0C6B(A0: Byte);",

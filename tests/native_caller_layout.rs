@@ -61,26 +61,29 @@ fn caller_epochs() -> &'static [CallerEpoch] {
 }
 
 #[test]
-fn capture_caller_epochs() {
-    let epochs = caller_epochs();
-    assert!(epochs.len() > 5);
-    for epoch in epochs {
-        // The fixture reader validates the original five closure keys.
-        assert_eq!(epoch.maps.paragraph, epoch.paragraph);
-    }
-}
-
-#[test]
-fn capture_layout_epochs() {
-    let entries = include_str!("fixtures/s5-var-bundle.txt").lines()
-        .filter(|line| line.starts_with('@')).count();
-    let layouts = inflate(include_bytes!("fixtures/s5-layout-harvested.txt.zlib"));
-    assert!(entries >= 2);
-    assert!(layouts.lines().count() >= 2);
-}
-
-#[test]
 fn recorded_pops_matches_driver() {
+    if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
+        let input = std::fs::read(&path)
+            .unwrap_or_else(|err| panic!("cannot read live caller pops {path:?}: {err}"));
+        let epochs: Vec<LivePopsEpoch> = serde_json::from_slice(&input).unwrap();
+        assert!(epochs.len() > 5);
+        let mut checked = 0;
+        for (index, epoch) in epochs.into_iter().enumerate() {
+            let maps = epoch.maps.resolve(epoch.paragraph);
+            for (kind, row, expected) in epoch.calls {
+                let insn = instruction_rows::instruction(&row);
+                assert!(matches!(insn.mnemonic.as_str(), "call" | "lcall"));
+                assert_eq!(
+                    pops_resolve(&kind, &insn, &maps), expected,
+                    "live epoch {index}, {kind}:{:04x}", insn.addr,
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 100);
+        return;
+    }
+
     let mut checked = 0;
     for (epoch, inputs) in caller_epochs().iter().enumerate() {
         assert_eq!(inputs.streams.len(), inputs.pins.len());
@@ -97,8 +100,66 @@ fn recorded_pops_matches_driver() {
     assert!(checked > 100);
 }
 
+#[derive(serde::Deserialize)]
+struct LivePopsEpoch {
+    paragraph: i64,
+    maps: LivePopsMaps,
+    calls: Vec<(String, String, Option<i64>)>,
+}
+
+#[derive(serde::Deserialize)]
+struct LivePopsMaps {
+    pops_paragraph: i64,
+    system_seg: i64,
+    unit_rets: Vec<((i64, i64), i64)>,
+    pre_rets: HashMap<i64, i64>,
+    helper_pops: HashMap<i64, i64>,
+}
+
+impl LivePopsMaps {
+    fn resolve(self, paragraph: i64) -> PopsMaps {
+        assert_eq!(paragraph, self.pops_paragraph);
+        PopsMaps {
+            paragraph,
+            system_seg: self.system_seg,
+            unit_rets: self.unit_rets.into_iter().collect(),
+            pre_rets: self.pre_rets,
+            helper_pops: self.helper_pops,
+        }
+    }
+}
+
 #[test]
 fn unit_caller_shapes_ledger() {
+    if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
+        #[derive(serde::Deserialize)]
+        struct LiveEpoch {
+            paragraph: i64,
+            maps: LivePopsMaps,
+            bodies: HashMap<i64, Vec<String>>,
+            streams: Vec<(String, Vec<String>)>,
+            ret_of: HashMap<i64, i64>,
+            far_of: HashMap<i64, bool>,
+            expected: CallerShapes,
+        }
+
+        let epochs: Vec<LiveEpoch> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(epochs.len() > 5);
+        let decode = |rows: Vec<String>| {
+            rows.iter().map(|row| instruction_rows::instruction(row)).collect()
+        };
+        for (index, epoch) in epochs.into_iter().enumerate() {
+            let maps = epoch.maps.resolve(epoch.paragraph);
+            let bodies = epoch.bodies.into_iter().map(|(entry, rows)| (entry, decode(rows))).collect();
+            let streams = epoch.streams.into_iter().map(|(kind, rows)| (kind, decode(rows))).collect::<Vec<_>>();
+            let actual = unit_caller_shapes(
+                epoch.paragraph, &bodies, &epoch.ret_of, &epoch.far_of, &streams, &maps,
+            );
+            assert_eq!(actual, epoch.expected, "live epoch {index}");
+        }
+        return;
+    }
+
     let epochs = caller_epochs();
     assert!(epochs.len() > 5);
     for (index, epoch) in epochs.iter().enumerate() {
@@ -109,7 +170,10 @@ fn unit_caller_shapes_ledger() {
 }
 
 fn check_layouts(raw: &[u8]) -> usize {
-    let fixture = inflate(raw);
+    let fixture = match std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
+        Some(path) => serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
+        None => inflate(raw),
+    };
     for (index, row) in fixture.lines().enumerate() {
         let fields = items(parse(row));
         assert_eq!(fields.len(), 17);

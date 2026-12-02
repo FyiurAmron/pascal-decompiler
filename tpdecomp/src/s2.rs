@@ -849,17 +849,30 @@ pub fn sweep_bundle(
     returns: &HashMap<i64, i64>, paragraph: Option<i64>, scope_is_main: bool,
     cross_bytes: Option<&HashMap<i64, i64>>, g_plus: bool,
 ) -> FrameSweeps {
-    FrameSweeps {
-        words: sweep_val_word_depths(body, helpers),
-        chars: sweep_frame_chars(body, helpers),
-        caps: sweep_frame_caps_for_dialect(body, helpers, g_plus),
-        files: sweep_frame_files(body, helpers),
-        untyped: sweep_frame_untyped(body, helpers),
-        buffers: sweep_frame_bufs(body, helpers),
-        arrays: sweep_frame_arrays(body, scope_is_main),
-        arguments: sweep_callarg_strings(body, starts, returns, paragraph, cross_bytes),
-        string_ops: sweep_string_op_depths(body, helpers),
+    #[cfg(test)]
+    let mut observed = HashSet::new();
+    macro_rules! sweep {
+        ($name:ident => $call:expr) => {{
+            let value = $call;
+            #[cfg(test)]
+            observed.insert(stringify!($name));
+            value
+        }};
     }
+    let result = FrameSweeps {
+        words: sweep!(sweep_val_word_depths => sweep_val_word_depths(body, helpers)),
+        chars: sweep!(sweep_frame_chars => sweep_frame_chars(body, helpers)),
+        caps: sweep!(sweep_frame_caps => sweep_frame_caps_for_dialect(body, helpers, g_plus)),
+        files: sweep!(sweep_frame_files => sweep_frame_files(body, helpers)),
+        untyped: sweep!(sweep_frame_untyped => sweep_frame_untyped(body, helpers)),
+        buffers: sweep!(sweep_frame_bufs => sweep_frame_bufs(body, helpers)),
+        arrays: sweep!(sweep_frame_arrays => sweep_frame_arrays(body, scope_is_main)),
+        arguments: sweep!(sweep_callarg_strings => sweep_callarg_strings(body, starts, returns, paragraph, cross_bytes)),
+        string_ops: sweep!(sweep_string_op_depths => sweep_string_op_depths(body, helpers)),
+    };
+    #[cfg(test)]
+    crate::live_capture::record(|calls| calls.frame_sweeps.push(observed));
+    result
 }
 
 /// The S2 subsystem bridge: all 9 span sweeps in one FFI

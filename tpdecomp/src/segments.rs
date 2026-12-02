@@ -1750,17 +1750,13 @@ pub mod bridge {
                 "unit reachability does not match the requested segment"
             ));
         }
-        Ok(records.into_iter().map(|record| {
-            let offset = record.offset;
-            let end = offset + record.bytes.len() as i64 + 1;
-            let code = reachability.as_ref().is_some_and(|trace| {
-                (offset..end).any(|byte| trace.code_offsets.contains(&byte))
-            });
-            let ambiguous = reachability.as_ref().is_some_and(|trace| {
-                (offset..end).any(|byte| trace.ambiguous_offsets.contains(&byte))
-            });
+        Ok(records.into_iter().map(|mut record| {
+            if let Some(trace) = &reachability {
+                record.annotate_overlap(&trace.code_offsets, &trace.ambiguous_offsets);
+            }
             super::UnitString::new(
-                offset, record.bytes, record.kind.to_owned(), record.run, code, ambiguous,
+                record.offset, record.bytes, record.kind.to_owned(), record.run,
+                record.code_overlap, record.ambiguous_overlap,
             )
         }).collect())
     }

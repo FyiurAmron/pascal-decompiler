@@ -295,6 +295,31 @@ pub enum MoveBufTarget {
     Pair(i64, String),
 }
 
+#[derive(Clone, Debug)]
+pub enum BufferProbeInput {
+    Integer(i64),
+    Tuple(usize, Result<i64, crate::span::ProbeArgsError>, String),
+    Unsupported,
+}
+
+pub fn move_buf_probe(
+    ctx: &SpanCtx, kind: &str, target: BufferProbeInput,
+) -> Result<Option<String>, crate::span::ProbeArgsError> {
+    let operand = match target {
+        BufferProbeInput::Integer(value) => MoveBufTarget::Int(value),
+        BufferProbeInput::Tuple(len, segment, offset) if kind == "abs" => {
+            crate::span::check_probe_arity(len, 2)?;
+            MoveBufTarget::Pair(segment?, offset)
+        }
+        _ => return Ok(None),
+    };
+    Ok(move_buf_text(ctx, kind, &operand))
+}
+
+pub fn has_pointer_table_field(len: usize) -> bool {
+    len >= 7
+}
+
 /// Twin of `unit_reconstruct._move_buf_text`: Pascal text for
 /// a Move/FillChar buffer arm.
 pub fn move_buf_text(
@@ -1406,6 +1431,16 @@ pub fn word_ref_entry(
         _ => return None,
     };
     Some((name, kind.to_string()))
+}
+
+/// Resolve a word reference whose tag has not yet been validated.
+pub fn word_ref_entry_with_tag(
+    ctx: &SpanCtx,
+    tag: &crate::span::Val,
+    val: i64,
+) -> Option<(String, String)> {
+    let crate::span::Val::Str(tag) = tag else { return None };
+    word_ref_entry(ctx, tag, val)
 }
 
 /// Twin of `unit_reconstruct._real_const`: (literal, stop)
@@ -4012,41 +4047,24 @@ pub mod probe {
             // offset renders through `{}`): str/float fail
             // with ValueError, anything else with TypeError.
             if let Ok(tuple) = target.cast::<pyo3::types::PyTuple>() {
-                if tuple.len() != 2 {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
-                        "too many values to unpack",
-                    ));
-                }
+                use crate::span::ProbeArgsError;
+                crate::span::check_probe_arity(tuple.len(), 2)?;
                 let seg = tuple.get_item(0)?;
-                if let Ok(seg) = seg.extract::<i64>() {
-                    let off = tuple.get_item(1)?.str()?.to_string();
-                    return Ok(move_buf_text(
-                        &ctx,
-                        buf_kind,
-                        &MoveBufTarget::Pair(seg, off),
-                    ));
-                }
-                let is_str = seg.cast::<pyo3::types::PyString>().is_ok();
-                let is_float = seg.cast::<pyo3::types::PyFloat>().is_ok();
-                if is_str || is_float {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
-                        "bad seg",
-                    ));
-                }
-                return Err(pyo3::exceptions::PyTypeError::new_err(
-                    "bad seg",
-                ));
+                let (segment, offset) = if let Ok(seg) = seg.extract::<i64>() {
+                    (Ok(seg), tuple.get_item(1)?.str()?.to_string())
+                } else if seg.is_instance_of::<pyo3::types::PyString>()
+                    || seg.is_instance_of::<pyo3::types::PyFloat>()
+                {
+                    (Err(ProbeArgsError::Value), String::new())
+                } else {
+                    (Err(ProbeArgsError::Type), String::new())
+                };
+                return Ok(move_buf_probe(&ctx, buf_kind, BufferProbeInput::Tuple(tuple.len(), segment, offset))?);
             }
-            return Ok(None);
+            return Ok(move_buf_probe(&ctx, buf_kind, BufferProbeInput::Unsupported)?);
         }
-        if let Ok(value) = target.extract::<i64>() {
-            return Ok(move_buf_text(
-                &ctx,
-                buf_kind,
-                &MoveBufTarget::Int(value),
-            ));
-        }
-        Ok(None)
+        let input = target.extract::<i64>().map_or(BufferProbeInput::Unsupported, BufferProbeInput::Integer);
+        Ok(move_buf_probe(&ctx, buf_kind, input)?)
     }
 
     #[pyfunction]
@@ -4123,11 +4141,7 @@ pub mod probe {
     ) -> PyResult<Option<String>> {
         let ctx = span_ctx_from_py(ctx)?;
         let items: Vec<Bound<PyAny>> = part.extract()?;
-        if items.len() != 5 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "bad ifield part",
-            ));
-        }
+        crate::span::check_probe_arity(items.len(), 5)?;
         let factor: i64 = items[2].extract()?;
         let disp: i64 = items[3].extract()?;
         let width: i64 = items[4].extract()?;
@@ -4141,12 +4155,16 @@ pub mod probe {
         val: i64,
     ) -> PyResult<Option<(String, String)>> {
         let ctx = span_ctx_from_py(ctx)?;
-        // A non-string tag misses both branches, exactly
-        // like the original's comparisons.
-        let Ok(tag) = tag.extract::<String>() else {
-            return Ok(None);
+        // Only strings matter to the resolver. Keep integer tags as integers
+        // and let any other unsupported value use the same miss path.
+        let tag = if let Ok(tag) = tag.extract::<String>() {
+            crate::span::Val::Str(tag)
+        } else if tag.is_instance_of::<pyo3::types::PyInt>() {
+            tag.extract::<i64>().map_or(crate::span::Val::None, crate::span::Val::Int)
+        } else {
+            crate::span::Val::None
         };
-        Ok(word_ref_entry(&ctx, &tag, val))
+        Ok(word_ref_entry_with_tag(&ctx, &tag, val))
     }
 
     #[pyfunction]
@@ -4263,11 +4281,7 @@ pub mod probe {
         part: &Bound<PyAny>,
     ) -> PyResult<(String, i64, i64, i64, i64)> {
         let items: Vec<Bound<PyAny>> = part.extract()?;
-        if items.len() != 6 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "bad table part",
-            ));
-        }
+        crate::span::check_probe_arity(items.len(), 6)?;
         Ok((
             items[1].extract()?,
             items[2].extract()?,
@@ -4294,7 +4308,7 @@ pub mod probe {
     ) -> PyResult<Option<(String, String, Option<i64>)>> {
         let ctx = span_ctx_from_py(ctx)?;
         let items: Vec<Bound<PyAny>> = part.extract()?;
-        if items.len() < 7 {
+        if !has_pointer_table_field(items.len()) {
             return Ok(None);
         }
         let space: String = items[1].extract()?;
@@ -4358,11 +4372,7 @@ pub mod probe {
         if tag == "ifield" {
             return Ok(IfieldCounter::Nested(Box::new(part_from_py(obj)?)));
         }
-        if items.len() != 4 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "bad counter",
-            ));
-        }
+        crate::span::check_probe_arity(items.len(), 4)?;
         Ok(IfieldCounter::Flat(
             tag,
             items[1].extract()?,
@@ -4374,11 +4384,7 @@ pub mod probe {
     /// Parse an ("ifield", counter, factor, disp, width) part.
     fn part_from_py(obj: &Bound<PyAny>) -> PyResult<IfieldPart> {
         let items: Vec<Bound<PyAny>> = obj.extract()?;
-        if items.len() != 5 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "bad ifield part",
-            ));
-        }
+        crate::span::check_probe_arity(items.len(), 5)?;
         Ok(IfieldPart {
             counter: counter_from_py(&items[1])?,
             factor: items[2].extract()?,
@@ -4460,11 +4466,7 @@ pub mod probe {
     ) -> PyResult<Option<String>> {
         let ctx = span_ctx_from_py(ctx)?;
         let items: Vec<Bound<PyAny>> = group.extract()?;
-        if items.len() != 9 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "bad tablefield group",
-            ));
-        }
+        crate::span::check_probe_arity(items.len(), 9)?;
         let addbase: Option<i64> = items[5].extract()?;
         let explicit: bool = items[8].is_truthy()?;
         Ok(table_field_text(

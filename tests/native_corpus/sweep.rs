@@ -37,10 +37,23 @@ struct Group {
 pub struct Fixture {
     streams: [(&'static str, &'static [MInsn]); 3],
     groups: HashMap<GroupKey, Group>,
+    inputs: HashMap<&'static str, &'static str>,
+    live: bool,
 }
 
 impl Fixture {
-    pub fn load(text: &'static str) -> Self {
+    pub fn from_reference(text: &'static str) -> Self {
+        static LIVE: OnceLock<String> = OnceLock::new();
+        match std::env::var_os("TPDECOMP_SWEEP_ORACLE") {
+            Some(path) => Self::load(LIVE.get_or_init(|| {
+                std::fs::read_to_string(&path)
+                    .unwrap_or_else(|err| panic!("cannot read sweep oracle {path:?}: {err}"))
+            }), true),
+            None => Self::load(text, false),
+        }
+    }
+
+    fn load(text: &'static str, live: bool) -> Self {
         static STREAMS: OnceLock<[(&str, Vec<MInsn>, String); 3]> = OnceLock::new();
         let streams = STREAMS.get_or_init(|| {
             [("BOMBKI", BOMBKI), ("OTCHLAN", OTCHLAN), ("DIGIWARR", DIGIWARR)].map(|(name, raw)| {
@@ -60,6 +73,13 @@ impl Fixture {
         }
 
         let mut groups = HashMap::new();
+        let mut inputs = HashMap::new();
+        for line in text.lines().filter_map(|line| line.strip_prefix("# input ")) {
+            let (key, value) = line.split_once('\t').unwrap();
+            if let Some(previous) = inputs.insert(key, value) {
+                assert_eq!(previous, value, "conflicting sweep inputs for {key}");
+            }
+        }
         for group in text.split("\n@").skip(1) {
             let (header, rows) = group.split_once('\n').unwrap_or((group, ""));
             let mut fields = header.split_whitespace();
@@ -72,7 +92,24 @@ impl Fixture {
         Self {
             streams: streams.each_ref().map(|(name, insns, _)| (*name, insns.as_slice())),
             groups,
+            inputs,
+            live,
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn live_input<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        self.live.then(|| {
+            let value = self.inputs.get(key).unwrap_or_else(|| panic!("missing sweep input {key}"));
+            serde_json::from_str(value).unwrap_or_else(|err| panic!("invalid sweep input {key}: {err}"))
+        })
+    }
+
+    #[allow(dead_code)]
+    pub fn image_name(&self, insns: &[MInsn]) -> &'static str {
+        self.streams.iter().find_map(|&(name, stream)| {
+            std::ptr::eq(insns, stream).then_some(name)
+        }).expect("full corpus stream")
     }
 
     pub fn check<C, R: SweepValue>(
@@ -118,8 +155,9 @@ impl Fixture {
         let mut groups = 0;
         for (image, insns) in self.streams {
             for (setting, config) in configurations(insns) {
-                let group = &self.groups[&(test, image, setting)];
-                let mut hits = group.rows.lines().map(|row| {
+                let group = self.groups.get(&(test, image, setting))
+                    .unwrap_or_else(|| panic!("{test}: missing oracle group for {image} {setting}"));
+                let mut hits = group.rows.lines().filter(|row| !row.starts_with("# input ")).map(|row| {
                     let (index, value) = row.split_once('\t').unwrap();
                     (index.parse::<usize>().unwrap(), value)
                 }).peekable();

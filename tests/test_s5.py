@@ -201,11 +201,14 @@ def _prefix_sweep_helpers(py_fn, rs_name):
 
 
 @NEEDS_S5
-def test_var_bundle_ledger():
+def test_var_bundle_ledger(native_alignment):
     """The bridge matches both entries per captured epoch."""
     from tpdecomp.mz import parse_mz
+    from native_corpus.oracle_rows import instruction_row
     entries, _ = captured_epochs()
     checked = 0
+    cases = []
+    anchored_input = None
     for pos, epoch in enumerate(entries):
         flags = epoch["flags"]
         helpers = R._var_sweep_helpers(epoch["data"])
@@ -231,14 +234,53 @@ def test_var_bundle_ledger():
             assert [tuple(item) for item in got] == \
                 [tuple(item) for item in want], \
                 "epoch %d" % pos
+        if native_alignment is not None:
+            cases.append(dict(
+                entry=epoch["entry"], code=list(map(instruction_row, code)),
+                kind_code=list(map(instruction_row, kind_code)), data_size=data_size,
+                helpers=helpers, expected=want, **flags,
+            ))
+            if kind_code:
+                anchored_input = (epoch, kind_code, data_size, helpers)
         checked += 1
     assert checked >= 2
+    if native_alignment is not None:
+        if not any(case["entry"] == "anchored" for case in cases):
+            # The current corpus can take the main entry for both games.
+            # Exercise the anchored entry directly with harvested unit code.
+            assert anchored_input is not None
+            epoch, unit_code, data_size, helpers = anchored_input
+            flags = epoch["flags"]
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setenv("TPDECOMP_RUST", "0")
+                patch.setattr(R, "_CONSERVATIVE_BYTES", flags["conservative"])
+                patch.setattr(R, "_SCALAR_BYTES", flags["scalar"])
+                patch.setattr(R, "_SCALAR_RUN_MAX", flags["run_max"])
+                want = R._var_items_unit_anchored(epoch["data"], unit_code)
+            cases.append(dict(
+                entry="anchored", code=list(map(instruction_row, unit_code)),
+                kind_code=[], data_size=data_size, helpers=helpers, expected=want, **flags,
+            ))
+        native_alignment("native_corpus", "var_bundle_ledger", cases)
+
+
+def _layout_fixture_row(args, scalar, run_max, expected):
+    from native_corpus.oracle_rows import fixture_value
+
+    fields = list(args)
+    longints = fields[5]
+    fields[5] = {
+        pair: ("push" in kinds) + 2 * ("load" in kinds)
+        for pair, kinds in longints.items()
+    }
+    return fixture_value([*fields, scalar, run_max, expected])
 
 
 @_needs("s5_var_layout")
-def test_s5_var_layout_harvested():
+def test_s5_var_layout_harvested(native_alignment):
     _, layouts = captured_epochs()
     checked = 0
+    cases = []
     for pos, rec in enumerate(layouts):
         (base, data_size, word_refs, byte_refs, push_offs,
          longints, strings, word_cells, shortstrings,
@@ -251,15 +293,20 @@ def test_s5_var_layout_harvested():
             short_cells, extra_bytes, elements, caps,
             foreign_refs, False, rec["scalar"], rec["run_max"])
         assert got == want, "layout %d" % pos
+        if native_alignment is not None:
+            cases.append(_layout_fixture_row(rec["args"], rec["scalar"], rec["run_max"], want))
         checked += 1
     assert checked >= 2
+    if native_alignment is not None:
+        native_alignment("native_caller_layout", "s5_var_layout_harvested", "\n".join(cases))
 
 
 @_needs("s5_var_layout")
-def test_s5_var_layout_fuzz():
+def test_s5_var_layout_fuzz(native_alignment):
     import random
     rng = random.Random(20261120)
     kinds = ["push", "load"]
+    cases = []
     for trial in range(300):
         base = rng.choice([0x50, 0x52])
         data_size = rng.choice([0, 1, 100, 1000, 65535])
@@ -298,6 +345,13 @@ def test_s5_var_layout_fuzz():
             short_cells, extra_bytes, elements, caps,
             foreign_refs, False, scalar, run_max)
         assert got == want, "fuzz %d" % trial
+        if native_alignment is not None:
+            args = (base, data_size, word_refs, byte_refs, push_offs,
+                    longints, strings, word_cells, shortstrings, short_cells,
+                    extra_bytes, elements, caps, foreign_refs)
+            cases.append(_layout_fixture_row(args, scalar, run_max, want))
+    if native_alignment is not None:
+        native_alignment("native_caller_layout", "s5_var_layout_fuzz", "\n".join(cases))
 
 
 @_needs("s5_site_is_string")

@@ -817,19 +817,26 @@ def test_digiwarr_main_shell_procedures_keep_headers(digiwarr_bundle):
     ]
 
 
-def test_bare_piece_call_across_label_declines(digiwarr_bundle):
-    """A bare call stays BASM when a label relationship crosses it.
+def test_bare_piece_call_across_label_declines(digiwarr_data, monkeypatch):
+    """The call at 0F03h depends on the piece entry and label scope.
 
-    DIGIWARR's main-body `call TPD_CODE_PREFIX_01` sits
-    between jumps to @L0F06 and the label itself: the
-    bare arm declines the split (the label is bare text,
-    matched by address against the jumps' refs) instead
-    of stranding the jumps from their label.
+    Without splicing it enters 1Ch bytes into the piece and stays BASM.
+    With splicing it calls the piece entry, and the preceding branch
+    already targets a Pascal label outside the assembler block.
     """
-    text = digiwarr_bundle["DIGIWARR.PAS"]
+    from tpdecomp.project import reconstruct_bundle
+
+    monkeypatch.setenv("TPDECOMP_MAIN_PROCS_AS_UNITS", "0")
+    text = reconstruct_bundle(digiwarr_data, "DIGIWARR.EXE")["DIGIWARR.PAS"]
     assert "call TPD_CODE_PREFIX_01" in text
+    assert "call TPD_CODE_PREFIX_01 + 1Ch" in text
     assert not any(line.strip() == "TPD_CODE_PREFIX_01;"
                    for line in text.splitlines())
+
+    monkeypatch.setenv("TPDECOMP_MAIN_PROCS_AS_UNITS", "1")
+    text = reconstruct_bundle(digiwarr_data, "DIGIWARR.EXE")["DIGIWARR.PAS"]
+    assert "    jne L0F06\n  end;\n  TPD_CODE_PREFIX_01;\n  L0F06:\n" in text
+    assert "call TPD_CODE_PREFIX_01" not in text
 
 
 def test_c7_zero_word_store_stays_basm(digiwarr_bundle):

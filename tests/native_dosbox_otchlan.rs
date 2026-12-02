@@ -53,7 +53,7 @@ fn compiles_raw_otchlan_bundle() {
     let source = &linked.files.sources["OTCHLAN.PAS"];
     assert!(source.contains("procedure TPD_CODE_PREFIX_14(A0: Integer; A1: Integer; var A2: string);"));
     assert!(source.contains("procedure TPD_CODE_PREFIX_15(var A0: Word);"));
-    if std::env::var("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() == Ok("1") {
+    if std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() != Some(std::ffi::OsStr::new("0")) {
         assert!(source.contains("for L2843 := 1 to Length(G0346[L2824].F000B) do begin"));
         assert!(source.contains("L1536 := L1536 + L1280;"));
         assert!(linked.files.sources.values().any(|unit| {
@@ -74,10 +74,10 @@ mod crt {
     use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain, VerifiedBundleLink};
     use tpdecomp_rs::bundle_render::BundleFiles;
     use tpdecomp_rs::emu::{compile_make, compiler_units_at, verified_compiler_at, CompilerBuild};
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
     use tpdecomp_rs::mz::{parse_mz_bytes, Mz};
     use tpdecomp_rs::toolchain::system_symbols_at;
-    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
+    use tpdecomp_rs::tpu_layout::{read_tpu, split_library, TpuVersion};
 
     const RAW: &[u8] = include_bytes!("../corpus/OTCHLAN.EXE");
 
@@ -86,22 +86,25 @@ mod crt {
         units: Option<PathBuf>,
         work_root: PathBuf,
         bundle: BundleFiles,
-        sources: IndexMap<String, String>,
-        objects: IndexMap<String, Vec<u8>>,
-        direct: IndexMap<String, Vec<u8>>,
     }
 
     impl Build {
-        fn compile(&self, sources: &IndexMap<String, String>, objects: &IndexMap<String, Vec<u8>>)
+        fn compile(&self, sources: &IndexMap<String, String>, objects: &IndexMap<String, Vec<u8>>,
+            units: Option<&Path>)
             -> IndexMap<String, Vec<u8>>
         {
             let output = compile_make(&CompilerBuild {
-                compiler: &self.compiler, units: self.units.as_deref(), work_root: &self.work_root,
+                compiler: &self.compiler, units, work_root: &self.work_root,
                 sources, timeout: Some(30), objects: Some(objects), mtimes: &Default::default(),
             }, "OTCHLAN").unwrap();
             assert!(output.contains_key("OTCHLAN.EXE"), "{:?}",
                 output.get("OTCHLAN.LOG").map(|log| String::from_utf8_lossy(log)));
             output
+        }
+
+        fn sources(&self) -> IndexMap<String, String> {
+            self.bundle.sources.iter()
+                .map(|(name, text)| (name.strip_suffix(".PAS").unwrap().into(), text.clone())).collect()
         }
     }
 
@@ -112,26 +115,90 @@ mod crt {
             let compiler = verified_compiler_at(root, "7.01").unwrap();
             let units = compiler_units_at(&compiler);
             let symbols = system_symbols_at(root);
-            let bundle = reconstruct_exe_bundle_with_splice(RAW, Path::new("OTCHLAN.EXE"), root,
-                symbols.as_ref(), Some(&Default::default()), &Default::default(), true).unwrap();
-            let sources = bundle.sources.iter()
-                .map(|(name, text)| (name.strip_suffix(".PAS").unwrap().into(), text.clone())).collect();
+            let bundle = reconstruct_exe_bundle_without_ledger(
+                RAW, &root.join("corpus/OTCHLAN.EXE"), root, symbols.as_ref(),
+            ).unwrap();
+            let work_root = root.join("build/tmp");
+            std::fs::create_dir_all(&work_root).unwrap();
+            Build { compiler, units, work_root, bundle }
+        })
+    }
+
+    struct DirectBuild {
+        sources: IndexMap<String, String>,
+        objects: IndexMap<String, Vec<u8>>,
+        output: IndexMap<String, Vec<u8>>,
+    }
+
+    fn provided_build() -> &'static DirectBuild {
+        static PROVIDED: OnceLock<DirectBuild> = OnceLock::new();
+        PROVIDED.get_or_init(|| {
+            // Match Python's workdir_files + compile_make: the provided Crt
+            // replaces stock Crt in the library and shadows its audit OBJ.
+            let build = build();
+            let sources = build.sources();
+            let backed: std::collections::HashSet<_> = build.bundle.binaries.keys()
+                .filter_map(|name| name.strip_suffix(".TPU").map(str::to_ascii_uppercase)).collect();
+            let mut objects = IndexMap::new();
+            let stock = std::fs::read(build.compiler.join("TURBO.TPL")).unwrap();
+            let mut library = stock.clone();
+            let mut binaries: Vec<_> = build.bundle.binaries.iter().collect();
+            binaries.sort_unstable_by_key(|(name, _)| *name);
+            for (name, bytes) in binaries {
+                if name.starts_with('_') {
+                    continue;
+                }
+                if name.ends_with(".TPU") {
+                    objects.insert(name.to_ascii_uppercase(), bytes.clone());
+                    if let Some(patched) = tpdecomp_rs::tpu_layout::splice_library_unit(&library, bytes) {
+                        library = patched;
+                    }
+                } else if name.strip_suffix(".OBJ").is_some_and(|stem| !backed.contains(&stem.to_ascii_uppercase())) {
+                    objects.insert(name.clone(), bytes.clone());
+                }
+            }
+            let crt_in_library = |library: &[u8]| {
+                split_library(library).unwrap().into_iter()
+                    .find(|unit| unit.name.eq_ignore_ascii_case("Crt")).unwrap().bytes.to_vec()
+            };
+            assert_ne!(crt_in_library(&stock), crt_in_library(&library));
+            assert_eq!(crt_in_library(&library), build.bundle.binaries["Crt.TPU"]);
+            assert!(!objects.contains_key("Crt.OBJ"));
+            objects.insert("TURBO.TPL".into(), library);
+            let output = build.compile(&sources, &objects, build.units.as_deref());
+            assert_eq!(output["Crt.TPU"], build.bundle.binaries["Crt.TPU"]);
+            DirectBuild { sources, objects, output }
+        })
+    }
+
+    fn pas_obj_build() -> &'static DirectBuild {
+        static DIRECT: OnceLock<DirectBuild> = OnceLock::new();
+        DIRECT.get_or_init(|| {
+            let build = build();
+            let bundle = &build.bundle;
+            let sources = build.sources();
             let mut objects: IndexMap<_, _> = bundle.binaries.iter()
-                .filter(|(name, _)| !name.starts_with('_') && name.as_str() != "Crt.OBJ")
+                .filter(|(name, _)| !name.starts_with('_') && !name.eq_ignore_ascii_case("Crt.TPU"))
                 .map(|(name, bytes)| {
                     let filename = if name.ends_with(".TPU") { name.to_uppercase() } else { name.clone() };
                     (filename, bytes.clone())
                 }).collect();
-            // TPC resolves Crt from TURBO.TPL before considering a loose TPU.
-            let stock = std::fs::read(compiler.join("TURBO.TPL")).unwrap();
-            let patched = tpdecomp_rs::tpu_layout::splice_library_unit(&stock, &objects["CRT.TPU"]).unwrap();
-            objects.insert("TURBO.TPL".into(), patched);
-            let mut build = Build {
-                compiler, units, work_root: root.join("build/tmp"), bundle, sources, objects,
-                direct: IndexMap::new(),
-            };
-            build.direct = build.compile(&build.sources, &build.objects);
-            build
+            // TPC searches the TPL first. Remove stock Crt from this private
+            // library so the reference has to mint it from the emitted PAS+OBJ.
+            assert!(!std::fs::read_dir(&build.compiler).unwrap().any(|entry| {
+                entry.unwrap().file_name().to_string_lossy().eq_ignore_ascii_case("CRT.TPU")
+            }), "reference compiler directory already contains a loose Crt.TPU");
+            let mut without_crt = std::fs::read(build.compiler.join("TURBO.TPL")).unwrap();
+            let stock_crt = split_library(&without_crt).unwrap().into_iter()
+                .find(|unit| unit.name.eq_ignore_ascii_case("Crt")).unwrap();
+            let stock_crt_range = stock_crt.offset..stock_crt.offset + stock_crt.bytes.len();
+            without_crt.drain(stock_crt_range);
+            assert!(split_library(&without_crt).unwrap().iter().all(|unit| !unit.name.eq_ignore_ascii_case("Crt")));
+            objects.insert("TURBO.TPL".into(), without_crt);
+            assert!(bundle.sources["Crt.PAS"].contains("{$L Crt.OBJ}"));
+            assert!(objects.contains_key("Crt.OBJ"));
+            let output = build.compile(&sources, &objects, None);
+            DirectBuild { sources, objects, output }
         })
     }
 
@@ -164,7 +231,8 @@ mod crt {
         use tpdecomp_rs::s6::disassemble_rs;
 
         let build = build();
-        let rebuilt = &build.direct;
+        let direct = provided_build();
+        let rebuilt = &direct.output;
         let original = parse_mz_bytes(RAW).unwrap();
         let linked = parse_mz_bytes(&rebuilt["OTCHLAN.EXE"]).unwrap();
         for filename in ["TPD0D57.TPU", "TPD13ED.TPU", "Crt.TPU"] {
@@ -176,8 +244,8 @@ mod crt {
         let main_row = rows.iter().find(|row| row.filename == "OTCHLAN.PAS").unwrap();
         assert_eq!(main_row.content_diffs, Some(0));
 
-        let main = &build.sources["OTCHLAN"];
-        assert!(build.sources["TPD0D57"].contains("function P66A7(A0: Word): Word;"));
+        let main = &direct.sources["OTCHLAN"];
+        assert!(direct.sources["TPD0D57"].contains("function P66A7(A0: Word): Word;"));
         assert_eq!(main.lines().filter(|line| line.contains("P66A7(") && line.contains(":=")).count(), 11);
         assert!(main.contains("G5888 := TPD0D57.P66A7(2) + 16;"));
         assert!(main.contains("G58A8 := G58A8 - P66A7(100);"));
@@ -220,8 +288,8 @@ mod crt {
         assert_eq!(head[0].mnemonic, "lcall");
         assert_eq!(head[0].far_call.unwrap().1, 0);
         assert_eq!(head[1].mnemonic, "lcall");
-        assert_eq!(head[1].far_call.unwrap().1, 0x0d);
         let paragraph = |name| *map.segments.iter().find(|(_, unit)| unit.as_str() == name).unwrap().0;
+        assert_eq!(head[1].far_call.unwrap(), (paragraph("Crt"), 0x0d));
         assert_eq!(map.resolve(paragraph("Dos"), 0x36), Some(("Dos".into(), "GetTime".into())));
         let original_host = analyse_linked_unit(&original, 0x0d57).unwrap().code;
         let linked_host = analyse_linked_unit(&linked, paragraph("TPD0D57")).unwrap().code;
@@ -279,11 +347,12 @@ mod crt {
         use tpdecomp_rs::{ledger::origin_paragraph, mapfile::parse_map_text, stock_patch::parse_stock_patch};
 
         let build = build();
+        let direct = &provided_build().output;
         let baked = read_tpu(&build.bundle.binaries["Crt.TPU"], TpuVersion::Tp70).unwrap();
         let block = &baked.code.blocks[2];
         let original = parse_mz_bytes(RAW).unwrap();
-        let linked = parse_mz_bytes(&build.direct["OTCHLAN.EXE"]).unwrap();
-        let map = parse_map_text(&String::from_utf8_lossy(&build.direct["OTCHLAN.MAP"])).unwrap();
+        let linked = parse_mz_bytes(&direct["OTCHLAN.EXE"]).unwrap();
+        let map = parse_map_text(&String::from_utf8_lossy(&direct["OTCHLAN.MAP"])).unwrap();
         let linked_para = *map.segments.iter().find(|(_, name)| *name == "Crt").unwrap().0;
         let wrapper = build.bundle.sources.get("_Crt.PAS")
             .unwrap_or_else(|| &build.bundle.sources["Crt.PAS"]);
@@ -331,21 +400,37 @@ mod crt {
     #[test]
     #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
     fn otchlan_minted_tpu_links_standalone() {
-        let build = build();
-        let tpu = &build.direct["Crt.TPU"];
+        // The Python reference builds with workdir_files, which already
+        // supplies Crt.TPU and replaces the Crt image in TURBO.TPL.
+        let direct = provided_build();
+        let tpu = &direct.output["Crt.TPU"];
         assert_eq!(read_tpu(tpu, TpuVersion::Tp70).unwrap().code.name, "Crt");
-        let mut sources = build.sources.clone();
-        let mut objects = build.objects.clone();
+        let mut sources = direct.sources.clone();
+        let mut objects = direct.objects.clone();
         assert!(sources.shift_remove("Crt").is_some());
-        objects.shift_remove("Crt.OBJ");
+        assert!(!objects.contains_key("Crt.OBJ"));
         objects.insert("CRT.TPU".into(), tpu.clone());
-        let again = build.compile(&sources, &objects);
-        assert_eq!(again["OTCHLAN.EXE"], build.direct["OTCHLAN.EXE"]);
+        let build = build();
+        let again = build.compile(&sources, &objects, build.units.as_deref());
+        assert_eq!(again["OTCHLAN.EXE"], direct.output["OTCHLAN.EXE"]);
     }
 
     #[test]
-    #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
-    fn otchlan_link_ledger_applies_tpu_bundle() {
+    #[ignore = "requires TPC 7.01 and a DOS emulator; native Crt PAS+OBJ fails with Error 46, undefined external TPDR1BAE"]
+    fn otchlan_crt_pas_obj_mints_standalone_tpu() {
+        let direct = pas_obj_build();
+        let tpu = &direct.output["Crt.TPU"];
+        assert_eq!(read_tpu(tpu, TpuVersion::Tp70).unwrap().code.name, "Crt");
+        let mut sources = direct.sources.clone();
+        let mut objects = direct.objects.clone();
+        assert!(sources.shift_remove("Crt").is_some());
+        assert!(objects.shift_remove("Crt.OBJ").is_some());
+        objects.insert("CRT.TPU".into(), tpu.clone());
+        let again = build().compile(&sources, &objects, None);
+        assert_eq!(again["OTCHLAN.EXE"], direct.output["OTCHLAN.EXE"]);
+    }
+
+    fn check_ledger_relink(reference: &[u8]) {
         let build = build();
         let verified = verified_link();
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -364,13 +449,24 @@ mod crt {
         let [row] = matches.as_slice() else { panic!("expected one Crt.TPU row") };
         assert_eq!(row.linked_para, Some(0x1b4c));
         assert_eq!((row.orig_size, row.linked_size), (Some(1568), Some(1568)));
-        let mut sources = build.sources.clone();
-        sources.shift_remove("Crt");
-        assert!(!sources.contains_key("Crt1") && !sources.contains_key("_Crt1"));
-        let mut objects = build.objects.clone();
-        objects.shift_remove("Crt.OBJ");
-        objects.insert("CRT.TPU".into(), files.binaries["Crt.TPU"].clone());
-        let again = build.compile(&sources, &objects);
-        assert_eq!(again["OTCHLAN.EXE"], build.direct["OTCHLAN.EXE"]);
+        assert!(!files.sources.contains_key("Crt1.PAS") && !files.sources.contains_key("_Crt1.PAS"));
+        let again = verify_prepared_bundle(RAW, files, &BundleToolchain {
+            compiler: &build.compiler, units: build.units.as_deref(), work_root: &build.work_root,
+            timeout: Some(30),
+        }).unwrap();
+        assert_eq!(verified.link.executable.as_slice(), reference);
+        assert_eq!(again.link.executable.as_slice(), reference);
+    }
+
+    #[test]
+    #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
+    fn otchlan_link_ledger_applies_tpu_bundle() {
+        check_ledger_relink(&provided_build().output["OTCHLAN.EXE"]);
+    }
+
+    #[test]
+    #[ignore = "requires TPC 7.01 and a DOS emulator; native Crt PAS+OBJ reference fails with Error 46, undefined external TPDR1BAE"]
+    fn otchlan_link_ledger_matches_crt_pas_obj_build() {
+        check_ledger_relink(&pas_obj_build().output["OTCHLAN.EXE"]);
     }
 }

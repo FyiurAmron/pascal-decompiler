@@ -38,13 +38,103 @@ pub fn insns_from_list(obj: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
 }
 
 /// One analyzed span's instructions, built once per span.
-#[cfg(feature = "python")]
-#[pyclass]
+#[cfg_attr(feature = "python", pyclass)]
 pub struct SpanView {
     pub insns: Vec<MInsn>,
     /// `id()` of the mirrored Python list (stale-context guard).
-    #[pyo3(get)]
     pub source_id: usize,
+}
+
+impl SpanView {
+    pub fn snapshot(insns: &[MInsn], source_id: usize, enabled: bool) -> Option<Self> {
+        enabled.then(|| Self { insns: insns.to_vec(), source_id })
+    }
+
+    pub fn matches_source(&self, source_id: usize, count: usize) -> bool {
+        self.source_id == source_id && self.insns.len() == count
+    }
+}
+
+pub fn accelerator_enabled(available: bool, setting: Option<&str>) -> bool {
+    available && setting != Some("0")
+}
+
+/// Select the preserved span only while its source identity and length match.
+pub fn probe_source<'a>(
+    scope: Option<&'a SpanView>, source_id: usize, insns: &'a [MInsn],
+) -> (bool, &'a [MInsn]) {
+    match scope.filter(|view| view.matches_source(source_id, insns.len())) {
+        Some(view) => (true, &view.insns),
+        None => (false, insns),
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_accel_routing {
+    use super::*;
+    use crate::{m1, s1a, s6::disassemble_rs};
+
+    fn instructions(bytes: &[u8]) -> Vec<MInsn> {
+        disassemble_rs(bytes, 0, &HashSet::new())
+    }
+
+    // Standalone tests cover the snapshot guard and both source slices.
+    // The Python shim's environment and dispatch counters belong to its own suite.
+    #[test]
+    fn accel_fallback_when_disabled() {
+        let insns = instructions(b"\xc7\x06\x50\x00\x05\x00");
+        let enabled = accelerator_enabled(true, Some("0"));
+        assert!(!enabled);
+        let scope = SpanView::snapshot(&insns, 1, enabled);
+        let (probed, source) = probe_source(scope.as_ref(), 1, &insns);
+        assert!(!probed);
+        assert!(std::ptr::eq(source, insns.as_slice()));
+        assert_eq!(s1a::word_const_assign(&source[0]), Some((0x50, 5)));
+    }
+
+    #[test]
+    #[ignore = "standalone no-op: no optional accelerator"]
+    fn accel_enabled_by_default() {
+        // Standalone Rust has no optional accelerator to enable.
+    }
+
+    #[test]
+    fn accel_path_pins_routing() {
+        let insns = instructions(b"\x8d\x7e\xf0\x16\x57");
+        let scope = SpanView::snapshot(&insns, 1, true).unwrap();
+        let other = SpanView::snapshot(&instructions(b"\x90"), 2, true).unwrap();
+        for (scope, expected_probe) in [(Some(&scope), true), (None, false), (Some(&other), false)] {
+            let (probed, source) = probe_source(scope, 1, &insns);
+            assert_eq!(probed, expected_probe);
+            let expected_source = if expected_probe { scope.unwrap().insns.as_slice() } else { &insns };
+            assert!(std::ptr::eq(source, expected_source));
+            assert_eq!(m1::lea_str_arm(source, 0), Some((16, 5)));
+        }
+    }
+
+    #[test]
+    fn route_falls_back_when_list_grows() {
+        let mut insns = instructions(b"\x8d\x7e\xf0\x16\x57");
+        let scope = SpanView::snapshot(&insns, 1, true).unwrap();
+        insns.extend(instructions(b"\x90"));
+        let (probed, source) = probe_source(Some(&scope), 1, &insns);
+        assert!(!probed);
+        assert_eq!(source.len(), 4);
+        assert_eq!(source[3].raw, b"\x90");
+        assert!(std::ptr::eq(source, insns.as_slice()));
+        assert_eq!(m1::lea_str_arm(source, 0), Some((16, 5)));
+    }
+
+    #[test]
+    fn span_context_fallback_without_rust() {
+        let insns = instructions(b"\x8d\x76\xf0\x16\x57");
+        let scope = SpanView::snapshot(&insns, 1, accelerator_enabled(true, Some("0")));
+        assert!(scope.is_none());
+        let (probed, source) = probe_source(scope.as_ref(), 1, &insns);
+        assert!(!probed);
+        assert!(std::ptr::eq(source, insns.as_slice()));
+        assert_eq!(m1::lea_str_arm(source, 0), None);
+    }
 }
 
 #[cfg(feature = "python")]
@@ -76,6 +166,35 @@ impl SpanView {
     fn len(&self) -> usize {
         self.insns.len()
     }
+
+    #[getter]
+    fn source_id(&self) -> usize {
+        self.source_id
+    }
+
+}
+
+/// Argument shape checks shared by the standalone and Python-facing probes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeArgsError {
+    Value,
+    Index,
+    Type,
+}
+
+#[cfg(feature = "python")]
+impl From<ProbeArgsError> for PyErr {
+    fn from(error: ProbeArgsError) -> Self {
+        match error {
+            ProbeArgsError::Value => pyo3::exceptions::PyValueError::new_err("bad probe arguments"),
+            ProbeArgsError::Index => pyo3::exceptions::PyIndexError::new_err("probe index out of range"),
+            ProbeArgsError::Type => pyo3::exceptions::PyTypeError::new_err("bad probe argument type"),
+        }
+    }
+}
+
+pub fn check_probe_arity(len: usize, expected: usize) -> Result<(), ProbeArgsError> {
+    if len == expected { Ok(()) } else { Err(ProbeArgsError::Value) }
 }
 
 /// The context maps matchers consult, built once per span next to

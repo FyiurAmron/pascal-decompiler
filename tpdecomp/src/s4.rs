@@ -158,9 +158,14 @@ pub struct MirrorLine {
     pub text: String,
     pub nbytes: i64,
     pub is_comment: bool,
+    /// Record offset for a comment describing raw pre-entry string bytes.
+    pub literal_note_at: Option<i64>,
     pub defs: Vec<i64>,
     pub refs: Vec<i64>,
     pub insn: Option<MInsn>,
+    pub shape_insns: Option<Vec<MInsn>>,
+    pub twin_insns: Option<Vec<MInsn>>,
+    pub jump_target: Option<i64>,
     pub span: Option<(i64, i64)>,
     pub call_to: Option<i64>,
     pub stmt: bool,
@@ -630,6 +635,7 @@ fn try_pascal_label(
             text: format!("  {name}:"),
             nbytes: 0,
             is_comment: false,
+            literal_note_at: None,
             defs: vec![target],
             refs: vec![target],
             insn: None,
@@ -641,6 +647,7 @@ fn try_pascal_label(
             extra_cost: 0.0,
             cont: false,
             main_branch_target: false,
+            ..Default::default()
         },
     );
     ops.push(SplitOp::InsertPlabel(tpos, target));
@@ -725,6 +732,7 @@ pub(crate) fn instruction_as_data(line: &MirrorLine, source_comments: Option<boo
             text,
             nbytes,
             is_comment: false,
+            literal_note_at: None,
             defs: Vec::new(),
             refs: Vec::new(),
             insn: None,
@@ -736,6 +744,7 @@ pub(crate) fn instruction_as_data(line: &MirrorLine, source_comments: Option<boo
             extra_cost: 0.0,
             cont: false,
             main_branch_target: false,
+            ..Default::default()
         });
     }
     fresh
@@ -943,6 +952,8 @@ pub fn split_main_source(
     items: Vec<MirrorLine>, comments: bool,
 ) -> Result<Vec<Vec<MirrorLine>>, SplitOutcome> {
     let (tape, items) = split_items(items, BLOCK_EXTRA, 36800.0, &STATEMENT_METRIC, false, Some(comments));
+    #[cfg(test)]
+    crate::live_capture::record(|calls| calls.split_outcomes.push((tape.outcome.clone(), tape.notes.len())));
     let SplitOutcome::Groups(groups) = tape.outcome else {
         return Err(tape.outcome);
     };
@@ -1006,21 +1017,35 @@ pub mod probe {
     use crate::span::MInsn;
 
     pub(crate) fn mirror_of(obj: &Bound<PyAny>) -> PyResult<twin::MirrorLine> {
+        let decode = |raw: &Bound<PyAny>| -> PyResult<MInsn> {
+            Ok(MInsn {
+                addr: raw.getattr("addr")?.extract()?,
+                raw: raw.getattr("raw")?.extract()?,
+                mnemonic: raw.getattr("mnemonic")?.extract()?,
+                op_str: raw.getattr("op_str")?.extract()?,
+                reloc: raw.getattr("reloc")?.extract()?,
+                branch_target: raw.getattr("branch_target")?.extract()?,
+                far_call: raw.getattr("far_call")?.extract()?,
+                id: raw.getattr("id")?.extract()?,
+            })
+        };
+        let optional = |name| match obj.getattr(name) {
+            Ok(value) if !value.is_none() => Ok(Some(value)),
+            Ok(_) => Ok(None),
+            Err(error) if error.is_instance_of::<pyo3::exceptions::PyAttributeError>(obj.py()) => Ok(None),
+            Err(error) => Err(error),
+        };
+        let sequence = |name| -> PyResult<Option<Vec<MInsn>>> {
+            optional(name)?.map(|value| {
+                value.try_iter()?.map(|record| decode(&record?)).collect()
+            }).transpose()
+        };
         let insn = {
             let raw = obj.getattr("insn")?;
             if raw.is_none() {
                 None
             } else {
-                Some(MInsn {
-                    addr: raw.getattr("addr")?.extract()?,
-                    raw: raw.getattr("raw")?.extract::<Vec<u8>>()?,
-                    mnemonic: raw.getattr("mnemonic")?.extract()?,
-                    op_str: raw.getattr("op_str")?.extract()?,
-                    reloc: raw.getattr("reloc")?.extract()?,
-                    branch_target: raw.getattr("branch_target")?.extract()?,
-                    far_call: raw.getattr("far_call")?.extract()?,
-                    id: raw.getattr("id")?.extract()?,
-                })
+                Some(decode(&raw)?)
             }
         };
         let span = {
@@ -1036,9 +1061,13 @@ pub mod probe {
             text: obj.getattr("text")?.extract()?,
             nbytes: obj.getattr("nbytes")?.extract()?,
             is_comment: obj.getattr("is_comment")?.extract()?,
+            literal_note_at: None,
             defs: obj.getattr("defs")?.extract::<Vec<i64>>()?,
             refs: obj.getattr("refs")?.extract::<Vec<i64>>()?,
             insn,
+            shape_insns: sequence("shape_insns")?,
+            twin_insns: sequence("twin_insns")?,
+            jump_target: optional("jump_target")?.map(|value| value.extract()).transpose()?,
             span,
             call_to: obj.getattr("call_to")?.extract()?,
             stmt: obj.getattr("stmt")?.extract()?,

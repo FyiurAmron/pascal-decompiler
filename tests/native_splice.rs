@@ -257,19 +257,56 @@ fn splice_reverts_declined_split() {
 
 #[test]
 fn splice_finds_span_inside_piece() {
+    use tpdecomp_rs::exe::{PreEntryKind, PreEntryLayout, PreEntryRegion};
+    use tpdecomp_rs::pre_entry_text::pre_entry_asm_items;
+    use tpdecomp_rs::span_text::AssemblyContext;
+
     let data = b"\x03ABC\xc8\x02\x00\x00\x90\x90\xc9\xc3";
-    let mut groups = vec![vec![
-        line("    db 03h, 'ABC'", 4, 0, 4),
+    let layout = PreEntryLayout {
+        spans: vec![(4, 12)],
+        regions: vec![PreEntryRegion { start: 0, end: 4, kind: PreEntryKind::Literal(b"ABC".to_vec()) }],
+    };
+    let mut group = pre_entry_asm_items(data, &layout, &[0].into(), &Default::default(), AssemblyContext {
+        code_units: &Default::default(), entries: &Default::default(), system: None,
+        far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
+        paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
+        comments: true,
+    });
+    assert_eq!(group[0].text, "{ code-referenced Pascal short string at 0000h }");
+    group.extend([
+        note(true),
         line("    enter 2, 0", 4, 4, 8), line("    ret", 1, 11, 12),
-    ]];
+    ]);
+    let mut groups = vec![group.clone()];
     let mut candidate = shell_candidate(4, 12, 0, statement("  Assign(f, 'ABC');", 3, 8, 11));
     candidate.records = vec![0];
-    let result = splice_pre_entry_spans(data, &mut groups, &mut [(0, 0)].into(), &[candidate],
+    let mut reference_groups = vec![vec![
+        line("    db 03h, 'ABC'", 4, 0, 4),
+        line("    enter 2, 0", 4, 4, 8),
+        line("    ret", 1, 11, 12),
+    ]];
+    let reference = splice_pre_entry_spans(
+        data, &mut reference_groups, &mut [(0, 0)].into(), std::slice::from_ref(&candidate),
+        &Default::default(), &mut [(0, 0)].into(),
+    );
+    assert_eq!(reference.applied, [4].into());
+    assert!(reference.headers.is_empty());
+    assert_eq!(reference.bases, [(0, 4)].into());
+    assert_eq!(texts(&reference_groups[0]), ["  Assign(f, 'ABC');"]);
+    let result = splice_pre_entry_spans(data, &mut groups, &mut [(0, 0)].into(), std::slice::from_ref(&candidate),
         &Default::default(), &mut [(0, 0)].into());
     assert_eq!(result.applied, [4].into());
     assert!(result.headers.is_empty());
     assert_eq!(result.bases, [(0, 4)].into());
-    assert_eq!(texts(&groups[0]), ["  Assign(f, 'ABC');"]);
+    assert_eq!(texts(&groups[0]), ["{ head }", "  Assign(f, 'ABC');"]);
+
+    // A replacement whose call cannot be resolved restores the raw listing.
+    candidate.lines = vec![statement("  P0004(f);", 3, 8, 11)];
+    let mut groups = vec![group.clone()];
+    let result = splice_pre_entry_spans(data, &mut groups, &mut [(0, 0)].into(), &[candidate],
+        &Default::default(), &mut Default::default());
+    assert!(result.applied.is_empty());
+    assert_eq!(texts(&groups[0]), texts(&group));
 }
 
 #[test]

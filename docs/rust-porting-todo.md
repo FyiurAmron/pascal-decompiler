@@ -253,12 +253,13 @@ per-call routing was measured and fully reverted.
   renderer accepts prepared shared variable declarations and can
   spell resolved far relocations in pre-entry procedures.
   Pre-entry candidate conversion and whole-shell splicing run in the
-  standalone path with `TPDECOMP_MAIN_PROCS_AS_UNITS=1`. On identical
-  scan and grouping inputs, the candidate and replacement line traces
-  matched for OTCHLAN, DIGIWARR, and BOMBKI. The DIGIWARR trial linked with
-  recovered System and reached `7/26` stock coverage. The default OTCHLAN
+  standalone path by default; `TPDECOMP_MAIN_PROCS_AS_UNITS=0` disables
+  them. On identical scan and grouping inputs, the candidate and
+  replacement line traces matched for OTCHLAN, DIGIWARR, and BOMBKI.
+  The DIGIWARR trial linked with
+  recovered System and reached `7/26` stock coverage. The pre-splice OTCHLAN
   bundle links byte-for-byte with recovered System and its existing
-  initialized-data carrier. The opt-in OTCHLAN splice also links
+  initialized-data carrier. The OTCHLAN splice also links
   byte-for-byte after recovering the record-table bound of its nested
   Byte `for` and regenerating the loop's compiler workspace.
   Native program-wide caller planning now feeds source-unit emission.
@@ -269,17 +270,85 @@ per-call routing was measured and fully reverted.
 Out of scope for this program: behavior changes of any
 kind, public API changes.
 
+## Standalone test census
+
+The [census](rust-test-census.tsv) lists both suites, including individual
+parameterized cases and opt-ins. Grades describe the mapped test contract.
+The [alignment proposal](rust-test-alignment-proposal.md) records the gaps
+found in the original set of partial mappings.
+
+| Grade | Python core | Python extra | Python total | Rust total |
+| --- | ---: | ---: | ---: | ---: |
+| 1. Fully compatible | 1056 | 372 | 1428 | 1428 |
+| 2. Partially compatible | 9 | 0 | 9 | 9 |
+| 3. Not compatible | 3 | 1 | 4 | 91 |
+| Total | 1068 | 373 | 1441 | 1528 |
+
+1. **Fully compatible:** equivalent inputs, behavior under test, and
+   assertions. Native types, precomputed constants for fixed cases, and
+   equivalent compiler fixtures can preserve a contract. Where the
+   reference computes a fresh result, the external test driver can supply
+   that result to the standalone test without making Cargo depend on Python.
+2. **Partially compatible:** meaningful overlap with a coverage gap. This
+   includes retaining the native half of a differential in a replay, omitting
+   assertions, or forcing the splice route where the reference uses defaults.
+   A passing frozen replay checks its saved cases. A live differential
+   also checks whether those cases still agree with current Python.
+3. **Not compatible:** the mapped test substitutes an unrelated or vacuous
+   check for the central contract, or has no reference counterpart. The
+   grade includes unmapped supplementary tests and explicit standalone
+   no-ops for accelerator enablement, context conversion, and Found
+   round-tripping. The Python suite still checks those three boundaries.
+
+An equivalent test can fail because the implementation differs. Record that
+failure separately from the grade and keep the reference assertion intact.
+Matching final output alone does not establish parity when the reference
+also checks scheduling, accounting, returned metadata, or intermediate
+writeback. Test those properties on the native production path.
+
+To run the live word-assignment battery and corpus comparison, build the
+Python extension, then run `pytest -v --native-alignment tests/test_accel.py`.
+The live matcher and nested checks use the same standalone implementations
+as the Cargo tests:
+
+```sh
+python tests/live_matcher_edges.py
+python tests/live_shape_parity.py
+python tests/live_sweep_oracle.py
+python tests/live_s1b_parity.py
+python tests/native_corpus/live_parity.py --stage s2 --stage s3
+```
+
+The stage runner also accepts `s4`, `s5`, and `s6`. The live TPU helper
+runner uses
+`pytest -v -m "" --native-alignment tests/test_s1b_helpers.py::test_native_context_helper_alignment`.
+
+Plain Cargo runs use the recorded inputs and results. The external gates feed
+fresh oracle results to Rust test code and leave Python dispatch and foreign
+argument checks in pytest.
+
+Of the 796 original partial pairs, 787 now have fully compatible tests.
+The other nine retain partial grades for Python-specific dispatch and
+malformed tuple conversion. Production ports and direct assertions closed
+the independent census gaps in the numeric-condition qualifier, parallel
+checksum batching, returned unit-string overlap flags, and splitter line
+writeback.
+
+The corpus capture checks exercise live standalone reconstruction; the
+default TP 7.0 main-only bundle build passes the frame-sweep threshold.
+The config test installs both candidate tools and checks selection before
+and after applying the preference. The Systex test remains opt-in on
+Rust for the compiler and emulator dependency.
+
+Refresh the identifiers with `pytest --collect-only -q -m ""` and
+`cargo test --no-default-features --tests -- --list`. List Python's default
+selection and Rust's `--ignored --list` separately to verify the tier
+columns. Review shared helpers and entry points as well as assertions before
+changing a grade.
+
 ## Validation Plan
 
-- Track at least one standalone Rust counterpart for each collected Python
-  test case in the [test census](rust-test-census.tsv). Parameterized cases
-  have separate rows. `verified` marks a passing standalone test with
-  equivalent inputs and assertions. `partial` marks reviewed assertion
-  overlap, `diverges` marks a known conflicting assertion, and `unmapped`
-  means no counterpart has been confirmed. Only `verified` counts as 1:1.
-  Refresh the inventories with `pytest --collect-only -q -m ""` and
-  `cargo test --no-default-features --tests -- --list`. List the Python
-  default selection and Rust `--ignored --list` separately for the tiers.
+- Track test contract gaps in the census alongside the standalone migration.
 - Per batch: the batch's differential or lockstep tests
   green, plus `pytest -q` (core gate) green.
 - Per slice: `pytest -q` green with `TPDECOMP_RUST=1` and

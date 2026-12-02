@@ -3,6 +3,7 @@ use std::panic::catch_unwind;
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
+use serde::{de::DeserializeOwned, Deserialize};
 use tpdecomp_rs::model::{ParamSlotMirror, SigMin};
 use tpdecomp_rs::span::Val;
 use tpdecomp_rs::{s1a, s1b_help};
@@ -12,10 +13,43 @@ mod write_groups;
 #[path = "typed_operands.rs"]
 mod typed_operands;
 
+#[path = "../support/fixture_value.rs"]
+#[allow(dead_code)]
+mod fixture_value;
 #[path = "../support/match_value.rs"]
 #[allow(dead_code)]
 mod match_value;
 use match_value::{List, SweepValue};
+
+fn live_oracle<T: DeserializeOwned>() -> Option<T> {
+    std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE").map(|path| {
+        let json = std::fs::read(path).expect("read helper oracle");
+        serde_json::from_slice(&json).expect("decode helper oracle")
+    })
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum NativeFailure {
+    UnknownArithmeticOp,
+    EmptySubscript,
+    Unsubscriptable,
+    MissingRealExponent,
+}
+
+fn check_failure(expected: NativeFailure, run: impl FnOnce() + std::panic::UnwindSafe) {
+    let panic = catch_unwind(run).expect_err("expected a native panic");
+    let message = panic.downcast_ref::<String>().map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied()).unwrap();
+    let actual = match message {
+        "unknown arith op" => NativeFailure::UnknownArithmeticOp,
+        "empty subscript" => NativeFailure::EmptySubscript,
+        "unsubscriptable" => NativeFailure::Unsubscriptable,
+        "index out of bounds: the len is 0 but the index is 0" => NativeFailure::MissingRealExponent,
+        _ => panic!("unexpected failure: {message}"),
+    };
+    assert_eq!(actual, expected);
+}
 
 fn names<const N: usize>(
     rows: [(i64, &str, &str); N],
@@ -34,6 +68,8 @@ fn long_imm_battery() {
         (b"\x81\x7e\xfc\x34\x12", 2, None),
         (b"\x81\x7e\xfc\x00\x80", 2, None),
         (b"\x81\x7e\xfc\xff\x7f", 2, None),
+        (b"\x83\xbe\x00\xff\x80", 1, Some(-128)),
+        (b"\x81\xbe\x00\xff\x00\x80", 2, Some(-32768)),
         (b"\x90", 1, None),
         (b"", 2, None),
     ] {
@@ -136,9 +172,14 @@ fn file_argument_battery() {
             assert_eq!(s1a::file_argument(&standard, name, offset), expected, "{standard:?}, {offset}");
         }
     }
-    let standard = [0x06a2, 0x07a2].into();
-    assert_eq!(s1a::file_argument(&standard, "F", 0x06a2), "");
-    assert_eq!(s1a::file_argument(&standard, "G", 0x1234), "G, ");
+    let (standard, expected): (HashSet<i64>, [String; 2]) =
+        if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        } else {
+            ([0x06a2, 0x07a2].into(), [String::new(), "G, ".into()])
+        };
+    assert_eq!(s1a::file_argument(&standard, "F", 0x06a2), expected[0]);
+    assert_eq!(s1a::file_argument(&standard, "G", 0x1234), expected[1]);
 }
 
 #[test]
@@ -196,7 +237,12 @@ fn arith_operand_battery() {
     ] {
         assert_eq!(s1a::arith_operand(raw, op), expected, "{raw:02x?}, {op}");
     }
-    assert!(catch_unwind(|| s1a::arith_operand(b"\x90", "xor")).is_err());
+    // Both Python entry points raise KeyError; the raw native leaf reports
+    // the same unsupported operation as a panic.
+    let (raw, op, expected) = live_oracle().unwrap_or_else(|| {
+        (b"\x90".to_vec(), "xor".to_owned(), NativeFailure::UnknownArithmeticOp)
+    });
+    check_failure(expected, || { s1a::arith_operand(&raw, &op); });
 }
 
 fn string_slot(capacity: Option<i64>) -> ParamSlotMirror {
@@ -244,9 +290,13 @@ fn result_temp_bytes_battery() {
 
 #[test]
 fn layout_lo_battery() {
-    assert_eq!(s1a::layout_lo(Some(1)), 1);
-    assert_eq!(s1a::layout_lo(Some(0)), 0);
-    assert_eq!(s1a::layout_lo(None), 0);
+    // The native helper owns the fallback from an absent bound. Only the
+    // extension can see that the bound was absent on a legacy Python tuple.
+    let cases: [(Option<i64>, i64); 3] =
+        live_oracle().unwrap_or([(Some(1), 1), (Some(0), 0), (None, 0)]);
+    for (lo, expected) in cases {
+        assert_eq!(s1a::layout_lo(lo), expected, "{lo:?}");
+    }
 }
 
 #[test]
@@ -390,8 +440,17 @@ fn string_chain_levels_battery() {
     ] {
         assert_eq!(s1a::string_chain_levels(&parts), expected, "{parts:?}");
     }
-    assert!(catch_unwind(|| s1a::string_chain_levels(&[Val::Tuple(vec![]), Val::Tuple(vec![])])).is_err());
-    assert!(catch_unwind(|| s1a::string_chain_levels(&[Val::Int(0), Val::Int(1)])).is_err());
+    // Distinguish the two failures without giving the native leaf Python
+    // exception types. The optional oracle carries the original tuple shape.
+    let failures = live_oracle::<[(String, NativeFailure); 2]>().map(|cases| {
+        cases.map(|(parts, expected)| (fixture_value::items(fixture_value::parse(&parts)), expected))
+    }).unwrap_or_else(|| [
+        (vec![Val::Tuple(vec![]), Val::Tuple(vec![])], NativeFailure::EmptySubscript),
+        (vec![Val::Int(0), Val::Int(1)], NativeFailure::Unsubscriptable),
+    ]);
+    for (parts, expected) in failures {
+        check_failure(expected, || { s1a::string_chain_levels(&parts); });
+    }
 }
 
 #[test]
@@ -455,10 +514,33 @@ fn fold_call_battery() {
         ("", vec![""], "", "", 100, 127, vec![""]),
         ("F(", vec![accented], ");", ",", 100, 127, vec![accented_line.as_str()]),
         ("F(", vec![accented], ");", ",", 100, 6, vec![accented_line.as_str()]),
-        ("F(", vec!["a"], ");", ",", 100, 127, vec!["F(a);"]),
     ] {
         let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
         assert_eq!(s1a::fold_call(open, &args, close, trail, limit, cap), expected);
+    }
+
+    // The native API receives explicit settings. Compare them with actual
+    // two-argument Python calls, including both default width boundaries.
+    let default_cases = live_oracle::<[(String, Vec<String>, Vec<String>); 5]>().unwrap_or_else(|| {
+        let a = "a".repeat(60);
+        let b = "b".repeat(61);
+        let c = "c".repeat(62);
+        let left = "x".repeat(48);
+        let right = "y".repeat(47);
+        let over = "y".repeat(48);
+        let tail = "z".repeat(30);
+        [
+            ("F(".into(), vec!["a".into()], vec!["F(a);".into()]),
+            ("F(".into(), vec![a.clone(), b.clone()], vec![format!("F({a}, {b});")]),
+            ("F(".into(), vec![a.clone(), c.clone()], vec![format!("F({a},"), format!("    {c});")]),
+            ("F(".into(), vec![left.clone(), right.clone(), tail.clone()],
+                vec![format!("F({left}, {right},"), format!("    {tail});")]),
+            ("F(".into(), vec![left.clone(), over.clone(), tail.clone()],
+                vec![format!("F({left},"), format!("    {over}, {tail});")]),
+        ]
+    });
+    for (opener, args, expected) in default_cases {
+        assert_eq!(s1a::fold_call(&opener, &args, ");", ",", 100, 127), expected, "{args:?}");
     }
 }
 
@@ -588,10 +670,11 @@ fn pascal_string_literal_escapes_shortstring_bytes() {
 fn s1b_real_literal_targeted() {
     check_literal_results("real_literal_targeted", 11, |raw, _| s1b_help::real_literal(raw));
     assert_eq!(s1b_help::real_literal(&[0; 6]), "0.0");
-    let panic = catch_unwind(|| s1b_help::real_literal(&[])).unwrap_err();
-    let message = panic.downcast_ref::<String>().map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied()).unwrap();
-    assert!(message.contains("index out of bounds"), "{message}");
+    // The extension guards the missing exponent with IndexError before the
+    // native leaf can panic on the same zero-length input.
+    let (raw, expected) = live_oracle::<(Vec<u8>, NativeFailure)>()
+        .unwrap_or((Vec::new(), NativeFailure::MissingRealExponent));
+    check_failure(expected, || { s1b_help::real_literal(&raw); });
 }
 
 #[test]

@@ -15,7 +15,7 @@ use sweep::{helper_names, sweeps, Fixture};
 
 fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
-    FIXTURE.get_or_init(|| Fixture::load(include_str!("fixtures/s1a-sweep-results.txt")))
+    FIXTURE.get_or_init(|| Fixture::from_reference(include_str!("fixtures/s1a-sweep-results.txt")))
 }
 
 macro_rules! single_instruction {

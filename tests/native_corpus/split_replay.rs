@@ -1,4 +1,4 @@
-use super::{drop_asm_def, instruction_as_data, pascal_label_name, split_tape, MetricConsts,
+use super::{drop_asm_def, instruction_as_data, pascal_label_name, split_items, split_tape, MetricConsts,
     MirrorLine, SplitOp, SplitOutcome};
 use crate::s6::MInsn;
 use std::collections::{BTreeSet, HashMap};
@@ -55,7 +55,18 @@ fn raw_bytes(hex: &str) -> Vec<u8> {
 }
 
 fn decoded_line(row: &str) -> CapturedLine<'_> {
-    let fields = row.strip_suffix("\t.").unwrap().split('\t').collect::<Vec<_>>();
+    type InsnRow = (i64, String, i64, bool, Option<i64>, Option<(i64, i64)>, String, String);
+    let row = row.strip_suffix("\t.").unwrap();
+    let (row, metadata) = row.split_once("\tmeta\t").map_or((row, None), |(row, metadata)| {
+        (row, Some(metadata))
+    });
+    let (shape_insns, twin_insns, jump_target): (Option<Vec<InsnRow>>, Option<Vec<InsnRow>>, Option<i64>) =
+        metadata.map(|field| serde_json::from_str(field).unwrap()).unwrap_or_default();
+    let instructions = |rows: Option<Vec<InsnRow>>| rows.map(|rows| rows.into_iter()
+        .map(|(addr, raw, id, reloc, branch_target, far_call, mnemonic, op_str)| {
+            MInsn { addr, raw: raw_bytes(&raw), id, reloc, branch_target, far_call, mnemonic, op_str }
+        }).collect());
+    let fields = row.split('\t').collect::<Vec<_>>();
     let flags = fields[0].parse::<u8>().unwrap();
     let insn = match &fields[11..] {
         [] => None,
@@ -79,6 +90,7 @@ fn decoded_line(row: &str) -> CapturedLine<'_> {
             stmt: flags & 2 != 0,
             plabel: flags & 4 != 0,
             cont: flags & 8 != 0,
+            literal_note_at: None,
             main_branch_target: false,
             nbytes: fields[1].parse().unwrap(),
             defs: numbers(fields[2]),
@@ -89,6 +101,9 @@ fn decoded_line(row: &str) -> CapturedLine<'_> {
             extra_cost: fields[7].parse().unwrap(),
             text: source_text(fields[8]),
             insn,
+            shape_insns: instructions(shape_insns),
+            twin_insns: instructions(twin_insns),
+            jump_target,
         },
         frame: fields[9],
         and_parts: fields[10],
@@ -128,7 +143,12 @@ fn replay(items: &mut Vec<CapturedLine<'_>>, ops: &[SplitOp]) {
 }
 
 fn assert_line(actual: &CapturedLine<'_>, expected: &CapturedLine<'_>, epoch: usize, index: usize) {
-    let (a, b) = (&actual.source, &expected.source);
+    assert_source(&actual.source, &expected.source, epoch, index);
+    assert_eq!((actual.frame, actual.and_parts), (expected.frame, expected.and_parts),
+        "epoch {epoch}, line {index}");
+}
+
+fn assert_source(a: &MirrorLine, b: &MirrorLine, epoch: usize, index: usize) {
     assert_eq!(
         (&a.text, a.nbytes, a.is_comment, &a.defs, &a.refs, a.span, a.call_to, a.stmt,
             a.plabel, a.site, a.extra_cost, a.cont),
@@ -142,7 +162,7 @@ fn assert_line(actual: &CapturedLine<'_>, expected: &CapturedLine<'_>, epoch: us
     };
     assert_eq!(a.insn.as_ref().map(insn_fields), b.insn.as_ref().map(insn_fields),
         "epoch {epoch}, line {index}");
-    assert_eq!((actual.frame, actual.and_parts), (expected.frame, expected.and_parts),
+    assert_eq!((&a.shape_insns, &a.twin_insns, a.jump_target), (&b.shape_insns, &b.twin_insns, b.jump_target),
         "epoch {epoch}, line {index}");
 }
 
@@ -192,13 +212,58 @@ fn reference_leaf_results(section: &str) -> &'static str {
     }).unwrap()
 }
 
-#[test]
-fn capture_epochs() {
-    assert!(reference_captures().cases.len() / 4 > 50);
+#[derive(serde::Deserialize)]
+struct LiveSplit {
+    dictionary: Vec<String>,
+    epochs: Vec<LiveEpoch>,
+    bytes: Vec<String>,
+    db: HashMap<String, Vec<i64>>,
+    edges: Vec<(String, String)>,
+    labels: Vec<(i64, String)>,
+}
+
+#[derive(serde::Deserialize)]
+struct LiveEpoch {
+    items: Vec<usize>,
+    mutated: Vec<usize>,
+    costs: Vec<String>,
+    conditions: Vec<(String, String)>,
+    metric: [String; 4],
+    block_extra: String,
+    cap: String,
+    ranges: Option<Vec<(usize, usize)>>,
+    far_pins: Option<Vec<i64>>,
+}
+
+impl LiveEpoch {
+    fn metric(&self) -> MetricConsts {
+        let [def_extra, stmt_extra, if_extra, numif_extra] =
+            self.metric.each_ref().map(|value| value.parse::<f64>().unwrap());
+        MetricConsts { def_extra, stmt_extra, if_extra, numif_extra }
+    }
+}
+
+impl LiveSplit {
+    fn items(&self, indices: &[usize]) -> Vec<CapturedLine<'_>> {
+        indices.iter().map(|&index| decoded_line(&self.dictionary[index])).collect()
+    }
+}
+
+fn live_split() -> Option<&'static LiveSplit> {
+    static LIVE: OnceLock<LiveSplit> = OnceLock::new();
+    let path = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE")?;
+    Some(LIVE.get_or_init(|| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()))
 }
 
 #[test]
 fn s4_data_byte_exhaustive() {
+    if let Some(live) = live_split() {
+        assert_eq!(live.bytes.len(), 256);
+        for (byte, expected) in (0..=255).zip(&live.bytes) {
+            assert_eq!(super::data_byte_text(byte), *expected, "{byte:02x}");
+        }
+        return;
+    }
     let results = reference_leaf_results("bytes").split_whitespace().collect::<Vec<_>>();
     assert_eq!(results.len(), 256);
     for (byte, expected) in (0..=255).zip(results) {
@@ -208,6 +273,13 @@ fn s4_data_byte_exhaustive() {
 
 #[test]
 fn s4_db_split_corpus() {
+    if let Some(live) = live_split() {
+        assert!(live.db.len() > 100);
+        for (raw, expected) in &live.db {
+            assert_eq!(super::db_nbytes_split(&raw_bytes(raw)), *expected, "{raw}");
+        }
+        return;
+    }
     let expected: HashMap<_, _> = reference_leaf_results("db").lines().map(|row| {
         let (raw, counts) = row.split_once('\t').unwrap();
         let raw = if raw == "-" { Vec::new() } else { raw_bytes(raw) };
@@ -226,6 +298,19 @@ fn s4_db_split_corpus() {
 
 #[test]
 fn s4_cond_extra_corpus() {
+    if let Some(live) = live_split() {
+        assert!(!live.epochs.is_empty());
+        assert_eq!(live.edges.len(), 4);
+        for (index, epoch) in live.epochs.iter().enumerate() {
+            let edges = if index == 0 { live.edges.as_slice() } else { &[] };
+            let metric = epoch.metric();
+            for (text, expected) in epoch.conditions.iter().chain(edges) {
+                assert_eq!(super::cond_extra(text, &metric), expected.parse::<f64>().unwrap(),
+                    "epoch {index}: {text}");
+            }
+        }
+        return;
+    }
     let expected: HashMap<_, _> = reference_leaf_results("conditions").lines().map(|row| {
         let (text, cost) = row.split_once('\t').unwrap();
         (source_text(text), cost.parse::<f64>().unwrap())
@@ -243,6 +328,13 @@ fn s4_cond_extra_corpus() {
 
 #[test]
 fn s4_pascal_label_name_targets() {
+    if let Some(live) = live_split() {
+        assert!(live.labels.len() >= 4);
+        for (target, expected) in &live.labels {
+            assert_eq!(pascal_label_name(*target), *expected, "{target:04x}");
+        }
+        return;
+    }
     let mut targets = BTreeSet::from([0, 1, 0xffff, 0x10000]);
     for line in reference_captures().input_lines() {
         targets.extend(line.defs.iter().chain(&line.refs).copied());
@@ -260,6 +352,24 @@ fn s4_pascal_label_name_targets() {
 
 #[test]
 fn s4_line_cost_corpus() {
+    if let Some(live) = live_split() {
+        let mut checked = 0;
+        for (index, epoch) in live.epochs.iter().enumerate() {
+            let items = live.items(&epoch.items);
+            let metric = epoch.metric();
+            let definitions = items.iter().enumerate().flat_map(|(slot, line)| {
+                line.source.defs.iter().map(move |&target| (target, slot))
+            }).collect::<HashMap<_, _>>();
+            assert_eq!(items.len(), epoch.costs.len());
+            for (slot, (line, expected)) in items.iter().zip(&epoch.costs).enumerate() {
+                assert_eq!(line.source.cost(&definitions, slot, &metric), expected.parse::<f64>().unwrap(),
+                    "epoch {index}, line {slot}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 1000);
+        return;
+    }
     let captures = reference_captures();
     let expected = reference_leaf_results("line_cost").lines().collect::<Vec<_>>();
     assert_eq!(expected.len(), captures.cases.len() / 4);
@@ -283,6 +393,33 @@ fn s4_line_cost_corpus() {
 
 #[test]
 fn split_bundle_ledger() {
+    if let Some(live) = live_split() {
+        assert!(live.epochs.len() > 50);
+        for (index, epoch) in live.epochs.iter().enumerate() {
+            let mut items = live.items(&epoch.items);
+            let expected = live.items(&epoch.mutated);
+            let (tape, written) = split_items(items.iter().map(|line| line.source.clone()).collect(),
+                epoch.block_extra.parse().unwrap(), epoch.cap.parse().unwrap(), &epoch.metric(), true, Some(true));
+            let outcome = match (&epoch.ranges, &epoch.far_pins) {
+                (Some(ranges), None) => SplitOutcome::Groups(ranges.clone()),
+                (None, Some(pins)) => SplitOutcome::FarBlocked(pins.clone()),
+                (None, None) => SplitOutcome::Irreducible,
+                (Some(_), Some(_)) => panic!("conflicting outcomes for epoch {index}"),
+            };
+            assert_eq!(tape.outcome, outcome, "epoch {index}");
+            assert!(tape.notes.iter().all(|note| note.starts_with("  groups: split ")));
+            assert_eq!(written.len(), expected.len(), "epoch {index}");
+            for (slot, (actual, expected)) in written.iter().zip(&expected).enumerate() {
+                assert_source(actual, &expected.source, index, slot);
+            }
+            replay(&mut items, &tape.ops);
+            assert_eq!(items.len(), expected.len(), "epoch {index}");
+            for (slot, (actual, expected)) in items.iter().zip(&expected).enumerate() {
+                assert_line(actual, expected, index, slot);
+            }
+        }
+        return;
+    }
     let captures = reference_captures();
     let line_list = |indices: &str| indices.split_whitespace()
         .map(|index| captures.dictionary[index.parse::<usize>().unwrap()].clone()).collect::<Vec<_>>();

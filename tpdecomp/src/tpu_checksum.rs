@@ -208,6 +208,11 @@ impl ChecksumScorer {
         Some(Self { message, followers })
     }
 
+    /// Score each candidate in input order, including declined candidates.
+    pub fn score_batch(&self, vectors: &[Vec<usize>]) -> Vec<Option<u16>> {
+        vectors.iter().map(|lengths| self.score(lengths)).collect()
+    }
+
     pub fn score(&self, lengths: &[usize]) -> Option<u16> {
         let mut message = self.message.clone();
         let mut preceding = 0u16;

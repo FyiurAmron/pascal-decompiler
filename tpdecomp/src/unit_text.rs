@@ -152,7 +152,7 @@ pub(crate) fn render_linked_procedures_with_relay(
     relay_names: Option<&RelayNames>,
 ) -> Result<LinkedProcedureText, (i64, &'static str)> {
     use crate::exe::{linked_public_entries, near_call_targets, rewrite_link_constants, SpanLinkSymbols};
-    use crate::span_text::{chain_temps_land, convert_linked_span, render_special_body};
+    use crate::span_text::{chain_temps_land, convert_linked_unit_span, render_special_body};
 
     context.system_seg = Some(plan.system);
     context.g_plus = bodies.gplus;
@@ -233,12 +233,12 @@ pub(crate) fn render_linked_procedures_with_relay(
             return Err((start, "params"));
         }
         let slots = slots.unwrap_or_default();
-        let mut span = convert_linked_span(
+        let mut span = convert_linked_unit_span(
             instructions.clone(), ctx.clone(), &returns, slots.clone(), options.comments,
         ).map_err(|reason| (start, reason))?;
         if !chain_temps_land(&span.engine.ctx) {
             ctx.allow_temps = false;
-            span = convert_linked_span(instructions, ctx, &returns, slots, options.comments)
+            span = convert_linked_unit_span(instructions, ctx, &returns, slots, options.comments)
                 .map_err(|reason| (start, reason))?;
         }
         io_minus |= !span.engine.ctx.i_minus.is_empty();

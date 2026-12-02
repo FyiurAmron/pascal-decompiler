@@ -131,8 +131,21 @@ mod layout_evidence {
 
     #[test]
     fn trivial_pre_sites_name_otchlan_textcolor() {
+        check_trivial_pre_sites_otchlan_textcolor(false);
+    }
+
+    #[test]
+    #[ignore = "requires the installed stock Turbo Pascal libraries"]
+    fn trivial_pre_sites_use_stock_crt_signatures() {
+        check_trivial_pre_sites_otchlan_textcolor(true);
+    }
+
+    fn check_trivial_pre_sites_otchlan_textcolor(use_stock_signatures: bool) {
         use std::collections::HashSet;
+        use std::path::Path;
         use tpdecomp_rs::s1a::{trivial_arg_text, trivial_call};
+        use tpdecomp_rs::{s1b::{Engine, RowVerdict}, s1b_drive::tail};
+        use tpdecomp_rs::tpu_signatures::stock_signatures_at;
         use tpdecomp_rs::x86_ids::X86_INS_PUSH;
 
         let layout = exe::pre_entry_layout(&MAIN.pre_entry, &MAIN.pre_entry_relocs);
@@ -140,15 +153,28 @@ mod layout_evidence {
             exe::PreEntryKind::Code(code) => Some(code.as_slice()),
             _ => None,
         }).collect();
-        let names = HashMap::from([(0x1b4c, [
+        let names: HashMap<i64, HashMap<i64, String>> = HashMap::from([(0x1b4c, [
             (0x0d, "P000D"), (0x1cc, "ClrScr"), (0x263, "TextColor"),
             (0x27d, "TextBackground"), (0x2a8, "Delay"), (0x308, "KeyPressed"), (0x31a, "ReadKey"),
         ].into_iter().map(|(entry, name)| (entry, name.to_owned())).collect())]);
         // Stock Crt declarations give these arities and stack sizes at the relocated entries.
-        let sigs = [(0x1b4c, [
+        let expected_sigs: HashMap<_, _> = [
             (0x1cc, (0, Some(0))), (0x263, (1, Some(2))), (0x27d, (1, Some(2))),
             (0x2a8, (1, Some(2))), (0x308, (0, Some(0))), (0x31a, (0, Some(0))),
-        ].into())].into();
+        ].into();
+        let signatures = if use_stock_signatures {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let stock = stock_signatures_at(root, &["Crt".into()].into());
+            let signatures: HashMap<_, _> = names[&0x1b4c].iter().filter_map(|(&offset, name)| {
+                let signature = stock.get(&("Crt".into(), name.clone()))?;
+                Some((offset, (signature.nargs, signature.arg_bytes)))
+            }).collect();
+            assert_eq!(signatures, expected_sigs);
+            signatures
+        } else {
+            expected_sigs
+        };
+        let sigs = [(0x1b4c, signatures)].into();
         let sites = |names, sigs| {
             let mut hits = HashMap::new();
             for group in &groups {
@@ -185,14 +211,21 @@ mod layout_evidence {
         assert_eq!(widths, [5, 8, 9].into());
 
         let body = exe::split_main(&MAIN.instructions, true).unwrap().body;
-        let targets: HashSet<_> = groups.iter().flat_map(|group| group.iter())
-            .chain(&MAIN.instructions[body]).filter_map(|insn| insn.branch_target).collect();
-        let qualified = actual.iter().filter(|&(&addr, (_, _, width))| {
+        let instructions = groups.iter().flat_map(|group| group.iter())
+            .chain(&MAIN.instructions[body]).cloned().collect();
+        let mut engine = Engine::new(instructions, Default::default(), false);
+        engine.entries_hm = names.clone();
+        engine.sigs_hm = sigs.clone();
+        for (&addr, (_, _, width)) in &actual {
             let end = addr + width;
-            !(addr + 1..end).any(|address| targets.contains(&address))
-                && layout.spans.iter().any(|&(start, stop)| start <= addr && end <= stop)
-        }).count();
-        assert_eq!(qualified, 64);
+            if layout.spans.iter().any(|&(start, stop)| start <= addr && end <= stop) {
+                let position = engine.by_addr[&addr];
+                assert!(matches!(engine.attempt_trivial(position), RowVerdict::Commit(_)), "{addr:04X}h");
+                assert_eq!(engine.found.flats[&addr].0, end, "{addr:04X}h");
+            }
+        }
+        assert_eq!(tail(&mut engine), Some(false));
+        assert_eq!(engine.found.flats.len(), 64);
         let empty_names = HashMap::new();
         let empty_sigs = HashMap::new();
         assert!(sites(&empty_names, &empty_sigs).is_empty());
@@ -210,17 +243,15 @@ mod layout_evidence {
         assert_eq!(result.unknown_offsets.len(), 870);
         assert!(result.ambiguous_offsets.is_empty());
         assert!(result.unresolved.is_empty());
-        let (_, records) = exe::linked_strings(&IMAGE, paragraph).unwrap();
+        let (_, records) = exe::linked_strings_with_reachability(&IMAGE, paragraph, Some(&result)).unwrap();
         assert_eq!(records.len(), 27);
-        let overlapping: Vec<_> = records.iter().filter(|record| {
-            (record.offset..record.offset + record.bytes.len() as i64 + 1)
-                .any(|offset| result.code_offsets.contains(&offset))
-        }).map(|record| record.offset).collect();
+        let overlapping: Vec<_> = records.iter().filter(|record| record.code_overlap)
+            .map(|record| record.offset).collect();
         assert_eq!(overlapping, [
             0x0097, 0x0119, 0x016b, 0x016f, 0x01d4, 0x0250, 0x029c,
             0x0322, 0x032d, 0x0353, 0x0493, 0x049b, 0x04bf, 0x04e9,
         ]);
-        assert_eq!(records.len() - overlapping.len(), 13);
+        assert_eq!(records.iter().filter(|record| !record.code_overlap).count(), 13);
         let routines = unit_routines(&result);
         assert_eq!(routines.routines.len(), 19);
         assert!(routines.unowned_code_offsets.is_empty());
@@ -280,16 +311,18 @@ mod splice_source {
 
     use regex::Regex;
     use tpdecomp_rs::bundle_render::BundleFiles;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
     use tpdecomp_rs::toolchain::system_symbols_at;
 
     fn plan() -> &'static BundleFiles {
         static BUNDLE: OnceLock<BundleFiles> = OnceLock::new();
         BUNDLE.get_or_init(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-            reconstruct_exe_bundle_with_splice(
+            // Same unlinked route as the default project bundle. In particular,
+            // no verifier rejection set is passed to the source planner.
+            reconstruct_exe_bundle_without_ledger(
                 include_bytes!("../corpus/OTCHLAN.EXE"), Path::new("OTCHLAN.EXE"), root,
-                system_symbols_at(root).as_ref(), Some(&Default::default()), &Default::default(), true,
+                system_symbols_at(root).as_ref(),
             ).unwrap()
         })
     }
@@ -364,6 +397,18 @@ mod splice_source {
     #[test]
     fn one_sided_boolean_result_declares_function() {
         assert!(host().contains("function TPDR0D57(A0: string): Boolean;"));
+    }
+
+    #[test]
+fn one_sided_boolean_result_on_both_native_routes() {
+        assert!(
+            ["P6710", "TPDR0D57"].iter().any(|name| {
+                host().contains(&format!("function {name}(A0: string): Boolean;"))
+            }),
+            "default source lost the Boolean result type",
+        );
+        let selected = &super::source_plan().sources["TPD0D57.PAS"];
+        assert!(selected.contains("function TPDR0D57(A0: string): Boolean;"));
     }
 
     #[test]
@@ -587,14 +632,13 @@ mod splice_source {
     #[test]
     fn unit_span_census_reports_progress() {
         use std::path::Path;
-        use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
         use tpdecomp_rs::report::SpanCount;
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
-        let bombki = reconstruct_exe_bundle_with_splice(
+        let bombki = reconstruct_exe_bundle_without_ledger(
             include_bytes!("../corpus/BOMBKI/BOMBKI.EXE"), Path::new("BOMBKI.EXE"),
-            root, symbols.as_ref(), Some(&Default::default()), &Default::default(), true,
+            root, symbols.as_ref(),
         ).unwrap();
         for unit in ["TPD0F5D.PAS", "TPD129D.PAS"] {
             let count = bombki.span_counts[unit];
@@ -609,18 +653,78 @@ mod splice_source {
     }
 
     #[test]
-    fn pre_entry_unit_scan_pins() {
+    fn bundle_pre_entry_scan_pins() {
         let scan = plan().pre_entry_scan.as_ref().unwrap();
+        assert_pre_entry_scan(scan.entries, &scan.candidates, &scan.rejected);
+    }
+
+    fn assert_pre_entry_scan(entries: usize, candidates: &[i64], rejected: &[(i64, String)]) {
         let converted = [
             0x0005, 0x00b1, 0x013a, 0x0399, 0x04e2, 0x095b, 0x0a41, 0x130d, 0x13e0, 0x14de,
             0x1ad5, 0x2440, 0x288c, 0x30e2, 0x3255, 0x35d2, 0x389d, 0x396e, 0x3d40, 0x3eed,
             0x40b0, 0x486f, 0x4919, 0x4cbd, 0x6b23, 0x76d7, 0x7a33, 0x7d85, 0x7e85, 0x7f44,
             0x8172, 0x899e, 0x8bba, 0x8de0, 0x9029, 0x92ba, 0x9537, 0x9b08, 0xa803,
         ];
-        assert_eq!(scan.entries, 39);
-        assert_eq!(scan.candidates, converted);
-        assert!(scan.rejected.is_empty(), "{:?}", scan.rejected);
-        assert_eq!(scan.rejected.len(), 39 - converted.len());
+        assert_eq!(entries, 39);
+        assert_eq!(candidates, converted);
+        assert!(rejected.is_empty(), "{rejected:?}");
+        assert_eq!(rejected.len(), 39 - converted.len());
+    }
+
+    #[test]
+    fn pre_entry_unit_scan_pins() {
+        use super::layout_evidence::{HELPERS, IMAGE, MAIN};
+        use tpdecomp_rs::{bundle_data, exe, helpers, model::HelperMirror, pre_entry_text, s1b::SpanCtx, s5};
+
+        let system = MAIN.system_segment.unwrap();
+        let ranges = IMAGE.relocation_segment_ranges();
+        let system_end = ranges.iter().find(|&&(start, _)| start == system).unwrap().1;
+        let helper_shapes = helpers::shape_offsets(&IMAGE.image[(system * 16) as usize..(system_end * 16) as usize]);
+        let helpers = helper_shapes.into_iter().map(|(offset, shape)| (offset, HelperMirror {
+            name: shape.name,
+            pops: shape.pops,
+            framed: shape.framed,
+            note: shape.note,
+        })).collect();
+
+        let referenced: std::collections::HashSet<_> = IMAGE.relocs.iter().filter_map(|&(segment, offset)| {
+            let site = (segment * 16 + offset) as usize;
+            let word = IMAGE.image.get(site..site + 2)?;
+            let target = i64::from(u16::from_le_bytes(word.try_into().unwrap()));
+            (target > IMAGE.cs || site.checked_sub(3).is_some_and(|opcode| IMAGE.image[opcode] == 0x9a))
+                .then_some(target)
+        }).collect();
+        let code_units: indexmap::IndexMap<_, _> = ranges.into_iter()
+            .filter(|&(start, _)| start != IMAGE.cs && referenced.contains(&start))
+            .map(|(start, _)| (start, (format!("TPD{start:04X}"), format!("TPDR{start:04X}"))))
+            .collect();
+        let entries = code_units.keys().map(|&start| (start, Default::default())).collect();
+
+        let layout = exe::pre_entry_layout(&MAIN.pre_entry, &MAIN.pre_entry_relocs);
+        let split = exe::split_main(&MAIN.instructions, true).unwrap();
+        let body = &MAIN.instructions[split.body];
+        let code: Vec<_> = layout.verified_instructions().chain(body).cloned().collect();
+        let data = IMAGE.reloc_targets().into_iter().max().unwrap();
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let items = s5::var_core(&code, &[], (IMAGE.ss - data) * 16, &HELPERS, &flags).unwrap();
+        let symbols = bundle_data::variable_symbols(&items, |_, _| String::new());
+        let context = SpanCtx {
+            helpers,
+            variables: symbols.names,
+            arrays: symbols.arrays,
+            system_seg: Some(system),
+            entries,
+            code_units,
+            g_plus: split.g_plus,
+            rtl_safe: true,
+            ..Default::default()
+        };
+        let (direct, _) = exe::string_references(body);
+        let scan = pre_entry_text::scan_pre_entry_spans(
+            &MAIN.pre_entry, &layout, &MAIN.pre_entry_relocs, body, context, &direct, true,
+        );
+        let candidates: Vec<_> = scan.candidates.iter().map(|span| span.start).collect();
+        assert_pre_entry_scan(scan.entries.len(), &candidates, &scan.rejected);
     }
 
     #[test]
@@ -1217,7 +1321,7 @@ mod splice_source {
     }
 
     #[test]
-    fn standard_pair_drops_even_when_the_crt_opens_it() {
+    fn standard_pair_ownership_model() {
         use tpdecomp_rs::bundle_data::{classify_data_ownership, plan_bundle_variables,
             system_data_range, ForeignData};
         use tpdecomp_rs::{exe, helpers, mz, s5};
@@ -1238,6 +1342,8 @@ mod splice_source {
             ForeignData { paragraph: system, range: system_data_range(&image, data), demoted: false },
             ForeignData { paragraph: 0x1b44, range: None, demoted: true },
         ];
+        // The bundle exposes rendered source, but not its internal ownership
+        // set. Pin the native ownership result separately from the source gate.
         let ownership = classify_data_ownership(&image, &main, &model.items, &units, &foreign, &names);
         assert_eq!(ownership.standard_files, [0x5902, 0x5a02].into());
         let source = &plan().sources["TPD13ED.PAS"];
@@ -1292,9 +1398,9 @@ mod splice_source {
     #[test]
     fn cracked_bundle_stays_dos_83_linkable() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let files = reconstruct_exe_bundle_with_splice(
+        let files = reconstruct_exe_bundle_without_ledger(
             include_bytes!("../corpus/OTCHLAN.CRACKED.EXE"), Path::new("OTCHLAN.CRACKED.EXE"), root,
-            system_symbols_at(root).as_ref(), Some(&Default::default()), &Default::default(), true,
+            system_symbols_at(root).as_ref(),
         ).unwrap();
         assert!(files.sources.contains_key("OTCHLAN_.PAS"));
         assert!(files.sources["OTCHLAN_.PAS"].contains("program Otchlan_;"));
@@ -1553,9 +1659,14 @@ fn source_plan() -> &'static tpdecomp_rs::bundle_render::BundleFiles {
 }
 
 #[test]
-fn large_executable_chunk_procedures_fit_metric_otchlan() {
+fn selected_bundle_chunk_procedures_fit_metric_otchlan() {
     let bundle = source_plan();
-    assert!(bundle.sources["OTCHLAN.PAS"].contains("procedure TPD_CODE_PREFIX_00(const A0: string);"));
+    let parameter = if std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() == Some(std::ffi::OsStr::new("0")) {
+        "const A0"
+    } else {
+        "A0"
+    };
+    assert!(bundle.sources["OTCHLAN.PAS"].contains(&format!("procedure TPD_CODE_PREFIX_00({parameter}: string);")));
     let costs = &bundle.main_group_metrics;
     assert!(!costs.pre_entry.is_empty());
     for cost in costs.pre_entry.iter().chain(&costs.body) {

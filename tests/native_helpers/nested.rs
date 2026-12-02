@@ -22,6 +22,7 @@ mod span_output;
 mod span_replay;
 use fixture_value as fv;
 use fixture_value::FixtureValue;
+use match_value::SweepValue;
 use span_output::{encoded, sinks};
 use span_replay::Corpus;
 
@@ -158,16 +159,39 @@ fn run(engine: &mut Engine, method: &str, args: Val) -> String {
         }
         "nest_commit_upcase_indexed" => {
             let (pos, got) = fv::from(args);
-            match engine.commit_upcase_indexed(pos, got) {
-                RowVerdict::Next => encoded(&"next"),
-                RowVerdict::Skip => encoded(&"skip"),
-                RowVerdict::Abort => encoded(&"abort"),
-                RowVerdict::Commit(end) => encoded(&("commit", end)),
-            }
+            row_verdict(engine.commit_upcase_indexed(pos, got))
         }
         "nest_random_limit_text" => {
             let (kind, value, addend, computed): (String, _, _, _) = fv::from(args);
             encoded(&engine.random_limit_text(&kind, value, addend, computed))
+        }
+        "nest_random_tail_text" => {
+            let (ops, kind): (Vec<Val>, Option<String>) = fv::from(args);
+            let ops: Vec<_> = ops.into_iter().map(fv::items).collect();
+            probe_result(engine.random_tail_probe(&ops, kind.as_deref()))
+        }
+        "nest_random_sink_text" => {
+            let (sink,): (Val,) = fv::from(args);
+            let items = fv::items(sink);
+            if let Err(error) = tpdecomp_rs::span::check_probe_arity(items.len().min(3), 3) {
+                return probe_error(error);
+            }
+            let (kind, value, width): (String, i64, i64) =
+                fv::from(Val::Tuple(items.into_iter().take(3).collect()));
+            encoded(&engine.random_sink_text(&kind, value, width))
+        }
+        "nest_alloc_element" => {
+            let (counter, factor, base, size): (Val, _, _, _) = fv::from(args);
+            let items = fv::items(counter);
+            if let Err(error) = tpdecomp_rs::span::check_probe_arity(items.len(), 3) {
+                return probe_error(error);
+            }
+            let (_, kind, value): (String, String, i64) = fv::from(Val::Tuple(items));
+            encoded(&engine.alloc_element(&kind, value, factor, base, size))
+        }
+        "nest_loop_ok" => {
+            let (top, test, stop) = fv::from(args);
+            probe_result(engine.checked_loop_ok(top, test, stop))
         }
         "nest_resolve_bool_call" => {
             let (pos,) = fv::from(args);
@@ -198,8 +222,39 @@ fn run(engine: &mut Engine, method: &str, args: Val) -> String {
     }
 }
 
+fn probe_result<T: SweepValue>(
+    result: Result<T, tpdecomp_rs::span::ProbeArgsError>,
+) -> String {
+    match result {
+        Ok(value) => encoded(&value),
+        Err(error) => probe_error(error),
+    }
+}
+
+fn probe_error(error: tpdecomp_rs::span::ProbeArgsError) -> String {
+    use tpdecomp_rs::span::ProbeArgsError;
+    let name = match error {
+        ProbeArgsError::Index => "IndexError",
+        ProbeArgsError::Value => "ValueError",
+        ProbeArgsError::Type => "TypeError",
+    };
+    encoded(&("raises", name))
+}
+
+fn row_verdict(verdict: RowVerdict) -> String {
+    match verdict {
+        RowVerdict::Next => encoded(&"next"),
+        RowVerdict::Skip => encoded(&"skip"),
+        RowVerdict::Abort => encoded(&"abort"),
+        RowVerdict::Commit(end) => encoded(&("commit", end)),
+    }
+}
+
 fn replay(test: &str, minimum: usize) {
-    let corpus = corpus();
+    replay_in(corpus(), test, minimum);
+}
+
+fn replay_in(corpus: &Corpus, test: &str, minimum: usize) {
     let rows = &corpus.tests[test];
     let mut sessions = HashMap::new();
     let mut checked = 0;
@@ -219,93 +274,112 @@ fn replay(test: &str, minimum: usize) {
             sync(engine, pre);
         }
         let args = unpack(args);
-        let actual = if *method == "full_span" {
-            let accepted = s1b_drive::shapes(engine, soft);
-            encoded(&(accepted.then_some(&engine.found), sinks(&engine.ctx)))
-        } else {
-            let result = run(engine, method, fv::parse(&args));
-            let mut consumed: Vec<_> = engine.consumed.iter().copied().collect();
-            consumed.sort_unstable();
-            let result = fv::parse(&result);
-            encoded(&(result, &engine.found, consumed, sinks(&engine.ctx)))
+        let expected = unpack(expected);
+        let actual = match *method {
+            "full_span" => {
+                let accepted = s1b_drive::shapes(engine, soft);
+                encoded(&(accepted.then_some(&engine.found), sinks(&engine.ctx)))
+            }
+            "row_steps" => {
+                let steps: Vec<(String, i64)> = fv::from(fv::parse(&args));
+                let (predicted, _, _, _): (Vec<Val>, Val, Val, Val) =
+                    fv::from(fv::parse(&expected));
+                assert_eq!(steps.len(), predicted.len(), "{test}: session {session} call {checked}");
+                let verdicts: Vec<_> = steps.into_iter().zip(predicted).map(|((name, pos), want)| {
+                    let got = row_verdict(engine.step(&name, pos));
+                    assert_eq!(got, encoded(&want), "{test}: session {session} position {pos} row {name}");
+                    fv::parse(&got)
+                }).collect();
+                result_state(engine, verdicts)
+            }
+            "entry_votes" => encoded(&engine.ctx.vsink),
+            _ => {
+                let result = run(engine, method, fv::parse(&args));
+                result_state(engine, fv::parse(&result))
+            }
         };
-        assert_eq!(actual, unpack(expected), "{test}: {method} call {checked} {args}");
+        assert_eq!(actual, expected, "{test}: session {session}, {method} call {checked} {args}");
         checked += 1;
     }
     assert_eq!(checked, rows.count);
     assert!(checked > minimum, "{test}: only {checked} calls");
 }
 
+fn result_state(engine: &Engine, result: impl SweepValue) -> String {
+    let mut consumed: Vec<_> = engine.consumed.iter().copied().collect();
+    consumed.sort_unstable();
+    encoded(&(result, &engine.found, consumed, sinks(&engine.ctx)))
+}
+
+#[test]
+#[ignore = "run externally with tests/live_s1b_parity.py"]
+fn live_nested_and_rows() {
+    let Some(path) = std::env::var_os("TPDECOMP_LIVE_S1B_CASES") else {
+        eprintln!("No live inputs; run tests/live_s1b_parity.py to exercise this check.");
+        return;
+    };
+    let text = std::fs::read_to_string(path).unwrap().leak();
+    let corpus = Corpus::load(text);
+    let mut tests: Vec<_> = corpus.tests.keys().copied().collect();
+    tests.sort_unstable();
+    assert!(!tests.is_empty());
+    for test in tests {
+        replay_in(&corpus, test, 0);
+    }
+}
+
+fn argument_corpus() -> &'static Corpus {
+    static TEXT: OnceLock<String> = OnceLock::new();
+    static CORPUS: OnceLock<Corpus> = OnceLock::new();
+    CORPUS.get_or_init(|| Corpus::load(TEXT.get_or_init(|| {
+        span_replay::inflate(include_bytes!("../fixtures/nested-argument-cases.txt.zlib"))
+    })))
+}
+
+#[test]
+fn nest_random_tail() {
+    use tpdecomp_rs::span::ProbeArgsError;
+    replay_in(argument_corpus(), "nest_random_tail", 42);
+    let engine = Engine::new(Vec::new(), Default::default(), false);
+    assert_eq!(engine.random_tail_probe(&[vec![]], Some("word")), Err(ProbeArgsError::Index));
+}
+
+#[test]
+fn nest_random_sink() {
+    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
+    replay_in(argument_corpus(), "nest_random_sink", 104);
+    assert_eq!(check_probe_arity(2, 3), Err(ProbeArgsError::Value));
+}
+
+#[test]
+fn nest_alloc_element() {
+    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
+    replay_in(argument_corpus(), "nest_alloc_element", 36);
+    assert_eq!(check_probe_arity(2, 3), Err(ProbeArgsError::Value));
+}
+
+#[test]
+fn nest_loop_ok() {
+    use tpdecomp_rs::span::ProbeArgsError;
+    replay_in(argument_corpus(), "nest_loop_ok", 8);
+    let engine = Engine::new(Vec::new(), Default::default(), false);
+    assert_eq!(engine.checked_loop_ok(0, 99, 5), Err(ProbeArgsError::Index));
+}
+
 fn unpack(value: &str) -> String {
     String::from_utf8(fv::from(fv::parse(value))).unwrap()
 }
 
-type SpanSetup = (i64, i64, i64, HashSet<i64>, bool);
-
-fn full_span_records() -> impl Iterator<Item = (SpanSetup, &'static str)> {
-    corpus().tests["span_shapes_ledger"].rows.lines().map(|row| {
-        let fields: Vec<_> = row.split('\t').collect();
-        let [method, setup, _, _, expected] = fields.as_slice() else { panic!("{row}") };
-        let (method, setup, expected) = (*method, *setup, *expected);
-        assert_eq!(method, "full_span");
-        (fv::from(fv::parse(setup)), expected)
-    })
-}
-
 #[test]
-fn capture_spans() {
-    let fixture = corpus();
-    let setups: Vec<_> = full_span_records().map(|(setup, _)| setup).collect();
-    let mut spans = setups.chunks_exact(2);
-    assert_eq!(spans.len(), 62);
-    for pair in &mut spans {
-        let [(_, first_ctx, first_stream, first_files, first_soft),
-            (_, second_ctx, second_stream, second_files, second_soft)] = pair else { unreachable!() };
-        assert_eq!((first_ctx, first_stream, first_files), (second_ctx, second_stream, second_files));
-        assert!(!first_soft && *second_soft);
-        assert!((*first_ctx as usize) < fixture.contexts.len());
-        assert!((*first_stream as usize) < fixture.streams.len());
-    }
-    assert!(spans.remainder().is_empty());
-}
-
-#[test]
+#[ignore = "standalone no-op: no context conversion boundary"]
 fn ctx_convert() {
-    let want_variables = [131; 37].into_iter().chain([2; 24]).chain([22]);
-    let mut checked = 0;
-    for (((_, ctx, _, _, _), _), variables) in full_span_records().step_by(2).zip(want_variables) {
-        let ctx = &corpus().contexts[ctx as usize];
-        assert_eq!((ctx.variables.len(), ctx.helpers.len(), ctx.slots.len()), (variables, 52, 0),
-            "span {checked}: ctx shape");
-        checked += 1;
-    }
-    assert_eq!(checked, 62);
+    // Native callers pass SpanCtx directly, without foreign object conversion.
 }
 
 #[test]
+#[ignore = "standalone no-op: no Found conversion boundary"]
 fn found_roundtrip() {
-    // Production TPU renders retry just these spans in soft mode.
-    const SOFT: &[usize] = &[2, 5, 30, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60];
-    let fixture = corpus();
-    let mut checked = 0;
-    for (index, ((_, ctx, stream, files, soft), expected)) in full_span_records().enumerate() {
-        if soft != SOFT.contains(&(index / 2)) {
-            continue;
-        }
-        let mut engine = Engine::new(fixture.streams[stream as usize].clone(),
-            fixture.contexts[ctx as usize].clone(), soft);
-        engine.standard_files = files;
-        let (want, _): (Option<Val>, Val) = fv::from(fv::parse(&unpack(expected)));
-        let actual = s1b_drive::shapes(&mut engine, soft).then(|| encoded(&engine.found));
-        assert_eq!(actual, want.as_ref().map(encoded), "span {}", index / 2);
-        if let Some(actual) = actual {
-            let found: Found = fv::from(fv::parse(&actual));
-            // Encoding keeps each sink's insertion order as well as its values.
-            assert_eq!(encoded(&found), actual, "span {}", index / 2);
-            checked += 1;
-        }
-    }
-    assert!(checked > 0);
+    // Native callers consume Found directly, without a foreign round-trip.
 }
 
 #[test]

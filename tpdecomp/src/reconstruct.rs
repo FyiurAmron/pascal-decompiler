@@ -30664,23 +30664,18 @@ fn asm_groups_once(
                     split.getattr("pre_entry")?,
                     &pre_entry_relocs,
                 ))?;
-            chunk_num_conds = rc
-                .getattr("_qualify_chunk_num_conds")?
-                .call1((
-                    rc.getattr("_num_cond_sites")?.call1((
-                        split.getattr("pre_entry")?,
-                        &pre_entry_relocs,
-                        &helpers,
-                    ))?,
-                    if var_names.is_truthy()? {
-                        var_names.clone()
-                    } else {
-                        PyDict::new(py).into_any()
-                    },
-                    &targets,
-                    &spans,
-                    &cond_jumps,
-                ))?;
+            let num_sites = rc.getattr("_num_cond_sites")?.call1((
+                split.getattr("pre_entry")?, &pre_entry_relocs, &helpers,
+            ))?.extract()?;
+            let num_vars = if var_names.is_truthy()? {
+                var_names.extract()?
+            } else {
+                Default::default()
+            };
+            chunk_num_conds = crate::pre_entry_text::qualify_chunk_num_conds(
+                &num_sites, &num_vars, &targets.extract()?, &spans.extract::<Vec<(i64, i64)>>()?,
+                Some(&cond_jumps.extract()?),
+            ).into_pyobject(py)?.into_any();
             chunk_conds = rc
                 .getattr("_qualify_chunk_cond_sites")?
                 .call1((

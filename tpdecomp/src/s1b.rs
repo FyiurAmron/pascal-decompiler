@@ -1800,55 +1800,20 @@ impl LockstepEngine {
         ops: Vec<Bound<PyAny>>,
         dest_kind: Option<String>,
     ) -> PyResult<Option<String>> {
-        let mut parsed = Vec::with_capacity(ops.len());
-        for op in ops.iter() {
+        use crate::span::Val;
+        let ops = ops.iter().map(|op| {
             let items: Vec<Bound<PyAny>> = op.extract()?;
-            if items.is_empty() {
-                return Err(pyo3::exceptions::PyIndexError::new_err(
-                    "empty op",
-                ));
-            }
-            let tag: String = items[0].extract()?;
-            let need = |i: usize| {
-                items.get(i).ok_or_else(|| {
-                    pyo3::exceptions::PyIndexError::new_err("short op")
-                })
-            };
-            let parsed_op = match tag.as_str() {
-                "inc" => crate::s1a::ArithOp::Inc,
-                "dec" => crate::s1a::ArithOp::Dec,
-                "shl" => crate::s1a::ArithOp::Shl,
-                "shr" => crate::s1a::ArithOp::Shr,
-                "add" | "sub" => {
-                    let mid: Option<i64> = need(1)?.extract()?;
-                    if let Some(val) = mid {
-                        if tag == "add" {
-                            crate::s1a::ArithOp::AddImm(val)
-                        } else {
-                            crate::s1a::ArithOp::SubImm(val)
-                        }
-                    } else {
-                        let off: i64 = need(2)?.extract()?;
-                        if tag == "add" {
-                            crate::s1a::ArithOp::AddMem(off)
-                        } else {
-                            crate::s1a::ArithOp::SubMem(off)
-                        }
-                    }
+            items.iter().enumerate().map(|(index, item)| {
+                if index == 0 {
+                    item.extract::<String>().map(Val::Str)
+                } else if item.is_none() {
+                    Ok(Val::None)
+                } else {
+                    Ok(item.extract::<i64>().map_or(Val::Str(String::new()), Val::Int))
                 }
-                "mul" => {
-                    let off: i64 = need(1)?.extract()?;
-                    crate::s1a::ArithOp::Mul(off)
-                }
-                // Unknown tags decline without further reads,
-                // exactly like the original's else.
-                _ => return Ok(None),
-            };
-            parsed.push(parsed_op);
-        }
-        Ok(self
-            .engine
-            .random_tail_text(&parsed, dest_kind.as_deref()))
+            }).collect::<PyResult<Vec<_>>>()
+        }).collect::<PyResult<Vec<_>>>()?;
+        Ok(self.engine.random_tail_probe(&ops, dest_kind.as_deref())?)
     }
 
     /// Twin of the nested `_random_sink_text`.
@@ -1857,11 +1822,7 @@ impl LockstepEngine {
         sink: &Bound<PyAny>,
     ) -> PyResult<Option<(String, String)>> {
         let items: Vec<Bound<PyAny>> = sink.extract()?;
-        if items.len() < 3 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "short sink",
-            ));
-        }
+        crate::span::check_probe_arity(items.len().min(3), 3)?;
         Ok(self.engine.random_sink_text(
             items[0].extract()?,
             items[1].extract()?,
@@ -1879,11 +1840,7 @@ impl LockstepEngine {
         size: i64,
     ) -> PyResult<Option<String>> {
         let items: Vec<Bound<PyAny>> = counter.extract()?;
-        if items.len() != 3 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "bad alloc counter",
-            ));
-        }
+        crate::span::check_probe_arity(items.len(), 3)?;
         Ok(self.engine.alloc_element(
             items[1].extract()?,
             items[2].extract()?,
@@ -1910,12 +1867,7 @@ impl LockstepEngine {
         test_pos: i64,
         stop_addr: i64,
     ) -> PyResult<bool> {
-        if test_pos > self.engine.insns.len() as i64 {
-            return Err(pyo3::exceptions::PyIndexError::new_err(
-                "position out of range",
-            ));
-        }
-        Ok(self.engine.loop_ok(top, test_pos, stop_addr))
+        Ok(self.engine.checked_loop_ok(top, test_pos, stop_addr)?)
     }
 
     /// Twin of the nested `_param_cond_text`.

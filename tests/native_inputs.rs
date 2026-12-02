@@ -71,6 +71,23 @@ fn word_const_assign_battery() {
     use tpdecomp_rs::s6::MInsn;
     use tpdecomp_rs::x86_ids::{X86_INS_ADD, X86_INS_MOV, X86_INS_XOR};
 
+    let assert_case = |raw: Vec<u8>, mnemonic: &str, id, reloc, expected| {
+        let insn = MInsn {
+            addr: 0, raw, mnemonic: mnemonic.into(), op_str: String::new(),
+            reloc, branch_target: None, far_call: None, id,
+        };
+        assert_eq!(word_const_assign(&insn), expected, "{insn:?}");
+    };
+    if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
+        type Case = (Vec<u8>, String, i64, bool, Option<(i64, i64)>);
+        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(cases.len(), 12);
+        for (raw, mnemonic, id, reloc, expected) in cases {
+            assert_case(raw, &mnemonic, id, reloc, expected);
+        }
+        return;
+    }
+
     for (raw, mnemonic, id, reloc, expected) in [
         (b"\xc7\x06\x50\x00\x05\x00".as_slice(), "mov", X86_INS_MOV, false, Some((0x50, 5))),
         (b"\xc7\x06\x00\x00\x00\x00", "mov", X86_INS_MOV, false, Some((0, 0))),
@@ -85,11 +102,7 @@ fn word_const_assign_battery() {
         (b"\x89\x46\xfe", "mov", X86_INS_MOV, false, None),
         (b"\x31\xc0", "xor", X86_INS_XOR, false, None),
     ] {
-        let insn = MInsn {
-            addr: 0, raw: raw.to_vec(), mnemonic: mnemonic.into(), op_str: String::new(),
-            reloc, branch_target: None, far_call: None, id,
-        };
-        assert_eq!(word_const_assign(&insn), expected, "{insn:?}");
+        assert_case(raw.to_vec(), mnemonic, id, reloc, expected);
     }
 }
 
@@ -105,6 +118,12 @@ fn decodes_a_near_call_target() {
 #[test]
 fn s6_buffers_match() {
     use tpdecomp_rs::s6::disassemble_rs;
+
+    #[path = "native_corpus/live_decode.rs"]
+    mod live_decode;
+    if live_decode::check(18, true) {
+        return;
+    }
 
     let fixture = include_str!("fixtures/s6-buffers.txt");
     let (_, cases) = fixture.split_once("\n@").unwrap();
@@ -838,8 +857,46 @@ fn trivial_arg_text_renders_shared_forms() {
 #[test]
 fn trivial_call_edges() {
     use std::collections::HashMap;
-    use tpdecomp_rs::{s1a::trivial_call, s6::disassemble_rs};
+    use tpdecomp_rs::{s1a::trivial_call, s6::{disassemble_rs, MInsn}};
 
+    if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
+        type Row = (i64, Vec<u8>, String, String, bool, Option<i64>, Option<(i64, i64)>, i64);
+        type Expected = Option<(String, Vec<(String, i64)>, i64)>;
+
+        #[derive(serde::Deserialize)]
+        struct Case {
+            rows: Vec<Row>,
+            signatures: HashMap<i64, HashMap<i64, (i64, Option<i64>)>>,
+            custom: bool,
+            calls: Vec<(i64, Expected)>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Oracle {
+            entries: HashMap<i64, HashMap<i64, String>>,
+            cases: Vec<Case>,
+        }
+
+        let oracle: Oracle = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(oracle.cases.len(), 4);
+        for case in oracle.cases {
+            let insns: Vec<_> = case.rows.into_iter().map(
+                |(addr, raw, mnemonic, op_str, reloc, branch_target, far_call, id)| MInsn {
+                    addr, raw, mnemonic, op_str, reloc, branch_target, far_call, id,
+                },
+            ).collect();
+            for (position, expected) in case.calls {
+                assert_eq!(
+                    trivial_call(&insns, position, &oracle.entries, &case.signatures, case.custom),
+                    expected, "{position}, {:?}", case.signatures,
+                );
+            }
+        }
+        return;
+    }
+
+    // Use the native nested maps here; tests/test_s1a_lib.py covers Python
+    // signature objects crossing the extension boundary.
     let entries = HashMap::from([(0x3000, HashMap::from([(0x200, "Halt".into())]))]);
     let sigs = HashMap::from([(0x3000, HashMap::from([(0x200, (1, Some(2)))]))]);
     let no_args = HashMap::from([(0x3000, HashMap::from([(0x200, (0, Some(0)))]))]);

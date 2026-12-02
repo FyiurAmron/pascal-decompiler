@@ -13289,6 +13289,139 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-02 Independent census ports: native numeric guards now expose
+  the optional body-jump map, unit-string records carry overlap flags, and
+  splitter writeback preserves shape instructions, twin instructions, and
+  jump targets from the input. The TPU checksum evaluator follows Python's
+  ordered 100-candidate batches, four workers, and source-keyed memo.
+  The compiler test covered overlapping batches and the 350-request memo
+  replay. The bare-write, alias, compiler verification, backend selection,
+  live captures, signature provider, and sibling tests use the applicable
+  native paths. The BOMBKI pure Python main smoke took 10.58 s and matched
+  all 84,300 bytes of the native main output.
+- 2026-12-02 Standalone contract gaps: Rust's serial compiler batching
+  covers the checksum values but misses Python's parallel scheduler and
+  memo accounting. The unit-string test recomputes overlap flags that the
+  native API needs to return. The splitter replay projects out three
+  line fields included in Python equality. All three are partial and
+  need production ports with matching assertions.
+- 2026-12-02 Long-condition census correction: the Rust renderer's goto
+  and fallback checks pass, as does the Python qualifier test. The tests
+  remain only partially compatible: the Rust path does not offer the
+  qualifier's populated, empty, and absent body-jump map inputs.
+- 2026-12-02 Independent standalone test census at e06355a: ten source
+  reviews covered every case from live collection, including opt-in
+  tests. Of 1,441 Python cases, 1,393 are fully covered by standalone
+  Rust tests, 45 partially covered, and three have no counterpart.
+  The three are default acceleration routing, foreign context
+  conversion, and the Python binding's Found round trip. In reverse,
+  1,210 of 1,528 Rust cases have full Python counterparts, 309 partial,
+  and nine none. These grades are directional and concern assertions,
+  fixtures, and execution paths; they do not report runtime results.
+  The completed audit is separate from the existing mapped census.
+- 2026-12-02 Physical unit frames: native rendering now follows Python's
+  separate call evidence paths. Cross-unit interfaces remain available to
+  render calls, but only same-paragraph calls feed local-frame inference.
+  At DIGIWARR TPD0BB0:04BDh, the reference leaves the frame buffer and
+  the call in BASM. Inferring a string for that buffer converted the call
+  to qualified Pascal and made P044B eligible for a segment-base rename.
+  The DIGIWARR declaration test passes with P044B restored. The pure
+  Python BOMBKI main smoke took 14.02 s wall and matches all 84,300
+  bytes of the native main output.
+- 2026-12-02 Main procedure calls: native body grouping now emits Python's
+  Pascal and inline BASM call markers for exact near calls to declared
+  pieces, with the original instruction spans. The OTCHLAN legacy group
+  reports four 3-byte markers and the reference 26-piece complement.
+  TPC 7.01 rebuilt raw OTCHLAN.EXE byte-for-byte with splicing enabled
+  and disabled. All four formerly marked OTCHLAN reference checks pass.
+  The BOMBKI Python main smoke took 5.609 s; the default native output
+  still matches all 84,300 source bytes.
+- 2026-12-02 OTCHLAN bundle public aliases: ordinary native bundles now
+  run the same segment-base public rewrite as the Python bundle. The
+  two procedure-name differences were P6710 and P3A1E; the declarations
+  and their qualified callers now use TPDR0D57 and TPDR13ED. The linked
+  frame check matches 74 named frames, and the per-owner link retains
+  the original data prefix. BOMBKI's Python main smoke took 3.580 s;
+  its default native main matched all 84,300 source bytes.
+- 2026-12-02 Remaining standalone test contracts: aligned 14 more pairs.
+  Compatibility describes the assertion even when native output fails.
+  Four OTCHLAN reference assertions still fail: named-frame count, 13ED
+  declaration, legacy body markers, and the default Boolean public alias.
+  The two Crt relink tests pass with the reference's provided TPU staged
+  in TURBO.TPL. An independent native PAS+OBJ build still hits TPC Error
+  46 on `TPDR1BAE`; it is covered separately from the mapped tests.
+- 2026-12-02 Standalone test alignment: closed 773 of 796 partial
+  pairs. Test-only live drivers feed fresh Python cases and results to
+  standalone Rust for matchers, nested and rendering helpers, and S2-S6.
+  The census retains 17 partial pairs and marks six exact OTCHLAN
+  failures. The 13ED alias and Crt PAS+OBJ checks keep the original
+  requirements; the latter hits TPC Error 46 on `TPDR1BAE`. The
+  provided-Crt link and its ledger relink pass independently.
+- 2026-12-02 Standalone test alignment: reviewed the source and fixtures
+  for all 796 reciprocal partial pairs in the census. The
+  [alignment proposal](rust-test-alignment-proposal.md) lists the test
+  changes per pair, including which checks need the ordinary source route
+  and which need a fresh reference comparison. Collection confirmed all
+  mapped case IDs and tiers; this review leaves the tests and grades open.
+- 2026-11-30 BOMBKI main source parity: a committed whole-shell splice
+  now drops the raw short-string notes for the records it replaces.
+  The splice regression keeps the procedure note and restores the
+  literal note and bytes on call-resolution failure. The default Rust
+  and Python `--only-main` files match all 84,300 bytes; Rust previously
+  emitted 375 additional comments. The Rust opt-out output matches its
+  baseline, and the raw BOMBKI compiler test still reproduces the EXE
+  byte-for-byte. The Python main smoke took 12.676 s wall.
+- 2026-11-30 Rust CLI parity: TP 7.0 `--only-main` builds the whole bundle
+  without sibling TPU lookup, then selects the main file. The pre-entry
+  splice is on unless `TPDECOMP_MAIN_PROCS_AS_UNITS=0`; the live BOMBKI
+  and OTCHLAN main-only builds passed the frame-sweep threshold. The
+  standalone CLI prints the Systex verdict without `-v` and writes no
+  byte-perfect record. The BOMBKI main matched Python after removing
+  standalone comment lines. The raw BOMBKI, OTCHLAN, and DIGIWARR
+  compiler checks reproduced their input EXEs byte-for-byte with the
+  splice enabled by default. Source comparisons still differ: the
+  OTCHLAN main calls `TPD0D57.P6710` where Python calls `TPD0D57.TPDR0D57`,
+  and the DIGIWARR main omits Python's `F0050` declaration. The Python
+  BOMBKI main smoke took 6.127 s wall.
+- 2026-11-30 Incompatible test repair: the config test now selects 7.01
+  before applying the 7.0 preference, with both tools present. Four
+  corpus capture tests pass through live standalone reconstruction.
+  The S2 test still requires more than 100 frame-sweep epochs: the
+  default BOMBKI and OTCHLAN plans reach 37; the whole-shell route
+  passes. The Systex verification note appears with `-v` and is absent
+  without it. Both assertions remain, with known-failure markers.
+  The three standalone no-ops keep their names and explain why the
+  extension boundary is absent. The census now has 639 full, 796
+  partial, and five incompatible Python mappings.
+- 2026-11-30 Rust test port audit: 634 of 1,440 Python cases have fully
+  compatible standalone tests, 796 overlap partially, and 10 are
+  incompatible. Cargo also lists 70 Rust-only tests. The audit separates
+  frozen replay from live differential coverage and flags tests that
+  force a non-default reconstruction route. All Python and Rust core
+  cases passed. Of 147 Rust opt-ins, only the System CLI check failed:
+  the required Systex diagnostic was absent from stderr.
+- 2026-11-30 Rust test inventory mapped all 1,440 Python cases to
+  standalone Rust tests. The final 16 cover Rust-side routing
+  decisions, buffer and field arguments, and nested helpers. Malformed
+  inputs check the native error or miss corresponding to the Python
+  exception or miss. All 16 Python references and all 1,363 standalone
+  Rust core tests passed. Python source and reference tests were unchanged.
+- 2026-11-30 Word-reference helper parity: the standalone test uses the
+  reference layout and all 50 tag/offset combinations, including the
+  integer tag and the exact global, local, and value-parameter hits.
+  The Python probe and standalone Rust share tag validation; native
+  callers with string tags still use the same resolver. Both tests
+  passed, bringing the census to 1,424 of 1,440.
+- 2026-11-30 DIGIWARR piece-call test parity: the call at 0F03h enters
+  1Ch bytes into the unspliced piece, so both listings keep its BASM
+  call. With splicing, Python's call trace shows that the callee is
+  the piece entry and L0F06 is already a Pascal label outside the
+  assembler block. Both tests now pin the offset call and the Pascal
+  call with its surrounding branch and label. The synthetic crossing
+  ASM-label rejection still passes. The census reached 1,423 of 1,440,
+  all 1,346 Rust core tests passed, and the spliced DIGIWARR rebuild
+  kept its exact EXE and cyan 11/26 marker. Production rendering
+  was unchanged.
 - 2026-11-30 OTCHLAN Boolean-call test parity: the P273F scaled-string
   call still renders as expected. At the three P1570 negated-call sites,
   the adjusted byte-table JE and the Boolean-result JNE skip to the

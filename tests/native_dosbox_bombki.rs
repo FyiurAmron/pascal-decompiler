@@ -3,9 +3,9 @@
 fn linked_named_bombki() -> &'static tpdecomp_rs::bundle_link::VerifiedBundleLink {
     use std::path::Path;
     use std::sync::LazyLock;
-    use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain, VerifiedBundleLink};
+    use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain, VerifiedBundleLink};
     use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
 
     static LINK: LazyLock<VerifiedBundleLink> = LazyLock::new(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -14,13 +14,17 @@ fn linked_named_bombki() -> &'static tpdecomp_rs::bundle_link::VerifiedBundleLin
         let compiler = verified_compiler_at(root, "7.01").unwrap();
         let units = compiler_units_at(&compiler);
         let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+        let work_root = root.join("build/tmp");
+        std::fs::create_dir_all(&work_root).unwrap();
         let toolchain = BundleToolchain {
-            compiler: &compiler, units: units.as_deref(), work_root: &root.join("build/tmp"), timeout: Some(30),
+            compiler: &compiler, units: units.as_deref(), work_root: &work_root, timeout: Some(30),
         };
-        let files = reconstruct_exe_bundle_with_splice(
-            raw, &path, root, symbols.as_ref(), Some(&Default::default()), &Default::default(), true,
-        ).unwrap();
-        verify_prepared_bundle(raw, &files, &toolchain).unwrap()
+        let rebuilt = verify_reconstruction(raw, "BOMBKI.PAS", &toolchain, 8, |forced, rejected, _| {
+            reconstruct_exe_bundle_with_policy(raw, &path, root, symbols.as_ref(), Some(rejected), forced)
+        }).unwrap();
+        let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{}", failure.error));
+        assert!(rebuilt.report.verified, "{:?}", rebuilt.report.escalated);
+        linked
     });
     &LINK
 }

@@ -68,7 +68,8 @@ fn extract(src: &Path, args: &[&str]) -> Output {
 #[test]
 #[ignore = "requires the DOSBox-X toolchain environment"]
 fn toolchain_mismatch_fails_compile() {
-    use tpdecomp_rs::emu::{dosbox_cmd, verified_compiler_at, CompileError};
+    use tpdecomp_rs::emu::{dosbox_cmd, CompileError};
+    use tpdecomp_rs::tpu_verify::verify_unit_rebuild;
 
     assert!(dosbox_cmd().is_some());
     let scratch = Scratch::new();
@@ -76,7 +77,9 @@ fn toolchain_mismatch_fails_compile() {
     fs::create_dir_all(&compiler).unwrap();
     fs::write(compiler.join("TPC.EXE"), b"tampered").unwrap();
     fs::write(scratch.0.join("tools/test.sha256"), format!("{} tools/tp70/TPC.EXE\n", "0".repeat(64))).unwrap();
-    let error = verified_compiler_at(&scratch.0, "7.0").unwrap_err();
+    let error = verify_unit_rebuild(&scratch.0, &scratch.0, UNIT1, Path::new("UNIT1.TPU"),
+        "unit Unit1;\ninterface\nimplementation\nend.\n", Default::default())
+        .err().expect("build must reject an unverified compiler");
     assert!(matches!(error, CompileError::HashMismatch(_)));
     assert!(error.to_string().contains("recorded SHA"));
 }
@@ -135,13 +138,113 @@ fn cli_tpu_defaults_to_byte_perfect() {
 
 #[test]
 fn cli_tpu_skips_verify_without_toolchain() {
+    const COMPILER: &str = "TPDECOMP_TEST_DISCOVERABLE_COMPILER";
+    if let Some(compiler) = std::env::var_os(COMPILER) {
+        assert_eq!(tpdecomp_rs::emu::verified_compiler_at(root(), "7.0").unwrap(), PathBuf::from(compiler));
+        assert!(tpdecomp_rs::emu::dosbox_cmd().is_none());
+        return;
+    }
+
     let scratch = Scratch::new();
     let input = scratch.write("u.tpu", UNIT1);
-    let output = tpu_cli(&scratch, &input).env("PATH", &scratch.0).output().unwrap();
+    let compiler = scratch.0.join("tools/tp70");
+    fs::create_dir_all(&compiler).unwrap();
+    fs::write(compiler.join("TPC.EXE"), b"discovery-only compiler fixture").unwrap();
+    let isolate = |command: &mut Command| {
+        command.env("TP70_DIR", &compiler).env("PATH", &scratch.0);
+    };
+    let mut discovery = Command::new(std::env::current_exe().unwrap());
+    discovery.args(["--exact", "cli_tpu_skips_verify_without_toolchain"]).env(COMPILER, &compiler);
+    isolate(&mut discovery);
+    let discovery = discovery.output().unwrap();
+    assert!(discovery.status.success(), "{}", String::from_utf8_lossy(&discovery.stdout));
+    assert!(String::from_utf8_lossy(&discovery.stdout).contains("1 passed"));
+
+    let mut command = tpu_cli(&scratch, &input);
+    isolate(&mut command);
+    let output = command.output().unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{stderr}");
     assert!(!stderr.contains("byte-perfect"), "{stderr}");
     assert!(stderr.contains("verify skipped"), "{stderr}");
+    assert!(!scratch.0.join("project/byte-perfect.txt").exists());
+}
+
+#[cfg(unix)]
+fn assert_ledger_compiler(name: &str, toolchains: Option<&str>, expected: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+
+    let scratch = Scratch::new();
+    let original = fs::read(root().join("corpus").join(name)).unwrap();
+    let main = Path::new(name).file_stem().unwrap().to_str().unwrap();
+    let input = scratch.write(&format!("{main}.EXE"), &original);
+    let map: String = parse_mz_bytes(&original).unwrap().relocation_segment_ranges()
+        .into_iter().map(|(start, end)| {
+            format!("{:05X}H {:05X}H {:05X}H SEG{start:04X} CODE\n",
+                start * 16, end * 16 - 1, (end - start) * 16)
+        }).collect();
+    let map = scratch.write("fixture.map", map.as_bytes());
+    let backend = scratch.write("dosbox-x", br#"#!/bin/sh
+set -eu
+while IFS= read -r line; do
+    case "$line" in
+        "mount c "*) work=${line#mount c }; break ;;
+    esac
+done < "$2"
+IFS= read -r version < "$work/TPC.EXE"
+printf '%s\n' "$version" >> "$TEST_COMPILER_LOG"
+/bin/cp "$TEST_INPUT_EXE" "$work/$TEST_MAIN.EXE"
+/bin/cp "$TEST_INPUT_MAP" "$work/$TEST_MAIN.MAP"
+"#);
+    fs::set_permissions(backend, fs::Permissions::from_mode(0o700)).unwrap();
+    let log = scratch.0.join("compiler.log");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tpdecomp"));
+    for (variable, version) in [("TP70_DIR", "7.0"), ("TP701_DIR", "7.01")] {
+        let compiler = scratch.0.join(version);
+        fs::create_dir(&compiler).unwrap();
+        fs::write(compiler.join("TPC.EXE"), format!("{version}\n")).unwrap();
+        command.env(variable, compiler);
+    }
+    if let Some(toolchains) = toolchains {
+        let config = scratch.write("toolchains.ini", format!("[compiler]\ntoolchains = {toolchains}\n").as_bytes());
+        command.arg("--config").arg(config);
+    }
+    let output = command
+        .env("TPDECOMP_EMU", "dosbox")
+        .env_remove("TPDECOMP_MAIN_PROCS_AS_UNITS")
+        .env("PATH", &scratch.0)
+        .env("TEST_INPUT_EXE", &input)
+        .env("TEST_INPUT_MAP", map)
+        .env("TEST_MAIN", main)
+        .env("TEST_COMPILER_LOG", &log)
+        .arg(&input).arg("--project-dir").arg(scratch.0.join("project"))
+        .output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains(&format!("ledger (linked with {expected})")), "{stderr}");
+    let seen = fs::read_to_string(log).unwrap();
+    assert!(!seen.is_empty());
+    assert!(seen.lines().all(|version| version == expected), "{seen}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_ledger_prefers_detected_toolchain() {
+    assert_ledger_compiler("DIGIWARR.EXE", None, "7.0");
+    assert_ledger_compiler("BOMBKI/BOMBKI.EXE", None, "7.01");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_ledger_falls_back_without_detected_toolchain() {
+    assert_ledger_compiler("OTCHLAN.EXE", None, "7.01");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_ledger_explicit_toolchains_win() {
+    assert_ledger_compiler("DIGIWARR.EXE", Some("7.01"), "7.01");
 }
 
 #[cfg(target_os = "linux")]
@@ -232,7 +335,7 @@ fn cli_ratio_marks_binary_objects() {
     let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
         .current_dir(root())
         .env("NO_COLOR", "1")
-        .env("TPDECOMP_MAIN_PROCS_AS_UNITS", "1")
+        .env_remove("TPDECOMP_MAIN_PROCS_AS_UNITS")
         .arg(&input).arg("--project-dir").arg(&project)
         .output().unwrap();
     let report = String::from_utf8(output.stderr).unwrap();
@@ -439,6 +542,8 @@ fn cli() {
     let text = fs::read(out).unwrap();
     assert!(text.starts_with(b"{ tpdecomp: reconstructed from"));
     assert!(text.windows(b"program Bombki;".len()).any(|bytes| bytes == b"program Bombki;"));
+    let uses = text.split(|&byte| byte == b'\n').find(|line| line.starts_with(b"uses ")).unwrap();
+    assert_eq!(uses, b"uses Crt, TPD1BC4, TPD129D, TPD0F5D;");
 
     let tpu = scratch.write("u.tpu", include_bytes!("fixtures/tp55/UNIT1.TPU"));
     let result = invoke_cli(&[tpu.as_os_str(), "--only-main".as_ref()]);
@@ -472,7 +577,10 @@ fn cli_system_reports_alias_note() {
     assert!(text.contains(SYSTEM_NOTE));
     assert!(!scratch.0.join("byte-perfect.txt").exists());
     let stderr = String::from_utf8(result.stderr).unwrap();
-    assert!(stderr.contains("System is a reserved unit name (compile-checked as Systex, no byte-compare)"));
+    assert!(
+        stderr.lines().any(|line| line == "System is a reserved unit name (compile-checked as Systex, no byte-compare)"),
+        "missing Systex diagnostic in stderr:\n{stderr}",
+    );
 }
 
 #[test]
@@ -615,6 +723,8 @@ fn scorer_matches_scalar() {
     let names: Vec<_> = DOS_MINS.iter().map(|(name, _)| (*name).to_owned()).collect();
     let scorer = ChecksumScorer::new(DOS, &unit, &names).unwrap();
     let mut checked = 0;
+    let mut vectors = Vec::new();
+    let mut expected_batch = Vec::new();
     for row in include_str!("fixtures/dos-checksum-vectors.txt").lines().filter(|row| !row.starts_with('#')) {
         let (lengths, expected) = row.split_once('\t').unwrap();
         let lengths: Vec<_> = lengths.split_whitespace().map(|value| value.parse().unwrap()).collect();
@@ -623,9 +733,23 @@ fn scorer_matches_scalar() {
         let expected = Some(u16::from_str_radix(expected, 16).unwrap());
         assert_eq!(scorer.score(&lengths), expected, "vector {checked}");
         assert_eq!(score(DOS, &input), expected, "scalar vector {checked}");
+        vectors.push(lengths);
+        expected_batch.push(expected);
         checked += 1;
     }
     assert_eq!(checked, 64);
+    assert_eq!(scorer.score_batch(&vectors), expected_batch);
+
+    let mut random = 17u32;
+    for vector in 0..64 {
+        let lengths: Vec<_> = DOS_MINS.iter().map(|&(_, minimum)| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            minimum + random as usize % (7 * minimum + 1)
+        }).collect();
+        let input: Vec<_> = names.iter().map(String::as_str).zip(lengths.iter().copied()).collect();
+        let scalar = score(DOS, &input).expect("valid DOS lengths must score");
+        assert_eq!(scorer.score(&lengths), Some(scalar), "fresh vector {vector}");
+    }
 }
 
 #[test]

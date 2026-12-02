@@ -848,6 +848,38 @@ impl Engine {
 
     /// Twin of the nested `_random_tail_text`: word-tail text
     /// for Random arithmetic ops.
+    pub fn random_tail_probe(
+        &self, ops: &[Vec<crate::span::Val>], dest_kind: Option<&str>,
+    ) -> Result<Option<String>, crate::span::ProbeArgsError> {
+        use crate::span::{ProbeArgsError, Val};
+        use s1a::ArithOp;
+        let mut parsed = Vec::with_capacity(ops.len());
+        for op in ops {
+            let Val::Str(tag) = op.first().ok_or(ProbeArgsError::Index)? else {
+                return Err(ProbeArgsError::Type);
+            };
+            let int = |index| match op.get(index).ok_or(ProbeArgsError::Index)? {
+                Val::Int(value) => Ok(*value),
+                _ => Err(ProbeArgsError::Type),
+            };
+            parsed.push(match tag.as_str() {
+                "inc" => ArithOp::Inc,
+                "dec" => ArithOp::Dec,
+                "shl" => ArithOp::Shl,
+                "shr" => ArithOp::Shr,
+                "add" | "sub" => match (tag.as_str(), op.get(1).ok_or(ProbeArgsError::Index)?) {
+                    ("add", Val::None) => ArithOp::AddMem(int(2)?),
+                    ("sub", Val::None) => ArithOp::SubMem(int(2)?),
+                    ("add", _) => ArithOp::AddImm(int(1)?),
+                    _ => ArithOp::SubImm(int(1)?),
+                },
+                "mul" => ArithOp::Mul(int(1)?),
+                _ => return Ok(None),
+            });
+        }
+        Ok(self.random_tail_text(&parsed, dest_kind))
+    }
+
     pub fn random_tail_text(
         &self,
         ops: &[s1a::ArithOp],
@@ -1248,6 +1280,15 @@ impl Engine {
             size,
         )?;
         Some((element, end))
+    }
+
+    pub fn checked_loop_ok(
+        &self, top: i64, test_pos: i64, stop_addr: i64,
+    ) -> Result<bool, crate::span::ProbeArgsError> {
+        if test_pos > self.insns.len() as i64 {
+            return Err(crate::span::ProbeArgsError::Index);
+        }
+        Ok(self.loop_ok(top, test_pos, stop_addr))
     }
 
     /// Twin of the nested `loop_ok` (plus its `stop_addr`

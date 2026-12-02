@@ -1,8 +1,9 @@
-// Instructions, context and expected scan results from tests/test_common.py.
+// Fixed _span_shapes calls from tests/test_common.py, in invocation order.
+// Each replay pins the returned shapes (including None) and context sinks.
 
 #[test]
 fn str_num_renders_conversion_call() {
-    replay(0, r#"
+    let engine = replay(0, r#"
 512	8a86fffd	mov	al, byte ptr [bp - 0x201]	false	-	-	460
 516	30e4	xor	ah, ah	false	-	-	1503
 518	31d2	xor	dx, dx	false	-	-	1503
@@ -35,11 +36,12 @@ fn str_num_renders_conversion_call() {
         "([(512,(540,[s18:  Str(L201, L40E);]))],[],[],[],[],[],[],[],[],[],[],[],[])",
         "([0],[],[],[],[],[],true)",
     );
+    assert_flat_emission(&engine, &["  Str(L201, L40E);"], 28);
 }
 
 #[test]
 fn readln_local_renders_frame_dest() {
-    replay(0, r#"
+    let engine = replay(0, r#"
 768	bf0200	mov	di, 2	false	-	-	460
 771	1e	push	ds	false	-	-	609
 772	57	push	di	false	-	-	609
@@ -71,11 +73,12 @@ fn readln_local_renders_frame_dest() {
         "([(768,(798,[s18:  ReadLn(F, L203);]))],[],[],[],[],[],[],[],[],[],[],[],[])",
         "([0],[],[],[],[],[],true)",
     );
+    assert_flat_emission(&engine, &["  ReadLn(F, L203);"], 30);
 }
 
 #[test]
 fn readln_frame_array_renders_element() {
-    replay(0, r#"
+    let engine = replay(0, r#"
 768	bf0200	mov	di, 2	false	-	-	460
 771	1e	push	ds	false	-	-	609
 772	57	push	di	false	-	-	609
@@ -112,6 +115,7 @@ fn readln_frame_array_renders_element() {
         "([(768,(810,[s22:  ReadLn(F, L65E[L2]);]))],[],[],[],[],[],[],[],[],[],[],[],[])",
         "([0],[],[],[],[],[],true)",
     );
+    assert_flat_emission(&engine, &["  ReadLn(F, L65E[L2]);"], 42);
     replay(1, r#"
 768	bf0200	mov	di, 2	false	-	-	460
 771	1e	push	ds	false	-	-	609
@@ -154,7 +158,7 @@ fn readln_frame_array_renders_element() {
 
 #[test]
 fn assign_names_file_and_literal() {
-    replay(0, r#"
+    let engine = replay(0, r#"
 768	bf0200	mov	di, 2	false	-	-	460
 771	1e	push	ds	false	-	-	609
 772	57	push	di	false	-	-	609
@@ -184,6 +188,7 @@ fn assign_names_file_and_literal() {
         "([(768,(783,[s22:  Assign(F, 'tn.dat');]))],[],[],[],[],[],[],[],[],[],[66],[],[])",
         "([0],[],[],[],[],[],true)",
     );
+    assert_flat_emission(&engine, &["  Assign(F, 'tn.dat');"], 15);
 }
 
 #[test]
@@ -224,7 +229,7 @@ fn str_repeat_closes_loop() {
 
 #[test]
 fn assign_local_renders_frame_text() {
-    replay(0, r#"
+    let engine = replay(0, r#"
 768	8dbefefe	lea	di, [bp - 0x102]	false	-	-	332
 772	16	push	ss	false	-	-	609
 773	57	push	di	false	-	-	609
@@ -254,11 +259,12 @@ fn assign_local_renders_frame_text() {
         "([(768,(784,[s25:  Assign(LF, 'book.dat');]))],[],[],[],[],[],[],[],[],[],[66],[],[])",
         "([0],[],[],[],[],[],true)",
     );
+    assert_flat_emission(&engine, &["  Assign(LF, 'book.dat');"], 16);
 }
 
 #[test]
 fn sized_reset_renders_frame_file() {
-    replay(0, r#"
+    let engine = replay(0, r#"
 768	8dbe80ff	lea	di, [bp - 0x80]	false	-	-	332
 772	16	push	ss	false	-	-	609
 773	57	push	di	false	-	-	609
@@ -283,11 +289,12 @@ fn sized_reset_renders_frame_file() {
         "([(768,(781,[s7:  {$I-},s17:  Reset(L128, 1);,s7:  {$I+}]))],[],[],[],[],[],[],[],[],[],[],[],[])",
         "([0],[],[],[],[],[true],true)",
     );
+    assert_flat_emission(&engine, &["  {$I-}", "  Reset(L128, 1);", "  {$I+}"], 13);
 }
 
 #[test]
 fn sized_reset_renders_bare_under_pure_header() {
-    replay(0, r#"
+    let engine = replay(0, r#"
 768	8dbe80ff	lea	di, [bp - 0x80]	false	-	-	332
 772	16	push	ss	false	-	-	609
 773	57	push	di	false	-	-	609
@@ -312,6 +319,7 @@ fn sized_reset_renders_bare_under_pure_header() {
         "([(768,(781,[s17:  Reset(L128, 1);]))],[],[],[],[],[],[],[],[],[],[],[],[])",
         "([0],[],[],[],[],[true],true)",
     );
+    assert_flat_emission(&engine, &["  Reset(L128, 1);"], 13);
 }
 
 #[test]

@@ -570,6 +570,8 @@ pub fn var_layout(
     foreign_refs: &HashSet<i64>,
     flags: &LayoutFlags,
 ) -> Option<Vec<(String, i64, i64)>> {
+    #[cfg(test)]
+    crate::live_capture::record(|calls| calls.layouts += 1);
     fn first_ref(off: i64, pool: &HashSet<i64>, data_size: i64) -> i64 {
         let mut best = data_size - off;
         if 256 < best {
@@ -859,6 +861,8 @@ pub fn var_core(
     helper_names: &HashMap<i64, String>,
     flags: &LayoutFlags,
 ) -> Option<Vec<(String, i64, i64)>> {
+    #[cfg(test)]
+    crate::live_capture::record(|calls| calls.variable_scans += 1);
     let base = if native_file_io(code) { 0x52 } else { 0x50 };
     let (word_refs, byte_refs, sites) = collect_ds_refs(code);
     let push_offs: HashSet<i64> =

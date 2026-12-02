@@ -233,14 +233,9 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
             Some("5.5") => tpdecomp_rs::main_text::reconstruct_main_55(&data, path, comments),
             Some("7.0") => {
                 let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
-                tpdecomp_rs::main_text::reconstruct_main_70_with_progress(&data, path, comments, symbols.as_ref(), &mut progress)
-                    .or_else(|_| {
-                        let mut bundle = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle(&data, path, &root, symbols.as_ref())?;
-                        let source = bundle.sources.shift_remove(&tpdecomp_rs::exe_bundle::main_program_file(path))
-                            .ok_or("bundle has no main program source")?;
-                        progress(&format!("emit: {} lines", source.lines().count()));
-                        Ok(source)
-                    })
+                tpdecomp_rs::exe_bundle::reconstruct_exe_main(
+                    &data, path, &root, symbols.as_ref(), &mut progress,
+                )
             }
             _ => Err(format!("unsupported/unknown Turbo Pascal version: {}", info.detail)),
         }?;
@@ -329,6 +324,10 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
         }
         if rebuilt.version.is_none() {
             eprintln!("TPU verify skipped: {}", rebuilt.note.unwrap_or_default());
+        } else if read_tpu(&data, version).is_ok_and(|unit| unit.code.name.eq_ignore_ascii_case("system")) {
+            if let Some(note) = rebuilt.note {
+                eprintln!("{note}");
+            }
         } else if verbose {
             eprintln!("TPU verification: {} (TPC {})",
                 rebuilt.note.as_deref().unwrap_or("rebuilt TPU differs"), rebuilt.version.unwrap());

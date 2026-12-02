@@ -8,6 +8,9 @@ use tpdecomp_rs::s6::{disassemble_rs, MInsn};
 use super::{fv, helpers, span_replay, Corpus};
 
 fn args_fixture() -> &'static Corpus {
+    if let Some((live, _)) = super::live_capture() {
+        return live;
+    }
     static TEXT: OnceLock<String> = OnceLock::new();
     static CORPUS: OnceLock<Corpus> = OnceLock::new();
     CORPUS.get_or_init(|| Corpus::load(TEXT.get_or_init(|| {
@@ -16,6 +19,84 @@ fn args_fixture() -> &'static Corpus {
 }
 
 type ArgOutput = (Option<String>, Vec<i64>, Option<Vec<bool>>, Option<Vec<VsinkVote>>);
+
+fn hand_slots() -> [ParamSlotMirror; 12] {
+    [
+        slot(6, 2, false, "Word", None),
+        slot(6, 2, false, "Byte", None),
+        slot(6, 2, false, "Boolean", None),
+        slot(6, 2, true, "Word", None),
+        slot(4, 4, false, "LongInt", None),
+        slot(8, 4, false, "string", None),
+        slot(8, 4, true, "string", None),
+        slot(8, 4, false, "Pointer", None),
+        slot(8, 4, true, "Pointer", None),
+        slot(8, 4, false, "Text", None),
+        slot(6, 6, false, "Word", None),
+        slot(6, 2, false, "bogus", None),
+    ]
+}
+
+fn slot_fields(slot: &ParamSlotMirror) -> (i64, i64, bool, &str, Option<i64>, bool, bool) {
+    (slot.offset, slot.size, slot.is_var, &slot.typename, slot.capacity, slot.is_link, slot.is_result)
+}
+
+fn assert_sweep_plan(name: &str, hand_only: bool) {
+    let fixture = args_fixture();
+    let mut rows = fixture.tests[name].rows.lines().peekable();
+    let hand = hand_slots();
+    let mut span = 0;
+    while let Some(row) = rows.peek() {
+        let mut fields = row.split('\t');
+        fields.next().unwrap();
+        let ctx_id = fields.next().unwrap();
+        let stream_id = fields.next().unwrap();
+        let ctx = &fixture.contexts[ctx_id.parse::<usize>().unwrap()];
+        let length = fixture.streams[stream_id.parse::<usize>().unwrap()].len() as i64;
+        assert!(length > 0, "{name}: empty stream {stream_id}");
+        // Span identity and instruction rows come from the capture; generate
+        // the sampling, slot selection and flag combinations independently.
+        let mut slots: Vec<_> = Vec::new();
+        if hand_only {
+            slots.extend(&hand);
+        } else {
+            slots.extend(ctx.slots.iter().take(2));
+            slots.extend(ctx.params.values().next().into_iter().flatten().take(1));
+            slots.extend(ctx.cross_slots.values().next().into_iter().flatten().take(1));
+            slots.extend(&hand[..3]);
+        }
+        let flag_sets: &[[bool; 5]] = if hand_only {
+            &[[true; 5]]
+        } else if span < 10 {
+            &[[true, true, true, false, false], [true; 5], [false; 5]]
+        } else {
+            &[[true, true, true, false, false], [true; 5]]
+        };
+        let cap = if hand_only { 12 } else { 8 };
+        for pos in super::sample((0..length.min(1000)).chain((1000..length).step_by(13)), cap) {
+            for slot in &slots {
+                for &flags in flag_sets {
+                    let mut row = rows.next().expect("missing parameter call").splitn(5, '\t');
+                    assert_eq!(row.next(), Some("_param_arg_text"));
+                    assert_eq!(row.next(), Some(ctx_id));
+                    assert_eq!(row.next(), Some(stream_id));
+                    let (p, s, order, a, b, c, d, e): (i64, ParamSlotMirror, Vec<i64>, bool, bool, bool, bool, bool) =
+                        fv::from(fv::parse(row.next().unwrap()));
+                    assert_eq!((p, slot_fields(&s), [a, b, c, d, e]), (pos, slot_fields(slot), flags));
+                    assert!(order.is_empty());
+                }
+            }
+        }
+        span += 1;
+    }
+    if hand_only {
+        assert_eq!(span, 4);
+    } else if super::live_capture().is_some() {
+        assert!(span > 40, "only {span} nonempty captured spans");
+    } else {
+        assert_eq!(span, 61);
+    }
+}
 
 fn replay(name: &str) -> (Vec<[bool; 4]>, usize) {
     let fixture = args_fixture();
@@ -26,7 +107,18 @@ fn replay(name: &str) -> (Vec<[bool; 4]>, usize) {
         let fields: Vec<_> = row.splitn(5, '\t').collect();
         assert_eq!(fields[0], "_param_arg_text");
         let ctx = &fixture.contexts[fields[1].parse::<usize>().unwrap()];
-        let insns = &fixture.streams[fields[2].parse::<usize>().unwrap()];
+        let captured = &fixture.streams[fields[2].parse::<usize>().unwrap()];
+        let decoded;
+        let insns = if name == "param_arg_text_fixtures" && index == 8 {
+            let mz = tpdecomp_rs::mz::parse_mz_bytes(include_bytes!("../../corpus/DIGIWARR.EXE")).unwrap();
+            decoded = decode(&mz.image);
+            let window = &decoded[37477..37482];
+            assert!(window.iter().map(|ins| (ins.addr, &ins.raw))
+                .eq(captured.iter().map(|ins| (ins.addr, &ins.raw))));
+            window
+        } else {
+            captured
+        };
         let (pos, slot, mut order, maps_on, own_on, sink_on, vsink_on, temps_on):
             (i64, ParamSlotMirror, Vec<i64>, bool, bool, bool, bool, bool) =
             fv::from(fv::parse(fields[3]));
@@ -64,6 +156,7 @@ fn replay(name: &str) -> (Vec<[bool; 4]>, usize) {
 
 #[test]
 fn param_arg_text_sweep() {
+    assert_sweep_plan("param_arg_text_sweep", false);
     let (seen, panics) = replay("param_arg_text_sweep");
     assert_eq!(panics, 0);
     assert!(seen.len() > 1000);
@@ -72,6 +165,7 @@ fn param_arg_text_sweep() {
 
 #[test]
 fn param_arg_text_hand_slots() {
+    assert_sweep_plan("param_arg_text_hand_slots", true);
     let (seen, panics) = replay("param_arg_text_hand_slots");
     assert_eq!(panics, 0);
     assert!(seen.len() > 100);
@@ -79,6 +173,18 @@ fn param_arg_text_hand_slots() {
 
 #[test]
 fn param_arg_text_pos_edges() {
+    let fixture = args_fixture();
+    let mut positions = fixture.tests["param_arg_text_pos_edges"].rows.lines().map(|row| {
+        let fields: Vec<_> = row.splitn(5, '\t').collect();
+        let insns = &fixture.streams[fields[2].parse::<usize>().unwrap()];
+        let pos: i64 = fv::from(fv::items(fv::parse(fields[3])).remove(0));
+        (insns.len() as i64, pos)
+    });
+    let (length, first) = positions.next().unwrap();
+    assert_eq!(first, -1);
+    assert_eq!(positions.collect::<Vec<_>>(), [(length, -length), (length, length), (length, -length - 1)]);
+    // Rust panics at an invalid index; the Python probe guards those calls
+    // and maps the bounds failure to IndexError before calling the leaf.
     let (seen, panics) = replay("param_arg_text_pos_edges");
     assert_eq!((seen.len(), panics), (2, 2));
 }

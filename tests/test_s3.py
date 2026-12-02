@@ -39,6 +39,37 @@ def _pops_kwargs(epoch):
     }
 
 
+def _native_pops_maps(epoch):
+    maps = epoch["pops"]
+    return {
+        "pops_paragraph": maps["paragraph"],
+        "system_seg": maps["system_seg"],
+        "unit_rets": list(maps["unit_rets"].items()),
+        "pre_rets": maps["pre_rets"],
+        "helper_pops": {
+            off: shape.pops for off, shape in maps["helper_map"].items()
+        },
+    }
+
+
+def _native_pops_epoch(epoch):
+    from native_corpus.oracle_rows import instruction_row
+
+    calls = []
+    assert len(epoch["streams"]) == len(epoch["pins"])
+    for (kind, stream), pins in zip(epoch["streams"], epoch["pins"]):
+        assert len(stream) == len(pins)
+        for ins, expected in zip(stream, pins):
+            if ins.mnemonic not in ("call", "lcall"):
+                continue
+            calls.append((kind, instruction_row(ins), expected))
+    return {
+        "maps": _native_pops_maps(epoch),
+        "paragraph": epoch["paragraph"],
+        "calls": calls,
+    }
+
+
 @NEEDS_S3
 def test_capture_epochs():
     epochs = captured_epochs()
@@ -51,10 +82,11 @@ def test_capture_epochs():
 
 
 @NEEDS_S3
-def test_recorded_pops_matches_driver():
+def test_recorded_pops_matches_driver(native_alignment):
     """The rebuilt pops closure matches the recorded pins."""
+    epochs = captured_epochs()
     checked = 0
-    for epoch in captured_epochs():
+    for epoch in epochs:
         pops = _recorded_pops(epoch)
         for (kind, stream), pins in zip(epoch["streams"],
                                        epoch["pins"]):
@@ -63,11 +95,17 @@ def test_recorded_pops_matches_driver():
                     assert pops(kind, ins) == want
                     checked += 1
     assert checked > 100
+    if native_alignment is not None:
+        native_alignment("native_caller_layout", "recorded_pops_matches_driver",
+                         [_native_pops_epoch(epoch) for epoch in epochs])
 
 
 @NEEDS_S3
-def test_unit_caller_shapes_ledger():
+def test_unit_caller_shapes_ledger(native_alignment):
+    from native_corpus.oracle_rows import instruction_row
+
     checked = 0
+    oracle = []
     for pos, epoch in enumerate(captured_epochs()):
         kwargs = _pops_kwargs(epoch)
         want = U._unit_caller_shapes(
@@ -79,8 +117,22 @@ def test_unit_caller_shapes_ledger():
             epoch["paragraph"], epoch["bodies"], epoch["ret_of"],
             epoch["far_of"], epoch["streams"], **kwargs)
         assert got == want, "epoch %d" % pos
+        if native_alignment is not None:
+            oracle.append({
+                "maps": _native_pops_maps(epoch),
+                "paragraph": epoch["paragraph"],
+                "bodies": {entry: list(map(instruction_row, insns))
+                           for entry, insns in epoch["bodies"].items()},
+                "ret_of": epoch["ret_of"],
+                "far_of": epoch["far_of"],
+                "streams": [(kind, list(map(instruction_row, stream)))
+                            for kind, stream in epoch["streams"]],
+                "expected": want,
+            })
         checked += 1
     assert checked > 5
+    if native_alignment is not None:
+        native_alignment("native_caller_layout", "unit_caller_shapes_ledger", oracle)
 
 
 def _recorded_pops(epoch):

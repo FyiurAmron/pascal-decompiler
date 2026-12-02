@@ -7,6 +7,11 @@ use tpdecomp_rs::s6::disassemble_rs;
 #[path = "native_corpus/inputs.rs"]
 #[allow(dead_code)]
 mod inputs;
+#[path = "support/match_value.rs"]
+#[allow(dead_code)]
+mod match_value;
+#[path = "support/shape_oracle.rs"]
+mod shape_oracle;
 
 type Operand = Option<(&'static str, i64)>;
 
@@ -63,4 +68,51 @@ fn self_op_cell_battery() {
         assert_eq!(self_op_cell(code), want, "{code:02X?}");
     }
     check_corpus(3, self_op_cell);
+}
+
+#[test]
+fn live_shape_parity() {
+    use match_value::SweepValue;
+
+    let Some(cases) = shape_oracle::cases() else {
+        return;
+    };
+    assert_eq!(cases.len(), 2);
+    for (name, calls) in cases {
+        let (probe, scan, synthetic): (&str, fn(&[u8]) -> Operand, usize) = match name.as_str() {
+            "value_operand_battery" => ("value_operand", value_operand, 7),
+            "self_op_cell_battery" => ("self_op_cell", self_op_cell, 13),
+            _ => panic!("unknown operand battery {name}"),
+        };
+        let sampled = [inputs::BOMBKI, inputs::OTCHLAN, inputs::DIGIWARR].into_iter()
+            .flat_map(|raw| {
+                let image = parse_mz_bytes(raw).unwrap();
+                disassemble_rs(&image.image, 0, &Default::default()).into_iter().step_by(97)
+            });
+        assert!(calls.len() > synthetic);
+        for (index, call) in calls[..synthetic].iter().enumerate() {
+            let raw: Vec<u8> = shape_oracle::arg(&call.args, 0);
+            check_live_operand(name.as_str(), index, call, probe, scan(&raw));
+        }
+        let corpus = &calls[synthetic..];
+        let mut count = 0;
+        for (index, insn) in sampled.enumerate() {
+            let call = corpus.get(index).expect("missing corpus operand call");
+            let raw: Vec<u8> = shape_oracle::arg(&call.args, 0);
+            assert_eq!(insn.raw, raw, "{name} corpus sample {index} at {:04X}", insn.addr);
+            check_live_operand(name.as_str(), synthetic + index, call, probe, scan(&insn.raw));
+            count += 1;
+        }
+        assert_eq!(count, corpus.len(), "{name}: corpus sample count");
+    }
+}
+
+fn check_live_operand(name: &str, index: usize, call: &shape_oracle::Call, probe: &str, actual: Operand) {
+    use match_value::SweepValue;
+
+    assert_eq!(call.probe, probe);
+    assert!(call.panic.is_none());
+    let mut encoded = String::new();
+    actual.encode(&mut encoded);
+    assert_eq!(Some(encoded), call.expected, "{name} call {index}");
 }

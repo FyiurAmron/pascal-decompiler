@@ -2,6 +2,7 @@
 import pytest
 
 from helpers import game_data
+from native_corpus.oracle_rows import instruction_row
 from tpdecomp import _accel
 from tpdecomp import disasm as D
 
@@ -39,12 +40,21 @@ _BUFFERS = [
 
 
 @NEEDS_S6
-def test_s6_buffers_match():
+def test_s6_buffers_match(native_alignment):
+    cases = []
     for code, base, relocs in _BUFFERS:
         want = list(D._disassemble_py(code, base, relocs))
         got = _accel._rust.disassemble(code, base, relocs)
         assert list(got) == want, (code.hex(), base,
                                    sorted(relocs))
+        if native_alignment is not None:
+            cases.append(_decode_oracle_case(code, base, relocs, want))
+    if native_alignment is not None:
+        native_alignment("native_inputs", "s6_buffers_match", cases)
+
+
+def _decode_oracle_case(code, base, relocs, expected):
+    return list(code), base, sorted(relocs), [instruction_row(ins) for ins in expected]
 
 
 @NEEDS_S6
@@ -124,27 +134,35 @@ def test_s6_reloc_last_byte_excluded():
 
 @pytest.mark.extra
 @NEEDS_S6
-def test_s6_digiwarr_buffers_match(monkeypatch):
+def test_s6_digiwarr_buffers_match(monkeypatch, native_alignment):
     # Every distinct buffer of a full DIGIWARR
     # reconstruction decodes identically on both sides.
     from tpdecomp.project import reconstruct_bundle
     compared = []
+    cases = []
     orig = D.try_disassemble
 
     def comparing(code, base, relocs):
         routed, out = orig(code, base, relocs)
         assert routed
-        want = D._disassemble_py(code, base, relocs)
-        assert list(out) == list(want)
+        want = list(D._disassemble_py(code, base, relocs))
+        assert list(out) == want
+        if native_alignment is not None:
+            cases.append(_decode_oracle_case(code, base, relocs, want))
         compared.append(1)
         return routed, out
 
     monkeypatch.setattr(D, "try_disassemble", comparing)
     monkeypatch.delenv("TPDECOMP_RUST", raising=False)
+    if native_alignment is not None:
+        # Keep each observed decoder call in the process that owns the oracle.
+        monkeypatch.setenv("TPDECOMP_JOBS", "1")
     D._disassemble_cached.cache_clear()
     reconstruct_bundle(bytes(game_data("DIGIWARR.EXE")),
                        "DIGIWARR.EXE")
     assert len(compared) > 100
+    if native_alignment is not None:
+        native_alignment("native_capstone", "s6_digiwarr_buffers_match", cases)
 
 
 def test_s6_has_pfx_walk():
@@ -168,7 +186,7 @@ def test_s6_has_pfx_walk():
 
 
 @NEEDS_S6
-def test_s6_has_pfx_twin():
+def test_s6_has_pfx_twin(native_alignment):
     # The Rust walker agrees on every probe vector.
     assert hasattr(_accel._rust, "has_pfx")
     vecs = [(bytes((a, b, c)), bytes((w,)))
@@ -176,9 +194,14 @@ def test_s6_has_pfx_twin():
             for b in (0xF0, 0x01, 0xA4)
             for c in (0x00, 0xF0)
             for w in (0xF0, 0xF2, 0xF3)]
+    cases = []
     for raw, want in vecs:
-        assert _accel._rust.has_pfx(raw, want) is \
-            D._has_pfx_py(raw, want), (raw.hex(), want.hex())
+        expected = D._has_pfx_py(raw, want)
+        assert _accel._rust.has_pfx(raw, want) is expected, (raw.hex(), want.hex())
+        if native_alignment is not None:
+            cases.append((list(raw), list(want), expected))
+    if native_alignment is not None:
+        native_alignment("native_capstone", "s6_has_pfx_twin", cases)
 
 
 @pytest.mark.extra

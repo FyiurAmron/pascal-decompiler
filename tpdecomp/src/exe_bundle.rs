@@ -26,6 +26,10 @@ pub fn main_program_file(path: &Path) -> String {
     format!("{}.PAS", pascal_identifier(path, 'P', "Prog").to_ascii_uppercase())
 }
 
+fn sibling_directory(path: &Path) -> &Path {
+    path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
 pub fn reconstruct_exe_bundle(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
 ) -> Result<BundleFiles, String> {
@@ -37,7 +41,7 @@ pub fn reconstruct_exe_bundle_without_ledger(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
 ) -> Result<BundleFiles, String> {
     reconstruct_bundle_plan(raw, path, root, symbols, None, &BTreeSet::new(),
-        pre_entry_unit_splice_enabled(), true, None)
+        pre_entry_unit_splice_enabled(), true, Some(sibling_directory(path)), None)
 }
 
 /// Announce the analysis and segment classification for the initial plan.
@@ -45,7 +49,22 @@ pub fn reconstruct_exe_bundle_with_progress(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>, progress: &mut dyn FnMut(&str),
 ) -> Result<BundleFiles, String> {
     reconstruct_bundle_plan(raw, path, root, symbols, None, &BTreeSet::new(),
-        pre_entry_unit_splice_enabled(), false, Some(progress))
+        pre_entry_unit_splice_enabled(), false, Some(sibling_directory(path)), Some(progress))
+}
+
+/// Build the bundle and emit only its main file, without sibling TPU names.
+pub fn reconstruct_exe_main(
+    raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    let mut bundle = reconstruct_bundle_plan(
+        raw, path, root, symbols, None, &BTreeSet::new(),
+        pre_entry_unit_splice_enabled(), true, None, Some(progress),
+    )?;
+    let source = bundle.sources.shift_remove(&main_program_file(path))
+        .ok_or("bundle has no main program source")?;
+    progress(&format!("emit: {} lines", source.lines().count()));
+    Ok(source)
 }
 
 /// Keep System aliases only when the verifier can confirm or revert them.
@@ -63,23 +82,23 @@ pub fn reconstruct_exe_bundle_with_splice(
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
 ) -> Result<BundleFiles, String> {
     reconstruct_bundle_plan(raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-        rejected_aliases.is_some(), None)
+        rejected_aliases.is_some(), Some(sibling_directory(path)), None)
 }
 
 fn reconstruct_bundle_plan(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
-    allow_source_dependencies: bool, progress: Option<&mut dyn FnMut(&str)>,
+    allow_source_dependencies: bool, tpu_dir: Option<&Path>, progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<BundleFiles, String> {
     let (mut files, changes, mut names) = reconstruct_bundle_attempt(
         raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-        allow_source_dependencies, None, None, progress,
+        allow_source_dependencies, tpu_dir, None, None, progress,
     )?;
     let mut applied_changes = None;
     if let Some(changes) = changes.as_ref() {
         if let Ok((refined, _, refined_names)) = reconstruct_bundle_attempt(
             raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-            allow_source_dependencies, Some(changes), None, None,
+            allow_source_dependencies, tpu_dir, Some(changes), None, None,
         ) {
             files = refined;
             names = refined_names;
@@ -93,7 +112,7 @@ fn reconstruct_bundle_plan(
         };
         if let Ok((relaid, _, relaid_names)) = reconstruct_bundle_attempt(
             raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-            allow_source_dependencies, applied_changes, Some(&relay), None,
+            allow_source_dependencies, tpu_dir, applied_changes, Some(&relay), None,
         ) {
             if relaid_names == relay.restored {
                 files = relaid;
@@ -116,7 +135,8 @@ type BundleAttempt = (BundleFiles, Option<KindChanges>, HashMap<String, String>)
 fn reconstruct_bundle_attempt(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
-    allow_source_dependencies: bool, kind_changes: Option<&KindChanges>, relay_names: Option<&RelayNames>,
+    allow_source_dependencies: bool, tpu_dir: Option<&Path>,
+    kind_changes: Option<&KindChanges>, relay_names: Option<&RelayNames>,
     mut progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<BundleAttempt, String> {
     let announcement = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
@@ -177,7 +197,6 @@ fn reconstruct_bundle_attempt(
     let mut system_pinned = false;
     let mut check_data_base = false;
     let mut padding = HashSet::new();
-    let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut vote_layout = None;
     let mut votes = Vec::new();
     let mut original_kinds = HashMap::new();
@@ -458,7 +477,9 @@ fn reconstruct_bundle_attempt(
         let candidates: Vec<_> = layout.units.keys().copied().filter(|paragraph| {
             !demoted_paragraphs.contains(paragraph) && !patched.contains(paragraph)
         }).collect();
-        let line_tables = crate::tpu_match::sibling_line_tables(&image, &layout, &candidates, directory);
+        let line_tables = tpu_dir.map(|directory| {
+            crate::tpu_match::sibling_line_tables(&image, &layout, &candidates, directory)
+        }).unwrap_or_default();
         let no_tables = std::collections::BTreeMap::new();
         let mut routines = if candidates.is_empty() {
             IndexMap::new()
@@ -711,8 +732,7 @@ fn reconstruct_bundle_attempt(
                     i64::from(u16::from_le_bytes([word[0], word[1]])) != layout.data_paragraph
                 })
         });
-    let alias_evidence = stock_note.as_deref()
-        .filter(|_| rejected_aliases.is_some_and(|names| !names.contains(&system_symbols.0)));
+    let alias_evidence = system_alias_evidence(stock_note.as_deref(), &system_symbols.0, rejected_aliases);
     let provided_sources: HashSet<_> = provided_tpus.values().map(|patch| format!("{}.PAS", patch.name)).collect();
     let placement = place_system_unit(&system_symbols.0, &system_symbols.1, extras,
         std::iter::once(source.as_str()).chain(sources.iter().filter_map(|(file, source)| {
@@ -754,20 +774,18 @@ fn reconstruct_bundle_attempt(
     if placement == SystemPlacement::Documentary {
         layout.units[&system].0.insert(0, '_');
     }
-    if rejected_aliases.is_some() {
-        // Preserve segment-base publics observed in unit relocations and
-        // explicit BASM operands retained in the final program.
-        unit_relocation_targets.insert(
-            image.cs, crate::bundle_plan::main_base_references(&source, &layout.units),
-        );
-        let decoded = layout.units.iter().filter_map(|(&paragraph, (unit, _))| {
-            span_counts.contains_key(&format!("{unit}.PAS")).then_some(paragraph)
-        }).collect();
-        crate::bundle_plan::alias_unit_base_publics(
-            &mut sources, &mut source, &decoded, &layout.entries, &layout.units,
-            &unit_relocation_targets, true,
-        );
-    }
+    // The exported base publics are part of the bundle, even if it is
+    // emitted without a verification link.
+    unit_relocation_targets.insert(
+        image.cs, crate::bundle_plan::main_base_references(&source, &layout.units),
+    );
+    let decoded = layout.units.iter().filter_map(|(&paragraph, (unit, _))| {
+        span_counts.contains_key(&format!("{unit}.PAS")).then_some(paragraph)
+    }).collect();
+    crate::bundle_plan::alias_unit_base_publics(
+        &mut sources, &mut source, &decoded, &layout.entries, &layout.units,
+        &unit_relocation_targets, true,
+    );
     crate::bundle_plan::fix_link_order(&mut sources, &mut source, &main_symbols.code_units, &demoted);
     sources.insert(main_program_file(path), source);
     if let Some(plan) = low_data_plan {
@@ -796,7 +814,9 @@ fn reconstruct_bundle_attempt(
         binaries.insert(format!("{}.TPU", patch.name), patch.bytes.clone());
     }
     crate::data_layout::drop_padding_from_sources(&mut sources, &padding, crate::config::active().drop_padding);
-    let (renamed_files, names) = crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources);
+    let (renamed_files, names) = tpu_dir.map(|directory| {
+        crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources)
+    }).unwrap_or_default();
     for (original, renamed) in renamed_files {
         if let Some(count) = span_counts.remove(&original) {
             span_counts.insert(renamed, count);
@@ -805,7 +825,38 @@ fn reconstruct_bundle_attempt(
     votes.extend(main_votes);
     let changes = vote_layout.filter(|_| !votes.is_empty()).map(|(items, evidence)| evidence.select(&votes, &items))
         .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
-    Ok((BundleFiles { sources, binaries, span_counts, pre_entry_scan, main_group_metrics }, changes, names))
+    Ok((BundleFiles {
+        sources, binaries, span_counts, pre_entry_scan, main_group_metrics,
+        #[cfg(all(test, not(feature = "python")))]
+        standard_files: main_symbols.globals.as_ref().map(|globals| globals.standard_files.clone()),
+    }, changes, names))
+}
+
+pub(crate) fn system_alias_evidence<'a>(
+    stock_note: Option<&'a str>, unit: &str, rejected_aliases: Option<&BTreeSet<String>>,
+) -> Option<&'a str> {
+    stock_note.filter(|_| rejected_aliases.is_some_and(|names| !names.contains(unit)))
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod otchlan_ownership {
+    use super::*;
+
+    #[test]
+    fn standard_pair_drops_even_when_the_crt_opens_it() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let symbols = crate::toolchain::system_symbols_at(root);
+        let bundle = reconstruct_exe_bundle_without_ledger(
+            include_bytes!("../../corpus/OTCHLAN.EXE"), Path::new("OTCHLAN.EXE"),
+            root, symbols.as_ref(),
+        ).unwrap();
+        assert_eq!(bundle.standard_files, Some([0x5902, 0x5a02].into()));
+        let source = &bundle.sources["TPD13ED.PAS"];
+        assert!(!source.lines().any(|line| line == "  G5902: Text;"));
+        assert!(!source.lines().any(|line| line == "  G5A02: Text;"));
+        assert!(!source.contains("WriteLn(G5A02"));
+        assert!(source.contains("WriteLn('Nie starcza ci many.');"));
+    }
 }
 
 /// Keep the unused main declarations for bytes supplied by the low-data

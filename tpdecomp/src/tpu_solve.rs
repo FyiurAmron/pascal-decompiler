@@ -1,10 +1,13 @@
 //! Recover parameter-name lengths using the native checksum predictor and compiler.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
+use sha2::{Digest, Sha256};
 
 use crate::tpu_checksum::{checksum_offset, debug_parameter_names, interface_checksum, ChecksumScorer};
 use crate::tpu_layout::{read_tpu, ParsedTpu, TpuVersion};
@@ -56,8 +59,18 @@ struct Oracle<'a> {
     checksum: usize,
     target: u16,
     line_bytes: std::ops::Range<usize>,
+    batched: Batched,
     #[cfg(test)]
-    batch_evaluations: std::cell::Cell<usize>,
+    overrides: Option<TestOracle<'a>>,
+}
+
+#[cfg(test)]
+type TestScores<'a> = dyn Fn(&[Vec<usize>]) -> Vec<Option<u16>> + Sync + 'a;
+
+#[cfg(test)]
+struct TestOracle<'a> {
+    build: &'a (dyn Fn(&[usize]) -> Vec<u8> + Sync),
+    scores: &'a TestScores<'a>,
 }
 
 impl Oracle<'_> {
@@ -84,7 +97,14 @@ impl Oracle<'_> {
     }
 
     fn strict_candidate(&self, lengths: &[usize]) -> Result<Vec<u8>, SolveError> {
+        #[cfg(not(test))]
         let built = self.build(&self.source(lengths)?)?;
+        #[cfg(test)]
+        let built = if let Some(overrides) = &self.overrides {
+            (overrides.build)(lengths)
+        } else {
+            self.build(&self.source(lengths)?)?
+        };
         if built.len() != self.raw.len() {
             return Err(SolveError::Build(format!("rebuilt TPU length differs: {} versus {}", built.len(), self.raw.len())));
         }
@@ -104,25 +124,151 @@ impl Oracle<'_> {
 
     fn scores(&self, lengths: &[Vec<usize>], scorer: Option<&ChecksumScorer>) -> Result<Vec<Option<u16>>, SolveError> {
         if let Some(scorer) = scorer {
-            return Ok(lengths.iter().map(|lengths| scorer.score(lengths)).collect());
+            return Ok(scorer.score_batch(lengths));
         }
-        let mut scores = Vec::with_capacity(lengths.len());
-        for batch in lengths.chunks(64) {
-            self.timeout()?;
-            let sources: IndexMap<_, _> = batch.iter().enumerate().map(|(index, lengths)| {
-                Ok((format!("V{index:03}"), self.source(lengths)?))
-            }).collect::<Result<_, SolveError>>()?;
-            let products = self.compiler.compile_sources(&sources, self.timeout()?)?;
-            scores.extend(sources.keys().map(|name| {
-                let raw = products.get(&format!("{name}.TPU"))?;
+        #[cfg(test)]
+        if let Some(overrides) = &self.overrides {
+            return Ok((overrides.scores)(lengths));
+        }
+        self.batched.run(self, lengths)
+    }
+}
+
+const BATCH: usize = 100;
+const WORKERS: usize = 4;
+const MEMO_CAP: usize = 200_000;
+
+#[derive(Default)]
+struct BatchState {
+    memo: IndexMap<String, u16>,
+    evals: usize,
+    hits: usize,
+    #[cfg(test)]
+    compiling: usize,
+    #[cfg(test)]
+    peak_compiling: usize,
+}
+
+#[derive(Default)]
+struct Batched {
+    path: Option<PathBuf>,
+    state: Mutex<BatchState>,
+}
+
+impl Batched {
+    fn new(root: &Path) -> Self {
+        let path = root.join("build/ck_memo.json");
+        let memo = std::fs::File::open(&path).ok()
+            .and_then(|file| serde_json::from_reader(file).ok()).unwrap_or_default();
+        Self { path: Some(path), state: Mutex::new(BatchState { memo, ..Default::default() }) }
+    }
+
+    fn save(&self) {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let Some(path) = &self.path else { return };
+        let state = self.state.lock().unwrap();
+        if std::fs::create_dir_all(path.parent().unwrap()).is_err() {
+            return;
+        }
+        let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let Ok(file) = std::fs::File::create_new(&tmp) else { return };
+        let mut output = BufWriter::new(file);
+        let skip = state.memo.len().saturating_sub(MEMO_CAP);
+        let memo: IndexMap<_, _> = state.memo.iter().skip(skip).collect();
+        let saved = serde_json::to_writer(&mut output, &memo).map_err(std::io::Error::other)
+            .and_then(|_| output.flush());
+        drop(output);
+        let saved = saved.and_then(|_| std::fs::rename(&tmp, path));
+        if saved.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
+
+    fn chunk(&self, oracle: &Oracle<'_>, vectors: &[Vec<usize>]) -> Result<Vec<Option<u16>>, SolveError> {
+        let texts = vectors.iter().map(|vector| oracle.source(vector)).collect::<Result<Vec<_>, _>>()?;
+        let keys = texts.iter().map(|text| {
+            let mut hash = Sha256::new();
+            hash.update(crate::emu::latin1(&oracle.compiler.name)?);
+            hash.update([0]);
+            hash.update(crate::emu::latin1(text)?);
+            Ok(format!("{:x}", hash.finalize()))
+        }).collect::<Result<Vec<_>, SolveError>>()?;
+        let mut scores = {
+            let mut state = self.state.lock().unwrap();
+            let scores: Vec<_> = keys.iter().map(|key| state.memo.get(key).copied()).collect();
+            state.hits += scores.iter().flatten().count();
+            scores
+        };
+        let sources: IndexMap<_, _> = texts.into_iter().enumerate()
+            .filter(|(index, _)| scores[*index].is_none())
+            .map(|(index, text)| (format!("V{index:03}"), text)).collect();
+        if sources.is_empty() {
+            return Ok(scores);
+        }
+        let timeout = oracle.timeout()?;
+        #[cfg(test)]
+        {
+            let mut state = self.state.lock().unwrap();
+            state.compiling += 1;
+            state.peak_compiling = state.peak_compiling.max(state.compiling);
+        }
+        let products = oracle.compiler.compile_sources(&sources, timeout);
+        #[cfg(test)]
+        {
+            self.state.lock().unwrap().compiling -= 1;
+        }
+        let products = products?;
+        let mut fresh = IndexMap::new();
+        for (index, key) in keys.into_iter().enumerate() {
+            if scores[index].is_some() {
+                continue;
+            }
+            let checksum = products.get(&format!("V{index:03}.TPU")).and_then(|raw| {
                 let unit = read_tpu(raw, TpuVersion::Tp70).ok()?;
-                let checksum = interface_checksum(raw, &unit, TpuVersion::Tp70)?;
-                #[cfg(test)]
-                self.batch_evaluations.set(self.batch_evaluations.get() + 1);
-                Some(checksum)
-            }));
+                interface_checksum(raw, &unit, TpuVersion::Tp70)
+            });
+            scores[index] = checksum;
+            if let Some(checksum) = checksum {
+                fresh.insert(key, checksum);
+            }
         }
+        let mut state = self.state.lock().unwrap();
+        state.evals += fresh.len();
+        state.memo.extend(fresh);
         Ok(scores)
+    }
+
+    fn run(&self, oracle: &Oracle<'_>, vectors: &[Vec<usize>]) -> Result<Vec<Option<u16>>, SolveError> {
+        let chunks: Vec<_> = vectors.chunks(BATCH).collect();
+        let next = AtomicUsize::new(0);
+        let result = match chunks.as_slice() {
+            [] => Ok(Vec::new()),
+            [chunk] => self.chunk(oracle, chunk),
+            _ => std::thread::scope(|scope| {
+                let next = &next;
+                let workers: Vec<_> = (0..chunks.len().min(WORKERS)).map(|_| {
+                    let chunks = &chunks;
+                    scope.spawn(move || {
+                        let mut parts = Vec::new();
+                        loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(chunk) = chunks.get(index) else { break };
+                            parts.push((index, self.chunk(oracle, chunk)));
+                        }
+                        parts
+                    })
+                }).collect();
+                let mut parts: Vec<_> = workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect();
+                parts.sort_unstable_by_key(|(index, _)| *index);
+                let mut scores = Vec::with_capacity(vectors.len());
+                for (_, part) in parts {
+                    scores.extend(part?);
+                }
+                Ok(scores)
+            }),
+        };
+        self.save();
+        result
     }
 }
 
@@ -134,7 +280,7 @@ mod compiler_tests {
         static SIBLINGS: std::sync::LazyLock<IndexMap<String, ParsedTpu>> =
             std::sync::LazyLock::new(IndexMap::new);
         let begin = Instant::now();
-        let budget = Duration::from_secs(45);
+        let budget = Duration::from_secs(90);
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = Path::new(filename);
         let unit = read_tpu(raw, TpuVersion::Tp70).unwrap();
@@ -151,7 +297,8 @@ mod compiler_tests {
             checksum: checksum_offset(raw, &unit, TpuVersion::Tp70).unwrap(),
             target: interface_checksum(raw, &unit, TpuVersion::Tp70).unwrap(),
             line_bytes: header["line_count"] as usize..header["line_lengths"] as usize,
-            batch_evaluations: Default::default(),
+            batched: Batched::default(),
+            overrides: None,
         }
     }
 
@@ -179,6 +326,25 @@ mod compiler_tests {
 
     #[test]
     #[ignore = "requires a local Turbo Pascal compiler and emulator"]
+    fn overlay_solver_finds_byte_perfect() {
+        let oracle = compiler_oracle(
+            include_bytes!("../../corpus/TP70/TURBO.TPL/OVERLAY.TPU"), "OVERLAY.TPU",
+        );
+        let unit = read_tpu(oracle.raw, TpuVersion::Tp70).unwrap();
+        let plain = reconstruct_tpu(
+            oracle.root, oracle.raw, oracle.path, oracle.siblings, &Default::default(),
+        ).unwrap();
+        let unsolved = oracle.build(&plain).unwrap();
+        let unsolved_unit = read_tpu(&unsolved, TpuVersion::Tp70).unwrap();
+        assert_ne!(interface_checksum(&unsolved, &unsolved_unit, TpuVersion::Tp70).unwrap(), oracle.target);
+
+        let lengths = find_lengths(&oracle, &unit).unwrap();
+        let rebuilt = oracle.build(&oracle.source(&lengths).unwrap()).unwrap();
+        assert!(rebuilt == oracle.raw, "solved OVERLAY.TPU differs from the original");
+    }
+
+    #[test]
+    #[ignore = "requires a local Turbo Pascal compiler and emulator"]
     fn batched_maps_full() {
         let oracle = compiler_oracle(include_bytes!("../../corpus/TP70/TURBO.TPL/OVERLAY.TPU"), "OVERLAY.TPU");
         assert_eq!(oracle.names, ["OvrInit", "OvrSetBuf", "OvrSetRetry"]);
@@ -187,11 +353,33 @@ mod compiler_tests {
             oracle.names.iter().map(|_| random.inclusive(1, 12)).collect()
         }).collect();
         assert_eq!(vectors[..3], [vec![6, 3, 7], vec![11, 1, 2], vec![9, 2, 6]]);
-        // Keep compiler jobs serial; this path has no cache hits to add to the count.
         let checksums = oracle.scores(&vectors, None).unwrap();
         assert_eq!(checksums.len(), 350);
         assert!(checksums.iter().all(Option::is_some));
-        assert_eq!(oracle.batch_evaluations.get(), 350);
+        let (evals, hits) = {
+            let state = oracle.batched.state.lock().unwrap();
+            assert!(state.peak_compiling > 1, "compiler batches must overlap");
+            (state.evals, state.hits)
+        };
+        assert!(evals > 0);
+        assert_eq!(oracle.scores(&vectors, None).unwrap(), checksums);
+        let state = oracle.batched.state.lock().unwrap();
+        assert_eq!((state.evals - evals) + (state.hits - hits), 350);
+        assert_eq!(state.evals, evals);
+        drop(state);
+        let mut seen = std::collections::HashMap::new();
+        for (vector, checksum) in vectors.iter().zip(&checksums) {
+            if let Some(prior) = seen.insert(vector, checksum) {
+                assert_eq!(checksum, prior, "repeated vector {vector:?}");
+            }
+        }
+        assert!(seen.len() < vectors.len(), "seeded input must contain repeated requests");
+        for index in [0, 63, 64, 127, 128, 319, 320, 349] {
+            let built = oracle.strict_candidate(&vectors[index]).unwrap();
+            let unit = read_tpu(&built, TpuVersion::Tp70).unwrap();
+            assert_eq!(checksums[index], interface_checksum(&built, &unit, TpuVersion::Tp70),
+                "checksum for vector {index}: {:?}", vectors[index]);
+        }
     }
 }
 
@@ -245,6 +433,8 @@ fn find_lengths(oracle: &Oracle<'_>, unit: &ParsedTpu) -> Result<Vec<usize>, Sol
     let base = oracle.strict_candidate(&oracle.minimum)?;
     let scorer = read_tpu(&base, TpuVersion::Tp70).ok()
         .and_then(|compiled| ChecksumScorer::new(&base, &compiled, &oracle.names));
+    #[cfg(test)]
+    let scorer = scorer.filter(|_| oracle.overrides.is_none());
     let keep = kept_count(&oracle.names, &unit.code_symbols.procs);
     if oracle.minimum.len() <= 4 {
         return search_small_lengths(&oracle.minimum, keep,
@@ -314,17 +504,40 @@ mod fallback_tests {
     fn solver_falls_back_to_full_domain() {
         let raw = include_bytes!("../../corpus/TP70/TURBO.TPL/OVERLAY.TPU");
         let unit = read_tpu(raw, TpuVersion::Tp70).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = Path::new("OVERLAY.TPU");
+        let siblings = IndexMap::new();
         let target = interface_checksum(raw, &unit, TpuVersion::Tp70).unwrap();
-        let mut calls = Vec::new();
-        let selected = search_small_lengths(&[1, 1, 1], 3, |batch| {
+        let calls = Mutex::new(Vec::new());
+        let built = Mutex::new(Vec::new());
+        let build = |lengths: &[usize]| {
+            built.lock().unwrap().push(lengths.to_vec());
+            raw.to_vec()
+        };
+        let scores = |batch: &[Vec<usize>]| {
+            let mut calls = calls.lock().unwrap();
             calls.push(batch.to_vec());
-            Ok(batch.iter().map(|vector| {
-                Some(if calls.len() > 1 && vector == &[2, 3, 5] { target } else { 0x1234 })
-            }).collect())
-        }, |_, checksum| Ok(checksum == Some(target))).unwrap();
-        assert_eq!(selected, [2, 3, 5]);
+            batch.iter().map(|vector| {
+                Some(if calls.len() == 2 && vector == &[2, 3, 5] { target } else { 0x1234 })
+            }).collect()
+        };
+        let (names, minimum) = unit.code_symbols.procs.iter().filter_map(|proc| {
+            let count = proc.sig.as_ref()?.params.len();
+            (count != 0).then(|| (proc.name.clone(), count))
+        }).unzip();
+        let oracle = Oracle {
+            root, raw, path, siblings: &siblings, compiler: TpuCompiler::unused_in_test(),
+            begin: Instant::now(), budget: Duration::from_secs(5), names, minimum,
+            checksum: checksum_offset(raw, &unit, TpuVersion::Tp70).unwrap(), target,
+            line_bytes: 0..0, batched: Batched::default(),
+            overrides: Some(TestOracle { build: &build, scores: &scores }),
+        };
+        assert_eq!(find_lengths(&oracle, &unit).unwrap(), [2, 3, 5]);
+        let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].len(), 64);
+        assert_eq!(calls[1].len(), 512);
+        assert_eq!(*built.lock().unwrap(), [vec![1, 1, 1], vec![2, 3, 5]]);
     }
 }
 
@@ -433,8 +646,9 @@ pub fn reconstruct_solved(
     };
     let oracle = Oracle {
         root, raw, path, siblings, compiler, begin, budget, names, minimum, checksum, target, line_bytes,
+        batched: Batched::new(root),
         #[cfg(test)]
-        batch_evaluations: Default::default(),
+        overrides: None,
     };
     let recovered = if oracle.names.is_empty() {
         source()?

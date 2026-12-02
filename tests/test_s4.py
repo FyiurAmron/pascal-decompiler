@@ -106,7 +106,7 @@ def test_s4_pascal_label_name_targets():
 
 
 @NEEDS_S4
-def test_split_bundle_ledger():
+def test_split_bundle_ledger(native_alignment):
     """The op tape plus outcome match the oracle per epoch."""
     checked = 0
     noted = 0
@@ -137,6 +137,13 @@ def test_split_bundle_ledger():
         checked += 1
     assert checked > 50
     print("ledger epochs %d notes %d" % (checked, noted))
+    if native_alignment is not None:
+        from native_corpus.live_split import split_reference
+
+        tests = ("s4_data_byte_exhaustive", "s4_db_split_corpus", "s4_cond_extra_corpus",
+                 "s4_pascal_label_name_targets", "split_bundle_ledger", "s4_line_cost_corpus")
+        native_alignment(None, [f"s4::split_replay::{name}" for name in tests],
+                         split_reference(captured_epochs(), R))
 
 
 @_needs("s4_line_cost")

@@ -56,6 +56,22 @@ mod native_guard_rendering {
         let (start, join, length, transfer) = (0x100, 0x200, 16, 0x300);
         let row = ("long".into(), 0x50, 480, true, 2, "ge".into(), join, length);
         let variables = [(0x50, ("L0050".into(), "longint".into()))].into();
+        let sites = [(start, row.clone())].into();
+        let qualify = |jumps| crate::pre_entry_text::qualify_chunk_num_conds(
+            &sites, &variables, &HashSet::new(), &[(0, 0x1000)], jumps,
+        );
+        let jumps = [(start + length, transfer)].into();
+        assert_eq!(qualify(Some(&jumps))[&start], (
+            "  if L0050 >= 480 then".into(),
+            Some("  if L0050 >= 480 then goto L0300;".into()),
+            length, join, transfer,
+        ));
+        let empty = HashMap::new();
+        for jumps in [Some(&empty), None] {
+            assert_eq!(qualify(jumps)[&start], (
+                "  if L0050 >= 480 then".into(), None, length, join, join,
+            ));
+        }
         let condition = crate::s1a::if_cond_text(row, &variables, "").unwrap();
         let header = format!("  if {condition} then");
         assert_eq!(header, "  if L0050 >= 480 then");
@@ -105,11 +121,34 @@ mod native_guard_rendering {
 
 /// Convert a linked body once its unit-wide symbol context is available.
 pub fn convert_linked_span(
+    insns: Vec<MInsn>,
+    context: SpanCtx,
+    returns: &HashMap<i64, i64>,
+    slots: Vec<ParamSlotMirror>,
+    comments: bool,
+) -> Result<ConvertedSpan, &'static str> {
+    convert_span(insns, context, returns, slots, comments, true)
+}
+
+pub(crate) fn convert_linked_unit_span(
+    insns: Vec<MInsn>,
+    context: SpanCtx,
+    returns: &HashMap<i64, i64>,
+    slots: Vec<ParamSlotMirror>,
+    comments: bool,
+) -> Result<ConvertedSpan, &'static str> {
+    // Like reconstruct_linked_unit, use cross-unit signatures for rendering
+    // but infer frame locals only from same-paragraph calls.
+    convert_span(insns, context, returns, slots, comments, false)
+}
+
+fn convert_span(
     mut insns: Vec<MInsn>,
     mut context: SpanCtx,
     returns: &HashMap<i64, i64>,
     slots: Vec<ParamSlotMirror>,
     comments: bool,
+    cross_frame_evidence: bool,
 ) -> Result<ConvertedSpan, &'static str> {
     let frame = crate::exe::prepare_span_frame(
         &insns, &slots, context.sub_sp, context.body_start, context.body_end,
@@ -118,7 +157,7 @@ pub fn convert_linked_span(
     let helpers = context.helpers.iter()
         .map(|(&offset, helper)| (offset, helper.name.clone())).collect();
     let starts = context.spans.iter().copied().collect();
-    let cross_bytes = (!context.cross_bytes.is_empty()).then(|| {
+    let cross_bytes = (cross_frame_evidence && !context.cross_bytes.is_empty()).then(|| {
         context.cross_bytes.iter().map(|(&site, &bytes)| (site, bytes)).collect()
     });
     let mut evidence = frame_layout::linked_frame_evidence_for_dialect(
@@ -264,7 +303,8 @@ fn render_span_source(
                         text: line.text, nbytes: line.bytes as i64, stmt: true,
                         span: line.span.filter(|_| line.instruction.is_some()),
                         insn: line.instruction.map(|index| run[index].clone()),
-                        refs: line.reference.into_iter().collect(), ..Default::default()
+                        refs: line.reference.into_iter().collect(), jump_target: line.jump_target,
+                        ..Default::default()
                     },
                     and_parts: Vec::new(),
                 }));
@@ -319,6 +359,7 @@ pub struct AssemblyLine {
     pub reference: Option<i64>,
     pub definition: Option<i64>,
     pub span: Option<(i64, i64)>,
+    pub jump_target: Option<i64>,
 }
 
 impl AssemblyLine {
@@ -330,6 +371,7 @@ impl AssemblyLine {
             refs: self.reference.into_iter().collect(),
             insn: self.instruction.map(|index| insns[index].clone()),
             span: self.span,
+            jump_target: self.jump_target,
             ..Default::default()
         }
     }
@@ -359,7 +401,7 @@ pub fn render_special_body(
 fn asm_text(text: impl Into<String>) -> AssemblyLine {
     AssemblyLine {
         text: text.into(), bytes: 0, instruction: None, reference: None,
-        definition: None, span: None,
+        definition: None, span: None, jump_target: None,
     }
 }
 
@@ -371,7 +413,10 @@ fn raw_assembler(insn: &MInsn, note: Option<&str>, program_listing: bool) -> Ass
     if let Some(annotated) = note.and_then(|note| crate::s4::trailing_note(&text, &insn.text(), note, 120)) {
         text = annotated;
     }
-    AssemblyLine { text, bytes: insn.raw.len(), span: Some((insn.addr, insn.end())), ..asm_text("") }
+    AssemblyLine {
+        text, bytes: insn.raw.len(), span: Some((insn.addr, insn.end())),
+        jump_target: insn.branch_target, ..asm_text("")
+    }
 }
 
 /// Format a run as BASM, preserving relocation-bearing instructions and line identities.
@@ -453,7 +498,7 @@ pub(crate) fn assembler_items(
         }
         lines.push(AssemblyLine {
             text, bytes: insn.raw.len(), instruction: Some(index), reference: resolved,
-            span: Some((insn.addr, insn.end())), definition: None,
+            span: Some((insn.addr, insn.end())), definition: None, jump_target: None,
         });
     }
     if let Some(label) = labels.get(&end) {

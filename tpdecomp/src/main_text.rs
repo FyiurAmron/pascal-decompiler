@@ -283,6 +283,66 @@ mod native_main_groups {
     }
 }
 
+#[cfg(all(test, not(feature = "python")))]
+mod far_cut_routing {
+    use super::*;
+    use std::cell::Cell;
+
+    type EditBody = fn(bool, Vec<MirrorLine>) -> Vec<MirrorLine>;
+    thread_local! {
+        // (Suppress located pieces at the grouping boundary, edit the body.)
+        pub(super) static GROUPING: Cell<Option<(bool, EditBody)>> = const { Cell::new(None) };
+    }
+
+    #[test]
+    fn probe_split_far_goto_pins_do_not_dissolve_with_spans() {
+        fn cut_tape(located: bool, _: Vec<MirrorLine>) -> Vec<MirrorLine> {
+            vec![
+                MirrorLine {
+                    text: "  if G0050 = 0 then goto LB390;".into(),
+                    stmt: true,
+                    refs: vec![0xB390],
+                    site: Some(0xB385),
+                    ..Default::default()
+                },
+                MirrorLine {
+                    text: "  Inc(G0050);".into(),
+                    stmt: true,
+                    // Model the extra combined-block pressure. In the
+                    // located path the prefix has already been split on its own.
+                    extra_cost: if located { 0.0 } else { 36_790.0 },
+                    ..Default::default()
+                },
+                MirrorLine {
+                    text: "  LB390:".into(),
+                    defs: vec![0xB390],
+                    plabel: true,
+                    ..Default::default()
+                },
+            ]
+        }
+
+        let run = |suppress_located| {
+            GROUPING.set(Some((suppress_located, cut_tape)));
+            let result = reconstruct_main_70_with_splice_and_progress(
+                include_bytes!("../../corpus/BOMBKI/BOMBKI.EXE"), Path::new("BOMBKI.EXE"),
+                false, None, None, pre_entry_unit_splice_enabled(), None,
+            );
+            assert!(GROUPING.replace(None).is_none(), "main grouping was not reached");
+            result
+        };
+        let located = run(false);
+        let unspanned = run(true);
+
+        let located = located.unwrap();
+        assert!(!located.group_metrics.pre_entry.is_empty());
+        assert_eq!(located.group_metrics.body.len(), 1);
+        assert!(located.source.contains("if G0050 = 0 then goto LB390;"));
+        let pin = crate::s4::SplitOutcome::FarBlocked(vec![0xB385]);
+        assert_eq!(unspanned.err(), Some(format!("main statement split declined: {pin:?}")));
+    }
+}
+
 fn declare_body_labels(source: &mut Vec<String>, group: &[MirrorLine]) {
     let names: HashMap<_, _> = group.iter().filter(|line| line.plabel).flat_map(|line| &line.defs)
         .map(|&target| (target, format!("L{target:04X}"))).collect();
@@ -371,6 +431,35 @@ pub(crate) struct MainEmission {
     pub votes: Vec<crate::s1b::VsinkVote>,
     pub pre_entry_scan: Option<crate::pre_entry_text::PreEntryScanSummary>,
     pub group_metrics: MainGroupMetrics,
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod plain_otchlan_metrics {
+    use super::*;
+
+    #[test]
+    fn legacy_main_emits_piece_call_markers() {
+        let emission = reconstruct_main_70_with_splice_and_progress(
+            include_bytes!("../../corpus/OTCHLAN.EXE"), Path::new("OTCHLAN.EXE"),
+            true, None, None, false, None,
+        ).unwrap();
+        let (_, main) = emission.source.rsplit_once("\nbegin\n").unwrap();
+        assert!(main.lines().any(|line| line.trim_start().starts_with("asm call TPD_CODE_PREFIX_")));
+        assert!(emission.pre_entry_scan.is_none());
+    }
+
+    #[test]
+    fn large_executable_chunk_procedures_fit_metric_otchlan() {
+        let emission = reconstruct_main_70_with_splice_and_progress(
+            include_bytes!("../../corpus/OTCHLAN.EXE"), Path::new("OTCHLAN.EXE"),
+            true, None, None, pre_entry_unit_splice_enabled(), None,
+        ).unwrap();
+        assert!(emission.source.contains("procedure TPD_CODE_PREFIX_00(const A0: string);"));
+        assert!(!emission.group_metrics.pre_entry.is_empty());
+        for cost in emission.group_metrics.pre_entry.iter().chain(&emission.group_metrics.body) {
+            assert!(*cost < 32700.0, "{cost}");
+        }
+    }
 }
 
 /// Render the main source using the same resolved names as the unit writers.
@@ -533,6 +622,12 @@ fn reconstruct_main_70_with_splice_and_progress(
     if let Some(globals) = &bundle.globals {
         bind_accumulator_globals(&mut tape, &globals.variables.names);
     }
+    // Keep literal preparation intact: the probe only changes the grouping
+    // route, after the located spans have identified the main's literal pool.
+    #[cfg(all(test, not(feature = "python")))]
+    let grouping_probe = far_cut_routing::GROUPING.replace(None);
+    #[cfg(all(test, not(feature = "python")))]
+    let pre_procedures = pre_procedures && !grouping_probe.is_some_and(|(suppress, _)| suppress);
     let mut pre_vrelax = false;
     let mut pre_entry_scan = None;
     let pre_groups = if pre_procedures {
@@ -561,8 +656,6 @@ fn reconstruct_main_70_with_splice_and_progress(
         let cut_starts = headers.values().map(|header| header.start).collect();
         let mut splice = PreEntrySplice::default();
         let mut string_entries = HashSet::new();
-        // Keep the main-layer route as the default while the splice's
-        // compiler and stock-System checks are being brought to parity.
         if splice_main {
             let pre_context = prepare_pre_entry_context(pre_context, bundle);
             let mut scan = scan_pre_entry_spans(
@@ -639,7 +732,17 @@ fn reconstruct_main_70_with_splice_and_progress(
             !splice.headers.contains_key(start) && splice.frames.get(start).is_none_or(|frame| frame.result.is_none())
         }).collect();
         bind_body_string_calls(body, &mut tape, &engine.ctx.variables, &string_entries, &entries, &starts);
-        let called = bind_pre_entry_calls_at(&mut pieces, &mut tape, comments, &entries, &starts, &bare_spliced);
+        let body_headers = headered.keys().copied().chain(
+            splice.bases.iter().filter_map(|(&index, start)| {
+                (splice.headers.contains_key(start)
+                    || splice.frames.get(start).is_some_and(|frame| frame.result.is_some()))
+                    .then_some(index)
+            }),
+        ).collect();
+        crate::pre_entry_text::bind_body_piece_calls(body, &mut tape, &entries, &starts, &body_headers);
+        let called = bind_pre_entry_calls_at(
+            &mut pieces, &mut tape, comments, &entries, &starts, &bare_spliced,
+        );
         if called.len() != pieces.len() {
             return Err("main block requires a pre-entry procedure keepalive".into());
         }
@@ -693,6 +796,11 @@ fn reconstruct_main_70_with_splice_and_progress(
         groups
     } else {
         Vec::new()
+    };
+    #[cfg(all(test, not(feature = "python")))]
+    let tape = match grouping_probe {
+        Some((_, edit)) => edit(pre_procedures, tape),
+        None => tape,
     };
     let groups = crate::s4::split_main_source(apply_begin_end_policy(tape), comments)
         .map_err(|reason| format!("main statement split declined: {reason:?}"))?;
@@ -849,7 +957,7 @@ fn reconstruct_main_70_with_splice_and_progress(
 }
 
 pub(crate) fn pre_entry_unit_splice_enabled() -> bool {
-    std::env::var("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() == Ok("1")
+    std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() != Some(std::ffi::OsStr::new("0"))
 }
 
 fn prepare_pre_entry_context(mut context: SpanCtx, bundle: &MainBundleSymbols) -> SpanCtx {

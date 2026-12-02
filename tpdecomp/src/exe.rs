@@ -826,6 +826,35 @@ pub struct LinkedString {
     pub bytes: Vec<u8>,
     pub kind: &'static str,
     pub run: i64,
+    pub code_overlap: bool,
+    pub ambiguous_overlap: bool,
+}
+
+impl LinkedString {
+    pub(crate) fn annotate_overlap(&mut self, code: &HashSet<i64>, ambiguous: &HashSet<i64>) {
+        let offsets = self.offset..self.offset + self.bytes.len() as i64 + 1;
+        self.code_overlap = offsets.clone().any(|offset| code.contains(&offset));
+        self.ambiguous_overlap = offsets.into_iter().any(|offset| ambiguous.contains(&offset));
+    }
+}
+
+/// Return linked strings with the optional unit-reachability annotations.
+pub fn linked_strings_with_reachability(
+    exe: &Mz, paragraph: i64, reachability: Option<&crate::reachability::UnitReachability>,
+) -> Result<(i64, Vec<LinkedString>), String> {
+    let (size, mut records) = linked_strings(exe, paragraph).ok_or_else(|| {
+        let sign = if paragraph < 0 { "-" } else { "" };
+        format!("paragraph {sign}{:#x} starts no segment", paragraph.unsigned_abs())
+    })?;
+    if let Some(trace) = reachability {
+        if trace.paragraph != paragraph || trace.size != size {
+            return Err("unit reachability does not match the requested segment".into());
+        }
+        for record in &mut records {
+            record.annotate_overlap(&trace.code_offsets, &trace.ambiguous_offsets);
+        }
+    }
+    Ok((size, records))
 }
 
 /// Scan a linked unit's framed code gaps for short strings.
@@ -850,6 +879,7 @@ pub fn linked_strings(exe: &Mz, paragraph: i64) -> Option<(i64, Vec<LinkedString
     let (references, anchored) = string_references(&insns);
     let make = |offset, bytes: Vec<u8>, run| LinkedString {
         offset, kind: string_kind(offset, &bytes, &references), bytes, run,
+        code_overlap: false, ambiguous_overlap: false,
     };
     let mut records = Vec::new();
     for (run, strings) in pascal_string_runs(segment, &blocked, &references, &anchored) {

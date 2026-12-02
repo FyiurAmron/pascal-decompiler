@@ -4,7 +4,7 @@
 #[ignore = "requires the installed Turbo Pascal 7.0 compiler and a DOS emulator"]
 fn rebuilds_raw_digiwarr_byte_for_byte() {
     use std::path::Path;
-use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
+    use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
     use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
     use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
     use tpdecomp_rs::toolchain::system_symbols_at;
@@ -23,7 +23,7 @@ use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
         )
     }).unwrap();
     assert!(rebuilt.report.verified);
-    let splice = std::env::var("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() == Ok("1");
+    let splice = std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() != Some(std::ffi::OsStr::new("0"));
     if splice {
         assert_eq!(rebuilt.report.rounds, 1);
         assert!(rebuilt.report.rtl_unsafe.is_empty());

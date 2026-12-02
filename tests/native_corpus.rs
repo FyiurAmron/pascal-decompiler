@@ -115,12 +115,33 @@ fn word_const_assign_corpus_sweep() {
     use tpdecomp_rs::s1a::word_const_assign;
     use tpdecomp_rs::s6::disassemble_rs;
 
+    let inputs = [("BOMBKI", BOMBKI), ("OTCHLAN", OTCHLAN), ("DIGIWARR", DIGIWARR)];
+    if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
+        type Row = (i64, Vec<u8>, i64, bool, Option<(i64, i64)>);
+        let reference: Vec<Vec<Row>> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(reference.len(), inputs.len());
+        let mut checked = 0;
+        for ((name, raw), rows) in inputs.into_iter().zip(reference) {
+            let image = parse_mz_bytes(raw).unwrap();
+            let insns = disassemble_rs(&image.image, 0, &Default::default());
+            assert_eq!(insns.len(), rows.len(), "{name}");
+            for (insn, (address, bytes, id, reloc, expected)) in insns.iter().zip(rows) {
+                assert_eq!(insn.addr, address, "{name}");
+                assert_eq!(insn.raw, bytes, "{name} at {address:04X}h");
+                assert_eq!(insn.id, id, "{name} at {address:04X}h");
+                assert_eq!(insn.reloc, reloc, "{name} at {address:04X}h");
+                assert_eq!(word_const_assign(insn), expected, "{name} at {address:04X}h");
+            }
+            checked += insns.len();
+        }
+        assert!(checked > 10000);
+        return;
+    }
+
     let cases = include_str!("fixtures/word-const-sweep.txt").split("\n@").skip(1).collect::<Vec<_>>();
     assert_eq!(cases.len(), 3);
     let mut checked = 0;
-    for ((name, raw), case) in [("BOMBKI", BOMBKI), ("OTCHLAN", OTCHLAN), ("DIGIWARR", DIGIWARR)]
-        .into_iter().zip(cases)
-    {
+    for ((name, raw), case) in inputs.into_iter().zip(cases) {
         let mut lines = case.lines();
         let header: Vec<_> = lines.next().unwrap().split_whitespace().collect();
         assert_eq!(header[0], name);
@@ -169,6 +190,43 @@ fn var_bundle_ledger() {
     use tpdecomp_rs::mz::parse_mz_bytes;
     use tpdecomp_rs::s5::{var_core, LayoutFlags};
     use tpdecomp_rs::s6::disassemble_rs;
+
+    if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
+        #[path = "support/instruction_rows.rs"]
+        mod instruction_rows;
+        #[derive(serde::Deserialize)]
+        struct Case {
+            entry: String,
+            code: Vec<String>,
+            kind_code: Vec<String>,
+            data_size: i64,
+            helpers: std::collections::HashMap<i64, String>,
+            conservative: bool,
+            scalar: bool,
+            run_max: i64,
+            expected: Option<Vec<(String, i64, i64)>>,
+        }
+        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(cases.iter().any(|case| case.entry == "items"));
+        assert!(cases.iter().any(|case| case.entry == "anchored"));
+        for (index, case) in cases.into_iter().enumerate() {
+            let parse = |rows: Vec<String>| {
+                rows.iter().map(|row| instruction_rows::instruction(row)).collect::<Vec<_>>()
+            };
+            let code = parse(case.code);
+            assert!(!code.is_empty() && case.data_size > 0);
+            let flags = LayoutFlags {
+                conservative_bytes: case.conservative,
+                scalar_bytes: case.scalar,
+                scalar_run_max: case.run_max,
+            };
+            assert_eq!(
+                var_core(&code, &parse(case.kind_code), case.data_size, &case.helpers, &flags),
+                case.expected, "live variable bundle {index} ({})", case.entry,
+            );
+        }
+        return;
+    }
 
     let fixture = include_str!("fixtures/s5-var-bundle.txt");
     let cases = fixture.split("\n@").skip(1).collect::<Vec<_>>();

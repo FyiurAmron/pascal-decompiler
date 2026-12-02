@@ -1,5 +1,6 @@
 #![cfg(not(feature = "python"))]
 
+use tpdecomp_rs::span::at;
 use tpdecomp_rs::{m1, s1a};
 
 #[path = "support/instruction_rows.rs"]
@@ -130,8 +131,8 @@ edge_cases!(helpers;
 );
 
 edge_cases!(scope;
-    word_index_load_edges => |v, _, scope| s1a::word_index_load(&v[0], scope.clone()),
-    byte_index_load_edges => |v, _, scope| s1a::byte_index_load(&v[0], scope.clone()),
+    word_index_load_edges => |v, p, scope| s1a::word_index_load(at(v, p), scope.clone()),
+    byte_index_load_edges => |v, p, scope| s1a::byte_index_load(at(v, p), scope.clone()),
     byte_counter_load_edges => |v, p, scope| s1a::byte_counter_load(v, p, scope.clone()),
     byte_counter_load_adjust_edges => |v, p, scope| s1a::byte_counter_load_adjust(v, p, scope.clone()),
 );

@@ -62,10 +62,141 @@ fn layout_ctx() -> SpanCtx {
 }
 
 fn reference(section: &str) -> std::str::Lines<'static> {
-    include_str!("../fixtures/span-helper-reference.txt").split("\n@").skip(1).find_map(|part| {
+    [
+        include_str!("../fixtures/span-helper-reference.txt"),
+        include_str!("../fixtures/span-helper-argument-reference.txt"),
+    ].into_iter().flat_map(|file| file.split("\n@").skip(1)).find_map(|part| {
         let (name, rows) = part.split_once('\n').unwrap();
         (name == section).then_some(rows.lines())
     }).unwrap()
+}
+
+#[test]
+fn ifield_kind() {
+    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
+    let ctx = layout_ctx();
+    for (factor, disp, width, expected) in [
+        (8, 0x100, 2, Some("word")), (8, 0x100, 1, None),
+        (8, 0x102, 1, Some("byte")), (8, 0x104, 2, None),
+        (8, 0x200, 2, None), (8, 0x204, 2, None),
+        (4, 0x100, 2, None), (8, 0x999, 2, None), (8, 0x100, 3, Some("word")),
+        (8, 0x101, 1, None),
+    ] {
+        assert_eq!(s1b_help::ifield_kind(&ctx, factor, disp, width).as_deref(), expected,
+            "{factor}, {disp:#x}, {width}");
+    }
+    // The bridge rejects the short part before the typed helper can run.
+    assert_eq!(check_probe_arity(4, 5), Err(ProbeArgsError::Value));
+}
+
+#[test]
+fn word_table_text() {
+    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
+    let ctx = layout_ctx();
+    let mut expected = reference("word_table_text");
+    for space in ["local", "param", "global", "bogus"] {
+        for ident in [8, 12, 6, 0x501, 0x500, 99] {
+            for adjust in [0, 1, -1] {
+                for factor in [2, 4] {
+                    for base in [0x300, 0x400, 0x410, 0x999] {
+                        check(&mut expected, s1b_help::word_table_text(&ctx, space, ident, adjust, factor, base),
+                            (space, ident, adjust, factor, base));
+                    }
+                }
+            }
+        }
+    }
+    assert!(expected.next().is_none());
+    assert_eq!(s1b_help::word_table_text(&ctx, "local", 8, 0, 2, 0x300), Some(("GT[L]".into(), "word".into())));
+    // Native takes separate typed fields; tuple unpacking belongs to the bridge.
+    assert_eq!(check_probe_arity(5, 6), Err(ProbeArgsError::Value));
+}
+
+#[test]
+fn ptr_table_field() {
+    let ctx = layout_ctx();
+    let mut expected = reference("ptr_table_field");
+    for space in ["local", "global", "bogus"] {
+        for ident in [8, 12, 0x500, 99] {
+            for adjust in [0, 2, -2] {
+                for factor in [4, 2] {
+                    for field in [0, 3, 19, 20, -1] {
+                        check(&mut expected, s1b_help::ptr_table_field(&ctx, space, ident, adjust, factor, 0x400, field),
+                            (space, ident, adjust, factor, field));
+                    }
+                }
+            }
+        }
+    }
+    assert!(expected.next().is_none());
+    assert_eq!(s1b_help::ptr_table_field(&ctx, "local", 8, 0, 4, 0x400, 0),
+        Some(("GP[L]^".into(), "string".into(), None)));
+    // The bridge returns None for the short tuple before entering the helper.
+    assert!(!s1b_help::has_pointer_table_field(5));
+    assert!(!s1b_help::has_pointer_table_field(6));
+    assert!(s1b_help::has_pointer_table_field(7));
+}
+
+#[test]
+fn ifield_counter_text() {
+    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
+    let mut ctx = layout_ctx();
+    ctx.frame_locals.insert(20, ("K".into(), "integer".into()));
+    ctx.slots = vec![slot(6, 2, false, "Word"), slot(10, 2, false, "Byte")];
+    let mut expected = reference("ifield_counter_text");
+    for tag in ["counter", "bogus"] {
+        for space in ["local", "param", "global", "bogus"] {
+            for ident in [8, 12, 20, 6, 10, 0x500, 99] {
+                for adjust in [0, 2, -3] {
+                    let input = IfieldCounter::from_counter4(tag, space, ident, adjust);
+                    check(&mut expected, s1b_help::ifield_counter_text(&ctx, &input), &input);
+                }
+            }
+        }
+    }
+    for (space, ident) in [("local", 8), ("global", 0x500)] {
+        let input = IfieldCounter::Nested(Box::new(IfieldPart {
+            counter: IfieldCounter::from_counter4("counter", space, ident, 0),
+            factor: 8, disp: 0x100, width: 2,
+        }));
+        check(&mut expected, s1b_help::ifield_counter_text(&ctx, &input), &input);
+    }
+    assert!(expected.next().is_none());
+    for (space, ident, adjust, text) in [("local", 8, 0, "L"), ("param", 6, 0, "A0"), ("param", 6, -3, "A0 - 3")] {
+        let input = IfieldCounter::from_counter4("counter", space, ident, adjust);
+        assert_eq!(s1b_help::ifield_counter_text(&ctx, &input).as_deref(), Some(text));
+    }
+    // A malformed tuple cannot be expressed as a typed IfieldCounter; these
+    // are the native guards the bridge uses before constructing one.
+    assert_eq!(check_probe_arity(3, 4), Err(ProbeArgsError::Value));
+    assert_eq!(check_probe_arity(4, 5), Err(ProbeArgsError::Value));
+}
+
+#[test]
+fn table_field_text() {
+    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
+    let ctx = layout_ctx();
+    let mut expected = reference("table_field_text");
+    for space in ["local", "global", "bogus"] {
+        for ident in [8, 12, 0x500, 99] {
+            for adjust in [0, 1] {
+                for addbase in [None, Some(0), Some(8)] {
+                    for field in [0x100, 0xf8, 0x104] {
+                        for width in [1, 2] {
+                            for explicit in [false, true] {
+                                check(&mut expected, s1b_help::table_field_text(
+                                    &ctx, space, ident, adjust, 8, addbase, field, width, explicit),
+                                    (space, ident, adjust, addbase, field, width, explicit));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(expected.next().is_none());
+    // The typed helper always receives an explicit flag.
+    assert_eq!(check_probe_arity(8, 9), Err(ProbeArgsError::Value));
 }
 
 fn check(expected: &mut std::str::Lines<'_>, got: impl SweepValue, input: impl std::fmt::Debug) {
@@ -125,6 +256,34 @@ fn widen_name() {
         }
     }
     assert!(expected.next().is_none());
+}
+
+#[test]
+fn word_ref_entry() {
+    use tpdecomp_rs::span::Val;
+
+    let ctx = layout_ctx();
+    // Python's _word_ref_entry on _layout_ctx(), in reference test order.
+    let offsets = [0x500, 0x501, 0x999, 8, 12, 6, -8, -12, -99, 0];
+    let missing = [None; 10];
+    for (tag, expected) in [
+        (Val::Str("mem".into()), [
+            Some(("GW", "word")), Some(("GB", "byte")), None, None, None,
+            None, None, None, None, None,
+        ]),
+        (Val::Str("frame".into()), [
+            None, None, None, None, None, Some(("A0", "byte")), Some(("L", "byte")),
+            Some(("M", "word")), None, None,
+        ]),
+        (Val::Str("imm".into()), missing),
+        (Val::Str("bogus".into()), missing),
+        (Val::Int(7), missing),
+    ] {
+        for (offset, want) in offsets.into_iter().zip(expected) {
+            let got = s1b_help::word_ref_entry_with_tag(&ctx, &tag, offset);
+            assert_eq!(got, want.map(|(name, kind)| (name.into(), kind.into())), "{tag:?}, {offset:#x}");
+        }
+    }
 }
 
 #[test]
@@ -280,10 +439,17 @@ fn computed_text() {
     use ComputedGroup::*;
     use ComputedOperand::{Imm, Var};
 
-    let vars = entries([
-        (0x100, "GI", "integer"), (0x102, "GJ", "integer"), (0x104, "GL", "longint"),
-        (0x106, "GB", "byte"), (0x108, "GS", "shortint"), (0x10a, "GW", "word"),
-    ]).into();
+    let ctx = SpanCtx {
+        variables: entries([
+            (0x100, "I", "integer"), (0x102, "J", "integer"), (0x104, "L", "longint"),
+            (0x106, "B", "byte"), (0x108, "S", "shortint"), (0x10a, "W", "word"),
+        ]).into(),
+        prefix: "G".into(),
+        ..Default::default()
+    };
+    let vars = ctx.variables.iter().map(|(&off, (name, kind))| {
+        (off, (format!("{}{name}", ctx.prefix), kind.clone()))
+    }).collect();
     let i = || Var(0x100);
     let j = || Var(0x102);
     let mut expected = reference("computed_text");
@@ -338,13 +504,19 @@ fn trunccall_at() {
     let mut instructions = program(b"\x9a\x18\x01\x90\x00\x50\xe8\x00\x00");
     instructions[2].branch_target = Some(0x40);
     instructions[2].op_str = "0x40".into();
-    let starts = [0x40].into();
-    let ret = [(0x40, 2)].into();
-    assert_eq!(s1b_help::trunccall_at(&ctx, &instructions, 0, "X", &starts, &ret),
+    let run = |entry: &SpanCtx, pos| {
+        // The probe converts a fresh context for each call and derives both
+        // maps from it. Do not retain the old return map across the slot edit.
+        let mut ctx = entry.clone();
+        let starts = s1b_help::ctx_span_set(&mut ctx);
+        let ret = s1b_help::ctx_ret_of(&mut ctx);
+        s1b_help::trunccall_at(&ctx, &instructions, pos, "X", &starts, &ret)
+    };
+    assert_eq!(run(&ctx, 0),
         Some(("F(Trunc(X))".into(), 3, None)));
-    assert_eq!(s1b_help::trunccall_at(&ctx, &instructions, 1, "X", &starts, &ret), None);
+    assert_eq!(run(&ctx, 1), None);
     ctx.params = [(0x40, vec![slot(8, 4, false, "string")])].into();
-    assert_eq!(s1b_help::trunccall_at(&ctx, &instructions, 0, "X", &starts, &[(0x40, 4)].into()), None);
+    assert_eq!(run(&ctx, 0), None);
 }
 
 #[test]
@@ -360,7 +532,8 @@ fn realtruncx_text() {
         insn.addr = index as i64;
     }
     instructions[0].op_str = "ax, word ptr [0x200]".into();
-    let helpers = HashMap::from([(0x100, "real_mul".into())]);
+    let helpers: HashMap<_, _> = ctx.helpers.iter()
+        .map(|(&off, shape)| (off, shape.name.clone())).collect();
     assert_eq!(s1b_help::realtruncx_text(&mut ctx, &instructions, 0, 3, &helpers).as_deref(), Some("Trunc(I)"));
     for (start, end) in [(0, 0), (2, 2), (-1, 3), (0, 99), (3, 0)] {
         assert_eq!(s1b_help::realtruncx_text(&mut ctx, &instructions, start, end, &helpers), None);

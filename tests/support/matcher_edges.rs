@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::OnceLock;
 
 use tpdecomp_rs::s6::MInsn;
 
@@ -12,6 +13,16 @@ pub fn replay<C, R: SweepValue>(
     parse: impl Fn(&str) -> C,
     matcher: impl Fn(&[MInsn], i64, &C) -> R,
 ) {
+    static LIVE_FIXTURE: OnceLock<Option<String>> = OnceLock::new();
+    let fixture = LIVE_FIXTURE
+        .get_or_init(|| {
+            std::env::var_os("TPDECOMP_LIVE_MATCHER_EDGES").map(|path| {
+                std::fs::read_to_string(&path)
+                    .unwrap_or_else(|err| panic!("cannot read live matcher fixture {path:?}: {err}"))
+            })
+        })
+        .as_deref()
+        .unwrap_or(fixture);
     let (header, windows) = fixture.split("\n@").skip(1).find_map(|group| {
         let (header, windows) = group.split_once('\n').unwrap();
         let (name, count) = header.split_once(' ').unwrap();
@@ -31,9 +42,10 @@ pub fn replay<C, R: SweepValue>(
             let (config, expected) = rest.split_once('\t').unwrap();
             let pos = pos.parse().unwrap();
             let settings = parse(config);
-            if expected == "panic" {
-                let outcome = catch_unwind(AssertUnwindSafe(|| matcher(&insns, pos, &settings)));
-                assert!(outcome.is_err(), "{test}: expected panic at window {window}, {pos}, {config:?}");
+            if expected == "panic" || expected.starts_with("panic: ") {
+                let message = expected.strip_prefix("panic: ").unwrap_or("");
+                let context = format!("{test}: window {window}, {pos}, {config:?}");
+                expect_panic(message, &context, || matcher(&insns, pos, &settings));
             } else {
                 let mut actual = String::new();
                 matcher(&insns, pos, &settings).encode(&mut actual);
@@ -43,6 +55,19 @@ pub fn replay<C, R: SweepValue>(
         }
     }
     assert_eq!(checked, expected_calls, "{test}: wrong number of calls");
+}
+
+#[track_caller]
+fn expect_panic<R>(message: &str, context: &str, run: impl FnOnce() -> R) {
+    let Err(payload) = catch_unwind(AssertUnwindSafe(run)) else {
+        panic!("{context}: expected panic containing {message:?}");
+    };
+    if !message.is_empty() {
+        let actual = payload.downcast_ref::<String>().map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied());
+        assert!(actual.is_some_and(|text| text.contains(message)),
+                "{context}: expected panic containing {message:?}, got {actual:?}");
+    }
 }
 
 pub fn no_args(field: &str) {
@@ -82,7 +107,7 @@ macro_rules! windows {
 macro_rules! instructions {
     ($($name:ident => $matcher:path),+ $(,)?) => {
         $crate::matcher_edges::edge_cases!($crate::matcher_edges::no_args;
-            $($name => |insns, _, _| $matcher(&insns[0])),+
+            $($name => |insns, pos, _| $matcher(tpdecomp_rs::span::at(insns, pos))),+
         );
     };
 }

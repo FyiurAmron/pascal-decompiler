@@ -576,6 +576,8 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
 /// when the span keeps the OMF path.
 pub fn shapes(engine: &mut Engine, soft: bool) -> bool {
     use crate::s1b::Found;
+    #[cfg(test)]
+    crate::live_capture::record(|calls| calls.span_modes.push(soft));
     loop {
         engine.found = Found::default();
         engine.consumed.clear();

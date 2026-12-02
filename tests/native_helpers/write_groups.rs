@@ -30,6 +30,7 @@ fn check(
     let got = got.as_ref().map(|lines| lines.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(got.as_deref(), expected, "{groups:?}");
     assert!(order.is_empty(), "{groups:?}: {order:?}");
+    assert!(ctx.vrelax.is_empty(), "{groups:?}: {:?}", ctx.vrelax);
 }
 
 #[test]
@@ -60,6 +61,8 @@ fn render_write() {
         check(&mut ctx, &[group], -8, writeln, &std, want.as_ref().map(std::slice::from_ref));
     }
     check(&mut ctx, &[], -8, false, &std, Some(&["  Write(F);"]));
+    // The bridge reads this set from Python's STANDARD_FILES; the native API
+    // takes a set directly.
     let std = [0x6a2].into();
     check(&mut ctx, &[Long(0x100, 0)], 0x6a2, false, &std, None);
     ctx.variables.insert(0x6a2, ("Out".into(), "text".into()));

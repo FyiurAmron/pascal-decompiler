@@ -2573,20 +2573,31 @@ fn push_pop_acc_edges() {
 
 #[test]
 fn bp_operands_edges() {
-    check(0, List(s1a::bp_operands(460, "ax, [bp-4]")), "[(-4,2)]");
-    check(1, List(s1a::bp_operands(460, "ax, [bp+0x10]")), "[(16,2)]");
-    check(2, List(s1a::bp_operands(460, "ax, [bp + 8]")), "[(8,2)]");
-    check(3, List(s1a::bp_operands(460, "ax, [bp+di]")), "[]");
-    check(4, List(s1a::bp_operands(460, "ax, [bp]")), "[]");
-    check(5, List(s1a::bp_operands(460, "byte ptr [bp-4], al")), "[(-4,1)]");
-    check(6, List(s1a::bp_operands(460, "ax, word ptr [bp-4]")), "[(-4,2)]");
-    check(7, List(s1a::bp_operands(460, "ax, dword ptr [bp-4]")), "[(-4,4)]");
-    check(8, List(s1a::bp_operands(328, "si, [bp-4]")), "[(-4,4)]");
-    check(9, List(s1a::bp_operands(460, "al, [bp-4]")), "[(-4,1)]");
-    check(10, List(s1a::bp_operands(460, "ax, bx")), "[]");
-    check(11, List(s1a::bp_operands(460, "[bp-4], [bp+6]")), "[(-4,2),(6,2)]");
-    check(12, List(s1a::bp_operands(460, "ax, [bp-0x10]")), "[(-16,2)]");
-    check(13, List(s1a::bp_operands(460, "ax, [bp - 0X10]")), "[(0,2)]");
+    let view = instructions(r#"
+0	90	mov	ax, [bp-4]	false	-	-	460
+0	90	mov	ax, [bp+0x10]	false	-	-	460
+0	90	mov	ax, [bp + 8]	false	-	-	460
+0	90	mov	ax, [bp+di]	false	-	-	460
+0	90	mov	ax, [bp]	false	-	-	460
+0	90	mov	byte ptr [bp-4], al	false	-	-	460
+0	90	mov	ax, word ptr [bp-4]	false	-	-	460
+0	90	mov	ax, dword ptr [bp-4]	false	-	-	460
+0	90	lds	si, [bp-4]	false	-	-	328
+0	90	mov	al, [bp-4]	false	-	-	460
+0	90	mov	ax, bx	false	-	-	460
+0	90	mov	[bp-4], [bp+6]	false	-	-	460
+0	90	mov	ax, [bp-0x10]	false	-	-	460
+0	90	mov	ax, [bp - 0X10]	false	-	-	460
+"#);
+    let expected = [
+        "[(-4,2)]", "[(16,2)]", "[(8,2)]", "[]", "[]", "[(-4,1)]", "[(-4,2)]",
+        "[(-4,4)]", "[(-4,4)]", "[(-4,1)]", "[]", "[(-4,2),(6,2)]", "[(-16,2)]", "[(0,2)]",
+    ];
+    assert_eq!(view.len(), expected.len());
+    for (pos, expected) in expected.into_iter().enumerate() {
+        let insn = tpdecomp_rs::span::at(&view, pos as i64);
+        check(pos, List(s1a::bp_operands(insn.id, &insn.op_str)), expected);
+    }
 }
 
 #[test]

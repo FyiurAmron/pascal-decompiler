@@ -273,7 +273,7 @@ def test_deep_scaled_index_sweep():
 
 
 @NEEDS_S1B_HELP
-def test_real_literal_targeted():
+def test_real_literal_targeted(native_alignment):
     rust = _accel._rust.h_real_literal
     cases = [b"\x00\x00\x00\x00\x00\x00",
              b"\x81\x00\x00\x00\x00\x00",
@@ -289,10 +289,16 @@ def test_real_literal_targeted():
     for raw in cases:
         assert rust(bytes(raw)) == U._real_literal(bytes(raw)), raw
     assert U._real_literal(b"\x00\x00\x00\x00\x00\x00") == "0.0"
+    raw = b""
     with pytest.raises(IndexError):
-        U._real_literal(b"")
-    with pytest.raises(Exception, match="index out of range"):
-        rust(b"")
+        U._real_literal(raw)
+    # The extension reports IndexError before calling the Rust leaf, which
+    # panics on the same empty input in standalone tests.
+    with pytest.raises(IndexError, match="index out of range"):
+        rust(raw)
+    if native_alignment is not None:
+        native_alignment(None, "s1b_help::native_render_helpers::s1b_real_literal_targeted",
+                         (list(raw), "missing_real_exponent"))
 
 
 @NEEDS_S1B_HELP
@@ -460,14 +466,14 @@ def test_param_arg_text_pos_edges():
     with pytest.raises(IndexError):
         U._param_arg_text(insns, len(insns), slot, ctx.variables,
                           ctx.record_text, ctx.prefix, [])
-    with pytest.raises(Exception, match="out of range"):
+    with pytest.raises(IndexError, match="out of range"):
         rust(rows, len(insns), _slot_tuple(slot), ctx, [],
              True, True, True, True, True)
     with pytest.raises(IndexError):
         U._param_arg_text(insns, -len(insns) - 1, slot,
                           ctx.variables, ctx.record_text,
                           ctx.prefix, [])
-    with pytest.raises(Exception, match="out of range"):
+    with pytest.raises(IndexError, match="out of range"):
         rust(rows, -len(insns) - 1, _slot_tuple(slot), ctx, [],
              True, True, True, True, True)
 
@@ -1530,3 +1536,18 @@ def test_run_pool_lines():
     missing = _hand_ctx(record_text={1: b"hi"}, run_order=(1, 9))
     assert rust(missing) is None
     assert U._run_pool_lines(missing) is None
+
+
+@pytest.mark.extra
+def test_native_context_helper_alignment(native_alignment, monkeypatch):
+    if native_alignment is None:
+        pytest.skip("requires --native-alignment")
+    assert _accel._rust is not None and hasattr(_accel._rust, "h_var_text"), (
+        "build the Python extension with S1b helper probes"
+    )
+    import sys
+    from s1b_helper_oracle import HelperOracle
+
+    oracle = HelperOracle(sys.modules[__name__])
+    oracle.capture(monkeypatch)
+    native_alignment(None, oracle.tests(), oracle.payload())

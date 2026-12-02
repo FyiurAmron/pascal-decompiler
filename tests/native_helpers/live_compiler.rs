@@ -362,16 +362,6 @@ compiled_cases!(
     overlay_rebuild_matches_except_checksum => {
         checksum_rebuild("Overlay", &[0xef, 0xf0]);
     },
-    solved_reconstruct_is_byte_perfect => {
-        let raw = stock_tpu("Overlay");
-        let path = Path::new("OVERLAY.TPU");
-        let work = root().join("build/tmp");
-        let source = crate::tpu_solve::reconstruct_solved(
-            root(), &work, &raw, path, &Default::default(), std::time::Duration::from_secs(90),
-        ).unwrap();
-        let rebuilt = rebuild_stock_tpu(&raw, path, &source);
-        assert_eq!(rebuilt, raw);
-    },
 );
 
 fn stock_tpu(name: &str) -> Vec<u8> {

@@ -19,6 +19,8 @@ pub struct BundleFiles {
     pub span_counts: BTreeMap<String, crate::report::SpanCount>,
     pub pre_entry_scan: Option<crate::pre_entry_text::PreEntryScanSummary>,
     pub main_group_metrics: crate::main_text::MainGroupMetrics,
+    #[cfg(all(test, not(feature = "python")))]
+    pub(crate) standard_files: Option<std::collections::HashSet<i64>>,
 }
 
 impl BundleFiles {

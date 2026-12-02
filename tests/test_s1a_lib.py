@@ -365,7 +365,7 @@ def test_byte_index_load_edges():
 
 
 @NEEDS_S1A
-def test_file_argument_battery():
+def test_file_argument_battery(native_alignment):
     from tpdecomp.reconstruct import _file_argument
     rs = _accel._rust.file_argument
     for standard in (set(), {0x06A2, 0x07A2}, {1}, {0}):
@@ -375,8 +375,12 @@ def test_file_argument_battery():
                 "" if off in standard else name + ", "), \
                 (standard, name, off)
     real = set(_reconstruct_mod.STANDARD_FILES)
-    assert rs(real, "F", 0x06A2) == _file_argument("F", 0x06A2)
-    assert rs(real, "G", 0x1234) == _file_argument("G", 0x1234)
+    cases = (("F", 0x06A2), ("G", 0x1234))
+    expected = [_file_argument(name, off) for name, off in cases]
+    assert [rs(real, name, off) for name, off in cases] == expected
+    if native_alignment is not None:
+        native_alignment(None, "s1b_help::native_render_helpers::file_argument_battery",
+                         (sorted(real), expected))
 
 
 @NEEDS_S1A
@@ -710,7 +714,7 @@ def _slot_of(tup):
 
 
 @NEEDS_S1A
-def test_arith_operand_battery():
+def test_arith_operand_battery(native_alignment):
     cases = [
         (b"\x03\x06\x34\x12", "add"),
         (b"\x2b\x06\x34\x12", "sub"),
@@ -730,10 +734,15 @@ def test_arith_operand_battery():
         assert same_shape(disasm._arith_operand_py(bytes(raw), op),
                           _accel._rust.arith_operand(bytes(raw), op),
                           ), (raw, op)
-    with pytest.raises(KeyError):
-        disasm._arith_operand(b"\x90", "xor")
-    with pytest.raises(BaseException):
-        _accel._rust.arith_operand(b"\x90", "xor")
+    raw, op = b"\x90", "xor"
+    with pytest.raises(KeyError) as reference:
+        disasm._arith_operand_py(raw, op)
+    with pytest.raises(KeyError) as bridge:
+        _accel._rust.arith_operand(raw, op)
+    assert reference.value.args == bridge.value.args == (op,)
+    if native_alignment is not None:
+        native_alignment(None, "s1b_help::native_render_helpers::arith_operand_battery",
+                         (list(raw), op, "unknown_arithmetic_op"))
 
 
 @NEEDS_S1A
@@ -839,7 +848,7 @@ def test_pas_string_parts_battery():
 
 
 @NEEDS_S1A
-def test_string_chain_levels_battery():
+def test_string_chain_levels_battery(native_alignment):
     from tpdecomp.unit_reconstruct import _string_chain_levels
     rs = _accel._rust.string_chain_levels
     cases = [
@@ -858,14 +867,21 @@ def test_string_chain_levels_battery():
     for parts in cases:
         assert rs([p for p in parts]) == \
             _string_chain_levels([p for p in parts]), parts
-    with pytest.raises(IndexError):
-        _string_chain_levels([(), ()])
-    with pytest.raises(BaseException):
-        rs([(), ()])
-    with pytest.raises(TypeError):
-        _string_chain_levels([0, 1])
-    with pytest.raises(BaseException):
-        rs([0, 1])
+    failures = [
+        ([(), ()], IndexError, "empty subscript", "empty_subscript"),
+        ([0, 1], TypeError, "unsubscriptable", "unsubscriptable"),
+    ]
+    for parts, python_error, message, _failure in failures:
+        with pytest.raises(python_error):
+            _string_chain_levels(parts)
+        with pytest.raises(BaseException, match=message) as bridge:
+            rs(parts)
+        assert type(bridge.value).__name__ == "PanicException"
+    if native_alignment is not None:
+        from live_s1b_parity import encode
+
+        native_alignment(None, "s1b_help::native_render_helpers::string_chain_levels_battery",
+                         [(encode(parts), failure) for parts, _, _, failure in failures])
 
 
 @NEEDS_S1A
@@ -959,14 +975,16 @@ def test_arith_guard_text_battery():
 
 
 @NEEDS_S1A
-def test_layout_lo_battery():
+def test_layout_lo_battery(native_alignment):
     from tpdecomp.unit_reconstruct import RecordLayout, _layout_lo
     rs = _accel._rust.layout_lo
-    assert rs(RecordLayout(10, 4, (), 1)) == 1
-    assert rs(RecordLayout(10, 4, (), 0)) == 0
-    assert rs((10, 4, ())) == 0
-    assert _layout_lo(RecordLayout(10, 4, (), 1)) == 1
-    assert _layout_lo((10, 4, ())) == 0
+    layouts = (RecordLayout(10, 4, (), 1), RecordLayout(10, 4, (), 0), (10, 4, ()))
+    expected = [_layout_lo(layout) for layout in layouts]
+    assert [rs(layout) for layout in layouts] == expected == [1, 0, 0]
+    if native_alignment is not None:
+        native_alignment(None, "s1b_help::native_render_helpers::layout_lo_battery",
+                         [(getattr(layout, "lo", None), want)
+                          for layout, want in zip(layouts, expected)])
 
 
 @NEEDS_S1A
@@ -1238,7 +1256,7 @@ def test_byte_copy_edges():
 
 
 @NEEDS_S1A
-def test_fold_call_battery():
+def test_fold_call_battery(native_alignment):
     from tpdecomp.unit_reconstruct import _fold_call
     rs = _accel._rust.fold_call
     cases = [
@@ -1256,7 +1274,18 @@ def test_fold_call_battery():
         assert rs(opener, list(items), closer, trail, limit,
                   cap) == _fold_call(opener, list(items), closer,
                                       trail, limit, cap), items
-    assert rs("F(", ["a"]) == _fold_call("F(", ["a"])
+    default_items = [
+        ["a"],
+        ["a" * 60, "b" * 61],             # Exactly 127 characters.
+        ["a" * 60, "c" * 62],             # One over the single-line cap.
+        ["x" * 48, "y" * 47, "z" * 30],   # First folded line fits at 100.
+        ["x" * 48, "y" * 48, "z" * 30],   # That prefix is one over the fold limit.
+    ]
+    defaults = [("F(", items, _fold_call("F(", items)) for items in default_items]
+    for opener, items, expected in defaults:
+        assert rs(opener, items) == expected
+    if native_alignment is not None:
+        native_alignment(None, "s1b_help::native_render_helpers::fold_call_battery", defaults)
 
 
 @NEEDS_S1A
@@ -7654,7 +7683,7 @@ def test_trivial_call_sweep():
 
 
 @NEEDS_S1A
-def test_trivial_call_edges():
+def test_trivial_call_edges(native_alignment):
     entries = {0x3000: {0x200: "Halt"}}
     call = ins(b"\x9a\x00\x20\x00\x30", mnemonic="lcall",
                far_call=(0x3000, 0x200))
@@ -7677,6 +7706,25 @@ def test_trivial_call_edges():
               lambda p: _accel._rust.trivial_call(view, p, entries,
                                                   sig, custom),
               calls, "trivial_call edges")
+    if native_alignment is not None:
+        cases = ((bare, {}, False, [0]), (imm, bad, False, [0]),
+                 (bare, {}, True, range(-1, len(bare) + 1)),
+                 (imm, sigs, False, range(-1, len(imm) + 1)))
+        native_alignment("native_inputs", "trivial_call_edges", {
+            "entries": entries,
+            "cases": [{
+                "rows": [(i.addr, list(i.raw), i.mnemonic, i.op_str, i.reloc,
+                          i.branch_target, i.far_call, i.id) for i in tiny],
+                "signatures": {
+                    segment: {offset: (value.nargs, value.arg_bytes)
+                              for offset, value in table.items()}
+                    for segment, table in sig.items()
+                },
+                "custom": custom,
+                "calls": [(pos, disasm.trivial_call(tiny, pos, entries, sig, custom))
+                          for pos in positions],
+            } for tiny, sig, custom, positions in cases],
+        })
 
 
 @NEEDS_S1A

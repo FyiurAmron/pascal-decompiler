@@ -1021,6 +1021,9 @@ def test_call_with_args_edges():
     # Misses: ret mismatch, unknown target, no args, gap.
     assert disasm.call_with_args(run, 0, starts, {0x100: 4}) is None
     assert _accel._rust.call_with_args(
+        view, ctx_of(span_starts=starts, ret_bytes={0x100: 4}), 0) is None
+    assert disasm.call_with_args(run, 0, {0x999}, {0x100: 2}) is None
+    assert _accel._rust.call_with_args(
         view, ctx_of(span_starts={0x999}, ret_bytes={0x100: 2}),
         0) is None
     assert disasm.call_with_args(bare, 0, starts, {0x100: 2}) is None

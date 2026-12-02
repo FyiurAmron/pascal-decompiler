@@ -14,6 +14,21 @@ BUNDLE_CACHE = Path(__file__).parent.parent / "build" / "tmp" / "bundles"
 _CACHE_FORMAT = b"bundle-cache-v1\n"
 
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--native-alignment", action="store_true",
+        help="Feed fresh Python oracle data to supported standalone Cargo tests.",
+    )
+
+
+@pytest.fixture
+def native_alignment(request):
+    if not request.config.getoption("--native-alignment"):
+        return None
+    from native_alignment import run_native_case
+    return run_native_case
+
+
 def _bundle_key(tag, data, name, tpu_dir):
     """Content key for a cached bundle (ccache-style).
 

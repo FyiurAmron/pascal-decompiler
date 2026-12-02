@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
+use tpdecomp_rs::span::at;
 use tpdecomp_rs::{m1, s1a};
 
 #[path = "support/instruction_rows.rs"]
@@ -178,7 +179,7 @@ edge_cases!(|field| {
     let [labels, system, far] = fields(field);
     (pairs(labels), optional(system, number), optional(far, pairs))
 };
-    db_note_edges => |v, _, (labels, system, far)| s1a::db_note(&v[0], labels, *system, far.as_ref()),
+    db_note_edges => |v, p, (labels, system, far)| s1a::db_note(at(v, p), labels, *system, far.as_ref()),
 );
 
 fn code_units(field: &str) -> HashMap<i64, (String, String)> {
@@ -207,8 +208,8 @@ edge_cases!(|field| {
         optional(symbols, pairs), optional(names, pairs),
     )
 };
-    basm_edges => |v, _, (labels, system, units, far, entries, symbols, names)| s1a::basm(
-        &v[0], labels, *system, units.as_ref(), far.as_ref(), entries.as_ref(), symbols.as_ref(), names.as_ref(),
+    basm_edges => |v, p, (labels, system, units, far, entries, symbols, names)| s1a::basm(
+        at(v, p), labels, *system, units.as_ref(), far.as_ref(), entries.as_ref(), symbols.as_ref(), names.as_ref(),
     ),
 );
 

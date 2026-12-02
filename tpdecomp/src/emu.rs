@@ -83,6 +83,8 @@ fn select_exe_compiler<T>(
 
 #[cfg(all(test, not(feature = "python")))]
 mod native_ledger_compiler_choice {
+    // The CLI ledger cases in native_artifact_checks cover compiler staging
+    // and version reporting with a recording backend.
     use super::select_exe_compiler;
     use crate::config::DEFAULT_TOOLCHAINS;
 
@@ -102,6 +104,7 @@ mod native_ledger_compiler_choice {
 
     #[test]
     fn ledger_falls_back_without_detected_toolchain() {
+        assert!(!matches!(crate::artifact::detect_exe_build(OTCHLAN), Some("7.0" | "7.01")));
         assert_eq!(select_exe_compiler(OTCHLAN, &DEFAULT_TOOLCHAINS, installed), Some(("7.01", ())));
     }
 
@@ -339,7 +342,7 @@ fn run_dosbox(
     run_timed(check_signals, &full, &[("SDL_VIDEODRIVER", "dummy")], stdin_null, timeout)
 }
 
-fn latin1(text: &str) -> Result<Vec<u8>, CompileError> {
+pub(crate) fn latin1(text: &str) -> Result<Vec<u8>, CompileError> {
     let mut out = Vec::with_capacity(text.len());
     for (i, c) in text.chars().enumerate() {
         let v = c as u32;
@@ -604,10 +607,32 @@ mod native_emulator_parity {
         assert!(dosemu_cmd().is_some());
         assert!(dosbox_cmd().is_some());
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let compiler = verified_compiler_at(root, "7.0").unwrap();
-        let units = compiler_units_at(&compiler);
         let work = root.join("build/tmp");
         std::fs::create_dir_all(&work).unwrap();
+        let Some(output) = std::env::var_os("TPDECOMP_TEST_EMULATOR_OUTPUT") else {
+            let scratch = TempWork::create(&work).unwrap();
+            let outputs = ["dosemu", "dosbox"].map(|backend| {
+                let directory = scratch.path.join(backend);
+                std::fs::create_dir(&directory).unwrap();
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--ignored", "--exact", "emu::native_emulator_parity::dosemu_matches_dosbox"])
+                    .env("TPDECOMP_EMU", backend)
+                    .env("TPDECOMP_TEST_EMULATOR_OUTPUT", &directory)
+                    .status().unwrap();
+                assert!(status.success(), "{backend}");
+                let outputs: std::collections::BTreeMap<_, _> = std::fs::read_dir(directory).unwrap()
+                    .map(|entry| {
+                        let entry = entry.unwrap();
+                        (entry.file_name().into_string().unwrap(), std::fs::read(entry.path()).unwrap())
+                    }).collect();
+                assert_eq!(outputs.keys().map(String::as_str).collect::<Vec<_>>(), ["P1.EXE", "U1.TPU", "U2.LOG"]);
+                outputs
+            });
+            assert_eq!(outputs[0], outputs[1]);
+            return;
+        };
+        let compiler = verified_compiler_at(root, "7.0").unwrap();
+        let units = compiler_units_at(&compiler);
         let mut time: libc::tm = unsafe { std::mem::zeroed() };
         time.tm_year = 92;
         time.tm_mday = 1;
@@ -625,16 +650,9 @@ mod native_emulator_parity {
             timeout: Some(30), objects: None,
             mtimes: &["U1", "P1", "U2"].into_iter().map(|name| (name.into(), stamp as f64)).collect(),
         };
-        let dosemu = compile_all_using(&build, &Default::default(), |work, commands, timeout| {
-            run_dosemu(&mut || Ok(()), work, commands, timeout)
-        }).unwrap();
-        let dosbox = compile_all_using(&build, &Default::default(), |work, commands, timeout| {
-            run_dosbox(&mut || Ok(()), work, commands, false, timeout)
-        }).unwrap();
-        let mut files: Vec<_> = dosemu.keys().map(String::as_str).collect();
-        files.sort_unstable();
-        assert_eq!(files, ["P1.EXE", "U1.TPU", "U2.LOG"]);
-        assert_eq!(dosemu, dosbox);
+        for (name, bytes) in compile_all(&build, &Default::default()).unwrap() {
+            std::fs::write(Path::new(&output).join(name), bytes).unwrap();
+        }
     }
 }
 

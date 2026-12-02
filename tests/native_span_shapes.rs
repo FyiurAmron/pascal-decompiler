@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use tpdecomp_rs::model::{HelperMirror, ParamSlotMirror};
 use tpdecomp_rs::s1b::{Engine, SpanCtx};
 use tpdecomp_rs::s6::MInsn;
+use tpdecomp_rs::span_text::{render_span_lines, structure_span, AssemblyContext};
 use tpdecomp_rs::{s1a, s1b_drive};
 
 #[path = "support/instruction_rows.rs"]
@@ -23,19 +24,51 @@ fn instructions(rows: &str) -> Vec<MInsn> {
 fn replay(
     case: usize, rows: &str, ctx: SpanCtx, standard_files: HashSet<i64>, soft: bool,
     expected: &str, expected_sinks: &str,
-) {
+) -> Engine {
+    // test_common calls _span_shapes directly on prepared rows and context.
+    // The linked driver retries declines with soft abort and is a different entry point.
     let mut engine = Engine::new(instructions(rows), ctx, soft);
     engine.standard_files = standard_files;
     let ok = s1b_drive::shapes(&mut engine, soft);
     let actual = ok.then(|| encoded(&engine.found));
-    assert_eq!(actual.as_deref().unwrap_or("null"), expected, "case {case}: shapes");
+    let expected = (expected != "null").then_some(expected);
+    assert_eq!(actual.as_deref(), expected, "case {case}: shapes");
     assert_eq!(encoded(&sinks(&engine.ctx)), expected_sinks, "case {case}: context sinks");
+    engine
+}
+
+#[track_caller]
+fn assert_flat_emission(engine: &Engine, expected: &[&str], consumed_bytes: i64) {
+    let start = engine.ctx.body_start;
+    let end = engine.ctx.body_end;
+    let span = structure_span(&engine.insns, &engine.found, start, end).unwrap();
+    let lines = render_span_lines(&engine.insns, span, &engine.found, AssemblyContext {
+        code_units: &Default::default(),
+        entries: &Default::default(),
+        system: engine.ctx.system_seg,
+        far_names: None,
+        labels: &Default::default(),
+        procedure_starts: &Default::default(),
+        paragraph: Some(engine.ctx.paragraph),
+        data_symbols: &Default::default(),
+        data_names: &Default::default(),
+        comments: false,
+    }).unwrap();
+    let text: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(text, expected);
+    assert_eq!(lines[0].nbytes, consumed_bytes);
+    assert!(!lines[0].cont);
+    for line in &lines[1..] {
+        assert_eq!(line.nbytes, 0);
+        assert!(line.cont);
+    }
+    assert!(lines.iter().all(|line| !line.has_insn && !line.plabel));
 }
 
 #[test]
 fn chunk_bare_write_statements() {
-    use tpdecomp_rs::s1b::RowVerdict;
     use tpdecomp_rs::s6::disassemble_rs;
+    use tpdecomp_rs::span_text::{recover_span_text, span_budget_items, AssemblyContext};
 
     let context = SpanCtx {
         helpers: [(0x1010, "text_writeln"), (0x1020, "io_check")].into_iter()
@@ -43,7 +76,8 @@ fn chunk_bare_write_statements() {
                 name: name.into(), pops: 0, framed: false, note: String::new(),
             })).collect(),
         variables: [(0x06a2, ("Output".into(), "text".into())), (0x5a02, ("G5A02".into(), "text".into()))].into(),
-        rtl_safe: true, body_start: 0, body_end: 0x300, ..SpanCtx::default()
+        rtl_safe: true, main_body: true, system_seg: Some(0x90),
+        standard_files: Some([0x06a2].into()), ..SpanCtx::default()
     };
     for (address, file, text) in [
         (0x100, 0x06a2u16, "  WriteLn;"),
@@ -56,12 +90,16 @@ fn chunk_bare_write_statements() {
             0x9a, 0x20, 0x10, 0x90, 0,           // I/O check
         ];
         let insns = disassemble_rs(&code, address, &Default::default());
-        let mut engine = Engine::new(insns, context.clone(), false);
-        engine.standard_files = [0x06a2].into();
-        assert_eq!(engine.step("write", 0), RowVerdict::Commit(5));
-        let (end, statement) = &engine.found.flats[&address];
-        assert_eq!(statement, &[text]);
-        assert_eq!(end - address, 15);
+        let context = SpanCtx { body_start: address, body_end: address + 15, ..context.clone() };
+        let (engine, span) = recover_span_text(insns, context);
+        let rows = span_budget_items(&engine.insns, span.unwrap(), AssemblyContext {
+            code_units: &Default::default(), entries: &Default::default(), system: Some(0x90),
+            far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
+            paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
+            comments: false,
+        }).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].text.as_str(), rows[0].nbytes, rows[0].refs.as_slice()), (text, 15, &[][..]));
         assert!(engine.found.order.is_empty());
     }
 }

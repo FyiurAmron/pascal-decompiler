@@ -105,26 +105,16 @@ fn bundle_progress_callback_reports_kinds() {
 
 #[test]
 fn tpu_names_apply_to_bombki_bundle() {
-    use std::path::Path;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let symbols = system_symbols_at(root);
-    let reconstruct = |path: &Path, splice| reconstruct_exe_bundle_with_splice(
-        RAW, path, root, symbols.as_ref(), Some(&Default::default()), &Default::default(), splice,
-    ).unwrap().sources;
-    let plain = reconstruct(Path::new("BOMBKI.EXE"), false);
+    let plain = &bombki_default_bundle(false).sources;
     assert!(plain.contains_key("TPD129D.PAS"));
-    let path = root.join("corpus/BOMBKI/BOMBKI.EXE");
-    let named = reconstruct(&path, false);
+    let bundle = bombki_default_bundle(true);
+    let named = &bundle.sources;
     assert!(named.contains_key("PRZEDM.PAS") && !named.contains_key("TPD129D.PAS"));
     assert!(named.contains_key("MONSTRA.PAS") && named.contains_key("SWIAT.PAS"));
-    let spliced = &bombki_named_spliced_bundle().sources;
-    assert!(spliced["BOMBKI.PAS"].contains("uses Crt, MONSTRA, PRZEDM, SWIAT;"));
-    assert!(spliced["BOMBKI.PAS"].contains("  if POZIOM = 10 then\n    WriteLn('JESTES NA DZIESIATYM LEVELU"));
-    assert!(spliced.values().all(|source| source.lines().all(|line| line.chars().count() <= 127)));
-    let census = &bombki_named_spliced_bundle().span_counts;
+    assert!(named["BOMBKI.PAS"].contains("uses Crt, MONSTRA, PRZEDM, SWIAT;"));
+    assert!(named["BOMBKI.PAS"].contains("  if POZIOM = 10 then\n    WriteLn('JESTES NA DZIESIATYM LEVELU"));
+    assert!(named.values().all(|source| source.lines().all(|line| line.chars().count() <= 127)));
+    let census = &bundle.span_counts;
     assert!(census.contains_key("PRZEDM.PAS"));
     assert!(!census.contains_key("TPD129D.PAS"));
     for (name, paragraph) in [("PRZEDM", "129D"), ("MONSTRA", "1BC4"), ("SWIAT", "0F5D")] {
@@ -262,8 +252,14 @@ fn bombki_unnamed_bundle(splice: bool) -> &'static tpdecomp_rs::bundle_render::B
 
 #[test]
 fn large_executable_chunk_procedures_fit_metric_bombki() {
-    let bundle = bombki_unnamed_bundle(false);
-    assert!(bundle.sources["BOMBKI.PAS"].contains("procedure TPD_CODE_PREFIX_00;"));
+    let main = tpdecomp_rs::main_text::reconstruct_main_70(
+        RAW, std::path::Path::new("BOMBKI.EXE"), true,
+    ).unwrap();
+    assert!(main.contains("procedure TPD_CODE_PREFIX_00;"));
+
+    // The main-only entry returns the text; the unlinked plan exposes the metrics.
+    let bundle = bombki_default_bundle(false);
+    assert_eq!(bombki_main_only(), bundle.sources["BOMBKI.PAS"]);
     let costs = &bundle.main_group_metrics;
     assert!(!costs.pre_entry.is_empty());
     for cost in costs.pre_entry.iter().chain(&costs.body) {
@@ -272,12 +268,12 @@ fn large_executable_chunk_procedures_fit_metric_bombki() {
 }
 
 #[test]
-fn probe_split_far_goto_pins_do_not_dissolve_with_spans() {
+fn native_split_far_goto_budget_gate() {
     use tpdecomp_rs::s4::{split_main_source, MirrorLine, SplitOutcome};
 
     // The native renderer splits located procedures separately from the body;
     // it never runs the Python reference's throwaway combined split.
-    let groups = &bombki_unnamed_bundle(false).main_group_metrics;
+    let groups = &bombki_default_bundle(false).main_group_metrics;
     assert!(!groups.pre_entry.is_empty());
     assert_eq!(groups.body.len(), 1);
 
@@ -313,27 +309,41 @@ fn probe_split_far_goto_pins_do_not_dissolve_with_spans() {
     ));
 }
 
-fn bombki_named_spliced_bundle() -> &'static tpdecomp_rs::bundle_render::BundleFiles {
+fn bombki_default_bundle(named: bool) -> &'static tpdecomp_rs::bundle_render::BundleFiles {
     use std::path::Path;
     use std::sync::LazyLock;
     use tpdecomp_rs::bundle_render::BundleFiles;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_splice;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
     use tpdecomp_rs::toolchain::system_symbols_at;
 
-    static BUNDLE: LazyLock<BundleFiles> = LazyLock::new(|| {
+    fn build(path: &Path) -> BundleFiles {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let symbols = system_symbols_at(root);
-        reconstruct_exe_bundle_with_splice(
-            RAW, &root.join("corpus/BOMBKI/BOMBKI.EXE"), root, symbols.as_ref(),
-            Some(&Default::default()), &Default::default(), true,
-        ).unwrap()
+        // The reference fixture reconstructs source without invoking a linker.
+        reconstruct_exe_bundle_without_ledger(RAW, path, root, symbols.as_ref()).unwrap()
+    }
+    static UNNAMED: LazyLock<BundleFiles> = LazyLock::new(|| build(Path::new("BOMBKI.EXE")));
+    static NAMED: LazyLock<BundleFiles> = LazyLock::new(|| {
+        build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/BOMBKI/BOMBKI.EXE"))
     });
-    &BUNDLE
+    if named { &NAMED } else { &UNNAMED }
+}
+
+fn bombki_main_only() -> &'static str {
+    use std::{path::Path, sync::LazyLock};
+    use tpdecomp_rs::{exe_bundle::reconstruct_exe_main, toolchain::system_symbols_at};
+
+    static SOURCE: LazyLock<String> = LazyLock::new(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let symbols = system_symbols_at(root);
+        reconstruct_exe_main(RAW, Path::new("BOMBKI.EXE"), root, symbols.as_ref(), &mut |_| {}).unwrap()
+    });
+    &SOURCE
 }
 
 #[test]
 fn tpu_bundle_matches_tpu_layout() {
-    let bundle = &bombki_named_spliced_bundle().sources;
+    let bundle = &bombki_default_bundle(true).sources;
     let split = |unit: &str| {
         bundle[unit].split_once("\ninterface\n").unwrap().1.split_once("\nimplementation\n").unwrap()
     };
@@ -367,7 +377,7 @@ fn link_drops_unreferenced_var_section() {
     use std::path::Path;
     use tpdecomp_rs::tpu_source::reconstruct_tpu;
 
-    let bundle = &bombki_named_spliced_bundle().sources;
+    let bundle = &bombki_default_bundle(true).sources;
     assert!(bundle["PRZEDM.PAS"].contains("var plik: Text;"));
     assert!(bundle["BOMBKI.PAS"].contains("  G007E: Text; { ds:007Eh }"));
     let solo = reconstruct_tpu(Path::new(env!("CARGO_MANIFEST_DIR")), PRZEDM,
@@ -377,7 +387,7 @@ fn link_drops_unreferenced_var_section() {
 
 #[test]
 fn tpu_line_tables_relay_bundle_bodies() {
-    let source = &bombki_named_spliced_bundle().sources["PRZEDM.PAS"];
+    let source = &bombki_default_bundle(true).sources["PRZEDM.PAS"];
     assert!(source.contains(concat!("    if FUKS < 5 then begin SERCE := MIECHO; ",
         "WriteLn('WYCIAGASZ ZAKRWAWIONE SERCE Z CIALA PSA');")));
 }
@@ -435,23 +445,25 @@ fn ledger_pairs_bundle_files_to_segments() {
 
 #[test]
 fn bombki_main_uses_follows_evidence_order() {
-    assert!(bombki_unnamed_bundle(true).sources["BOMBKI.PAS"].contains("uses Crt, TPD1BC4, TPD129D, TPD0F5D;"));
+    assert!(bombki_default_bundle(false).sources["BOMBKI.PAS"].contains("uses Crt, TPD1BC4, TPD129D, TPD0F5D;"));
 }
 
 #[test]
 fn bombki_has_no_gotos() {
-    let bundle = bombki_unnamed_bundle(true);
+    let bundle = bombki_default_bundle(false);
     let goto = regex::Regex::new(r"\bgoto L[0-9A-F]{4};").unwrap();
     for (name, source) in &bundle.sources {
         assert!(!goto.is_match(source), "{name}: {:?}", goto.find(source));
     }
+    let main = bombki_main_only();
+    assert!(!goto.is_match(main), "main-only: {:?}", goto.find(main));
 }
 
 #[test]
 fn bombki_decompiles_to_pure_pascal() {
     use tpdecomp_rs::reindent::code_ratio;
 
-    let bundle = bombki_unnamed_bundle(true);
+    let bundle = bombki_default_bundle(false);
     for name in ["BOMBKI.PAS", "TPD0F5D.PAS", "TPD129D.PAS", "TPD1BC4.PAS"] {
         let (pascal, asm) = code_ratio(&bundle.sources[name]);
         assert!(pascal > 0, "{name}");
@@ -466,6 +478,18 @@ fn bombki_decompiles_to_pure_pascal() {
 
 #[test]
 fn no_comments_render_is_code_identical() {
+    const CHILD: &str = "TPDECOMP_TEST_BOMBKI_COMMENTS";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "no_comments_render_is_code_identical"])
+            .env(CHILD, "1")
+            .env_remove("TPDECOMP_MAIN_PROCS_AS_UNITS")
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+
     fn code(source: &str) -> Vec<String> {
         let mut in_comment = false;
         source.lines().filter_map(|line| {
@@ -484,8 +508,17 @@ fn no_comments_render_is_code_identical() {
         }).collect()
     }
 
-    let bundle = bombki_unnamed_bundle(true);
-    let plain = bundle.clone().without_notes();
+    let bundle = bombki_default_bundle(false);
+    tpdecomp_rs::config::install_cli_config(tpdecomp_rs::config::Config {
+        comments: false,
+        ..Default::default()
+    });
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+    let plain = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger(
+        RAW, std::path::Path::new("BOMBKI.EXE"), root, symbols.as_ref(),
+    ).unwrap();
+    assert_eq!(plain.sources.len(), bundle.sources.len());
     for (name, default) in &bundle.sources {
         assert_eq!(code(&plain.sources[name]), code(default), "{name}");
     }
@@ -496,14 +529,13 @@ fn no_comments_render_is_code_identical() {
 
 fn reconstruct_with_bombki_siblings(raw: &[u8]) -> String {
     use std::path::Path;
-    use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
-    use tpdecomp_rs::tpu_source::reconstruct_forged_tpu;
+    use tpdecomp_rs::tpu_source::{reconstruct_tpu, sibling_units};
 
-    let siblings = [MONSTRA, PRZEDM, SWIAT].into_iter().map(|bytes| {
-        let unit = read_tpu(bytes, TpuVersion::Tp70).unwrap();
-        (unit.code.name.clone(), unit)
-    }).collect();
-    reconstruct_forged_tpu(Path::new(env!("CARGO_MANIFEST_DIR")), raw, &siblings, &Default::default()).unwrap()
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = root.join("corpus/BOMBKI/PRZEDM.TPU");
+    let (siblings, skipped) = sibling_units(&path);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    reconstruct_tpu(root, raw, &path, &siblings, &Default::default()).unwrap()
 }
 
 #[test]

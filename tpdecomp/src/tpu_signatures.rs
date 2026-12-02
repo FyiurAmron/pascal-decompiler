@@ -342,18 +342,23 @@ mod native_stock_signature_checks {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!(scalar_type(0x0172), Some("Boolean"));
         let probes = [("Delay", 0x013e), ("TextColor", 0x0116), ("TextMode", 0x012a), ("KeyPressed", 0x0172)];
-        let signatures = stock_signature_records(root, Some(&["Crt".into()].into()));
-        let providers: HashSet<_> = signatures.iter().filter(|sig| sig.build != "5.5")
-            .map(|sig| (&sig.source, &sig.build)).collect();
-        assert!(!providers.is_empty());
-        for (source, build) in providers {
+        let mut checked = 0;
+        for provider in signature_providers(root) {
+            let Ok(images) = split_library(&provider.bytes) else { continue };
+            let Some(image) = images.into_iter().find(|image| {
+                image.name == "Crt" && TpuVersion::from_magic(image.bytes) == Some(TpuVersion::Tp70)
+            }) else { continue };
+            let unit = read_tpu(image.bytes, TpuVersion::Tp70).unwrap();
+            let signatures = extract_signatures(image.bytes, &unit, TpuVersion::Tp70, provider.build, &provider.source);
+            checked += 1;
             for (name, tag) in probes {
-                let row = signatures.iter().find(|sig| sig.source == *source && sig.build == *build && sig.name == name);
+                let row = signatures.iter().find(|sig| sig.name == name);
                 let actual = row.and_then(|sig| {
                     if name == "KeyPressed" { sig.result_tag } else { sig.params.first().map(|&(tag, _)| tag) }
                 });
-                assert_eq!(actual, Some(tag), "{build}, {source}, {name}");
+                assert_eq!(actual, Some(tag), "{}, {}, {name}", provider.build, provider.source);
             }
         }
+        assert!(checked > 0);
     }
 }

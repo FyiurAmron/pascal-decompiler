@@ -25,7 +25,19 @@ fn analyse_progress_is_opt_in() {
     use tpdecomp_rs::exe::analyse_main;
 
     let raw = fixture!("tp70", "HELLO.EXE");
-    analyse_main(raw, None).unwrap();
+    const CHILD: &str = "TPDECOMP_TEST_ANALYSE_WITHOUT_CALLBACK";
+    if std::env::var_os(CHILD).is_some() {
+        analyse_main(raw, None).unwrap();
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "analyse_progress_is_opt_in", "--nocapture"])
+        .env(CHILD, "1")
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+
     let mut phases = Vec::new();
     analyse_main(raw, Some(&mut |line| phases.push(line.to_owned()))).unwrap();
     assert_eq!(phases, ["analyse: disassembling main code segment"]);

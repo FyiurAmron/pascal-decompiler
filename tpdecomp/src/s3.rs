@@ -194,6 +194,15 @@ pub fn unit_caller_shapes(
     streams: &[(String, Vec<MInsn>)],
     maps: &PopsMaps,
 ) -> HashMap<i64, (Vec<i64>, Vec<Vec<(String, i64)>>)> {
+    #[cfg(test)]
+    crate::live_capture::record(|calls| {
+        let PopsMaps { paragraph: resolver, system_seg, unit_rets, pre_rets, helper_pops } = maps;
+        calls.caller_maps.push((paragraph, [
+            ("unit_rets", unit_rets.len() as i64), ("pre_rets", pre_rets.len() as i64),
+            ("helper_map", helper_pops.len() as i64), ("paragraph", *resolver),
+            ("system_seg", *system_seg),
+        ].into()));
+    });
     let span_set: HashSet<i64> = bodies.keys().copied().collect();
     let ctx = crate::span::ProbeCtx {
         helper_names: HashMap::new(),

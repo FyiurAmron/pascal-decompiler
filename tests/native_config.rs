@@ -61,17 +61,33 @@ fn config_rejects_typos_and_bad_values() {
 
 #[test]
 fn config_toolchains_reach_the_ledger() {
+    // The compiler locators read the environment, and CLI config installs once.
+    if std::env::var_os("TPDECOMP_TEST_LEDGER_CONFIG").is_none() {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "config_toolchains_reach_the_ledger"])
+            .env("TPDECOMP_TEST_LEDGER_CONFIG", "1")
+            .env_remove("TP70_DIR")
+            .env_remove("TP701_DIR")
+            .output().unwrap();
+        assert!(result.status.success(), "{}\n{}",
+            String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+
     let root = scratch("ledger");
     let path = root.join("custom.ini");
     std::fs::write(&path, "[compiler]\ntoolchains = 7.0\n").unwrap();
     let settings = Config::load(Path::new(ROOT), Some(&path)).unwrap();
-    let compiler = root.join("tools/tp70");
-    std::fs::create_dir_all(&compiler).unwrap();
-    std::fs::write(compiler.join("TPC.EXE"), []).unwrap();
+    let tp70 = root.join("tools/tp70");
+    let tp701 = root.join("tools/tp701");
+    for compiler in [&tp70, &tp701] {
+        std::fs::create_dir_all(compiler).unwrap();
+        std::fs::write(compiler.join("TPC.EXE"), []).unwrap();
+    }
     let data = include_bytes!("../corpus/BOMBKI/BOMBKI.EXE");
-    assert_eq!(tpdecomp_rs::artifact::detect_exe_build(data), Some("7.01"));
+    assert_eq!(tpdecomp_rs::emu::exe_compiler_at(&root, data), Some(("7.01", tp701)));
     tpdecomp_rs::config::install_cli_config(settings);
-    assert_eq!(tpdecomp_rs::emu::exe_compiler_at(&root, data).map(|pair| pair.0), Some("7.0"));
+    assert_eq!(tpdecomp_rs::emu::exe_compiler_at(&root, data), Some(("7.0", tp70)));
 }
 
 #[test]
