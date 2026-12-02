@@ -8,6 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use capstone::arch::x86::X86Insn;
+
 use crate::span::{MInsn, has_pfx};
 use crate::x86_ids::{X86_INS_CMP, X86_INS_DEC, X86_INS_DIV, X86_INS_IDIV, X86_INS_IMUL, X86_INS_INC, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JCXZ, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_JNO, X86_INS_JNP, X86_INS_JNS, X86_INS_JO, X86_INS_JP, X86_INS_JS, X86_INS_LCALL, X86_INS_MOV, X86_INS_MUL, X86_INS_PUSH, X86_INS_XOR};
 
@@ -228,6 +230,15 @@ once_re!(
     r"^mov byte ptr \[0x[0-9a-f]+\], (al|0x[0-9a-f]+|-?\d+)\z"
 );
 
+fn string_evidence_jump(insn: &MInsn) -> bool {
+    const JECXZ: i64 = X86Insn::X86_INS_JECXZ as i64;
+    !has_pfx(&insn.raw, &[0xF2]) && matches!(insn.id,
+        X86_INS_JMP | X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE
+        | X86_INS_JCXZ | JECXZ | X86_INS_JE | X86_INS_JG | X86_INS_JGE
+        | X86_INS_JL | X86_INS_JLE | X86_INS_JNE | X86_INS_JNO | X86_INS_JNP
+        | X86_INS_JNS | X86_INS_JO | X86_INS_JP | X86_INS_JS)
+}
+
 /// Twin of `reconstruct._site_is_string`.
 pub fn site_is_string(code: &[MInsn], i: i64) -> bool {
     let n = code.len() as i64;
@@ -236,7 +247,7 @@ pub fn site_is_string(code: &[MInsn], i: i64) -> bool {
     while j >= stop {
         let prev = &code[j as usize];
         if prev.id == X86_INS_LCALL
-            || (!has_pfx(&prev.raw, &[0xF2]) && matches!(prev.id, X86_INS_JMP | X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE | X86_INS_JCXZ | X86_INS_JE | X86_INS_JG | X86_INS_JGE | X86_INS_JL | X86_INS_JLE | X86_INS_JNE | X86_INS_JNO | X86_INS_JNP | X86_INS_JNS | X86_INS_JO | X86_INS_JP | X86_INS_JS))
+            || string_evidence_jump(prev)
             || is_mem_dest(&prev.op_str)
         {
             break;
@@ -256,9 +267,7 @@ pub fn site_is_string(code: &[MInsn], i: i64) -> bool {
             found_call = true;
             break;
         }
-        if !has_pfx(&code[k as usize].raw, &[0xF2])
-            && matches!(code[k as usize].id, X86_INS_JMP | X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE | X86_INS_JCXZ | X86_INS_JE | X86_INS_JG | X86_INS_JGE | X86_INS_JL | X86_INS_JLE | X86_INS_JNE | X86_INS_JNO | X86_INS_JNP | X86_INS_JNS | X86_INS_JO | X86_INS_JP | X86_INS_JS)
-        {
+        if string_evidence_jump(&code[k as usize]) {
             return false;
         }
         k += 1;
@@ -270,7 +279,7 @@ pub fn site_is_string(code: &[MInsn], i: i64) -> bool {
     let Some(follow) = code.get(ku + 1) else {
         return false;
     };
-    if !has_pfx(&follow.raw, &[0xF2]) && matches!(follow.id, X86_INS_JMP | X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE | X86_INS_JCXZ | X86_INS_JE | X86_INS_JG | X86_INS_JGE | X86_INS_JL | X86_INS_JLE | X86_INS_JNE | X86_INS_JNO | X86_INS_JNP | X86_INS_JNS | X86_INS_JO | X86_INS_JP | X86_INS_JS) {
+    if string_evidence_jump(follow) {
         return true;
     }
     if is_reg_store(&follow.op_str) {
@@ -357,11 +366,7 @@ pub fn shortstring_cmps(
         if call.id != X86_INS_LCALL || call.far_call.is_none() {
             continue;
         }
-        if (after.id == X86_INS_JMP
-            && !has_pfx(&after.raw, &[0xF2])
-            && after.op_str.is_empty())
-            || !(matches!(after.id, X86_INS_JMP | X86_INS_JA | X86_INS_JAE | X86_INS_JB | X86_INS_JBE | X86_INS_JCXZ | X86_INS_JE | X86_INS_JG | X86_INS_JGE | X86_INS_JL | X86_INS_JLE | X86_INS_JNE | X86_INS_JNO | X86_INS_JNP | X86_INS_JNS | X86_INS_JO | X86_INS_JP | X86_INS_JS) && !has_pfx(&after.raw, &[0xF2]))
-        {
+        if !string_evidence_jump(after) || (after.id == X86_INS_JMP && after.op_str.is_empty()) {
             continue;
         }
         found.insert(*off);

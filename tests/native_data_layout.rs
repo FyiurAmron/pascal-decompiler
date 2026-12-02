@@ -4,6 +4,149 @@ use tpdecomp_rs::frame_layout::{partition_locals, FrameEvidence};
 use tpdecomp_rs::s6::disassemble_rs;
 
 #[test]
+fn frame_arrays_follow_first_evidence_at_a_shared_depth() {
+    use tpdecomp_rs::frame_layout::linked_frame_evidence;
+
+    let arm = |stride| {
+        [
+            0x8a, 0x46, 0xfe, 0x30, 0xe4, 0xba, stride, 0, 0xf7, 0xe2,
+            0x8b, 0xf8, 0x8d, 0xbb, 0xc0, 0xff, 0x80, 0x7e, 0xfe, 3, 0x75, 0xea,
+        ]
+    };
+    for (first, last) in [(8, 4), (4, 8)] {
+        let body = disassemble_rs(&[arm(first), arm(last)].concat(), 0, &Default::default());
+        let evidence = linked_frame_evidence(
+            &body, &Default::default(), &Default::default(), &Default::default(), 0, None,
+        );
+        assert_eq!(evidence.arrays.keys().copied().collect::<Vec<_>>(),
+            [(64, i64::from(first)), (64, i64::from(last))]);
+        let (_, locals) = partition_locals(&[], 64, 0, &evidence).unwrap();
+        assert_eq!(locals[&64].1, format!("array:64:{first}:0"));
+    }
+}
+
+#[test]
+fn address_size_jcxz_is_string_branch_evidence() {
+    use tpdecomp_rs::s5::{classify_256, shortstring_cmps};
+
+    let args = b"\xbf\x60\x00\x1e\x57\xbf\x40\x00\x0e\x57\x9a\x10\x00\x01\x00";
+    let sites = [(0x60, 0)];
+    for (branch, expected) in [(b"\x67\xe3\x00".as_slice(), true), (b"\xf2\x67\xe3\x00", false)] {
+        let body = disassemble_rs(&[args.as_slice(), branch].concat(), 0, &Default::default());
+        assert_eq!(classify_256(&body, &sites).contains(&0x60), expected);
+        assert_eq!(shortstring_cmps(&body, &sites).contains(&0x60), expected);
+    }
+}
+
+#[test]
+fn checked_file_open_survives_skipdata_in_another_span() {
+    use tpdecomp_rs::{bundle_data, exe::MainCode, mz::Mz};
+
+    let mut image = vec![0; 0x10];
+    image[0] = 1; // Relocated segment word naming the unit.
+    image.extend_from_slice(b"\x55\x89\xe5\xf0\x90\x5d\xcb");
+    image.extend_from_slice(b"\x55\x89\xe5\xbf\x60\x00\x1e\x57\
+                             \x9a\x10\x00\x03\x00\x9a\x20\x00\x03\x00\x5d\xcb");
+    let image = Mz { image, relocs: vec![(0, 0)], cs: 0, ip: 0, ss: 0, sp: 0 };
+    let main = MainCode {
+        instructions: vec![], pre_entry: vec![], pre_entry_relocs: Default::default(), system_segment: None,
+    };
+    assert_eq!(disassemble_rs(b"\xf0\x90", 0, &Default::default())[0].mnemonic, "db");
+    let code = bundle_data::variable_evidence(&image, 1).unwrap();
+    // The span finder declines the first procedure but still locates the
+    // checked open at the start of the second procedure's body.
+    assert_eq!(code[0].addr, 10);
+    let items = [("text".into(), 0x60, 256)];
+    let control = bundle_data::classify_data_ownership(&image, &main, &items, &[1], &[], &Default::default());
+    assert_eq!(control.standard_files, [0x60].into());
+    let helpers = [(0x10, "file_open_reset".into()), (0x20, "io_check".into())].into();
+    let opened = bundle_data::classify_data_ownership(&image, &main, &items, &[1], &[], &helpers);
+    assert!(opened.standard_files.is_empty());
+}
+
+#[test]
+fn owner_declarations_decline_an_indivisible_crossing_cell() {
+    use tpdecomp_rs::{bundle_data::{BundleVariables, VarPartition}, data_layout::GlobalLayouts};
+
+    let layouts = GlobalLayouts {
+        pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
+        record_bases: &Default::default(), overlays: &Default::default(),
+    };
+    let mut model = BundleVariables {
+        items: [("word".into(), 0x50, 2), ("longint".into(), 0x52, 4), ("word".into(), 0x56, 2)].into(),
+        partition: Some(VarPartition {
+            cut: 0x52, model_end: 0x58, segments: vec![(0x52, 0x54, 1), (0x54, 0x58, 2)],
+            legacy: false, edges: vec![],
+        }),
+        unit_streams: Default::default(),
+    };
+    assert!(model.declarations(&Default::default(), layouts, false).is_none());
+    model.partition.as_mut().unwrap().segments = vec![(0x52, 0x56, 1), (0x56, 0x58, 2)];
+    let aligned = model.declarations(&Default::default(), layouts, false).unwrap();
+    assert_eq!((aligned.units[&1].size, aligned.units[&2].size), (4, 2));
+}
+
+#[test]
+fn demoted_write_unblocks_the_filler_an_application_reads() {
+    use tpdecomp_rs::{bundle_data::{self, ForeignData}, exe::MainCode, mz::Mz};
+
+    let mut image = vec![0; 0x20];
+    image[0] = 2;
+    image.extend_from_slice(b"\xa3\x62\x00");
+    let image = Mz { image, relocs: vec![(0, 0)], cs: 0, ip: 0, ss: 0, sp: 0 };
+    let main = MainCode {
+        instructions: disassemble_rs(b"\xa1\x62\x00", 0, &Default::default()),
+        pre_entry: vec![], pre_entry_relocs: Default::default(), system_segment: None,
+    };
+    let items = [("filler".into(), 0x60, 8), ("word".into(), 0x68, 2)];
+    for demoted in [false, true] {
+        let foreign = [ForeignData { paragraph: 2, range: None, demoted }];
+        let ownership = bundle_data::classify_data_ownership(
+            &image, &main, &items, &[], &foreign, &Default::default(),
+        );
+        assert_eq!(ownership.skip.contains(&0x62), demoted);
+        assert_eq!(ownership.unblocked, ownership.skip);
+    }
+}
+
+#[test]
+fn same_base_table_strides_follow_evidence_order() {
+    use tpdecomp_rs::{bundle_layout_evidence::LayoutEvidence, exe::MainCode, mz::Mz};
+
+    // Both loops index DS:0100h with the same bounded counter. Each
+    // independently provides valid element evidence at a different stride.
+    let word = b"\x8b\x3e\x60\x00\xd1\xe7\x81\xc7\x00\x01\x8b\x45\x02\x83\x3e\x60\x00\x03\x75\xec";
+    let pointer = b"\x8b\x3e\x60\x00\xd1\xe7\xd1\xe7\xc4\xbd\x00\x01\x83\x3e\x60\x00\x03\x75\xed";
+    let image = Mz { image: vec![], relocs: vec![], cs: 0, ip: 0, ss: 0, sp: 0 };
+    for (first, last, expected) in [
+        (pointer.as_slice(), word.as_slice(), (4, 2, "word".into(), None)),
+        (word.as_slice(), pointer.as_slice(), (4, 4, "pointer".into(), None)),
+    ] {
+        let main = MainCode {
+            instructions: disassemble_rs(&[first, last].concat(), 0, &Default::default()),
+            pre_entry: vec![], pre_entry_relocs: Default::default(), system_segment: None,
+        };
+        let tables = LayoutEvidence::new(&image, &main, &[], false).data_tables(&Default::default());
+        assert_eq!(tables[&0x100], expected);
+    }
+}
+
+#[test]
+fn table_extent_that_overflows_declines() {
+    use tpdecomp_rs::{bundle_layout_evidence::LayoutEvidence, exe::MainCode, mz::Mz};
+
+    let mut code = b"\x8b\x3e\x60\x00".to_vec();
+    code.extend_from_slice(&[0xd1, 0xe7].repeat(62));
+    code.extend_from_slice(b"\x81\xc7\x00\x01\x8b\x45\x02\x83\x3e\x60\x00\x03\x75\xfc");
+    let main = MainCode {
+        instructions: disassemble_rs(&code, 0, &Default::default()),
+        pre_entry: vec![], pre_entry_relocs: Default::default(), system_segment: None,
+    };
+    let image = Mz { image: vec![], relocs: vec![], cs: 0, ip: 0, ss: 0, sp: 0 };
+    assert!(LayoutEvidence::new(&image, &main, &[], false).data_tables(&Default::default()).is_empty());
+}
+
+#[test]
 fn system_data_range_split_and_randseed_alias() {
     use tpdecomp_rs::{bundle_data, mz::Mz};
 

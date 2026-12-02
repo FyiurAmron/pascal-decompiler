@@ -38,6 +38,24 @@ fn config_override_file_replaces_the_default() {
 }
 
 #[test]
+fn cli_accepts_multiline_toolchains() {
+    let root = Path::new(ROOT);
+    let path = scratch("multiline").join("custom.ini");
+    std::fs::write(&path, concat!(
+        "[compiler]\n  toolchains = 7.01,\n\n# fallback\n    7.0,\n    5.5\n",
+        "[output]\n  unused_byte_type =\n    byte\n  drop_padding = no\n",
+    )).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+        .args(["--detect", "--config"]).arg(&path).arg(root.join("corpus/BOMBKI/BOMBKI.EXE"))
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let settings = Config::load(root, Some(&path)).unwrap();
+    assert_eq!(settings.toolchains, ["7.01", "7.0", "5.5"]);
+    assert_eq!(settings.unused_byte_type, "byte");
+    assert!(!settings.drop_padding);
+}
+
+#[test]
 fn config_rejects_typos_and_bad_values() {
     let root = scratch("errors");
     let path = root.join("bad.ini");
@@ -45,9 +63,11 @@ fn config_rejects_typos_and_bad_values() {
         ("[output]\nnope = yes\n", "unknown key [output] nope"),
         ("[bogus]\nx = 1\n", "unknown section [bogus]"),
         ("[output]\ncomments = maybe\n", "must be a boolean"),
+        ("[output]\ncomments =\n    no\n", "must be a boolean"),
         ("[output]\nelide_begin_end = yes\n", "must be one of"),
         ("[output]\nunused_byte_type = signed\n", "must be one of"),
         ("[compiler]\ntoolchains = 7.05\n", "unknown toolchain '7.05'"),
+        ("[compiler]\ntoolchains = 7.01\n    7.0\n", "unknown toolchain"),
         ("[compiler]\ntoolchains =\n", "toolchains is empty"),
     ] {
         std::fs::write(&path, text).unwrap();

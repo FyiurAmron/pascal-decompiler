@@ -14,7 +14,7 @@ use crate::s4::{MirrorLine, STATEMENT_TARGET, data_byte_text, group_metric, inst
 use crate::s6::{MInsn, disassemble_rs};
 use crate::span_text::{AssemblyContext, ConvertedSpan, assembler_items, chain_temps_land, convert_linked_span};
 
-fn data_lines(
+pub(crate) fn data_lines(
     data: &[u8], start: i64, end: i64, indent: &str, strings_from: i64,
 ) -> Vec<MirrorLine> {
     let bytes = &data[start as usize..end as usize];
@@ -150,11 +150,48 @@ pub fn pre_entry_asm_items(
 pub fn split_pre_entry_pieces(
     data: &[u8], layout: &PreEntryLayout, items: Vec<MirrorLine>, parameter_ends: &HashSet<i64>,
 ) -> Result<Vec<Vec<MirrorLine>>, &'static str> {
+    split_pre_entry_pieces_with_bounds(data, layout, items, parameter_ends).map(|(_, pieces)| pieces)
+}
+
+pub(crate) fn split_pre_entry_pieces_with_bounds(
+    data: &[u8], layout: &PreEntryLayout, items: Vec<MirrorLine>, parameter_ends: &HashSet<i64>,
+) -> Result<(Vec<(i64, i64)>, Vec<Vec<MirrorLine>>), &'static str> {
     let references = items.iter().flat_map(|line| line.refs.iter().copied()).collect();
     let bounds = layout.piece_bounds(data, &references, parameter_ends);
-    let mut pieces = split_chunks(data, items, &bounds)?;
-    for (piece, &(_, end)) in pieces.iter_mut().zip(&bounds) {
-        let width = pre_entry_return_width(data, end, &references, parameter_ends);
+    let mut pieces = split_chunks(data, items.clone(), &bounds)?;
+    if pieces.iter().any(|piece| group_metric(piece) > STATEMENT_TARGET) {
+        let code: Vec<_> = layout.regions.iter().filter_map(|region| match &region.kind {
+            PreEntryKind::Code(insns) => Some(insns.as_slice()),
+            _ => None,
+        }).flatten().cloned().collect();
+        let fitted: Vec<_> = bounds.iter().zip(&pieces).flat_map(|(&(low, high), piece)| {
+            if parameter_ends.contains(&high) || group_metric(piece) <= STATEMENT_TARGET {
+                return vec![(low, high)];
+            }
+            crate::exe::chunk_bounds_where(data, &code, low, high, |cut| {
+                pre_entry_return_width(data, cut, &references, parameter_ends) == 1
+                    && !piece.iter().any(|line| line.span.is_some_and(|(lo, hi)| {
+                        lo < cut && cut <= hi && (line.insn.is_some() || line.stmt)
+                            && !line.insn.as_ref().is_some_and(|insn| insn.raw == [0xC3])
+                    }))
+            })
+        }).collect();
+        if fitted != bounds {
+            pieces = split_chunks(data, items, &fitted)?;
+            let pieces = trim_pre_entry_pieces(data, pieces, &fitted, &references, parameter_ends);
+            return Ok((fitted, pieces));
+        }
+    }
+    let pieces = trim_pre_entry_pieces(data, pieces, &bounds, &references, parameter_ends);
+    Ok((bounds, pieces))
+}
+
+fn trim_pre_entry_pieces(
+    data: &[u8], mut pieces: Vec<Vec<MirrorLine>>, bounds: &[(i64, i64)],
+    references: &HashSet<i64>, parameter_ends: &HashSet<i64>,
+) -> Vec<Vec<MirrorLine>> {
+    for (piece, &(_, end)) in pieces.iter_mut().zip(bounds) {
+        let width = pre_entry_return_width(data, end, references, parameter_ends);
         if width == 0 {
             continue;
         }
@@ -172,7 +209,7 @@ pub fn split_pre_entry_pieces(
         }
     }
     pieces.retain(|piece| !piece.is_empty());
-    Ok(pieces)
+    pieces
 }
 
 fn split_chunks(
@@ -215,6 +252,33 @@ fn split_chunks(
 #[cfg(all(test, not(feature = "python")))]
 mod native_otchlan_piece_coverage {
     use super::*;
+
+    #[test]
+    fn failed_shell_splice_restores_the_fused_piece_and_owners() {
+        let data = b"\x55\x89\xE5\x90\x5D\xC3\x55\x89\xE5\x90\x5D\xC3";
+        assert_eq!(crate::exe::procedure_spans(data, data.len()), [(0, 6), (6, 12)]);
+        let mut groups = vec![vec![
+            MirrorLine { text: "original first".into(), span: Some((0, 6)), ..Default::default() },
+            MirrorLine { text: "original second".into(), span: Some((6, 12)), ..Default::default() },
+        ]];
+        let mut entries = HashMap::from([(0, 0), (6, 0)]);
+        let mut starts = HashMap::from([(0, 0)]);
+        let candidate = PreEntryCandidate {
+            start: 0, end: 6, run_start: 0, records: vec![],
+            // Without a span the call cannot be re-encoded against the new piece.
+            lines: vec![MirrorLine { text: "  P0006;".into(), stmt: true, ..Default::default() }],
+            labels: Default::default(), slots: vec![],
+            shell: Some(PreEntryShell { checked: false, locals: Default::default(), result: None }),
+            sized_frame: false, has_params: false, needs_vrelax: false, votes: vec![],
+        };
+        let result = splice_pre_entry_spans(data, &mut groups, &mut entries, &[candidate], &HashSet::new(), &mut starts);
+        assert!(result.applied.is_empty());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].iter().map(|line| line.text.as_str()).collect::<Vec<_>>(),
+            ["original first", "original second"]);
+        assert_eq!(entries, HashMap::from([(0, 0), (6, 0)]));
+        assert_eq!(starts, HashMap::from([(0, 0)]));
+    }
 
     fn otchlan_legacy_groups(legacy_markers: bool) -> (Vec<Vec<MirrorLine>>, Vec<Vec<MirrorLine>>, HashMap<i64, usize>, HashMap<usize, i64>, HashSet<usize>) {
         let raw = include_bytes!("../../corpus/OTCHLAN.EXE");
@@ -703,6 +767,41 @@ fn line_bounds(lines: &[MirrorLine]) -> Option<(i64, i64)> {
     Some(ranges.fold(first, |(lo, hi), (start, end)| (lo.min(start), hi.max(end))))
 }
 
+/// Meter one packed DB line instead of each relocation-free instruction.
+/// Keep all symbolic operands, labels and regenerated statements in place.
+pub(crate) fn pack_pre_entry_bytes(data: &[u8], lines: &[MirrorLine]) -> Vec<MirrorLine> {
+    let mut packed = Vec::new();
+    let mut pending = None;
+    let flush = |pending: &mut Option<(i64, i64)>, packed: &mut Vec<MirrorLine>| {
+        if let Some((start, end)) = pending.take() {
+            packed.extend(data_lines(data, start, end, "    ", start));
+        }
+    };
+    for line in lines {
+        let raw = line.span.filter(|&(start, end)| {
+            end - start == line.nbytes && start >= 0 && end <= data.len() as i64
+                && !line.is_pascal() && line.refs.is_empty() && line.defs.is_empty()
+                && line.insn.as_ref().map_or_else(
+                    || line.text.trim_start().starts_with("db "),
+                    |insn| !insn.reloc && insn.branch_target.is_none() && insn.far_call.is_none(),
+                )
+        });
+        if let Some((start, end)) = raw {
+            if let Some((_, high)) = pending.as_mut().filter(|(_, high)| *high == start) {
+                *high = end;
+                continue;
+            }
+            flush(&mut pending, &mut packed);
+            pending = Some((start, end));
+        } else {
+            flush(&mut pending, &mut packed);
+            packed.push(line.clone());
+        }
+    }
+    flush(&mut pending, &mut packed);
+    packed
+}
+
 /// Preview a split; commit it only if the head's whole-shell splice succeeds.
 fn split_fused_shell_piece(
     group: &[MirrorLine], located: &[(i64, i64)], end: i64,
@@ -738,7 +837,7 @@ fn shift_pieces<T>(map: &mut HashMap<usize, T>, index: usize) {
     *map = std::mem::take(map).into_iter().map(|(i, value)| (i + usize::from(i > index), value)).collect();
 }
 
-fn piece_call(index: usize, offset: i64) -> String {
+pub(crate) fn piece_call(index: usize, offset: i64) -> String {
     if offset == 0 {
         return format!("    call TPD_CODE_PREFIX_{index:02X}");
     }
@@ -804,6 +903,26 @@ pub fn splice_pre_entry_spans(
     data: &[u8], groups: &mut Vec<Vec<MirrorLine>>, entries: &mut HashMap<i64, usize>,
     candidates: &[PreEntryCandidate], cut_starts: &HashSet<i64>, starts: &mut HashMap<usize, i64>,
 ) -> PreEntrySplice {
+    let original = (groups.clone(), entries.clone(), starts.clone());
+    let mut eligible: Vec<_> = candidates.iter().collect();
+    eligible.sort_by_key(|candidate| candidate.start);
+    loop {
+        match try_splice_pre_entry_spans(data, groups, entries, &eligible, cut_starts, starts) {
+            Ok(result) => return result,
+            Err(rejected) => {
+                eligible.retain(|candidate| candidate.start != rejected);
+                groups.clone_from(&original.0);
+                entries.clone_from(&original.1);
+                starts.clone_from(&original.2);
+            }
+        }
+    }
+}
+
+fn try_splice_pre_entry_spans(
+    data: &[u8], groups: &mut Vec<Vec<MirrorLine>>, entries: &mut HashMap<i64, usize>,
+    candidates: &[&PreEntryCandidate], cut_starts: &HashSet<i64>, starts: &mut HashMap<usize, i64>,
+) -> Result<PreEntrySplice, i64> {
     static P_CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*P([0-9A-F]{4})\b").unwrap());
 
     let mut located = Vec::new();
@@ -814,10 +933,7 @@ pub fn splice_pre_entry_spans(
     }
     let located_starts: HashSet<_> = located.iter().map(|&(start, _)| start).collect();
     let mut result = PreEntrySplice::default();
-    let mut backup = HashMap::new();
-    let mut ordered: Vec<_> = candidates.iter().collect();
-    ordered.sort_by_key(|span| span.start);
-    for candidate in ordered {
+    for candidate in candidates {
         let start = candidate.start;
         let end = candidate.end;
         if cut_starts.contains(&start) && candidate.shell.is_none() {
@@ -912,7 +1028,6 @@ pub fn splice_pre_entry_spans(
             let new_index = index + 1;
             shift_pieces(starts, index);
             shift_pieces(&mut result.bases, index);
-            shift_pieces(&mut backup, index);
             starts.insert(index, line_bounds(&head).unwrap().0);
             starts.insert(new_index, line_bounds(&tail).unwrap().0);
             for (&address, owner) in entries.iter_mut() {
@@ -923,8 +1038,7 @@ pub fn splice_pre_entry_spans(
             groups[index] = head;
             groups.insert(new_index, tail);
         }
-        let original = std::mem::replace(&mut groups[index], replacement);
-        backup.entry(index).or_insert(original);
+        groups[index] = replacement;
         result.applied.insert(start);
         if !declaration.is_empty() {
             result.headers.insert(start, (declaration, candidate.shell.as_ref().and_then(|shell| shell.result)));
@@ -935,10 +1049,9 @@ pub fn splice_pre_entry_spans(
         }
     }
 
-    let by_start: HashMap<_, _> = candidates.iter().map(|candidate| (candidate.start, candidate)).collect();
-    for start in result.applied.iter().copied().collect::<Vec<_>>() {
-        let Some(&index) = entries.get(&start) else { continue };
-        let candidate = by_start[&start];
+    for candidate in candidates.iter().filter(|candidate| result.applied.contains(&candidate.start)) {
+        let start = candidate.start;
+        let index = *entries.get(&start).ok_or(start)?;
         let records = &candidate.records;
         let resolved = groups[index].iter().map(|line| {
             let target = P_CALL.captures(&line.text).and_then(|name| i64::from_str_radix(&name[1], 16).ok());
@@ -966,14 +1079,12 @@ pub fn splice_pre_entry_spans(
                 });
             }
         } else {
-            groups[index] = backup.remove(&index).unwrap();
-            result.applied.remove(&start);
-            result.headers.remove(&start);
-            result.bases.remove(&index);
-            result.frames.remove(&start);
+            // A rejected conversion can have split a piece, shifted every
+            // later owner, and been named by other converted procedures.
+            return Err(start);
         }
     }
-    result
+    Ok(result)
 }
 
 fn candidate_from_conversion(

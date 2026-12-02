@@ -45,6 +45,8 @@ pub type CaseArm = (i64, i64, i64, Option<i64>, String);
 pub struct Found {
     /// addr -> (stop, statement lines).
     pub flats: IndexMap<i64, (i64, Vec<String>)>,
+    /// Extra statement-part cost for grouped file writes.
+    pub write_costs: HashMap<i64, f64>,
     /// addr -> (target, statement, header stop).
     pub conds: IndexMap<i64, (i64, String, i64)>,
     /// addr -> (else_start, join, tail_start).
@@ -311,6 +313,8 @@ pub struct SpanCtx {
     pub allow_temps: bool,
     pub allow_near_long_else: bool,
     pub main_body: bool,
+    /// Main-body heads kept as assembler after a blocked statement split.
+    pub unlifted_sites: HashSet<i64>,
     pub funct: Option<String>,
     pub frame_ws: Vec<i64>,
     pub chain_temps: Vec<(i64, i64)>,

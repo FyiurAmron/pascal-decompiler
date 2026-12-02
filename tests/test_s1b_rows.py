@@ -148,9 +148,13 @@ def captured_spans():
 
     U._span_shapes_fast = hooked
     try:
-        for tpu in TPUS:
-            data = Path(tpu).read_bytes()
-            reconstruct_unit(data, Path(tpu).stem)
+        # Capture reference contexts through the Python driver even when the
+        # extension can reconstruct a unit without visiting the Python hook.
+        with pytest.MonkeyPatch.context() as environment:
+            environment.setenv("TPDECOMP_RUST", "0")
+            for tpu in TPUS:
+                data = Path(tpu).read_bytes()
+                reconstruct_unit(data, Path(tpu).stem)
     finally:
         U._span_shapes_fast = orig
     _captured = calls

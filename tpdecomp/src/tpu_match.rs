@@ -421,7 +421,7 @@ pub(crate) fn sibling_line_tables(
 /// Name emitted source units and their callers using only unambiguous linked symbols.
 pub(crate) fn name_linked_sources(
     image: &crate::mz::Mz, units: &IndexMap<i64, (String, String)>, directory: &Path,
-    sources: &mut IndexMap<String, String>,
+    sources: &mut IndexMap<String, String>, object_entry_names: &HashSet<String>,
 ) -> (HashMap<String, String>, HashMap<String, String>) {
     let segments: IndexMap<_, _> = image.relocation_segment_ranges().into_iter()
         .filter(|(paragraph, _)| units.get(paragraph).is_some_and(|(name, _)| {
@@ -468,7 +468,9 @@ pub(crate) fn name_linked_sources(
         swaps.insert(old.clone(), name.clone());
         for (address, name) in matched.linked_procedures() {
             let old = format!("P{address:04X}");
-            if procedures.get(old.as_str()).is_some_and(|owners| owners.len() == 1 && owners.contains(file.as_str()))
+            // The linked objects already carry these names in their EXTDEFs.
+            if !object_entry_names.contains(&old)
+                && procedures.get(old.as_str()).is_some_and(|owners| owners.len() == 1 && owners.contains(file.as_str()))
                 && available(name, &counts)
             {
                 counts.insert(name.to_ascii_lowercase(), 1);

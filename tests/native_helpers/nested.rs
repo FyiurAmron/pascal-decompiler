@@ -41,7 +41,7 @@ impl FixtureValue for Found {
     fn from_value(value: Val) -> Self {
         let (flats, conds, elses, ors, repeats, gotos, fors, cases, eof_targets, dropped, order, pool, crossed) =
             fv::from(value);
-        Self { flats, conds, elses, ors, repeats, gotos, fors, cases, eof_targets, dropped, order, pool, crossed }
+        Self { flats, conds, elses, ors, repeats, gotos, fors, cases, eof_targets, dropped, order, pool, crossed, ..Self::default() }
     }
 }
 

@@ -62,7 +62,7 @@ pub(crate) fn linked_frame_evidence_for_dialect(
         untyped: untyped.into_iter().collect(),
         arguments: arguments.into_iter().collect(),
         words: words.into_iter().collect(),
-        arrays: arrays.into_iter().collect(),
+        arrays,
         buffers: buffers.into_iter().collect(),
         pointers: pointers.into_iter().collect(),
         chars: chars.into_iter().collect(),

@@ -64,9 +64,16 @@ pub fn verified_compiler_at(
 pub fn exe_compiler_at(
     root: &std::path::Path, data: &[u8],
 ) -> Option<(&'static str, PathBuf)> {
-    select_exe_compiler(data, &crate::config::active().toolchains, |version| {
-        verified_compiler_at(root, version).ok()
-    })
+    verified_exe_compiler_at(root, data).ok().flatten()
+}
+
+/// Verify the selected installed compiler without hiding integrity failures.
+pub fn verified_exe_compiler_at(
+    root: &std::path::Path, data: &[u8],
+) -> Result<Option<(&'static str, PathBuf)>, CompileError> {
+    select_exe_compiler(data, &crate::config::active().toolchains, |version| compiler_dir_at(root, version))
+        .map(|(version, _)| verified_compiler_at(root, version).map(|path| (version, path)))
+        .transpose()
 }
 
 fn select_exe_compiler<T>(

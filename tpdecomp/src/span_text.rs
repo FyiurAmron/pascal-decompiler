@@ -22,6 +22,9 @@ pub struct SpanLine {
     pub defines: Option<i64>,
     pub references: Option<i64>,
     pub continuation: bool,
+    pub conditional_start: Option<i64>,
+    pub conditional_end: Option<i64>,
+    pub extra_cost: f64,
 }
 
 pub enum SpanOp {
@@ -50,6 +53,24 @@ pub struct ConvertedSpan {
 mod native_guard_rendering {
     use super::*;
     use crate::s6::disassemble_rs;
+
+    #[test]
+    fn main_tape_pins_a_conditional_through_its_closing_line() {
+        let insns = disassemble_rs(b"\x74\x01\x90\x90", 0x100, &HashSet::new());
+        let mut shapes = Found::default();
+        shapes.conds.insert(0x100, (0x103, "  if Flag then".into(), 0x102));
+        shapes.flats.insert(0x102, (0x103, vec!["  Inc(Value);".into()]));
+        let span = structure_span(&insns, &shapes, 0x100, 0x104).unwrap();
+        let mut tape = span_budget_items(&insns, span, AssemblyContext {
+            code_units: &Default::default(), entries: &Default::default(), system: None,
+            far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
+            paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
+            comments: false,
+        }).unwrap();
+        tape.iter_mut().find(|line| line.text.contains("Inc")).unwrap().extra_cost = 36_790.0;
+        assert!(matches!(crate::s4::split_main_source(tape, false),
+            Err(crate::s4::SplitOutcome::FarBlocked(sites)) if sites == [0x100]));
+    }
 
     #[test]
     fn long_cond_goto_twin() {
@@ -525,9 +546,11 @@ pub fn span_budget_items(
                 items.push(MirrorLine {
                     text: line.text,
                     nbytes: line.span.map_or(0, |(start, end)| end - start),
-                    defs: line.defines.into_iter().collect(),
-                    refs: line.references.into_iter().collect(),
+                    defs: line.defines.into_iter().chain(line.conditional_end.map(|addr| !addr)).collect(),
+                    refs: line.references.into_iter().chain(line.conditional_start.map(|addr| !addr)).collect(),
                     span: line.span,
+                    site: line.conditional_start.or_else(|| line.references.and(line.span.map(|span| span.0))),
+                    extra_cost: line.extra_cost,
                     stmt: line.defines.is_none() && !line.continuation,
                     plabel: line.defines.is_some(),
                     cont: line.continuation,
@@ -568,6 +591,11 @@ struct Emitter<'a> {
 impl Emitter<'_> {
     fn statement(&mut self, text: &str, span: Option<(i64, i64)>) {
         self.operations.push(SpanOp::Line(SpanLine { text: text.to_owned(), span, ..SpanLine::default() }));
+    }
+
+    fn last_line(&mut self) -> &mut SpanLine {
+        let Some(SpanOp::Line(line)) = self.operations.last_mut() else { unreachable!() };
+        line
     }
 
     fn label(&mut self, offset: i64) {
@@ -663,6 +691,7 @@ impl Emitter<'_> {
                 self.label(addr);
                 let (first, rest) = lines.split_first()?;
                 self.statement(first, Some((addr, *end)));
+                self.last_line().extra_cost = self.shapes.write_costs.get(&addr).copied().unwrap_or_default();
                 for line in rest {
                     self.continuation(line);
                 }
@@ -674,6 +703,7 @@ impl Emitter<'_> {
                 self.flush();
                 self.label(addr);
                 self.statement(statement, Some((addr, *header_end)));
+                self.last_line().conditional_start = Some(addr);
                 self.statement("  begin", None);
                 if let Some(&(otherwise, join, tail)) = self.shapes.elses.get(&addr) {
                     if *end != join {
@@ -686,6 +716,7 @@ impl Emitter<'_> {
                     self.emit_range(*header_end, *end, level + 1)?;
                 }
                 self.statement("  end;", None);
+                self.last_line().conditional_end = Some(addr);
                 *end
             } else if let Some((head, end, header)) = self.shapes.ors.get(&addr) {
                 if *end > hi {
@@ -695,12 +726,14 @@ impl Emitter<'_> {
                 self.label(addr);
                 let (first, rest) = header.split_first()?;
                 self.statement(first, Some((addr, *head)));
+                self.last_line().conditional_start = Some(addr);
                 for line in rest {
                     self.continuation(line);
                 }
                 self.statement("  begin", None);
                 self.emit_range(*head, *end, level + 1)?;
                 self.statement("  end;", None);
+                self.last_line().conditional_end = Some(addr);
                 *end
             } else if let Some((target, statement, end)) = self.shapes.gotos.get(&addr) {
                 if *end > hi {

@@ -24,6 +24,11 @@ byte for byte prints `Decompiled byte-perfect.` below the
 table and writes both SHA-256 digests to `byte-perfect.txt`
 in the project directory.
 
+For a TP 7 main prefix that exceeds a single statement part, the Rust
+project output can include `TPDPFX.OBJ`. The native bundle linker places
+its bytes before the executable entry point and updates the relocations.
+Single-file output lists the bytes in Pascal source instead.
+
 ## Configuration
 Decompiling is an inverted many-to-one problem - many equivalent
 sources compile to the same bytes - so the output decisions are

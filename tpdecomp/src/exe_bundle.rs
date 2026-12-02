@@ -57,12 +57,23 @@ pub fn reconstruct_exe_main(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
-    let mut bundle = reconstruct_bundle_plan(
+    let plan = reconstruct_bundle_plan(
         raw, path, root, symbols, None, &BTreeSet::new(),
-        pre_entry_unit_splice_enabled(), true, None, Some(progress),
-    )?;
-    let source = bundle.sources.shift_remove(&main_program_file(path))
-        .ok_or("bundle has no main program source")?;
+        pre_entry_unit_splice_enabled(), true, None, Some(&mut *progress),
+    );
+    let source = match plan.and_then(|mut bundle| {
+        if bundle.binaries.contains_key(crate::main_prefix::OBJECT) {
+            return Err("pre-entry object requires project output".into());
+        }
+        bundle.sources.shift_remove(&main_program_file(path)).ok_or_else(|| "bundle has no main program source".into())
+    }) {
+        Ok(source) => source,
+        Err(bundle_error) => {
+            progress(&format!("  bundle unavailable: {bundle_error}; reconstructing main independently"));
+            crate::main_text::reconstruct_main_70_with_symbols(raw, path, crate::config::active().comments, symbols)
+                .map_err(|error| format!("{error} (bundle: {bundle_error})"))?
+        }
+    };
     progress(&format!("emit: {} lines", source.lines().count()));
     Ok(source)
 }
@@ -90,33 +101,45 @@ fn reconstruct_bundle_plan(
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
     allow_source_dependencies: bool, tpu_dir: Option<&Path>, progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<BundleFiles, String> {
-    let (mut files, changes, mut names) = reconstruct_bundle_attempt(
+    let (mut files, changes, mut names, mut can_trial) = reconstruct_bundle_attempt(
         raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-        allow_source_dependencies, tpu_dir, None, None, progress,
+        allow_source_dependencies, tpu_dir, None, None, false, progress,
     )?;
     let mut applied_changes = None;
     if let Some(changes) = changes.as_ref() {
-        if let Ok((refined, _, refined_names)) = reconstruct_bundle_attempt(
+        if let Ok((refined, _, refined_names, trial)) = reconstruct_bundle_attempt(
             raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-            allow_source_dependencies, tpu_dir, Some(changes), None, None,
+            allow_source_dependencies, tpu_dir, Some(changes), None, false, None,
         ) {
             files = refined;
             names = refined_names;
             applied_changes = Some(changes);
+            can_trial = trial;
         }
     }
+    let mut applied_relay = None;
     if !names.is_empty() {
         let relay = RelayNames {
             placeholders: names.iter().map(|(old, new)| (new.clone(), old.clone())).collect(),
             restored: names,
         };
-        if let Ok((relaid, _, relaid_names)) = reconstruct_bundle_attempt(
+        if let Ok((relaid, _, relaid_names, trial)) = reconstruct_bundle_attempt(
             raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-            allow_source_dependencies, tpu_dir, applied_changes, Some(&relay), None,
+            allow_source_dependencies, tpu_dir, applied_changes, Some(&relay), false, None,
         ) {
             if relaid_names == relay.restored {
                 files = relaid;
+                can_trial = trial;
+                applied_relay = Some(relay);
             }
+        }
+    }
+    if can_trial && tpu_dir.is_some() {
+        if let Ok((candidate, _, _, _)) = reconstruct_bundle_attempt(
+            raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
+            allow_source_dependencies, tpu_dir, applied_changes, applied_relay.as_ref(), true, None,
+        ) {
+            files.low_prefix_trial = Some(Box::new(candidate));
         }
     }
     Ok(present_bundle(files))
@@ -130,13 +153,14 @@ fn present_bundle(files: BundleFiles) -> BundleFiles {
     }
 }
 
-type BundleAttempt = (BundleFiles, Option<KindChanges>, HashMap<String, String>);
+type BundleAttempt = (BundleFiles, Option<KindChanges>, HashMap<String, String>, bool);
 
 fn reconstruct_bundle_attempt(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
     allow_source_dependencies: bool, tpu_dir: Option<&Path>,
     kind_changes: Option<&KindChanges>, relay_names: Option<&RelayNames>,
+    trial_low_prefix: bool,
     mut progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<BundleAttempt, String> {
     let announcement = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
@@ -184,23 +208,25 @@ fn reconstruct_bundle_attempt(
         .ok_or("missing System code segment")?.size;
     let init = inits.get(&system).copied();
     let matches = catalog.match_segment(&image, system, size, init).ok_or("invalid System bounds")?;
-    if !matches.code.iter().any(|hit| hit.block.unit.eq_ignore_ascii_case("System")) {
-        return Err("cannot identify the linked stock System code".into());
-    }
+    let stock_system = matches.code.iter().any(|hit| hit.block.unit.eq_ignore_ascii_case("System"));
     let stock_note = matches.note();
     let mut sources = IndexMap::new();
     let mut binaries = IndexMap::new();
     let mut span_counts = std::collections::BTreeMap::new();
     let mut main_symbols = MainBundleSymbols::default();
     let mut low_data_plan = None;
+    let mut can_trial_low_prefix = false;
     let mut main_prefix_fields = Vec::new();
-    let mut system_pinned = false;
+    // Unknown System bytes must stay in the extracted object. Without a
+    // stock match we have no basis for substituting the compiler's library.
+    let mut system_pinned = !stock_system;
     let mut check_data_base = false;
     let mut padding = HashSet::new();
     let mut vote_layout = None;
     let mut votes = Vec::new();
     let mut original_kinds = HashMap::new();
     let mut unit_relocation_targets = IndexMap::new();
+    let mut object_entry_names = HashSet::new();
     let system_range = system_data_range(&image, layout.data_paragraph);
     if !layout.units.is_empty() {
         let requirements = unit_requirements(&image, &layout, system, &kinds, &demoted_paragraphs)?;
@@ -230,9 +256,8 @@ fn reconstruct_bundle_attempt(
             let mut model = plan_bundle_variables(&image, &main, layout.data_paragraph, &units,
                 &relocations.dependencies, &HashSet::new(), &patched, &flags)?
                 .ok_or("bundle requires a shared data model")?;
-            let partition = model.partition.as_ref().ok_or("shared data ownership declines")?;
-            if partition.legacy {
-                return Err("bundle requires the legacy shared data host".into());
+            if model.partition.is_none() {
+                return Err("shared data ownership declines".into());
             }
             let first_declared = model.items.first().map(|(_, offset, _)| *offset);
             if let Some(&address) = requirements.data.iter().filter(|&&address| {
@@ -241,9 +266,6 @@ fn reconstruct_bundle_attempt(
                     && !model.items.iter().any(|(_, offset, size)| (*offset..*offset + *size).contains(&address))
             }).min() {
                 return Err(format!("unit DS offset {address:04X}h is outside the shared data model"));
-            }
-            for &(source, target) in &partition.edges {
-                relocations.dependencies.entry(source).or_default().insert(target);
             }
             // Provided TPUs allocate their own globals, just like stock units.
             let foreign: Vec<_> = demoted.keys().chain(patched.iter()).map(|&paragraph| ForeignData {
@@ -256,8 +278,25 @@ fn reconstruct_bundle_attempt(
             let helpers = crate::helpers::shape_offsets(&image.image[start..end]).into_iter()
                 .map(|(offset, shape)| (offset, shape.name)).collect();
             let app_units: Vec<_> = units.iter().copied().filter(|paragraph| !patched.contains(paragraph)).collect();
-            let ownership = classify_data_ownership(&image, &main, &model.items, &app_units, &foreign, &helpers);
+            let mut ownership = classify_data_ownership(&image, &main, &model.items, &app_units, &foreign, &helpers);
             model.items = ownership.items;
+            let partition = model.partition.as_mut().unwrap();
+            if partition.legacy {
+                if let Some(range) = &system_range {
+                    if let Some((_, first_unit, _)) = model.items.iter().find(|(_, offset, _)| *offset >= range.end) {
+                        // Only clip storage known to be supplied elsewhere.
+                        // A low filler with no provider stays in the host.
+                        let prefix_supplied = model.items.iter()
+                            .filter(|(_, offset, size)| *offset + *size > partition.cut && *offset < *first_unit)
+                            .all(|(kind, offset, size)| *offset + *size <= *first_unit
+                                && (kind == "text" && ownership.skip.contains(offset)
+                                    || (*offset..*offset + *size).all(|address| ownership.skip.contains(&address))));
+                        if prefix_supplied {
+                            partition.clip_prefix(*first_unit);
+                        }
+                    }
+                }
+            }
             let evidence = LayoutEvidence::new(&image, &main, &app_units, splice_main);
             let prefix_end = system_range.as_ref().map_or(0, |range| range.start);
             if prefix_end > 2 && main_program_file(path) != "TPDLOW.PAS"
@@ -362,6 +401,28 @@ fn reconstruct_bundle_attempt(
                     ]);
                 }
             }
+            if let Some(range) = &system_range {
+                if let Some((cut, prefix)) = low_prefix_clip(&model, &ownership.skip, range) {
+                    can_trial_low_prefix = true;
+                    if trial_low_prefix {
+                        model.partition.as_mut().unwrap().clip_prefix(cut);
+                        ownership.skip.extend(prefix);
+                    }
+                }
+            }
+            let layouts = GlobalLayouts {
+                pointers: &main_symbols.pointer_layouts, tables: &main_symbols.table_layouts, records: &records,
+                record_bases: &record_bases, overlays: &overlay_bases,
+            };
+            let mut declarations = model.declarations(&ownership.skip, layouts, true);
+            if declarations.is_none() && model.use_legacy_host(&app_units, &relocations.dependencies, &patched)? {
+                declarations = model.declarations(&ownership.skip, layouts, true);
+            }
+            let mut declarations = declarations.ok_or("shared data declarations decline")?;
+            let partition = model.partition.as_ref().unwrap();
+            for &(source, target) in &partition.edges {
+                relocations.dependencies.entry(source).or_default().insert(target);
+            }
             if crate::config::active().drop_padding {
                 let ranges = std::iter::once((i64::MIN, partition.cut))
                     .chain(partition.segments.iter().map(|&(low, high, _)| (low, high)));
@@ -372,12 +433,6 @@ fn reconstruct_bundle_attempt(
                 }
                 padding.retain(|offset| !overlay_bases.contains(offset));
             }
-            let layouts = GlobalLayouts {
-                pointers: &main_symbols.pointer_layouts, tables: &main_symbols.table_layouts, records: &records,
-                record_bases: &record_bases, overlays: &overlay_bases,
-            };
-            let mut declarations = model.declarations(&ownership.skip, layouts, true)
-                .ok_or("shared data declarations decline")?;
             let seed = system_range.as_ref()
                 .filter(|range| range.start > 2).map(|range| range.start + 0x3C)
                 .filter(|&seed| {
@@ -395,7 +450,9 @@ fn reconstruct_bundle_attempt(
                     }
                     false
                 });
-            if low_data_plan.is_some() && declarations.main.as_ref().is_some_and(|block| block.fields.is_empty()) {
+            if !trial_low_prefix && low_data_plan.is_some()
+                && declarations.main.as_ref().is_some_and(|block| block.fields.is_empty())
+            {
                 main_prefix_fields = system_range.as_ref().and_then(|range| {
                     main_prefix_gaps(&model.items, &ownership.skip, range, seed, layouts)
                 }).unwrap_or_default();
@@ -403,8 +460,8 @@ fn reconstruct_bundle_attempt(
             Some((model, declarations, ownership.standard_files, seed, overlay_bases))
         };
         let groups = group_units(&mut layout, &relocations.dependencies, &kinds, &demoted_paragraphs)?;
-        let split = split_main(&main.instructions, true).ok_or("unrecognized Turbo Pascal main frame")?;
-        let uses = startup_init_order(&main.instructions[..split.body.start], system)
+        let uses = split_main(&main.instructions, true)
+            .and_then(|split| startup_init_order(&main.instructions[..split.body.start], system))
             .and_then(|order| startup_uses_order(&order, &layout.units, &demoted,
                 &groups.dependencies, &groups.implementation_uses))
             .unwrap_or_else(|| {
@@ -533,16 +590,9 @@ fn reconstruct_bundle_attempt(
             unit_aliases.insert(paragraph, aliases);
         }
 
-        let mut members = groups.groups;
-        for &paragraph in layout.units.keys() {
-            if !members.iter().any(|group| group.contains(&paragraph)) {
-                members.push(vec![paragraph]);
-            }
-        }
-        members.sort_unstable_by_key(|group| group[0]);
         let mut source_candidates = HashMap::new();
         let mut unit_plans = Vec::new();
-        for group in members {
+        for group in groups.compilation_order()? {
             let mut interface = Vec::new();
             let mut implementation = Vec::new();
             let mut references = HashSet::new();
@@ -631,29 +681,23 @@ fn reconstruct_bundle_attempt(
             unit_plans.push((group, interface, implementation));
         }
 
-        // An object's segment-base fixups cannot name the source unit's
-        // routines. Only linked objects impose that restriction; each
-        // candidate that falls back to OBJ can constrain others in turn.
-        loop {
-            let before = source_candidates.len();
-            let targets: HashSet<_> = relocations.dependencies.iter().filter(|(holder, _)| {
-                !demoted_paragraphs.contains(holder) && !patched.contains(holder)
-                    && !source_candidates.contains_key(holder)
-            }).flat_map(|(_, targets)| targets).copied().collect();
-            source_candidates.retain(|paragraph, _| !targets.contains(paragraph));
-            if source_candidates.len() == before {
-                break;
-            }
-        }
+        let source_publics = source_candidates.iter().map(|(&paragraph, candidate)| {
+            (paragraph, &candidate.publics)
+        }).collect();
+        let kept = relocations.repoint_source_entries(
+            &image, &layout, &source_publics, &demoted_paragraphs, &patched,
+        );
+        source_candidates.retain(|paragraph, _| kept.contains(paragraph));
+        object_entry_names.extend(relocations.offset_targets.values().flat_map(IndexMap::values).cloned());
 
         for (group, mut interface, implementation) in unit_plans {
             let mut notes = Vec::new();
             if let [paragraph] = group.as_slice() {
-                if let Some((source, unit_votes, count)) = source_candidates.remove(paragraph) {
-                    votes.extend(unit_votes);
+                if let Some(candidate) = source_candidates.remove(paragraph) {
+                    votes.extend(candidate.votes);
                     let file = format!("{}.PAS", layout.units[paragraph].0);
-                    span_counts.insert(file.clone(), count);
-                    sources.insert(file, source);
+                    span_counts.insert(file.clone(), candidate.count);
+                    sources.insert(file, candidate.source);
                     continue;
                 }
                 if let Some(patch) = provided_tpus.get(paragraph) {
@@ -711,7 +755,7 @@ fn reconstruct_bundle_attempt(
     }
     main_symbols.code_units.insert(system, system_symbols.clone());
     let comments = true;
-    let MainEmission { mut source, votes: mut main_votes, mut pre_entry_scan, group_metrics: mut main_group_metrics } =
+    let MainEmission { mut source, mut prefix_object, votes: mut main_votes, mut pre_entry_scan, group_metrics: mut main_group_metrics } =
         reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
     if source.contains("far reloc: not assemblable as-is") {
         return Err("main block requires a linked System symbol".into());
@@ -738,10 +782,15 @@ fn reconstruct_bundle_attempt(
         std::iter::once(source.as_str()).chain(sources.iter().filter_map(|(file, source)| {
             (!file.starts_with('_') && !provided_sources.contains(file)).then_some(source.as_str())
         })),
-        system_pinned, alias_evidence, runtime_data_head);
+        system_pinned || prefix_object.is_some() && main.pre_entry_relocs.iter().any(|&offset| {
+            let at = offset as usize;
+            main.pre_entry.get(at..at + 2).is_some_and(|word| {
+                i64::from(u16::from_le_bytes([word[0], word[1]])) == system
+            })
+        }), alias_evidence, runtime_data_head);
     if placement != SystemPlacement::Documentary {
         main_symbols.uses.insert(0, system_symbols.0.clone());
-        MainEmission { source, votes: main_votes, pre_entry_scan, group_metrics: main_group_metrics } =
+        MainEmission { source, prefix_object, votes: main_votes, pre_entry_scan, group_metrics: main_group_metrics } =
             reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
     }
     if placement == SystemPlacement::Alias {
@@ -765,7 +814,12 @@ fn reconstruct_bundle_attempt(
         .into_iter().collect();
     let documentary = emit_object_unit(&image, &layout, &relocations, ObjectUnit {
         members: &[system], notes: &notes, interface_uses: &interface, implementation_uses: &[],
-        data_declarations: &[], public_declarations: &Default::default(), init: ObjectInit::Empty,
+        data_declarations: &[], public_declarations: &Default::default(),
+        init: if stock_system { ObjectInit::Empty } else {
+            init.and_then(|offset| layout.entries.get(&system)?.get(&offset))
+                .filter(|name| layout.extra_publics[&system].contains_key(*name))
+                .map_or(ObjectInit::Empty, |name| ObjectInit::Repoint(name))
+        },
     })?;
     sources.insert(format!("{}.PAS", documentary.name), documentary.source);
     binaries.extend(documentary.objects);
@@ -788,11 +842,15 @@ fn reconstruct_bundle_attempt(
     );
     crate::bundle_plan::fix_link_order(&mut sources, &mut source, &main_symbols.code_units, &demoted);
     sources.insert(main_program_file(path), source);
-    if let Some(plan) = low_data_plan {
+    if let Some(object) = prefix_object {
+        binaries.insert(crate::main_prefix::OBJECT.into(), object);
+    }
+    let has_low_provider = if let Some(plan) = low_data_plan {
         let main = &mut sources[&main_program_file(path)];
         let uses_end = main_uses_end(main).ok_or("low-data views require a linked unit list")?;
         main.insert_str(uses_end, ", TPDLOW");
         sources.insert("TPDLOW.PAS".into(), plan.source);
+        true
     } else if let Some(range) = system_range {
         let base = (layout.data_paragraph * 16) as usize;
         let has_low_tables = layout.units.keys().filter_map(|&paragraph| variable_evidence(&image, paragraph))
@@ -800,9 +858,14 @@ fn reconstruct_bundle_attempt(
                 crate::m1::str_table_arm(&code, index)
                     .is_some_and(|((_, _, _, stride, base), _)| stride >= 2 && base < range.start)
             }));
-        if let Some(prefix) = image.image.get(base + 2..base + range.start as usize).filter(|_| has_low_tables) {
-            retain_initialized_prefix(&mut sources, &main_program_file(path), prefix);
-        }
+        image.image.get(base + 2..base + range.start as usize).filter(|_| has_low_tables)
+            .is_some_and(|prefix| retain_initialized_prefix(&mut sources, &main_program_file(path), prefix))
+    } else {
+        false
+    };
+    can_trial_low_prefix &= has_low_provider;
+    if trial_low_prefix && !can_trial_low_prefix {
+        return Err("clipped prefix needs an initialized TPDLOW provider".into());
     }
     if check_data_base {
         pad_bundle_data_base(&mut sources);
@@ -815,7 +878,7 @@ fn reconstruct_bundle_attempt(
     }
     crate::data_layout::drop_padding_from_sources(&mut sources, &padding, crate::config::active().drop_padding);
     let (renamed_files, names) = tpu_dir.map(|directory| {
-        crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources)
+        crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources, &object_entry_names)
     }).unwrap_or_default();
     for (original, renamed) in renamed_files {
         if let Some(count) = span_counts.remove(&original) {
@@ -826,10 +889,62 @@ fn reconstruct_bundle_attempt(
     let changes = vote_layout.filter(|_| !votes.is_empty()).map(|(items, evidence)| evidence.select(&votes, &items))
         .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
     Ok((BundleFiles {
-        sources, binaries, span_counts, pre_entry_scan, main_group_metrics,
+        sources, binaries, span_counts, pre_entry_scan, main_group_metrics, low_prefix_trial: None,
         #[cfg(all(test, not(feature = "python")))]
         standard_files: main_symbols.globals.as_ref().map(|globals| globals.standard_files.clone()),
-    }, changes, names))
+    }, changes, names, can_trial_low_prefix))
+}
+
+/// Move only filler in the two provider ranges. Never hide a named cell.
+fn low_prefix_clip(
+    model: &crate::bundle_data::BundleVariables, skip: &HashSet<i64>, system: &std::ops::Range<i64>,
+) -> Option<(i64, std::ops::Range<i64>)> {
+    let partition = model.partition.as_ref().filter(|partition| partition.legacy)?;
+    let cut = model.items.iter().find(|(_, offset, _)| *offset >= system.end)?.1;
+    if partition.cut >= cut || cut >= partition.model_end {
+        return None;
+    }
+    let prefix = 2..system.end;
+    let mut needs_low = false;
+    for (kind, offset, width) in &model.items {
+        let end = offset + width;
+        if *offset >= cut || end <= partition.cut {
+            continue;
+        }
+        if end > cut {
+            return None;
+        }
+        match kind.as_str() {
+            "text" if skip.contains(offset) => {}
+            "filler" if (*offset..end).all(|address| skip.contains(&address)) => {}
+            "filler" if prefix.start <= *offset && end <= prefix.end => needs_low |= *offset < system.start,
+            _ => return None,
+        }
+    }
+    needs_low.then_some((cut, prefix))
+}
+
+#[cfg(all(test, not(feature = "python")))]
+#[test]
+fn tpd_low_trial_moves_filler_but_never_a_named_cell() {
+    use crate::bundle_data::{BundleVariables, VarPartition};
+
+    let mut model = BundleVariables {
+        items: vec![
+            ("filler".into(), 0x52, 0x80 - 0x52),
+            ("filler".into(), 0x80, 0xD0 - 0x80),
+            ("integer".into(), 0xD0, 2),
+        ],
+        partition: Some(VarPartition {
+            cut: 0x52, model_end: 0xD2, segments: vec![(0x52, 0xD2, 0x40)],
+            legacy: true, edges: vec![],
+        }),
+        unit_streams: Default::default(),
+    };
+    let system = 0x80..0xD0;
+    assert_eq!(low_prefix_clip(&model, &HashSet::new(), &system), Some((0xD0, 2..0xD0)));
+    model.items[0].0 = "bytes".into();
+    assert_eq!(low_prefix_clip(&model, &HashSet::new(), &system), None);
 }
 
 pub(crate) fn system_alias_evidence<'a>(
@@ -946,6 +1061,28 @@ fn apply_file_overlays(
     kept
 }
 
+#[cfg(all(test, not(feature = "python")))]
+#[test]
+fn file_overlay_retries_after_an_unusable_anchor() {
+    let mut items = vec![
+        ("filler".into(), 100, 8),
+        ("word".into(), 108, 2),
+        ("filler".into(), 110, 10),
+    ];
+    let mut symbols = MainBundleSymbols::default();
+    symbols.record_layouts.insert(100, crate::model::RecordLayoutMirror {
+        count: 4, stride: 4, fields: vec![], lo: 0,
+    });
+    let overlays = [(106, (2, 2, "word".into(), None)), (112, (2, 2, "word".into(), None))].into();
+    let kept = apply_file_overlays(&mut items, &mut symbols, overlays, |_, _| true);
+    assert_eq!(kept.keys().copied().collect::<Vec<_>>(), [112]);
+    assert_eq!(symbols.record_layouts[&100].count, 3);
+    assert_eq!(items, [
+        ("filler".into(), 100, 8), ("word".into(), 108, 2),
+        ("filler".into(), 110, 2), ("filler".into(), 112, 4), ("filler".into(), 116, 4),
+    ]);
+}
+
 fn main_uses_end(main: &str) -> Option<usize> {
     static USES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?m)^uses [^;\n]+;").unwrap()
@@ -953,16 +1090,18 @@ fn main_uses_end(main: &str) -> Option<usize> {
     USES.find(main).map(|line| line.end() - 1)
 }
 
-fn retain_initialized_prefix(sources: &mut IndexMap<String, String>, main_file: &str, prefix: &[u8]) {
+fn retain_initialized_prefix(sources: &mut IndexMap<String, String>, main_file: &str, prefix: &[u8]) -> bool {
     if prefix.is_empty() || sources.keys().any(|name| name.eq_ignore_ascii_case("TPDLOW.PAS")) {
-        return;
+        return false;
     }
     let main = &mut sources[main_file];
-    let Some(uses_end) = main_uses_end(main) else { return };
-    if retain_prefix_operand(main, prefix.len()) {
-        main.insert_str(uses_end, ", TPDLOW");
-        sources.insert("TPDLOW.PAS".into(), crate::system_recovery::initialized_prefix_source(prefix));
+    let Some(uses_end) = main_uses_end(main) else { return false };
+    if !retain_prefix_operand(main, prefix.len()) {
+        return false;
     }
+    main.insert_str(uses_end, ", TPDLOW");
+    sources.insert("TPDLOW.PAS".into(), crate::system_recovery::initialized_prefix_source(prefix));
+    true
 }
 
 fn retain_prefix_operand(main: &mut String, size: usize) -> bool {
@@ -999,6 +1138,13 @@ fn pad_bundle_data_base(sources: &mut IndexMap<String, String>) {
     }
 }
 
+struct SourceCandidate {
+    source: String,
+    votes: Vec<crate::s1b::VsinkVote>,
+    count: crate::report::SpanCount,
+    publics: HashMap<i64, String>,
+}
+
 fn emit_independent_unit(
     unit: PreparedUnitRoutines, data_paragraph: i64, name: &str,
     context: crate::s1b::SpanCtx, block: Option<&GlobalRecord>, types: &[String],
@@ -1007,7 +1153,7 @@ fn emit_independent_unit(
     aliases: &std::collections::BTreeMap<i64, String>,
     line_tables: &std::collections::BTreeMap<String, crate::tpulines::ProcLines>,
     relay_names: Option<&RelayNames>,
-) -> Option<(String, Vec<crate::s1b::VsinkVote>, crate::report::SpanCount)> {
+) -> Option<SourceCandidate> {
     let comments = true;
     let total = unit.bodies.procedures.len();
     let mut rendered = render_linked_procedures_with_relay(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
@@ -1030,6 +1176,9 @@ fn emit_independent_unit(
     let fields = block.map_or(&[][..], |block| block.fields.as_slice());
     let votes = std::mem::take(&mut rendered.votes);
     let count = crate::report::SpanCount { converted: rendered.procedures.len(), total, blocked: false };
+    let publics = rendered.procedures.iter().filter(|body| {
+        rendered.publics.contains(&body.start) && !rendered.near_forwards.contains(&body.start)
+    }).map(|body| (body.start, body.name.clone())).collect();
     let source = rendered.render_with_relay(UnitPreamble {
         unit_name: name, source: None, directives: (false, false, false),
         interface_uses: interface, aliases: &string_alias_lines(aliases), types, fields,
@@ -1040,7 +1189,7 @@ fn emit_independent_unit(
         absolute_tables: &Default::default(), absolute_vars: &Default::default(),
         absolute_lines: &[], init_labels: &Default::default(),
     }, relay_names);
-    Some((source, votes, count))
+    Some(SourceCandidate { source, votes, count, publics })
 }
 
 fn string_alias_lines(aliases: &std::collections::BTreeMap<i64, String>) -> Vec<String> {

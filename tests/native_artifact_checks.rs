@@ -66,6 +66,88 @@ fn extract(src: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+#[ignore = "requires Turbo Pascal 7.0 and a DOS emulator"]
+fn shared_prefix_trial_requires_exact_link() {
+    use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain};
+    use tpdecomp_rs::bundle_render::BundleFiles;
+    use tpdecomp_rs::emu::{compile_make, verified_compiler_at, CompilerBuild};
+
+    let scratch = Scratch::new();
+    let compiler = verified_compiler_at(root(), "7.0").unwrap();
+    let main = "program TPDTEST;\nuses TPDLOW;\nbegin\n  if Low[0] = 3 then Halt(1);\nend.\n";
+    let source = |byte| format!("unit TPDLOW;\ninterface\nconst Low: array[0..1] of Byte = ({byte}, 7);\nimplementation\nend.\n");
+    let exact = source(3);
+    let other = source(5);
+    let files = |unit: &str| BundleFiles {
+        sources: [("TPDTEST.PAS".into(), main.into()), ("TPDLOW.PAS".into(), unit.into())].into(),
+        ..Default::default()
+    };
+    let sources = [("TPDTEST".into(), main.into()), ("TPDLOW".into(), exact.clone())].into();
+    let compiled = compile_make(&CompilerBuild {
+        compiler: &compiler, units: None, work_root: &scratch.0, sources: &sources,
+        timeout: Some(25), objects: Some(&Default::default()), mtimes: &Default::default(),
+    }, "TPDTEST").unwrap();
+    let original = &compiled["TPDTEST.EXE"];
+    let toolchain = BundleToolchain { compiler: &compiler, units: None, work_root: &scratch.0, timeout: Some(25) };
+    let mut baseline = files(&other);
+    baseline.low_prefix_trial = Some(Box::new(files(&source(9))));
+    let rejected = verify_prepared_bundle(original, &baseline, &toolchain).unwrap();
+    assert!(!rejected.verification.byte_exact);
+    assert_eq!(rejected.files.sources["TPDLOW.PAS"], other);
+
+    baseline.low_prefix_trial = Some(Box::new(files(&exact)));
+    let accepted = verify_prepared_bundle(original, &baseline, &toolchain).unwrap();
+    assert!(accepted.verification.byte_exact);
+    assert_eq!(accepted.files.sources["TPDLOW.PAS"], exact);
+    assert!(accepted.files.low_prefix_trial.is_none());
+}
+
+#[test]
+fn detect_checks_configuration_before_reading_input() {
+    let scratch = Scratch::new();
+    let input = scratch.write("UNIT1.TPU", UNIT1);
+    for (argument, diagnostic) in [
+        (scratch.0.join("missing.ini"), "config not found"),
+        (PathBuf::from("--verbose"), "--config: expected a path"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+            .arg("--detect").arg("--config").arg(argument).arg(&input).output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn exe_selection_does_not_fall_through_a_mismatched_pin() {
+    let scratch = Scratch::new();
+    let compiler = scratch.0.join("tools/tp701");
+    let fallback = scratch.0.join("tools/tp70");
+    for directory in [&compiler, &fallback] {
+        fs::create_dir_all(directory).unwrap();
+        fs::write(directory.join("TPC.EXE"), b"fixture").unwrap();
+    }
+    fs::write(scratch.0.join("tools/test.sha256"),
+        format!("{} tools/tp701/TPC.EXE\n", "0".repeat(64))).unwrap();
+    let binary = scratch.0.join("tpdecomp");
+    fs::copy(env!("CARGO_BIN_EXE_tpdecomp"), &binary).unwrap();
+    scratch.write("tpdecomp.ini", b"");
+    let elsewhere = Scratch::new();
+    fs::create_dir(elsewhere.0.join("tools")).unwrap();
+    elsewhere.write("tpdecomp.ini", b"invalid configuration in cwd");
+    let input = scratch.write("BOMBKI.EXE", include_bytes!("../corpus/BOMBKI/BOMBKI.EXE"));
+    let project = scratch.0.join("project");
+    let output = Command::new(binary).current_dir(&elsewhere.0)
+        .env_remove("TP701_DIR").env_remove("TP70_DIR")
+        .arg("--no").arg(&input).arg("-p").arg(&project).output().unwrap();
+    assert!(!output.status.success());
+    assert!(!project.exists());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("recorded SHA") && stderr.contains("tp701"), "{stderr}");
+}
+
+#[test]
 #[ignore = "requires the DOSBox-X toolchain environment"]
 fn toolchain_mismatch_fails_compile() {
     use tpdecomp_rs::emu::{dosbox_cmd, CompileError};
@@ -88,6 +170,22 @@ fn tpu_cli(scratch: &Scratch, input: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tpdecomp"));
     command.arg(input).arg("-p").arg(scratch.0.join("project"));
     command
+}
+
+#[test]
+fn tpu_failed_publication_cannot_leave_an_exact_record() {
+    let scratch = Scratch::new();
+    let input = scratch.write("UNIT1.TPU", UNIT1);
+    let output_path = scratch.0.join("UNIT1.PAS");
+    fs::create_dir(&output_path).unwrap();
+    let record = scratch.write("byte-perfect.txt", b"earlier build");
+    let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+        .env("TP70_DIR", scratch.0.join("absent-70"))
+        .env("TP701_DIR", scratch.0.join("absent-701"))
+        .arg("--no-solve").arg(&input).arg("-o").arg(&output_path).output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("UNIT1.PAS"));
+    assert!(!record.exists());
 }
 
 #[test]

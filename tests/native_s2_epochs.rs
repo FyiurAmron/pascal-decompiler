@@ -97,7 +97,7 @@ fn sweep_bundle_ledger() {
             files: parse_set(expected["sweep_frame_files"]),
             untyped: parse_set(expected["sweep_frame_untyped"]),
             buffers: parse_buffers(expected["sweep_frame_bufs"]),
-            arrays: parse_arrays(expected["sweep_frame_arrays"]),
+            arrays: parse_arrays(expected["sweep_frame_arrays"]).into_iter().collect(),
             arguments: parse_set(expected["sweep_callarg_strings"]),
             string_ops: parse_set(expected["sweep_string_op_depths"]),
         };

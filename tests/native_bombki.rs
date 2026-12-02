@@ -262,9 +262,10 @@ fn large_executable_chunk_procedures_fit_metric_bombki() {
     assert_eq!(bombki_main_only(), bundle.sources["BOMBKI.PAS"]);
     let costs = &bundle.main_group_metrics;
     assert!(!costs.pre_entry.is_empty());
-    for cost in costs.pre_entry.iter().chain(&costs.body) {
-        assert!(*cost < 32700.0, "{cost}");
-    }
+    assert!(costs.pre_entry.iter().all(|cost| *cost < 32700.0), "{:?}", costs.pre_entry);
+    // The calibrated inline-main cap is higher than a procedure's cap.
+    assert_eq!(costs.body.len(), 1);
+    assert!(costs.body[0] < 36800.0, "{:?}", costs.body);
 }
 
 #[test]

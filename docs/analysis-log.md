@@ -13289,6 +13289,169 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-02 Oversized main prefixes and legacy shared data: pack
+  relocation-free assembler runs before cutting. For prefixes beyond the
+  statement-part limit, the native project linker moves the appended
+  `TPDPFX.OBJ` bytes before entry, restores the temporary offset word, and
+  adjusts the MZ relocations and MAP. `probes/py/large_prefix_probe.py`
+  rebuilt the packed part, large prefix with a near caller, empty main,
+  and prefix with a loader relocation byte-for-byte under TPC 7.0 and
+  7.01. The legacy data planner can try removing filler covered by
+  `TPDLOW` and System. It keeps the original plan unless the alternative
+  rebuilds the executable byte-for-byte; the compiler test covers both
+  acceptance and rejection.
+- 2026-12-02 Standalone fixes from the harmful conformance rows: the
+  CLI loads configuration before dispatch, selects the toolchain before
+  checking its recorded hash, publishes Latin-1 PAS files, and invalidates
+  the old byte-perfect record before publishing new files. TPU
+  verification runs before publication. Link markers survive comment
+  suppression. The main renderer keeps unmatched streams and untyped
+  prefixes, retries pinned statements and parameter cuts, and restores
+  the piece and ownership maps after failed splices. Conditional ranges
+  and grouped file writes now contribute their split constraints and
+  costs. Bundle planning orders interface dependencies, can retain a
+  shared-data host and its declarations in an OBJ wrapper, and falls
+  back to a main listing when the bundle fails. Linked source candidates
+  with ineligible initialization or nonzero tails keep their OBJ route.
+  The direct TPU renderer uses the same $G+ decision for the directive and
+  instruction admission. TPC rebuilt BOMBKI (including with comments
+  disabled), DIGIWARR, and OTCHLAN byte-for-byte; the OTCHLAN check passed
+  with pre-entry splicing enabled and disabled. The TPU CLI checks rebuilt
+  OVERLAY and MONSTRA byte-for-byte. The Python BOMBKI main smoke took
+  4.875 s wall. Oversized pre-entry pieces without a safe RET cut and
+  shared-prefix clipping that needs TPDLOW link evidence remain open.
+- 2026-12-02 Standalone probe-first batch 2, ten census rows:
+  - `06-ds-text-string-jump-gates`, `08-s5-string-site-classification`,
+    and `08-s5-compare-string-site`: decoded `67 E3` (JECXZ) now
+    counts as a branch in the DS string classifiers. The regression
+    test checks both classifiers and keeps the existing F2 guard.
+  - `08-frame-array-carve` and `08-sweep-local-string-arrays`:
+    the frame pipeline now carries array candidates in discovery
+    order. Two strides sharing BP-0040h changed order in the old
+    hash map. Reversing the decoded uses now reverses the selected
+    declaration, as it does in the Python sweep.
+  - `08-record-sweep-placement`: string singleton folds now check
+    the original table extents. In the regression, folding the
+    table at 0064h no longer lets a second fold claim part
+    of its original prefix. The later cluster pass still uses the
+    updated extents.
+  - `07-project-file-overlay`: a first candidate whose tail crosses a
+    scalar leaves the record intact; a second candidate can commit
+    both its cuts. The native transaction is pinned by a synthetic
+    layout fixture. No change was needed.
+  - `08-library-standard-file-ownership`: the checked-open fixture
+    keeps the file application-owned when an earlier procedure
+    is rejected on skipdata. A located span with an incomplete
+    decoded body is still untested.
+  - `07-project-shared-data-declarations`: a demoted library write
+    unblocks filler containing an application read; the matched
+    non-demoted control keeps it. The differing per-owner policy
+    for foreign-only filler still needs a linked fixture.
+  - `08-owner-declarations`: an indivisible LongInt crossing an
+    owner boundary correctly declines the declaration; the aligned
+    control renders both exact extents. The production legacy
+    retry remains available when the per-owner plan declines.
+- 2026-12-02 Standalone probe-first batch 1, ten census rows:
+  - `06-ds-foreign-ownership`: the production caller supplies a measured
+    range only for System. The foreign-unit range API does not change
+    classification at that caller.
+  - `07-project-data-carrier`: the LOW-INPUT case in
+    `probes/py/dsfixup_probe.py` checked the OBJ loader relocation and
+    got identical EXEs with `Input` or `Low` and TPDLOW linked under
+    TPC 7.0 and 7.01. No carrier switch is needed for this fixture.
+  - `07-project-data-pad`: the bundle scanner now ignores literals and
+    comments when checking for visible I/O. `Assign(F, 'WriteLn(')`
+    previously suppressed the pad. Both compilers placed the DBQ
+    first cell at 0050h in `probes/py/database_probe.py`.
+  - `08-library-standard-file-ownership`: both pre-entry scans use
+    Assign and checked Reset/Rewrite evidence; the OTCHLAN ownership
+    test pins standard Texts at 5902h and 5A02h. Evidence lost on a
+    partial unit decode remains a separate probe.
+  - `05.scaled-data-tables` and `08-table-layout-selection`: the
+    table sweep now sorts by base without changing the order of
+    same-base stride evidence. For the decoded DS:0100h word/pointer
+    fixture, swapping the uses swaps the winner as in the Python
+    sweep. An unrepresentable extent declines. Both sweeps scope
+    bounds and clusters to individual procedure bodies.
+  - `07-project-scalar-overlay`: the reference generates one
+    one-byte split per distinct, sorted anchor, so its replay does
+    not change this native split sequence. The OTCHLAN byte-table
+    source checks pin the existing absolute view and its consumers.
+  - `07-project-file-overlay`: the OTCHLAN source checks pin the
+    shortened 31EAh record and the absolute 3732h I/O view. The
+    native path stages both filler cuts before shortening the record.
+    A second candidate after a refused first split still needs a probe.
+  - `07-project-shared-data-declarations` and `08-owner-declarations`:
+    the BOMBKI declarations test pins the main and two owner extents.
+    Foreign filler unblocked by a demoted write and fitted cells
+    that cross a new owner boundary remain open.
+- 2026-12-02 Standalone main-only DS padding now counts emitted pre-entry
+  Pascal file transfers. In the TPC 7.01 reproduction, only the pre-entry
+  procedure called `WriteLn`. The reconstructed program inserted `P0050`
+  and its main store moved from DS:0052h to DS:0054h on recompilation.
+  The compiler regression test checks that the reconstructed main store
+  stays at DS:0052h, with the `WriteLn` still in the pre-entry procedure.
+- 2026-12-02 Standalone OBJ-to-source far entries: a framed OBJ caller
+  no longer forces an otherwise recoverable callee back to OBJ when every
+  reference to it is a decoded far transfer to an exported entry. The OBJ
+  names that entry in both fixups, clearing the original offset addend.
+  Sibling TPU naming keeps the entry symbol that the OBJ already uses.
+  Segment-base references retain the original OBJ fallback. The
+  `probes/py/obj_source_entry_probe.py` CALL/JMP control left offset 0000h
+  after TPC 7.0 and 7.01 moved the target to 000Ch; paired fixups followed
+  the moved entry. The native forced-OBJ caller probe rebuilt byte-for-byte
+  with each compiler while keeping the callee in Pascal.
+- 2026-12-02 Standalone decoded scale matchers now decline a shift run
+  when its factor no longer fits `i64`. The regression test keeps the
+  62-shift result and checks that 63 shifts decline in the field,
+  pointer-table, string-table, scaled-index and mixed-call paths.
+  CLI reachability of the original panic was not established.
+- 2026-12-02 Standalone INI options now collect more-indented continuation
+  lines before validating values. The native CLI test covers a multiline
+  compiler list across a blank line and comment, a multiline output
+  choice, and a following option at the original indentation. A missing
+  list separator and an invalid multiline boolean remain errors. This
+  closes the reproduced continuation rejection in `01-config-ini-syntax`.
+- 2026-12-02 Standalone category-2 follow-up at 776c058: 912 rows retain
+  their original grades and evidence. Priorities are 3 fix first, 62
+  probe first, 323 conditional, 187 edge cases, 69 contract gaps, 23
+  source-recovery gaps, 222 benign, 6 changed since the audit, and 17
+  unresolved. Counts are rows, not independent defects. Explicit decisions
+  and evidence-based family assignments are distinguished in the local
+  `build/tmp/independent-code-census/triage-standalone-watch.tsv`.
+  The three fix-first rows cover two issues. Python detection accepts
+  an indented continuation in `[compiler] toolchains`; current Rust
+  detection exits 2 on that input. The audit's decoded 63-SHL chain
+  panics in standalone matching; current M1 still has the checked
+  multiplication followed by `expect`. CLI reachability of that panic
+  remains unverified. First compiler probes should cover OBJ-to-source far
+  entry repointing and DS carrier/padding, followed by competing layouts,
+  nested branch ownership, linked call typing, and sibling TPU placement.
+  Keep missing progress, census and checksum accounting distinct from
+  artifact failures; native checksum batching is already parallel.
+- 2026-12-02 Production census impact triage: of 985 standalone rows
+  with a conformance difference, 25 were marked harmful, 912 conditional
+  or uncertain, and 48 neutral or beneficial. Related rows can describe
+  the same defect. Priorities include stale byte-perfect records,
+  compiler-facing source encoding, dependency order, and reconstruction
+  fallback and rollback. UTF-8 stdout is accepted for terminal output;
+  that assessment does not change the Latin-1 compiler artifact contract.
+  The triage retains both original compliance grades.
+- 2026-12-02 Independent production code census at c8d2fda: ten source
+  reviews graded 1,467 standalone contract rows independently for behavior
+  (774 full, 662 partial, 31 noncompliant) and interface (708 full, 703
+  partial, 56 noncompliant). Both grades were full on 482 rows. The
+  census also accounts for 687 optional binding rows and 37 native-only
+  rows. CLI findings use the working `main.rs` snapshot, with uncommitted
+  parser changes distinguished from HEAD. Confirmed standalone gaps
+  include Latin-1 stdout, OBJ-to-source relocation repointing, and
+  compiler-batch progress/accounting access. The main reconstruction
+  worksheets identify unverified branches separately from observed gaps.
+- 2026-12-02 Fresh-extension helper checks: the enabled TPU path can
+  bypass the Python span hook used to collect the reference contexts.
+  Capture now disables acceleration only while collecting those contexts.
+  With the freshly built extension, the 62-span count and both
+  Move-buffer helper checks pass with their original assertions.
 - 2026-12-02 Independent census ports: native numeric guards now expose
   the optional body-jump map, unit-string records carry overlap flags, and
   splitter writeback preserves shape instructions, twin instructions, and

@@ -1021,6 +1021,12 @@ impl Engine {
         for n in pos..stop {
             self.consumed.insert(n);
         }
+        let cost = 0.54 + groups.iter().map(|group| match group {
+            s1a::WriteGroup::Str(..) | s1a::WriteGroup::StrTable(..) | s1a::WriteGroup::FarStr(..) => 7.51,
+            s1a::WriteGroup::Char(..) | s1a::WriteGroup::CharAt(..) => 5.0,
+            _ => 9.0,
+        }).sum::<f64>();
+        self.found.write_costs.insert(first_addr, cost);
         self.found.flats.insert(first_addr, (end, statement.unwrap()));
         RowVerdict::Commit(stop)
     }

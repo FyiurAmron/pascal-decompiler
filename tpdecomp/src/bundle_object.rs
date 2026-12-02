@@ -66,8 +66,10 @@ pub(crate) fn without_notes(source: &str) -> String {
     const METADATA: &[&str] = &[
         "{ original paragraph ", "{ TPU symbols from ", "{ patch ",
         "{ tpdecomp init-entry: ", "{ Stock System coverage: ",
-        "{ documentation only: ", "{ stock code match: ",
-        crate::system_recovery::SYSTEM_LINK_NOTE,
+        "{ documentation only: ", "{ stock code match: ", "{ stock init match: ",
+        crate::system_recovery::SYSTEM_LINK_NOTE, crate::system_recovery::ALIAS_NOTE,
+        crate::system_recovery::LINKED_NOTE,
+        crate::main_prefix::NOTE,
     ];
     let mut output = String::with_capacity(source.len());
     let (mut skip_until, mut string, mut audit_next) = (0, false, false);
@@ -209,10 +211,20 @@ pub fn emit_object_unit(
         let bytes = image.image.get(start as usize..end as usize).ok_or("OBJ member outside image")?;
         let fixups = relocations.targets.get(&paragraph).into_iter().flatten()
             .map(|(&offset, name)| (offset, Some(name.clone()))).collect();
+        let offsets: IndexMap<_, _> = relocations.offset_targets.get(&paragraph).into_iter().flatten()
+            .map(|(&offset, name)| (offset, Some(name.clone()))).collect();
+        let mut bytes = std::borrow::Cow::Borrowed(bytes);
+        for &offset in offsets.keys() {
+            // TPC adds the entry offset to the existing word.
+            let word = usize::try_from(offset).ok().and_then(|offset| {
+                bytes.to_mut().get_mut(offset..offset + 2)
+            }).ok_or_else(|| format!("OBJ {symbol}: offset relocation outside member"))?;
+            word.fill(0);
+        }
         let public_offsets = layout.extra_publics.get(&paragraph).cloned().unwrap_or_default();
         let object = make_binary_object(
-            bytes, symbol, 0x400, 0, fixups, public_offsets, "CODE", 0x28,
-            IndexMap::new(), IndexMap::new(), 0, Vec::new(), Vec::new(), None,
+            &bytes, symbol, 0x400, 0, fixups, public_offsets, "CODE", 0x28,
+            offsets, IndexMap::new(), 0, Vec::new(), Vec::new(), None,
         ).map_err(|error| format!("OBJ {symbol}: {error}"))?;
         let filename = if paragraph == first { format!("{name}.OBJ") } else { format!("TPD{paragraph:04X}.OBJ") };
         objects.insert(filename, object);

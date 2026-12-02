@@ -136,14 +136,15 @@ fn verify_recovered_system(
 
     let library = std::fs::read(toolchain.compiler.join("TURBO.TPL")).ok()?;
     let image = crate::mz::parse_mz_bytes(original).ok()?;
-    let mut candidate = recovered_bundle(&image, files, main_file, alias, &library)?;
-    let mut result = verify_prepared_bundle(original, &candidate, toolchain).ok()?;
-    if !result.verification.byte_exact {
-        return None;
-    }
+    let (mut candidate, mut result) = std::iter::once(files).chain(files.low_prefix_trial.as_deref())
+        .find_map(|files| {
+            let candidate = recovered_bundle(&image, files, main_file, alias, &library)?;
+            let result = link_prepared_bundle(original, &candidate, toolchain).ok()?;
+            result.verification.byte_exact.then_some((candidate, result))
+        })?;
     candidate.binaries.shift_remove("SYSTEM.TPU");
     let coverage = (|| {
-        let control = verify_prepared_bundle(original, &candidate, toolchain).ok()?;
+        let control = link_prepared_bundle(original, &candidate, toolchain).ok()?;
         let executable = &control.link.executable;
         let control = crate::mz::parse_mz_bytes(executable).ok()?;
         let original_system = i64::from_str_radix(alias.strip_prefix("TPD")?, 16).ok()?;
@@ -414,6 +415,23 @@ mod native_otchlan_objects {
 pub fn verify_prepared_bundle(
     original: &[u8], files: &BundleFiles, toolchain: &BundleToolchain<'_>,
 ) -> Result<VerifiedBundleLink, String> {
+    let baseline = link_prepared_bundle(original, files, toolchain);
+    if baseline.as_ref().is_ok_and(|link| link.verification.byte_exact) {
+        return baseline;
+    }
+    if let Some(trial) = files.low_prefix_trial.as_deref() {
+        if let Ok(link) = link_prepared_bundle(original, trial, toolchain) {
+            if link.verification.byte_exact {
+                return Ok(link);
+            }
+        }
+    }
+    baseline
+}
+
+fn link_prepared_bundle(
+    original: &[u8], files: &BundleFiles, toolchain: &BundleToolchain<'_>,
+) -> Result<VerifiedBundleLink, String> {
     static PATCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{\s*patch\s+([A-Za-z_]\w*)\.(\d+)\s*\}").unwrap());
     static INIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{\s*tpdecomp init-entry:\s*([A-Za-z_]\w*)\s*\}").unwrap());
     let backed: HashSet<_> = files.binaries.keys().filter_map(|name| {
@@ -441,6 +459,7 @@ pub fn verify_prepared_bundle(
     };
     let link = link_bundle(&build, main, &patch_units, &init_entries).map_err(|error| error.to_string())?;
     let mut applied = files.clone();
+    applied.low_prefix_trial = None;
     let mut provided: Vec<_> = files.binaries.iter().filter(|(name, _)| name.ends_with(".TPU")).collect();
     provided.sort_unstable_by_key(|(name, _)| *name);
     apply_tpu_images(&mut applied, link.minted_tpus.iter().chain(provided.into_iter()
@@ -472,6 +491,7 @@ pub enum LinkError {
     Compiler(CompileError),
     NoExecutable(String),
     NoMap,
+    PrefixPlacement(String),
 }
 
 impl std::fmt::Display for LinkError {
@@ -481,6 +501,7 @@ impl std::fmt::Display for LinkError {
             Self::NoExecutable(log) if !log.is_empty() => f.write_str(log),
             Self::NoExecutable(_) => f.write_str("link produced no EXE"),
             Self::NoMap => f.write_str("link produced no MAP"),
+            Self::PrefixPlacement(error) => f.write_str(error),
         }
     }
 }
@@ -549,6 +570,14 @@ pub fn link_bundle(
             }
             Err(CompileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
+        }
+    }
+    if let Some(text) = build.sources.get(main) {
+        if let Some(placement) = crate::main_prefix::PrefixPlacement::from_source(text)
+            .map_err(LinkError::PrefixPlacement)?
+        {
+            crate::main_prefix::place(&mut executable, &mut map, placement)
+                .map_err(LinkError::PrefixPlacement)?;
         }
     }
     Ok(LinkedBundle { executable, map, minted_tpus })

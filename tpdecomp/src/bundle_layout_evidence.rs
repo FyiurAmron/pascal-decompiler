@@ -24,7 +24,7 @@ pub struct LayoutEvidence<'a> {
 impl<'a> LayoutEvidence<'a> {
     pub fn new(image: &Mz, main: &'a MainCode, units: &[i64], include_pre_entry: bool) -> Self {
         let body = crate::exe::split_main(&main.instructions, true)
-            .map_or(&[][..], |split| &main.instructions[split.body]);
+            .map_or(main.instructions.as_slice(), |split| &main.instructions[split.body]);
         let units = units.iter().filter_map(|&paragraph| {
             crate::bundle_data::unit_span_bodies(image, paragraph, 0, 0)
         }).flatten().collect();
@@ -117,7 +117,7 @@ impl<'a> LayoutEvidence<'a> {
     }
 
     pub fn data_tables(&self, helpers: &HashMap<i64, String>) -> IndexMap<i64, TableLayout> {
-        let mut raw = BTreeMap::<_, TableEvidence>::new();
+        let mut raw = IndexMap::<_, TableEvidence>::new();
         for (scope, (pre_entry, body)) in self.scoped_bodies().enumerate() {
             let scope_name = Some(if scope == 0 { "main".into() } else { scope.to_string() });
             let bounds = s1a::sweep_table_bounds(body, scope_name.clone());
@@ -151,14 +151,18 @@ impl<'a> LayoutEvidence<'a> {
                 cell.bound = cell.bound.max(bound);
             }
         }
-        let candidates: Vec<_> = raw.into_iter().filter_map(|((base, stride), cell)| {
+        let mut candidates: Vec<_> = raw.into_iter().filter_map(|((base, stride), cell)| {
             let count = cell.bound? + 1;
             if cell.elements.len() != 1 {
                 return None;
             }
             let (kind, capacity) = cell.elements.into_iter().next()?;
-            Some((base, base + count * stride, (count, stride, kind.into(), capacity), cell.full))
+            let end = count.checked_mul(stride)?.checked_add(base)?;
+            Some((base, end, (count, stride, kind.into(), capacity), cell.full))
         }).collect();
+        // Walk bases in address order without reordering evidence for
+        // competing strides at the same base.
+        candidates.sort_by_key(|candidate| candidate.0);
         let full_spans: Vec<_> = candidates.iter().filter(|candidate| candidate.3)
             .map(|&(base, end, _, _)| (base, end)).collect();
         let mut accepted = full_spans.clone();

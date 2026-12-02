@@ -182,6 +182,7 @@ const STATEMENT_METRIC: MetricConsts = MetricConsts {
 };
 const BLOCK_EXTRA: f64 = 6.06;
 pub(crate) const STATEMENT_TARGET: f64 = 32700.0;
+pub(crate) const MAIN_BODY_TARGET: f64 = 36800.0;
 
 pub(crate) fn trailing_note(code: &str, decoded: &str, reason: &str, limit: usize) -> Option<String> {
     let full = format!("{code} {{ {decoded} -- {reason} }}");
@@ -296,7 +297,7 @@ pub fn elide_begin_end(mut items: Vec<MirrorLine>, same_line: bool) -> Vec<Mirro
                 || !(body.stmt || body.call_to.is_some()) || body.main_branch_target
                 || body.text.trim_start_matches(crate::span::py_space).starts_with("if ")
                 || !close.stmt || close.text.trim_matches(crate::span::py_space) != "end;"
-                || !close.refs.is_empty() || !close.defs.is_empty()
+                || !close.refs.is_empty() || close.defs.iter().any(|target| *target >= 0)
             {
                 out.push(pending.pop_front().unwrap());
                 continue;
@@ -308,6 +309,7 @@ pub fn elide_begin_end(mut items: Vec<MirrorLine>, same_line: bool) -> Vec<Mirro
             // A case arm or loop can associate compiler-generated tail
             // bytes with its closing line. Those bytes still compile.
             body.nbytes += close.nbytes;
+            body.defs.extend(close.defs);
             if let Some((start, end)) = close.span {
                 body.span = Some((body.span.map_or(start, |span| span.0), end));
             }
@@ -338,7 +340,7 @@ fn join_body_line(head: &mut MirrorLine, body: &MirrorLine) -> bool {
     let prefix = head.text.trim_end_matches(crate::span::py_space);
     let statement = body.text.trim_matches(crate::span::py_space);
     if !["then", "do", "else", ":"].iter().any(|end| prefix.ends_with(end))
-        || !body.defs.is_empty() || prefix.chars().count() + 1 + statement.chars().count() >= 127
+        || body.defs.iter().any(|target| *target >= 0) || prefix.chars().count() + 1 + statement.chars().count() >= 127
     {
         return false;
     }
@@ -346,6 +348,7 @@ fn join_body_line(head: &mut MirrorLine, body: &MirrorLine) -> bool {
     head.nbytes += body.nbytes;
     head.extra_cost += body.extra_cost + 1.5 + STATEMENT_METRIC.stmt_extra;
     head.refs.extend(&body.refs);
+    head.defs.extend(&body.defs);
     head.site = body.site.or(head.site);
     head.call_to = body.call_to.or(head.call_to);
     if let (Some((start, _)), Some((_, end))) = (head.span, body.span) {
@@ -951,7 +954,17 @@ fn split_items(
 pub fn split_main_source(
     items: Vec<MirrorLine>, comments: bool,
 ) -> Result<Vec<Vec<MirrorLine>>, SplitOutcome> {
-    let (tape, items) = split_items(items, BLOCK_EXTRA, 36800.0, &STATEMENT_METRIC, false, Some(comments));
+    split_source(items, comments, MAIN_BODY_TARGET)
+}
+
+pub(crate) fn split_pre_entry_source(
+    items: Vec<MirrorLine>, comments: bool,
+) -> Result<Vec<Vec<MirrorLine>>, SplitOutcome> {
+    split_source(items, comments, STATEMENT_TARGET)
+}
+
+fn split_source(items: Vec<MirrorLine>, comments: bool, cap: f64) -> Result<Vec<Vec<MirrorLine>>, SplitOutcome> {
+    let (tape, items) = split_items(items, BLOCK_EXTRA, cap, &STATEMENT_METRIC, false, Some(comments));
     #[cfg(test)]
     crate::live_capture::record(|calls| calls.split_outcomes.push((tape.outcome.clone(), tape.notes.len())));
     let SplitOutcome::Groups(groups) = tape.outcome else {

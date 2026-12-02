@@ -8,6 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use indexmap::IndexMap;
+
 use crate::span::MInsn;
 use crate::x86_ids::{X86_INS_LCALL};
 
@@ -358,13 +360,17 @@ pub fn sweep_frame_arrays(
     v: &[MInsn],
     scope_is_main: bool,
 ) -> HashMap<(i64, i64), i64> {
+    ordered_frame_arrays(v, scope_is_main).into_iter().collect()
+}
+
+fn ordered_frame_arrays(v: &[MInsn], scope_is_main: bool) -> IndexMap<(i64, i64), i64> {
     let tag = if scope_is_main {
         Some("main".to_string())
     } else {
         None
     };
     let bounds = crate::s1a::sweep_table_bounds(v, tag.clone());
-    let mut found: HashMap<(i64, i64), i64> = HashMap::new();
+    let mut found = IndexMap::new();
     for pos in 0..v.len() as i64 {
         let arm = std::panic::catch_unwind(|| {
             crate::m1::frame_array_arm(v, pos)
@@ -839,7 +845,7 @@ pub struct FrameSweeps {
     pub files: HashSet<i64>,
     pub untyped: HashSet<i64>,
     pub buffers: FrameBufferSweep,
-    pub arrays: HashMap<(i64, i64), i64>,
+    pub arrays: IndexMap<(i64, i64), i64>,
     pub arguments: HashSet<i64>,
     pub string_ops: HashSet<i64>,
 }
@@ -866,7 +872,7 @@ pub fn sweep_bundle(
         files: sweep!(sweep_frame_files => sweep_frame_files(body, helpers)),
         untyped: sweep!(sweep_frame_untyped => sweep_frame_untyped(body, helpers)),
         buffers: sweep!(sweep_frame_bufs => sweep_frame_bufs(body, helpers)),
-        arrays: sweep!(sweep_frame_arrays => sweep_frame_arrays(body, scope_is_main)),
+        arrays: sweep!(sweep_frame_arrays => ordered_frame_arrays(body, scope_is_main)),
         arguments: sweep!(sweep_callarg_strings => sweep_callarg_strings(body, starts, returns, paragraph, cross_bytes)),
         string_ops: sweep!(sweep_string_op_depths => sweep_string_op_depths(body, helpers)),
     };

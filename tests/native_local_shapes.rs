@@ -731,6 +731,30 @@ fn str_mixed_arg_call_matches_threaded_plains() {
     assert!(m1::str_chain_arg_call(&chains, &ctx, 0, None).is_some());
 }
 
+#[test]
+fn decoded_scale_overflow_declines() {
+    let shift = [0xD1, 0xE7]; // shl di, 1
+    let shifts = decode(&shift.repeat(63), 0, &[]);
+    let mut table = b"\xA0\x10\x00\x30\xE4\x8B\xF8".to_vec();
+    table.extend(shift.repeat(63));
+    let mut pointer = table.clone();
+    pointer.extend(b"\xC4\x7D\x10");
+    table.extend(b"\x81\xC7\x00\x01\x1E\x57");
+    let mut mixed = b"\x8D\x7E\xF0\x16\x57".to_vec();
+    mixed.extend(&table);
+    mixed.extend(b"\x9A\x10\x00\x01\x00\xFF\x36\x34\x12\x9A\x30\x00\x02\x00");
+    let mut ctx = probe_context([(0x10, "str_copy".into())].into());
+    ctx.cross_bytes = Some([(0x20030, 6)].into());
+
+    // The limit is representability, rather than a shorter arbitrary run cap.
+    assert_eq!(m1::ifield_shifts(&shifts[..62], 0, 62), Some((1 << 62, 62)));
+    assert!(m1::ifield_shifts(&shifts, 0, 63).is_none());
+    assert!(m1::ptr_table_arm(&decode(&pointer, 0, &[]), 0).is_none());
+    assert!(m1::str_table_arm(&decode(&table, 0, &[]), 0).is_none());
+    assert!(s1a::scaled_index(&decode(&table, 0, &[]), 0, None).is_none());
+    assert!(m1::str_mixed_arg_call(&decode(&mixed, 0, &[]), &ctx, 0, None).is_none());
+}
+
 fn read_helpers() -> HashMap<i64, String> {
     [(0x635, "text_read_str".into()), (0x59d, "text_readln".into()), (0x291, "io_check".into())].into()
 }

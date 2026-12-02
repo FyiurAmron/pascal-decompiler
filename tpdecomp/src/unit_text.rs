@@ -154,6 +154,17 @@ pub(crate) fn render_linked_procedures_with_relay(
     use crate::exe::{linked_public_entries, near_call_targets, rewrite_link_constants, SpanLinkSymbols};
     use crate::span_text::{chain_temps_land, convert_linked_unit_span, render_special_body};
 
+    if let Some(init) = plan.init {
+        let eligible = bodies.procedures.last().is_some_and(|body| {
+            body.start == init && body.special.is_none() && body.far && body.return_bytes == 0
+                && body.sub_sp == 0 && options.slots.get(&init).is_none_or(Vec::is_empty)
+        });
+        if !eligible || bodies.procedures.iter().flat_map(|body| &body.instructions)
+            .any(|insn| insn.branch_target == Some(init))
+        {
+            return Err((init, "init-shell"));
+        }
+    }
     context.system_seg = Some(plan.system);
     context.g_plus = bodies.gplus;
     context.helpers = plan.helpers.iter().map(|(&offset, shape)| {

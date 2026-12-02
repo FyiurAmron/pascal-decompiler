@@ -16,6 +16,27 @@ use crate::x86_ids::{X86_INS_LCALL, X86_INS_LEA, X86_INS_LES};
 type Field = (&'static str, Option<i64>);
 type Counter = (i64, &'static str, i64);
 
+#[cfg(all(test, not(feature = "python")))]
+#[test]
+fn singleton_folds_are_checked_against_original_tables() {
+    let direct = b"\xbf\x68\x00\x1e\x57\xb8\x03\x00\x50\x9a\x10\x00\x01\x00\
+                   \xbf\x56\x00\x1e\x57\xb8\x07\x00\x50\x9a\x10\x00\x01\x00";
+    let indexed = b"\xa0\x40\x00\x30\xe4\xba\x04\x00\xf7\xe2\x8b\xf8\x81\xc7\x64\x00\
+                    \x1e\x57\xb8\x03\x00\x50\x9a\x10\x00\x01\x00\x80\x3e\x40\x00\x02\x75\xfc\
+                    \xa0\x42\x00\x30\xe4\xba\x08\x00\xf7\xe2\x8b\xf8\x81\xc7\x4e\x00\
+                    \x1e\x57\xb8\x07\x00\x50\x9a\x10\x00\x01\x00\x80\x3e\x42\x00\x02\x75\xfc";
+    let direct = disassemble_rs(direct, 0, &HashSet::new());
+    let indexed = disassemble_rs(indexed, 0, &HashSet::new());
+    let mut tables = [
+        (100, (3, 4, "string".into(), Some(3))),
+        (78, (3, 8, "string".into(), Some(7))),
+    ].into();
+    let records = sweep_records([(false, direct.as_slice()), (true, indexed.as_slice())].into_iter(),
+        &[(0x10, "str_insert".into())].into(), &mut tables);
+    assert_eq!(records.keys().copied().collect::<Vec<_>>(), [104]);
+    assert_eq!(tables.keys().copied().collect::<Vec<_>>(), [78]);
+}
+
 #[derive(Default)]
 struct Cell {
     elements: BTreeSet<Field>,
@@ -98,6 +119,7 @@ pub(crate) fn sweep_records<'a>(
     let fields: BTreeMap<_, Vec<_>> = fields.into_iter()
         .map(|(stride, cells)| (stride, cells.into_iter().collect())).collect();
     let mut spans: Vec<_> = tables.iter().map(|(&base, &(count, stride, _, _))| (base, base + count * stride)).collect();
+    let original_spans = spans.clone();
     let mut layouts = IndexMap::new();
     for (&stride, cells) in &fields {
         for group in anchor_groups(cells, stride).filter(|group| group.len() == 1) {
@@ -107,8 +129,18 @@ pub(crate) fn sweep_records<'a>(
                 && tables.get(base).is_some_and(|table| table.1 == stride && table.2 == "string")
             {
                 if let Some(count) = cell.bound().filter(|&count| count > 0) {
+                    // This pass tests each fold against the original table set:
+                    // a previously folded prefix is not new ownership evidence.
+                    let own = (*base, base + tables[base].0 * stride);
+                    let actual = base + stride;
+                    let end = actual + count * stride;
+                    if original_spans.iter().any(|&(left, right)| {
+                        (left, right) != own && left < end && actual < right
+                    }) {
+                        continue;
+                    }
                     let layout = RecordLayoutMirror { count, stride, fields: vec![(0, "string".into(), Some(stride - 1))], lo: 1 };
-                    place_record(base + stride, layout, &mut layouts, &mut spans, tables);
+                    place_record(actual, layout, &mut layouts, &mut spans, tables);
                 }
             }
         }

@@ -27,6 +27,35 @@ fn public_re() -> &'static Regex {
     })
 }
 
+pub(crate) fn place_main_prefix(
+    text: &str, main: usize, from: usize, bytes: usize, removed: usize, entry: usize,
+    move_offset: impl Fn(usize) -> usize,
+) -> String {
+    split_map_lines(text).iter().map(|line| {
+        let hex = |value| usize::from_str_radix(value, 16).unwrap_or_default();
+        if let Some(row) = segment_re().captures(line) {
+            let (start, end, size) = (hex(&row[1]), hex(&row[2]), hex(&row[3]));
+            if start == main && row[5].eq_ignore_ascii_case("CODE") && size >= removed && size != 0 {
+                return format!(" {start:05X}H {:05X}H {:05X}H {} {}", end - removed, size - removed, &row[4], &row[5]);
+            }
+            if start >= from {
+                return format!(" {:05X}H {:05X}H {size:05X}H {} {}", start - bytes, end - bytes, &row[4], &row[5]);
+            }
+        } else if let Some(row) = public_re().captures(line) {
+            let (segment, offset) = (hex(&row[1]), hex(&row[2]));
+            if segment * 16 == main {
+                return format!(" {segment:04X}:{:04X}       {}", move_offset(offset), &row[3]);
+            }
+            if segment * 16 >= from {
+                return format!(" {:04X}:{offset:04X}       {}", segment - bytes / 16, &row[3]);
+            }
+        } else if line.trim_start().starts_with("Program entry point at") {
+            return format!("Program entry point at {:04X}:{entry:04X}", main / 16);
+        }
+        (*line).to_owned()
+    }).collect::<Vec<_>>().join("\r\n")
+}
+
 #[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone)]
 pub struct LinkMap {

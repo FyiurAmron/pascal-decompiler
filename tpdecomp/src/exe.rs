@@ -55,6 +55,12 @@ pub fn procedure_spans(data: &[u8], max_span: usize) -> Vec<(i64, i64)> {
 
 /// Partition a gap into assembler-sized chunks at clean near returns.
 pub fn chunk_bounds(data: &[u8], insns: &[MInsn], lo: i64, hi: i64) -> Vec<(i64, i64)> {
+    chunk_bounds_where(data, insns, lo, hi, |_| true)
+}
+
+pub(crate) fn chunk_bounds_where(
+    data: &[u8], insns: &[MInsn], lo: i64, hi: i64, usable: impl Fn(i64) -> bool,
+) -> Vec<(i64, i64)> {
     let inside: Vec<_> = insns.iter().map(|insn| (insn.addr, insn.end()))
         .filter(|&(start, end)| end > lo && start < hi).collect();
     let ends: HashSet<_> = inside.iter().map(|&(_, end)| end).collect();
@@ -65,6 +71,7 @@ pub fn chunk_bounds(data: &[u8], insns: &[MInsn], lo: i64, hi: i64) -> Vec<(i64,
         let last = (start + 16000).min(hi - 1);
         let end = (start + 1..=last).filter(|&cut| {
             data.get((cut - 1) as usize) == Some(&0xC3)
+                && usable(cut)
                 && (ends.contains(&cut) || !inside.iter().any(|&(a, b)| a < cut && cut < b))
         }).min_by_key(|&cut| ((cut - goal).abs(), cut));
         let Some(end) = end else { break };
@@ -999,6 +1006,10 @@ enum UnitBodyShell {
 pub fn plan_linked_bodies(
     segment: &[u8], plan: &LinkedUnitPlan, data_paragraph: i64,
 ) -> Result<LinkedUnitBodies, (i64, &'static str)> {
+    let tail = plan.code.spans.last().map_or(0, |span| span.1);
+    if segment.get(tail as usize..).is_some_and(|bytes| bytes.iter().any(|&byte| byte != 0)) {
+        return Err((tail, "tail"));
+    }
     let mut checks = HashSet::new();
     let mut voters = 0usize;
     let mut gplus_votes = 0usize;
@@ -1063,6 +1074,25 @@ pub fn plan_linked_unit(
     let code = analyse_linked_code(exe, paragraph).ok_or("bounds")?;
     let main = decode_main(exe);
     let init = unit_init_entries(&main.instructions).get(&paragraph).copied();
+    if let Some(init) = init {
+        let startup_end = split_main(&main.instructions, true).and_then(|split| {
+            main.instructions.get(split.body.start).map(|insn| insn.addr)
+        }).unwrap_or(0);
+        let called_outside_startup = exe.relocs.iter().any(|&(holder, offset)| {
+            let site = holder * 16 + offset;
+            if site < 3 {
+                return false;
+            }
+            let site = site as usize;
+            exe.image.get(site..site + 2) == Some(&(paragraph as u16).to_le_bytes())
+                && exe.image.get(site - 2..site) == Some(&(init as u16).to_le_bytes())
+                && (holder != exe.cs || !(exe.ip..startup_end).contains(&(offset - 3))
+                    || exe.image[site - 3] != 0x9A)
+        });
+        if called_outside_startup {
+            return Err("init-call");
+        }
+    }
     let (starts, entries) = linked_entries(&code.spans, init, entries, extra_entries)
         .map_err(|gate| match gate {
             EntryGate::NoSpans => "no-spans",

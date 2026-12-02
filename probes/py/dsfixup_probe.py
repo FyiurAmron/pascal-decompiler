@@ -18,6 +18,8 @@ literal (no fixup) is the control. Cases:
   INPUT  like NOUSES, but the EXTDEF names System's Input (always
          linked, always data-resident, implicitly used): the
          no-low-unit fallback for linked-OBJ ds loads
+  LOW-INPUT compares the actual EXEs with TPDLOW present when the OBJ
+         names TPDLOW.Low or System.Input, on both TP 7.0 and 7.01.
 For each build prints whether the word at +1 is a relocation site and
 which paragraph it holds, next to the image's data segment (the
 highest relocation target other than this site).
@@ -123,6 +125,36 @@ def report(label, out, main):
           % (label, value, word_at in sites, data_seg))
 
 
+def compare_low_carriers():
+    low = "unit TPDLOW;\ninterface\nconst Low: Word = 5;\nimplementation\nend.\n"
+    main = "program DSP;\nuses TPDLOW, DSB;\nbegin\n  if Low <> 5 then Halt(1);\n  Ld;\nend.\n"
+    for version in ("7.0", "7.01"):
+        results = []
+        for carrier, holder in (
+            ("Low", UNIT_B.replace("uses DSA;", "uses TPDLOW;")),
+            ("Input", UNIT_B2),
+        ):
+            obj = make_binary_object(CODE, "Ld", segment_relocations={1: carrier})
+            out = emu.compile_make(
+                version, {"DSP": main, "TPDLOW": low, "DSB": holder},
+                "DSP", objects={"LD.OBJ": obj}, timeout=30,
+            )
+            assert "DSP.EXE" in out, out.get("DSP.LOG")
+            raw = out["DSP.EXE"]
+            mz = parse_mz(raw)
+            sites = {para * 16 + offset for para, offset in mz.relocs}
+            words = [
+                int.from_bytes(mz.image[site:site + 2], "little")
+                for site in sites
+                if mz.image[site - 1:site] == b"\xba"
+                and mz.image[site + 2:site + 5] == b"\x8e\xda\xcb"
+            ]
+            assert words == [max(mz.reloc_targets())], (version, carrier, words)
+            results.append(raw)
+        assert results[0] == results[1], version
+        print(f"{version} LOW-INPUT: same EXE with TPDLOW linked")
+
+
 if __name__ == "__main__":
     for label, name, fix in (("PROG", "W", True), ("PLAIN", None, False)):
         obj = make_binary_object(CODE, "Ld", segment_relocations=(
@@ -152,3 +184,4 @@ if __name__ == "__main__":
         "7.01", {"DSB": UNIT_B2, "DSI": UNIT_MAIN3}, "DSI",
         objects={"LD.OBJ": obj_in})
     report("INPUT", out, "DSI")
+    compare_low_carriers()

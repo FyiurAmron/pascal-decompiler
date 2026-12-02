@@ -502,6 +502,20 @@ pub struct BundleDeclarations {
 }
 
 impl BundleVariables {
+    pub(crate) fn use_legacy_host(
+        &mut self, ordered: &[i64], dependencies: &Dependencies, patched: &HashSet<i64>,
+    ) -> Result<bool, &'static str> {
+        let Some(partition) = self.partition.as_ref().filter(|partition| !partition.legacy) else {
+            return Ok(false);
+        };
+        let refs = self.unit_streams.iter().filter(|(paragraph, _)| !patched.contains(*paragraph))
+            .map(|(&paragraph, code)| (paragraph, data_references(code))).collect();
+        let Some(legacy) = legacy_partition(&self.items, &refs, ordered, dependencies,
+            partition.cut, partition.model_end)? else { return Ok(false) };
+        self.partition = Some(legacy);
+        Ok(true)
+    }
+
     /// Render declaration blocks without moving the start or end of an owned cell.
     pub fn declarations(
         &self, skip: &HashSet<i64>, layouts: GlobalLayouts<'_>, comments: bool,
@@ -550,7 +564,8 @@ pub fn plan_bundle_variables(
     flags: &crate::s5::LayoutFlags,
 ) -> Result<Option<BundleVariables>, &'static str> {
     let Some(system) = main.system_segment else { return Ok(None) };
-    let Some(split) = crate::exe::split_main(&main.instructions, true) else { return Ok(None) };
+    let body = crate::exe::split_main(&main.instructions, true)
+        .map_or(main.instructions.as_slice(), |split| &main.instructions[split.body]);
     let data_size = (image.ss - data_paragraph) * 16;
     if data_size <= 0 {
         return Ok(None);
@@ -562,8 +577,7 @@ pub fn plan_bundle_variables(
     let helpers = crate::helpers::shape_offsets(system_code).into_iter()
         .map(|(offset, shape)| (offset, shape.name)).collect();
     let pre_entry = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
-    let program: Vec<_> = pre_entry.verified_instructions()
-        .chain(&main.instructions[split.body]).cloned().collect();
+    let program: Vec<_> = pre_entry.verified_instructions().chain(body).cloned().collect();
     let unit_streams: IndexMap<_, _> = units.iter().filter_map(|&paragraph| {
         variable_evidence(image, paragraph).map(|instructions| (paragraph, instructions))
     }).collect();
@@ -602,6 +616,20 @@ pub struct VarPartition {
 }
 
 impl VarPartition {
+    /// Move the first unit boundary past a prefix supplied by other units.
+    pub(crate) fn clip_prefix(&mut self, start: i64) {
+        if start <= self.cut || start >= self.model_end {
+            return;
+        }
+        let first = self.segments.partition_point(|&(_, end, _)| end <= start);
+        if !self.segments.get(first).is_some_and(|&(low, _, _)| low <= start) {
+            return;
+        }
+        self.segments.drain(..first);
+        self.segments[0].0 = start;
+        self.cut = start;
+    }
+
     /// Qualify names that are outside the current unit's visible scope.
     pub fn qualifier(
         &self, offset: i64, kind: &str, paragraph: Option<i64>,
@@ -685,6 +713,28 @@ fn reaches(start: i64, target: i64, graph: &Dependencies) -> bool {
     false
 }
 
+fn legacy_partition(
+    items: &[DataItem], unit_refs: &HashMap<i64, HashSet<i64>>, ordered: &[i64],
+    dependencies: &Dependencies, cut: i64, model_end: i64,
+) -> Result<Option<VarPartition>, &'static str> {
+    let &host = ordered.iter().max().ok_or("no candidate for the legacy shared data host")?;
+    let mut edges = BTreeSet::new();
+    for (&source, refs) in unit_refs {
+        if source != host && !dependencies.get(&source).is_some_and(|targets| targets.contains(&host))
+            && items.iter().any(|(_, offset, size)| *offset >= cut
+                && refs.iter().any(|address| (*offset..*offset + *size).contains(address)))
+        {
+            edges.insert((source, host));
+        }
+    }
+    if edges.iter().any(|&(source, host)| reaches(host, source, dependencies)) {
+        return Ok(None);
+    }
+    Ok(Some(VarPartition {
+        cut, model_end, segments: vec![(cut, model_end, host)], legacy: true, edges: edges.into_iter().collect(),
+    }))
+}
+
 /// Choose contiguous ownership ranges and the additional edges to expose them.
 pub fn partition_variables(
     items: &[DataItem], unit_refs: &HashMap<i64, HashSet<i64>>, ordered: &[i64],
@@ -705,18 +755,7 @@ pub fn partition_variables(
         return Ok(None);
     }
     let model_end = items.iter().map(|(_, offset, size)| offset + size).max().unwrap();
-    let legacy_host = || {
-        let &host = ordered.iter().max().ok_or("max() iterable argument is empty")?;
-        if unit_refs.iter().any(|(&source, refs)| source != host
-            && dependencies.get(&host).is_some_and(|targets| targets.contains(&source))
-            && items.iter().any(|(_, offset, size)| *offset >= cut && covers(*offset, *size, refs)))
-        {
-            return Ok(None);
-        }
-        Ok(Some(VarPartition {
-            cut, model_end, segments: vec![(cut, model_end, host)], legacy: true, edges: Vec::new(),
-        }))
-    };
+    let legacy_host = || legacy_partition(items, unit_refs, ordered, dependencies, cut, model_end);
 
     let mut owners: Vec<_> = unit_refs.keys().copied().filter(|owner| !excluded.contains(owner)).collect();
     owners.sort_unstable();

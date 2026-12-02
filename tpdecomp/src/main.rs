@@ -7,15 +7,19 @@ use std::time::{Duration, Instant};
 
 use tpdecomp_rs::{artifact, config, report};
 use tpdecomp_rs::tpu_layout::{read_tpu, split_library, TpuVersion};
-use tpdecomp_rs::tpu_source::{reconstruct_tpu as reconstruct_unit, sibling_units};
+use tpdecomp_rs::tpu_source::{reconstruct_tpu_with_config, sibling_units};
 
 const USAGE: &str = "usage: tpdecomp --detect INPUT\n       tpdecomp --extract-tpl INPUT --project-dir DIR [-v]\n       tpdecomp INPUT.TPU [--no-solve] [-o OUTPUT | -p DIR]\n       tpdecomp INPUT.EXE --only-main [-o OUTPUT]\n       tpdecomp INPUT.EXE --project-dir DIR [--no-ledger]";
 
+fn source_bytes(source: &str) -> Result<Vec<u8>, String> {
+    source.chars().map(|character| {
+        u8::try_from(u32::from(character)).map_err(|_| "source contains a non-Latin-1 character".to_owned())
+    }).collect()
+}
+
 fn write_source(source: &str, output: Option<&Path>) -> Result<(), String> {
     if let Some(path) = output {
-        let bytes = source.chars().map(|character| {
-            u8::try_from(u32::from(character)).map_err(|_| "source contains a non-Latin-1 character")
-        }).collect::<Result<Vec<_>, _>>()?;
+        let bytes = source_bytes(source)?;
         std::fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     } else {
         print!("{source}");
@@ -26,8 +30,12 @@ fn write_source(source: &str, output: Option<&Path>) -> Result<(), String> {
 fn project_root() -> Result<PathBuf, String> {
     let current = std::env::current_dir().map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().ok();
-    Ok(current.ancestors().chain(executable.as_deref().into_iter().flat_map(Path::ancestors))
-        .find(|directory| directory.join("tools").is_dir()).unwrap_or(&current).to_path_buf())
+    let built_in = Path::new(env!("CARGO_MANIFEST_DIR"));
+    Ok(executable.as_deref().into_iter().flat_map(Path::ancestors)
+        .chain(std::iter::once(built_in)).chain(current.ancestors())
+        .find(|directory| directory.join("tools").is_dir() &&
+            (directory.join("tpdecomp.ini").is_file() || directory.join("tpdecomp/src/lib.rs").is_file()))
+        .unwrap_or(&current).to_path_buf())
 }
 
 fn terminal_color() -> bool {
@@ -93,18 +101,17 @@ fn offer_stock_patches(data: &[u8], root: &Path, accept: Option<bool>) {
     }
 }
 
-fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool, system_names: bool) -> Result<(), String> {
+fn write_exe_bundle(data: &[u8], path: &Path, root: &Path, directory: &Path, no_ledger: bool, system_names: bool) -> Result<(), String> {
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
-    use tpdecomp_rs::emu::{compiler_units_at, exe_compiler_at};
+    use tpdecomp_rs::emu::{compiler_units_at, verified_exe_compiler_at};
     use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle, reconstruct_exe_bundle_with_policy,
         reconstruct_exe_bundle_without_ledger};
 
-    let root = project_root()?;
-    let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
+    let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(root)).flatten();
     let compiler = if no_ledger {
         None
     } else {
-        exe_compiler_at(&root, data)
+        verified_exe_compiler_at(root, data).map_err(|error| error.to_string())?
     };
     let (files, rows, exact) = if let Some((version, compiler)) = compiler {
         let units = compiler_units_at(&compiler);
@@ -115,7 +122,7 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool,
         };
         let result = verify_reconstruction(data, &main_program_file(path), &toolchain, 8,
             |unsafe_units, rejected, _| {
-                reconstruct_exe_bundle_with_policy(data, path, &root, symbols.as_ref(), Some(rejected), unsafe_units)
+                reconstruct_exe_bundle_with_policy(data, path, root, symbols.as_ref(), Some(rejected), unsafe_units)
             },
         )?;
         if result.report.rounds > 1 || !result.report.verified {
@@ -133,13 +140,17 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool,
             }
         }
     } else if no_ledger {
-        (reconstruct_exe_bundle_without_ledger(data, path, &root, symbols.as_ref())?, Vec::new(), false)
+        (reconstruct_exe_bundle_without_ledger(data, path, root, symbols.as_ref())?, Vec::new(), false)
     } else {
         eprintln!("ledger skipped: no Turbo Pascal toolchain or DOSBox-X");
-        (reconstruct_exe_bundle(data, path, &root, symbols.as_ref())?, Vec::new(), false)
+        (reconstruct_exe_bundle(data, path, root, symbols.as_ref())?, Vec::new(), false)
     };
+    let encoded = files.sources.iter().map(|(name, source)| {
+        source_bytes(source).map(|bytes| (name, bytes)).map_err(|error| format!("{name}: {error}"))
+    }).collect::<Result<Vec<_>, _>>()?;
     std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
-    for (name, bytes) in files.sources.iter().map(|(name, contents)| (name, contents.as_bytes()))
+    remove_exact_record(directory)?;
+    for (name, bytes) in encoded.iter().map(|(name, bytes)| (*name, bytes.as_slice()))
         .chain(files.binaries.iter().map(|(name, contents)| (name, contents.as_slice())))
     {
         let output = directory.join(name);
@@ -151,14 +162,13 @@ fn write_exe_bundle(data: &[u8], path: &Path, directory: &Path, no_ledger: bool,
         let message = report::byte_perfect(data, data, Some(directory), color, "EXE")
             .map_err(|error| format!("{}: {error}", directory.join("byte-perfect.txt").display()))?;
         eprint!("{message}");
-    } else {
-        remove_exact_record(directory)?;
     }
     Ok(())
 }
 
-fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
+fn run_args(args: &[OsString]) -> Result<(), String> {
     let (mut input, mut output, mut project) = (None, None, None);
+    let (mut detect, mut extract_tpl, mut positional) = (false, false, false);
     let mut no_solve = false;
     let mut force_signatures = false;
     let mut config_path = None;
@@ -167,25 +177,63 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     let mut only_main = false;
     let (mut yes, mut no) = (false, false);
     let mut args = args.iter();
+    let value = |args: &mut std::slice::Iter<'_, OsString>, name| {
+        args.next().filter(|arg| arg.as_os_str() == "-" || !arg.as_encoded_bytes().starts_with(b"-"))
+            .cloned().ok_or_else(|| format!("{name}: expected a path"))
+    };
     while let Some(arg) = args.next() {
+        if positional {
+            if input.replace(arg).is_some() {
+                return Err(USAGE.into());
+            }
+            continue;
+        }
         match arg.to_str() {
+            Some("-h" | "--help") => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            Some("--") => positional = true,
+            Some("-d" | "--detect") => detect = true,
+            Some("-e" | "--extract-tpl") => extract_tpl = true,
             Some("-m" | "--only-main") => only_main = true,
-            Some("--config") => config_path = Some(Path::new(args.next().ok_or(USAGE)?)),
+            Some("--config") => config_path = Some(PathBuf::from(value(&mut args, "--config")?)),
             Some(arg) if arg.starts_with("--config=") =>
-                config_path = Some(Path::new(&arg["--config=".len()..])),
+                config_path = Some(PathBuf::from(&arg["--config=".len()..])),
             Some("--no-solve") => no_solve = true,
             Some("--force-extract-signatures") => force_signatures = true,
             Some("--no-ledger") => no_ledger = true,
             Some("-y" | "--yes") => yes = true,
             Some("-n" | "--no") => no = true,
             Some("-v" | "--verbose") => verbose = true,
-            Some("-o" | "--output") if output.is_none() =>
-                output = Some(Path::new(args.next().ok_or(USAGE)?).to_path_buf()),
-            Some("-p" | "--project-dir") if project.is_none() =>
-                project = Some(Path::new(args.next().ok_or(USAGE)?)),
+            Some("-o" | "--output") =>
+                output = Some(PathBuf::from(value(&mut args, "--output")?)),
+            Some("-p" | "--project-dir") =>
+                project = Some(PathBuf::from(value(&mut args, "--project-dir")?)),
+            Some(arg) if arg.starts_with("--output=") =>
+                output = Some(PathBuf::from(&arg["--output=".len()..])),
+            Some(arg) if arg.starts_with("--project-dir=") =>
+                project = Some(PathBuf::from(&arg["--project-dir=".len()..])),
             _ if input.is_none() && !arg.as_encoded_bytes().starts_with(b"-") => input = Some(arg),
             _ => return Err(USAGE.into()),
         }
+    }
+    let path = Path::new(input.ok_or(USAGE)?);
+    let root = project_root()?;
+    let mut settings = config::Config::load(&root, config_path.as_deref())?;
+    let comments = settings.comments;
+    let system_names = settings.system_names;
+    settings.solve_checksums = !no_solve && (config_path.is_none() || settings.solve_checksums);
+    config::install_cli_config(settings.clone());
+    let data = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if detect {
+        return print_detection(&data);
+    }
+    if extract_tpl {
+        if output.is_some() || only_main {
+            return Err("--extract-tpl cannot be combined with --output or --only-main".into());
+        }
+        return extract(&data, project.as_deref().ok_or("--extract-tpl requires --project-dir DIR")?, verbose);
     }
     if output.is_some() && project.is_some() {
         return Err("--output and --project-dir cannot be combined".into());
@@ -193,18 +241,11 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     if yes && no {
         return Err("--yes and --no cannot be combined".into());
     }
-    let path = Path::new(input.ok_or(USAGE)?);
-    let data = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let root = project_root()?;
-    let settings = config::Config::load(&root, config_path)?;
-    let comments = settings.comments;
-    let system_names = settings.system_names;
-    config::install_cli_config(settings);
     if force_signatures {
         tpdecomp_rs::tpu_signatures::refresh_signature_cache(&root);
     }
     if let Some(info) = artifact::detect_default(&data).filter(|info| info.kind == "exe") {
-        if let Some(directory) = project {
+        if let Some(directory) = project.as_deref() {
             if only_main {
                 return Err("--only-main and --project-dir cannot be combined".into());
             }
@@ -212,7 +253,7 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
                 return Err("multi-segment project bundles currently require TP 7.0".into());
             }
             offer_stock_patches(&data, &root, (yes || no).then_some(yes));
-            return write_exe_bundle(&data, path, directory, no_ledger, system_names);
+            return write_exe_bundle(&data, path, &root, directory, no_ledger, system_names);
         }
         if !(only_main || output.is_some()) {
             return Err("EXE input requires --project-dir or --only-main".into());
@@ -258,14 +299,14 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
         return Ok(());
     }
     let version = TpuVersion::from_magic(&data).ok_or("not a supported TPU input")?;
-    if let Some(directory) = project {
+    if let Some(directory) = project.as_deref() {
         let unit = read_tpu(&data, version).map_err(|error| error.to_string())?;
         let name = if unit.code.name.is_empty() {
             path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
         } else {
             unit.code.name
         };
-        if !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
             return Err("invalid unit name".into());
         }
         std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -277,30 +318,28 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     }
     let work = root.join("build/tmp");
     let start = start_report(path);
-    let plain = || reconstruct_unit(&root, &data, path, &siblings, &Default::default());
-    let source = if no_solve || version == TpuVersion::Tp55 {
-        plain()?
-    } else {
-        if verbose {
-            eprintln!("reconstruct: recovering TPU checksums");
-        }
-        match tpdecomp_rs::tpu_solve::reconstruct_solved(
-            &root, &work, &data, path, &siblings, Duration::from_secs(120),
-        ) {
-            Ok(source) => source,
-            Err(tpdecomp_rs::tpu_solve::SolveError::Budget) => plain()?,
-            Err(error) => return Err(error.to_string()),
-        }
-    };
+    if settings.solve_checksums && version == TpuVersion::Tp70 && verbose {
+        eprintln!("reconstruct: recovering TPU checksums");
+    }
+    let source = reconstruct_tpu_with_config(&root, &work, &data, path, &siblings, &settings, Duration::from_secs(120))?;
     let objects = tpdecomp_rs::tpu_objects::unit_objects(&data);
-    if let Some(output) = output.as_deref() {
-        let directory = output.parent().unwrap_or(Path::new("."));
+    if output.is_some() {
         for name in objects.keys() {
             if name.contains(['/', '\\']) || Path::new(name).file_name().is_none_or(|file| file != OsStr::new(name)) {
                 return Err(format!("invalid object filename: {name}"));
             }
         }
-        write_source(&source, Some(output))?;
+    }
+    let rebuilt = tpdecomp_rs::tpu_verify::verify_unit_rebuild(&root, &work, &data, path, &source, objects.clone())
+        .map_err(|error| error.to_string())?;
+    let directory = output.as_deref().map(|path| {
+        path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    });
+    if let Some(output) = output.as_deref() {
+        let directory = directory.unwrap();
+        let bytes = source_bytes(&source)?;
+        remove_exact_record(directory)?;
+        std::fs::write(output, bytes).map_err(|error| format!("{}: {error}", output.display()))?;
         for (name, bytes) in &objects {
             let sidecar = directory.join(name);
             std::fs::write(&sidecar, bytes).map_err(|error| format!("{}: {error}", sidecar.display()))?;
@@ -309,19 +348,11 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
         write_source(&source, None)?;
     }
     source_report(&source, output.as_deref(), start, verbose);
-    let rebuilt = tpdecomp_rs::tpu_verify::verify_unit_rebuild(&root, &work, &data, path, &source, objects)
-        .map_err(|error| error.to_string())?;
-    let directory = output.as_deref().map(|path| {
-        path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
-    });
     if let Some(bytes) = rebuilt.fresh.filter(|bytes| *bytes == data) {
         let message = report::byte_perfect(&data, &bytes, directory, terminal_color(), "TPU")
             .map_err(|error| format!("byte-perfect.txt: {error}"))?;
         eprint!("{message}");
     } else {
-        if let Some(directory) = directory {
-            remove_exact_record(directory)?;
-        }
         if rebuilt.version.is_none() {
             eprintln!("TPU verify skipped: {}", rebuilt.note.unwrap_or_default());
         } else if read_tpu(&data, version).is_ok_and(|unit| unit.code.name.eq_ignore_ascii_case("system")) {
@@ -336,28 +367,8 @@ fn reconstruct_input(args: &[OsString]) -> Result<(), String> {
     Ok(())
 }
 
-fn extract(args: &[OsString]) -> Result<(), String> {
-    let mut input = None;
-    let mut directory = None;
-    let mut verbose = false;
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("-e" | "--extract-tpl") => {}
-            Some("-v" | "--verbose") => verbose = true,
-            Some("-p" | "--project-dir") if directory.is_none() => {
-                directory = Some(args.next().ok_or(USAGE)?);
-            }
-            _ if input.is_none() && !arg.as_encoded_bytes().starts_with(b"-") => {
-                input = Some(arg);
-            }
-            _ => return Err(USAGE.into()),
-        }
-    }
-    let input = Path::new(input.ok_or(USAGE)?);
-    let directory = Path::new(directory.ok_or("--extract-tpl requires --project-dir DIR")?);
-    let data = std::fs::read(input).map_err(|err| format!("{}: {err}", input.display()))?;
-    let units = split_library(&data)?;
+fn extract(data: &[u8], directory: &Path, verbose: bool) -> Result<(), String> {
+    let units = split_library(data)?;
     std::fs::create_dir_all(directory)
         .map_err(|err| format!("{}: {err}", directory.display()))?;
     let mut seen = HashSet::new();
@@ -377,23 +388,8 @@ fn extract(args: &[OsString]) -> Result<(), String> {
     Ok(())
 }
 
-fn run() -> Result<(), String> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.iter().any(|arg| arg == "-e" || arg == "--extract-tpl") {
-        return extract(&args);
-    }
-    let input = match args.as_slice() {
-        [flag, input] | [input, flag]
-            if flag == OsStr::new("--detect") || flag == OsStr::new("-d") => input,
-        [flag] if flag == OsStr::new("--help") || flag == OsStr::new("-h") => {
-            println!("{USAGE}");
-            return Ok(());
-        }
-        _ => return reconstruct_input(&args),
-    };
-    let data = std::fs::read(input)
-        .map_err(|err| format!("{}: {err}", input.to_string_lossy()))?;
-    let artifact = artifact::detect_default(&data)
+fn print_detection(data: &[u8]) -> Result<(), String> {
+    let artifact = artifact::detect_default(data)
         .ok_or("neither an MZ executable nor a TPU file")?;
     println!(
         "{} version={} verified={} ({})",
@@ -406,7 +402,8 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match run_args(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("tpdecomp: {err}");

@@ -19,6 +19,8 @@ pub struct BundleFiles {
     pub span_counts: BTreeMap<String, crate::report::SpanCount>,
     pub pre_entry_scan: Option<crate::pre_entry_text::PreEntryScanSummary>,
     pub main_group_metrics: crate::main_text::MainGroupMetrics,
+    #[doc(hidden)]
+    pub low_prefix_trial: Option<Box<BundleFiles>>,
     #[cfg(all(test, not(feature = "python")))]
     pub(crate) standard_files: Option<std::collections::HashSet<i64>>,
 }
@@ -28,6 +30,9 @@ impl BundleFiles {
     pub fn without_notes(mut self) -> Self {
         for source in self.sources.values_mut() {
             *source = crate::bundle_object::without_notes(source);
+        }
+        if let Some(trial) = self.low_prefix_trial.take() {
+            self.low_prefix_trial = Some(Box::new(trial.without_notes()));
         }
         self
     }
@@ -66,9 +71,10 @@ pub fn prepare_unit_routines(
 ) -> Result<IndexMap<i64, Result<PreparedUnitRoutines, (i64, &'static str)>>, &'static str> {
     use crate::exe::{pre_entry_layout, pre_entry_return_map, recover_linked_body_parameters, split_main, unit_return_map};
 
-    let split = split_main(&main.instructions, true).ok_or("main frame")?;
+    let body = split_main(&main.instructions, true)
+        .map_or(main.instructions.as_slice(), |split| &main.instructions[split.body]);
     let prefix = pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
-    let program = prefix.verified_instructions().chain(&main.instructions[split.body]).cloned().collect();
+    let program = prefix.verified_instructions().chain(body).cloned().collect();
     let streams = [("main".into(), program)];
     let paragraphs: Vec<_> = layout.units.keys().copied().collect();
     let mut pops = crate::s3::PopsMaps {

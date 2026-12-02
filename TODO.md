@@ -37,6 +37,8 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
+- Probe checked file opens after a genuinely incomplete unit decode.
+- Probe per-owner shared data with foreign-only filler in a compiler link.
 - Match Python shared-data layout, pre-entry conversion, and main
   statement groups in the standalone Rust OTCHLAN and DIGIWARR bundles.
 - Track converted and blocked spans in object-backed native units for the

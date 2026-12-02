@@ -153,7 +153,7 @@ pub fn ifield_shifts(
         if shl.reloc || shl.raw.as_slice() != b"\xd1\xe7" {
             break;
         }
-        factor = factor.checked_mul(2).expect("shl run overflows");
+        factor = factor.checked_mul(2)?;
         end += 1;
     }
     if factor == 1 {
@@ -774,7 +774,7 @@ pub fn ptr_table_arm(
         if shl.reloc || shl.raw.as_slice() != b"\xd1\xe7" {
             break;
         }
-        factor = factor.checked_mul(2).expect("shl run overflows");
+        factor = factor.checked_mul(2)?;
         pos += 1;
     }
     if factor <= 1 {
@@ -918,7 +918,7 @@ pub fn str_table_arm(
                 if shl.reloc || shl.raw.as_slice() != b"\xd1\xe7" {
                     break;
                 }
-                factor = factor.checked_mul(2).expect("shl run overflows");
+                factor = factor.checked_mul(2)?;
                 addpos += 1;
             }
             if factor > 1 && addpos + 3 <= total {

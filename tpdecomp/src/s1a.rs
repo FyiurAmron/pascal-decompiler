@@ -5847,13 +5847,13 @@ pub fn scaled_index(
             return Some((counter, 3, cursor + 3));
         }
     }
-    let mut factor = 1;
+    let mut factor = 1i64;
     while cursor < n {
         let shl = at(v, cursor);
         if shl.reloc || shl.raw.as_slice() != b"\xd1\xe7" {
             break;
         }
-        factor *= 2;
+        factor = factor.checked_mul(2)?;
         cursor += 1;
     }
     if factor == 1 {

@@ -450,6 +450,7 @@ pub fn startup_uses_order(
 pub struct BundleRelocations {
     pub dependencies: Dependencies,
     pub targets: IndexMap<i64, IndexMap<i64, String>>,
+    pub offset_targets: IndexMap<i64, IndexMap<i64, String>>,
 }
 
 impl BundleRelocations {
@@ -472,35 +473,68 @@ impl BundleRelocations {
         found
     }
 
-    /// Keep source-emitted callees linked by naming their entry public at OBJ call sites.
-    pub fn repoint_source_entries(
+    /// Keep source callees when every reference from a linked object names
+    /// an exported entry. Segment-base references still require an object.
+    pub(crate) fn repoint_source_entries(
         &mut self, image: &Mz, layout: &BundleLayout,
-        decoded: &HashSet<i64>, demoted: &HashSet<i64>,
-    ) {
-        for (&holder, relocs) in &mut self.targets {
-            if decoded.contains(&holder) || demoted.contains(&holder) {
+        publics: &HashMap<i64, &HashMap<i64, String>>,
+        demoted: &HashSet<i64>, patched: &HashSet<i64>,
+    ) -> HashSet<i64> {
+        let mut source: HashSet<_> = publics.keys().copied().collect();
+        let mut blocked = HashMap::<_, HashSet<_>>::new();
+        let mut transfers = Vec::new();
+        let relocation_sites = image.reloc_linear();
+        for (&holder, dependencies) in &self.dependencies {
+            let mut required: HashSet<_> = dependencies.intersection(&source).copied().collect();
+            if required.is_empty() || demoted.contains(&holder) || patched.contains(&holder) {
                 continue;
             }
-            let (start, _) = layout.bounds[&holder];
-            for (&offset, symbol) in relocs {
-                let site = (start + offset) as usize;
-                let Some(opcode) = site.checked_sub(3).and_then(|pos| image.image.get(pos)) else {
+            let entries: HashMap<_, _> = crate::bundle_data::unit_span_bodies(image, holder, 0, 0)
+                .into_iter().flatten().flatten().filter_map(|instruction| {
+                    let (target, entry) = instruction.far_call?;
+                    (instruction.raw.len() == 5 && matches!(instruction.raw[0], 0x9A | 0xEA))
+                        .then_some((instruction.addr + 3, (target, entry)))
+                }).collect();
+            let mut unsupported = HashSet::new();
+            let start = layout.bounds[&holder].0;
+            for (&offset, symbol) in &self.targets[&holder] {
+                let site = start + offset;
+                let word = &image.image[site as usize..site as usize + 2];
+                let target = i64::from(u16::from_le_bytes([word[0], word[1]]));
+                let owner = layout.hosts.get(&target).copied().unwrap_or(target);
+                let Some(exports) = publics.get(&owner).filter(|_| dependencies.contains(&owner)) else {
                     continue;
                 };
-                if !matches!(opcode, 0x9A | 0xEA) {
-                    continue;
-                }
-                let Some(address) = image.image.get(site - 2..site + 2) else { continue };
-                let target = i64::from(u16::from_le_bytes([address[2], address[3]]));
-                if target == holder || !decoded.contains(&target) {
-                    continue;
-                }
-                let entry = i64::from(u16::from_le_bytes([address[0], address[1]]));
-                if let Some(name) = layout.entries.get(&target).and_then(|entries| entries.get(&entry)) {
-                    symbol.clone_from(name);
+                required.remove(&owner);
+                let entry = entries.get(&offset).filter(|&&(paragraph, _)| paragraph == owner)
+                    .and_then(|(_, entry)| exports.get(entry));
+                if let Some(name) = entry.filter(|_| {
+                    target == owner && symbol == &layout.units[&owner].1
+                        && !(site - 3..site).any(|at| relocation_sites.contains(&at))
+                }) {
+                    transfers.push((holder, owner, offset, name));
+                } else {
+                    unsupported.insert(owner);
                 }
             }
+            required.extend(unsupported);
+            blocked.insert(holder, required);
         }
+        loop {
+            let drop: HashSet<_> = blocked.iter().filter(|(holder, _)| !source.contains(holder))
+                .flat_map(|(_, targets)| targets.intersection(&source)).copied().collect();
+            if drop.is_empty() {
+                break;
+            }
+            source.retain(|paragraph| !drop.contains(paragraph));
+        }
+        for (holder, target, offset, name) in transfers {
+            if !source.contains(&holder) && source.contains(&target) {
+                self.targets[&holder][&offset].clone_from(name);
+                self.offset_targets.entry(holder).or_default().insert(offset - 2, name.clone());
+            }
+        }
+        source
     }
 }
 
@@ -534,7 +568,7 @@ pub fn bundle_relocations(
         dependencies.insert(holder, uses);
         targets.insert(holder, relocations);
     }
-    BundleRelocations { dependencies, targets }
+    BundleRelocations { dependencies, targets, offset_targets: IndexMap::new() }
 }
 
 /// The original linker's unit scope, separating cyclic uses from merged units.
@@ -544,6 +578,31 @@ pub struct UnitGroups {
     pub cycle_members: HashSet<i64>,
     pub implementation_uses: Dependencies,
     pub dependencies: Dependencies,
+}
+
+impl UnitGroups {
+    /// Order units by interface dependencies, keeping merged segments together.
+    pub fn compilation_order(&self) -> Result<Vec<Vec<i64>>, &'static str> {
+        let mut remaining: BTreeMap<_, _> = self.groups.iter()
+            .map(|members| (members[0], members.clone())).collect();
+        remaining.extend(self.cycle_members.iter().map(|&paragraph| (paragraph, vec![paragraph])));
+        let mut order = Vec::with_capacity(remaining.len());
+        while !remaining.is_empty() {
+            let ready: Vec<_> = remaining.iter().filter_map(|(&representative, members)| {
+                members.iter().all(|member| {
+                    self.dependencies[member].iter().all(|target| {
+                        self.implementation_uses.get(member).is_some_and(|uses| uses.contains(target))
+                            || !remaining.contains_key(&self.representatives[target])
+                    })
+                }).then_some(representative)
+            }).collect();
+            if ready.is_empty() {
+                return Err("cyclic interface references between extracted code segments");
+            }
+            order.extend(ready.into_iter().map(|representative| remaining.remove(&representative).unwrap()));
+        }
+        Ok(order)
+    }
 }
 
 pub fn strongly_connected(dependencies: &Dependencies) -> Vec<Vec<i64>> {

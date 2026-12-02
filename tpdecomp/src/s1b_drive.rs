@@ -179,7 +179,7 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
     let count = engine.insns.len() as i64;
     let mut pos = 0;
     while pos < count {
-        if engine.consumed.contains(&pos) {
+        if engine.consumed.contains(&pos) || engine.ctx.unlifted_sites.contains(&engine.insns[pos as usize].addr) {
             pos += 1;
             continue;
         }

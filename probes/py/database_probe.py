@@ -9,6 +9,7 @@ whose MAP offset is read back: plain program (DBP), Text
 var declared only (DBT), Assign call in main (DBA), file
 use only inside a uses-unit (DBU via DBUU), Write to Output
 (DBW), Reset/Rewrite triad (DBR).
+DBQ keeps I/O-like text inside an Assign filename and a comment.
 
 Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/database_probe.py
 """
@@ -25,6 +26,8 @@ SRC = {
     "DBP": "program DBP;\nvar FirstCell: Integer;\nbegin\n  FirstCell := 1;\nend.\n",
     "DBT": "program DBT;\nvar FirstCell: Integer;\nvar F: Text;\nbegin\n  FirstCell := 1;\nend.\n",
     "DBA": "program DBA;\nvar FirstCell: Integer;\nvar F: Text;\nbegin\n  Assign(F, 'x');\n  FirstCell := 1;\nend.\n",
+    "DBQ": ("program DBQ;\nvar FirstCell: Integer;\nvar F: Text;\nbegin\n"
+             "  Assign(F, 'WriteLn(');\n  { ReadLn; }\n  FirstCell := 1;\nend.\n"),
     "DBW": "program DBW;\nvar FirstCell: Integer;\nbegin\n  Write('x');\n  FirstCell := 1;\nend.\n",
     "DBR": "program DBR;\nvar FirstCell: Integer;\nvar F: Text;\nbegin\n  Assign(F, 'x');\n  Rewrite(F);\n  FirstCell := 1;\nend.\n",
     "DBUU": ("unit DBUU;\ninterface\nprocedure PP; far;\n"
@@ -41,11 +44,13 @@ SRC = {
 
 for version in ("7.01", "7.0"):
     out = emu.compile_all(version, SRC, timeout=300, objects={})
-    for stem in ("DBP", "DBT", "DBA", "DBW", "DBR", "DBU", "DBX", "DBF", "DBI"):
+    for stem in ("DBP", "DBT", "DBA", "DBQ", "DBW", "DBR", "DBU", "DBX", "DBF", "DBI"):
         assert out.get(stem + ".EXE") is not None, \
             (stem, out.get(stem + ".LOG", b"")[-300:])
         m = parse_map(out[stem + ".MAP"])
         hits = [(seg, off) for (seg, off), name in m.publics.items()
                 if name == "FirstCell"]
+        if stem == "DBQ":
+            assert [off for _, off in hits] == [0x50], (version, hits)
         print(version, stem, "FirstCell at", [(hex(s), hex(o)) for s, o in hits])
 print("DATABASE-PROBE-OK")

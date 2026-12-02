@@ -305,14 +305,17 @@ pub fn reconstruct_tpu_with_config(
     siblings: &IndexMap<String, ParsedTpu>, settings: &crate::config::Config,
     budget: std::time::Duration,
 ) -> Result<String, String> {
-    if settings.solve_checksums {
+    let plain = || reconstruct_tpu(root, raw, filename, siblings, &BTreeMap::new());
+    let source = if settings.solve_checksums && TpuVersion::from_magic(raw) == Some(TpuVersion::Tp70) {
         match crate::tpu_solve::reconstruct_solved(root, work_root, raw, filename, siblings, budget) {
-            Ok(source) => return Ok(source),
-            Err(crate::tpu_solve::SolveError::Budget) => {}
+            Ok(source) => source,
+            Err(crate::tpu_solve::SolveError::Budget) => plain()?,
             Err(error) => return Err(error.to_string()),
         }
-    }
-    reconstruct_tpu(root, raw, filename, siblings, &BTreeMap::new())
+    } else {
+        plain()?
+    };
+    Ok(if settings.comments { source } else { crate::bundle_object::without_notes(&source) })
 }
 
 struct DirectBody {
@@ -459,7 +462,8 @@ fn reconstruct_direct_tpu(
         .map(|(_, records)| crate::tpulines::tables_by_name(raw, records).into_iter().collect::<BTreeMap<_, _>>());
     let declarations = tpu_declarations(raw, &unit, version, &unit_name, tables.is_some(), parameter_names)?;
     let mut lines = declarations.directives;
-    if if tpu70 { saw_gplus } else { allow_286 } {
+    let allow_286 = saw_gplus || allow_286;
+    if allow_286 {
         lines.push("{$G+}".into());
     }
     let i_minus = tpu70 && io_calls && !io_checked;

@@ -81,14 +81,16 @@ fn visible_io<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
 
 pub(crate) fn source_has_visible_io(source: &str) -> bool {
     static ASM_OPEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*asm\b").unwrap());
+    static ASM_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bend\s*;").unwrap());
+    let lines: Vec<_> = source.lines().map(str::to_owned).collect();
+    let code = crate::reindent::blank_lines(&lines);
     let mut in_asm = false;
-    visible_io(source.lines().filter(|line| {
-        if in_asm {
-            in_asm = !line.trim().eq_ignore_ascii_case("end;");
+    visible_io(code.iter().map(|line| line.split("//").next().unwrap_or_default()).filter(|line| {
+        if in_asm || ASM_OPEN.is_match(line) {
+            in_asm = !ASM_END.is_match(line);
             return false;
         }
-        in_asm = ASM_OPEN.is_match(line);
-        !in_asm
+        true
     }))
 }
 
@@ -166,7 +168,13 @@ mod native_main_groups {
             ("begin\n  ReadLn;\nend.\n", true),
             ("begin\n  if False then Write('x');\nend.\n", false),
             ("begin\n  Assign(F, 'x');\n  Rewrite(F);\nend.\n", false),
+            ("begin\n  Assign(F, 'WriteLn(');\nend.\n", false),
+            ("begin\n  { WriteLn(1); }\nend.\n", false),
+            ("begin\n  (* dummy\n  ReadLn;\n  *)\nend.\n", false),
+            ("begin\n  // WriteLn(1);\nend.\n", false),
+            ("begin\n  WriteLn('ReadLn;');\nend.\n", true),
             ("begin\n  asm\n    call Write\n  end;\nend.\n", false),
+            ("begin\n  asm nop end;\n  WriteLn;\nend.\n", true),
         ] {
             assert_eq!(source_has_visible_io(source), expected, "{source}");
         }
@@ -288,15 +296,18 @@ mod far_cut_routing {
     use super::*;
     use std::cell::Cell;
 
-    type EditBody = fn(bool, Vec<MirrorLine>) -> Vec<MirrorLine>;
+    type EditBody = fn(bool, &HashSet<i64>, Vec<MirrorLine>) -> Vec<MirrorLine>;
     thread_local! {
         // (Suppress located pieces at the grouping boundary, edit the body.)
         pub(super) static GROUPING: Cell<Option<(bool, EditBody)>> = const { Cell::new(None) };
     }
 
     #[test]
-    fn probe_split_far_goto_pins_do_not_dissolve_with_spans() {
-        fn cut_tape(located: bool, _: Vec<MirrorLine>) -> Vec<MirrorLine> {
+    fn far_goto_retries_only_when_it_blocks_the_actual_split() {
+        fn cut_tape(located: bool, unlifted: &HashSet<i64>, original: Vec<MirrorLine>) -> Vec<MirrorLine> {
+            if unlifted.contains(&0xB385) {
+                return original;
+            }
             vec![
                 MirrorLine {
                     text: "  if G0050 = 0 then goto LB390;".into(),
@@ -328,7 +339,7 @@ mod far_cut_routing {
                 include_bytes!("../../corpus/BOMBKI/BOMBKI.EXE"), Path::new("BOMBKI.EXE"),
                 false, None, None, pre_entry_unit_splice_enabled(), None,
             );
-            assert!(GROUPING.replace(None).is_none(), "main grouping was not reached");
+            GROUPING.set(None);
             result
         };
         let located = run(false);
@@ -338,8 +349,18 @@ mod far_cut_routing {
         assert!(!located.group_metrics.pre_entry.is_empty());
         assert_eq!(located.group_metrics.body.len(), 1);
         assert!(located.source.contains("if G0050 = 0 then goto LB390;"));
-        let pin = crate::s4::SplitOutcome::FarBlocked(vec![0xB385]);
-        assert_eq!(unspanned.err(), Some(format!("main statement split declined: {pin:?}")));
+        let unspanned = unspanned.unwrap();
+        assert!(unspanned.group_metrics.pre_entry.is_empty());
+        assert!(!unspanned.source.contains("if G0050 = 0 then goto LB390;"));
+    }
+
+    #[test]
+    fn unmatched_main_preserves_instructions_and_an_untyped_prefix() {
+        let raw = crate::mz::wrap_forged_mz(b"\x00\xFF\x90\xCC", &[], 0, 2, 1, 0).unwrap();
+        let source = reconstruct_main_70(&raw, Path::new("Test.EXE"), true).unwrap();
+        assert!(source.contains("whole block kept"));
+        assert!(source.contains("db 00h, 0FFh"), "{source}");
+        assert!(source.contains("nop") && source.contains("int 3"), "{source}");
     }
 }
 
@@ -370,7 +391,7 @@ pub fn reconstruct_main_70_with_progress(
     progress: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
     reconstruct_main_70_with_splice_and_progress(raw, path, comments, symbols,
-        Some(&MainBundleSymbols::default()), pre_entry_unit_splice_enabled(), Some(progress))
+        None, pre_entry_unit_splice_enabled(), Some(progress))
         .map(|emission| emission.source)
 }
 
@@ -428,6 +449,7 @@ pub struct MainGroupMetrics {
 
 pub(crate) struct MainEmission {
     pub source: String,
+    pub prefix_object: Option<Vec<u8>>,
     pub votes: Vec<crate::s1b::VsinkVote>,
     pub pre_entry_scan: Option<crate::pre_entry_text::PreEntryScanSummary>,
     pub group_metrics: MainGroupMetrics,
@@ -467,7 +489,8 @@ pub fn reconstruct_main_70_with_bundle(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: &MainBundleSymbols,
 ) -> Result<String, String> {
-    reconstruct_main_70_with_splice(raw, path, comments, symbols, bundle, pre_entry_unit_splice_enabled())
+    reconstruct_main_70_with_splice_and_progress(raw, path, comments, symbols, Some(bundle),
+        pre_entry_unit_splice_enabled(), None)
         .map(|emission| emission.source)
 }
 
@@ -475,17 +498,88 @@ pub(crate) fn reconstruct_main_70_with_splice(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: &MainBundleSymbols, splice_main: bool,
 ) -> Result<MainEmission, String> {
-    reconstruct_main_70_with_splice_and_progress(raw, path, comments, symbols, Some(bundle), splice_main, None)
+    reconstruct_main_using_prefix_policy(raw, path, comments, symbols, Some(bundle), splice_main, None, true)
 }
 
 fn reconstruct_main_70_with_splice_and_progress(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
-    bundle: Option<&MainBundleSymbols>, splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
+    bundle: Option<&MainBundleSymbols>, splice_main: bool, progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<MainEmission, String> {
+    reconstruct_main_using_prefix_policy(raw, path, comments, symbols, bundle, splice_main, progress, false)
+}
+
+fn reconstruct_main_using_prefix_policy(
+    raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
+    bundle: Option<&MainBundleSymbols>, splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
+    allow_object: bool,
+) -> Result<MainEmission, String> {
+    let mut unlifted_sites = HashSet::new();
+    let mut uncut_headers = HashSet::new();
+    let mut prefix = PrefixStorage::Pascal;
+    loop {
+        let callback = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
+        match reconstruct_main_70_once(raw, path, comments, symbols, bundle, splice_main, callback,
+            &unlifted_sites, &uncut_headers, prefix)
+        {
+            Ok(emission) => return Ok(emission),
+            Err(MainError::Unlift(sites, message)) => {
+                let count = unlifted_sites.len();
+                unlifted_sites.extend(sites);
+                if unlifted_sites.len() == count {
+                    return Err(message);
+                }
+            }
+            Err(MainError::Uncut(sites, message)) => {
+                let count = uncut_headers.len();
+                uncut_headers.extend(sites);
+                if uncut_headers.len() == count {
+                    return Err(message);
+                }
+            }
+            Err(MainError::Other(message)) => return Err(message),
+            Err(MainError::OversizedPrefix) => {
+                prefix = if allow_object { PrefixStorage::Object } else { PrefixStorage::Listing };
+            }
+        }
+    }
+}
+
+enum MainError {
+    Other(String),
+    Unlift(Vec<i64>, String),
+    Uncut(Vec<i64>, String),
+    OversizedPrefix,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrefixStorage {
+    Pascal,
+    Object,
+    Listing,
+}
+
+impl From<String> for MainError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for MainError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+fn reconstruct_main_70_once(
+    raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
+    bundle: Option<&MainBundleSymbols>, splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
+    unlifted_sites: &HashSet<i64>, uncut_headers: &HashSet<i64>,
+    prefix_storage: PrefixStorage,
+) -> Result<MainEmission, MainError> {
     use crate::data_layout::{global_record, GlobalLayouts};
     use crate::pre_entry_text::{
         bind_body_string_calls, bind_pre_entry_calls_at, piece_entries, pre_entry_asm_items, scan_pre_entry_spans,
-        splice_pre_entry_spans, split_pre_entry_pieces, PreEntryScanSummary, PreEntrySplice,
+        splice_pre_entry_spans, split_pre_entry_pieces_with_bounds, PreEntryScanSummary, PreEntrySplice,
     };
     use crate::span_text::{recover_span_text, span_budget_items, AssemblyContext};
 
@@ -494,13 +588,21 @@ fn reconstruct_main_70_with_splice_and_progress(
     let bundle = bundle.unwrap_or(&empty_bundle);
     let announcement = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
     let (exe, main) = crate::exe::analyse_main(raw, announcement)?;
-    let split = split_main(&main.instructions, true).ok_or("unrecognized Turbo Pascal main frame")?;
+    let split = split_main(&main.instructions, true);
+    let matched = split.is_some();
+    let object_prefix = prefix_storage == PrefixStorage::Object;
+    let prefix_listing = prefix_storage == PrefixStorage::Listing;
+    let split = split.unwrap_or_else(|| crate::exe::MainSplit {
+        body: 0..main.instructions.len(),
+        stack_check: true,
+        g_plus: crate::exe::span_uses_gplus(&main.instructions),
+    });
     if let Some(callback) = progress.as_mut() {
         callback(&format!("  analyse: {} pre-entry bytes, {} body insns", main.pre_entry.len(), split.body.len()));
         callback("groups:");
     }
     let pre_layout = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
-    let pre_procedures = !pre_layout.spans.is_empty();
+    let pre_procedures = !pre_layout.spans.is_empty() && prefix_storage == PrefixStorage::Pascal;
     if require_link_symbols && pre_procedures && !main.pre_entry_relocs.is_empty() {
         let representable: HashSet<_> = pre_layout.regions.iter().filter_map(|region| {
             match &region.kind {
@@ -513,15 +615,17 @@ fn reconstruct_main_70_with_splice_and_progress(
                 .then_some(insn.addr + 3)
         }).collect();
         if !main.pre_entry_relocs.is_subset(&representable) {
+            if matched && main.pre_entry.len() as f64 > crate::s4::STATEMENT_TARGET {
+                return Err(MainError::OversizedPrefix);
+            }
             return Err("pre-entry code needs unresolved relocation symbols".into());
         }
     }
-    let system = main.system_segment.ok_or("main block has no System segment")?;
-    let system_end = exe.relocation_segment_ranges().into_iter()
-        .find_map(|(start, end)| (start == system).then_some(end)).ok_or("missing System bounds")?;
-    let system_bytes = exe.image.get(system as usize * 16..(system_end as usize * 16).min(exe.image.len()))
-        .ok_or("missing System bytes")?;
-    let system_helpers = crate::helpers::shape_offsets(system_bytes);
+    let system = main.system_segment;
+    let system_bytes = exe.relocation_segment_ranges().into_iter()
+        .find(|&(start, _)| Some(start) == system)
+        .and_then(|(start, end)| exe.image.get(start as usize * 16..(end as usize * 16).min(exe.image.len())));
+    let system_helpers = system_bytes.map(crate::helpers::shape_offsets).unwrap_or_default();
     let helpers: IndexMap<_, _> = system_helpers.into_iter().map(|(offset, shape)| {
         (offset, crate::model::HelperMirror {
             name: shape.name, pops: shape.pops, framed: shape.framed, note: shape.note,
@@ -531,9 +635,10 @@ fn reconstruct_main_70_with_splice_and_progress(
     let data_paragraph = exe.reloc_targets().into_iter().max().unwrap_or(exe.ss);
     let data_size = (exe.ss - data_paragraph) * 16;
     let body = &main.instructions[split.body.clone()];
-    let body_end = main.instructions[split.body.end].addr;
+    let body_end = main.instructions.get(split.body.end).map(|insn| insn.addr)
+        .or_else(|| body.last().map(|insn| insn.end())).unwrap_or(exe.ip);
     if require_link_symbols && main.instructions[..split.body.start].iter().chain(body).any(|insn| {
-        insn.far_call.is_some_and(|(target, _)| target != system && !bundle.code_units.contains_key(&target))
+        insn.far_call.is_some_and(|(target, _)| Some(target) != system && !bundle.code_units.contains_key(&target))
     }) {
         return Err("main block requires linked-unit names".into());
     }
@@ -561,20 +666,28 @@ fn reconstruct_main_70_with_splice_and_progress(
     let references = direct.union(&anchored).copied().collect();
     let prefix_end = main.pre_entry.len() as i64;
     let last_span_end = pre_layout.spans.iter().map(|&(_, end)| end).max().unwrap_or(0);
-    let pool_start = if pre_procedures && pre_layout.regions.iter().any(|region| {
+    let mut pool_start = if prefix_storage != PrefixStorage::Pascal || pre_procedures && pre_layout.regions.iter().any(|region| {
         region.end > last_span_end
             && (region.start < last_span_end || !matches!(region.kind, crate::exe::PreEntryKind::Literal(_)))
     }) { prefix_end } else { last_span_end };
-    let literals = crate::exe::tile_referenced_strings(
-        &main.pre_entry, pool_start, prefix_end, &main.pre_entry_relocs, &references,
-    ).ok_or("invalid pre-entry literal layout")?;
+    let literals = if matched {
+        crate::exe::tile_referenced_strings(
+            &main.pre_entry, pool_start, prefix_end, &main.pre_entry_relocs, &references,
+        ).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut inline_prefix = false;
     if pool_start < prefix_end && literals.is_empty() {
-        return Err(format!("cannot tile the pre-entry literal pool at {pool_start:04X}h..{prefix_end:04X}h"));
+        // Keep the entire prefix represented. With procedure pieces the
+        // trailing data belongs to the last piece; otherwise emit it inline.
+        inline_prefix = !pre_procedures;
+        pool_start = prefix_end;
     }
     let hoisted = literals.iter().map(|(offset, _)| *offset).collect();
     let run_order = literals.iter().map(|(offset, _)| *offset).collect();
     let mut context = SpanCtx {
-        helpers, variables, arrays, paragraph: exe.cs, system_seg: Some(system),
+        helpers, variables, arrays, paragraph: exe.cs, system_seg: system,
         code_units: bundle.code_units.clone(),
         entries: bundle.entries.clone(), own_entries: bundle.entries.clone(),
         sigs: bundle.signatures.clone(),
@@ -586,6 +699,7 @@ fn reconstruct_main_70_with_splice_and_progress(
         run_ranges: vec![(pool_start, prefix_end)],
         standard_files: Some(std_files),
         rtl_safe: true, g_plus: split.g_plus, allow_for: true, allow_temps: true, frame_ws: vec![0],
+        unlifted_sites: unlifted_sites.clone(),
         ..SpanCtx::default()
     };
     crate::low_data::bind_low_tables(&mut context, &bundle.low_tables);
@@ -595,7 +709,13 @@ fn reconstruct_main_70_with_splice_and_progress(
     }
     context.allow_near_long_else = true;
     context.main_body = true;
-    let (mut engine, span) = recover_span_text(body.to_vec(), context);
+    let (mut engine, span) = if matched && !object_prefix {
+        recover_span_text(body.to_vec(), context)
+    } else {
+        let engine = crate::s1b::Engine::new(body.to_vec(), context, false);
+        let span = crate::span_text::structure_span(&engine.insns, &engine.found, engine.ctx.body_start, body_end);
+        (engine, span)
+    };
     let span = span.ok_or("main body shape recovery declined")?;
     if engine.found.pool.is_empty() && engine.found.order != engine.ctx.run_order {
         return Err("main block emits pre-entry literals in a different order".into());
@@ -611,25 +731,57 @@ fn reconstruct_main_70_with_splice_and_progress(
     }).collect();
     let data_symbols = bundle.data_symbols.iter().map(|(&offset, &paragraph)| (offset, paragraph)).collect();
     let assembly = AssemblyContext {
-        code_units: &code_units, entries: &entries, system: Some(system),
+        code_units: &code_units, entries: &entries, system,
         far_names: symbols.map(|symbols| &symbols.offsets),
         labels: &HashMap::new(), procedure_starts: &procedure_starts, paragraph: Some(exe.cs),
         data_symbols: &data_symbols, data_names: &bundle.data_names, comments,
     };
-    let mut tape = span_budget_items(&engine.insns, span, AssemblyContext { ..assembly })
-        .ok_or("main body emission declined")?;
+    let mut prefix_placement = None;
+    let mut prefix_object = None;
+    let mut tape = if object_prefix {
+        let code = &exe.image[(exe.cs * 16) as usize..];
+        let (lines, placement) = object_prefix_body(code, exe.ip, body, body_end, AssemblyContext { ..assembly });
+        let mut sites: Vec<_> = main.pre_entry_relocs.iter().copied().collect();
+        sites.sort_unstable();
+        let relocations = sites.into_iter().map(|offset| {
+            let at = offset as usize;
+            let word = main.pre_entry.get(at..at + 2).ok_or("pre-entry relocation outside code")?;
+            let target = i64::from(u16::from_le_bytes([word[0], word[1]]));
+            let name = if target == exe.cs {
+                None
+            } else if target == data_paragraph {
+                Some("Input".into())
+            } else {
+                Some(code_units.get(&target).ok_or("pre-entry object has an unresolved segment")?.1.clone())
+            };
+            Ok::<_, &str>((offset, name))
+        }).collect::<Result<_, _>>()?;
+        prefix_object = Some(crate::main_prefix::object(&main.pre_entry, relocations)?);
+        prefix_placement = Some(placement);
+        lines
+    } else {
+        span_budget_items(&engine.insns, span, AssemblyContext { ..assembly }).ok_or("main body emission declined")?
+    };
+    if inline_prefix || prefix_listing {
+        let prefix = pre_entry_asm_items(&main.pre_entry, &pre_layout, &references, &hoisted, AssemblyContext { ..assembly });
+        if inline_prefix && matched && crate::s4::group_metric(&prefix) > crate::s4::MAIN_BODY_TARGET {
+            return Err(MainError::OversizedPrefix);
+        }
+        tape.splice(..0, prefix);
+    }
     let mut votes = std::mem::take(&mut engine.ctx.vsink);
-    if let Some(globals) = &bundle.globals {
+    if let Some(globals) = bundle.globals.as_ref().filter(|_| !object_prefix) {
         bind_accumulator_globals(&mut tape, &globals.variables.names);
     }
     // Keep literal preparation intact: the probe only changes the grouping
     // route, after the located spans have identified the main's literal pool.
     #[cfg(all(test, not(feature = "python")))]
-    let grouping_probe = far_cut_routing::GROUPING.replace(None);
+    let grouping_probe = far_cut_routing::GROUPING.get();
     #[cfg(all(test, not(feature = "python")))]
     let pre_procedures = pre_procedures && !grouping_probe.is_some_and(|(suppress, _)| suppress);
     let mut pre_vrelax = false;
     let mut pre_entry_scan = None;
+    let mut keepalive = Vec::new();
     let pre_groups = if pre_procedures {
         let mut pre_items = pre_entry_asm_items(&main.pre_entry, &pre_layout, &references, &hoisted, assembly);
         if let Some(globals) = &bundle.globals {
@@ -637,20 +789,26 @@ fn reconstruct_main_70_with_splice_and_progress(
         }
         let procedure_bytes = &main.pre_entry[..pool_start as usize];
         let targets = pre_items.iter().flat_map(|line| line.refs.iter().copied()).collect();
-        let headers = crate::pre_entry_text::parameter_headers(
+        let mut headers = crate::pre_entry_text::parameter_headers(
             procedure_bytes, &pre_layout, &targets, &main.pre_entry_relocs, body,
             &engine.ctx.variables, &helper_names, if split.g_plus { 0xC9 } else { 0x5D },
         );
+        headers.retain(|_, header| !uncut_headers.contains(&header.start));
         let parameter_ends = headers.keys().copied().collect();
-        let bounds = pre_layout.piece_bounds(procedure_bytes, &targets, &parameter_ends);
-        let mut pieces = split_pre_entry_pieces(procedure_bytes, &pre_layout, pre_items, &parameter_ends)?;
+        let (bounds, mut pieces) = split_pre_entry_pieces_with_bounds(
+            procedure_bytes, &pre_layout, pre_items, &parameter_ends,
+        )?;
         if !headers.is_empty() && pieces.len() != bounds.len() {
-            return Err("pre-entry parameter wrappers do not match the procedure boundaries".into());
+            return Err(MainError::Uncut(headers.values().map(|header| header.start).collect(),
+                "pre-entry parameter wrappers do not match the procedure boundaries".into()));
         }
         let regenerated = pieces.iter().flatten().map(|line| line.nbytes).sum::<i64>()
             + pieces.len() as i64 + 2 * headers.len() as i64;
         if regenerated != pool_start {
-            return Err(format!("pre-entry procedures account for {regenerated:04X}h of {pool_start:04X}h bytes"));
+            if matched && pool_start as f64 > crate::s4::STATEMENT_TARGET {
+                return Err(MainError::OversizedPrefix);
+            }
+            return Err(format!("pre-entry procedures account for {regenerated:04X}h of {pool_start:04X}h bytes").into());
         }
         let (mut entries, mut starts) = piece_entries(&pieces);
         let cut_starts = headers.values().map(|header| header.start).collect();
@@ -662,6 +820,7 @@ fn reconstruct_main_70_with_splice_and_progress(
                 procedure_bytes, &pre_layout, &main.pre_entry_relocs, body, pre_context,
                 &references, comments,
             );
+            scan.candidates.retain(|candidate| !uncut_headers.contains(&candidate.start));
             pre_entry_scan = Some(PreEntryScanSummary {
                 entries: scan.entries.len(),
                 candidates: scan.candidates.iter().map(|candidate| candidate.start).collect(),
@@ -698,7 +857,8 @@ fn reconstruct_main_70_with_splice_and_progress(
             entries.get(&header.start).or_else(|| entries.get(&low)).map(|&index| (index, (low, end, header)))
         }).collect();
         if headered.len() + headers.values().filter(|header| splice.applied.contains(&header.start)).count() != headers.len() {
-            return Err("pre-entry procedure boundary missing".into());
+            return Err(MainError::Uncut(headers.values().map(|header| header.start).collect(),
+                "pre-entry procedure boundary missing".into()));
         }
         for (&index, &(low, _, header)) in &headered {
             let piece = &mut pieces[index];
@@ -706,7 +866,7 @@ fn reconstruct_main_70_with_splice_and_progress(
                 continue;
             }
             if !crate::pre_entry_text::run_records_tile(procedure_bytes, low, header.start, &header.records) {
-                return Err("pre-entry parameter literals do not tile their piece".into());
+                return Err(MainError::Uncut(vec![header.start], "pre-entry parameter literals do not tile their piece".into()));
             }
             let mut removed = 0;
             piece.retain(|line| {
@@ -720,7 +880,7 @@ fn reconstruct_main_70_with_splice_and_progress(
                 }
             });
             if removed != header.start - low {
-                return Err("pre-entry parameter literals do not fill their pool".into());
+                return Err(MainError::Uncut(vec![header.start], "pre-entry parameter literals do not fill their pool".into()));
             }
             // The compiler places the constant pool before the procedure's
             // symbol. Calls enter on the regenerated frame.
@@ -743,9 +903,6 @@ fn reconstruct_main_70_with_splice_and_progress(
         let called = bind_pre_entry_calls_at(
             &mut pieces, &mut tape, comments, &entries, &starts, &bare_spliced,
         );
-        if called.len() != pieces.len() {
-            return Err("main block requires a pre-entry procedure keepalive".into());
-        }
         let mut groups = Vec::with_capacity(pieces.len());
         for (index, mut piece) in pieces.into_iter().enumerate() {
             let mut header = String::new();
@@ -769,7 +926,7 @@ fn reconstruct_main_70_with_splice_and_progress(
                         || !line.span.is_some_and(|span| frame.contains(&span))
                 });
                 if before - piece.len() != frame.len() {
-                    return Err("pre-entry parameter frame cannot be regenerated".into());
+                    return Err(MainError::Uncut(vec![start], "pre-entry parameter frame cannot be regenerated".into()));
                 }
                 // The Pascal procedure symbol points to the compiler's
                 // frame. A BASM label in the body points past it.
@@ -786,12 +943,51 @@ fn reconstruct_main_70_with_splice_and_progress(
                     text: text.clone(), stmt: true, ..MirrorLine::default()
                 }));
             }
-            let mut group = crate::s4::split_main_source(apply_begin_end_policy(piece), comments)
-                .map_err(|reason| format!("pre-entry statement split declined: {reason:?}"))?;
-            if group.len() != 1 {
-                return Err("pre-entry procedure exceeds the assembler statement budget".into());
+            if !called.contains(&index) && header.is_empty() && result.is_none() {
+                if let (Some(low), Some(high)) = (
+                    piece.iter().filter_map(|line| line.span.map(|span| span.0)).min(),
+                    piece.iter().filter_map(|line| line.span.map(|span| span.1)).max(),
+                ) {
+                    let base = starts.get(&index).copied().unwrap_or(low);
+                    let target = pre_layout.spans.iter().map(|&(start, _)| start)
+                        .filter(|start| (base..high).contains(start)).min().unwrap_or(base);
+                    keepalive.push(if target == base {
+                        format!("  TPD_CODE_PREFIX_{index:02X};")
+                    } else {
+                        format!("  asm {} end;", crate::pre_entry_text::piece_call(index, target - base).trim())
+                    });
+                }
             }
-            groups.push(PreEntryProcedure { header, result, shell, body: group.pop().unwrap() });
+            let retry_header = headered.get(&index).map(|(_, _, header)| header.start)
+                .or_else(|| splice.bases.get(&index).copied());
+            let retry_piece = |message: String| match retry_header {
+                Some(start) => MainError::Uncut(vec![start], message),
+                None => MainError::Other(message),
+            };
+            let mut piece = apply_begin_end_policy(piece);
+            if retry_header.is_none() && crate::s4::group_metric(&piece) > crate::s4::STATEMENT_TARGET {
+                piece = crate::pre_entry_text::pack_pre_entry_bytes(procedure_bytes, &piece);
+            }
+            let split_group = crate::s4::split_pre_entry_source(piece.clone(), comments);
+            let body = match split_group {
+                Ok(mut group) if group.len() == 1 => group.pop().unwrap(),
+                verdict => {
+                    if retry_header.is_some() {
+                        let message = verdict.err().map_or_else(
+                            || "pre-entry procedure exceeds the assembler statement budget".into(),
+                            |reason| format!("pre-entry statement split declined: {reason:?}"),
+                        );
+                        return Err(retry_piece(message));
+                    }
+                    if matched {
+                        return Err(MainError::OversizedPrefix);
+                    }
+                    // A source-only caller can still obtain the entire
+                    // contiguous listing without a spurious mid-span RET.
+                    piece
+                }
+            };
+            groups.push(PreEntryProcedure { header, result, shell, body });
         }
         groups
     } else {
@@ -799,11 +995,24 @@ fn reconstruct_main_70_with_splice_and_progress(
     };
     #[cfg(all(test, not(feature = "python")))]
     let tape = match grouping_probe {
-        Some((_, edit)) => edit(pre_procedures, tape),
+        Some((_, edit)) => edit(pre_procedures, unlifted_sites, tape),
         None => tape,
     };
-    let groups = crate::s4::split_main_source(apply_begin_end_policy(tape), comments)
-        .map_err(|reason| format!("main statement split declined: {reason:?}"))?;
+    let groups = if prefix_listing {
+        vec![tape]
+    } else {
+        crate::s4::split_main_source(apply_begin_end_policy(tape), comments)
+        .map_err(|reason| {
+            let message = format!("main statement split declined: {reason:?}");
+            match reason {
+                crate::s4::SplitOutcome::FarBlocked(sites) => MainError::Unlift(sites, message),
+                _ => MainError::Other(message),
+            }
+        })?
+    };
+    if object_prefix && groups.len() != 1 {
+        return Err("pre-entry object needs an unsplit raw main body".into());
+    }
     let group_metrics = MainGroupMetrics {
         pre_entry: pre_groups.iter().map(|group| crate::s4::group_metric(&group.body)).collect(),
         body: groups.iter().map(|group| crate::s4::group_metric(group)).collect(),
@@ -833,9 +1042,17 @@ fn reconstruct_main_70_with_splice_and_progress(
             let filename = Path::new(&symbols.filename).file_name().unwrap_or_default().to_string_lossy();
             source.push(format!("{{ System routine names from {filename} sha256:{} }}", symbols.sha256));
         }
-        source.push("{ dropped synthetic code: System init call, main frame (push/pop bp), stack check, Halt epilogue }".into());
+        source.push(if matched {
+            "{ dropped synthetic code: System init call, main frame (push/pop bp), stack check, Halt epilogue }"
+        } else {
+            "{ WARNING: compiler glue pattern not recognised; whole block kept }"
+        }.into());
         if prefix_end > 0 {
-            source.push(if pre_groups.is_empty() {
+            source.push(if object_prefix {
+                "{ pre-entry code-segment bytes are linked from TPDPFX.OBJ before entry }"
+            } else if prefix_listing {
+                "{ oversized pre-entry listed inline; use project output to rebuild its placement }"
+            } else if pre_groups.is_empty() {
                 "{ pre-entry code-segment bytes are emitted at the start of the main block }"
             } else {
                 "{ pre-entry code-segment bytes are emitted in the procedure blocks below }"
@@ -854,6 +1071,8 @@ fn reconstruct_main_70_with_splice_and_progress(
     }
     if items.first().is_some_and(|(_, offset, _)| *offset == 0x52)
         && !groups.iter().any(|(_, lines)| visible_io(lines.iter().map(String::as_str)))
+        && !visible_io(pre_groups.iter().flat_map(|group| &group.body)
+            .filter(|line| line.stmt).map(|line| line.text.as_str()))
     {
         items.insert(0, ("pad".into(), 0x50, 2));
     }
@@ -883,6 +1102,11 @@ fn reconstruct_main_70_with_splice_and_progress(
             ].into_iter().map(str::to_owned));
         }
         source.extend(fields);
+    }
+    if let Some(placement) = prefix_placement {
+        source.push(placement.note());
+        source.push(format!("{{$L {}}}", crate::main_prefix::OBJECT));
+        source.push(format!("procedure {}; external;", crate::main_prefix::PUBLIC));
     }
     let mut checked = true;
     for (index, procedure) in pre_groups.iter().enumerate() {
@@ -932,6 +1156,7 @@ fn reconstruct_main_70_with_splice_and_progress(
             source.push("{$S+}".into());
         }
         source.push("begin".into());
+        source.extend(keepalive);
         source.extend((0..count).map(|index| format!("  _C{index};")));
     } else {
         let (items, lines) = groups.pop().unwrap_or_default();
@@ -941,6 +1166,7 @@ fn reconstruct_main_70_with_splice_and_progress(
             source.push(if split.stack_check { "{$S+}" } else { "{$S-}" }.into());
         }
         source.push("begin".into());
+        source.extend(keepalive);
         source.extend(pool_note);
         source.extend(lines);
     }
@@ -953,7 +1179,40 @@ fn reconstruct_main_70_with_splice_and_progress(
     if let Some(callback) = progress {
         callback(&format!("emit: {} lines", source.lines().count()));
     }
-    Ok(MainEmission { source, votes, pre_entry_scan, group_metrics })
+    Ok(MainEmission { source, prefix_object, votes, pre_entry_scan, group_metrics })
+}
+
+fn object_prefix_body(
+    code: &[u8], ip: i64, body: &[crate::s6::MInsn], body_end: i64,
+    assembly: crate::span_text::AssemblyContext<'_>,
+) -> (Vec<MirrorLine>, crate::main_prefix::PrefixPlacement) {
+    let mut tape = Vec::new();
+    let mut anchor = body_end;
+    let mut shadow = None;
+    let link_word = || MirrorLine {
+        text: format!("  asm dw offset {} end;", crate::main_prefix::PUBLIC),
+        nbytes: 2, stmt: true, ..MirrorLine::default()
+    };
+    for run in body.chunk_by(|left, right| !left.reloc && !right.reloc) {
+        if run[0].reloc {
+            tape.extend(crate::span_text::assembler_items(run, crate::span_text::AssemblyContext { ..assembly }, false, true)
+                .into_iter().map(|line| line.into_budget_line(run)));
+            continue;
+        }
+        let mut start = run[0].addr;
+        let end = run.last().unwrap().end();
+        if shadow.is_none() && end - start >= 2 {
+            anchor = start;
+            shadow = Some(u16::from_le_bytes([code[start as usize], code[start as usize + 1]]));
+            tape.push(link_word());
+            start += 2;
+        }
+        tape.extend(crate::pre_entry_text::data_lines(code, start, end, "    ", start));
+    }
+    if shadow.is_none() {
+        tape.push(link_word());
+    }
+    (tape, crate::main_prefix::PrefixPlacement { size: ip as usize, anchor: (anchor - ip) as usize, shadow })
 }
 
 pub(crate) fn pre_entry_unit_splice_enabled() -> bool {

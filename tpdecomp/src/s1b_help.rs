@@ -395,7 +395,7 @@ pub fn deep_scaled_index(
         && !insns[cursor as usize].reloc
         && insns[cursor as usize].raw == [0xd1, 0xe7]
     {
-        factor *= 2;
+        factor = factor.checked_mul(2)?;
         cursor += 1;
     }
     if factor == 1 {

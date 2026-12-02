@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{LazyLock, RwLock};
 
 pub const DEFAULT_TOOLCHAINS: [&str; 2] = ["7.01", "7.0"];
 const KNOWN_TOOLCHAINS: [&str; 3] = ["7.01", "7.0", "5.5"];
@@ -61,11 +61,15 @@ impl Config {
         let mut section = "";
         let mut seen_sections = HashSet::new();
         let mut seen_keys = HashSet::new();
-        for (index, line) in text.lines().enumerate() {
-            let line = line.trim();
+        let mut lines = text.lines().enumerate().filter_map(|(index, raw)| {
+            let line = raw.trim();
             if line.is_empty() || line.starts_with(['#', ';']) {
-                continue;
+                return None;
             }
+            let indent = raw.chars().take_while(|ch| ch.is_whitespace()).count();
+            Some((index, indent, line))
+        }).peekable();
+        while let Some((index, indent, line)) = lines.next() {
             if let Some(name) = line.strip_prefix('[').and_then(|line| line.split_once(']')).map(|(name, _)| name) {
                 if !matches!(name, "output" | "compiler") {
                     return Err(error(&format!("unknown section [{name}]")));
@@ -80,10 +84,17 @@ impl Config {
                 return Err(error(&format!("invalid setting on line {}", index + 1)));
             };
             let key = key.trim().to_ascii_lowercase();
-            let value = value.trim();
             if !seen_keys.insert((section, key.clone())) {
                 return Err(error(&format!("duplicate key [{section}] {key}")));
             }
+            // An indented continuation belongs to the current option even
+            // across comment and blank lines, as in ConfigParser.
+            let mut value = value.trim().to_owned();
+            while let Some((_, _, continuation)) = lines.next_if(|&(_, next_indent, _)| next_indent > indent) {
+                value.push('\n');
+                value.push_str(continuation);
+            }
+            let value = value.trim_end();
             if section == "compiler" {
                 if key != "toolchains" {
                     return Err(error(&format!("unknown key [compiler] {key}")));
@@ -111,12 +122,12 @@ impl Config {
                 "conservative_bytes" => config.conservative_bytes = boolean()?,
                 "drop_padding" => config.drop_padding = boolean()?,
                 "solve_checksums" => config.solve_checksums = boolean()?,
-                "unused_byte_type" => config.unused_byte_type = match value.as_str() {
+                "unused_byte_type" => config.unused_byte_type = match value.trim() {
                     "shortint" => "shortint",
                     "byte" => "byte",
                     _ => return Err(error("[output] unused_byte_type must be one of shortint (ShortInt), byte (Byte)")),
                 },
-                "elide_begin_end" => config.elide_begin_end = match value.as_str() {
+                "elide_begin_end" => config.elide_begin_end = match value.trim() {
                     "none" => Elide::None,
                     "next-line" => Elide::NextLine,
                     "same-line" => Elide::SameLine,
@@ -135,17 +146,17 @@ impl Config {
     }
 }
 
-static DEFAULT_CONFIG: LazyLock<Config> = LazyLock::new(Config::default);
-static CLI_CONFIG: OnceLock<Config> = OnceLock::new();
+static CLI_CONFIG: LazyLock<RwLock<Config>> = LazyLock::new(|| RwLock::new(Config::default()));
 
 /// Install the standalone command's settings before reconstructing any input.
 pub fn install_cli_config(config: Config) {
-    let installed = CLI_CONFIG.get_or_init(|| config);
-    crate::data_layout::set_unused_byte_type(installed.unused_byte_type).expect("validated configuration");
+    let mut installed = CLI_CONFIG.write().unwrap();
+    crate::data_layout::set_unused_byte_type(config.unused_byte_type).expect("validated configuration");
+    *installed = config;
 }
 
-pub(crate) fn active() -> &'static Config {
-    CLI_CONFIG.get().unwrap_or(&DEFAULT_CONFIG)
+pub(crate) fn active() -> Config {
+    CLI_CONFIG.read().unwrap().clone()
 }
 
 #[cfg(feature = "python")]
