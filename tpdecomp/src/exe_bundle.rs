@@ -6,19 +6,20 @@ use std::path::Path;
 use indexmap::IndexMap;
 
 use crate::artifact::pascal_identifier;
-use crate::bundle_data::{classify_data_ownership, plan_bundle_variables, system_data_range,
+use crate::bundle_data::{ownership_evidence, plan_bundle_variables, system_data_range,
     variable_evidence, variable_symbols, ForeignData};
 use crate::bundle_layout_evidence::LayoutEvidence;
 use crate::bundle_object::{emit_object_unit, object_init, ObjectInit, ObjectPublic, ObjectUnit};
 use crate::bundle_plan::{bundle_relocations, group_units, resolve_entry_collisions,
     startup_init_order, startup_uses_order};
-use crate::bundle_render::{prepare_unit_routines, BundleFiles, PreparedUnitRoutines};
+use crate::bundle_render::{prepare_unit_candidates, BundleFiles, PreparedUnitRoutines};
 use crate::data_layout::{DataItem, GlobalLayouts, GlobalRecord, KindChanges, TableLayout};
 use crate::exe::{bundle_layout, qualify_segments, split_main, unit_init_entries, SegmentKind};
 use crate::main_text::{reconstruct_main_70_with_splice, pre_entry_unit_splice_enabled, MainBundleGlobals, MainBundleSymbols, MainEmission};
 use crate::low_data::{self, LowDataPlan};
 use crate::mz::Mz;
 use crate::stock_catalog::StockCatalog;
+use crate::span_cache::UnitCache;
 use crate::toolchain::{bundled_tpls_at, SystemSymbols};
 use crate::unit_text::{render_linked_procedures_with_relay, LinkedProcedureOptions, RelayNames, UnitDeclarations, UnitPreamble};
 
@@ -40,16 +41,14 @@ pub fn reconstruct_exe_bundle(
 pub fn reconstruct_exe_bundle_without_ledger(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
 ) -> Result<BundleFiles, String> {
-    reconstruct_bundle_plan(raw, path, root, symbols, None, &BTreeSet::new(),
-        pre_entry_unit_splice_enabled(), true, Some(sibling_directory(path)), None)
+    reconstruct_exe_project(raw, path, root, symbols, ProjectMode::Unlinked, None)
 }
 
 /// Announce the analysis and segment classification for the initial plan.
 pub fn reconstruct_exe_bundle_with_progress(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>, progress: &mut dyn FnMut(&str),
 ) -> Result<BundleFiles, String> {
-    reconstruct_bundle_plan(raw, path, root, symbols, None, &BTreeSet::new(),
-        pre_entry_unit_splice_enabled(), false, Some(sibling_directory(path)), Some(progress))
+    reconstruct_exe_project(raw, path, root, symbols, ProjectMode::WithoutCompiler, Some(progress))
 }
 
 /// Build the bundle and emit only its main file, without sibling TPU names.
@@ -58,7 +57,7 @@ pub fn reconstruct_exe_main(
     progress: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
     let plan = reconstruct_bundle_plan(
-        raw, path, root, symbols, None, &BTreeSet::new(),
+        raw, path, root, symbols, None, UnitPolicy::Normal,
         pre_entry_unit_splice_enabled(), true, None, Some(&mut *progress),
     );
     let source = match plan.and_then(|mut bundle| {
@@ -92,24 +91,65 @@ pub fn reconstruct_exe_bundle_with_splice(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
 ) -> Result<BundleFiles, String> {
-    reconstruct_bundle_plan(raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
+    reconstruct_bundle_plan(raw, path, root, symbols, rejected_aliases, UnitPolicy::Objects(force_objects), splice_main,
         rejected_aliases.is_some(), Some(sibling_directory(path)), None)
+}
+
+/// Retry equal-size code discrepancies with runtime helper lifts disabled.
+/// A retry is still eligible for Pascal source and for ledger comparison.
+pub fn reconstruct_exe_bundle_for_link(
+    raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
+    rejected_aliases: &BTreeSet<String>, rtl_unsafe: &BTreeSet<i64>,
+) -> Result<BundleFiles, String> {
+    let mode = ProjectMode::Verify { rejected_aliases, rtl_unsafe };
+    reconstruct_exe_project(raw, path, root, symbols, mode, None)
+}
+
+/// Reporting is independent of whether the project will be linked. An
+/// explicitly unlinked plan permits source dependencies; a missing compiler
+/// requires the conservative fallback.
+pub enum ProjectMode<'a> {
+    Unlinked,
+    WithoutCompiler,
+    Verify { rejected_aliases: &'a BTreeSet<String>, rtl_unsafe: &'a BTreeSet<i64> },
+}
+
+pub fn reconstruct_exe_project(
+    raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
+    mode: ProjectMode<'_>, progress: Option<&mut dyn FnMut(&str)>,
+) -> Result<BundleFiles, String> {
+    let (rejected, policy, dependencies) = match mode {
+        ProjectMode::Unlinked => (None, UnitPolicy::Normal, true),
+        ProjectMode::WithoutCompiler => (None, UnitPolicy::Normal, false),
+        ProjectMode::Verify { rejected_aliases, rtl_unsafe } =>
+            (Some(rejected_aliases), UnitPolicy::NoHelpers(rtl_unsafe), true),
+    };
+    reconstruct_bundle_plan(raw, path, root, symbols, rejected, policy,
+        pre_entry_unit_splice_enabled(), dependencies, Some(sibling_directory(path)), progress)
+}
+
+#[derive(Clone, Copy)]
+enum UnitPolicy<'a> {
+    Normal,
+    Objects(&'a BTreeSet<i64>),
+    NoHelpers(&'a BTreeSet<i64>),
 }
 
 fn reconstruct_bundle_plan(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
-    rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
+    rejected_aliases: Option<&BTreeSet<String>>, policy: UnitPolicy<'_>, splice_main: bool,
     allow_source_dependencies: bool, tpu_dir: Option<&Path>, progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<BundleFiles, String> {
+    let mut caches = HashMap::new();
     let (mut files, changes, mut names, mut can_trial) = reconstruct_bundle_attempt(
-        raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-        allow_source_dependencies, tpu_dir, None, None, false, progress,
+        raw, path, root, symbols, rejected_aliases, policy, splice_main,
+        allow_source_dependencies, tpu_dir, None, None, false, None, &mut caches, progress,
     )?;
     let mut applied_changes = None;
     if let Some(changes) = changes.as_ref() {
         if let Ok((refined, _, refined_names, trial)) = reconstruct_bundle_attempt(
-            raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-            allow_source_dependencies, tpu_dir, Some(changes), None, false, None,
+            raw, path, root, symbols, rejected_aliases, policy, splice_main,
+            allow_source_dependencies, tpu_dir, Some(changes), None, false, None, &mut caches, None,
         ) {
             files = refined;
             names = refined_names;
@@ -124,8 +164,8 @@ fn reconstruct_bundle_plan(
             restored: names,
         };
         if let Ok((relaid, _, relaid_names, trial)) = reconstruct_bundle_attempt(
-            raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-            allow_source_dependencies, tpu_dir, applied_changes, Some(&relay), false, None,
+            raw, path, root, symbols, rejected_aliases, policy, splice_main,
+            allow_source_dependencies, tpu_dir, applied_changes, Some(&relay), false, None, &mut caches, None,
         ) {
             if relaid_names == relay.restored {
                 files = relaid;
@@ -136,8 +176,8 @@ fn reconstruct_bundle_plan(
     }
     if can_trial && tpu_dir.is_some() {
         if let Ok((candidate, _, _, _)) = reconstruct_bundle_attempt(
-            raw, path, root, symbols, rejected_aliases, force_objects, splice_main,
-            allow_source_dependencies, tpu_dir, applied_changes, applied_relay.as_ref(), true, None,
+            raw, path, root, symbols, rejected_aliases, policy, splice_main,
+            allow_source_dependencies, tpu_dir, applied_changes, applied_relay.as_ref(), true, None, &mut caches, None,
         ) {
             files.low_prefix_trial = Some(Box::new(candidate));
         }
@@ -155,44 +195,59 @@ fn present_bundle(files: BundleFiles) -> BundleFiles {
 
 type BundleAttempt = (BundleFiles, Option<KindChanges>, HashMap<String, String>, bool);
 
+struct OwnerRetry<'a> {
+    host: Option<i64>,
+    decoded: &'a [i64],
+    audits: &'a IndexMap<String, String>,
+}
+
 fn reconstruct_bundle_attempt(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
-    rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
+    rejected_aliases: Option<&BTreeSet<String>>, policy: UnitPolicy<'_>, splice_main: bool,
     allow_source_dependencies: bool, tpu_dir: Option<&Path>,
     kind_changes: Option<&KindChanges>, relay_names: Option<&RelayNames>,
     trial_low_prefix: bool,
+    retry: Option<OwnerRetry<'_>>,
+    caches: &mut HashMap<i64, UnitCache>,
     mut progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<BundleAttempt, String> {
     let announcement = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
     let (image, main) = crate::exe::analyse_main(raw, announcement)?;
     let system = main.system_segment.ok_or("main block has no System segment")?;
+    if let Some(log) = &mut progress {
+        log("segments: scanning stock windows");
+    }
     let libraries = bundled_tpls_at(root).map_err(|error| error.to_string())?;
     let segments = qualify_segments(&image, Some(system), &libraries);
-    if let Some(callback) = progress {
+    if let Some(callback) = progress.as_mut() {
         let units = segments.iter().filter(|segment| segment.kind == SegmentKind::Unit).count();
         let systems = segments.iter().filter(|segment| segment.kind == SegmentKind::System).count();
         callback(&format!("bundle: {units} unit segments, {systems} System segments"));
     }
     let kinds: HashMap<_, _> = segments.iter().map(|segment| (segment.paragraph, segment.kind)).collect();
+    if let Some(log) = &mut progress {
+        log("entries: deriving unit entries");
+    }
     let mut layout = bundle_layout(&image, |paragraph| kinds.get(&paragraph).copied());
     let inits = unit_init_entries(&main.instructions);
     let catalog = StockCatalog::discover(root);
-    let stock = catalog.bind_units(&image, &mut layout, &kinds, &inits);
     let patches = crate::stock_catalog::PatchedUnit::discover(root);
+    let (stock, matched_patches) = catalog.bind_with_patches(&image, &mut layout, &kinds, &inits, &patches);
+    if let Some(log) = &mut progress {
+        let count: usize = layout.entries.values().map(IndexMap::len).sum();
+        log(&format!("  entries: {count} unit entries"));
+    }
     let mut provided_tpus = IndexMap::new();
     let mut repoints = stock.repoints;
     for segment in &segments {
         let paragraph = segment.paragraph;
-        if !stock.patched_paragraphs.contains(&paragraph)
-            || layout.entries.get(&paragraph).is_some_and(|entries| entries.iter().any(|(&offset, name)| {
-                inits.get(&paragraph) != Some(&offset) && *name == format!("P{offset:04X}")
-            }))
+        let Some(&patch) = matched_patches.get(&paragraph) else { continue };
+        if layout.entries.get(&paragraph).is_some_and(|entries| entries.iter().any(|(&offset, name)| {
+            inits.get(&paragraph) != Some(&offset) && *name == format!("P{offset:04X}")
+        }))
         {
             continue;
         }
-        let Some(patch) = patches.iter().find(|patch| stock.providers.get(&paragraph).is_some_and(|provider| {
-            provider.eq_ignore_ascii_case(&patch.name) && patch.matches(&image, paragraph, segment.size)
-        })) else { continue };
         let Some(fixups) = crate::stock_catalog::demotion_repoints(
             &image, &layout, &kinds, paragraph, &stock.demoted,
         ) else { continue };
@@ -203,7 +258,13 @@ fn reconstruct_bundle_attempt(
     let patched: HashSet<_> = provided_tpus.keys().copied().collect();
     let demoted: HashMap<_, _> = stock.demoted.into_iter().collect();
     let demoted_paragraphs: HashSet<_> = demoted.keys().copied().collect();
-    let system_symbols = layout.units.shift_remove(&system).ok_or("missing System segment")?;
+    // A relocation-free, mostly empty System range may already be part
+    // of the preceding object. Its base public belongs to that host.
+    let system_host = layout.hosts.get(&system).copied();
+    let system_symbols = layout.units.shift_remove(&system).or_else(|| {
+        let host = layout.units.get(&system_host?)?;
+        Some((host.0.clone(), format!("TPDR{system:04X}")))
+    }).ok_or("missing System segment")?;
     let size = segments.iter().find(|segment| segment.paragraph == system)
         .ok_or("missing System code segment")?.size;
     let init = inits.get(&system).copied();
@@ -213,6 +274,8 @@ fn reconstruct_bundle_attempt(
     let mut sources = IndexMap::new();
     let mut binaries = IndexMap::new();
     let mut span_counts = std::collections::BTreeMap::new();
+    let mut decoded = HashSet::new();
+    let mut audits = IndexMap::<String, String>::new();
     let mut main_symbols = MainBundleSymbols::default();
     let mut low_data_plan = None;
     let mut can_trial_low_prefix = false;
@@ -220,18 +283,25 @@ fn reconstruct_bundle_attempt(
     // Unknown System bytes must stay in the extracted object. Without a
     // stock match we have no basis for substituting the compiler's library.
     let mut system_pinned = !stock_system;
-    let mut check_data_base = false;
+    let mut pad_owner = None;
     let mut padding = HashSet::new();
     let mut vote_layout = None;
     let mut votes = Vec::new();
-    let mut original_kinds = HashMap::new();
     let mut unit_relocation_targets = IndexMap::new();
     let mut object_entry_names = HashSet::new();
     let system_range = system_data_range(&image, layout.data_paragraph);
+    // Both the debug budget and final renames must use the same assignment
+    // of sibling TPUs, including any filler absorbed into a unit's extent.
+    let siblings = tpu_dir.filter(|_| !layout.units.is_empty()).map(|directory| {
+        let bounds = layout.units.keys().map(|&para| (para, layout.bounds[&para])).collect();
+        crate::tpu_match::match_tpu_units(&image.image, &image.reloc_linear(), &bounds, directory)
+    }).unwrap_or_default();
     if !layout.units.is_empty() {
         let requirements = unit_requirements(&image, &layout, system, &kinds, &demoted_paragraphs)?;
         resolve_entry_collisions(&mut layout, &patched);
-        layout.units.insert(system, system_symbols.clone());
+        if system_host.is_none() {
+            layout.units.insert(system, system_symbols.clone());
+        }
         let mut relocations = bundle_relocations(&image, &layout, &repoints);
         layout.units.shift_remove(&system);
         relocations.dependencies.shift_remove(&system);
@@ -245,28 +315,40 @@ fn reconstruct_bundle_attempt(
                 && !demoted_paragraphs.contains(holder) && !patched.contains(holder))
             .flat_map(|(_, targets)| targets).copied().collect();
         for &paragraph in layout.units.keys() {
+            // A documentary library object never links. Keep its original
+            // reference to the data head exported by the companion object.
+            if demoted_paragraphs.contains(&paragraph) && layout.hosts.contains_key(&layout.data_paragraph) {
+                continue;
+            }
             relocations.set_data_carrier(&image, &layout, paragraph, "Input");
         }
-        let data_plan = if requirements.data.is_empty() {
-            None
-        } else {
+        let per_owner = std::env::var_os("TPDECOMP_PER_OWNER_LINK").as_deref() == Some("1".as_ref());
+        let whole_host = retry.as_ref().and_then(|retry| retry.host);
+        let mut main_owner = false;
+        let mut needs_single_host = false;
+        let mut audit_record = None;
+        let data_plan = 'data: {
             let units: Vec<_> = layout.units.keys().copied()
                 .filter(|paragraph| !demoted_paragraphs.contains(paragraph)).collect();
+            if units.is_empty() {
+                break 'data None;
+            }
             let flags = crate::config::active().layout_flags();
-            let mut model = plan_bundle_variables(&image, &main, layout.data_paragraph, &units,
-                &relocations.dependencies, &HashSet::new(), &patched, &flags)?
-                .ok_or("bundle requires a shared data model")?;
-            if model.partition.is_none() {
-                return Err("shared data ownership declines".into());
+            if let Some(log) = &mut progress {
+                log("var model: sweeping data segment");
             }
-            let first_declared = model.items.first().map(|(_, offset, _)| *offset);
-            if let Some(&address) = requirements.data.iter().filter(|&&address| {
-                // References before the application block can remain numeric DS operands.
-                first_declared.is_none_or(|start| address >= start)
-                    && !model.items.iter().any(|(_, offset, size)| (*offset..*offset + *size).contains(&address))
-            }).min() {
-                return Err(format!("unit DS offset {address:04X}h is outside the shared data model"));
+            let Some(mut model) = plan_bundle_variables(&image, &main, layout.data_paragraph, &units,
+                &relocations.dependencies, &HashSet::new(), &patched, &flags)? else {
+                break 'data None;
+            };
+            // Refine the entire record before choosing a single host. A
+            // failed owner must not constrain the retry to its old slice.
+            if model.partition.is_none() || retry.is_some() {
+                model.use_main();
+                main_owner = whole_host.is_none();
             }
+            // References outside a successful carve (e.g. a pushed file
+            // address) have no symbolic binding and stay numeric in BASM.
             // Provided TPUs allocate their own globals, just like stock units.
             let foreign: Vec<_> = demoted.keys().chain(patched.iter()).map(|&paragraph| ForeignData {
                 paragraph, range: None, demoted: demoted_paragraphs.contains(&paragraph),
@@ -278,9 +360,18 @@ fn reconstruct_bundle_attempt(
             let helpers = crate::helpers::shape_offsets(&image.image[start..end]).into_iter()
                 .map(|(offset, shape)| (offset, shape.name)).collect();
             let app_units: Vec<_> = units.iter().copied().filter(|paragraph| !patched.contains(paragraph)).collect();
-            let mut ownership = classify_data_ownership(&image, &main, &model.items, &app_units, &foreign, &helpers);
+            let references = ownership_evidence(&image, &main, &app_units, &foreign, &helpers);
+            let mut ownership = references.classify(&model.items);
             model.items = ownership.items;
             let partition = model.partition.as_mut().unwrap();
+            if main_owner {
+                // With no decoded host, the whole refined record belongs to
+                // main. Unit-only pushes no longer establish standard files.
+                let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+                let code: Vec<_> = prefix.verified_instructions().chain(&main.instructions).cloned().collect();
+                ownership.standard_files = crate::main_text::standard_files(&code, &helpers, &model.items);
+                ownership.skip.clone_from(&ownership.standard_files);
+            }
             if partition.legacy {
                 if let Some(range) = &system_range {
                     if let Some((_, first_unit, _)) = model.items.iter().find(|(_, offset, _)| *offset >= range.end) {
@@ -297,20 +388,24 @@ fn reconstruct_bundle_attempt(
                     }
                 }
             }
-            let evidence = LayoutEvidence::new(&image, &main, &app_units, splice_main);
-            let prefix_end = system_range.as_ref().map_or(0, |range| range.start);
-            if prefix_end > 2 && main_program_file(path) != "TPDLOW.PAS"
-                && !layout.units.values().any(|(name, _)| name.eq_ignore_ascii_case(low_data::UNIT))
-            {
-                low_data_plan = LowDataPlan::collect(&image, &app_units, layout.data_paragraph, prefix_end);
+            // A raw prefix still supplies evidence for the unit declarations.
+            if let Some(log) = &mut progress {
+                log(&format!("  var model: {} items; sweeping layouts", model.items.len()));
             }
+            let evidence = LayoutEvidence::new(&image, &main, &app_units, true);
+            let prefix_end = system_range.as_ref().map_or(0, |range| range.start);
             let owned = |base: i64, width: i64| {
                 let end = base + width;
                 width > 0 && base >= prefix_end && end <= partition.model_end
                     && (end <= partition.cut || partition.segments.iter().any(|&(low, high, _)| {
                         low <= base && end <= high
                     }))
-                    && !(base..end).any(|offset| ownership.skip.contains(&offset))
+                    // A foreign read can suppress an unused gap but cannot
+                    // veto a recovered typed extent. Preserve measured
+                    // System storage, standard files and demoted writes.
+                    && !(base..end).any(|offset| ownership.standard_files.contains(&offset)
+                        || ownership.unblocked.contains(&offset)
+                        || system_range.as_ref().is_some_and(|range| range.contains(&offset)))
             };
             main_symbols.pointer_layouts = evidence.pointer_fields(&helpers);
             main_symbols.pointer_layouts.retain(|base, fields| {
@@ -319,13 +414,11 @@ fn reconstruct_bundle_attempt(
             main_symbols.table_layouts = evidence.data_tables(&helpers);
             main_symbols.record_layouts = evidence.record_tables(&helpers, &mut main_symbols.table_layouts);
             crate::record_tables::fold_straddled_records(&mut main_symbols.record_layouts, &model.items);
-            if splice_main {
-                let counted = crate::record_tables::counted_loop_records(
-                    &main.pre_entry, &main.pre_entry_relocs, &helpers, &model.items, &ownership.skip,
-                );
-                for (base, layout) in counted {
-                    main_symbols.record_layouts.entry(base).or_insert(layout);
-                }
+            let counted = crate::record_tables::counted_loop_records(
+                &main.pre_entry, &main.pre_entry_relocs, &helpers, &model.items, &ownership.skip,
+            );
+            for (base, layout) in counted {
+                main_symbols.record_layouts.entry(base).or_insert(layout);
             }
             main_symbols.table_layouts.retain(|base, (count, stride, kind, cap)| {
                 owned(*base, *count * *stride) && match (kind.as_str(), *stride) {
@@ -364,15 +457,29 @@ fn reconstruct_bundle_attempt(
                 &mut model.items, &image, &main, &app_units, &helpers, &reserved,
                 prefix_end, kind_changes.is_none(),
             );
+            if !main_owner {
+                ownership = references.classify(&model.items);
+                model.items = ownership.items;
+            }
             if let Some((globals, _)) = kind_changes {
                 for (kind, offset, _) in &mut model.items {
                     if let Some(new_kind) = globals.get(offset) {
-                        original_kinds.insert(*offset, kind.clone());
                         kind.clone_from(new_kind);
                     }
                 }
             } else {
                 vote_layout = Some((model.items.clone(), kind_evidence));
+            }
+            // A unit can turn leading filler into a named cell. Only the
+            // refined boundary can bound an unmarked initialized prefix.
+            let low_limit = system_range.as_ref().map_or_else(|| {
+                model.items.iter().find(|(kind, _, _)| !matches!(kind.as_str(), "filler" | "bytes" | "shbytes"))
+                    .map_or(0x52, |item| item.1)
+            }, |range| range.start);
+            if low_limit > 2 && main_program_file(path) != "TPDLOW.PAS"
+                && !layout.units.values().any(|(name, _)| name.eq_ignore_ascii_case(low_data::UNIT))
+            {
+                low_data_plan = LowDataPlan::collect(&image, &app_units, layout.data_paragraph, low_limit);
             }
             let declared = |kind: &str, base| model.items.iter().any(|item| item.0 == kind && item.1 == base);
             main_symbols.table_layouts.retain(|base, _| declared("table", *base));
@@ -410,46 +517,105 @@ fn reconstruct_bundle_attempt(
                     }
                 }
             }
+            // Preserve offsets for the declaration tiler, but allocate no
+            // application storage for the two words owned by System.
+            let seed = crate::bundle_data::system_seed_offset(&model.items, system_range.clone())
+                .filter(|&seed| [seed, seed + 2].iter().all(|&address| {
+                    model.items.iter().any(|item| item.1 == address && item.2 == 2)
+                }));
+            let mut system_items = Vec::new();
+            if let Some(seed) = seed {
+                for item in &mut model.items {
+                    if item.1 == seed || item.1 == seed + 2 {
+                        system_items.push(item.clone());
+                        item.0 = "filler".into();
+                    }
+                }
+                ownership.skip.extend(seed..seed + 4);
+            }
             let layouts = GlobalLayouts {
                 pointers: &main_symbols.pointer_layouts, tables: &main_symbols.table_layouts, records: &records,
                 record_bases: &record_bases, overlays: &overlay_bases,
             };
-            let mut declarations = model.declarations(&ownership.skip, layouts, true);
-            if declarations.is_none() && model.use_legacy_host(&app_units, &relocations.dependencies, &patched)? {
-                declarations = model.declarations(&ownership.skip, layouts, true);
-            }
-            let mut declarations = declarations.ok_or("shared data declarations decline")?;
+            // In a per-owner link, only the library's own storage can
+            // replace a gap. A foreign read alone cannot supply its bytes.
+            let mut unit_skip = ownership.skip.clone();
             let partition = model.partition.as_ref().unwrap();
-            for &(source, target) in &partition.edges {
-                relocations.dependencies.entry(source).or_default().insert(target);
+            if per_owner && !main_owner && whole_host.is_none() && !partition.legacy {
+                if let Some(range) = &system_range {
+                    // A carve can be clipped forward, never extended backward
+                    // over a main-owned cell. Probe decoded hosts before moving
+                    // the whole record, just as for a declined block owner.
+                    needs_single_host = model.can_host_record() && model.items.iter()
+                        .find(|(_, at, _)| *at >= range.end)
+                        .is_some_and(|(_, at, _)| *at < partition.cut);
+                }
+                for (i, (kind, start, size)) in model.items.iter().enumerate() {
+                    if kind == "filler" {
+                        // Restore foreign-only gaps, but not the tail of
+                        // System and its alignment before the first field.
+                        // Keep the original skip evidence for that interval.
+                        if system_range.as_ref().is_some_and(|range| {
+                            let end = (range.end + 3) & !3;
+                            range.contains(&partition.cut) && range.contains(start)
+                                && *start + size == end && model.items.get(i + 1)
+                                    .is_some_and(|(kind, at, _)| *at == end && kind != "filler")
+                        }) {
+                            continue;
+                        }
+                        for offset in *start..start + size {
+                            unit_skip.remove(&offset);
+                        }
+                    }
+                }
+                unit_skip.extend(ownership.unblocked);
+                if let Some(seed) = seed {
+                    unit_skip.extend(seed..seed + 4);
+                }
             }
+            // Foreign reads suppress unused unit filler, not the program's
+            // prefix. Keep the provider skips for System and low-data trials.
+            let mut main_skip = ownership.standard_files.clone();
+            if let Some(range) = &system_range {
+                let end = (range.end + 3) & !3;
+                main_skip.extend(ownership.skip.iter().copied().filter(|&address| address < end));
+            }
+            if main_owner && retry.is_none() && model.can_host_record() {
+                // A failed prospective host still documents its original
+                // record. It must not publish that copy in the live wrapper.
+                audit_record = crate::data_layout::global_record(&model.items, 0x52, &unit_skip, layouts, true);
+            }
+            let mut declarations = if let Some(OwnerRetry { host: Some(host), decoded, .. }) = &retry {
+                if !model.can_host_record() || !model.use_legacy_host(&[*host], &relocations.dependencies, decoded)? {
+                    return Err("no usable single data host".into());
+                }
+                let base = model.partition.as_ref().unwrap().cut;
+                crate::data_layout::global_record(&model.items, base, &unit_skip, layouts, true)
+                    .map(|block| crate::bundle_data::BundleDeclarations {
+                        main: None, units: [(*host, block)].into(),
+                    })
+            } else {
+                model.declarations_with_unit_skip(&main_skip, &unit_skip, layouts, true)
+            };
+            if declarations.is_none() && !main_owner && retry.is_none() && !model.partition.as_ref().unwrap().legacy
+                && model.use_legacy_host(&app_units, &relocations.dependencies, &app_units)?
+            {
+                unit_skip.clone_from(&ownership.skip);
+                declarations = model.declarations_with_unit_skip(&main_skip, &unit_skip, layouts, true);
+            }
+            let declarations = declarations.ok_or("shared data declarations decline")?;
+            let partition = model.partition.as_ref().unwrap();
             if crate::config::active().drop_padding {
                 let ranges = std::iter::once((i64::MIN, partition.cut))
                     .chain(partition.segments.iter().map(|&(low, high, _)| (low, high)));
                 for (low, high) in ranges {
                     let items = model.items.iter().filter(|(_, offset, size)| low <= *offset && *offset + *size <= high)
                         .cloned().collect();
-                    padding.extend(crate::data_layout::padding_filler_offsets(items, ownership.skip.clone()));
+                    let skip = if low == i64::MIN { &main_skip } else { &unit_skip };
+                    padding.extend(crate::data_layout::padding_filler_offsets(items, skip.clone()));
                 }
                 padding.retain(|offset| !overlay_bases.contains(offset));
             }
-            let seed = system_range.as_ref()
-                .filter(|range| range.start > 2).map(|range| range.start + 0x3C)
-                .filter(|&seed| {
-                    for block in declarations.units.values_mut().chain(declarations.main.iter_mut()) {
-                        let low = format!("  G{seed:04X}: Integer;");
-                        let high = format!("  G{:04X}: Integer;", seed + 2);
-                        if let Some(index) = block.fields.windows(2).position(|pair| {
-                            pair[0].starts_with(&low) && pair[1].starts_with(&high)
-                        }) {
-                            block.fields.splice(index..index + 2, [
-                                format!("  G{seed:04X}: array[0..1] of Integer absolute System.RandSeed;"),
-                            ]);
-                            return true;
-                        }
-                    }
-                    false
-                });
             if !trial_low_prefix && low_data_plan.is_some()
                 && declarations.main.as_ref().is_some_and(|block| block.fields.is_empty())
             {
@@ -457,9 +623,17 @@ fn reconstruct_bundle_attempt(
                     main_prefix_gaps(&model.items, &ownership.skip, range, seed, layouts)
                 }).unwrap_or_default();
             }
-            Some((model, declarations, ownership.standard_files, seed, overlay_bases))
+            Some((model, declarations, ownership.standard_files, system_items, overlay_bases))
         };
-        let groups = group_units(&mut layout, &relocations.dependencies, &kinds, &demoted_paragraphs)?;
+        // A data uses edge affects scope, but is not a code relocation
+        // that an object caller must repoint to a public procedure.
+        let mut dependencies = relocations.dependencies.clone();
+        if let Some((model, ..)) = &data_plan {
+            for &(source, target) in &model.partition.as_ref().unwrap().edges {
+                dependencies.entry(source).or_default().insert(target);
+            }
+        }
+        let groups = group_units(&mut layout, &dependencies, &kinds, &demoted_paragraphs)?;
         let uses = split_main(&main.instructions, true)
             .and_then(|split| startup_init_order(&main.instructions[..split.body.start], system))
             .and_then(|order| startup_uses_order(&order, &layout.units, &demoted,
@@ -483,8 +657,7 @@ fn reconstruct_bundle_attempt(
             main_symbols.code_units[&paragraph].0.clone_from(name);
         }
         main_symbols.entries = layout.entries.clone();
-        if let Some((model, declarations, standard_files, seed, overlays)) = &data_plan {
-            check_data_base = model.items.first().is_some_and(|(_, offset, _)| *offset == 0x52);
+        if let Some((model, declarations, standard_files, system_items, overlays)) = &data_plan {
             let partition = model.partition.as_ref().unwrap();
             let visible = main_symbols.uses.iter().cloned().collect();
             // The main variable map names declared cells. Unit renderers
@@ -492,13 +665,26 @@ fn reconstruct_bundle_attempt(
             let main_overlays = overlays.iter().copied().filter(|offset| {
                 main_symbols.table_layouts[offset].2 != "byte"
             });
+            let mut variables = bundle_variable_symbols(&model.items, main_overlays, |address, kind| {
+                partition.qualifier(address, kind, None, &layout.units, &visible)
+            });
+            let mut fields = declarations.main.as_ref().map(|block| block.fields.clone()).unwrap_or_default();
+            if !system_items.is_empty() {
+                let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+                let code: Vec<_> = prefix.verified_instructions().chain(&main.instructions).cloned().collect();
+                let (cells, lines) = crate::bundle_data::system_aliases(
+                    system_items, system_range.clone(), &crate::bundle_data::data_references(&code),
+                );
+                variables.names.extend(cells);
+                fields.extend(lines.iter().cloned());
+                if !main_prefix_fields.is_empty() {
+                    main_prefix_fields.extend(lines);
+                }
+            }
             main_symbols.globals = Some(MainBundleGlobals {
-                variables: bundle_variable_symbols(&model.items, *seed, main_overlays, |address, kind| {
-                    let original = original_kinds.get(&address).map_or(kind, String::as_str);
-                    partition.qualifier(address, original, None, &layout.units, &visible)
-                }),
+                variables,
                 types: data_types_for(declarations.main.as_ref(), &main_symbols),
-                fields: declarations.main.as_ref().map(|block| block.fields.clone()).unwrap_or_default(),
+                fields,
                 standard_files: standard_files.clone(),
             });
         }
@@ -532,18 +718,23 @@ fn reconstruct_bundle_attempt(
             }
         }
         let candidates: Vec<_> = layout.units.keys().copied().filter(|paragraph| {
-            !demoted_paragraphs.contains(paragraph) && !patched.contains(paragraph)
+            kinds.get(paragraph) == Some(&SegmentKind::Unit) && Some(*paragraph) != system_host
+                && !demoted_paragraphs.contains(paragraph) && !patched.contains(paragraph)
         }).collect();
         let line_tables = tpu_dir.map(|directory| {
-            crate::tpu_match::sibling_line_tables(&image, &layout, &candidates, directory)
+            crate::tpu_match::sibling_line_tables(&layout, &siblings, directory)
         }).unwrap_or_default();
         let no_tables = std::collections::BTreeMap::new();
+        let mut census = std::collections::BTreeMap::new();
+        if let Some(log) = &mut progress {
+            log("units: harvesting interfaces");
+        }
         let mut routines = if candidates.is_empty() {
             IndexMap::new()
         } else {
             let empty = IndexMap::new();
             let variables = main_symbols.globals.as_ref().map(|globals| &globals.variables.names).unwrap_or(&empty);
-            prepare_unit_routines(&image, &main, &layout, &candidates, variables)?
+            prepare_unit_candidates(&image, &main, &layout, &candidates, variables, Some(&mut census))?
         };
         if let Some((_, changes)) = kind_changes {
             for (&(paragraph, target, offset), kind) in changes {
@@ -561,10 +752,13 @@ fn reconstruct_bundle_attempt(
             }
         }
         let mut unit_aliases = HashMap::new();
+        let mut recovered_procedures = Vec::new();
         for (&paragraph, candidate) in &routines {
             let Ok(unit) = candidate else { continue };
+            // A rejected shell is absent from procedures. Keep the recovered
+            // interfaces of its siblings even when their unit needs an OBJ.
             let aliases = unit.slots.values().flatten().filter_map(|slot| {
-                slot.capacity.filter(|&size| size > 0 && slot.typename == "string")
+                slot.capacity.filter(|_| slot.typename == "string")
             }).map(|size| (size, format!("TSTR{size}"))).collect();
             for body in &unit.bodies.procedures {
                 let Some(name) = layout.entries.get(&paragraph).and_then(|entries| entries.get(&body.start)) else {
@@ -579,6 +773,9 @@ fn reconstruct_bundle_attempt(
                 let result = crate::exe::result_type(&body.instructions, slots);
                 if body.far && !declarations.contains_key(&(paragraph, name.clone())) {
                     main_symbols.procedure_interfaces.insert((paragraph, body.start), (slots.to_vec(), result));
+                    if result.is_none() && !parameters.is_empty() {
+                        recovered_procedures.push((paragraph, body.start));
+                    }
                 }
                 let declaration = match result {
                     Some(kind) => format!("function {name}{parameters}: {kind}"),
@@ -589,6 +786,11 @@ fn reconstruct_bundle_attempt(
             }
             unit_aliases.insert(paragraph, aliases);
         }
+        crate::bundle_plan::publish_unary_externals(
+            &image, &layout, &groups, &demoted_paragraphs, &patched, &routines,
+            &mut declarations, &mut main_symbols,
+        );
+        let arities = crate::main_text::simple_call_arities(&main_symbols, Some(system));
 
         let mut source_candidates = HashMap::new();
         let mut unit_plans = Vec::new();
@@ -615,16 +817,28 @@ fn reconstruct_bundle_attempt(
                     }
                 }
             }
-            if let [paragraph] = group.as_slice() {
-                let candidate = routines.shift_remove(paragraph).filter(|_| {
-                    !force_objects.contains(paragraph) && !unverified_object_targets.contains(paragraph)
+            unit_plans.push((group, interface, implementation));
+        }
+        let mut jobs = Vec::new();
+        let filename = path.file_name().unwrap_or_default().to_string_lossy();
+        let origin = filename.as_ref();
+        for (group, interface, implementation) in &unit_plans {
+            for paragraph in group {
+                let Some(candidate) = routines.shift_remove(paragraph) else { continue };
+                let name = &layout.units[paragraph].0;
+                let file = format!("{name}.PAS");
+                let count = span_counts.entry(file.clone()).or_insert(crate::report::SpanCount {
+                    converted: 0, total: 0, blocked: false,
                 });
-                if let Some(Ok(unit)) = candidate {
-                    let name = &layout.units[paragraph].0;
+                if let Ok(unit) = candidate {
+                    count.total += unit.layout.starts.len();
+                    let mut audit = census.remove(paragraph).unwrap();
                     let mut context = crate::s1b::SpanCtx {
-                        paragraph: *paragraph, rtl_safe: true, code_units: main_symbols.code_units.clone(),
+                        paragraph: *paragraph, code_units: main_symbols.code_units.clone(),
+                        rtl_safe: !matches!(policy, UnitPolicy::NoHelpers(units) if units.contains(paragraph)),
                         entries: main_symbols.entries.clone(), own_entries: main_symbols.entries.clone(),
                         sigs: main_symbols.signatures.clone(),
+                        far_arity: Some(arities.clone()),
                         pointer_layouts: main_symbols.pointer_layouts.clone(),
                         table_layouts: main_symbols.table_layouts.clone(),
                         record_layouts: main_symbols.record_layouts.clone(),
@@ -643,14 +857,21 @@ fn reconstruct_bundle_attempt(
                         }
                     }
                     let mut block = None;
-                    if let Some((model, declarations, standard_files, seed, overlays)) = &data_plan {
+                    let mut absolute_lines = Vec::new();
+                    if let Some((model, declarations, standard_files, system_items, overlays)) = &data_plan {
                         let partition = model.partition.as_ref().unwrap();
-                        let visible = interface.iter().chain(&implementation).cloned().collect();
-                        let vars = bundle_variable_symbols(&model.items, *seed, overlays.iter().copied(), |offset, kind| {
-                            let original = original_kinds.get(&offset).map_or(kind, String::as_str);
-                            partition.qualifier(offset, original, Some(*paragraph), &layout.units, &visible)
+                        let visible = interface.iter().chain(implementation).cloned().collect();
+                        let vars = bundle_variable_symbols(&model.items, overlays.iter().copied(), |offset, kind| {
+                            partition.qualifier(offset, kind, Some(*paragraph), &layout.units, &visible)
                         });
                         context.variables = vars.names;
+                        if let Some(code) = model.unit_streams.get(paragraph).filter(|_| !system_items.is_empty()) {
+                            let (cells, lines) = crate::bundle_data::system_aliases(
+                                system_items, system_range.clone(), &crate::bundle_data::data_references(code),
+                            );
+                            context.variables.extend(cells);
+                            absolute_lines = lines;
+                        }
                         context.arrays = vars.arrays;
                         context.string_caps = vars.string_caps;
                         context.standard_files = Some(standard_files.clone());
@@ -659,6 +880,8 @@ fn reconstruct_bundle_attempt(
                     if let Some(plan) = &low_data_plan {
                         plan.bind_unit(&mut context, *paragraph);
                     }
+                    let numeric_low = system_range.is_none() && low_data_plan.as_ref()
+                        .is_some_and(|plan| plan.has_user(*paragraph));
                     // Apply the cycle's interface/implementation split only to
                     // source units with a designated implementation partner.
                     // The other source units use their imports in implementation.
@@ -667,18 +890,80 @@ fn reconstruct_bundle_attempt(
                     } else {
                         (interface.as_slice(), implementation.as_slice())
                     };
-                    if let Some(source) = emit_independent_unit(
-                        unit, layout.data_paragraph, name, context, block,
-                        &data_types_for(block, &main_symbols), source_interface, source_implementation,
-                        (&system_symbols.0, &system_symbols.1), &unit_aliases[paragraph],
-                        line_tables.get(paragraph).unwrap_or(&no_tables),
-                        relay_names,
-                    ) {
-                        source_candidates.insert(*paragraph, source);
-                    }
+                    let audit_only = block.is_none() && audit_record.is_some();
+                    let block = block.or(audit_record.as_ref());
+                    let types = data_types_for(block, &main_symbols);
+                    let system = (system_symbols.0.as_str(), system_symbols.1.as_str());
+                    let aliases = &unit_aliases[paragraph];
+                    let tables = line_tables.get(paragraph).unwrap_or(&no_tables);
+                    let data_paragraph = layout.data_paragraph;
+                    let mut cache = caches.remove(paragraph).unwrap_or_default();
+                    jobs.push(move || {
+                        let total = unit.layout.starts.len();
+                        let source = emit_independent_unit(
+                            unit, data_paragraph, name, origin, context, block, audit_only, &types, source_interface,
+                            source_implementation, system, aliases, tables, relay_names,
+                            &mut audit, &absolute_lines, numeric_low, &mut cache,
+                        );
+                        (paragraph, group.len(), file, total, source, audit, cache)
+                    });
+                } else {
+                    count.blocked = true;
+                    count.total += crate::exe::analyse_linked_code(&image, *paragraph)
+                        .map_or(0, |code| code.spans.len());
                 }
             }
-            unit_plans.push((group, interface, implementation));
+        }
+        // Only the independent renderer runs on workers. Merge census,
+        // diagnostics and source candidates in the original compilation order.
+        if let Some(log) = &mut progress {
+            log("  units: decoding");
+        }
+        let probe = data_plan.as_ref().filter(|_| main_owner).map(|(model, ..)| model);
+        let no_record = probe.is_some_and(|model| !model.can_host_record());
+        let mut complete_objects = Vec::new();
+        for (paragraph, members, file, total, source, audit, cache) in crate::parallel::ordered(jobs, 4, |job| job()) {
+            caches.insert(*paragraph, cache);
+            let count = span_counts.get_mut(&file).unwrap();
+            let Some(source) = source else {
+                count.blocked = true;
+                continue;
+            };
+            let converted = total - audit.declined.len();
+            count.converted += converted;
+            let park_reason = if audit.park_reason.is_some() {
+                audit.park_reason
+            } else if members > 1 {
+                Some("merged segments")
+            } else if no_record || main_owner && retry.is_some() {
+                Some("no usable shared record")
+            } else if requirements.data_users.contains(paragraph)
+                && (data_plan.is_none() || probe.is_some_and(|model| !model.only_uncovered_refs(*paragraph))
+                    || retry.as_ref().is_some_and(|retry| !retry.decoded.contains(paragraph)))
+            {
+                Some("no shared data owner")
+            } else if matches!(policy, UnitPolicy::Objects(units) if units.contains(paragraph)) {
+                Some("forced object")
+            } else if unverified_object_targets.contains(paragraph) {
+                Some("unverified object reference")
+            } else {
+                None
+            };
+            if let Some((_, (gate, _))) = audit.declined.first_key_value() {
+                count.blocked = true;
+                if converted != 0 {
+                    audits.entry(file).or_default().push_str(&crate::bundle_object::audit_comment(
+                        &source.source, converted as i64, total as i64, Some(gate), false, "",
+                    ));
+                }
+            } else if let Some(reason) = park_reason {
+                if members == 1 && (no_record || audit.park_reason.is_some()) {
+                    complete_objects.push(*paragraph);
+                }
+                audits.entry(file).or_default().push_str(&source.parked(total, reason));
+            } else {
+                source_candidates.insert(*paragraph, source);
+            }
         }
 
         let source_publics = source_candidates.iter().map(|(&paragraph, candidate)| {
@@ -687,16 +972,114 @@ fn reconstruct_bundle_attempt(
         let kept = relocations.repoint_source_entries(
             &image, &layout, &source_publics, &demoted_paragraphs, &patched,
         );
-        source_candidates.retain(|paragraph, _| kept.contains(paragraph));
+        source_candidates.retain(|paragraph, candidate| {
+            if kept.contains(paragraph) {
+                return true;
+            }
+            let file = format!("{}.PAS", layout.units[paragraph].0);
+            let count = span_counts[&file];
+            audits.insert(file, candidate.parked(count.total, "unresolved object reference"));
+            false
+        });
+        if let Some(log) = &mut progress {
+            log(&format!("  units: decoded {} of {}", source_candidates.len(), candidates.len()));
+        }
+        if let Some(retry) = retry {
+            if retry.host.map_or(!source_candidates.is_empty(), |host| !source_candidates.contains_key(&host)) {
+                return Err("single data host did not decode".into());
+            }
+            for (file, audit) in &mut audits {
+                if let Some(original) = retry.audits.get(file) {
+                    audit.clone_from(original);
+                }
+            }
+        } else {
+            let missing = data_plan.as_ref().is_some_and(|(model, blocks, ..)| {
+                let partition = model.partition.as_ref().unwrap();
+                partition.segments.iter().any(|&(_, _, owner)| {
+                    let file = format!("{}.PAS", layout.units[&owner].0);
+                    let partial_interface = per_owner && !partition.legacy && audits.contains_key(&file)
+                        && blocks.units.get(&owner).is_some_and(|block| !block.fields.is_empty());
+                    !source_candidates.contains_key(&owner) && !partial_interface
+                        && !matches!(policy, UnitPolicy::Objects(forced) if forced.contains(&owner))
+                        // The conservative plan deliberately keeps complete
+                        // wrappers when it cannot verify source dependencies.
+                        && (allow_source_dependencies || span_counts.get(&file).is_some_and(|count| count.blocked))
+                })
+            });
+            if missing || (main_owner || needs_single_host) && !source_candidates.is_empty() {
+                if let Some(callback) = progress.as_mut().filter(|_| missing) {
+                    callback("var carve: block owner did not decode; retrying with a single data owner");
+                }
+                // Recompute qualifications and dependencies, never just move
+                // declaration text between already rendered source units.
+                let mut ordered: Vec<_> = source_candidates.keys().copied().collect();
+                ordered.sort_unstable();
+                let hosts = ordered.iter().copied().map(Some).chain(missing.then_some(None));
+                for host in hosts {
+                    if let Ok(result) = reconstruct_bundle_attempt(
+                        raw, path, root, symbols, rejected_aliases, policy, splice_main,
+                        allow_source_dependencies, tpu_dir, kind_changes, relay_names,
+                        trial_low_prefix, Some(OwnerRetry { host, decoded: &ordered, audits: &audits }), caches, None,
+                    ) {
+                        return Ok(result);
+                    }
+                }
+            }
+        }
+        if let Some((model, ..)) = &data_plan {
+            let partition = model.partition.as_ref().unwrap();
+            if model.items[0].1 == 0x52 {
+                if main_owner {
+                    pad_owner = Some((main_program_file(path), true));
+                } else if let Some(&(0x52, _, owner)) = partition.segments.first() {
+                    let file = format!("{}.PAS", layout.units[&owner].0);
+                    if source_candidates.contains_key(&owner)
+                        || !allow_source_dependencies && span_counts.get(&file).is_some_and(|count| !count.blocked)
+                    {
+                        pad_owner = Some((file, false));
+                    }
+                }
+            }
+        }
+        // Only a compiled caller can require a recovered procedure header
+        // on an OBJ. Audit-only calls must not sharpen a bare external or
+        // consume an unrelated push in main. Stock, functions and unanimous
+        // one-word publications have independent evidence.
+        let mut hot: HashSet<_> = source_candidates.values()
+            .flat_map(|source| source.crossed.iter().copied()).collect();
+        if !complete_objects.is_empty() {
+            // A complete unit can need an object solely for data placement
+            // or startup. Keep unary headers only with independent cleanup
+            // and caller evidence, never from a partial audit alone.
+            let cleanup = crate::exe::unit_return_map(&image, &complete_objects);
+            let unary = recovered_procedures.iter().copied().filter(|key| {
+                cleanup.get(key) == Some(&2)
+                    && matches!(main_symbols.procedure_interfaces[key].0.as_slice(), [slot]
+                        if slot.typename == "Word" && slot.size == 2 && !slot.is_var
+                            && !slot.is_link && !slot.is_result)
+            });
+            hot.extend(crate::bundle_plan::unanimous_word_calls(
+                &image, &layout, &demoted_paragraphs, &patched, unary,
+            ));
+        }
+        for key @ (paragraph, offset) in recovered_procedures {
+            if source_candidates.contains_key(&paragraph) || hot.contains(&key) {
+                continue;
+            }
+            let name = &layout.entries[&paragraph][&offset];
+            declarations.remove(&(paragraph, name.clone()));
+            main_symbols.procedure_interfaces[&key].0.clear();
+        }
         object_entry_names.extend(relocations.offset_targets.values().flat_map(IndexMap::values).cloned());
 
-        for (group, mut interface, implementation) in unit_plans {
+        for (group, interface, mut implementation) in unit_plans {
             let mut notes = Vec::new();
             if let [paragraph] = group.as_slice() {
                 if let Some(candidate) = source_candidates.remove(paragraph) {
                     votes.extend(candidate.votes);
                     let file = format!("{}.PAS", layout.units[paragraph].0);
-                    span_counts.insert(file.clone(), candidate.count);
+                    decoded.insert(*paragraph);
                     sources.insert(file, candidate.source);
                     continue;
                 }
@@ -730,12 +1113,13 @@ fn reconstruct_bundle_attempt(
             let fields: Vec<_> = blocks.into_iter().flat_map(|block| block.fields.iter().cloned()).collect();
             if !fields.is_empty() {
                 data_declarations.push("var".into());
+                data_declarations.extend(crate::main_text::GLOBAL_NOTES.map(str::to_owned));
                 data_declarations.extend(fields);
             }
-            if group.iter().any(|paragraph| requirements.system_users.contains(paragraph)) {
-                interface.push(system_symbols.0.clone());
+            if system_host.is_none() && group.iter().any(|paragraph| requirements.system_users.contains(paragraph)) {
+                implementation.push(system_symbols.0.clone());
             }
-            system_pinned |= group.iter().filter(|paragraph| {
+            system_pinned |= system_host.is_none() && group.iter().filter(|paragraph| {
                 !patched.contains(paragraph) && !demoted_paragraphs.contains(paragraph)
             }).any(|paragraph| relocations.targets.get(paragraph).into_iter().flat_map(IndexMap::values)
                 .any(|target| target == &system_symbols.1 || layout.extra_publics[&system].contains_key(target)));
@@ -764,6 +1148,9 @@ fn reconstruct_bundle_attempt(
     }
     main_symbols.code_units.insert(system, system_symbols.clone());
     let comments = true;
+    if let Some(log) = &mut progress {
+        log("groups: reconstructing main program");
+    }
     let MainEmission { mut source, mut prefix_object, votes: mut main_votes, mut pre_entry_scan, group_metrics: mut main_group_metrics } =
         reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
     if source.contains("far reloc: not assemblable as-is") {
@@ -771,7 +1158,8 @@ fn reconstruct_bundle_attempt(
     }
 
     use crate::system_recovery::{place_system_unit, SystemPlacement, LINKED_NOTE};
-    let extras = &layout.extra_publics[&system];
+    let no_extras = IndexMap::new();
+    let extras = layout.extra_publics.get(&system).unwrap_or(&no_extras);
     let data_symbol = format!("TPDR{:04X}", layout.data_paragraph);
     // A zero-filled initialized data head can be merged into the System
     // object's range. A recovered System owns its DS references, and any
@@ -797,54 +1185,57 @@ fn reconstruct_bundle_attempt(
                 i64::from(u16::from_le_bytes([word[0], word[1]])) == system
             })
         }), alias_evidence, runtime_data_head);
-    if placement != SystemPlacement::Documentary {
+    if system_host.is_none() && placement != SystemPlacement::Documentary {
         main_symbols.uses.insert(0, system_symbols.0.clone());
         MainEmission { source, prefix_object, votes: main_votes, pre_entry_scan, group_metrics: main_group_metrics } =
             reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
     }
-    if placement == SystemPlacement::Alias {
-        let bounds = &mut layout.bounds[&system];
-        bounds.1 = bounds.0;
-        if runtime_data_head {
-            layout.extra_publics[&system].clear();
-            layout.hosts.shift_remove(&layout.data_paragraph);
+    // Without a measured System provider, a decoded numeric table arm
+    // still needs its initialized bytes even if the statement stayed BASM.
+    let low_data_plan = low_data_plan.filter(|plan| {
+        std::iter::once(&source).chain(sources.values()).any(|source| low_data::uses_table_views(source))
+            || system_range.is_none() && decoded.iter().any(|&paragraph| plan.has_user(paragraph))
+    });
+    if system_host.is_none() {
+        if placement == SystemPlacement::Alias {
+            let bounds = &mut layout.bounds[&system];
+            bounds.1 = bounds.0;
+            if runtime_data_head {
+                layout.extra_publics[&system].clear();
+                layout.hosts.shift_remove(&layout.data_paragraph);
+            }
         }
-    }
-    let mut notes = vec![LINKED_NOTE.into()];
-    notes.extend(stock_note);
-    layout.units.insert(system, system_symbols.clone());
-    let low_data_plan = low_data_plan.filter(|_| std::iter::once(&source).chain(sources.values())
-        .any(|source| low_data::uses_table_views(source)));
-    let documentary_low_data = placement == SystemPlacement::Documentary && low_data_plan.is_some();
-    let mut relocations = bundle_relocations(&image, &layout, &Default::default());
-    let data_carrier = if documentary_low_data { "Low" } else { "Input" };
-    let has_data_fixups = relocations.set_data_carrier(&image, &layout, system, data_carrier);
-    let interface: Vec<_> = (documentary_low_data && has_data_fixups).then(|| low_data::UNIT.to_owned())
-        .into_iter().collect();
-    let documentary = emit_object_unit(&image, &layout, &relocations, ObjectUnit {
-        members: &[system], notes: &notes, interface_uses: &interface, implementation_uses: &[],
-        data_declarations: &[], public_declarations: &Default::default(),
-        init: if stock_system { ObjectInit::Empty } else {
-            init.and_then(|offset| layout.entries.get(&system)?.get(&offset))
-                .filter(|name| layout.extra_publics[&system].contains_key(*name))
-                .map_or(ObjectInit::Empty, |name| ObjectInit::Repoint(name))
-        },
-    })?;
-    sources.insert(format!("{}.PAS", documentary.name), documentary.source);
-    binaries.extend(documentary.objects);
-    placement.apply(&system_symbols.0, &system_symbols.1, &mut sources, &mut binaries)?;
-    placement.update_uses(&mut source, &system_symbols.0);
-    if placement == SystemPlacement::Documentary {
-        layout.units[&system].0.insert(0, '_');
+        let mut notes = vec![LINKED_NOTE.into()];
+        notes.extend(stock_note);
+        layout.units.insert(system, system_symbols.clone());
+        let documentary_low_data = placement == SystemPlacement::Documentary && low_data_plan.is_some();
+        let mut relocations = bundle_relocations(&image, &layout, &Default::default());
+        let data_carrier = if documentary_low_data { "Low" } else { "Input" };
+        let has_data_fixups = relocations.set_data_carrier(&image, &layout, system, data_carrier);
+        let implementation: Vec<_> = (documentary_low_data && has_data_fixups).then(|| low_data::UNIT.to_owned())
+            .into_iter().collect();
+        let documentary = emit_object_unit(&image, &layout, &relocations, ObjectUnit {
+            members: &[system], notes: &notes, interface_uses: &[], implementation_uses: &implementation,
+            data_declarations: &[], public_declarations: &Default::default(),
+            init: if stock_system { ObjectInit::Empty } else {
+                init.and_then(|offset| layout.entries.get(&system)?.get(&offset))
+                    .filter(|name| layout.extra_publics[&system].contains_key(*name))
+                    .map_or(ObjectInit::Empty, |name| ObjectInit::Repoint(name))
+            },
+        })?;
+        sources.insert(format!("{}.PAS", documentary.name), documentary.source);
+        binaries.extend(documentary.objects);
+        placement.apply(&system_symbols.0, &system_symbols.1, &mut sources, &mut binaries)?;
+        placement.update_uses(&mut source, &system_symbols.0);
+        if placement == SystemPlacement::Documentary {
+            layout.units[&system].0.insert(0, '_');
+        }
     }
     // The exported base publics are part of the bundle, even if it is
     // emitted without a verification link.
     unit_relocation_targets.insert(
         image.cs, crate::bundle_plan::main_base_references(&source, &layout.units),
     );
-    let decoded = layout.units.iter().filter_map(|(&paragraph, (unit, _))| {
-        span_counts.contains_key(&format!("{unit}.PAS")).then_some(paragraph)
-    }).collect();
     crate::bundle_plan::alias_unit_base_publics(
         &mut sources, &mut source, &decoded, &layout.entries, &layout.units,
         &unit_relocation_targets, true,
@@ -876,8 +1267,8 @@ fn reconstruct_bundle_attempt(
     if trial_low_prefix && !can_trial_low_prefix {
         return Err("clipped prefix needs an initialized TPDLOW provider".into());
     }
-    if check_data_base {
-        pad_bundle_data_base(&mut sources);
+    if let Some((owner, main_only)) = pad_owner {
+        pad_bundle_data_base(&mut sources, &owner, main_only);
     }
     for text in sources.values_mut() {
         *text = crate::unit_text::fold_long_headers(text);
@@ -885,9 +1276,14 @@ fn reconstruct_bundle_attempt(
     for patch in provided_tpus.into_values() {
         binaries.insert(format!("{}.TPU", patch.name), patch.bytes.clone());
     }
-    crate::data_layout::drop_padding_from_sources(&mut sources, &padding, crate::config::active().drop_padding);
+    let partial = span_counts.values().any(|count| count.blocked);
+    crate::data_layout::drop_padding_from_sources(&mut sources, &padding, crate::config::active().drop_padding && !partial);
+    // Keep documentary text out of dependency, data and alias decisions.
+    for (file, audit) in audits {
+        sources[&file].push_str(&audit);
+    }
     let (renamed_files, names) = tpu_dir.map(|directory| {
-        crate::tpu_match::name_linked_sources(&image, &layout.units, directory, &mut sources, &object_entry_names)
+        crate::tpu_match::name_linked_sources(&image, &layout, &siblings, directory, &mut sources, &object_entry_names)
     }).unwrap_or_default();
     for (original, renamed) in renamed_files {
         if let Some(count) = span_counts.remove(&original) {
@@ -1009,7 +1405,7 @@ fn main_prefix_gaps(
 }
 
 fn bundle_variable_symbols(
-    items: &[DataItem], seed: Option<i64>, overlays: impl IntoIterator<Item = i64>,
+    items: &[DataItem], overlays: impl IntoIterator<Item = i64>,
     qualifier: impl Fn(i64, &str) -> String,
 ) -> crate::bundle_data::VariableSymbols {
     let mut symbols = variable_symbols(items, &qualifier);
@@ -1018,12 +1414,6 @@ fn bundle_variable_symbols(
     for offset in overlays {
         let prefix = qualifier(offset, "table");
         symbols.names.insert(offset, (format!("{prefix}G{offset:04X}"), "table".into()));
-    }
-    if let Some(seed) = seed {
-        let prefix = qualifier(seed, "integer");
-        for index in 0..2 {
-            symbols.names.insert(seed + index * 2, (format!("{prefix}G{seed:04X}[{index}]"), "integer".into()));
-        }
     }
     symbols
 }
@@ -1128,21 +1518,23 @@ fn retain_prefix_operand(main: &mut String, size: usize) -> bool {
     true
 }
 
-fn pad_bundle_data_base(sources: &mut IndexMap<String, String>) {
-    let linked = || sources.iter().filter(|(name, _)| !name.starts_with('_'));
-    if linked().any(|(_, source)| crate::main_text::source_has_visible_io(source)) {
+fn pad_bundle_data_base(sources: &mut IndexMap<String, String>, owner: &str, main_only: bool) {
+    if sources.iter().any(|(name, source)| (!main_only || name == owner)
+        && !name.starts_with('_') && crate::main_text::source_has_visible_io(source))
+    {
         return;
     }
-    let mut bases = linked().flat_map(|(name, source)| source.match_indices("\n  ").filter_map(move |(index, line)| {
+    let Some(source) = sources.get_mut(owner) else { return };
+    let mut bases = source.match_indices("\n  ").filter_map(|(index, line)| {
         let field = source.as_bytes().get(index + line.len()..)?;
         match field {
-            [b'A'..=b'Z', b'0', b'0', b'5', b'2', b':', ..] => Some((name.clone(), index + 1)),
+            [b'B' | b'F' | b'G', b'0', b'0', b'5', b'2', b':', ..] => Some(index + 1),
             _ => None,
         }
-    }));
-    let Some((name, offset)) = bases.next() else { return };
+    });
+    let Some(offset) = bases.next() else { return };
     if bases.next().is_none() {
-        sources[&name].insert_str(offset,
+        source.insert_str(offset,
             "  P0050: Word; { pads TPC's ds:0050h base to ds:0052h when no transfer is visible }\n");
     }
 }
@@ -1150,28 +1542,36 @@ fn pad_bundle_data_base(sources: &mut IndexMap<String, String>) {
 struct SourceCandidate {
     source: String,
     votes: Vec<crate::s1b::VsinkVote>,
-    count: crate::report::SpanCount,
+    crossed: HashSet<(i64, i64)>,
     publics: HashMap<i64, String>,
 }
 
+impl SourceCandidate {
+    fn parked(&self, total: usize, reason: &str) -> String {
+        crate::bundle_object::audit_comment(&self.source, total as i64, total as i64, None, true, reason)
+    }
+}
+
 fn emit_independent_unit(
-    unit: PreparedUnitRoutines, data_paragraph: i64, name: &str,
-    context: crate::s1b::SpanCtx, block: Option<&GlobalRecord>, types: &[String],
+    unit: PreparedUnitRoutines, data_paragraph: i64, name: &str, origin: &str,
+    context: crate::s1b::SpanCtx, block: Option<&GlobalRecord>, audit_only: bool, types: &[String],
     interface: &[String], implementation: &[String],
     system: (&str, &str),
     aliases: &std::collections::BTreeMap<i64, String>,
     line_tables: &std::collections::BTreeMap<String, crate::tpulines::ProcLines>,
     relay_names: Option<&RelayNames>,
+    audit: &mut crate::bundle_render::UnitAudit,
+    absolute_lines: &[String], numeric_low: bool,
+    cache: &mut UnitCache,
 ) -> Option<SourceCandidate> {
     let comments = true;
-    let total = unit.bodies.procedures.len();
     let mut rendered = render_linked_procedures_with_relay(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
         data_paragraph, slots: &unit.slots, string_aliases: aliases,
         recorded_lines: &Default::default(), line_tables,
         renames: &Default::default(), comments,
-    }, relay_names).ok()?;
+    }, crate::span_text::SpanOrigin::LinkedUnit, relay_names, Some(audit), Some(cache)).ok()?;
     let mut uses = implementation.to_vec();
-    if rendered.procedures.iter().flat_map(|body| &body.statements)
+    if numeric_low || rendered.procedures.iter().flat_map(|body| &body.statements)
         .any(|line| low_data::uses_table_views(line))
     {
         uses.push(low_data::UNIT.into());
@@ -1182,23 +1582,23 @@ fn emit_independent_unit(
     if uses_system {
         uses.push(system.0.to_owned());
     }
-    let fields = block.map_or(&[][..], |block| block.fields.as_slice());
+    let fields = block.filter(|_| !audit_only || !audit.declined.is_empty() || audit.park_reason.is_some())
+        .map_or(&[][..], |block| block.fields.as_slice());
     let votes = std::mem::take(&mut rendered.votes);
-    let count = crate::report::SpanCount { converted: rendered.procedures.len(), total, blocked: false };
     let publics = rendered.procedures.iter().filter(|body| {
         rendered.publics.contains(&body.start) && !rendered.near_forwards.contains(&body.start)
     }).map(|body| (body.start, body.name.clone())).collect();
     let source = rendered.render_with_relay(UnitPreamble {
-        unit_name: name, source: None, directives: (false, false, false),
+        unit_name: name, source: Some((origin, "7.0")), directives: (false, false, false),
         interface_uses: interface, aliases: &string_alias_lines(aliases), types, fields,
         declares_block: !fields.is_empty(), comments,
     }, UnitDeclarations {
         procedures: &[], publics: &HashSet::new(), near_forwards: &HashSet::new(),
         special: &Default::default(), implementation_uses: &uses,
         absolute_tables: &Default::default(), absolute_vars: &Default::default(),
-        absolute_lines: &[], init_labels: &Default::default(),
+        absolute_lines, init_labels: &Default::default(),
     }, relay_names);
-    Some(SourceCandidate { source, votes, count, publics })
+    Some(SourceCandidate { source, votes, publics, crossed: std::mem::take(&mut audit.crossed) })
 }
 
 fn string_alias_lines(aliases: &std::collections::BTreeMap<i64, String>) -> Vec<String> {
@@ -1219,7 +1619,7 @@ fn data_types_for(block: Option<&GlobalRecord>, symbols: &MainBundleSymbols) -> 
 
 #[derive(Default)]
 struct UnitRequirements {
-    data: HashSet<i64>,
+    data_users: HashSet<i64>,
     system_users: HashSet<i64>,
 }
 
@@ -1229,7 +1629,7 @@ fn unit_requirements(
 ) -> Result<UnitRequirements, String> {
     let mut requirements = UnitRequirements::default();
     for paragraph in layout.units.keys() {
-        if demoted.contains(paragraph) {
+        if demoted.contains(paragraph) || kinds.get(paragraph) == Some(&SegmentKind::Filler) {
             continue;
         }
         if kinds.get(paragraph) != Some(&SegmentKind::Unit) {
@@ -1252,7 +1652,9 @@ fn unit_requirements(
         let raw = image.image.get(start as usize..end as usize).ok_or("invalid unit bounds")?;
         let instructions = variable_evidence(image, *paragraph).filter(|code| !code.is_empty())
             .unwrap_or_else(|| crate::s6::disassemble_rs(raw, 0, &fixes));
-        requirements.data.extend(crate::bundle_data::data_references(&instructions));
+        if !crate::bundle_data::data_references(&instructions).is_empty() {
+            requirements.data_users.insert(*paragraph);
+        }
     }
     Ok(requirements)
 }

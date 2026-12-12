@@ -45,13 +45,7 @@ pub fn unit_preamble(unit: UnitPreamble<'_>) -> Vec<String> {
     if unit.declares_block && !unit.fields.is_empty() {
         lines.push("var".into());
         if unit.comments {
-            lines.extend([
-                "  { Synthetic globals reproduce the original data-segment layout;",
-                "    names encode original ds offsets. TPC 7.0 starts",
-                "    data at ds:0052h with file I/O and ds:0050h otherwise.",
-                "    F names mark unreferenced gaps; their types are layout-only",
-                "    placeholders, not recovered declarations. }",
-            ].into_iter().map(str::to_owned));
+            lines.extend(crate::main_text::GLOBAL_NOTES.map(str::to_owned));
         }
         lines.extend_from_slice(unit.fields);
     }
@@ -141,7 +135,9 @@ pub fn render_linked_procedures(
     context: crate::s1b::SpanCtx,
     options: LinkedProcedureOptions<'_>,
 ) -> Result<LinkedProcedureText, (i64, &'static str)> {
-    render_linked_procedures_with_relay(plan, bodies, context, options, None)
+    render_linked_procedures_with_relay(
+        plan, bodies, context, options, crate::span_text::SpanOrigin::LinkedUnit, None, None, None,
+    )
 }
 
 pub(crate) fn render_linked_procedures_with_relay(
@@ -149,20 +145,31 @@ pub(crate) fn render_linked_procedures_with_relay(
     bodies: crate::exe::LinkedUnitBodies,
     mut context: crate::s1b::SpanCtx,
     options: LinkedProcedureOptions<'_>,
+    origin: crate::span_text::SpanOrigin,
     relay_names: Option<&RelayNames>,
+    mut audit: Option<&mut crate::bundle_render::UnitAudit>,
+    mut cache: Option<&mut crate::span_cache::UnitCache>,
 ) -> Result<LinkedProcedureText, (i64, &'static str)> {
     use crate::exe::{linked_public_entries, near_call_targets, rewrite_link_constants, SpanLinkSymbols};
-    use crate::span_text::{chain_temps_land, convert_linked_unit_span, render_special_body};
+    use crate::span_text::{chain_temps_land, convert_span, render_special_body, SpanOrigin};
+    use crate::span_cache::{Inputs, UnitSpan};
 
-    if let Some(init) = plan.init {
+    // A partial audit renders the init as an ordinary routine. In particular
+    // the init's own shell can be one of the declines, leaving valid siblings.
+    let mut init = plan.init.filter(|_| audit.as_ref().is_none_or(|a| a.declined.is_empty()));
+    if let Some(entry) = init {
         let eligible = bodies.procedures.last().is_some_and(|body| {
-            body.start == init && body.special.is_none() && body.far && body.return_bytes == 0
-                && body.sub_sp == 0 && options.slots.get(&init).is_none_or(Vec::is_empty)
+            body.start == entry && body.special.is_none() && body.far && body.return_bytes == 0
+                && body.sub_sp == 0 && options.slots.get(&entry).is_none_or(Vec::is_empty)
         });
         if !eligible || bodies.procedures.iter().flat_map(|body| &body.instructions)
-            .any(|insn| insn.branch_target == Some(init))
+            .any(|insn| insn.branch_target == Some(entry))
         {
-            return Err((init, "init-shell"));
+            let Some(audit) = audit.as_deref_mut() else { return Err((entry, "init-shell")) };
+            // TPC would drop an unreferenced ordinary routine. Keep its
+            // source in the audit and the original startup entry in the OBJ.
+            audit.park_reason = Some("ineligible initialization section");
+            init = None;
         }
     }
     context.system_seg = Some(plan.system);
@@ -191,25 +198,41 @@ pub(crate) fn render_linked_procedures_with_relay(
         }
         (!body.needs_recovery).then_some((body.start, 0))
     }).collect();
+    if let Some(cache) = cache.as_deref_mut() {
+        cache.begin(&context, &returns);
+    }
     let calls = bodies.procedures.iter().map(|body| {
         (body.start, near_call_targets(&body.instructions))
     }).collect();
-    let code_names: IndexMap<_, _> = plan.starts.iter().copied().filter(|&start| Some(start) != plan.init)
+    let code_names: IndexMap<_, _> = plan.starts.iter().copied().filter(|&start| Some(start) != init)
         .map(|start| (start, plan.entries.get(&start).cloned().unwrap_or_else(|| format!("P{start:04X}"))))
         .collect();
     let first_public = plan.entries.iter().min_by_key(|&(&address, _)| address)
         .map(|(_, name)| name.as_str());
+    let procedure_info = |start: i64| {
+        let name = plan.entries.get(&start).cloned().unwrap_or_else(|| format!("P{start:04X}"));
+        let table = options.line_tables.get(&name).or_else(|| options.line_tables.get(&name.to_lowercase()));
+        // Sibling tables are keyed by emitted name. Their C lines anchor
+        // the gaps between linked bodies even when body reflow declines.
+        let recorded_line = match (origin, options.recorded_lines.get(&start)) {
+            (SpanOrigin::LinkedUnit, None) => table.map(|record| record.c),
+            (_, line) => line.copied(),
+        };
+        (name, table, recorded_line)
+    };
     let mut procedures = Vec::with_capacity(bodies.procedures.len());
     let mut special = BTreeMap::new();
     let mut near = HashSet::new();
     let mut io_minus = false;
     let mut var_relaxed = false;
     let mut votes = Vec::new();
-    for (index, body) in bodies.procedures.into_iter().enumerate() {
+    let mut ranges = plan.starts.iter().zip(&plan.run_ranges);
+    for body in bodies.procedures {
         let start = body.start;
-        let &(run_start, run_end) = plan.run_ranges.get(index).ok_or((start, "tiling"))?;
-        let name = plan.entries.get(&start).cloned().unwrap_or_else(|| format!("P{start:04X}"));
-        let code_symbol = if plan.init == Some(start) { first_public.unwrap_or(&name) } else { &name };
+        // Failed shells leave holes in the body list, not in the literal map.
+        let (_, &(run_start, run_end)) = ranges.find(|&(&at, _)| at == start).ok_or((start, "tiling"))?;
+        let (name, table, recorded_line) = procedure_info(start);
+        let code_symbol = if init == Some(start) { first_public.unwrap_or(&name) } else { &name };
         let mut ctx = context.clone();
         ctx.body_start = body.body_start;
         ctx.body_end = body.body_end;
@@ -228,10 +251,15 @@ pub(crate) fn render_linked_procedures_with_relay(
             paragraph: ctx.paragraph, data_paragraph: options.data_paragraph, data_symbol,
             code_symbol, code_names: &code_names,
         }).unwrap_or(body.instructions);
-        let recorded_line = options.recorded_lines.get(&start).copied();
         if let Some(kind) = body.special {
-            let statements = render_special_body(&instructions, &ctx, options.comments)
-                .map_err(|reason| (start, reason))?;
+            let statements = match render_special_body(&instructions, &ctx, options.comments) {
+                Ok(lines) => lines,
+                Err(reason) => {
+                    let Some(audit) = audit.as_deref_mut() else { return Err((start, reason)) };
+                    audit.declined.insert(start, (reason, instructions));
+                    continue;
+                }
+            };
             procedures.push(ProcedureText {
                 start, name, header: String::new(), result: None, locals: Vec::new(),
                 statements, labels: BTreeMap::new(), stack_check: false, recorded_line,
@@ -241,24 +269,46 @@ pub(crate) fn render_linked_procedures_with_relay(
         }
         let slots = options.slots.get(&start).cloned();
         if body.needs_recovery && slots.is_none() {
-            return Err((start, "params"));
+            let Some(audit) = audit.as_deref_mut() else { return Err((start, "params")) };
+            audit.declined.insert(start, ("recover", instructions));
+            continue;
         }
         let slots = slots.unwrap_or_default();
-        let mut span = convert_linked_unit_span(
-            instructions.clone(), ctx.clone(), &returns, slots.clone(), options.comments,
-        ).map_err(|reason| (start, reason))?;
-        if !chain_temps_land(&span.engine.ctx) {
+        let cached = cache.as_deref_mut().map(|cache| (cache, Inputs::snapshot(&instructions, &ctx, &slots)));
+        let convert = || convert_span(
+            instructions.clone(), ctx.clone(), &returns, slots.clone(), options.comments, origin,
+        ).and_then(|span| {
+            if chain_temps_land(&span.engine.ctx) {
+                return Ok(span);
+            }
             ctx.allow_temps = false;
-            span = convert_linked_unit_span(instructions, ctx, &returns, slots, options.comments)
-                .map_err(|reason| (start, reason))?;
+            convert_span(instructions.clone(), ctx, &returns, slots, options.comments, origin)
+        }).map(UnitSpan::from);
+        let conversion = match cached {
+            Some((cache, inputs)) => cache.convert(start, inputs, convert),
+            None => convert(),
+        };
+        let mut span = match conversion {
+            Ok(span) => span,
+            Err(reason) => {
+                let Some(audit) = audit.as_deref_mut() else { return Err((start, reason)) };
+                audit.declined.insert(start, (reason, instructions));
+                continue;
+            }
+        };
+        io_minus |= span.io_minus;
+        var_relaxed |= span.var_relaxed;
+        votes.append(&mut span.votes);
+        if let Some(audit) = audit.as_deref_mut() {
+            audit.crossed.extend(span.crossed.drain());
         }
-        io_minus |= !span.engine.ctx.i_minus.is_empty();
-        var_relaxed |= !span.engine.ctx.vrelax.is_empty();
-        votes.append(&mut span.engine.ctx.vsink);
         if !options.renames.is_empty() {
             for line in &mut span.line_identities {
                 for (placeholder, name) in options.renames {
                     line.text = line.text.replace(placeholder, name);
+                    for part in &mut line.and_parts {
+                        *part = part.replace(placeholder, name);
+                    }
                 }
             }
             span.lines = span.line_identities.iter().map(|line| line.text.clone()).collect();
@@ -266,35 +316,52 @@ pub(crate) fn render_linked_procedures_with_relay(
         if !body.far {
             near.insert(start);
         }
-        let table = options.line_tables.get(&name).or_else(|| options.line_tables.get(&name.to_lowercase()));
         let table = if let (Some(table), Some(names)) = (table, relay_names) {
-            // Meter restored names; keep placeholders in the emitted text so
-            // the final bundle pass can rename declarations and callers together.
+            // A folded condition can contain newlines within one byte-bearing
+            // row. Rename each row intact so reflow can choose the breaks
+            // from the recorded sizes and the final identifier widths.
             let rename = crate::tpu_match::rename_source;
-            let source = span.line_identities.iter().map(|row| row.text.as_str())
-                .collect::<Vec<_>>().join("\n");
-            let restored = rename(&source, &names.restored);
-            for (row, text) in span.line_identities.iter_mut().zip(restored.split('\n')) {
-                row.text = text.to_owned();
+            for row in &mut span.line_identities {
+                row.text = rename(&row.text, &names.restored);
+                for part in &mut row.and_parts {
+                    *part = rename(part, &names.restored);
+                }
             }
             if let Some(lines) = crate::tpulines::reflow_body(&span.line_identities, &table.entries, 8) {
-                let emitted = rename(&lines.join("\n"), &names.placeholders);
-                span.lines = emitted.split('\n').map(str::to_owned).collect();
+                // The bundle pass renames declarations and callers together.
+                span.lines = lines.iter().map(|line| rename(line, &names.placeholders)).collect();
             }
             None
         } else {
             table
         };
-        procedures.push(linked_procedure_text(
+        procedures.push(procedure_text(
             start, name, body.stack_check, recorded_line, span, options.string_aliases, table,
         ));
     }
+    // A partial unit is documentary. Retain the failed bodies as BASM
+    // alongside the recovered procedures, never as a link candidate.
+    if let Some(failed) = audit.map(|a| &a.declined).filter(|failed| !failed.is_empty()) {
+        init = None;
+        for (&start, (_, instructions)) in failed.iter() {
+            let slots = options.slots.get(&start).map(Vec::as_slice).unwrap_or_default();
+            let (name, _, recorded_line) = procedure_info(start);
+            procedures.push(ProcedureText {
+                start, name, recorded_line,
+                header: parameter_declarations(slots, false, options.string_aliases),
+                result: context.results.get(&start).cloned(),
+                locals: Vec::new(), labels: BTreeMap::new(), stack_check: false,
+                statements: crate::span_text::unit_assembler_body(instructions, &context, options.comments),
+            });
+        }
+        procedures.sort_by_key(|body| body.start);
+    }
     let (publics, near_forwards) = linked_public_entries(
         &plan.starts, &plan.entries.keys().copied().collect(), &calls,
-        plan.init, &special.keys().copied().collect(), &near,
+        init, &special.keys().copied().collect(), &near,
     );
     Ok(LinkedProcedureText {
-        procedures, init: plan.init, special, publics, near, near_forwards,
+        procedures, init, special, publics, near, near_forwards,
         io_checked, io_minus, var_relaxed, gplus: bodies.gplus, votes,
     })
 }
@@ -309,12 +376,20 @@ pub fn linked_procedure_text(
     aliases: &BTreeMap<i64, String>,
     table: Option<&crate::tpulines::ProcLines>,
 ) -> ProcedureText {
+    procedure_text(start, name, stack_check, recorded_line, span.into(), aliases, table)
+}
+
+fn procedure_text(
+    start: i64, name: String, stack_check: bool, recorded_line: Option<i64>,
+    span: crate::span_cache::UnitSpan, aliases: &BTreeMap<i64, String>,
+    table: Option<&crate::tpulines::ProcLines>,
+) -> ProcedureText {
     let statements = table.and_then(|table| {
         crate::tpulines::reflow_body(&span.line_identities, &table.entries, 8)
     }).unwrap_or(span.lines);
     ProcedureText {
         start, name, stack_check, recorded_line,
-        header: parameter_declarations(&span.engine.ctx.slots, false, aliases),
+        header: parameter_declarations(&span.slots, false, aliases),
         result: span.function_type.map(str::to_owned),
         locals: span.declarations,
         statements,

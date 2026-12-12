@@ -220,35 +220,7 @@ impl<'a> TpuBodyModel<'a> {
 
     /// Separate procedures supplied by external objects from source-renderable bodies.
     pub fn external_entries(&self) -> Result<HashSet<i64>, String> {
-        if self.version == TpuVersion::Tp55 {
-            return Ok(HashSet::new());
-        }
-        let shared: HashSet<_> = self.starts.iter().filter_map(|(&block, starts)| {
-            starts.windows(2).any(|pair| pair[0].0 != pair[1].0).then_some(block)
-        }).collect();
-        let mut objects = HashSet::new();
-        for proc in &self.unit.code_symbols.procs {
-            let Some(block) = self.unit.code.entries.get(proc.entry as usize).and_then(|entry| entry.block) else {
-                continue;
-            };
-            if proc.code_type & 8 != 0 {
-                objects.insert(proc.entry);
-            } else if shared.contains(&block) {
-                return Err(format!("unit {}: entry {} ({}) is not external but shares a block",
-                    self.unit.code.name, proc.entry, proc.name));
-            }
-        }
-        if self.unit.code.entries.first().and_then(|entry| entry.block).is_some_and(|block| shared.contains(&block)) {
-            return Err(format!("unit {}: init shares a block", self.unit.code.name));
-        }
-        for &index in self.standins.keys() {
-            if self.unit.code.entries.get(index as usize).and_then(|entry| entry.block)
-                .is_some_and(|block| shared.contains(&block))
-            {
-                objects.insert(index);
-            }
-        }
-        Ok(objects)
+        self.unit.source_partition(self.version)
     }
 
     pub fn called_entries(&self, body: &TpuBody<'_>) -> HashSet<i64> {
@@ -380,8 +352,10 @@ impl<'a> TpuBodyModel<'a> {
                 continue;
             }
             let reloc = reloc_at(insn).filter(|reloc| reloc.rtype >> 6 == 0 && reloc.roffset == 0)?;
-            let system = Some(reloc.unit_num) == self.system_unit;
             let own = Some(reloc.unit_num) == self.own_unit;
+            // Inside System itself an own entry can share a number with a
+            // stock System routine. Resolve its name and arity together.
+            let system = !own && Some(reloc.unit_num) == self.system_unit;
             let entry = reloc.rblock / 8;
             let name = if own && near && reference(reloc) == 0 {
                 self.names.get(&entry)?
@@ -509,8 +483,51 @@ fn raw_target(body: &TpuBody<'_>, insn: &MInsn) -> Option<(i64, i64)> {
 
 impl TpuBodyModel<'_> {
     pub fn body_items(&self, body: &TpuBody<'_>, with_frame: bool) -> TpuBodyItems {
-        let all = block_insns(body.code, &body.relocs);
-        let relocs: HashMap<_, _> = body.relocs.iter().map(|reloc| (reloc.offset, reloc)).collect();
+        self.decode_items(body.code, &body.relocs, with_frame, Some(body))
+    }
+
+    /// List an entire block, including literal bytes before an entry. Only
+    /// named, same-unit relative calls resolve without an entry context.
+    pub fn visible_texts(&self, block: &Block) -> Vec<String> {
+        self.block_texts(block, true)
+    }
+
+    fn block_texts(&self, block: &Block, with_frame: bool) -> Vec<String> {
+        self.decode_items(&block.code, &block.relocs, with_frame, None).items.into_iter().map(|item| {
+            if item.kind == ItemKind::Raw { item.insn.text() } else { format!("call {}", item.target) }
+        }).collect()
+    }
+
+    fn entry_block(&self, index: i64) -> Result<Option<&Block>, String> {
+        let entry = self.unit.code.entries.get(index as usize)
+            .ok_or_else(|| format!("missing entry {index}"))?;
+        entry.block.map(|block| self.unit.code.blocks.get(block as usize)
+            .ok_or_else(|| format!("entry {index} references missing block {block}"))).transpose()
+    }
+
+    pub fn unit_body_texts(&self) -> Result<IndexMap<String, Vec<String>>, String> {
+        let mut texts = IndexMap::new();
+        for proc in &self.unit.code_symbols.procs {
+            if let Some(block) = self.entry_block(proc.entry)? {
+                let with_frame = self.version != TpuVersion::Tp70 || proc.code_type & 0x80 == 0;
+                texts.insert(proc.name.clone(), self.block_texts(block, with_frame));
+            }
+        }
+        Ok(texts)
+    }
+
+    pub fn init_body_texts(&self) -> Result<Option<Vec<String>>, String> {
+        if self.unit.code.entries.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.entry_block(0)?.map(|block| self.visible_texts(block)))
+    }
+
+    fn decode_items(
+        &self, code: &[u8], fixes: &[Reloc], with_frame: bool, context: Option<&TpuBody<'_>>,
+    ) -> TpuBodyItems {
+        let all = block_insns(code, fixes);
+        let relocs: HashMap<_, _> = fixes.iter().map(|reloc| (reloc.offset, reloc)).collect();
         let check_ok = |insn: &MInsn| {
             let Some(reloc) = relocs.get(&(insn.addr + 1)) else { return false };
             reference(reloc) == 3 && reloc.rtype >> 6 == 0 && reloc.roffset == 0
@@ -533,9 +550,14 @@ impl TpuBodyModel<'_> {
                 let entry = reloc.rblock / self.entry_size();
                 let own = Some(reloc.unit_num) == self.own_unit;
                 let system = Some(reloc.unit_num) == self.system_unit;
-                let name = (reloc.roffset == 0).then(|| {
+                let name = if context.is_none() {
+                    (own && call && reloc.rblock % self.entry_size() == 0 && !self.standins.contains_key(&entry))
+                        .then(|| self.names.get(&entry)).flatten()
+                } else if reloc.roffset == 0 {
                     if own { self.names.get(&entry) } else if system { self.system_entries.get(&entry) } else { None }
-                }).flatten();
+                } else {
+                    None
+                };
                 if let Some(name) = name.filter(|_| {
                     reference(reloc) == 0 && (call || jump) || reference(reloc) == 3 && far_call
                 }) {
@@ -556,8 +578,8 @@ impl TpuBodyModel<'_> {
                     kind = ItemKind::UnresolvedFar;
                 }
             } else if reloc.is_none() && (call || jump) {
-                if let Some((target, owner)) = raw_target(body, insn) {
-                    if owner != body.entry {
+                if let Some(body) = context {
+                    if let Some((target, _)) = raw_target(body, insn).filter(|&(_, owner)| owner != body.entry) {
                         operand = format!("${:+}", target - insn.addr);
                         kind = if call { ItemKind::RelativeCall } else { ItemKind::RelativeJump };
                     }

@@ -43,13 +43,20 @@ impl LowDataPlan {
                 users.entry(paragraph).or_default().insert(base);
             }
         }
-        let tables = strides.into_iter()
+        let tables: BTreeMap<_, _> = strides.into_iter()
             .map(|(base, stride)| (base, ((limit - base) / stride, stride))).collect();
+        // The last incomplete element belongs to no view. Do not require
+        // image bytes through the next global just to fill that remainder.
+        let covered = tables.iter().map(|(start, (count, stride))| start + count * stride).max()?;
         let base = usize::try_from(data_paragraph.checked_mul(16)?).ok()?;
-        let end = base.checked_add(usize::try_from(limit).ok()?)?;
+        let end = base.checked_add(usize::try_from(covered).ok()?)?;
         let prefix = image.image.get(base.checked_add(2)?..end)?;
         let source = low_data_unit_source(prefix, &tables, UNIT)?;
         Some(Self { source, tables, users })
+    }
+
+    pub(crate) fn has_user(&self, paragraph: i64) -> bool {
+        self.users.contains_key(&paragraph)
     }
 
     pub(crate) fn bind_unit(&self, ctx: &mut SpanCtx, paragraph: i64) {

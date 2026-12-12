@@ -28,6 +28,28 @@ fn digiwarr_main_shell_procedures_keep_headers() {
         "procedure TPD_CODE_PREFIX_0A(A0: Byte; A1: string; A2: Word);",
         "procedure TPD_CODE_PREFIX_0B;",
     ]);
+    let main = &bundle.sources["DIGIWARR.PAS"];
+    for line in ["L053D:", "jae L056F", "L258 := 'd' + L258;", "jmp L053D", "L056F:", "jbe L16ED", "L16ED:"] {
+        assert!(main.lines().any(|actual| actual.trim() == line), "{line}");
+    }
+}
+
+#[test]
+fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
+    let files = &digiwarr_source_plan().sources;
+    for (unit, edges) in [
+        ("TPD0176.PAS", &["jae L183B", "jmp L180D", "je L9280"][..]),
+        ("TPD0C6B.PAS", &["jmp L633D", "jmp L6420", "jae L63D9", "jmp L63AB",
+                          "jmp L3711", "jae L3743", "jmp L8A3C"][..]),
+    ] {
+        let text = &files[unit];
+        for &edge in edges {
+            let (_, target) = edge.split_once(' ').unwrap();
+            let count = text.lines().filter(|line| line.trim() == edge).count();
+            assert_eq!(count, if target == "L3711" { 2 } else { 1 }, "{unit}: {edge}");
+            assert!(text.contains(&format!(" {target}:\n")), "{unit}: {target}");
+        }
+    }
 }
 
 #[test]
@@ -293,6 +315,7 @@ fn digiwarr_obj_ds_fixup_uses_input_carrier() {
 fn digiwarr_init_spans_become_init_sections() {
     let bundle = digiwarr_source_plan();
     let unit = &bundle.sources["TPD1A2A.PAS"];
+    assert!(unit.starts_with("{ tpdecomp: reconstructed from DIGIWARR.EXE (Turbo Pascal 7.0) }\nunit TPD1A2A;"));
     assert!(!unit.contains("procedure P002F"));
     assert!(unit.rsplit_once("end.").is_some_and(|(_, tail)| tail.chars().count() <= 4));
     assert!(unit.contains("\nbegin\n"));

@@ -5,7 +5,7 @@
 fn rebuilds_raw_digiwarr_byte_for_byte() {
     use std::path::Path;
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_for_link;
     use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
     use tpdecomp_rs::toolchain::system_symbols_at;
 
@@ -17,9 +17,9 @@ fn rebuilds_raw_digiwarr_byte_for_byte() {
         compiler: &compiler, units: units.as_deref(), work_root: &root.join("build/tmp"), timeout: Some(30),
     };
     let raw = include_bytes!("../corpus/DIGIWARR.EXE");
-    let rebuilt = verify_reconstruction(raw, "DIGIWARR.PAS", &toolchain, 3, |forced, rejected, _| {
-        reconstruct_exe_bundle_with_policy(
-            raw, Path::new("DIGIWARR.EXE"), root, symbols.as_ref(), Some(rejected), forced,
+    let rebuilt = verify_reconstruction(raw, "DIGIWARR.PAS", &toolchain, 3, |unsafe_units, rejected, _| {
+        reconstruct_exe_bundle_for_link(
+            raw, Path::new("DIGIWARR.EXE"), root, symbols.as_ref(), rejected, unsafe_units,
         )
     }).unwrap();
     assert!(rebuilt.report.verified);
@@ -51,20 +51,20 @@ fn rebuilds_raw_digiwarr_byte_for_byte() {
     assert!(!linked.files.sources.contains_key("TPD1A34.PAS"));
     assert!(!linked.verification.rows.iter().any(|row| row.filename == "SYSLINK.PAS"));
 
-    // The native verifier can materialize a unit as a TPU. Verify its
-    // linked segment regardless of which artifact owns the ledger row.
+    // A TPU or an object wrapper could reproduce the bytes while losing
+    // the recovered Pascal bodies.
     for expected in [
         "DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS", "TPD0C6B.PAS", "TPD174C.PAS",
         "TPD19FF.PAS", "TPD1A2A.PAS", "SYSTEM.TPU", "_TPD1A11.PAS",
     ] {
-        let alternate = expected.strip_suffix(".PAS")
-            .filter(|stem| stem.starts_with("TPD")).map(|stem| format!("{stem}.TPU"));
-        let row = linked.verification.rows.iter().find(|row| {
-            row.filename == expected || Some(row.filename.as_str()) == alternate.as_deref()
-        })
+        let row = linked.verification.rows.iter().find(|row| row.filename == expected)
             .unwrap_or_else(|| panic!("missing ledger row {expected}"));
         assert_eq!(row.linked_size.unwrap(), row.orig_size.unwrap(), "{expected}");
-        assert_eq!(row.content_diffs.unwrap_or(0), 0, "{expected}");
+        assert_eq!(row.content_diffs, Some(0), "{expected}");
+        if expected.starts_with("TPD") {
+            assert!(!linked.files.sources[expected].contains("{$L "), "{expected}");
+            assert!(!linked.files.span_counts[expected].blocked, "{expected}");
+        }
         if expected == "SYSTEM.TPU" {
             assert_eq!((row.orig_relocs, row.new_relocs), (Some(7), Some(7)));
         }

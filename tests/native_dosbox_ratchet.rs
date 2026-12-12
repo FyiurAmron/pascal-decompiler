@@ -6,7 +6,7 @@ use std::process::Command;
 
 use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
 use tpdecomp_rs::emu::{compiler_units_at, exe_compiler_at};
-use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle_with_policy};
+use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle_for_link};
 use tpdecomp_rs::report::bundle_table;
 use tpdecomp_rs::toolchain::system_symbols_at;
 
@@ -68,8 +68,8 @@ fn link_ratchet_only_improves() {
         let toolchain = BundleToolchain {
             compiler: &compiler, units: units.as_deref(), work_root: &work_root, timeout: Some(30),
         };
-        let rebuilt = verify_reconstruction(raw, &main_program_file(path), &toolchain, 8, |forced, rejected, _| {
-            reconstruct_exe_bundle_with_policy(raw, path, root, symbols.as_ref(), Some(rejected), forced)
+        let rebuilt = verify_reconstruction(raw, &main_program_file(path), &toolchain, 8, |unsafe_units, rejected, _| {
+            reconstruct_exe_bundle_for_link(raw, path, root, symbols.as_ref(), rejected, unsafe_units)
         }).unwrap();
         let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{filename}: {}", failure.error));
         let report = rebuilt.report;
@@ -100,7 +100,12 @@ fn link_ratchet_only_improves() {
             let row = linked.verification.rows.iter().find(|row| row.filename == expected)
                 .unwrap_or_else(|| panic!("{filename}: missing ledger row {expected}"));
             assert_eq!(row.orig_size.unwrap(), row.linked_size.unwrap(), "{filename}: {expected}");
-            assert_eq!(row.content_diffs.unwrap_or(0), 0, "{filename}: {expected}");
+            assert_eq!(row.content_diffs, Some(0), "{filename}: {expected}");
+            if expected.starts_with("TPD") && expected.ends_with(".PAS") {
+                let source = &linked.files.sources[expected];
+                assert!(!source.contains("{$L "), "{filename}: {expected} became an object wrapper");
+                assert!(!linked.files.span_counts[expected].blocked, "{filename}: {expected}");
+            }
             seen.insert((game, expected));
         }
     }

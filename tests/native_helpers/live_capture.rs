@@ -36,6 +36,24 @@ fn capture(run: impl FnOnce()) -> Calls {
     CALLS.with_borrow_mut(|calls| calls.take().unwrap())
 }
 
+pub(crate) fn capture_worker<T>(run: impl FnOnce() -> T) -> (T, Calls) {
+    let mut result = None;
+    let calls = capture(|| result = Some(run()));
+    (result.unwrap(), calls)
+}
+
+pub(crate) fn merge_worker<T>((result, worker): (T, Calls)) -> T {
+    record(|calls| {
+        calls.span_modes.extend(worker.span_modes);
+        calls.frame_sweeps.extend(worker.frame_sweeps);
+        calls.caller_maps.extend(worker.caller_maps);
+        calls.split_outcomes.extend(worker.split_outcomes);
+        calls.variable_scans += worker.variable_scans;
+        calls.layouts += worker.layouts;
+    });
+    result
+}
+
 fn exe_calls() -> &'static Calls {
     static CALLS: OnceLock<Calls> = OnceLock::new();
     CALLS.get_or_init(|| {

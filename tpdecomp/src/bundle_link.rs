@@ -40,6 +40,7 @@ pub struct VerificationReport {
     pub verified: bool,
     pub rounds: usize,
     pub rtl_unsafe: BTreeSet<i64>,
+    /// Unresolved ledger differences and compiler rejections, including recovered ones.
     pub escalated: Vec<String>,
     pub aliases: BTreeSet<String>,
     pub alias_reverted: BTreeSet<String>,
@@ -77,18 +78,51 @@ fn red_aliases(link: &VerifiedBundleLink) -> Vec<String> {
 #[path = "../../tests/native_helpers/demotion.rs"]
 mod native_demotion;
 
-fn source_paragraph(filename: &str, sources: &IndexMap<String, String>) -> Option<i64> {
-    static UNIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"TPD([0-9A-F]{4})\.PAS$").unwrap());
-    if let Some(capture) = UNIT.captures(filename) {
-        return i64::from_str_radix(&capture[1], 16).ok();
+// A ledger row can also describe a documentary copy, an OBJ wrapper or a
+// source shadowed by a supplied TPU. None owns a Pascal body we can retry.
+fn active_unit<'a>(filename: &str, files: &'a BundleFiles) -> Option<&'a str> {
+    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\A\s*(?:\{[^}]*\}\s*)*unit\s+([a-z_][a-z0-9_]*)\s*;").unwrap()
+    });
+    // A literal such as WriteLn('{$L TPD}') does not link an object.
+    // Consume complete quoted strings and comments before trying another
+    // directive opener, including the alternate (*$L ... *) spelling.
+    static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)'(?:''|[^'])*'|//[^\r\n]*|((?:\{|\(\*)\$L\s+)|\{[^}]*\}|\(\*.*?\*\)").unwrap()
+    });
+    let stem = filename.strip_suffix(".PAS")?;
+    let source = files.sources.get(filename)?;
+    if !HEADER.captures(source)?[1].eq_ignore_ascii_case(stem)
+        || files.sources.keys().any(|name| name != filename && name.eq_ignore_ascii_case(filename))
+        || crate::ledger::doc_only_name(source).is_some()
+        || source.contains(crate::system_recovery::ALIAS_NOTE)
+        || source.contains(crate::system_recovery::LINKED_NOTE)
+        || TOKENS.captures_iter(source).any(|token| token.get(1).is_some())
+        || files.binaries.keys().any(|name| name.rsplit_once('.').is_some_and(|(base, ext)| {
+            base.eq_ignore_ascii_case(stem) && (ext.eq_ignore_ascii_case("OBJ") || ext.eq_ignore_ascii_case("TPU"))
+        }))
+    {
+        return None;
     }
-    let source = sources.get(filename)?;
-    crate::ledger::tpu_symbols_source(source)?;
-    crate::ledger::origin_paragraph(source)
+    Some(source)
+}
+
+fn source_paragraph(filename: &str, files: &BundleFiles) -> Option<i64> {
+    static UNIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\ATPD([0-9A-F]{4})\.PAS\z").unwrap());
+    let paragraph = i64::from_str_radix(&UNIT.captures(filename)?[1], 16).ok()?;
+    let source = active_unit(filename, files)?;
+    // A sibling-named unit loses its name and its paired TPU row on OBJ
+    // fallback. Its provenance is evidence for comparison, not for demotion.
+    if crate::ledger::tpu_symbols_source(source).is_some()
+        || crate::ledger::origin_paragraph(source).is_some_and(|origin| origin != paragraph)
+    {
+        return None;
+    }
+    Some(paragraph)
 }
 
 fn demotion_plan(
-    rows: &[LedgerRow], unsafe_units: &BTreeSet<i64>, main_file: &str, sources: &IndexMap<String, String>,
+    rows: &[LedgerRow], unsafe_units: &BTreeSet<i64>, main_file: &str, files: &BundleFiles,
 ) -> (BTreeSet<i64>, Vec<String>) {
     let mut demote = BTreeSet::new();
     let mut escalated = Vec::new();
@@ -98,12 +132,12 @@ fn demotion_plan(
             continue;
         }
         let filename = &row.filename;
-        if filename == main_file {
+        if filename.eq_ignore_ascii_case(main_file) {
             escalated.push(format!("{filename}: {diffs} main diffs"));
         } else if row.orig_size != row.linked_size {
             let size = |value: Option<i64>| value.map_or_else(|| "None".to_owned(), |size| size.to_string());
             escalated.push(format!("{filename}: size {}/{}", size(row.orig_size), size(row.linked_size)));
-        } else if let Some(paragraph) = source_paragraph(filename, sources) {
+        } else if let Some(paragraph) = source_paragraph(filename, files) {
             if unsafe_units.contains(&paragraph) {
                 escalated.push(format!("{filename}: {diffs} diffs while demoted"));
             } else {
@@ -116,22 +150,78 @@ fn demotion_plan(
     (demote, escalated)
 }
 
-fn rejected_source_unit(error: &str, files: &BundleFiles) -> Option<i64> {
+fn rejected_source_unit(error: &str, files: &BundleFiles, main_file: &str) -> Option<i64> {
+    // TPC rejects a recovered call missing its argument list with Error 88.
+    // Only that complete, single-unit diagnostic warrants a source retry.
     static UNIT_ERROR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b([A-Z_][A-Z0-9_]*\.PAS)\(\d+\): Error\b").unwrap()
+        Regex::new(r#"(?i-u)\A(?:C:\\)?(TPD[0-9A-F]{4}\.PAS)\([1-9][0-9]*\): Error 88: "\(" expected\.?\z"#).unwrap()
     });
-    let capture = UNIT_ERROR.captures(error)?;
-    let (name, source) = files.sources.iter().find(|(name, _)| name.eq_ignore_ascii_case(&capture[1]))?;
-    let object = format!("{}.OBJ", name.strip_suffix(".PAS")?);
-    if !crate::ledger::is_program(source) && !files.binaries.contains_key(&object) {
-        return source_paragraph(name, &files.sources);
+    let name = UNIT_ERROR.captures(error)?[1].to_ascii_uppercase();
+    if name.eq_ignore_ascii_case(main_file) {
+        return None;
     }
-    None
+    source_paragraph(&name, files)
 }
+
+fn named_units(files: &BundleFiles) -> BTreeSet<(String, String, i64)> {
+    files.sources.iter().filter_map(|(name, source)| {
+        let symbols = crate::ledger::tpu_symbols_source(source)?;
+        let paragraph = crate::ledger::origin_paragraph(source)?;
+        active_unit(name, files)?;
+        Some((name.clone(), symbols, paragraph))
+    }).collect()
+}
+
+// A retry of another paragraph can indirectly park a named source. A clean
+// OBJ ledger does not settle the earlier PAS and TPU comparisons.
+fn check_named_units(
+    named: &BTreeSet<(String, String, i64)>, files: &BundleFiles, rows: Option<&[LedgerRow]>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    if named.is_empty() {
+        return notes;
+    }
+    let retained = named_units(files);
+    for (file, symbols, paragraph) in named.difference(&retained) {
+        notes.push(format!("{file}: lost TPU symbols from {symbols} at {paragraph:04X}h"));
+    }
+    let Some(rows) = rows else { return notes };
+    for (file, _, _) in named.intersection(&retained) {
+        let tpu = format!("{}.TPU", file.trim_end_matches(".PAS"));
+        for name in [file, &tpu] {
+            if !rows.iter().any(|row| row.filename == *name && row.content_diffs.is_some()) {
+                notes.push(format!("{name}: missing named-unit comparison after retry"));
+            }
+        }
+    }
+    notes
+}
+
+fn retry_artifact(paragraph: i64, files: &BundleFiles) -> String {
+    let stem = format!("TPD{paragraph:04X}");
+    for extension in ["TPU", "OBJ"] {
+        let filename = format!("{stem}.{extension}");
+        if files.binaries.keys().any(|name| name.eq_ignore_ascii_case(&filename)) {
+            return filename;
+        }
+    }
+    let filename = format!("{stem}.PAS");
+    if active_unit(&filename, files).is_some() { filename } else { format!("no active {filename}") }
+}
+
+fn reconstruction_error(retries: &[(i64, String)], error: String) -> String {
+    if retries.is_empty() {
+        return error;
+    }
+    let diagnostics = retries.iter().map(|(_, message)| message.as_str()).collect::<Vec<_>>().join("; ");
+    format!("{diagnostics}; retry failed: {error}")
+}
+
+type RecoveredSystem = (VerifiedBundleLink, Option<crate::system_recovery::StockCoverage>);
 
 fn verify_recovered_system(
     original: &[u8], files: &BundleFiles, main_file: &str, alias: &str, toolchain: &BundleToolchain<'_>,
-) -> Option<(VerifiedBundleLink, Option<crate::system_recovery::StockCoverage>)> {
+) -> Option<RecoveredSystem> {
     use crate::system_recovery::{recovered_bundle, stock_coverage};
 
     let library = std::fs::read(toolchain.compiler.join("TURBO.TPL")).ok()?;
@@ -160,16 +250,35 @@ fn verify_recovered_system(
 /// Rebuild until the compiler ledger stops identifying changes to the source plan.
 pub fn verify_reconstruction(
     original: &[u8], main_file: &str, toolchain: &BundleToolchain<'_>, max_rounds: usize,
+    reconstruct: impl FnMut(&BTreeSet<i64>, &BTreeSet<String>, bool) -> Result<BundleFiles, String>,
+) -> Result<VerifiedReconstruction, String> {
+    verify_rounds(main_file, max_rounds, reconstruct,
+        |files| verify_prepared_bundle(original, files, toolchain),
+        |files, alias| verify_recovered_system(original, files, main_file, alias, toolchain))
+}
+
+fn verify_rounds(
+    main_file: &str, max_rounds: usize,
     mut reconstruct: impl FnMut(&BTreeSet<i64>, &BTreeSet<String>, bool) -> Result<BundleFiles, String>,
+    mut verify: impl FnMut(&BundleFiles) -> Result<VerifiedBundleLink, String>,
+    mut recover: impl FnMut(&BundleFiles, &str) -> Option<RecoveredSystem>,
 ) -> Result<VerifiedReconstruction, String> {
     if max_rounds == 0 {
         return Err("verification requires at least one round".into());
     }
     let mut report = VerificationReport::default();
-    'rounds: for round in 1..=max_rounds {
-        report.rounds = round;
+    // Ledger discrepancies can be resolved by a later link. A compiler
+    // rejection that changed the artifact must remain visible even then.
+    let mut ledger_notes = Vec::new();
+    let mut named = BTreeSet::new();
+    let mut retries = Vec::new();
+    let outcome = 'rounds: loop {
+        report.rounds += 1;
+        let round = report.rounds;
         let first = round == 1;
-        let mut files = reconstruct(&report.rtl_unsafe, &report.alias_reverted, first)?;
+        let mut files = reconstruct(&report.rtl_unsafe, &report.alias_reverted, first)
+            .map_err(|error| reconstruction_error(&retries, error))?;
+        named.extend(named_units(&files));
         // An alias can fail against stock System before a source demotion fixes
         // the rest of the image. Give recovered System the updated plan.
         let retried_alias = (!first && report.alias_reverted.len() == 1)
@@ -177,28 +286,26 @@ pub fn verify_reconstruction(
         let recovery_files = retried_alias.as_ref().unwrap_or(&files);
         let aliases = kept_aliases(recovery_files);
         if let Some(alias) = aliases.first().filter(|_| aliases.len() == 1) {
-            if let Some((result, coverage)) = verify_recovered_system(original, recovery_files, main_file, alias, toolchain) {
+            if let Some((result, coverage)) = recover(recovery_files, alias) {
                 report.verified = true;
-                report.escalated.clear();
                 report.aliases.insert("SYSLINK".into());
                 report.stock_system = coverage;
-                return Ok(VerifiedReconstruction { outcome: Ok(result), report });
+                break 'rounds Ok(result);
             }
         }
         let mut red_round = 0;
         let link = loop {
-            let link = match verify_prepared_bundle(original, &files, toolchain) {
+            let link = match verify(&files) {
                 Ok(link) => link,
                 Err(error) => {
-                    if round < max_rounds && rejected_source_unit(&error, &files)
-                        .is_some_and(|paragraph| report.rtl_unsafe.insert(paragraph))
+                    if let Some(paragraph) = rejected_source_unit(&error, &files, main_file)
+                        .filter(|p| round < max_rounds && !report.rtl_unsafe.contains(p))
                     {
+                        report.rtl_unsafe.insert(paragraph);
+                        retries.push((paragraph, error));
                         continue 'rounds;
                     }
-                    report.escalated = vec![error.clone()];
-                    return Ok(VerifiedReconstruction {
-                        outcome: Err(FailedBundleLink { files, error }), report,
-                    });
+                    break 'rounds Err(FailedBundleLink { files, error });
                 }
             };
             if red_round == 3 {
@@ -209,31 +316,48 @@ pub fn verify_reconstruction(
                 break link;
             }
             report.alias_reverted.extend(red);
-            files = reconstruct(&report.rtl_unsafe, &report.alias_reverted, false)?;
+            files = reconstruct(&report.rtl_unsafe, &report.alias_reverted, false)
+                .map_err(|error| reconstruction_error(&retries, error))?;
+            named.extend(named_units(&files));
             red_round += 1;
         };
-        let (new, notes) = demotion_plan(&link.verification.rows, &report.rtl_unsafe, main_file, &link.files.sources);
+        let (new, notes) = demotion_plan(&link.verification.rows, &report.rtl_unsafe, main_file, &link.files);
         for note in &notes {
-            if !report.escalated.contains(note) {
-                report.escalated.push(note.clone());
+            if !ledger_notes.contains(note) {
+                ledger_notes.push(note.clone());
             }
         }
         if new.is_empty() || round == max_rounds {
             report.aliases = kept_aliases(&link.files);
             if new.is_empty() {
                 report.verified = notes.is_empty();
-                if report.verified {
-                    report.escalated.clear();
-                }
             } else {
                 report.rtl_unsafe.extend(new);
-                report.escalated.push("max rounds reached".into());
+                ledger_notes.push("max rounds reached".into());
             }
-            return Ok(VerifiedReconstruction { outcome: Ok(link), report });
+            break 'rounds Ok(link);
         }
         report.rtl_unsafe.extend(new);
+    };
+    let files = match &outcome {
+        Ok(link) => &link.files,
+        Err(failure) => &failure.files,
+    };
+    for (paragraph, error) in retries {
+        report.escalated.push(format!("{error} (retry: {})", retry_artifact(paragraph, files)));
     }
-    unreachable!("verification is bounded by a positive round count")
+    if let Err(failure) = &outcome {
+        report.escalated.push(failure.error.clone());
+    }
+    let retry_rows = outcome.as_ref().ok().filter(|_| report.rounds > 1 || !report.alias_reverted.is_empty())
+        .map(|link| link.verification.rows.as_slice());
+    let lost = check_named_units(&named, files, retry_rows);
+    report.verified &= lost.is_empty();
+    if !report.verified {
+        report.escalated.extend(ledger_notes);
+        report.escalated.extend(lost);
+    }
+    Ok(VerifiedReconstruction { outcome, report })
 }
 
 fn prepared_objects(files: &BundleFiles, compiler: &Path, backed: &HashSet<String>) -> IndexMap<String, Vec<u8>> {

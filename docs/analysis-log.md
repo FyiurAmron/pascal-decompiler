@@ -13289,6 +13289,27 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-12 Standalone pre-entry and call recovery:
+  - `probes/py/mixedg_probe.py` tried switching `$G` after a parameterized
+    assembler procedure. TPC 7.0 and 7.01 rejected PM and MP with Error 17
+    (invalid compiler directive). The PP and MM controls emitted LEAVE and
+    POP BP respectively in the procedure and main. Keep a mismatched raw
+    teardown until a compilation test supports a different wrapper.
+  - A `JE` to the last C3 in a 13-byte prefix used to charge 14 bytes.
+    Count only trimmed returns and check the branch position against the
+    regenerated teardown. A data-only suffix contributes no implicit RET.
+    The unclaimed `abc`, `def` suffix now emits two dead writes in main;
+    a split main cannot take that pool. A branch to a removed instruction
+    keeps its bytes instead of a dangling label.
+  - A mixed leaf can retain numeric guards even with no caller hint. In
+    `probes/py/twingoto_probe.py` and `probes/py/longtwin_probe.py`, the
+    TPC 7.01 conditional goto consumed the inverted skip and a transfer.
+    The typed LongInt test keeps `if G0052 = 0 then goto L0019;` for the
+    `75 02 EB 04` tail. A second edge into the transfer vetoes the lift.
+  - Raw parameters keep the caller's hidden result outside `ret N`. A
+    bounded string input uses a named type and `const` so TPC does not
+    duplicate the copy in the body. With `TPDECOMP_MAIN_PROCS_AS_UNITS=0`,
+    OTCHLAN main now passes G027C to prefix 26 at CC52h and CF8Ch.
 - 2026-12-12 Standalone main grouping test parity:
   - The Python metric test checks the header from `reconstruct(data, name)`
     and the costs from `_asm_groups(data)` without variable names. Measuring

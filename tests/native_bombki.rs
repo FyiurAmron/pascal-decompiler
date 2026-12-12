@@ -76,6 +76,36 @@ const MONSTRA: &[u8] = include_bytes!("../corpus/BOMBKI/MONSTRA.TPU");
 const PRZEDM: &[u8] = include_bytes!("../corpus/BOMBKI/PRZEDM.TPU");
 
 #[test]
+fn object_census_keeps_conversions_after_declined_shells() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+    use tpdecomp_rs::report::SpanCount;
+
+    // Change the first and third epilogues to LEAVE. The other ten
+    // procedures still vote for {$G-}. The Python census records both
+    // declines, and keeps the intervening and later procedures in Pascal.
+    let mut raw = RAW.to_vec();
+    let header = usize::from(u16::from_le_bytes([raw[8], raw[9]]));
+    for end in [0x435, 0xC95] {
+        let at = (header + 0x0F5D) * 16 + end - 2;
+        assert_eq!(&raw[at..at + 2], b"\x5d\xcb");
+        raw[at] = 0xc9;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("BOMBKI.EXE"), root, None).unwrap();
+    assert_eq!(files.span_counts["TPD0F5D.PAS"], SpanCount { converted: 10, total: 12, blocked: true });
+    assert!(files.binaries.contains_key("TPD0F5D.OBJ"));
+    let (active, audit) = files.sources["TPD0F5D.PAS"].split_once("end.\n").unwrap();
+    assert!(active.contains("{$L TPD0F5D.OBJ}"));
+    assert!(!active.contains("WriteLn("));
+    assert!(audit.starts_with("{ Partial reconstruction: 10/12 spans convert (first gate: g-mixed)"));
+    assert!(audit.contains("WriteLn('TU ZACZYNA SIE GRE');"));
+    assert!(audit.contains("if G01D6 <> 4 then Exit;"));
+    assert_eq!(audit.matches('{').count(), 2);
+    assert_eq!(audit.matches('}').count(), 2);
+}
+
+#[test]
 fn bundle_progress_callback_reports_kinds() {
     use std::path::Path;
     use tpdecomp_rs::exe_bundle::{reconstruct_exe_bundle, reconstruct_exe_bundle_with_progress};
@@ -407,6 +437,49 @@ fn tpu_line_tables_relay_bundle_bodies() {
         "WriteLn('WYCIAGASZ ZAKRWAWIONE SERCE Z CIALA PSA');")));
 }
 
+#[test]
+fn linked_unit_reflows_multiline_until_with_restored_names() {
+    let lines: Vec<_> = bombki_default_bundle(true).sources["PRZEDM.PAS"].lines().collect();
+    // POTWORY's pre-folded conditions each carry a single byte count.
+    // The sibling's spare lines let the restored names fold at column 127.
+    for (line, last, continuation) in [
+        (82, "(DZIK > 32)", "    and (LIS > 32)"),
+        (102, "(WILK > 32) and", "    (BIZON > 32)"),
+        (162, "(ROZA < 84) and", "    (OSET < 84)"),
+    ] {
+        assert!(lines[line - 1].ends_with(last), "PRZEDM:{line}");
+        assert!(lines[line].starts_with(continuation), "PRZEDM:{}", line + 1);
+    }
+}
+
+#[test]
+fn linked_unit_procedures_keep_sibling_line_positions() {
+    let sources = &bombki_default_bundle(true).sources;
+    for (file, raw, count) in [
+        ("PRZEDM.PAS", PRZEDM, 34), ("SWIAT.PAS", SWIAT, 12), ("MONSTRA.PAS", MONSTRA, 1),
+    ] {
+        let lines: Vec<_> = sources[file].lines().collect();
+        let (total, records) = bombki_tpu_line_tables(raw);
+        assert_eq!(lines.len() as i64, total, "{file}");
+        let tables = tpdecomp_rs::tpulines::tables_by_name(raw, records);
+        assert_eq!(tables.len(), count, "{file}");
+        for (name, record) in tables {
+            let header = record.c as usize - 1;
+            let begin = record.begin as usize - 1;
+            let end = begin + record.nlines as usize - 1;
+            if name == "SMIERC" {
+                // This block is absent from the linked unit, but its lines
+                // still separate TRAIN from BLUSZCZ.
+                assert!(lines[header..=end].iter().all(|line| line.is_empty()));
+                continue;
+            }
+            assert_eq!(lines[header], format!("procedure {name};"), "{file}:{}", record.c);
+            assert_eq!(lines[begin], "begin", "{file}:{name}");
+            assert_eq!(lines[end], "end;", "{file}:{name}");
+        }
+    }
+}
+
 fn original_ledger(filler: bool) -> Vec<tpdecomp_rs::ledger::LedgerRow> {
     use tpdecomp_rs::ledger::build_ledger;
     use tpdecomp_rs::mz::parse_mz_bytes;
@@ -489,6 +562,11 @@ fn bombki_decompiles_to_pure_pascal() {
     }
     let objects: Vec<_> = bundle.binaries.keys().filter(|name| name.ends_with(".OBJ")).collect();
     assert!(objects.iter().all(|name| matches!(name.as_str(), "_TPD1C0F.OBJ" | "_TPD1C71.OBJ")), "{objects:?}");
+    // Both audit objects are extracted. Crt's two EXTDEFs still name the
+    // System code base and its merged data head in the original order.
+    let names = b"\x08TPDR1C71\0\x08TPDR1D49\0";
+    assert!(bundle.binaries["_TPD1C0F.OBJ"].windows(names.len()).any(|bytes| bytes == names));
+    assert!(bundle.sources["_TPD1C71.PAS"].contains("procedure TPDR1D49; external;"));
 }
 
 #[test]

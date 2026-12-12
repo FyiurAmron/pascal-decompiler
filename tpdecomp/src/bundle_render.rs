@@ -69,6 +69,21 @@ pub fn prepare_unit_routines(
     image: &Mz, main: &MainCode, layout: &BundleLayout, candidates: &[i64],
     variables: &IndexMap<i64, (String, String)>,
 ) -> Result<IndexMap<i64, Result<PreparedUnitRoutines, (i64, &'static str)>>, &'static str> {
+    prepare_unit_candidates(image, main, layout, candidates, variables, None)
+}
+
+#[derive(Default)]
+pub(crate) struct UnitAudit {
+    pub declined: crate::exe::DeclinedSpans,
+    pub park_reason: Option<&'static str>,
+    pub crossed: std::collections::HashSet<(i64, i64)>,
+}
+
+pub(crate) fn prepare_unit_candidates(
+    image: &Mz, main: &MainCode, layout: &BundleLayout, candidates: &[i64],
+    variables: &IndexMap<i64, (String, String)>,
+    mut census: Option<&mut BTreeMap<i64, UnitAudit>>,
+) -> Result<IndexMap<i64, Result<PreparedUnitRoutines, (i64, &'static str)>>, &'static str> {
     use crate::exe::{pre_entry_layout, pre_entry_return_map, recover_linked_body_parameters, split_main, unit_return_map};
 
     let body = split_main(&main.instructions, true)
@@ -90,11 +105,21 @@ pub fn prepare_unit_routines(
             let entries = layout.entries.get(&paragraph).cloned().unwrap_or_default();
             let extra = layout.extra_publics.get(&paragraph).into_iter().flatten()
                 .map(|(name, &offset)| (offset, name.clone())).collect();
-            let plan = plan_linked_unit(image, paragraph, entries, extra).map_err(|reason| (0, reason))?;
+            let (plan, referenced_init) = crate::exe::plan_linked_candidate(image, paragraph, entries, extra)
+                .map_err(|reason| (0, reason))?;
             let start = paragraph * 16;
             let end = (start + plan.code.size).min(image.image.len() as i64);
             let bytes = image.image.get(start as usize..end as usize).ok_or((0, "bounds"))?;
-            let bodies = plan_linked_bodies(bytes, &plan, layout.data_paragraph)?;
+            let bodies = if let Some(census) = census.as_deref_mut() {
+                let audit = census.entry(paragraph).or_default();
+                audit.park_reason = referenced_init.then_some("referenced initialization entry");
+                crate::exe::plan_unit_spans(bytes, &plan, layout.data_paragraph, &mut audit.declined)?
+            } else {
+                if referenced_init {
+                    return Err((0, "init-call"));
+                }
+                plan_linked_bodies(bytes, &plan, layout.data_paragraph)?
+            };
             pops.paragraph = paragraph;
             if pops.helper_pops.is_empty() {
                 pops.helper_pops = plan.helpers.iter().map(|(&offset, shape)| (offset, shape.pops)).collect();

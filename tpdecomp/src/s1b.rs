@@ -270,7 +270,7 @@ impl VsinkVote {
 /// after the scan. Every map is insertion-ordered: rows
 /// iterate `frame_locals`, `record_layouts`, `table_layouts`,
 /// `param_temps`, and `variables` in definition order.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpanCtx {
     pub helpers: IndexMap<i64, HelperMirror>,
     pub variables: IndexMap<i64, (String, String)>,
@@ -313,6 +313,7 @@ pub struct SpanCtx {
     pub allow_temps: bool,
     pub allow_near_long_else: bool,
     pub main_body: bool,
+    pub main_comments: bool,
     /// Main-body heads kept as assembler after a blocked statement split.
     pub unlifted_sites: HashSet<i64>,
     pub funct: Option<String>,
@@ -659,8 +660,13 @@ impl Engine {
                 }
             }
         }
-        let label_addrs: HashSet<i64> =
-            jumpers.keys().copied().collect();
+        let mut label_addrs: HashSet<i64> = jumpers.keys().copied().collect();
+        if ctx.main_body {
+            // A local near call can land on the push inside a candidate
+            // statement. It needs a label but is not a loop back edge.
+            label_addrs.extend(insns.iter().filter_map(|ins| ins.branch_target)
+                .filter(|target| by_addr.contains_key(target)));
+        }
         let mut variables_hm = HashMap::with_capacity(ctx.variables.len());
         for (off, pair) in ctx.variables.iter() {
             variables_hm.insert(*off, pair.clone());

@@ -87,6 +87,30 @@ fn owner_declarations_decline_an_indivisible_crossing_cell() {
 }
 
 #[test]
+fn main_prefix_tiles_the_gap_up_to_the_first_owner() {
+    use tpdecomp_rs::{bundle_data::{BundleVariables, VarPartition}, data_layout::GlobalLayouts};
+
+    let layouts = GlobalLayouts {
+        pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
+        record_bases: &Default::default(), overlays: &Default::default(),
+    };
+    let mut model = BundleVariables {
+        items: vec![("word".into(), 0x56, 2)],
+        partition: Some(VarPartition {
+            cut: 0x56, model_end: 0x58, segments: vec![(0x56, 0x58, 1)],
+            legacy: false, edges: vec![],
+        }),
+        unit_streams: Default::default(),
+    };
+    let render = |model: &BundleVariables| model.declarations(&Default::default(), layouts, false).unwrap();
+    assert_eq!(render(&model).main.unwrap().fields, ["  F0050: Real;"]);
+    model.items.insert(0, ("integer".into(), 0x52, 2));
+    let blocks = render(&model);
+    assert_eq!(blocks.main.unwrap().fields, ["  G0052: Integer;", "  F0054: Integer;"]);
+    assert_eq!(blocks.units[&1].fields, ["  G0056: Word;"]);
+}
+
+#[test]
 fn demoted_write_unblocks_the_filler_an_application_reads() {
     use tpdecomp_rs::{bundle_data::{self, ForeignData}, exe::MainCode, mz::Mz};
 
@@ -190,6 +214,261 @@ fn select_kind_votes_split_var_and_slot() {
         &Default::default(), &Default::default(), &Default::default());
     assert!(globals.is_empty());
     assert!(slots.is_empty());
+}
+
+// Insert a linked unit at 0006 into the TP 7 EMPTY fixture. Keep its main
+// shell and rebase System and its relocations past the new code.
+fn linked_data_unit(main: &[u8], unit: &[u8]) -> String {
+    linked_data_files(main, unit, None).sources["TPD0006.PAS"].clone()
+}
+
+fn linked_data_files(main: &[u8], unit: &[u8], init: Option<u16>) -> tpdecomp_rs::bundle_render::BundleFiles {
+    use std::path::Path;
+    use tpdecomp_rs::{exe_bundle::reconstruct_exe_bundle_without_ledger, mz::parse_mz_bytes};
+
+    let empty = include_bytes!("fixtures/tp70/EMPTY.EXE");
+    let mz = parse_mz_bytes(empty).unwrap();
+    let mut image = mz.image[..5].to_vec();
+    if let Some(init) = init {
+        image.push(0x9a);
+        image.extend_from_slice(&init.to_le_bytes());
+        image.extend_from_slice(&[6, 0]);
+    }
+    image.extend_from_slice(&mz.image[5..15]);
+    image.extend_from_slice(main);
+    image.extend_from_slice(&mz.image[15..23]);
+    let mut relocs: Vec<_> = disassemble_rs(&image, 0, &Default::default()).iter()
+        .filter(|insn| insn.far_call.is_some()).map(|insn| (0, insn.addr + 3)).collect();
+    assert!(image.len() <= 6 * 16);
+    image.resize(6 * 16, 0);
+    image.extend_from_slice(unit);
+    image.resize(image.len().next_multiple_of(16), 0);
+    let shift = (image.len() / 16) as i64 - 2;
+    image.extend_from_slice(&mz.image[2 * 16..]);
+    relocs.extend(mz.relocs.iter().filter(|(seg, _)| *seg != 0).map(|&(seg, off)| (seg + shift, off)));
+
+    let mut raw = empty[..28].to_vec();
+    for &(seg, off) in &relocs {
+        let at = (seg * 16 + off) as usize;
+        let target = u16::from_le_bytes([image[at], image[at + 1]]);
+        if seg != 0 || target == 2 {
+            image[at..at + 2].copy_from_slice(&(target + shift as u16).to_le_bytes());
+        }
+        raw.extend_from_slice(&(off as u16).to_le_bytes());
+        raw.extend_from_slice(&(seg as u16).to_le_bytes());
+    }
+    let header = raw.len().div_ceil(16);
+    raw.resize(header * 16, 0);
+    raw.extend_from_slice(&image);
+    let size = raw.len();
+    // Leave room above EMPTY's original DS:02A0 limit for the new globals.
+    for (at, value) in [
+        (2, size % 512), (4, size.div_ceil(512)), (6, relocs.len()),
+        (8, header), (14, (mz.ss + shift + 6) as usize),
+    ] {
+        raw[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes());
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    reconstruct_exe_bundle_without_ledger(&raw, Path::new("CELLS.EXE"), root, None).unwrap()
+}
+
+#[test]
+fn uncarved_main_globals_follow_the_first_decoded_host() {
+    let main = b"\xb8\x01\0\x50\x9a\0\0\x06\0\xa3\xa0\x02";
+    let load = b"\x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0";
+    let files = linked_data_files(main, load, None);
+    let host = &files.sources["TPD0006.PAS"];
+    assert!(host.contains("P0050: Word;") && host.contains("G02A0: Integer;"), "{host}");
+    assert!(!files.sources["CELLS.PAS"].contains("G02A0:"));
+
+    let partial = [load.as_slice(), b"\x55\x89\xe5\x90\x89\xec\x5d\xcb"].concat();
+    let files = linked_data_files(main, &partial, None);
+    assert!(files.binaries.contains_key("TPD0006.OBJ"));
+    assert!(files.sources["CELLS.PAS"].contains("G02A0: Integer;"));
+    // An uncarved partial has no live host. Its documentary source still
+    // describes the prospective unit record with the uncarved base.
+    let (wrapper, audit) = files.sources["TPD0006.PAS"].split_once("end.\n").unwrap();
+    assert!(!wrapper.contains("G02A0:"));
+    assert!(audit.contains("F0052: array[0..589] of Byte;") && audit.contains("G02A0: Integer;"));
+}
+
+#[test]
+fn uncarved_unit_anchored_record_survives_a_rejected_tail() {
+    // The full ENTER span sees the load. Starting three bytes in instead
+    // turns its opcode into the ModR/M of ADD, so ownership sees no global.
+    let main = b"\x9a\0\0\x06\0";
+    let unit = b"\xc8\x02\0\0\xa1\xa0\x02\x31\xd2\xc9\xcb\x90";
+    let files = linked_data_files(main, unit, None);
+    assert!(files.binaries.contains_key("TPD0006.OBJ"));
+    let program = &files.sources["CELLS.PAS"];
+    assert!(program.contains("F0050: array[0..591] of Byte;"), "{program}");
+    assert!(program.contains("G02A0: Word;"), "{program}");
+    assert!(!program.contains("P0050:"));
+}
+
+#[test]
+fn uncarved_unit_needs_a_record_at_or_above_0052() {
+    let main = b"\xb8\x01\0\x50\x9a\0\0\x06\0\xa1\x50\0";
+    let load = b"\x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0";
+    let files = linked_data_files(main, load, None);
+    assert!(files.binaries.contains_key("TPD0006.OBJ"));
+    assert!(files.sources["CELLS.PAS"].contains("G0050: Integer;"));
+    assert!(!files.sources["TPD0006.PAS"].contains("G0050:"));
+    let wrapper = files.sources["TPD0006.PAS"].split_once("end.\n").unwrap().0;
+    assert!(wrapper.contains("procedure P0000(A0: Word); far;"), "{wrapper}");
+    assert!(files.sources["CELLS.PAS"].contains("P0000(1);"));
+    for conflicting in [b"\x9a\0\0\x06\0".as_slice(), b"\x50\x50\x9a\0\0\x06\0"] {
+        let files = linked_data_files(&[main.as_slice(), conflicting].concat(), load, None);
+        assert!(files.sources["TPD0006.PAS"].contains("procedure P0000; far;"));
+        assert!(!files.sources["CELLS.PAS"].contains("P0000(1);"));
+    }
+
+    let later = b"\xb8\x01\0\x50\x9a\0\0\x06\0\xa1\x54\0";
+    let host = linked_data_unit(later, load);
+    assert!(host.contains("F0052: Integer;") && host.contains("G0054: Integer;"), "{host}");
+    assert!(!host.contains("F0050:") && !host.contains("P0050:"));
+
+    // A real reference from the unit establishes a measured 0050h cut.
+    let store = b"\x55\x89\xe5\x8b\x46\x06\xa3\x50\0\x5d\xca\x02\0";
+    let files = linked_data_files(main, store, None);
+    assert!(files.sources["TPD0006.PAS"].contains("G0050: Integer;"));
+    assert!(!files.sources["CELLS.PAS"].contains("G0050:"));
+}
+
+#[test]
+fn failed_owner_retry_moves_the_whole_record_to_a_decoded_unit() {
+    // 0006 owns 0054h but has a nonzero tail. 0007 can host both words.
+    let main = b"\xb8\x01\0\x50\x9a\0\0\x06\0\xb8\x02\0\x50\x9a\0\0\x07\0\xa3\x52\0\xa1\x54\0";
+    let unit = b"\x55\x89\xe5\x8b\x46\x06\xa3\x54\0\x5d\xca\x02\0\x90\0\0\
+                 \x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0";
+    let files = linked_data_files(main, unit, None);
+    assert!(files.binaries.contains_key("TPD0006.OBJ"));
+    let host = &files.sources["TPD0007.PAS"];
+    assert!(host.contains("P0050: Word;") && host.contains("G0052: Integer;"), "{host}");
+    assert!(host.contains("G0054: Integer;"));
+    assert!(!files.sources["CELLS.PAS"].contains("G0052:"));
+
+    // The failed object must not create a backward uses edge that
+    // merges it into the earlier replacement host.
+    let reversed = [&unit[16..], &[0; 6], &unit[..16]].concat();
+    let files = linked_data_files(main, &reversed, None);
+    assert!(files.binaries.contains_key("TPD0007.OBJ"));
+    let host = &files.sources["TPD0006.PAS"];
+    assert!(host.contains("G0052: Integer;") && host.contains("G0054: Integer;"), "{host}");
+}
+
+#[test]
+fn uncarved_main_store_qualifies_the_single_host() {
+    let main = b"\xb8\x01\0\x50\x9a\0\0\x06\0\xc7\x06\x54\0\x07\0";
+    let load = b"\x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0";
+    let files = linked_data_files(main, load, None);
+    let program = &files.sources["CELLS.PAS"];
+    assert!(program.contains("TPD0006.G0054 := 7;"), "{program}");
+}
+
+#[test]
+fn parked_init_owner_does_not_get_a_live_base_pad() {
+    let main = b"\xb8\x01\0\x50\x9a\0\0\x06\0\xa3\x52\0";
+    let store = b"\x55\x89\xe5\x8b\x46\x06\xa3\x52\0\x5d\xca\x02\0";
+    let locals = b"\x55\x89\xe5\x83\xec\x02\x90\x89\xec\x5d\xcb";
+    let unit = [store.as_slice(), locals].concat();
+    let files = linked_data_files(main, &unit, Some(store.len() as u16));
+    let (wrapper, audit) = files.sources["TPD0006.PAS"].split_once("end.\n").unwrap();
+    assert!(audit.contains("2/2 spans convert; ineligible initialization section"));
+    assert!(!wrapper.contains("P0050:"), "{wrapper}");
+    assert!(wrapper.contains("procedure P0000(A0: Word); far;"));
+    assert!(files.sources["CELLS.PAS"].contains("P0000(1);"));
+    let per_owner = std::env::var_os("TPDECOMP_PER_OWNER_LINK").as_deref() == Some("1".as_ref());
+    assert_eq!(wrapper.contains("G0052: Integer;"), per_owner);
+    assert_eq!(files.sources["CELLS.PAS"].contains("G0052: Integer;"), !per_owner);
+}
+
+#[test]
+fn non_section_init_keeps_its_body_and_startup_entry() {
+    let main = b"\xb8\x01\0\x50\x9a\0\0\x06\0";
+    let load = b"\x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0";
+    let locals = b"\x55\x89\xe5\x83\xec\x02\x90\x89\xec\x5d\xcb";
+    let files = linked_data_files(main, &[load.as_slice(), locals].concat(), Some(load.len() as u16));
+    let unit = &files.sources["TPD0006.PAS"];
+    assert!(unit.contains("{ tpdecomp init-entry: P000A }"), "{unit}");
+    assert!(unit.contains("Full reconstruction parked: 2/2 spans convert; ineligible initialization section"), "{unit}");
+    let audit = unit.split_once("end.\n").unwrap().1;
+    assert!(audit.contains("procedure P0000(A0: Word);") && audit.contains("procedure P000A;"), "{audit}");
+}
+
+#[test]
+fn parked_procedure_keeps_audit_slots_out_of_main() {
+    let main = b"\xb8\x01\0\x50\x9a\0\0\x06\0";
+    let store = b"\x55\x89\xe5\x8b\x46\x06\xa3\xa0\x02\x5d\xca\x02\0";
+    let live = linked_data_files(main, store, None);
+    assert!(live.sources["TPD0006.PAS"].contains("procedure P0000(A0: Word);"));
+    assert!(live.sources["CELLS.PAS"].contains("P0000(1);"));
+
+    // The second shell has a redundant MOV SP,BP. It can also be the
+    // startup entry, in which case its failure must not erase the first.
+    let partial = [store.as_slice(), b"\x55\x89\xe5\x90\x89\xec\x5d\xcb"].concat();
+    for init in [None, Some(store.len() as u16)] {
+        let files = linked_data_files(main, &partial, init);
+        let unit = &files.sources["TPD0006.PAS"];
+        let count = files.span_counts["TPD0006.PAS"];
+        assert_eq!((count.converted, count.total, count.blocked), (1, 2, true), "{unit}");
+        let (wrapper, audit) = unit.split_once("end.\n").unwrap();
+        assert!(wrapper.contains("procedure P0000; far;") && wrapper.contains("procedure P0000; external;"));
+        assert!(audit.contains("procedure P0000(A0: Word);"), "{audit}");
+        let program = &files.sources["CELLS.PAS"];
+        assert!(program.contains("push ax") && program.contains("  P0000;"), "{program}");
+    }
+}
+
+#[test]
+fn enter_preserves_unit_anchored_longint_parameter() {
+    // Main names no data. The first AX:DX load after ENTER is the only
+    // evidence that the store from [BP+6] targets a LongInt.
+    let source = linked_data_unit(
+        b"\xb8\x01\x00\x50\xb8\x02\x00\x50\x9a\x00\x00\x06\x00",
+        b"\xc8\x02\x00\x00\xa1\xa0\x02\x8b\x16\xa2\x02\
+          \x8b\x46\x06\x8b\x56\x08\xa3\xa0\x02\xc9\xca\x04\x00",
+    );
+    assert!(source.contains("G02A0: LongInt;"), "{source}");
+    assert!(source.contains("procedure P0000(A0: LongInt);"), "{source}");
+}
+
+// Main and a sibling pass the same global to P0000's var slot. Without a
+// measured Integer the vote changes the global to Word instead of the slot.
+fn linked_var_slot(callee: &[u8], teardown: u8, main_evidence: &[u8]) -> String {
+    let store = b"\xc7\x06\xa0\x02\x04\x00";
+    let actual = b"\xbf\xa0\x02\x1e\x57";
+    let mut unit = [callee, b"\x55\x89\xe5", store, actual, b"\x0e\xe8"].concat();
+    unit.extend_from_slice(&(-(unit.len() as i16) - 2).to_le_bytes());
+    unit.extend_from_slice(&[teardown, 0xcb]);
+    let sibling = [0x9a, callee.len() as u8, 0, 6, 0];
+    let main = [store.as_slice(), main_evidence, &sibling, actual, b"\x9a\x00\x00\x06\x00"].concat();
+    linked_data_unit(&main, &unit)
+}
+
+#[test]
+fn enter_preserves_signed_load_for_linked_slot_vote() {
+    // MOV AX,[02A0] / CWD immediately follows the four-byte ENTER.
+    let source = linked_var_slot(
+        b"\xc8\x02\x00\x00\xa1\xa0\x02\x99\xc4\x7e\x06\x26\x89\x05\xc9\xca\x04\x00", 0xc9, &[],
+    );
+    assert!(source.contains("G02A0: Integer;"), "{source}");
+    assert!(source.contains("procedure P0000(var A0: Integer);"), "{source}");
+}
+
+#[test]
+fn linked_slot_vote_follows_same_kind_comparison() {
+    // Main measures 02A2. Only the callee compares it with 02A0, for
+    // which the store supplies a generic Word note.
+    for (comparison, kind) in [(b"\x3b\x06\xa0\x02\x75\x01".as_slice(), "Integer"), (&[][..], "Word")] {
+        let callee = [
+            b"\x55\x89\xe5\xc7\x06\xa0\x02\x04\x00\xa1\xa2\x02".as_slice(),
+            comparison, b"\x90\xc4\x7e\x06\x26\x89\x05\x5d\xca\x04\x00",
+        ].concat();
+        let source = linked_var_slot(&callee, 0x5d, b"\xa1\xa2\x02\x99");
+        assert!(source.contains(&format!("G02A0: {kind};")), "{source}");
+        assert!(source.contains(&format!("procedure P0000(var A0: {kind});")), "{source}");
+    }
 }
 
 #[test]
@@ -471,4 +750,136 @@ fn carved_string_cell_shrinks_to_capacity() {
     let input = items([("string", 0x1270, 256), ("filler", 0x1370, 16)]);
     assert_eq!(carve_string_cells(input, &[(0x1270, 70)].into()),
         items([("string", 0x1270, 71), ("filler", 0x12B7, 185), ("filler", 0x1370, 16)]));
+}
+
+#[test]
+fn bounded_main_data_keeps_unmodelled_unit_references() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+    for address in [0x50, 0x52] {
+        let mut raw = include_bytes!("../corpus/BOMBKI/MONSTRAM.EXE").to_vec();
+        // Insert MOV AX,[address] before the main epilogue and shift
+        // the Halt relocation. The unit writes 0052h and pushes 0178h.
+        raw.copy_within(393..400, 396);
+        raw[393..396].copy_from_slice(&[0xa1, address, 0]);
+        raw[44] += 3;
+        let bundle = reconstruct_exe_bundle_without_ledger(
+            &raw, Path::new("Bounded.EXE"), root, symbols.as_ref(),
+        ).unwrap();
+        let unit = &bundle.sources["TPD0003.PAS"];
+        if address == 0x50 {
+            assert!(bundle.sources["BOUNDED.PAS"].contains("  G0050: "));
+            assert!(bundle.binaries.contains_key("TPD0003.OBJ"));
+        } else {
+            assert!(unit.contains("  G0052: Integer;"));
+            assert!(unit.contains("mov di, 178h"));
+            assert!(!bundle.binaries.contains_key("TPD0003.OBJ"));
+            // Per-owner mode falls back to one complete record here.
+            let per_owner = std::env::var_os("TPDECOMP_PER_OWNER_LINK").as_deref() == Some("1".as_ref());
+            assert_eq!(bundle.sources["BOUNDED.PAS"].contains("F0050: Integer;"), !per_owner);
+        }
+    }
+}
+
+#[test]
+fn uncovered_numeric_references_allow_an_uncarved_host() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+
+    let mut raw = include_bytes!("../corpus/BOMBKI/MONSTRAM.EXE").to_vec();
+    raw.copy_within(393..400, 396);
+    raw[393..396].copy_from_slice(b"\xa1\x52\0");
+    raw[44] += 3;
+    raw[0x3dc] = 0x54; // The store now falls just beyond main's last word.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("Numeric.EXE"), root, None).unwrap();
+    let host = &files.sources["TPD0003.PAS"];
+    assert!(!files.binaries.contains_key("TPD0003.OBJ"));
+    assert!(host.contains("G0052: Integer;") && !host.contains("G0054:"), "{host}");
+    assert!(host.contains("mov word ptr [54h], 32h") && host.contains("mov di, 178h"));
+    assert!(!files.sources["NUMERIC.PAS"].contains("G0052:"));
+}
+
+#[test]
+fn refined_word_leaves_only_foreign_filler_behind() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+
+    let mut raw = include_bytes!("../corpus/BOMBKI/MONSTRAM.EXE").to_vec();
+    raw.copy_within(393..400, 399);
+    raw[393..399].copy_from_slice(b"\xa3\x52\0\xa1\x78\x01");
+    raw[44] += 6;
+    raw[0x3dc] = 0x54;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let per_owner = std::env::var_os("TPDECOMP_PER_OWNER_LINK").as_deref() == Some("1".as_ref());
+    for marked in [true, false] {
+        if !marked {
+            raw[0x1452] ^= 1;
+        }
+        let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("Pad.EXE"), root, None).unwrap();
+        let program = &files.sources["PAD.PAS"];
+        let host = &files.sources["TPD0003.PAS"];
+        assert!(host.contains("G0054: Integer;") && host.contains("G0178: Integer;"));
+        // The measured System end requires a per-owner block starting at
+        // 0052h. A cut at 0054h needs a single host for the complete record.
+        if marked && per_owner {
+            assert!(!program.contains("G0052: Integer;"));
+            assert!(host.contains("P0050: Word;") && host.contains("G0052: Integer;"));
+            assert!(!host.contains("F0056:"));
+        } else {
+            assert!(program.contains("G0052: Integer;") && !program.contains("P0050:"));
+            assert_eq!(host.contains("F0056: array[0..289] of Byte;"), per_owner);
+        }
+    }
+}
+
+#[test]
+fn low_tables_stop_at_the_first_refined_word_without_a_fingerprint() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+
+    let mut raw = include_bytes!("../corpus/BOMBKI/MONSTRAM.EXE").to_vec();
+    // Main sees only 0178h. WSTEP stores at 0054h and indexes a two-byte
+    // table at zero. Only 0060h initialized bytes exist in the image.
+    raw.copy_within(393..400, 396);
+    raw[393..396].copy_from_slice(b"\xa1\x78\x01");
+    raw[44] += 3;
+    raw[0x3dc] = 0x54;
+    raw[0x3e0..0x3ed].copy_from_slice(b"\x8b\x3e\x54\0\xd1\xe7\x81\xc7\0\0\x1e\x57\x90");
+    raw[0x1452] ^= 1;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("Low.EXE"), root, None).unwrap();
+    assert!(files.sources["TPD0003.PAS"].contains("G0054: Integer;"));
+    let low = files.sources.get("TPDLOW.PAS").expect("missing table at DS:0000h");
+    assert!(low.contains("Bytes: array[0..81] of Byte);") && low.contains("K0000: array[1..41] of string[1]"), "{low}");
+    assert!(files.sources["TPD0003.PAS"].lines().any(|line| line.starts_with("uses ") && line.contains("TPDLOW")));
+}
+
+#[test]
+fn low_table_needs_only_complete_elements_in_the_image() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+
+    let mut raw = include_bytes!("../corpus/BOMBKI/MONSTRAM.EXE").to_vec();
+    raw.copy_within(393..400, 396);
+    raw[44] += 3;
+    raw[0x1452] ^= 1;
+    // Tripling DI gives 32 whole elements below 0062h, exactly the
+    // initialized extent. At 0064h one additional element would be needed.
+    raw[0x3da..0x3ed].copy_from_slice(b"\x90\x90\x90\x8b\x3e\x62\0\x8b\xf7\xd1\xe7\x01\xf7\x81\xc7\0\0\x1e\x57");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for limit in [0x62, 0x64] {
+        raw[393..396].copy_from_slice(&[0xa1, limit, 0]);
+        raw[0x3df] = limit;
+        let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("Low.EXE"), root, None).unwrap();
+        assert!(!files.binaries.contains_key("TPD0003.OBJ"));
+        let low = files.sources.get("TPDLOW.PAS");
+        assert_eq!(low.is_some(), limit == 0x62);
+        if let Some(low) = low {
+            assert!(low.contains("Bytes: array[0..93] of Byte);") && low.contains("K0000: array[1..31] of string[2]"), "{low}");
+        }
+    }
 }

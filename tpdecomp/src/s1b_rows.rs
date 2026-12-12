@@ -761,11 +761,28 @@ impl Engine {
         }
     }
 
+    /// Helper fingerprints are offsets within System. A linked entry can
+    /// share the offset, including in the same expression as a real helper.
+    fn is_helper(&self, call: &MInsn, name: &str) -> bool {
+        call.id == X86_INS_LCALL && call.far_call.is_some_and(|(seg, off)| {
+            self.ctx.system_seg.is_none_or(|system| system == seg)
+                && self.ctx.helpers.get(&off).is_some_and(|shape| shape.name == name)
+        })
+    }
+
+    /// The low-level matchers only have the offset map. Validate the
+    /// helper-only part of the match before absorbing any of its calls.
+    pub(crate) fn take_rtl(&self, pos: i64, byte_length: i64) -> Option<i64> {
+        let stop = self.take(pos, byte_length)?;
+        if self.main_call_has_interior_label(pos, stop) {
+            return None;
+        }
+        s1a::runtime_calls(&self.insns[pos as usize..stop as usize], self.ctx.system_seg).then_some(stop)
+    }
+
     /// Twin of `attempt_randomize`: bare `Randomize;`.
     pub fn attempt_randomize(&mut self, pos: i64) -> RowVerdict {
-        if s1a::randomize_call(&self.insns, pos, &self.helper_names)
-            .is_none()
-        {
+        if !self.is_helper(crate::span::at(&self.insns, pos), "randomize") {
             return RowVerdict::Next;
         }
         let stop = pos + 1;
@@ -853,22 +870,20 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
-        let variable = self.ctx.variables.get(&offset);
-        if stop.is_none() {
+        let Some(stop) = self.take(pos, byte_length) else {
             return RowVerdict::Abort;
-        }
-        if variable.is_none_or(|entry| {
-            entry.1 != "word" && entry.1 != "integer"
-        }) {
+        };
+        let target = self.ctx.variables.get(&offset)
+            .filter(|entry| matches!(entry.1.as_str(), "word" | "integer"))
+            .map(|entry| s1b_help::var_text(&self.ctx, offset, entry))
+            .or_else(|| {
+                let (name, kind, _) = s1b_help::record_field_at(&self.ctx, offset)?;
+                matches!(kind.as_str(), "word" | "integer").then_some(name)
+            });
+        let Some(target) = target else {
             return RowVerdict::Skip;
-        }
-        let stop = stop.unwrap();
-        let line = format!(
-            "  {} := 0;",
-            s1b_help::var_text(&self.ctx, offset, variable.unwrap())
-        );
-        self.commit_flat(pos, stop, line);
+        };
+        self.commit_flat(pos, stop, format!("  {target} := 0;"));
         RowVerdict::Commit(stop)
     }
 
@@ -879,7 +894,7 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let dentry = self.ctx.variables.get(&dst);
         let sentry = self.ctx.variables.get(&src);
         if stop.is_none()
@@ -908,7 +923,7 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         if stop.is_none() {
             return RowVerdict::Abort;
         }
@@ -977,7 +992,7 @@ impl Engine {
     /// Twin of `attempt_write`.
     pub fn attempt_write(&mut self, pos: i64) -> RowVerdict {
         let Some((file_off, groups, is_writeln, byte_length)) =
-            s1a::write_stmt(
+            s1a::write_stmt_in_segment(
                 &self.insns,
                 pos,
                 &self.helper_names,
@@ -985,11 +1000,14 @@ impl Engine {
                 Some(&self.probe_ctx.ret_bytes),
                 Some(self.ctx.paragraph),
                 self.probe_ctx.cross_bytes.as_ref(),
+                self.ctx.system_seg,
             )
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        // A WordCall argument may itself call a user function. Validate
+        // the surrounding RTL transfers in the matcher, not as one block.
+        let stop = self.take(pos, byte_length).filter(|&end| !self.main_call_has_interior_label(pos, end));
         let rendered: Vec<s1b_help::WriteGroup> =
             groups.iter().map(s1b_help::WriteGroup::from).collect();
         let statement = match stop {
@@ -1074,7 +1092,7 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         if stop.is_none() {
             return RowVerdict::Abort;
         }
@@ -1169,6 +1187,16 @@ impl Engine {
         }
     }
 
+    /// Only the final transfer consumes the actuals. Nested helpers in
+    /// the expression are not evidence for the parked callee's header.
+    fn record_cross_argument(&mut self, stop: i64) {
+        if let Some(key) = self.insns[(stop - 1) as usize].far_call {
+            if self.ctx.cross_slots.contains_key(&key) {
+                self.found.crossed.insert(key);
+            }
+        }
+    }
+
     /// Twin of `attempt_real_trunc_callarg`.
     pub fn attempt_real_trunc_callarg(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
@@ -1192,6 +1220,7 @@ impl Engine {
             for n in pos..stop {
                 self.consumed.insert(n);
             }
+            self.record_cross_argument(stop);
             self.found.flats.insert(first_addr, (end, vec![statement]));
             return RowVerdict::Commit(stop);
         }
@@ -1267,7 +1296,7 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         if stop.is_none() || file_name.is_none() {
             return RowVerdict::Abort;
@@ -1330,6 +1359,9 @@ impl Engine {
             return RowVerdict::Next;
         }
         let stop = stop.unwrap();
+        if self.main_call_has_interior_label(pos, stop) {
+            return RowVerdict::Next;
+        }
         let end = insn_end(&self.insns[(stop - 1) as usize]);
         if !self.loop_ok(top, pos, end) {
             return RowVerdict::Next;
@@ -1358,7 +1390,7 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::untyped_file_name(&self.ctx, file_off);
         if stop.is_none()
             || file_name.is_none()
@@ -1472,7 +1504,7 @@ impl Engine {
         let Some((space, ident, limit, op, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let acc = match stop {
             Some(_) => self.random_self_acc(space, ident, "integer"),
             None => None,
@@ -1500,7 +1532,7 @@ impl Engine {
         let Some((dst_off, limit, sub, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         if stop.is_none() {
             return RowVerdict::Abort;
         }
@@ -1535,7 +1567,7 @@ impl Engine {
         let Some((file_off, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let mut file_name = s1b_help::text_file_name(&self.ctx, file_off);
         if file_name.is_none() {
             file_name = s1b_help::untyped_file_name(&self.ctx, file_off);
@@ -1582,7 +1614,7 @@ impl Engine {
         let Some((space, ident, limit, op, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let acc = match stop {
             Some(_) => self.random_self_acc(space, ident, "byte"),
             None => None,
@@ -1695,11 +1727,7 @@ impl Engine {
         }
         let setup = crate::span::at(&self.insns, pos);
         let call = crate::span::at(&self.insns, pos + 1);
-        if call.id != X86_INS_LCALL || call.far_call.is_none() {
-            return RowVerdict::Next;
-        }
-        let shape = self.ctx.helpers.get(&call.far_call.unwrap().1);
-        if shape.is_none_or(|shape| shape.name != "halt") {
+        if !self.is_helper(call, "halt") || self.main_call_has_interior_label(pos, pos + 2) {
             return RowVerdict::Next;
         }
         let code;
@@ -1867,7 +1895,7 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         if stop.is_none() || file_name.is_none() {
             return RowVerdict::Abort;
@@ -1923,7 +1951,7 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         if stop.is_none() || file_name.is_none() {
             return RowVerdict::Abort;
@@ -1969,7 +1997,7 @@ impl Engine {
         let Some((ptr, field, literal, maxlen, byte_length)) = got else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let cell = self.pointer_cell(ptr);
         if stop.is_none() || cell.is_none() {
             return RowVerdict::Next;
@@ -2014,7 +2042,7 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         if stop.is_none() || file_name.is_none() {
             return RowVerdict::Abort;
@@ -2068,7 +2096,7 @@ impl Engine {
             Some(entry) if entry.1 == "string" => entry.0.clone(),
             _ => return RowVerdict::Next,
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         if stop.is_none() || !self.note_literal(literal) {
             return RowVerdict::Next;
         }
@@ -2219,7 +2247,7 @@ impl Engine {
         if maxlen != 0xff {
             return RowVerdict::Skip;
         }
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let cell = self.pointer_cell(ptr);
         let target = self.ctx.variables.get(&var_off);
         if stop.is_none()
@@ -2264,7 +2292,7 @@ impl Engine {
         let Some((file_off, part, terminator, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         if stop.is_none() || file_name.is_none() {
             return RowVerdict::Abort;
@@ -2349,15 +2377,15 @@ impl Engine {
 
     /// Twin of `attempt_ioresult_nonzero`.
     pub fn attempt_ioresult_nonzero(&mut self, pos: i64) -> RowVerdict {
+        self.ioresult_condition(pos, X86_INS_JE, "<>")
+    }
+
+    fn ioresult_condition(&mut self, pos: i64, skip: i64, relation: &str) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
-        if first.id != X86_INS_LCALL || first.far_call.is_none() {
+        if !self.is_helper(first, "ioresult") {
             return RowVerdict::Next;
         }
-        let shape = self.ctx.helpers.get(&first.far_call.unwrap().1);
-        if shape.is_none_or(|shape| shape.name != "ioresult") {
-            return RowVerdict::Next;
-        }
-        if pos + 2 >= self.insns.len() as i64 {
+        if pos + 2 >= self.insns.len() as i64 || self.main_call_has_interior_label(pos, pos + 3) {
             return RowVerdict::Next;
         }
         let test = crate::span::at(&self.insns, pos + 1);
@@ -2365,25 +2393,28 @@ impl Engine {
         if test.reloc || test.raw != [0x09, 0xc0] {
             return RowVerdict::Next;
         }
-        if jump.reloc
-            || (jump.id != X86_INS_JE || has_pfx(&jump.raw, &[0xF2]))
+        if jump.reloc || jump.id != skip || has_pfx(&jump.raw, &[0xF2])
             || jump.raw.len() != 2
             || jump.branch_target.is_none_or(|t| t <= insn_end(jump))
         {
             return RowVerdict::Next;
         }
         let target = jump.branch_target.unwrap();
-        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+        if target - insn_end(jump) > 127
+            || target != self.ctx.body_end && !self.by_addr.contains_key(&target)
+            || self.cond_crossed(first.addr, target)
         {
             return RowVerdict::Next;
         }
-        if (target - insn_end(jump)).abs() > 127 {
+        // A transfer across the join in either direction must stay in
+        // BASM. A nested guard wholly inside this body is still eligible.
+        if self.ctx.main_body && s1a::check_then_body(
+            &self.insns, pos, 3, target, self.ctx.body_end, &self.by_addr,
+            &self.label_addrs, &self.jumpers, false, false,
+        ).is_none() {
             return RowVerdict::Next;
         }
-        let statement = "  if IOResult <> 0 then".to_string();
-        if statement.len() > crate::s1b::STATEMENT_CAP {
-            return RowVerdict::Next;
-        }
+        let statement = format!("  if IOResult {relation} 0 then");
         let header_stop = insn_end(jump);
         for n in pos..pos + 3 {
             self.consumed.insert(n);
@@ -2463,49 +2494,7 @@ impl Engine {
 
     /// Twin of `attempt_ioresult_zero`.
     pub fn attempt_ioresult_zero(&mut self, pos: i64) -> RowVerdict {
-        let first = crate::span::at(&self.insns, pos);
-        if first.id != X86_INS_LCALL || first.far_call.is_none() {
-            return RowVerdict::Next;
-        }
-        let shape = self.ctx.helpers.get(&first.far_call.unwrap().1);
-        if shape.is_none_or(|shape| shape.name != "ioresult") {
-            return RowVerdict::Next;
-        }
-        if pos + 2 >= self.insns.len() as i64 {
-            return RowVerdict::Next;
-        }
-        let test = crate::span::at(&self.insns, pos + 1);
-        let jump = crate::span::at(&self.insns, pos + 2);
-        if test.reloc || test.raw != [0x09, 0xc0] {
-            return RowVerdict::Next;
-        }
-        if jump.reloc
-            || (jump.id != X86_INS_JNE || has_pfx(&jump.raw, &[0xF2]))
-            || jump.raw.len() != 2
-            || jump.branch_target.is_none_or(|t| t <= insn_end(jump))
-        {
-            return RowVerdict::Next;
-        }
-        let target = jump.branch_target.unwrap();
-        if target != self.ctx.body_end && !self.by_addr.contains_key(&target)
-        {
-            return RowVerdict::Next;
-        }
-        if (target - insn_end(jump)).abs() > 127 {
-            return RowVerdict::Next;
-        }
-        let statement = "  if IOResult = 0 then".to_string();
-        if statement.len() > crate::s1b::STATEMENT_CAP {
-            return RowVerdict::Next;
-        }
-        let header_stop = insn_end(jump);
-        for n in pos..pos + 3 {
-            self.consumed.insert(n);
-        }
-        self.found
-            .conds
-            .insert(first.addr, (target, statement, header_stop));
-        RowVerdict::Commit(pos + 3)
+        self.ioresult_condition(pos, X86_INS_JNE, "=")
     }
 
     /// Twin of `attempt_ptr_store`.
@@ -2565,12 +2554,10 @@ impl Engine {
         if base.is_none() {
             return RowVerdict::Next;
         }
-        let end = crate::s1b::walk_stop(&self.insns, pos, head_len);
-        if end.is_none_or(|end| end >= self.insns.len() as i64) {
+        let Some(stop) = self.take_rtl(pos, head_len + 2) else {
             return RowVerdict::Next;
-        }
-        let end = end.unwrap();
-        let jump = crate::span::at(&self.insns, end);
+        };
+        let jump = crate::span::at(&self.insns, stop - 1);
         if jump.reloc || jump.branch_target.is_none() || jump.raw.len() != 2
         {
             return RowVerdict::Next;
@@ -2593,6 +2580,8 @@ impl Engine {
             jump.branch_target.unwrap(),
             head_len + 2,
         );
+        // The Python row contract passes a complete header. The source
+        // emitter uses only one wrapper for this single branch.
         let statement = format!("  if {cond} then");
         match self.commit_cond(Some(got_tuple), pos, Some(&statement)) {
             Some(stop) => RowVerdict::Commit(stop),
@@ -2614,7 +2603,7 @@ impl Engine {
         let Some((file_off, part, terminator, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         if stop.is_none() || file_name.is_none() {
             return RowVerdict::Abort;
@@ -2662,7 +2651,7 @@ impl Engine {
         let Some((file_off, part, terminator, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         if stop.is_none() || file_name.is_none() {
             return RowVerdict::Abort;
@@ -2749,7 +2738,7 @@ impl Engine {
         let Some((dst_off, byte_off, konst, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         if stop.is_none() {
             return RowVerdict::Abort;
         }
@@ -2827,8 +2816,7 @@ impl Engine {
         {
             return RowVerdict::Next;
         }
-        let shape = self.ctx.helpers.get(&call.far_call.unwrap().1);
-        if shape.is_none_or(|shape| shape.name != "str_insert") {
+        if !self.is_helper(call, "str_insert") {
             return RowVerdict::Next;
         }
         let maxlen =
@@ -2875,7 +2863,7 @@ impl Engine {
         let Some((file_off, space, value, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let mut file_name = s1b_help::text_file_name(&self.ctx, file_off);
         let mut untyped = false;
         if file_name.is_none() {
@@ -2924,11 +2912,12 @@ impl Engine {
     pub fn attempt_long_expr(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
         let got = std::panic::catch_unwind(|| {
-            s1a::long_expr_chain(
+            s1a::long_expr_chain_in_segment(
                 &self.insns,
                 pos,
                 &self.helper_names,
                 Some(&self.fctx),
+                self.ctx.system_seg,
             )
         })
         .ok()
@@ -2984,7 +2973,7 @@ impl Engine {
         };
         let fname;
         if let s1a::RandomCallee::Helper(name) = &callee {
-            if name != "random_limit" {
+            if name != "random_limit" || self.take_rtl(pos, byte_length).is_none() {
                 return RowVerdict::Next;
             }
             fname = "Random".to_string();
@@ -3044,7 +3033,7 @@ impl Engine {
         if runs.iter().all(|run| run.len() == 1) {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         if stop.is_none() {
             return RowVerdict::Next;
         }
@@ -3135,7 +3124,7 @@ impl Engine {
         if variable.1 != "string" {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         if stop.is_none() || !self.note_literal(literal) {
             return RowVerdict::Next;
         }
@@ -3259,7 +3248,7 @@ impl Engine {
         if line.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         if stop.is_none() {
             return RowVerdict::Abort;
         }
@@ -3393,7 +3382,7 @@ impl Engine {
         {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos, length);
+        let stop = self.take_rtl(pos, length);
         if stop.is_none() {
             return RowVerdict::Next;
         }
@@ -3516,7 +3505,7 @@ impl Engine {
         if line.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos, byte_length + sink_len);
+        let stop = self.take_rtl(pos, byte_length + sink_len);
         if stop.is_none() {
             return RowVerdict::Next;
         }
@@ -3535,7 +3524,7 @@ impl Engine {
         let Some((file_off, dest, terminator, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         if stop.is_none() || file_name.is_none() {
             return RowVerdict::Abort;
@@ -3596,7 +3585,7 @@ impl Engine {
             else {
                 return RowVerdict::Next;
             };
-            let stop = self.take(pos, byte_length);
+            let stop = self.take_rtl(pos, byte_length);
             let file_name = s1b_help::text_file_name(&self.ctx, file_off);
             let element = s1b_help::frame_array_element(
                 &self.ctx,
@@ -3629,7 +3618,7 @@ impl Engine {
             return RowVerdict::Commit(stop);
         }
         let (file_off, str_off, maxlen, byte_length) = hit.unwrap();
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         let target = self.ctx.variables.get(&str_off);
         if stop.is_none()
@@ -3673,7 +3662,7 @@ impl Engine {
         let Some((depth, literal, target, byte_length, text)) = cond else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let variable = match self.ctx.frame_locals.get(&depth) {
             Some(entry) => Some(entry.clone()),
             None => self.ctx.param_temps.get(&depth).map(|temp| {
@@ -3737,7 +3726,7 @@ impl Engine {
             if kind != "string" || capacity != Some(maxlen) {
                 return RowVerdict::Skip;
             }
-            let stop = self.take(pos, byte_length);
+            let stop = self.take_rtl(pos, byte_length);
             let literal_text = match self.ctx.record_text.get(&literal) {
                 Some(text) => text.clone(),
                 None => return RowVerdict::Abort,
@@ -3761,7 +3750,7 @@ impl Engine {
         {
             return RowVerdict::Skip;
         }
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let vname = match self.ctx.variables.get(&var_off) {
             Some(entry) if entry.1 == "string" => entry.0.clone(),
             _ => return RowVerdict::Abort,
@@ -3807,11 +3796,12 @@ impl Engine {
             s1a::RandomCallee::Helper(name) if name == "random_limit" => {}
             _ => return RowVerdict::Abort,
         }
-        let stop = self.take(pos, byte_length);
-        if stop.is_none() {
-            return RowVerdict::Abort;
-        }
-        let stop = stop.unwrap();
+        let stop = if callee.is_random_limit() {
+            self.take_rtl(pos, byte_length)
+        } else {
+            self.take(pos, byte_length).filter(|&end| !self.main_call_has_interior_label(pos, end))
+        };
+        let Some(stop) = stop else { return RowVerdict::Next };
         let target;
         if let Some(entry) = self.ctx.variables.get(&var_off) {
             if entry.1 == "word" || entry.1 == "integer" {
@@ -3904,7 +3894,7 @@ impl Engine {
         if line.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos, div_len + sink_len);
+        let stop = self.take_rtl(pos, div_len + sink_len);
         if stop.is_none() {
             return RowVerdict::Next;
         }
@@ -3929,7 +3919,7 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         if stop.is_none() || file_name.is_none() {
             return RowVerdict::Abort;
@@ -3989,7 +3979,7 @@ impl Engine {
                 continue;
             }
             let (disjuncts, head, target, byte_length) = chain.unwrap();
-            let stop = self.take(pos, byte_length);
+            let stop = self.take_rtl(pos, byte_length);
             if stop.is_none() {
                 return RowVerdict::Abort;
             }
@@ -4417,7 +4407,7 @@ impl Engine {
         let Some((depth, literal, target, byte_length, text)) = cond else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let variable = match self.ctx.frame_locals.get(&depth) {
             Some(entry) if entry.1 != "string" => {
                 return RowVerdict::Abort;
@@ -4581,8 +4571,7 @@ impl Engine {
         if call.id != X86_INS_LCALL || call.far_call.is_none() {
             return RowVerdict::Next;
         }
-        let shape = self.ctx.helpers.get(&call.far_call.unwrap().1);
-        if shape.is_none_or(|shape| shape.name != "str_insert") {
+        if !self.is_helper(call, "str_insert") {
             return RowVerdict::Next;
         }
         let maxlen =
@@ -5160,7 +5149,7 @@ impl Engine {
         if right.is_none() {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
@@ -5497,7 +5486,7 @@ impl Engine {
         let Some((file_off, is_rewrite, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let mut file_name =
             s1b_help::text_file_name(&self.ctx, file_off);
         if file_name.is_none() {
@@ -6140,7 +6129,7 @@ impl Engine {
         if dst_kind != "split" {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos + 3, length);
+        let stop = self.take_rtl(pos + 3, length);
         if stop.is_none_or(|stop| {
             jne.branch_target != Some(insn_end(&self.insns[stop as usize - 1]))
         }) {
@@ -6586,7 +6575,7 @@ impl Engine {
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos, push_len + sink_len);
+        let stop = self.take_rtl(pos, push_len + sink_len);
         if stop.is_none() {
             return RowVerdict::Next;
         }
@@ -6764,7 +6753,7 @@ impl Engine {
             return RowVerdict::Next;
         }
         let top = top.unwrap();
-        let stop = self.take(pos, length);
+        let stop = self.take_rtl(pos, length);
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
@@ -7024,7 +7013,7 @@ impl Engine {
             res_target,
             byte_length,
         ) = hit;
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::untyped_file_name(&self.ctx, file_off);
         if stop.is_none()
             || file_name.is_none()
@@ -7269,7 +7258,7 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
@@ -7373,14 +7362,52 @@ impl Engine {
         RowVerdict::Next
     }
 
+    /// Match the span landing gate: a short-circuit expression owns its
+    /// internal jumps. Only an incoming transfer needs an interior label.
+    fn main_call_has_interior_label(&self, pos: i64, stop: i64) -> bool {
+        if !self.ctx.main_body || !(pos + 1..stop).any(|i| self.label_addrs.contains(&self.insns[i as usize].addr)) {
+            return false;
+        }
+        let start = self.insns[pos as usize].addr;
+        let end = self.insns[stop as usize - 1].end();
+        self.insns[..pos as usize].iter().chain(&self.insns[stop as usize..])
+            .any(|ins| ins.branch_target.is_some_and(|target| start < target && target < end))
+    }
+
+    /// An own procedure can shadow an imported custom entry. Keep the
+    /// qualified spelling only when the caller can actually name the unit.
+    fn simple_call_name<'a>(&'a self, key: (i64, i64), name: &'a str) -> Option<&'a str> {
+        if key.0 != self.ctx.paragraph && self.ctx.code_units.contains_key(&key.0)
+            && self.sigs_hm.get(&key.0).and_then(|group| group.get(&key.1)).is_none()
+            && self.ctx.spans.iter().any(|&s| s1b_help::own_name(&self.ctx, s).eq_ignore_ascii_case(name))
+        {
+            self.ctx.cross_names.get(&key).map(String::as_str)
+        } else {
+            Some(name)
+        }
+    }
+
+    /// Leave Boolean loop exits intact even when the repeat row could not name the function.
+    fn main_call_allowed(&self, pos: i64, call_pos: i64, words: i64) -> bool {
+        if self.main_call_has_interior_label(pos, call_pos + 1) {
+            return false;
+        }
+        if words == 0 && (s1a::repeat_bool_end(&self.insns, call_pos).is_some()
+            || s1a::repeat_bool_far_end(&self.insns, call_pos).is_some())
+        {
+            return false;
+        }
+        let Some((seg, off)) = self.insns[call_pos as usize].far_call else { return false };
+        if let Some(&(nargs, bytes)) = self.sigs_hm.get(&seg).and_then(|group| group.get(&off)) {
+            return nargs == i64::from(words != 0) && bytes.is_none_or(|size| size == words * 2);
+        }
+        self.ctx.far_arity.as_ref().is_some_and(|arity| arity.get(&(seg, off)) == Some(&words))
+    }
+
     /// Twin of `attempt_ioresult_check`: IOResult error call.
     pub fn attempt_ioresult_check(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
-        if first.id != X86_INS_LCALL || first.far_call.is_none() {
-            return RowVerdict::Next;
-        }
-        let shape = self.ctx.helpers.get(&first.far_call.unwrap().1);
-        if shape.is_none_or(|shape| shape.name != "ioresult") {
+        if !self.is_helper(first, "ioresult") {
             return RowVerdict::Next;
         }
         if pos + 4 >= self.insns.len() as i64 {
@@ -7435,6 +7462,11 @@ impl Engine {
         if call.id != X86_INS_LCALL || call.far_call.is_none() {
             return RowVerdict::Next;
         }
+        // In the main program a longer skip owns the following statements
+        // too. Let the ordinary IOResult condition retain the whole body.
+        if self.ctx.main_body && jump.branch_target != Some(insn_end(call)) {
+            return RowVerdict::Next;
+        }
         let (seg, off) = call.far_call.unwrap();
         if seg == self.ctx.paragraph || !self.ctx.code_units.contains_key(&seg)
         {
@@ -7448,7 +7480,11 @@ impl Engine {
         if entry.is_none() {
             return RowVerdict::Next;
         }
-        if self.ctx.far_arity.as_ref().is_some_and(|arity| {
+        if self.ctx.main_body {
+            if !self.main_call_allowed(pos, call_pos, 1) {
+                return RowVerdict::Next;
+            }
+        } else if self.ctx.far_arity.as_ref().is_some_and(|arity| {
             arity.get(&(seg, off)) != Some(&1)
         }) {
             return RowVerdict::Next;
@@ -7502,7 +7538,7 @@ impl Engine {
             if right.is_none() {
                 return RowVerdict::Next;
             }
-            let stop = self.take(pos, byte_length);
+            let stop = self.take_rtl(pos, byte_length);
             let Some(stop) = stop else {
                 return RowVerdict::Next;
             };
@@ -7528,7 +7564,7 @@ impl Engine {
         {
             return RowVerdict::Next;
         }
-        let fstop = self.take(pos, byte_length);
+        let fstop = self.take_rtl(pos, byte_length);
         if fstop.is_none_or(|fstop| fstop >= self.insns.len() as i64) {
             return RowVerdict::Next;
         }
@@ -7875,7 +7911,7 @@ impl Engine {
         };
         let statement = match &callee {
             s1a::RandomCallee::Helper(helper)
-                if helper == "random_limit" =>
+                if helper == "random_limit" && self.take_rtl(pos, byte_length).is_some() =>
             {
                 format!("  {name} := Random({argument}){suffix};")
             }
@@ -8059,7 +8095,7 @@ impl Engine {
         if !table_ok {
             return RowVerdict::Next;
         }
-        let nstop = self.take(cur, nbytes);
+        let nstop = self.take_rtl(cur, nbytes);
         if nstop.is_none_or(|nstop| nstop >= self.insns.len() as i64) {
             return RowVerdict::Next;
         }
@@ -8267,7 +8303,8 @@ impl Engine {
             s1a::random_feed_trunc(&self.insns, pos, &self.helper_names)
         })
         .ok()
-        .flatten();
+        .flatten()
+        .filter(|&(_, _, _, len)| self.take_rtl(pos, len).is_some());
         let mut fed_text = None;
         if let Some((limit, is_var, addend, _)) = fed {
             let text =
@@ -8613,7 +8650,7 @@ impl Engine {
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
@@ -8696,7 +8733,7 @@ impl Engine {
                 return RowVerdict::Next;
             };
             let statement = format!("  {target} := {acc};");
-            let stop = self.take(pos, head_len + use_len + sink_len);
+            let stop = self.take_rtl(pos, head_len + use_len + sink_len);
             let Some(stop) = stop else {
                 return RowVerdict::Next;
             };
@@ -8730,7 +8767,7 @@ impl Engine {
             s1b_help::var_text(&self.ctx, off, entry.unwrap());
         let statement = format!("  {acc} := {value};");
         let stop =
-            self.take(pos, head_len + use_len + store.raw.len() as i64);
+            self.take_rtl(pos, head_len + use_len + store.raw.len() as i64);
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
@@ -8882,40 +8919,23 @@ impl Engine {
         let Some((name, args, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        if self.ctx.far_arity.is_some() {
-            let callee = (pos..self.insns.len() as i64).find_map(|k| {
-                self.insns[k as usize].far_call
-            });
-            let sig = match callee {
-                Some((seg, off)) => self
-                    .ctx
-                    .sigs
-                    .get(&seg)
-                    .and_then(|group| group.get(&off)),
-                None => None,
+        let words: i64 = args.iter().map(|(kind, _)| if kind == "longvar" { 2 } else { 1 }).sum();
+        if let (false, Some(arity)) = (self.ctx.main_body, &self.ctx.far_arity) {
+            let Some((seg, off)) = self.insns[pos as usize..].iter().find_map(|ins| ins.far_call) else {
+                return RowVerdict::Next;
             };
-            if sig.is_none() {
-                let want: i64 = args
-                    .iter()
-                    .map(|(kind, _)| if kind == "longvar" { 2 } else { 1 })
-                    .sum();
-                let arity_ok = match callee {
-                    Some(key) => self
-                        .ctx
-                        .far_arity
-                        .as_ref()
-                        .is_some_and(|arity| arity.get(&key) == Some(&want)),
-                    None => false,
-                };
-                if !arity_ok {
-                    return RowVerdict::Next;
-                }
+            if self.ctx.sigs.get(&seg).and_then(|group| group.get(&off)).is_none()
+                && arity.get(&(seg, off)) != Some(&words)
+            {
+                return RowVerdict::Next;
             }
         }
-        let stop = self.take(pos, byte_length);
-        let Some(stop) = stop else {
+        let Some(stop) = self.take(pos, byte_length) else {
             return RowVerdict::Abort;
         };
+        if self.ctx.main_body && !self.main_call_allowed(pos, stop - 1, words) {
+            return RowVerdict::Next;
+        }
         let mut back = pos - 1;
         while back >= 0
             && self.insns[back as usize].id == X86_INS_PUSH
@@ -8923,36 +8943,19 @@ impl Engine {
         {
             back -= 1;
         }
-        if back != pos - 1 {
+        // A confirmed bare main call can follow an unrelated register save.
+        if back != pos - 1 && !(self.ctx.main_body && args.is_empty()) {
             return RowVerdict::Next;
         }
-        let mut lname = name.clone();
-        let fars: Vec<(i64, i64)> = self.insns[pos as usize..stop as usize]
-            .iter()
-            .filter_map(|ins| ins.far_call)
-            .collect();
-        if fars.len() == 1 {
-            let (seg, off) = fars[0];
-            let shadowed = seg != self.ctx.paragraph
-                && self.ctx.code_units.contains_key(&seg)
-                && self
-                    .ctx
-                    .sigs
-                    .get(&seg)
-                    .and_then(|group| group.get(&off))
-                    .is_none()
-                && self.ctx.spans.iter().any(|s| {
-                    s1b_help::own_name(&self.ctx, *s) == name
-                });
-            if shadowed {
-                match self.ctx.cross_names.get(&(seg, off)) {
-                    Some(qualified) => lname = qualified.clone(),
-                    None => return RowVerdict::Next,
-                }
-            }
-        }
+        let Some(target) = self.insns[(stop - 1) as usize].far_call else { return RowVerdict::Next };
+        let Some(lname) = self.simple_call_name(target, &name) else { return RowVerdict::Next };
         let text = if args.is_empty() {
             format!("  {lname};")
+        } else if self.ctx.main_body {
+            let Some(arg) = s1a::trivial_arg_text(&args, &self.variables_hm) else {
+                return RowVerdict::Next;
+            };
+            format!("  {lname}({arg});")
         } else if args[0].0 == "imm" {
             format!("  {lname}({});", args[0].1)
         } else {
@@ -8968,9 +8971,8 @@ impl Engine {
                 variable.unwrap().0
             )
         };
-        if !args.is_empty() && fars.len() == 1 && fars[0].0 != self.ctx.paragraph
-        {
-            self.found.crossed.insert(fars[0]);
+        if !args.is_empty() && target.0 != self.ctx.paragraph {
+            self.found.crossed.insert(target);
         }
         for n in pos..stop {
             self.consumed.insert(n);
@@ -8991,7 +8993,7 @@ impl Engine {
         let Some((dest, code, src, byte_length)) = hit else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Abort;
         };
@@ -9149,7 +9151,7 @@ impl Engine {
             cond,
             byte_length,
         ) = hit;
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
@@ -9300,7 +9302,7 @@ impl Engine {
             else {
                 break;
             };
-            let nstop = self.take(cur, nbytes);
+            let nstop = self.take_rtl(cur, nbytes);
             if nstop.is_none() {
                 break;
             }
@@ -9409,11 +9411,7 @@ impl Engine {
     /// Twin of `attempt_ioresult_near`: near IOResult call.
     pub fn attempt_ioresult_near(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
-        if first.id != X86_INS_LCALL || first.far_call.is_none() {
-            return RowVerdict::Next;
-        }
-        let shape = self.ctx.helpers.get(&first.far_call.unwrap().1);
-        if shape.is_none_or(|shape| shape.name != "ioresult") {
+        if !self.is_helper(first, "ioresult") {
             return RowVerdict::Next;
         }
         if pos + 4 >= self.insns.len() as i64 {
@@ -9547,7 +9545,7 @@ impl Engine {
         let Some((lkind, limit, addend, push_len)) = got else {
             return RowVerdict::Next;
         };
-        let call_at = crate::s1b::walk_stop(&self.insns, pos, push_len);
+        let call_at = self.take_rtl(pos, push_len);
         if call_at.is_none_or(|at| at >= self.insns.len() as i64) {
             return RowVerdict::Next;
         }
@@ -9565,20 +9563,24 @@ impl Engine {
             let (seg, off) = call.far_call.unwrap();
             let mut name =
                 self.ctx.entries.get(&seg).and_then(|group| group.get(&off));
-            if name.is_some() {
+            if self.ctx.main_body {
+                if !self.main_call_allowed(pos, call_at, 1) {
+                    return RowVerdict::Next;
+                }
+            } else if name.is_some() {
                 let sig = self
                     .ctx
                     .sigs
                     .get(&seg)
                     .and_then(|group| group.get(&off));
-                if sig.is_some_and(|sig| {
-                    sig.nargs != 1
-                        || (sig.arg_bytes.is_some() && sig.arg_bytes != Some(2))
-                }) {
+                if sig.map_or_else(
+                    || self.ctx.far_arity.as_ref().is_some_and(|arity| arity.get(&(seg, off)) != Some(&1)),
+                    |sig| sig.nargs != 1 || sig.arg_bytes.is_some_and(|bytes| bytes != 2),
+                ) {
                     name = None;
                 }
             }
-            let Some(name) = name else {
+            let Some(name) = name.and_then(|s| self.simple_call_name((seg, off), s)) else {
                 return RowVerdict::Next;
             };
             let mut back = pos - 1;
@@ -9601,6 +9603,7 @@ impl Engine {
                 self.consumed.insert(n);
             }
             let end = insn_end(&self.insns[(stop - 1) as usize]);
+            self.record_cross_argument(stop);
             self.found.flats.insert(first_addr, (end, vec![statement]));
             return RowVerdict::Commit(stop);
         }
@@ -10287,7 +10290,7 @@ impl Engine {
             return RowVerdict::Next;
         }
         let (left, right) = (left.unwrap(), right.unwrap());
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
@@ -10425,7 +10428,7 @@ impl Engine {
         let Some((var_off, literal, target, byte_length, text)) = cond else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let variable = self.ctx.variables.get(&var_off).cloned();
         if stop.is_none()
             || variable.as_ref().is_none_or(|entry| entry.1 != "string")
@@ -11166,7 +11169,8 @@ impl Engine {
             s1a::random_feed_trunc(&self.insns, pos, &self.helper_names)
         })
         .ok()
-        .flatten();
+        .flatten()
+        .filter(|&(_, _, _, len)| self.take_rtl(pos, len).is_some());
         let mut fed_text = None;
         if let Some((limit, is_var, addend, _)) = fed {
             let text =
@@ -11453,7 +11457,7 @@ impl Engine {
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         if stop.is_none() {
             return RowVerdict::Next;
         }
@@ -11508,7 +11512,7 @@ impl Engine {
                         let Some((file_off, byte_length)) = bare else {
                             return RowVerdict::Next;
                         };
-                        let stop = self.take(pos, byte_length);
+                        let stop = self.take_rtl(pos, byte_length);
                         let file_name = s1b_help::text_file_name(
                             &self.ctx,
                             file_off,
@@ -11535,7 +11539,7 @@ impl Engine {
                     }
                     let (file_off, depth, maxlen, byte_length) =
                         far.unwrap();
-                    let stop = self.take(pos, byte_length);
+                    let stop = self.take_rtl(pos, byte_length);
                     let file_name = s1b_help::text_file_name(
                         &self.ctx,
                         file_off,
@@ -11580,7 +11584,7 @@ impl Engine {
                 }
                 let (file_off, folded, stride, counter, maxlen, byte_length) =
                     elem.unwrap();
-                let stop = self.take(pos, byte_length);
+                let stop = self.take_rtl(pos, byte_length);
                 let file_name =
                     s1b_help::text_file_name(&self.ctx, file_off);
                 let element = s1b_help::frame_array_element(
@@ -11613,7 +11617,7 @@ impl Engine {
                 return RowVerdict::Commit(stop.unwrap());
             }
             let (file_off, depth, maxlen, byte_length) = local.unwrap();
-            let stop = self.take(pos, byte_length);
+            let stop = self.take_rtl(pos, byte_length);
             let file_name =
                 s1b_help::text_file_name(&self.ctx, file_off);
             if stop.is_none() || file_name.is_none() {
@@ -11644,7 +11648,7 @@ impl Engine {
             return RowVerdict::Commit(stop.unwrap());
         }
         let (file_off, str_off, maxlen, byte_length) = hit.unwrap();
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::text_file_name(&self.ctx, file_off);
         let target = self.ctx.variables.get(&str_off);
         if stop.is_none()
@@ -11926,6 +11930,7 @@ impl Engine {
             self.ctx.chain_temps.push((*temp, at));
         }
         let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.record_cross_argument(stop);
         self.found.flats.insert(first_addr, (end, vec![statement]));
         RowVerdict::Commit(stop)
     }
@@ -12065,6 +12070,7 @@ impl Engine {
             self.ctx.chain_temps.push((*temp, at));
         }
         let end = insn_end(&self.insns[(stop - 1) as usize]);
+        self.record_cross_argument(stop);
         self.found.flats.insert(first_addr, (end, vec![statement]));
         RowVerdict::Commit(stop)
     }
@@ -13056,7 +13062,7 @@ impl Engine {
             let low = low.unwrap();
             let mut base = s1b_help::var_text(&self.ctx, off, &low);
             base.truncate(base.len() - 3);
-            let stop = self.take(pos, seed_len);
+            let stop = self.take_rtl(pos, seed_len);
             let Some(stop) = stop else {
                 return RowVerdict::Next;
             };

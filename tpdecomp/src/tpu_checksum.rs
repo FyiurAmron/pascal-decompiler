@@ -40,7 +40,8 @@ pub fn debug_parameter_names(raw: &[u8], unit: &ParsedTpu) -> Option<BTreeMap<St
         let length = usize::from(prefix[3]);
         if prefix[2] == 0x51 && (1..=32).contains(&length) {
             if let Some(bytes) = area.get(i + 4..i + 4 + length).filter(|bytes| {
-                bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+                    && bytes[1..].iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
             }) {
                 names.push(String::from_utf8_lossy(bytes).into_owned());
                 i += 4 + length;
@@ -132,7 +133,26 @@ pub struct ChecksumScorer {
 
 #[cfg(all(test, not(feature = "python")))]
 mod native_checksum {
-    use super::{caret_sites, read_symbol_tables, ChecksumScorer, TpuVersion};
+    use super::{caret_sites, debug_parameter_names, read_symbol_tables, ChecksumScorer, TpuVersion};
+
+    #[test]
+    fn debug_parameter_names_require_pascal_identifiers() {
+        let raw = include_bytes!("../../tests/fixtures/tp70/UNIT5.TPU");
+        let unit = crate::tpu_layout::read_tpu(raw, TpuVersion::Tp70).unwrap();
+        assert_eq!(debug_parameter_names(raw, &unit).unwrap()["F"], ["a"]);
+        let record = raw.windows(3).position(|bytes| bytes == b"\x51\x01a").unwrap();
+        for name in ["7", "7a", "a!", "_7"] {
+            let mut changed = raw.to_vec();
+            changed[record + 1] = name.len() as u8;
+            changed[record + 2..record + 2 + name.len()].copy_from_slice(name.as_bytes());
+            let names = debug_parameter_names(&changed, &unit);
+            if name == "_7" {
+                assert_eq!(names.unwrap()["F"], ["_7"]);
+            } else {
+                assert!(names.is_none(), "accepted {name}");
+            }
+        }
+    }
 
     #[test]
     fn caret_sites_tpl_units() {

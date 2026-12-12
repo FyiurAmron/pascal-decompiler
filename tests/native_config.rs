@@ -38,6 +38,82 @@ fn config_override_file_replaces_the_default() {
 }
 
 #[test]
+fn config_defaults_apply_only_to_present_sections() {
+    let path = scratch("defaults").join("custom.ini");
+    for (text, expected) in [
+        ("[DEFAULT]\ncomments=%(missing)s\n", Config::default()),
+        ("[DEFAULT]\ncomments=no\n[output]\n", Config { comments: false, ..Config::default() }),
+        ("[DEFAULT]\ntoolchains=7.0,\n  5.5\n[compiler]\n",
+            Config { toolchains: vec!["7.0", "5.5"], ..Config::default() }),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(Config::load(Path::new(ROOT), Some(&path)).unwrap(), expected, "{text}");
+    }
+}
+
+#[test]
+fn config_interpolation_uses_effective_section_values() {
+    let path = scratch("interpolation").join("custom.ini");
+    for text in [
+        "[output]\nsystem_names=%(comments)s\ncomments=no\nscalar_bytes=%(system_names)s\n",
+        "[output]\nSYSTEM_NAMES=%(ComMenTs)s\n[DEFAULT]\ncomments=no\n[DEFAULT]\nscalar_bytes=%(system_names)s\n",
+        "[DEFAULT]\ncomments=invalid\nsystem_names=%(comments)s\n[output]\nCOMMENTS=off\nscalar_bytes=%(system_names)s\n",
+    ] {
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(Config::load(Path::new(ROOT), Some(&path)).unwrap(), Config {
+            comments: false, system_names: false, scalar_bytes: false, ..Config::default()
+        }, "{text}");
+    }
+}
+
+#[test]
+fn config_interpolation_rejects_invalid_values() {
+    let path = scratch("invalid-interpolation").join("custom.ini");
+    for (text, detail) in [
+        ("[DEFAULT]\ncomments=yes\n[compiler]\ntoolchains=7.0\n", "unknown key [compiler] comments"),
+        ("[output]\ncomments=%(system_names)s\nsystem_names=nonsense\n",
+            "[output] comments must be a boolean (yes/no)"),
+        ("[compiler]\ntoolchains=%%(toolchains)s\n", "unknown toolchain '%(toolchains)s' (known: 7.01, 7.0, 5.5)"),
+        ("[output]\ncomments=%abc\n", "'%' must be followed by '%' or '(', found: '%abc'"),
+        ("[output]\ncomments=%(comments)d\n", "bad interpolation variable reference '%(comments)d'"),
+        ("[output]\ncomments=%(scalar_bytes)s\nscalar_bytes=%(NO_SUCH)s\n",
+            "Bad value substitution: option 'comments' in section 'output' contains an interpolation key \
+             'no_such' which is not a valid option name. Raw value: '%(scalar_bytes)s'"),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let error = Config::load(Path::new(ROOT), Some(&path)).unwrap_err();
+        assert_eq!(error, format!("config {}: {detail}", path.display()), "{text}");
+    }
+}
+
+#[test]
+fn config_interpolation_has_python_depth_limit() {
+    let path = scratch("recursive-interpolation").join("custom.ini");
+    let mut chain = String::from("[output]\ncomments=%(a1)s\n");
+    for i in 1..10 {
+        chain.push_str(&format!("a{i}=%(a{})s\n", i + 1));
+    }
+    // At ten substitutions comments resolves to yes, so validation reaches
+    // the first helper key. An eleventh fails while resolving comments.
+    std::fs::write(&path, format!("{chain}a10=yes\n")).unwrap();
+    assert_eq!(Config::load(Path::new(ROOT), Some(&path)).unwrap_err(),
+        format!("config {}: unknown key [output] a1", path.display()));
+    for (text, raw) in [
+        (format!("{chain}a10=%(a11)s\na11=yes\n"), "%(a1)s"),
+        ("[DEFAULT]\ncomments=no\n[output]\ncomments=%(COMMENTS)s\n".into(), "%(COMMENTS)s"),
+        ("[output]\ncomments=%(system_names)s\nsystem_names=%(comments)s\n".into(), "%(system_names)s"),
+    ] {
+        std::fs::write(&path, &text).unwrap();
+        let error = Config::load(Path::new(ROOT), Some(&path)).unwrap_err();
+        assert_eq!(error, format!(
+            "config {}: Recursion limit exceeded in value substitution: option 'comments' in section 'output' \
+             contains an interpolation key which cannot be substituted in 10 steps. Raw value: '{raw}'",
+            path.display(),
+        ), "{text}");
+    }
+}
+
+#[test]
 fn cli_accepts_multiline_toolchains() {
     let root = Path::new(ROOT);
     let path = scratch("multiline").join("custom.ini");

@@ -86,6 +86,39 @@ fn forged_names(unit: &ParsedTpu, names: &IndexMap<i64, String>) -> IndexMap<Str
     replacements
 }
 
+/// A linked EXE can declare absolute views of its DS layout. A forged TPU
+/// cannot carry those addresses back to source (the linked byte_unsafe gate).
+fn check_forged_views<'a>(
+    bodies: impl IntoIterator<Item = &'a [crate::s6::MInsn]>,
+    variables: &crate::tpu_link::ForgedVariables,
+) -> Result<(), String> {
+    let limit = variables.items.iter()
+        .filter(|(kind, ..)| !matches!(kind.as_str(), "filler" | "bytes" | "shbytes"))
+        .map(|(_, base, _)| *base).min().unwrap_or(0x52);
+    let mut low_strides = BTreeMap::new();
+    for body in bodies {
+        for pos in 0..body.len() as i64 {
+            let Some(((space, counter, _, stride, base), _)) = crate::m1::str_table_arm(body, pos) else {
+                continue;
+            };
+            if space == "global" && !variables.names.contains_key(&counter) {
+                return Err(format!("forged unit needs an absolute counter at ${counter:04X}"));
+            }
+            if stride >= 2 && base < limit {
+                // Conflicting strides do not establish an absolute table.
+                let observed = low_strides.entry(base).or_insert(Some(stride));
+                if *observed != Some(stride) {
+                    *observed = None;
+                }
+            }
+        }
+    }
+    if let Some((&base, _)) = low_strides.iter().find(|(_, stride)| stride.is_some()) {
+        return Err(format!("forged unit needs an absolute table at ${base:04X}"));
+    }
+    Ok(())
+}
+
 /// Render the implementation of a TP 7.x unit through an in-memory forged link.
 pub fn forged_implementation(
     root: &Path, unit: &ParsedTpu, siblings: &IndexMap<String, ParsedTpu>,
@@ -93,18 +126,20 @@ pub fn forged_implementation(
 ) -> Result<ForgedImplementation, String> {
     use crate::exe::{decode_main, plan_linked_bodies, plan_linked_unit, recover_linked_body_parameters};
     use crate::s1b::SpanCtx;
-    use crate::unit_text::{render_linked_procedures, LinkedProcedureOptions, UnitDeclarations, UnitPreamble};
+    use crate::unit_text::{render_linked_procedures_with_relay, LinkedProcedureOptions, UnitDeclarations, UnitPreamble};
 
     let forged = crate::tpu_link::forge_default(root, unit, siblings)
         .map_err(|error| format!("forge: {error:?}"))?.ok_or("forge declined")?;
     let mz = crate::mz::parse_mz_bytes(&forged.image).map_err(|error| format!("forge MZ: {error:?}"))?;
     let paragraph = forged.unit_paragraph;
-    let plan = plan_linked_unit(&mz, paragraph, forged.entries.clone(), BTreeMap::new())?;
+    let mut plan = plan_linked_unit(&mz, paragraph, forged.entries.clone(), BTreeMap::new())?;
     let base = paragraph as usize * 16;
     let end = base + plan.code.size as usize;
     let segment = mz.image.get(base..end.min(mz.image.len())).ok_or("bounds")?;
     let body_error = |(address, reason): (i64, &'static str)| format!("${address:04X}: {reason}");
     let bodies = plan_linked_bodies(segment, &plan, forged.data_paragraph).map_err(body_error)?;
+    let instructions = bodies.procedures.iter().map(|body| body.instructions.as_slice());
+    check_forged_views(instructions, &forged.variables)?;
     let mut context = SpanCtx {
         paragraph, rtl_safe: true, string_caps: forged.variables.caps.clone(),
         standard_files: Some(forged.variables.standards.clone()),
@@ -134,6 +169,44 @@ pub fn forged_implementation(
         (*offset, (format!("G{offset:04X}"), kind.clone()))
     }).collect();
     let main = decode_main(&mz);
+    // The TPU's public Pointer declaration carries no pointee type. An
+    // implementation-only absolute view permits field access without changing
+    // either that interface or the unit's variable blocks.
+    let mut views = Vec::new();
+    if forged.variables.items.iter().any(|(kind, _, size)| kind == "pointer" && *size == 4) {
+        let helpers = plan.helpers.iter().map(|(&at, helper)| (at, helper.name.clone())).collect();
+        let evidence = crate::bundle_layout_evidence::LayoutEvidence::new(&mz, &main, &[paragraph], false);
+        for (base, fields) in evidence.pointer_fields(&helpers) {
+            let Some(name) = forged.variables.names.get(&base) else { continue };
+            let Some(var) = unit.data_symbols.variables.iter().find(|var| {
+                var.name == *name && var.kind == "Pointer" && var.size == 4
+            }) else { continue };
+            let Some(block) = unit.data_symbols.var_blocks.get(var.block as usize) else { continue };
+            let mut offsets: Vec<_> = unit.data_symbols.variables.iter().filter(|v| v.block == var.block)
+                .map(|v| (v.offset, v.size, v.kind.as_str())).collect();
+            offsets.sort_unstable();
+            if offsets.len() as i64 * 4 > block.size || offsets.iter().enumerate()
+                .any(|(i, &cell)| cell != (i as i64 * 4, 4, "Pointer"))
+            {
+                continue;
+            }
+            let Some((ty, mut lines)) = crate::data_layout::pointer_type_decl(base, &fields) else { continue };
+            let alias = format!("TPDV{base:04X}");
+            let taken = |s: &str| s.eq_ignore_ascii_case(&alias) || s.eq_ignore_ascii_case(&ty);
+            if unit.types.iter().any(|sym| taken(&sym.name)) || unit.data_symbols.variables.iter().any(|sym| taken(&sym.name))
+                || unit.code_symbols.procs.iter().any(|sym| taken(&sym.name))
+                || unit.code_symbols.constants.iter().any(|sym| taken(&sym.name))
+                || unit.typed_constants.iter().any(|sym| taken(&sym.name))
+            {
+                continue;
+            }
+            lines.insert(0, "type".into());
+            lines.push(format!("var {alias}: ^{ty} absolute {name};"));
+            context.variables.insert(base, (alias.clone(), "pointer".into()));
+            context.pointer_layouts.insert(base, fields);
+            views.push((alias, lines));
+        }
+    }
     let paragraphs: Vec<_> = context.code_units.keys().copied().collect();
     let maps = crate::s3::PopsMaps {
         paragraph, system_seg: plan.system,
@@ -144,6 +217,20 @@ pub fn forged_implementation(
     let slots = recover_linked_body_parameters(
         &plan, &bodies, &maps, &[("main".into(), main.instructions)], &context.variables,
     );
+    // The forged startup call locates a body. Promote it to a section only
+    // if it can lose its procedure heading and frame without losing locals
+    // or a call target. Keep the normal linked checks on the procedure.
+    if let Some(init) = plan.init {
+        let body = bodies.procedures.iter().find(|body| body.start == init).ok_or("missing init span")?;
+        if plan.starts.last() != Some(&init) || body.special.is_some() || !body.far
+            || body.return_bytes != 0 || body.sub_sp != 0
+            || slots.get(&init).is_some_and(|params| !params.is_empty())
+            || bodies.procedures.iter().flat_map(|body| &body.instructions)
+                .any(|insn| insn.branch_target == Some(init))
+        {
+            plan.init = None;
+        }
+    }
     let aliases = slots.values().flatten().filter_map(|slot| {
         slot.capacity.filter(|_| slot.typename == "string")
     }).map(|size| (size, format!("TSTR{size}"))).collect();
@@ -152,10 +239,10 @@ pub fn forged_implementation(
             .map(|record| (start, record.c))
     }).collect();
     let renames = forged_names(unit, &forged.variables.names);
-    let rendered = render_linked_procedures(&plan, bodies, context, LinkedProcedureOptions {
+    let rendered = render_linked_procedures_with_relay(&plan, bodies, context, LinkedProcedureOptions {
         data_paragraph: forged.data_paragraph, slots: &slots, string_aliases: &aliases,
         recorded_lines: &recorded_lines, line_tables, renames: &renames, comments: true,
-    }).map_err(body_error)?;
+    }, crate::span_text::SpanOrigin::ForgedTpu, None, None, None).map_err(body_error)?;
     let source = rendered.render(UnitPreamble {
         unit_name: &unit.code.name, source: None, directives: (false, false, false),
         interface_uses: &[], aliases: &[], types: &[], fields: &[], declares_block: false, comments: false,
@@ -166,9 +253,11 @@ pub fn forged_implementation(
     });
     let (preamble, body) = source.split_once("\nimplementation\n").ok_or("missing implementation")?;
     let directives = preamble.lines().filter(|line| line.starts_with("{$")).map(str::to_owned).collect();
-    let source: Vec<_> = body.lines().map(|line| {
+    let mut source: Vec<_> = views.into_iter().filter(|(alias, _)| body.contains(alias))
+        .flat_map(|(_, lines)| lines).collect();
+    source.extend(body.lines().map(|line| {
         renames.iter().fold(line.to_owned(), |line, (placeholder, name)| line.replace(placeholder, name))
-    }).collect();
+    }));
     if source.iter().any(|line| line.chars().count() > 127) {
         return Err("implementation line exceeds 127 columns".into());
     }
@@ -230,6 +319,14 @@ fn implementation_forwards(
         }).collect()
 }
 
+fn source_unit(raw: &[u8], version: TpuVersion) -> Result<(ParsedTpu, HashSet<i64>), String> {
+    let unit = crate::tpu_layout::read_tpu(raw, version).map_err(|error| error.to_string())?;
+    // A bad reference or an unaccounted shared block is an input error,
+    // not a reason to retry with another renderer.
+    let external = unit.source_partition(version)?;
+    Ok((unit, external))
+}
+
 /// Reconstruct a TPU that can be rendered through the forged-link implementation.
 pub fn reconstruct_forged_tpu(
     root: &Path, raw: &[u8], siblings: &IndexMap<String, ParsedTpu>,
@@ -238,7 +335,14 @@ pub fn reconstruct_forged_tpu(
     if TpuVersion::from_magic(raw) != Some(TpuVersion::Tp70) {
         return Err("TPU requires the direct body renderer".into());
     }
-    let unit = crate::tpu_layout::read_tpu(raw, TpuVersion::Tp70).map_err(|error| error.to_string())?;
+    let (unit, _) = source_unit(raw, TpuVersion::Tp70)?;
+    render_forged_tpu(root, raw, &unit, siblings, parameter_names)
+}
+
+fn render_forged_tpu(
+    root: &Path, raw: &[u8], unit: &ParsedTpu, siblings: &IndexMap<String, ParsedTpu>,
+    parameter_names: &BTreeMap<String, Vec<String>>,
+) -> Result<String, String> {
     let has_body = |index: i64| {
         unit.code.entries.get(index as usize).is_some_and(|entry| entry.block.is_some())
     };
@@ -246,12 +350,12 @@ pub fn reconstruct_forged_tpu(
     if externals || has_body(0) && unit.code.entries.iter().skip(1).any(|entry| entry.block.is_some()) {
         return Err("TPU requires the direct body renderer".into());
     }
-    let tables = crate::tpulines::decode_tpu_tables(&unit, raw).ok()
+    let tables = crate::tpulines::decode_tpu_tables(unit, raw).ok()
         .map(|(_, records)| crate::tpulines::tables_by_name(raw, records).into_iter().collect::<BTreeMap<_, _>>());
     let empty = BTreeMap::new();
-    let implementation = forged_implementation(root, &unit, siblings, tables.as_ref().unwrap_or(&empty))?;
+    let implementation = forged_implementation(root, unit, siblings, tables.as_ref().unwrap_or(&empty))?;
     let declarations = tpu_declarations(
-        raw, &unit, TpuVersion::Tp70, &unit.code.name, tables.is_some(), parameter_names,
+        raw, unit, TpuVersion::Tp70, &unit.code.name, tables.is_some(), parameter_names,
     )?;
     let mut lines = declarations.directives;
     lines.extend(implementation.directives);
@@ -259,7 +363,7 @@ pub fn reconstruct_forged_tpu(
     let implementation_header = lines.len();
     lines.push("implementation".into());
     lines.extend(declarations.implementation_data);
-    lines.extend(implementation_forwards(&unit, tables.as_ref(), &HashSet::new()));
+    lines.extend(implementation_forwards(unit, tables.as_ref(), &HashSet::new()));
     if let (Some(first), Some(prefix)) = (
         tables.as_ref().and_then(|tables| tables.values().map(|record| record.c).min()),
         implementation.source.iter().position(|line| {
@@ -293,10 +397,14 @@ pub fn reconstruct_tpu(
     root: &Path, raw: &[u8], filename: &Path, siblings: &IndexMap<String, ParsedTpu>,
     parameter_names: &BTreeMap<String, Vec<String>>,
 ) -> Result<String, String> {
-    if let Ok(source) = reconstruct_forged_tpu(root, raw, siblings, parameter_names) {
-        return Ok(source);
+    let version = TpuVersion::from_magic(raw).ok_or("unknown TPU header")?;
+    let (unit, external) = source_unit(raw, version)?;
+    if version == TpuVersion::Tp70 {
+        if let Ok(source) = render_forged_tpu(root, raw, &unit, siblings, parameter_names) {
+            return Ok(source);
+        }
     }
-    reconstruct_direct_tpu(raw, filename, parameter_names)
+    reconstruct_direct_tpu(raw, filename, parameter_names, &unit, version, &external)
 }
 
 /// Reconstruct a TPU using the caller's checksum policy.
@@ -305,9 +413,17 @@ pub fn reconstruct_tpu_with_config(
     siblings: &IndexMap<String, ParsedTpu>, settings: &crate::config::Config,
     budget: std::time::Duration,
 ) -> Result<String, String> {
+    reconstruct_tpu_with_progress(root, work_root, raw, filename, siblings, settings, budget, &mut |_| {})
+}
+
+pub fn reconstruct_tpu_with_progress(
+    root: &Path, work_root: &Path, raw: &[u8], filename: &Path,
+    siblings: &IndexMap<String, ParsedTpu>, settings: &crate::config::Config,
+    budget: std::time::Duration, progress: &mut dyn FnMut(&str),
+) -> Result<String, String> {
     let plain = || reconstruct_tpu(root, raw, filename, siblings, &BTreeMap::new());
     let source = if settings.solve_checksums && TpuVersion::from_magic(raw) == Some(TpuVersion::Tp70) {
-        match crate::tpu_solve::reconstruct_solved(root, work_root, raw, filename, siblings, budget) {
+        match crate::tpu_solve::reconstruct_with_progress(root, work_root, raw, filename, siblings, budget, progress) {
             Ok(source) => source,
             Err(crate::tpu_solve::SolveError::Budget) => plain()?,
             Err(error) => return Err(error.to_string()),
@@ -378,18 +494,16 @@ fn insert_dangling_standins(
 
 fn reconstruct_direct_tpu(
     raw: &[u8], filename: &Path, parameter_names: &BTreeMap<String, Vec<String>>,
+    unit: &ParsedTpu, version: TpuVersion, external: &HashSet<i64>,
 ) -> Result<String, String> {
     use crate::tpu_body::TpuBodyModel;
-    let version = TpuVersion::from_magic(raw).ok_or("unknown TPU header")?;
-    let unit = crate::tpu_layout::read_tpu(raw, version).map_err(|error| error.to_string())?;
     let tpu70 = version == TpuVersion::Tp70;
     let unit_name = if unit.code.name.is_empty() {
         crate::artifact::pascal_identifier(filename, 'U', "Unit1")
     } else {
         unit.code.name.clone()
     };
-    let model = TpuBodyModel::new(&unit, version);
-    let external = model.external_entries()?;
+    let model = TpuBodyModel::new(unit, version);
     let procs: HashMap<_, _> = unit.code_symbols.procs.iter().map(|proc| (proc.entry, proc)).collect();
     let has_externals = unit.code_symbols.procs.iter()
         .any(|proc| proc.code_type & 8 != 0 && external.contains(&proc.entry));
@@ -421,8 +535,11 @@ fn reconstruct_direct_tpu(
     let mut io_checked = false;
     let mut rendered = Vec::new();
     let init = model.init_slice();
-    let allow_286 = pending.iter().map(|(block, ..)| *block).chain(init.iter().map(|body| body.block))
-        .any(|block| unit.code.blocks.get(block as usize).is_some_and(|block| model.block_gplus(block)));
+    // Whole declared blocks and init govern BASM decoding, even when the
+    // frame belongs to an assembler procedure rather than Pascal code.
+    let allow_286 = pending.iter().filter_map(|&(block, .., declared)| declared.then_some(block))
+        .chain(unit.code.entries.first().and_then(|entry| entry.block))
+        .any(|block| model.block_gplus(&unit.code.blocks[block as usize]));
     for (_, _, entry, name, declared) in pending.into_iter().chain(init.iter().map(|body| {
         (body.block, body.base, 0, "", false)
     })) {
@@ -458,12 +575,14 @@ fn reconstruct_direct_tpu(
         };
         rendered.push(DirectBody { entry, name: name.into(), literal_bytes: body.literal_bytes, lifted, items });
     }
-    let tables = crate::tpulines::decode_tpu_tables(&unit, raw).ok()
+    let tables = crate::tpulines::decode_tpu_tables(unit, raw).ok()
         .map(|(_, records)| crate::tpulines::tables_by_name(raw, records).into_iter().collect::<BTreeMap<_, _>>());
-    let declarations = tpu_declarations(raw, &unit, version, &unit_name, tables.is_some(), parameter_names)?;
+    let declarations = tpu_declarations(raw, unit, version, &unit_name, tables.is_some(), parameter_names)?;
     let mut lines = declarations.directives;
-    let allow_286 = saw_gplus || allow_286;
-    if allow_286 {
+    // TP 7 needs $G+ only for compiler-generated frames. The straight-line
+    // Pascal lifter accepts only push/pop BP, so only stripped frames vote.
+    let emit_gplus = if tpu70 { saw_gplus } else { allow_286 };
+    if emit_gplus {
         lines.push("{$G+}".into());
     }
     let i_minus = tpu70 && io_calls && !io_checked;
@@ -479,7 +598,7 @@ fn reconstruct_direct_tpu(
     lines.extend(declarations.interface);
     lines.push("implementation".into());
     if has_externals {
-        if let Some(objects) = crate::tpu_objects::plan_objects(raw, &unit, &model) {
+        if let Some(objects) = crate::tpu_objects::plan_objects(raw, unit, &model) {
             lines.extend(objects.keys().map(|name| format!("{{$L {name}}}")));
         } else {
             lines.push("{ OBJ synthesis declined for external bodies below; link fails without $L }".into());
@@ -497,7 +616,7 @@ fn reconstruct_direct_tpu(
         }
     }
     lines.extend(declarations.implementation_data);
-    lines.extend(implementation_forwards(&unit, tables.as_ref(), &external));
+    lines.extend(implementation_forwards(unit, tables.as_ref(), external));
     let stub_at = lines.len();
     let positions: HashMap<_, _> = rendered.iter().enumerate().map(|(position, body)| (body.entry, position)).collect();
     let mut called_after = std::collections::BTreeSet::new();
@@ -763,8 +882,6 @@ pub fn tpu_declarations(
     }) {
         directives.push("{$A-}".into());
     }
-    let own = unit.code.name.to_lowercase();
-    let mut seen = HashSet::from([own, "system".into(), String::new()]);
     let mut uses: Vec<_> = if version == TpuVersion::Tp70 {
         symbols.symbols.iter().filter(|(_, kind, _, _)| *kind == 0x53)
             .map(|(offset, _, name, _)| (*offset, name.as_str())).collect()
@@ -772,7 +889,18 @@ pub fn tpu_declarations(
         unit.code.units.iter().map(|(&index, name)| (index, name.as_str())).collect()
     };
     uses.sort_by_key(|&(offset, _)| offset);
-    let uses: Vec<_> = uses.into_iter().filter_map(|(_, name)| seen.insert(name.to_lowercase()).then_some(name)).collect();
+    let uses: Vec<_> = if version == TpuVersion::Tp70 {
+        let mut seen = HashSet::from([unit.code.name.to_lowercase(), "system".into(), String::new()]);
+        uses.into_iter().filter_map(|(_, dep)| seen.insert(dep.to_lowercase()).then_some(dep)).collect()
+    } else {
+        // TP 5.5 stores a unit list, not hash references. Keep its original
+        // multiplicity and compare against the emitted (possibly inferred) name.
+        let own = name.to_lowercase();
+        uses.into_iter().filter_map(|(_, dep)| {
+            let key = dep.to_lowercase();
+            (key != own && key != "system").then_some(dep)
+        }).collect()
+    };
     let mut interface = vec![format!("unit {name};"), "interface".into()];
     if !uses.is_empty() {
         interface.push(format!("uses {};", uses.join(", ")));
@@ -848,4 +976,228 @@ pub fn tpu_declarations(
     }
     implementation_data.extend(empty);
     Ok(TpuDeclarations { directives, interface, implementation_data })
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_tpu_source {
+    use super::*;
+    use crate::tpu_body::TpuBodyModel;
+    use crate::tpu_layout::read_tpu;
+
+    const UNIT: &[u8] = include_bytes!("../../tests/fixtures/tp70/UNIT4.TPU");
+
+    fn source(raw: &[u8]) -> Result<String, String> {
+        reconstruct_tpu(Path::new(env!("CARGO_MANIFEST_DIR")), raw, Path::new("UNIT4.TPU"),
+            &IndexMap::new(), &BTreeMap::new())
+    }
+
+    fn put_word(raw: &mut [u8], at: usize, value: u16) {
+        raw[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    // Keep the stock symbol tables and replace the single initialization block.
+    fn printer_init(code: &[u8], relocs: &[[u8; 8]]) -> Vec<u8> {
+        let printer = include_bytes!("../../corpus/TP70/TURBO.TPL/PRINTER.TPU");
+        let layout = crate::tpu_layout::read_layout(printer, TpuVersion::Tp70).unwrap();
+        let mut raw = printer[..layout.code_start as usize].to_vec();
+        let block = layout.header["code_blocks"] as usize;
+        put_word(&mut raw, layout.header["entry_pts"] as usize + 6, 0);
+        for at in [0x22, block + 2] {
+            put_word(&mut raw, at, code.len() as u16);
+        }
+        for at in [0x26, block + 4] {
+            put_word(&mut raw, at, (relocs.len() * 8) as u16);
+        }
+        raw.extend_from_slice(code);
+        raw.resize(raw.len().next_multiple_of(16), 0);
+        for reloc in relocs {
+            raw.extend_from_slice(reloc);
+        }
+        raw
+    }
+
+    #[test]
+    fn forged_pointer_store_uses_a_private_typed_view() {
+        let mut raw = printer_init(
+            b"\x55\x89\xe5\xc4\x3e\0\0\x26\xc6\x45\x09\0\x5d\xcb",
+            &[[0, 0x90, 0, 0, 0, 0, 5, 0]],
+        );
+        // Change the single Text block and its Lst symbol to Pointer.
+        put_word(&mut raw, 279, 0x1ae);
+        put_word(&mut raw, 0x2a, 4);
+        put_word(&mut raw, 301, 4);
+        let text = source(&raw).unwrap();
+        let (interface, body) = text.split_once("\nimplementation\n").unwrap();
+        assert!(interface.contains("Lst: Pointer;"));
+        assert!(body.contains("F0009: Byte;"), "{text}");
+        let alias = body.lines().find(|line| line.ends_with(" absolute Lst;")).unwrap()
+            .strip_prefix("var ").unwrap().split_once(':').unwrap().0;
+        assert!(body.contains(&format!("{alias}^.F0009 := 0;")));
+        assert!(!body.contains("les di"));
+    }
+
+    #[test]
+    fn forged_table_with_unnamed_imported_counter_uses_original_fixups() {
+        let raw = printer_init(
+            b"\x55\x89\xe5\x8b\x3e\0\0\xd1\xe7\x81\xc7\0\0\x1e\x57\x58\x5b\x5d\xcb",
+            &[[12, 0x90, 0, 0, 0, 2, 5, 0], [12, 0x90, 0, 0, 0x10, 2, 11, 0]],
+        );
+        let forged = reconstruct_forged_tpu(Path::new(env!("CARGO_MANIFEST_DIR")), &raw,
+            &IndexMap::new(), &BTreeMap::new());
+        assert_eq!(forged.unwrap_err(), "forged unit needs an absolute counter at $F200");
+        let text = source(&raw).unwrap();
+        assert!(text.contains("mov di, word ptr [0] { segment reloc }"));
+        assert!(text.contains("add di, 0 { segment reloc }"));
+    }
+
+    #[test]
+    fn forged_table_views_require_consistent_low_bases_or_unnamed_globals() {
+        let mut variables = crate::tpu_link::ForgedVariables {
+            items: vec![("word".into(), 0x54, 2)],
+            names: IndexMap::from([(0x54, "Index".into())]),
+            ..Default::default()
+        };
+        let decode = |code: &[u8]| crate::s6::disassemble_rs(code, 0, &HashSet::new());
+        let twice = decode(b"\x8b\x3e\x54\0\xd1\xe7\x81\xc7\x30\0\x1e\x57");
+        let thrice = decode(b"\x8b\x3e\x54\0\x8b\xf7\xd1\xe7\x03\xf7\x81\xc7\x30\0\x1e\x57");
+        let local = decode(b"\x8b\x7e\xfe\xd1\xe7\x81\xc7\x54\0\x1e\x57");
+        assert_eq!(check_forged_views([twice.as_slice()], &variables).unwrap_err(),
+            "forged unit needs an absolute table at $0030");
+        assert!(check_forged_views([twice.as_slice(), thrice.as_slice()], &variables).is_ok());
+        assert!(check_forged_views([local.as_slice()], &variables).is_ok());
+
+        // The same DS offset is safe when a sibling supplies the counter's name.
+        let imported = decode(b"\x8b\x3e\0\xf2\xd1\xe7\x81\xc7\x54\0\x1e\x57");
+        assert!(check_forged_views([imported.as_slice()], &variables).is_err());
+        variables.items.push(("word".into(), 0xf200, 2));
+        variables.names.insert(0xf200, "Sibling.Index".into());
+        assert!(check_forged_views([imported.as_slice()], &variables).is_ok());
+    }
+
+    #[test]
+    fn forged_init_keeps_a_procedure_when_it_needs_locals_or_a_call_target() {
+        let local = printer_init(b"\x55\x89\xe5\x83\xec\x02\xc7\x46\xfe\x01\0\x89\xec\x5d\xcb", &[]);
+        let text = source(&local).unwrap();
+        assert!(text.contains("procedure P0000; far;"));
+        assert!(text.contains("L2: Word;"));
+        assert!(text.contains("L2 := 1;"));
+
+        let called = printer_init(b"\x55\x89\xe5\x0e\xe8\xf9\xff\x5d\xcb", &[]);
+        let text = source(&called).unwrap();
+        assert!(text.contains("procedure P0000; far;"));
+        assert!(text.contains("call near ptr P0000"));
+
+        let plain = printer_init(b"\x55\x89\xe5\x40\x5d\xcb", &[]);
+        let text = reconstruct_forged_tpu(Path::new(env!("CARGO_MANIFEST_DIR")), &plain,
+            &IndexMap::new(), &BTreeMap::new()).unwrap();
+        assert!(text.contains("implementation\n{$S-}\nbegin\n"));
+        assert!(!text.contains("procedure P0000"));
+    }
+
+    #[test]
+    fn system_self_calls_use_the_local_signature() {
+        // Outer calls parameterless Inner at entry 2, also the imported
+        // RunError(Word) slot. Use a near-return frame for the call lifter.
+        let mut unit = read_tpu(UNIT, TpuVersion::Tp70).unwrap();
+        unit.code.units.insert(0, "System".into());
+        let mut lift = |own: &str, code: &[u8], rtype, offset| {
+            unit.code.name = own.into();
+            let block = &mut unit.code.blocks[1];
+            block.code = code.to_vec();
+            block.size = code.len() as i64;
+            block.relocs[0].rtype = rtype;
+            block.relocs[0].offset = offset;
+            let model = TpuBodyModel::new(&unit, TpuVersion::Tp70);
+            model.pascal_sequence(&model.slice(1).unwrap(), false).map(|(lines, _)| lines)
+        };
+        assert_eq!(lift("System", b"\x55\x89\xe5\xe8\0\0\x5d\xc3", 0, 4).unwrap(), ["Inner;"]);
+        assert!(lift("System", b"\x55\x89\xe5\xb8\x01\0\xe8\0\0\x5d\xc3", 0, 7).is_none());
+        let far = b"\x55\x89\xe5\xb8\x01\0\x9a\0\0\0\0\x5d\xc3";
+        assert!(lift("System", far, 0x30, 7).is_none());
+        assert_eq!(lift("Other", far, 0x30, 7).unwrap(), ["RunError(1);"]);
+    }
+
+    #[test]
+    fn forged_and_automatic_rendering_reject_shared_pascal_bodies() {
+        let unit = read_tpu(UNIT, TpuVersion::Tp70).unwrap();
+        let entries = unit.layout.header["entry_pts"] as usize;
+        let blocks = unit.layout.header["code_blocks"] as usize;
+        let mut raw = UNIT.to_vec();
+        // Remove init so forging is eligible. Join Inner and Outer in
+        // block zero and move Outer's call fixup along with it.
+        raw[entries + 4..entries + 8].fill(0xff);
+        put_word(&mut raw, entries + 12, 0);
+        put_word(&mut raw, entries + 14, 6);
+        put_word(&mut raw, blocks + 2, 14);
+        put_word(&mut raw, blocks + 4, 8);
+        raw[blocks + 10..blocks + 14].fill(0);
+        put_word(&mut raw, unit.layout.reloc_start as usize + 6, 10);
+        let expected = "unit Unit4: entry 1 (Outer) is not external but shares a block";
+        assert_eq!(source(&raw).unwrap_err(), expected);
+        let forged = reconstruct_forged_tpu(Path::new(env!("CARGO_MANIFEST_DIR")), &raw,
+            &IndexMap::new(), &BTreeMap::new());
+        assert_eq!(forged.unwrap_err(), expected);
+    }
+
+    #[test]
+    fn missing_code_references_are_not_absent_bodies() {
+        let unit = read_tpu(UNIT, TpuVersion::Tp70).unwrap();
+        let entries = unit.layout.header["entry_pts"] as usize;
+        let outer = &unit.code_symbols.procs[0];
+        let info = outer.rec_off as usize + 4 + outer.name.len();
+        for (at, error) in [
+            (info + 2, "unit Unit4: Outer references missing entry 3"),
+            (entries + 12, "unit Unit4: entry 1 references missing block 3"),
+            (entries + 4, "unit Unit4: entry 0 references missing block 3"),
+        ] {
+            let mut raw = UNIT.to_vec();
+            put_word(&mut raw, at, 3 * 8);
+            assert_eq!(source(&raw).unwrap_err(), error);
+        }
+        let mut raw = UNIT.to_vec();
+        put_word(&mut raw, entries + 12, 0xffff);
+        let text = source(&raw).unwrap();
+        assert!(!text.contains("procedure Outer;"));
+        assert!(text.contains("procedure Inner;"));
+    }
+
+    #[test]
+    fn assembler_leave_allows_basm_without_enabling_pascal_286_frames() {
+        let unit = read_tpu(UNIT, TpuVersion::Tp70).unwrap();
+        let inner = &unit.code_symbols.procs[1];
+        let mut raw = UNIT.to_vec();
+        raw[unit.layout.code_start as usize + 4] = 0xc9; // LEAVE instead of POP BP
+        assert!(source(&raw).unwrap().contains("{$G+}"));
+        raw[inner.rec_off as usize + 4 + inner.name.len()] |= 0x80;
+        let text = source(&raw).unwrap();
+        assert!(!text.contains("{$G+}"));
+        assert!(text.contains("procedure Inner; assembler;"));
+        assert!(text.contains("\n  leave\n"));
+    }
+
+    #[test]
+    fn tp55_still_uses_whole_blocks_for_the_286_directive() {
+        let mut raw = include_bytes!("../../tests/fixtures/tp55/UNIT4.TPU").to_vec();
+        let unit = read_tpu(&raw, TpuVersion::Tp55).unwrap();
+        let code = unit.layout.code_start as usize;
+        // A LEAVE/RET tail without a strippable Pascal prologue.
+        raw[code] = 0x90;
+        raw[code + 6] = 0xc9;
+        assert!(source(&raw).unwrap().contains("{$G+}"));
+    }
+
+    #[test]
+    fn tp55_uses_filters_the_filename_fallback_and_keeps_repeated_names() {
+        let mut raw = include_bytes!("../../tests/fixtures/tp55/UNIT4.TPU").to_vec();
+        let layout = crate::tpu_layout::read_layout(&raw, TpuVersion::Tp55).unwrap();
+        put_word(&mut raw, 8, 0xffff); // this_unit is unavailable
+        let text = source(&raw).unwrap();
+        assert!(text.contains("unit Unit4;\ninterface\n"));
+        assert!(!text.contains("\nuses "));
+
+        let start = layout.header["unit_list"] as usize;
+        let end = layout.header["src_name"] as usize;
+        raw[start..end].copy_from_slice(b"\0\0\x01A\0\0\x01a");
+        assert!(source(&raw).unwrap().contains("\nuses A, a;\n"));
+    }
 }

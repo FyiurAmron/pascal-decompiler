@@ -10793,11 +10793,29 @@ pub fn long_expr_chain(
     helper_names: &HashMap<i64, String>,
     extra: Option<&FunccallCtx>,
 ) -> Option<(LongDst, LongNode, i64)> {
+    long_expr_chain_in_segment(v, index, helper_names, extra, None)
+}
+
+/// A helper signature is keyed by offset within System. Check each transfer
+/// in a runtime-only subexpression before using that evidence.
+pub(crate) fn runtime_calls(insns: &[MInsn], system: Option<i64>) -> bool {
+    system.is_none_or(|system| insns.iter()
+        .all(|ins| ins.far_call.is_none_or(|(seg, _)| seg == system)))
+}
+
+pub(crate) fn long_expr_chain_in_segment(
+    v: &[MInsn],
+    index: i64,
+    helper_names: &HashMap<i64, String>,
+    extra: Option<&FunccallCtx>,
+    system: Option<i64>,
+) -> Option<(LongDst, LongNode, i64)> {
     fn leaves(
         v: &[MInsn],
         pos: i64,
         helper_names: &HashMap<i64, String>,
         extra: Option<&FunccallCtx>,
+        system: Option<i64>,
     ) -> Option<(LongNode, i64)> {
         if let Some((mem, op, constant, length)) = widened_minteger(v, pos) {
             return Some((
@@ -10823,8 +10841,14 @@ pub fn long_expr_chain(
         if let Some((off, factor, signed, length)) = long_byteprod_leaf(v, pos) {
             return Some((LongNode::ByteProd(off, factor, signed), length));
         }
+        // Check only runtime leaves. A function leaf may call a user
+        // routine at the very same offset in the caller's paragraph.
+        let runtime = |length| {
+            crate::m1::adv_chain(v, pos, length)
+                .is_some_and(|end| runtime_calls(slice_span(v, pos, end), system))
+        };
         if let Some((kind, value, shl, computed, addend, length)) =
-            long_random_leaf(v, pos, helper_names)
+            long_random_leaf(v, pos, helper_names).filter(|hit| runtime(hit.5))
         {
             return Some((
                 LongNode::Random(
@@ -10837,7 +10861,7 @@ pub fn long_expr_chain(
                 length,
             ));
         }
-        if let Some((name, op, off, length)) = long_helpcall_leaf(v, pos, helper_names) {
+        if let Some((name, op, off, length)) = long_helpcall_leaf(v, pos, helper_names).filter(|hit| runtime(hit.3)) {
             return Some((
                 LongNode::Bin(
                     op.to_string(),
@@ -10863,7 +10887,7 @@ pub fn long_expr_chain(
             return None;
         }
         if acc.is_none() {
-            let (node, length) = leaves(v, pos, helper_names, extra)?;
+            let (node, length) = leaves(v, pos, helper_names, extra, system)?;
             let end = crate::m1::adv_chain(v, pos, length)?;
             acc = Some(node);
             pos = end;
@@ -12925,15 +12949,28 @@ pub fn write_stmt(
     paragraph: Option<i64>,
     cross_bytes: Option<&HashMap<i64, i64>>,
 ) -> Option<(i64, Vec<WriteGroup>, bool, i64)> {
-    fn found_name<'a>(
-        ins: &'a MInsn,
-        helper_names: &'a HashMap<i64, String>,
-    ) -> Option<&'a str> {
-        if ins.far_call.is_none() {
+    write_stmt_in_segment(v, index, helper_names, call_spans, call_rets, paragraph, cross_bytes, None)
+}
+
+/// A Write argument may call a user function. Only helper calls, including
+/// the formatter and trailing I/O check, must resolve within System.
+pub(crate) fn write_stmt_in_segment<'a>(
+    v: &[MInsn],
+    index: i64,
+    helper_names: &'a HashMap<i64, String>,
+    call_spans: Option<&HashSet<i64>>,
+    call_rets: Option<&HashMap<i64, i64>>,
+    paragraph: Option<i64>,
+    cross_bytes: Option<&HashMap<i64, i64>>,
+    system: Option<i64>,
+) -> Option<(i64, Vec<WriteGroup>, bool, i64)> {
+    let found_name = |ins: &MInsn, names: &'a HashMap<i64, String>| {
+        let (seg, off) = ins.far_call?;
+        if system.is_some_and(|s| s != seg) {
             return None;
         }
-        helper_names.get(&ins.far_call.unwrap().1).map(String::as_str)
-    }
+        names.get(&off).map(String::as_str)
+    };
     let total = v.len() as i64;
     if index < total
         && at(v, index).raw.first() != Some(&0xbf)
@@ -13031,17 +13068,12 @@ pub fn write_stmt(
                 .flatten()
         {
             if width == 0 {
-                groups.push(WriteGroup::FarParam(depth));
-                let mut stop = pos;
-                let mut got = 0;
-                while stop < total && got < byte_length {
-                    got += at(v, stop).raw.len() as i64;
-                    stop += 1;
+                let stop = crate::m1::adv_chain(v, pos, byte_length)?;
+                if !runtime_calls(slice_span(v, pos, stop), system) {
+                    return None;
                 }
-                length += slice_span(v, pos, stop)
-                    .iter()
-                    .map(|m| m.raw.len() as i64)
-                    .sum::<i64>();
+                groups.push(WriteGroup::FarParam(depth));
+                length += byte_length;
                 pos = stop;
                 continue;
             }
@@ -13076,21 +13108,14 @@ pub fn write_stmt(
         if let Some(((tag, source, op, literal, width), byte_length)) =
             real_trunc_group(v, pos, helper_names)
         {
-            let mut stop = pos;
-            let mut got = 0;
-            while stop < total && got < byte_length {
-                got += at(v, stop).raw.len() as i64;
-                stop += 1;
+            let stop = crate::m1::adv_chain(v, pos, byte_length)?;
+            if !runtime_calls(slice_span(v, pos, stop), system) {
+                return None;
             }
-            if got == byte_length {
-                groups.push(WriteGroup::RealTrunc(tag, source, op, literal, width));
-                length += slice_span(v, pos, stop)
-                    .iter()
-                    .map(|m| m.raw.len() as i64)
-                    .sum::<i64>();
-                pos = stop;
-                continue;
-            }
+            groups.push(WriteGroup::RealTrunc(tag, source, op, literal, width));
+            length += byte_length;
+            pos = stop;
+            continue;
         }
         if pos + 6 <= total {
             let window = slice_span(v, pos, pos + 6);

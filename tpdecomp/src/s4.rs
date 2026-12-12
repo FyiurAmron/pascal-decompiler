@@ -1031,8 +1031,14 @@ fn goto_trivial_jumps(group: &mut [MirrorLine]) {
     if !group.iter().any(|line| line.stmt) || !group.iter().any(|line| line.plabel) {
         return;
     }
-    let targets: HashSet<_> = group.iter().filter(|line| line.plabel)
-        .flat_map(|line| line.defs.iter().copied()).collect();
+    // A label promoted solely to connect two assembler runs still names
+    // an instruction. Keep the jump in BASM, just as for an @L target.
+    let targets: HashSet<_> = group.iter().enumerate().filter(|(_, line)| line.plabel)
+        .flat_map(|(index, line)| {
+            let instruction = group.get(index + 1).filter(|next| !next.stmt)
+                .and_then(|next| next.insn.as_ref()).map(|insn| insn.addr);
+            line.defs.iter().copied().filter(move |&target| instruction != Some(target))
+        }).collect();
     let asm_labels: HashMap<_, _> = group.iter().enumerate().filter_map(|(index, line)| {
         let name = line.text.trim().strip_prefix("@L")?.strip_suffix(':')?;
         Some((name, index))

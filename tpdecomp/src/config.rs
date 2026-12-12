@@ -1,11 +1,69 @@
 //! Decompiler output and compiler settings.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{LazyLock, RwLock};
 
+use indexmap::IndexMap;
+
 pub const DEFAULT_TOOLCHAINS: [&str; 2] = ["7.01", "7.0"];
 const KNOWN_TOOLCHAINS: [&str; 3] = ["7.01", "7.0", "5.5"];
+const MAX_INTERPOLATION_DEPTH: usize = 10;
+
+type Options = IndexMap<String, String>;
+
+fn quoted(value: &str) -> String {
+    let quote = if value.contains('\'') && !value.contains('"') { '"' } else { '\'' };
+    let escaped = value.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t")
+        .replace(quote, &format!("\\{quote}"));
+    format!("{quote}{escaped}{quote}")
+}
+
+/// ConfigParser's BasicInterpolation resolves references at lookup time.
+/// A nested error names the original option and its unexpanded value.
+fn interpolate(
+    section: &str, options: &Options, key: &str, mut rest: &str, depth: usize,
+) -> Result<String, String> {
+    if depth > MAX_INTERPOLATION_DEPTH {
+        return Err(format!(
+            "Recursion limit exceeded in value substitution: option '{key}' in section '{section}' \
+             contains an interpolation key which cannot be substituted in {MAX_INTERPOLATION_DEPTH} steps. \
+             Raw value: {}", quoted(&options[key]),
+        ));
+    }
+    let mut result = String::new();
+    while let Some(index) = rest.find('%') {
+        result.push_str(&rest[..index]);
+        rest = &rest[index..];
+        if let Some(tail) = rest.strip_prefix("%%") {
+            result.push('%');
+            rest = tail;
+            continue;
+        }
+        let Some(reference) = rest.strip_prefix("%(") else {
+            return Err(format!("'%' must be followed by '%' or '(', found: {}", quoted(rest)));
+        };
+        let Some((name, suffix)) = reference.split_once(')')
+            .filter(|(name, suffix)| !name.is_empty() && suffix.starts_with('s'))
+        else {
+            return Err(format!("bad interpolation variable reference {}", quoted(rest)));
+        };
+        let name = name.to_lowercase();
+        let Some(value) = options.get(&name) else {
+            return Err(format!(
+                "Bad value substitution: option '{key}' in section '{section}' contains an interpolation \
+                 key {} which is not a valid option name. Raw value: {}", quoted(&name), quoted(&options[key]),
+            ));
+        };
+        if value.contains('%') {
+            result.push_str(&interpolate(section, options, key, value, depth + 1)?);
+        } else {
+            result.push_str(value);
+        }
+        rest = &suffix[1..];
+    }
+    result.push_str(rest);
+    Ok(result)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Elide {
@@ -57,83 +115,105 @@ impl Config {
 
     fn parse(path: &Path, text: &str) -> Result<Self, String> {
         let error = |detail: &str| format!("config {}: {detail}", path.display());
-        let mut config = Self::default();
         let mut section = "";
-        let mut seen_sections = HashSet::new();
-        let mut seen_keys = HashSet::new();
+        let mut sections = IndexMap::<&str, Options>::new();
         let mut lines = text.lines().enumerate().filter_map(|(index, raw)| {
             let line = raw.trim();
-            if line.is_empty() || line.starts_with(['#', ';']) {
+            if line.starts_with(['#', ';']) {
                 return None;
             }
             let indent = raw.chars().take_while(|ch| ch.is_whitespace()).count();
             Some((index, indent, line))
         }).peekable();
         while let Some((index, indent, line)) = lines.next() {
-            if let Some(name) = line.strip_prefix('[').and_then(|line| line.split_once(']')).map(|(name, _)| name) {
-                if !matches!(name, "output" | "compiler") {
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|line| line.rsplit_once(']')).map(|(name, _)| name) {
+                if !matches!(name, "DEFAULT" | "output" | "compiler") {
                     return Err(error(&format!("unknown section [{name}]")));
                 }
-                if !seen_sections.insert(name) {
-                    return Err(error(&format!("duplicate section [{name}]")));
+                if name != "DEFAULT" && sections.contains_key(name) {
+                    return Err(error(&format!("While reading from '{}' [line {:>2}]: section '{name}' already exists",
+                        path.display(), index + 1)));
                 }
+                sections.entry(name).or_default();
                 section = name;
                 continue;
             }
-            let Some((key, value)) = line.split_once(['=', ':']).filter(|_| !section.is_empty()) else {
+            let Some((key, value)) = line.split_once(['=', ':']).filter(|(key, _)| !section.is_empty() && !key.is_empty()) else {
                 return Err(error(&format!("invalid setting on line {}", index + 1)));
             };
-            let key = key.trim().to_ascii_lowercase();
-            if !seen_keys.insert((section, key.clone())) {
-                return Err(error(&format!("duplicate key [{section}] {key}")));
+            let key = key.trim_end().to_lowercase();
+            let options = &mut sections[section];
+            if options.contains_key(&key) {
+                return Err(error(&format!("While reading from '{}' [line {:>2}]: option '{}' in section '{section}' already exists",
+                    path.display(), index + 1, key)));
             }
             // An indented continuation belongs to the current option even
             // across comment and blank lines, as in ConfigParser.
             let mut value = value.trim().to_owned();
-            while let Some((_, _, continuation)) = lines.next_if(|&(_, next_indent, _)| next_indent > indent) {
+            while let Some((_, _, continuation)) = lines.next_if(|&(_, next_indent, line)| line.is_empty() || next_indent > indent) {
                 value.push('\n');
                 value.push_str(continuation);
             }
-            let value = value.trim_end();
-            if section == "compiler" {
-                if key != "toolchains" {
-                    return Err(error(&format!("unknown key [compiler] {key}")));
-                }
-                config.toolchains = value.split(',').map(str::trim).filter(|item| !item.is_empty()).map(|item| {
-                    KNOWN_TOOLCHAINS.into_iter().find(|&known| known == item).ok_or_else(|| {
-                        error(&format!("unknown toolchain '{item}' (known: {})", KNOWN_TOOLCHAINS.join(", ")))
-                    })
-                }).collect::<Result<_, _>>()?;
-                if config.toolchains.is_empty() {
-                    return Err(error("[compiler] toolchains is empty"));
-                }
-                continue;
+            value.truncate(value.trim_end().len());
+            options.insert(key, value);
+        }
+
+        // SectionProxy iterates local keys first, then inherited keys. Only
+        // sections present in the file consume defaults, even if declared later.
+        let defaults = sections.shift_remove("DEFAULT").unwrap_or_default();
+        for options in sections.values_mut() {
+            for (key, value) in &defaults {
+                options.entry(key.clone()).or_insert_with(|| value.clone());
             }
-            let value = value.to_ascii_lowercase();
-            let boolean = || match value.as_str() {
-                "1" | "yes" | "true" | "on" => Ok(true),
-                "0" | "no" | "false" | "off" => Ok(false),
-                _ => Err(error(&format!("[output] {key} must be a boolean (yes/no)"))),
-            };
-            match key.as_str() {
-                "comments" => config.comments = boolean()?,
-                "system_names" => config.system_names = boolean()?,
-                "scalar_bytes" => config.scalar_bytes = boolean()?,
-                "conservative_bytes" => config.conservative_bytes = boolean()?,
-                "drop_padding" => config.drop_padding = boolean()?,
-                "solve_checksums" => config.solve_checksums = boolean()?,
-                "unused_byte_type" => config.unused_byte_type = match value.trim() {
-                    "shortint" => "shortint",
-                    "byte" => "byte",
-                    _ => return Err(error("[output] unused_byte_type must be one of shortint (ShortInt), byte (Byte)")),
-                },
-                "elide_begin_end" => config.elide_begin_end = match value.trim() {
-                    "none" => Elide::None,
-                    "next-line" => Elide::NextLine,
-                    "same-line" => Elide::SameLine,
-                    _ => return Err(error("[output] elide_begin_end must be one of none, next-line, same-line")),
-                },
-                _ => return Err(error(&format!("unknown key [output] {key}"))),
+        }
+        let mut config = Self::default();
+        if let Some(output) = sections.get("output") {
+            for (key, raw) in output {
+                let value = || interpolate("output", output, key, raw, 1)
+                    .map(|value| value.to_ascii_lowercase()).map_err(|detail| error(&detail));
+                let boolean = || match value()?.as_str() {
+                    "1" | "yes" | "true" | "on" => Ok(true),
+                    "0" | "no" | "false" | "off" => Ok(false),
+                    _ => Err(error(&format!("[output] {key} must be a boolean (yes/no)"))),
+                };
+                match key.as_str() {
+                    "comments" => config.comments = boolean()?,
+                    "system_names" => config.system_names = boolean()?,
+                    "scalar_bytes" => config.scalar_bytes = boolean()?,
+                    "conservative_bytes" => config.conservative_bytes = boolean()?,
+                    "drop_padding" => config.drop_padding = boolean()?,
+                    "solve_checksums" => config.solve_checksums = boolean()?,
+                    "unused_byte_type" => config.unused_byte_type = match value()?.trim() {
+                        "shortint" => "shortint",
+                        "byte" => "byte",
+                        _ => return Err(error("[output] unused_byte_type must be one of shortint (ShortInt), byte (Byte)")),
+                    },
+                    "elide_begin_end" => config.elide_begin_end = match value()?.trim() {
+                        "none" => Elide::None,
+                        "next-line" => Elide::NextLine,
+                        "same-line" => Elide::SameLine,
+                        _ => return Err(error("[output] elide_begin_end must be one of none, next-line, same-line")),
+                    },
+                    _ => return Err(error(&format!("unknown key [output] {key}"))),
+                }
+            }
+        }
+        if let Some(compiler) = sections.get("compiler") {
+            if let Some(key) = compiler.keys().find(|key| key.as_str() != "toolchains") {
+                return Err(error(&format!("unknown key [compiler] {key}")));
+            }
+            let raw = compiler.get("toolchains").ok_or_else(|| error("missing key [compiler] toolchains"))?;
+            let value = interpolate("compiler", compiler, "toolchains", raw, 1).map_err(|detail| error(&detail))?;
+            config.toolchains = value.split(',').map(str::trim).filter(|item| !item.is_empty()).map(|item| {
+                KNOWN_TOOLCHAINS.into_iter().find(|&known| known == item).ok_or_else(|| {
+                    error(&format!("unknown toolchain {} (known: {})", quoted(item), KNOWN_TOOLCHAINS.join(", ")))
+                })
+            }).collect::<Result<_, _>>()?;
+            if config.toolchains.is_empty() {
+                return Err(error("[compiler] toolchains is empty"));
             }
         }
         Ok(config)

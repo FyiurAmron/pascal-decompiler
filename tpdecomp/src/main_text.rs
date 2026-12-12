@@ -54,7 +54,15 @@ pub fn reconstruct_main_55(raw: &[u8], path: &Path, comments: bool) -> Result<St
     Ok(crate::reindent::plan(&(lines.join("\n") + "\n"), 127).0)
 }
 
-fn standard_files(
+pub(crate) const GLOBAL_NOTES: [&str; 5] = [
+    "  { Synthetic globals reproduce the original data-segment layout;",
+    "    names encode original ds offsets. TPC 7.0 starts",
+    "    data at ds:0052h with file I/O and ds:0050h otherwise.",
+    "    F names mark unreferenced gaps; their types are layout-only",
+    "    placeholders, not recovered declarations. }",
+];
+
+pub(crate) fn standard_files(
     code: &[crate::s6::MInsn], names: &HashMap<i64, String>, items: &[crate::data_layout::DataItem],
 ) -> HashSet<i64> {
     if items.is_empty() {
@@ -424,6 +432,38 @@ pub struct MainBundleGlobals {
     pub standard_files: HashSet<i64>,
 }
 
+/// Project the bundle's visible declarations onto the simple call shapes.
+/// Two pushed words can only spell one sign-extended LongInt here.
+pub(crate) fn simple_call_arities(bundle: &MainBundleSymbols, system: Option<i64>) -> IndexMap<(i64, i64), i64> {
+    let mut arities = IndexMap::new();
+    for (&segment, entries) in &bundle.entries {
+        let Some((unit, _)) = bundle.code_units.get(&segment) else { continue };
+        for &offset in entries.keys() {
+            let key = (segment, offset);
+            let Some((slots, _)) = bundle.procedure_interfaces.get(&key) else {
+                // A named external without a recovered header is declared bare.
+                if Some(segment) != system && !unit.starts_with('_') {
+                    arities.insert(key, 0);
+                }
+                continue;
+            };
+            // Neither a static link nor a hidden destination is a visible
+            // argument. A simple call would strand their setup in BASM.
+            let words = match slots.as_slice() {
+                [] => 0,
+                [slot] if !slot.is_link && !slot.is_result && !slot.is_var => match slot.size {
+                    2 => 1,
+                    4 if slot.typename == "LongInt" => 2,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            arities.insert(key, words);
+        }
+    }
+    arities
+}
+
 pub(crate) fn bind_cross_call(
     context: &mut SpanCtx, key: (i64, i64), unit: &str, name: &str,
     slots: &[crate::model::ParamSlotMirror], result: Option<&str>,
@@ -444,6 +484,79 @@ struct PreEntryProcedure {
     result: Option<&'static str>,
     shell: Option<crate::pre_entry_text::PreEntryShell>,
     body: Vec<MirrorLine>,
+}
+
+/// A local branch can skip POP BP and land on the compiler's RET itself.
+/// Keep its original byte positions until the final wrapper is known.
+struct ReferencedReturn {
+    start: i64,
+    ret: i64,
+    branches: Vec<(i64, i64)>,
+}
+
+impl ReferencedReturn {
+    fn capture(
+        pieces: &[Vec<MirrorLine>], start: i64, ret: i64, main: &[crate::s6::MInsn],
+    ) -> Option<Self> {
+        let (piece, earlier) = pieces.split_last()?;
+        let last = piece.last()?;
+        let targets_ret = |line: &MirrorLine| line.refs.contains(&ret) || line.jump_target == Some(ret);
+        let interior = start + 1..=ret;
+        if last.span != Some((ret, ret + 1)) || last.insn.as_ref()?.raw != [0xC3]
+            || earlier.iter().flatten().any(|line| {
+                line.refs.iter().chain(&line.jump_target).any(|offset| interior.contains(offset))
+            })
+            || main.iter().any(|insn| insn.branch_target.is_some_and(|target| interior.contains(&target)))
+        {
+            return None;
+        }
+        let branches = piece.iter().filter(|line| targets_ret(line))
+            .map(|line| line.span).collect::<Option<Vec<_>>>()?;
+        (!branches.is_empty()).then_some(Self { start, ret, branches })
+    }
+
+    fn finish(
+        self, procedure: &mut PreEntryProcedure, splice: Option<i64>, data: &[u8], g_plus: bool, comments: bool,
+    ) -> Result<(), MainError> {
+        let Self { start, ret, branches } = self;
+        let lines = &mut procedure.body;
+        let mut pc = if splice.is_some() { start + 3 } else { start };
+        let emitted: Vec<_> = lines.iter().filter_map(|line| {
+            let at = pc;
+            pc += line.nbytes;
+            (line.jump_target == Some(ret) || line.refs.contains(&ret)).then_some((at, pc))
+        }).collect();
+        if let Some(base) = splice {
+            // Only a plain near shell has a known three-byte head and
+            // one-byte teardown here. Each edge must survive as raw bytes
+            // at its original PC, not as a label on the preceding POP.
+            let teardown = if g_plus { 0xC9 } else { 0x5D };
+            if base != start || !procedure.header.is_empty() || procedure.result.is_some()
+                || !procedure.shell.as_ref().is_some_and(|shell| !shell.checked && shell.locals.is_empty())
+                || !data[start as usize..].starts_with(&[0x55, 0x89, 0xE5])
+                || data[ret as usize - 1] != teardown
+                || pc != ret - 1 || emitted != branches || lines.iter().any(|line| line.refs.contains(&ret))
+            {
+                return Err(MainError::Uncut(vec![base], "pre-entry splice moved a referenced RET".into()));
+            }
+        } else {
+            // A plain assembler procedure contributes just C3. Preserve
+            // the displacement without relying on an end-of-asm label.
+            if pc != ret + 1 || emitted != branches || lines.iter().any(MirrorLine::is_pascal)
+                || lines.last().is_none_or(|line| line.span != Some((ret, ret + 1)))
+            {
+                return Err(MainError::NeedsPrefixObject("pre-entry assembler cannot reproduce a referenced RET"));
+            }
+            lines.pop();
+            lines.retain(|line| line.defs != [ret] || line.nbytes != 0);
+            for line in lines.iter_mut().filter(|line| line.refs.contains(&ret)) {
+                let [bytes]: [MirrorLine; 1] = crate::s4::instruction_as_data(line, Some(comments))
+                    .try_into().map_err(|_| MainError::NeedsPrefixObject("cannot preserve branch to pre-entry RET"))?;
+                *line = bytes;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Statement-part costs after all inter-group references have been resolved.
@@ -565,6 +678,12 @@ fn reconstruct_main_using_prefix_policy(
                 }
             }
             Err(MainError::Other(message)) => return Err(message),
+            Err(MainError::NeedsPrefixObject(reason)) => {
+                if !allow_object || prefix != PrefixStorage::Pascal {
+                    return Err(reason.into());
+                }
+                prefix = PrefixStorage::Object;
+            }
             Err(MainError::OversizedPrefix) => {
                 prefix = if allow_object { PrefixStorage::Object } else { PrefixStorage::Listing };
             }
@@ -577,6 +696,7 @@ enum MainError {
     Other(String),
     Unlift(Vec<i64>, String),
     Uncut(Vec<i64>, String),
+    NeedsPrefixObject(&'static str),
     OversizedPrefix,
 }
 
@@ -713,6 +833,9 @@ fn reconstruct_main_70_once(
     } else {
         Vec::new()
     };
+    // An unclaimed run must pass the raw data/ownership checks before it
+    // can leave the listing. Do not expose it to live literal recovery.
+    let try_trailing_pool = matched && pre_procedures && !unbound && pool_start < prefix_end && literals.is_empty();
     let mut inline_prefix = false;
     if pool_start < prefix_end && literals.is_empty() {
         // Keep the entire prefix represented. With procedure pieces the
@@ -745,9 +868,11 @@ fn reconstruct_main_70_once(
     }
     context.allow_near_long_else = true;
     context.main_body = true;
+    context.main_comments = comments;
     // Like `_body_items`, only admit the helper rows (even bare calls such
     // as Randomize) when the caller supplied a variable model.
     let (mut engine, span) = if matched && !object_prefix && !unbound {
+        context.far_arity = Some(simple_call_arities(bundle, system));
         recover_span_text(body.to_vec(), context)
     } else {
         let engine = crate::s1b::Engine::new(body.to_vec(), context, false);
@@ -758,10 +883,6 @@ fn reconstruct_main_70_once(
     if engine.found.pool.is_empty() && engine.found.order != engine.ctx.run_order {
         return Err("main block emits pre-entry literals in a different order".into());
     }
-    let pool_note = (comments && !engine.found.pool.is_empty()).then(|| {
-        format!("  {{ {} dead statements: they only make TPC pool the main block's string records ahead of its entry and generate no code }}",
-            engine.found.pool.len())
-    });
     let procedure_starts = pre_layout.spans.iter().map(|&(start, _)| start).collect();
     let code_units = bundle.code_units.clone().into_iter().collect();
     let entries = bundle.entries.iter().map(|(&paragraph, names)| {
@@ -827,9 +948,39 @@ fn reconstruct_main_70_once(
     let pre_procedures = pre_procedures && !grouping_probe.is_some_and(|(suppress, _)| suppress);
     let mut pre_vrelax = false;
     let mut pre_entry_scan = None;
+    let mut literal_notes = Vec::new();
+    let mut formal_types = std::collections::BTreeMap::new();
     let mut keepalive = Vec::new();
+    let mut trailing_pool = Vec::new();
     let mut pre_groups = if pre_procedures {
         let mut pre_items = pre_entry_asm_items(&main.pre_entry, &pre_layout, &references, &hoisted, assembly);
+        if try_trailing_pool {
+            // Validate before trimming: even a final C3 can be string data.
+            // The raw tail must be contiguous, label-free, distinct and
+            // representable by one dead statement per record.
+            let tail = last_span_end..prefix_end;
+            let enters_tail = |insn: &crate::s6::MInsn| {
+                insn.branch_target.is_some_and(|target| tail.contains(&target))
+                    || insn.far_call.is_some_and(|(seg, target)| seg == exe.cs && tail.contains(&target))
+            };
+            let claimed = pre_layout.regions.iter().any(|region| {
+                let crate::exe::PreEntryKind::Code(code) = &region.kind else { return false };
+                let (direct, anchored) = crate::exe::string_references(code);
+                direct.iter().chain(&anchored).any(|offset| tail.contains(offset)) || code.iter().any(enters_tail)
+            });
+            if claimed || body.iter().any(enters_tail) || references.iter().any(|offset| tail.contains(offset))
+                || main.pre_entry_relocs.contains(&(last_span_end - 1))
+            {
+                return Err(MainError::NeedsPrefixObject("trailing pre-entry data has live references"));
+            }
+            let cut = pre_items.iter().rposition(|line| line.span.is_some_and(|(_, end)| end <= last_span_end))
+                .map_or(0, |index| index + 1);
+            trailing_pool = crate::pre_entry_text::unbound_trailing_pool(
+                &main.pre_entry, last_span_end, &pre_items[cut..], &main.pre_entry_relocs, false,
+            ).ok_or(MainError::NeedsPrefixObject("trailing pre-entry records cannot be pooled exactly"))?;
+            pre_items.truncate(cut);
+            pool_start = last_span_end;
+        }
         if let Some(globals) = &bundle.globals {
             bind_accumulator_globals(&mut pre_items, &globals.variables.names);
         }
@@ -848,23 +999,47 @@ fn reconstruct_main_70_once(
             return Err(MainError::Uncut(headers.values().map(|header| header.start).collect(),
                 "pre-entry parameter wrappers do not match the procedure boundaries".into()));
         }
-        // A data-only trailing group contributes no implicit RET to a
-        // grouping measurement. Real procedure declarations always do.
-        let returns = if unbound {
-            bounds.iter().map(|&(_, end)| {
-                crate::exe::pre_entry_return_width(procedure_bytes, end, &targets, &parameter_ends)
-            }).sum::<i64>()
+        // Check the raw tape against the actual trims, independently of
+        // the returns that the eventual procedure declarations will emit.
+        let returns = bounds.iter().map(|&(_, end)| {
+            crate::exe::pre_entry_return_width(procedure_bytes, end, &targets, &parameter_ends)
+        }).sum::<i64>();
+        let required = pieces.len() as i64 + 2 * headers.len() as i64;
+        let referenced_return = if !unbound && matched && required == returns + 1
+            && pieces.len() == bounds.len() && targets.contains(&(pool_start - 1))
+        {
+            bounds.last().and_then(|&(start, end)| {
+                if end != pool_start || !pre_layout.spans.contains(&(start, end))
+                    || main.pre_entry_relocs.iter().any(|offset| (start - 1..end).contains(offset))
+                {
+                    return None;
+                }
+                ReferencedReturn::capture(&pieces, start, end - 1, body)
+            })
         } else {
-            pieces.len() as i64 + 2 * headers.len() as i64
+            None
         };
         let regenerated = pieces.iter().flatten().map(|line| line.nbytes).sum::<i64>() + returns;
-        if regenerated != pool_start {
+        let missing_return = !unbound && required != returns && referenced_return.is_none();
+        if regenerated != pool_start || missing_return {
             if matched && pool_start as f64 > crate::s4::STATEMENT_TARGET {
                 return Err(MainError::OversizedPrefix);
             }
-            return Err(format!("pre-entry procedures account for {regenerated:04X}h of {pool_start:04X}h bytes").into());
+            if regenerated != pool_start {
+                return Err(format!("pre-entry procedures account for {regenerated:04X}h of {pool_start:04X}h bytes").into());
+            }
+            let reason = "pre-entry procedure has no regenerable return";
+            return Err(if matched { MainError::NeedsPrefixObject(reason) } else { reason.into() });
         }
         let (mut entries, mut starts) = piece_entries(&pieces);
+        let mut mixed = if matched && !unbound && pieces.len() == bounds.len() {
+            crate::pre_entry_text::prepare_mixed_frames(
+                procedure_bytes, &pre_layout, &main.pre_entry_relocs, &engine,
+                &bounds, &mut pieces, uncut_headers, comments,
+            )
+        } else {
+            HashMap::new()
+        };
         let cut_starts = headers.values().map(|header| header.start).collect();
         let mut splice = PreEntrySplice::default();
         let mut string_entries = HashSet::new();
@@ -888,20 +1063,24 @@ fn reconstruct_main_70_once(
             splice = splice_pre_entry_spans(
                 procedure_bytes, &mut pieces, &mut entries, &scan.candidates, &cut_starts, &mut starts,
             );
+            literal_notes = std::mem::take(&mut splice.literal_notes);
             starts.extend(splice.bases.iter().map(|(&index, &start)| (index, start)));
             pre_vrelax = scan.candidates.iter().any(|candidate| {
                 splice.applied.contains(&candidate.start) && candidate.needs_vrelax
             });
             string_entries.extend(scan.candidates.iter().filter_map(|candidate| {
-                let [slot] = candidate.slots.as_slice() else { return None };
-                (splice.applied.contains(&candidate.start) && slot.size == 4 && !slot.is_var
-                    && !slot.is_link && !slot.is_result && slot.typename == "string"
+                (splice.applied.contains(&candidate.start)
+                    && crate::pre_entry_text::single_string_input(&candidate.slots)
                     && candidate.shell.as_ref().is_none_or(|shell| shell.result.is_none()))
                     .then_some(candidate.start)
             }));
-            votes.extend(scan.candidates.into_iter().filter(|candidate| {
-                splice.applied.contains(&candidate.start)
-            }).flat_map(|candidate| candidate.votes));
+            for candidate in scan.candidates.into_iter().filter(|candidate| splice.applied.contains(&candidate.start)) {
+                let index = entries[&candidate.start];
+                if !candidate.prepare_raw_frame(&mut pieces[index], index, procedure_bytes, verified_code, split.g_plus) {
+                    return Err(MainError::Uncut(vec![candidate.start], "pre-entry raw frame cannot be regenerated".into()));
+                }
+                votes.extend(candidate.votes);
+            }
         }
         let headered: HashMap<_, _> = bounds.iter().filter_map(|&(low, end)| {
             let header = headers.get(&end)?;
@@ -916,6 +1095,9 @@ fn reconstruct_main_70_once(
         }
         for (&index, &(low, _, header)) in &headered {
             let piece = &mut pieces[index];
+            if header.single_string {
+                string_entries.insert(header.start);
+            }
             if header.pool.is_empty() {
                 continue;
             }
@@ -941,6 +1123,19 @@ fn reconstruct_main_70_once(
             starts.insert(index, header.start);
             entries.retain(|_, owner| *owner != index);
             entries.insert(header.start, index);
+        }
+        // A successful split of an earlier shell can shift the owner index.
+        // Resolve it from the entry, and move only this procedure's base
+        // past the records that TPC will pool before its frame.
+        for (&start, frame) in &mut mixed {
+            if splice.applied.contains(&start) {
+                continue;
+            }
+            let index = entries[&start];
+            frame.finish(&mut pieces[index]);
+            if starts.insert(index, start) != Some(start) {
+                entries.retain(|&addr, owner| *owner != index || addr == start);
+            }
         }
         let bare_spliced = splice.applied.iter().copied().filter(|start| {
             !splice.headers.contains_key(start) && splice.frames.get(start).is_none_or(|frame| frame.result.is_none())
@@ -993,6 +1188,7 @@ fn reconstruct_main_70_once(
                     }
                 }
                 header.clone_from(&parameters.declaration);
+                formal_types.extend(parameters.string_types.iter().map(|(&cap, name)| (cap, name.clone())));
                 // In the raw listing the entry label precedes the dead
                 // statements, so the following ASM run opens a new block.
                 let at = if unbound {
@@ -1018,7 +1214,8 @@ fn reconstruct_main_70_once(
                 }
             }
             let retry_header = headered.get(&index).map(|(_, _, header)| header.start)
-                .or_else(|| splice.bases.get(&index).copied());
+                .or_else(|| splice.bases.get(&index).copied())
+                .or_else(|| starts.get(&index).copied().filter(|start| mixed.contains_key(start)));
             let retry_piece = |message: String| match retry_header {
                 Some(start) => MainError::Uncut(vec![start], message),
                 None => MainError::Other(message),
@@ -1048,6 +1245,10 @@ fn reconstruct_main_70_once(
             };
             groups.push(PreEntryProcedure { header, result, shell, body });
         }
+        if let Some(ret) = referenced_return {
+            let last = groups.len() - 1;
+            ret.finish(&mut groups[last], splice.bases.get(&last).copied(), procedure_bytes, split.g_plus, comments)?;
+        }
         groups
     } else {
         Vec::new()
@@ -1057,6 +1258,11 @@ fn reconstruct_main_70_once(
         Some((_, edit)) => edit(unlifted_sites, tape),
         None => tape,
     };
+    let pooled_tail = !trailing_pool.is_empty();
+    let pool_count = engine.found.pool.len() + trailing_pool.len();
+    let pool_note = (comments && pool_count != 0).then(|| {
+        format!("  {{ {pool_count} dead statements: they only make TPC pool the main block's string records ahead of its entry and generate no code }}")
+    });
     let groups = if prefix_listing {
         vec![tape]
     } else {
@@ -1070,7 +1276,10 @@ fn reconstruct_main_70_once(
         // multiple parts, split the fresh body under the larger body cap.
         // Located procedures already took the piece path, so a failed
         // combined probe must never dissolve one of their body's gotos.
-        let split = if let Some(pool) = pool {
+        let split = if pooled_tail {
+            trailing_pool.extend(tape);
+            crate::s4::split_main_source(trailing_pool, comments)
+        } else if let Some(pool) = pool {
             crate::s4::split_main_with_pool(tape, pool, comments).map(|(pooled, groups)| {
                 if pooled {
                     pre_groups.pop();
@@ -1089,10 +1298,16 @@ fn reconstruct_main_70_once(
             let message = format!("main statement split declined: {reason:?}");
             match reason {
                 crate::s4::SplitOutcome::FarBlocked(sites) => MainError::Unlift(sites, message),
+                _ if pooled_tail => MainError::NeedsPrefixObject("trailing pre-entry pool exceeds the main budget"),
                 _ => MainError::Other(message),
             }
         })?
     };
+    if pooled_tail && groups.len() != 1 {
+        // A split would attach the pool to a helper instead of main. A
+        // data-only wrapper is not a fallback: it would add another RET.
+        return Err(MainError::NeedsPrefixObject("trailing pre-entry pool needs an unsplit main body"));
+    }
     if object_prefix && groups.len() != 1 {
         return Err("pre-entry object needs an unsplit raw main body".into());
     }
@@ -1103,6 +1318,16 @@ fn reconstruct_main_70_once(
     let MainRequest::Source { path, .. } = request else {
         return Ok(MainEmission { source: String::new(), prefix_object, votes, pre_entry_scan, group_metrics });
     };
+    // The main listing already omitted hoisted records before the unit splice.
+    // Restore the other leading notes only after all split indices and costs are final.
+    if !literal_notes.is_empty() {
+        let hoisted = crate::pre_entry_text::chunk_hoisted_literals(&pre_layout, &engine);
+        for (index, notes) in literal_notes {
+            pre_groups[index].body.splice(..0, notes.into_iter().filter(|line| {
+                line.literal_note_at.is_some_and(|offset| !hoisted.contains(&offset))
+            }));
+        }
+    }
     if let Some(callback) = progress.as_mut() {
         let statements = groups.iter().flatten().filter(|line| line.stmt).count()
             + pre_groups.iter().flat_map(|group| &group.body).filter(|line| line.stmt).count();
@@ -1162,11 +1387,13 @@ fn reconstruct_main_70_once(
     {
         items.insert(0, ("pad".into(), 0x50, 2));
     }
+    let types = bundle.globals.as_ref().map_or(&[][..], |globals| globals.types.as_slice());
+    if !types.is_empty() || !formal_types.is_empty() {
+        source.push("type".into());
+        source.extend_from_slice(types);
+        source.extend(formal_types.into_iter().map(|(cap, name)| format!("  {name} = string[{cap}];")));
+    }
     let fields = if let Some(globals) = &bundle.globals {
-        if !globals.types.is_empty() {
-            source.push("type".into());
-            source.extend_from_slice(&globals.types);
-        }
         (!globals.fields.is_empty()).then(|| globals.fields.clone())
     } else if let Some((_, base, _)) = items.first() {
         Some(global_record(&items, *base, &HashSet::new(), GlobalLayouts {
@@ -1179,13 +1406,7 @@ fn reconstruct_main_70_once(
     if let Some(fields) = fields {
         source.push("var".into());
         if comments {
-            source.extend([
-                "  { Synthetic globals reproduce the original data-segment layout;",
-                "    names encode original ds offsets. TPC 7.0 starts",
-                "    data at ds:0052h with file I/O and ds:0050h otherwise.",
-                "    F names mark unreferenced gaps; their types are layout-only",
-                "    placeholders, not recovered declarations. }",
-            ].into_iter().map(str::to_owned));
+            source.extend(GLOBAL_NOTES.map(str::to_owned));
         }
         source.extend(fields);
     }
@@ -1314,12 +1535,14 @@ fn prepare_pre_entry_context(mut context: SpanCtx, bundle: &MainBundleSymbols) -
         let (segment, offset) = key;
         let Some((unit, _)) = bundle.code_units.get(&segment) else { continue };
         let Some(name) = bundle.entries.get(&segment).and_then(|names| names.get(&offset)) else { continue };
-        let parameters = slots.iter().filter(|slot| !slot.is_link && !slot.is_result);
-        let bytes: i64 = parameters.clone().map(|slot| slot.size).sum();
+        if slots.iter().any(|slot| slot.is_link || slot.is_result) {
+            continue;
+        }
+        let bytes: i64 = slots.iter().map(|slot| slot.size).sum();
         if *result == Some("Word") && bytes == 2 {
             context.far_funcs.insert(key, name.clone());
         }
-        if !parameters.clone().any(|slot| slot.is_var || slot.size > 2) {
+        if !slots.iter().any(|slot| slot.is_var || slot.size > 2) {
             far_arity.insert(key, bytes / 2);
         }
         bind_cross_call(&mut context, key, unit, name, slots, *result);

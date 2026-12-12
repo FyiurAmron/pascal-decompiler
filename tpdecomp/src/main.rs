@@ -1,15 +1,28 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use tpdecomp_rs::{artifact, config, report};
 use tpdecomp_rs::tpu_layout::{read_tpu, split_library, TpuVersion};
-use tpdecomp_rs::tpu_source::{reconstruct_tpu_with_config, sibling_units};
+use tpdecomp_rs::tpu_source::{reconstruct_tpu_with_progress, sibling_units};
 
-const USAGE: &str = "usage: tpdecomp --detect INPUT\n       tpdecomp --extract-tpl INPUT --project-dir DIR [-v]\n       tpdecomp INPUT.TPU [--no-solve] [-o OUTPUT | -p DIR]\n       tpdecomp INPUT.EXE --only-main [-o OUTPUT]\n       tpdecomp INPUT.EXE --project-dir DIR [--no-ledger]";
+const USAGE: &str = "usage: tpdecomp [options] INPUT
+  -d, --detect                 show the file kind and compiler version
+  -e, --extract-tpl            extract library units into the project directory
+  -m, --only-main              emit the main program without a ledger
+  -o, --output FILE            write single-file Pascal output (implies -m)
+  -p, --project-dir DIR        write a TP 7.0 project or a TPU's source and objects
+      --config FILE            read settings instead of tpdecomp.ini
+      --force-extract-signatures  refresh cached library signatures
+      --no-ledger              skip project linking and comparison
+      --no-solve               skip TPU checksum solving
+  -y, --yes                    record detected stock unit patches
+  -n, --no                     decline detected stock unit patches
+  -v, --verbose                report phase timings
+  -h, --help                   show this help";
 
 fn source_bytes(source: &str) -> Result<Vec<u8>, String> {
     source.chars().map(|character| {
@@ -18,11 +31,11 @@ fn source_bytes(source: &str) -> Result<Vec<u8>, String> {
 }
 
 fn write_source(source: &str, output: Option<&Path>) -> Result<(), String> {
+    let bytes = source_bytes(source)?;
     if let Some(path) = output {
-        let bytes = source_bytes(source)?;
         std::fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     } else {
-        print!("{source}");
+        std::io::stdout().lock().write_all(&bytes).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -43,22 +56,61 @@ fn terminal_color() -> bool {
         && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
 }
 
-fn start_report(path: &Path) -> Instant {
-    let filename = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-    eprintln!("{}", report::banner(&filename, terminal_color()));
-    Instant::now()
+struct Progress {
+    name: String,
+    start: Instant,
+    verbose: bool,
+    color: bool,
+    dots: usize,
 }
 
-fn source_report(source: &str, output: Option<&Path>, start: Instant, verbose: bool) {
-    let color = terminal_color();
-    if verbose {
-        let step = format!("[{:>6.1}s] emit: {} PAS lines", start.elapsed().as_secs_f64(), source.lines().count());
-        eprintln!("{}", if color { report::color_verbose(&step) } else { step });
-    } else {
-        eprintln!("{}", if color { report::progress_dot(0) } else { ".".into() });
+impl Progress {
+    fn new(path: &Path, verbose: bool) -> Self {
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        let color = terminal_color();
+        eprintln!("{}", report::banner(&name, color));
+        Self { name, start: Instant::now(), verbose, color, dots: 0 }
     }
-    let filename = output.map_or_else(|| "<stdout>".into(), Path::to_string_lossy);
-    eprint!("{}", report::unit_ratio(&filename, source, false, color));
+
+    fn log(&mut self, message: &str) {
+        if self.verbose {
+            let step = format!("[{:>6.1}s] {message}", self.start.elapsed().as_secs_f64());
+            eprintln!("{}", if self.color { report::color_verbose(&step) } else { step });
+        } else if !message.starts_with(' ') {
+            eprint!("{}", if self.color { report::progress_dot(self.dots) } else { ".".into() });
+            self.dots += 1;
+        }
+    }
+
+    fn end_dots(&mut self) {
+        if self.dots > 0 {
+            eprintln!();
+            self.dots = 0;
+        }
+    }
+
+    fn summary(&mut self, count: usize, kind: &str, output: Option<&Path>) {
+        self.end_dots();
+        let elapsed = format!("{:.1}", self.start.elapsed().as_secs_f64());
+        let paint = |text: &str, color: &str| if self.color { format!("{color}{text}\x1b[0m") } else { text.to_owned() };
+        let (white, yellow) = ("\x1b[97m", "\x1b[38;2;255;255;0m");
+        let target = output.map_or_else(|| "on stdout".into(), |path| format!("in {}", paint(&path.display().to_string(), white)));
+        eprintln!("{}: {} {kind} {target} in {}s", paint(&self.name, white), paint(&count.to_string(), yellow),
+            paint(&elapsed, yellow));
+    }
+
+    fn source_report(&mut self, source: &str, output: Option<&Path>) {
+        self.summary(source.lines().count(), "PAS lines", output);
+        let filename = output.map_or_else(|| "<stdout>".into(), Path::to_string_lossy);
+        eprint!("{}", report::unit_ratio(&filename, source, false, self.color));
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        // Keep errors on their own line if a phase failed before the summary.
+        self.end_dots();
+    }
 }
 
 fn remove_exact_record(directory: &Path) -> Result<(), String> {
@@ -70,11 +122,11 @@ fn remove_exact_record(directory: &Path) -> Result<(), String> {
     }
 }
 
-fn offer_stock_patches(data: &[u8], root: &Path, accept: Option<bool>) {
+fn offer_stock_patches(data: &[u8], root: &Path, accept: Option<bool>) -> Duration {
     use tpdecomp_rs::stock_catalog::StockCatalog;
     use tpdecomp_rs::stock_patch::{stock_image_at, StockPatch};
 
-    let Ok(image) = tpdecomp_rs::mz::parse_mz_bytes(data) else { return };
+    let Ok(image) = tpdecomp_rs::mz::parse_mz_bytes(data) else { return Duration::ZERO };
     let libraries = tpdecomp_rs::toolchain::bundled_tpls_at(root).unwrap_or_default();
     let catalog = StockCatalog::discover(root);
     let stdin = std::io::stdin();
@@ -82,6 +134,7 @@ fn offer_stock_patches(data: &[u8], root: &Path, accept: Option<bool>) {
     let mut input = stdin.lock();
     let mut diagnostics = std::io::stderr().lock();
     let start = Instant::now();
+    let mut waited = Duration::ZERO;
     for (paragraph, window) in catalog.scan_patch_windows(&image, &libraries) {
         let build = window.builds[0];
         let unit = &window.block.unit;
@@ -94,26 +147,56 @@ fn offer_stock_patches(data: &[u8], root: &Path, accept: Option<bool>) {
                 || start.elapsed(),
             )
         })();
-        if let Err(error) = result {
-            use std::io::Write;
-            let _ = writeln!(diagnostics, "  patch skipped ({unit}: {error})");
+        match result {
+            Ok(duration) => waited += duration,
+            Err(error) => {
+                use std::io::Write;
+                let _ = writeln!(diagnostics, "  patch skipped ({unit}: {error})");
+            }
         }
     }
+    waited
 }
 
-fn write_exe_bundle(data: &[u8], path: &Path, root: &Path, directory: &Path, no_ledger: bool, system_names: bool) -> Result<(), String> {
+fn verification_summary(report: &tpdecomp_rs::bundle_link::VerificationReport) -> Option<String> {
+    if report.rounds <= 1 && report.verified {
+        return None;
+    }
+    let demotions = if report.rtl_unsafe.is_empty() {
+        "no demote".to_owned()
+    } else {
+        let names = report.rtl_unsafe.iter().map(|&paragraph| {
+            if paragraph < 0 { "'main'".into() } else { format!("'{paragraph:04X}'") }
+        }).collect::<Vec<_>>();
+        format!("demoted [{}]", names.join(", "))
+    };
+    let mut message = format!("verify: {} rounds, {demotions}", report.rounds);
+    if !report.escalated.is_empty() {
+        message.push_str("; escalated: ");
+        message.push_str(&report.escalated.join(", "));
+    }
+    Some(message)
+}
+
+fn write_exe_bundle(
+    data: &[u8], path: &Path, root: &Path, directory: &Path, no_ledger: bool, system_names: bool,
+    progress: &mut Progress,
+) -> Result<(), String> {
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
     use tpdecomp_rs::emu::{compiler_units_at, verified_exe_compiler_at};
-    use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle, reconstruct_exe_bundle_with_policy,
-        reconstruct_exe_bundle_without_ledger};
+    use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_project, ProjectMode};
 
     let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(root)).flatten();
-    let compiler = if no_ledger {
+    let compiler = if no_ledger || (tpdecomp_rs::emu::dosbox_cmd().is_none()
+        && tpdecomp_rs::emu::dosemu_cmd().is_none()) {
         None
     } else {
         verified_exe_compiler_at(root, data).map_err(|error| error.to_string())?
     };
-    let (files, rows, exact) = if let Some((version, compiler)) = compiler {
+    let mut ledger = None;
+    let mut verification = None;
+    progress.log("bundle: reconstructing project");
+    let (files, rows, rebuilt) = if let Some((version, compiler)) = compiler {
         let units = compiler_units_at(&compiler);
         let work_root = root.join("build/tmp");
         std::fs::create_dir_all(&work_root).map_err(|error| format!("{}: {error}", work_root.display()))?;
@@ -121,52 +204,120 @@ fn write_exe_bundle(data: &[u8], path: &Path, root: &Path, directory: &Path, no_
             compiler: &compiler, units: units.as_deref(), work_root: &work_root, timeout: Some(600),
         };
         let result = verify_reconstruction(data, &main_program_file(path), &toolchain, 8,
-            |unsafe_units, rejected, _| {
-                reconstruct_exe_bundle_with_policy(data, path, root, symbols.as_ref(), Some(rejected), unsafe_units)
+            |unsafe_units, rejected, first| {
+                if !first {
+                    progress.log("verify: rebuilding project");
+                }
+                let files = reconstruct_exe_project(
+                    data, path, root, symbols.as_ref(),
+                    ProjectMode::Verify { rejected_aliases: rejected, rtl_unsafe: unsafe_units },
+                    Some(&mut |message| progress.log(message)),
+                )?;
+                if first {
+                    progress.log(&format!("ledger: verifying bundle (TPC {version})"));
+                }
+                Ok(files)
             },
         )?;
-        if result.report.rounds > 1 || !result.report.verified {
-            eprintln!("verify: {} rounds; {}", result.report.rounds, result.report.escalated.join(", "));
-        }
+        verification = verification_summary(&result.report);
         match result.outcome {
             Ok(verified) => {
                 let diffs: i64 = verified.verification.rows.iter().filter_map(|row| row.content_diffs).sum();
-                eprintln!("ledger (linked with {version}): {} files, {diffs} diffs", verified.verification.rows.len());
-                (verified.files, verified.verification.rows, verified.verification.byte_exact)
+                progress.log(&format!("  ledger: {} files, {diffs} diffs", verified.verification.rows.len()));
+                ledger = Some(format!("ledger (linked with {version}):"));
+                (verified.files, verified.verification.rows, Some(verified.link.executable))
             }
             Err(failure) => {
-                eprintln!("ledger skipped: {}", failure.error);
-                (failure.files, Vec::new(), false)
+                ledger = Some(format!("ledger skipped: {}", failure.error));
+                (failure.files, Vec::new(), None)
             }
         }
-    } else if no_ledger {
-        (reconstruct_exe_bundle_without_ledger(data, path, root, symbols.as_ref())?, Vec::new(), false)
     } else {
-        eprintln!("ledger skipped: no Turbo Pascal toolchain or DOSBox-X");
-        (reconstruct_exe_bundle(data, path, root, symbols.as_ref())?, Vec::new(), false)
+        let mode = if no_ledger {
+            ProjectMode::Unlinked
+        } else {
+            ledger = Some("ledger skipped: no Turbo Pascal toolchain or DOSBox-X".into());
+            ProjectMode::WithoutCompiler
+        };
+        let files = reconstruct_exe_project(
+            data, path, root, symbols.as_ref(), mode, Some(&mut |message| progress.log(message)),
+        )?;
+        (files, Vec::new(), None)
     };
-    let encoded = files.sources.iter().map(|(name, source)| {
-        source_bytes(source).map(|bytes| (name, bytes)).map_err(|error| format!("{name}: {error}"))
-    }).collect::<Result<Vec<_>, _>>()?;
+    progress.log(&format!("emit: {} sources, {} binaries", files.sources.len(), files.binaries.len()));
     std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     remove_exact_record(directory)?;
-    for (name, bytes) in encoded.iter().map(|(name, bytes)| (*name, bytes.as_slice()))
+    // EXE projects are text files, including the original host filename in
+    // provenance comments. Single-file output and the TPC inputs use Latin-1.
+    for (name, bytes) in files.sources.iter().map(|(name, text)| (name, text.as_bytes()))
         .chain(files.binaries.iter().map(|(name, contents)| (name, contents.as_slice())))
     {
         let output = directory.join(name);
         std::fs::write(&output, bytes).map_err(|error| format!("{}: {error}", output.display()))?;
     }
-    let color = terminal_color();
+    progress.summary(files.sources.len() + files.binaries.len(), "bundle files", Some(directory));
+    for message in [ledger, verification].into_iter().flatten() {
+        eprintln!("  {message}");
+    }
+    let color = progress.color;
     eprint!("{}", report::bundle_table(&files.ledger_files(), &rows, &files.span_counts, color));
-    if exact {
-        let message = report::byte_perfect(data, data, Some(directory), color, "EXE")
+    if let Some(bytes) = rebuilt.as_deref().filter(|bytes| *bytes == data) {
+        let message = report::byte_perfect(data, bytes, Some(directory), color, "EXE")
             .map_err(|error| format!("{}: {error}", directory.join("byte-perfect.txt").display()))?;
         eprint!("{message}");
     }
     Ok(())
 }
 
+/// Expand argparse's short option clusters and unique long prefixes. Keep
+/// separate path arguments as OS strings and stop interpreting options at --.
+fn expand_options(args: &[OsString]) -> Result<Vec<OsString>, String> {
+    const LONG: &[&str] = &[
+        "--help", "--output", "--project-dir", "--only-main", "--config", "--detect",
+        "--extract-tpl", "--verbose", "--force-extract-signatures", "--no-ledger",
+        "--yes", "--no", "--no-solve",
+    ];
+    let mut expanded = Vec::new();
+    for (index, arg) in args.iter().enumerate() {
+        let Some(text) = arg.to_str().filter(|s| s.starts_with('-') && *s != "-") else {
+            expanded.push(arg.clone());
+            continue;
+        };
+        if text == "--" {
+            expanded.extend_from_slice(&args[index..]);
+            break;
+        }
+        if text.starts_with("--") {
+            let name = text.split_once('=').map_or(text, |(name, _)| name);
+            if LONG.contains(&name) {
+                expanded.push(arg.clone());
+            } else {
+                let mut options = LONG.iter().filter(|candidate| candidate.starts_with(name));
+                let Some(option) = options.next() else {
+                    return Err(format!("unrecognized argument: {text}"));
+                };
+                if options.next().is_some() {
+                    return Err(format!("ambiguous option: {name}"));
+                }
+                expanded.push(format!("{option}{}", &text[name.len()..]).into());
+            }
+            continue;
+        }
+        for (at, flag) in text.char_indices().skip(1) {
+            if matches!(flag, 'o' | 'p') && at + 1 < text.len() {
+                let value = &text[at + 1..];
+                let option = if flag == 'p' { "--project-dir" } else { "--output" };
+                expanded.push(format!("{option}={}", value.strip_prefix('=').unwrap_or(value)).into());
+                break;
+            }
+            expanded.push(format!("-{flag}").into());
+        }
+    }
+    Ok(expanded)
+}
+
 fn run_args(args: &[OsString]) -> Result<(), String> {
+    let args = expand_options(args)?;
     let (mut input, mut output, mut project) = (None, None, None);
     let (mut detect, mut extract_tpl, mut positional) = (false, false, false);
     let mut no_solve = false;
@@ -215,7 +366,7 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
             Some(arg) if arg.starts_with("--project-dir=") =>
                 project = Some(PathBuf::from(&arg["--project-dir=".len()..])),
             _ if input.is_none() && !arg.as_encoded_bytes().starts_with(b"-") => input = Some(arg),
-            _ => return Err(USAGE.into()),
+            _ => return Err(format!("unrecognized argument: {}", arg.to_string_lossy())),
         }
     }
     let path = Path::new(input.ok_or(USAGE)?);
@@ -223,7 +374,6 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
     let mut settings = config::Config::load(&root, config_path.as_deref())?;
     let comments = settings.comments;
     let system_names = settings.system_names;
-    settings.solve_checksums = !no_solve && (config_path.is_none() || settings.solve_checksums);
     config::install_cli_config(settings.clone());
     let data = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if detect {
@@ -252,61 +402,54 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
             if info.version.as_deref() != Some("7.0") {
                 return Err("multi-segment project bundles currently require TP 7.0".into());
             }
-            offer_stock_patches(&data, &root, (yes || no).then_some(yes));
-            return write_exe_bundle(&data, path, &root, directory, no_ledger, system_names);
+            let mut progress = Progress::new(path, verbose);
+            progress.log("  bundle: scanning for patched units");
+            progress.start += offer_stock_patches(&data, &root, (yes || no).then_some(yes));
+            return write_exe_bundle(&data, path, &root, directory, no_ledger, system_names, &mut progress);
         }
         if !(only_main || output.is_some()) {
             return Err("EXE input requires --project-dir or --only-main".into());
         }
-        let start = start_report(path);
-        let color = terminal_color();
-        let mut phase = 0;
-        let mut progress = |message: &str| {
-            if verbose {
-                let step = format!("[{:>6.1}s] {message}", start.elapsed().as_secs_f64());
-                eprintln!("{}", if color { report::color_verbose(&step) } else { step });
-            } else if !message.starts_with(' ') {
-                eprint!("{}", if color { report::progress_dot(phase) } else { ".".into() });
-                phase += 1;
-            }
-        };
+        let mut progress = Progress::new(path, verbose);
         let source = match info.version.as_deref() {
             Some("5.5") => tpdecomp_rs::main_text::reconstruct_main_55(&data, path, comments),
             Some("7.0") => {
                 let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
                 tpdecomp_rs::exe_bundle::reconstruct_exe_main(
-                    &data, path, &root, symbols.as_ref(), &mut progress,
+                    &data, path, &root, symbols.as_ref(), &mut |message| progress.log(message),
                 )
             }
             _ => Err(format!("unsupported/unknown Turbo Pascal version: {}", info.detail)),
         }?;
-        write_source(&source, output.as_deref())?;
-        if info.version.as_deref() == Some("7.0") {
-            if !verbose && phase > 0 {
-                eprintln!();
-            }
-            let target = output.as_deref().map_or_else(|| "on stdout".into(), |path| {
-                format!("in {}", path.display())
-            });
-            eprintln!("{}: {} PAS lines {target} in {:.1}s",
-                path.file_name().unwrap_or(path.as_os_str()).to_string_lossy(),
-                source.lines().count(), start.elapsed().as_secs_f64());
-            let filename = output.as_deref().map_or_else(|| "<stdout>".into(), Path::to_string_lossy);
-            eprint!("{}", report::unit_ratio(&filename, &source, false, color));
-        } else {
-            source_report(&source, output.as_deref(), start, verbose);
+        if info.version.as_deref() == Some("5.5") {
+            progress.log(&format!("emit: {} PAS lines", source.lines().count()));
         }
+        write_source(&source, output.as_deref())?;
+        progress.source_report(&source, output.as_deref());
         return Ok(());
     }
-    let version = TpuVersion::from_magic(&data).ok_or("not a supported TPU input")?;
+    let version = TpuVersion::from_magic(&data).ok_or_else(|| {
+        artifact::detect_default(&data).map_or_else(
+            || "neither an MZ executable nor a TPU file".to_owned(),
+            |info| format!("unsupported TPU ({})", info.detail),
+        )
+    })?;
+    // CLI solving is on by default for TP 7, independently of the library
+    // setting. Only verification can fall back to a 7.01-only installation.
+    let requested = !no_solve && version == TpuVersion::Tp70 && read_tpu(&data, version).is_ok();
+    settings.solve_checksums = requested && tpdecomp_rs::emu::compiler_dir_at(&root, "7.0").is_some()
+        && tpdecomp_rs::emu::dosbox_cmd().is_some();
+    if requested && !settings.solve_checksums {
+        eprintln!("tpdecomp: solver skipped (no emulator)");
+    }
     if let Some(directory) = project.as_deref() {
         let unit = read_tpu(&data, version).map_err(|error| error.to_string())?;
         let name = if unit.code.name.is_empty() {
-            path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+            artifact::pascal_identifier(path, 'U', "Unit1")
         } else {
             unit.code.name
         };
-        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+        if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
             return Err("invalid unit name".into());
         }
         std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -317,11 +460,14 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
         eprintln!("tpdecomp: skipping sibling {name}: {reason}");
     }
     let work = root.join("build/tmp");
-    let start = start_report(path);
+    let mut progress = Progress::new(path, verbose);
     if settings.solve_checksums && version == TpuVersion::Tp70 && verbose {
-        eprintln!("reconstruct: recovering TPU checksums");
+        progress.log("reconstruct: recovering TPU checksums");
     }
-    let source = reconstruct_tpu_with_config(&root, &work, &data, path, &siblings, &settings, Duration::from_secs(120))?;
+    let source = reconstruct_tpu_with_progress(
+        &root, &work, &data, path, &siblings, &settings, Duration::from_secs(120), &mut |line| progress.log(line),
+    )?;
+    progress.log(&format!("emit: {} PAS lines", source.lines().count()));
     let objects = tpdecomp_rs::tpu_objects::unit_objects(&data);
     if output.is_some() {
         for name in objects.keys() {
@@ -332,6 +478,9 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
     }
     let rebuilt = tpdecomp_rs::tpu_verify::verify_unit_rebuild(&root, &work, &data, path, &source, objects.clone())
         .map_err(|error| error.to_string())?;
+    if let Some(tpc) = rebuilt.version {
+        progress.log(&format!("verify: checked TPU rebuild (TPC {tpc})"));
+    }
     let directory = output.as_deref().map(|path| {
         path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
     });
@@ -347,22 +496,30 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
     } else {
         write_source(&source, None)?;
     }
-    source_report(&source, output.as_deref(), start, verbose);
-    if let Some(bytes) = rebuilt.fresh.filter(|bytes| *bytes == data) {
-        let message = report::byte_perfect(&data, &bytes, directory, terminal_color(), "TPU")
-            .map_err(|error| format!("byte-perfect.txt: {error}"))?;
-        eprint!("{message}");
-    } else {
-        if rebuilt.version.is_none() {
-            eprintln!("TPU verify skipped: {}", rebuilt.note.unwrap_or_default());
-        } else if read_tpu(&data, version).is_ok_and(|unit| unit.code.name.eq_ignore_ascii_case("system")) {
+    progress.source_report(&source, output.as_deref());
+    match (rebuilt.fresh, rebuilt.version) {
+        (Some(bytes), _) if bytes == data => {
+            let message = report::byte_perfect(&data, &bytes, directory, progress.color, "TPU")
+                .map_err(|error| format!("byte-perfect.txt: {error}"))?;
+            eprint!("{message}");
+        }
+        (_, None) => eprintln!("TPU verify skipped: {}", rebuilt.note.unwrap_or_default()),
+        (None, Some(_)) if read_tpu(&data, version).is_ok_and(|unit| unit.code.name.eq_ignore_ascii_case("system")) => {
             if let Some(note) = rebuilt.note {
                 eprintln!("{note}");
             }
-        } else if verbose {
-            eprintln!("TPU verification: {} (TPC {})",
-                rebuilt.note.as_deref().unwrap_or("rebuilt TPU differs"), rebuilt.version.unwrap());
         }
+        (fresh, Some(tpc)) if verbose => {
+            let note = if let Some(bytes) = fresh {
+                // Compare the entire TPU, including any unmatched tail, with no relocation masks.
+                let diffs = tpdecomp_rs::ledger::masked_diffs(&data, &[], &bytes, &[]);
+                format!("rebuilt TPU differs in {diffs} bytes")
+            } else {
+                rebuilt.note.unwrap_or_default()
+            };
+            progress.log(&format!("  verify: {note} (TPC {tpc})"));
+        }
+        _ => {}
     }
     Ok(())
 }

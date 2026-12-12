@@ -235,10 +235,10 @@ mod native_tests {
 }
 
 /// A short entry jump over the step of a raw main-body byte loop.
-fn near_byte_loop_entry(engine: &Engine, address: i64, target: i64) -> Option<[u8; 2]> {
+fn near_byte_loop_entry(engine: &Engine, address: i64, target: i64) -> Option<&crate::s6::MInsn> {
     let pos = *engine.by_addr.get(&address)? as usize;
     let [jump, step] = engine.insns.get(pos..pos + 2)? else { return None };
-    let &[0xeb, displacement] = jump.raw.as_slice() else { return None };
+    let &[0xeb, _] = jump.raw.as_slice() else { return None };
     let &[0xfe, 0x06, low, high] = step.raw.as_slice() else { return None };
     if jump.end() != step.addr || step.end() != target || step.reloc {
         return None;
@@ -253,7 +253,7 @@ fn near_byte_loop_entry(engine: &Engine, address: i64, target: i64) -> Option<[u
                 && matches!(jump.raw.as_slice(), [0x75, _])
         })
     });
-    loops_back.then_some([0xeb, displacement])
+    loops_back.then_some(jump)
 }
 
 /// Twin of the `_span_shapes` post-scan tail: goto-loop
@@ -389,9 +389,12 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
     for addr in gotos {
         let (target, _, end) = engine.found.gotos[&addr].clone();
         if engine.ctx.main_body && starts.contains(&target) {
-            if let Some(bytes) = near_byte_loop_entry(engine, addr, target) {
-                let [opcode, displacement] = bytes.map(crate::s4::data_byte_text);
-                let statement = vec!["  asm".into(), format!("    db {opcode}, {displacement}"), "  end;".into()];
+            if let Some(jump) = near_byte_loop_entry(engine, addr, target) {
+                let line = crate::s4::MirrorLine { insn: Some(jump.clone()), ..Default::default() };
+                let mut statement = vec!["  asm".into()];
+                statement.extend(crate::s4::instruction_as_data(&line, Some(engine.ctx.main_comments))
+                    .into_iter().map(|line| line.text));
+                statement.push("  end;".into());
                 engine.found.gotos.shift_remove(&addr);
                 engine.found.flats.insert(addr, (end, statement));
                 continue;

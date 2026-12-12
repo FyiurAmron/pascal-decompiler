@@ -172,6 +172,13 @@ fn tpu_cli(scratch: &Scratch, input: &Path) -> Command {
     command
 }
 
+fn assert_timed_summary(stderr: &str, prefix: &str) {
+    let seconds = stderr.lines().find_map(|line| line.strip_prefix(prefix))
+        .and_then(|line| line.strip_suffix('s'))
+        .and_then(|value| value.parse::<f64>().ok());
+    assert!(seconds.is_some_and(|time| time >= 0.0), "missing summary {prefix:?} in:\n{stderr}");
+}
+
 #[test]
 fn tpu_failed_publication_cannot_leave_an_exact_record() {
     let scratch = Scratch::new();
@@ -212,6 +219,7 @@ fn cli_tpu_stays_silent_unless_exact() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{stderr}");
     assert!(!stderr.to_ascii_lowercase().contains("byte-perfect"), "{stderr}");
+    assert!(!stderr.contains("rebuilt TPU differs"), "{stderr}");
     assert!(!scratch.0.join("project/byte-perfect.txt").exists());
 }
 
@@ -228,6 +236,9 @@ fn cli_tpu_defaults_to_byte_perfect() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     };
     command(&[]);
+    assert!(record.exists());
+    fs::remove_file(&record).unwrap();
+    command(&["--config", root().join("tpdecomp.ini").to_str().unwrap()]);
     assert!(record.exists());
     fs::remove_file(&record).unwrap();
     command(&["--no-solve"]);
@@ -263,13 +274,44 @@ fn cli_tpu_skips_verify_without_toolchain() {
     let output = command.output().unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{stderr}");
+    assert!(output.stdout.is_empty());
+    let source = scratch.0.join("project/Unit1.PAS");
+    let lines = fs::read_to_string(&source).unwrap().lines().count();
+    assert_timed_summary(&stderr, &format!("u.tpu: {lines} PAS lines in {} in ", source.display()));
     assert!(!stderr.contains("byte-perfect"), "{stderr}");
     assert!(stderr.contains("verify skipped"), "{stderr}");
+    assert!(stderr.contains("solver skipped (no emulator)"), "{stderr}");
+    assert!(!stderr.contains("recovering TPU checksums"), "{stderr}");
     assert!(!scratch.0.join("project/byte-perfect.txt").exists());
+
+    // Supply the missing backend with controlled rebuilds, including unequal tails.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let backend = scratch.write("dosbox-x", br#"#!/bin/sh
+/bin/cp "$TEST_REBUILT" "${2%/*}/Unit1.TPU"
+"#);
+        fs::set_permissions(backend, fs::Permissions::from_mode(0o700)).unwrap();
+        command.env("TPDECOMP_EMU", "dosbox").args(["--no-solve", "-v"]);
+        let mut fresh = UNIT1.to_vec();
+        fresh[4] ^= 1;
+        fresh[5] ^= 1;
+        for (size, differences) in [(UNIT1.len(), 2), (UNIT1.len() + 3, 5), (UNIT1.len() - 1, 3)] {
+            fresh.resize(size, 0);
+            let output = command.env("TEST_REBUILT", scratch.write("rebuilt", &fresh)).output().unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{stderr}");
+            assert!(output.stdout.is_empty());
+            assert!(stderr.contains("s] verify:"), "{stderr}");
+            let verdict = format!("verify: rebuilt TPU differs in {differences} bytes (TPC 7.0)");
+            assert!(stderr.lines().last().unwrap().ends_with(&verdict), "{stderr}");
+            assert!(!scratch.0.join("project/byte-perfect.txt").exists());
+        }
+    }
 }
 
 #[cfg(unix)]
-fn assert_ledger_compiler(name: &str, toolchains: Option<&str>, expected: &str) {
+fn assert_ledger_compiler(name: &str, toolchains: Option<&str>, expected: &str, mismatch: Option<i64>) {
     use std::os::unix::fs::PermissionsExt;
     use tpdecomp_rs::mz::parse_mz_bytes;
 
@@ -279,10 +321,20 @@ fn assert_ledger_compiler(name: &str, toolchains: Option<&str>, expected: &str) 
     let input = scratch.write(&format!("{main}.EXE"), &original);
     let map: String = parse_mz_bytes(&original).unwrap().relocation_segment_ranges()
         .into_iter().map(|(start, end)| {
-            format!("{:05X}H {:05X}H {:05X}H SEG{start:04X} CODE\n",
+            let prefix = if Some(start) == mismatch { "TPD" } else { "SEG" };
+            format!("{:05X}H {:05X}H {:05X}H {prefix}{start:04X} CODE\n",
                 start * 16, end * 16 - 1, (end - start) * 16)
         }).collect();
     let map = scratch.write("fixture.map", map.as_bytes());
+    // A persistent mismatch exercises the retry and the final escalation.
+    let linked = if let Some(paragraph) = mismatch {
+        let mut bytes = original;
+        let header = usize::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+        bytes[(header + paragraph as usize) * 16] ^= 1;
+        scratch.write("rebuilt.exe", &bytes)
+    } else {
+        input.clone()
+    };
     let backend = scratch.write("dosbox-x", br#"#!/bin/sh
 set -eu
 while IFS= read -r line; do
@@ -312,15 +364,23 @@ printf '%s\n' "$version" >> "$TEST_COMPILER_LOG"
         .env("TPDECOMP_EMU", "dosbox")
         .env_remove("TPDECOMP_MAIN_PROCS_AS_UNITS")
         .env("PATH", &scratch.0)
-        .env("TEST_INPUT_EXE", &input)
+        .env("TEST_INPUT_EXE", linked)
         .env("TEST_INPUT_MAP", map)
         .env("TEST_MAIN", main)
         .env("TEST_COMPILER_LOG", &log)
-        .arg(&input).arg("--project-dir").arg(scratch.0.join("project"))
+        .arg(&input).arg("--project-dir").arg(scratch.0.join("project")).arg("-v")
         .output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    assert!(stderr.contains(&format!("ledger (linked with {expected})")), "{stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(stderr.contains("s] analyse: disassembling main code segment"), "{stderr}");
+    assert!(stderr.contains(&format!("s] ledger: verifying bundle (TPC {expected})")), "{stderr}");
+    let (_, summary) = stderr.split_once(" bundle files in ").expect("project summary");
+    assert!(summary.contains(&format!("ledger (linked with {expected})")), "{stderr}");
+    if let Some(paragraph) = mismatch {
+        let detail = format!("verify: 2 rounds, demoted ['{paragraph:04X}']; escalated: TPD{paragraph:04X}.PAS:");
+        assert!(summary.contains(&detail), "{stderr}");
+    }
     let seen = fs::read_to_string(log).unwrap();
     assert!(!seen.is_empty());
     assert!(seen.lines().all(|version| version == expected), "{seen}");
@@ -329,20 +389,21 @@ printf '%s\n' "$version" >> "$TEST_COMPILER_LOG"
 #[cfg(unix)]
 #[test]
 fn cli_ledger_prefers_detected_toolchain() {
-    assert_ledger_compiler("DIGIWARR.EXE", None, "7.0");
-    assert_ledger_compiler("BOMBKI/BOMBKI.EXE", None, "7.01");
+    assert_ledger_compiler("DIGIWARR.EXE", None, "7.0", None);
+    assert_ledger_compiler("BOMBKI/BOMBKI.EXE", None, "7.01", None);
 }
 
 #[cfg(unix)]
 #[test]
 fn cli_ledger_falls_back_without_detected_toolchain() {
-    assert_ledger_compiler("OTCHLAN.EXE", None, "7.01");
+    assert_ledger_compiler("OTCHLAN.EXE", None, "7.01", None);
+    assert_ledger_compiler("OTCHLAN.EXE", None, "7.01", Some(0x0CFB));
 }
 
 #[cfg(unix)]
 #[test]
 fn cli_ledger_explicit_toolchains_win() {
-    assert_ledger_compiler("DIGIWARR.EXE", Some("7.01"), "7.01");
+    assert_ledger_compiler("DIGIWARR.EXE", Some("7.01"), "7.01", None);
 }
 
 #[cfg(target_os = "linux")]
@@ -401,25 +462,103 @@ fn dots_color_only_on_live_terminal() {
 }
 
 #[test]
+fn cli_clusters_and_prefixes_keep_the_single_file_encoding() {
+    let scratch = Scratch::new();
+    let mut unit = [0u8; 96];
+    unit[..4].copy_from_slice(b"TPUQ");
+    unit[8] = 64;
+    for offset in (12..32).step_by(2) {
+        unit[offset] = 96;
+    }
+    unit[67..74].copy_from_slice(b"\x06\xc9toile");
+    let input = scratch.write("symbol.TPU", &unit);
+    let run = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tpdecomp")).env("PATH", &scratch.0)
+            .arg(&input).args(options).output().unwrap()
+    };
+    assert_eq!(run(&["--det"]).stdout, run(&["-d"]).stdout);
+    assert_eq!(run(&["--no-"]).status.code(), Some(2));
+    let result = run(&["-mv", "--no-s"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(result.stdout, b"{$D-}\nunit \xc9toile;\ninterface\nimplementation\n\nend.\n");
+    let directory = scratch.0.join("project");
+    let project = run(&["-vn", &format!("-p{}", directory.display()), "--no-solve"]);
+    assert!(project.status.success(), "{}", String::from_utf8_lossy(&project.stderr));
+    assert_eq!(fs::read(directory.join("\u{c9}toile.PAS")).unwrap(), result.stdout);
+}
+
+#[test]
+fn exe_project_preserves_unicode_provenance_without_a_backend() {
+    let scratch = Scratch::new();
+    let input = scratch.write("\u{17b}aba.EXE", include_bytes!("fixtures/tp70/EMPTY.EXE"));
+    let directory = scratch.0.join("project");
+    let result = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+        .env("PATH", &scratch.0).arg(&input).args(["-vn", "-p"]).arg(&directory).output().unwrap();
+    let log = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{log}");
+    assert!(log.contains("ledger skipped: no Turbo Pascal toolchain or DOSBox-X"), "{log}");
+    let main = fs::read_to_string(directory.join("_ABA.PAS")).unwrap();
+    assert!(main.contains("reconstructed from \u{17b}aba.EXE"), "{main}");
+    assert!(!directory.join("byte-perfect.txt").exists());
+}
+
+#[test]
+fn unlinked_wrappers_keep_leading_filler_and_merged_system_publics() {
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+
+    // Main calls System, then the unit in paragraph 2. Removing the
+    // last relocation leaves the System range in the preceding object.
+    let mut raw = [0u8; 192];
+    raw[..2].copy_from_slice(b"MZ");
+    for (offset, value) in [(2, 192), (4, 1), (6, 4), (8, 3), (12, 0xffff),
+        (14, 9), (16, 1024), (24, 32), (32, 3), (36, 8), (40, 19), (44, 14), (46, 6), (158, 7)]
+    {
+        raw[offset..offset + 2].copy_from_slice(&u16::to_le_bytes(value));
+    }
+    raw[48..69].copy_from_slice(b"\x9a\0\0\x04\0\x9a\0\0\x02\0\x55\x89\xe5\x5d\x31\xc0\x9a\0\0\x04\0");
+    raw[80..85].copy_from_slice(b"\x55\x89\xe5\x5d\xcb");
+    let banner = b"Portions Copyright (c) 1983,92 Borland";
+    raw[112..112 + banner.len()].copy_from_slice(banner);
+    let bundle = |data: &[u8]| {
+        reconstruct_exe_bundle_without_ledger(data, Path::new("Small.EXE"), root(), None).unwrap()
+    };
+    let leading = bundle(&raw);
+    assert!(leading.binaries.contains_key("TPD0002.OBJ"));
+    assert!(leading.sources["SMALL.PAS"].contains("uses TPD0004, TPD0002;"));
+    raw[6] = 3;
+    raw[83..112].fill(0x90);
+    raw[94..96].copy_from_slice(b"\x5d\xcb");
+    let merged = bundle(&raw);
+    assert!(merged.sources["SMALL.PAS"].contains("uses TPD0002;"));
+    assert!(merged.sources["TPD0002.PAS"].contains("procedure TPDR0004; external;"));
+    assert!(!merged.sources.contains_key("TPD0004.PAS"));
+}
+
+#[test]
 fn cli_progress_reports_phases() {
     let scratch = Scratch::new();
     let input = scratch.write("x.exe", include_bytes!("fixtures/tp70/HELLO.EXE"));
-    let run = |args: &[&str]| {
+    let run = |input: &Path, args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
-            .arg(&input).arg("--only-main").args(args).output().unwrap();
+            .arg(input).arg("--only-main").args(args).output().unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(output.status.success(), "{stderr}");
         (String::from_utf8(output.stdout).unwrap(), stderr)
     };
-    let (source, stderr) = run(&[]);
+    let (source, stderr) = run(&input, &[]);
     assert!(source.contains("program X;"));
     assert!(!stderr.contains("analyse:"));
     assert!(stderr.contains("tpdecomp: x.exe"));
     assert!(stderr.contains("PAS lines on stdout"));
     assert!(stderr.matches('.').count() >= 3);
-    let (verbose_source, verbose_stderr) = run(&["-v"]);
+    let (verbose_source, verbose_stderr) = run(&input, &["-v"]);
     assert!(verbose_stderr.contains("s] analyse:"));
     assert_eq!(source, verbose_source);
+
+    let older = scratch.write("old.exe", include_bytes!("fixtures/tp55/HELLO.EXE"));
+    let (source, stderr) = run(&older, &["-v"]);
+    assert!(source.contains("program Old;"));
+    assert_timed_summary(&stderr, &format!("old.exe: {} PAS lines on stdout in ", source.lines().count()));
 }
 
 #[test]
@@ -496,6 +635,10 @@ fn cli_table_without_link_has_dashes() {
     let report = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{report}");
     assert!(!stale.exists());
+    assert!(output.stdout.is_empty());
+    assert!(report.starts_with("tpdecomp: BOMBKI.EXE\n"), "{report}");
+    assert!(report.lines().any(|line| line.starts_with("..") && line.bytes().all(|b| b == b'.')), "{report}");
+    assert!(!report.contains("s] bundle:"), "{report}");
     assert!(!report.contains("linked with"));
     let rows: std::collections::HashMap<_, _> = report.lines().filter_map(|line| {
         let mut cells = line.split_whitespace();
@@ -588,6 +731,28 @@ fn cli_project_dir_is_shorthand_for_tpu() {
             assert!(fs::read_to_string(&sources[0]).unwrap().starts_with("unit Unit1;"));
         }
     }
+
+    // Empty TP 7 unit: own symbol at 64, all table boundaries at EOF.
+    let mut unit = [0u8; 96];
+    unit[..4].copy_from_slice(b"TPUQ");
+    unit[8] = 64;
+    for offset in (12..32).step_by(2) {
+        unit[offset] = 96;
+    }
+    let project = |input: &Path| {
+        tpu_cli(&scratch, input).env("PATH", &scratch.0).args(["-m", "--no-solve"]).output().unwrap()
+    };
+    for (filename, name) in [("1-test-long.TPU", "U1_test_"), ("123456789.TPU", "U1234567")] {
+        let result = project(&scratch.write(filename, &unit));
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let source = fs::read_to_string(scratch.0.join(format!("project/{name}.PAS"))).unwrap();
+        assert!(source.contains(&format!("unit {name};")), "{source}");
+    }
+    unit[67..72].copy_from_slice(b"\x04../x");
+    let result = project(&scratch.write("unsafe.TPU", &unit));
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("invalid unit name"));
+    assert!(!scratch.0.join("x.PAS").exists());
 }
 
 #[test]
@@ -603,9 +768,20 @@ fn cli_project_dir_writes_bundle() {
     ).unwrap();
     let project = scratch.0.join("bundle");
     let run = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
-        .arg(&path).arg("--project-dir").arg(&project).arg("--no-ledger")
+        .arg(&path).arg("--project-dir").arg(&project).args(["--no-ledger", "-v"])
         .output().unwrap();
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    assert!(run.status.success(), "{stderr}");
+    assert!(run.stdout.is_empty());
+    assert!(stderr.starts_with("tpdecomp: BOMBKI.EXE\n"), "{stderr}");
+    assert!(stderr.contains("s]   bundle: scanning for patched units"), "{stderr}");
+    assert!(stderr.contains("s] bundle: reconstructing project"), "{stderr}");
+    for phase in ["segments:", "entries:", "var model:", "units:", "  units: decoded 3 of 3", "groups:"] {
+        assert!(stderr.contains(&format!("s] {phase}")), "{phase}: {stderr}");
+    }
+    assert!(!stderr.contains("ledger skipped") && !stderr.contains("linked with"), "{stderr}");
+    let count = plan.sources.len() + plan.binaries.len();
+    assert_timed_summary(&stderr, &format!("BOMBKI.EXE: {count} bundle files in {} in ", project.display()));
     let actual: BTreeMap<_, _> = fs::read_dir(project).unwrap().map(|entry| {
         let entry = entry.unwrap();
         (entry.file_name().into_string().unwrap(), fs::read(entry.path()).unwrap())

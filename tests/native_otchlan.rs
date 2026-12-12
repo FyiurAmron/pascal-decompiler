@@ -535,6 +535,13 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(host().contains("F0006: string[8];"));
         assert!(!host().contains("G4966: Integer;"));
         assert!(main_source().contains("G46D0[45].F0002 := G58AC + 1;"));
+        for statement in [
+            "G58CA[1].F0002 := 0;",
+            "G58CA[2].F0000 := 0;",
+            "G46D0[45].F0004 := 0;",
+        ] {
+            assert!(main_source().contains(statement), "{statement}");
+        }
     }
 
     #[test]
@@ -577,6 +584,16 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn large_executable_pre_entry_data_is_compiled_and_wrapped() {
         let text = main_source();
+        assert!(text.contains("{ Pascal short string at 0000h }\n{ code at 0005h..00ACh }"));
+        assert!(text.contains("{ code-referenced Pascal short string at 00ACh }\n{ code at 00B1h..0132h }"));
+        assert!(text.contains(concat!(
+            "{ code-referenced Pascal short string at 2656h }\n",
+            "{ code-referenced Pascal short string at 2657h }",
+        )));
+        // A shared assignment/compare record stays listed; an owned compare does not.
+        assert!(text.contains("{ code-referenced Pascal short string at 4A1Ch }"));
+        assert!(!text.contains("Pascal short string at 0921h"));
+        assert_eq!(text.matches("Pascal short string at ").count(), 243);
         assert!(text.contains("if False then Write('****');"));
         assert!(text.contains("0F8h"));
         for line in text.lines() {
@@ -1659,6 +1676,18 @@ fn source_plan() -> &'static tpdecomp_rs::bundle_render::BundleFiles {
 }
 
 #[test]
+fn raw_string_wrapper_retains_both_main_arguments() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+        .args(["corpus/OTCHLAN.EXE", "--only-main", "-v"])
+        .env("TPDECOMP_MAIN_PROCS_AS_UNITS", "0").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let source = String::from_utf8_lossy(&output.stdout);
+    assert!(source.contains("procedure TPD_CODE_PREFIX_26(const A0: string);"));
+    // Both CC52h and CF8Ch target the entry at A803h.
+    assert_eq!(source.matches("TPD_CODE_PREFIX_26(G027C);").count(), 2);
+}
+
+#[test]
 fn selected_bundle_chunk_procedures_fit_metric_otchlan() {
     let bundle = source_plan();
     let parameter = if std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() == Some(std::ffi::OsStr::new("0")) {
@@ -1710,8 +1739,34 @@ fn otchlan_patched_crt_declares_signature_params() {
 fn otchlan_host_aliases_the_system_randseed_cells() {
     let host = &source_plan().sources["TPD0D57.PAS"];
     assert!(host.contains("  G00C4: array[0..1] of Integer absolute System.RandSeed;"));
+    let (public, private) = host.split_once("\nimplementation\n").unwrap();
+    assert!(!public.contains("System.RandSeed"));
+    assert!(private.contains("  G00C4: array[0..1] of Integer absolute System.RandSeed;"));
     assert!(!host.contains("  G00C4: Integer;"));
+    assert!(!public.contains("  F00C8:"));
     assert!(host.contains("  B00D8: Byte; { ds:00D8h }"));
+    if std::env::var_os("TPDECOMP_PER_OWNER_LINK").as_deref() == Some("1".as_ref()) {
+        assert!(source_plan().sources["TPD13ED.PAS"].contains("  F58EE: array[0..19] of Byte;"));
+    }
+}
+
+#[test]
+fn voted_guest_byte_uses_the_final_declared_kind() {
+    let files = &source_plan().sources;
+    let guest = &files["TPD0CFB.PAS"];
+    assert!(files["TPD0D57.PAS"].contains("B14D4: Byte;"));
+    assert!(guest.contains("TPD13ED.P3466(A12, TPD0D57.B14D4, TPD0D57.B14D5);"));
+    assert!(guest.contains("if TPD0D57.B14D4 <> 0 then begin"));
+}
+
+#[test]
+fn main_loop_entries_keep_symbolic_jumps_across_lifted_increments() {
+    let main = &source_plan().sources["OTCHLAN.PAS"];
+    assert!(main.contains("db 0EBh, 04h { jmp 0xc972 -- label in another asm statement, emitted as data }"));
+    for target in ["C953", "C9A5", "CA1D", "CA3B", "CA59", "CA7C", "CB73", "CB93"] {
+        assert!(main.contains(&format!("jmp L{target}\n")), "{target}");
+        assert!(main.contains(&format!("L{target}:\n")), "{target}");
+    }
 }
 
 #[test]

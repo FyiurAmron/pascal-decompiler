@@ -174,6 +174,23 @@ fn resolves_a_map_public() {
 }
 
 #[test]
+fn ledger_pairs_duplicate_names_in_map_order() {
+    use tpdecomp_rs::ledger::{build_ledger, LedgerFile};
+    use tpdecomp_rs::mapfile::parse_map_text;
+    use tpdecomp_rs::mz::parse_mz_bytes;
+
+    let image = parse_mz_bytes(include_bytes!("fixtures/tp70/EMPTY.EXE")).unwrap();
+    let bundle = [("P.PAS".into(), LedgerFile::Source("program P;\nbegin end.\n".into()))].into();
+    let rows = ["00000H 0001FH 00020H P CODE\n", "00020H 005BFH 005A0H p CODE\n"];
+    for (first, second) in [(0, 1), (1, 0)] {
+        let map = parse_map_text(&format!("{}{}", rows[first], rows[second])).unwrap();
+        let result = build_ledger(&image, &image, &bundle, map.segments, map.empty).unwrap();
+        assert_eq!(result[0].linked_para, Some(first as i64 * 2));
+        assert_eq!(result[0].content_diffs == Some(0), first == 0);
+    }
+}
+
+#[test]
 fn parse_map_keeps_zero_length_code_segments() {
     use tpdecomp_rs::mapfile::parse_map_text;
 
@@ -186,7 +203,7 @@ fn parse_map_keeps_zero_length_code_segments() {
         " 1CDD:0088       SelectorInc\n",
     );
     let map = parse_map_text(text).unwrap();
-    assert_eq!(map.segments, [(0x1BAE, "TPD1BAE".into()), (0x1CDD, "System".into())].into());
+    assert_eq!(map.segments, [(0x1BAE, "TPD1BAE".to_owned()), (0x1CDD, "System".to_owned())].into());
     assert_eq!(map.empty, [("tpdlow".into(), 0x1CDD)].into());
     assert_eq!(map.publics, [((0x1CDD, 0x88), "SelectorInc".into())].into());
 }
@@ -833,6 +850,390 @@ fn trivial_call_rejects_extra_args() {
         }).collect::<Vec<_>>();
         assert_eq!(statements, expected);
     }
+}
+
+#[test]
+fn linked_random_argument_publishes_only_the_committed_target() {
+    use tpdecomp_rs::model::{HelperMirror, ParamSlotMirror};
+    use tpdecomp_rs::{s1b, s1b_drive, s6};
+
+    // mov ax,5; push ax; call System.Random; push ax; call Invoke
+    let body = b"\xb8\x05\0\x50\x9a\x20\0\x10\0\x50\x9a\0\0\x0c\0";
+    let target = (12, 0);
+    for (words, shadowed) in [(0, false), (1, false), (1, true)] {
+        let instructions = s6::disassemble_rs(body, 0, &[7, 13].into());
+        let mut ctx = s1b::SpanCtx {
+            paragraph: 6, body_end: body.len() as i64, system_seg: Some(16),
+            frame_ws: vec![0], rtl_safe: true,
+            far_arity: Some([(target, words)].into()),
+            ..Default::default()
+        };
+        ctx.helpers.insert(0x20, HelperMirror {
+            name: "random_limit".into(), pops: 2, framed: false, note: String::new(),
+        });
+        ctx.entries.insert(12, [(0, "Invoke".into())].into());
+        ctx.code_units.insert(12, ("UnitA".into(), "BaseA".into()));
+        if shadowed {
+            ctx.spans.push(0x20);
+            ctx.entries.insert(6, [(0x20, "INVOKE".into())].into());
+        }
+        ctx.own_entries = ctx.entries.clone();
+        if words == 1 {
+            ctx.cross_slots.insert(target, vec![ParamSlotMirror {
+                offset: 6, size: 2, is_var: false, typename: "Word".into(),
+                capacity: None, is_link: false, is_result: false,
+            }]);
+            ctx.cross_names.insert(target, "UnitA.Invoke".into());
+        }
+        let mut engine = s1b::Engine::new(instructions, ctx, false);
+        assert!(s1b_drive::shapes(&mut engine, false));
+        if words == 1 {
+            let qualifier = if shadowed { "UnitA." } else { "" };
+            assert_eq!(engine.found.flats[&0].1, [format!("  {qualifier}Invoke(Random(5));")]);
+            assert_eq!(engine.found.crossed, [target].into());
+        } else {
+            assert!(!engine.found.flats.contains_key(&0));
+            assert!(engine.found.crossed.is_empty());
+        }
+    }
+}
+
+#[test]
+fn linked_expression_calls_keep_their_parked_formals() {
+    use tpdecomp_rs::model::{HelperMirror, ParamSlotMirror};
+    use tpdecomp_rs::{s1b, s1b_drive, s6};
+
+    let target = (12, 0);
+    let slot = |offset, size, kind: &str| ParamSlotMirror {
+        offset, size, is_var: false, typename: kind.into(),
+        capacity: None, is_link: false, is_result: false,
+    };
+    let word = slot(6, 2, "Word");
+    // See test_s1b_rows.py's real_trunc_callarg and native_local_shapes.rs's
+    // str_chain_arg_call_shapes. End each expression in a cross-unit call.
+    let trunc = b"\xa1\0\x02\x99\x9a\x14\x01\x10\0\x9a\x18\x01\x10\0\x50";
+    let chain = b"\x8d\xbe\0\xff\x16\x57\xbf\xb0\x01\x1e\x57\x9a\x6a\x0a\x10\0\
+                  \xbf\x42\x01\x1e\x57\x9a\xe9\x0a\x10\0";
+    let mixed = [chain.as_slice(), b"\xb8\x05\0\x50"].concat();
+    for (expr, slots, expected) in [
+        (trunc.as_slice(), vec![word.clone()], "  Invoke(Trunc(I));"),
+        (chain.as_slice(), vec![slot(6, 4, "string")], "  Invoke(S + T);"),
+        (mixed.as_slice(), vec![slot(8, 4, "string"), word], "  Invoke(S + T, 5);"),
+    ] {
+        let body = [expr, b"\x9a\0\0\x0c\0"].concat();
+        let relocs = body.iter().enumerate().filter(|(_, byte)| **byte == 0x9a)
+            .map(|(index, _)| index as i64 + 3).collect();
+        let instructions = s6::disassemble_rs(&body, 0, &relocs);
+        let mut ctx = s1b::SpanCtx {
+            paragraph: 6, body_end: body.len() as i64, system_seg: Some(16),
+            frame_ws: vec![0], rtl_safe: true, allow_temps: true, sub_sp: 256,
+            ..Default::default()
+        };
+        ctx.entries.insert(12, [(0, "Invoke".into())].into());
+        ctx.own_entries = ctx.entries.clone();
+        ctx.variables.insert(0x200, ("I".into(), "integer".into()));
+        ctx.variables.insert(0x1b0, ("S".into(), "string".into()));
+        ctx.variables.insert(0x142, ("T".into(), "string".into()));
+        for (off, name) in [(0x100, "real_mul"), (0xa6a, "str_copy"), (0xae9, "str_append")] {
+            ctx.helpers.insert(off, HelperMirror {
+                name: name.into(), pops: 0, framed: false, note: String::new(),
+            });
+        }
+        ctx.cross_names.insert(target, "Invoke".into());
+        ctx.cross_bytes.insert(12 << 16, slots.iter().map(|slot| slot.size).sum());
+        ctx.cross_slots.insert(target, slots);
+        let mut engine = s1b::Engine::new(instructions, ctx, false);
+        assert!(s1b_drive::shapes(&mut engine, false));
+        assert_eq!(engine.found.flats[&0].1, [expected]);
+        assert_eq!(engine.found.crossed, [target].into(), "{expected}");
+    }
+}
+
+#[test]
+fn linked_mixed_write_checks_each_formatter_segment() {
+    use tpdecomp_rs::model::{HelperMirror, ParamSlotMirror};
+    use tpdecomp_rs::{s1b, s1b_drive, s6};
+
+    // UnitA.Value(5) and a far var Word, each widened and printed at width 0.
+    // Only the call to Value may be outside System, in either argument order.
+    let word = b"\xb8\x05\0\x50\x9a\0\x02\x0c\0".as_slice();
+    let var = b"\xc4\x7e\x06\x26\x8b\x05".as_slice();
+    let mut false_lifts = Vec::new();
+    for (args, expected) in [
+        ([word, var], "  WriteLn(F, UnitA.Value(5), A0);"),
+        ([var, word], "  WriteLn(F, A0, UnitA.Value(5));"),
+    ] {
+        for foreign in ["none", "first", "second", "newline", "check"] {
+            let seg = |site| if foreign == site { 14 } else { 16 };
+            let mut body = b"\xbf\x34\x01\x1e\x57".to_vec();
+            for (arg, site) in args.into_iter().zip(["first", "second"]) {
+                body.extend_from_slice(arg);
+                body.extend_from_slice(b"\x31\xd2\x52\x50\x31\xc0\x50");
+                body.extend([0x9a, 0, 2, seg(site), 0]);
+            }
+            body.extend([0x9a, 1, 2, seg("newline"), 0, 0x9a, 2, 2, seg("check"), 0]);
+            let relocs = body.iter().enumerate().filter(|(_, byte)| **byte == 0x9a)
+                .map(|(index, _)| index as i64 + 3).collect();
+            let instructions = s6::disassemble_rs(&body, 0, &relocs);
+            let mut ctx = s1b::SpanCtx {
+                paragraph: 6, body_end: body.len() as i64, system_seg: Some(16),
+                rtl_safe: true, ..Default::default()
+            };
+            ctx.variables.insert(0x134, ("F".into(), "text".into()));
+            let word_slot = ParamSlotMirror {
+                offset: 6, size: 2, is_var: false, typename: "Word".into(),
+                capacity: None, is_link: false, is_result: false,
+            };
+            ctx.slots.push(ParamSlotMirror { size: 4, is_var: true, ..word_slot.clone() });
+            let target = (12, 0x200);
+            ctx.cross_bytes.insert((12 << 16) | 0x200, 2);
+            ctx.cross_names.insert(target, "UnitA.Value".into());
+            ctx.cross_results.insert(target, "Word".into());
+            ctx.cross_slots.insert(target, vec![word_slot]);
+            for (off, name) in [(0x200, "text_write_long"), (0x201, "text_writeln"), (0x202, "io_check")] {
+                ctx.helpers.insert(off, HelperMirror {
+                    name: name.into(), pops: 0, framed: false, note: String::new(),
+                });
+            }
+            let mut engine = s1b::Engine::new(instructions, ctx, true);
+            assert!(s1b_drive::shapes(&mut engine, true));
+            if foreign == "none" {
+                assert_eq!(engine.found.flats[&0].1, [expected]);
+            } else if let Some((_, lines)) = engine.found.flats.get(&0) {
+                false_lifts.push((foreign, lines.clone()));
+            }
+        }
+    }
+    assert!(false_lifts.is_empty(), "{false_lifts:?}");
+}
+
+fn main_with_helpers(body: &[u8], slots: &[tpdecomp_rs::model::ParamSlotMirror], kind: &str) -> String {
+    use std::path::Path;
+    use tpdecomp_rs::bundle_data::variable_symbols;
+    use tpdecomp_rs::main_text::{reconstruct_main_70_with_bundle, MainBundleGlobals, MainBundleSymbols};
+    use tpdecomp_rs::s6::disassemble_rs;
+
+    // One-page MZ: main at 0, the linked entry at 000C:0000, System at 0010.
+    // Supply the header independently so identical pushes see different declarations.
+    let main = [
+        b"\x9a\0\0\x10\0\x55\x89\xe5".as_slice(), body, b"\x5d\x31\xc0\x9a\x01\0\x10\0",
+    ].concat();
+    let mut raw = [0u8; 512];
+    raw[..2].copy_from_slice(b"MZ");
+    raw[4] = 1;   // pages
+    raw[8] = 3;   // header paragraphs
+    raw[24] = 28; // relocation table
+    for insn in disassemble_rs(&main, 0, &Default::default()) {
+        if insn.far_call.is_some() {
+            let at = 28 + 4 * usize::from(raw[6]);
+            raw[at..at + 2].copy_from_slice(&((insn.addr + 3) as u16).to_le_bytes());
+            raw[6] += 1;
+        }
+    }
+    raw[48..48 + main.len()].copy_from_slice(&main);
+    // IOResult and Random(limit) share offsets with unrelated UnitA entries.
+    let system = &mut raw[48 + 0x100..];
+    system[0x10..0x17].copy_from_slice(b"\x33\xc0\x87\x06\x3c\0\xcb");
+    system[0x20..0x33].copy_from_slice(
+        b"\xe8\0\0\x8b\xdc\x8b\xca\x36\xf7\x67\x04\x8b\xc1\x8b\xca\x36\xf7\x67\x04",
+    );
+    let bundle = MainBundleSymbols {
+        code_units: [(12, ("UnitA".into(), "BaseA".into())), (16, ("Sys".into(), "BaseS".into()))].into(),
+        entries: [(12, [(0, "Invoke".into()), (16, "OtherIO".into()), (32, "OtherLimit".into())].into())].into(),
+        procedure_interfaces: [((12, 0), (slots.to_vec(), slots.iter().any(|slot| slot.is_result)
+            .then_some("string")))].into(),
+        globals: Some(MainBundleGlobals {
+            variables: variable_symbols(&[(kind.into(), 0x52, 2)], |_, _| String::new()),
+            types: vec![], fields: vec![], standard_files: Default::default(),
+        }),
+        ..Default::default()
+    };
+    reconstruct_main_70_with_bundle(&raw, Path::new("MAIN.EXE"), false, None, &bundle).unwrap()
+}
+
+#[test]
+fn main_helper_names_require_the_system_segment() {
+    for jump in [0x74, 0x75] {
+        let mut body = *b"\x9a\x10\0\x0c\0\x09\xc0\x74\x04\xff\x06\x52\0";
+        body[7] = jump;
+        let mut system = body;
+        system[3] = 16;
+        let text = main_with_helpers(&[body, system].concat(), &[], "word");
+        assert!(text.contains("OtherIO") && text.matches("if IOResult").count() == 1, "{text}");
+    }
+    let custom = b"\xb8\x05\0\x50\x9a\x20\0\x0c\0\xa3\x52\0";
+    let real = b"\xb8\x07\0\x50\x9a\x20\0\x10\0\xa3\x52\0";
+    let text = main_with_helpers(&[*custom, *real].concat(), &[], "word");
+    assert!(text.contains("OtherLimit") && text.contains("G0052 := Random(7);"), "{text}");
+    assert!(!text.contains("Random(5)"), "{text}");
+    for (tail, kind, expected) in [
+        (b"\xa1\x52\0\x31\xd2\x03\xc1\x13\xd3\xa3\x52\0".as_slice(), "word", "G0052 + Random(5)"),
+        (b"\xa1\x52\0\x8b\x16\x54\0\x2b\xc1\x1b\xd3\xa3\x52\0\x89\x16\x54\0", "longint", "G0052 - Random(5)"),
+    ] {
+        let mut body = [b"\xb8\x05\0\x50\x9a\x20\0\x0c\0\x31\xd2\x8b\xc8\x8b\xda".as_slice(), tail].concat();
+        let foreign = main_with_helpers(&body, &[], kind);
+        assert!(foreign.contains("OtherLimit") && !foreign.contains("Random(5)"), "{foreign}");
+        body[7] = 16;
+        let system = main_with_helpers(&body, &[], kind);
+        assert!(system.contains(expected), "{system}");
+    }
+}
+
+#[test]
+fn helper_rows_check_both_the_worker_and_the_io_check_segment() {
+    use tpdecomp_rs::model::HelperMirror;
+    use tpdecomp_rs::{s1b, s1b_drive, s6};
+
+    // The setup sequences are from tests/test_s1b_rows.py. Substitute an
+    // unrelated unit at the worker or the final check, one call at a time.
+    let arm = b"\xbf\x34\x01\x1e\x57".as_slice();
+    let fill = [arm, b"\x68\x20\0\x6a\x09"].concat();
+    let copy = [arm, arm, b"\x68\x20\0"].concat();
+    for (helper, setup, tail, kind) in [
+        ("file_close", arm, b"".as_slice(), "text"),
+        ("file_open_reset", arm, b"", "text"),
+        ("file_open_rewrite", arm, b"", "text"),
+        ("text_readln", arm, b"", "text"),
+        ("text_writeln", arm, b"", "text"),
+        ("fill_char", &fill, b"", "array"),
+        ("move", &copy, b"", "array"),
+        ("upcase", b"\xa0\x34\x01\x50", b"\xa2\x34\x01", "byte"),
+        ("halt", b"\x31\xc0", b"", ""),
+        ("randomize", b"", b"", ""),
+        ("str_delete", b"\x8d\x7e\xf8\x16\x57\xb8\x01\0\x50\xb8\x04\0\x50", b"", ""),
+        ("long_div", b"\xa1\x34\x01\x99\x8b\xc8\x8b\xda\xa1\x44\x02\x8b\x16\x46\x02",
+            b"\xa3\x44\x02\x89\x16\x46\x02", "integer"),
+    ] {
+        let checked = kind == "text";
+        for (worker, check) in [(16, 16), (12, 16), (16, 12)] {
+            if !checked && check != 16 {
+                continue;
+            }
+            let mut body = setup.to_vec();
+            body.extend([0x9a, 0, 2, worker, 0]);
+            let mut relocs = std::collections::HashSet::from([setup.len() as i64 + 3]);
+            if checked {
+                relocs.insert(body.len() as i64 + 3);
+                body.extend([0x9a, 1, 2, check, 0]);
+            }
+            body.extend(tail);
+            let instructions = s6::disassemble_rs(&body, 0, &relocs);
+            let mut ctx = s1b::SpanCtx {
+                paragraph: 6, body_end: body.len() as i64, system_seg: Some(16),
+                main_body: true, rtl_safe: true, g_plus: true,
+                ..Default::default()
+            };
+            if kind == "array" {
+                ctx.arrays.insert(0x134, ("A".into(), 64));
+            } else if !kind.is_empty() {
+                ctx.variables.insert(0x134, ("F".into(), kind.into()));
+            }
+            ctx.variables.insert(0x244, ("L".into(), "longint".into()));
+            ctx.frame_locals.insert(8, ("S".into(), "string".into()));
+            for (off, name) in [(0x200, helper), (0x201, "io_check")] {
+                ctx.helpers.insert(off, HelperMirror {
+                    name: name.into(), pops: 0, framed: false, note: String::new(),
+                });
+            }
+            let mut engine = s1b::Engine::new(instructions, ctx, true);
+            assert!(s1b_drive::shapes(&mut engine, true));
+            assert_eq!(engine.found.flats.contains_key(&0), worker == 16 && check == 16,
+                "{helper} {worker}:{check} {:?}", engine.found.flats);
+        }
+    }
+}
+
+#[test]
+fn main_random_comparison_has_a_single_conditional() {
+    let text = main_with_helpers(b"\xb8\x05\0\x50\x9a\x20\0\x10\0\x3d\x02\0\x75\x04\xff\x06\x52\0", &[], "word");
+    assert!(text.contains("if Random(5) = 2 then Inc(G0052);"), "{text}");
+    assert_eq!(text.matches("then").count(), 1, "{text}");
+}
+
+#[test]
+fn main_random_store_preserves_interior_call_and_jump_landings() {
+    for (prefix, transfer, label) in [
+        (b"\x74\x03".as_slice(), "je @L000D", "@L000D:"),
+        (b"\xe8\x03\0", "call @L000E", "@L000E:"),
+    ] {
+        let body = [prefix, b"\xb8\x05\0\x50\x9a\x20\0\x10\0\xa3\x52\0"].concat();
+        let text = main_with_helpers(&body, &[], "word");
+        assert!(text.contains(transfer) && text.contains(label) && text.contains("push ax"), "{text}");
+        assert!(!text.contains("Random(5)"), "{text}");
+    }
+}
+
+#[test]
+fn main_crossing_ioresult_skips_keep_both_branches() {
+    let mut body = *b"\x9a\x10\0\x10\0\x09\xc0\x74\x0a\x9a\x10\0\x10\0\x09\xc0\x74\x02\x90\x90";
+    for (jump, mnemonic) in [(0x74, "je "), (0x75, "jne ")] {
+        body[7] = jump;
+        body[16] = jump;
+        let text = main_with_helpers(&body, &[], "word");
+        assert_eq!(text.matches(mnemonic).count(), 2, "{text}");
+    }
+}
+
+#[test]
+fn main_call_admission_uses_linked_headers_and_preserves_branch_targets() {
+    use tpdecomp_rs::model::ParamSlotMirror;
+
+    let render = |setup: &[u8], tail: &[u8], slots: &[ParamSlotMirror], kind: &str| {
+        main_with_helpers(&[setup, b"\x9a\0\0\x0c\0", tail].concat(), slots, kind)
+    };
+    let word = ParamSlotMirror {
+        offset: 6, size: 2, is_var: false, typename: "Word".into(), capacity: None, is_link: false, is_result: false,
+    };
+    let unary = std::slice::from_ref(&word);
+    let long = [ParamSlotMirror { size: 4, typename: "LongInt".into(), ..word.clone() }];
+    let wide = b"\xa1\x52\0\x99\x52\x50";
+    assert!(render(wide, b"", &long, "integer").contains("Invoke(G0052);"));
+    assert!(render(wide, b"", &long, "word").contains("call Invoke"));
+    for slots in [
+        vec![ParamSlotMirror { offset: 8, ..word.clone() }, word.clone()],
+        vec![ParamSlotMirror { size: 4, is_var: true, ..word.clone() }],
+        vec![ParamSlotMirror { size: 4, typename: "string".into(), ..word.clone() }],
+    ] {
+        let text = render(wide, b"", &slots, "integer");
+        assert!(text.contains("push dx") && text.contains("call Invoke"), "{text}");
+    }
+
+    let save = render(b"\xb8\x03\0\x50", b"\x5b", &[], "integer");
+    assert!(save.contains("push ax") && save.contains("Invoke;") && save.contains("pop bx"), "{save}");
+    let result = [ParamSlotMirror { size: 4, typename: "string".into(), is_result: true, ..word.clone() }];
+    let hidden = render(b"\x8d\xbe\0\xff\x16\x57", b"", &result, "integer");
+    assert!(hidden.contains("push di") && hidden.contains("call Invoke"), "{hidden}");
+    assert!(render(b"\xb8\x03\0\x50", b"", unary, "integer").contains("Invoke(3);"));
+    assert!(render(b"\xb8\x03\0\x50\x90", b"", unary, "integer").contains("call Invoke"));
+    let label = render(b"\xa1\x52\0\x74\x03\xb8\x03\0\x50", b"", unary, "integer");
+    assert!(label.contains("je @L0010") && label.contains("@L0010:") && label.contains("call Invoke"), "{label}");
+    let near = render(b"\xe8\x03\0\xb8\x03\0\x50", b"\x90", unary, "integer");
+    assert!(near.contains("call @L000E") && near.contains("@L000E:") && near.contains("call Invoke"), "{near}");
+
+    let io = b"\x9a\x10\0\x10\0\x09\xc0\x74\x07\x6a\x03";
+    for (setup, expected) in [
+        (io.as_slice(), "if IOResult <> 0 then Invoke(3);"),
+        (b"\xb8\x05\0\x50\x9a\x20\0\x10\0\x50", "Invoke(Random(5));"),
+    ] {
+        let bare = render(setup, b"", &[], "integer");
+        assert!(bare.contains("Invoke;") && !bare.contains("Invoke("), "{bare}");
+        let accepted = render(setup, b"", unary, "integer");
+        assert!(accepted.contains(expected), "{accepted}");
+    }
+    // Both the fused IOResult call and its shorter condition fallback span this label.
+    let setup = [b"\x74\x05".as_slice(), io].concat();
+    let labeled_io = render(&setup, b"", unary, "integer");
+    assert!(labeled_io.contains("je @L000F") && labeled_io.contains("@L000F:"), "{labeled_io}");
+    let mut longer = *io;
+    longer[8] = 11;
+    let guarded = render(&longer, b"\xff\x06\x52\0\x90", unary, "integer");
+    let code = guarded.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(code.contains("if IOResult <> 0 then begin Invoke(3); Inc(G0052); end;"), "{guarded}");
+
+    let short = render(b"\x90", b"\x08\xc0\x74\xf6", &[], "integer");
+    assert!(short.contains("call Invoke") && short.contains("je @L0008"), "{short}");
+    let far = render(&[0x90; 132], b"\x08\xc0\x75\x03\xe9\x70\xff", &[], "integer");
+    assert!(far.contains("call Invoke") && far.contains("jmp @L0008"), "{far}");
 }
 
 #[test]
@@ -1932,8 +2333,9 @@ fn links_native_object_unit_without_python() {
     let verified = verify_prepared_bundle(original, &bundle, &toolchain).unwrap();
     assert!(verified.verification.byte_exact);
     let retried = verify_reconstruction(original, "NATIVE.PAS", &toolchain, 3, |unsafe_units, rejected, first| {
-        let mut files = reconstruct_exe_bundle_with_policy(original, Path::new("NATIVE.EXE"), root, None,
-            Some(rejected), unsafe_units)?;
+        let mut files = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_for_link(
+            original, Path::new("NATIVE.EXE"), root, None, rejected, unsafe_units,
+        )?;
         if first {
             let text = files.sources.iter_mut().find(|(name, _)| name.starts_with("TPD")).unwrap().1;
             let changed = text.replacen("inc ax", "inc bx", 1);
@@ -1945,7 +2347,12 @@ fn links_native_object_unit_without_python() {
     assert!(retried.report.verified);
     assert_eq!(retried.report.rounds, 2);
     assert_eq!(retried.report.rtl_unsafe.len(), 1);
-    assert!(retried.outcome.unwrap_or_else(|failure| panic!("{}", failure.error)).verification.byte_exact);
+    let restored = retried.outcome.unwrap_or_else(|failure| panic!("{}", failure.error));
+    assert!(restored.verification.byte_exact);
+    let paragraph = retried.report.rtl_unsafe.first().unwrap();
+    let unit = &restored.files.sources[&format!("TPD{paragraph:04X}.PAS")];
+    assert!(unit.contains("inc ax") && !unit.contains("{$L "));
+    assert!(!restored.files.binaries.contains_key(&format!("TPD{paragraph:04X}.OBJ")));
 
     let shared = [
         ("NATIVE".into(), "program Native;\nuses NativeU;\nbegin\n  Value := 7;\n  Bump;\nend.\n".into()),

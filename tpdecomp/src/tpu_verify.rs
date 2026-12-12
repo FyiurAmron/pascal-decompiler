@@ -32,6 +32,21 @@ pub(crate) struct TpuCompiler {
     mtimes: HashMap<String, f64>,
 }
 
+fn sibling_inputs(path: &Path, output_stem: &str) -> IndexMap<String, Vec<u8>> {
+    let output_stem = output_stem.to_uppercase();
+    crate::tpu_source::sibling_paths(path).into_iter().filter_map(|file| {
+        let stem = file.file_stem()?.to_string_lossy().to_uppercase();
+        // A renamed input can sit beside a TPU with the compiler's output name.
+        // Never let that file stand in for the result of a failed compile.
+        if stem == output_stem {
+            return None;
+        }
+        let bytes = std::fs::read(&file).ok()?;
+        read_tpu(&bytes, TpuVersion::from_magic(&bytes)?).ok()?;
+        Some((format!("{stem}.TPU"), bytes))
+    }).collect()
+}
+
 impl TpuCompiler {
     #[cfg(all(test, not(feature = "python")))]
     pub(crate) fn unused_in_test() -> Self {
@@ -55,30 +70,40 @@ impl TpuCompiler {
         let compiler = verified_compiler_at(root, version)?;
         let units = compiler_units_at(&compiler);
         let original = if unit.code.name.is_empty() {
-            path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+            crate::artifact::pascal_identifier(path, 'U', "Unit1")
         } else {
             unit.code.name.clone()
         };
         let alias = original.eq_ignore_ascii_case("system");
         let name = if alias { "Systex".into() } else { original };
-        let siblings = crate::tpu_source::sibling_paths(path).into_iter().filter_map(|file| {
-            let bytes = std::fs::read(&file).ok()?;
-            read_tpu(&bytes, TpuVersion::from_magic(&bytes)?).ok()?;
-            let name = file.file_stem()?.to_string_lossy().to_uppercase();
-            Some((format!("{name}.TPU"), bytes))
-        }).collect();
+        let siblings = sibling_inputs(path, &name);
         let mtimes = unit.build_time.and_then(local_timestamp)
             .map(|stamp| (name.clone(), stamp)).into_iter().collect();
         std::fs::create_dir_all(work_root)?;
         Ok(Some(Self { version, name, alias, compiler, units, work_root: work_root.into(), objects, siblings, mtimes }))
     }
 
-    pub fn compile(&self, source: &str, timeout: i64) -> Result<Option<Vec<u8>>, CompileError> {
+    /// Move temporary outputs out of the way of real dependencies such as V000.TPU.
+    pub fn batch_stems(&self, count: usize) -> Vec<String> {
+        (0..).map(|index| format!("V{index:03}"))
+            .filter(|stem| !self.siblings.contains_key(&format!("{stem}.TPU")))
+            .take(count).collect()
+    }
+
+    pub fn compile(&self, source: &str, timeout: i64) -> Result<Result<Vec<u8>, String>, CompileError> {
         let name = &self.name;
-        let source = if self.alias { alias_system_header(source) } else { source.to_owned() };
+        let source = if self.alias { alias_system_header(source)? } else { source.to_owned() };
         let sources = [(name.clone(), source)].into_iter().collect();
         let mut output = self.compile_sources(&sources, timeout)?;
-        Ok(output.shift_remove(&format!("{name}.TPU")))
+        Ok(output.shift_remove(&format!("{name}.TPU")).ok_or_else(|| {
+            let log = output.get(&format!("{name}.LOG")).map_or(&[][..], Vec::as_slice);
+            let tail: String = log[log.len().saturating_sub(400)..].iter().copied().map(char::from).collect();
+            if tail.trim().is_empty() {
+                "rebuilt source does not compile".into()
+            } else {
+                format!("rebuilt source does not compile: {}", tail.trim())
+            }
+        }))
     }
 
     pub fn compile_sources(
@@ -93,9 +118,14 @@ impl TpuCompiler {
     }
 }
 
-fn alias_system_header(text: &str) -> String {
+fn alias_system_header(text: &str) -> Result<String, CompileError> {
     static SYSTEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)^(\s*unit\s+)system(\s*;)").unwrap());
-    SYSTEM.replacen(text, 1, "${1}Systex${2}").into_owned()
+    match SYSTEM.replacen(text, 1, "${1}Systex${2}") {
+        std::borrow::Cow::Owned(source) => Ok(source),
+        std::borrow::Cow::Borrowed(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData, "missing System unit header for alias compilation",
+        ).into()),
+    }
 }
 
 #[cfg(unix)]
@@ -156,9 +186,10 @@ pub fn verify_unit_rebuild(
         Err(error) => return Err(error),
     };
     let version = Some(compiler.version);
-    if fresh.is_none() {
-        return Ok(skipped(version, "rebuilt source does not compile".into()));
-    }
+    let fresh = match fresh {
+        Ok(bytes) => Some(bytes),
+        Err(note) => return Ok(skipped(version, note)),
+    };
     if compiler.alias {
         return Ok(skipped(version, "System is a reserved unit name (compile-checked as Systex, no byte-compare)".into()));
     }

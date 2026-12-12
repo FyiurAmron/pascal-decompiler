@@ -35,6 +35,347 @@ fn texts(lines: &[MirrorLine]) -> Vec<&str> {
     lines.iter().map(|line| line.text.as_str()).collect()
 }
 
+mod main_prefix {
+    use std::path::Path;
+    use tpdecomp_rs::{main_text::reconstruct_main_70, mz::parse_mz_bytes};
+
+    // Keep EMPTY's startup and shutdown, moving System and its relocation
+    // sites past the new prefix and optional near call in the main body.
+    fn image_with_prefix(prefix: &[u8], call: Option<usize>) -> Vec<u8> {
+        let empty = include_bytes!("fixtures/tp70/EMPTY.EXE");
+        let mz = parse_mz_bytes(empty).unwrap();
+        let mut image = [prefix, &mz.image[..15]].concat();
+        if let Some(target) = call {
+            let displacement = (target as u16).wrapping_sub((image.len() + 3) as u16);
+            image.push(0xE8);
+            image.extend_from_slice(&displacement.to_le_bytes());
+        }
+        let body_end = image.len();
+        image.extend_from_slice(&mz.image[15..23]);
+        image.resize(image.len().next_multiple_of(16), 0);
+        let shift = image.len() / 16 - 2;
+        image.extend_from_slice(&mz.image[32..]);
+        let mut raw = empty[..28].to_vec();
+        for &(seg, off) in &mz.relocs {
+            let (seg, off) = match (seg as usize, off as usize) {
+                (0, off) if off < 15 => (0, prefix.len() + off),
+                (0, off) => (0, body_end + off - 15),
+                (seg, off) => (seg + shift, off),
+            };
+            let at = seg * 16 + off;
+            let target = u16::from_le_bytes([image[at], image[at + 1]]);
+            image[at..at + 2].copy_from_slice(&(target + shift as u16).to_le_bytes());
+            raw.extend_from_slice(&(off as u16).to_le_bytes());
+            raw.extend_from_slice(&(seg as u16).to_le_bytes());
+        }
+        raw.resize(raw.len().next_multiple_of(16), 0);
+        raw.extend_from_slice(&image);
+        let size = raw.len();
+        for (at, value) in [(2, size % 512), (4, size.div_ceil(512)), (14, mz.ss as usize + shift), (20, prefix.len())] {
+            raw[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes());
+        }
+        raw
+    }
+
+    fn source(prefix: &[u8], call: Option<usize>, comments: bool) -> Result<String, String> {
+        reconstruct_main_70(&image_with_prefix(prefix, call), Path::new("PREFIX.EXE"), comments)
+    }
+
+    // Both paths restore BP: JE skips PUSH BP / POP BP to land on C3.
+    const RETURN: &[u8] = b"\x55\x89\xe5\xff\x06\x56\x00\x5d\x74\x02\x55\x5d\xc3";
+
+    #[test]
+    fn referenced_return_survives_whole_shell_splice() {
+        let text = source(RETURN, Some(0), true).unwrap();
+        assert!(text.contains("Inc(G0056);"), "{text}");
+        assert!(text.contains("db $74, $02"), "{text}");
+        assert_eq!(text.lines().filter(|line| line.trim() == "pop bp").count(), 1, "{text}");
+        assert!(!text.contains("@L000C"));
+        assert!(!text.lines().any(|line| line.trim() == "ret"));
+    }
+
+    #[test]
+    fn referenced_return_keeps_raw_displacement_without_a_shell() {
+        let text = source(RETURN, None, false).unwrap();
+        assert!(text.contains("assembler;"), "{text}");
+        assert!(text.contains("db 74h, 02h"), "{text}");
+        assert_eq!(text.matches("pop bp").count(), 2);
+        assert!(!text.contains("@L000C"));
+        assert!(!text.lines().any(|line| line.trim() == "ret"));
+    }
+
+    #[test]
+    fn incompatible_teardown_retries_without_the_splice() {
+        // The main frame uses POP BP, so a Pascal wrapper cannot stand in
+        // for the original LEAVE at the fall-through edge.
+        let frame = b"\x55\x89\xe5\xff\x06\x56\x00\x74\x01\xc9\xc3";
+        let text = source(frame, Some(0), false).unwrap();
+        assert!(text.contains("assembler;"), "{text}");
+        assert!(text.contains("db 74h, 01h"), "{text}");
+        assert!(text.contains("db 0C9h"), "{text}");
+        assert!(!text.contains("Inc(G0056);"));
+        assert!(!text.contains("@L000A"));
+    }
+
+    #[test]
+    fn referenced_return_requires_a_local_near_target() {
+        // The JE in the first procedure targets the second procedure's C3.
+        let foreign = b"\x55\x89\xe5\x74\x07\x5d\xc3\x55\x89\xe5\x90\x5d\xc3";
+        for data in [foreign.as_slice(), b"\x55\x89\xe5\x74\x01\x5d\xcb"] {
+            assert!(source(data, Some(0), false).unwrap_err().contains("no regenerable return"));
+        }
+    }
+
+    const INC: &[u8] = b"\x55\x89\xe5\xff\x06\x56\x00\x5d\xc3";
+    const RECORDS: &[u8] = b"\x03abc\x03def";
+
+    #[test]
+    fn cross_piece_jump_keeps_bytes_when_a_shell_drops_its_target_label() {
+        // The second frame's JE at 001Ch targets 0003h in the first.
+        // Local JNEs inside the shell still have their own BASM labels.
+        let prefix = b"\x55\x89\xe5\x75\x07\x83\x3e\x52\0\0\x75\x01\x90\
+                       \x75\x07\x83\x3e\x54\0\0\x75\x01\x90\x5d\xc3\
+                       \x55\x89\xe5\x74\xe5\x5d\xc3";
+        let text = source(prefix, Some(0), true).unwrap();
+        let (first, second) = text.split_once("procedure TPD_CODE_PREFIX_01;").unwrap();
+        assert!(first.contains("procedure TPD_CODE_PREFIX_00;\nbegin"), "{text}");
+        assert!(first.contains("jne @L000C") && first.contains("@L000C:"), "{text}");
+        assert!(second.contains("db 74h, 0E5h"), "{text}");
+        assert!(!second.contains("@L0003"), "{text}");
+    }
+
+    #[test]
+    fn bare_call_stays_in_the_assembler_only_caller() {
+        // The E8 hints the callee, but the caller has no entry hint.
+        let caller = b"\x55\x89\xe5\xe8\xf1\xff\x83\x3e\x52\0\0\x75\x04\xff\x06\x54\0\x5d\xc3";
+        let text = source(&[INC, caller].concat(), None, false).unwrap();
+        assert!(text.contains("Inc(G0056);"), "{text}");
+        let (_, second) = text.split_once("procedure TPD_CODE_PREFIX_01;").unwrap();
+        let (body, _) = second.split_once("\nend;").unwrap();
+        assert!(body.starts_with("\nassembler;\nasm\n"), "{text}");
+        assert!(body.contains("call TPD_CODE_PREFIX_00") && body.ends_with("pop bp"), "{text}");
+        assert!(!second.lines().any(|line| line.trim() == "TPD_CODE_PREFIX_00;"), "{text}");
+    }
+
+    #[test]
+    fn raw_begin_splice_keeps_only_the_explicit_stack_adjustments() {
+        // Odd local size forces the mixed, non-shell path. TPC supplies
+        // PUSH BP / MOV BP,SP and POP BP around the resulting begin body.
+        let prefix = b"\x55\x89\xe5\x83\xec\x03\xff\x06\x54\0\x89\xec\x5d\xc3";
+        for comments in [false, true] {
+            let text = source(prefix, Some(0), comments).unwrap();
+            assert!(text.contains("procedure TPD_CODE_PREFIX_00;\nbegin"), "{text}");
+            let (before, after) = text.split_once("Inc(G0054);").unwrap();
+            assert!(before.contains("sub sp, 3") && after.contains("mov sp, bp"), "{text}");
+            assert!(!text.lines().any(|line| matches!(line.trim(), "push bp" | "mov bp, sp" | "pop bp")), "{text}");
+        }
+    }
+
+    const GUARD: &[u8] = b"\x55\x89\xe5\x83\x3e\x52\0\0\x75\x04\xff\x06\x54\0\x5d\xc3";
+
+    #[test]
+    fn adjacent_numeric_guards_share_a_join_without_an_entry_hint() {
+        let frame = b"\x55\x89\xe5\x83\x3e\x52\0\0\x75\x0b\x83\x3e\x54\0\0\x75\x04\xff\x06\x56\0\x5d\xc3";
+        for call in [None, Some(0)] {
+            let text = source(frame, call, true).unwrap();
+            assert!(text.contains("if (G0052 = 0) and (G0054 = 0) then"), "{text}");
+            assert!(!text.contains("@L0015") && !text.contains("jne "), "{text}");
+            assert!(!text.lines().any(|line| matches!(line.trim(), "push bp" | "mov bp, sp" | "pop bp")), "{text}");
+            if call.is_none() {
+                assert!(text.contains("inc word ptr [56h]"), "{text}");
+            } else {
+                assert!(text.contains("Inc(G0056);"), "{text}");
+            }
+        }
+        // The variable-free metric still charges the raw frame, two CMP/JNE
+        // pairs, one shared local label, INC and one assembler opener.
+        let costs = tpdecomp_rs::main_text::asm_group_metrics(&image_with_prefix(frame, None)).unwrap();
+        assert_eq!(costs.pre_entry.len(), 1);
+        assert!((costs.pre_entry[0] - 40.46).abs() < 1e-6, "{costs:?}");
+    }
+
+    #[test]
+    fn mixed_numeric_gotos_consume_the_skip_and_the_transfer() {
+        // TGFWD and TGBCK from probes/py/twingoto_probe.py, without an
+        // entry hint. The direct conditional branch alone is not a goto.
+        for (frame, label) in [
+            (b"\x55\x89\xe5\x80\x3e\x50\0\0\x74\x02\xeb\x06\xc7\x06\x52\0\x01\0\xc7\x06\x52\0\x02\0\x5d\xc3".as_slice(), "L0012"),
+            (b"\x55\x89\xe5\xc7\x06\x52\0\x01\0\x80\x3e\x50\0\0\x74\x02\xeb\xf1\x5d\xc3", "L0003"),
+        ] {
+            let text = source(frame, None, true).unwrap();
+            assert!(text.contains(&format!("if B0050 <> 0 then goto {label};")), "{text}");
+            assert!(text.contains(&format!("label {label};")), "{text}");
+            assert_eq!(text.matches(&format!("{label}:")).count(), 1);
+            assert!(!text.contains("jmp ") && !text.contains("je ") && !text.contains("@L"), "{text}");
+        }
+        // LONGTWIN (probes/py/longtwin_probe.py): the preceding AX:DX load
+        // supplies independent LongInt evidence. JNE skips the taken JMP.
+        let long = b"\x55\x89\xe5\xa1\x52\0\x8b\x16\x54\0\xa1\x52\0\x0b\x06\x54\0\x75\x02\xeb\x04\xff\x06\x56\0\x90\x5d\xc3";
+        let text = source(long, None, true).unwrap();
+        assert!(text.contains("G0052: LongInt;") && text.contains("if G0052 = 0 then goto L0019;"), "{text}");
+        assert_eq!(text.matches("L0019:").count(), 1);
+        assert!(!text.contains("jmp ") && !text.contains("jne "), "{text}");
+        // Jump into the transfer from a second site: do not swallow it.
+        let shared = b"\x55\x89\xe5\x75\x07\x80\x3e\x50\0\0\x74\x02\xeb\x01\x90\x90\x5d\xc3";
+        let text = source(shared, None, false).unwrap();
+        assert!(text.contains("jne @L000C") && text.contains("@L000C:"), "{text}");
+        assert!(!text.contains("then goto"), "{text}");
+    }
+
+    #[test]
+    fn mixed_guards_win_against_a_more_expensive_shell() {
+        // Each leading JNE enters a NOP past the compare. The shell keeps
+        // eight instructions; the mixed victim costs seven including frame.
+        let frame = b"\x55\x89\xe5\x75\x07\x83\x3e\x52\0\0\x75\x01\x90\
+                       \x75\x07\x83\x3e\x54\0\0\x75\x01\x90\x5d\xc3";
+        for call in [None, Some(0)] {
+            let text = source(frame, call, false).unwrap();
+            assert!(text.contains("if G0052 = 0 then") && text.contains("if G0054 = 0 then"), "{text}");
+            assert!(text.contains("label L000C, L0016;"), "{text}");
+            for label in ["L000C", "L0016"] {
+                assert!(text.contains(&format!("jne {label}")) && text.contains(&format!("{label}:")), "{text}");
+            }
+            assert!(!text.contains("cmp ") && !text.contains("@L"), "{text}");
+        }
+        // A live call must also follow the mixed frame past a leading pool.
+        let text = source(&[b"\x03ABC".as_slice(), frame].concat(), Some(4), false).unwrap();
+        assert!(text.contains("Write('ABC');") && text.contains("if G0052 = 0 then"), "{text}");
+        assert!(text.lines().any(|line| line.trim() == "TPD_CODE_PREFIX_00;"), "{text}");
+        assert!(!text.contains("TPD_CODE_PREFIX_00 +"), "{text}");
+    }
+
+    #[test]
+    fn crossing_joins_keep_their_distinct_targets() {
+        let frame = b"\x55\x89\xe5\x83\x3e\x52\0\0\x75\x08\x83\x3e\x54\0\0\x75\x02\x90\x90\x5d\xc3";
+        for call in [None, Some(0)] {
+            let text = source(frame, call, false).unwrap();
+            assert!(text.contains("jne @L0012") && text.contains("jne @L0013"), "{text}");
+            assert!(text.contains("@L0012:") && text.contains("@L0013:"), "{text}");
+            assert!(!text.contains("if G0052") && !text.contains(") and ("), "{text}");
+        }
+    }
+
+    #[test]
+    fn mixed_frame_requires_an_uncontested_matching_teardown() {
+        // The first JE enters the compare's JNE or the shared POP BP.
+        for displacement in [5, 11] {
+            let frame = [&GUARD[..3], &[0x74, displacement], &GUARD[3..]].concat();
+            let text = source(&frame, None, false).unwrap();
+            assert!(text.contains("assembler;") && text.contains("pop bp"), "{text}");
+            assert!(!text.contains("if G0052"), "{text}");
+        }
+        let mut leave = GUARD.to_vec();
+        leave[GUARD.len() - 2] = 0xC9;
+        let text = source(&leave, None, false).unwrap();
+        assert!(text.contains("assembler;") && text.contains("db 0C9h"), "{text}");
+    }
+
+    #[test]
+    fn mixed_frame_pools_its_own_records_before_the_guard() {
+        for comments in [false, true] {
+            let text = source(&[b"\x03ABC".as_slice(), GUARD].concat(), None, comments).unwrap();
+            let (before, after) = text.split_once("if False then Write('ABC');").unwrap();
+            assert!(before.contains("procedure TPD_CODE_PREFIX_00;\nbegin"), "{text}");
+            assert!(after.contains("if G0052 = 0 then") && after.contains("inc word ptr [54h]"), "{text}");
+            assert_eq!(text.contains("1 dead statements"), comments);
+            assert!(!text.contains("db 03h") && !text.contains("TPD_CODE_PREFIX_00 +"), "{text}");
+            assert!(text.lines().any(|line| line.trim() == "TPD_CODE_PREFIX_00;"), "{text}");
+        }
+        let text = source(&[INC, RECORDS, GUARD].concat(), None, false).unwrap();
+        let (first, second) = text.split_once("procedure TPD_CODE_PREFIX_01;").unwrap();
+        assert!(!first.contains("Write("), "{text}");
+        let (_, tail) = second.split_once("Write('abc');").unwrap();
+        assert!(tail.contains("Write('def');") && tail.contains("if G0052 = 0 then"), "{text}");
+        assert!(!second.contains("TPD_CODE_PREFIX_01 +"), "{text}");
+    }
+
+    #[test]
+    fn unsafe_leading_records_keep_the_assembler_layout() {
+        for (records, call) in [(b"\x03abc\x03abc".as_slice(), None), (RECORDS, Some(1))] {
+            let text = source(&[records, GUARD].concat(), call, false).unwrap();
+            assert!(text.contains("assembler;") && text.contains("db 03h, 'abc'"), "{text}");
+            assert!(text.contains("call TPD_CODE_PREFIX_00 + 8h"), "{text}");
+            assert!(!text.contains("if False then") && !text.contains("if G0052"), "{text}");
+        }
+    }
+
+    #[test]
+    fn oversized_mixed_piece_retries_as_one_raw_frame() {
+        // Repeated statement and ASM openers exceed the procedure budget;
+        // the original single ASM run fits without cutting the frame.
+        let mut frame = GUARD[..3].to_vec();
+        for _ in 0..1000 {
+            frame.extend_from_slice(b"\x83\x3e\x52\0\0\x75\x01\x90");
+        }
+        frame.extend_from_slice(b"\x5d\xc3");
+        let text = source(&frame, None, false).unwrap();
+        assert_eq!(text.matches("procedure TPD_CODE_PREFIX_").count(), 1);
+        assert!(text.contains("assembler;") && !text.contains("if G0052"));
+        assert_eq!(text.matches("jne @L").count(), 1000);
+    }
+
+    #[test]
+    fn unreferenced_records_belong_to_main_not_a_second_procedure() {
+        for (frame, comments) in [(INC, true), (RETURN, false)] {
+            let text = source(&[frame, RECORDS].concat(), Some(0), comments).unwrap();
+            assert_eq!(text.matches("procedure TPD_CODE_PREFIX_").count(), 1, "{text}");
+            assert!(text.contains("Inc(G0056);"), "{text}");
+            assert!(!text.contains("TPD_CODE_PREFIX_01"));
+            assert_eq!(text.contains("2 dead statements"), comments);
+            let main = text.rsplit_once("\nbegin\n").unwrap().1;
+            let statements: Vec<_> = main.lines().map(str::trim).filter(|line| !line.starts_with('{')).collect();
+            assert_eq!(statements, [
+                "if False then Write('abc');", "if False then Write('def');", "TPD_CODE_PREFIX_00;", "end.",
+            ]);
+        }
+    }
+
+    #[test]
+    fn last_byte_of_a_record_is_not_a_return() {
+        let data = [INC, b"\x0cabcdefghijk\xc3"].concat();
+        let text = source(&data, Some(0), false).unwrap();
+        assert!(text.contains("if False then Write('abcdefghijk'#195);"), "{text}");
+        assert!(!text.contains("TPD_CODE_PREFIX_01"));
+    }
+
+    #[test]
+    fn trailing_pool_requires_distinct_whole_unclaimed_records() {
+        for tail in [b"\x03abc\x03abc".as_slice(), b"\x01a\x01b", b"\x03abc\x04def"] {
+            assert!(source(&[INC, tail].concat(), Some(0), false).is_err(), "{tail:?}");
+        }
+        let targeted = [INC, RECORDS].concat();
+        let error = source(&targeted, Some(INC.len()), false).unwrap_err();
+        assert!(error.contains("live references"), "{error}");
+    }
+
+    #[test]
+    fn duplicate_records_fall_back_to_the_intact_prefix_in_a_project() {
+        use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+
+        let prefix = [INC, b"\x03abc\x03abc"].concat();
+        let raw = image_with_prefix(&prefix, Some(0));
+        let files = reconstruct_exe_bundle_without_ledger(
+            &raw, Path::new("PREFIX.EXE"), Path::new(env!("CARGO_MANIFEST_DIR")), None,
+        ).unwrap();
+        let main = &files.sources["PREFIX.PAS"];
+        assert!(main.contains("{$L TPDPFX.OBJ}"), "{main}");
+        assert!(!main.contains("TPD_CODE_PREFIX_"));
+        assert!(!main.contains("Write('abc')"));
+        assert!(files.binaries["TPDPFX.OBJ"].windows(prefix.len()).any(|window| window == prefix.as_slice()));
+    }
+
+    #[test]
+    fn split_main_cannot_absorb_a_trailing_pool() {
+        let mut data = b"\x55\x89\xe5\x90\x5d\xc3".to_vec();
+        for index in 0..1900 {
+            data.push(4);
+            data.extend_from_slice(format!("{index:04}").as_bytes());
+        }
+        let error = source(&data, Some(0), false).unwrap_err();
+        assert!(error.contains("unsplit main body"), "{error}");
+    }
+}
+
 mod cross_chunk {
     use super::*;
     use tpdecomp_rs::pre_entry_text::bind_pre_entry_calls;

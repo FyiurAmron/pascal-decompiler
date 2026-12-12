@@ -148,28 +148,23 @@ pub fn convert_linked_span(
     slots: Vec<ParamSlotMirror>,
     comments: bool,
 ) -> Result<ConvertedSpan, &'static str> {
-    convert_span(insns, context, returns, slots, comments, true)
+    convert_span(insns, context, returns, slots, comments, SpanOrigin::PreEntry)
 }
 
-pub(crate) fn convert_linked_unit_span(
-    insns: Vec<MInsn>,
-    context: SpanCtx,
-    returns: &HashMap<i64, i64>,
-    slots: Vec<ParamSlotMirror>,
-    comments: bool,
-) -> Result<ConvertedSpan, &'static str> {
-    // Like reconstruct_linked_unit, use cross-unit signatures for rendering
-    // but infer frame locals only from same-paragraph calls.
-    convert_span(insns, context, returns, slots, comments, false)
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum SpanOrigin {
+    PreEntry,
+    LinkedUnit,
+    ForgedTpu,
 }
 
-fn convert_span(
+pub(crate) fn convert_span(
     mut insns: Vec<MInsn>,
     mut context: SpanCtx,
     returns: &HashMap<i64, i64>,
     slots: Vec<ParamSlotMirror>,
     comments: bool,
-    cross_frame_evidence: bool,
+    origin: SpanOrigin,
 ) -> Result<ConvertedSpan, &'static str> {
     let frame = crate::exe::prepare_span_frame(
         &insns, &slots, context.sub_sp, context.body_start, context.body_end,
@@ -178,7 +173,9 @@ fn convert_span(
     let helpers = context.helpers.iter()
         .map(|(&offset, helper)| (offset, helper.name.clone())).collect();
     let starts = context.spans.iter().copied().collect();
-    let cross_bytes = (cross_frame_evidence && !context.cross_bytes.is_empty()).then(|| {
+    // Linked units use cross-unit signatures for rendering but infer
+    // frame locals only from same-paragraph calls.
+    let cross_bytes = (origin == SpanOrigin::PreEntry && !context.cross_bytes.is_empty()).then(|| {
         context.cross_bytes.iter().map(|(&site, &bytes)| (site, bytes)).collect()
     });
     let mut evidence = frame_layout::linked_frame_evidence_for_dialect(
@@ -202,7 +199,10 @@ fn convert_span(
     if let Some(reason) = crate::exe::span_relocation_gate(&engine.insns, &segments, ctx.paragraph) {
         return Err(reason);
     }
-    let span = structure_span(&engine.insns, &engine.found, frame.start, frame.end).ok_or("emit")?;
+    // Additional label lines change a forged TPU's recorded line budget.
+    let span = structure_span_for_source(
+        &engine.insns, &engine.found, frame.start, frame.end, origin != SpanOrigin::ForgedTpu,
+    ).ok_or("emit")?;
     let labels = span.live.clone();
     let code_units = ctx.code_units.clone().into_iter().collect();
     let entries = ctx.own_entries.iter()
@@ -244,8 +244,8 @@ pub fn recover_span_text(
     let standard = context.standard_files.clone().unwrap_or_else(|| [0x06A2, 0x07A2].into_iter().collect());
     let (engine, ok) = crate::s1b_drive::linked_shapes(insns, context, standard);
     let text = if ok {
-        structure_span(
-            &engine.insns, &engine.found, engine.ctx.body_start, engine.ctx.body_end,
+        structure_span_for_source(
+            &engine.insns, &engine.found, engine.ctx.body_start, engine.ctx.body_end, engine.ctx.main_body,
         )
     } else {
         None
@@ -407,16 +407,20 @@ pub fn render_special_body(
     if insns.iter().any(|insn| insn.reloc) {
         return Err("reloc");
     }
+    Ok(unit_assembler_body(insns, context, comments))
+}
+
+pub(crate) fn unit_assembler_body(insns: &[MInsn], context: &SpanCtx, comments: bool) -> Vec<String> {
     let code_units = context.code_units.clone().into_iter().collect();
     let entries = context.own_entries.iter()
         .map(|(&segment, names)| (segment, names.clone().into_iter().collect())).collect();
     let starts = context.spans.iter().copied().collect();
-    Ok(assembler_lines(insns, AssemblyContext {
+    assembler_lines(insns, AssemblyContext {
         code_units: &code_units, entries: &entries, system: context.system_seg,
         far_names: None,
         labels: &Default::default(), procedure_starts: &starts, paragraph: Some(context.paragraph),
         data_symbols: &Default::default(), data_names: &Default::default(), comments,
-    }).into_iter().map(|line| line.text).collect())
+    }).into_iter().map(|line| line.text).collect()
 }
 
 fn asm_text(text: impl Into<String>) -> AssemblyLine {
@@ -591,6 +595,52 @@ struct Emitter<'a> {
 }
 
 impl Emitter<'_> {
+    // A flat Pascal lift can split a previously local loop across two
+    // assembler statements. A Pascal label can prefix the target run
+    // (probes/py/label_probe.py), but must not sever another local edge.
+    fn cross_run_labels(&self) -> Vec<i64> {
+        let mut runs = HashMap::new();
+        let mut region = 0;
+        for (index, op) in self.operations.iter().enumerate() {
+            match op {
+                SpanOp::Assembler(run) => {
+                    for &i in run {
+                        runs.insert(self.insns[i].addr, (region, index));
+                    }
+                }
+                SpanOp::Line(line) if line.defines.is_some() || line.continuation
+                    || line.span.is_some_and(|(addr, _)| self.shapes.flats.contains_key(&addr)) => {}
+                SpanOp::Line(_) => region += 1,
+            }
+        }
+        let mut targets = Vec::new();
+        for insn in self.insns {
+            let Some(target) = insn.branch_target else { continue };
+            if !matches!(insn.raw.as_slice(), [0x70..=0x7f | 0xeb, _] | [0xe9, _, _])
+                || insn.reloc || crate::s1a::shortenable_jump(insn) || self.labels.contains_key(&target)
+            {
+                continue;
+            }
+            let Some(&(scope, source)) = runs.get(&insn.addr) else { continue };
+            let Some(&(other, dest)) = runs.get(&target) else { continue };
+            if scope != other || source == dest {
+                continue;
+            }
+            let SpanOp::Assembler(run) = &self.operations[dest] else { unreachable!() };
+            let start = self.insns[run[0]].addr;
+            let end = self.insns[*run.last().unwrap()].end();
+            if run.iter().any(|&i| {
+                let local = &self.insns[i];
+                local.branch_target.is_some_and(|to| (start..=end).contains(&to)
+                    && (to == target && is_call(local) || to != target && (local.addr < target) != (to < target)))
+            }) {
+                continue;
+            }
+            targets.push(target);
+        }
+        targets
+    }
+
     fn statement(&mut self, text: &str, span: Option<(i64, i64)>) {
         self.operations.push(SpanOp::Line(SpanLine { text: text.to_owned(), span, ..SpanLine::default() }));
     }
@@ -704,6 +754,13 @@ impl Emitter<'_> {
                 }
                 self.flush();
                 self.label(addr);
+                // The raw Random comparison row supplies a complete `if`
+                // to commit_cond, which wraps it again. A single conditional
+                // node emits one header. Nested nodes render recursively.
+                let statement = statement.strip_prefix("  if ")
+                    .and_then(|s| s.strip_suffix(" then"))
+                    .filter(|s| s.starts_with("  if ") && s.ends_with(" then"))
+                    .unwrap_or(statement);
                 self.statement(statement, Some((addr, *header_end)));
                 self.last_line().conditional_start = Some(addr);
                 self.statement("  begin", None);
@@ -778,6 +835,12 @@ impl Emitter<'_> {
 
 /// Lay out Pascal statements and retain unconverted instructions as assembler runs.
 pub fn structure_span(insns: &[MInsn], shapes: &Found, start: i64, end: i64) -> Option<SpanText> {
+    structure_span_for_source(insns, shapes, start, end, false)
+}
+
+fn structure_span_for_source(
+    insns: &[MInsn], shapes: &Found, start: i64, end: i64, promote_labels: bool,
+) -> Option<SpanText> {
     let converted: HashSet<_> = shapes.flats.keys().chain(shapes.conds.keys())
         .chain(shapes.ors.keys()).chain(shapes.gotos.keys()).chain(shapes.fors.keys())
         .chain(shapes.cases.keys()).copied().chain(shapes.fors.values().map(|shape| shape.1))
@@ -800,10 +863,24 @@ pub fn structure_span(insns: &[MInsn], shapes: &Found, start: i64, end: i64) -> 
         repeats_at: shapes.repeats.values().map(|&(top, stop, _)| (top, stop)).collect(),
         operations: Vec::new(), pending: Vec::new(),
     };
-    for line in &shapes.pool {
-        emitter.statement(line, None);
+    let emit = |emitter: &mut Emitter<'_>| {
+        for line in &shapes.pool {
+            emitter.statement(line, None);
+        }
+        emitter.emit_range(start, end, 0)
+    };
+    emit(&mut emitter)?;
+    if promote_labels && !shapes.flats.is_empty() {
+        let added = emitter.cross_run_labels();
+        if !added.is_empty() {
+            for target in added {
+                emitter.labels.insert(target, format!("L{target:04X}"));
+            }
+            emitter.operations.clear();
+            emitter.used.clear();
+            emit(&mut emitter)?;
+        }
     }
-    emitter.emit_range(start, end, 0)?;
     let mut trailing: Vec<_> = emitter.used.iter().copied().filter(|&target| target >= end).collect();
     trailing.sort_unstable();
     for target in trailing {

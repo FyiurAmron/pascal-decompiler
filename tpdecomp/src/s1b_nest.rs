@@ -710,7 +710,7 @@ impl Engine {
         // Read before take, like the original (out-of-range
         // positions fail here first).
         let first_addr = crate::span::at(&self.insns, pos).addr;
-        let Some(stop) = self.take(pos, byte_length) else {
+        let Some(stop) = self.take_rtl(pos, byte_length) else {
             return crate::s1b::RowVerdict::Next;
         };
         for n in pos..stop {

@@ -33,10 +33,7 @@ impl std::error::Error for SolveError {}
 
 impl From<crate::emu::CompileError> for SolveError {
     fn from(error: crate::emu::CompileError) -> Self {
-        match error {
-            crate::emu::CompileError::Timeout { .. } => Self::Budget,
-            _ => Self::Build(error.to_string()),
-        }
+        Self::Build(error.to_string())
     }
 }
 
@@ -44,6 +41,24 @@ impl From<String> for SolveError {
     fn from(message: String) -> Self {
         Self::Build(message)
     }
+}
+
+// A batch filename identifies a candidate, not its declared Pascal unit.
+fn read_product(raw: &[u8], expected: &str) -> Result<ParsedTpu, SolveError> {
+    if TpuVersion::from_magic(raw) != Some(TpuVersion::Tp70) {
+        return Err(SolveError::Build("expected a TP 7.0 TPU product".into()));
+    }
+    let unit = read_tpu(raw, TpuVersion::Tp70).map_err(|error| error.to_string())?;
+    if !unit.code.name.eq_ignore_ascii_case(expected) {
+        return Err(SolveError::Build(format!("expected unit {expected}, rebuilt {}", unit.code.name)));
+    }
+    Ok(unit)
+}
+
+fn product_checksum(raw: &[u8], expected: &str) -> Result<u16, SolveError> {
+    let unit = read_product(raw, expected)?;
+    interface_checksum(raw, &unit, TpuVersion::Tp70)
+        .ok_or_else(|| SolveError::Build(format!("missing interface checksum for {expected}")))
 }
 
 struct Oracle<'a> {
@@ -74,12 +89,11 @@ struct TestOracle<'a> {
 }
 
 impl Oracle<'_> {
-    fn timeout(&self) -> Result<i64, SolveError> {
-        let left = self.budget.saturating_sub(self.begin.elapsed());
-        if left.is_zero() {
+    fn check_budget(&self) -> Result<(), SolveError> {
+        if self.begin.elapsed() >= self.budget {
             return Err(SolveError::Budget);
         }
-        Ok(left.as_secs_f64().ceil().clamp(1.0, 600.0) as i64)
+        Ok(())
     }
 
     fn source(&self, lengths: &[usize]) -> Result<String, SolveError> {
@@ -92,8 +106,9 @@ impl Oracle<'_> {
     }
 
     fn build(&self, source: &str) -> Result<Vec<u8>, SolveError> {
-        self.compiler.compile(source, self.timeout()?)?
-            .ok_or_else(|| SolveError::Build("rebuilt source does not compile".into()))
+        // The search deadline does not apply to final padding or to a
+        // non-tunable unit. A compiler failure is not a search miss.
+        self.compiler.compile(source, 600)?.map_err(SolveError::Build)
     }
 
     fn strict_candidate(&self, lengths: &[usize]) -> Result<Vec<u8>, SolveError> {
@@ -199,37 +214,38 @@ impl Batched {
             state.hits += scores.iter().flatten().count();
             scores
         };
+        let stems = oracle.compiler.batch_stems(texts.len());
         let sources: IndexMap<_, _> = texts.into_iter().enumerate()
             .filter(|(index, _)| scores[*index].is_none())
-            .map(|(index, text)| (format!("V{index:03}"), text)).collect();
+            .map(|(index, text)| (stems[index].clone(), text)).collect();
         if sources.is_empty() {
             return Ok(scores);
         }
-        let timeout = oracle.timeout()?;
+        oracle.check_budget()?;
         #[cfg(test)]
         {
             let mut state = self.state.lock().unwrap();
             state.compiling += 1;
             state.peak_compiling = state.peak_compiling.max(state.compiling);
         }
-        let products = oracle.compiler.compile_sources(&sources, timeout);
+        let products = oracle.compiler.compile_sources(&sources, 600);
         #[cfg(test)]
         {
             self.state.lock().unwrap().compiling -= 1;
         }
         let products = products?;
-        let mut fresh = IndexMap::new();
+        let mut fresh = Vec::with_capacity(sources.len());
         for (index, key) in keys.into_iter().enumerate() {
             if scores[index].is_some() {
                 continue;
             }
-            let checksum = products.get(&format!("V{index:03}.TPU")).and_then(|raw| {
-                let unit = read_tpu(raw, TpuVersion::Tp70).ok()?;
-                interface_checksum(raw, &unit, TpuVersion::Tp70)
-            });
+            let checksum = products.get(&format!("{}.TPU", stems[index]))
+                .and_then(|raw| product_checksum(raw, &oracle.compiler.name).ok());
             scores[index] = checksum;
             if let Some(checksum) = checksum {
-                fresh.insert(key, checksum);
+                // Count every successful compilation, even when two
+                // requests in this batch share a memo key.
+                fresh.push((key, checksum));
             }
         }
         let mut state = self.state.lock().unwrap();
@@ -338,7 +354,7 @@ mod compiler_tests {
         let unsolved_unit = read_tpu(&unsolved, TpuVersion::Tp70).unwrap();
         assert_ne!(interface_checksum(&unsolved, &unsolved_unit, TpuVersion::Tp70).unwrap(), oracle.target);
 
-        let lengths = find_lengths(&oracle, &unit).unwrap();
+        let lengths = find_lengths(&oracle, &unit, 0, &mut |_| {}).unwrap();
         let rebuilt = oracle.build(&oracle.source(&lengths).unwrap()).unwrap();
         assert!(rebuilt == oracle.raw, "solved OVERLAY.TPU differs from the original");
     }
@@ -362,6 +378,7 @@ mod compiler_tests {
             (state.evals, state.hits)
         };
         assert!(evals > 0);
+        assert_eq!(evals + hits, vectors.len());
         assert_eq!(oracle.scores(&vectors, None).unwrap(), checksums);
         let state = oracle.batched.state.lock().unwrap();
         assert_eq!((state.evals - evals) + (state.hits - hits), 350);
@@ -417,8 +434,12 @@ fn search_small_lengths(
     minimum: &[usize], keep: usize,
     mut score: impl FnMut(&[Vec<usize>]) -> Result<Vec<Option<u16>>, SolveError>,
     mut verify: impl FnMut(&[usize], Option<u16>) -> Result<bool, SolveError>,
+    progress: &mut dyn FnMut(&str),
 ) -> Result<Vec<usize>, SolveError> {
     for domain in [&[1, 4, 8, 12][..], &[1, 2, 3, 4, 5, 6, 7, 8][..]] {
+        if domain.len() == 8 {
+            progress("  cksolve lucky-miss: falling back to full 1..8");
+        }
         let vectors = length_grid(minimum, keep, domain);
         for (checksum, vector) in score(&vectors)?.into_iter().zip(vectors) {
             if verify(&vector, checksum)? {
@@ -429,23 +450,33 @@ fn search_small_lengths(
     Err(SolveError::Budget)
 }
 
-fn find_lengths(oracle: &Oracle<'_>, unit: &ParsedTpu) -> Result<Vec<usize>, SolveError> {
+fn find_lengths(
+    oracle: &Oracle<'_>, unit: &ParsedTpu, seed: i64, progress: &mut dyn FnMut(&str),
+) -> Result<Vec<usize>, SolveError> {
+    let keep = kept_count(&oracle.names, &unit.code_symbols.procs);
+    if keep < oracle.names.len() {
+        progress("  cksolve last var inert: dropped");
+    }
     let base = oracle.strict_candidate(&oracle.minimum)?;
     let scorer = read_tpu(&base, TpuVersion::Tp70).ok()
-        .and_then(|compiled| ChecksumScorer::new(&base, &compiled, &oracle.names));
+        .and_then(|compiled| ChecksumScorer::new(&base, &compiled, &oracle.names))
+        .filter(|scorer| scorer.score(&oracle.minimum).is_some());
     #[cfg(test)]
     let scorer = scorer.filter(|_| oracle.overrides.is_none());
-    let keep = kept_count(&oracle.names, &unit.code_symbols.procs);
+    if scorer.is_some() {
+        progress("  cksolve closed-form fast path");
+    }
     if oracle.minimum.len() <= 4 {
         return search_small_lengths(&oracle.minimum, keep,
             |vectors| oracle.scores(vectors, scorer.as_ref()),
             |vector, checksum| {
-                oracle.timeout()?;
+                oracle.check_budget()?;
                 Ok(checksum == Some(oracle.target) && oracle.matches(vector)?)
             },
+            progress,
         );
     }
-    let mut random = Random::seed(0);
+    let mut random = Random::seed(seed);
     let mut best = oracle.minimum.clone();
     for (length, &minimum) in best.iter_mut().zip(&oracle.minimum).take(keep) {
         *length = random.inclusive(minimum, 8 * minimum);
@@ -455,8 +486,16 @@ fn find_lengths(oracle: &Oracle<'_>, unit: &ParsedTpu) -> Result<Vec<usize>, Sol
     if best_score == oracle.target {
         return Ok(best);
     }
+    // Two strict builds (base and seed) and the scorer's initial probe.
+    let mut evaluations = 2 + usize::from(scorer.is_some());
+    let mut emit = |phase: &str, best, evaluations: usize| {
+        let total = evaluations + oracle.batched.state.lock().unwrap().evals;
+        progress(&format!("  cksolve {phase}: best dist {} ({total} evals, {:.0}s)",
+            distance(best, oracle.target), oracle.begin.elapsed().as_secs_f64()));
+    };
+    emit("seed", best_score, evaluations);
     loop {
-        oracle.timeout()?;
+        oracle.check_budget()?;
         let vectors: Vec<_> = (0..2000).map(|_| {
             let mut next = oracle.minimum.clone();
             for (index, length) in next.iter_mut().enumerate().take(keep) {
@@ -467,17 +506,24 @@ fn find_lengths(oracle: &Oracle<'_>, unit: &ParsedTpu) -> Result<Vec<usize>, Sol
             next
         }).collect();
         let scores = oracle.scores(&vectors, scorer.as_ref())?;
+        if scorer.is_some() {
+            evaluations += vectors.len();
+        }
         for (score, vector) in scores.into_iter().zip(vectors) {
-            oracle.timeout()?;
+            oracle.check_budget()?;
             let Some(score) = score else { continue };
-            if score == oracle.target && oracle.matches(&vector)? {
-                return Ok(vector);
+            if score == oracle.target {
+                evaluations += 1;
+                if oracle.matches(&vector)? {
+                    return Ok(vector);
+                }
             }
             if distance(score, oracle.target) < distance(best_score, oracle.target) {
                 best = vector;
                 best_score = score;
             }
         }
+        emit("sample", best_score, evaluations);
     }
 }
 
@@ -485,6 +531,20 @@ fn find_lengths(oracle: &Oracle<'_>, unit: &ParsedTpu) -> Result<Vec<usize>, Sol
 mod fallback_tests {
     use super::*;
     use crate::tpu_layout::ProcSym;
+
+    #[test]
+    fn solver_products_require_expected_unit_and_magic() {
+        let raw = include_bytes!("../../tests/fixtures/tp70/UNIT5.TPU");
+        assert_eq!(product_checksum(raw, "uNIT5").unwrap(), 0xB890);
+        assert!(product_checksum(raw, "Unit1").is_err());
+        assert!(product_checksum(raw, "System").is_err());
+        assert!(product_checksum(&raw[..64], "Unit5").is_err());
+        for magic in [b"TPU6", b"XXXX"] {
+            let mut changed = raw.to_vec();
+            changed[..4].copy_from_slice(magic);
+            assert!(product_checksum(&changed, "Unit5").is_err());
+        }
+    }
 
     #[test]
     fn kept_vars_drops_last_interface_proc() {
@@ -498,6 +558,21 @@ mod fallback_tests {
         procs.push(procedure("S", 4));
         assert_eq!((0..kept_count(&names, &procs)).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!((0..kept_count(&names[..1], &procs[..1])).collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
+    fn sampled_lengths_follow_python_integer_seeds() {
+        // random.Random(seed).randint(n, 8*n) for each Crt parameter count.
+        for (seed, expected) in [
+            (0, [7, 7, 5, 6, 8, 7, 5, 8]),
+            (7, [6, 3, 16, 12, 1, 2, 2, 6]),
+            (-7, [6, 3, 16, 12, 1, 2, 2, 6]),
+            (0x1_0000_0007, [4, 6, 14, 14, 1, 7, 1, 2]),
+            (i64::MIN, [7, 4, 11, 15, 2, 6, 6, 5]),
+        ] {
+            let mut rng = Random::seed(seed);
+            assert_eq!([1, 1, 4, 2, 1, 1, 1, 1].map(|n| rng.inclusive(n, n * 8)), expected);
+        }
     }
 
     #[test]
@@ -532,7 +607,9 @@ mod fallback_tests {
             line_bytes: 0..0, batched: Batched::default(),
             overrides: Some(TestOracle { build: &build, scores: &scores }),
         };
-        assert_eq!(find_lengths(&oracle, &unit).unwrap(), [2, 3, 5]);
+        let mut phases = Vec::new();
+        assert_eq!(find_lengths(&oracle, &unit, 0, &mut |line| phases.push(line.to_owned())).unwrap(), [2, 3, 5]);
+        assert_eq!(phases, ["  cksolve lucky-miss: falling back to full 1..8"]);
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].len(), 64);
@@ -561,13 +638,12 @@ fn condense_section(lines: &mut Vec<String>) -> bool {
 fn finish_source(oracle: &Oracle<'_>, unit: &ParsedTpu, source: String) -> Result<String, SolveError> {
     let header = &unit.layout.header;
     if oracle.compiler.alias {
-        oracle.build(&source)?;
+        read_product(&oracle.build(&source)?, &oracle.compiler.name)?;
         return Ok(source);
     }
     if header["line_lengths"] != header["sym_size"] {
         let built = oracle.build(&source)?;
-        let parsed = read_tpu(&built, TpuVersion::Tp70).map_err(|error| error.to_string())?;
-        if interface_checksum(&built, &parsed, TpuVersion::Tp70) != Some(oracle.target) {
+        if product_checksum(&built, &oracle.compiler.name)? != oracle.target {
             return Err(SolveError::Build("debug unit rebuilt with a different interface checksum".into()));
         }
         return Ok(source);
@@ -584,7 +660,7 @@ fn finish_source(oracle: &Oracle<'_>, unit: &ParsedTpu, source: String) -> Resul
     loop {
         let text = lines.join("\n") + "\n";
         let mut rebuilt = oracle.build(&text)?;
-        let parsed = read_tpu(&rebuilt, TpuVersion::Tp70).map_err(|error| error.to_string())?;
+        let parsed = read_product(&rebuilt, &oracle.compiler.name)?;
         let compiled = &parsed.layout.header;
         if compiled["line_lengths"] - compiled["line_count"] != 6 {
             return Ok(text);
@@ -606,7 +682,12 @@ fn finish_source(oracle: &Oracle<'_>, unit: &ParsedTpu, source: String) -> Resul
             text
         };
         if rebuilt != oracle.raw {
-            return Err(SolveError::Build("rebuilt TPU still differs after line padding".into()));
+            let offsets: Vec<_> = rebuilt.iter().zip(oracle.raw).enumerate()
+                .filter_map(|(i, (a, b))| (a != b).then_some(i)).take(8).collect();
+            return Err(SolveError::Build(format!(
+                "rebuilt TPU differs after line padding: {} versus {} bytes, first offsets {offsets:?}",
+                rebuilt.len(), oracle.raw.len(),
+            )));
         }
         return Ok(text);
     }
@@ -617,10 +698,46 @@ pub fn reconstruct_solved(
     root: &Path, work_root: &Path, raw: &[u8], path: &Path,
     siblings: &IndexMap<String, ParsedTpu>, budget: Duration,
 ) -> Result<String, SolveError> {
-    let begin = Instant::now();
-    let version = TpuVersion::from_magic(raw).ok_or("unknown TPU header".to_owned())?;
-    if version != TpuVersion::Tp70 {
+    reconstruct_with_progress(root, work_root, raw, path, siblings, budget, &mut |_| {})
+}
+
+pub(crate) fn reconstruct_with_progress(
+    root: &Path, work_root: &Path, raw: &[u8], path: &Path,
+    siblings: &IndexMap<String, ParsedTpu>, budget: Duration, progress: &mut dyn FnMut(&str),
+) -> Result<String, SolveError> {
+    let Some((oracle, unit, debug)) = prepare_solver(root, work_root, raw, path, siblings, budget)? else {
         return Ok(reconstruct_tpu(root, raw, path, siblings, &BTreeMap::new())?);
+    };
+    let recovered = if oracle.names.is_empty() {
+        reconstruct_tpu(root, raw, path, siblings, &debug)?
+    } else {
+        oracle.source(&find_lengths(&oracle, &unit, 0, progress)?)?
+    };
+    finish_source(&oracle, &unit, recovered)
+}
+
+/// Recover compiler-verified parameter name length sums in symbol order.
+/// A debug-named unit or System has no tunable names.
+pub fn solve_unit_lengths(
+    root: &Path, work_root: &Path, raw: &[u8], path: &Path,
+    siblings: &IndexMap<String, ParsedTpu>, budget: Duration, seed: i64,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Vec<usize>, SolveError> {
+    let (oracle, unit, _) = prepare_solver(root, work_root, raw, path, siblings, budget)?
+        .ok_or("length recovery requires a TP 7.0 unit, compiler and emulator".to_owned())?;
+    if oracle.names.is_empty() {
+        return Ok(Vec::new());
+    }
+    find_lengths(&oracle, &unit, seed, progress)
+}
+
+fn prepare_solver<'a>(
+    root: &'a Path, work_root: &Path, raw: &'a [u8], path: &'a Path,
+    siblings: &'a IndexMap<String, ParsedTpu>, budget: Duration,
+) -> Result<Option<(Oracle<'a>, ParsedTpu, BTreeMap<String, Vec<String>>)>, SolveError> {
+    let version = TpuVersion::from_magic(raw).ok_or("unknown TPU header".to_owned())?;
+    if version != TpuVersion::Tp70 || crate::emu::compiler_dir_at(root, "7.0").is_none() {
+        return Ok(None);
     }
     let unit = read_tpu(raw, version).map_err(|error| error.to_string())?;
     let debug = debug_parameter_names(raw, &unit).unwrap_or_default();
@@ -633,9 +750,8 @@ pub fn reconstruct_solved(
             (count != 0).then(|| (proc.name.clone(), count))
         }).unzip()
     };
-    let source = || reconstruct_tpu(root, raw, path, siblings, &debug);
     let Some(compiler) = TpuCompiler::prepare(root, work_root, path, version, &unit, crate::tpu_objects::unit_objects(raw))?
-    else { return Ok(source()?) };
+    else { return Ok(None) };
     let checksum = checksum_offset(raw, &unit, version).ok_or("no own unit checksum".to_owned())?;
     let target = interface_checksum(raw, &unit, version).ok_or("truncated interface checksum".to_owned())?;
     let header = &unit.layout.header;
@@ -645,20 +761,15 @@ pub fn reconstruct_solved(
         0..0
     };
     let oracle = Oracle {
-        root, raw, path, siblings, compiler, begin, budget, names, minimum, checksum, target, line_bytes,
+        root, raw, path, siblings, compiler, begin: Instant::now(), budget, names, minimum, checksum, target, line_bytes,
         batched: Batched::new(root),
         #[cfg(test)]
         overrides: None,
     };
-    let recovered = if oracle.names.is_empty() {
-        source()?
-    } else {
-        oracle.source(&find_lengths(&oracle, &unit)?)?
-    };
-    finish_source(&oracle, &unit, recovered)
+    Ok(Some((oracle, unit, debug)))
 }
 
-// Match the seed-zero sampler of Python's Random so a checksum collision
+// Match the integer sampler of Python's Random so a checksum collision
 // chooses the same first verified vector on either backend.
 struct Random {
     state: [u32; 624],
@@ -666,7 +777,10 @@ struct Random {
 }
 
 impl Random {
-    fn seed(seed: u32) -> Self {
+    fn seed(seed: i64) -> Self {
+        let magnitude = seed.unsigned_abs();
+        let key = [magnitude as u32, (magnitude >> 32) as u32];
+        let words = if key[1] == 0 { 1 } else { 2 };
         let mut state = [0u32; 624];
         state[0] = 19650218;
         for index in 1..624 {
@@ -674,10 +788,11 @@ impl Random {
             state[index] = (previous ^ (previous >> 30)).wrapping_mul(1812433253).wrapping_add(index as u32);
         }
         let mut index = 1;
-        for _ in 0..624 {
+        for step in 0..624 {
+            let j = step % words;
             let previous = state[index - 1];
             state[index] = (state[index] ^ (previous ^ (previous >> 30)).wrapping_mul(1664525))
-                .wrapping_add(seed);
+                .wrapping_add(key[j]).wrapping_add(j as u32);
             index += 1;
             if index == 624 {
                 state[0] = state[623];

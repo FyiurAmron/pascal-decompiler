@@ -28,7 +28,7 @@ pub struct SigMin {
 /// Mirror of `reconstruct.ParamSlot` (all seven fields; rows
 /// consult offset/size/is_var/typename/capacity/is_link/is_result
 /// across the engine, so the mirror is complete from the start).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParamSlotMirror {
     pub offset: i64,
     pub size: i64,
@@ -101,7 +101,7 @@ impl SigMirror {
 /// stride, fields) tuple plus the `lo` lower bound (plain
 /// tuples default it to 0, exactly like `_layout_lo`'s
 /// getattr).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordLayoutMirror {
     pub count: i64,
     pub stride: i64,
@@ -128,7 +128,7 @@ impl RecordLayoutMirror {
 }
 
 /// Full mirror of `helpers.HelperShape` (all four fields).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HelperMirror {
     pub name: String,
     pub pops: i64,

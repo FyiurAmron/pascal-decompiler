@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+use indexmap::IndexMap;
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
 use regex::Regex;
@@ -59,7 +60,8 @@ pub(crate) fn place_main_prefix(
 #[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone)]
 pub struct LinkMap {
-    pub segments: HashMap<i64, String>,
+    // The ledger pairs case-insensitive duplicates with the first MAP row.
+    pub segments: IndexMap<i64, String>,
     pub publics: HashMap<(i64, i64), String>,
     pub empty: HashMap<String, i64>,
 }
@@ -70,7 +72,7 @@ impl LinkMap {
     #[new]
     #[pyo3(signature = (segments, publics, empty=None))]
     pub fn new(
-        segments: HashMap<i64, String>,
+        segments: IndexMap<i64, String>,
         publics: HashMap<(i64, i64), String>,
         empty: Option<HashMap<String, i64>>,
     ) -> Self {
@@ -135,7 +137,7 @@ fn split_map_lines(text: &str) -> Vec<&str> {
 
 /// Parse code segment names and public symbols from a Turbo Pascal MAP.
 pub fn parse_map_text(text: &str) -> Result<LinkMap, std::num::ParseIntError> {
-    let mut segments = HashMap::new();
+    let mut segments = IndexMap::new();
     let mut publics = HashMap::new();
     let mut empty = HashMap::new();
     let mut in_publics = false;

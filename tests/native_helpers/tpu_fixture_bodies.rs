@@ -28,9 +28,27 @@ pub(super) fn check_unit_bodies(
             (name.to_ascii_lowercase(), lines)
         }).collect();
         assert_eq!(actual, expected);
+        let whole: BTreeMap<_, _> = model.unit_body_texts().unwrap().into_iter().map(|(name, lines)| {
+            (name.to_ascii_lowercase(), lines.into_iter().map(|line| line.to_ascii_lowercase()).collect::<Vec<_>>())
+        }).collect();
+        assert_eq!(whole, expected);
     }
     let actual = model.init_slice().map(|body| visible_texts(model.body_items(&body, true)));
     assert_eq!(actual, init.map(|lines| lines.iter().map(|line| (*line).to_owned()).collect()));
+    assert_eq!(model.init_body_texts().unwrap(), actual);
+}
+
+#[test]
+fn whole_block_listing_keeps_literal_prefix_and_unresolved_system_calls() {
+    let raw = include_bytes!("../../corpus/TP70/TURBO.TPL/PRINTER.TPU");
+    let unit = read_tpu(raw, TpuVersion::Tp70).unwrap();
+    let model = TpuBodyModel::new(&unit, TpuVersion::Tp70);
+    assert_eq!(model.init_slice().unwrap().base, 5);
+    let listing = model.init_body_texts().unwrap().unwrap();
+    assert_eq!(&listing[..3], ["add al, 0x4c", "push ax", "push sp"]);
+    assert_eq!(listing[11], "call System.entry@0228h");
+    assert_eq!(listing[15], "call System.entry@0238h");
+    assert_eq!(listing.last().unwrap(), "retf");
 }
 
 macro_rules! unit_case {

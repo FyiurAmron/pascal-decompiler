@@ -1235,6 +1235,53 @@ pub struct ParsedTpu {
     pub overlay: bool,
 }
 
+impl ParsedTpu {
+    /// Validate the code references needed for source reconstruction and
+    /// identify object-backed entries without disassembling the unit.
+    pub(crate) fn source_partition(&self, version: TpuVersion) -> Result<HashSet<i64>, String> {
+        let mut offsets = vec![None; self.code.blocks.len()];
+        let mut shared = HashSet::new();
+        for entry in &self.code.entries {
+            let Some(block) = entry.block else { continue };
+            let Some(offset) = offsets.get_mut(block as usize) else {
+                return Err(format!("unit {}: entry {} references missing block {block}",
+                    self.code.name, entry.index));
+            };
+            if offset.replace(entry.offset).is_some_and(|previous| previous != entry.offset) {
+                shared.insert(block);
+            }
+        }
+        let mut objects = HashSet::new();
+        for proc in &self.code_symbols.procs {
+            let Some(entry) = self.code.entries.get(proc.entry as usize) else {
+                return Err(format!("unit {}: {} references missing entry {}",
+                    self.code.name, proc.name, proc.entry));
+            };
+            let Some(block) = entry.block else { continue };
+            if version == TpuVersion::Tp55 {
+                continue;
+            }
+            if proc.code_type & 8 != 0 {
+                objects.insert(proc.entry);
+            } else if shared.contains(&block) {
+                return Err(format!("unit {}: entry {} ({}) is not external but shares a block",
+                    self.code.name, proc.entry, proc.name));
+            }
+        }
+        if version == TpuVersion::Tp70 {
+            if self.code.entries.first().and_then(|entry| entry.block).is_some_and(|block| shared.contains(&block)) {
+                return Err(format!("unit {}: init shares a block", self.code.name));
+            }
+            // After excluding init and non-external procedures, shared
+            // blocks contain only externals and their unnamed stand-ins.
+            objects.extend(self.code.entries.iter().filter_map(|entry| {
+                shared.contains(&entry.block?).then_some(entry.index)
+            }));
+        }
+        Ok(objects)
+    }
+}
+
 /// Point an empty TP 7.x initialization entry at a named procedure.
 pub fn repoint_init(data: &[u8], name: &str) -> Option<Vec<u8>> {
     if TpuVersion::from_magic(data)? != TpuVersion::Tp70 {

@@ -21,6 +21,12 @@ fn variable_bodies(image: &Mz, paragraph: i64) -> Option<Vec<Vec<MInsn>>> {
     unit_span_bodies(image, paragraph, 3, 2)
 }
 
+/// Layout and kind measurements use complete spans. The fixed cut used for
+/// ownership and statement evidence can start inside a four-byte ENTER.
+fn full_unit_bodies<'a>(image: &'a Mz, units: &'a [i64]) -> impl Iterator<Item = Vec<MInsn>> + 'a {
+    units.iter().filter_map(move |&paragraph| unit_span_bodies(image, paragraph, 0, 0)).flatten()
+}
+
 /// Collect typed variable evidence within each independently decoded unit body.
 pub fn unit_var_evidence(
     image: &Mz, paragraph: i64, helpers: &HashMap<i64, String>,
@@ -107,6 +113,57 @@ fn val_evidence(code: &[MInsn], helpers: &HashMap<i64, String>) -> IndexMap<i64,
     evidence
 }
 
+/// Mixed Word/Integer comparisons widen first (probes/py/mixeq_probe.py).
+/// Only the plain `MOV AX,[a] / CMP AX,[b] / short Jcc` ties the two kinds.
+fn same_kind_pairs(code: &[MInsn]) -> impl Iterator<Item = (i64, i64)> + '_ {
+    use crate::x86_ids::{X86_INS_CMP, X86_INS_MOV};
+
+    code.windows(3).filter_map(|triple| {
+        let [load, cmp, jump] = triple else { unreachable!() };
+        if load.id != X86_INS_MOV || cmp.id != X86_INS_CMP || load.reloc || cmp.reloc || jump.reloc
+            || jump.raw.len() != 2 || crate::s1b_help::jcc_skip(jump.id, &jump.raw).is_none()
+        {
+            return None;
+        }
+        let [0xa1, a_lo, a_hi] = load.raw.as_slice() else { return None };
+        let [0x3b, 0x06, b_lo, b_hi] = cmp.raw.as_slice() else { return None };
+        Some((i64::from(u16::from_le_bytes([*a_lo, *a_hi])), i64::from(u16::from_le_bytes([*b_lo, *b_hi]))))
+    })
+}
+
+/// Close the comparison graph before scrubbing. Explicit notes take
+/// precedence over the layout, including a generic Word on a default Integer.
+fn propagate_eq_integers(
+    items: &[DataItem], evidence: &mut IndexMap<i64, &'static str>, pairs: Vec<(i64, i64)>,
+) {
+    let kind_at = |address| {
+        if let Some(&kind) = evidence.get(&address) {
+            return kind;
+        }
+        let end = items.partition_point(|(_, base, _)| *base <= address);
+        items[..end].last().filter(|(_, base, size)| address < *base + *size)
+            .map_or("unknown", |(kind, _, _)| kind.as_str())
+    };
+    let mut pending = Vec::new();
+    let mut neighbors = HashMap::<_, Vec<_>>::new();
+    for (a, b) in pairs {
+        for (address, peer) in [(a, b), (b, a)] {
+            match kind_at(address) {
+                "integer" => pending.push(peer),
+                "word" | "unknown" => neighbors.entry(address).or_default().push(peer),
+                _ => {}
+            }
+        }
+    }
+    // Removing a promoted offset visits its edges just once, even in cycles.
+    while let Some(address) = pending.pop() {
+        if let Some(peers) = neighbors.remove(&address) {
+            evidence.insert(address, "integer");
+            pending.extend(peers);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct KindVoteEvidence {
     weights: HashMap<i64, (i64, i64, i64)>,
@@ -150,19 +207,26 @@ pub(crate) fn refine_bundle_cells(
             }
         }
     };
-    let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
-    if let Some(split) = crate::exe::split_main(&main.instructions, true) {
-        let program: Vec<_> = prefix.verified_instructions().chain(&main.instructions[split.body]).cloned().collect();
-        kinds.add_code(&program, collect_votes);
-        merge(val_evidence(&program, helpers));
-    }
+    let mut pairs = Vec::new();
     for &paragraph in units {
         if let Some(bodies) = variable_bodies(image, paragraph) {
             merge(body_var_evidence(&bodies, helpers));
-            for code in &bodies {
-                kinds.add_code(code, collect_votes);
-            }
+            // Python scans each unit's trimmed instructions in address order.
+            let code: Vec<_> = bodies.into_iter().flatten().collect();
+            pairs.extend(same_kind_pairs(&code));
         }
+    }
+    if let Some(split) = crate::exe::split_main(&main.instructions, true) {
+        let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+        let body = &main.instructions[split.body];
+        let program: Vec<_> = prefix.verified_instructions().chain(body).cloned().collect();
+        kinds.add_code(&program, collect_votes);
+        merge(val_evidence(&program, helpers));
+        pairs.extend(same_kind_pairs(body));
+    }
+    propagate_eq_integers(items, &mut evidence, pairs);
+    for code in full_unit_bodies(image, units) {
+        kinds.add_code(&code, collect_votes);
     }
     let unsigned_only = kinds.unsigned.difference(&kinds.signed).copied().collect();
     evidence.retain(|address, kind| {
@@ -215,9 +279,7 @@ pub(crate) fn carve_bundle_io_cells(
 ) -> Vec<DataItem> {
     let split = crate::exe::split_main(&main.instructions, true);
     let main_body = split.as_ref().map_or(&[][..], |split| &main.instructions[split.body.clone()]);
-    let unit_bodies: Vec<_> = units.iter()
-        .flat_map(|&paragraph| unit_span_bodies(image, paragraph, 0, 0).into_iter().flatten())
-        .collect();
+    let unit_bodies: Vec<_> = full_unit_bodies(image, units).collect();
     let bodies: Vec<_> = std::iter::once(main_body).chain(unit_bodies.iter().map(Vec::as_slice)).collect();
     let text = crate::s2::sweep_file_offsets(&bodies, helpers);
     let files = sweep_untyped_files(&bodies, system, helpers);
@@ -360,6 +422,26 @@ mod native_data {
     use std::collections::HashSet;
 
     #[test]
+    fn integer_comparisons_propagate_in_reverse_order_with_barriers() {
+        let compare = |a, b, jump| [0xa1, a, 0, 0x3b, 6, b, 0, jump, 0];
+        let raw = [
+            compare(0x60, 0x62, 0x75), // JNE: needs the next comparison first.
+            compare(0x64, 0x62, 0x7c), // JL: 0064h is the Integer seed.
+            compare(0x64, 0x66, 0x74), // Relocated CMP.
+            compare(0x64, 0x68, 0x70), // JO is not a relation.
+            compare(0x64, 0x6c, 0x74), // High half of a LongInt.
+        ].concat();
+        let code = crate::s6::disassemble_rs(&raw, 0, &[2 * 9 + 5].into());
+        let items = [
+            ("integer".into(), 0x60, 2), ("word".into(), 0x62, 2), ("integer".into(), 0x64, 2),
+            ("word".into(), 0x66, 2), ("word".into(), 0x68, 2), ("longint".into(), 0x6a, 4),
+        ];
+        let mut notes = indexmap::IndexMap::from([(0x60, "word")]);
+        super::propagate_eq_integers(&items, &mut notes, super::same_kind_pairs(&code).collect());
+        assert_eq!(notes, indexmap::IndexMap::from([(0x60, "integer"), (0x62, "integer")]));
+    }
+
+    #[test]
     fn collect_ds_writes_sees_destinations_only() {
         let raw = b"\xa3\x28\xc8\x01\x06\x2a\xc9\xff\x06\x00\xcb\x8f\x06\x02\xcb\
             \x8b\x06\x28\xc8\x83\x3e\x28\xc8\x00\xff\x36\x28\xc8\x8d\x06\x28\xc8\x89\x46\xfe";
@@ -377,6 +459,23 @@ pub fn classify_data_ownership(
     image: &Mz, main: &crate::exe::MainCode, items: &[DataItem],
     app_units: &[i64], foreign_units: &[ForeignData], helpers: &HashMap<i64, String>,
 ) -> DataOwnership {
+    ownership_evidence(image, main, app_units, foreign_units, helpers).classify(items)
+}
+
+/// Reuse the same references before and after splitting a filler. An
+/// application reference can stop blocking a gap once it has its own cell.
+pub(crate) struct OwnershipEvidence {
+    app_refs: HashSet<i64>,
+    library_refs: HashSet<i64>,
+    blockers: HashSet<i64>,
+    unassigned: HashSet<i64>,
+    pair_candidates: HashSet<i64>,
+}
+
+pub(crate) fn ownership_evidence(
+    image: &Mz, main: &crate::exe::MainCode, app_units: &[i64],
+    foreign_units: &[ForeignData], helpers: &HashMap<i64, String>,
+) -> OwnershipEvidence {
     use crate::exe::PreEntryKind;
     use crate::s1a::{assign_call, reset_rewrite_call, reset_rewrite_unchecked};
 
@@ -441,17 +540,31 @@ pub fn classify_data_ownership(
             library_writes.extend(written_cells(&code));
         }
     }
-    let blockers: HashSet<_> = app_refs.difference(&library_writes).copied().collect();
-    let text: HashSet<_> = items.iter().filter_map(|(kind, offset, _)| (kind == "text").then_some(*offset)).collect();
-    let mut standard_files: HashSet<_> = pushed.difference(&assigned).copied().collect();
-    let candidates: HashSet<_> = pushed.iter().copied()
-        .filter(|offset| text.contains(offset) && !assigned_direct.contains(offset) && !memory_refs.contains(offset)).collect();
-    for offset in &candidates {
-        if candidates.contains(&(offset + 256)) {
-            standard_files.extend([*offset, offset + 256]);
+    let blockers = app_refs.difference(&library_writes).copied().collect();
+    let unassigned = pushed.difference(&assigned).copied().collect();
+    let pair_candidates = pushed.into_iter()
+        .filter(|offset| !assigned_direct.contains(offset) && !memory_refs.contains(offset)).collect();
+    OwnershipEvidence { app_refs, library_refs, blockers, unassigned, pair_candidates }
+}
+
+impl OwnershipEvidence {
+    pub(crate) fn classify(&self, items: &[DataItem]) -> DataOwnership {
+        let text: HashSet<_> = items.iter()
+            .filter_map(|(kind, offset, _)| (kind == "text").then_some(*offset)).collect();
+        let mut standard_files: HashSet<_> = self.unassigned.intersection(&text).copied().collect();
+        for &offset in self.pair_candidates.intersection(&text) {
+            if text.contains(&(offset + 256)) && self.pair_candidates.contains(&(offset + 256)) {
+                standard_files.extend([offset, offset + 256]);
+            }
         }
+        classify_filler(items, standard_files, &self.library_refs, &self.blockers, &self.app_refs)
     }
-    standard_files.retain(|offset| text.contains(offset));
+}
+
+fn classify_filler(
+    items: &[DataItem], standard_files: HashSet<i64>, library_refs: &HashSet<i64>,
+    blockers: &HashSet<i64>, app_refs: &HashSet<i64>,
+) -> DataOwnership {
     let includes = |pool: &HashSet<i64>, low, high| pool.iter().any(|&address| (low..high).contains(&address));
     let mut clipped = items.to_vec();
     for (index, (kind, offset, size)) in items.iter().enumerate().rev() {
@@ -459,7 +572,7 @@ pub fn classify_data_ownership(
             continue;
         }
         let end = offset + size;
-        if kind == "filler" && !includes(&blockers, *offset, end) {
+        if kind == "filler" && !includes(blockers, *offset, end) {
             if let Some(&first) = library_refs.iter().filter(|&&address| (*offset..end).contains(&address)).min() {
                 if first > *offset {
                     clipped.splice(index..index + 1, [
@@ -475,9 +588,9 @@ pub fn classify_data_ownership(
     let mut unblocked = HashSet::new();
     for (kind, offset, size) in &clipped {
         let end = offset + size;
-        if kind == "filler" && includes(&library_refs, *offset, end) && !includes(&blockers, *offset, end) {
+        if kind == "filler" && includes(library_refs, *offset, end) && !includes(blockers, *offset, end) {
             skip.extend(*offset..end);
-            if includes(&app_refs, *offset, end) {
+            if includes(app_refs, *offset, end) {
                 unblocked.extend(*offset..end);
             }
         }
@@ -502,16 +615,46 @@ pub struct BundleDeclarations {
 }
 
 impl BundleVariables {
+    /// Keep the full model while probing for a decoded host. If none
+    /// survives, main already has the unit-anchored cells and their types.
+    pub(crate) fn use_main(&mut self) {
+        let end = self.items.iter().map(|(_, at, width)| at + width).max().unwrap();
+        self.partition = Some(VarPartition {
+            cut: end, model_end: end, segments: Vec::new(), legacy: false, edges: Vec::new(),
+        });
+    }
+
+    /// An uncarved unit's record starts at 0052h. A leading gap may
+    /// straddle that base, but a named cell below it must stay in main.
+    pub(crate) fn can_host_record(&self) -> bool {
+        self.items.iter().any(|(_, at, _)| *at >= 0x52)
+            && !self.items.iter().any(|(kind, at, _)| *at < 0x52 && kind != "filler")
+    }
+
+    /// Require positive evidence before keeping a DS user in source
+    /// without a carve. Uncovered references have no symbolic binding.
+    pub(crate) fn only_uncovered_refs(&self, paragraph: i64) -> bool {
+        let Some(code) = self.unit_streams.get(&paragraph) else { return false };
+        let refs = data_references(code);
+        !refs.is_empty() && !self.items.iter().any(|(_, at, width)| {
+            refs.iter().any(|address| (*at..*at + width).contains(address))
+        })
+    }
+
     pub(crate) fn use_legacy_host(
-        &mut self, ordered: &[i64], dependencies: &Dependencies, patched: &HashSet<i64>,
+        &mut self, ordered: &[i64], dependencies: &Dependencies, consumers: &[i64],
     ) -> Result<bool, &'static str> {
-        let Some(partition) = self.partition.as_ref().filter(|partition| !partition.legacy) else {
-            return Ok(false);
-        };
-        let refs = self.unit_streams.iter().filter(|(paragraph, _)| !patched.contains(*paragraph))
-            .map(|(&paragraph, code)| (paragraph, data_references(code))).collect();
+        let Some(partition) = &self.partition else { return Ok(false) };
+        // A retry starts from main's entire record, not the failed cut.
+        // A simple collapse of carved blocks keeps the measured cut.
+        let cut = if partition.segments.is_empty() { 0x52 } else { partition.cut };
+        // An object does not need a uses edge for its numeric DS operands.
+        // Adding a backward one could merge it with the replacement host.
+        let refs = consumers.iter().filter_map(|&paragraph| {
+            Some((paragraph, data_references(self.unit_streams.get(&paragraph)?)))
+        }).collect();
         let Some(legacy) = legacy_partition(&self.items, &refs, ordered, dependencies,
-            partition.cut, partition.model_end)? else { return Ok(false) };
+            cut, partition.model_end)? else { return Ok(false) };
         self.partition = Some(legacy);
         Ok(true)
     }
@@ -519,6 +662,12 @@ impl BundleVariables {
     /// Render declaration blocks without moving the start or end of an owned cell.
     pub fn declarations(
         &self, skip: &HashSet<i64>, layouts: GlobalLayouts<'_>, comments: bool,
+    ) -> Option<BundleDeclarations> {
+        self.declarations_with_unit_skip(skip, skip, layouts, comments)
+    }
+
+    pub(crate) fn declarations_with_unit_skip(
+        &self, skip: &HashSet<i64>, unit_skip: &HashSet<i64>, layouts: GlobalLayouts<'_>, comments: bool,
     ) -> Option<BundleDeclarations> {
         let mut units = IndexMap::new();
         let Some(&(_, start, _)) = self.items.first() else {
@@ -537,18 +686,20 @@ impl BundleVariables {
             }
             Some(items)
         };
-        let main_items = slice(start, partition.cut)?;
-        let main = if main_items.is_empty() {
-            None
+        // Main tiles up to the first owner even when it has no named
+        // cells. This unused prefix is independent of the live I/O pad.
+        let mut main_items = slice(start, partition.cut)?.to_vec();
+        let end = main_items.last().map_or(0x50, |(_, at, width)| at + width);
+        if end < partition.cut {
+            main_items.push(("filler".into(), end, partition.cut - end));
+        }
+        let main = if let Some((_, base, _)) = main_items.first() {
+            Some(render_global_record(&main_items, *base, skip, layouts, comments)?)
         } else {
-            let block = render_global_record(main_items, start, skip, layouts, comments)?;
-            if block.size != partition.cut - start {
-                return None;
-            }
-            Some(block)
+            None
         };
         for &(low, high, owner) in &partition.segments {
-            let block = render_global_record(slice(low, high)?, low, skip, layouts, comments)?;
+            let block = render_global_record(slice(low, high)?, low, unit_skip, layouts, comments)?;
             if block.size != high - low || units.insert(owner, block).is_some() {
                 return None;
             }
@@ -557,7 +708,7 @@ impl BundleVariables {
     }
 }
 
-/// Infer the shared DS model and retain the caller evidence for unit rendering.
+/// Infer the shared DS model from full spans, retaining trimmed ownership references.
 pub fn plan_bundle_variables(
     image: &Mz, main: &crate::exe::MainCode, data_paragraph: i64, units: &[i64],
     dependencies: &Dependencies, excluded: &HashSet<i64>, patched: &HashSet<i64>,
@@ -578,10 +729,7 @@ pub fn plan_bundle_variables(
         .map(|(offset, shape)| (offset, shape.name)).collect();
     let pre_entry = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
     let program: Vec<_> = pre_entry.verified_instructions().chain(body).cloned().collect();
-    let unit_streams: IndexMap<_, _> = units.iter().filter_map(|&paragraph| {
-        variable_evidence(image, paragraph).map(|instructions| (paragraph, instructions))
-    }).collect();
-    let unit_code: Vec<_> = unit_streams.values().flatten().cloned().collect();
+    let unit_code: Vec<_> = full_unit_bodies(image, units).flatten().collect();
     let items = crate::s5::var_core(&program, &unit_code, data_size, &helpers, flags)
         .filter(|items| !items.is_empty())
         .or_else(|| {
@@ -595,6 +743,10 @@ pub fn plan_bundle_variables(
     let Some(items) = items else {
         return Ok(None);
     };
+    drop(unit_code);
+    let unit_streams: IndexMap<_, _> = units.iter().filter_map(|&paragraph| {
+        variable_evidence(image, paragraph).map(|instructions| (paragraph, instructions))
+    }).collect();
     let unit_refs: HashMap<_, _> = unit_streams.iter().filter_map(|(&paragraph, code)| {
         if patched.contains(&paragraph) {
             return None;
@@ -641,9 +793,12 @@ impl VarPartition {
             return String::new();
         };
         let Some((name, _)) = units.get(&owner) else { return String::new() };
-        if paragraph == Some(owner)
-            || (visible.contains(name) && !matches!(kind, "file" | "bytes" | "byte" | "pointer"))
-        {
+        let bare = match paragraph {
+            None => !self.legacy && visible.contains(name),
+            Some(unit) => unit == owner || visible.contains(name)
+                && !matches!(kind, "file" | "bytes" | "byte" | "pointer"),
+        };
+        if bare {
             return String::new();
         }
         format!("{name}.")

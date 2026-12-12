@@ -4,7 +4,7 @@ fn verify_otchlan(raw: &[u8], filename: &str, main_file: &str) -> tpdecomp_rs::b
     use std::path::Path;
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
     use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_for_link;
     use tpdecomp_rs::toolchain::system_symbols_at;
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -14,9 +14,9 @@ fn verify_otchlan(raw: &[u8], filename: &str, main_file: &str) -> tpdecomp_rs::b
     let toolchain = BundleToolchain {
         compiler: &compiler, units: units.as_deref(), work_root: &root.join("build/tmp"), timeout: Some(30),
     };
-    verify_reconstruction(raw, main_file, &toolchain, 3, |forced, rejected, _| {
-        reconstruct_exe_bundle_with_policy(
-            raw, Path::new(filename), root, symbols.as_ref(), Some(rejected), forced,
+    verify_reconstruction(raw, main_file, &toolchain, 3, |unsafe_units, rejected, _| {
+        reconstruct_exe_bundle_for_link(
+            raw, Path::new(filename), root, symbols.as_ref(), rejected, unsafe_units,
         )
     }).unwrap()
 }

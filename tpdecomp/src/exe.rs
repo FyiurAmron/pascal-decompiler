@@ -1006,6 +1006,21 @@ enum UnitBodyShell {
 pub fn plan_linked_bodies(
     segment: &[u8], plan: &LinkedUnitPlan, data_paragraph: i64,
 ) -> Result<LinkedUnitBodies, (i64, &'static str)> {
+    let mut declined = DeclinedSpans::new();
+    let bodies = plan_unit_spans(segment, plan, data_paragraph, &mut declined)?;
+    if let Some((&start, &(gate, _))) = declined.first_key_value() {
+        return Err((start, gate));
+    }
+    Ok(bodies)
+}
+
+/// Keep failed shells out of frame and caller inference. Their original
+/// instructions are only used in the audit copy of an object-backed unit.
+pub(crate) type DeclinedSpans = BTreeMap<i64, (&'static str, Vec<MInsn>)>;
+
+pub(crate) fn plan_unit_spans(
+    segment: &[u8], plan: &LinkedUnitPlan, data_paragraph: i64, declined: &mut DeclinedSpans,
+) -> Result<LinkedUnitBodies, (i64, &'static str)> {
     let tail = plan.code.spans.last().map_or(0, |span| span.1);
     if segment.get(tail as usize..).is_some_and(|bytes| bytes.iter().any(|&byte| byte != 0)) {
         return Err((tail, "tail"));
@@ -1021,10 +1036,11 @@ pub fn plan_linked_bodies(
         let shell = if let Some(shell) = split_span_shell(&insns, start, end, Some(plan.system)) {
             checks.extend(shell.check_offset);
             UnitBodyShell::Frame(shell)
-        } else {
-            let (kind, body) = special_span_shell(&insns, start, end, data_paragraph)
-                .ok_or((start, "shell"))?;
+        } else if let Some((kind, body)) = special_span_shell(&insns, start, end, data_paragraph) {
             UnitBodyShell::Special(kind, body)
+        } else {
+            declined.insert(start, ("shell", insns));
+            continue;
         };
         if !matches!(shell, UnitBodyShell::Special("assembler", _)) {
             voters += 1;
@@ -1039,10 +1055,14 @@ pub fn plan_linked_bodies(
         match shell {
             UnitBodyShell::Frame(shell) => {
                 if gplus != unit_gplus {
-                    return Err((start, "g-mixed"));
+                    declined.insert(start, ("g-mixed", insns));
+                    continue;
                 }
                 let stack_check = check.is_some() && shell.check_offset == check;
-                let body = span_middle(&insns, start, &shell, stack_check).ok_or((start, "empty"))?;
+                let Some(body) = span_middle(&insns, start, &shell, stack_check) else {
+                    declined.insert(start, ("empty", insns));
+                    continue;
+                };
                 let instructions = body.indices.into_iter().map(|index| insns[index].clone()).collect();
                 procedures.push(LinkedProcedureBody {
                     start, end, body_start: body.start, body_end: body.end, instructions,
@@ -1071,14 +1091,26 @@ pub fn plan_linked_unit(
     entries: IndexMap<i64, String>,
     extra_entries: std::collections::BTreeMap<i64, String>,
 ) -> Result<LinkedUnitPlan, &'static str> {
+    let (plan, referenced_init) = plan_linked_candidate(exe, paragraph, entries, extra_entries)?;
+    if referenced_init {
+        return Err("init-call");
+    }
+    Ok(plan)
+}
+
+/// A separate reference to the startup entry precludes rewriting it as
+/// an initialization section, but not recovering the other interfaces.
+pub(crate) fn plan_linked_candidate(
+    exe: &Mz, paragraph: i64, entries: IndexMap<i64, String>, extra_entries: BTreeMap<i64, String>,
+) -> Result<(LinkedUnitPlan, bool), &'static str> {
     let code = analyse_linked_code(exe, paragraph).ok_or("bounds")?;
     let main = decode_main(exe);
     let init = unit_init_entries(&main.instructions).get(&paragraph).copied();
-    if let Some(init) = init {
+    let referenced_init = init.is_some_and(|init| {
         let startup_end = split_main(&main.instructions, true).and_then(|split| {
             main.instructions.get(split.body.start).map(|insn| insn.addr)
         }).unwrap_or(0);
-        let called_outside_startup = exe.relocs.iter().any(|&(holder, offset)| {
+        exe.relocs.iter().any(|&(holder, offset)| {
             let site = holder * 16 + offset;
             if site < 3 {
                 return false;
@@ -1088,11 +1120,8 @@ pub fn plan_linked_unit(
                 && exe.image.get(site - 2..site) == Some(&(init as u16).to_le_bytes())
                 && (holder != exe.cs || !(exe.ip..startup_end).contains(&(offset - 3))
                     || exe.image[site - 3] != 0x9A)
-        });
-        if called_outside_startup {
-            return Err("init-call");
-        }
-    }
+        })
+    });
     let (starts, entries) = linked_entries(&code.spans, init, entries, extra_entries)
         .map_err(|gate| match gate {
             EntryGate::NoSpans => "no-spans",
@@ -1111,7 +1140,9 @@ pub fn plan_linked_unit(
     let (_, records) = linked_strings(exe, paragraph).ok_or("bounds")?;
     let sizes: Vec<_> = records.iter().map(|record| (record.offset, record.bytes.len() as i64)).collect();
     let run_ranges = tiled_literal_ranges(&code.spans, &sizes).ok_or("tiling")?;
-    Ok(LinkedUnitPlan { code, init, starts, entries, records, run_ranges, system, helpers, relocations })
+    let init = init.filter(|_| !referenced_init);
+    Ok((LinkedUnitPlan { code, init, starts, entries, records, run_ranges, system, helpers, relocations },
+        referenced_init))
 }
 
 /// Analyse a linked unit using the same startup trace as the main segment.

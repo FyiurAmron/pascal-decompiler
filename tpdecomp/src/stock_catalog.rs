@@ -136,8 +136,18 @@ impl PatchedUnit {
         result
     }
 
-    pub(crate) fn matches(&self, image: &Mz, paragraph: i64, size: i64) -> bool {
-        self.catalog.match_segment(image, paragraph, size, None).is_some_and(|segment| !segment.code.is_empty())
+    /// A complete recorded block is independent evidence even when a
+    /// different block lost the anchor for the live stock-window scan.
+    fn public_names(&self, code: &[u8], fixes: &HashSet<usize>) -> Option<indexmap::IndexMap<i64, String>> {
+        let hits = self.catalog.find_code(code, fixes, 24);
+        let [hit] = hits.as_slice() else { return None };
+        // A second placement would make even this provider's offsets ambiguous.
+        if (hit.offset + 1..=code.len().saturating_sub(hit.block.code.len()))
+            .any(|base| hit.block.matches(code, base, fixes))
+        {
+            return None;
+        }
+        Some(entry_names(&hits, &["patch"]))
     }
 
     /// Recover the DATA contribution of a matched object when its unit's
@@ -232,10 +242,18 @@ impl StockCatalog {
         &self, image: &Mz, layout: &mut BundleLayout, kinds: &HashMap<i64, SegmentKind>,
         inits: &indexmap::IndexMap<i64, i64>,
     ) -> StockBindings {
+        self.bind_with_patches(image, layout, kinds, inits, &[]).0
+    }
+
+    pub(crate) fn bind_with_patches<'a>(
+        &self, image: &Mz, layout: &mut BundleLayout, kinds: &HashMap<i64, SegmentKind>,
+        inits: &indexmap::IndexMap<i64, i64>, patches: &'a [PatchedUnit],
+    ) -> (StockBindings, HashMap<i64, &'a PatchedUnit>) {
         const BUILDS: &[&str] = &["7.01", "7.0"];
         let sizes: HashMap<_, _> = image.relocation_segment_ranges().into_iter()
             .map(|(start, end)| (start, (end - start) * 16)).collect();
         let mut patched_paragraphs = HashSet::new();
+        let mut matched_patches = HashMap::new();
         let mut proposed = indexmap::IndexMap::new();
         let mut providers = indexmap::IndexMap::new();
         let mut candidates = indexmap::IndexMap::new();
@@ -259,14 +277,26 @@ impl StockCatalog {
             let mut evidence = matched.code.iter().map(|hit| hit.block.unit.as_str())
                 .chain(windows.iter().map(|window| window.block.unit.as_str()))
                 .chain(matched.initializers.iter().map(|block| block.unit.as_str()));
-            if let Some(first) = evidence.next() {
-                if evidence.all(|name| name.eq_ignore_ascii_case(first)) {
-                    providers.insert(paragraph, first.to_owned());
-                }
+            let first = evidence.next();
+            let conflicting = first.is_some_and(|first| evidence.any(|name| !name.eq_ignore_ascii_case(first)));
+            if let Some(first) = first.filter(|_| !conflicting) {
+                providers.insert(paragraph, first.to_owned());
             }
             let mut names = entry_names(&matched.code, BUILDS);
             for window in windows {
                 names.extend(agreed_names(window.names.iter().map(|(offset, name, build)| (*offset, name.as_str(), *build)), BUILDS));
+            }
+            let mut hits = patches.iter().filter_map(|patch| Some((patch, patch.public_names(code, &fixes)?)));
+            if let Some((patch, extra)) = hits.next() {
+                if !conflicting && hits.next().is_none()
+                    && providers.get(&paragraph).is_none_or(|name| name.eq_ignore_ascii_case(&patch.name))
+                    && extra.iter().all(|(off, name)| names.get(off).is_none_or(|live| name == live))
+                {
+                    patched_paragraphs.insert(paragraph);
+                    matched_patches.insert(paragraph, patch);
+                    providers.insert(paragraph, patch.name.clone());
+                    names.extend(extra);
+                }
             }
             if let Some(entries) = layout.entries.get(&paragraph) {
                 names.retain(|offset, _| entries.contains_key(offset));
@@ -322,7 +352,7 @@ impl StockCatalog {
         for paragraph in demoted.keys() {
             layout.units[paragraph].0.insert(0, '_');
         }
-        StockBindings { providers, demoted, patched_paragraphs, repoints }
+        (StockBindings { providers, demoted, patched_paragraphs, repoints }, matched_patches)
     }
 
     /// Compare names within a partly changed block at evidenced placements.

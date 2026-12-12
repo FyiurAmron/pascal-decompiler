@@ -1,6 +1,6 @@
 //! Preserve byte ownership when pre-entry source moves into procedure pieces.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
@@ -143,6 +143,144 @@ pub fn pre_entry_asm_items(
         }
     }
     lines
+}
+
+/// `_qualify_chunk_write_stmts` has only global names, unlike a converted
+/// unit body which can also render frame locals, parameters and table fields.
+fn chunk_write_part(
+    group: &crate::s1a::WriteGroup, variables: &IndexMap<i64, (String, String)>,
+    literals: &HashMap<i64, String>,
+) -> Option<String> {
+    use crate::s1b_help::{WriteGroup, computed_text, pas_string_literal, real_literal};
+
+    let name = |off: i64, kinds: &[&str]| variables.get(&off)
+        .filter(|(_, kind)| kinds.contains(&kind.as_str())).map(|(name, _)| name.clone());
+    let (value, width) = match WriteGroup::from(group) {
+        WriteGroup::Str(seg, off) if seg == "cs" => return literals.get(&off).cloned(),
+        WriteGroup::Str(seg, off) if seg == "ds" => return name(off, &["string"]),
+        WriteGroup::Char(byte) => return Some(pas_string_literal(&[byte])),
+        WriteGroup::Computed(expr) => return Some(computed_text(&expr, variables)?.0),
+        WriteGroup::Long(off, width) => (name(off, &["integer", "longint"])?, width),
+        WriteGroup::WordLong(off, width) => (name(off, &["word"])?, width),
+        WriteGroup::ByteLong(space, off, width) if space == "global" => (name(off, &["byte"])?, width),
+        WriteGroup::Cbw(off, width) => {
+            let value = name(off, &["shortint"]).or_else(|| name(off, &["byte"]).map(|v| format!("ShortInt({v})")))?;
+            (value, width)
+        }
+        WriteGroup::RealTrunc { source_tag, source_val, operator, raw, width } => {
+            let kind = match source_tag.as_str() {
+                "long" => "longint", "int" => "integer", _ => return None,
+            };
+            let source = name(source_val, &[kind])?;
+            (format!("Trunc({source} {operator} {})", real_literal(&raw)), width)
+        }
+        _ => return None,
+    };
+    Some(if width == 0 { value } else { format!("{value}:{width}") })
+}
+
+/// Only records already hoisted by the main-side rows lack a leading note
+/// in `_splice_pre_entry_unit_spans`. A shell can pool many more records.
+pub(crate) fn chunk_hoisted_literals(layout: &PreEntryLayout, main: &crate::s1b::Engine) -> HashSet<i64> {
+    use crate::s1a;
+
+    let variables = &main.ctx.variables;
+    let helpers = &main.helper_names;
+    let mut literals = HashMap::new();
+    let mut targets: BTreeSet<_> = main.insns.iter().filter_map(|ins| ins.branch_target).collect();
+    for region in &layout.regions {
+        match &region.kind {
+            PreEntryKind::Literal(text) if !text.is_empty() => {
+                literals.insert(region.start, crate::s1b_help::pas_string_literal(text));
+            }
+            PreEntryKind::Code(code) => targets.extend(code.iter().filter_map(|ins| ins.branch_target)),
+            _ => {}
+        }
+    }
+
+    let mut hoisted = HashSet::new();
+    let mut namers = HashMap::<i64, Vec<i64>>::new();
+    let (mut assigns, mut compares, mut writes) = (Vec::new(), Vec::new(), Vec::new());
+    for region in &layout.regions {
+        let PreEntryKind::Code(code) = &region.kind else { continue };
+        for (index, pair) in code.windows(2).enumerate() {
+            let [0xBF, lo, hi] = pair[0].raw.as_slice() else { continue };
+            let off = i64::from(u16::from_le_bytes([*lo, *hi]));
+            let addr = pair[0].addr;
+            let index = index as i64;
+            let fits = |len: i64| targets.range(addr + 1..addr + len).next().is_none()
+                && layout.spans.iter().any(|&(low, high)| low <= addr && addr + len <= high);
+            if pair[1].raw == [0x0E] {
+                let Some(text) = literals.get(&off) else { continue };
+                namers.entry(off).or_default().push(addr);
+                if let Some((dst, _, 0xFF, len)) = s1a::str_const_assign(code, index, helpers) {
+                    let Some((name, kind)) = variables.get(&dst) else { continue };
+                    if kind == "string" && fits(len) && format!("  {name} := {text};").chars().count() <= 120 {
+                        assigns.push(addr..addr + len);
+                    }
+                }
+                continue;
+            }
+            if pair[1].raw != [0x1E] || pair[0].reloc {
+                continue;
+            }
+            let Some((name, kind)) = variables.get(&off) else { continue };
+            if kind == "string" {
+                if let Some((_, lit, target, len, cond)) = s1a::str_eq_cmp(code, index, helpers, false, None) {
+                    let Some(text) = literals.get(&lit) else { continue };
+                    let op = if cond == "=" { "<>" } else { "=" };
+                    let label = crate::s4::pascal_label_name(target);
+                    if fits(len) && layout.spans.iter().any(|&(low, high)| low <= addr && target < high)
+                        && format!("  if {name} {op} {text} then goto {label};").chars().count() <= 127
+                    {
+                        compares.push(addr..addr + len);
+                    }
+                }
+                continue;
+            }
+            if kind != "text" {
+                continue;
+            }
+            if let Some((_, lit, len)) = s1a::assign_call(code, index, helpers) {
+                if fits(len) && literals.contains_key(&lit) {
+                    hoisted.insert(lit);
+                }
+                continue;
+            }
+            let file = s1a::file_argument(&main.standard_files, name, off);
+            if let Some((_, lit, len)) = s1a::writeln_call(code, index, helpers) {
+                let Some(text) = literals.get(&lit) else { continue };
+                if fits(len) && format!("  WriteLn({file}{text});").chars().count() <= 127 {
+                    hoisted.insert(lit);
+                }
+                continue;
+            }
+            let Some((_, groups, newline, len)) = s1a::write_stmt(code, index, helpers, None, None, None, None)
+                else { continue };
+            if !fits(len) || newline && groups.len() == 1
+                || !groups.iter().any(|g| matches!(g, s1a::WriteGroup::Str(seg, _) if seg == "cs"))
+            {
+                continue;
+            }
+            let parts = groups.iter().map(|g| chunk_write_part(g, variables, &literals));
+            let Some(parts) = parts.collect::<Option<Vec<_>>>() else { continue };
+            let verb = if newline { "WriteLn" } else { "Write" };
+            let folded = s1a::fold_call(&format!("  {verb}({file}"), &parts, ");", ",", 100, 116);
+            if folded.iter().all(|line| line.chars().count() <= 120) {
+                writes.push(addr..addr + len);
+            }
+        }
+    }
+    // `_owned_chunk_literals` and `_owned_cond_literals` require every
+    // MOV DI / PUSH CS use to belong to the same qualified statement family.
+    for (lit, uses) in namers {
+        if [&assigns, &compares, &writes].iter().any(|ranges| {
+            uses.iter().all(|addr| ranges.iter().any(|range| range.contains(addr)))
+        }) {
+            hoisted.insert(lit);
+        }
+    }
+    hoisted
 }
 
 /// Group source lines with the procedure whose address range owns them.
@@ -433,7 +571,14 @@ pub(crate) struct ParameterHeader {
     pub start: i64,
     pub records: Vec<i64>,
     pub declaration: String,
+    pub string_types: BTreeMap<i64, String>,
+    pub single_string: bool,
     pub pool: Vec<MirrorLine>,
+}
+
+pub(crate) fn single_string_input(slots: &[ParamSlotMirror]) -> bool {
+    matches!(slots, [slot] if slot.size == 4 && !slot.is_var && !slot.is_link
+        && !slot.is_result && slot.typename == "string")
 }
 
 /// Check that a shell owns all bytes in its preceding literal run.
@@ -481,10 +626,9 @@ fn pool_gap(
     Some((records, pool))
 }
 
-/// `_pool_trailing_records` for a listing without variables. No live statement
-/// has claimed a literal, so the final data piece must cover the entire run.
-pub(crate) fn unbound_trailing_pool(
-    data: &[u8], low: i64, piece: &[MirrorLine], relocations: &HashSet<i64>, comments: bool,
+/// The listing must cover the entire record run once, in order, as data.
+fn raw_record_pool(
+    data: &[u8], low: i64, high: i64, piece: &[MirrorLine], references: &HashSet<i64>, relocations: &HashSet<i64>,
 ) -> Option<Vec<MirrorLine>> {
     let mut cursor = low;
     for line in piece.iter().filter(|line| !line.is_comment) {
@@ -496,10 +640,18 @@ pub(crate) fn unbound_trailing_pool(
         }
         cursor = end;
     }
-    if cursor == low || cursor != data.len() as i64 {
+    if cursor == low || cursor != high {
         return None;
     }
-    let (_, mut pool) = pool_gap(data, low, cursor, &HashSet::new(), relocations, None)?;
+    pool_gap(data, low, high, references, relocations, None).map(|(_, pool)| pool)
+}
+
+/// `_pool_trailing_records` for a listing without variables. No live statement
+/// has claimed a literal, so the final data piece must cover the entire run.
+pub(crate) fn unbound_trailing_pool(
+    data: &[u8], low: i64, piece: &[MirrorLine], relocations: &HashSet<i64>, comments: bool,
+) -> Option<Vec<MirrorLine>> {
+    let mut pool = raw_record_pool(data, low, data.len() as i64, piece, &HashSet::new(), relocations)?;
     if comments {
         pool.insert(0, MirrorLine { is_comment: true, ..Default::default() });
     }
@@ -596,6 +748,63 @@ pub struct PreEntryCandidate {
     pub votes: Vec<VsinkVote>,
 }
 
+/// Match the bytes and the three removable lines of an unchecked near frame.
+/// The splitter has already removed the final C3. Callers must also account
+/// for every edge that would lose a target when the frame becomes implicit.
+fn unchecked_frame(
+    piece: &[MirrorLine], data: &[u8], start: i64, end: i64, g_plus: bool,
+) -> Option<[(i64, i64); 3]> {
+    let raw = data.get(start as usize..end as usize)?;
+    let teardown = if g_plus { 0xC9 } else { 0x5D };
+    let frame = [(start, start + 1), (start + 1, start + 3), (end - 2, end - 1)];
+    let mut spans = piece.iter().filter_map(|line| line.span);
+    if !raw.starts_with(&[0x55, 0x89, 0xE5]) || !raw.ends_with(&[teardown, 0xC3])
+        || spans.next() != Some(frame[0]) || spans.next() != Some(frame[1]) || spans.next_back() != Some(frame[2])
+        || piece.iter().any(|line| line.span.is_some_and(|span| frame.contains(&span))
+            && (line.is_pascal() || !line.defs.is_empty() || !line.refs.is_empty()))
+    {
+        return None;
+    }
+    Some(frame)
+}
+
+impl PreEntryCandidate {
+    /// An unchecked `begin` wrapper supplies both frame ends, even when
+    /// the middle still adjusts SP explicitly (probes/py/beginframe_probe.py).
+    pub(crate) fn prepare_raw_frame(
+        &self, piece: &mut Vec<MirrorLine>, index: usize, data: &[u8], code: &[MInsn], g_plus: bool,
+    ) -> bool {
+        if self.shell.is_some() || self.sized_frame || !self.slots.is_empty()
+            || !piece.iter().any(|line| line.stmt)
+        {
+            return true;
+        }
+        let (start, end) = (self.start, self.end);
+        if self.run_start != start {
+            return false;
+        }
+        let Some(frame) = unchecked_frame(piece, data, start, end, g_plus) else { return false };
+        // Check the original edges: the converted middle can already have
+        // lost the label on the teardown. Only entry calls can be rebound.
+        let entry_call = |insn: &MInsn| insn.branch_target == Some(start) && !insn.reloc
+            && matches!(insn.raw.as_slice(), [0xE8, _, _]);
+        if code.iter().any(|insn| insn.branch_target.is_some_and(|target| {
+            (start..start + 3).contains(&target) && !entry_call(insn) || (end - 2..end).contains(&target)
+        })) {
+            return false;
+        }
+        piece.retain(|line| !line.span.is_some_and(|span| frame.contains(&span))
+            && !(line.span.is_none() && line.defs == [start]));
+        for line in piece {
+            if line.insn.as_ref().is_some_and(entry_call) {
+                line.text = piece_call(index, 0);
+                line.refs.clear();
+            }
+        }
+        true
+    }
+}
+
 pub struct PreEntryScan {
     pub entries: BTreeSet<i64>,
     pub candidates: Vec<PreEntryCandidate>,
@@ -661,7 +870,7 @@ pub fn scan_pre_entry_spans(
     let check = (check_offsets.len() == 1).then(|| check_offsets.iter().copied().next()).flatten();
     let mut candidates = Vec::new();
     let mut rejected = Vec::new();
-    let mut conversion_rejections = Vec::new();
+    let mut jobs = Vec::new();
 
     for (&(start, end), &(run_start, _)) in located.iter().zip(&context.run_ranges) {
         let full = &bodies[&start];
@@ -697,6 +906,10 @@ pub fn scan_pre_entry_spans(
             continue;
         }
 
+        jobs.push((start, end, run_start, run, full, head, middle, slots, enter));
+    }
+
+    let outcomes = crate::parallel::ordered(jobs, 2, |(start, end, run_start, run, full, head, middle, slots, enter)| {
         let mut span_context = context.clone();
         span_context.record_text = run.iter().map(|&offset| (offset, records[&offset].clone())).collect();
         span_context.run_order = run.clone();
@@ -729,35 +942,28 @@ pub fn scan_pre_entry_spans(
             if owned && converted.engine.found.pool.is_empty()
                 && !run.iter().all(|offset| converted.engine.found.order.contains(offset))
             {
-                conversion_rejections.push((start, "literal-run-owned-elsewhere".into()));
-                continue;
+                return Err((start, "literal-run-owned-elsewhere".into()));
             }
             let shell = PreEntryShell { checked, locals: converted.declarations.clone(), result: converted.function_type };
             candidate_from_conversion(start, end, run_start, run, converted, slots, Some(shell), false, has_params)
         } else {
             if enter {
-                conversion_rejections.push((start, "enter-needs-shell".into()));
-                continue;
+                return Err((start, "enter-needs-shell".into()));
             }
             span_context.sub_sp = crate::s1a::frame_temp_bytes(slots);
-            let converted = match convert_linked_span(middle.to_vec(), span_context, &returns, slots.to_vec(), comments) {
-                Ok(converted) => converted,
-                Err(reason) => {
+            let converted = convert_linked_span(middle.to_vec(), span_context, &returns, slots.to_vec(), comments)
+                .map_err(|reason| {
                     let message = if reason == "shapes" { "unit-scan-declined".into() } else { format!("unit-{reason}") };
-                    conversion_rejections.push((start, message));
-                    continue;
-                }
-            };
+                    (start, message)
+                })?;
             let shapes = &converted.engine.found;
             if shapes.flats.is_empty() && shapes.conds.is_empty() && shapes.ors.is_empty()
                 && shapes.repeats.is_empty() && shapes.gotos.is_empty() && shapes.fors.is_empty() && shapes.cases.is_empty()
             {
-                conversion_rejections.push((start, "no-native-shape".into()));
-                continue;
+                return Err((start, "no-native-shape".into()));
             }
             if owned {
-                conversion_rejections.push((start, "literal-run-owned-elsewhere".into()));
-                continue;
+                return Err((start, "literal-run-owned-elsewhere".into()));
             }
             let sized = if full.len() >= 5 && matches!(full[2].raw.as_slice(), [0xB8, _, _]) {
                 let allocate = 3 + usize::from(full[3].id == X86_INS_LCALL);
@@ -770,9 +976,14 @@ pub fn scan_pre_entry_spans(
             });
             candidate_from_conversion(start, end, run_start, run, converted, slots.to_vec(), None, sized, has_params)
         };
-        candidates.push(candidate);
+        Ok(candidate)
+    });
+    for outcome in outcomes {
+        match outcome {
+            Ok(candidate) => candidates.push(candidate),
+            Err(reason) => rejected.push(reason),
+        }
     }
-    rejected.extend(conversion_rejections);
     PreEntryScan { entries, candidates, rejected }
 }
 
@@ -782,6 +993,8 @@ pub struct PreEntrySplice {
     pub headers: HashMap<i64, (String, Option<&'static str>)>,
     pub bases: HashMap<usize, i64>,
     pub frames: HashMap<i64, PreEntryShell>,
+    /// Original leading notes, kept off the statement tape until source emission.
+    pub(crate) literal_notes: Vec<(usize, Vec<MirrorLine>)>,
 }
 
 fn line_bounds(lines: &[MirrorLine]) -> Option<(i64, i64)> {
@@ -959,7 +1172,11 @@ fn try_splice_pre_entry_spans(
     for candidate in candidates {
         let start = candidate.start;
         let end = candidate.end;
-        if cut_starts.contains(&start) && candidate.shell.is_none() {
+        // A capped value shell would need a named type to regenerate the
+        // copy. Prefer the cut's raw copy over an inline string[N] formal.
+        if cut_starts.contains(&start) && (candidate.shell.is_none()
+            || candidate.slots.iter().any(|slot| string_bound(slot).is_some()))
+        {
             continue;
         }
         let index = entries.get(&start).copied().or_else(|| {
@@ -1094,12 +1311,12 @@ fn try_splice_pre_entry_spans(
             }
         }).collect::<Option<Vec<_>>>();
         if let Some(replacements) = resolved {
-            groups[index] = replacements.into_iter().flatten().collect();
-            if candidate.shell.is_some() {
-                // Pascal now pools the records whose raw bytes this shell replaced.
-                groups[index].retain(|line| {
-                    line.literal_note_at.is_none_or(|offset| !records.contains(&offset))
-                });
+            let (notes, lines): (Vec<_>, Vec<_>) = replacements.into_iter().flatten().partition(|line| {
+                candidate.shell.is_some() && line.literal_note_at.is_some_and(|offset| records.contains(&offset))
+            });
+            groups[index] = lines;
+            if !notes.is_empty() {
+                result.literal_notes.push((index, notes));
             }
         } else {
             // A rejected conversion can have split a piece, shifted every
@@ -1119,6 +1336,10 @@ fn candidate_from_conversion(
         slots, shell, sized_frame, has_params,
         needs_vrelax: !converted.engine.ctx.vrelax.is_empty(), votes: converted.engine.ctx.vsink,
     }
+}
+
+fn string_bound(slot: &ParamSlotMirror) -> Option<i64> {
+    slot.capacity.filter(|&capacity| capacity != 0)
 }
 
 /// Find near parameter wrappers with an empty or reproducible leading pool.
@@ -1142,8 +1363,10 @@ pub(crate) fn parameter_headers(
             boundary = *end;
             continue;
         }
-        let Some((slots, _)) = recovered.get(start) else { continue };
+        let Some((slots, popped)) = recovered.get(start) else { continue };
         // A branch to POP BP may keep its label on the regenerated tail.
+        // $G is global: switching back after one wrapper gives Error 17
+        // (probes/py/mixedg_probe.py). Preserve a different teardown raw.
         if boundary != previous || *start < boundary
             || !data[*start as usize..*end as usize].starts_with(&[0x55, 0x89, 0xE5])
             || data[(end - 4) as usize] != epilogue_opcode
@@ -1154,21 +1377,99 @@ pub(crate) fn parameter_headers(
         if (end - 3..*end).any(|offset| references.contains(&offset)) {
             continue;
         }
-        if slots.iter().any(|slot| {
-            slot.is_link || slot.is_result || slot.capacity.is_some_and(|capacity| capacity != 0)
-        }) {
+        // The caller owns the hidden result pointer just above the RET N
+        // area. Keep its BP access raw and its index in the declaration order.
+        if slots.iter().any(|slot| slot.is_link || slot.is_result && slot.offset != 4 + *popped)
+            || slots.iter().filter(|slot| !slot.is_result).map(|slot| slot.size).sum::<i64>() != *popped
+        {
             continue;
         }
         let Some((records, pool)) = pool_gap(data, boundary, *start, references, relocations, string_var) else {
             continue;
         };
-        let declaration = crate::unit_text::parameter_declarations(slots, !pool.is_empty(), &Default::default());
+        // TPC requires a named type for bounded formals. The raw body
+        // already copies its input, so pass the original far pointer
+        // without adding a compiler copy (probes/py/asmparam_probe.py).
+        let string_types = slots.iter().filter(|slot| slot.typename == "string" && !slot.is_result)
+            .filter_map(string_bound).map(|cap| (cap, format!("TPDSTR{cap}"))).collect();
+        let declaration = crate::unit_text::parameter_declarations(slots, true, &string_types);
         if !declaration.is_empty() {
-            headers.insert(*end, ParameterHeader { start: *start, records, declaration, pool });
+            let single_string = single_string_input(slots) && string_types.is_empty();
+            headers.insert(*end, ParameterHeader {
+                start: *start, records, declaration, string_types, single_string, pool,
+            });
             boundary = *end;
         }
     }
     headers
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod raw_parameter_tests {
+    use super::*;
+
+    // Put the near frames before a minimal TP7 main with relocated System
+    // calls. All argument pushes in these cases come from a sibling frame.
+    fn render(prefix: &[u8]) -> String {
+        let ip = prefix.len() as i64;
+        let mut image = prefix.to_vec();
+        image.extend_from_slice(b"\x9a\0\0\x10\0\x55\x89\xe5\x90\x5d\x31\xc0\x9a\x16\x01\x10\0");
+        let relocs = [(0, ip + 3), (0, image.len() as i64 - 2)];
+        image.resize(256, 0);
+        image.extend_from_slice(crate::artifact::TP70_EXE_SIGNATURE);
+        let mut raw = crate::mz::wrap_forged_mz(&image, &relocs, 0, ip, 16, 0x4000).unwrap();
+        // The forge writes its relocation records immediately after the header.
+        raw[24..26].copy_from_slice(&28u16.to_le_bytes());
+        crate::main_text::reconstruct_main_70(&raw, std::path::Path::new("PARAM.EXE"), false).unwrap()
+    }
+
+    #[test]
+    fn hidden_result_keeps_its_bp_access_but_only_the_word_is_popped() {
+        // Six bytes pushed, RET 2. A0 is the destination at BP+6.
+        let source = render(b"\x55\x89\xe5\xc4\x7e\x06\xa4\x5d\xc2\x02\0\
+                              \x55\x89\xe5\x1e\x57\x50\xe8\xec\xff\x5d\xc3");
+        assert!(source.contains("procedure TPD_CODE_PREFIX_00(A1: Word);"));
+        assert!(source.contains("les di, [bp + 6]"));
+        assert!(source.contains("procedure TPD_CODE_PREFIX_01;"));
+        assert!(source.contains("push ds") && source.contains("push di") && source.contains("push ax"));
+        assert!(source.contains("call TPD_CODE_PREFIX_00"));
+    }
+
+    #[test]
+    fn bounded_input_keeps_the_raw_copy_even_with_a_convertible_shell() {
+        let short = b"\x55\x89\xe5\xc5\x76\x04\xac\x3c\x05\xf3\xa4\x5d\xc2\x04\0\
+                      \x55\x89\xe5\x1e\x57\xe8\xe9\xff\x5d\xc3";
+        // This frame allocates the 22-byte temporary for string[20].
+        let sized = b"\x55\x89\xe5\x83\xec\x16\x8c\xd3\x8e\xc3\x8c\xdb\xfc\x8d\x7e\xea\
+                      \xc5\x76\x04\xac\x3c\x14\x76\x02\xb0\x14\xaa\x91\x30\xed\xf3\xa4\
+                      \x8e\xdb\x89\xec\x5d\xc2\x04\0\x55\x89\xe5\x1e\x57\xe8\xd0\xff\x5d\xc3";
+        for (prefix, cap) in [(short.as_slice(), 5), (sized.as_slice(), 20)] {
+            let source = render(prefix);
+            assert!(source.contains(&format!("  TPDSTR{cap} = string[{cap}];")));
+            assert!(source.contains(&format!("procedure TPD_CODE_PREFIX_00(const A0: TPDSTR{cap});")));
+            assert_eq!(source.matches("cmp al,").count(), 1);
+            assert_eq!(source.matches("rep movsb").count(), 1);
+            assert!(source.contains("call TPD_CODE_PREFIX_00"));
+        }
+    }
+
+    #[test]
+    fn result_cut_releases_the_next_frame_but_still_requires_a_matching_tail() {
+        let data = b"\x55\x89\xe5\xc4\x7e\x06\xa4\x5d\xc2\x02\0\
+                     \x55\x89\xe5\x8b\x46\x04\x5d\xc2\x02\0\x55\x89\xe5\x90\x5d\xc3";
+        let headers = |data: &[u8], tail| {
+            let empty = HashSet::new();
+            let layout = crate::exe::pre_entry_layout(data, &empty);
+            parameter_headers(data, &layout, &empty, &empty, &[], &IndexMap::new(), &HashMap::new(), tail)
+        };
+        let cuts = headers(data, 0x5d);
+        assert_eq!(cuts[&11].declaration, "(A1: Word)");
+        assert_eq!(cuts[&21].declaration, "(A0: Word)");
+        assert!(headers(data, 0xc9).is_empty());
+        let mut displaced = *data;
+        displaced[5] = 8; // A gap separates RET 2's word from the far destination.
+        assert!(!headers(&displaced, 0x5d).contains_key(&11));
+    }
 }
 
 /// Map the start of each piece and its first instruction or statement.
@@ -1295,6 +1596,233 @@ pub fn qualify_chunk_num_conds(
     qualified
 }
 
+/// Lift straight skips, adjacent skips to one join and complete conditional
+/// transfers. Keep the original BASM identities around them so the splitter
+/// can promote incoming jumps across the new blocks.
+fn numeric_guards(
+    piece: &[MirrorLine], code: &[MInsn], start: i64, end: i64,
+    variables: &HashMap<i64, (String, String)>,
+) -> Option<Vec<MirrorLine>> {
+    use crate::s1a::{long_cond, num_cond};
+    use crate::x86_ids::{
+        X86_INS_CALL, X86_INS_IRET, X86_INS_JMP, X86_INS_LCALL, X86_INS_LJMP, X86_INS_RET, X86_INS_RETF,
+    };
+
+    // A caller can acquire a Pascal call marker during binding. Do not
+    // change its wrapper mode, or try to structure an early exit.
+    if code.iter().any(|ins| {
+        matches!(ins.id, X86_INS_CALL | X86_INS_LCALL | X86_INS_RET | X86_INS_RETF | X86_INS_IRET
+            | X86_INS_LJMP)
+            || ins.branch_target.is_some_and(|target| !(start + 3..=end - 2).contains(&target))
+    }) || piece.iter().any(|line| line.jump_target.is_some()) {
+        return None;
+    }
+    let targets: HashSet<_> = code.iter().filter_map(|ins| ins.branch_target).collect();
+    let transfers: HashMap<_, _> = code.iter().filter(|ins| ins.id == X86_INS_JMP)
+        .filter_map(|ins| Some((ins.addr, ins.branch_target?))).collect();
+    let sites: IndexMap<_, _> = code.iter().enumerate().filter_map(|(i, ins)| {
+        let hit = long_cond(code, i as i64).or_else(|| num_cond(code, i as i64, false))?;
+        (!hit.5.ends_with("-over")).then_some((ins.addr, hit))
+    }).collect();
+    let qualified = qualify_chunk_num_conds(&sites, variables, &targets, &[(start, end)], Some(&transfers));
+    let mut guards = qualified.iter().peekable();
+    let mut lines = Vec::new();
+    let mut labels = HashSet::new();
+    let mut cursor = 0;
+    while let Some((&addr, (header, twin, width, join, _))) = guards.next() {
+        let mut stop = addr + *width;
+        let mut parts = vec![header.strip_prefix("  if ")?.strip_suffix(" then")?];
+        while let Some((&next, (inner, _, length, target, _))) = guards.peek().copied() {
+            if next != stop || target != join || targets.contains(&next) {
+                break;
+            }
+            parts.push(inner.strip_prefix("  if ")?.strip_suffix(" then")?);
+            stop += *length;
+            guards.next();
+        }
+        let condition = if parts.len() == 1 {
+            header.clone()
+        } else {
+            format!("  if ({}) then", parts.join(") and ("))
+        };
+        if stop >= *join {
+            return None;
+        }
+        // Cut after the last byte, not at the next instruction: its label
+        // belongs on the far side of the begin/end boundary.
+        let head = cursor + piece[cursor..].iter().position(|line| line.span.is_some_and(|s| s.0 == addr))?;
+        let body = head + 1 + piece[head..].iter().position(|line| line.span.is_some_and(|s| s.1 == stop))?;
+        let tail = body + 1 + piece[body..].iter().position(|line| line.span.is_some_and(|s| s.1 == *join))?;
+        if piece[head..body].iter().any(|line| line.insn.is_none() || !line.defs.is_empty())
+            || piece[body - 1].insn.as_ref()?.branch_target != Some(*join)
+        {
+            return None;
+        }
+        lines.extend_from_slice(&piece[cursor..head]);
+        if let Some(&target) = transfers.get(&stop) {
+            // TGFWD/TGBCK (probes/py/twingoto_probe.py): TPC emits the
+            // inverted skip AND the JMP. Never spend a lone Jcc on a goto.
+            let [transfer] = &piece[body..tail] else { return None };
+            let jump = transfer.insn.as_ref()?;
+            if !matches!(jump.raw.as_slice(), [0xEB, _] | [0xE9, _, _])
+                || crate::s1a::shortenable_jump(jump) || jump.end() != *join
+                || targets.contains(&stop) || !code.iter().any(|ins| ins.addr == target)
+            {
+                return None;
+            }
+            let text = if parts.len() == 1 && sites[&addr].0 == "long" {
+                twin.clone()?
+            } else {
+                format!("{condition} goto {};", crate::s4::pascal_label_name(target))
+            };
+            if text.chars().count() > 127 {
+                return None;
+            }
+            labels.insert(target);
+            lines.push(MirrorLine {
+                text, nbytes: *join - addr, span: Some((addr, *join)), stmt: true,
+                refs: vec![target], ..Default::default()
+            });
+        } else {
+            let text = format!("{condition} begin");
+            if text.chars().count() > 127 || piece[body..tail].iter().any(|line| !line.refs.is_empty()) {
+                return None;
+            }
+            lines.push(MirrorLine { text, nbytes: stop - addr, span: Some((addr, stop)), stmt: true, ..Default::default() });
+            lines.extend_from_slice(&piece[body..tail]);
+            lines.push(MirrorLine { text: "  end;".into(), stmt: true, ..Default::default() });
+        }
+        cursor = tail;
+    }
+    if cursor == 0 {
+        return None;
+    }
+    lines.extend_from_slice(&piece[cursor..]);
+    // A transfer left over from an unmatched guard might cross a new
+    // statement boundary. Roll back the piece rather than strand its label.
+    if lines.iter().any(|line| line.insn.as_ref().is_some_and(|ins| ins.id == X86_INS_JMP)
+        || line.insn.is_some() && line.refs.iter().any(|target| labels.contains(target)))
+    {
+        return None;
+    }
+    let live: HashSet<_> = lines.iter().flat_map(|line| line.refs.iter().copied()).collect();
+    // Only the consumed skips can target the implicit teardown. A remaining
+    // jump must still have a real instruction to land on.
+    if live.contains(&(end - 2)) || qualified.keys().any(|addr| live.contains(addr)) {
+        return None;
+    }
+    lines.retain(|line| line.defs.is_empty() || line.defs == [start] || line.defs.iter().any(|addr| live.contains(addr)));
+    for line in &mut lines {
+        if let [target] = line.defs.as_slice() {
+            if labels.remove(target) {
+                line.text = format!("  {}:", crate::s4::pascal_label_name(*target));
+                line.plabel = true;
+                line.refs.push(*target);
+            }
+        }
+    }
+    labels.is_empty().then_some(lines)
+}
+
+/// Keep frame and record bytes in the victim until the whole-shell cost
+/// comparison has run. Only a surviving mixed listing needs this adjustment.
+pub(crate) struct MixedFrame {
+    frame: [(i64, i64); 3],
+    pool: Vec<MirrorLine>,
+}
+
+impl MixedFrame {
+    pub(crate) fn finish(&mut self, piece: &mut Vec<MirrorLine>) {
+        let start = self.frame[0].0;
+        piece.retain(|line| line.literal_note_at.is_none() && line.defs != [start]
+            && line.span.is_none_or(|span| span.0 >= start && !self.frame.contains(&span)));
+        let at = piece.iter().take_while(|line| line.is_comment).count();
+        piece.splice(at..at, self.pool.drain(..));
+    }
+}
+
+/// Qualify complete, isolated leaf frames only after the raw split and RET
+/// accounting. Fused pieces, parameter cuts and the unbound metric tape keep
+/// their own rules. A failed trial leaves the original piece intact.
+pub(crate) fn prepare_mixed_frames(
+    data: &[u8], layout: &PreEntryLayout, relocations: &HashSet<i64>, main: &crate::s1b::Engine,
+    bounds: &[(i64, i64)], pieces: &mut [Vec<MirrorLine>], excluded: &HashSet<i64>, comments: bool,
+) -> HashMap<i64, MixedFrame> {
+    let mut frames = HashMap::new();
+    let mut edges = Vec::new();
+    let mut claimed = HashSet::new();
+    let code = layout.regions.iter().filter_map(|region| match &region.kind {
+        PreEntryKind::Code(insns) => Some(insns.as_slice()),
+        _ => None,
+    });
+    for run in code.chain(std::iter::once(main.insns.as_slice())) {
+        let (direct, anchored) = crate::exe::string_references(run);
+        claimed.extend(direct);
+        claimed.extend(anchored);
+        for ins in run {
+            if let Some(target) = ins.branch_target.or_else(|| {
+                ins.far_call.and_then(|(seg, addr)| (seg == main.ctx.paragraph).then_some(addr))
+            }) {
+                edges.push((ins, target));
+                claimed.insert(target);
+            }
+        }
+    }
+    for (&(low, end), piece) in bounds.iter().zip(pieces) {
+        let pos = layout.spans.partition_point(|&(addr, _)| addr < low);
+        let Some(&(start, high)) = layout.spans.get(pos) else { continue };
+        if high != end || excluded.contains(&start)
+            || layout.spans.get(pos + 1).is_some_and(|&(addr, _)| addr < end)
+            || relocations.iter().any(|offset| (low - 1..end).contains(offset))
+            || edges.iter().any(|&(ins, target)| (start..end).contains(&target) && !(start..end).contains(&ins.addr)
+                && !(target == start && !ins.reloc && matches!(ins.raw.as_slice(), [0xE8, _, _])))
+        {
+            continue;
+        }
+        // The frame must be the same first instruction piece_entries named.
+        let Some(head) = piece.iter().position(|line| line.insn.is_some()) else { continue };
+        let Some(frame) = unchecked_frame(&piece[head..], data, start, end, main.ctx.g_plus) else { continue };
+        let at = layout.regions.partition_point(|region| region.end <= start);
+        let Some(region) = layout.regions.get(at) else { continue };
+        let PreEntryKind::Code(code) = &region.kind else { continue };
+        if region.end < end {
+            continue;
+        }
+        let body = &code[code.partition_point(|ins| ins.addr < start + 3)
+            ..code.partition_point(|ins| ins.addr < end - 2)];
+        let Some(mixed) = numeric_guards(piece, body, start, end, &main.variables_hm) else { continue };
+        if mixed.iter().map(|line| line.nbytes).sum::<i64>() != end - low - 1 {
+            continue;
+        }
+        let mut pool = Vec::new();
+        if low < start {
+            let first = layout.regions.partition_point(|region| region.end <= low);
+            let records: Vec<_> = layout.regions[first..at].iter()
+                .filter(|region| matches!(region.kind, PreEntryKind::Literal(_))).map(|region| region.start).collect();
+            if !run_records_tile(data, low, start, &records) {
+                continue;
+            }
+            let lead = match &piece[..head] {
+                [lead @ .., label] if label.span.is_none() && label.defs == [start] => lead,
+                lead => lead,
+            };
+            let Some(statements) = raw_record_pool(data, low, start, lead, &claimed, relocations) else { continue };
+            pool = statements;
+            if comments {
+                let count = pool.len();
+                pool.insert(0, MirrorLine {
+                    text: format!("  {{ {count} dead statements: they only make TPC pool the string records \
+                        ahead of this procedure and generate no code }}"),
+                    is_comment: true, ..Default::default()
+                });
+            }
+        }
+        *piece = mixed;
+        frames.insert(start, MixedFrame { frame, pool });
+    }
+    frames
+}
+
 /// Name a single global string actual when its complete push run is still raw.
 fn body_string_call<'a>(
     body: &[MInsn], pos: usize, variables: &'a IndexMap<i64, (String, String)>,
@@ -1325,7 +1853,7 @@ fn body_string_call<'a>(
     Some((3, name, run[0].addr, run[3].end() - run[0].addr))
 }
 
-/// Bind global-string pushes at call sites whose spliced source owns the slot.
+/// Bind global-string pushes only at the declared entry, after pool rebasing.
 pub(crate) fn bind_body_string_calls(
     body: &[MInsn], tape: &mut Vec<MirrorLine>, variables: &IndexMap<i64, (String, String)>,
     string_entries: &HashSet<i64>, entries: &HashMap<i64, usize>, starts: &HashMap<usize, i64>,
@@ -1562,6 +2090,9 @@ pub(crate) fn bind_pre_entry_calls_at(
     let mut called = HashSet::new();
     let pieces_count = pieces.len();
     for (index, piece) in pieces.iter_mut().chain(std::iter::once(&mut *body)).enumerate() {
+        // A named raw wrapper needs one uninterrupted assembler body.
+        // A call marker alone cannot turn it into a `begin` procedure.
+        let asm_wrapper = index < pieces_count && starts.contains_key(&index) && !piece.iter().any(|line| line.stmt);
         let mut lines = Vec::with_capacity(piece.len());
         let mut bare_calls = Vec::new();
         for mut line in std::mem::take(piece) {
@@ -1577,7 +2108,7 @@ pub(crate) fn bind_pre_entry_calls_at(
             });
             if let Some((owner, target)) = destination.filter(|&(owner, _)| owner < index) {
                 if let Some(&base) = starts.get(&owner).filter(|&&base| base <= target) {
-                    if !insn.reloc && target == base && bare_spliced.contains(&target) {
+                    if !asm_wrapper && !insn.reloc && target == base && bare_spliced.contains(&target) {
                         bare_calls.push((lines.len(), owner));
                     }
                     line.text = piece_call(owner, target - base);
@@ -1587,7 +2118,12 @@ pub(crate) fn bind_pre_entry_calls_at(
                     continue;
                 }
             }
-            let leaves = line.refs.iter().any(|target| owners.get(target).is_some_and(|&owner| owner != index));
+            // A splice can erase a raw target's definition. Raw pre-entry
+            // instructions require a local def; converted inline ASM runs
+            // carry their own labels as statement text instead.
+            let leaves = line.refs.iter().any(|target| {
+                owners.get(target).map_or(index < pieces_count && !line.stmt, |&owner| owner != index)
+            });
             let unresolved = call.is_some() && line.text.trim_start().starts_with("call near ptr P");
             if leaves || unresolved || destination.is_some_and(|(owner, _)| owner != index) {
                 lines.extend(instruction_as_data(&line, Some(comments)));

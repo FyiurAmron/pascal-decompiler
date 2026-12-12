@@ -161,6 +161,103 @@ pub fn resolve_entry_collisions(layout: &mut BundleLayout, keep: &HashSet<i64>) 
     }
 }
 
+/// Sharpen bare OBJ publics only when every linked call pushes one word.
+pub(crate) fn publish_unary_externals(
+    image: &Mz, layout: &BundleLayout, groups: &UnitGroups,
+    demoted: &HashSet<i64>, patched: &HashSet<i64>,
+    routines: &IndexMap<i64, Result<crate::bundle_render::PreparedUnitRoutines, (i64, &'static str)>>,
+    declarations: &mut HashMap<(i64, String), crate::bundle_object::ObjectPublic>,
+    symbols: &mut crate::main_text::MainBundleSymbols,
+) {
+    // Cycle members compile individually. Only actual merged groups share a PAS.
+    let merged: HashSet<_> = groups.groups.iter().filter(|group| group.len() > 1)
+        .flatten().copied().collect();
+    let mut parked = Vec::new();
+    for (&paragraph, candidate) in routines {
+        if merged.contains(&paragraph) || !layout.entries.contains_key(&paragraph) {
+            continue;
+        }
+        // The plan already excludes demotions and supplied TPUs. Only a
+        // failed plan or a missing span header guarantees an OBJ here.
+        // A recovered zero-arity span has an explicit empty slot vector.
+        if candidate.as_ref().is_ok_and(|unit| {
+            unit.layout.starts.iter().all(|start| unit.slots.contains_key(start))
+        }) {
+            continue;
+        }
+        parked.push(paragraph);
+    }
+    if parked.is_empty() {
+        return;
+    }
+    let cleanup = crate::exe::unit_return_map(image, &parked);
+    let mut wanted = Vec::new();
+    for paragraph in parked {
+        for (&offset, name) in &layout.entries[&paragraph] {
+            let key = (paragraph, offset);
+            if layout.extra_publics[&paragraph].get(name) != Some(&offset)
+                || declarations.contains_key(&(paragraph, name.clone()))
+                || symbols.procedure_interfaces.contains_key(&key)
+                || symbols.signatures.get(&paragraph).is_some_and(|entries| entries.contains_key(&offset))
+                || cleanup.get(&key).is_some_and(|&bytes| bytes != 2)
+            {
+                continue;
+            }
+            wanted.push(key);
+        }
+    }
+    let slots = vec![crate::model::ParamSlotMirror {
+        offset: 6, size: 2, is_var: false, typename: "Word".into(),
+        capacity: None, is_link: false, is_result: false,
+    }];
+    let parameters = crate::unit_text::parameter_declarations(&slots, false, &BTreeMap::new());
+    for (paragraph, offset) in unanimous_word_calls(image, layout, demoted, patched, wanted) {
+        let name = &layout.entries[&paragraph][&offset];
+        declarations.insert((paragraph, name.clone()), crate::bundle_object::ObjectPublic {
+            declaration: format!("procedure {name}{parameters}"), far: true,
+        });
+        symbols.procedure_interfaces.insert((paragraph, offset), (slots.clone(), None));
+    }
+}
+
+/// A matching callee header alone cannot prove the argument is present.
+/// Require a single push at every call and at least one actual caller.
+pub(crate) fn unanimous_word_calls(
+    image: &Mz, layout: &BundleLayout, demoted: &HashSet<i64>, patched: &HashSet<i64>,
+    targets: impl IntoIterator<Item = (i64, i64)>,
+) -> Vec<(i64, i64)> {
+    use crate::x86_ids::{X86_INS_LCALL, X86_INS_PUSH};
+
+    let mut wanted: BTreeMap<_, _> = targets.into_iter().map(|key| (key, false)).collect();
+    // Include the pre-entry bytes and callers in parked units. Relocation
+    // flags do not affect decoded far targets; even an unrelocated call votes.
+    let units = layout.bounds.iter().filter_map(|(paragraph, &bounds)| {
+        (!demoted.contains(paragraph) && !patched.contains(paragraph)).then_some(bounds)
+    });
+    for (start, end) in std::iter::once(crate::mz::main_segment(image)).chain(units) {
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let Some(code) = image.image.get(start as usize..(end as usize).min(image.image.len())) else {
+            return Vec::new();
+        };
+        let insns = crate::s6::disassemble_rs(code, 0, &HashSet::new());
+        for (index, call) in insns.iter().enumerate() {
+            let Some(target) = call.far_call.filter(|_| call.id == X86_INS_LCALL) else { continue };
+            let Some(seen) = wanted.get_mut(&target) else { continue };
+            if index > 0 && insns[index - 1].id == X86_INS_PUSH
+                && (index == 1 || insns[index - 2].id != X86_INS_PUSH)
+            {
+                *seen = true;
+            } else {
+                wanted.remove(&target);
+            }
+        }
+    }
+
+    wanted.into_iter().filter_map(|(key, seen)| seen.then_some(key)).collect()
+}
+
 /// TPC places each user before its dependencies in the linked image.
 pub fn predicted_link_order(
     main_uses: &[String], graph: &HashMap<String, (Vec<String>, Vec<String>)>,

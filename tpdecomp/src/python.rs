@@ -15,7 +15,6 @@ mod tpu;
 mod tpu_engine;
 mod tpu_solver;
 mod tpunames;
-mod parallel;
 mod unit_reconstruct;
 
 /// (data offset, value) for `mov word ptr [imm16], imm16`, else None.
