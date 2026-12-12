@@ -1742,7 +1742,26 @@ fn recompiles_native_pre_entry_wrappers_without_python() {
         ..Default::default()
     };
     let source = reconstruct_main_70_with_bundle(raw, Path::new("NATIVE.EXE"), false, None, &scope).unwrap();
-    assert!(source.contains("call SystemBase + "));
+    if std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() == Some(std::ffi::OsStr::new("0")) {
+        assert!(source.contains("call SystemBase + "), "{source}");
+        return;
+    }
+
+    // Whole procedures let TPC regenerate the stack check. Verify the
+    // checked image directly, then exercise the raw symbolic wrapper too.
+    assert!(source.contains("procedure TPD_CODE_PREFIX_00;\nbegin"), "{source}");
+    let sources = [
+        ("NATIVE".into(), source),
+        ("SYSTEMAL".into(), "unit SystemAlias;\ninterface\nimplementation\nend.\n".into()),
+    ].into_iter().collect();
+    let rebuilt = compile_make(&CompilerBuild { sources: &sources, ..build }, "NATIVE").unwrap();
+    assert!(rebuilt.contains_key("NATIVE.EXE"), "{}", String::from_utf8_lossy(&rebuilt["NATIVE.LOG"]));
+    assert_eq!(rebuilt["NATIVE.EXE"], *raw);
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "recompiles_native_pre_entry_wrappers_without_python"])
+        .env("TPDECOMP_MAIN_PROCS_AS_UNITS", "0").output().unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}");
 }
 
 #[test]

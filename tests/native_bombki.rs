@@ -256,7 +256,21 @@ fn large_executable_chunk_procedures_fit_metric_bombki() {
         RAW, std::path::Path::new("BOMBKI.EXE"), true,
     ).unwrap();
     assert!(main.contains("procedure TPD_CODE_PREFIX_00;"));
+    let costs = tpdecomp_rs::main_text::asm_group_metrics(RAW).unwrap();
+    assert!(!costs.pre_entry.is_empty());
+    for cost in costs.pre_entry.iter().chain(&costs.body) {
+        assert!(*cost < 32700.0, "{cost}");
+    }
+    // Include the label on a prefix called only from the main body.
+    assert!((costs.pre_entry[16] - 10961.26).abs() < 1e-6);
+    // The reference retries without the trailing pool. Pin its resulting
+    // body as well: omitting the trial altogether also fits the ceiling.
+    assert_eq!(costs.body.len(), 1);
+    assert!((costs.body[0] - 27746.70).abs() < 1e-6, "{:?}", costs.body);
+}
 
+#[test]
+fn bundle_main_fits_inline_budget() {
     // The main-only entry returns the text; the unlinked plan exposes the metrics.
     let bundle = bombki_default_bundle(false);
     assert_eq!(bombki_main_only(), bundle.sources["BOMBKI.PAS"]);

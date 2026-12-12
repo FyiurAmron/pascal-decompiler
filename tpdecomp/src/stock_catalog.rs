@@ -139,6 +139,53 @@ impl PatchedUnit {
     pub(crate) fn matches(&self, image: &Mz, paragraph: i64, size: i64) -> bool {
         self.catalog.match_segment(image, paragraph, size, None).is_some_and(|segment| !segment.code.is_empty())
     }
+
+    /// Recover the DATA contribution of a matched object when its unit's
+    /// variable blocks are all present, consecutive and in declaration order.
+    /// The linked words must independently agree on one DS base.
+    pub(crate) fn object_data(&self, image: &Mz, paragraph: i64, size: i64) -> Option<ObjectData> {
+        let matched = self.catalog.match_segment(image, paragraph, size, None)?;
+        let [hit] = matched.code.as_slice() else { return None };
+        let unit = read_tpu(&self.bytes, TpuVersion::Tp70).ok()?;
+        let (&own, _) = unit.code.units.iter().find(|(_, name)| name.eq_ignore_ascii_case(&self.name))?;
+        let block = unit.code.blocks.get(hit.block.index as usize)?;
+        let vars = &unit.data_symbols.var_blocks;
+        let mut starts = Vec::new();
+        let mut length = 0;
+        for var in vars {
+            starts.push(length);
+            length += var.size;
+        }
+        let mut base = None;
+        let mut seen = HashSet::new();
+        let mut offsets = Vec::new();
+        for reloc in block.relocs.iter().filter(|r| r.unit_num == own && r.rtype == 0x90) {
+            let index = usize::try_from(reloc.rblock).ok()? / 8;
+            if reloc.rblock % 8 != 0 || !(0..vars.get(index)?.size).contains(&reloc.roffset) {
+                return None;
+            }
+            let at = hit.offset as i64 + reloc.offset;
+            if reloc.offset < 0 || reloc.offset + 2 > block.size || at + 2 > size {
+                return None;
+            }
+            let site = usize::try_from(paragraph * 16 + at).ok()?;
+            let linked = u16::from_le_bytes(image.image.get(site..site + 2)?.try_into().ok()?);
+            let offset = starts[index] + reloc.roffset;
+            let origin = i64::from(linked) - offset;
+            if origin < 0 || base.replace(origin).is_some_and(|previous| previous != origin) {
+                return None;
+            }
+            seen.insert(index);
+            offsets.push((at, u16::try_from(offset).ok()?));
+        }
+        (seen.len() == vars.len() && length <= 0xffff && base? + length <= 0x10000)
+            .then_some(ObjectData { length, offsets })
+    }
+}
+
+pub(crate) struct ObjectData {
+    pub length: i64,
+    pub offsets: Vec<(i64, u16)>,
 }
 
 impl StockBlock {

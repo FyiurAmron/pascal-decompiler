@@ -281,8 +281,8 @@ found in the original set of partial mappings.
 | --- | ---: | ---: | ---: | ---: |
 | 1. Fully compatible | 1056 | 372 | 1428 | 1428 |
 | 2. Partially compatible | 9 | 0 | 9 | 9 |
-| 3. Not compatible | 3 | 1 | 4 | 91 |
-| Total | 1068 | 373 | 1441 | 1528 |
+| 3. Not compatible | 3 | 1 | 4 | 113 |
+| Total | 1068 | 373 | 1441 | 1550 |
 
 1. **Fully compatible:** equivalent inputs, behavior under test, and
    assertions. Native types, precomputed constants for fixed cases, and
@@ -325,7 +325,9 @@ runner uses
 
 Plain Cargo runs use the recorded inputs and results. The external gates feed
 fresh oracle results to Rust test code and leave Python dispatch and foreign
-argument checks in pytest.
+argument checks in pytest. When counting opt-in results, Cargo reports the
+three standalone no-ops as passes. `live_nested_and_rows` also returns early
+unless `TPDECOMP_LIVE_S1B_CASES` names input from `tests/live_s1b_parity.py`.
 
 Of the 796 original partial pairs, 787 now have fully compatible tests.
 The other nine retain partial grades for Python-specific dispatch and

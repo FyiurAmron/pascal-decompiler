@@ -198,6 +198,13 @@ pub struct EmittedObjectUnit {
 pub fn emit_object_unit(
     image: &Mz, layout: &BundleLayout, relocations: &BundleRelocations, unit: ObjectUnit<'_>,
 ) -> Result<EmittedObjectUnit, String> {
+    emit_object_unit_with_data(image, layout, relocations, unit, None)
+}
+
+pub(crate) fn emit_object_unit_with_data(
+    image: &Mz, layout: &BundleLayout, relocations: &BundleRelocations, unit: ObjectUnit<'_>,
+    data: Option<crate::stock_catalog::ObjectData>,
+) -> Result<EmittedObjectUnit, String> {
     let (&first, _) = unit.members.split_first().ok_or("missing OBJ unit members")?;
     let (name, _) = layout.units.get(&first).ok_or("missing OBJ unit name")?;
     let mut interface = Vec::new();
@@ -221,10 +228,21 @@ pub fn emit_object_unit(
             }).ok_or_else(|| format!("OBJ {symbol}: offset relocation outside member"))?;
             word.fill(0);
         }
+        let mut data_offsets = Vec::new();
+        let mut data_size = 0;
+        if let Some(data) = data.as_ref().filter(|_| paragraph == first) {
+            data_size = data.length;
+            for &(at, relative) in &data.offsets {
+                let word = bytes.to_mut().get_mut(at as usize..at as usize + 2)
+                    .ok_or_else(|| format!("OBJ {symbol}: data relocation outside member"))?;
+                word.copy_from_slice(&relative.to_le_bytes());
+                data_offsets.push(at);
+            }
+        }
         let public_offsets = layout.extra_publics.get(&paragraph).cloned().unwrap_or_default();
         let object = make_binary_object(
             &bytes, symbol, 0x400, 0, fixups, public_offsets, "CODE", 0x28,
-            offsets, IndexMap::new(), 0, Vec::new(), Vec::new(), None,
+            offsets, IndexMap::new(), data_size, data_offsets, Vec::new(), None,
         ).map_err(|error| format!("OBJ {symbol}: {error}"))?;
         let filename = if paragraph == first { format!("{name}.OBJ") } else { format!("TPD{paragraph:04X}.OBJ") };
         objects.insert(filename, object);

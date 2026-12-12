@@ -1246,8 +1246,43 @@ pub fn repoint_init(data: &[u8], name: &str) -> Option<Vec<u8>> {
     }
     let name = name.to_lowercase();
     let procedure = parsed.code_symbols.procs.iter().find(|p| p.name.to_lowercase() == name)?;
-    let index = usize::try_from(procedure.entry).ok()?;
-    parsed.code.entries.get(index)?.block?;
+    copy_init_target(data, &parsed, procedure.entry)
+}
+
+/// When minting a patched unit from PAS+OBJ, discard only the checked
+/// forwarding frame generated for the wrapper's single external call.
+pub(crate) fn repoint_object_init(data: &[u8]) -> Option<Vec<u8>> {
+    if TpuVersion::from_magic(data)? != TpuVersion::Tp70 {
+        return None;
+    }
+    let parsed = read_tpu(data, TpuVersion::Tp70).ok()?;
+    let init = parsed.code.entries.first()?;
+    let body = parsed.code.blocks.get(init.block? as usize)?;
+    // TP 7 checked frame, stack check, PUSH CS; CALL near, POP BP; RETF.
+    let [check, call] = body.relocs.as_slice() else { return None };
+    let unit = |offset| parsed.code.units.get(&offset).map(String::as_str);
+    if init.offset != 0 || body.code != b"\x55\x89\xe5\x31\xc0\x9a\0\0\0\0\x0e\xe8\0\0\x5d\xcb"
+        || unit(check.unit_num) != Some("System")
+        || (check.offset, check.rtype, check.rblock, check.roffset)
+            != (6, 0x30, 8 * crate::sysentries::system_stackcheck()["7.0"], 0)
+        || unit(call.unit_num) != Some(parsed.code.name.as_str())
+        || (call.offset, call.rtype, call.roffset) != (12, 0, 0)
+    {
+        return None;
+    }
+    let target = parsed.code_symbols.procs.iter().find(|p| 8 * p.entry == call.rblock)?;
+    if target.num_args != 0 || target.code_type & 8 == 0 {
+        return None;
+    }
+    copy_init_target(data, &parsed, target.entry)
+}
+
+fn copy_init_target(data: &[u8], parsed: &ParsedTpu, entry: i64) -> Option<Vec<u8>> {
+    let index = usize::try_from(entry).ok()?;
+    let block = parsed.code.entries.get(index)?.block?;
+    if parsed.code.entries.first()?.block == Some(block) {
+        return None;
+    }
     let entries = usize::try_from(parsed.layout.header["entry_pts"]).ok()?;
     let source = entries.checked_add(index.checked_mul(8)?)?;
     let mut output = data.to_vec();

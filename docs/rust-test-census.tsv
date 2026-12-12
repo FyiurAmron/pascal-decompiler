@@ -211,14 +211,14 @@ Python	tests/test_common.py::test_asm_block_trails_db_note_on_data_line	core	1-f
 Python	tests/test_common.py::test_asm_block_trails_db_note_on_out_of_range_branch	core	1-fully-compatible	tests/native_assembly.rs::asm_block_trails_db_note_on_out_of_range_branch	-
 Python	tests/test_common.py::test_asm_block_leaves_undecodable_bytes_silent	core	1-fully-compatible	tests/native_assembly.rs::asm_block_leaves_undecodable_bytes_silent	-
 Python	tests/test_common.py::test_data_byte_hex_style	core	1-fully-compatible	tests/native_assembly.rs::data_byte_hex_style	-
-Python	tests/test_common.py::test_large_executable_chunk_procedures_fit_metric[BOMBKI.EXE]	core	1-fully-compatible	tests/native_bombki.rs::large_executable_chunk_procedures_fit_metric_bombki	Exercises equivalent native inputs, routes and assertions; supplemental native checks remain separate.
-Python	tests/test_common.py::test_large_executable_chunk_procedures_fit_metric[OTCHLAN.EXE]	core	1-fully-compatible	tpdecomp/src/main_text.rs::plain_otchlan_metrics::large_executable_chunk_procedures_fit_metric_otchlan	Plain main checks the exact header plus the cost ceiling for all of its pre-entry and body groups.
+Python	tests/test_common.py::test_large_executable_chunk_procedures_fit_metric[BOMBKI.EXE]	core	1-fully-compatible	tests/native_bombki.rs::large_executable_chunk_procedures_fit_metric_bombki	Checks the plain source header, then every pre-entry and body group below 32700 without a variable model.
+Python	tests/test_common.py::test_large_executable_chunk_procedures_fit_metric[OTCHLAN.EXE]	core	1-fully-compatible	tpdecomp/src/main_text.rs::plain_otchlan_metrics::large_executable_chunk_procedures_fit_metric_otchlan	Checks the plain source header, then every pre-entry and body group below 32700 without a variable model.
 Python	tests/test_common.py::test_far_names_name_system_calls	extra	1-fully-compatible	tests/native_otchlan.rs::far_names_name_system_calls	-
 Python	tests/test_common.py::test_far_names_db_note_names_system_transfer	core	1-fully-compatible	tests/native_assembly.rs::far_names_db_note_names_system_transfer	-
 Python	tests/test_common.py::test_shortenable_jump_margin	core	1-fully-compatible	tests/native_assembly.rs::shortenable_jump_margin	-
 Python	tests/test_common.py::test_stmt_lines_break_asm_blocks	core	1-fully-compatible	tpdecomp/src/main_text.rs::native_main_groups::stmt_lines_break_asm_blocks	-
 Python	tests/test_common.py::test_far_gotoif_pins_name_its_head	core	1-fully-compatible	tests/native_splice.rs::far_gotoif_pins_name_its_head	-
-Python	tests/test_common.py::test_probe_split_far_goto_pins_do_not_dissolve_with_spans	core	1-fully-compatible	tpdecomp/src/main_text.rs::far_cut_routing::probe_split_far_goto_pins_do_not_dissolve_with_spans	The main reconstruction driver retains the transfer with located procedures and reports the exact B385h pin when the cut is required.
+Python	tests/test_common.py::test_probe_split_far_goto_pins_do_not_dissolve_with_spans	core	1-fully-compatible	tpdecomp/src/main_text.rs::far_cut_routing::probe_split_far_goto_pins_do_not_dissolve_with_spans	The first attempt retains the goto with located procedures and reports the B385h pin without them. The retry is checked separately.
 Python	tests/test_common.py::test_writeln_call_rejects_near_shape	core	1-fully-compatible	tests/native_assembly.rs::writeln_call_rejects_near_shape	-
 Python	tests/test_common.py::test_les_ptr_load_shapes	core	1-fully-compatible	tests/native_shape_matchers.rs::les_ptr_load_shapes	Frozen synthetic inputs and exact native result checks cover the original helper assertions.
 Python	tests/test_common.py::test_ptr_str_source_and_store_shapes	core	1-fully-compatible	tests/native_shape_matchers.rs::ptr_str_source_and_store_shapes	Frozen synthetic inputs and exact native result checks cover the original helper assertions.
@@ -337,7 +337,7 @@ Python	tests/test_common.py::test_emitted_names_cap_at_dos_83	core	1-fully-compa
 Python	tests/test_common.py::test_then_body_admits_break_past_join	core	1-fully-compatible	tests/native_shape_matchers.rs::then_body_admits_break_past_join	Frozen synthetic inputs and exact native result checks cover the original helper assertions.
 Python	tests/test_common.py::test_extractor_signatures_deterministic	core	1-fully-compatible	tpdecomp/src/tpu_signatures.rs::native_stock_signature_checks::extractor_signatures_deterministic	-
 Python	tests/test_common.py::test_signature_cache_reuse	core	1-fully-compatible	tpdecomp/src/tpu_signatures.rs::native_stock_signature_checks::signature_cache_reuse	-
-Python	tests/test_common.py::test_cli_force_extract_signatures	extra	1-fully-compatible	tests/native_dosbox_bombki.rs::cli_force_extract_signatures	-
+Python	tests/test_common.py::test_cli_force_extract_signatures	extra	1-fully-compatible	tests/native_dosbox_bombki.rs::cli_force_extract_signatures	The CLI runs in a private installation with an absent cache and must create the cache and main source.
 Python	tests/test_common.py::test_anchor_type_ids_stable	core	1-fully-compatible	tpdecomp/src/tpu_signatures.rs::native_stock_signature_checks::anchor_type_ids_stable	-
 Python	tests/test_common.py::test_longint_argument_shapes	core	1-fully-compatible	tpdecomp/src/s1b_help.rs::native_render_helpers::typed_operands::longint_argument_shapes	-
 Python	tests/test_common.py::test_trivial_arg_text_renders_shared_forms	core	1-fully-compatible	tests/native_inputs.rs::trivial_arg_text_renders_shared_forms	-
@@ -1460,19 +1460,23 @@ Rust	tests/native_artifact_checks.rs::cli_tpu_defaults_to_byte_perfect	opt-in	1-
 Rust	tests/native_artifact_checks.rs::cli_tpu_reports_byte_perfect	opt-in	1-fully-compatible	tests/test_common.py::test_cli_tpu_reports_byte_perfect	-
 Rust	tests/native_artifact_checks.rs::cli_tpu_skips_verify_without_toolchain	core	1-fully-compatible	tests/test_common.py::test_cli_tpu_skips_verify_without_toolchain	Exercises equivalent native inputs, routes and assertions; supplemental native checks remain separate.
 Rust	tests/native_artifact_checks.rs::cli_tpu_stays_silent_unless_exact	opt-in	1-fully-compatible	tests/test_common.py::test_cli_tpu_stays_silent_unless_exact	-
+Rust	tests/native_artifact_checks.rs::detect_checks_configuration_before_reading_input	core	3-not-compatible	-	Rust-only check of config validation before detection.
 Rust	tests/native_artifact_checks.rs::dots_color_only_on_live_terminal	core	1-fully-compatible	tests/test_common.py::test_dots_color_only_on_live_terminal	-
+Rust	tests/native_artifact_checks.rs::exe_selection_does_not_fall_through_a_mismatched_pin	core	3-not-compatible	-	Rust-only check of compiler selection after a failed hash check.
 Rust	tests/native_artifact_checks.rs::monstra_ignores_siblings	core	1-fully-compatible	tests/test_tpu_engine.py::test_monstra_ignores_siblings	-
 Rust	tests/native_artifact_checks.rs::predict_declines	core	1-fully-compatible	tests/test_cksum_closed.py::test_predict_declines	-
 Rust	tests/native_artifact_checks.rs::predict_mins_pins	core	1-fully-compatible	tests/test_cksum_closed.py::test_predict_mins_pins	-
 Rust	tests/native_artifact_checks.rs::printer_init_lifts_file_intrinsics	core	1-fully-compatible	tests/test_tpu_engine.py::test_printer_init_lifts_file_intrinsics	-
 Rust	tests/native_artifact_checks.rs::printer_output_lands_end_on_recorded_line	core	1-fully-compatible	tests/test_tpu_engine.py::test_printer_output_lands_end_on_recorded_line	-
 Rust	tests/native_artifact_checks.rs::scorer_matches_scalar	core	1-fully-compatible	tests/test_cksum_closed.py::test_scorer_matches_scalar	Exercises equivalent native inputs, routes and assertions; supplemental native checks remain separate.
+Rust	tests/native_artifact_checks.rs::shared_prefix_trial_requires_exact_link	opt-in	3-not-compatible	-	Rust-only link check for accepting or rejecting a shared-prefix trial.
 Rust	tests/native_artifact_checks.rs::sibling_tpus_skips_self_and_garbage	core	1-fully-compatible	tests/test_tpu_engine.py::test_sibling_tpus_skips_self_and_garbage	-
 Rust	tests/native_artifact_checks.rs::system_symbols_load_from_bundled_toolchain	opt-in	1-fully-compatible	tests/test_common.py::test_system_symbols_load_from_bundled_toolchain	-
 Rust	tests/native_artifact_checks.rs::system_unit_verifies_through_alias	opt-in	1-fully-compatible	tests/test_dosbox_tpu.py::test_system_unit_verifies_through_alias	-
 Rust	tests/native_artifact_checks.rs::toolchain_live_pins	opt-in	1-fully-compatible	tests/test_common.py::test_toolchain_live_pins	-
 Rust	tests/native_artifact_checks.rs::toolchain_mismatch_fails_compile	opt-in	1-fully-compatible	tests/test_common.py::test_toolchain_mismatch_fails_compile	-
 Rust	tests/native_artifact_checks.rs::toolchain_verify_file	core	1-fully-compatible	tests/test_common.py::test_toolchain_verify_file	-
+Rust	tests/native_artifact_checks.rs::tpu_failed_publication_cannot_leave_an_exact_record	core	3-not-compatible	-	Rust-only check for a stale byte-perfect record after a failed write.
 Rust	tests/native_artifact_checks.rs::try_read_checksum_tolerates_corrupt	core	1-fully-compatible	tests/test_common.py::test_try_read_checksum_tolerates_corrupt	-
 Rust	tests/native_assembly.rs::asm_block_leaves_undecodable_bytes_silent	core	1-fully-compatible	tests/test_common.py::test_asm_block_leaves_undecodable_bytes_silent	-
 Rust	tests/native_assembly.rs::asm_block_trails_db_note_on_data_line	core	1-fully-compatible	tests/test_common.py::test_asm_block_trails_db_note_on_data_line	-
@@ -1506,13 +1510,14 @@ Rust	tests/native_bombki.rs::binds_bombki_stock_crt	opt-in	3-not-compatible	-	Ru
 Rust	tests/native_bombki.rs::bombki_decompiles_to_pure_pascal	core	1-fully-compatible	tests/test_bombki.py::test_bombki_decompiles_to_pure_pascal	Exercises equivalent native inputs, routes and assertions; supplemental native checks remain separate.
 Rust	tests/native_bombki.rs::bombki_has_no_gotos	core	1-fully-compatible	tests/test_bombki.py::test_bombki_has_no_gotos	Exercises equivalent native inputs, routes and assertions; supplemental native checks remain separate.
 Rust	tests/native_bombki.rs::bombki_main_uses_follows_evidence_order	core	1-fully-compatible	tests/test_common.py::test_bombki_main_uses_follows_evidence_order	Exercises equivalent native inputs, routes and assertions; supplemental native checks remain separate.
+Rust	tests/native_bombki.rs::bundle_main_fits_inline_budget	core	3-not-compatible	-	Native bundle check: single inline main below 36800 and pre-entry groups below 32700.
 Rust	tests/native_bombki.rs::bundle_progress_callback_reports_kinds	core	1-fully-compatible	tests/test_common.py::test_bundle_progress_callback_reports_kinds	-
 Rust	tests/native_bombki.rs::chain_smierc_island	core	1-fully-compatible	tests/test_longexpr.py::test_chain_smierc_island	-
 Rust	tests/native_bombki.rs::classifies_bombki_pre_entry_regions	core	3-not-compatible	-	Rust-only; no Python test mapped.
 Rust	tests/native_bombki.rs::decode_covers_begin_plus_one_to_end_minus_one	core	1-fully-compatible	tests/test_tpulines.py::test_decode_covers_begin_plus_one_to_end_minus_one	-
 Rust	tests/native_bombki.rs::decode_monstra_table_exact	core	1-fully-compatible	tests/test_tpulines.py::test_decode_monstra_table_exact	-
 Rust	tests/native_bombki.rs::decode_przedm_two_byte_sizes	core	1-fully-compatible	tests/test_tpulines.py::test_decode_przedm_two_byte_sizes	-
-Rust	tests/native_bombki.rs::large_executable_chunk_procedures_fit_metric_bombki	core	1-fully-compatible	tests/test_common.py::test_large_executable_chunk_procedures_fit_metric[BOMBKI.EXE]	Exercises equivalent native inputs, routes and assertions; supplemental native checks remain separate.
+Rust	tests/native_bombki.rs::large_executable_chunk_procedures_fit_metric_bombki	core	1-fully-compatible	tests/test_common.py::test_large_executable_chunk_procedures_fit_metric[BOMBKI.EXE]	Checks the plain source header, then every pre-entry and body group below 32700 without a variable model.
 Rust	tests/native_bombki.rs::ledger_emits_shared_paragraph_once	core	1-fully-compatible	tests/test_common.py::test_ledger_emits_shared_paragraph_once	-
 Rust	tests/native_bombki.rs::ledger_gives_data_only_unit_zero_size_row	core	1-fully-compatible	tests/test_common.py::test_ledger_gives_data_only_unit_zero_size_row	-
 Rust	tests/native_bombki.rs::ledger_marks_link_only_segments	core	1-fully-compatible	tests/test_common.py::test_ledger_marks_link_only_segments	-
@@ -1578,6 +1583,7 @@ Rust	tests/native_compiler_fixtures.rs::unit_symbols_tp55	core	1-fully-compatibl
 Rust	tests/native_compiler_fixtures.rs::unit_symbols_tp70	core	1-fully-compatible	tests/test_common.py::test_unit_symbols[tp70-7.0]	-
 Rust	tests/native_config.rs::alignment_filler_drop_end_to_end_tp70	opt-in	1-fully-compatible	tests/test_dosbox_common.py::test_alignment_filler_drop_end_to_end[7.0]	-
 Rust	tests/native_config.rs::alignment_filler_drop_end_to_end_tp701	opt-in	1-fully-compatible	tests/test_dosbox_common.py::test_alignment_filler_drop_end_to_end[7.01]	-
+Rust	tests/native_config.rs::cli_accepts_multiline_toolchains	core	3-not-compatible	-	Rust-only multiline configuration regression.
 Rust	tests/native_config.rs::cli_config_override_drives_the_render	core	1-fully-compatible	tests/test_common.py::test_cli_config_override_drives_the_render	-
 Rust	tests/native_config.rs::config_default_file_matches_builtin_defaults	core	1-fully-compatible	tests/test_common.py::test_config_default_file_matches_builtin_defaults	-
 Rust	tests/native_config.rs::config_override_file_replaces_the_default	core	1-fully-compatible	tests/test_common.py::test_config_override_file_replaces_the_default	-
@@ -1611,11 +1617,16 @@ Rust	tests/native_corpus.rs::unit_strings_admit_tier2_gap_records	core	1-fully-c
 Rust	tests/native_corpus.rs::unit_strings_catalogue_unit_literal_pools	core	1-fully-compatible	tests/test_otchlan.py::test_unit_strings_catalogue_unit_literal_pools	-
 Rust	tests/native_corpus.rs::var_bundle_ledger	core	1-fully-compatible	tests/test_s5.py::test_var_bundle_ledger	Live reference snapshots exercise the native variable entry points, layout arguments and expected items.
 Rust	tests/native_corpus.rs::word_const_assign_corpus_sweep	core	1-fully-compatible	tests/test_accel.py::test_word_const_assign_corpus_sweep	Opt-in live Python decode and result at every instruction in all three images, with the enabled shim checked in pytest.
+Rust	tests/native_data_layout.rs::address_size_jcxz_is_string_branch_evidence	core	3-not-compatible	-	Rust-only check for JECXZ in string-site classification.
 Rust	tests/native_data_layout.rs::byte_evidence_carves_one_byte_cells	core	1-fully-compatible	tests/test_common.py::test_byte_evidence_carves_one_byte_cells	-
 Rust	tests/native_data_layout.rs::carved_string_cell_shrinks_to_capacity	core	1-fully-compatible	tests/test_common.py::test_carved_string_cell_shrinks_to_capacity	-
 Rust	tests/native_data_layout.rs::cdq_promotes_frame_integer	core	1-fully-compatible	tests/test_common.py::test_cdq_promotes_frame_integer	-
+Rust	tests/native_data_layout.rs::checked_file_open_survives_skipdata_in_another_span	core	3-not-compatible	-	Rust-only checked-open regression after a rejected span.
+Rust	tests/native_data_layout.rs::demoted_write_unblocks_the_filler_an_application_reads	core	3-not-compatible	-	Rust-only shared-data ownership check.
+Rust	tests/native_data_layout.rs::frame_arrays_follow_first_evidence_at_a_shared_depth	core	3-not-compatible	-	Rust-only check for competing frame strides.
 Rust	tests/native_data_layout.rs::global_record_plain_pointer	core	1-fully-compatible	tests/test_common.py::test_global_record_plain_pointer	-
 Rust	tests/native_data_layout.rs::global_record_sized_strings	core	1-fully-compatible	tests/test_common.py::test_global_record_sized_strings	-
+Rust	tests/native_data_layout.rs::owner_declarations_decline_an_indivisible_crossing_cell	core	3-not-compatible	-	Rust-only check of indivisible cells across owner boundaries.
 Rust	tests/native_data_layout.rs::pair_compare_sides_evidence_frame_strings	core	1-fully-compatible	tests/test_common.py::test_pair_compare_sides_evidence_frame_strings	-
 Rust	tests/native_data_layout.rs::partition_ff_tail_declares_open_string	core	1-fully-compatible	tests/test_common.py::test_partition_ff_tail_declares_open_string	-
 Rust	tests/native_data_layout.rs::partition_leaves_arg_only_byte_uncarved	core	1-fully-compatible	tests/test_common.py::test_partition_leaves_arg_only_byte_uncarved	-
@@ -1624,6 +1635,7 @@ Rust	tests/native_data_layout.rs::partition_sized_wins_over_open	core	1-fully-co
 Rust	tests/native_data_layout.rs::pointer_type_decl_and_carves	core	1-fully-compatible	tests/test_common.py::test_pointer_type_decl_and_carves	-
 Rust	tests/native_data_layout.rs::record_cells_carve_and_declare	core	1-fully-compatible	tests/test_common.py::test_record_cells_carve_and_declare	-
 Rust	tests/native_data_layout.rs::record_type_decl_spells_packed_fields	core	1-fully-compatible	tests/test_common.py::test_record_type_decl_spells_packed_fields	-
+Rust	tests/native_data_layout.rs::same_base_table_strides_follow_evidence_order	core	3-not-compatible	-	Rust-only check for competing table strides.
 Rust	tests/native_data_layout.rs::scrub_var_evidence_keeps_honest	core	1-fully-compatible	tests/test_common.py::test_scrub_var_evidence_keeps_honest	-
 Rust	tests/native_data_layout.rs::select_kind_votes_split_var_and_slot	core	1-fully-compatible	tests/test_common.py::test_select_kind_votes_split_var_and_slot	-
 Rust	tests/native_data_layout.rs::string_chain_levels_pin_frame_workspaces	core	1-fully-compatible	tests/test_common.py::test_string_chain_levels_pin_frame_workspaces	-
@@ -1631,6 +1643,7 @@ Rust	tests/native_data_layout.rs::sweep_frame_arrays_sizes_from_bounds	core	1-fu
 Rust	tests/native_data_layout.rs::sweep_frame_caps_from_str_calls	core	1-fully-compatible	tests/test_common.py::test_sweep_frame_caps_from_str_calls	-
 Rust	tests/native_data_layout.rs::sweep_string_op_depths_names_operands	core	1-fully-compatible	tests/test_common.py::test_sweep_string_op_depths_names_operands	-
 Rust	tests/native_data_layout.rs::system_data_range_split_and_randseed_alias	core	1-fully-compatible	tests/test_common.py::test_system_data_range_split_and_randseed_alias	-
+Rust	tests/native_data_layout.rs::table_extent_that_overflows_declines	core	3-not-compatible	-	Rust-only table extent overflow check.
 Rust	tests/native_digiwarr.rs::bare_piece_call_across_label_declines	core	1-fully-compatible	tests/test_digiwarr.py::test_bare_piece_call_across_label_declines	Exercises equivalent native inputs, routes and assertions; supplemental native checks remain separate.
 Rust	tests/native_digiwarr.rs::block_file_rows_convert	core	1-fully-compatible	tests/test_digiwarr.py::test_block_file_rows_convert	-
 Rust	tests/native_digiwarr.rs::c7_zero_word_store_stays_basm	core	1-fully-compatible	tests/test_digiwarr.py::test_c7_zero_word_store_stays_basm	-
@@ -1665,17 +1678,19 @@ Rust	tests/native_digiwarr.rs::untyped_file_rows_convert	core	1-fully-compatible
 Rust	tests/native_digiwarr.rs::untyped_text_spans_disjoint	core	1-fully-compatible	tests/test_digiwarr.py::test_untyped_text_spans_disjoint	-
 Rust	tests/native_dosbox_bombki.rs::bombki_tpu_names_stay_byte_perfect	opt-in	1-fully-compatible	tests/test_dosbox_bombki.py::test_bombki_tpu_names_stay_byte_perfect	Default named sibling-TPU bundle verification rebuilds and compares the entire original EXE.
 Rust	tests/native_dosbox_bombki.rs::bombki_tpu_units_list_segment_rows	opt-in	1-fully-compatible	tests/test_dosbox_bombki.py::test_bombki_tpu_units_list_segment_rows	Default named sibling-TPU bundle checks all six fields for each matching PAS/TPU ledger row.
-Rust	tests/native_dosbox_bombki.rs::cli_force_extract_signatures	opt-in	1-fully-compatible	tests/test_common.py::test_cli_force_extract_signatures	-
+Rust	tests/native_dosbox_bombki.rs::cli_force_extract_signatures	opt-in	1-fully-compatible	tests/test_common.py::test_cli_force_extract_signatures	The CLI runs in a private installation with an absent cache and must create the cache and main source.
 Rust	tests/native_dosbox_bombki.rs::rebuilds_raw_bombki_byte_for_byte	opt-in	1-fully-compatible	tests/test_dosbox_bombki.py::test_bombki_bundle_is_byte_perfect	-
 Rust	tests/native_dosbox_common.rs::cyclic_pair_roundtrip	opt-in	1-fully-compatible	tests/test_dosbox_common.py::test_cyclic_pair_roundtrip	-
 Rust	tests/native_dosbox_common.rs::dos_unit_bundle_annotates_code_match	opt-in	1-fully-compatible	tests/test_dosbox_common.py::test_dos_unit_bundle_annotates_code_match	-
+Rust	tests/native_dosbox_common.rs::object_caller_keeps_source_entry	opt-in	3-not-compatible	-	Rust-only compiler test of OBJ calls into a Pascal unit.
+Rust	tests/native_dosbox_common.rs::pre_entry_writeln_preserves_main_data_base	opt-in	3-not-compatible	-	Rust-only pre-entry I/O data-base regression.
 Rust	tests/native_dosbox_digiwarr.rs::rebuilds_raw_digiwarr_byte_for_byte	opt-in	3-not-compatible	-	Rust-only; no Python test mapped.
 Rust	tests/native_dosbox_otchlan.rs::compiles_raw_otchlan_bundle	opt-in	3-not-compatible	-	Rust-only; no Python test mapped.
 Rust	tests/native_dosbox_otchlan.rs::crt::linked_crt_carries_the_patched_code	opt-in	1-fully-compatible	tests/test_dosbox_otchlan.py::test_linked_crt_carries_the_patched_code	The native link stages the provided Crt TPU in TURBO.TPL and verifies the patched code spans in the linked image.
 Rust	tests/native_dosbox_otchlan.rs::crt::otchlan_bundle_links_split_units	opt-in	1-fully-compatible	tests/test_dosbox_otchlan.py::test_otchlan_bundle_links_split_units	Same bundle and link assertions, including the 74 matched named frames.
-Rust	tests/native_dosbox_otchlan.rs::crt::otchlan_crt_pas_obj_mints_standalone_tpu	opt-in	3-not-compatible	-	Rust-only supplemental test for the native route.
+Rust	tests/native_dosbox_otchlan.rs::crt::otchlan_crt_pas_obj_mints_standalone_tpu	opt-in	3-not-compatible	-	Native PAS+OBJ build without a supplied Crt TPU. Relink the direct and init-repointed TPUs without the Crt source or object.
 Rust	tests/native_dosbox_otchlan.rs::crt::otchlan_link_ledger_applies_tpu_bundle	opt-in	1-fully-compatible	tests/test_dosbox_otchlan.py::test_otchlan_link_ledger_applies_tpu_bundle	Matches the reference provided-Crt build and verifies that the ledger's returned files relink to the same EXE.
-Rust	tests/native_dosbox_otchlan.rs::crt::otchlan_link_ledger_matches_crt_pas_obj_build	opt-in	3-not-compatible	-	Rust-only supplemental test for the native route.
+Rust	tests/native_dosbox_otchlan.rs::crt::otchlan_link_ledger_matches_crt_pas_obj_build	opt-in	3-not-compatible	-	Compare the provided-Crt ledger link and relink to the independently minted PAS+OBJ executable.
 Rust	tests/native_dosbox_otchlan.rs::crt::otchlan_minted_tpu_links_standalone	opt-in	1-fully-compatible	tests/test_dosbox_otchlan.py::test_otchlan_minted_tpu_links_standalone	Matches the reference workdir's provided Crt TPU and verifies the standalone relink reproduces the reference EXE.
 Rust	tests/native_dosbox_otchlan.rs::crt::otchlan_per_owner_13ed_links	opt-in	1-fully-compatible	tests/test_dosbox_otchlan.py::test_otchlan_per_owner_13ed_links	Same per-owner source declarations and linked data prefix.
 Rust	tests/native_dosbox_otchlan.rs::otchlan_cracked_bundle_is_byte_perfect	opt-in	1-fully-compatible	tests/test_dosbox_otchlan.py::test_otchlan_cracked_bundle_is_byte_perfect	-
@@ -1744,7 +1759,7 @@ Rust	tests/native_inputs.rs::reads_callee_cleanup_bytes_without_python	core	3-no
 Rust	tests/native_inputs.rs::reads_integer_constants_without_python	core	3-not-compatible	-	Rust-only; no Python test mapped.
 Rust	tests/native_inputs.rs::reads_tpu_block_layout_without_python	core	3-not-compatible	-	Rust-only; no Python test mapped.
 Rust	tests/native_inputs.rs::reads_tpu_signature_without_python	core	3-not-compatible	-	Rust-only; no Python test mapped.
-Rust	tests/native_inputs.rs::recompiles_native_pre_entry_wrappers_without_python	opt-in	3-not-compatible	-	Rust-only; no Python test mapped.
+Rust	tests/native_inputs.rs::recompiles_native_pre_entry_wrappers_without_python	opt-in	3-not-compatible	-	Native TPC round trips for pre-entry wrappers, including the checked procedure and its raw System call.
 Rust	tests/native_inputs.rs::reconstructs_hello_exes_without_python	core	3-not-compatible	-	Rust-only; no Python test mapped.
 Rust	tests/native_inputs.rs::recover_params_word_and_declines	core	1-fully-compatible	tests/test_common.py::test_recover_params_word_and_declines	-
 Rust	tests/native_inputs.rs::recovers_far_parameters_and_hidden_results_without_python	core	3-not-compatible	-	Rust-only; no Python test mapped.
@@ -1793,6 +1808,7 @@ Rust	tests/native_link_plan.rs::startup_init_order_reads_call_run	core	1-fully-c
 Rust	tests/native_link_plan.rs::strongly_connected_groups_cycles	core	1-fully-compatible	tests/test_common.py::test_strongly_connected_groups_cycles	-
 Rust	tests/native_local_shapes.rs::arith_guard_text_roles	core	1-fully-compatible	tests/test_common.py::test_arith_guard_text_roles	-
 Rust	tests/native_local_shapes.rs::callarg_depths_evidence_strings	core	1-fully-compatible	tests/test_otchlan.py::test_callarg_depths_evidence_strings	-
+Rust	tests/native_local_shapes.rs::decoded_scale_overflow_declines	core	3-not-compatible	-	Rust-only check of decoded shifts beyond the integer range.
 Rust	tests/native_local_shapes.rs::frame_array_arm_shape	core	1-fully-compatible	tests/test_otchlan.py::test_frame_array_arm_shape	-
 Rust	tests/native_local_shapes.rs::frame_text_partition	core	1-fully-compatible	tests/test_otchlan.py::test_frame_text_partition	-
 Rust	tests/native_local_shapes.rs::indexed_assign_through_scaled_index	core	1-fully-compatible	tests/test_otchlan.py::test_indexed_assign_through_scaled_index	-
@@ -2680,7 +2696,9 @@ Rust	tpdecomp/src/emu.rs::native_ledger_compiler_choice::ledger_explicit_toolcha
 Rust	tpdecomp/src/emu.rs::native_ledger_compiler_choice::ledger_falls_back_without_detected_toolchain	core	3-not-compatible	-	Rust-only supplementary test for the alignment gate.
 Rust	tpdecomp/src/emu.rs::native_ledger_compiler_choice::ledger_prefers_detected_toolchain	core	3-not-compatible	-	Rust-only supplementary test for the alignment gate.
 Rust	tpdecomp/src/exe.rs::tests::tail_ret_parses_shell_tails	core	1-fully-compatible	tests/test_common.py::test_tail_ret_parses_shell_tails	-
+Rust	tpdecomp/src/exe_bundle.rs::file_overlay_retries_after_an_unusable_anchor	core	3-not-compatible	-	Rust-only check of overlay retries after a declined split.
 Rust	tpdecomp/src/exe_bundle.rs::otchlan_ownership::standard_pair_drops_even_when_the_crt_opens_it	core	1-fully-compatible	tests/test_otchlan.py::test_standard_pair_drops_even_when_the_crt_opens_it	The same default bundle supplies the two standard-file offsets and the final unit source assertions.
+Rust	tpdecomp/src/exe_bundle.rs::tpd_low_trial_moves_filler_but_never_a_named_cell	core	3-not-compatible	-	Rust-only check of low-prefix trial bounds.
 Rust	tpdecomp/src/frame_layout.rs::native_array_layout::carve_frame_arrays_splits_pad	core	1-fully-compatible	tests/test_common.py::test_carve_frame_arrays_splits_pad	-
 Rust	tpdecomp/src/helpers.rs::native_catalog::helper_catalog_windows_well_formed	core	1-fully-compatible	tests/test_common.py::test_helper_catalog_windows_well_formed	-
 Rust	tpdecomp/src/lib.rs::live_capture::capture_caller_epochs	core	1-fully-compatible	tests/test_s3.py::test_capture_epochs	Checks the five caller resolver fields and paragraph in every live epoch.
@@ -2688,12 +2706,13 @@ Rust	tpdecomp/src/lib.rs::live_capture::capture_frame_sweep_epochs	core	1-fully-
 Rust	tpdecomp/src/lib.rs::live_capture::capture_layout_epochs	core	1-fully-compatible	tests/test_s5.py::test_capture_epochs	Checks the live variable-scan and layout counts.
 Rust	tpdecomp/src/lib.rs::live_capture::capture_spans	core	1-fully-compatible	tests/test_s1b_rows.py::test_capture_spans	Observes 62 scan calls in live standalone reconstruction of the three reference TPUs.
 Rust	tpdecomp/src/lib.rs::live_capture::capture_split_epochs	core	1-fully-compatible	tests/test_s4.py::test_capture_epochs	Checks the live statement-split count and records outcomes and notes.
-Rust	tpdecomp/src/main_text.rs::far_cut_routing::probe_split_far_goto_pins_do_not_dissolve_with_spans	core	1-fully-compatible	tests/test_common.py::test_probe_split_far_goto_pins_do_not_dissolve_with_spans	The main reconstruction driver retains the transfer with located procedures and reports the exact B385h pin when the cut is required.
+Rust	tpdecomp/src/main_text.rs::far_cut_routing::probe_split_far_goto_pins_do_not_dissolve_with_spans	core	1-fully-compatible	tests/test_common.py::test_probe_split_far_goto_pins_do_not_dissolve_with_spans	The first attempt retains the goto with located procedures and reports the B385h pin without them. The retry is checked separately.
+Rust	tpdecomp/src/main_text.rs::far_cut_routing::unmatched_main_preserves_instructions_and_an_untyped_prefix	core	3-not-compatible	-	Rust-only check of unmatched main fallback.
 Rust	tpdecomp/src/main_text.rs::native_main_groups::convert_cross_chunk_bare_call_to_spliced_start_is_pascal	core	1-fully-compatible	tests/test_common.py::test_convert_cross_chunk_bare_call_to_spliced_start_is_pascal	-
 Rust	tpdecomp/src/main_text.rs::native_main_groups::stmt_lines_break_asm_blocks	core	1-fully-compatible	tests/test_common.py::test_stmt_lines_break_asm_blocks	-
 Rust	tpdecomp/src/main_text.rs::native_main_groups::visible_file_io_counts_read_write_transfers	core	1-fully-compatible	tests/test_common.py::test_visible_file_io_counts_read_write_transfers	-
 Rust	tpdecomp/src/main_text.rs::native_main_groups::visible_file_io_text	core	1-fully-compatible	tests/test_common.py::test_visible_file_io_text	-
-Rust	tpdecomp/src/main_text.rs::plain_otchlan_metrics::large_executable_chunk_procedures_fit_metric_otchlan	core	1-fully-compatible	tests/test_common.py::test_large_executable_chunk_procedures_fit_metric[OTCHLAN.EXE]	Plain main checks the exact header plus the cost ceiling for all of its pre-entry and body groups.
+Rust	tpdecomp/src/main_text.rs::plain_otchlan_metrics::large_executable_chunk_procedures_fit_metric_otchlan	core	1-fully-compatible	tests/test_common.py::test_large_executable_chunk_procedures_fit_metric[OTCHLAN.EXE]	Checks the plain source header, then every pre-entry and body group below 32700 without a variable model.
 Rust	tpdecomp/src/main_text.rs::plain_otchlan_metrics::legacy_main_emits_piece_call_markers	core	3-not-compatible	-	Native-only end-to-end pin for the legacy main emission route.
 Rust	tpdecomp/src/param_recovery.rs::native_parameters::hole_covering_args_tiles_multi_arg_holes	core	1-fully-compatible	tests/test_common.py::test_hole_covering_args_tiles_multi_arg_holes	-
 Rust	tpdecomp/src/param_recovery.rs::native_parameters::string_copy_at_needs_length_idiom	core	1-fully-compatible	tests/test_common.py::test_string_copy_at_needs_length_idiom	-
@@ -2701,8 +2720,10 @@ Rust	tpdecomp/src/pre_entry_text.rs::bare_piece_tests::body_string_call_matches_
 Rust	tpdecomp/src/pre_entry_text.rs::bare_piece_tests::piece_bare_call_span	core	1-fully-compatible	tests/test_common.py::test_piece_bare_call_span	-
 Rust	tpdecomp/src/pre_entry_text.rs::native_chunk_grouping::split_chunks_flushes_notes_with_content	core	1-fully-compatible	tests/test_common.py::test_split_chunks_flushes_notes_with_content	-
 Rust	tpdecomp/src/pre_entry_text.rs::native_otchlan_piece_coverage::body_calls_cover_pieces_and_begin_calls_the_rest	core	1-fully-compatible	tests/test_otchlan.py::test_body_calls_cover_pieces_and_begin_calls_the_rest	Same legacy body call markers, instruction widths, and wrapper complement.
+Rust	tpdecomp/src/pre_entry_text.rs::native_otchlan_piece_coverage::failed_shell_splice_restores_the_fused_piece_and_owners	core	3-not-compatible	-	Rust-only check of owner rollback after a failed call rewrite.
 Rust	tpdecomp/src/pre_entry_text.rs::native_otchlan_piece_coverage::native_symbolic_calls_cover_legacy_pieces	core	3-not-compatible	-	Rust-only supplementary test for the alignment gate.
 Rust	tpdecomp/src/pre_entry_text.rs::native_otchlan_piece_coverage::plain_otchlan_source_keeps_every_declared_piece_live	core	3-not-compatible	-	Rust-only supplemental test for the native route.
+Rust	tpdecomp/src/record_tables.rs::singleton_folds_are_checked_against_original_tables	core	3-not-compatible	-	Rust-only check of overlapping singleton folds.
 Rust	tpdecomp/src/report.rs::native_ledger_reporting::ledger_uses_tpu_row	core	1-fully-compatible	tests/test_common.py::test_ledger_uses_tpu_row	-
 Rust	tpdecomp/src/s1b_drive.rs::native_tests::soften_abort_demotes_vetoes_only	core	1-fully-compatible	tests/test_common.py::test_soften_abort_demotes_vetoes_only	-
 Rust	tpdecomp/src/s1b_help.rs::native_render_helpers::arith_cond_text_battery	core	1-fully-compatible	tests/test_s1a_lib.py::test_arith_cond_text_battery	Same fixed helper inputs and expected results, including the reference case distinctions.
@@ -2811,7 +2832,7 @@ Rust	tpdecomp/src/s1b_help.rs::native_tpu_helpers::value_param_sweep	core	1-full
 Rust	tpdecomp/src/s1b_help.rs::native_tpu_helpers::var_text_sweep	core	1-fully-compatible	tests/test_s1b_helpers.py::test_var_text_sweep	Fresh Python contexts and oracle outcomes drive the same ordered calls in the native test.
 Rust	tpdecomp/src/s1b_nest.rs::native_nested_helpers::ctx_convert	opt-in	3-not-compatible	tests/test_s1b_rows.py::test_ctx_convert	Explicit standalone no-op: native callers already hold SpanCtx; the extension suite tests conversion.
 Rust	tpdecomp/src/s1b_nest.rs::native_nested_helpers::found_roundtrip	opt-in	3-not-compatible	tests/test_s1b_rows.py::test_found_roundtrip	Explicit standalone no-op: native callers consume Found directly; the extension suite tests the round-trip.
-Rust	tpdecomp/src/s1b_nest.rs::native_nested_helpers::live_nested_and_rows	opt-in	3-not-compatible	-	Rust-only supplementary test for the alignment gate.
+Rust	tpdecomp/src/s1b_nest.rs::native_nested_helpers::live_nested_and_rows	opt-in	3-not-compatible	-	Replays the external driver's TPDECOMP_LIVE_S1B_CASES input in standalone Rust. Returns without a comparison if the variable is absent.
 Rust	tpdecomp/src/s1b_nest.rs::native_nested_helpers::lockstep_rows::bool_call_if_crossing_declines	core	1-fully-compatible	tests/test_s1b_rows.py::test_bool_call_if_crossing_declines	External live gate reuses Python inputs and compares native results and state; extension-only conversion assertions run in pytest.
 Rust	tpdecomp/src/s1b_nest.rs::native_nested_helpers::lockstep_rows::len_if_hand_commit	core	1-fully-compatible	tests/test_s1b_rows.py::test_len_if_hand_commit	External live gate reuses Python inputs and compares native results and state; extension-only conversion assertions run in pytest.
 Rust	tpdecomp/src/s1b_nest.rs::native_nested_helpers::lockstep_rows::lockstep_commits_hand	core	1-fully-compatible	tests/test_s1b_rows.py::test_lockstep_commits_hand	External live gate reuses Python inputs and compares native results and state; extension-only conversion assertions run in pytest.
@@ -2871,6 +2892,7 @@ Rust	tpdecomp/src/span.rs::native_accel_routing::accel_path_pins_routing	core	2-
 Rust	tpdecomp/src/span.rs::native_accel_routing::route_falls_back_when_list_grows	core	2-partially-compatible	tests/test_accel_m1.py::test_route_falls_back_when_list_grows	Checks the native snapshot guard and matcher; does not exercise Python shim selection or its fallback.
 Rust	tpdecomp/src/span.rs::native_accel_routing::span_context_fallback_without_rust	core	2-partially-compatible	tests/test_accel_m1.py::test_span_context_fallback_without_rust	Checks the native snapshot guard and matcher; does not exercise Python shim selection or its fallback.
 Rust	tpdecomp/src/span_text.rs::native_guard_rendering::long_cond_goto_twin	core	1-fully-compatible	tests/test_common.py::test_long_cond_goto_twin	Checks populated, empty, and absent body-jump maps against the reference qualifier contract and retains the native rendering check.
+Rust	tpdecomp/src/span_text.rs::native_guard_rendering::main_tape_pins_a_conditional_through_its_closing_line	core	3-not-compatible	-	Rust-only check of the conditional statement split boundary.
 Rust	tpdecomp/src/stock_catalog.rs::native_stock_catalog::stock_code_identifies_dos_date_block	opt-in	1-fully-compatible	tests/test_otchlan.py::test_stock_code_identifies_dos_date_block	-
 Rust	tpdecomp/src/stock_catalog.rs::native_stock_catalog::stock_init_registry_covers_bundled_toolchains	opt-in	1-fully-compatible	tests/test_common.py::test_stock_init_registry_covers_bundled_toolchains	-
 Rust	tpdecomp/src/tpu_body.rs::fixture_bodies::unit_routines_match_source_unit1_tp55	core	1-fully-compatible	tests/test_common.py::test_unit_routines_match_source[UNIT1-tp55-5.5]	-

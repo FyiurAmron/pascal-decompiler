@@ -538,11 +538,16 @@ pub fn link_bundle(
         LinkError::NoExecutable(errors)
     })?;
     let mut map = outputs.shift_remove(&map_name).ok_or(LinkError::NoMap)?;
-    let repointed: IndexMap<_, _> = init_entries.iter().filter_map(|(stem, procedure)| {
-        let name = format!("{stem}.TPU");
-        let original = outputs.get(&name)?;
-        let patched = crate::tpu_layout::repoint_init(original, procedure)?;
-        (patched != *original).then_some((name, patched))
+    let repointed: IndexMap<_, _> = outputs.iter().filter_map(|(name, original)| {
+        let stem = name.strip_suffix(".TPU")?;
+        let patched = if let Some(procedure) = init_entries.get(stem) {
+            crate::tpu_layout::repoint_init(original, procedure)?
+        } else if patch_units.contains(stem) && !objects.keys().any(|key| key.eq_ignore_ascii_case(name)) {
+            crate::tpu_layout::repoint_object_init(original)?
+        } else {
+            return None;
+        };
+        (patched != *original).then_some((name.clone(), patched))
     }).collect();
     let mut minted_tpus: IndexMap<_, _> = outputs.iter().filter_map(|(filename, bytes)| {
         let stem = filename.strip_suffix(".TPU")?;

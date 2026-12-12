@@ -433,7 +433,7 @@ pub(crate) struct ParameterHeader {
     pub start: i64,
     pub records: Vec<i64>,
     pub declaration: String,
-    pub pool: Vec<String>,
+    pub pool: Vec<MirrorLine>,
 }
 
 /// Check that a shell owns all bytes in its preceding literal run.
@@ -456,7 +456,7 @@ pub(crate) fn run_records_tile(data: &[u8], run_start: i64, start: i64, records:
 fn pool_gap(
     data: &[u8], low: i64, high: i64, references: &HashSet<i64>,
     relocations: &HashSet<i64>, string_var: Option<&str>,
-) -> Option<(Vec<i64>, Vec<String>)> {
+) -> Option<(Vec<i64>, Vec<MirrorLine>)> {
     let mut at = low;
     let mut seen = HashSet::new();
     let mut pool = Vec::new();
@@ -471,16 +471,39 @@ fn pool_gap(
         if !seen.insert(text) {
             return None;
         }
-        let mut statements = crate::s1b_help::pool_statement_lines(text, string_var)?;
+        let statements = crate::s1b_help::pool_statement_lines(text, string_var)?;
         // _record_gap accepts only the single-line _pool_statement form.
-        if statements.len() != 1 {
-            return None;
-        }
-        pool.append(&mut statements);
+        let [text]: [String; 1] = statements.try_into().ok()?;
+        pool.push(MirrorLine { text, stmt: true, extra_cost: (len + 2) as f64, ..Default::default() });
         records.push(at);
         at = end;
     }
     Some((records, pool))
+}
+
+/// `_pool_trailing_records` for a listing without variables. No live statement
+/// has claimed a literal, so the final data piece must cover the entire run.
+pub(crate) fn unbound_trailing_pool(
+    data: &[u8], low: i64, piece: &[MirrorLine], relocations: &HashSet<i64>, comments: bool,
+) -> Option<Vec<MirrorLine>> {
+    let mut cursor = low;
+    for line in piece.iter().filter(|line| !line.is_comment) {
+        let (start, end) = line.span?;
+        if start != cursor || end <= start || line.insn.is_some() || line.is_pascal()
+            || !line.refs.is_empty() || !line.defs.is_empty()
+        {
+            return None;
+        }
+        cursor = end;
+    }
+    if cursor == low || cursor != data.len() as i64 {
+        return None;
+    }
+    let (_, mut pool) = pool_gap(data, low, cursor, &HashSet::new(), relocations, None)?;
+    if comments {
+        pool.insert(0, MirrorLine { is_comment: true, ..Default::default() });
+    }
+    Some(pool)
 }
 
 /// Disassemble located top-level spans in reference scan order.

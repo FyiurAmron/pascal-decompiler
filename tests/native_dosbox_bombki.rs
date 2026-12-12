@@ -51,9 +51,14 @@ fn cli_force_extract_signatures() {
     fs::create_dir_all(directory.parent().unwrap()).unwrap();
     fs::create_dir(&directory).unwrap();
     symlink(root.join("tools"), directory.join("tools")).unwrap();
+    // The CLI locates its installation from the executable, before the cwd.
+    // Give it a private installation so a warm checkout cache cannot help.
+    let binary = directory.join("tpdecomp");
+    fs::copy(env!("CARGO_BIN_EXE_tpdecomp"), &binary).unwrap();
+    fs::copy(root.join("tpdecomp.ini"), directory.join("tpdecomp.ini")).unwrap();
     let cache = tpdecomp_rs::tpu_signatures::signature_cache_path(&directory);
     assert!(!cache.exists());
-    let output = Command::new(env!("CARGO_BIN_EXE_tpdecomp")).current_dir(&directory)
+    let output = Command::new(binary).current_dir(&directory)
         .arg(root.join("corpus/BOMBKI/BOMBKI.EXE"))
         .args(["--project-dir", "bundle", "--force-extract-signatures"])
         .output().unwrap();

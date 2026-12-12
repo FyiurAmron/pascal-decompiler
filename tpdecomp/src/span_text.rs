@@ -493,7 +493,9 @@ pub(crate) fn assembler_items(
             lines.push(raw_assembler(insn, note.as_deref(), program_listing));
             continue;
         }
-        let unshortenable = resolved.is_some_and(|target| {
+        // Unit bodies use the actual displacement. A program listing keeps
+        // shortenable_jump's extra margin for chunk and wrapper boundaries.
+        let unshortenable = !program_listing && resolved.is_some_and(|target| {
             crate::s1a::shortenable_jump(insn)
                 && i64::from((target - insn.end()) as i16).abs() > 127
         });

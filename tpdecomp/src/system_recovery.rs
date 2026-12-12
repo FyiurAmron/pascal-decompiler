@@ -24,6 +24,13 @@ pub enum SystemPlacement {
     Alias,
 }
 
+fn base_object(public: &str) -> Result<Vec<u8>, String> {
+    crate::omf::make_binary_object(
+        &[], public, 0x400, 0, IndexMap::new(), IndexMap::new(), "CODE", 0x28,
+        IndexMap::new(), IndexMap::new(), 0, Vec::new(), Vec::new(), None,
+    ).map_err(|error| format!("OBJ {public}: {error}"))
+}
+
 /// Decide whether the extracted System is needed by source or linked OMF.
 pub fn place_system_unit<'a>(
     unit: &str, public: &str, extras: &'a IndexMap<String, i64>,
@@ -80,15 +87,35 @@ impl SystemPlacement {
                 if let Some(object) = binaries.shift_remove(&obj) {
                     binaries.insert(format!("_{obj}"), object);
                 }
-                for source in sources.values_mut() {
-                    self.update_uses(source, unit);
+                // A patched TPU binds System internally. When its wrapper
+                // is compiled from PAS+OBJ instead, the OBJ still needs the
+                // segment public, without the documentary System bytes.
+                let alias = format!("{unit}S");
+                let mut needed = false;
+                for (file, source) in sources.iter_mut() {
+                    let wrapper = file.strip_suffix(".PAS").is_some_and(|stem| {
+                        binaries.contains_key(&format!("{stem}.OBJ")) && crate::ledger::patch_tag_name(source).is_some()
+                    });
+                    if wrapper {
+                        needed |= Self::rewrite_uses(source, unit, Some(&alias));
+                    } else {
+                        self.update_uses(source, unit);
+                    }
+                }
+                if needed {
+                    if sources.keys().chain(binaries.keys()).any(|name| {
+                        name.split('.').next().is_some_and(|stem| stem.eq_ignore_ascii_case(&alias))
+                    }) {
+                        return Err(format!("System base alias conflicts with unit {alias}"));
+                    }
+                    let source = format!("unit {alias};\ninterface\nprocedure {public};\n{{$L {alias}.OBJ}}\n\
+                        implementation\nprocedure {public}; external;\nend.\n");
+                    sources.insert(format!("{alias}.PAS"), source);
+                    binaries.insert(format!("{alias}.OBJ"), base_object(public)?);
                 }
             }
             Self::Alias => {
-                let empty = crate::omf::make_binary_object(
-                    &[], public, 0x400, 0, IndexMap::new(), IndexMap::new(), "CODE", 0x28,
-                    IndexMap::new(), IndexMap::new(), 0, Vec::new(), Vec::new(), None,
-                ).map_err(|error| format!("OBJ {public}: {error}"))?;
+                let empty = base_object(public)?;
                 if let Some(source) = sources.get_mut(&pas) {
                     *source = source.replacen(LINKED_NOTE, self.note(), 1);
                 }
@@ -102,18 +129,23 @@ impl SystemPlacement {
 
     /// Remove a documentary unit from generated uses clauses.
     pub(crate) fn update_uses(self, source: &mut String, unit: &str) {
-        if self != Self::Documentary {
-            return;
+        if self == Self::Documentary {
+            Self::rewrite_uses(source, unit, None);
         }
+    }
+
+    fn rewrite_uses(source: &mut String, unit: &str, replacement: Option<&str>) -> bool {
         static USES: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?m)^([ \t]*)uses[ \t]+([^;\r\n]+);[ \t]*(?:\r?\n|$)").unwrap()
         });
+        let mut changed = false;
         let updated = USES.replace_all(source, |caps: &regex::Captures<'_>| {
             if !caps[2].split(',').any(|name| name.trim() == unit) {
                 return caps[0].to_owned();
             }
-            let names: Vec<_> = caps[2].split(',').map(str::trim)
-                .filter(|name| !name.is_empty() && *name != unit).collect();
+            changed = true;
+            let names: Vec<_> = caps[2].split(',').map(str::trim).filter(|name| !name.is_empty())
+                .filter_map(|name| if name == unit { replacement } else { Some(name) }).collect();
             if names.is_empty() {
                 String::new()
             } else {
@@ -123,6 +155,7 @@ impl SystemPlacement {
         if let std::borrow::Cow::Owned(updated) = updated {
             *source = updated;
         }
+        changed
     }
 }
 

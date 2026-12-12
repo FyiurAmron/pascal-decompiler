@@ -739,10 +739,19 @@ fn reconstruct_bundle_attempt(
                 !patched.contains(paragraph) && !demoted_paragraphs.contains(paragraph)
             }).any(|paragraph| relocations.targets.get(paragraph).into_iter().flat_map(IndexMap::values)
                 .any(|target| target == &system_symbols.1 || layout.extra_publics[&system].contains_key(target)));
-            let unit = emit_object_unit(&image, &layout, &relocations, ObjectUnit {
+            // The supplied TPU owns its globals in the normal link. Its
+            // independent PAS+OBJ counterpart needs the same DATA footprint.
+            let data = match group.as_slice() {
+                [paragraph] => provided_tpus.get(paragraph).and_then(|patch| {
+                    let (start, end) = layout.bounds[paragraph];
+                    patch.object_data(&image, *paragraph, end - start)
+                }),
+                _ => None,
+            };
+            let unit = crate::bundle_object::emit_object_unit_with_data(&image, &layout, &relocations, ObjectUnit {
                 members: &group, notes: &notes, interface_uses: &interface, implementation_uses: &implementation,
                 data_declarations: &data_declarations, public_declarations: &declarations, init,
-            })?;
+            }, data)?;
             sources.insert(format!("{}.PAS", unit.name), unit.source);
             binaries.extend(unit.objects);
         }

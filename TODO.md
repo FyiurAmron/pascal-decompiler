@@ -37,6 +37,8 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
+- Preserve DATA offset and segment fixups across OMF LEDATA boundaries in
+  the Python and Rust object writers.
 - Probe checked file opens after a genuinely incomplete unit decode.
 - Probe per-owner shared data with foreign-only filler in a compiler link.
 - Match Python shared-data layout, pre-entry conversion, and main

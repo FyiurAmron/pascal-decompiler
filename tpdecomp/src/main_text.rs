@@ -296,15 +296,15 @@ mod far_cut_routing {
     use super::*;
     use std::cell::Cell;
 
-    type EditBody = fn(bool, &HashSet<i64>, Vec<MirrorLine>) -> Vec<MirrorLine>;
+    type EditBody = fn(&HashSet<i64>, Vec<MirrorLine>) -> Vec<MirrorLine>;
     thread_local! {
         // (Suppress located pieces at the grouping boundary, edit the body.)
         pub(super) static GROUPING: Cell<Option<(bool, EditBody)>> = const { Cell::new(None) };
     }
 
     #[test]
-    fn far_goto_retries_only_when_it_blocks_the_actual_split() {
-        fn cut_tape(located: bool, unlifted: &HashSet<i64>, original: Vec<MirrorLine>) -> Vec<MirrorLine> {
+    fn probe_split_far_goto_pins_do_not_dissolve_with_spans() {
+        fn cut_tape(unlifted: &HashSet<i64>, original: Vec<MirrorLine>) -> Vec<MirrorLine> {
             if unlifted.contains(&0xB385) {
                 return original;
             }
@@ -319,9 +319,9 @@ mod far_cut_routing {
                 MirrorLine {
                     text: "  Inc(G0050);".into(),
                     stmt: true,
-                    // Model the extra combined-block pressure. In the
-                    // located path the prefix has already been split on its own.
-                    extra_cost: if located { 0.0 } else { 36_790.0 },
+                    // The same pinned range blocks a combined statement part
+                    // but fits the larger body budget after piece placement.
+                    extra_cost: 32_690.0,
                     ..Default::default()
                 },
                 MirrorLine {
@@ -333,22 +333,28 @@ mod far_cut_routing {
             ]
         }
 
-        let run = |suppress_located| {
+        let raw = include_bytes!("../../corpus/BOMBKI/BOMBKI.EXE");
+        let path = Path::new("BOMBKI.EXE");
+        let once = |suppress_located| {
             GROUPING.set(Some((suppress_located, cut_tape)));
-            let result = reconstruct_main_70_with_splice_and_progress(
-                include_bytes!("../../corpus/BOMBKI/BOMBKI.EXE"), Path::new("BOMBKI.EXE"),
-                false, None, None, pre_entry_unit_splice_enabled(), None,
+            let result = reconstruct_main_70_once(
+                raw, MainRequest::Source { path, bundle: None }, false, None, pre_entry_unit_splice_enabled(), None,
+                &HashSet::new(), &HashSet::new(), PrefixStorage::Pascal,
             );
             GROUPING.set(None);
             result
         };
-        let located = run(false);
-        let unspanned = run(true);
-
-        let located = located.unwrap();
+        let located = once(false).unwrap();
         assert!(!located.group_metrics.pre_entry.is_empty());
         assert_eq!(located.group_metrics.body.len(), 1);
         assert!(located.source.contains("if G0050 = 0 then goto LB390;"));
+        assert!(matches!(once(true), Err(MainError::Unlift(sites, _)) if sites == [0xB385]));
+
+        GROUPING.set(Some((true, cut_tape)));
+        let unspanned = reconstruct_main_70_with_splice_and_progress(
+            raw, path, false, None, None, pre_entry_unit_splice_enabled(), None,
+        );
+        GROUPING.set(None);
         let unspanned = unspanned.unwrap();
         assert!(unspanned.group_metrics.pre_entry.is_empty());
         assert!(!unspanned.source.contains("if G0050 = 0 then goto LB390;"));
@@ -447,6 +453,20 @@ pub struct MainGroupMetrics {
     pub body: Vec<f64>,
 }
 
+/// Meter TP 7 statement groups without supplying variable names or linked units.
+/// Like `_asm_groups(data)`, this leaves stores without a declaration in BASM.
+pub fn asm_group_metrics(raw: &[u8]) -> Result<MainGroupMetrics, String> {
+    reconstruct_main_using_prefix_policy(
+        raw, MainRequest::GroupMetrics, true, None, pre_entry_unit_splice_enabled(), None, false,
+    ).map(|emission| emission.group_metrics)
+}
+
+#[derive(Clone, Copy)]
+enum MainRequest<'a> {
+    GroupMetrics,
+    Source { path: &'a Path, bundle: Option<&'a MainBundleSymbols> },
+}
+
 pub(crate) struct MainEmission {
     pub source: String,
     pub prefix_object: Option<Vec<u8>>,
@@ -472,14 +492,20 @@ mod plain_otchlan_metrics {
 
     #[test]
     fn large_executable_chunk_procedures_fit_metric_otchlan() {
+        let raw = include_bytes!("../../corpus/OTCHLAN.EXE");
         let emission = reconstruct_main_70_with_splice_and_progress(
-            include_bytes!("../../corpus/OTCHLAN.EXE"), Path::new("OTCHLAN.EXE"),
-            true, None, None, pre_entry_unit_splice_enabled(), None,
+            raw, Path::new("OTCHLAN.EXE"), true, None, None, pre_entry_unit_splice_enabled(), None,
         ).unwrap();
         assert!(emission.source.contains("procedure TPD_CODE_PREFIX_00(const A0: string);"));
-        assert!(!emission.group_metrics.pre_entry.is_empty());
-        for cost in emission.group_metrics.pre_entry.iter().chain(&emission.group_metrics.body) {
-            assert!(*cost < 32700.0, "{cost}");
+        let plain = asm_group_metrics(raw).unwrap();
+        // The leading dead Write pays for its literal and the ASM run
+        // after the entry label.
+        assert!((plain.pre_entry[0] - 273.22).abs() < 1e-6);
+        for costs in [plain, emission.group_metrics] {
+            assert!(!costs.pre_entry.is_empty());
+            for cost in costs.pre_entry.iter().chain(&costs.body) {
+                assert!(*cost < 32700.0, "{cost}");
+            }
         }
     }
 }
@@ -498,19 +524,21 @@ pub(crate) fn reconstruct_main_70_with_splice(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: &MainBundleSymbols, splice_main: bool,
 ) -> Result<MainEmission, String> {
-    reconstruct_main_using_prefix_policy(raw, path, comments, symbols, Some(bundle), splice_main, None, true)
+    reconstruct_main_using_prefix_policy(raw, MainRequest::Source { path, bundle: Some(bundle) },
+        comments, symbols, splice_main, None, true)
 }
 
 fn reconstruct_main_70_with_splice_and_progress(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: Option<&MainBundleSymbols>, splice_main: bool, progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<MainEmission, String> {
-    reconstruct_main_using_prefix_policy(raw, path, comments, symbols, bundle, splice_main, progress, false)
+    reconstruct_main_using_prefix_policy(raw, MainRequest::Source { path, bundle },
+        comments, symbols, splice_main, progress, false)
 }
 
 fn reconstruct_main_using_prefix_policy(
-    raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
-    bundle: Option<&MainBundleSymbols>, splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
+    raw: &[u8], request: MainRequest<'_>, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
+    splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
     allow_object: bool,
 ) -> Result<MainEmission, String> {
     let mut unlifted_sites = HashSet::new();
@@ -518,7 +546,7 @@ fn reconstruct_main_using_prefix_policy(
     let mut prefix = PrefixStorage::Pascal;
     loop {
         let callback = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
-        match reconstruct_main_70_once(raw, path, comments, symbols, bundle, splice_main, callback,
+        match reconstruct_main_70_once(raw, request, comments, symbols, splice_main, callback,
             &unlifted_sites, &uncut_headers, prefix)
         {
             Ok(emission) => return Ok(emission),
@@ -544,6 +572,7 @@ fn reconstruct_main_using_prefix_policy(
     }
 }
 
+#[derive(Debug)]
 enum MainError {
     Other(String),
     Unlift(Vec<i64>, String),
@@ -571,8 +600,8 @@ impl From<&str> for MainError {
 }
 
 fn reconstruct_main_70_once(
-    raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
-    bundle: Option<&MainBundleSymbols>, splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
+    raw: &[u8], request: MainRequest<'_>, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
+    splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
     unlifted_sites: &HashSet<i64>, uncut_headers: &HashSet<i64>,
     prefix_storage: PrefixStorage,
 ) -> Result<MainEmission, MainError> {
@@ -583,6 +612,11 @@ fn reconstruct_main_70_once(
     };
     use crate::span_text::{recover_span_text, span_budget_items, AssemblyContext};
 
+    let bundle = match request {
+        MainRequest::Source { bundle, .. } => bundle,
+        MainRequest::GroupMetrics => None,
+    };
+    let unbound = matches!(request, MainRequest::GroupMetrics);
     let require_link_symbols = bundle.is_some();
     let empty_bundle = MainBundleSymbols::default();
     let bundle = bundle.unwrap_or(&empty_bundle);
@@ -650,7 +684,7 @@ fn reconstruct_main_70_once(
     } else {
         body
     };
-    let mut items = if bundle.globals.is_none() && data_size > 0 && !verified_code.is_empty() {
+    let mut items = if !unbound && bundle.globals.is_none() && data_size > 0 && !verified_code.is_empty() {
         crate::s5::var_core(verified_code, &[], data_size, &helper_names, &crate::config::active().layout_flags())
             .unwrap_or_default()
     } else {
@@ -670,7 +704,9 @@ fn reconstruct_main_70_once(
         region.end > last_span_end
             && (region.start < last_span_end || !matches!(region.kind, crate::exe::PreEntryKind::Literal(_)))
     }) { prefix_end } else { last_span_end };
-    let literals = if matched {
+    // The unbound listing first keeps the records in their own piece, then
+    // tries pooling them against the complete body's statement budget.
+    let literals = if matched && !unbound {
         crate::exe::tile_referenced_strings(
             &main.pre_entry, pool_start, prefix_end, &main.pre_entry_relocs, &references,
         ).unwrap_or_default()
@@ -709,7 +745,9 @@ fn reconstruct_main_70_once(
     }
     context.allow_near_long_else = true;
     context.main_body = true;
-    let (mut engine, span) = if matched && !object_prefix {
+    // Like `_body_items`, only admit the helper rows (even bare calls such
+    // as Randomize) when the caller supplied a variable model.
+    let (mut engine, span) = if matched && !object_prefix && !unbound {
         recover_span_text(body.to_vec(), context)
     } else {
         let engine = crate::s1b::Engine::new(body.to_vec(), context, false);
@@ -730,10 +768,18 @@ fn reconstruct_main_70_once(
         (paragraph, names.clone().into_iter().collect())
     }).collect();
     let data_symbols = bundle.data_symbols.iter().map(|(&offset, &paragraph)| (offset, paragraph)).collect();
+    // The raw listing keeps entry labels even for targets referenced only
+    // by the main body. The source route binds those calls to procedures.
+    let prefix_labels = if unbound {
+        body.iter().filter_map(|insn| insn.branch_target).filter(|&target| target < prefix_end)
+            .map(|target| (target, format!("@L{target:04X}"))).collect()
+    } else {
+        HashMap::new()
+    };
     let assembly = AssemblyContext {
         code_units: &code_units, entries: &entries, system,
         far_names: symbols.map(|symbols| &symbols.offsets),
-        labels: &HashMap::new(), procedure_starts: &procedure_starts, paragraph: Some(exe.cs),
+        labels: &prefix_labels, procedure_starts: &procedure_starts, paragraph: Some(exe.cs),
         data_symbols: &data_symbols, data_names: &bundle.data_names, comments,
     };
     let mut prefix_placement = None;
@@ -782,7 +828,7 @@ fn reconstruct_main_70_once(
     let mut pre_vrelax = false;
     let mut pre_entry_scan = None;
     let mut keepalive = Vec::new();
-    let pre_groups = if pre_procedures {
+    let mut pre_groups = if pre_procedures {
         let mut pre_items = pre_entry_asm_items(&main.pre_entry, &pre_layout, &references, &hoisted, assembly);
         if let Some(globals) = &bundle.globals {
             bind_accumulator_globals(&mut pre_items, &globals.variables.names);
@@ -802,8 +848,16 @@ fn reconstruct_main_70_once(
             return Err(MainError::Uncut(headers.values().map(|header| header.start).collect(),
                 "pre-entry parameter wrappers do not match the procedure boundaries".into()));
         }
-        let regenerated = pieces.iter().flatten().map(|line| line.nbytes).sum::<i64>()
-            + pieces.len() as i64 + 2 * headers.len() as i64;
+        // A data-only trailing group contributes no implicit RET to a
+        // grouping measurement. Real procedure declarations always do.
+        let returns = if unbound {
+            bounds.iter().map(|&(_, end)| {
+                crate::exe::pre_entry_return_width(procedure_bytes, end, &targets, &parameter_ends)
+            }).sum::<i64>()
+        } else {
+            pieces.len() as i64 + 2 * headers.len() as i64
+        };
+        let regenerated = pieces.iter().flatten().map(|line| line.nbytes).sum::<i64>() + returns;
         if regenerated != pool_start {
             if matched && pool_start as f64 > crate::s4::STATEMENT_TARGET {
                 return Err(MainError::OversizedPrefix);
@@ -939,9 +993,14 @@ fn reconstruct_main_70_once(
                     }
                 }
                 header.clone_from(&parameters.declaration);
-                piece.splice(..0, parameters.pool.iter().map(|text| MirrorLine {
-                    text: text.clone(), stmt: true, ..MirrorLine::default()
-                }));
+                // In the raw listing the entry label precedes the dead
+                // statements, so the following ASM run opens a new block.
+                let at = if unbound {
+                    piece.iter().take_while(|line| line.is_comment || line.defs == [start]).count()
+                } else {
+                    0
+                };
+                piece.splice(at..at, parameters.pool.iter().cloned());
             }
             if !called.contains(&index) && header.is_empty() && result.is_none() {
                 if let (Some(low), Some(high)) = (
@@ -968,7 +1027,7 @@ fn reconstruct_main_70_once(
             if retry_header.is_none() && crate::s4::group_metric(&piece) > crate::s4::STATEMENT_TARGET {
                 piece = crate::pre_entry_text::pack_pre_entry_bytes(procedure_bytes, &piece);
             }
-            let split_group = crate::s4::split_pre_entry_source(piece.clone(), comments);
+            let split_group = crate::s4::split_statement_source(piece.clone(), comments);
             let body = match split_group {
                 Ok(mut group) if group.len() == 1 => group.pop().unwrap(),
                 verdict => {
@@ -995,14 +1054,38 @@ fn reconstruct_main_70_once(
     };
     #[cfg(all(test, not(feature = "python")))]
     let tape = match grouping_probe {
-        Some((_, edit)) => edit(pre_procedures, unlifted_sites, tape),
+        Some((_, edit)) => edit(unlifted_sites, tape),
         None => tape,
     };
     let groups = if prefix_listing {
         vec![tape]
     } else {
-        crate::s4::split_main_source(apply_begin_end_policy(tape), comments)
-        .map_err(|reason| {
+        let tape = apply_begin_end_policy(tape);
+        let pool = pre_groups.last().filter(|_| unbound).and_then(|piece| {
+            crate::pre_entry_text::unbound_trailing_pool(
+                &main.pre_entry, last_span_end, &piece.body, &main.pre_entry_relocs, comments,
+            )
+        });
+        // A combined part uses the ordinary statement budget. If it needs
+        // multiple parts, split the fresh body under the larger body cap.
+        // Located procedures already took the piece path, so a failed
+        // combined probe must never dissolve one of their body's gotos.
+        let split = if let Some(pool) = pool {
+            crate::s4::split_main_with_pool(tape, pool, comments).map(|(pooled, groups)| {
+                if pooled {
+                    pre_groups.pop();
+                }
+                groups
+            })
+        } else if pre_procedures || object_prefix {
+            crate::s4::split_main_source(tape, comments)
+        } else {
+            match crate::s4::split_statement_source(tape.clone(), comments) {
+                Ok(groups) if groups.len() > 1 => crate::s4::split_main_source(tape, comments),
+                result => result,
+            }
+        };
+        split.map_err(|reason| {
             let message = format!("main statement split declined: {reason:?}");
             match reason {
                 crate::s4::SplitOutcome::FarBlocked(sites) => MainError::Unlift(sites, message),
@@ -1016,6 +1099,9 @@ fn reconstruct_main_70_once(
     let group_metrics = MainGroupMetrics {
         pre_entry: pre_groups.iter().map(|group| crate::s4::group_metric(&group.body)).collect(),
         body: groups.iter().map(|group| crate::s4::group_metric(group)).collect(),
+    };
+    let MainRequest::Source { path, .. } = request else {
+        return Ok(MainEmission { source: String::new(), prefix_object, votes, pre_entry_scan, group_metrics });
     };
     if let Some(callback) = progress.as_mut() {
         let statements = groups.iter().flatten().filter(|line| line.stmt).count()

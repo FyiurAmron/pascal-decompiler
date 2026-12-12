@@ -957,7 +957,49 @@ pub fn split_main_source(
     split_source(items, comments, MAIN_BODY_TARGET)
 }
 
-pub(crate) fn split_pre_entry_source(
+/// A split body cannot share one leading pool. Retry with the record piece
+/// left in place. In `_asm_groups_once` the trial list shares the original
+/// lines, so in-place label edits survive, but insertions and splices do not.
+pub(crate) fn split_main_with_pool(
+    mut body: Vec<MirrorLine>, mut pool: Vec<MirrorLine>, comments: bool,
+) -> Result<(bool, Vec<Vec<MirrorLine>>), SplitOutcome> {
+    let leading = pool.len();
+    pool.extend_from_slice(&body);
+    let (trial, lines) = split_items(pool, BLOCK_EXTRA, MAIN_BODY_TARGET, &STATEMENT_METRIC, false, Some(comments));
+    if !matches!(&trial.outcome, SplitOutcome::Groups(groups) if groups.len() > 1) {
+        return source_groups(trial, lines).map(|groups| (true, groups));
+    }
+    // Track identity by position through the op tape. Pool lines and new
+    // lines have no counterpart in the retry, even if they share a span.
+    let mut original = vec![None; leading];
+    original.extend((0..body.len()).map(Some));
+    for edit in trial.ops {
+        match edit {
+            SplitOp::DbFallback(at) => {
+                let index = original[at].expect("only original instructions can fall back");
+                let insn = body[index].insn.as_ref().unwrap();
+                original.splice(at..=at, std::iter::repeat_n(None, db_nbytes_split(&insn.raw).len()));
+            }
+            SplitOp::TextReplace(at, token, name) => {
+                if let Some(index) = original[at] {
+                    body[index].text = body[index].text.replace(&token, &name);
+                }
+            }
+            SplitOp::DropDef(target) => {
+                original.retain(|entry| entry.is_none_or(|index| !drop_asm_def(&body[index], target)));
+            }
+            SplitOp::InsertPlabel(at, target) => {
+                if let Some(index) = original[at] {
+                    body[index].defs.push(target);
+                }
+                original.insert(at, None);
+            }
+        }
+    }
+    split_main_source(body, comments).map(|groups| (false, groups))
+}
+
+pub(crate) fn split_statement_source(
     items: Vec<MirrorLine>, comments: bool,
 ) -> Result<Vec<Vec<MirrorLine>>, SplitOutcome> {
     split_source(items, comments, STATEMENT_TARGET)
@@ -965,6 +1007,10 @@ pub(crate) fn split_pre_entry_source(
 
 fn split_source(items: Vec<MirrorLine>, comments: bool, cap: f64) -> Result<Vec<Vec<MirrorLine>>, SplitOutcome> {
     let (tape, items) = split_items(items, BLOCK_EXTRA, cap, &STATEMENT_METRIC, false, Some(comments));
+    source_groups(tape, items)
+}
+
+fn source_groups(tape: SplitTape, items: Vec<MirrorLine>) -> Result<Vec<Vec<MirrorLine>>, SplitOutcome> {
     #[cfg(test)]
     crate::live_capture::record(|calls| calls.split_outcomes.push((tape.outcome.clone(), tape.notes.len())));
     let SplitOutcome::Groups(groups) = tape.outcome else {

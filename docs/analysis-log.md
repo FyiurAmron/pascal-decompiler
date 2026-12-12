@@ -13289,6 +13289,64 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-12 Standalone main grouping test parity:
+  - The Python metric test checks the header from `reconstruct(data, name)`
+    and the costs from `_asm_groups(data)` without variable names. Measuring
+    the inferred BOMBKI source instead gave 33622.21 for the body. The Rust
+    `asm_group_metrics` entry now groups without a variable model and counts
+    only trimmed returns. A trailing data group contributes no implicit RET.
+    Main-only targets retain their entry labels. Dead writes pay for the
+    pooled records, and program listings keep the short-jump margin. When
+    a trial pool splits the body, the retry retains in-place label edits
+    but discards the trial's line insertions and replacements.
+  - All 52 unbound group costs matched Python to two decimal places. BOMBKI
+    measured 20 pre-entry groups (maximum 10961.26) and one body (27746.70).
+    OTCHLAN measured 30 pre-entry groups (maximum 19709.86) and one body
+    (2525.06). The original assertion is `< 32700` for each group. A separate
+    BOMBKI test retains the bundle's single inline body (33214.09) and its
+    36800 cap.
+  - A pinned goto costing more than the combined statement budget but less
+    than the body budget previously passed the first unspanned attempt.
+    The same tape now reports the B385h pin on that attempt, succeeds on
+    retry and retains the goto with located procedures. An unpinned split
+    can still regroup the fresh body under the larger cap.
+  - The CLI signature test runs an isolated installation, so extraction
+    must create its private cache. The checked wrapper test recompiles the
+    whole procedure and checks the symbolic System call on the raw route.
+- 2026-12-12 Independent OTCHLAN Crt compiler checks:
+  - With stock Crt removed from the private TPL and no supplied Crt TPU,
+    the extracted OBJ hit TPC Error 46 on `TPDR1BAE`. The bundle now emits
+    `TPD1BAES` for the patched wrapper. Its zero-length code segment supplies
+    the public while stock System supplies the bytes. The OBJ also needs the
+    matched unit's 20 bytes of DATA. The object writer recovers the offset
+    fixups only if the linked words agree on one base and account for every
+    variable block. All 67 DATA fixups in `Crt.OBJ` gave base 58EEh when
+    compared with the original EXE.
+  - TPC 7.01 emitted a 16-byte checked wrapper around the original init.
+    The native linker derives the target from the call relocation after
+    checking the instructions, stack check and external procedure signature.
+    With the init at 000Dh the independent PAS+OBJ link matched all 137376
+    bytes of `corpus/OTCHLAN.EXE` and the provided-Crt ledger relink. The
+    supplied TPU provides relocation metadata for object generation; it is
+    excluded from the independent compiler inputs.
+  - None of those 67 words straddled a record boundary. A separate 1030-byte
+    OMF sample with a DATA offset or segment word at 03FFh produced identical
+    Python and Rust objects, each missing FIXUPP. Moving that word to 03FEh
+    or 0400h retained one FIXUPP record.
+- 2026-12-12 Standalone Rust verification:
+  - Live collection matched the updated test census: 1441 Python and 1550
+    standalone Rust IDs. The Python mappings are 1428 full, nine partial
+    and four incompatible. The remaining differences concern accelerator
+    dispatch, binding conversions and the external alignment driver.
+  - Release Cargo with `--no-default-features` passed 1393 default tests
+    and reported 157 opt-in passes across 44 targets. Three opt-ins are
+    explicit standalone no-ops. The live nested and row replay checked
+    8663 calls from 44 freshly captured cases. All 1428 fully mapped Rust
+    cases and all nine partial cases passed. The compiler tests ran serially
+    and all tracked emulator processes exited.
+    `cargo check --offline --all-targets` passed.
+  - The BOMBKI main-only sources matched across 84300 bytes. Wall times were
+    6.265 s for `de.py` and 1.589 s for the standalone release executable.
 - 2026-12-02 Oversized main prefixes and legacy shared data: pack
   relocation-free assembler runs before cutting. For prefixes beyond the
   statement-part limit, the native project linker moves the appended

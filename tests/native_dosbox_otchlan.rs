@@ -71,7 +71,7 @@ mod crt {
     use std::sync::OnceLock;
 
     use indexmap::IndexMap;
-    use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain, VerifiedBundleLink};
+    use tpdecomp_rs::bundle_link::{link_bundle, verify_prepared_bundle, BundleToolchain, VerifiedBundleLink};
     use tpdecomp_rs::bundle_render::BundleFiles;
     use tpdecomp_rs::emu::{compile_make, compiler_units_at, verified_compiler_at, CompilerBuild};
     use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
@@ -197,7 +197,22 @@ mod crt {
             objects.insert("TURBO.TPL".into(), without_crt);
             assert!(bundle.sources["Crt.PAS"].contains("{$L Crt.OBJ}"));
             assert!(objects.contains_key("Crt.OBJ"));
-            let output = build.compile(&sources, &objects, None);
+            assert!(sources["Crt"].contains("uses TPD1BAES;"));
+            assert!(!objects.contains_key("_TPD1BAE.OBJ"));
+            assert!(!objects.keys().any(|name| name.eq_ignore_ascii_case("Crt.TPU")));
+            // Use the native OBJ linker to place the initializer on its
+            // actual entry, rather than adding the wrapper's frame to Crt.
+            let link = link_bundle(&CompilerBuild {
+                compiler: &build.compiler, units: None, work_root: &build.work_root,
+                sources: &sources, timeout: Some(30), objects: Some(&objects), mtimes: &Default::default(),
+            }, "OTCHLAN", &["Crt".into()].into(), &IndexMap::new()).unwrap();
+            let mut output = link.minted_tpus;
+            let minted = read_tpu(&output["Crt.TPU"], TpuVersion::Tp70).unwrap();
+            assert_eq!(minted.code.entries[0].offset, 0x0d);
+            assert_eq!(minted.data_symbols.var_blocks.iter().map(|block| block.size).sum::<i64>(), 20);
+            assert_ne!(output["Crt.TPU"], bundle.binaries["Crt.TPU"]);
+            assert_eq!(link.executable.as_slice(), RAW);
+            output.insert("OTCHLAN.EXE".into(), link.executable);
             DirectBuild { sources, objects, output }
         })
     }
@@ -416,18 +431,23 @@ mod crt {
     }
 
     #[test]
-    #[ignore = "requires TPC 7.01 and a DOS emulator; native Crt PAS+OBJ fails with Error 46, undefined external TPDR1BAE"]
+    #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
     fn otchlan_crt_pas_obj_mints_standalone_tpu() {
         let direct = pas_obj_build();
-        let tpu = &direct.output["Crt.TPU"];
-        assert_eq!(read_tpu(tpu, TpuVersion::Tp70).unwrap().code.name, "Crt");
+        // Check the direct TPC output as well as the native link with the
+        // original init entry. Each TPU must reproduce its own compiler EXE.
+        let compiled = build().compile(&direct.sources, &direct.objects, None);
         let mut sources = direct.sources.clone();
         let mut objects = direct.objects.clone();
         assert!(sources.shift_remove("Crt").is_some());
         assert!(objects.shift_remove("Crt.OBJ").is_some());
-        objects.insert("CRT.TPU".into(), tpu.clone());
-        let again = build().compile(&sources, &objects, None);
-        assert_eq!(again["OTCHLAN.EXE"], direct.output["OTCHLAN.EXE"]);
+        for output in [&compiled, &direct.output] {
+            let tpu = &output["Crt.TPU"];
+            assert_eq!(read_tpu(tpu, TpuVersion::Tp70).unwrap().code.name, "Crt");
+            objects.insert("CRT.TPU".into(), tpu.clone());
+            let again = build().compile(&sources, &objects, None);
+            assert_eq!(again["OTCHLAN.EXE"], output["OTCHLAN.EXE"]);
+        }
     }
 
     fn check_ledger_relink(reference: &[u8]) {
@@ -465,7 +485,7 @@ mod crt {
     }
 
     #[test]
-    #[ignore = "requires TPC 7.01 and a DOS emulator; native Crt PAS+OBJ reference fails with Error 46, undefined external TPDR1BAE"]
+    #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
     fn otchlan_link_ledger_matches_crt_pas_obj_build() {
         check_ledger_relink(&pas_obj_build().output["OTCHLAN.EXE"]);
     }

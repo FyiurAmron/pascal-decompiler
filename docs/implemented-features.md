@@ -50,6 +50,11 @@
   the main block in byte order - cutting before the line that would cross the
   cap. A cut never separates a label from one of its references (Error 82); a
   crossing instruction is re-emitted as `db` data instead.
+- Standalone Rust uses a 32700 cost budget for a combined statement part and
+  36800 for a separately generated main body. Located procedures split apart
+  from the body, so only a cut required by the actual layout can undo a far
+  `goto` conversion. `main_text::asm_group_metrics` measures the listing
+  without inferred variables, matching the input to `_asm_groups(data)`.
 - Capstone forms TPC 7.0 rejects are rewritten where a same-bytes spelling
   exists (`lds si, [bp + 4]` with `dword ptr`, bare string mnemonics, `int 3`,
   `cwd`/`cbw` for the bare 99/98 bytes); forms with no accepted spelling
@@ -933,6 +938,15 @@ holds. The linked segment is the original's size (1568 bytes); its masked diff
 count drops from 183 to 148 with the splice and to zero once the data tail lands
 (the record ends at the linked Crt block) and the patch record's [relocs]
 section follows the moved code.
+
+For an independent PAS+OBJ build, the standalone Rust bundle supplies the
+patched wrapper with a zero-length System alias when the extracted System is
+documentary. The object can reserve the unit's own DATA when the matched
+relocations account for every variable block at one consistent base. The
+native linker recognizes a checked initialization wrapper with a single
+external call and redirects the newly compiled TPU's init entry to that
+procedure. `tests/native_dosbox_otchlan.rs` verifies this with Crt removed
+from the private library and the supplied Crt TPU absent from the build.
 
 ## The alternate replacement runtime
 
