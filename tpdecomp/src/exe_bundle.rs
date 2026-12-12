@@ -457,10 +457,6 @@ fn reconstruct_bundle_attempt(
                 &mut model.items, &image, &main, &app_units, &helpers, &reserved,
                 prefix_end, kind_changes.is_none(),
             );
-            if !main_owner {
-                ownership = references.classify(&model.items);
-                model.items = ownership.items;
-            }
             if let Some((globals, _)) = kind_changes {
                 for (kind, offset, _) in &mut model.items {
                     if let Some(new_kind) = globals.get(offset) {
@@ -493,7 +489,13 @@ fn reconstruct_bundle_attempt(
             overlays.extend(byte_overlays.into_iter().filter(|(base, _)| {
                 crate::data_layout::subdivide_filler(&mut model.items, *base, 1)
             }));
-            let overlay_bases: HashSet<_> = overlays.keys().copied().collect();
+            if !main_owner {
+                // A byte overlay splits out its own anchor. A foreign read
+                // elsewhere in the old gap no longer suppresses that cell.
+                ownership = references.classify(&model.items);
+                model.items = ownership.items;
+            }
+            let mut overlay_bases: HashSet<_> = overlays.keys().copied().collect();
             main_symbols.table_layouts.extend(overlays);
             if let Some(range) = &system_range {
                 // Keep the low-data and System placeholders separately addressable.
@@ -623,6 +625,16 @@ fn reconstruct_bundle_attempt(
                     main_prefix_gaps(&model.items, &ownership.skip, range, seed, layouts)
                 }).unwrap_or_default();
             }
+            // A library-owned anchor may still be skipped. Bind only the
+            // views that survived the final choice of declaration owner.
+            overlay_bases.retain(|base| {
+                let emitted = declarations.main.iter().chain(declarations.units.values())
+                    .any(|block| block.names.contains_key(base));
+                if !emitted {
+                    main_symbols.table_layouts.shift_remove(base);
+                }
+                emitted
+            });
             Some((model, declarations, ownership.standard_files, system_items, overlay_bases))
         };
         // A data uses edge affects scope, but is not a code relocation

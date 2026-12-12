@@ -671,6 +671,56 @@ fn global_record_plain_pointer() {
 }
 
 #[test]
+fn pointer_table_uses_the_same_pointee_as_its_field_accesses() {
+    use tpdecomp_rs::data_layout::linked_type_declarations;
+
+    let data = items([("table", 0x54, 12)]);
+    let tables = [(0x54, (3, 4, "pointer".into(), None))].into();
+    for (probes, expected) in [
+        (vec![0x58, 0x54], Some("T0054")),
+        (vec![0x54], Some("T0054")),
+        (vec![0x58], Some("T0058")),
+        (vec![0x55, 0x5c], Some("T005C")),
+        (vec![0x50, 0x55, 0x60], None),
+    ] {
+        let pointers = probes.iter().map(|&at| (at, [(0, ("string".into(), Some(8)))].into())).collect();
+        let types = linked_type_declarations(&data, &pointers, &tables, &IndexMap::new(), None).unwrap();
+        let block = global_record(&data, 0x54, &HashSet::new(), GlobalLayouts {
+            pointers: &pointers, tables: &tables, records: &IndexMap::new(),
+            record_bases: &IndexMap::new(), overlays: &HashSet::new(),
+        }, false).unwrap();
+        let element = if let Some(name) = expected {
+            assert_eq!(types, [format!("  {name} = string[8];")]);
+            format!("^{name}")
+        } else {
+            assert!(types.is_empty());
+            "Pointer".into()
+        };
+        assert_eq!(block.fields, [format!("  G0054: array[0..2] of {element};")], "{probes:?}");
+    }
+}
+
+#[test]
+fn overlay_requires_a_declared_filler_in_the_same_block() {
+    let data = items([("filler", 0x53, 3), ("integer", 0x56, 2)]);
+    for (base, skip, declared) in [
+        (0x53, HashSet::new(), true),
+        (0x53, [0x53].into(), true),
+        (0x53, (0x53..0x56).collect(), false),
+        (0x56, HashSet::new(), false),
+    ] {
+        let block = global_record(&data, base, &skip, GlobalLayouts {
+            pointers: &IndexMap::new(), records: &IndexMap::new(), record_bases: &IndexMap::new(),
+            tables: &[(0x53, (3, 1, "byte".into(), None))].into(), overlays: &[0x53].into(),
+        }, false).unwrap();
+        assert_eq!(block.fields.iter().any(|line| line.starts_with("  F0053:")), declared);
+        assert_eq!(block.fields.iter().any(|line| line.ends_with(" absolute F0053;")), declared);
+        assert_eq!(block.names.contains_key(&0x53), declared);
+        assert_eq!(block.size, 0x58 - base);
+    }
+}
+
+#[test]
 fn pointer_type_decl_and_carves() {
     let (name, fields) = pointer_type_decl(0x304C, &[(0, ("string".into(), Some(8)))].into()).unwrap();
     assert_eq!(name, "T304C");

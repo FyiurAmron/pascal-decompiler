@@ -593,6 +593,17 @@ pub fn record_type_decl(
     Some((name, lines))
 }
 
+/// The indexed and constant pointer accessors use the first evidenced
+/// element in table order, which need not be the second slot.
+fn table_pointee(base: i64, end: i64, stride: i64, layouts: &IndexMap<i64, PointerLayout>) -> Option<i64> {
+    let probes = layouts.keys().copied().filter(|&offset| {
+        let in_range = if stride > 0 { base <= offset && offset < end }
+            else { end < offset && offset <= base };
+        in_range && (offset - base) % stride == 0
+    });
+    if stride > 0 { probes.min() } else { probes.max() }
+}
+
 /// Select declarations owned by this unit and preserve source ordering.
 pub fn linked_type_declarations(
     items: &[DataItem], layouts: &IndexMap<i64, PointerLayout>,
@@ -624,13 +635,7 @@ pub fn linked_type_declarations(
             continue;
         }
         let end = base.checked_add(width)?;
-        let probe = layouts.keys().copied().filter(|&offset| {
-            let in_range = if *stride > 0 { base <= offset && offset < end }
-                else { end < offset && offset <= base };
-            in_range && (offset - base) % *stride == 0
-        });
-        let probe = if *stride > 0 { probe.min() } else { probe.max() };
-        if let Some(probe) = probe {
+        if let Some(probe) = table_pointee(base, end, *stride, layouts) {
             let (name, declaration) = pointer_type_decl(probe, &layouts[&probe])?;
             if emitted.insert(name) {
                 lines.extend(declaration);
@@ -672,9 +677,9 @@ fn table_type(offset: i64, layout: &TableLayout, pointers: &IndexMap<i64, Pointe
         ("word", 2) => "Word".to_owned(),
         ("integer", 2) => "Integer".to_owned(),
         ("pointer", 4) => {
-            let probe = offset.checked_add(*stride)?;
-            if let Some(layout) = pointers.get(&probe) {
-                format!("^{}", pointer_type_decl(probe, layout)?.0)
+            let end = offset.checked_add(count.checked_mul(*stride)?)?;
+            if let Some(probe) = table_pointee(offset, end, *stride, pointers) {
+                format!("^{}", pointer_type_decl(probe, &pointers[&probe])?.0)
             } else {
                 "Pointer".to_owned()
             }
@@ -728,6 +733,7 @@ pub(crate) fn render_global_record(
         emit(fields, format!("  {}: {byte};", hex_name('F', offset)), note);
         fields.push(format!("  {}: array[0..{}] of Byte;", hex_name('F', offset + 1), size - 2));
     };
+    let mut anchors = Vec::new();
     let mut cursor = base;
     for (kind, offset, size) in items {
         let (offset, size) = (*offset, *size);
@@ -785,6 +791,9 @@ pub(crate) fn render_global_record(
         let dropped = kind == "text" && skip.contains(&offset)
             || kind == "filler" && (offset..end).all(|byte| skip.contains(&byte));
         if !dropped {
+            if kind == "filler" && layouts.overlays.contains(&offset) {
+                anchors.push(offset);
+            }
             if size > 1 && offset % 2 != 0 {
                 if kind == "filler" {
                     reserve(&mut fields, offset, size, gap_note(offset, padding.contains(&offset)));
@@ -803,9 +812,8 @@ pub(crate) fn render_global_record(
         }
         cursor = end;
     }
-    let mut overlays: Vec<_> = layouts.overlays.iter().copied().collect();
-    overlays.sort_unstable();
-    for offset in overlays {
+    // Only filler actually emitted in this block can back an absolute view.
+    for offset in anchors {
         let Some((count, stride, kind, _)) = layouts.tables.get(&offset) else { continue };
         let spelling = match (*stride, kind.as_str()) {
             (2, "word") => "Word",
@@ -813,10 +821,6 @@ pub(crate) fn render_global_record(
             (1, "byte") => "Byte",
             _ => continue,
         };
-        let mut kinds = items.iter().filter(|item| item.1 == offset).map(|item| item.0.as_str()).peekable();
-        if names.contains_key(&offset) || kinds.peek().is_none() || !kinds.all(|kind| kind == "filler") {
-            continue;
-        }
         let name = hex_name('G', offset);
         fields.push(format!("  {name}: array[0..{}] of {spelling} absolute {};",
                             count.checked_sub(1)?, hex_name('F', offset)));
