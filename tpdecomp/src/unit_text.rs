@@ -82,6 +82,8 @@ pub(crate) struct RelayNames {
 pub struct LinkedProcedureText {
     pub procedures: Vec<ProcedureText>,
     pub init: Option<i64>,
+    /// Procedure that the linker step installs as the startup entry.
+    pub startup: Option<String>,
     pub special: BTreeMap<i64, String>,
     pub publics: HashSet<i64>,
     pub near: HashSet<i64>,
@@ -115,10 +117,15 @@ impl LinkedProcedureText {
             special: &self.special, init_labels: init_labels.unwrap_or(declarations.init_labels),
             ..declarations
         }));
-        let source = assemble_unit(
+        let mut source = assemble_unit(
             lines, self.procedures, self.init,
             &self.special, &self.near_forwards, &self.publics, &self.near,
         );
+        if let Some(name) = self.startup {
+            let name = relay_names.and_then(|names| names.restored.get(&name)).unwrap_or(&name);
+            source.truncate(source.len() - "end.\n".len());
+            source.push_str(&format!("{{ tpdecomp init-entry: {name} }}\nend.\n"));
+        }
         let Some(names) = relay_names else {
             return crate::reindent::plan(&source, 127).0;
         };
@@ -165,11 +172,24 @@ pub(crate) fn render_linked_procedures_with_relay(
         if !eligible || bodies.procedures.iter().flat_map(|body| &body.instructions)
             .any(|insn| insn.branch_target == Some(entry))
         {
-            let Some(audit) = audit.as_deref_mut() else { return Err((entry, "init-shell")) };
-            // TPC would drop an unreferenced ordinary routine. Keep its
-            // source in the audit and the original startup entry in the OBJ.
-            audit.park_reason = Some("ineligible initialization section");
             init = None;
+        }
+    }
+    // TPC gives a section its own shell and no name. Any other far entry
+    // without parameters stays a procedure. The link step points the TPU's
+    // startup entry at it, which also keeps TPC from dropping the code.
+    let mut startup = None;
+    if let Some(entry) = plan.startup.filter(|_| init.is_none()) {
+        if audit.as_ref().is_some_and(|audit| !audit.declined.is_empty()) {
+            // The audit describes the unit. Its OBJ keeps the startup entry.
+        } else if bodies.procedures.iter().any(|body| {
+            body.start == entry && body.special.is_none() && body.far && body.return_bytes == 0
+                && options.slots.get(&entry).is_none_or(Vec::is_empty)
+        }) {
+            startup = Some(plan.entries.get(&entry).cloned().unwrap_or_else(|| format!("P{entry:04X}")));
+        } else {
+            let Some(audit) = audit.as_deref_mut() else { return Err((entry, "init-shell")) };
+            audit.park_reason = Some("ineligible initialization section");
         }
     }
     context.system_seg = Some(plan.system);
@@ -343,6 +363,7 @@ pub(crate) fn render_linked_procedures_with_relay(
     // alongside the recovered procedures, never as a link candidate.
     if let Some(failed) = audit.map(|a| &a.declined).filter(|failed| !failed.is_empty()) {
         init = None;
+        startup = None;
         for (&start, (_, instructions)) in failed.iter() {
             let slots = options.slots.get(&start).map(Vec::as_slice).unwrap_or_default();
             let (name, _, recorded_line) = procedure_info(start);
@@ -361,7 +382,7 @@ pub(crate) fn render_linked_procedures_with_relay(
         init, &special.keys().copied().collect(), &near,
     );
     Ok(LinkedProcedureText {
-        procedures, init, special, publics, near, near_forwards,
+        procedures, init, startup, special, publics, near, near_forwards,
         io_checked, io_minus, var_relaxed, gplus: bodies.gplus, votes,
     })
 }

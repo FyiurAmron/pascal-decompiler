@@ -224,7 +224,14 @@ fn linked_data_unit(main: &[u8], unit: &[u8]) -> String {
 
 fn linked_data_files(main: &[u8], unit: &[u8], init: Option<u16>) -> tpdecomp_rs::bundle_render::BundleFiles {
     use std::path::Path;
-    use tpdecomp_rs::{exe_bundle::reconstruct_exe_bundle_without_ledger, mz::parse_mz_bytes};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger(
+        &linked_data_image(main, unit, init), Path::new("CELLS.EXE"), root, None,
+    ).unwrap()
+}
+
+fn linked_data_image(main: &[u8], unit: &[u8], init: Option<u16>) -> Vec<u8> {
+    use tpdecomp_rs::mz::parse_mz_bytes;
 
     let empty = include_bytes!("fixtures/tp70/EMPTY.EXE");
     let mz = parse_mz_bytes(empty).unwrap();
@@ -268,8 +275,7 @@ fn linked_data_files(main: &[u8], unit: &[u8], init: Option<u16>) -> tpdecomp_rs
     ] {
         raw[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes());
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    reconstruct_exe_bundle_without_ledger(&raw, Path::new("CELLS.EXE"), root, None).unwrap()
+    raw
 }
 
 #[test]
@@ -373,6 +379,14 @@ fn parked_init_owner_does_not_get_a_live_base_pad() {
     let main = b"\xb8\x01\0\x50\x9a\0\0\x06\0\xa3\x52\0";
     let store = b"\x55\x89\xe5\x8b\x46\x06\xa3\x52\0\x5d\xca\x02\0";
     let locals = b"\x55\x89\xe5\x83\xec\x02\x90\x89\xec\x5d\xcb";
+    let files = linked_data_files(main, &[store.as_slice(), locals].concat(), Some(store.len() as u16));
+    assert!(!files.binaries.contains_key("TPD0006.OBJ"));
+    let host = &files.sources["TPD0006.PAS"];
+    assert!(host.contains("P0050: Word;") && host.contains("G0052: Integer;"), "{host}");
+    assert!(!files.sources["CELLS.PAS"].contains("G0052: Integer;"));
+
+    // Startup passes no argument, so this entry stays in the OBJ.
+    let locals = b"\x55\x89\xe5\x83\xec\x02\x90\x89\xec\x5d\xca\x02\0";
     let unit = [store.as_slice(), locals].concat();
     let files = linked_data_files(main, &unit, Some(store.len() as u16));
     let (wrapper, audit) = files.sources["TPD0006.PAS"].split_once("end.\n").unwrap();
@@ -392,10 +406,61 @@ fn non_section_init_keeps_its_body_and_startup_entry() {
     let locals = b"\x55\x89\xe5\x83\xec\x02\x90\x89\xec\x5d\xcb";
     let files = linked_data_files(main, &[load.as_slice(), locals].concat(), Some(load.len() as u16));
     let unit = &files.sources["TPD0006.PAS"];
-    assert!(unit.contains("{ tpdecomp init-entry: P000A }"), "{unit}");
-    assert!(unit.contains("Full reconstruction parked: 2/2 spans convert; ineligible initialization section"), "{unit}");
-    let audit = unit.split_once("end.\n").unwrap().1;
-    assert!(audit.contains("procedure P0000(A0: Word);") && audit.contains("procedure P000A;"), "{audit}");
+    assert!(!files.binaries.contains_key("TPD0006.OBJ"));
+    assert!(unit.contains("procedure P0000(A0: Word);") && unit.contains("procedure P000A;"), "{unit}");
+    assert!(unit.ends_with("{ tpdecomp init-entry: P000A }\nend.\n"), "{unit}");
+    // A startup entry with a parameter cannot be a live startup call.
+    let files = linked_data_files(main, load, Some(0));
+    assert!(files.binaries.contains_key("TPD0006.OBJ"));
+    assert!(files.sources["TPD0006.PAS"].contains("ineligible initialization section"));
+}
+
+#[test]
+#[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
+fn startup_procedures_link_without_an_object() {
+    use std::path::Path;
+    use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain};
+    use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = verified_compiler_at(root, "7.0").unwrap();
+    let units = compiler_units_at(&compiler);
+    let toolchain = BundleToolchain {
+        compiler: &compiler, units: units.as_deref(), work_root: &root.join("build/tmp"), timeout: Some(30),
+    };
+    let load = b"\x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0";
+    let locals = b"\x55\x89\xe5\x83\xec\x02\x90\x89\xec\x5d\xcb";
+    let plain = b"\x55\x89\xe5\x90\x5d\xcb";
+    let call = b"\xb8\x01\0\x50\x9a\0\0\x06\0".as_slice();
+    for (main, unit, init) in [
+        (call.to_vec(), [load.as_slice(), locals].concat(), 10u16),
+        // The startup entry precedes another procedure.
+        ([b"\xb8\x01\0\x50\x9a\x0b\0\x06\0".as_slice()].concat(), [locals.as_slice(), load].concat(), 0),
+        // Main calls the startup entry again.
+        ([call, b"\x9a\x0a\0\x06\0"].concat(), [load.as_slice(), plain].concat(), 10),
+    ] {
+        let raw = linked_data_image(&main, &unit, Some(init));
+        let files = linked_data_files(&main, &unit, Some(init));
+        assert!(!files.binaries.contains_key("TPD0006.OBJ"));
+        let source = &files.sources["TPD0006.PAS"];
+        assert!(source.contains(&format!("{{ tpdecomp init-entry: P{init:04X} }}\nend.\n")), "{source}");
+        let link = verify_prepared_bundle(&raw, &files, &toolchain).unwrap();
+        let row = link.verification.rows.iter().find(|row| row.filename.starts_with("TPD0006.")).unwrap();
+        assert_eq!((row.content_diffs, row.orig_size), (Some(0), row.linked_size));
+        // The synthetic image pads main and moves the unit. Compare the
+        // startup calls and the body without the relocated paragraphs.
+        let main_code = |raw: &[u8]| {
+            let mz = tpdecomp_rs::mz::parse_mz_bytes(raw).unwrap();
+            let mut code = mz.image[..25 + main.len()].to_vec();
+            let sites: Vec<_> = mz.relocs.iter().filter(|(seg, off)| *seg == 0 && (*off as usize) < code.len())
+                .map(|&(_, off)| off as usize).collect();
+            for &at in &sites {
+                code[at..at + 2].fill(0);
+            }
+            (code, sites.into_iter().collect::<std::collections::BTreeSet<_>>())
+        };
+        assert_eq!(main_code(&raw), main_code(&link.link.executable), "{source}");
+    }
 }
 
 #[test]

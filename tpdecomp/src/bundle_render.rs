@@ -112,7 +112,6 @@ pub(crate) fn prepare_unit_candidates(
             let bytes = image.image.get(start as usize..end as usize).ok_or((0, "bounds"))?;
             let bodies = if let Some(census) = census.as_deref_mut() {
                 let audit = census.entry(paragraph).or_default();
-                audit.park_reason = referenced_init.then_some("referenced initialization entry");
                 crate::exe::plan_unit_spans(bytes, &plan, layout.data_paragraph, &mut audit.declined)?
             } else {
                 if referenced_init {

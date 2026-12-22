@@ -931,7 +931,10 @@ pub struct LinkedUnit {
 
 pub struct LinkedUnitPlan {
     pub code: LinkedCode,
+    /// The startup entry that may become the initialization section.
     pub init: Option<i64>,
+    /// The entry called during startup, even if other code calls it too.
+    pub startup: Option<i64>,
     pub starts: Vec<i64>,
     pub entries: IndexMap<i64, String>,
     pub records: Vec<LinkedString>,
@@ -1140,8 +1143,9 @@ pub(crate) fn plan_linked_candidate(
     let (_, records) = linked_strings(exe, paragraph).ok_or("bounds")?;
     let sizes: Vec<_> = records.iter().map(|record| (record.offset, record.bytes.len() as i64)).collect();
     let run_ranges = tiled_literal_ranges(&code.spans, &sizes).ok_or("tiling")?;
+    let startup = init;
     let init = init.filter(|_| !referenced_init);
-    Ok((LinkedUnitPlan { code, init, starts, entries, records, run_ranges, system, helpers, relocations },
+    Ok((LinkedUnitPlan { code, init, startup, starts, entries, records, run_ranges, system, helpers, relocations },
         referenced_init))
 }
 
