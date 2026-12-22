@@ -149,7 +149,7 @@ def _make_binary_object_py(data: bytes, public_name: str, chunk_size: int = 0x40
             raise ValueError("extra public repeats the public symbol")
         if not 0 <= offset <= len(data):
             raise ValueError("extra public offset is outside the object data")
-    if (relocations or offsets or relatives) and chunk_size > 0x400:
+    if all_sites and chunk_size > 0x400:
         raise ValueError("OMF fixup records support at most 1024 data bytes per chunk")
     if not segment_name.isascii() or len(segment_name) > 255:
         raise ValueError("segment_name must be ASCII of at most 255 bytes")
@@ -198,7 +198,7 @@ def _make_binary_object_py(data: bytes, public_name: str, chunk_size: int = 0x40
     offset = 0
     while offset < len(data):
         end = min(offset + chunk_size, len(data))
-        crossing = next((position for position in relocations + offsets + relatives
+        crossing = next((position for position in all_sites
                          if offset < position < end and position + 2 > end), None)
         if crossing is not None:
             end = crossing

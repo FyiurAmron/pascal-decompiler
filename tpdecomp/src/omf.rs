@@ -170,9 +170,7 @@ pub fn make_binary_object(
             return Err(OmfError("extra public offset is outside the object data"));
         }
     }
-    if (!relocations.is_empty() || !offsets.is_empty() || !relatives.is_empty())
-        && chunk_size > 0x400
-    {
+    if !combined.is_empty() && chunk_size > 0x400 {
         return Err(OmfError(
             "OMF fixup records support at most 1024 data bytes per chunk",
         ));
@@ -247,10 +245,8 @@ pub fn make_binary_object(
     let mut offset = 0usize;
     while offset < data.len() {
         let mut end = (offset + chunk_size).min(data.len());
-        let crossing = relocations
+        let crossing = combined
             .iter()
-            .chain(offsets.iter())
-            .chain(relatives.iter())
             .map(|p| *p as usize)
             .find(|p| offset < *p && *p < end && *p + 2 > end);
         if let Some(crossing) = crossing {

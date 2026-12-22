@@ -169,3 +169,20 @@ fn make_binary_object_offset_fixups() {
     assert!(has_bytes(&two, b"\xc4\x01\x54\x02\xc8\x04\x54\x02"));
     assert!(has_bytes(&two, bytes));
 }
+
+#[test]
+fn make_binary_object_data_fixup_boundary() {
+    let emit = |chunk, offsets, segments| omf::make_binary_object(&[0; 1030], "PPROBE", chunk, 0,
+        IndexMap::new(), IndexMap::new(), "CODE", 0x28, IndexMap::new(), IndexMap::new(),
+        0, offsets, segments, None);
+    for (site, start) in [(0x3FE, 0), (0x3FF, 0x3FF), (0x400, 0x400i64)] {
+        for (offsets, segments, locat) in [(vec![site], vec![], 0xC4), (vec![], vec![site], 0xC8)] {
+            let obj = emit(0x400, offsets.clone(), segments.clone()).unwrap();
+            let at = site - start;
+            let fixup = [0x9C, 5, 0, locat | (at >> 8) as u8, at as u8, 0x54, 2];
+            assert!(has_bytes(&obj, &[1, start as u8, (start >> 8) as u8, 0, 0]), "{site:X}");
+            assert_eq!(obj.windows(7).filter(|window| *window == fixup).count(), 1, "{site:X}");
+            assert!(emit(0x401, offsets, segments).unwrap_err().to_string().contains("1024 data bytes"));
+        }
+    }
+}

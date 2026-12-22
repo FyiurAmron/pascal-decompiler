@@ -11392,6 +11392,22 @@ def test_make_binary_object_offset_fixups():
     assert b"\xb8\x04\x00\xbb\x00\x00\xc3" in two
 
 
+@pytest.mark.parametrize("site", (0x3FE, 0x3FF, 0x400))
+@pytest.mark.parametrize("field,locat", (("data_offsets", 0xC4), ("data_segments", 0xC8)))
+def test_make_binary_object_data_fixup_boundary(site, field, locat):
+    """A DATA word crossing the chunk end moves whole to the next LEDATA."""
+    from tpdecomp.omf import make_binary_object
+    obj = make_binary_object(bytes(1030), "PPROBE", **{field: [site]})
+    start = {0x3FE: 0, 0x3FF: 0x3FF, 0x400: 0x400}[site]
+    ledata = b"\x01" + start.to_bytes(2, "little") + b"\0\0"
+    at = site - start
+    fixup = bytes((0x9C, 5, 0, locat | at >> 8, at & 0xFF, 0x54, 2))
+    assert ledata in obj
+    assert obj.count(fixup) == 1
+    with pytest.raises(ValueError, match="1024 data bytes"):
+        make_binary_object(bytes(1030), "PPROBE", chunk_size=0x401, **{field: [site]})
+
+
 def _init_call(seg, addr=0x100):
     from tpdecomp.disasm import Insn
     return Insn(addr, bytes.fromhex("9a00000000"), "lcall", "x",
