@@ -37,6 +37,7 @@ def compare(old, new, base=BASE):
     ("word ptr [58ACh]", "word ptr [G58AC]", "better: symbolic operands or branches"),
     ("db 0EBh, 1Eh { jmp short 0x00d9 }", "jmp L00D9", "better: symbolic operands or branches"),
     ("if A0 = 1 then G0054", "if A0 = 1 then\n    G0054", "layout"),
+    ("if A0 = 1 then G0054 := 2;", "if A0 = 1 then begin\n    G0054 := 2;\n  end;", "layout"),
     ("    inc byte ptr [0DAh]\n  end;\n", "  end;\n  Inc(B00DA);\n", "better: Pascal for assembly"),
 ])
 def test_accepts_equal_or_better(old, new, note):
@@ -46,6 +47,8 @@ def test_accepts_equal_or_better(old, new, note):
 @pytest.mark.parametrize("old,new", [
     ("  G0052 := A0;\n", ""),
     ("G0052 := A0;", "G0052 := 0;"),
+    ("if A0 = 1 then G0054 := 2;", "if A0 = 1 then begin\n    G0054 := 2;\n    G0056 := 3;\n  end;"),
+    ("if A0 = 1 then G0054 := 2;", "if A0 = 1 then begin\n  end;\n  G0054 := 2;"),
     ("  G0052 := A0;\n", "  asm\n    mov word ptr [52h], ax\n  end;\n"),
     ("  G0052 := A0;\n", "  { G0052 := A0; }\n"),
     ("P0010(A0: Word)", "P0010"),

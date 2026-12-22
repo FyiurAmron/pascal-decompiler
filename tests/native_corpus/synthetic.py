@@ -6,11 +6,23 @@
 `synthetic.json` lists the known directional findings per input. They are
 not all regressions: the classifier has no rule for some equivalent forms.
 A finding that is not listed fails, and so does a listed one that is gone.
+
+    python3 tests/native_corpus/synthetic.py --link [NAME...]
+    python3 tests/native_corpus/synthetic.py --link --update
+
+links the Rust projects with TPC. Every program was built from Pascal, so
+the goal is live source that rebuilds the whole EXE exactly.
+`synthetic_link.json` lists the programs with something left: whether the
+rebuilt EXE is exact, the differing bytes in main, the instructions left in
+assembly in each source, and the binaries that the link needs (an OBJ or a
+TPU that a source does not mark "never linked"). None of these may get
+worse: no more differences, no source with more assembly, no new binary.
 """
 
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +34,9 @@ import live_cli  # noqa: E402
 ROOT = live_cli.ROOT
 CORPUS = ROOT / "corpus/synthetic"
 BASELINE = Path(__file__).with_name("synthetic.json")
+LINK_BASELINE = Path(__file__).with_name("synthetic_link.json")
+DONE = {"exact": True, "diffs": 0, "asm": {}, "binaries": []}
+FAILED = {"exact": False, "diffs": -1, "asm": {}, "binaries": ["?"]}
 
 
 def inputs():
@@ -74,6 +89,70 @@ def sweep(work):
         return {name: found for name, found in zip(names, results) if found}
 
 
+def link(name, work):
+    """Return the open defects of the linked project, or None if there are none."""
+    work.mkdir(parents=True)
+    environment = {**os.environ, "TPDECOMP_JOBS": "1"}
+    result = subprocess.run([live_cli.RUST, str(CORPUS / name), "--no", "-p", str(work)], cwd=ROOT,
+                            capture_output=True, timeout=600, env=environment)
+    log = (result.stderr + result.stdout).decode("latin1")
+    stem = Path(name).stem
+    row = re.search(rf"^  {stem}\.PAS +\d+ +\d+ +[\d.]+ +\d+ / +\d+ +0000 +(\d+) ", log, re.M)
+    if not (work / f"{stem}.PAS").exists():
+        return FAILED
+    sources = {path.name: path.read_text("latin1") for path in sorted(work.iterdir()) if path.suffix.upper() == ".PAS"}
+    # Audit files (an underscore prefix) never reach the link.
+    asm = {name: count for name, text in sources.items() if not name.startswith("_")
+           and (count := sum(len(routine.asm) for routine in direction.parse(text)))}
+    state = {"exact": "Decompiled byte-perfect." in log, "diffs": int(row[1]) if row else -1,
+             "asm": asm, "binaries": linked_binaries(work, sources)}
+    return state if state != DONE else None
+
+
+def linked_binaries(work, sources):
+    """List the OBJ and TPU files that the link of the project needs."""
+    found = []
+    for path in sorted(work.iterdir()):
+        suffix = path.suffix.upper()
+        if path.name.startswith("_"):
+            # Audit files: the link never receives them.
+            continue
+        if suffix == ".OBJ":
+            directive = re.compile(rf"{{\$L\s+{re.escape(path.name)}\s*}}", re.I)
+            owners = [text for text in sources.values() if directive.search(text)]
+            # A source that only documents an equivalent unit is not compiled.
+            if owners and all("never linked" in text for text in owners):
+                continue
+        elif suffix != ".TPU":
+            continue
+        found.append(path.name)
+    return found
+
+
+def link_sweep(work, names=None):
+    names = names or [name for name in inputs() if name.endswith(".EXE")]
+    with ThreadPoolExecutor(8) as pool:
+        results = pool.map(lambda name: link(name, work / name), names)
+        return {name: state for name, state in zip(names, results) if state}
+
+
+def link_changes(expected, actual):
+    """Report regressions, and improvements that the baseline does not record."""
+    def worse(old, new):
+        # A project that does not link is worse than any difference.
+        diffs = lambda state: float("inf") if state["diffs"] < 0 else state["diffs"]
+        return (old["exact"] and not new["exact"] or diffs(new) > diffs(old)
+                or any(count > old["asm"].get(file, 0) for file, count in new["asm"].items())
+                or not set(new["binaries"]) <= set(old["binaries"]))
+
+    lines = []
+    for name in sorted(expected.keys() | actual.keys()):
+        old, new = expected.get(name, DONE), actual.get(name, DONE)
+        if old != new:
+            lines.append(f"{name}: {'WORSE' if worse(old, new) else 'better'}: {old} -> {new}")
+    return lines
+
+
 def changes(expected, actual):
     lines = []
     for name in sorted(expected.keys() | actual.keys()):
@@ -86,6 +165,18 @@ def changes(expected, actual):
 def main():
     os.chdir(ROOT)
     work = live_cli.capture_directory()
+    if sys.argv[1:2] == ["--link"]:
+        names = sys.argv[2:]
+        update = names == ["--update"]
+        actual = link_sweep(work.resolve(), None if update else names)
+        if update:
+            rows = ",\n".join(f" {json.dumps(name)}: {json.dumps(state)}" for name, state in actual.items())
+            LINK_BASELINE.write_text("{\n" + rows + "\n}\n")
+            return 0
+        expected = json.loads(LINK_BASELINE.read_text())
+        lines = link_changes({name: state for name, state in expected.items() if not names or name in names}, actual)
+        print("\n".join(lines) or "no changes")
+        return int(bool(lines))
     actual = sweep(work.resolve())
     if sys.argv[1:] == ["--update"]:
         BASELINE.write_text(json.dumps(actual, indent=1) + "\n")

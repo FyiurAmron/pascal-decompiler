@@ -51,6 +51,20 @@ def test_synthetic_rust_is_not_newly_worse(tmp_path, monkeypatch):
 @pytest.mark.extra
 @pytest.mark.slow
 @pytest.mark.dosbox
+def test_synthetic_projects_link_no_worse(tmp_path, monkeypatch):
+    """Open link defects may only shrink; an improvement must be recorded."""
+    if shutil.which("cargo") is None or emu.dosbox_cmd() is None \
+            or None in map(emu.compiler_dir, ("7.0", "7.01")):
+        pytest.skip("cargo, Turbo Pascal 7.0/7.01 or the emulator is not available")
+    monkeypatch.chdir(synthetic.ROOT)
+    live_cli.capture_directory().rmdir()
+    expected = json.loads(synthetic.LINK_BASELINE.read_text())
+    assert not synthetic.link_changes(expected, synthetic.link_sweep(tmp_path))
+
+
+@pytest.mark.extra
+@pytest.mark.slow
+@pytest.mark.dosbox
 @pytest.mark.parametrize("version,option", [("7.0", "small")] + [
     (version, option) for version in ("7.0", "7.01") for option in DIRECTIVES])
 def test_synthetic_sources_build_the_binaries(version, option):

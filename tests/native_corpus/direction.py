@@ -12,6 +12,8 @@ import re
 
 COMMENT = re.compile(r"'(?:[^'\n]|'')*'|\{[^}]*\}|\(\*.*?\*\)", re.S)
 HEADER = re.compile(r"^(procedure|function|constructor|destructor)\s+([\w.]+)", re.I)
+SIMPLE = r"(?!(?:begin|if|for|while|with|case|repeat|end|asm)\b)(?:'[^']*'|[^;'])+?"
+UNBRACED = re.compile(rf"(?<!\bFalse )\b(then|else)\s+({SIMPLE})\s*(;|\belse\b)")
 FIELD = re.compile(r"^(\w+): (.+);$")
 JUMP = r"(?:j[a-z]+|loop[a-z]*)"
 RAW_JUMP = re.compile(rf"db .*\{{ ({JUMP}) (?:short )?0x([0-9a-f]+)\b", re.I)
@@ -99,9 +101,19 @@ def parse(text):
 
 
 def statements(lines):
-    """Undo line wrapping without looking inside string literals."""
+    """Undo line wrapping without looking inside string literals.
+
+    A branch with one simple statement gets the optional `begin` and `end`.
+    """
+    def braced(match):
+        # `then X else Y` needs the second branch as well.
+        end = "end;" if match[3] == ";" else "end else"
+        return f"{match[1]} begin {match[2]}; {end}"
+
+    text = UNBRACED.sub(braced, " ".join(lines))
+    text = re.sub(rf"\bend else\s+({SIMPLE});", r"end else begin \1; end;", text)
     out = []
-    for line in " ".join(lines).split(";"):
+    for line in text.split(";"):
         line = re.sub(r"\s+", " ", line).strip()
         for part in re.split(r"(?<=\bbegin) |(?<=\brepeat) |(?<=\belse) (?=\w)|^(end) (?=\w)", line):
             if part and part.strip():
