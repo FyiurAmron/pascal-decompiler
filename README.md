@@ -37,8 +37,8 @@ uses the same command-line options as `de.py`:
 
 ```sh
 cargo build --release --no-default-features --bin tpdecomp
-tpdecomp/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
-tpdecomp/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -p build/rust-project
+build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
+build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -p build/rust-project
 ```
 
 The standalone port is in progress. The Python CLI can also use an

@@ -26,7 +26,7 @@ the ledger and test suite. Baseline: DIGIWARR
 
 Mixed Rust/Python package via PyO3 + maturin. The Rust
 sources live at `tpdecomp/src/` (`[lib] path` in
-`Cargo.toml`), cargo artifacts in `tpdecomp/target/` (via
+`Cargo.toml`), cargo artifacts in `build/target/` (via
 `.cargo/config.toml`), bench scripts in `tpdecomp/bench/` -
 root stays clean. Rust 1.85+ MSRV; Python floor stays 3.9,
 matching `requires-python`. A `TPDECOMP_RUST` env toggle

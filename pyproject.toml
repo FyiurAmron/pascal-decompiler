@@ -21,7 +21,7 @@ packages = ["tpdecomp"]
 [tool.maturin]
 bindings = "pyo3"
 module-name = "tpdecomp.tpdecomp_rs"
-exclude = ["tpdecomp/bench/**", "tpdecomp/target/**"]
+exclude = ["tpdecomp/bench/**"]
 # Mixed Rust/Python layout (see docs/rust-porting-todo.md): `maturin develop
 # --release` builds the Rust crate into the checkout for local
 # use (release is the default profile: debug costs ~40%

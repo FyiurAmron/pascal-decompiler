@@ -6,5 +6,4 @@ build/
 tools/tp701/
 tools/bp70/
 .venv/
-tpdecomp/target/
 *.so

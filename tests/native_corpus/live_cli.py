@@ -26,7 +26,7 @@ import direction
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RUST = ROOT / "tpdecomp/target/release/tpdecomp"
+RUST = ROOT / "build/target/release/tpdecomp"
 MODES = {
     "detect": (".EXE", ".TPU"),
     "main": (".EXE",),
