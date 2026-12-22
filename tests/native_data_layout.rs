@@ -324,9 +324,11 @@ fn uncarved_unit_needs_a_record_at_or_above_0052() {
     }
 
     let later = b"\xb8\x01\0\x50\x9a\0\0\x06\0\xa1\x54\0";
-    let host = linked_data_unit(later, load);
+    let files = linked_data_files(later, load, None);
+    let host = &files.sources["TPD0006.PAS"];
     assert!(host.contains("F0052: Integer;") && host.contains("G0054: Integer;"), "{host}");
     assert!(!host.contains("F0050:") && !host.contains("P0050:"));
+    assert!(files.sources["CELLS.PAS"].contains("mov ax, word ptr [54h]"));
 
     // A real reference from the unit establishes a measured 0050h cut.
     let store = b"\x55\x89\xe5\x8b\x46\x06\xa3\x50\0\x5d\xca\x02\0";
@@ -698,6 +700,26 @@ fn pointer_table_uses_the_same_pointee_as_its_field_accesses() {
         };
         assert_eq!(block.fields, [format!("  G0054: array[0..2] of {element};")], "{probes:?}");
     }
+
+    // Two LES stores and an indexed LES over the same pair of pointers.
+    // A second field outside the first record must stay in the assembly.
+    for field in [9, 11] {
+        let main = [
+            b"\xb8\x01\0\x50\x9a\0\0\x06\0\xa1\x52\0".as_slice(),
+            b"\xc4\x3e\x54\0\x26\xc6\x45\x09\0",
+            &[0xc4, 0x3e, 0x58, 0, 0x26, 0xc6, 0x45, field, 0],
+            b"\x8b\x3e\x64\0\xd1\xe7\xd1\xe7\xc4\xbd\x54\0\x83\x3e\x64\0\x01\x75\xed",
+        ].concat();
+        let files = linked_data_files(&main, b"\x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0", None);
+        let unit = &files.sources["TPD0006.PAS"];
+        assert!(unit.contains("T0054 = record") && unit.contains("F0009: Byte;"), "{unit}");
+        assert!(unit.contains("P0050: Word;") && unit.contains("G0052: Integer;"), "{unit}");
+        assert!(unit.contains("G0054: array[0..1] of ^T0054;"), "{unit}");
+        let program = &files.sources["CELLS.PAS"];
+        assert!(program.contains("G0054[0]^.F0009 := 0;"), "{program}");
+        assert_eq!(program.contains("G0054[1]^.F0009 := 0;"), field == 9, "{program}");
+        assert_eq!(program.contains("mov byte ptr es:[di + 0Bh], 0"), field == 11, "{program}");
+    }
 }
 
 #[test]
@@ -853,16 +875,28 @@ fn uncovered_numeric_references_allow_an_uncarved_host() {
     assert!(!files.sources["NUMERIC.PAS"].contains("G0052:"));
 }
 
-#[test]
-fn refined_word_leaves_only_foreign_filler_behind() {
-    use std::path::Path;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
-
+fn split_word_image() -> Vec<u8> {
     let mut raw = include_bytes!("../corpus/BOMBKI/MONSTRAM.EXE").to_vec();
     raw.copy_within(393..400, 399);
     raw[393..399].copy_from_slice(b"\xa3\x52\0\xa1\x78\x01");
     raw[44] += 6;
     raw[0x3dc] = 0x54;
+    raw
+}
+
+fn index_split_word(raw: &mut [u8], base: u8, opcode: u8) {
+    raw[0x3fc..0x409].copy_from_slice(b"\x83\x3e\x54\0\x03\x75\xdd\x90\x90\x90\x90\x90\x90");
+    raw[0x3e0..0x3ed].copy_from_slice(&[
+        0x8b, 0x3e, 0x54, 0, opcode, 0x85, base, 0, 0x90, 0x90, 0x90, 0x90, 0x90,
+    ]);
+}
+
+#[test]
+fn refined_word_leaves_only_foreign_filler_behind() {
+    use std::path::Path;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+
+    let mut raw = split_word_image();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let per_owner = std::env::var_os("TPDECOMP_PER_OWNER_LINK").as_deref() == Some("1".as_ref());
     for marked in [true, false] {
@@ -882,6 +916,55 @@ fn refined_word_leaves_only_foreign_filler_behind() {
         } else {
             assert!(program.contains("G0052: Integer;") && !program.contains("P0050:"));
             assert_eq!(host.contains("F0056: array[0..289] of Byte;"), per_owner);
+        }
+    }
+
+    // With the fingerprint removed, index four bytes using G0054. A
+    // foreign read at 0064h can hide that anchor, but not one at 0056h.
+    for base in [0x56, 0x64] {
+        index_split_word(&mut raw, base, 0x8a);
+        let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("Pad.EXE"), root, None).unwrap();
+        let host = &files.sources["TPD0003.PAS"];
+        let anchored = base == 0x56 || per_owner;
+        let program = &files.sources["PAD.PAS"];
+        assert!(program.contains("mov word ptr [52h], ax"), "{program}");
+        assert!(program.contains("mov ax, word ptr [178h]"), "{program}");
+        assert!(host.contains("P0050: array[0..3] of Byte;"), "{host}");
+        assert!(host.contains("TPDGap: array[0..13] of Byte;\nvar\n"), "{host}");
+        assert_eq!(host.contains(&format!("F{base:04X}:")), anchored, "{host}");
+        let view = format!("G{base:04X}: array[0..3] of Byte absolute F{base:04X};");
+        assert_eq!(host.contains(&view), anchored, "{host}");
+    }
+}
+
+#[test]
+#[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
+fn split_word_keeps_main_unit_and_library_operands() {
+    use std::path::Path;
+    use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain};
+    use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at};
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = verified_compiler_at(root, "7.01").unwrap();
+    let units = compiler_units_at(&compiler);
+    let toolchain = BundleToolchain {
+        compiler: &compiler, units: units.as_deref(), work_root: &root.join("build/tmp"), timeout: Some(30),
+    };
+    let mut raw = split_word_image();
+    raw[0x1452] ^= 1;
+    for base in [0x56, 0x64, 0x80] {
+        for opcode in [0x8a, 0x88] {
+            index_split_word(&mut raw, base, opcode);
+            let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("Pad.EXE"), root, None).unwrap();
+            assert!(!files.binaries.contains_key("TPD0003.OBJ"));
+            let link = verify_prepared_bundle(&raw, &files, &toolchain).unwrap();
+            for para in [0, 3, 0x4e] {
+                let row = link.verification.rows.iter().find(|r| r.linked_para == Some(para)).unwrap();
+                assert_eq!(row.content_diffs, Some(0), "{} {base:X} {opcode:X}", row.filename);
+                assert_eq!(row.orig_size, row.linked_size);
+                assert_eq!(row.orig_relocs, row.new_relocs);
+            }
         }
     }
 }

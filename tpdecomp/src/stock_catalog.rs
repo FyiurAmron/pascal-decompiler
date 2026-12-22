@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::exe::{BundleLayout, SegmentKind};
 use crate::mz::Mz;
 use crate::toolchain::{stock_roots_at, STOCK_FILENAMES};
-use crate::tpu_layout::{read_tpu, unit_offsets, Block, TpuVersion};
+use crate::tpu_layout::{read_tpu, unit_offsets, Block, CodeUnit, TpuVersion};
 
 #[cfg(all(test, not(feature = "python")))]
 #[path = "../../tests/native_helpers/stock_catalog_cases.rs"]
@@ -28,6 +28,8 @@ pub struct StockBlock {
     pub index: i64,
     pub code: Vec<u8>,
     pub entries: Vec<(String, i64)>,
+    /// Code offset, VAR block and field offset of the unit's own references.
+    data: Vec<(usize, i64, i64)>,
     mask: Vec<bool>,
     key: Range<usize>,
 }
@@ -128,7 +130,7 @@ impl PatchedUnit {
                             (entry.block == Some(block.index)).then(|| (procedure.name.clone(), entry.offset))
                         }).collect();
                     entries.sort_unstable();
-                    catalog.blocks.push(StockBlock::new(&record.unit, &provider, block, entries));
+                    catalog.blocks.push(StockBlock::new(&unit.code, &provider, block, entries));
                 }
                 result.push(Self { name: unit.code.name, index, bytes, catalog });
             }
@@ -199,7 +201,12 @@ pub(crate) struct ObjectData {
 }
 
 impl StockBlock {
-    fn new(unit: &str, provider: &Arc<StockProvider>, block: &Block, entries: Vec<(String, i64)>) -> Self {
+    fn new(unit: &CodeUnit, provider: &Arc<StockProvider>, block: &Block, entries: Vec<(String, i64)>) -> Self {
+        let own = |reloc: &&crate::tpu_layout::Reloc| reloc.rtype == 0x90 && reloc.rblock % 8 == 0
+            && unit.units.get(&reloc.unit_num).is_some_and(|name| name.eq_ignore_ascii_case(&unit.name));
+        let data = block.relocs.iter().filter(own).filter_map(|reloc| {
+            Some((usize::try_from(reloc.offset).ok()?, reloc.rblock / 8, reloc.roffset))
+        }).collect();
         let mut mask = vec![false; block.code.len()];
         for reloc in &block.relocs {
             let width = if (reloc.rtype >> 4) & 3 == 3 { 4 } else { 2 };
@@ -220,8 +227,8 @@ impl StockBlock {
             start = end + 1;
         }
         Self {
-            unit: unit.into(), provider: Arc::clone(provider), index: block.index,
-            code: block.code.clone(), entries, mask, key,
+            unit: unit.name.clone(), provider: Arc::clone(provider), index: block.index,
+            code: block.code.clone(), entries, data, mask, key,
         }
     }
 
@@ -438,6 +445,32 @@ impl StockCatalog {
         Some(StockSegment { initializers, code: self.find_code(bytes, &relocs, 24) })
     }
 
+    /// Lowest DS address of the VAR blocks that a stock segment links.
+    /// The relocations place each block even if its first fields are only
+    /// read, or not used at all. Conflicting placements decline.
+    pub(crate) fn data_start(&self, image: &Mz, paragraph: i64, size: i64) -> Option<i64> {
+        let matched = self.match_segment(image, paragraph, size, None)?;
+        let mut starts = HashMap::new();
+        for hit in &matched.code {
+            for &(offset, block, field) in &hit.block.data {
+                let site = usize::try_from(paragraph * 16).ok()? + hit.offset + offset;
+                let linked = u16::from_le_bytes(image.image.get(site..site + 2)?.try_into().ok()?);
+                let start = i64::from(linked) - field;
+                let key = (hit.block.unit.to_ascii_lowercase(), hit.block.provider.sha256.as_str(), block);
+                if start < 0 || starts.insert(key, start).is_some_and(|previous| previous != start) {
+                    return None;
+                }
+            }
+        }
+        let mut lows = HashMap::new();
+        for ((unit, provider, _), start) in starts {
+            lows.entry((unit, provider)).and_modify(|low: &mut i64| *low = start.min(*low)).or_insert(start);
+        }
+        let mut lows = lows.into_values();
+        let low = lows.next()?;
+        lows.all(|other| other == low).then_some(low)
+    }
+
     /// Find anchored stock patches in linked application units.
     pub fn scan_patch_windows<'a>(
         &'a self, image: &'a crate::mz::Mz, libraries: &indexmap::IndexMap<String, Vec<u8>>,
@@ -500,7 +533,7 @@ impl StockCatalog {
                         .and_then(|index| unit.code.blocks.get(index as usize))
                     {
                         if init_keys.insert((name.clone(), block.code.clone())) {
-                            catalog.initializers.push(StockBlock::new(name, &provider, block, Vec::new()));
+                            catalog.initializers.push(StockBlock::new(&unit.code, &provider, block, Vec::new()));
                         }
                     }
                     for (block, mut publics) in unit.code.blocks.iter().zip(entries) {
@@ -508,7 +541,7 @@ impl StockCatalog {
                             continue;
                         }
                         publics.sort_unstable();
-                        catalog.blocks.push(StockBlock::new(name, &provider, block, publics));
+                        catalog.blocks.push(StockBlock::new(&unit.code, &provider, block, publics));
                     }
                 }
             }

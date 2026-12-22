@@ -57,3 +57,26 @@ fn stock_code_identifies_dos_date_block() {
     let hits = catalog.match_segment(&mz, crt.paragraph, crt.size, None).unwrap().code;
     assert!(!hits.iter().any(|hit| hit.block.unit == "Crt" && matches!(hit.block.provider.build, "7.0" | "7.01")));
 }
+
+#[test]
+#[ignore = "requires the installed stock toolchains"]
+fn stock_data_start_follows_the_linked_var_block() {
+    let raw = include_bytes!("../../corpus/BOMBKI/MONSTRAM.EXE");
+    let mut mz = parse_mz_bytes(raw).unwrap();
+    let main = decode_main(&mz);
+    let libraries = bundled_tpls_at(root()).unwrap();
+    let segments = qualify_segments(&mz, main.system_segment, &libraries);
+    let starts = |mz: &_| segments.iter().map(|segment| {
+        (segment.paragraph, catalog().data_start(mz, segment.paragraph, segment.size))
+    }).collect::<Vec<_>>();
+    // Crt declares 20 bytes. System's variables follow them.
+    let linked = [(0, None), (3, None), (0x4e, Some(0x64)), (0xb0, Some(0x78)), (0x12a, None)];
+    assert_eq!(starts(&mz), linked);
+
+    // A single operand that disagrees leaves the block without a position.
+    let crt = catalog().match_segment(&mz, 0x4e, segments[2].size, None).unwrap();
+    let hit = &crt.code[0];
+    let site = 0x4e0 + hit.offset + hit.block.data[0].0;
+    mz.image[site] ^= 2;
+    assert_eq!(starts(&mz)[2], (0x4e, None));
+}

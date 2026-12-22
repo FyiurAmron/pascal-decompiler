@@ -284,6 +284,7 @@ fn reconstruct_bundle_attempt(
     // stock match we have no basis for substituting the compiler's library.
     let mut system_pinned = !stock_system;
     let mut pad_owner = None;
+    let mut split_storage = None;
     let mut padding = HashSet::new();
     let mut vote_layout = None;
     let mut votes = Vec::new();
@@ -607,6 +608,15 @@ fn reconstruct_bundle_attempt(
             }
             let declarations = declarations.ok_or("shared data declarations decline")?;
             let partition = model.partition.as_ref().unwrap();
+            if system_range.is_none() && low_data_plan.is_none() {
+                let stock_starts: Vec<_> = demoted_paragraphs.iter().filter_map(|paragraph| {
+                    let (start, end) = layout.bounds[paragraph];
+                    catalog.data_start(&image, *paragraph, end - start)
+                }).collect();
+                split_storage = SplitStorage::plan(
+                    &model.items, &partition.segments, &references, &stock_starts,
+                );
+            }
             if crate::config::active().drop_padding {
                 let ranges = std::iter::once((i64::MIN, partition.cut))
                     .chain(partition.segments.iter().map(|&(low, high, _)| (low, high)));
@@ -669,8 +679,21 @@ fn reconstruct_bundle_attempt(
             main_symbols.code_units[&paragraph].0.clone_from(name);
         }
         main_symbols.entries = layout.entries.clone();
+        let mut starts_at_52 = false;
         if let Some((model, declarations, standard_files, system_items, overlays)) = &data_plan {
             let partition = model.partition.as_ref().unwrap();
+            // A whole-record retry can trim an unused 0050h prefix. Only
+            // a named cell at the new base gives positive pad evidence.
+            let trimmed = whole_host.is_some() && partition.cut == 0x52 && model.items[0].1 < 0x52;
+            starts_at_52 = model.items[0].1 == 0x52 || trimmed
+                && model.items.iter().any(|(kind, at, _)| *at == 0x52 && kind != "filler");
+            // Filler at the cut alone does not establish a pad. Preserve
+            // the numeric operands rather than binding at a shifted base.
+            if trimmed && !starts_at_52 {
+                main_symbols.numeric_accumulators.extend(model.items.iter()
+                    .filter(|(kind, at, _)| *at >= partition.cut && kind != "filler")
+                    .map(|(_, at, _)| *at));
+            }
             let visible = main_symbols.uses.iter().cloned().collect();
             // The main variable map names declared cells. Unit renderers
             // also bind the byte-table aliases over scalar storage.
@@ -1041,7 +1064,7 @@ fn reconstruct_bundle_attempt(
         }
         if let Some((model, ..)) = &data_plan {
             let partition = model.partition.as_ref().unwrap();
-            if model.items[0].1 == 0x52 {
+            if starts_at_52 {
                 if main_owner {
                     pad_owner = Some((main_program_file(path), true));
                 } else if let Some(&(0x52, _, owner)) = partition.segments.first() {
@@ -1281,6 +1304,10 @@ fn reconstruct_bundle_attempt(
     }
     if let Some((owner, main_only)) = pad_owner {
         pad_bundle_data_base(&mut sources, &owner, main_only);
+    }
+    if let Some(split) = split_storage.filter(|s| decoded.contains(&s.owner)) {
+        let host = format!("{}.PAS", layout.units[&split.owner].0);
+        split.apply(&mut sources, &main_program_file(path), &host);
     }
     for text in sources.values_mut() {
         *text = crate::unit_text::fold_long_headers(text);
@@ -1528,6 +1555,115 @@ fn retain_prefix_operand(main: &mut String, size: usize) -> bool {
     // MOV instruction or adding a relocation to the linked program.
     main.replace_range(operand, &format!("offset LinkedLowBytes + 0{offset:X}h"));
     true
+}
+
+// TPC links whole VAR sections (probes/py/varsec_probe.py and
+// probes/py/linkalloc_probe.py). A raw main can leave a single live
+// scalar in the unit before a gap written by a stock library.
+struct SplitStorage {
+    owner: i64,
+    cut: i64,
+    library: i64,
+    tail: i64,
+}
+
+impl SplitStorage {
+    fn plan(
+        items: &[crate::data_layout::DataItem], segments: &[(i64, i64, i64)],
+        references: &crate::bundle_data::OwnershipEvidence, stock_starts: &[i64],
+    ) -> Option<Self> {
+        let &[(cut, _, owner)] = segments else { return None };
+        // One main word, then the live unit word, then a word beyond
+        // library storage. Do not extrapolate to a multi-owner carve.
+        if items.first()?.1 != 0x52 { return None; }
+        let mut cells = items.iter().filter(|(kind, ..)| kind != "filler");
+        let [(first, 0x52, 2), (second, at, 2), (last, tail, 2)] =
+            [cells.next()?, cells.next()?, cells.next()?] else { return None };
+        if cells.next().is_some() || *at != cut || cut != 0x52 + 2
+            || ![first, second, last].iter().all(|kind| matches!(kind.as_str(), "integer" | "word"))
+        {
+            return None;
+        }
+        // Prefer the linked position of the stock unit's VAR blocks. Its
+        // writes locate the block only if they include the first field.
+        let gap = cut + 2..*tail;
+        let library = stock_starts.iter().copied().filter(|start| gap.contains(start)).min()
+            .or_else(|| references.written_gap_start(gap))?;
+        (library > cut + 2 && library % 2 == 0)
+            .then_some(Self { owner, cut, library, tail: *tail })
+    }
+
+    fn apply(&self, sources: &mut IndexMap<String, String>, main: &str, host: &str) {
+        let head = format!("G{:04X}", self.cut);
+        let tail = format!("G{:04X}", self.tail);
+        let Some(unit) = sources.get(host) else { return };
+        let Some(start) = unit.find(&format!("\n  {head}:")) else { return };
+        let Some(end) = unit[start + 1..].find('\n').map(|i| start + 1 + i) else { return };
+        let mut dormant = HashSet::new();
+        for line in unit[end..].lines().filter(|line| !line.trim().is_empty()) {
+            if !line.starts_with("  ") { break; }
+            let Some((name, _)) = line.trim().split_once(':') else { return };
+            if !name.starts_with(['F', 'G', 'B']) { return; }
+            dormant.insert(name);
+        }
+        if !dormant.contains(tail.as_str()) { return; }
+        dormant.insert("G0052");
+        // Only direct accumulator MOVs can become numeric. Any other
+        // consumer would retain a supposedly dead section.
+        let mut live = false;
+        let mut converted = HashSet::new();
+        let mut program = Vec::new();
+        for (file, source) in sources.iter().filter(|(file, _)| file.as_str() == main || !file.starts_with('_')) {
+            if crate::main_text::source_has_visible_io(source) { return; }
+            let lines: Vec<_> = source.lines().map(str::to_owned).collect();
+            let code = crate::reindent::blank_lines(&lines);
+            for (mut line, code) in lines.into_iter().zip(code) {
+                let text = code.trim();
+                let upper = text.to_ascii_uppercase();
+                let declaration = upper.split_once(": ").is_some_and(|(name, _)|
+                    name == head || dormant.contains(name));
+                if !declaration {
+                    for token in upper.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                        if matches!(token, "TPDGAP" | "P0050") { return; }
+                        if token == head && file == host { live = true; }
+                        if !dormant.contains(token) { continue; }
+                        if file != main || (token != "G0052" && token != tail) { return; }
+                        if text != format!("mov ax, word ptr [{token}]")
+                            && text != format!("mov word ptr [{token}], ax") { return; }
+                        let at = if token == "G0052" { 0x52 } else { self.tail };
+                        let hex = format!("{at:X}");
+                        let prefix = if hex.starts_with(['A', 'B', 'C', 'D', 'E', 'F']) { "0" } else { "" };
+                        line = line.replacen(&format!("[{token}]"), &format!("[{prefix}{hex}h]"), 1);
+                        converted.insert(at);
+                    }
+                }
+                if file == main { program.push(line); }
+            }
+        }
+        if !live || converted.len() != 2 { return; }
+        let mut padded = unit.clone();
+        padded.insert_str(end, &format!("\n  TPDGap: array[0..{}] of Byte;\nvar", self.library - self.cut - 3));
+        padded.insert_str(start, &format!("\n  P0050: array[0..{}] of Byte;", self.cut - 0x50 - 1));
+        sources[host] = padded;
+        sources[main] = program.join("\n") + "\n";
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+#[test]
+fn split_storage_prefers_the_linked_stock_block() {
+    let items = [
+        ("integer".into(), 0x52, 2), ("integer".into(), 0x54, 2),
+        ("filler".into(), 0x56, 0x122), ("integer".into(), 0x178, 2),
+    ];
+    let plan = |starts: &[i64]| SplitStorage::plan(&items, &[(0x54, 0x17a, 3)], &Default::default(), starts)
+        .map(|split| split.library);
+    // No library write locates the block in this evidence.
+    assert_eq!(plan(&[]), None);
+    assert_eq!(plan(&[0x78, 0x64]), Some(0x64));
+    // Blocks outside the gap and odd positions do not qualify.
+    assert_eq!(plan(&[0x40, 0x178]), None);
+    assert_eq!(plan(&[0x65]), None);
 }
 
 fn pad_bundle_data_base(sources: &mut IndexMap<String, String>, owner: &str, main_only: bool) {

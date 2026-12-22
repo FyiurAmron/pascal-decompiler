@@ -464,9 +464,11 @@ pub fn classify_data_ownership(
 
 /// Reuse the same references before and after splitting a filler. An
 /// application reference can stop blocking a gap once it has its own cell.
+#[derive(Default)]
 pub(crate) struct OwnershipEvidence {
     app_refs: HashSet<i64>,
     library_refs: HashSet<i64>,
+    library_writes: HashSet<i64>,
     blockers: HashSet<i64>,
     unassigned: HashSet<i64>,
     pair_candidates: HashSet<i64>,
@@ -544,10 +546,20 @@ pub(crate) fn ownership_evidence(
     let unassigned = pushed.difference(&assigned).copied().collect();
     let pair_candidates = pushed.into_iter()
         .filter(|offset| !assigned_direct.contains(offset) && !memory_refs.contains(offset)).collect();
-    OwnershipEvidence { app_refs, library_refs, blockers, unassigned, pair_candidates }
+    OwnershipEvidence { app_refs, library_refs, library_writes, blockers, unassigned, pair_candidates }
 }
 
 impl OwnershipEvidence {
+    /// An isolated write need not mark the beginning of a library block.
+    /// Require the earliest reference in the gap to be written, with
+    /// another distinct written cell inside the same gap.
+    pub(crate) fn written_gap_start(&self, gap: Range<i64>) -> Option<i64> {
+        let first = *self.library_refs.iter().filter(|addr| gap.contains(addr)).min()?;
+        (self.library_writes.contains(&first)
+            && self.library_writes.iter().any(|&addr| addr > first && gap.contains(&addr)))
+            .then_some(first)
+    }
+
     pub(crate) fn classify(&self, items: &[DataItem]) -> DataOwnership {
         let text: HashSet<_> = items.iter()
             .filter_map(|(kind, offset, _)| (kind == "text").then_some(*offset)).collect();

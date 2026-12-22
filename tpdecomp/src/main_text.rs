@@ -102,12 +102,13 @@ pub(crate) fn source_has_visible_io(source: &str) -> bool {
     }))
 }
 
-fn bind_accumulator_globals(lines: &mut [MirrorLine], variables: &IndexMap<i64, (String, String)>) {
+fn bind_accumulator_globals(lines: &mut [MirrorLine], variables: &IndexMap<i64, (String, String)>, numeric: &HashSet<i64>) {
     for line in lines {
         let Some(insn) = &line.insn else { continue };
         let [opcode @ 0xA0..=0xA3, lo, hi] = insn.raw.as_slice() else { continue };
         if insn.reloc || !line.text.trim_start().starts_with("mov ") { continue; }
         let address = u16::from_le_bytes([*lo, *hi]);
+        if numeric.contains(&i64::from(address)) { continue; }
         let Some((name, kind)) = variables.get(&i64::from(address)) else { continue };
         let compatible = if opcode & 1 == 0 {
             matches!(kind.as_str(), "byte" | "shortint")
@@ -422,6 +423,7 @@ pub struct MainBundleSymbols {
     pub low_tables: std::collections::BTreeMap<i64, (i64, i64)>,
     pub data_symbols: IndexMap<i64, i64>,
     pub data_names: HashMap<i64, String>,
+    pub numeric_accumulators: HashSet<i64>,
     pub globals: Option<MainBundleGlobals>,
 }
 
@@ -938,7 +940,7 @@ fn reconstruct_main_70_once(
     }
     let mut votes = std::mem::take(&mut engine.ctx.vsink);
     if let Some(globals) = bundle.globals.as_ref().filter(|_| !object_prefix) {
-        bind_accumulator_globals(&mut tape, &globals.variables.names);
+        bind_accumulator_globals(&mut tape, &globals.variables.names, &bundle.numeric_accumulators);
     }
     // Keep literal preparation intact: the probe only changes the grouping
     // route, after the located spans have identified the main's literal pool.
@@ -982,7 +984,7 @@ fn reconstruct_main_70_once(
             pool_start = last_span_end;
         }
         if let Some(globals) = &bundle.globals {
-            bind_accumulator_globals(&mut pre_items, &globals.variables.names);
+            bind_accumulator_globals(&mut pre_items, &globals.variables.names, &bundle.numeric_accumulators);
         }
         let procedure_bytes = &main.pre_entry[..pool_start as usize];
         let targets = pre_items.iter().flat_map(|line| line.refs.iter().copied()).collect();
@@ -1057,7 +1059,7 @@ fn reconstruct_main_70_once(
             });
             if let Some(globals) = &bundle.globals {
                 for candidate in &mut scan.candidates {
-                    bind_accumulator_globals(&mut candidate.lines, &globals.variables.names);
+                    bind_accumulator_globals(&mut candidate.lines, &globals.variables.names, &bundle.numeric_accumulators);
                 }
             }
             splice = splice_pre_entry_spans(
