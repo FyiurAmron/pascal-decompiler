@@ -1,0 +1,76 @@
+"""Regression tests over the small generated programs in `corpus/synthetic`."""
+
+import json
+from pathlib import Path
+import shutil
+import sys
+
+import pytest
+
+import emu
+from helpers import CORPUS
+
+sys.path.insert(0, str(Path(__file__).parent / "native_corpus"))
+import live_cli  # noqa: E402
+import synthetic  # noqa: E402
+
+SYNTHETIC = CORPUS / "synthetic"
+DIRECTIVES = {"d": "", "g": "{$G+}", "s": "{$S-}", "r": "{$R+,Q+}"}
+
+
+def same_build(name, expected, built):
+    """Compare two builds, except for the source timestamp in a TPU."""
+    changed = [at for at, pair in enumerate(zip(expected, built)) if pair[0] != pair[1]]
+    span = changed[-1] - changed[0] + 1 if changed else 0
+    return len(expected) == len(built) and span <= (4 if name.endswith(".TPU") else 0)
+
+
+def test_synthetic_sources_and_binaries_pair_up():
+    small = SYNTHETIC / "small"
+    assert {p.stem for p in small.glob("*.PAS")} == {p.stem for p in small.glob("*.EXE")}
+    for group, suffix in (("large", ".EXE"), ("units", ".TPU")):
+        stems = {p.stem for p in (SYNTHETIC / group).glob("*.PAS")}
+        builds = [p for p in (SYNTHETIC / group).iterdir() if p.is_dir()]
+        assert len(builds) == 8
+        assert all({p.stem for p in build.glob("*" + suffix)} == stems for build in builds)
+    assert len(synthetic.inputs()) == 159
+
+
+@pytest.mark.extra
+@pytest.mark.slow
+def test_synthetic_rust_is_not_newly_worse(tmp_path, monkeypatch):
+    """No finding may appear that `synthetic.json` does not list."""
+    if shutil.which("cargo") is None:
+        pytest.skip("cargo is not available")
+    monkeypatch.chdir(synthetic.ROOT)
+    live_cli.capture_directory().rmdir()  # builds the standalone binary
+    expected = json.loads(synthetic.BASELINE.read_text())
+    assert not synthetic.changes(expected, synthetic.sweep(tmp_path))
+
+
+@pytest.mark.extra
+@pytest.mark.slow
+@pytest.mark.dosbox
+@pytest.mark.parametrize("version,option", [("7.0", "small")] + [
+    (version, option) for version in ("7.0", "7.01") for option in DIRECTIVES])
+def test_synthetic_sources_build_the_binaries(version, option):
+    if emu.compiler_dir(version) is None or emu.dosbox_cmd() is None:
+        pytest.skip(f"Turbo Pascal {version} or its emulator is not available")
+
+    def sources(group):
+        return {p.stem: p.read_text() for p in (SYNTHETIC / group).glob("*.PAS")}
+
+    if option == "small":
+        programs, binaries = sources("small"), [SYNTHETIC / "small"]
+    else:
+        # Units take the directives after their heading, programs before it.
+        directives = DIRECTIVES[option]
+        programs = {name: text.replace(";", ";" + directives, 1)
+                    for name, text in sources("units").items()}
+        programs.update((name, directives + text) for name, text in sources("large").items())
+        binaries = [SYNTHETIC / group / (version + option) for group in ("units", "large")]
+    built = emu.compile_all(version, programs, timeout=240)
+    expected = {p.name: p.read_bytes() for directory in binaries for p in directory.iterdir()
+                if p.suffix in (".EXE", ".TPU")}
+    assert len(expected) == len(programs)
+    assert [name for name, data in expected.items() if not same_build(name, data, built.get(name, b""))] == []

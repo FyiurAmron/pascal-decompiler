@@ -272,7 +272,9 @@ def main():
     args = parser.parse_args()
     os.chdir(ROOT)
     corpus = Path("corpus").resolve()
-    paths = sorted({path.resolve() for path in args.inputs or corpus.rglob("*")})
+    # synthetic.py compares the generated programs without a compiler.
+    default = (path for path in corpus.rglob("*") if corpus / "synthetic" not in path.parents)
+    paths = sorted({path.resolve() for path in args.inputs or default})
     if any(not path.is_relative_to(corpus) for path in paths):
         parser.error("inputs must be under corpus/")
     paths = [path.relative_to(ROOT) for path in paths]

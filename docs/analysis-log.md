@@ -13289,6 +13289,25 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-22 Synthetic programs and their first fixes:
+  - `corpus/synthetic` adds 79 one-feature programs, and 8 larger programs
+    and 2 units in 8 builds each. TPC 7.0 and 7.01 rebuild the stored files
+    from the stored sources; only the TPU source timestamps differ.
+  - Rust failed on 16 of the 143 EXEs in project mode and on 63 with
+    `--only-main`, where Python succeeded. It now reconstructs all of them.
+  - A string literal in a statement that stayed BASM vetoed the whole main
+    body, because its bytes had left the listing. The retry keeps literals
+    in the listing and still recovers other statements. Plain assembly is
+    the last step. Pre-entry relocations without a symbol now use
+    `TPDPFX.OBJ`; a lone main source lists the prefix as assembly.
+  - `TPDPFX.OBJ` named `TPDR0008` for Crt and Dos calls. The library unit is
+    only documented, so TPC reported Error 46. The object now names the
+    called procedure. N17, N18, N19 and the four 7.0 builds of A4 link.
+  - The BPL70N16 `TPW.TPL` System unit has entries past the end of their
+    block. Rust skipped them and left P162 and P165 undeclared. It now
+    clamps the range, as Python does.
+  - A8 has 16 differing main bytes against 14 from Python, and M03 has 13
+    against 12. In both Rust recovers a WriteLn that Python leaves as BASM.
 - 2026-12-22 Standalone parity by direction:
   - Parity now means that Rust is never worse than Python. The comparison
     driver reports this next to the exact count and treats an unrecognized

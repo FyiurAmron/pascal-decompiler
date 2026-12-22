@@ -40,6 +40,10 @@ No explanations, finished items or narration shall be placed here.
 - Probe checked file opens after a genuinely incomplete unit decode.
 - Check split data placement when a symbolic consumer keeps the section
   after the gap live.
+- Decide whether pre-entry procedures that TPC cannot rebuild exactly stay
+  live Pascal or move to `TPDPFX.OBJ` (53 EXEs in `corpus/synthetic`).
+- Fix the A5 `Word` typing of G0054 and the A7 compile error in
+  `corpus/synthetic/large`.
 - Reconcile the remaining OTCHLAN and DIGIWARR Pascal and BASM differences
   with Python, preserving typed lifts, branch targets and exact links.
 - Find a compiler-checked way to keep raw pre-entry parameter headers when

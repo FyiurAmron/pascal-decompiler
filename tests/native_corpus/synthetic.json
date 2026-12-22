@@ -1,0 +1,427 @@
+{
+ "large/7.01d/A1.EXE": [
+  "A1.PAS: routine names or order differ"
+ ],
+ "large/7.01d/A2.EXE": [
+  "A2.PAS: <head>: directives [] -> ['{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+ ],
+ "large/7.01d/A3.EXE": [
+  "A3.PAS: routine names or order differ"
+ ],
+ "large/7.01d/A4.EXE": [
+  "A4.PAS: routine names or order differ"
+ ],
+ "large/7.01d/A5.EXE": [
+  "A5.PAS: <head>: declaration G0054: Integer -> Word",
+  "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
+  "A5.PAS: <head>: lost statement 'end else'",
+  "A5.PAS: <head>: lost statement 'if G0052 <= 0 then begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 1'",
+  "A5.PAS: <head>: lost statement 'else'",
+  "A5.PAS: <head>: lost statement 'begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 2'",
+  "A5.PAS: <head>: lost statement 'end'",
+  "A5.PAS: <head>: added assembly ('je', 215, False)",
+  "A5.PAS: <head>: added assembly ('jmp', 217, False)",
+  "A5.PAS: <head>: added assembly ('jl', 275, False)",
+  "A5.PAS: <head>: added assembly ('jne', 283, False)"
+ ],
+ "large/7.01d/A6.EXE": [
+  "A6.PAS: routine names or order differ"
+ ],
+ "large/7.01d/A7.EXE": [
+  "A7.PAS: <head>: storage extent 858 -> 888",
+  "A7.PAS: <head>: lost statement 'P0149'",
+  "A7.PAS: <head>: lost statement 'P01A8'",
+  "A7.PAS: <head>: added assembly 'call P0149'"
+ ],
+ "large/7.01d/A8.EXE": [
+  "A8.PAS: <head>: lost statement 'if G006A > 1990 then begin'",
+  "A8.PAS: <head>: lost statement 'end'"
+ ],
+ "large/7.01g/A1.EXE": [
+  "A1.PAS: routine names or order differ"
+ ],
+ "large/7.01g/A2.EXE": [
+  "A2.PAS: <head>: directives ['{$G+}'] -> ['{$G+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+ ],
+ "large/7.01g/A3.EXE": [
+  "A3.PAS: routine names or order differ"
+ ],
+ "large/7.01g/A4.EXE": [
+  "A4.PAS: routine names or order differ"
+ ],
+ "large/7.01g/A5.EXE": [
+  "A5.PAS: <head>: declaration G0054: Integer -> Word",
+  "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
+  "A5.PAS: <head>: lost statement 'end else'",
+  "A5.PAS: <head>: lost statement 'if G0052 <= 0 then begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 1'",
+  "A5.PAS: <head>: lost statement 'else'",
+  "A5.PAS: <head>: lost statement 'begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 2'",
+  "A5.PAS: <head>: lost statement 'end'",
+  "A5.PAS: <head>: added assembly ('je', 213, False)",
+  "A5.PAS: <head>: added assembly ('jmp', 215, False)",
+  "A5.PAS: <head>: added assembly ('jl', 273, False)",
+  "A5.PAS: <head>: added assembly ('jne', 281, False)"
+ ],
+ "large/7.01g/A6.EXE": [
+  "A6.PAS: routine names or order differ"
+ ],
+ "large/7.01g/A7.EXE": [
+  "A7.PAS: <head>: storage extent 858 -> 890",
+  "A7.PAS: <head>: lost statement 'P0142'",
+  "A7.PAS: <head>: lost statement 'P019E'",
+  "A7.PAS: <head>: added assembly 'call P0142'"
+ ],
+ "large/7.01r/A1.EXE": [
+  "A1.PAS: routine names or order differ"
+ ],
+ "large/7.01r/A2.EXE": [
+  "A2.PAS: <head>: directives [] -> ['{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+ ],
+ "large/7.01r/A3.EXE": [
+  "A3.PAS: routine names or order differ"
+ ],
+ "large/7.01r/A4.EXE": [
+  "A4.PAS: routine names or order differ"
+ ],
+ "large/7.01r/A5.EXE": [
+  "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
+  "A5.PAS: <head>: lost statement 'end else'",
+  "A5.PAS: <head>: lost statement 'if G0052 <= 0 then begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 1'",
+  "A5.PAS: <head>: lost statement 'else'",
+  "A5.PAS: <head>: lost statement 'begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 2'",
+  "A5.PAS: <head>: lost statement 'end'",
+  "A5.PAS: <head>: added assembly ('je', 316, False)",
+  "A5.PAS: <head>: added assembly ('jmp', 318, False)",
+  "A5.PAS: <head>: added assembly ('jl', 376, False)",
+  "A5.PAS: <head>: added assembly ('jne', 384, False)"
+ ],
+ "large/7.01r/A6.EXE": [
+  "A6.PAS: routine names or order differ"
+ ],
+ "large/7.01r/A7.EXE": [
+  "A7.PAS: <head>: storage extent 858 -> 888"
+ ],
+ "large/7.01r/A8.EXE": [
+  "A8.PAS: <head>: declaration P0050: Word -> None",
+  "A8.PAS: <head>: storage extent 850 -> 848",
+  "A8.PAS: <head>: lost statement 'if G006A > 1990 then begin'",
+  "A8.PAS: <head>: lost statement 'end'"
+ ],
+ "large/7.01s/A1.EXE": [
+  "A1.PAS: routine names or order differ"
+ ],
+ "large/7.01s/A2.EXE": [
+  "A2.PAS: <head>: directives ['{$S-}'] -> ['{$S-}', '{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+ ],
+ "large/7.01s/A3.EXE": [
+  "A3.PAS: routine names or order differ"
+ ],
+ "large/7.01s/A4.EXE": [
+  "A4.PAS: routine names or order differ"
+ ],
+ "large/7.01s/A5.EXE": [
+  "A5.PAS: <head>: declaration G0054: Integer -> Word",
+  "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
+  "A5.PAS: <head>: lost statement 'end else'",
+  "A5.PAS: <head>: lost statement 'if G0052 <= 0 then begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 1'",
+  "A5.PAS: <head>: lost statement 'else'",
+  "A5.PAS: <head>: lost statement 'begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 2'",
+  "A5.PAS: <head>: lost statement 'end'",
+  "A5.PAS: <head>: added assembly ('je', 208, False)",
+  "A5.PAS: <head>: added assembly ('jmp', 210, False)",
+  "A5.PAS: <head>: added assembly ('jl', 268, False)",
+  "A5.PAS: <head>: added assembly ('jne', 276, False)"
+ ],
+ "large/7.01s/A6.EXE": [
+  "A6.PAS: routine names or order differ"
+ ],
+ "large/7.01s/A7.EXE": [
+  "A7.PAS: <head>: storage extent 858 -> 888",
+  "A7.PAS: <head>: lost statement 'P0117'",
+  "A7.PAS: <head>: lost statement 'P016E'",
+  "A7.PAS: <head>: added assembly 'call P0117'"
+ ],
+ "large/7.01s/A8.EXE": [
+  "A8.PAS: <head>: lost statement 'if G006A > 1990 then begin'",
+  "A8.PAS: <head>: lost statement 'end'"
+ ],
+ "large/7.0d/A1.EXE": [
+  "A1.PAS: routine names or order differ"
+ ],
+ "large/7.0d/A2.EXE": [
+  "A2.PAS: <head>: directives [] -> ['{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+ ],
+ "large/7.0d/A3.EXE": [
+  "A3.PAS: routine names or order differ"
+ ],
+ "large/7.0d/A4.EXE": [
+  "A4.PAS: routine names or order differ"
+ ],
+ "large/7.0d/A5.EXE": [
+  "A5.PAS: <head>: declaration G0054: Integer -> Word",
+  "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
+  "A5.PAS: <head>: lost statement 'end else'",
+  "A5.PAS: <head>: lost statement 'if G0052 <= 0 then begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 1'",
+  "A5.PAS: <head>: lost statement 'else'",
+  "A5.PAS: <head>: lost statement 'begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 2'",
+  "A5.PAS: <head>: lost statement 'end'",
+  "A5.PAS: <head>: added assembly ('je', 215, False)",
+  "A5.PAS: <head>: added assembly ('jmp', 217, False)",
+  "A5.PAS: <head>: added assembly ('jl', 275, False)",
+  "A5.PAS: <head>: added assembly ('jne', 283, False)"
+ ],
+ "large/7.0d/A6.EXE": [
+  "A6.PAS: routine names or order differ"
+ ],
+ "large/7.0d/A7.EXE": [
+  "A7.PAS: <head>: storage extent 858 -> 888",
+  "A7.PAS: <head>: lost statement 'P0149'",
+  "A7.PAS: <head>: lost statement 'P01A8'",
+  "A7.PAS: <head>: added assembly 'call P0149'"
+ ],
+ "large/7.0d/A8.EXE": [
+  "A8.PAS: <head>: lost statement 'if G006A > 1990 then begin'",
+  "A8.PAS: <head>: lost statement 'end'"
+ ],
+ "large/7.0g/A1.EXE": [
+  "A1.PAS: routine names or order differ"
+ ],
+ "large/7.0g/A2.EXE": [
+  "A2.PAS: <head>: directives ['{$G+}'] -> ['{$G+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+ ],
+ "large/7.0g/A3.EXE": [
+  "A3.PAS: routine names or order differ"
+ ],
+ "large/7.0g/A4.EXE": [
+  "A4.PAS: routine names or order differ"
+ ],
+ "large/7.0g/A5.EXE": [
+  "A5.PAS: <head>: declaration G0054: Integer -> Word",
+  "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
+  "A5.PAS: <head>: lost statement 'end else'",
+  "A5.PAS: <head>: lost statement 'if G0052 <= 0 then begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 1'",
+  "A5.PAS: <head>: lost statement 'else'",
+  "A5.PAS: <head>: lost statement 'begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 2'",
+  "A5.PAS: <head>: lost statement 'end'",
+  "A5.PAS: <head>: added assembly ('je', 213, False)",
+  "A5.PAS: <head>: added assembly ('jmp', 215, False)",
+  "A5.PAS: <head>: added assembly ('jl', 273, False)",
+  "A5.PAS: <head>: added assembly ('jne', 281, False)"
+ ],
+ "large/7.0g/A6.EXE": [
+  "A6.PAS: routine names or order differ"
+ ],
+ "large/7.0g/A7.EXE": [
+  "A7.PAS: <head>: storage extent 858 -> 890",
+  "A7.PAS: <head>: lost statement 'P0142'",
+  "A7.PAS: <head>: lost statement 'P019E'",
+  "A7.PAS: <head>: added assembly 'call P0142'"
+ ],
+ "large/7.0r/A1.EXE": [
+  "A1.PAS: routine names or order differ"
+ ],
+ "large/7.0r/A2.EXE": [
+  "A2.PAS: <head>: directives [] -> ['{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+ ],
+ "large/7.0r/A3.EXE": [
+  "A3.PAS: routine names or order differ"
+ ],
+ "large/7.0r/A4.EXE": [
+  "A4.PAS: routine names or order differ"
+ ],
+ "large/7.0r/A5.EXE": [
+  "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
+  "A5.PAS: <head>: lost statement 'end else'",
+  "A5.PAS: <head>: lost statement 'if G0052 <= 0 then begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 1'",
+  "A5.PAS: <head>: lost statement 'else'",
+  "A5.PAS: <head>: lost statement 'begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 2'",
+  "A5.PAS: <head>: lost statement 'end'",
+  "A5.PAS: <head>: added assembly ('je', 316, False)",
+  "A5.PAS: <head>: added assembly ('jmp', 318, False)",
+  "A5.PAS: <head>: added assembly ('jl', 376, False)",
+  "A5.PAS: <head>: added assembly ('jne', 384, False)"
+ ],
+ "large/7.0r/A6.EXE": [
+  "A6.PAS: routine names or order differ"
+ ],
+ "large/7.0r/A7.EXE": [
+  "A7.PAS: <head>: storage extent 858 -> 888"
+ ],
+ "large/7.0r/A8.EXE": [
+  "A8.PAS: <head>: declaration P0050: Word -> None",
+  "A8.PAS: <head>: storage extent 850 -> 848",
+  "A8.PAS: <head>: lost statement 'if G006A > 1990 then begin'",
+  "A8.PAS: <head>: lost statement 'end'"
+ ],
+ "large/7.0s/A1.EXE": [
+  "A1.PAS: routine names or order differ"
+ ],
+ "large/7.0s/A2.EXE": [
+  "A2.PAS: <head>: directives ['{$S-}'] -> ['{$S-}', '{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+ ],
+ "large/7.0s/A3.EXE": [
+  "A3.PAS: routine names or order differ"
+ ],
+ "large/7.0s/A4.EXE": [
+  "A4.PAS: routine names or order differ"
+ ],
+ "large/7.0s/A5.EXE": [
+  "A5.PAS: <head>: declaration G0054: Integer -> Word",
+  "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
+  "A5.PAS: <head>: lost statement 'end else'",
+  "A5.PAS: <head>: lost statement 'if G0052 <= 0 then begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 1'",
+  "A5.PAS: <head>: lost statement 'else'",
+  "A5.PAS: <head>: lost statement 'begin'",
+  "A5.PAS: <head>: lost statement 'G0054 := 2'",
+  "A5.PAS: <head>: lost statement 'end'",
+  "A5.PAS: <head>: added assembly ('je', 208, False)",
+  "A5.PAS: <head>: added assembly ('jmp', 210, False)",
+  "A5.PAS: <head>: added assembly ('jl', 268, False)",
+  "A5.PAS: <head>: added assembly ('jne', 276, False)"
+ ],
+ "large/7.0s/A6.EXE": [
+  "A6.PAS: routine names or order differ"
+ ],
+ "large/7.0s/A7.EXE": [
+  "A7.PAS: <head>: storage extent 858 -> 888",
+  "A7.PAS: <head>: lost statement 'P0117'",
+  "A7.PAS: <head>: lost statement 'P016E'",
+  "A7.PAS: <head>: added assembly 'call P0117'"
+ ],
+ "large/7.0s/A8.EXE": [
+  "A8.PAS: <head>: lost statement 'if G006A > 1990 then begin'",
+  "A8.PAS: <head>: lost statement 'end'"
+ ],
+ "small/M03.EXE": [
+  "M03.PAS: <head>: added assembly ('jne', 75, False)"
+ ],
+ "small/M10.EXE": [
+  "M10.PAS: routine names or order differ"
+ ],
+ "small/M12.EXE": [
+  "M12.PAS: routine names or order differ"
+ ],
+ "small/M13.EXE": [
+  "M13.PAS: routine names or order differ"
+ ],
+ "small/M18.EXE": [
+  "M18.PAS: routine names or order differ"
+ ],
+ "small/M20.EXE": [
+  "M20.PAS: routine names or order differ"
+ ],
+ "small/M23.EXE": [
+  "M23.PAS: <head>: declaration P0050: Word -> None",
+  "M23.PAS: <head>: storage extent 534 -> 532"
+ ],
+ "small/M24.EXE": [
+  "M24.PAS: <head>: declaration P0050: Word -> None",
+  "M24.PAS: <head>: storage extent 522 -> 520"
+ ],
+ "small/M30.EXE": [
+  "M30.PAS: routine names or order differ"
+ ],
+ "small/M35.EXE": [
+  "M35.PAS: routine names or order differ"
+ ],
+ "small/M38.EXE": [
+  "M38.PAS: <head>: declaration P0050: Word -> None",
+  "M38.PAS: <head>: storage extent 516 -> 514"
+ ],
+ "small/M39.EXE": [
+  "M39.PAS: <head>: storage extent 514 -> 522"
+ ],
+ "small/M40.EXE": [
+  "M40.PAS: <head>: added assembly 'db 0E8h, 0E8h, 0FFh'"
+ ],
+ "small/N01.EXE": [
+  "N01.PAS: <head>: lost statement \"if G0052 = 'a' then begin\"",
+  "N01.PAS: <head>: lost statement 'end'"
+ ],
+ "small/N02.EXE": [
+  "N02.PAS: <head>: added assembly ('jne', 73, False)"
+ ],
+ "small/N04.EXE": [
+  "N04.PAS: routine names or order differ"
+ ],
+ "small/N10.EXE": [
+  "N10.PAS: <head>: declaration P0050: Word -> None",
+  "N10.PAS: <head>: storage extent 516 -> 514"
+ ],
+ "small/N11.EXE": [
+  "N11.PAS: <head>: declaration P0050: Word -> None",
+  "N11.PAS: <head>: storage extent 522 -> 520",
+  "N11.PAS: <head>: lost statement 'if G0052 > 1990 then begin'",
+  "N11.PAS: <head>: lost statement 'end'"
+ ],
+ "small/N13.EXE": [
+  "N13.PAS: <head>: declaration P0050: Word -> None",
+  "N13.PAS: <head>: storage extent 522 -> 520",
+  "N13.PAS: <head>: lost statement 'if G0052 > 1 then begin'",
+  "N13.PAS: <head>: lost statement 'end'"
+ ],
+ "small/N14.EXE": [
+  "N14.PAS: routine names or order differ"
+ ],
+ "small/N15.EXE": [
+  "N15.PAS: routine names or order differ"
+ ],
+ "small/N17.EXE": [
+  "N17.PAS: routine names or order differ"
+ ],
+ "small/N18.EXE": [
+  "N18.PAS: routine names or order differ"
+ ],
+ "small/N19.EXE": [
+  "N19.PAS: routine names or order differ"
+ ],
+ "small/N20.EXE": [
+  "N20.PAS: routine names or order differ"
+ ],
+ "small/N21.EXE": [
+  "N21.PAS: routine names or order differ"
+ ],
+ "small/N23.EXE": [
+  "N23.PAS: tpd_code_prefix_00: header 'procedure TPD_CODE_PREFIX_00;' -> 'procedure TPD_CODE_PREFIX_00(A0: Pointer; A1: Word);'",
+  "N23.PAS: tpd_code_prefix_00: lost statement 'TPD_CODE_PREFIX_00'"
+ ],
+ "small/N24.EXE": [
+  "N24.PAS: routine names or order differ"
+ ],
+ "small/N25.EXE": [
+  "N25.PAS: routine names or order differ"
+ ],
+ "small/N26.EXE": [
+  "N26.PAS: routine names or order differ"
+ ],
+ "small/N27.EXE": [
+  "N27.PAS: routine names or order differ"
+ ],
+ "small/N29.EXE": [
+  "N29.PAS: routine names or order differ"
+ ],
+ "small/N35.EXE": [
+  "N35.PAS: <head>: declaration P0050: Word -> None",
+  "N35.PAS: <head>: storage extent 516 -> 514",
+  "N35.PAS: <head>: added assembly ('jae', 74, False)",
+  "N35.PAS: <head>: added assembly ('je', 74, False)"
+ ],
+ "small/N36.EXE": [
+  "N36.PAS: routine names or order differ"
+ ]
+}

@@ -312,6 +312,20 @@ those attempts. These results rule out exact CLI parity
 on this corpus. Strict code parity remains open: the code contracts below
 still need checks.
 
+### Synthetic programs
+
+`corpus/synthetic` holds 143 EXEs and 16 TPUs built from known sources. Run
+`python3 tests/native_corpus/synthetic.py` to compare both implementations
+on them without linking. `live_cli.py` skips this directory unless its
+files are named. `synthetic.json` lists the known directional findings;
+some are equivalent forms that the classifier has no rule for. After an
+intended change, inspect the reported lines and rerun with `--update`.
+
+Rust reconstructs every input in project and main-only mode. In 53 EXEs
+the Rust project moves the pre-entry procedures to `TPDPFX.OBJ`, whereas
+Python keeps them as source. Whether to prefer live source or exact bytes
+there is undecided.
+
 ### Remaining production checks
 
 - Compare the live Pascal in the DIGIWARR and OTCHLAN projects at the
@@ -334,8 +348,8 @@ still need checks.
 ## Standalone test census
 
 The [census](rust-test-census.tsv) lists both suites, including individual
-parameterized cases and opt-ins. It omits `tests/test_cli_direction.py`,
-which tests the comparison driver. Grades describe the mapped test contract.
+parameterized cases and opt-ins. It omits `tests/test_cli_direction.py`
+and `tests/test_synthetic.py`, which test the comparison itself. Grades describe the mapped test contract.
 The [alignment proposal](rust-test-alignment-proposal.md) records the gaps
 found in the original set of partial mappings.
 
@@ -343,8 +357,8 @@ found in the original set of partial mappings.
 | --- | ---: | ---: | ---: | ---: |
 | 1. Fully compatible | 1062 | 372 | 1434 | 1429 |
 | 2. Partially compatible | 9 | 0 | 9 | 9 |
-| 3. Not compatible | 3 | 1 | 4 | 221 |
-| Total | 1074 | 373 | 1447 | 1659 |
+| 3. Not compatible | 3 | 1 | 4 | 224 |
+| Total | 1074 | 373 | 1447 | 1662 |
 
 1. **Fully compatible:** equivalent inputs, behavior under test, and
    assertions. Native types, precomputed constants for fixed cases, and

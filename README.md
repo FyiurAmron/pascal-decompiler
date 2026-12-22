@@ -188,5 +188,8 @@ first. It saves results under `build/tmp/cli-parity-*/`, counts exact
 matches, and exits nonzero if Rust output is worse than Python's or cannot
 be classified.
 
+To compare the small generated programs in `corpus/synthetic`, run
+`python3 tests/native_corpus/synthetic.py`. It needs no compiler.
+
 See the [test census](docs/rust-test-census.tsv) for individual mappings
 and the [analysis log](docs/analysis-log.md) for compiler experiments.
