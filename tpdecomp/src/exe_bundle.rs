@@ -57,13 +57,10 @@ pub fn reconstruct_exe_main(
     progress: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
     let plan = reconstruct_bundle_plan(
-        raw, path, root, symbols, None, UnitPolicy::Normal,
+        raw, path, root, symbols, None, UnitPolicy::MainOnly,
         pre_entry_unit_splice_enabled(), true, None, Some(&mut *progress),
     );
     let source = match plan.and_then(|mut bundle| {
-        if bundle.binaries.contains_key(crate::main_prefix::OBJECT) {
-            return Err("pre-entry object requires project output".into());
-        }
         bundle.sources.shift_remove(&main_program_file(path)).ok_or_else(|| "bundle has no main program source".into())
     }) {
         Ok(source) => source,
@@ -131,6 +128,8 @@ pub fn reconstruct_exe_project(
 #[derive(Clone, Copy)]
 enum UnitPolicy<'a> {
     Normal,
+    /// Only the main source is kept, so it cannot depend on a prefix object.
+    MainOnly,
     Objects(&'a BTreeSet<i64>),
     NoHelpers(&'a BTreeSet<i64>),
 }
@@ -679,6 +678,7 @@ fn reconstruct_bundle_attempt(
             main_symbols.code_units[&paragraph].0.clone_from(name);
         }
         main_symbols.entries = layout.entries.clone();
+        main_symbols.library_units.clone_from(&demoted_paragraphs);
         let mut starts_at_52 = false;
         if let Some((model, declarations, standard_files, system_items, overlays)) = &data_plan {
             let partition = model.partition.as_ref().unwrap();
@@ -1186,8 +1186,9 @@ fn reconstruct_bundle_attempt(
     if let Some(log) = &mut progress {
         log("groups: reconstructing main program");
     }
+    let allow_prefix_object = !matches!(policy, UnitPolicy::MainOnly);
     let MainEmission { mut source, mut prefix_object, votes: mut main_votes, mut pre_entry_scan, group_metrics: mut main_group_metrics } =
-        reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
+        reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main, allow_prefix_object)?;
     if source.contains("far reloc: not assemblable as-is") {
         return Err("main block requires a linked System symbol".into());
     }
@@ -1223,7 +1224,7 @@ fn reconstruct_bundle_attempt(
     if system_host.is_none() && placement != SystemPlacement::Documentary {
         main_symbols.uses.insert(0, system_symbols.0.clone());
         MainEmission { source, prefix_object, votes: main_votes, pre_entry_scan, group_metrics: main_group_metrics } =
-            reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main)?;
+            reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main, allow_prefix_object)?;
     }
     // Without a measured System provider, a decoded numeric table arm
     // still needs its initialized bytes even if the statement stayed BASM.

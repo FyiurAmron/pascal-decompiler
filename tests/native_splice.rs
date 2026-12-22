@@ -117,12 +117,22 @@ mod main_prefix {
         assert!(!text.contains("@L000A"));
     }
 
+    /// A prefix without an exact procedure form stays complete in main.
+    fn listing(data: &[u8], call: Option<usize>) -> String {
+        let text = source(data, call, false).unwrap();
+        assert!(!text.contains("TPD_CODE_PREFIX_") && !text.contains("TPDPFX"), "{text}");
+        assert!(!text.contains("call near ptr P"), "{text}");
+        text
+    }
+
     #[test]
     fn referenced_return_requires_a_local_near_target() {
         // The JE in the first procedure targets the second procedure's C3.
         let foreign = b"\x55\x89\xe5\x74\x07\x5d\xc3\x55\x89\xe5\x90\x5d\xc3";
         for data in [foreign.as_slice(), b"\x55\x89\xe5\x74\x01\x5d\xcb"] {
-            assert!(source(data, Some(0), false).unwrap_err().contains("no regenerable return"));
+            let text = listing(data, Some(0));
+            assert_eq!(text.matches("push bp").count(), data.windows(3).filter(|code| *code == b"\x55\x89\xe5").count());
+            assert!(text.contains("    je @L"), "{text}");
         }
     }
 
@@ -341,11 +351,10 @@ mod main_prefix {
     #[test]
     fn trailing_pool_requires_distinct_whole_unclaimed_records() {
         for tail in [b"\x03abc\x03abc".as_slice(), b"\x01a\x01b", b"\x03abc\x04def"] {
-            assert!(source(&[INC, tail].concat(), Some(0), false).is_err(), "{tail:?}");
+            assert!(!listing(&[INC, tail].concat(), Some(0)).contains("if False"), "{tail:?}");
         }
         let targeted = [INC, RECORDS].concat();
-        let error = source(&targeted, Some(INC.len()), false).unwrap_err();
-        assert!(error.contains("live references"), "{error}");
+        assert!(!listing(&targeted, Some(INC.len())).contains("if False"));
     }
 
     #[test]
@@ -371,8 +380,9 @@ mod main_prefix {
             data.push(4);
             data.extend_from_slice(format!("{index:04}").as_bytes());
         }
-        let error = source(&data, Some(0), false).unwrap_err();
-        assert!(error.contains("unsplit main body"), "{error}");
+        let text = listing(&data, Some(0));
+        assert_eq!(text.matches("    db 04h, '").count(), 1900);
+        assert!(!text.contains("if False"));
     }
 }
 

@@ -251,7 +251,10 @@ impl<'a> TpuBodyModel<'a> {
         let block = self.unit.code.blocks.get(block_id as usize)?;
         let end = self.starts.get(&block_id)?.iter().find(|&&(offset, _)| offset > entry.offset)
             .map_or(block.code.len() as i64, |&(offset, _)| offset);
-        let code = block.code.get(entry.offset as usize..end as usize)?;
+        // An entry can lie past the stored bytes. It still needs a body when
+        // the source refers to it, so clamp the range instead of dropping it.
+        let stored = |offset: i64| usize::try_from(offset).unwrap_or(0).min(block.code.len());
+        let code = block.code.get(stored(entry.offset)..stored(end))?;
         let fixups = block.relocs.iter().filter(|reloc| (entry.offset..end).contains(&reloc.offset)).count();
         Some((code, fixups))
     }
@@ -720,5 +723,24 @@ impl TpuBodyItems {
         }
         lines.push(format!("{indent}end;"));
         lines
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod raw_entry_tests {
+    use super::*;
+
+    /// The Windows System unit has entries beyond the end of their block.
+    #[test]
+    fn raw_entry_clamps_to_the_stored_block() {
+        let raw = include_bytes!("../../corpus/TP70/TURBO.TPL/SYSTEM.TPU");
+        let mut unit = crate::tpu_layout::read_tpu(raw, TpuVersion::Tp70).unwrap();
+        let (index, block) = unit.code.entries.iter().find_map(|entry| Some((entry.index as usize, entry.block?))).unwrap();
+        let size = unit.code.blocks[block as usize].code.len() as i64;
+        for (offset, expected) in [(size - 2, 2), (size, 0), (size + 6, 0)] {
+            unit.code.entries[index].offset = offset;
+            let model = TpuBodyModel::new(&unit, TpuVersion::Tp70);
+            assert_eq!(model.raw_entry(index as i64).unwrap().0.len(), expected);
+        }
     }
 }

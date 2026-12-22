@@ -348,7 +348,7 @@ mod far_cut_routing {
             GROUPING.set(Some((suppress_located, cut_tape)));
             let result = reconstruct_main_70_once(
                 raw, MainRequest::Source { path, bundle: None }, false, None, pre_entry_unit_splice_enabled(), None,
-                &HashSet::new(), &HashSet::new(), PrefixStorage::Pascal,
+                &HashSet::new(), &HashSet::new(), PrefixStorage::Pascal, BodyRecovery::Full,
             );
             GROUPING.set(None);
             result
@@ -415,6 +415,9 @@ pub struct MainBundleSymbols {
     pub uses: Vec<String>,
     pub code_units: IndexMap<i64, (String, String)>,
     pub entries: IndexMap<i64, IndexMap<i64, String>>,
+    /// Units that the compiler's own library provides. Their base publics
+    /// exist only in documentation.
+    pub library_units: HashSet<i64>,
     pub signatures: IndexMap<i64, IndexMap<i64, crate::model::SigMirror>>,
     pub procedure_interfaces: IndexMap<(i64, i64), (Vec<crate::model::ParamSlotMirror>, Option<&'static str>)>,
     pub record_layouts: IndexMap<i64, crate::model::RecordLayoutMirror>,
@@ -637,10 +640,10 @@ pub fn reconstruct_main_70_with_bundle(
 
 pub(crate) fn reconstruct_main_70_with_splice(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
-    bundle: &MainBundleSymbols, splice_main: bool,
+    bundle: &MainBundleSymbols, splice_main: bool, allow_object: bool,
 ) -> Result<MainEmission, String> {
     reconstruct_main_using_prefix_policy(raw, MainRequest::Source { path, bundle: Some(bundle) },
-        comments, symbols, splice_main, None, true)
+        comments, symbols, splice_main, None, allow_object)
 }
 
 fn reconstruct_main_70_with_splice_and_progress(
@@ -659,10 +662,11 @@ fn reconstruct_main_using_prefix_policy(
     let mut unlifted_sites = HashSet::new();
     let mut uncut_headers = HashSet::new();
     let mut prefix = PrefixStorage::Pascal;
+    let mut recovery = BodyRecovery::Full;
     loop {
         let callback = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
         match reconstruct_main_70_once(raw, request, comments, symbols, splice_main, callback,
-            &unlifted_sites, &uncut_headers, prefix)
+            &unlifted_sites, &uncut_headers, prefix, recovery)
         {
             Ok(emission) => return Ok(emission),
             Err(MainError::Unlift(sites, message)) => {
@@ -681,10 +685,17 @@ fn reconstruct_main_using_prefix_policy(
             }
             Err(MainError::Other(message)) => return Err(message),
             Err(MainError::NeedsPrefixObject(reason)) => {
-                if !allow_object || prefix != PrefixStorage::Pascal {
+                if prefix != PrefixStorage::Pascal {
                     return Err(reason.into());
                 }
-                prefix = PrefixStorage::Object;
+                prefix = if allow_object { PrefixStorage::Object } else { PrefixStorage::Listing };
+            }
+            Err(MainError::Body(reason)) => {
+                recovery = match recovery {
+                    BodyRecovery::Full => BodyRecovery::ListedLiterals,
+                    BodyRecovery::ListedLiterals => BodyRecovery::Assembly,
+                    BodyRecovery::Assembly => return Err(reason.into()),
+                };
             }
             Err(MainError::OversizedPrefix) => {
                 prefix = if allow_object { PrefixStorage::Object } else { PrefixStorage::Listing };
@@ -699,6 +710,8 @@ enum MainError {
     Unlift(Vec<i64>, String),
     Uncut(Vec<i64>, String),
     NeedsPrefixObject(&'static str),
+    /// The body needs a more conservative recovery.
+    Body(&'static str),
     OversizedPrefix,
 }
 
@@ -707,6 +720,15 @@ enum PrefixStorage {
     Pascal,
     Object,
     Listing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyRecovery {
+    Full,
+    /// Keep the literal records in the listing. A statement that stayed
+    /// in assembly can then refer to one without vetoing the others.
+    ListedLiterals,
+    Assembly,
 }
 
 impl From<String> for MainError {
@@ -725,7 +747,7 @@ fn reconstruct_main_70_once(
     raw: &[u8], request: MainRequest<'_>, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
     unlifted_sites: &HashSet<i64>, uncut_headers: &HashSet<i64>,
-    prefix_storage: PrefixStorage,
+    prefix_storage: PrefixStorage, recovery: BodyRecovery,
 ) -> Result<MainEmission, MainError> {
     use crate::data_layout::{global_record, GlobalLayouts};
     use crate::pre_entry_text::{
@@ -774,7 +796,8 @@ fn reconstruct_main_70_once(
             if matched && main.pre_entry.len() as f64 > crate::s4::STATEMENT_TARGET {
                 return Err(MainError::OversizedPrefix);
             }
-            return Err("pre-entry code needs unresolved relocation symbols".into());
+            let reason = "pre-entry code needs unresolved relocation symbols";
+            return Err(if matched { MainError::NeedsPrefixObject(reason) } else { reason.into() });
         }
     }
     let system = main.system_segment;
@@ -828,7 +851,7 @@ fn reconstruct_main_70_once(
     }) { prefix_end } else { last_span_end };
     // The unbound listing first keeps the records in their own piece, then
     // tries pooling them against the complete body's statement budget.
-    let literals = if matched && !unbound {
+    let literals = if matched && !unbound && recovery == BodyRecovery::Full {
         crate::exe::tile_referenced_strings(
             &main.pre_entry, pool_start, prefix_end, &main.pre_entry_relocs, &references,
         ).unwrap_or_default()
@@ -837,7 +860,7 @@ fn reconstruct_main_70_once(
     };
     // An unclaimed run must pass the raw data/ownership checks before it
     // can leave the listing. Do not expose it to live literal recovery.
-    let try_trailing_pool = matched && pre_procedures && !unbound && pool_start < prefix_end && literals.is_empty();
+    let try_trailing_pool = matched && pre_procedures && !unbound && recovery == BodyRecovery::Full && pool_start < prefix_end && literals.is_empty();
     let mut inline_prefix = false;
     if pool_start < prefix_end && literals.is_empty() {
         // Keep the entire prefix represented. With procedure pieces the
@@ -873,7 +896,7 @@ fn reconstruct_main_70_once(
     context.main_comments = comments;
     // Like `_body_items`, only admit the helper rows (even bare calls such
     // as Randomize) when the caller supplied a variable model.
-    let (mut engine, span) = if matched && !object_prefix && !unbound {
+    let (mut engine, span) = if matched && !object_prefix && !unbound && recovery != BodyRecovery::Assembly {
         context.far_arity = Some(simple_call_arities(bundle, system));
         recover_span_text(body.to_vec(), context)
     } else {
@@ -881,9 +904,9 @@ fn reconstruct_main_70_once(
         let span = crate::span_text::structure_span(&engine.insns, &engine.found, engine.ctx.body_start, body_end);
         (engine, span)
     };
-    let span = span.ok_or("main body shape recovery declined")?;
+    let span = span.ok_or(MainError::Body("main body shape recovery declined"))?;
     if engine.found.pool.is_empty() && engine.found.order != engine.ctx.run_order {
-        return Err("main block emits pre-entry literals in a different order".into());
+        return Err(MainError::Body("main block emits pre-entry literals in a different order"));
     }
     let procedure_starts = pre_layout.spans.iter().map(|&(start, _)| start).collect();
     let code_units = bundle.code_units.clone().into_iter().collect();
@@ -921,7 +944,21 @@ fn reconstruct_main_70_once(
             } else if target == data_paragraph {
                 Some("Input".into())
             } else {
-                Some(code_units.get(&target).ok_or("pre-entry object has an unresolved segment")?.1.clone())
+                let public = &code_units.get(&target).ok_or("pre-entry object has an unresolved segment")?.1;
+                Some(if bundle.library_units.contains(&target) {
+                    // Any interface name carries the segment. Prefer the called one.
+                    let called = at.checked_sub(2).map(|at| {
+                        i64::from(u16::from_le_bytes([main.pre_entry[at], main.pre_entry[at + 1]]))
+                    });
+                    bundle.entries.get(&target).and_then(|names| {
+                        called.and_then(|offset| names.get(&offset)).or_else(|| {
+                            // Unnamed entries are private to the library unit.
+                            names.iter().find(|&(offset, name)| *name != format!("P{offset:04X}")).map(|(_, name)| name)
+                        })
+                    }).unwrap_or(public).clone()
+                } else {
+                    public.clone()
+                })
             };
             Ok::<_, &str>((offset, name))
         }).collect::<Result<_, _>>()?;
@@ -935,6 +972,13 @@ fn reconstruct_main_70_once(
         let prefix = pre_entry_asm_items(&main.pre_entry, &pre_layout, &references, &hoisted, AssemblyContext { ..assembly });
         if inline_prefix && matched && crate::s4::group_metric(&prefix) > crate::s4::MAIN_BODY_TARGET {
             return Err(MainError::OversizedPrefix);
+        }
+        if prefix_listing {
+            // The entry labels are local to the listing's own asm statement.
+            let unresolved = |line: &MirrorLine| line.text.trim_start().starts_with("call near ptr P");
+            tape = tape.into_iter().flat_map(|line| {
+                if unresolved(&line) { crate::s4::instruction_as_data(&line, Some(comments)) } else { vec![line] }
+            }).collect();
         }
         tape.splice(..0, prefix);
     }
