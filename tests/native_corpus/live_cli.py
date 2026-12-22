@@ -6,9 +6,14 @@ Run from the repository root. Select modes with --mode, e.g. --mode main
 Keep each run's files and diagnostics in a new directory under build/tmp.
 Compare files, detection streams, counts, ledger tables, compiler selection
 and rebuild verdicts. Do not compare progress messages or execution times.
+
+Report two results. An exact comparison requires identical artifacts. The
+directional comparison requires that Rust is never worse (direction.py) and
+decides the exit status. Use --reuse DIR to assess saved captures again.
 """
 
 import argparse
+from collections import Counter, defaultdict
 import hashlib
 import os
 from pathlib import Path
@@ -16,6 +21,8 @@ import re
 import subprocess
 import sys
 import tempfile
+
+import direction
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -105,7 +112,12 @@ def snapshot(path, mode, directory):
         else:
             files["<table>"] = log[table.start():].split(b"Decompiled byte-perfect.")[0]
             if mode == "project":
-                files["<ledger>"] = ledger(files["<table>"], errors)
+                ledger_errors = []
+                measured = ledger(files["<table>"], ledger_errors)
+                if ledger_errors:
+                    errors.extend(ledger_errors)
+                else:
+                    files["<ledger>"] = measured
     if mode == "project":
         link = re.search(rb"ledger \(linked with ([^)]+)\)", log)
         if not link:
@@ -138,19 +150,90 @@ def snapshot(path, mode, directory):
                            for key in ("source", "decomp"))
         if record != expected.encode("ascii") or not exact:
             errors.append("missing or invalid exact rebuild")
+        else:
+            files["<exact>"] = True
     return files, errors
 
 
-def compare(path, mode, work):
+def system_companions(sides):
+    """Units that only link or document System, plus the low-data provider."""
+    names = {"TPDLOW"}
+    for files in sides:
+        for name, data in files.items():
+            if name.endswith(".PAS") and b"stock code match: System (" in data:
+                names.add(name[:-4])
+    # A link stub declares one external System entry and nothing else.
+    for files in sides:
+        for name, data in files.items():
+            stub = re.fullmatch(rb"unit (TPD([0-9A-F]{4})S);\s+interface\s+procedure (TPDR\2);\s+"
+                                rb"\{\$L \1\.OBJ\}\s+implementation\s+procedure \3; external;\s+end\.\s*",
+                                data) if name.endswith(".PAS") else None
+            if stub and names & {f"{prefix}TPD{stub[2].decode()}" for prefix in ("", "_")}:
+                names.add(stub[1].decode())
+    return names
+
+
+def assess(py, rs, errors):
+    """Classify every artifact difference. Unknown differences are worse."""
+    if errors["rs"]:
+        return [], [f"rs: {error}" for error in errors["rs"]]
+    if errors["py"]:
+        # Without a reference only a validated exact rebuild is conclusive.
+        if rs.get("<exact>"):
+            return ["better: rebuilt without a reference"], []
+        return [], ["no usable reference"]
+    companions = system_companions((py, rs))
+    notes, worse, changed = [], [], {}
+    for name in sorted(py.keys() & rs.keys()):
+        if name.endswith(".PAS") and py[name] != rs[name]:
+            changed[name], lost = direction.compare(
+                py[name].decode("latin1"), rs[name].decode("latin1"), companions)
+            notes += [f"{name}: {note}" for note in sorted(changed[name])]
+            worse += [f"{name}: {item}" for item in lost]
+    for name in sorted(py.keys() | rs.keys()):
+        if name.endswith(".PAS") and name in changed or py.get(name) == rs.get(name):
+            continue
+        stem = name.rsplit(".", 1)[0]
+        if stem in companions or name == "SYSTEM.TPU" and name not in py:
+            notes.append(f"{name}: policy: System companion")
+        elif name.endswith(".OBJ") and name in py and name in rs and any(
+                note.startswith("policy: System") for note in changed.get(stem + ".PAS", ())):
+            notes.append(f"{name}: policy: System companion reference")
+        elif name in ("<table>", "<counts>") and name in py and name in rs:
+            # Derived from the sources and rows compared above.
+            notes.append(f"{name}: derived")
+        elif name == "<ledger>" and name in py and name in rs:
+            # snapshot() already requires zero differences in each row.
+            rows = [{key: value for key, value in side[name].items()
+                     if key.decode().rsplit(".", 1)[0] not in companions | {"System", "SYSTEM"}}
+                    for side in (py, rs)]
+            if rows[0] != rows[1]:
+                worse.append("<ledger>: measured rows differ")
+        elif name != "<exact>" or name in py:
+            worse.append(f"{name}: unexplained difference")
+    return notes, worse
+
+
+def compare(path, mode, work, totals, commands):
     outputs = []
     problems = []
-    for label, command in (("py", [sys.executable, "de.py"]), ("rs", [RUST])):
+    failures = {}
+    for label, command in commands:
         directory = work / mode / path.relative_to("corpus") / label
-        run(command, path, mode, directory)
+        if command:
+            run(command, path, mode, directory)
         files, errors = snapshot(path, mode, directory)
         outputs.append(files)
+        failures[label] = errors
         problems.extend(f"{label}: {error}" for error in errors)
     py, rs = outputs
+    notes, worse = assess(py, rs, failures)
+    # Count validated records independently of source and ledger matches.
+    for label, files in zip(("py", "rs"), outputs):
+        totals[label] += int(files.pop("<exact>", False))
+    totals["cases"] += 1
+    for key in ("<compiler>", "<ledger>"):
+        totals[key] += key in py and py[key] == rs.get(key)
     for name in sorted(py.keys() | rs.keys()):
         if name not in py:
             problems.append(f"Rust only: {name}")
@@ -159,13 +242,33 @@ def compare(path, mode, work):
         elif py[name] != rs[name]:
             problems.append(f"different: {name}")
     print(mode, path, "; ".join(problems) or "ok", flush=True)
-    return not problems
+    for note in notes:
+        print("  ", note)
+    for item in worse:
+        print("   WORSE", item)
+    totals["matches"] += not problems
+    totals["parity"] += not worse
+
+
+def report(mode, totals):
+    cases = totals["cases"]
+    parts = [f"{mode}: {totals['matches']}/{cases} exact CLI comparisons",
+             f"not worse: {totals['parity']}/{cases}"]
+    if mode in ("project", "plain", "solve"):
+        parts.append(f"same compiler: {totals['<compiler>']}/{cases}")
+        parts.append(f"exact rebuilds: Python {totals['py']}/{cases}, "
+                     f"Rust {totals['rs']}/{cases}")
+    if mode == "project":
+        parts.append(f"same measured ledger: {totals['<ledger>']}/{cases}")
+    print("; ".join(parts))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", action="append", choices=MODES)
     parser.add_argument("inputs", nargs="*", type=Path)
+    parser.add_argument("--reuse", type=Path, metavar="DIR",
+                        help="assess an earlier capture without running either CLI")
     args = parser.parse_args()
     os.chdir(ROOT)
     corpus = Path("corpus").resolve()
@@ -177,14 +280,35 @@ def main():
              if path.is_file() and path.suffix in MODES[mode]]
     if not cases or (args.inputs and set(paths) - {path for path, _ in cases}):
         parser.error("select matching corpus/ inputs and modes")
+    commands = (("py", [sys.executable, "de.py"]), ("rs", [RUST]))
+    if args.reuse:
+        work = args.reuse
+        commands = (("py", None), ("rs", None))
+        cases = [(path, mode) for path, mode in cases
+                 if (work / mode / path.relative_to("corpus") / "py").is_dir()]
+        if not cases:
+            parser.error("no matching captures")
+    else:
+        work = capture_directory()
+    print(work, flush=True)
+    totals = defaultdict(Counter)
+    for path, mode in cases:
+        compare(path, mode, work, totals[mode], commands)
+    for mode, counts in totals.items():
+        report(mode, counts)
+    passed = sum(counts["matches"] for counts in totals.values())
+    parity = sum(counts["parity"] for counts in totals.values())
+    print(f"{passed}/{len(cases)} exact CLI comparisons")
+    print(f"{parity}/{len(cases)} not worse than Python")
+    return int(parity != len(cases))
+
+
+def capture_directory():
     subprocess.run(["cargo", "build", "--release", "--offline",
                     "--no-default-features", "--bin", "tpdecomp"], check=True)
     Path("build/tmp").mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir="build/tmp", prefix="cli-parity-"))
-    print(work, flush=True)
-    passed = sum(compare(path, mode, work) for path, mode in cases)
-    print(f"{passed}/{len(cases)} exact CLI comparisons")
-    return int(passed != len(cases))
+    return work
 
 
 if __name__ == "__main__":
