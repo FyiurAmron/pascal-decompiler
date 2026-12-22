@@ -13289,6 +13289,206 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-22 Standalone parity by direction:
+  - Parity now means that Rust is never worse than Python. The comparison
+    driver reports this next to the exact count and treats an unrecognized
+    difference as worse. The saved 04a42cd outputs give 59/59 not worse and
+    44/59 exact. Deleting single lines from the Rust sources tested the
+    check: it reported every sampled Pascal assignment and 351 of 375
+    instructions. It misses an instruction when Rust adds Pascal to the
+    same routine.
+  - A startup entry with locals, one followed by other procedures and one
+    that main calls again now stay live procedures. The unit carries
+    `{ tpdecomp init-entry: X }` and the link step points the TPU at X.
+    TPC 7.0 linked three synthetic projects with zero unit differences and
+    the original startup calls. An entry with a parameter keeps its OBJ.
+  - The split data layout now takes the library start from the relocations
+    of the matched stock unit. In MONSTRAM they place the Crt VAR block at
+    0064h and System at 0078h. The first written cell remains the fallback.
+  - Both object writers dropped a DATA fixup at 03FFh of a 1024-byte chunk.
+    They now move the word to the next chunk and reject larger chunks for
+    DATA fixups, as they did for the other kinds.
+  - `probes/py/mixedg_probe.py` now links the LEAVE procedure from an OBJ.
+    TPC 7.0 and 7.01 placed it after the main body, whereas the original
+    has it before the entry point. The `$G-` control compiles the Python
+    header to POP BP. The raw wrapper keeps the original LEAVE.
+- 2026-12-21 Standalone parity rerun at 04a42cd:
+  - The release with bindings disabled passed 1,497 default tests across
+    44 targets. The data-layout target passed all 47 tests, including the
+    compiler test, in default and per-owner modes. The other 157 opt-ins
+    were not rerun at this revision. Both all-target Cargo checks passed.
+  - Compared the final release with fresh pure Python captures for 18
+    detections and five EXEs in three output modes. The TPU commands ran
+    directly against both implementations. The result remains 44/59.
+    All five EXE pairs have valid exact rebuild records. The 36 measured
+    Rust rows have zero differences. The ledger dictionaries agree for
+    four projects. Plain TPU results agree on all 62 files. In solve mode
+    64 files agree and Rust emits four extra files after rebuilding
+    PRZEDM and SWIAT. Python reported Error 15 for MONSTRA.TPU.
+  - The 3,096 census entries include 105 new Rust cases. All 2,991 original
+    entries remain unchanged. The production comparison still has open
+    questions about live Pascal in parked units and mixed-frame wrappers.
+- 2026-12-21 Standalone data operands, follow-up to 86146b8:
+  - Recreated twelve EXEs from `tests/native_data_layout.rs`: first,
+    second or both direct pointer stores with fields 9 and 11, and six
+    unmarked MONSTRAM variants with indexed loads or stores at 0056h,
+    0064h and 0080h. The unlinked Rust projects all compiled under TPC
+    7.01, but every main had a shifted DS operand. Eight Python projects
+    compiled with the expected operands. Two referenced an undefined
+    T0058 (Error 19) and two an undeclared F0064 (Error 3).
+  - The whole-record retry trimmed an unused 0050h prefix. With G0052
+    first, the host now gets a pad subject to the visible I/O check.
+    Without it, TPC placed the direct LES two bytes before the indexed
+    one. A leading F0052 alone gives no such evidence. In that case the
+    accumulator operands keep their numeric displacements.
+  - Making the main operands numeric in a split project dropped the
+    main VAR block. TPC then put G0054 at 0050h. The indexed read still
+    used 0054h. Following `probes/py/varsec_probe.py` and
+    `probes/py/linkalloc_probe.py`, separate the unreferenced tail into
+    its own VAR section. The live section covers 0050h to the first
+    measured library write at 0064h, with G0054 between two gaps.
+    Apply this only to a single scalar host with numeric main accesses,
+    no visible file transfers and no symbolic users of the tail. Require
+    the earliest library reference in the gap to be written and a second
+    distinct write. This estimate can miss unwritten leading fields.
+  - The twelve linked main instruction sequences matched the inputs in
+    default and per-owner modes. The ordinary verifier on the 0056h,
+    0064h and 0080h loads retained the source unit. Main, TPD0003 and
+    Crt had zero differences. TPD00B0 still differed in size by 96 bytes.
+    The additional compiler test checks those three rows for six cases,
+    bringing the standalone census to 1,655 Rust tests. The paired
+    field-9 case went from 19 to 16 main differences: the synthetic main
+    reserves 96 bytes and TPC linked 80. The single-pointer variants had
+    32 fewer zero bytes in main. These are synthetic inputs with a fixed
+    unit paragraph; the comparisons check the operands before the padding.
+  - At 04a42cd all 53 unlinked EXE artifacts matched the previous Rust
+    release. All 60 synthetic project files matched the compiler checks
+    after the final guards. Twelve filename checks covered `_PAD` and
+    `P0050X`. The BOMBKI Python main smoke took 4.645 s and 4.530 s on
+    repeat, reproducing the same 84,300-byte output.
+- 2026-12-21 Standalone release evidence at 86146b8:
+  - The earlier release run with Python bindings disabled passed 1,497
+    default tests and 157 unique opt-in tests, including three no-ops.
+    The live matcher replay supplied 8,663 calls from 44 cases. The census
+    retains the original 2,991 rows and adds 104 Rust tests. Of 1,441
+    Python tests, 1,428 have full mappings and nine have partial mappings.
+  - The six CLI comparisons in `docs/rust-porting-todo.md` matched 44/59
+    cases, up from 43/59. The two linked implementations each had 36
+    measured rows with zero differences. All five EXEs rebuilt exactly.
+    The plain TPU run had five exact, six two-byte differences and two
+    compile-only results per implementation. The saved Python solver
+    failed to stage MONSTRA.TPU for PRZEDM and SWIAT (Error 15).
+  - Across 41 paired Pascal files, the normalized counts were 17,123
+    Python assignments and calls and 17,183 Rust. Three Python-only
+    spellings in DIGIWARR were two literal pool writes in P5567 and a
+    zero store in PA97C. Rust used the literals in concatenations and
+    assigned the empty string to L2256. The OTCHLAN main captures kept
+    98 Pascal gotos to 61 labels and eight BASM loop entry targets.
+  - The synthetic pointer and overlay checks found invalid declarations
+    in ten earlier Rust projects and six Python projects across 36 cases
+    and modes. TPC 7.01 rejected the ten earlier Rust projects with errors
+    19, 121 or 3. All ten linked after the declaration repairs. Inspection
+    of the link showed shifted data operands, including a direct LES at
+    0052h alongside an indexed LES still based at 0054h.
+- 2026-12-12 Standalone System calls and shared data:
+  - In the ASM2 variants, System and a user segment both had an entry at
+    000Ah. An offset-only lookup replaced the user call with a runtime
+    operation in 19 of 20 variants. The standalone release now retains
+    P000A in all 20, as does pure Python. The 19 System controls that
+    previously lifted still lift. A mixed WriteLn can contain a user
+    function: check each formatter and I/O helper separately.
+  - Nineteen further main variants included overlapping IOResult tests,
+    Random comparisons and a transfer landing inside a store. A branch
+    from outside the statement must keep its target. The OTCHLAN branch
+    CEE8h -> CEFBh lies inside the same short-circuit expression, so it
+    does not veto the group. The raw Random row matches the reference;
+    the source emitter removes the repeated `if` and `then`.
+  - In twelve small EXE comparisons the live G names and types, and the
+    calls spelled P0000 with arguments, matched the reference. This check
+    ignores the owning file. In the 1/2-span case, the prospective host
+    documents F0052 and G02A0 in its audit. Only main allocates the record.
+    In the 2/2-span case with a local frame in the initializer, Rust keeps
+    the startup marker for P000D and calls P0000(1) through an external.
+    Python emits `G0052 := A0` in a live procedure, Rust in the audit.
+    The Python unit declares P000D as an ordinary procedure. The comparison
+    does not establish that the generated startup sequences are equivalent.
+  - In the modified MONSTRAM per-owner test, the measured System boundary
+    leaves a main word at 0052h before a cut at 0054h. A decoded host takes
+    the whole record, including P0050. Changing file byte 1452h removes the
+    fingerprint: G0052 stays in main and the unit keeps 290 bytes at F0056.
+    The low-table fixture needs 82 initialized bytes for 41 string[1]
+    elements. Its TPDLOW.PAS matched Python byte-for-byte.
+  - With `TPDECOMP_PER_OWNER_LINK=1` the OTCHLAN host starts at B00D8
+    after the aligned System tail. TPD13ED retains F58EE (20 bytes) and
+    main retains F0052 and F0088. Rust also declares a private RandSeed
+    view in main: prefix 15 writes 00C4h and 00C6h numerically. That
+    additional absolute declaration allocates no storage. The DIGIWARR
+    TPD0C6B control retains F0052 and F0368 and omits the gap at C828h.
+- 2026-12-12 Standalone production review, starting at b65a4c8:
+  - The fresh review covered CLI and configuration, pre-entry headers,
+    main calls, checksum search, verification, linked interfaces, TPUs,
+    sibling naming, data ownership, conversion and splicing. The eleven
+    local worksheets contained 112 review rows and 98 source differences.
+    Rows include controls, overlapping findings and differences shared
+    with Python. These counts do not update the December 2 census grades.
+  - CLI controls include an unnamed TPU, a high-byte unit name and a
+    Unicode EXE basename. The compiler inputs and single-file stdout use
+    Latin-1. The project writer preserves the host filename in UTF-8.
+    The native INI reader applies defaults to present sections and uses
+    the effective section for interpolation. Explicitly selecting the
+    shipped INI no longer changes the solver's eligibility test.
+  - The checksum tests check compiler product names and magic, a stale
+    sibling with the output name, a dependency called V000.TPU and the
+    first samples for signed seeds. A cold batch counts each successful
+    request, including repeated candidates. Memo entries count distinct
+    sources. The search deadline excludes final compiler verification.
+  - Unit and pre-entry work uses ordered results. The retry cache holds
+    converted spans before sibling renaming. Changing a referenced scalar
+    or a callee's parameter vote invalidates dependent spans. Replacing
+    the shared unit context invalidates the paragraph. The cache test
+    uses distinct failure reasons to distinguish a hit from a retry.
+  - On BOMBKI, changing two SWIAT epilogues to LEAVE leaves 10/12 spans
+    converted. The OBJ supplies the code and the audit retains the ten
+    successful conversions. An ineligible initialization section can
+    also park a complete 2/2 conversion. Its original entry still runs
+    through the wrapper. Neither case warrants counting the unit as
+    active Pascal just because some or all of its spans converted.
+  - On MONSTRAM, changing file byte 064Bh from 00h to 90h makes the
+    TPD0003 owner decline 0/1 spans. Main must then own the whole DS
+    record, including G0052 and G0178. With a 1/2 conversion the default
+    also retries; `TPDECOMP_PER_OWNER_LINK=1` can keep the partial owner.
+    Scalar votes use full frame evidence at ENTER, including signed
+    loads. A separate trimmed scan supplies statement evidence.
+  - In WSTEP, ten one-word calls to 004E:02D4 are compatible with a Word
+    external only while the other callers and callee cleanup agree.
+    A bare or double-push main caller, or a zero-cleanup return, leaves
+    those calls in BASM. The ten calls to 004E:02A8 still lift. A parked
+    procedure's audit signature alone cannot justify a Pascal argument.
+    Trunc, Random, concatenation and mixed-argument tests check which
+    final transfer provides the call evidence.
+  - A short JE over a call and a following increment must keep the
+    increment conditional. The main IOResult fusion now checks the
+    exact end of the call. A near call landing on the argument push
+    retains its label. A hidden string destination keeps the buffer
+    setup and call together. The Random case checks a same-named local
+    with different capitalization.
+  - PRZEDM, SWIAT and MONSTRA use the same sibling matches for debug
+    lines and final naming. Their tests check the 34, 12 and 1 recorded
+    procedure positions respectively. PRZEDM's multiline `until` rows
+    keep their original byte identities across symbol substitution.
+  - In the modified PRINTER TPU, the private pointer view
+    `TPDV0000: ^T0000 absolute Lst` recovers the byte store to F0009.
+    TPC 7.0 compiled the source; 65 TPU bytes differed. A synthetic
+    imported counter at F200h with no name instead needs the original
+    relocation records. A swept address alone does not establish a
+    Pascal array or record declaration.
+  - Equal-size link retries suppress runtime helper lifting for the
+    affected source unit. Only the complete Error 88 diagnostic for an
+    eligible numbered source can trigger a compiler-error retry. A
+    quoted `{$L ...}` is inert. Retry tests check the original diagnostic,
+    the actual artifact selected and the named PAS and TPU comparisons.
+    The link ratchets require measured zero differences and check for
+    active source where the corpus contract requires it.
 - 2026-12-12 Standalone pre-entry and call recovery:
   - `probes/py/mixedg_probe.py` tried switching `$G` after a parameterized
     assembler procedure. TPC 7.0 and 7.01 rejected PM and MP with Error 17
@@ -13310,6 +13510,11 @@ at (8, 0) and (25, 0) throughout and are omitted.
     bounded string input uses a named type and `const` so TPC does not
     duplicate the copy in the body. With `TPDECOMP_MAIN_PROCS_AS_UNITS=0`,
     OTCHLAN main now passes G027C to prefix 26 at CC52h and CF8Ch.
+  - In the raw header comparison, the prefix `55 89 E5 8B 46 04 C9 C2 02 00`
+    before a POP BP main illustrates the remaining tradeoff. Python
+    emits `TPD_CODE_PREFIX_00(A0: Word)` and a separate following frame.
+    Rust keeps the LEAVE and argument cleanup inside a single raw wrapper.
+    The POP BP control retains the two headers in Rust as well as Python.
 - 2026-12-12 Standalone main grouping test parity:
   - The Python metric test checks the header from `reconstruct(data, name)`
     and the costs from `_asm_groups(data)` without variable names. Measuring
@@ -13491,7 +13696,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
   choice, and a following option at the original indentation. A missing
   list separator and an invalid multiline boolean remain errors. This
   closes the reproduced continuation rejection in `01-config-ini-syntax`.
-- 2026-12-02 Standalone category-2 follow-up at 776c058: 912 rows retain
+- 2026-12-02 Standalone category-2 follow-up during 67f2dfc: 912 rows retain
   their original grades and evidence. Priorities are 3 fix first, 62
   probe first, 323 conditional, 187 edge cases, 69 contract gaps, 23
   source-recovery gaps, 222 benign, 6 changed since the audit, and 17
@@ -13516,7 +13721,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
   fallback and rollback. UTF-8 stdout is accepted for terminal output;
   that assessment does not change the Latin-1 compiler artifact contract.
   The triage retains both original compliance grades.
-- 2026-12-02 Independent production code census at c8d2fda: ten source
+- 2026-12-02 Independent production code census at 88156df: ten source
   reviews graded 1,467 standalone contract rows independently for behavior
   (774 full, 662 partial, 31 noncompliant) and interface (708 full, 703
   partial, 56 noncompliant). Both grades were full on 482 rows. The
@@ -13551,7 +13756,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and fallback checks pass, as does the Python qualifier test. The tests
   remain only partially compatible: the Rust path does not offer the
   qualifier's populated, empty, and absent body-jump map inputs.
-- 2026-12-02 Independent standalone test census at e06355a: ten source
+- 2026-12-02 Independent standalone test census during 88156df: ten source
   reviews covered every case from live collection, including opt-in
   tests. Of 1,441 Python cases, 1,393 are fully covered by standalone
   Rust tests, 45 partially covered, and three have no counterpart.

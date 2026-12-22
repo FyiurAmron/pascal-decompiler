@@ -174,20 +174,12 @@ per-call routing was measured and fully reverted.
   dies with the bridge once the drivers are Rust. The
   `.py` files die in one final commit, only with
   explicit human approval.
-  System layout recovery, segment analysis, link orchestration, and
-  project verification now run through Rust. Port the remaining bundle
-  renderer and unit emission before the standalone
-  CLI cutover. Some Rust entry points still use Python services, so a
-  callable twin does not establish Python-free coverage.
-  The TPU solver search, checksum-closing reconstruction, debug-minus
-  padding, rebuild verification, and object collection route through Rust.
-  Batched scheduling has an unrouted twin; the solver still calls Python
-  for the compiler oracle and TPU reconstruction.
-  The standalone executable now builds with
-  `cargo build --no-default-features --bin tpdecomp` and supports
-  `--detect` and `--extract-tpl`. Its byte classifier is shared with the
-  Python extension. TPL extraction validates the physical TPU records;
-  full symbol decoding still uses the extension.
+  Build the standalone executable with
+  `cargo build --release --no-default-features --bin tpdecomp`.
+  Detection, TPL extraction, EXE and TPU reconstruction, checksum search,
+  compiler invocation and project verification run without Python.
+  Evaluate this build separately from the extension: some extension
+  entry points still call Python services.
   The native library also exposes MZ and MAP parsing, main-segment
   decoding and compiler-frame splitting, toolchain hash reading, OMF
   writing, and the S1-S6 matching and span-conversion engines.
@@ -200,21 +192,20 @@ per-call routing was measured and fully reverted.
   constants, and System public offsets from those tables.
   The Python-free TPU reader assembles the model for TP 5.5 and 7.0,
   including named interface types, variables, typed constants, and
-  source metadata. Unit rendering still needs the extension.
+  source metadata.
   Source-file dates and debug line tables also decode without Python.
   The bundle renderer now calls Rust for linked range selection, filler
   merging, and observed entry naming.
   Stock init and code registries, stock TPU image lookup, and block and
-  window scans now route through Rust. Registry generation still uses
-  the extension's TPU wrapper around the native decoder.
+  window scans now route through Rust.
   TPU forging runs end to end in the Python-free library, including
-  stock TPU discovery and the reconstruction metadata. The extension
-  passes the result to the linked-unit renderer, which still uses Python.
+  stock TPU discovery and the reconstruction metadata.
   The native linked-unit renderer now plans frames and literal runs,
   converts each body, relays recorded source lines, and assembles the
   Pascal unit given the prepared program-wide symbols and declarations.
-  The standalone bundle and TPU drivers still need to supply that
-  context and handle declined units.
+  The bundle driver retains partial conversions for inspection when
+  linking requires an object. The TPU driver can fall back to the
+  original code blocks and fixups when the forged view is unsafe.
   Standalone `--no-solve` now runs both TPU body renderers and emits
   OMF companions. Its source matched Python for the ten TP 5.5/7.0
   UNIT fixtures, five TP 7.0 TURBO.TPL units, and the MONSTRA, PRZEDM,
@@ -226,12 +217,10 @@ per-call routing was measured and fully reverted.
   statement-budget groups and can emit relocation-free pre-entry
   assembler procedures whose callers keep them linked. A TPC 7.0
   probe reproduced the original image, entry point, and relocations.
-  Pre-entry spans with literal pools or relocations, and program-wide
-  bundle reconstruction, still need orchestration.
   Native bundle planning now predicts startup `uses` order and emits
   PAS+OBJ fallbacks from prepared segment bounds, symbols, and fixups.
   TPC 7.0 linked the native fallback with its init repointed to the
-  original offset. The bundle driver still needs to supply this plan.
+  original offset.
   The native bundle code also gathers linked unit data references,
   partitions shared variables, and qualifies names by ownership.
   A prepared unit now tries Pascal emission and uses the OMF fallback
@@ -242,8 +231,9 @@ per-call routing was measured and fully reverted.
   reconstruction callback and retries links, alias reversions, and
   demotions. With prepared DIGIWARR sources, it recovered SYSTEM.TPU
   and linked byte-for-byte with the exact 11/26 coverage marker.
-  The standalone driver still needs to reconstruct the full bundle
-  and supply it on each retry.
+  The standalone CLI rebuilds the plan on each verification retry.
+  An equal-size mismatch disables runtime helper lifting for the
+  affected paragraph. Explicitly forcing an object is a separate policy.
   The default standalone CLI matches the ten EXE main-source fixtures
   and all files in the five TP 7.0 fixture bundles. Four fixtures
   linked byte-for-byte under TPC 7.01; HELLO had zero ledger diffs
@@ -270,19 +260,91 @@ per-call routing was measured and fully reverted.
 Out of scope for this program: behavior changes of any
 kind, public API changes.
 
+## Standalone production parity
+
+Use two independent checks before cutover:
+
+1. **Corpus behavior.** Run `python3 tests/native_corpus/live_cli.py` from
+   the repository root with TPC and an emulator available. The driver
+   compares `TPDECOMP_RUST=0` with the release binary above. It saves the
+   outputs and diagnostics for each input, mode and implementation
+   under `build/tmp/cli-parity-*/`. Select a subset with repeated `--mode`
+   options. It reports exact matches and a directional result. The latter
+   accepts output that is equal to or stronger than Python and decides the
+   exit status; an unrecognized difference counts as worse. Use
+   `--reuse DIR` to assess saved outputs again. The directional check cannot
+   see an instruction dropped from a routine where Rust adds Pascal, so it
+   does not replace the byte checks.
+   Keep whole-EXE identity, measured ledger rows, TPU verdicts and byte
+   equality of the published files separate. Matching a source file does
+   not imply an exact TPU rebuild.
+2. **Code parity.** Compare the reachable standalone implementations with
+   their Python contracts, including rejection paths, typed declarations,
+   call sites, name recovery, emitted bodies, retry decisions and returned
+   metadata. A compiler can reproduce the bytes from an OBJ even after
+   losing the Pascal body. Keep the original assertions and check the
+   artifacts actually compiled. Exclude binding-only operations and
+   Rust-only extensions from the obligations.
+
+The test census below grades test mappings. It does not measure either
+production criterion. The 2026-12-02 analysis log records a historical
+source review; its local worksheets are unavailable in this checkout.
+
+### Corpus comparison at 04a42cd
+
+The standalone release matched 44 of 59 pure Python comparisons. Each
+project comparison includes the published filenames and file contents.
+
+| Mode | Exact | Other evidence |
+| --- | ---: | --- |
+| Detection | 18/18 | All input classifications agreed. |
+| Main source | 2/5 | BOMBKI and MONSTRAM matched. |
+| Unlinked project | 0/5 | 27 identical files, 24 changed, 2 Rust-only. |
+| Linked project | 0/5 | 33 identical, 22 changed, 2 Python-only, 5 Rust-only. |
+| Plain TPU | 13/13 | All 62 files matched. |
+| Solved TPU | 11/13 | 9 exact Python rebuilds and 11 exact Rust rebuilds. |
+
+All five EXE pairs chose the same compiler and rebuilt the original EXE
+byte-for-byte. In the directional check, 59 of 59 comparisons were not
+worse than Python. Four measured ledger dictionaries matched. The Rust solver
+rebuilt PRZEDM and SWIAT exactly. Python could not find MONSTRA.TPU on
+those attempts. These results rule out exact CLI parity
+on this corpus. Strict code parity remains open: the code contracts below
+still need checks.
+
+### Remaining production checks
+
+- Compare the live Pascal in the DIGIWARR and OTCHLAN projects at the
+  statement and declaration level. Check the target of every changed
+  branch, actual parameter types and the backing storage of each absolute
+  view. Distinguish added recovery from a missing statement or a reference
+  that survives only inside an audit comment.
+- Check when a whole unit should supply typed evidence if one procedure
+  has an empty body. Verify the effect of foreign filler on scalar and loop
+  evidence before the ownership pass. Check System cells outside RandSeed
+  against the measured range and the declarations supplied by the linker.
+- Mixed `$G` pre-entry procedures keep a raw wrapper. The Python header
+  compiles to a different epilogue there. Change the fallback only for a
+  source form that reproduces the bytes in `probes/py/mixedg_probe.py`.
+- Account for compiler and artifact differences separately. For example,
+  require the patched Crt wrapper to compile without the supplied TPU.
+  When the Python solver cannot stage a dependency, compare the ordinary
+  source and validate the Rust rebuild against the input TPU.
+
 ## Standalone test census
 
 The [census](rust-test-census.tsv) lists both suites, including individual
-parameterized cases and opt-ins. Grades describe the mapped test contract.
+parameterized cases and opt-ins. It omits `tests/test_cli_direction.py`,
+which tests the comparison driver. Grades describe the mapped test contract.
 The [alignment proposal](rust-test-alignment-proposal.md) records the gaps
 found in the original set of partial mappings.
 
 | Grade | Python core | Python extra | Python total | Rust total |
 | --- | ---: | ---: | ---: | ---: |
-| 1. Fully compatible | 1056 | 372 | 1428 | 1428 |
+| 1. Fully compatible | 1062 | 372 | 1434 | 1429 |
 | 2. Partially compatible | 9 | 0 | 9 | 9 |
-| 3. Not compatible | 3 | 1 | 4 | 113 |
-| Total | 1068 | 373 | 1441 | 1550 |
+| 3. Not compatible | 3 | 1 | 4 | 221 |
+| Total | 1074 | 373 | 1447 | 1659 |
 
 1. **Fully compatible:** equivalent inputs, behavior under test, and
    assertions. Native types, precomputed constants for fixed cases, and

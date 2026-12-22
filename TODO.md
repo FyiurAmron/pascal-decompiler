@@ -37,14 +37,15 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
-- Preserve DATA offset and segment fixups across OMF LEDATA boundaries in
-  the Python and Rust object writers.
 - Probe checked file opens after a genuinely incomplete unit decode.
-- Probe per-owner shared data with foreign-only filler in a compiler link.
-- Match Python shared-data layout, pre-entry conversion, and main
-  statement groups in the standalone Rust OTCHLAN and DIGIWARR bundles.
-- Track converted and blocked spans in object-backed native units for the
-  CLI ledger.
+- Check split data placement when a symbolic consumer keeps the section
+  after the gap live.
+- Reconcile the remaining OTCHLAN and DIGIWARR Pascal and BASM differences
+  with Python, preserving typed lifts, branch targets and exact links.
+- Find a compiler-checked way to keep raw pre-entry parameter headers when
+  the procedure and main use different `$G` epilogues.
+- Probe forged TPU record and table accesses against real declarations and
+  relocation records before lifting them to Pascal.
 - Drop guest-host implementation uses edges the guest's emitted source never
   references (DIGIWARR TPD1A2A names TPD0176 but calls nothing from it; no
   relocation backs it): the artifact edge defeats init-order prediction, so
@@ -66,10 +67,8 @@ No explanations, finished items or narration shall be placed here.
   D4; zero BOMBKI cases).
 - Thin TPC emulation layer to replace the DOSBox-X/DOSEMU dependency.
 - Custom thin project/machine-targeted decoder.
-- Finish the [Python-to-Rust migration](docs/rust-porting-todo.md):
-  extend the standalone CLI beyond detection, port bundle, linked-unit,
-  and TPU rendering, and replace Python services called by native drivers.
-- Rayon intra-process parallelism to replace fork workers:
-  1. move the hot path to Rust, 2. implement Rayon over it,
-  3. measure whether the small-fleet tax survives and tweak
-  _MIN_POOL_JOBS accordingly.
+- Finish the [Python-to-Rust migration](docs/rust-porting-todo.md): audit
+  outstanding standalone contracts, reconcile CLI artifacts and replace
+  Python services called by the extension drivers.
+- Measure linked-unit and pre-entry worker overhead and tune the native
+  parallel thresholds.
