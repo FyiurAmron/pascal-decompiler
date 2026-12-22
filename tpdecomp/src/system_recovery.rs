@@ -265,9 +265,22 @@ fn coalesce_startup(stock: &[u8], unit: &ParsedTpu, selected: &IndexMap<i64, usi
     Some(out)
 }
 
+/// Far pointers in the initialized data: offset, target segment and offset.
+pub(crate) fn data_pointers(image: &Mz, data_paragraph: i64) -> Vec<(usize, i64, i64)> {
+    let base = data_paragraph * 16;
+    let mut pointers: Vec<_> = image.reloc_linear().into_iter().filter(|&site| site >= base + 2).filter_map(|site| {
+        let at = usize::try_from(site - 2).ok()?;
+        Some((at - base as usize, word(&image.image, at + 2)?, word(&image.image, at)?))
+    }).collect();
+    pointers.sort_unstable();
+    pointers
+}
+
 pub struct RecoveredSystem<'a> {
     pub tpu: Vec<u8>,
     pub data_prefix: &'a [u8],
+    /// Offsets in the prefix and targets of its far pointers.
+    pub pointers: Vec<(usize, i64, i64)>,
     pub stack: i64,
 }
 
@@ -297,14 +310,13 @@ pub fn recover_system<'a>(image: &'a Mz, paragraph: i64, library: &[u8]) -> Opti
     }
     let const_size = usize::try_from(word(stock, const_block as usize + 2)?).ok()?;
     let constants = unit.constants.get(..const_size.min(unit.constants.len()))?;
-    if base >= data.len() || !data[base..].starts_with(constants)
-        || image.reloc_linear().iter().any(|site| (end as i64..(end + base) as i64).contains(site))
-    {
+    if base >= data.len() || !data[base..].starts_with(constants) {
         return None;
     }
     Some(RecoveredSystem {
         tpu: coalesce_startup(stock, &unit, &placed)?,
         data_prefix: &data[..base],
+        pointers: data_pointers(image, end as i64 / 16).into_iter().filter(|&(at, _, _)| at < base).collect(),
         stack: image.sp,
     })
 }
@@ -376,17 +388,128 @@ pub(crate) fn initialized_prefix_source(prefix: &[u8]) -> String {
     source
 }
 
+/// Remove the fields below `base` from the data block of the program.
+fn trim_data_block(source: &str, base: i64) -> Option<String> {
+    static FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^  ([BFGP])([0-9A-F]{4}): ").unwrap());
+    let lines: Vec<_> = source.split('\n').collect();
+    let first = lines.iter().position(|line| *line == "var")?;
+    let end = first + 1 + lines[first + 1..].iter().position(|line| !line.starts_with(' '))?;
+    let fields: Vec<_> = (first + 1..end).filter_map(|index| {
+        let found = FIELD.captures(lines[index])?;
+        Some((index, found[1].to_owned(), i64::from_str_radix(&found[2], 16).ok()?))
+    }).collect();
+    let mut out: Vec<String> = lines[..first].iter().map(|line| (*line).to_owned()).collect();
+    let mut kept = Vec::new();
+    for (position, (index, prefix, offset)) in fields.iter().enumerate() {
+        if *offset >= base {
+            kept.extend(lines[*index..end].iter().map(|line| (*line).to_owned()));
+            break;
+        }
+        if !matches!(prefix.as_str(), "F" | "P") {
+            return None;
+        }
+        let next = fields.get(position + 1)?.2;
+        if next > base {
+            kept.push(format!("  F{base:04X}: array[0..{}] of Byte;", next - base - 1));
+        }
+    }
+    if !kept.is_empty() {
+        out.extend(lines[first..fields.first()?.0].iter().map(|line| (*line).to_owned()));
+        out.extend(kept);
+    }
+    out.extend(lines[end..].iter().map(|line| (*line).to_owned()));
+    Some(out.join("\n"))
+}
+
+/// Declare initialized data with far pointers, such as the method tables
+/// of objects, as one typed constant (`probes/py/farconst_probe.py`).
+fn restore_pointer_prefix(
+    image: &Mz, sources: &mut IndexMap<String, String>, main_file: &str, system: &RecoveredSystem<'_>, base: i64,
+) -> Option<()> {
+    static MOV_IMMEDIATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?m)^ +mov (?:ax|bx|cx|dx|si|di), (?:([0-9A-F]+)h|([0-9]))[ \t]*$",
+    ).unwrap());
+    let main = crate::exe::decode_main(image);
+    let body = crate::exe::split_main(&main.instructions, true)
+        .map_or(main.instructions.as_slice(), |split| &main.instructions[split.body]);
+    let (own, _) = crate::main_procedures::program_spans(&main, body);
+    let mut fields = Vec::new();
+    let mut values = Vec::new();
+    let mut bytes = |low: usize, high: usize, fields: &mut Vec<String>, values: &mut Vec<String>| {
+        for start in (low..high).step_by(16) {
+            let row = &system.data_prefix[start..high.min(start + 16)];
+            fields.push(format!("    B{start:04X}: array[0..{}] of Byte;", row.len() - 1));
+            values.push(format!("    B{start:04X}: ({})", row.iter().map(u8::to_string).collect::<Vec<_>>().join(", ")));
+        }
+    };
+    let mut cursor = 2;
+    // TPC writes the relocations of a constant with those of its unit.
+    let owner = system.pointers.first().map(|pointer| pointer.1)
+        .filter(|owner| *owner != image.cs && system.pointers.iter().all(|pointer| pointer.1 == *owner))
+        .map(|owner| format!("TPD{owner:04X}"));
+    for &(at, paragraph, offset) in &system.pointers {
+        let target = if paragraph == image.cs {
+            let index = own.iter().position(|span| span.0 == offset)?;
+            format!("TPD_CODE_PREFIX_{index:02X}")
+        } else {
+            let unit = format!("TPD{paragraph:04X}");
+            let name = format!("P{offset:04X}");
+            sources.get(&format!("{unit}.PAS"))?.split_once("\nimplementation\n")
+                .filter(|(interface, _)| interface.contains(&name))?;
+            if owner.is_some() { name } else { format!("{unit}.{name}") }
+        };
+        if at < cursor {
+            return None;
+        }
+        bytes(cursor, at, &mut fields, &mut values);
+        fields.push(format!("    P{at:04X}: Pointer;"));
+        values.push(format!("    P{at:04X}: @{target}"));
+        cursor = at + 4;
+    }
+    bytes(cursor, system.data_prefix.len(), &mut fields, &mut values);
+    let text = sources.get_mut(main_file)?;
+    *text = trim_data_block(text, base + system.data_prefix.len() as i64 - 2)?;
+    let begin = text.rfind("\nbegin\n")? + 1;
+    let at = text[..begin].rfind("\nlabel ").map(|label| label + 1)
+        .filter(|&label| !text[label..begin].contains("\nend;")).unwrap_or(begin);
+    let (operand, offset) = MOV_IMMEDIATE.captures_iter(&text[begin..]).find_map(|capture| {
+        let (operand, radix) = capture.get(1).map(|digits| (digits, 16)).or_else(|| Some((capture.get(2)?, 10)))?;
+        let offset = usize::from_str_radix(operand.as_str(), radix).ok()?;
+        let end = operand.end() + usize::from(radix == 16);
+        (2..system.data_prefix.len()).contains(&offset).then_some((begin + operand.start()..begin + end, offset))
+    })?;
+    let prefix = owner.as_ref().map(|owner| format!("{owner}.")).unwrap_or_default();
+    text.replace_range(operand, &format!("offset {prefix}LinkedDataPrefix + {}", offset - 2));
+    let declaration = format!(
+        "const\n  {{ Initialized data with far pointers, such as the method tables of objects. }}\n  \
+         LinkedDataPrefix: record\n{}\n  end = (\n{});\n", fields.join("\n"), values.join(";\n"),
+    );
+    if let Some(owner) = owner {
+        let unit = sources.get_mut(&format!("{owner}.PAS"))?;
+        let end = unit.find("\n{$L ").or_else(|| unit.find("\nimplementation\n"))? + 1;
+        unit.insert_str(end, &declaration);
+    } else {
+        text.insert_str(at, &declaration);
+    }
+    restore_stack(sources.get_mut(main_file)?, system.stack);
+    Some(())
+}
+
 fn restore_data_prefix(
     sources: &mut IndexMap<String, String>, main_file: &str, prefix: &[u8], stack: i64,
 ) -> Option<()> {
     static FILLER: LazyLock<Regex> = LazyLock::new(|| Regex::new(
-        r"(?m)^  (?:F[0-9A-F]{4}: (?:Integer|Word|array\[0\.\.(\d+)\] of Byte); \{ unreferenced gap at ds:([0-9A-F]+)h \}|P0050: Word; \{ pads TPC's ds:0050h base to ds:0052h [^\n]*\})\n",
+        r"(?m)^  (?:F[0-9A-F]{4}: (?:Integer|Word|(Real|LongInt|ShortInt)|array\[0\.\.(\d+)\] of Byte); \{ unreferenced gap at ds:([0-9A-F]+)h \}|P0050: Word; \{ pads TPC's ds:0050h base to ds:0052h [^\n]*\})\n",
     ).unwrap());
     static DS_BYTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
         r"(?m)^ +(?:mov|cmp) [^\n]*\bbyte ptr \[([0-9A-F]+)h\]",
     ).unwrap());
     static MOV_IMMEDIATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
         r"(?mi)^ +mov (?:ax|bx|cx|dx|si|di), ([0-9a-f]+)h[ \t]*$",
+    ).unwrap());
+    // A symbolic displacement keeps the word that a number would lose.
+    static INDEXED: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?m)^( +)db 8Bh, 85h, ([0-9A-F]{2})h, 00h \{ mov ax, [^}\n]*\}$",
     ).unwrap());
     static USES: LazyLock<Regex> = LazyLock::new(|| Regex::new(
         r"(?mi)^uses[ \t]+[^;]+;[ \t]*\n",
@@ -404,8 +527,13 @@ fn restore_data_prefix(
             continue;
         }
         let removed: Vec<_> = FILLER.captures_iter(text).filter_map(|capture| {
-            let offset = capture.get(2).map_or(Some(0x50), |value| usize::from_str_radix(value.as_str(), 16).ok())?;
-            let size = capture.get(1).map_or(Some(2), |value| value.as_str().parse::<usize>().ok()?.checked_add(1))?;
+            let offset = capture.get(3).map_or(Some(0x50), |value| usize::from_str_radix(value.as_str(), 16).ok())?;
+            let size = match capture.get(1).map(|kind| kind.as_str()) {
+                Some("Real") => 6,
+                Some("LongInt") => 4,
+                Some(_) => 1,
+                None => capture.get(2).map_or(Some(2), |value| value.as_str().parse::<usize>().ok()?.checked_add(1))?,
+            };
             let end = offset.checked_add(size)?;
             if !(0x50..end).contains(&offset) || end > prefix.len() + 0x50 {
                 return None;
@@ -449,13 +577,21 @@ fn restore_data_prefix(
         // The typed constant lands at DS:0002h; anchor it with a word MOV
         // immediate that has the same value once the compiler links it.
         let main = sources.get_mut(main_file)?;
-        let (at, offset) = MOV_IMMEDIATE.captures_iter(main).find_map(|capture| {
+        let anchor = MOV_IMMEDIATE.captures_iter(main).find_map(|capture| {
             let operand = capture.get(1)?;
             let offset = usize::from_str_radix(operand.as_str(), 16).ok()?;
-            (2..prefix.len()).contains(&offset).then_some((operand.range(), offset))
-        })?;
+            (2..prefix.len()).contains(&offset)
+                .then(|| (operand.range(), format!("offset LinkedDataPrefix + 0{:X}", offset - 2)))
+        }).or_else(|| INDEXED.captures_iter(main).find_map(|capture| {
+            let offset = usize::from_str_radix(&capture[2], 16).ok()?;
+            (2..prefix.len()).contains(&offset).then(|| {
+                (capture.get(0).unwrap().range(),
+                    format!("{}mov ax, word ptr LinkedDataPrefix[di + {}]", &capture[1], offset - 2))
+            })
+        }));
+        let (at, operand) = anchor?;
         let declaration_at = USES.find(main)?.end();
-        main.replace_range(at, &format!("offset LinkedDataPrefix + 0{:X}", offset - 2));
+        main.replace_range(at, &operand);
         main.insert_str(declaration_at, &declaration);
     }
     let main = sources.get_mut(main_file)?;
@@ -473,7 +609,7 @@ fn restore_stack(main: &mut String, stack: i64) {
 
 /// Prepare a verification candidate carrying the original implicit System layout.
 pub fn recovered_bundle(
-    original: &Mz, files: &BundleFiles, main_file: &str, alias: &str, library: &[u8],
+    original: &Mz, files: &BundleFiles, main_file: &str, alias: &str, library: &[u8], pointer_base: i64,
 ) -> Option<BundleFiles> {
     let suffix = alias.strip_prefix("TPD")?;
     if suffix.len() != 4 || !suffix.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'A'..=b'F'))
@@ -494,7 +630,9 @@ pub fn recovered_bundle(
             }
         });
     let main = result.sources.get_mut(main_file)?;
-    if system.data_prefix == [0, 0] || retained_prefix {
+    if !system.pointers.is_empty() {
+        restore_pointer_prefix(original, &mut result.sources, main_file, &system, pointer_base)?;
+    } else if system.data_prefix == [0, 0] || retained_prefix {
         // TPC owns the first word. An existing low-data unit also keeps
         // its prefix in place, so neither case needs a new carrier.
         restore_stack(main, system.stack);
@@ -520,4 +658,19 @@ pub fn recovered_bundle(
     }
     result.binaries.insert("SYSTEM.TPU".into(), system.tpu);
     Some(result)
+}
+
+#[cfg(test)]
+mod data_block_tests {
+    use super::trim_data_block;
+
+    #[test]
+    fn trims_the_fields_that_the_constant_replaces() {
+        let source = "var\n  { note }\n  F0052: array[0..13] of Byte;\n  G0060: Integer;\nbegin\nend.";
+        assert_eq!(trim_data_block(source, 0x5a).unwrap(),
+            "var\n  { note }\n  F005A: array[0..5] of Byte;\n  G0060: Integer;\nbegin\nend.");
+        assert_eq!(trim_data_block(source, 0x60).unwrap(), "var\n  { note }\n  G0060: Integer;\nbegin\nend.");
+        // A named cell cannot overlap the constant.
+        assert!(trim_data_block(source, 0x62).is_none());
+    }
 }

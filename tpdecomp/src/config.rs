@@ -222,6 +222,7 @@ impl Config {
     pub(crate) fn layout_flags(&self) -> crate::s5::LayoutFlags {
         crate::s5::LayoutFlags {
             conservative_bytes: self.conservative_bytes, scalar_bytes: self.scalar_bytes, scalar_run_max: 32,
+            runtime_evidence: true,
         }
     }
 }

@@ -1,0 +1,469 @@
+//! Recover statements that build string values from nested parts.
+//!
+//! TPC evaluates such an expression on the stack: it pushes the address
+//! of a 256-byte frame temporary, lets the runtime or a string function
+//! fill it, and leaves the address there for the consumer. This scan
+//! follows the stack, so any nesting of the parts is one statement.
+
+use crate::s1b::{Engine, RowVerdict, STATEMENT_CAP};
+use crate::s1b_help;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Address {
+    Data(i64),
+    Code(i64),
+    /// Bytes below bp.
+    Frame(i64),
+    /// A far pointer parameter, by its bp offset.
+    Param(i64),
+    /// A temporary that holds an evaluated string.
+    Text(String),
+}
+
+#[derive(Clone, Debug)]
+struct Scalar {
+    text: String,
+    kind: String,
+}
+
+#[derive(Clone, Debug)]
+enum Slot {
+    Segment(u8),
+    Address(Address),
+    Word(Scalar),
+    /// The high word of the value in dx:ax.
+    High(Scalar),
+    Long(Scalar),
+}
+
+#[derive(Default)]
+struct Machine {
+    stack: Vec<Slot>,
+    di: Option<Address>,
+    ax: Option<Scalar>,
+    /// `ax` is extended into dx.
+    wide: bool,
+    /// Depths of the temporaries in use.
+    temps: Vec<i64>,
+    /// The open text file and its arguments.
+    write: Option<(i64, Vec<String>)>,
+    nested: bool,
+}
+
+enum Step {
+    More,
+    Done(String),
+}
+
+const DS: u8 = 0x1e;
+const SS: u8 = 0x16;
+const CS: u8 = 0x0e;
+const ES: u8 = 0x06;
+
+fn displacement(raw: &[u8], short: usize) -> Option<i64> {
+    match raw.get(short..)? {
+        [low] => Some(i64::from(*low as i8)),
+        [low, high] => Some(i64::from(i16::from_le_bytes([*low, *high]))),
+        _ => None,
+    }
+}
+
+fn word(low: u8, high: u8) -> i64 {
+    i64::from(u16::from_le_bytes([low, high]))
+}
+
+fn sum_kind(kind: &str) -> bool {
+    matches!(kind, "word" | "integer" | "byte" | "shortint" | "longint" | "number")
+}
+
+impl Engine {
+    /// Commit one statement that has an evaluated string operand.
+    pub fn attempt_compose(&mut self, pos: i64) -> RowVerdict {
+        if !self.ctx.allow_temps {
+            return RowVerdict::Next;
+        }
+        let mut machine = Machine::default();
+        for at in pos..self.insns.len() as i64 {
+            let ins = &self.insns[at as usize];
+            if self.consumed.contains(&at) || at > pos && self.label_addrs.contains(&ins.addr) {
+                return RowVerdict::Next;
+            }
+            let line = match self.compose_step(&mut machine, at) {
+                None => return RowVerdict::Next,
+                Some(Step::More) => continue,
+                Some(Step::Done(line)) => line,
+            };
+            if !machine.nested || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
+                return RowVerdict::Next;
+            }
+            let level = machine.temps.len() as i64;
+            self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(level);
+            self.ctx.chain_temps.extend(machine.temps.iter().map(|&depth| (depth, level)));
+            for n in pos..=at {
+                self.consumed.insert(n);
+            }
+            let start = self.insns[pos as usize].addr;
+            self.found.flats.insert(start, (self.insns[at as usize].end(), vec![line]));
+            return RowVerdict::Commit(at + 1);
+        }
+        RowVerdict::Next
+    }
+
+    fn compose_step(&mut self, m: &mut Machine, at: i64) -> Option<Step> {
+        let ins = self.insns[at as usize].clone();
+        let raw = ins.raw.as_slice();
+        if let Some((segment, offset)) = ins.far_call {
+            if Some(segment) == self.ctx.system_seg {
+                let name = self.ctx.helpers.get(&offset)?.name.clone();
+                return self.compose_runtime(m, &name);
+            }
+            return None;
+        }
+        if ins.reloc {
+            return None;
+        }
+        if raw.first() == Some(&0xe8) && raw.len() == 3 {
+            return self.compose_call(m, at, ins.branch_target?);
+        }
+        let scalar = |text: String, kind: &str| Some(Scalar { text, kind: kind.to_owned() });
+        match *raw {
+            [0x8d, 0x7e | 0xbe, ..] => {
+                let offset = displacement(raw, 2)?;
+                m.di = Some(Address::Frame(-offset)).filter(|_| offset < 0);
+            }
+            [0xbf, low, high] => {
+                // The segment push decides between data and code.
+                m.di = Some(Address::Data(word(low, high)));
+            }
+            [0xc4, 0x7e | 0xbe, ..] => {
+                let offset = displacement(raw, 2)?;
+                m.di = Some(Address::Param(offset)).filter(|_| offset > 0);
+            }
+            [segment @ (DS | SS | CS | ES)] => m.stack.push(Slot::Segment(segment)),
+            [0x57] => {
+                let Some(Slot::Segment(segment)) = m.stack.pop() else { return None };
+                let address = match (segment, m.di.clone()?) {
+                    (CS, Address::Data(offset)) => Address::Code(offset),
+                    (DS, address @ Address::Data(_)) | (SS, address @ Address::Frame(_))
+                    | (ES, address @ Address::Param(_)) => address,
+                    _ => return None,
+                };
+                m.stack.push(Slot::Address(address));
+            }
+            [0xb8, low, high] => {
+                m.ax = scalar(i64::from(i16::from_le_bytes([low, high])).to_string(), "number");
+                m.wide = false;
+            }
+            [0x31 | 0x33, 0xc0] => {
+                m.ax = scalar("0".into(), "number");
+                m.wide = false;
+            }
+            [0xb0, value] => {
+                m.ax = scalar(value.to_string(), "literal");
+                m.wide = false;
+            }
+            [0xa1, low, high] => {
+                m.ax = Some(self.compose_cell(word(low, high), &["word", "integer"])?);
+                m.wide = false;
+            }
+            [0xa0, low, high] => {
+                m.ax = Some(self.compose_cell(word(low, high), &["byte", "shortint", "char", "boolean"])?);
+                m.wide = false;
+            }
+            [0x8b, 0x46 | 0x86, ..] => {
+                m.ax = Some(self.compose_local(displacement(raw, 2)?, &["word", "integer"])?);
+                m.wide = false;
+            }
+            [0x8a, 0x46 | 0x86, ..] => {
+                m.ax = Some(self.compose_local(displacement(raw, 2)?, &["byte", "shortint", "char", "boolean"])?);
+                m.wide = false;
+            }
+            [0x30 | 0x32, 0xe4] => {
+                if m.ax.as_ref()?.kind != "byte" {
+                    return None;
+                }
+            }
+            [0x99] => {
+                if !matches!(m.ax.as_ref()?.kind.as_str(), "integer" | "number") {
+                    return None;
+                }
+                m.wide = true;
+            }
+            [0x31 | 0x33, 0xd2] => {
+                if !matches!(m.ax.as_ref()?.kind.as_str(), "word" | "byte") {
+                    return None;
+                }
+                m.wide = true;
+            }
+            [0x52] if m.wide => m.stack.push(Slot::High(m.ax.clone()?)),
+            [0x50] => match m.stack.pop() {
+                Some(Slot::High(value)) => m.stack.push(Slot::Long(value)),
+                last => {
+                    m.stack.extend(last);
+                    m.stack.push(Slot::Word(m.ax.clone()?));
+                }
+            },
+            [0x6a, value] => m.stack.push(Slot::Word(scalar(i64::from(value as i8).to_string(), "number")?)),
+            [0x68, low, high] => {
+                let value = i64::from(i16::from_le_bytes([low, high]));
+                m.stack.push(Slot::Word(scalar(value.to_string(), "number")?));
+            }
+            [0xff, 0x36, low, high] => {
+                m.stack.push(Slot::Word(self.compose_cell(word(low, high), &["word", "integer"])?));
+            }
+            [0xff, 0x76 | 0xb6, ..] => {
+                m.stack.push(Slot::Word(self.compose_local(displacement(raw, 2)?, &["word", "integer"])?));
+            }
+            [0xa3, low, high] => {
+                let target = self.compose_cell(word(low, high), &["word", "integer"])?;
+                return self.compose_store(m, target);
+            }
+            [0xa2, low, high] => {
+                let target = self.compose_cell(word(low, high), &["byte", "shortint", "char", "boolean"])?;
+                return self.compose_store(m, target);
+            }
+            [0x89, 0x46 | 0x86, ..] => {
+                let target = self.compose_local(displacement(raw, 2)?, &["word", "integer"])?;
+                return self.compose_store(m, target);
+            }
+            [0x88, 0x46 | 0x86, ..] => {
+                let target = self.compose_local(displacement(raw, 2)?, &["byte", "shortint", "char", "boolean"])?;
+                return self.compose_store(m, target);
+            }
+            _ => return None,
+        }
+        Some(Step::More)
+    }
+
+    fn compose_store(&self, m: &Machine, target: Scalar) -> Option<Step> {
+        let value = m.ax.as_ref()?;
+        let numeric = sum_kind(&value.kind) && sum_kind(&target.kind);
+        (m.stack.is_empty() && !m.wide && (numeric || value.kind == target.kind))
+            .then(|| Step::Done(format!("  {} := {};", target.text, value.text)))
+    }
+
+    fn compose_cell(&self, offset: i64, kinds: &[&str]) -> Option<Scalar> {
+        let entry = self.ctx.variables.get(&offset)?;
+        kinds.contains(&entry.1.as_str()).then(|| Scalar {
+            text: s1b_help::var_text(&self.ctx, offset, entry), kind: entry.1.clone(),
+        })
+    }
+
+    fn compose_local(&self, offset: i64, kinds: &[&str]) -> Option<Scalar> {
+        let (text, kind) = if offset > 0 {
+            let (name, slot) = s1b_help::value_param(&self.ctx, offset)?;
+            (name, slot.typename.to_lowercase())
+        } else {
+            self.ctx.frame_locals.get(&-offset)?.clone()
+        };
+        kinds.contains(&kind.as_str()).then_some(Scalar { text, kind })
+    }
+
+    /// Read a string operand, or None if the address holds no string.
+    fn compose_text(&mut self, address: &Address) -> Option<String> {
+        use crate::s1b_nest::StrOperand::Int;
+        match address {
+            Address::Text(text) => Some(text.clone()),
+            Address::Data(offset) => self.str_side_text("mov", &Int(*offset)),
+            Address::Code(offset) => self.str_src_text("lit", &Int(*offset)),
+            Address::Frame(depth) => self.str_side_text("lea", &Int(*depth)),
+            Address::Param(offset) => self.str_side_text("ptr", &Int(*offset)),
+        }
+    }
+
+    fn compose_target(&mut self, address: &Address, size: i64) -> Option<String> {
+        let capacity = match address {
+            Address::Data(offset) => match s1b_help::record_field_at(&self.ctx, *offset) {
+                Some((_, _, capacity)) => capacity.unwrap_or(255),
+                None => self.ctx.string_caps.get(offset).copied().unwrap_or(255),
+            },
+            Address::Frame(depth) if self.ctx.param_temps.contains_key(depth) => return None,
+            Address::Frame(depth) => self.ctx.frame_caps.get(depth).copied().unwrap_or(255),
+            Address::Param(offset) => {
+                if self.ctx.slots.iter().any(|slot| slot.offset == *offset && slot.is_result) {
+                    let own = self.ctx.spans.iter().copied().filter(|&start| start <= self.ctx.body_start).max()?;
+                    return (size == 255).then(|| s1b_help::own_name(&self.ctx, own));
+                }
+                s1b_help::far_param_name(&self.ctx, *offset)?;
+                255
+            }
+            Address::Code(_) | Address::Text(_) => return None,
+        };
+        if capacity != size {
+            return None;
+        }
+        self.compose_text(address)
+    }
+
+    /// Fill the temporary on top of the stack with `text`.
+    fn compose_fill(&self, m: &mut Machine, text: String) -> Option<Step> {
+        let Some(Slot::Address(Address::Frame(depth))) = m.stack.pop() else { return None };
+        if !self.temp_scratch_free(depth, None) {
+            return None;
+        }
+        if !m.temps.contains(&depth) {
+            m.temps.push(depth);
+        }
+        m.nested = true;
+        m.stack.push(Slot::Address(Address::Text(text)));
+        Some(Step::More)
+    }
+
+    fn compose_runtime(&mut self, m: &mut Machine, name: &str) -> Option<Step> {
+        fn number(slot: Option<Slot>) -> Option<Scalar> {
+            match slot {
+                Some(Slot::Word(value)) if sum_kind(&value.kind) => Some(value),
+                _ => None,
+            }
+        }
+        fn address(slot: Option<Slot>) -> Option<Address> {
+            match slot {
+                Some(Slot::Address(address)) => Some(address),
+                _ => None,
+            }
+        }
+        let width = |slot| -> Option<String> {
+            let value = number(slot)?;
+            Some(if value.text == "0" { String::new() } else { format!(":{}", value.text) })
+        };
+        match name {
+            "str_copy" => {
+                let source = address(m.stack.pop())?;
+                let text = self.compose_text(&source)?;
+                return self.compose_fill(m, text);
+            }
+            "str_append" => {
+                let source = address(m.stack.pop())?;
+                let tail = self.compose_text(&source)?;
+                let Some(Slot::Address(Address::Text(head))) = m.stack.last_mut() else { return None };
+                *head = format!("{head} + {tail}");
+            }
+            "str_of_char" => {
+                let Some(Slot::Word(value)) = m.stack.pop() else { return None };
+                let text = match value.kind.as_str() {
+                    "char" => value.text,
+                    "literal" => crate::s1a::char_literal(value.text.parse().ok()?),
+                    "byte" | "shortint" | "word" | "integer" => format!("Chr({})", value.text),
+                    _ => return None,
+                };
+                return self.compose_fill(m, text);
+            }
+            "str_copy_fn" => {
+                let count = number(m.stack.pop())?;
+                let index = number(m.stack.pop())?;
+                let source = address(m.stack.pop())?;
+                let source = self.compose_text(&source)?;
+                return self.compose_fill(m, format!("Copy({source}, {}, {})", index.text, count.text));
+            }
+            "str_insert" => {
+                let size = number(m.stack.pop())?.text.parse().ok()?;
+                let target = address(m.stack.pop())?;
+                let source = address(m.stack.pop())?;
+                let source = self.compose_text(&source)?;
+                let target = self.compose_target(&target, size)?;
+                return Some(Step::Done(format!("  {target} := {source};")));
+            }
+            "text_write_str" | "text_write_long" | "text_write_char" => {
+                let width = width(m.stack.pop())?;
+                let text = match (name, m.stack.pop()?) {
+                    ("text_write_str", Slot::Address(source)) => self.compose_text(&source)?,
+                    ("text_write_long", Slot::Long(value)) => value.text,
+                    ("text_write_char", Slot::Word(value)) if value.kind == "char" => value.text,
+                    ("text_write_char", Slot::Word(value)) if value.kind == "literal" => {
+                        crate::s1a::char_literal(value.text.parse().ok()?)
+                    }
+                    _ => return None,
+                };
+                let Some(Slot::Address(Address::Data(file))) = m.stack.last() else { return None };
+                m.write.get_or_insert((*file, Vec::new())).1.push(text + &width);
+            }
+            "text_writeln" | "text_write_close" => {
+                let Slot::Address(Address::Data(file)) = m.stack.pop()? else { return None };
+                let (open, args) = m.write.take()?;
+                if open != file || !m.stack.is_empty() {
+                    return None;
+                }
+                let title = if name == "text_writeln" { "WriteLn" } else { "Write" };
+                let text = s1b_help::text_file_name(&self.ctx, file)?;
+                let file = crate::s1a::file_argument(&self.standard_files, &text, file);
+                m.write = Some((-1, vec![format!("  {title}({file}{});", args.join(", "))]));
+            }
+            "io_check" => {
+                let (-1, mut lines) = m.write.take()? else { return None };
+                return lines.pop().map(Step::Done);
+            }
+            _ => return None,
+        }
+        Some(Step::More)
+    }
+
+    fn compose_call(&mut self, m: &mut Machine, at: i64, target: i64) -> Option<Step> {
+        if let Some(Slot::Segment(CS)) = m.stack.last() {
+            m.stack.pop(); // a near call to a far procedure
+        }
+        let slots = self.ctx.params.get(&target)?.clone();
+        if slots.iter().any(|slot| slot.is_link) {
+            return None;
+        }
+        let mut args = Vec::new();
+        for slot in slots.iter().filter(|slot| !slot.is_result).rev() {
+            args.push(self.compose_argument(m.stack.pop()?, slot)?);
+        }
+        args.reverse();
+        let mut text = s1b_help::own_name(&self.ctx, target);
+        if !args.is_empty() {
+            text = format!("{text}({})", args.join(", "));
+        }
+        let result = self.ctx.results.get(&target).cloned();
+        if slots.iter().any(|slot| slot.is_result) {
+            return self.compose_fill(m, text);
+        }
+        m.wide = false;
+        m.ax = result.map(|kind| Scalar { text: text.clone(), kind: kind.to_lowercase() });
+        // The value belongs to this statement only if the next step takes it.
+        let used = m.ax.is_some() && self.insns.get(at as usize + 1).is_some_and(|next| {
+            !next.reloc && matches!(next.raw.first(), Some(0xa2 | 0xa3 | 0x50 | 0x88 | 0x89 | 0x99))
+        });
+        if !m.stack.is_empty() || used {
+            return Some(Step::More);
+        }
+        Some(Step::Done(format!("  {text};")))
+    }
+
+    fn compose_argument(&mut self, value: Slot, slot: &crate::model::ParamSlotMirror) -> Option<String> {
+        let kind = slot.typename.to_lowercase();
+        match value {
+            Slot::Word(value) if slot.size == 2 && !slot.is_var => {
+                Some(match (value.kind.as_str(), kind.as_str()) {
+                    ("literal" | "number", "boolean") => match value.text.as_str() {
+                        "0" => "False".into(),
+                        "1" => "True".into(),
+                        _ => return None,
+                    },
+                    ("literal", "char") => crate::s1a::char_literal(value.text.parse().ok()?),
+                    ("char", "byte") => format!("Ord({})", value.text),
+                    (from, to) if from == to => value.text,
+                    ("literal", _) => value.text,
+                    (from, to) if sum_kind(from) && sum_kind(to) => value.text,
+                    _ => return None,
+                })
+            }
+            Slot::Long(value) if slot.size == 4 && kind == "longint" => Some(value.text),
+            Slot::Address(source) if slot.size == 4 && kind == "string" => {
+                if slot.is_var && matches!(source, Address::Text(_) | Address::Code(_)) {
+                    return None;
+                }
+                self.compose_text(&source)
+            }
+            Slot::Address(source) if slot.size == 4 && slot.is_var => {
+                let kinds: &[&str] = &[kind.as_str()];
+                match source {
+                    Address::Data(offset) => self.compose_cell(offset, kinds),
+                    Address::Frame(depth) => self.compose_local(-depth, kinds),
+                    _ => None,
+                }.map(|value| value.text)
+            }
+            _ => None,
+        }
+    }
+}

@@ -654,21 +654,96 @@ fn reconstruct_main_70_with_splice_and_progress(
         comments, symbols, splice_main, progress, false)
 }
 
+/// How to decode the main block and its procedures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainRoute {
+    /// Decode the procedures like those of a unit.
+    Procedures,
+    /// Divide the code before the entry into groups.
+    Groups,
+}
+
+thread_local! {
+    /// The route to follow, if fixed.
+    static FIXED_ROUTE: std::cell::Cell<Option<MainRoute>> = const { std::cell::Cell::new(None) };
+    /// The route of the last main source.
+    static TAKEN_ROUTE: std::cell::Cell<Option<MainRoute>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `work` with a fixed route. By default, the source with less assembly wins.
+pub fn with_main_route<T>(route: MainRoute, work: impl FnOnce() -> T) -> T {
+    let previous = FIXED_ROUTE.replace(Some(route));
+    let result = work();
+    FIXED_ROUTE.set(previous);
+    result
+}
+
+/// Run `work` and return the route it did not take, if it had a choice.
+pub(crate) fn other_main_route<T>(work: impl FnOnce() -> T) -> (T, Option<MainRoute>) {
+    TAKEN_ROUTE.set(None);
+    let result = work();
+    let other = TAKEN_ROUTE.get().filter(|_| FIXED_ROUTE.get().is_none()).map(|route| match route {
+        MainRoute::Procedures => MainRoute::Groups,
+        MainRoute::Groups => MainRoute::Procedures,
+    });
+    (result, other)
+}
+
+/// Decode the main block along both routes. Keep the groups unless the
+/// procedures have clearly less assembly: a small difference does not
+/// make up for statements that only the older route types. The older route
+/// knows some statement forms of large programs, and only the newer one
+/// follows every constant and temporary.
 fn reconstruct_main_using_prefix_policy(
     raw: &[u8], request: MainRequest<'_>, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
     allow_object: bool,
 ) -> Result<MainEmission, String> {
+    if !matches!(request, MainRequest::Source { .. }) || !splice_main {
+        return reconstruct_main_from(raw, request, comments, symbols, splice_main, progress, allow_object,
+            BodyRecovery::Full).map(|(emission, _)| emission);
+    }
+    let fixed = FIXED_ROUTE.get();
+    if fixed == Some(MainRoute::Groups) {
+        TAKEN_ROUTE.set(Some(MainRoute::Groups));
+        return reconstruct_main_from(raw, request, comments, symbols, splice_main, progress, allow_object,
+            BodyRecovery::Full).map(|(emission, _)| emission);
+    }
+    let callback = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
+    let (own, live) = reconstruct_main_from(raw, request, comments, symbols, splice_main, callback, allow_object,
+        BodyRecovery::Procedures)?;
+    let assembly = |emission: &MainEmission| crate::reindent::code_ratio(&emission.source).1;
+    TAKEN_ROUTE.set(Some(MainRoute::Procedures));
+    if fixed.is_none() && live != Some(BodyRecovery::Full) {
+        let full = reconstruct_main_from(raw, request, comments, symbols, splice_main, None, allow_object,
+            BodyRecovery::Full);
+        if let Ok((full, Some(BodyRecovery::Full))) = full {
+            // Byte lists outside a procedure can be shorter than the code.
+            let procedures = |emission: &MainEmission| emission.source.contains("\nprocedure TPD_CODE_PREFIX_");
+            if assembly(&full) * 9 <= assembly(&own) * 10 && procedures(&full) >= procedures(&own) {
+                TAKEN_ROUTE.set(Some(MainRoute::Groups));
+                return Ok(full);
+            }
+        }
+    }
+    Ok(own)
+}
+
+/// Return the source with its route, or None if the procedures are listed.
+fn reconstruct_main_from(
+    raw: &[u8], request: MainRequest<'_>, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
+    splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
+    allow_object: bool, mut recovery: BodyRecovery,
+) -> Result<(MainEmission, Option<BodyRecovery>), String> {
     let mut unlifted_sites = HashSet::new();
     let mut uncut_headers = HashSet::new();
     let mut prefix = PrefixStorage::Pascal;
-    let mut recovery = BodyRecovery::Full;
     loop {
         let callback = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
         match reconstruct_main_70_once(raw, request, comments, symbols, splice_main, callback,
             &unlifted_sites, &uncut_headers, prefix, recovery)
         {
-            Ok(emission) => return Ok(emission),
+            Ok(emission) => return Ok((emission, (prefix == PrefixStorage::Pascal).then_some(recovery))),
             Err(MainError::Unlift(sites, message)) => {
                 let count = unlifted_sites.len();
                 unlifted_sites.extend(sites);
@@ -683,6 +758,7 @@ fn reconstruct_main_using_prefix_policy(
                     return Err(message);
                 }
             }
+            Err(MainError::Other(_)) if recovery.decodes_procedures() => recovery = BodyRecovery::Full,
             Err(MainError::Other(message)) => return Err(message),
             Err(MainError::NeedsPrefixObject(reason)) => {
                 if prefix != PrefixStorage::Pascal {
@@ -692,6 +768,8 @@ fn reconstruct_main_using_prefix_policy(
             }
             Err(MainError::Body(reason)) => {
                 recovery = match recovery {
+                    BodyRecovery::Procedures => BodyRecovery::ProceduresAsmFrame,
+                    BodyRecovery::ProceduresAsmFrame => BodyRecovery::Full,
                     BodyRecovery::Full => BodyRecovery::ListedLiterals,
                     BodyRecovery::ListedLiterals => BodyRecovery::Assembly,
                     BodyRecovery::Assembly => return Err(reason.into()),
@@ -724,11 +802,21 @@ enum PrefixStorage {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BodyRecovery {
+    /// Decode the procedures like those of a unit.
+    Procedures,
+    /// The same, with the frame of the main block in assembly.
+    ProceduresAsmFrame,
     Full,
     /// Keep the literal records in the listing. A statement that stayed
     /// in assembly can then refer to one without vetoing the others.
     ListedLiterals,
     Assembly,
+}
+
+impl BodyRecovery {
+    fn decodes_procedures(self) -> bool {
+        matches!(self, Self::Procedures | Self::ProceduresAsmFrame)
+    }
 }
 
 impl From<String> for MainError {
@@ -768,19 +856,33 @@ fn reconstruct_main_70_once(
     let (exe, main) = crate::exe::analyse_main(raw, announcement)?;
     let split = split_main(&main.instructions, true);
     let matched = split.is_some();
+    if !matched && recovery.decodes_procedures() {
+        return Err(MainError::Body("main frame does not match"));
+    }
     let object_prefix = prefix_storage == PrefixStorage::Object;
     let prefix_listing = prefix_storage == PrefixStorage::Listing;
-    let split = split.unwrap_or_else(|| crate::exe::MainSplit {
+    let mut split = split.unwrap_or_else(|| crate::exe::MainSplit {
         body: 0..main.instructions.len(),
         stack_check: true,
         g_plus: crate::exe::span_uses_gplus(&main.instructions),
     });
+    let main_frame = if matched && recovery == BodyRecovery::Procedures {
+        split.strip_frame(&main.instructions)
+    } else {
+        None
+    };
     if let Some(callback) = progress.as_mut() {
         callback(&format!("  analyse: {} pre-entry bytes, {} body insns", main.pre_entry.len(), split.body.len()));
         callback("groups:");
     }
-    let pre_layout = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
-    let pre_procedures = !pre_layout.spans.is_empty() && prefix_storage == PrefixStorage::Pascal;
+    let mut pre_layout = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
+    if matched && !matches!(request, MainRequest::GroupMetrics) {
+        let (direct, anchored) = crate::exe::string_references(&main.instructions[split.body.clone()]);
+        let references = direct.union(&anchored).copied().collect();
+        pre_layout.claim_trailing_literals(&main.pre_entry, &main.pre_entry_relocs, &references);
+    }
+    let pre_procedures = !pre_layout.spans.is_empty() && prefix_storage == PrefixStorage::Pascal
+        && !recovery.decodes_procedures();
     if require_link_symbols && pre_procedures && !main.pre_entry_relocs.is_empty() {
         let representable: HashSet<_> = pre_layout.regions.iter().filter_map(|region| {
             match &region.kind {
@@ -821,9 +923,21 @@ fn reconstruct_main_70_once(
     }) {
         return Err("main block requires linked-unit names".into());
     }
+    let own_spans = if recovery.decodes_procedures() {
+        crate::main_procedures::program_spans(&main, body).0
+    } else {
+        Vec::new()
+    };
     let mut verified_prefix = Vec::new();
-    let verified_code = if pre_procedures {
-        verified_prefix.extend(pre_layout.verified_instructions().cloned());
+    let verified_code = if pre_procedures || recovery.decodes_procedures() {
+        if recovery.decodes_procedures() {
+            for &(start, end) in &own_spans {
+                let bytes = &main.pre_entry[start as usize..end as usize];
+                verified_prefix.extend(crate::s6::disassemble_rs(bytes, start, &main.pre_entry_relocs));
+            }
+        } else {
+            verified_prefix.extend(pre_layout.verified_instructions().cloned());
+        }
         verified_prefix.extend_from_slice(body);
         verified_prefix.as_slice()
     } else {
@@ -835,23 +949,48 @@ fn reconstruct_main_70_once(
     } else {
         Vec::new()
     };
-    let (variables, arrays, std_files) = if let Some(globals) = &bundle.globals {
+    let system_files = system_bytes.and_then(crate::runtime_operands::system_files)
+        .filter(|&files| items.is_empty() || crate::runtime_operands::place_system_files(&mut items, files));
+    let stock_data: Vec<_> = bundle.code_units.iter().filter_map(|(&paragraph, (name, _))| {
+        let (input, _) = system_files.filter(|_| !items.is_empty())?;
+        let (start, end) = exe.relocation_segment_ranges().into_iter().find(|&(start, _)| start == paragraph)?;
+        let code = exe.image.get(start as usize * 16..(end as usize * 16).min(exe.image.len()))?;
+        crate::runtime_operands::StockData::locate(name, code, input)
+    }).collect();
+    for block in &stock_data {
+        crate::runtime_operands::place_block(&mut items, &block.cells);
+    }
+    let (mut variables, arrays, std_files) = if let Some(globals) = &bundle.globals {
         (globals.variables.names.clone(), globals.variables.arrays.clone(), globals.standard_files.clone())
     } else {
         let symbols = crate::bundle_data::variable_symbols(&items, |_, _| String::new());
-        (symbols.names, symbols.arrays, standard_files(verified_code, &helper_names, &items))
+        (symbols.names, symbols.arrays, system_files.map_or_else(
+            || standard_files(verified_code, &helper_names, &items), |(input, output)| [input, output].into(),
+        ))
     };
+    variables.extend(stock_data.iter().flat_map(|block| block.names()));
     let (direct, anchored) = crate::exe::string_references(body);
     let references = direct.union(&anchored).copied().collect();
     let prefix_end = main.pre_entry.len() as i64;
-    let last_span_end = pre_layout.spans.iter().map(|&(_, end)| end).max().unwrap_or(0);
-    let mut pool_start = if prefix_storage != PrefixStorage::Pascal || pre_procedures && pre_layout.regions.iter().any(|region| {
+    let spans = if recovery.decodes_procedures() { &own_spans } else { &pre_layout.spans };
+    let last_span_end = spans.iter().map(|&(_, end)| end).max().unwrap_or(0);
+    let program_route = recovery.decodes_procedures();
+    let mut pool_start = if program_route { last_span_end } else if prefix_storage != PrefixStorage::Pascal || pre_procedures && pre_layout.regions.iter().any(|region| {
         region.end > last_span_end
             && (region.start < last_span_end || !matches!(region.kind, crate::exe::PreEntryKind::Literal(_)))
     }) { prefix_end } else { last_span_end };
     // The unbound listing first keeps the records in their own piece, then
     // tries pooling them against the complete body's statement budget.
-    let literals = if matched && !unbound && recovery == BodyRecovery::Full {
+    let mut constants = std::collections::BTreeMap::new();
+    let literals = if let Some(system) = system.filter(|_| program_route) {
+        let mut references = crate::pool_constants::PoolReferences::default();
+        references.collect(body, system);
+        let pool = crate::pool_constants::Pool::tile(
+            &main.pre_entry, pool_start, prefix_end, &main.pre_entry_relocs, &references,
+        ).ok_or(MainError::Body("main literals are not tiled"))?;
+        constants = pool.constants;
+        pool.strings.into_iter().collect()
+    } else if matched && !unbound && recovery == BodyRecovery::Full {
         crate::exe::tile_referenced_strings(
             &main.pre_entry, pool_start, prefix_end, &main.pre_entry_relocs, &references,
         ).unwrap_or_default()
@@ -862,14 +1001,15 @@ fn reconstruct_main_70_once(
     // can leave the listing. Do not expose it to live literal recovery.
     let try_trailing_pool = matched && pre_procedures && !unbound && recovery == BodyRecovery::Full && pool_start < prefix_end && literals.is_empty();
     let mut inline_prefix = false;
-    if pool_start < prefix_end && literals.is_empty() {
+    if !program_route && pool_start < prefix_end && literals.is_empty() {
         // Keep the entire prefix represented. With procedure pieces the
         // trailing data belongs to the last piece; otherwise emit it inline.
         inline_prefix = !pre_procedures;
         pool_start = prefix_end;
     }
     let hoisted = literals.iter().map(|(offset, _)| *offset).collect();
-    let run_order = literals.iter().map(|(offset, _)| *offset).collect();
+    let mut run_order: Vec<_> = literals.iter().map(|(offset, _)| *offset).chain(constants.keys().copied()).collect();
+    run_order.sort_unstable();
     let mut context = SpanCtx {
         helpers, variables, arrays, paragraph: exe.cs, system_seg: system,
         code_units: bundle.code_units.clone(),
@@ -879,7 +1019,7 @@ fn reconstruct_main_70_once(
         pointer_layouts: bundle.pointer_layouts.clone(), table_layouts: bundle.table_layouts.clone(),
         record_layouts: bundle.record_layouts.clone(),
         body_start: body.first().map_or(body_end, |insn| insn.addr), body_end,
-        record_text: literals.into_iter().collect(), run_order,
+        record_text: literals.into_iter().collect(), constants, run_order,
         run_ranges: vec![(pool_start, prefix_end)],
         standard_files: Some(std_files),
         rtl_safe: true, g_plus: split.g_plus, allow_for: true, allow_temps: true, frame_ws: vec![0],
@@ -891,9 +1031,23 @@ fn reconstruct_main_70_once(
     if let Some(globals) = &bundle.globals {
         context.string_caps.clone_from(&globals.variables.string_caps);
     }
+    let procedures = if program_route {
+        let mut own = prepare_pre_entry_context(pre_context.clone(), bundle);
+        own.far_arity = Some(simple_call_arities(bundle, system));
+        let procedures = crate::main_procedures::recover(
+            &exe, &main, body, split.g_plus, own, data_paragraph, comments,
+        ).map_err(|(_, reason)| {
+            MainError::Body(reason)
+        })?;
+        context = procedures.bind(context, exe.cs);
+        Some(procedures)
+    } else {
+        None
+    };
     context.allow_near_long_else = true;
     context.main_body = true;
     context.main_comments = comments;
+    context.sub_sp = main_frame.unwrap_or(0);
     // Like `_body_items`, only admit the helper rows (even bare calls such
     // as Randomize) when the caller supplied a variable model.
     let (mut engine, span) = if matched && !object_prefix && !unbound && recovery != BodyRecovery::Assembly {
@@ -904,15 +1058,38 @@ fn reconstruct_main_70_once(
         let span = crate::span_text::structure_span(&engine.insns, &engine.found, engine.ctx.body_start, body_end);
         (engine, span)
     };
-    let span = span.ok_or(MainError::Body("main body shape recovery declined"))?;
+    let mut span = span.ok_or(MainError::Body("main body shape recovery declined"))?;
+    let mut dead_frame = 0;
+    if let Some(bytes) = main_frame {
+        // An assembly line that uses a temporary does not allocate it.
+        // TPC numbers them from bp, whatever the size of the frame.
+        let live = 256 * engine.ctx.frame_ws[0];
+        engine.ctx.sub_sp = live;
+        let live = crate::span_text::chain_temps_land(&engine.ctx).then_some(live);
+        if live != Some(bytes) {
+            if bytes % 256 != 0 || live.is_none_or(|live| live > bytes) {
+                return Err(MainError::Body("main block keeps its frame in assembly"));
+            }
+            dead_frame = bytes / 256;
+        }
+    }
     if engine.found.pool.is_empty() && engine.found.order != engine.ctx.run_order {
         return Err(MainError::Body("main block emits pre-entry literals in a different order"));
     }
-    let procedure_starts = pre_layout.spans.iter().map(|&(start, _)| start).collect();
+    if dead_frame != 0 {
+        let at = engine.found.pool.len();
+        let lines = crate::pool_constants::frame_statement(dead_frame);
+        span.prepend_statements(at, &lines);
+        engine.found.pool.extend(lines);
+    }
+    let procedure_starts = spans.iter().map(|&(start, _)| start).collect();
     let code_units = bundle.code_units.clone().into_iter().collect();
-    let entries = bundle.entries.iter().map(|(&paragraph, names)| {
+    let mut entries: HashMap<i64, HashMap<i64, String>> = bundle.entries.iter().map(|(&paragraph, names)| {
         (paragraph, names.clone().into_iter().collect())
     }).collect();
+    if let Some(procedures) = &procedures {
+        entries.insert(exe.cs, procedures.names.clone().into_iter().collect());
+    }
     let data_symbols = bundle.data_symbols.iter().map(|(&offset, &paragraph)| (offset, paragraph)).collect();
     // The raw listing keeps entry labels even for targets referenced only
     // by the main body. The source route binds those calls to procedures.
@@ -983,6 +1160,12 @@ fn reconstruct_main_70_once(
         tape.splice(..0, prefix);
     }
     let mut votes = std::mem::take(&mut engine.ctx.vsink);
+    if let Some(procedures) = &procedures {
+        votes.extend_from_slice(&procedures.votes);
+        if tape.iter().any(|line| line.text.contains("call near ptr P")) {
+            return Err(MainError::Body("main calls inside a procedure"));
+        }
+    }
     if let Some(globals) = bundle.globals.as_ref().filter(|_| !object_prefix) {
         bind_accumulator_globals(&mut tape, &globals.variables.names, &bundle.numeric_accumulators);
     }
@@ -995,7 +1178,19 @@ fn reconstruct_main_70_once(
     let mut pre_vrelax = false;
     let mut pre_entry_scan = None;
     let mut literal_notes = Vec::new();
-    let mut formal_types = std::collections::BTreeMap::new();
+    let mut formal_types: std::collections::BTreeMap<i64, String> = procedures.as_ref()
+        .map(|procedures| procedures.aliases.clone()).unwrap_or_default();
+    // Only the constants of a dead statement need a type name.
+    let mut pool_types: Vec<String> = Vec::new();
+    if let Some(procedures) = &procedures {
+        for constant in procedures.constants.iter().chain(engine.ctx.constants.values()) {
+            for line in constant.types() {
+                if !pool_types.contains(&line) {
+                    pool_types.push(line);
+                }
+            }
+        }
+    }
     let mut keepalive = Vec::new();
     let mut trailing_pool = Vec::new();
     let mut pre_groups = if pre_procedures {
@@ -1307,7 +1502,12 @@ fn reconstruct_main_70_once(
     let pooled_tail = !trailing_pool.is_empty();
     let pool_count = engine.found.pool.len() + trailing_pool.len();
     let pool_note = (comments && pool_count != 0).then(|| {
-        format!("  {{ {pool_count} dead statements: they only make TPC pool the main block's string records ahead of its entry and generate no code }}")
+        let purpose = if engine.ctx.constants.is_empty() && dead_frame == 0 {
+            "pool the main block's string records ahead of its entry"
+        } else {
+            "keep the constants and the frame of the main block"
+        };
+        format!("  {{ {pool_count} dead statements: they only make TPC {purpose} and generate no code }}")
     });
     let groups = if prefix_listing {
         vec![tape]
@@ -1409,7 +1609,7 @@ fn reconstruct_main_70_once(
                 "{ pre-entry code-segment bytes are linked from TPDPFX.OBJ before entry }"
             } else if prefix_listing {
                 "{ oversized pre-entry listed inline; use project output to rebuild its placement }"
-            } else if pre_groups.is_empty() {
+            } else if pre_groups.is_empty() && !procedures.as_ref().is_some_and(|procedures| !procedures.lines.is_empty()) {
                 "{ pre-entry code-segment bytes are emitted at the start of the main block }"
             } else {
                 "{ pre-entry code-segment bytes are emitted in the procedure blocks below }"
@@ -1420,7 +1620,7 @@ fn reconstruct_main_70_once(
     if split.g_plus {
         source.push("{$G+}".into());
     }
-    if pre_vrelax || !engine.ctx.vrelax.is_empty() {
+    if pre_vrelax || procedures.as_ref().is_some_and(|procedures| procedures.var_relaxed) || !engine.ctx.vrelax.is_empty() {
         source.push("{$V-}".into());
     }
     if !bundle.uses.is_empty() {
@@ -1428,28 +1628,35 @@ fn reconstruct_main_70_once(
     }
     if items.first().is_some_and(|(_, offset, _)| *offset == 0x52)
         && !groups.iter().any(|(_, lines)| visible_io(lines.iter().map(String::as_str)))
+        && !procedures.as_ref().is_some_and(|procedures| visible_io(procedures.lines.iter().map(String::as_str)))
         && !visible_io(pre_groups.iter().flat_map(|group| &group.body)
             .filter(|line| line.stmt).map(|line| line.text.as_str()))
     {
         items.insert(0, ("pad".into(), 0x50, 2));
     }
     let types = bundle.globals.as_ref().map_or(&[][..], |globals| globals.types.as_slice());
-    if !types.is_empty() || !formal_types.is_empty() {
+    if !types.is_empty() || !formal_types.is_empty() || !pool_types.is_empty() {
         source.push("type".into());
         source.extend_from_slice(types);
+        source.extend(pool_types);
         source.extend(formal_types.into_iter().map(|(cap, name)| format!("  {name} = string[{cap}];")));
     }
     let fields = if let Some(globals) = &bundle.globals {
         (!globals.fields.is_empty()).then(|| globals.fields.clone())
     } else if let Some((_, base, _)) = items.first() {
-        Some(global_record(&items, *base, &HashSet::new(), GlobalLayouts {
+        let mut skip = system_files.map_or_else(HashSet::new, |(input, output)| HashSet::from([input, output]));
+        skip.extend(stock_data.iter().flat_map(|block| block.cells.clone()));
+        let library = items.iter().all(|(kind, offset, size)| {
+            kind == "text" && skip.contains(offset) || (*offset..offset + size).all(|byte| skip.contains(&byte))
+        });
+        if library { None } else { Some(global_record(&items, *base, &skip, GlobalLayouts {
             pointers: &IndexMap::new(), tables: &IndexMap::new(), records: &IndexMap::new(),
             record_bases: &IndexMap::new(), overlays: &HashSet::new(),
-        }, comments).ok_or("main data declarations declined")?.fields)
+        }, comments).ok_or("main data declarations declined")?.fields) }
     } else {
         None
     };
-    if let Some(fields) = fields {
+    if let Some(fields) = fields.filter(|fields| !fields.is_empty()) {
         source.push("var".into());
         if comments {
             source.extend(GLOBAL_NOTES.map(str::to_owned));
@@ -1462,6 +1669,10 @@ fn reconstruct_main_70_once(
         source.push(format!("procedure {}; external;", crate::main_prefix::PUBLIC));
     }
     let mut checked = true;
+    if let Some(procedures) = procedures {
+        source.extend(procedures.lines);
+        checked = procedures.checked;
+    }
     for (index, procedure) in pre_groups.iter().enumerate() {
         let needs_check = procedure.shell.as_ref().is_some_and(|shell| shell.checked);
         if checked != needs_check {
@@ -1514,7 +1725,7 @@ fn reconstruct_main_70_once(
     } else {
         let (items, lines) = groups.pop().unwrap_or_default();
         declare_body_labels(&mut source, &items);
-        let state = pre_groups.is_empty() || checked;
+        let state = checked;
         if split.stack_check != state {
             source.push(if split.stack_check { "{$S+}" } else { "{$S-}" }.into());
         }
@@ -1525,6 +1736,9 @@ fn reconstruct_main_70_once(
     }
     source.push("end.".into());
     let mut source = crate::reindent::plan(&(source.join("\n") + "\n"), 127).0;
+    if program_route {
+        source = crate::main_procedures::unwrap_single_statements(&source);
+    }
     if crate::config::active().drop_padding && crate::reindent::code_ratio(&source).1 == 0 {
         let offsets = crate::data_layout::padding_filler_offsets(items, Default::default());
         source = crate::data_layout::drop_filler_lines(&source, &offsets);

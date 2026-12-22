@@ -8008,6 +8008,10 @@ pub fn pas_text(ins: &MInsn) -> String {
     if let Some(bare) = string_op_text(ins) {
         return bare;
     }
+    if ins.far_call.is_none() && matches!(ins.raw.as_slice(), [0xff, modrm, ..] if modrm >> 3 & 7 == 3) {
+        // BASM spells an indirect far call by the size of its operand.
+        return format!("call dword ptr {}", strip_bare_ptr(o));
+    }
     format!("{m} {}", strip_bare_ptr(o)).trim().to_string()
 }
 

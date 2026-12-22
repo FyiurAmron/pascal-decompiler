@@ -216,6 +216,7 @@ fn var_bundle_ledger() {
             let code = parse(case.code);
             assert!(!code.is_empty() && case.data_size > 0);
             let flags = LayoutFlags {
+                runtime_evidence: false,
                 conservative_bytes: case.conservative,
                 scalar_bytes: case.scalar,
                 scalar_run_max: case.run_max,
@@ -232,7 +233,7 @@ fn var_bundle_ledger() {
     let cases = fixture.split("\n@").skip(1).collect::<Vec<_>>();
     assert_eq!(cases.len(), 2);
     let hex = |text| i64::from_str_radix(text, 16).unwrap();
-    let flags = LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+    let flags = LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false };
     for case in cases {
         let mut lines = case.lines();
         let name = lines.next().unwrap();

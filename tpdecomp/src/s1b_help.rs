@@ -3852,7 +3852,7 @@ pub fn run_pool_lines(ctx: &SpanCtx) -> Option<Vec<String>> {
         }
     }
     let mut texts = Vec::new();
-    for off in ctx.run_order.iter() {
+    for off in ctx.run_order.iter().filter(|off| !ctx.constants.contains_key(off)) {
         match ctx.record_text.get(off) {
             Some(text) => texts.push(text),
             None => return None,
@@ -3865,8 +3865,16 @@ pub fn run_pool_lines(ctx: &SpanCtx) -> Option<Vec<String>> {
         }
     }
     let mut lines = Vec::new();
-    for text in texts {
-        let wrapped = pool_statement_lines(text, string_var.as_deref())?;
+    // The program route has probed evidence for a target without storage.
+    if ctx.compose && string_var.is_none() {
+        string_var = Some("string(Ptr(0, 0)^)".to_owned());
+    }
+    for off in &ctx.run_order {
+        if let Some(constant) = ctx.constants.get(off) {
+            lines.extend(constant.statement());
+            continue;
+        }
+        let wrapped = pool_statement_lines(&ctx.record_text[off], string_var.as_deref())?;
         lines.extend(wrapped);
     }
     Some(lines)

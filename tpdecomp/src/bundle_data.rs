@@ -459,7 +459,7 @@ pub fn classify_data_ownership(
     image: &Mz, main: &crate::exe::MainCode, items: &[DataItem],
     app_units: &[i64], foreign_units: &[ForeignData], helpers: &HashMap<i64, String>,
 ) -> DataOwnership {
-    ownership_evidence(image, main, app_units, foreign_units, helpers).classify(items)
+    ownership_evidence(image, main, app_units, foreign_units, helpers).classify(items, None)
 }
 
 /// Reuse the same references before and after splitting a filler. An
@@ -560,7 +560,10 @@ impl OwnershipEvidence {
             .then_some(first)
     }
 
-    pub(crate) fn classify(&self, items: &[DataItem]) -> DataOwnership {
+    pub(crate) fn classify(&self, items: &[DataItem], system_files: Option<(i64, i64)>) -> DataOwnership {
+        if let Some((input, output)) = system_files {
+            return classify_filler(items, [input, output].into(), &self.library_refs, &self.blockers, &self.app_refs);
+        }
         let text: HashSet<_> = items.iter()
             .filter_map(|(kind, offset, _)| (kind == "text").then_some(*offset)).collect();
         let mut standard_files: HashSet<_> = self.unassigned.intersection(&text).copied().collect();
@@ -619,6 +622,8 @@ pub struct BundleVariables {
     pub items: Vec<DataItem>,
     pub partition: Option<VarPartition>,
     pub unit_streams: IndexMap<i64, Vec<MInsn>>,
+    /// Input and Output of System.
+    pub system_files: Option<(i64, i64)>,
 }
 
 pub struct BundleDeclarations {
@@ -752,9 +757,11 @@ pub fn plan_bundle_variables(
             crate::s5::var_core(&unit_code, &[], data_size, &helpers, flags)
                 .filter(|items| !items.is_empty())
         });
-    let Some(items) = items else {
+    let Some(mut items) = items else {
         return Ok(None);
     };
+    let system_files = flags.runtime_evidence.then(|| crate::runtime_operands::system_files(system_code)).flatten()
+        .filter(|&files| crate::runtime_operands::place_system_files(&mut items, files));
     drop(unit_code);
     let unit_streams: IndexMap<_, _> = units.iter().filter_map(|&paragraph| {
         variable_evidence(image, paragraph).map(|instructions| (paragraph, instructions))
@@ -768,7 +775,7 @@ pub fn plan_bundle_variables(
     }).collect();
     let candidates: Vec<_> = units.iter().copied().filter(|paragraph| !patched.contains(paragraph)).collect();
     let partition = partition_variables(&items, &unit_refs, &candidates, dependencies, excluded)?;
-    Ok(Some(BundleVariables { items, partition, unit_streams }))
+    Ok(Some(BundleVariables { items, partition, unit_streams, system_files }))
 }
 
 pub struct VarPartition {

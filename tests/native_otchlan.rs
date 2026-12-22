@@ -114,7 +114,7 @@ mod layout_evidence {
         let code: Vec<_> = pre.verified_instructions().chain(&MAIN.instructions[split.body])
             .cloned().collect();
         let data = IMAGE.reloc_targets().into_iter().max().unwrap();
-        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false };
         let model = s5::var_core(&code, &[], (IMAGE.ss - data) * 16, &HELPERS, &flags).unwrap();
         assert_eq!(model.len(), 180);
         let named: HashMap<_, _> = model.into_iter().map(|(kind, offset, _)| (offset, kind)).collect();
@@ -266,7 +266,7 @@ mod layout_evidence {
         let split = exe::split_main(&MAIN.instructions, true).unwrap();
         let code: Vec<_> = prefix.verified_instructions().chain(&MAIN.instructions[split.body]).cloned().collect();
         let data = IMAGE.reloc_targets().into_iter().max().unwrap();
-        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false };
         let items = s5::var_core(&code, &[], (IMAGE.ss - data) * 16, &HELPERS, &flags).unwrap();
         let carved = data_layout::carve_table_cells(items, &tables, &Default::default());
         assert!(carved.contains(&("table".into(), 0x457b, 341)));
@@ -722,7 +722,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let body = &MAIN.instructions[split.body];
         let code: Vec<_> = layout.verified_instructions().chain(body).cloned().collect();
         let data = IMAGE.reloc_targets().into_iter().max().unwrap();
-        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false };
         let items = s5::var_core(&code, &[], (IMAGE.ss - data) * 16, &HELPERS, &flags).unwrap();
         let symbols = bundle_data::variable_symbols(&items, |_, _| String::new());
         let context = SpanCtx {
@@ -1258,7 +1258,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let split = exe::split_main(&main.instructions, true).unwrap();
         let code: Vec<_> = prefix.verified_instructions().chain(&main.instructions[split.body]).cloned().collect();
         let data = image.reloc_targets().into_iter().max().unwrap();
-        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false };
         let items = s5::var_core(&code, &[], (image.ss - data) * 16, &names, &flags).unwrap();
         let mut merged = indexmap::IndexMap::new();
         for paragraph in [0x0d57, 0x13ed, 0x17c6] {
@@ -1351,7 +1351,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
         let data = image.reloc_targets().into_iter().max().unwrap();
         let units = [0x0cfb, 0x0d57, 0x13ed, 0x17c6];
-        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false };
         let model = plan_bundle_variables(&image, &main, data, &units,
             &Default::default(), &Default::default(), &Default::default(), &flags,
         ).unwrap().unwrap();
@@ -1393,7 +1393,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let body = &main.instructions[exe::split_main(&main.instructions, true).unwrap().body];
         let code: Vec<_> = layout.verified_instructions().chain(body).cloned().collect();
         let data = image.reloc_targets().into_iter().max().unwrap();
-        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false };
         let globals = s5::var_core(&code, &[], (image.ss - data) * 16, &helpers, &flags).unwrap();
         let variables = bundle_data::variable_symbols(&globals, |_, _| String::new());
         let recovered = recover_pre_entry_params(
@@ -1460,7 +1460,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let names = helpers::shape_offsets(&image.image[system as usize * 16..end as usize * 16])
             .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
         let data_paragraph = image.reloc_targets().into_iter().max().unwrap();
-        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+        let flags = s5::LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false };
         let items = s5::var_core(&verified, &[], (image.ss - data_paragraph) * 16, &names, &flags).unwrap();
         let kinds: std::collections::HashMap<_, _> = items.iter().map(|(kind, offset, _)| (*offset, kind.as_str())).collect();
         assert_eq!(kinds[&0x58a8], "longint");

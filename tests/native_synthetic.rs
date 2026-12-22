@@ -40,18 +40,9 @@ fn synthetic_projects_reconstruct() {
     let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
     check(|raw, path| {
         let bundle = reconstruct_exe_bundle_without_ledger(raw, path, root, symbols.as_ref())?;
-        let Some(object) = bundle.binaries.get("TPDPFX.OBJ") else { return Ok(()) };
-        // Library units are only documented by an unlinked `_` file. TPC
-        // reports Error 46 if the object names a base public from one.
-        for (file, source) in &bundle.sources {
-            let Some(paragraph) = file.strip_prefix("_TPD").and_then(|name| name.strip_suffix(".PAS")) else { continue };
-            let public = format!("TPDR{paragraph}");
-            let linked = bundle.sources.iter().any(|(other, source)| {
-                !other.starts_with('_') && source.contains(&format!("procedure {public};"))
-            });
-            if source.contains(&public) && !linked && object.windows(public.len()).any(|name| name == public.as_bytes()) {
-                return Err(format!("TPDPFX.OBJ needs {public}, which no linked unit declares"));
-            }
+        // Every program has its procedures as source.
+        if bundle.binaries.contains_key("TPDPFX.OBJ") {
+            return Err("project hides its procedures in TPDPFX.OBJ".into());
         }
         Ok(())
     });
@@ -69,4 +60,49 @@ fn synthetic_main_programs_reconstruct() {
         }
         Ok(())
     });
+}
+
+fn body(name: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = root.join("corpus/synthetic/small").join(name).with_extension("EXE");
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+    let bundle = reconstruct_exe_bundle_without_ledger(&fs::read(&path).unwrap(), &path, root, symbols.as_ref()).unwrap();
+    let source = &bundle.sources[&format!("{name}.PAS")];
+    source[source.find("\nprogram ").unwrap()..].to_owned()
+}
+
+#[test]
+fn synthetic_statements_match_their_sources() {
+    for (name, statements) in [
+        ("M01", &["G0050 := Copy(G0150, 1, 3);"][..]),
+        ("M02", &["G0050 := G0050 + G0150;"]),
+        // A string argument and a sum of a variable and a literal.
+        ("N03", &["WriteLn(G0052 + G0152);"]),
+        ("N04", &["procedure TPD_CODE_PREFIX_00(A0: string);", "WriteLn(A0);", "TPD_CODE_PREFIX_00(G0052 + 'a');"]),
+        // A procedure calls a later one.
+        ("M29", &["procedure TPD_CODE_PREFIX_01; forward;", "TPD_CODE_PREFIX_01;", "WriteLn('a');", "TPD_CODE_PREFIX_00;"]),
+        // An assembler procedure has no frame.
+        ("M40", &["procedure TPD_CODE_PREFIX_00; assembler;", "TPD_CODE_PREFIX_00;"]),
+        ("M22", &["ClrScr;", "TPD_CODE_PREFIX_00;"]),
+        ("N32", &["ReadLn(L256);", "WriteLn(L256);"]),
+    ] {
+        let text = body(name);
+        let mut lines = text.lines().map(str::trim);
+        for statement in statements {
+            assert!(lines.any(|line| line == *statement), "{name}: {statement}\n{text}");
+        }
+        assert!(!text.contains("Input") && !text.contains(": Text;"), "{name}: {text}");
+    }
+}
+
+#[test]
+fn dead_statements_keep_the_frame_and_constants_of_assembly() {
+    // The comparison stays assembly, but it still uses a literal and a temporary.
+    let text = body("M03");
+    let main = text.rsplit_once("\nbegin\n").unwrap().1;
+    let mut lines = main.lines().map(str::trim);
+    assert!(lines.next().unwrap().starts_with("{ 2 dead statements: they only make TPC keep the constants and the frame"));
+    assert_eq!(lines.next(), Some("if False then G0052 := 'a';"));
+    assert_eq!(lines.next(), Some("if False then Write(string(Ptr(0, 0)^) + (string(Ptr(0, 0)^)));"));
+    assert!(main.contains("lea di, [bp - 100h]") && !main.contains("sub sp"), "{main}");
 }

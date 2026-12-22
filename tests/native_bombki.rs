@@ -304,7 +304,7 @@ fn bundle_main_fits_inline_budget() {
     // The main-only entry returns the text; the unlinked plan exposes the metrics.
     let bundle = bombki_default_bundle(false);
     assert_eq!(bombki_main_only(), bundle.sources["BOMBKI.PAS"]);
-    let costs = &bundle.main_group_metrics;
+    let costs = &bombki_grouped_bundle().main_group_metrics;
     assert!(!costs.pre_entry.is_empty());
     assert!(costs.pre_entry.iter().all(|cost| *cost < 32700.0), "{:?}", costs.pre_entry);
     // The calibrated inline-main cap is higher than a procedure's cap.
@@ -318,7 +318,7 @@ fn native_split_far_goto_budget_gate() {
 
     // The native renderer splits located procedures separately from the body;
     // it never runs the Python reference's throwaway combined split.
-    let groups = &bombki_default_bundle(false).main_group_metrics;
+    let groups = &bombki_grouped_bundle().main_group_metrics;
     assert!(!groups.pre_entry.is_empty());
     assert_eq!(groups.body.len(), 1);
 
@@ -372,6 +372,24 @@ fn bombki_default_bundle(named: bool) -> &'static tpdecomp_rs::bundle_render::Bu
         build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/BOMBKI/BOMBKI.EXE"))
     });
     if named { &NAMED } else { &UNNAMED }
+}
+
+/// The route that divides the code before the entry into measured groups.
+fn bombki_grouped_bundle() -> &'static tpdecomp_rs::bundle_render::BundleFiles {
+    use std::{path::Path, sync::LazyLock};
+    use tpdecomp_rs::bundle_render::BundleFiles;
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
+    use tpdecomp_rs::main_text::{with_main_route, MainRoute};
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    static GROUPED: LazyLock<BundleFiles> = LazyLock::new(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let symbols = system_symbols_at(root);
+        with_main_route(MainRoute::Groups, || {
+            reconstruct_exe_bundle_without_ledger(RAW, Path::new("BOMBKI.EXE"), root, symbols.as_ref())
+        }).unwrap()
+    });
+    &GROUPED
 }
 
 fn bombki_main_only() -> &'static str {
@@ -685,7 +703,7 @@ fn partitions_bombki_bundle_data_from_unit_references() {
     let data = image.reloc_targets().into_iter().max().unwrap();
     let plan = plan_bundle_variables(&image, &main, data, &[0x0F5D, 0x129D, 0x1BC4],
         &Default::default(), &Default::default(), &Default::default(),
-        &LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 },
+        &LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false },
     ).unwrap().unwrap();
     let text: String = plan.items.iter().map(|(kind, offset, size)| format!("{kind}:{offset}:{size}\n")).collect();
     assert_eq!(format!("{:x}", Sha256::digest(text)),

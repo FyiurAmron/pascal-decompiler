@@ -1420,7 +1420,9 @@ mod raw_parameter_tests {
         let mut raw = crate::mz::wrap_forged_mz(&image, &relocs, 0, ip, 16, 0x4000).unwrap();
         // The forge writes its relocation records immediately after the header.
         raw[24..26].copy_from_slice(&28u16.to_le_bytes());
-        crate::main_text::reconstruct_main_70(&raw, std::path::Path::new("PARAM.EXE"), false).unwrap()
+        crate::main_text::with_main_route(crate::main_text::MainRoute::Groups, || {
+            crate::main_text::reconstruct_main_70(&raw, std::path::Path::new("PARAM.EXE"), false)
+        }).unwrap()
     }
 
     #[test]

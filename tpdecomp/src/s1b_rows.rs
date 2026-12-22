@@ -1707,6 +1707,17 @@ impl Engine {
             .slots
             .iter()
             .find(|slot| slot.offset == depth && slot.is_var);
+        // Turbo Pascal stores both words of a LongInt constant.
+        if self.ctx.compose && slot.is_some_and(|slot| slot.typename == "LongInt") {
+            let high = self.insns.get(stop as usize).map(|ins| ins.raw.as_slice());
+            let Some(&[0x26, 0xc7, 0x45, 0x02, low, high]) = high else { return RowVerdict::Next };
+            let value = (value & 0xffff) | i64::from(i16::from_le_bytes([low, high])) << 16;
+            if self.consumed.contains(&stop) || self.label_addrs.contains(&self.insns[stop as usize].addr) {
+                return RowVerdict::Next;
+            }
+            self.commit_flat(pos, stop + 1, format!("  {name} := {value};"));
+            return RowVerdict::Commit(stop + 1);
+        }
         let statement = if slot.is_some_and(|slot| {
             slot.typename == "string"
         }) && kind == "byte"
@@ -1798,6 +1809,17 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// A near call of a program procedure without parameters or a result.
+    fn own_near_call(&self, pos: i64) -> Option<(i64, i64)> {
+        let call = crate::span::at(&self.insns, pos);
+        let target = call.branch_target?;
+        let plain = self.ctx.compose && call.raw.len() == 3 && call.raw[0] == 0xe8 && !call.reloc
+            && self.span_set.contains(&target) && self.ret_of.get(&target) == Some(&0)
+            && !self.ctx.results.contains_key(&target)
+            && self.ctx.params.get(&target).is_none_or(|slots| slots.is_empty());
+        plain.then_some((target, 3))
+    }
+
     /// Twin of `attempt_near_call`.
     pub fn attempt_near_call(&mut self, pos: i64) -> RowVerdict {
         let mut declined = HashMap::with_capacity(self.ctx.declined_calls.len());
@@ -1810,7 +1832,7 @@ impl Engine {
             &self.span_set,
             &declined,
         );
-        let Some((target, byte_length)) = hit else {
+        let Some((target, byte_length)) = hit.or_else(|| self.own_near_call(pos)) else {
             return RowVerdict::Next;
         };
         let stop = self.take(pos, byte_length);

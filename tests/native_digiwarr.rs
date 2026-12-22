@@ -95,9 +95,12 @@ fn digiwarr_source_plan() -> &'static BundleFiles {
 
     static SOURCE: LazyLock<BundleFiles> = LazyLock::new(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        reconstruct_exe_bundle_without_ledger(
-            RAW, Path::new("DIGIWARR.EXE"), root, system_symbols_at(root).as_ref(),
-        ).unwrap()
+        // Verification selects this route, because its source links exactly.
+        tpdecomp_rs::main_text::with_main_route(tpdecomp_rs::main_text::MainRoute::Groups, || {
+            reconstruct_exe_bundle_without_ledger(
+                RAW, Path::new("DIGIWARR.EXE"), root, system_symbols_at(root).as_ref(),
+            )
+        }).unwrap()
     });
     &SOURCE
 }
@@ -403,7 +406,7 @@ fn digiwarr_var_model_survives_odd_word_field() {
         .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
     let data_paragraph = image.reloc_targets().into_iter().max().unwrap();
     let data_size = (image.ss - data_paragraph) * 16;
-    let flags = LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+    let flags = LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false };
     let items = var_core(&code, &[], data_size, &helpers, &flags).expect("variable model declined");
 
     assert!(!items.iter().any(|(kind, offset, _)| {

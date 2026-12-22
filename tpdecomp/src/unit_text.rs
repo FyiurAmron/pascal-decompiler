@@ -262,7 +262,10 @@ pub(crate) fn render_linked_procedures_with_relay(
         ctx.record_text = plan.records.iter()
             .filter(|record| (run_start..run_end).contains(&record.offset))
             .map(|record| (record.offset, record.bytes.clone())).collect();
-        ctx.run_order = ctx.record_text.keys().copied().collect();
+        ctx.constants = plan.constants.range(run_start..run_end)
+            .map(|(&offset, constant)| (offset, constant.clone())).collect();
+        ctx.run_order = ctx.record_text.keys().chain(ctx.constants.keys()).copied().collect();
+        ctx.run_order.sort_unstable();
         let data_symbol = ctx.variables.iter().filter(|(_, (name, _))| {
             name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
                 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
@@ -494,7 +497,7 @@ pub struct UnitDeclarations<'a> {
     pub init_labels: &'a BTreeMap<i64, String>,
 }
 
-fn procedure_heading(name: &str, header: &str, result: Option<&str>) -> String {
+pub(crate) fn procedure_heading(name: &str, header: &str, result: Option<&str>) -> String {
     if let Some(kind) = result {
         format!("function {name}{header}: {kind}")
     } else {
@@ -573,7 +576,7 @@ pub fn finish_unit(
     crate::reindent::plan(&source, 127).0
 }
 
-fn assemble_unit(
+pub(crate) fn assemble_unit(
     mut lines: Vec<String>,
     procedures: Vec<ProcedureText>,
     init: Option<i64>,

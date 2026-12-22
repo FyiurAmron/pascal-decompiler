@@ -73,6 +73,7 @@ fn owner_declarations_decline_an_indivisible_crossing_cell() {
         record_bases: &Default::default(), overlays: &Default::default(),
     };
     let mut model = BundleVariables {
+        system_files: None,
         items: [("word".into(), 0x50, 2), ("longint".into(), 0x52, 4), ("word".into(), 0x56, 2)].into(),
         partition: Some(VarPartition {
             cut: 0x52, model_end: 0x58, segments: vec![(0x52, 0x54, 1), (0x54, 0x58, 2)],
@@ -95,6 +96,7 @@ fn main_prefix_tiles_the_gap_up_to_the_first_owner() {
         record_bases: &Default::default(), overlays: &Default::default(),
     };
     let mut model = BundleVariables {
+        system_files: None,
         items: vec![("word".into(), 0x56, 2)],
         partition: Some(VarPartition {
             cut: 0x56, model_end: 0x58, segments: vec![(0x56, 0x58, 1)],
@@ -318,7 +320,8 @@ fn uncarved_unit_needs_a_record_at_or_above_0052() {
     let load = b"\x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0";
     let files = linked_data_files(main, load, None);
     assert!(files.binaries.contains_key("TPD0006.OBJ"));
-    assert!(files.sources["CELLS.PAS"].contains("G0050: Integer;"));
+    // Input starts at 0050h in this System.
+    assert!(files.sources["CELLS.PAS"].contains("mov ax, word ptr [50h]"));
     assert!(!files.sources["TPD0006.PAS"].contains("G0050:"));
     let wrapper = files.sources["TPD0006.PAS"].split_once("end.\n").unwrap().0;
     assert!(wrapper.contains("procedure P0000(A0: Word); far;"), "{wrapper}");
@@ -336,11 +339,11 @@ fn uncarved_unit_needs_a_record_at_or_above_0052() {
     assert!(!host.contains("F0050:") && !host.contains("P0050:"));
     assert!(files.sources["CELLS.PAS"].contains("mov ax, word ptr [54h]"));
 
-    // A real reference from the unit establishes a measured 0050h cut.
+    // In this System the store from the unit also changes Input.
     let store = b"\x55\x89\xe5\x8b\x46\x06\xa3\x50\0\x5d\xca\x02\0";
     let files = linked_data_files(main, store, None);
-    assert!(files.sources["TPD0006.PAS"].contains("G0050: Integer;"));
-    assert!(!files.sources["CELLS.PAS"].contains("G0050:"));
+    assert!(files.sources["TPD0006.PAS"].contains("mov word ptr [50h], ax"));
+    assert!(files.sources.values().all(|source| !source.contains("G0050:")));
 }
 
 #[test]
@@ -909,10 +912,12 @@ fn bounded_main_data_keeps_unmodelled_unit_references() {
         let unit = &bundle.sources["TPD0003.PAS"];
         if address == 0x50 {
             assert!(bundle.sources["BOUNDED.PAS"].contains("  G0050: "));
-            assert!(bundle.binaries.contains_key("TPD0003.OBJ"));
+            // The cells below Input leave a block for the unit.
+            assert!(unit.contains("  G0052: Integer;"));
+            assert!(!bundle.binaries.contains_key("TPD0003.OBJ"));
         } else {
             assert!(unit.contains("  G0052: Integer;"));
-            assert!(unit.contains("mov di, 178h"));
+            assert!(!unit.contains("mov di, 178h"));
             assert!(!bundle.binaries.contains_key("TPD0003.OBJ"));
             // Per-owner mode falls back to one complete record here.
             let per_owner = std::env::var_os("TPDECOMP_PER_OWNER_LINK").as_deref() == Some("1".as_ref());
@@ -935,9 +940,11 @@ fn uncovered_numeric_references_allow_an_uncarved_host() {
     let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("Numeric.EXE"), root, None).unwrap();
     let host = &files.sources["TPD0003.PAS"];
     assert!(!files.binaries.contains_key("TPD0003.OBJ"));
-    assert!(host.contains("G0052: Integer;") && !host.contains("G0054:"), "{host}");
-    assert!(host.contains("mov word ptr [54h], 32h") && host.contains("mov di, 178h"));
-    assert!(!files.sources["NUMERIC.PAS"].contains("G0052:"));
+    // Input at 0078h ends the data, so each block has its own word. This
+    // source links exactly.
+    assert!(host.contains("G0054: Integer;") && !host.contains("G0052:"), "{host}");
+    assert!(host.contains("G0054 := 50;") && !host.contains("mov di, 178h"));
+    assert!(files.sources["NUMERIC.PAS"].contains("G0052: Integer;"));
 }
 
 fn split_word_image() -> Vec<u8> {
@@ -971,7 +978,9 @@ fn refined_word_leaves_only_foreign_filler_behind() {
         let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("Pad.EXE"), root, None).unwrap();
         let program = &files.sources["PAD.PAS"];
         let host = &files.sources["TPD0003.PAS"];
-        assert!(host.contains("G0054: Integer;") && host.contains("G0178: Integer;"));
+        // Output at 0178h belongs to System.
+        assert!(host.contains("G0054: Integer;") && !host.contains("G0178:"));
+        assert!(program.contains("mov ax, word ptr [178h]"));
         // The measured System end requires a per-owner block starting at
         // 0052h. A cut at 0054h needs a single host for the complete record.
         if marked && per_owner {
@@ -980,7 +989,8 @@ fn refined_word_leaves_only_foreign_filler_behind() {
             assert!(!host.contains("F0056:"));
         } else {
             assert!(program.contains("G0052: Integer;") && !program.contains("P0050:"));
-            assert_eq!(host.contains("F0056: array[0..289] of Byte;"), per_owner);
+            // The data of Crt follows at 0064h.
+            assert!(host.contains("F0056: array[0..13] of Byte;"), "{host}");
         }
     }
 
@@ -990,15 +1000,15 @@ fn refined_word_leaves_only_foreign_filler_behind() {
         index_split_word(&mut raw, base, 0x8a);
         let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("Pad.EXE"), root, None).unwrap();
         let host = &files.sources["TPD0003.PAS"];
-        let anchored = base == 0x56 || per_owner;
         let program = &files.sources["PAD.PAS"];
-        assert!(program.contains("mov word ptr [52h], ax"), "{program}");
+        assert!(program.contains("mov word ptr [G0052], ax"), "{program}");
         assert!(program.contains("mov ax, word ptr [178h]"), "{program}");
-        assert!(host.contains("P0050: array[0..3] of Byte;"), "{host}");
-        assert!(host.contains("TPDGap: array[0..13] of Byte;\nvar\n"), "{host}");
-        assert_eq!(host.contains(&format!("F{base:04X}:")), anchored, "{host}");
-        let view = format!("G{base:04X}: array[0..3] of Byte absolute F{base:04X};");
-        assert_eq!(host.contains(&view), anchored, "{host}");
+        // Each owner has its own block, so no split storage is necessary.
+        assert!(!host.contains("P0050:") && !host.contains("TPDGap:"), "{host}");
+        assert!(host.contains("G0054: Integer;"), "{host}");
+        // 0064h belongs to Crt.
+        assert!(!host.contains("F0064:"), "{host}");
+        assert_eq!(host.contains("G0056: array[0..3] of Byte absolute F0056;"), base == 0x56, "{host}");
     }
 }
 

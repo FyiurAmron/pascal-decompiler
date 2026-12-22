@@ -195,6 +195,7 @@ fn check_layouts(raw: &[u8]) -> usize {
         let caps = from::<Option<HashMap<i64, i64>>>(next()).unwrap_or_default();
         let foreign_refs = from::<Option<HashSet<i64>>>(next()).unwrap_or_default();
         let flags = LayoutFlags {
+            runtime_evidence: false,
             conservative_bytes: false, scalar_bytes: from(next()), scalar_run_max: from(next()),
         };
         let expected = from::<Option<Vec<(String, i64, i64)>>>(next());

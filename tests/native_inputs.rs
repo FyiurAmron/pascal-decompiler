@@ -399,9 +399,10 @@ fn reconstructs_hello_exes_without_python() {
     let data = image.reloc_targets().into_iter().max().unwrap();
     let plan = plan_bundle_variables(&image, &main, data, &[], &Default::default(),
         &Default::default(), &Default::default(),
-        &LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 },
+        &LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: true },
     ).unwrap().unwrap();
-    let declarations = plan.declarations(&Default::default(), GlobalLayouts {
+    let files: std::collections::HashSet<_> = plan.system_files.map(|(input, output)| [input, output]).unwrap().into();
+    let declarations = plan.declarations(&files, GlobalLayouts {
         pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
         record_bases: &Default::default(), overlays: &Default::default(),
     }, true).unwrap();
@@ -410,7 +411,7 @@ fn reconstructs_hello_exes_without_python() {
             variables: variable_symbols(&plan.items, |_, _| String::new()),
             types: Vec::new(),
             fields: declarations.main.unwrap().fields,
-            standard_files: Default::default(),
+            standard_files: files,
         }),
         ..Default::default()
     };
@@ -440,7 +441,7 @@ fn check_hello_keeps_only_user_visible_code(data: &[u8], tp70: bool) {
     assert!(body.iter().all(|insn| !matches!(insn.text().as_str(), "push bp" | "pop bp")));
     let path = Path::new("HELLO.EXE");
     let (source, expected) = if tp70 {
-        (reconstruct_main_70(data, path, true), "WriteLn(G0152, 'Hi');")
+        (reconstruct_main_70(data, path, true), "  WriteLn('Hi');")
     } else {
         (reconstruct_main_55(data, path, true), "inline(\n    $02/$48/$69")
     };

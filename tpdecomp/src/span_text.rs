@@ -39,6 +39,15 @@ pub struct SpanText {
     pub dead: HashSet<String>,
 }
 
+impl SpanText {
+    /// Insert statements without code after the first `at` operations.
+    pub(crate) fn prepend_statements(&mut self, at: usize, lines: &[String]) {
+        self.operations.splice(at..at, lines.iter().map(|line| {
+            SpanOp::Line(SpanLine { text: line.clone(), ..SpanLine::default() })
+        }));
+    }
+}
+
 pub struct ConvertedSpan {
     pub function_type: Option<&'static str>,
     pub declarations: LocalDeclarations,

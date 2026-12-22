@@ -226,9 +226,15 @@ fn verify_recovered_system(
 
     let library = std::fs::read(toolchain.compiler.join("TURBO.TPL")).ok()?;
     let image = crate::mz::parse_mz_bytes(original).ok()?;
+    // The variables start at either base, after the initialized data.
+    let has_pointers = image.reloc_targets().into_iter().max()
+        .is_some_and(|data| !crate::system_recovery::data_pointers(&image, data).is_empty());
     let (mut candidate, mut result) = std::iter::once(files).chain(files.low_prefix_trial.as_deref())
-        .find_map(|files| {
-            let candidate = recovered_bundle(&image, files, main_file, alias, &library)?;
+        .flat_map(|files| std::iter::once(files.clone()).chain(crate::runtime_operands::without_pad(files)))
+        .flat_map(|files| [(files.clone(), 0x52), (files, 0x50)])
+        .filter(|&(_, base)| base == 0x52 || has_pointers)
+        .find_map(|(files, base)| {
+            let candidate = recovered_bundle(&image, &files, main_file, alias, &library, base)?;
             let result = link_prepared_bundle(original, &candidate, toolchain).ok()?;
             result.verification.byte_exact.then_some((candidate, result))
         })?;
@@ -250,11 +256,37 @@ fn verify_recovered_system(
 /// Rebuild until the compiler ledger stops identifying changes to the source plan.
 pub fn verify_reconstruction(
     original: &[u8], main_file: &str, toolchain: &BundleToolchain<'_>, max_rounds: usize,
-    reconstruct: impl FnMut(&BTreeSet<i64>, &BTreeSet<String>, bool) -> Result<BundleFiles, String>,
+    mut reconstruct: impl FnMut(&BTreeSet<i64>, &BTreeSet<String>, bool) -> Result<BundleFiles, String>,
 ) -> Result<VerifiedReconstruction, String> {
-    verify_rounds(main_file, max_rounds, reconstruct,
+    let mut attempt = || verify_rounds(main_file, max_rounds, &mut reconstruct,
         |files| verify_prepared_bundle(original, files, toolchain),
-        |files, alias| verify_recovered_system(original, files, main_file, alias, toolchain))
+        |files, alias| verify_recovered_system(original, files, main_file, alias, toolchain));
+    // The amount of assembly does not tell which main source links exactly.
+    let (result, other) = crate::main_text::other_main_route(&mut attempt);
+    let result = result?;
+    let defects = result.defects(main_file);
+    if let Some(route) = other.filter(|_| defects != (false, 0, 0)) {
+        if let Ok(retry) = crate::main_text::with_main_route(route, attempt) {
+            if retry.defects(main_file) < defects {
+                return Ok(retry);
+            }
+        }
+    }
+    Ok(result)
+}
+
+impl VerifiedReconstruction {
+    /// Rank a project: no link, differences of the main program, others.
+    fn defects(&self, main_file: &str) -> (bool, i64, i64) {
+        let Ok(link) = &self.outcome else { return (true, 0, 0) };
+        if link.verification.byte_exact {
+            return (false, 0, 0);
+        }
+        let diffs = |main: bool| link.verification.rows.iter()
+            .filter(|row| (row.filename == main_file) == main)
+            .map(|row| row.content_diffs.unwrap_or(0)).sum::<i64>();
+        (false, diffs(true), diffs(false).max(1))
+    }
 }
 
 fn verify_rounds(

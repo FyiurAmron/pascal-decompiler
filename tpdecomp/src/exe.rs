@@ -720,6 +720,27 @@ pub fn pre_entry_return_width(
 }
 
 impl PreEntryLayout {
+    /// Separate the literals of main from the last procedure. TPC stores
+    /// them between the two, and a code region can run on into them.
+    pub fn claim_trailing_literals(&mut self, data: &[u8], relocs: &HashSet<i64>, references: &HashSet<i64>) {
+        let Some(low) = self.spans.iter().map(|&(_, end)| end).max() else { return };
+        let high = data.len() as i64;
+        let records = tile_referenced_strings(data, low, high, relocs, references).unwrap_or_default();
+        if records.is_empty() {
+            return;
+        }
+        self.regions.retain(|region| region.start < low);
+        if let Some(region) = self.regions.last_mut().filter(|region| region.end > low) {
+            region.end = low;
+            if let PreEntryKind::Code(code) = &mut region.kind {
+                *code = disassemble_rs(&data[region.start as usize..low as usize], region.start, relocs);
+            }
+        }
+        self.regions.extend(records.into_iter().map(|(start, bytes)| PreEntryRegion {
+            start, end: start + 1 + bytes.len() as i64, kind: PreEntryKind::Literal(bytes),
+        }));
+    }
+
     /// Keep each span with its preceding literal pool and cut on regenerable returns.
     pub fn piece_bounds(
         &self, data: &[u8], references: &HashSet<i64>, parameter_ends: &HashSet<i64>,
@@ -938,10 +959,13 @@ pub struct LinkedUnitPlan {
     pub starts: Vec<i64>,
     pub entries: IndexMap<i64, String>,
     pub records: Vec<LinkedString>,
+    pub constants: BTreeMap<i64, crate::pool_constants::PoolConstant>,
     pub run_ranges: Vec<(i64, i64)>,
     pub system: i64,
     pub helpers: IndexMap<i64, crate::helpers::HelperShape>,
     pub relocations: HashSet<i64>,
+    /// Assembler procedures without any shell but the return.
+    pub bare: HashSet<i64>,
 }
 
 pub struct LinkedProcedureBody {
@@ -1041,6 +1065,8 @@ pub(crate) fn plan_unit_spans(
             UnitBodyShell::Frame(shell)
         } else if let Some((kind, body)) = special_span_shell(&insns, start, end, data_paragraph) {
             UnitBodyShell::Special(kind, body)
+        } else if plan.bare.contains(&start) {
+            UnitBodyShell::Special("assembler", 0..insns.len() - 1)
         } else {
             declined.insert(start, ("shell", insns));
             continue;
@@ -1137,15 +1163,26 @@ pub(crate) fn plan_linked_candidate(
     let system_code = exe.image.get(system as usize * 16..(system_end as usize * 16).min(exe.image.len()))
         .ok_or("bounds")?;
     let helpers = crate::helpers::shape_offsets(system_code);
-    let relocations = exe.relocs.iter().filter_map(|&(segment, offset)| {
+    let relocations: HashSet<i64> = exe.relocs.iter().filter_map(|&(segment, offset)| {
         (segment == paragraph).then_some(offset)
     }).collect();
     let (_, records) = linked_strings(exe, paragraph).ok_or("bounds")?;
     let sizes: Vec<_> = records.iter().map(|record| (record.offset, record.bytes.len() as i64)).collect();
-    let run_ranges = tiled_literal_ranges(&code.spans, &sizes).ok_or("tiling")?;
+    let mut constants = BTreeMap::new();
+    let mut records = records;
+    let run_ranges = tiled_literal_ranges(&code.spans, &sizes).or_else(|| {
+        // Range bounds and sets lie between the strings.
+        let segment = exe.image.get(paragraph as usize * 16..)
+            .filter(|_| crate::config::active().layout_flags().runtime_evidence)?;
+        let segment = segment.get(..code.size as usize)?;
+        let tiled = crate::main_procedures::tile_gaps(segment, &code.spans, &relocations, system).ok()?;
+        (records, constants) = (tiled.0, tiled.1);
+        Some(tiled.2)
+    }).ok_or("tiling")?;
     let startup = init;
     let init = init.filter(|_| !referenced_init);
-    Ok((LinkedUnitPlan { code, init, startup, starts, entries, records, run_ranges, system, helpers, relocations },
+    Ok((LinkedUnitPlan { code, init, startup, starts, entries, records, constants, run_ranges, system, helpers, relocations,
+        bare: HashSet::new() },
         referenced_init))
 }
 
@@ -1615,6 +1652,35 @@ pub fn split_main(insns: &[MInsn], allow_stack_check: bool) -> Option<MainSplit>
     Some(MainSplit { body: start..end, stack_check, g_plus })
 }
 
+impl MainSplit {
+    /// Move the frame allocation of the main block out of the body. TPC
+    /// writes it again for the temporaries of the recovered statements.
+    pub fn strip_frame(&mut self, insns: &[MInsn]) -> Option<i64> {
+        let size = |insn: &MInsn, opcode: &[u8]| match insn.raw.strip_prefix(opcode)? {
+            [low] => Some(i64::from(*low)),
+            [low, high] => Some(i64::from(u16::from_le_bytes([*low, *high]))),
+            _ => None,
+        };
+        let allocated = |insn: &MInsn| size(insn, &[0x81, 0xec]).or_else(|| size(insn, &[0x83, 0xec]));
+        let body = insns.get(self.body.clone())?;
+        if !self.stack_check {
+            if let [load, check, allocate, ..] = body {
+                if let Some(bytes) = size(load, &[0xb8]) {
+                    if !load.reloc && far_reloc_call(check) && allocated(allocate) == Some(bytes) {
+                        self.body.start += 3;
+                        self.stack_check = true;
+                        return Some(bytes);
+                    }
+                }
+            }
+            let bytes = allocated(body.first()?)?;
+            self.body.start += 1;
+            return Some(bytes);
+        }
+        None
+    }
+}
+
 /// Collect the first pre-frame call to each unit from a recognized main.
 pub fn unit_init_entries(insns: &[MInsn]) -> IndexMap<i64, i64> {
     let Some(split) = split_main(insns, true) else {
@@ -1752,4 +1818,30 @@ pub fn finish_forged_exe(
         .ok_or(ForgeError::AddressOutOfRange)?;
     wrap_forged_mz(&image, &relocs, 0, 0, stack, 0x4000)
         .map_err(|WordOutOfRange| ForgeError::AddressOutOfRange)
+}
+
+#[cfg(test)]
+mod main_frame_tests {
+    use super::MainSplit;
+
+    fn strip(code: &[u8], stack_check: bool, relocs: &[i64]) -> (Option<i64>, MainSplit) {
+        let insns = crate::s6::disassemble_rs(code, 0, &relocs.iter().copied().collect());
+        let mut split = MainSplit { body: 0..insns.len(), stack_check, g_plus: false };
+        (split.strip_frame(&insns), split)
+    }
+
+    #[test]
+    fn strips_the_allocation_of_the_main_block() {
+        let (bytes, split) = strip(b"\x81\xec\0\x01\x90", false, &[]);
+        assert_eq!((bytes, split.body, split.stack_check), (Some(256), 1..2, false));
+        let (bytes, split) = strip(b"\x83\xec\x02\x90", false, &[]);
+        assert_eq!((bytes, split.body), (Some(2), 1..2));
+        // The stack check receives the size of the frame first.
+        let checked = b"\xb8\0\x01\x9a\xcd\x02\x05\0\x81\xec\0\x01\x90";
+        let (bytes, split) = strip(checked, false, &[6]);
+        assert_eq!((bytes, split.body, split.stack_check), (Some(256), 3..4, true));
+        // `xor ax, ax` before the check means that there is no frame.
+        let (bytes, split) = strip(b"\x81\xec\0\x01\x90", true, &[]);
+        assert_eq!((bytes, split.body), (None, 0..2));
+    }
 }

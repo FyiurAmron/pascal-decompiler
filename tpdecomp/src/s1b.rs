@@ -276,6 +276,8 @@ pub struct SpanCtx {
     pub variables: IndexMap<i64, (String, String)>,
     pub prefix: String,
     pub record_text: IndexMap<i64, Vec<u8>>,
+    /// Bounds and sets between the strings of `record_text`.
+    pub constants: std::collections::BTreeMap<i64, crate::pool_constants::PoolConstant>,
     pub run_order: Vec<i64>,
     pub run_ranges: Vec<(i64, i64)>,
     pub spans: Vec<i64>,
@@ -313,6 +315,8 @@ pub struct SpanCtx {
     pub allow_temps: bool,
     pub allow_near_long_else: bool,
     pub main_body: bool,
+    /// Recover string expressions with the stack scan of `s1b_compose`.
+    pub compose: bool,
     pub main_comments: bool,
     /// Main-body heads kept as assembler after a blocked statement split.
     pub unlifted_sites: HashSet<i64>,

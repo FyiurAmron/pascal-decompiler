@@ -275,9 +275,11 @@ fn declined_owner_returns_the_full_record_to_main() {
         let main_owns = hits == 0 || !per_owner && hits == 1;
         assert_eq!(unit.contains("G0052: Integer;"), !main_owns);
         assert_eq!(main.contains("F0050: Integer;"), !main_owns);
-        for field in ["P0050: Word;", "G0052: Integer;", "F0064: array[0..275] of Byte;", "G0178: Text;"] {
+        for field in ["P0050: Word;", "G0052: Integer;", "F0054: array[0..15] of Byte;"] {
             assert_eq!(main.contains(field), main_owns, "{field}\n{main}");
         }
+        // Crt and System own the cells from 0064h.
+        assert!(!main.contains("F0064:") && !main.contains("G0178:"), "{main}");
     }
 }
 

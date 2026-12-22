@@ -184,9 +184,30 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             continue;
         }
         let mut advanced = false;
+        if engine.ctx.compose {
+            let mark = engine.found.order.len();
+            if let RowVerdict::Commit(stop) = engine.attempt_compose(pos) {
+                pos = stop;
+                continue;
+            }
+            engine.found.order.truncate(mark);
+        }
         for name in TABLE.iter() {
             let mark = engine.found.order.len();
-            let verdict = soften_abort(soft, || engine.step(name, pos));
+            let sinks = engine.ctx.compose.then(|| {
+                (engine.ctx.frame_ws.clone(), engine.ctx.chain_temps.clone(), engine.ctx.param_temps.clone())
+            });
+            let mut verdict = soften_abort(soft, || engine.step(name, pos));
+            if let (RowVerdict::Commit(stop), Some(sinks)) = (&verdict, sinks) {
+                if drops_string_result(engine, pos, *stop) {
+                    for at in pos..*stop {
+                        engine.consumed.remove(&at);
+                    }
+                    engine.found.flats.shift_remove(&engine.insns[pos as usize].addr);
+                    (engine.ctx.frame_ws, engine.ctx.chain_temps, engine.ctx.param_temps) = sinks;
+                    verdict = RowVerdict::Next;
+                }
+            }
             if !matches!(verdict, RowVerdict::Commit(_)) {
                 engine.found.order.truncate(mark);
             }
@@ -208,6 +229,19 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
         }
     }
     Some(true)
+}
+
+/// Whether the statement calls a string function without the push of the
+/// result address, which TPC would then emit a second time.
+fn drops_string_result(engine: &Engine, pos: i64, stop: i64) -> bool {
+    let Some((_, lines)) = engine.found.flats.get(&engine.insns[pos as usize].addr) else { return false };
+    engine.insns[pos as usize..stop as usize].iter().filter_map(|insn| {
+        insn.branch_target.filter(|_| insn.raw.first() == Some(&0xe8))
+    }).any(|target| {
+        engine.ctx.params.get(&target).is_some_and(|slots| slots.iter().any(|slot| slot.is_result))
+            && lines.first().and_then(|line| line.trim_start().strip_prefix(&s1b_help::own_name(&engine.ctx, target)))
+                .is_some_and(|rest| rest.starts_with(['(', ';']))
+    })
 }
 
 fn soften_abort(soft: bool, attempt: impl FnOnce() -> RowVerdict) -> RowVerdict {

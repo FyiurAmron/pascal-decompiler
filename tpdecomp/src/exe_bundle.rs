@@ -257,6 +257,20 @@ fn reconstruct_bundle_attempt(
     let patched: HashSet<_> = provided_tpus.keys().copied().collect();
     let demoted: HashMap<_, _> = stock.demoted.into_iter().collect();
     let demoted_paragraphs: HashSet<_> = demoted.keys().copied().collect();
+    if crate::config::active().layout_flags().runtime_evidence {
+        // The method tables of a unit name procedures without a far call.
+        for (_, paragraph, offset) in crate::system_recovery::data_pointers(&image, layout.data_paragraph) {
+            if layout.units.contains_key(&paragraph) && !demoted_paragraphs.contains(&paragraph)
+                && !patched.contains(&paragraph) && paragraph != system
+                && layout.bounds.get(&paragraph).is_some_and(|&(start, end)| offset < end as i64 - start as i64)
+            {
+                let entries = layout.entries.entry(paragraph).or_default();
+                let name = entries.entry(offset).or_insert_with(|| format!("P{offset:04X}")).clone();
+                entries.sort_unstable_keys();
+                layout.extra_publics.entry(paragraph).or_default().entry(name).or_insert(offset);
+            }
+        }
+    }
     // A relocation-free, mostly empty System range may already be part
     // of the preceding object. Its base public belongs to that host.
     let system_host = layout.hosts.get(&system).copied();
@@ -281,7 +295,9 @@ fn reconstruct_bundle_attempt(
     let mut main_prefix_fields = Vec::new();
     // Unknown System bytes must stay in the extracted object. Without a
     // stock match we have no basis for substituting the compiler's library.
-    let mut system_pinned = !stock_system;
+    let system_pinned = !stock_system;
+    // A linked object can call System through the alias as well.
+    let mut object_calls = false;
     let mut pad_owner = None;
     let mut split_storage = None;
     let mut padding = HashSet::new();
@@ -327,6 +343,7 @@ fn reconstruct_bundle_attempt(
         let mut main_owner = false;
         let mut needs_single_host = false;
         let mut audit_record = None;
+        let mut stock_data = Vec::new();
         let data_plan = 'data: {
             let units: Vec<_> = layout.units.keys().copied()
                 .filter(|paragraph| !demoted_paragraphs.contains(paragraph)).collect();
@@ -341,6 +358,28 @@ fn reconstruct_bundle_attempt(
                 &relocations.dependencies, &HashSet::new(), &patched, &flags)? else {
                 break 'data None;
             };
+            if let Some((input, _)) = model.system_files {
+                stock_data.extend(demoted.iter().filter_map(|(paragraph, name)| {
+                    let (start, end) = layout.bounds[paragraph];
+                    let code = image.image.get(start as usize..(end as usize).min(image.image.len()))?;
+                    crate::runtime_operands::StockData::locate(name, code, input)
+                }));
+            }
+            for block in &stock_data {
+                crate::runtime_operands::place_block(&mut model.items, &block.cells);
+            }
+            // The data of the program comes first, so a cell after a stock
+            // block belongs to the next unit with data.
+            let first_stock = stock_data.iter().map(|block| &block.cells).min_by_key(|cells| cells.start);
+            if let (Some(cells), Some(partition)) = (first_stock, &mut model.partition) {
+                if let Some((low, _, _)) = partition.segments.first_mut()
+                    .filter(|(low, _, _)| *low == partition.cut && cells.end < *low)
+                {
+                    *low = cells.end;
+                    partition.cut = cells.start;
+                }
+            }
+            let stock_cells: HashSet<_> = stock_data.iter().flat_map(|block| block.cells.clone()).collect();
             // Refine the entire record before choosing a single host. A
             // failed owner must not constrain the retry to its old slice.
             if model.partition.is_none() || retry.is_some() {
@@ -361,7 +400,8 @@ fn reconstruct_bundle_attempt(
                 .map(|(offset, shape)| (offset, shape.name)).collect();
             let app_units: Vec<_> = units.iter().copied().filter(|paragraph| !patched.contains(paragraph)).collect();
             let references = ownership_evidence(&image, &main, &app_units, &foreign, &helpers);
-            let mut ownership = references.classify(&model.items);
+            let mut ownership = references.classify(&model.items, model.system_files);
+            ownership.skip.extend(&stock_cells);
             model.items = ownership.items;
             let partition = model.partition.as_mut().unwrap();
             if main_owner {
@@ -369,7 +409,9 @@ fn reconstruct_bundle_attempt(
                 // main. Unit-only pushes no longer establish standard files.
                 let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
                 let code: Vec<_> = prefix.verified_instructions().chain(&main.instructions).cloned().collect();
-                ownership.standard_files = crate::main_text::standard_files(&code, &helpers, &model.items);
+                ownership.standard_files = model.system_files.map_or_else(
+                    || crate::main_text::standard_files(&code, &helpers, &model.items), |(input, output)| [input, output].into(),
+                );
                 ownership.skip.clone_from(&ownership.standard_files);
             }
             if partition.legacy {
@@ -492,7 +534,8 @@ fn reconstruct_bundle_attempt(
             if !main_owner {
                 // A byte overlay splits out its own anchor. A foreign read
                 // elsewhere in the old gap no longer suppresses that cell.
-                ownership = references.classify(&model.items);
+                ownership = references.classify(&model.items, model.system_files);
+                ownership.skip.extend(&stock_cells);
                 model.items = ownership.items;
             }
             let mut overlay_bases: HashSet<_> = overlays.keys().copied().collect();
@@ -578,6 +621,7 @@ fn reconstruct_bundle_attempt(
             // Foreign reads suppress unused unit filler, not the program's
             // prefix. Keep the provider skips for System and low-data trials.
             let mut main_skip = ownership.standard_files.clone();
+            main_skip.extend(&stock_cells);
             if let Some(range) = &system_range {
                 let end = (range.end + 3) & !3;
                 main_skip.extend(ownership.skip.iter().copied().filter(|&address| address < end));
@@ -703,6 +747,7 @@ fn reconstruct_bundle_attempt(
             let mut variables = bundle_variable_symbols(&model.items, main_overlays, |address, kind| {
                 partition.qualifier(address, kind, None, &layout.units, &visible)
             });
+            variables.names.extend(stock_data.iter().flat_map(|block| block.names()));
             let mut fields = declarations.main.as_ref().map(|block| block.fields.clone()).unwrap_or_default();
             if !system_items.is_empty() {
                 let prefix = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
@@ -927,7 +972,12 @@ fn reconstruct_bundle_attempt(
                     };
                     let audit_only = block.is_none() && audit_record.is_some();
                     let block = block.or(audit_record.as_ref());
-                    let types = data_types_for(block, &main_symbols);
+                    let mut types = data_types_for(block, &main_symbols);
+                    for line in unit.layout.constants.values().flat_map(|constant| constant.types()) {
+                        if !types.contains(&line) {
+                            types.push(line);
+                        }
+                    }
                     let system = (system_symbols.0.as_str(), system_symbols.1.as_str());
                     let aliases = &unit_aliases[paragraph];
                     let tables = line_tables.get(paragraph).unwrap_or(&no_tables);
@@ -1154,7 +1204,7 @@ fn reconstruct_bundle_attempt(
             if system_host.is_none() && group.iter().any(|paragraph| requirements.system_users.contains(paragraph)) {
                 implementation.push(system_symbols.0.clone());
             }
-            system_pinned |= system_host.is_none() && group.iter().filter(|paragraph| {
+            object_calls |= system_host.is_none() && group.iter().filter(|paragraph| {
                 !patched.contains(paragraph) && !demoted_paragraphs.contains(paragraph)
             }).any(|paragraph| relocations.targets.get(paragraph).into_iter().flat_map(IndexMap::values)
                 .any(|target| target == &system_symbols.1 || layout.extra_publics[&system].contains_key(target)));
@@ -1211,16 +1261,21 @@ fn reconstruct_bundle_attempt(
         });
     let alias_evidence = system_alias_evidence(stock_note.as_deref(), &system_symbols.0, rejected_aliases);
     let provided_sources: HashSet<_> = provided_tpus.values().map(|patch| format!("{}.PAS", patch.name)).collect();
-    let placement = place_system_unit(&system_symbols.0, &system_symbols.1, extras,
+    let pins_system = object_calls && !crate::config::active().layout_flags().runtime_evidence;
+    let mut placement = place_system_unit(&system_symbols.0, &system_symbols.1, extras,
         std::iter::once(source.as_str()).chain(sources.iter().filter_map(|(file, source)| {
             (!file.starts_with('_') && !provided_sources.contains(file)).then_some(source.as_str())
         })),
-        system_pinned || prefix_object.is_some() && main.pre_entry_relocs.iter().any(|&offset| {
+        system_pinned || pins_system || prefix_object.is_some() && main.pre_entry_relocs.iter().any(|&offset| {
             let at = offset as usize;
             main.pre_entry.get(at..at + 2).is_some_and(|word| {
                 i64::from(u16::from_le_bytes([word[0], word[1]])) == system
             })
-        }), alias_evidence, runtime_data_head);
+        }), alias_evidence.as_deref(), runtime_data_head);
+    if object_calls && placement == SystemPlacement::Documentary {
+        let base_only = extras.is_empty() || runtime_data_head;
+        placement = if base_only && alias_evidence.is_some() { SystemPlacement::Alias } else { SystemPlacement::Linked };
+    }
     if system_host.is_none() && placement != SystemPlacement::Documentary {
         main_symbols.uses.insert(0, system_symbols.0.clone());
         MainEmission { source, prefix_object, votes: main_votes, pre_entry_scan, group_metrics: main_group_metrics } =
@@ -1303,6 +1358,9 @@ fn reconstruct_bundle_attempt(
     if trial_low_prefix && !can_trial_low_prefix {
         return Err("clipped prefix needs an initialized TPDLOW provider".into());
     }
+    if crate::config::active().layout_flags().runtime_evidence {
+        crate::runtime_operands::anchor_data_blocks(&mut sources);
+    }
     if let Some((owner, main_only)) = pad_owner {
         pad_bundle_data_base(&mut sources, &owner, main_only);
     }
@@ -1384,6 +1442,7 @@ fn tpd_low_trial_moves_filler_but_never_a_named_cell() {
             cut: 0x52, model_end: 0xD2, segments: vec![(0x52, 0xD2, 0x40)],
             legacy: true, edges: vec![],
         }),
+        system_files: None,
         unit_streams: Default::default(),
     };
     let system = 0x80..0xD0;

@@ -45,7 +45,7 @@ fn check_gap_declarations(version: &str) {
         pointers: &pointers, records: &records, tables: &tables,
         record_bases: &record_bases, overlays: &overlays,
     };
-    let variables = BundleVariables { items, partition: None, unit_streams: Default::default() };
+    let variables = BundleVariables { items, partition: None, system_files: None, unit_streams: Default::default() };
     let declarations = variables.declarations(&Default::default(), layouts(), true).unwrap();
     let main = declarations.main.unwrap();
     // The five multi-byte fillers start at odd offsets. The reference

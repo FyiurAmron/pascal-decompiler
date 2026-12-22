@@ -554,6 +554,9 @@ pub struct LayoutFlags {
     pub conservative_bytes: bool,
     pub scalar_bytes: bool,
     pub scalar_run_max: i64,
+    /// Use every named runtime call as evidence, not only the shapes that
+    /// the Python implementation knows.
+    pub runtime_evidence: bool,
 }
 
 /// Twin of `reconstruct._var_layout`.
@@ -868,12 +871,30 @@ pub fn var_core(
 ) -> Option<Vec<(String, i64, i64)>> {
     #[cfg(test)]
     crate::live_capture::record(|calls| calls.variable_scans += 1);
-    let base = if native_file_io(code) { 0x52 } else { 0x50 };
+    let text_io = |insn: &MInsn| insn.far_call.is_some_and(|(_, offset)| {
+        helper_names.get(&offset).is_some_and(|name| name.starts_with("text_"))
+    });
+    let base = if native_file_io(code) || flags.runtime_evidence && code.iter().any(text_io) { 0x52 } else { 0x50 };
     let (word_refs, byte_refs, sites) = collect_ds_refs(code);
     let push_offs: HashSet<i64> =
         sites.iter().map(|(off, _)| *off).collect();
-    let longints = longint_pairs(code);
-    let strings = classify_256(code, &sites);
+    let mut longints = longint_pairs(code);
+    let mut strings = classify_256(code, &sites);
+    if flags.runtime_evidence {
+        let mut operands = crate::runtime_operands::Operands::default();
+        operands.collect(code, helper_names);
+        operands.collect(kind_code, helper_names);
+        // LES loads a pointer.
+        for insn in code.iter().chain(kind_code) {
+            if let &[0xc4, modrm, low, high] = insn.raw.as_slice() {
+                if modrm & 0xc7 == 6 {
+                    operands.longints.remove(&i64::from(u16::from_le_bytes([low, high])));
+                }
+            }
+        }
+        strings.extend(operands.strings);
+        longints.extend(operands.longints.into_iter().map(|cell| ((cell, cell + 2), LONGINT_PUSH | LONGINT_LOAD)));
+    }
     let mut signed = integer_refs(code);
     let mut unsigned = unsigned_word_refs(code);
     let mut unit_bytes = HashSet::new();
@@ -1170,6 +1191,7 @@ pub mod probe {
             conservative_bytes: conservative,
             scalar_bytes,
             scalar_run_max,
+            runtime_evidence: false,
         };
         Ok(twin::var_layout(
             base,
@@ -1242,6 +1264,7 @@ pub mod bridge {
             conservative_bytes: conservative,
             scalar_bytes,
             scalar_run_max,
+            runtime_evidence: false,
         };
         Ok(twin::var_core(
             &code,

@@ -78,7 +78,10 @@ mod main_prefix {
     }
 
     fn source(prefix: &[u8], call: Option<usize>, comments: bool) -> Result<String, String> {
-        reconstruct_main_70(&image_with_prefix(prefix, call), Path::new("PREFIX.EXE"), comments)
+        // These cases cover the grouping of the code before the entry.
+        tpdecomp_rs::main_text::with_main_route(tpdecomp_rs::main_text::MainRoute::Groups, || {
+            reconstruct_main_70(&image_with_prefix(prefix, call), Path::new("PREFIX.EXE"), comments)
+        })
     }
 
     // Both paths restore BP: JE skips PUSH BP / POP BP to land on C3.

@@ -1,0 +1,273 @@
+//! Recover the procedures of a main program with the linked-unit decoder.
+//!
+//! TPC compiles the procedures of a program like those of a unit: each
+//! literal pool precedes its procedure, and calls inside the segment are
+//! near. The literals of the main body follow the last procedure.
+
+use std::collections::{BTreeMap, HashSet};
+
+use indexmap::IndexMap;
+
+use crate::exe::{LinkedCode, LinkedString, LinkedUnitPlan, MainCode};
+use crate::model::ParamSlotMirror;
+use crate::mz::Mz;
+use crate::s6::disassemble_rs;
+use crate::pool_constants::{Pool, PoolConstant, PoolReferences};
+use crate::s1b::{SpanCtx, VsinkVote};
+use crate::s6::MInsn;
+
+pub(crate) struct MainProcedures {
+    /// Declarations between the variables and the main block.
+    pub lines: Vec<String>,
+    pub names: IndexMap<i64, String>,
+    pub slots: IndexMap<i64, Vec<ParamSlotMirror>>,
+    pub results: IndexMap<i64, String>,
+    pub aliases: BTreeMap<i64, String>,
+    pub constants: Vec<PoolConstant>,
+    pub votes: Vec<VsinkVote>,
+    pub var_relaxed: bool,
+    /// The `$S` state at the end of the declarations.
+    pub checked: bool,
+}
+
+/// Locate the procedures. A called address outside the framed ones is an
+/// assembler procedure if it runs straight into a near return.
+pub(crate) fn program_spans(main: &MainCode, body: &[MInsn]) -> (Vec<(i64, i64)>, HashSet<i64>) {
+    let mut spans: Vec<(i64, i64)> = Vec::new();
+    for (start, end) in crate::exe::procedure_spans(&main.pre_entry, 0x10000) {
+        if spans.last().is_none_or(|&(_, previous)| start >= previous) {
+            spans.push((start, end));
+        }
+    }
+    let decode = |start: i64, end: i64| {
+        disassemble_rs(&main.pre_entry[start as usize..end as usize], start, &main.pre_entry_relocs)
+    };
+    let mut targets = crate::exe::near_call_targets(body);
+    targets.extend(spans.iter().flat_map(|&(start, end)| crate::exe::near_call_targets(&decode(start, end))));
+    let mut bare = HashSet::new();
+    let size = main.pre_entry.len() as i64;
+    while let Some(target) = targets.pop() {
+        if !(0..size).contains(&target) || spans.iter().any(|&(start, end)| (start..end).contains(&target)) {
+            continue;
+        }
+        let limit = spans.iter().map(|span| span.0).filter(|&start| start > target).min().unwrap_or(size);
+        let code = decode(target, limit);
+        let Some(count) = code.iter().position(|insn| insn.raw == [0xc3]).filter(|&count| count != 0) else { continue };
+        let end = code[count].end();
+        if code[..count].iter().any(|insn| insn.id == 0) {
+            continue;
+        }
+        targets.extend(crate::exe::near_call_targets(&code[..count]));
+        spans.push((target, end));
+        spans.sort_unstable();
+        bare.insert(target);
+    }
+    (spans, bare)
+}
+
+type TiledGaps = (Vec<LinkedString>, BTreeMap<i64, crate::pool_constants::PoolConstant>, Vec<(i64, i64)>);
+
+/// Assign the bytes before every procedure to the constants it uses.
+pub(crate) fn tile_gaps(
+    segment: &[u8], spans: &[(i64, i64)], relocations: &HashSet<i64>, system: i64,
+) -> Result<TiledGaps, i64> {
+    let mut records = Vec::new();
+    let mut constants = BTreeMap::new();
+    let mut run_ranges = Vec::new();
+    let mut low = 0;
+    for &(start, end) in spans {
+        let mut references = PoolReferences::default();
+        references.collect(&disassemble_rs(&segment[start as usize..end as usize], start, relocations), system);
+        let pool = Pool::tile(segment, low, start, relocations, &references).ok_or(start)?;
+        records.extend(pool.strings.into_iter().map(|(offset, bytes)| LinkedString {
+            offset, bytes, kind: "code-referenced Pascal short string",
+            run: low, code_overlap: false, ambiguous_overlap: false,
+        }));
+        constants.extend(pool.constants);
+        run_ranges.push((low, start));
+        low = end;
+    }
+    Ok((records, constants, run_ranges))
+}
+
+/// `context` carries the data, unit and signature facts of the program.
+/// The segment ends with the last procedure, before the main literals.
+pub(crate) fn recover(
+    exe: &Mz, main: &MainCode, body: &[MInsn], g_plus: bool, context: SpanCtx, data_paragraph: i64, comments: bool,
+) -> Result<MainProcedures, (i64, &'static str)> {
+    let (spans, bare) = program_spans(main, body);
+    let Some(&(_, size)) = spans.last() else {
+        return Ok(MainProcedures {
+            lines: Vec::new(), names: IndexMap::new(), slots: IndexMap::new(), results: IndexMap::new(),
+            aliases: BTreeMap::new(), constants: Vec::new(), votes: Vec::new(), var_relaxed: false, checked: true,
+        });
+    };
+    let segment = &main.pre_entry[..size as usize];
+    let relocations: HashSet<_> = main.pre_entry_relocs.iter().copied().filter(|&offset| offset < size).collect();
+    let system = context.system_seg.ok_or((0, "version"))?;
+    let system_end = exe.relocation_segment_ranges().into_iter()
+        .find_map(|(start, end)| (start == system).then_some(end)).ok_or((0, "bounds"))?;
+    let system_code = exe.image.get(system as usize * 16..(system_end as usize * 16).min(exe.image.len()))
+        .ok_or((0, "bounds"))?;
+    let helpers = crate::helpers::shape_offsets(system_code);
+    let (records, constants, run_ranges) = tile_gaps(segment, &spans, &relocations, system)
+        .map_err(|start| (start, "tiling"))?;
+    let starts: Vec<_> = spans.iter().map(|span| span.0).collect();
+    let names: IndexMap<_, _> = starts.iter().enumerate()
+        .map(|(index, &start)| (start, format!("TPD_CODE_PREFIX_{index:02X}"))).collect();
+    let plan = LinkedUnitPlan {
+        code: LinkedCode { size, spans, chunks: Vec::new() },
+        init: None, startup: None, starts: starts.clone(), entries: names.clone(), records, constants, run_ranges,
+        system, helpers, relocations, bare,
+    };
+    let bodies = crate::exe::plan_linked_bodies(segment, &plan, data_paragraph)?;
+    if bodies.gplus != g_plus {
+        // `$G` is global, so the main frame needs the same setting.
+        return Err((starts[0], "g-mixed"));
+    }
+    let paragraphs: Vec<_> = context.code_units.keys().copied().collect();
+    let pops = crate::s3::PopsMaps {
+        paragraph: exe.cs, system_seg: system,
+        unit_rets: crate::exe::unit_return_map(exe, &paragraphs).into_iter().collect(),
+        pre_rets: crate::exe::pre_entry_return_map(segment).into_iter().collect(),
+        helper_pops: plan.helpers.iter().map(|(&offset, shape)| (offset, shape.pops)).collect(),
+    };
+    let streams = [("main".to_owned(), body.to_vec())];
+    let slots = crate::exe::recover_linked_body_parameters(&plan, &bodies, &pops, &streams, &context.variables);
+    if let Some((&start, _)) = slots.iter().find(|(_, slots)| slots.iter().any(|slot| slot.is_link)) {
+        return Err((start, "nested"));
+    }
+    let results = bodies.procedures.iter().filter_map(|body| {
+        let slots = slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
+        crate::exe::result_type(&body.instructions, slots).map(|kind| (body.start, kind.to_owned()))
+    }).collect();
+    let aliases = slots.values().flatten().filter(|slot| slot.typename == "string")
+        .filter_map(|slot| slot.capacity.filter(|&capacity| capacity != 0))
+        .map(|size| (size, format!("TSTR{size}"))).collect();
+    let ends: IndexMap<_, _> = plan.code.spans.iter().copied().collect();
+    let mut rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own_segment(
+        context, exe.cs, &names,
+    ), crate::unit_text::LinkedProcedureOptions {
+        data_paragraph, slots: &slots, string_aliases: &aliases,
+        recorded_lines: &Default::default(), line_tables: &Default::default(),
+        renames: &Default::default(), comments,
+    })?;
+    if comments {
+        for procedure in &mut rendered.procedures {
+            if let Some(end) = ends.get(&procedure.start) {
+                let note = format!("{{ code at {:04X}h..{end:04X}h }}", procedure.start);
+                procedure.statements.insert(0, note);
+            }
+        }
+    }
+    let checked = rendered.procedures.last().is_none_or(|procedure| procedure.stack_check);
+    let io_unchecked = rendered.io_minus && !rendered.io_checked;
+    let forwards = forward_calls(&rendered.procedures, &names);
+    let mut lines = Vec::new();
+    if io_unchecked {
+        lines.push("{$I-}".to_owned());
+    }
+    for procedure in rendered.procedures.iter().filter(|procedure| forwards.contains(&procedure.start)) {
+        lines.push(format!("{}; {}forward;",
+            crate::unit_text::procedure_heading(&procedure.name, &procedure.header, procedure.result.as_deref()),
+            if rendered.near.contains(&procedure.start) { "" } else { "far; " }));
+    }
+    let source = crate::unit_text::assemble_unit(
+        lines, rendered.procedures, None, &rendered.special, &forwards, &HashSet::new(), &rendered.near,
+    );
+    let mut lines: Vec<_> = source.lines().map(str::to_owned).collect();
+    lines.pop(); // the unit's final `end.`
+    if io_unchecked {
+        lines.push("{$I+}".into());
+    }
+    Ok(MainProcedures {
+        lines, names, slots, results, aliases, constants: plan.constants.into_values().collect(), votes: rendered.votes, var_relaxed: rendered.var_relaxed, checked,
+    })
+}
+
+/// Name the program's own near calls.
+fn own_segment(mut context: SpanCtx, paragraph: i64, names: &IndexMap<i64, String>) -> SpanCtx {
+    context.paragraph = paragraph;
+    context.compose = true;
+    context.entries.insert(paragraph, names.clone());
+    context.own_entries.insert(paragraph, names.clone());
+    context
+}
+
+impl MainProcedures {
+    /// Let the main body call the recovered procedures by name.
+    pub(crate) fn bind(&self, context: SpanCtx, paragraph: i64) -> SpanCtx {
+        let mut context = own_segment(context, paragraph, &self.names);
+        context.spans = self.names.keys().copied().collect();
+        context.params.clone_from(&self.slots);
+        context.results.clone_from(&self.results);
+        context
+    }
+}
+
+/// Procedures that an earlier body names need a forward declaration.
+fn forward_calls(procedures: &[crate::unit_text::ProcedureText], names: &IndexMap<i64, String>) -> HashSet<i64> {
+    names.iter().enumerate().filter_map(|(index, (&start, name))| {
+        procedures[..index.min(procedures.len())].iter()
+            .any(|procedure| procedure.statements.iter().any(|line| line.contains(name.as_str())))
+            .then_some(start)
+    }).collect()
+}
+
+/// Remove `begin` and `end` around the only statement of a branch.
+pub(crate) fn unwrap_single_statements(source: &str) -> String {
+    let lines: Vec<_> = source.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut index = 0;
+    while index < lines.len() {
+        let text = lines[index].trim_start();
+        let indent = &lines[index][..lines[index].len() - text.len()];
+        let head = text.strip_suffix(" begin").filter(|head| {
+            head.starts_with("if ") && head.ends_with(" then") || *head == "end else"
+        });
+        if let (Some(head), Some(body), Some(end)) = (head, lines.get(index + 1), lines.get(index + 2)) {
+            let body = body.trim();
+            let opens = ["if ", "for ", "while ", "with ", "case ", "asm", "begin", "repeat", "end", "{"]
+                .iter().any(|word| body.starts_with(word));
+            // A label ends with a colon, so it does not match.
+            if body.ends_with(';') && !opens && end.strip_prefix(indent) == Some("end;") {
+                let line = format!("{indent}{head} {body}");
+                if line.chars().count() <= 127 {
+                    out.push(line);
+                } else {
+                    out.push(format!("{indent}{head}"));
+                    out.push(format!("{indent}  {body}"));
+                }
+                index += 3;
+                continue;
+            }
+        }
+        out.push(lines[index].to_owned());
+        index += 1;
+    }
+    out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unwrap_single_statements;
+
+    #[test]
+    fn unwraps_only_one_complete_statement() {
+        let unwrap = |text: &str| unwrap_single_statements(text);
+        assert_eq!(unwrap("  if A = 1 then begin\n    B := 2;\n  end;"), "  if A = 1 then B := 2;");
+        assert_eq!(unwrap("  if A then begin\n    B;\n  end else begin\n    C;\n  end;"),
+            "  if A then begin\n    B;\n  end else C;");
+        for kept in [
+            "  if A then begin\n    if B then C;\n  end;",
+            "  if A then begin\n    B;\n    C;\n  end;",
+            "  if A then begin\n    WriteLn('x',\n      B);\n  end;",
+            "  while A do begin\n    B;\n  end;",
+        ] {
+            assert_eq!(unwrap(kept), kept);
+        }
+        let long = format!("WriteLn('{}');", "x".repeat(100));
+        assert_eq!(unwrap(&format!("  if Condition = 1 then begin\n    {long}\n  end;")),
+            format!("  if Condition = 1 then\n    {long}"));
+    }
+}

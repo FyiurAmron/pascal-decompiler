@@ -71,7 +71,21 @@ pub fn exe_compiler_at(
 pub fn verified_exe_compiler_at(
     root: &std::path::Path, data: &[u8],
 ) -> Result<Option<(&'static str, PathBuf)>, CompileError> {
-    select_exe_compiler(data, &crate::config::active().toolchains, |version| compiler_dir_at(root, version))
+    let toolchains = &crate::config::active().toolchains;
+    let locate = |version: &str| compiler_dir_at(root, version);
+    // Without a detected build, prefer the library that System came from.
+    let matching = || {
+        let image = crate::mz::parse_mz_bytes(data).ok()?;
+        let system = crate::exe::decode_main(&image).system_segment?;
+        toolchains.iter().copied().find_map(|version| {
+            let path = locate(version)?;
+            let library = std::fs::read(path.join("TURBO.TPL")).ok()?;
+            crate::system_recovery::recover_system(&image, system, &library).map(|_| (version, path))
+        })
+    };
+    let detected = toolchains == &crate::config::DEFAULT_TOOLCHAINS && crate::artifact::detect_exe_build(data).is_some();
+    (if detected { None } else { matching() })
+        .or_else(|| select_exe_compiler(data, toolchains, locate))
         .map(|(version, _)| verified_compiler_at(root, version).map(|path| (version, path)))
         .transpose()
 }

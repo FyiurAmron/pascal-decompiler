@@ -259,7 +259,7 @@ mod linked_parameters {
             let game = otchlan();
             let data = game.image.reloc_targets().into_iter().max().unwrap();
             let size = (game.image.ss - data) * 16;
-            let flags = LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32 };
+            let flags = LayoutFlags { conservative_bytes: false, scalar_bytes: true, scalar_run_max: 32, runtime_evidence: false };
             var_core(&main_verified(game), &[], size, &game.helpers, &flags).unwrap()
                 .into_iter().filter_map(|(kind, offset, _)| (kind == "longint").then_some(offset)).collect()
         })
