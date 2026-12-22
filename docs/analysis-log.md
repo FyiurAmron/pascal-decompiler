@@ -13289,6 +13289,39 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-23 Synthetic programs rebuild from live source:
+  - TPC rebuilds the 143 EXEs in `corpus/synthetic` byte for byte from the
+    Rust projects. None uses `TPDPFX.OBJ`; 53 did before. The sources still
+    contain assembly, listed per program in `synthetic_link.json`.
+  - TPC compiles the procedures of a program like those of a unit. Decoding
+    them that way gives parameters, results and nested string expressions.
+    Both routes run. The procedures need at least 10% less assembly to
+    replace the groups; after an inexact link the other route is tried.
+    The procedures route leaves 120 main differences in DIGIWARR, where the
+    groups are selected; the cause is open.
+  - A dead statement keeps the bounds of a range check, a set constant and
+    the string temporaries of the frame (`probes/py/deadconst_probe.py`,
+    `probes/py/deadframe_probe.py`). It does not link a System block or
+    keep a `var` block (`probes/py/deadlink_probe.py`). A block used only
+    by number therefore gets one symbolic operand.
+  - A typed constant can hold the far address of a procedure in 7.0 and
+    7.01 (`probes/py/farconst_probe.py`). The method tables of objects are
+    now such a constant, in the unit that owns the methods, because TPC
+    writes its relocations with those of the unit.
+  - The startup code of System opens Input and Output, which gives their
+    offsets. The data of Crt and Dos comes from the cells that their code
+    addresses. Dos also has scratch cells in its code segment; taking one
+    for DosError broke the DIGIWARR link until `cs:` operands were left out.
+  - Patched MONSTRAM variants in `tests/native_data_layout.rs` expected
+    `G0178`, which is Output. With that cell left to System, five of the
+    six variants linked in this session are exact. The sixth reads 0050h
+    beside visible file I/O and keeps 96 differences in System.
+  - Checks with bindings disabled: 1,516 default and 162 opt-in Rust tests.
+    The core pytest gate passed 1,098 tests. The replay of the original
+    corpora gave 59/59 not worse and 44/59 exact, and all five EXEs rebuilt
+    exactly. The classifier now treats a branch with one statement alike
+    with and without `begin` and `end`. The BOMBKI main smoke took 2.9 s
+    with Python and 0.7 s with Rust.
 - 2026-12-22 Synthetic programs and their first fixes:
   - `corpus/synthetic` adds 79 one-feature programs, and 8 larger programs
     and 2 units in 8 builds each. TPC 7.0 and 7.01 rebuild the stored files

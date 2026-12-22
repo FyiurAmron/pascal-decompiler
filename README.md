@@ -189,7 +189,8 @@ matches, and exits nonzero if Rust output is worse than Python's or cannot
 be classified.
 
 To compare the small generated programs in `corpus/synthetic`, run
-`python3 tests/native_corpus/synthetic.py`. It needs no compiler.
+`python3 tests/native_corpus/synthetic.py`. It needs no compiler. Add
+`--link` to rebuild each Rust project with TPC and compare the EXE.
 
 See the [test census](docs/rust-test-census.tsv) for individual mappings
 and the [analysis log](docs/analysis-log.md) for compiler experiments.

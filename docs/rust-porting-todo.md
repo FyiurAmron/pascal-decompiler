@@ -321,10 +321,16 @@ files are named. `synthetic.json` lists the known directional findings;
 some are equivalent forms that the classifier has no rule for. After an
 intended change, inspect the reported lines and rerun with `--update`.
 
-Rust reconstructs every input in project and main-only mode. In 53 EXEs
-the Rust project moves the pre-entry procedures to `TPDPFX.OBJ`, whereas
-Python keeps them as source. Whether to prefer live source or exact bytes
-there is undecided.
+Rust reconstructs every input in project and main-only mode. TPC rebuilds
+all 143 EXEs byte for byte from the Rust projects, without `TPDPFX.OBJ`.
+Run `synthetic.py --link` with a compiler and an emulator to check this.
+`synthetic_link.json` lists what is left: instructions of the program that
+the source still has in assembly. The numbers may only go down.
+
+Rust decodes the procedures of a program like those of a unit. The older
+route divides the code before the entry into groups. Rust keeps the groups
+unless the procedures have at least 10% less assembly, and tries the other
+route if the link is not exact.
 
 ### Remaining production checks
 
@@ -357,8 +363,8 @@ found in the original set of partial mappings.
 | --- | ---: | ---: | ---: | ---: |
 | 1. Fully compatible | 1062 | 372 | 1434 | 1429 |
 | 2. Partially compatible | 9 | 0 | 9 | 9 |
-| 3. Not compatible | 3 | 1 | 4 | 224 |
-| Total | 1074 | 373 | 1447 | 1662 |
+| 3. Not compatible | 3 | 1 | 4 | 238 |
+| Total | 1074 | 373 | 1447 | 1676 |
 
 1. **Fully compatible:** equivalent inputs, behavior under test, and
    assertions. Native types, precomputed constants for fixed cases, and

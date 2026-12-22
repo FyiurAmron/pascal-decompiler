@@ -2708,8 +2708,10 @@ Rust	tests/native_stock_patches.rs::recorded_rte200_patch_6	opt-in	1-fully-compa
 Rust	tests/native_stock_patches.rs::recorded_rte200_patch_7	opt-in	1-fully-compatible	tests/test_common.py::test_recorded_rte200_patch_definitions[tools/tp701.patches-7-builds5-pins5]	-
 Rust	tests/native_stock_patches.rs::recorded_rte200_patch_8	opt-in	1-fully-compatible	tests/test_common.py::test_recorded_rte200_patch_definitions[tools/tp701.patches-8-builds6-pins6]	-
 Rust	tests/native_stock_patches.rs::stock_patch_roundtrip	opt-in	1-fully-compatible	tests/test_common.py::test_stock_patch_roundtrip	-
+Rust	tests/native_synthetic.rs::dead_statements_keep_the_frame_and_constants_of_assembly	core	3-not-compatible	-	Checks that dead statements replace the frame allocation and the literal that an assembly comparison uses.
 Rust	tests/native_synthetic.rs::synthetic_main_programs_reconstruct	core	3-not-compatible	-	Checks that every EXE in corpus/synthetic yields a lone main source that needs no TPDPFX.OBJ.
-Rust	tests/native_synthetic.rs::synthetic_projects_reconstruct	core	3-not-compatible	-	Checks that every EXE in corpus/synthetic yields a project whose TPDPFX.OBJ names no unlinked library unit.
+Rust	tests/native_synthetic.rs::synthetic_projects_reconstruct	core	3-not-compatible	-	Checks that every EXE in corpus/synthetic yields a project with its procedures as source, without TPDPFX.OBJ.
+Rust	tests/native_synthetic.rs::synthetic_statements_match_their_sources	core	3-not-compatible	-	Checks the recovered statements of eight one-feature programs against their Pascal sources.
 Rust	tests/native_text_contracts.rs::code_ratio_counts_blocks	core	1-fully-compatible	tests/test_common.py::test_code_ratio_counts_blocks	-
 Rust	tests/native_text_contracts.rs::repeat_cond_text_shared	core	1-fully-compatible	tests/test_common.py::test_repeat_cond_text_shared	-
 Rust	tests/native_text_contracts.rs::sig_parser_declines_unknown_shapes	core	1-fully-compatible	tests/test_common.py::test_sig_parser_declines_unknown_shapes	-
@@ -2788,6 +2790,7 @@ Rust	tpdecomp/src/emu.rs::native_emulator_parity::dosemu_matches_dosbox	opt-in	1
 Rust	tpdecomp/src/emu.rs::native_ledger_compiler_choice::ledger_explicit_toolchains_win	core	3-not-compatible	-	Rust-only supplementary test for the alignment gate.
 Rust	tpdecomp/src/emu.rs::native_ledger_compiler_choice::ledger_falls_back_without_detected_toolchain	core	3-not-compatible	-	Rust-only supplementary test for the alignment gate.
 Rust	tpdecomp/src/emu.rs::native_ledger_compiler_choice::ledger_prefers_detected_toolchain	core	3-not-compatible	-	Rust-only supplementary test for the alignment gate.
+Rust	tpdecomp/src/exe.rs::main_frame_tests::strips_the_allocation_of_the_main_block	core	3-not-compatible	-	Checks the frame size and body range for plain, checked and frameless main blocks.
 Rust	tpdecomp/src/exe.rs::tests::tail_ret_parses_shell_tails	core	1-fully-compatible	tests/test_common.py::test_tail_ret_parses_shell_tails	-
 Rust	tpdecomp/src/exe_bundle.rs::file_overlay_retries_after_an_unusable_anchor	core	3-not-compatible	-	Rust-only check of overlay retries after a declined split.
 Rust	tpdecomp/src/exe_bundle.rs::split_storage_prefers_the_linked_stock_block	core	3-not-compatible	-	Plans a data split from the linked stock block when no library write locates it.
@@ -2800,6 +2803,7 @@ Rust	tpdecomp/src/lib.rs::live_capture::capture_frame_sweep_epochs	core	1-fully-
 Rust	tpdecomp/src/lib.rs::live_capture::capture_layout_epochs	core	1-fully-compatible	tests/test_s5.py::test_capture_epochs	Checks the live variable-scan and layout counts.
 Rust	tpdecomp/src/lib.rs::live_capture::capture_spans	core	1-fully-compatible	tests/test_s1b_rows.py::test_capture_spans	Observes 62 scan calls in live standalone reconstruction of the three reference TPUs.
 Rust	tpdecomp/src/lib.rs::live_capture::capture_split_epochs	core	1-fully-compatible	tests/test_s4.py::test_capture_epochs	Checks the live statement-split count and records outcomes and notes.
+Rust	tpdecomp/src/main_procedures.rs::tests::unwraps_only_one_complete_statement	core	3-not-compatible	-	Checks which one-statement branches lose begin and end.
 Rust	tpdecomp/src/main_text.rs::far_cut_routing::probe_split_far_goto_pins_do_not_dissolve_with_spans	core	1-fully-compatible	tests/test_common.py::test_probe_split_far_goto_pins_do_not_dissolve_with_spans	The first attempt retains the goto with located procedures and reports the B385h pin without them. The retry is checked separately.
 Rust	tpdecomp/src/main_text.rs::far_cut_routing::unmatched_main_preserves_instructions_and_an_untyped_prefix	core	3-not-compatible	-	Rust-only check of unmatched main fallback.
 Rust	tpdecomp/src/main_text.rs::native_main_groups::convert_cross_chunk_bare_call_to_spliced_start_is_pascal	core	1-fully-compatible	tests/test_common.py::test_convert_cross_chunk_bare_call_to_spliced_start_is_pascal	-
@@ -2811,6 +2815,8 @@ Rust	tpdecomp/src/main_text.rs::plain_otchlan_metrics::legacy_main_emits_piece_c
 Rust	tpdecomp/src/parallel.rs::worker_override_and_ordered_results	core	3-not-compatible	-	Checks that `jobs_count` trims and parses a numeric worker override, clamps zero and negative values to one, falls back to the default count for non-numeric input, and that `ordered` returns parallel results in submission order with `None` holes preserved.
 Rust	tpdecomp/src/param_recovery.rs::native_parameters::hole_covering_args_tiles_multi_arg_holes	core	1-fully-compatible	tests/test_common.py::test_hole_covering_args_tiles_multi_arg_holes	-
 Rust	tpdecomp/src/param_recovery.rs::native_parameters::string_copy_at_needs_length_idiom	core	1-fully-compatible	tests/test_common.py::test_string_copy_at_needs_length_idiom	-
+Rust	tpdecomp/src/pool_constants.rs::tests::frame_statement_nests_one_sum_per_temporary	core	3-not-compatible	-	Checks the temporaries, parentheses and line lengths of the dead frame statement.
+Rust	tpdecomp/src/pool_constants.rs::tests::tiles_strings_bounds_and_sets	core	3-not-compatible	-	Checks that a constant pool divides into strings, range bounds and sets, and their dead statements.
 Rust	tpdecomp/src/pre_entry_text.rs::bare_piece_tests::body_string_call_matches_global_run	core	1-fully-compatible	tests/test_common.py::test_body_string_call_matches_global_run	-
 Rust	tpdecomp/src/pre_entry_text.rs::bare_piece_tests::piece_bare_call_span	core	1-fully-compatible	tests/test_common.py::test_piece_bare_call_span	-
 Rust	tpdecomp/src/pre_entry_text.rs::native_chunk_grouping::split_chunks_flushes_notes_with_content	core	1-fully-compatible	tests/test_common.py::test_split_chunks_flushes_notes_with_content	-
@@ -2823,6 +2829,13 @@ Rust	tpdecomp/src/pre_entry_text.rs::raw_parameter_tests::hidden_result_keeps_it
 Rust	tpdecomp/src/pre_entry_text.rs::raw_parameter_tests::result_cut_releases_the_next_frame_but_still_requires_a_matching_tail	core	3-not-compatible	-	Checks that a hidden-result cut releases the following frame for its own header only with the matching POP BP tail, while a displaced result offset or LEAVE tail suppresses the cut.
 Rust	tpdecomp/src/record_tables.rs::singleton_folds_are_checked_against_original_tables	core	3-not-compatible	-	Rust-only check of overlapping singleton folds.
 Rust	tpdecomp/src/report.rs::native_ledger_reporting::ledger_uses_tpu_row	core	1-fully-compatible	tests/test_common.py::test_ledger_uses_tpu_row	-
+Rust	tpdecomp/src/runtime_operands.rs::tests::drops_only_an_unused_pad	core	3-not-compatible	-	Checks that the trial without a data pad needs an unused pad and another field.
+Rust	tpdecomp/src/runtime_operands.rs::tests::keeps_cells_that_the_program_uses_inside_the_files	core	3-not-compatible	-	Checks that a program cell inside Input prevents the placement of the System files.
+Rust	tpdecomp/src/runtime_operands.rs::tests::locates_the_data_of_stock_units	core	3-not-compatible	-	Checks the Crt and Dos blocks against scratch cells and System variables.
+Rust	tpdecomp/src/runtime_operands.rs::tests::names_one_cell_of_an_unused_block	core	3-not-compatible	-	Checks which numeric operand becomes the symbolic reference of a data block.
+Rust	tpdecomp/src/runtime_operands.rs::tests::places_the_system_files_at_the_end	core	3-not-compatible	-	Checks that Input and Output come from the System startup code and end the data.
+Rust	tpdecomp/src/runtime_operands.rs::tests::reserves_a_stock_block	core	3-not-compatible	-	Checks that the cells of a stock unit split a gap.
+Rust	tpdecomp/src/runtime_operands.rs::tests::types_operands_by_the_runtime_call	core	3-not-compatible	-	Checks that runtime calls type the pushed addresses as strings and files.
 Rust	tpdecomp/src/s1b_drive.rs::native_tests::soften_abort_demotes_vetoes_only	core	1-fully-compatible	tests/test_common.py::test_soften_abort_demotes_vetoes_only	-
 Rust	tpdecomp/src/s1b_help.rs::native_render_helpers::arith_cond_text_battery	core	1-fully-compatible	tests/test_s1a_lib.py::test_arith_cond_text_battery	Same fixed helper inputs and expected results, including the reference case distinctions.
 Rust	tpdecomp/src/s1b_help.rs::native_render_helpers::arith_guard_text_battery	core	1-fully-compatible	tests/test_s1a_lib.py::test_arith_guard_text_battery	Same fixed helper inputs and expected results, including the reference case distinctions.
@@ -2995,6 +3008,7 @@ Rust	tpdecomp/src/span_text.rs::native_guard_rendering::main_tape_pins_a_conditi
 Rust	tpdecomp/src/stock_catalog.rs::native_stock_catalog::stock_code_identifies_dos_date_block	opt-in	1-fully-compatible	tests/test_otchlan.py::test_stock_code_identifies_dos_date_block	-
 Rust	tpdecomp/src/stock_catalog.rs::native_stock_catalog::stock_data_start_follows_the_linked_var_block	opt-in	3-not-compatible	-	Checks the linked Crt and System data starts in MONSTRAM and the rejection of an operand that disagrees.
 Rust	tpdecomp/src/stock_catalog.rs::native_stock_catalog::stock_init_registry_covers_bundled_toolchains	opt-in	1-fully-compatible	tests/test_common.py::test_stock_init_registry_covers_bundled_toolchains	-
+Rust	tpdecomp/src/system_recovery.rs::data_block_tests::trims_the_fields_that_the_constant_replaces	core	3-not-compatible	-	Checks the program fields around the typed constant for initialized data.
 Rust	tpdecomp/src/tpu_body.rs::fixture_bodies::unit_routines_match_source_unit1_tp55	core	1-fully-compatible	tests/test_common.py::test_unit_routines_match_source[UNIT1-tp55-5.5]	-
 Rust	tpdecomp/src/tpu_body.rs::fixture_bodies::unit_routines_match_source_unit1_tp70	core	1-fully-compatible	tests/test_common.py::test_unit_routines_match_source[UNIT1-tp70-7.0]	-
 Rust	tpdecomp/src/tpu_body.rs::fixture_bodies::unit_routines_match_source_unit2_tp55	core	1-fully-compatible	tests/test_common.py::test_unit_routines_match_source[UNIT2-tp55-5.5]	-
