@@ -1420,9 +1420,7 @@ mod raw_parameter_tests {
         let mut raw = crate::mz::wrap_forged_mz(&image, &relocs, 0, ip, 16, 0x4000).unwrap();
         // The forge writes its relocation records immediately after the header.
         raw[24..26].copy_from_slice(&28u16.to_le_bytes());
-        crate::main_text::with_main_route(crate::main_text::MainRoute::Groups, || {
-            crate::main_text::reconstruct_main_70(&raw, std::path::Path::new("PARAM.EXE"), false)
-        }).unwrap()
+        crate::main_text::reconstruct_main_70(&raw, std::path::Path::new("PARAM.EXE"), false).unwrap()
     }
 
     #[test]
@@ -1430,11 +1428,11 @@ mod raw_parameter_tests {
         // Six bytes pushed, RET 2. A0 is the destination at BP+6.
         let source = render(b"\x55\x89\xe5\xc4\x7e\x06\xa4\x5d\xc2\x02\0\
                               \x55\x89\xe5\x1e\x57\x50\xe8\xec\xff\x5d\xc3");
-        assert!(source.contains("procedure TPD_CODE_PREFIX_00(A1: Word);"));
+        assert!(source.contains("function TPD_CODE_PREFIX_00(A1: Word): string;"));
         assert!(source.contains("les di, [bp + 6]"));
         assert!(source.contains("procedure TPD_CODE_PREFIX_01;"));
         assert!(source.contains("push ds") && source.contains("push di") && source.contains("push ax"));
-        assert!(source.contains("call TPD_CODE_PREFIX_00"));
+        assert!(source.contains("call near ptr TPD_CODE_PREFIX_00"));
     }
 
     #[test]
@@ -1447,11 +1445,12 @@ mod raw_parameter_tests {
                       \x8e\xdb\x89\xec\x5d\xc2\x04\0\x55\x89\xe5\x1e\x57\xe8\xd0\xff\x5d\xc3";
         for (prefix, cap) in [(short.as_slice(), 5), (sized.as_slice(), 20)] {
             let source = render(prefix);
-            assert!(source.contains(&format!("  TPDSTR{cap} = string[{cap}];")));
-            assert!(source.contains(&format!("procedure TPD_CODE_PREFIX_00(const A0: TPDSTR{cap});")));
+            // A value string would make TPC add a copy to the listed one.
+            assert!(!source.contains(&format!("string[{cap}]")), "{source}");
+            assert!(source.contains("procedure TPD_CODE_PREFIX_00(A0: Word; A1: Word);"), "{source}");
             assert_eq!(source.matches("cmp al,").count(), 1);
             assert_eq!(source.matches("rep movsb").count(), 1);
-            assert!(source.contains("call TPD_CODE_PREFIX_00"));
+            assert!(source.contains("call near ptr TPD_CODE_PREFIX_00"));
         }
     }
 

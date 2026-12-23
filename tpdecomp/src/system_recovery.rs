@@ -505,7 +505,8 @@ fn restore_data_prefix(
         r"(?m)^ +(?:mov|cmp) [^\n]*\bbyte ptr \[([0-9A-F]+)h\]",
     ).unwrap());
     static MOV_IMMEDIATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
-        r"(?mi)^ +mov (?:ax|bx|cx|dx|si|di), ([0-9a-f]+)h[ \t]*$",
+        // Values below 10 have no suffix.
+        r"(?mi)^ +mov (ax|bx|cx|dx|si|di), ([0-9a-f]+h|[0-9])[ \t]*\n( +push ds\n)?",
     ).unwrap());
     // A symbolic displacement keeps the word that a number would lose.
     static INDEXED: LazyLock<Regex> = LazyLock::new(|| Regex::new(
@@ -515,7 +516,7 @@ fn restore_data_prefix(
         r"(?mi)^uses[ \t]+[^;]+;[ \t]*\n",
     ).unwrap());
     static EMPTY_VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(
-        r"\nvar\n(?:  \{[^}]*\}\n)?(\{\$S-\})",
+        r"\nvar\n(?:  \{[^}]*\}\n)?(\{\$|procedure |function |label |begin\n)",
     ).unwrap());
     if prefix.len() <= 2 || prefix[..2] != [0, 0] {
         return None;
@@ -577,12 +578,14 @@ fn restore_data_prefix(
         // The typed constant lands at DS:0002h; anchor it with a word MOV
         // immediate that has the same value once the compiler links it.
         let main = sources.get_mut(main_file)?;
-        let anchor = MOV_IMMEDIATE.captures_iter(main).find_map(|capture| {
-            let operand = capture.get(1)?;
-            let offset = usize::from_str_radix(operand.as_str(), 16).ok()?;
-            (2..prefix.len()).contains(&offset)
+        let anchors = |pointer: bool| MOV_IMMEDIATE.captures_iter(main).find_map(|capture| {
+            let operand = capture.get(2)?;
+            let offset = usize::from_str_radix(operand.as_str().trim_end_matches(['h', 'H']), 16).ok()?;
+            ((2..prefix.len()).contains(&offset) && (!pointer || capture.get(3).is_some()))
                 .then(|| (operand.range(), format!("offset LinkedDataPrefix + 0{:X}", offset - 2)))
-        }).or_else(|| INDEXED.captures_iter(main).find_map(|capture| {
+        });
+        // A far pointer `ds:reg` names data. Another number may be a count.
+        let anchor = anchors(true).or_else(|| anchors(false)).or_else(|| INDEXED.captures_iter(main).find_map(|capture| {
             let offset = usize::from_str_radix(&capture[2], 16).ok()?;
             (2..prefix.len()).contains(&offset).then(|| {
                 (capture.get(0).unwrap().range(),
@@ -662,7 +665,24 @@ pub fn recovered_bundle(
 
 #[cfg(test)]
 mod data_block_tests {
-    use super::trim_data_block;
+    use super::{restore_data_prefix, trim_data_block};
+
+    #[test]
+    fn a_far_pointer_anchors_the_prefix() {
+        // The count 2 comes first; the pointer `ds:2` names the prefix.
+        let main = concat!(
+            "program T;\nuses TPD0010;\nvar\n",
+            "  P0050: Word; { pads TPC's ds:0050h base to ds:0052h when no transfer is visible }\n",
+            "  F0052: LongInt; { unreferenced gap at ds:0052h }\n  G0056: string; { ds:0056h }\n",
+            "begin\n  asm\n    mov ax, 2\n    push ax\n    mov di, 2\n    push ds\n    push di\n  end;\nend.\n",
+        );
+        let mut sources = [("T.PAS".to_owned(), main.to_owned())].into_iter().collect();
+        restore_data_prefix(&mut sources, "T.PAS", b"\0\0abc\0", 16384).unwrap();
+        let text = &sources["T.PAS"];
+        assert!(text.contains("    mov ax, 2\n    push ax\n    mov di, offset LinkedDataPrefix + 00\n"), "{text}");
+        assert!(text.contains("LinkedDataPrefix: array[0..3] of Byte = (\n    $61, $62, $63, $00);"), "{text}");
+        assert!(!text.contains("F0052") && !text.contains("P0050"), "{text}");
+    }
 
     #[test]
     fn trims_the_fields_that_the_constant_replaces() {

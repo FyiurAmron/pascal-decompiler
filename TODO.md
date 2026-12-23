@@ -45,8 +45,10 @@ No explanations, finished items or narration shall be placed here.
   procedure arguments, comparisons of string sums, Real, set and method
   calls. All 143 EXEs already rebuild exactly; keep it that way.
 - Keep a main frame that is not a multiple of 256 bytes out of assembly.
-- Find why the procedures route leaves 120 main differences in DIGIWARR.
-  The older route is selected there, so the output is exact.
+- Recover LongInt, Real, record and open array parameters of the main
+  program's procedures; type a LongInt test of a local.
+- Decide whether to delete the grouping of pre-entry code. Only
+  `TPDECOMP_MAIN_PROCS_AS_UNITS=0` and `asm_group_metrics` still use it.
 - Reconcile the remaining OTCHLAN and DIGIWARR Pascal and BASM differences
   with Python, preserving typed lifts, branch targets and exact links.
 - Find a compiler-checked way to keep raw pre-entry parameter headers when

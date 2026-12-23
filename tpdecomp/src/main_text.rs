@@ -104,25 +104,32 @@ pub(crate) fn source_has_visible_io(source: &str) -> bool {
 
 fn bind_accumulator_globals(lines: &mut [MirrorLine], variables: &IndexMap<i64, (String, String)>, numeric: &HashSet<i64>) {
     for line in lines {
-        let Some(insn) = &line.insn else { continue };
-        let [opcode @ 0xA0..=0xA3, lo, hi] = insn.raw.as_slice() else { continue };
-        if insn.reloc || !line.text.trim_start().starts_with("mov ") { continue; }
-        let address = u16::from_le_bytes([*lo, *hi]);
-        if numeric.contains(&i64::from(address)) { continue; }
-        let Some((name, kind)) = variables.get(&i64::from(address)) else { continue };
-        let compatible = if opcode & 1 == 0 {
-            matches!(kind.as_str(), "byte" | "shortint")
-        } else {
-            matches!(kind.as_str(), "word" | "integer")
-        };
-        if !compatible || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')) {
-            continue;
-        }
-        let digits = format!("{address:X}");
-        let prefix = if digits.starts_with(['A', 'B', 'C', 'D', 'E', 'F']) { "0" } else { "" };
-        let operand = format!("[{prefix}{digits}h]");
-        line.text = line.text.replacen(&operand, &format!("[{name}]"), 1);
+        bind_accumulator_global(line, variables, numeric);
     }
+}
+
+/// Name the declared variable that a `mov` through AL or AX addresses.
+pub(crate) fn bind_accumulator_global(
+    line: &mut MirrorLine, variables: &IndexMap<i64, (String, String)>, numeric: &HashSet<i64>,
+) {
+    let Some(insn) = &line.insn else { return };
+    let [opcode @ 0xA0..=0xA3, lo, hi] = insn.raw.as_slice() else { return };
+    if insn.reloc || !line.text.trim_start().starts_with("mov ") { return; }
+    let address = u16::from_le_bytes([*lo, *hi]);
+    if numeric.contains(&i64::from(address)) { return; }
+    let Some((name, kind)) = variables.get(&i64::from(address)) else { return };
+    let compatible = if opcode & 1 == 0 {
+        matches!(kind.as_str(), "byte" | "shortint")
+    } else {
+        matches!(kind.as_str(), "word" | "integer")
+    };
+    if !compatible || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')) {
+        return;
+    }
+    let digits = format!("{address:X}");
+    let prefix = if digits.starts_with(['A', 'B', 'C', 'D', 'E', 'F']) { "0" } else { "" };
+    let operand = format!("[{prefix}{digits}h]");
+    line.text = line.text.replacen(&operand, &format!("[{name}]"), 1);
 }
 
 const MAIN_BRANCH_BOUNDARY: &str = "{ main branch boundary }";
@@ -614,13 +621,13 @@ mod plain_otchlan_metrics {
         let emission = reconstruct_main_70_with_splice_and_progress(
             raw, Path::new("OTCHLAN.EXE"), true, None, None, pre_entry_unit_splice_enabled(), None,
         ).unwrap();
-        assert!(emission.source.contains("procedure TPD_CODE_PREFIX_00(const A0: string);"));
+        assert!(emission.source.contains("procedure TPD_CODE_PREFIX_00(A0: string);"));
         let plain = asm_group_metrics(raw).unwrap();
         // The leading dead Write pays for its literal and the ASM run
         // after the entry label.
         assert!((plain.pre_entry[0] - 273.22).abs() < 1e-6);
+        assert!(!plain.pre_entry.is_empty());
         for costs in [plain, emission.group_metrics] {
-            assert!(!costs.pre_entry.is_empty());
             for cost in costs.pre_entry.iter().chain(&costs.body) {
                 assert!(*cost < 32700.0, "{cost}");
             }
@@ -654,96 +661,31 @@ fn reconstruct_main_70_with_splice_and_progress(
         comments, symbols, splice_main, progress, false)
 }
 
-/// How to decode the main block and its procedures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MainRoute {
-    /// Decode the procedures like those of a unit.
-    Procedures,
-    /// Divide the code before the entry into groups.
-    Groups,
-}
-
-thread_local! {
-    /// The route to follow, if fixed.
-    static FIXED_ROUTE: std::cell::Cell<Option<MainRoute>> = const { std::cell::Cell::new(None) };
-    /// The route of the last main source.
-    static TAKEN_ROUTE: std::cell::Cell<Option<MainRoute>> = const { std::cell::Cell::new(None) };
-}
-
-/// Run `work` with a fixed route. By default, the source with less assembly wins.
-pub fn with_main_route<T>(route: MainRoute, work: impl FnOnce() -> T) -> T {
-    let previous = FIXED_ROUTE.replace(Some(route));
-    let result = work();
-    FIXED_ROUTE.set(previous);
-    result
-}
-
-/// Run `work` and return the route it did not take, if it had a choice.
-pub(crate) fn other_main_route<T>(work: impl FnOnce() -> T) -> (T, Option<MainRoute>) {
-    TAKEN_ROUTE.set(None);
-    let result = work();
-    let other = TAKEN_ROUTE.get().filter(|_| FIXED_ROUTE.get().is_none()).map(|route| match route {
-        MainRoute::Procedures => MainRoute::Groups,
-        MainRoute::Groups => MainRoute::Procedures,
-    });
-    (result, other)
-}
-
-/// Decode the main block along both routes. Keep the groups unless the
-/// procedures have clearly less assembly: a small difference does not
-/// make up for statements that only the older route types. The older route
-/// knows some statement forms of large programs, and only the newer one
-/// follows every constant and temporary.
+/// Decode the main block and its procedures. `splice_main` off, and the
+/// group metrics, keep the listing of the code before the entry.
 fn reconstruct_main_using_prefix_policy(
     raw: &[u8], request: MainRequest<'_>, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
     allow_object: bool,
 ) -> Result<MainEmission, String> {
-    if !matches!(request, MainRequest::Source { .. }) || !splice_main {
-        return reconstruct_main_from(raw, request, comments, symbols, splice_main, progress, allow_object,
-            BodyRecovery::Full).map(|(emission, _)| emission);
-    }
-    let fixed = FIXED_ROUTE.get();
-    if fixed == Some(MainRoute::Groups) {
-        TAKEN_ROUTE.set(Some(MainRoute::Groups));
-        return reconstruct_main_from(raw, request, comments, symbols, splice_main, progress, allow_object,
-            BodyRecovery::Full).map(|(emission, _)| emission);
-    }
-    let callback = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
-    let (own, live) = reconstruct_main_from(raw, request, comments, symbols, splice_main, callback, allow_object,
-        BodyRecovery::Procedures)?;
-    let assembly = |emission: &MainEmission| crate::reindent::code_ratio(&emission.source).1;
-    TAKEN_ROUTE.set(Some(MainRoute::Procedures));
-    if fixed.is_none() && live != Some(BodyRecovery::Full) {
-        let full = reconstruct_main_from(raw, request, comments, symbols, splice_main, None, allow_object,
-            BodyRecovery::Full);
-        if let Ok((full, Some(BodyRecovery::Full))) = full {
-            // Byte lists outside a procedure can be shorter than the code.
-            let procedures = |emission: &MainEmission| emission.source.contains("\nprocedure TPD_CODE_PREFIX_");
-            if assembly(&full) * 9 <= assembly(&own) * 10 && procedures(&full) >= procedures(&own) {
-                TAKEN_ROUTE.set(Some(MainRoute::Groups));
-                return Ok(full);
-            }
-        }
-    }
-    Ok(own)
-}
-
-/// Return the source with its route, or None if the procedures are listed.
-fn reconstruct_main_from(
-    raw: &[u8], request: MainRequest<'_>, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
-    splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
-    allow_object: bool, mut recovery: BodyRecovery,
-) -> Result<(MainEmission, Option<BodyRecovery>), String> {
+    let live = splice_main && matches!(request, MainRequest::Source { .. });
+    let mut recovery = if live { BodyRecovery::Procedures } else { BodyRecovery::Full };
     let mut unlifted_sites = HashSet::new();
     let mut uncut_headers = HashSet::new();
     let mut prefix = PrefixStorage::Pascal;
+    // Without a decoded procedure, the code before the entry stays whole.
+    let has_prefix = crate::mz::parse_mz_bytes(raw).is_ok_and(|exe| exe.ip != 0);
+    let listed = match (has_prefix, allow_object) {
+        (false, _) => PrefixStorage::Pascal,
+        (true, true) => PrefixStorage::Object,
+        (true, false) => PrefixStorage::Listing,
+    };
     loop {
         let callback = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
         match reconstruct_main_70_once(raw, request, comments, symbols, splice_main, callback,
             &unlifted_sites, &uncut_headers, prefix, recovery)
         {
-            Ok(emission) => return Ok((emission, (prefix == PrefixStorage::Pascal).then_some(recovery))),
+            Ok(emission) => return Ok(emission),
             Err(MainError::Unlift(sites, message)) => {
                 let count = unlifted_sites.len();
                 unlifted_sites.extend(sites);
@@ -758,7 +700,10 @@ fn reconstruct_main_from(
                     return Err(message);
                 }
             }
-            Err(MainError::Other(_)) if recovery.decodes_procedures() => recovery = BodyRecovery::Full,
+            Err(MainError::Other(_)) if recovery.decodes_procedures() => {
+                recovery = BodyRecovery::Full;
+                prefix = listed;
+            }
             Err(MainError::Other(message)) => return Err(message),
             Err(MainError::NeedsPrefixObject(reason)) => {
                 if prefix != PrefixStorage::Pascal {
@@ -769,7 +714,10 @@ fn reconstruct_main_from(
             Err(MainError::Body(reason)) => {
                 recovery = match recovery {
                     BodyRecovery::Procedures => BodyRecovery::ProceduresAsmFrame,
-                    BodyRecovery::ProceduresAsmFrame => BodyRecovery::Full,
+                    BodyRecovery::ProceduresAsmFrame => {
+                        prefix = listed;
+                        BodyRecovery::Full
+                    }
                     BodyRecovery::Full => BodyRecovery::ListedLiterals,
                     BodyRecovery::ListedLiterals => BodyRecovery::Assembly,
                     BodyRecovery::Assembly => return Err(reason.into()),
@@ -1034,6 +982,9 @@ fn reconstruct_main_70_once(
     let procedures = if program_route {
         let mut own = prepare_pre_entry_context(pre_context.clone(), bundle);
         own.far_arity = Some(simple_call_arities(bundle, system));
+        own.far_names = symbols.map(|symbols| symbols.offsets.clone()).unwrap_or_default().into();
+        own.accumulators = bundle.globals.as_ref()
+            .map(|globals| std::sync::Arc::new((globals.variables.names.clone(), bundle.numeric_accumulators.clone())));
         let procedures = crate::main_procedures::recover(
             &exe, &main, body, split.g_plus, own, data_paragraph, comments,
         ).map_err(|(_, reason)| {
@@ -1670,6 +1621,13 @@ fn reconstruct_main_70_once(
     }
     let mut checked = true;
     if let Some(procedures) = procedures {
+        let main = groups.iter().flat_map(|(_, lines)| lines.iter().map(String::as_str));
+        // The table of an object names its virtual methods in the data.
+        let pointed: HashSet<_> = crate::system_recovery::data_pointers(&exe, data_paragraph).into_iter()
+            .filter(|&(_, segment, _)| segment == exe.cs)
+            .filter_map(|(_, _, offset)| procedures.names.get(&offset).cloned()).collect();
+        keepalive.extend(crate::main_procedures::unreferenced(&procedures.lines, main)
+            .into_iter().filter(|name| !pointed.contains(name)).map(|name| format!("  asm call {name} end;")));
         source.extend(procedures.lines);
         checked = procedures.checked;
     }

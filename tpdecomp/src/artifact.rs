@@ -123,6 +123,10 @@ pub fn pascal_identifier(path: &std::path::Path, digit_prefix: char, fallback: &
     if stem.as_bytes()[0].is_ascii_digit() {
         stem.insert(0, digit_prefix);
     }
+    // A reserved word is a valid file name, but not an identifier.
+    if !crate::tpu_match::usable(&stem) && crate::tpu_match::usable(&format!("{digit_prefix}{stem}")) {
+        stem.insert(0, digit_prefix);
+    }
     let stem = &stem[..stem.len().min(8)];
     stem[..1].to_ascii_uppercase() + &stem[1..].to_ascii_lowercase()
 }

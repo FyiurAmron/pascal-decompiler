@@ -225,7 +225,18 @@ pub struct SpanLinkSymbols<'a> {
 pub fn rewrite_link_constants(
     insns: &[MInsn], symbols: SpanLinkSymbols<'_>,
 ) -> Option<Vec<MInsn>> {
-    insns.iter().map(|original| {
+    // A code pointer also takes the segment: `push cs`, `mov r/m16, cs` or a
+    // relocated segment word. Other immediates can match an entry by chance.
+    let takes_segment = |insn: &MInsn| match insn.raw.as_slice() {
+        [0x0E] => true,
+        [0x8C, modrm, ..] => modrm >> 3 & 7 == 1,
+        [0xB8, lo, hi] => insn.reloc
+            && i64::from(u16::from_le_bytes([*lo, *hi])) == symbols.paragraph,
+        _ => false,
+    };
+    let near_segment = |index: usize| insns[index.saturating_sub(3)..insns.len().min(index + 4)]
+        .iter().any(takes_segment);
+    insns.iter().enumerate().map(|(index, original)| {
         let mut insn = original.clone();
         let must_relocate = insn.reloc && insn.far_call.is_none();
         if insn.id != X86Insn::X86_INS_MOV as i64 {
@@ -264,7 +275,7 @@ pub fn rewrite_link_constants(
                 !matches!(byte, 0x26 | 0x2E | 0x36 | 0x3E)
             });
             if !matches!(opcode, Some(0xB0..=0xB7 | 0xC6)) {
-                if let Some((dest, value)) = source.filter(|&(_, value)| value != 0) {
+                if let Some((dest, value)) = source.filter(|&(_, value)| value != 0 && near_segment(index)) {
                     if let Some(symbol) = symbols.code_names.get(&value) {
                         insn.op_str = format!("{dest}, offset {symbol}");
                     }
@@ -426,10 +437,13 @@ pub fn split_span_shell(insns: &[MInsn], start: i64, end: i64, system: Option<i6
         [0xC9] => insns[n - 2].addr,
         [0x5D] => {
             let restore = pos <= n - 3 && insns[n - 3].raw == [0x89, 0xEC];
-            if restore != (local_bytes != 0) {
+            // Without locals, TPC restores SP only if the body moved it, as
+            // the copy of an open array does. The body then keeps the MOV.
+            let moved = || insns[pos..n - 3].iter().any(|insn| matches!(insn.raw.as_slice(), [0x29, 0xCC] | [0x2B, 0xE1]));
+            if restore != (local_bytes != 0) && !(restore && moved()) {
                 return None;
             }
-            insns[n - 2 - usize::from(restore)].addr
+            insns[n - 2 - usize::from(restore && local_bytes != 0)].addr
         }
         _ => return None,
     };
@@ -1060,13 +1074,13 @@ pub(crate) fn plan_unit_spans(
         let bytes = segment.get(start as usize..end as usize).ok_or((start, "shell"))?;
         let insns = disassemble_rs(bytes, start, &plan.relocations);
         let gplus = span_uses_gplus(&insns);
-        let shell = if let Some(shell) = split_span_shell(&insns, start, end, Some(plan.system)) {
+        let shell = if plan.bare.contains(&start) {
+            UnitBodyShell::Special("assembler", 0..insns.len() - 1)
+        } else if let Some(shell) = split_span_shell(&insns, start, end, Some(plan.system)) {
             checks.extend(shell.check_offset);
             UnitBodyShell::Frame(shell)
         } else if let Some((kind, body)) = special_span_shell(&insns, start, end, data_paragraph) {
             UnitBodyShell::Special(kind, body)
-        } else if plan.bare.contains(&start) {
-            UnitBodyShell::Special("assembler", 0..insns.len() - 1)
         } else {
             declined.insert(start, ("shell", insns));
             continue;

@@ -102,6 +102,11 @@ pub(crate) fn recover(
             aliases: BTreeMap::new(), constants: Vec::new(), votes: Vec::new(), var_relaxed: false, checked: true,
         });
     };
+    let outside = |target: &i64| (0..main.pre_entry.len() as i64).contains(target)
+        && !spans.iter().any(|&(start, end)| (start..end).contains(target));
+    if let Some(target) = crate::exe::near_call_targets(body).into_iter().find(outside) {
+        return Err((target, "call into data"));
+    }
     let segment = &main.pre_entry[..size as usize];
     let relocations: HashSet<_> = main.pre_entry_relocs.iter().copied().filter(|&offset| offset < size).collect();
     let system = context.system_seg.ok_or((0, "version"))?;
@@ -115,16 +120,37 @@ pub(crate) fn recover(
     let starts: Vec<_> = spans.iter().map(|span| span.0).collect();
     let names: IndexMap<_, _> = starts.iter().enumerate()
         .map(|(index, &start)| (start, format!("TPD_CODE_PREFIX_{index:02X}"))).collect();
-    let plan = LinkedUnitPlan {
+    let mut plan = LinkedUnitPlan {
         code: LinkedCode { size, spans, chunks: Vec::new() },
         init: None, startup: None, starts: starts.clone(), entries: names.clone(), records, constants, run_ranges,
         system, helpers, relocations, bare,
     };
-    let bodies = crate::exe::plan_linked_bodies(segment, &plan, data_paragraph)?;
-    if bodies.gplus != g_plus {
-        // `$G` is global, so the main frame needs the same setting.
-        return Err((starts[0], "g-mixed"));
+    // `$G` is global. A frame that differs from the main one, or that TPC
+    // does not write, is part of an assembler procedure.
+    // TPC rounds the locals up to a word, so an odd frame is not its own.
+    let mut odd = HashSet::new();
+    for &(start, end) in &plan.code.spans {
+        let insns = disassemble_rs(&segment[start as usize..end as usize], start, &plan.relocations);
+        let shell = crate::exe::split_span_shell(&insns, start, end, Some(system));
+        let near = insns.last().is_some_and(|insn| insn.raw == [0xC3]);
+        if near && shell.as_ref().is_some_and(|shell| shell.local_bytes % 2 != 0) {
+            odd.insert(start);
+        }
+        let framed = shell.is_some()
+            && crate::exe::span_uses_gplus(&insns) == g_plus
+            || crate::exe::special_span_shell(&insns, start, end, data_paragraph).is_some();
+        if framed {
+            continue;
+        }
+        if !near {
+            return Err((start, "frame"));
+        }
+        plan.bare.insert(start);
     }
+    let bodies = |plan: &LinkedUnitPlan| crate::exe::plan_linked_bodies(segment, plan, data_paragraph).map(|mut bodies| {
+        bodies.gplus = g_plus;
+        bodies
+    });
     let paragraphs: Vec<_> = context.code_units.keys().copied().collect();
     let pops = crate::s3::PopsMaps {
         paragraph: exe.cs, system_seg: system,
@@ -133,30 +159,50 @@ pub(crate) fn recover(
         helper_pops: plan.helpers.iter().map(|(&offset, shape)| (offset, shape.pops)).collect(),
     };
     let streams = [("main".to_owned(), body.to_vec())];
-    let slots = crate::exe::recover_linked_body_parameters(&plan, &bodies, &pops, &streams, &context.variables);
-    if let Some((&start, _)) = slots.iter().find(|(_, slots)| slots.iter().any(|slot| slot.is_link)) {
-        return Err((start, "nested"));
-    }
-    let results = bodies.procedures.iter().filter_map(|body| {
-        let slots = slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
-        crate::exe::result_type(&body.instructions, slots).map(|kind| (body.start, kind.to_owned()))
-    }).collect();
-    let aliases = slots.values().flatten().filter(|slot| slot.typename == "string")
-        .filter_map(|slot| slot.capacity.filter(|&capacity| capacity != 0))
-        .map(|size| (size, format!("TSTR{size}"))).collect();
     let ends: IndexMap<_, _> = plan.code.spans.iter().copied().collect();
-    let mut rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own_segment(
-        context, exe.cs, &names,
-    ), crate::unit_text::LinkedProcedureOptions {
-        data_paragraph, slots: &slots, string_aliases: &aliases,
-        recorded_lines: &Default::default(), line_tables: &Default::default(),
-        renames: &Default::default(), comments,
-    })?;
+    // One procedure that does not convert keeps its body in assembly.
+    let mut assembly = HashSet::new();
+    let (mut rendered, slots, results, aliases) = loop {
+        let bodies = bodies(&plan)?;
+        let mut slots = crate::exe::recover_linked_body_parameters(&plan, &bodies, &pops, &streams, &context.variables);
+        // A static link has no name in a declaration outside the owner.
+        assembly.extend(slots.iter().filter(|(_, slots)| slots.iter().any(|slot| slot.is_link)).map(|(&start, _)| start));
+        slots.retain(|start, slots| slots.is_empty() || !assembly.contains(start));
+        let results = bodies.procedures.iter().filter(|body| !assembly.contains(&body.start)).filter_map(|body| {
+            let slots = slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
+            crate::exe::result_type(&body.instructions, slots).map(|kind| (body.start, kind.to_owned()))
+        }).collect();
+        let aliases: BTreeMap<_, _> = slots.values().flatten().filter(|slot| slot.typename == "string")
+            .filter_map(|slot| slot.capacity.filter(|&capacity| capacity != 0))
+            .map(|size| (size, format!("TSTR{size}"))).collect();
+        let rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own_segment(
+            context.clone(), exe.cs, &names,
+        ), crate::unit_text::LinkedProcedureOptions {
+            data_paragraph, slots: &slots, string_aliases: &aliases,
+            recorded_lines: &Default::default(), line_tables: &Default::default(),
+            renames: &Default::default(), comments, assembly: &assembly,
+        });
+        match rendered {
+            Ok(rendered) => break (rendered, slots, results, aliases),
+            Err((start, _)) if odd.remove(&start) => {
+                plan.bare.insert(start);
+            }
+            Err((start, reason)) if !assembly.insert(start) => return Err((start, reason)),
+            Err(_) => {}
+        }
+    };
     if comments {
         for procedure in &mut rendered.procedures {
             if let Some(end) = ends.get(&procedure.start) {
-                let note = format!("{{ code at {:04X}h..{end:04X}h }}", procedure.start);
-                procedure.statements.insert(0, note);
+                let mut notes = vec![format!("{{ code at {:04X}h..{end:04X}h }}", procedure.start)];
+                // Assembly names a string by the offset that TPC gives it.
+                if procedure.statements.iter().any(|line| line.trim_start().starts_with("if False then ")) {
+                    let run = plan.starts.iter().zip(&plan.run_ranges)
+                        .find(|&(&start, _)| start == procedure.start).map_or(0..0, |(_, &(low, high))| low..high);
+                    notes.splice(..0, plan.records.iter().filter(|record| run.contains(&record.offset))
+                        .map(|record| format!("{{ {} at {:04X}h }}", record.kind, record.offset)));
+                }
+                procedure.statements.splice(..0, notes);
             }
         }
     }
@@ -205,6 +251,26 @@ impl MainProcedures {
     }
 }
 
+/// List the procedures that nothing names. TPC drops those from the EXE.
+pub(crate) fn unreferenced<'a>(lines: &'a [String], main: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let declared = |line: &str| {
+        let name = line.strip_prefix("procedure ").or_else(|| line.strip_prefix("function "))?;
+        Some(name.split(['(', ';', ':']).next().unwrap_or(name).to_owned())
+    };
+    let mut named = HashSet::new();
+    let uses = lines.iter().map(String::as_str).filter(|line| declared(line).is_none()).chain(main);
+    for line in uses {
+        named.extend(line.split(|byte: char| !byte.is_ascii_alphanumeric() && byte != '_')
+            .filter(|word| word.starts_with("TPD_CODE_PREFIX_")));
+    }
+    let mut out: Vec<String> = lines.iter().filter_map(|line| declared(line)).collect();
+    out.dedup();
+    out.retain(|name| !named.contains(name.as_str()));
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Procedures that an earlier body names need a forward declaration.
 fn forward_calls(procedures: &[crate::unit_text::ProcedureText], names: &IndexMap<i64, String>) -> HashSet<i64> {
     names.iter().enumerate().filter_map(|(index, (&start, name))| {
@@ -215,8 +281,11 @@ fn forward_calls(procedures: &[crate::unit_text::ProcedureText], names: &IndexMa
 }
 
 /// Remove `begin` and `end` around the only statement of a branch.
+/// TPC limits the size of a statement part, and each `begin` counts. Only
+/// many branches around assembly need theirs removed as well.
 pub(crate) fn unwrap_single_statements(source: &str) -> String {
     let lines: Vec<_> = source.split('\n').collect();
+    let dense = lines.windows(2).filter(|pair| pair[0].ends_with(" then begin") && pair[1].trim() == "asm").count() >= 500;
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut index = 0;
     while index < lines.len() {
@@ -224,13 +293,28 @@ pub(crate) fn unwrap_single_statements(source: &str) -> String {
         let indent = &lines[index][..lines[index].len() - text.len()];
         let head = text.strip_suffix(" begin").filter(|head| {
             head.starts_with("if ") && head.ends_with(" then") || *head == "end else"
+                || (head.starts_with("for ") || head.starts_with("while ")) && head.ends_with(" do")
+                || head.ends_with(':') || *head == "else"
         });
         if let (Some(head), Some(body), Some(end)) = (head, lines.get(index + 1), lines.get(index + 2)) {
             let body = body.trim();
             let opens = ["if ", "for ", "while ", "with ", "case ", "asm", "begin", "repeat", "end", "{"]
                 .iter().any(|word| body.starts_with(word));
+            if body == "asm" && dense {
+                // A block of assembly is one statement as well.
+                let inner = format!("{indent}  end;");
+                let close = lines[index + 2..].iter().position(|line| *line == inner).map(|at| index + 2 + at);
+                if let Some(close) = close.filter(|&close| lines.get(close + 1).and_then(|line| line.strip_prefix(indent)) == Some("end;")) {
+                    out.push(format!("{indent}{head}"));
+                    out.extend(lines[index + 1..=close].iter().map(|&line| line.to_owned()));
+                    index = close + 2;
+                    continue;
+                }
+            }
             // A label ends with a colon, so it does not match.
-            if body.ends_with(';') && !opens && end.strip_prefix(indent) == Some("end;") {
+            if body.ends_with(';') && !opens
+                && (end.strip_prefix(indent) == Some("end;") || head == "else" && end.trim() == "end;")
+             {
                 let line = format!("{indent}{head} {body}");
                 if line.chars().count() <= 127 {
                     out.push(line);
@@ -258,14 +342,22 @@ mod tests {
         assert_eq!(unwrap("  if A = 1 then begin\n    B := 2;\n  end;"), "  if A = 1 then B := 2;");
         assert_eq!(unwrap("  if A then begin\n    B;\n  end else begin\n    C;\n  end;"),
             "  if A then begin\n    B;\n  end else C;");
+        assert_eq!(unwrap("  for I := 1 to 9 do begin\n    B;\n  end;"), "  for I := 1 to 9 do B;");
+        assert_eq!(unwrap("  case C of 't': begin\n    B;\n  end;"), "  case C of 't': B;");
         for kept in [
             "  if A then begin\n    if B then C;\n  end;",
             "  if A then begin\n    B;\n    C;\n  end;",
             "  if A then begin\n    WriteLn('x',\n      B);\n  end;",
-            "  while A do begin\n    B;\n  end;",
+            "  repeat\n    B;\n  until A;",
         ] {
             assert_eq!(unwrap(kept), kept);
         }
+        let one = "  if A then begin\n    asm\n      nop\n    end;\n  end;\n";
+        assert_eq!(unwrap(one), one);
+        assert_eq!(unwrap(&one.repeat(500)), "  if A then\n    asm\n      nop\n    end;\n".repeat(500));
+        assert_eq!(unwrap("  else begin\n      B;\n    end;"), "  else B;");
+        let two = "  if A then begin\n    asm\n      nop\n    end;\n    B;\n  end;";
+        assert_eq!(unwrap(two), two);
         let long = format!("WriteLn('{}');", "x".repeat(100));
         assert_eq!(unwrap(&format!("  if Condition = 1 then begin\n    {long}\n  end;")),
             format!("  if Condition = 1 then\n    {long}"));

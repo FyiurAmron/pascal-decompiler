@@ -72,6 +72,8 @@ pub struct LinkedProcedureOptions<'a> {
     pub line_tables: &'a BTreeMap<String, crate::tpulines::ProcLines>,
     pub renames: &'a IndexMap<String, String>,
     pub comments: bool,
+    /// Procedures whose body stays in assembly inside its regenerated frame.
+    pub assembly: &'a HashSet<i64>,
 }
 
 pub(crate) struct RelayNames {
@@ -202,7 +204,7 @@ pub(crate) fn render_linked_procedures_with_relay(
     context.spans.clone_from(&plan.starts);
     context.run_ranges.clone_from(&plan.run_ranges);
     context.params = options.slots.clone();
-    context.results = bodies.procedures.iter().filter_map(|body| {
+    context.results = bodies.procedures.iter().filter(|body| !options.assembly.contains(&body.start)).filter_map(|body| {
         let slots = options.slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
         crate::exe::result_type(&body.instructions, slots).map(|kind| (body.start, kind.into()))
     }).collect();
@@ -288,6 +290,24 @@ pub(crate) fn render_linked_procedures_with_relay(
                 statements, labels: BTreeMap::new(), stack_check: false, recorded_line,
             });
             special.insert(start, kind.to_owned());
+            continue;
+        }
+        if options.assembly.contains(&start) {
+            let mut statements = crate::span_text::unit_assembler_body(&instructions, &ctx, options.comments);
+            if !ctx.run_order.is_empty() {
+                statements.splice(..0, crate::s1b_help::run_pool_lines(&ctx).ok_or((start, "pool"))?);
+            }
+            procedures.push(ProcedureText {
+                start, name, recorded_line, statements,
+                header: frame_parameters(body.return_bytes), result: None,
+                locals: (body.sub_sp != 0).then(|| {
+                    ("Frame".to_owned(), format!("array[0..{}] of Byte", body.sub_sp - 1), 0)
+                }).into_iter().collect(),
+                labels: BTreeMap::new(), stack_check: body.stack_check,
+            });
+            if !body.far {
+                near.insert(start);
+            }
             continue;
         }
         let slots = options.slots.get(&start).cloned();
@@ -388,6 +408,13 @@ pub(crate) fn render_linked_procedures_with_relay(
         procedures, init, startup, special, publics, near, near_forwards,
         io_checked, io_minus, var_relaxed, gplus: bodies.gplus, votes,
     })
+}
+
+/// Value parameters that only reserve the bytes that the procedure pops.
+/// Strings and arrays would make TPC add their copy to the frame.
+fn frame_parameters(bytes: i64) -> String {
+    let words: Vec<_> = (0..bytes / 2).map(|index| format!("A{index}: Word")).collect();
+    if words.is_empty() { String::new() } else { format!("({})", words.join("; ")) }
 }
 
 /// Carry a converted body through header emission and optional TPU line relaying.

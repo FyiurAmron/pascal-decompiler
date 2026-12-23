@@ -318,6 +318,11 @@ pub struct SpanCtx {
     /// Recover string expressions with the stack scan of `s1b_compose`.
     pub compose: bool,
     pub main_comments: bool,
+    /// System routines by offset, for the notes on raw calls.
+    pub far_names: std::sync::Arc<HashMap<i64, String>>,
+    /// Declared variables, and the cells that stay numbers, for the
+    /// accumulator moves that stay in assembly.
+    pub accumulators: Option<std::sync::Arc<(IndexMap<i64, (String, String)>, HashSet<i64>)>>,
     /// Main-body heads kept as assembler after a blocked statement split.
     pub unlifted_sites: HashSet<i64>,
     pub funct: Option<String>,

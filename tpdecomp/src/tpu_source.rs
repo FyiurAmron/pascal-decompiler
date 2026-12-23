@@ -242,6 +242,7 @@ pub fn forged_implementation(
     let rendered = render_linked_procedures_with_relay(&plan, bodies, context, LinkedProcedureOptions {
         data_paragraph: forged.data_paragraph, slots: &slots, string_aliases: &aliases,
         recorded_lines: &recorded_lines, line_tables, renames: &renames, comments: true,
+        assembly: &Default::default(),
     }, crate::span_text::SpanOrigin::ForgedTpu, None, None, None).map_err(body_error)?;
     let source = rendered.render(UnitPreamble {
         unit_name: &unit.code.name, source: None, directives: (false, false, false),

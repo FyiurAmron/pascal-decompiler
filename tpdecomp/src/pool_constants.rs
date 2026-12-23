@@ -45,40 +45,54 @@ impl PoolReferences {
 }
 
 impl Pool {
-    /// Cover `low..high` with referenced records, or return None.
+    /// Cover `low..high` with records, or return None. TPC also keeps the
+    /// strings of dead statements, so a string may lack a reference.
     pub fn tile(
         data: &[u8], low: i64, high: i64, relocs: &HashSet<i64>, references: &PoolReferences,
     ) -> Option<Self> {
         if (low - 1..high).any(|at| relocs.contains(&at)) {
             return None;
         }
-        let mut pool = Self::default();
-        pool.extend(data.get(low as usize..high as usize)?, low, references).then_some(pool)
+        let data = data.get(low as usize..high as usize)?;
+        [false, true].into_iter().find_map(|dead| {
+            let mut pool = Self::default();
+            pool.extend(data, low, references, dead).then_some(pool)
+        })
     }
 
-    fn extend(&mut self, data: &[u8], at: i64, references: &PoolReferences) -> bool {
+    fn extend(&mut self, data: &[u8], at: i64, references: &PoolReferences, dead: bool) -> bool {
         let Some(&size) = data.first() else { return true };
         if references.bounds.contains(&at) && data.len() >= 8 {
             let bound = |start: usize| i32::from_le_bytes(data[start..start + 4].try_into().unwrap());
             if bound(0) <= bound(4) {
                 self.constants.insert(at, PoolConstant::Bounds(bound(0), bound(4)));
-                if self.extend(&data[8..], at + 8, references) {
+                if self.extend(&data[8..], at + 8, references, dead) {
                     return true;
                 }
                 self.constants.remove(&at);
             }
         }
-        if !references.pointers.contains(&at) {
-            return false;
-        }
         let end = usize::from(size) + 1;
         let text = data.get(1..end);
+        if !references.pointers.contains(&at) {
+            let inside = |offset: &i64| (at + 1..at + end as i64).contains(offset);
+            let Some(text) = text.filter(|text| {
+                dead && !text.contains(&0)
+                    && !references.pointers.iter().chain(&references.bounds).any(inside)
+            }) else { return false };
+            self.strings.insert(at, text.to_vec());
+            if self.extend(&data[end..], at + end as i64, references, dead) {
+                return true;
+            }
+            self.strings.remove(&at);
+            return false;
+        }
         // A zero byte is rare in text and common in a set.
         for plain in [true, false] {
             if !plain {
                 if let Some(bits) = data.first_chunk::<32>() {
                     self.constants.insert(at, PoolConstant::Set(*bits));
-                    if self.extend(&data[32..], at + 32, references) {
+                    if self.extend(&data[32..], at + 32, references, dead) {
                         return true;
                     }
                     self.constants.remove(&at);
@@ -86,7 +100,7 @@ impl Pool {
             }
             if let Some(text) = text.filter(|text| !text.contains(&0) == plain) {
                 self.strings.insert(at, text.to_vec());
-                if self.extend(&data[end..], at + end as i64, references) {
+                if self.extend(&data[end..], at + end as i64, references, dead) {
                     return true;
                 }
                 self.strings.remove(&at);
@@ -211,8 +225,13 @@ mod tests {
         assert_eq!(pool.constants[&11].statement(), ["  if False then if TSETP(nil)^ = [1..2,5,255] then;"]);
         assert!(pool.constants[&3].types().is_empty());
         assert_eq!(PoolConstant::Bounds(-3, 5).types(), ["  TRNGM3_5 = -3..5;"]);
-        let unreferenced = PoolReferences { pointers: [0, 11].into(), bounds: [3].into() };
-        assert!(Pool::tile(&data, 0, data.len() as i64, &HashSet::new(), &unreferenced).is_none());
+        // The string of a dead statement has no reference. A set needs one.
+        let tile = |pointers: [i64; 2]| {
+            let references = PoolReferences { pointers: pointers.into(), bounds: [3].into() };
+            Pool::tile(&data, 0, data.len() as i64, &HashSet::new(), &references)
+        };
+        assert_eq!(tile([0, 11]).unwrap().strings, pool.strings);
+        assert!(tile([0, 43]).is_none());
         assert!(Pool::tile(&data, 0, data.len() as i64, &[4].into(), &references).is_none());
     }
 

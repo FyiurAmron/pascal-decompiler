@@ -1776,7 +1776,7 @@ fn emit_independent_unit(
     let mut rendered = render_linked_procedures_with_relay(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
         data_paragraph, slots: &unit.slots, string_aliases: aliases,
         recorded_lines: &Default::default(), line_tables,
-        renames: &Default::default(), comments,
+        renames: &Default::default(), comments, assembly: &Default::default(),
     }, crate::span_text::SpanOrigin::LinkedUnit, relay_names, Some(audit), Some(cache)).ok()?;
     let mut uses = implementation.to_vec();
     if numeric_low || rendered.procedures.iter().flat_map(|body| &body.statements)

@@ -183,8 +183,10 @@ pub(crate) fn convert_span(
         .map(|(&offset, helper)| (offset, helper.name.clone())).collect();
     let starts = context.spans.iter().copied().collect();
     // Linked units use cross-unit signatures for rendering but infer
-    // frame locals only from same-paragraph calls.
-    let cross_bytes = (origin == SpanOrigin::PreEntry && !context.cross_bytes.is_empty()).then(|| {
+    // frame locals only from same-paragraph calls. The procedures of a
+    // program infer them from both.
+    let own_procedure = origin == SpanOrigin::PreEntry || context.compose;
+    let cross_bytes = (own_procedure && !context.cross_bytes.is_empty()).then(|| {
         context.cross_bytes.iter().map(|(&site, &bytes)| (site, bytes)).collect()
     });
     let mut evidence = frame_layout::linked_frame_evidence_for_dialect(
@@ -204,8 +206,22 @@ pub(crate) fn convert_span(
         return Err("shapes");
     }
     let ctx = &engine.ctx;
+    // The declaration makes TPC copy a value string. A copy that stays in
+    // the body would run twice.
+    let copied = ctx.slots.iter().enumerate().filter(|(_, slot)| {
+        !slot.is_var && !slot.is_link && !slot.is_result && slot.typename == "string"
+    }).all(|(index, _)| {
+        let name = crate::s1b_help::param_slot_name(index as i64);
+        ctx.param_temps.values().any(|copy| *copy == name)
+    });
+    if ctx.compose && !copied {
+        return Err("temps");
+    }
     let segments = ctx.code_units.keys().copied().collect();
-    if let Some(reason) = crate::exe::span_relocation_gate(&engine.insns, &segments, ctx.paragraph) {
+    // Without a project there is no unit to name. The calls that stay in
+    // assembly are data then.
+    let unnamed = ctx.compose && ctx.code_units.is_empty();
+    if let Some(reason) = crate::exe::span_relocation_gate(&engine.insns, &segments, ctx.paragraph).filter(|_| !unnamed) {
         return Err(reason);
     }
     // Additional label lines change a forged TPU's recorded line budget.
@@ -221,10 +237,16 @@ pub(crate) fn convert_span(
         .map(|(&offset, (name, _))| (offset, format!("{}{name}", ctx.prefix))).collect();
     let rendered = render_span_source(&engine.insns, span, &engine.found, AssemblyContext {
         code_units: &code_units, entries: &entries, system: ctx.system_seg,
-        far_names: None,
+        far_names: Some(&ctx.far_names),
         labels: &Default::default(), procedure_starts: &starts, paragraph: Some(ctx.paragraph),
         data_symbols: &data_symbols, data_names: &data_names, comments,
     }).ok_or("emit")?;
+    let mut rendered = rendered;
+    if let Some(accumulators) = &ctx.accumulators {
+        for line in &mut rendered {
+            crate::main_text::bind_accumulator_global(&mut line.identity, &accumulators.0, &accumulators.1);
+        }
+    }
     let line_identities: Vec<_> = rendered.iter().map(SpanSourceLine::view).collect();
     let lines = line_identities.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
     frame_layout::trim_local_declarations(
@@ -426,7 +448,7 @@ pub(crate) fn unit_assembler_body(insns: &[MInsn], context: &SpanCtx, comments: 
     let starts = context.spans.iter().copied().collect();
     assembler_lines(insns, AssemblyContext {
         code_units: &code_units, entries: &entries, system: context.system_seg,
-        far_names: None,
+        far_names: Some(&context.far_names),
         labels: &Default::default(), procedure_starts: &starts, paragraph: Some(context.paragraph),
         data_symbols: &Default::default(), data_names: &Default::default(), comments,
     }).into_iter().map(|line| line.text).collect()
@@ -512,7 +534,7 @@ pub(crate) fn assembler_items(
             crate::s1a::shortenable_jump(insn)
                 && i64::from((target - insn.end()) as i16).abs() > 127
         });
-        let unbound_far = program_listing && insn.far_call.is_some_and(|(target, _)| {
+        let unbound_far = insn.far_call.is_some_and(|(target, _)| {
             !context.code_units.contains_key(&target)
         });
         if unbound_far || !unshortenable && insn.far_call.is_none() {

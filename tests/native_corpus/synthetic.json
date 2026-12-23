@@ -5,8 +5,7 @@
  "large/7.01d/A2.EXE": [
   "A2.PAS: <head>: declaration G0356: string -> None",
   "A2.PAS: <head>: declaration G04D6: Text -> None",
-  "A2.PAS: <head>: storage extent 1414 -> 902",
-  "A2.PAS: <head>: directives [] -> ['{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+  "A2.PAS: <head>: storage extent 1414 -> 902"
  ],
  "large/7.01d/A3.EXE": [
   "A3.PAS: routine names or order differ"
@@ -38,20 +37,17 @@
   "A6.PAS: tpd_code_prefix_02: header 'procedure TPD_CODE_PREFIX_02;' -> 'function TPD_CODE_PREFIX_02(A1: string): string;'",
   "A6.PAS: tpd_code_prefix_02: storage extent 0 -> 2",
   "A6.PAS: tpd_code_prefix_02: lost statement 'assembler'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_01 end'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_01'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'"
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'",
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'"
  ],
  "large/7.01d/A7.EXE": [
   "A7.PAS: <head>: declaration G0084: Integer -> LongInt",
   "A7.PAS: <head>: declaration G0086: Integer -> None",
   "A7.PAS: <head>: declaration G02CA: Text -> None",
   "A7.PAS: <head>: storage extent 858 -> 376",
+  "A7.PAS: <head>: directives ['{$S-}'] -> []",
   "A7.PAS: <head>: lost statement 'P0149'",
   "A7.PAS: <head>: lost statement 'P01A8'",
   "A7.PAS: <head>: lost statement 'WriteLn(G02CA, G0084, G008C, G018C)'",
@@ -74,8 +70,7 @@
  "large/7.01g/A2.EXE": [
   "A2.PAS: <head>: declaration G0356: string -> None",
   "A2.PAS: <head>: declaration G04D6: Text -> None",
-  "A2.PAS: <head>: storage extent 1414 -> 902",
-  "A2.PAS: <head>: directives ['{$G+}'] -> ['{$G+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+  "A2.PAS: <head>: storage extent 1414 -> 902"
  ],
  "large/7.01g/A3.EXE": [
   "A3.PAS: routine names or order differ"
@@ -107,21 +102,18 @@
   "A6.PAS: tpd_code_prefix_02: header 'procedure TPD_CODE_PREFIX_02;' -> 'function TPD_CODE_PREFIX_02(A1: string): string;'",
   "A6.PAS: tpd_code_prefix_02: storage extent 0 -> 2",
   "A6.PAS: tpd_code_prefix_02: lost statement 'assembler'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_01 end'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
   "A6.PAS: tpd_code_prefix_02: added assembly 'db $68, $FF, $00'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_01'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'"
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'",
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'"
  ],
  "large/7.01g/A7.EXE": [
   "A7.PAS: <head>: declaration G0084: Integer -> LongInt",
   "A7.PAS: <head>: declaration G0086: Integer -> None",
   "A7.PAS: <head>: declaration G02CA: Text -> None",
   "A7.PAS: <head>: storage extent 858 -> 378",
+  "A7.PAS: <head>: directives ['{$G+}', '{$S-}'] -> ['{$G+}']",
   "A7.PAS: <head>: lost statement 'P0142'",
   "A7.PAS: <head>: lost statement 'P019E'",
   "A7.PAS: <head>: added assembly 'call P0142'",
@@ -142,8 +134,7 @@
  "large/7.01r/A2.EXE": [
   "A2.PAS: <head>: declaration G0356: string -> None",
   "A2.PAS: <head>: declaration G04D6: Text -> None",
-  "A2.PAS: <head>: storage extent 1414 -> 902",
-  "A2.PAS: <head>: directives [] -> ['{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+  "A2.PAS: <head>: storage extent 1414 -> 902"
  ],
  "large/7.01r/A3.EXE": [
   "A3.PAS: routine names or order differ"
@@ -175,21 +166,18 @@
   "A6.PAS: tpd_code_prefix_02: header 'procedure TPD_CODE_PREFIX_02;' -> 'function TPD_CODE_PREFIX_02(A1: string): string;'",
   "A6.PAS: tpd_code_prefix_02: storage extent 0 -> 2",
   "A6.PAS: tpd_code_prefix_02: lost statement 'assembler'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_01 end'",
   "A6.PAS: tpd_code_prefix_02: added assembly 'db $8B, $F8'",
   "A6.PAS: tpd_code_prefix_02: added assembly 'db $8A, $C8'",
   "A6.PAS: tpd_code_prefix_02: added assembly 'db $8B, $F8'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_01'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'"
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'",
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'"
  ],
  "large/7.01r/A7.EXE": [
   "A7.PAS: <head>: declaration G0084: Integer -> LongInt",
   "A7.PAS: <head>: declaration G0086: Integer -> None",
   "A7.PAS: <head>: declaration G02CA: Text -> None",
   "A7.PAS: <head>: storage extent 858 -> 376",
+  "A7.PAS: <head>: directives ['{$S-}'] -> []",
   "A7.PAS: <head>: lost statement 'P0161'",
   "A7.PAS: <head>: lost statement 'WriteLn(G02CA, G0084, G008C, G018C)'",
   "A7.PAS: <head>: lost statement \"WriteLn(G02CA, 'gt')\"",
@@ -226,8 +214,7 @@
  "large/7.01s/A2.EXE": [
   "A2.PAS: <head>: declaration G0356: string -> None",
   "A2.PAS: <head>: declaration G04D6: Text -> None",
-  "A2.PAS: <head>: storage extent 1414 -> 902",
-  "A2.PAS: <head>: directives ['{$S-}'] -> ['{$S-}', '{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+  "A2.PAS: <head>: storage extent 1414 -> 902"
  ],
  "large/7.01s/A3.EXE": [
   "A3.PAS: routine names or order differ"
@@ -258,14 +245,10 @@
   "A6.PAS: tpd_code_prefix_02: header 'procedure TPD_CODE_PREFIX_02;' -> 'function TPD_CODE_PREFIX_02(A1: string): string;'",
   "A6.PAS: tpd_code_prefix_02: storage extent 0 -> 2",
   "A6.PAS: tpd_code_prefix_02: lost statement 'assembler'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_01 end'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_01'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'"
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'",
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'"
  ],
  "large/7.01s/A7.EXE": [
   "A7.PAS: <head>: declaration G0084: Integer -> LongInt",
@@ -294,8 +277,7 @@
  "large/7.0d/A2.EXE": [
   "A2.PAS: <head>: declaration G0356: string -> None",
   "A2.PAS: <head>: declaration G04D6: Text -> None",
-  "A2.PAS: <head>: storage extent 1414 -> 902",
-  "A2.PAS: <head>: directives [] -> ['{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+  "A2.PAS: <head>: storage extent 1414 -> 902"
  ],
  "large/7.0d/A3.EXE": [
   "A3.PAS: routine names or order differ"
@@ -327,20 +309,17 @@
   "A6.PAS: tpd_code_prefix_02: header 'procedure TPD_CODE_PREFIX_02;' -> 'function TPD_CODE_PREFIX_02(A1: string): string;'",
   "A6.PAS: tpd_code_prefix_02: storage extent 0 -> 2",
   "A6.PAS: tpd_code_prefix_02: lost statement 'assembler'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_01 end'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_01'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'"
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'",
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'"
  ],
  "large/7.0d/A7.EXE": [
   "A7.PAS: <head>: declaration G0084: Integer -> LongInt",
   "A7.PAS: <head>: declaration G0086: Integer -> None",
   "A7.PAS: <head>: declaration G02CA: Text -> None",
   "A7.PAS: <head>: storage extent 858 -> 376",
+  "A7.PAS: <head>: directives ['{$S-}'] -> []",
   "A7.PAS: <head>: lost statement 'P0149'",
   "A7.PAS: <head>: lost statement 'P01A8'",
   "A7.PAS: <head>: lost statement 'WriteLn(G02CA, G0084, G008C, G018C)'",
@@ -363,8 +342,7 @@
  "large/7.0g/A2.EXE": [
   "A2.PAS: <head>: declaration G0356: string -> None",
   "A2.PAS: <head>: declaration G04D6: Text -> None",
-  "A2.PAS: <head>: storage extent 1414 -> 902",
-  "A2.PAS: <head>: directives ['{$G+}'] -> ['{$G+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+  "A2.PAS: <head>: storage extent 1414 -> 902"
  ],
  "large/7.0g/A3.EXE": [
   "A3.PAS: routine names or order differ"
@@ -396,21 +374,18 @@
   "A6.PAS: tpd_code_prefix_02: header 'procedure TPD_CODE_PREFIX_02;' -> 'function TPD_CODE_PREFIX_02(A1: string): string;'",
   "A6.PAS: tpd_code_prefix_02: storage extent 0 -> 2",
   "A6.PAS: tpd_code_prefix_02: lost statement 'assembler'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_01 end'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
   "A6.PAS: tpd_code_prefix_02: added assembly 'db $68, $FF, $00'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_01'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'"
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'",
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'"
  ],
  "large/7.0g/A7.EXE": [
   "A7.PAS: <head>: declaration G0084: Integer -> LongInt",
   "A7.PAS: <head>: declaration G0086: Integer -> None",
   "A7.PAS: <head>: declaration G02CA: Text -> None",
   "A7.PAS: <head>: storage extent 858 -> 378",
+  "A7.PAS: <head>: directives ['{$G+}', '{$S-}'] -> ['{$G+}']",
   "A7.PAS: <head>: lost statement 'P0142'",
   "A7.PAS: <head>: lost statement 'P019E'",
   "A7.PAS: <head>: added assembly 'call P0142'",
@@ -431,8 +406,7 @@
  "large/7.0r/A2.EXE": [
   "A2.PAS: <head>: declaration G0356: string -> None",
   "A2.PAS: <head>: declaration G04D6: Text -> None",
-  "A2.PAS: <head>: storage extent 1414 -> 902",
-  "A2.PAS: <head>: directives [] -> ['{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+  "A2.PAS: <head>: storage extent 1414 -> 902"
  ],
  "large/7.0r/A3.EXE": [
   "A3.PAS: routine names or order differ"
@@ -464,21 +438,18 @@
   "A6.PAS: tpd_code_prefix_02: header 'procedure TPD_CODE_PREFIX_02;' -> 'function TPD_CODE_PREFIX_02(A1: string): string;'",
   "A6.PAS: tpd_code_prefix_02: storage extent 0 -> 2",
   "A6.PAS: tpd_code_prefix_02: lost statement 'assembler'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_01 end'",
   "A6.PAS: tpd_code_prefix_02: added assembly 'db $8B, $F8'",
   "A6.PAS: tpd_code_prefix_02: added assembly 'db $8A, $C8'",
   "A6.PAS: tpd_code_prefix_02: added assembly 'db $8B, $F8'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_01'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'"
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'",
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'"
  ],
  "large/7.0r/A7.EXE": [
   "A7.PAS: <head>: declaration G0084: Integer -> LongInt",
   "A7.PAS: <head>: declaration G0086: Integer -> None",
   "A7.PAS: <head>: declaration G02CA: Text -> None",
   "A7.PAS: <head>: storage extent 858 -> 376",
+  "A7.PAS: <head>: directives ['{$S-}'] -> []",
   "A7.PAS: <head>: lost statement 'P0161'",
   "A7.PAS: <head>: lost statement 'WriteLn(G02CA, G0084, G008C, G018C)'",
   "A7.PAS: <head>: lost statement \"WriteLn(G02CA, 'gt')\"",
@@ -515,8 +486,7 @@
  "large/7.0s/A2.EXE": [
   "A2.PAS: <head>: declaration G0356: string -> None",
   "A2.PAS: <head>: declaration G04D6: Text -> None",
-  "A2.PAS: <head>: storage extent 1414 -> 902",
-  "A2.PAS: <head>: directives ['{$S-}'] -> ['{$S-}', '{$I-}', '{$I+}', '{$I-}', '{$I+}', '{$I-}', '{$I+}']"
+  "A2.PAS: <head>: storage extent 1414 -> 902"
  ],
  "large/7.0s/A3.EXE": [
   "A3.PAS: routine names or order differ"
@@ -547,14 +517,10 @@
   "A6.PAS: tpd_code_prefix_02: header 'procedure TPD_CODE_PREFIX_02;' -> 'function TPD_CODE_PREFIX_02(A1: string): string;'",
   "A6.PAS: tpd_code_prefix_02: storage extent 0 -> 2",
   "A6.PAS: tpd_code_prefix_02: lost statement 'assembler'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "A6.PAS: tpd_code_prefix_02: lost statement 'asm call TPD_CODE_PREFIX_01 end'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
   "A6.PAS: tpd_code_prefix_02: lost statement 'TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_01'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'",
-  "A6.PAS: tpd_code_prefix_02: added assembly 'call near ptr TPD_CODE_PREFIX_02'"
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'",
+  "A6.PAS: tpd_code_prefix_02: added assembly 'call TPD_CODE_PREFIX_02'"
  ],
  "large/7.0s/A7.EXE": [
   "A7.PAS: <head>: declaration G0084: Integer -> LongInt",
@@ -602,20 +568,12 @@
  ],
  "small/M07.EXE": [
   "M07.PAS: <head>: declaration G0152: Text -> None",
-  "M07.PAS: <head>: storage extent 514 -> 2",
-  "M07.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'"
+  "M07.PAS: <head>: storage extent 514 -> 2"
  ],
  "small/M08.EXE": [
   "M08.PAS: <head>: declaration G0050: string -> None",
   "M08.PAS: <head>: storage extent 256 -> 2",
-  "M08.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "M08.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "M08.PAS: tpd_code_prefix_00: added assembly 'mov di, offset F0050'",
-  "M08.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
-  "M08.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'"
- ],
- "small/M09.EXE": [
-  "M09.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'"
+  "M08.PAS: tpd_code_prefix_00: added assembly 'mov di, offset F0050'"
  ],
  "small/M10.EXE": [
   "M10.PAS: <head>: declaration G0152: Text -> None",
@@ -626,7 +584,7 @@
   "M10.PAS: tpd_code_prefix_00: lost statement 'assembler'",
   "M10.PAS: tpd_code_prefix_00: lost statement 'TPD_CODE_PREFIX_00'",
   "M10.PAS: tpd_code_prefix_00: added assembly ('jge', 27, False)",
-  "M10.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'"
+  "M10.PAS: tpd_code_prefix_00: added assembly 'call TPD_CODE_PREFIX_00'"
  ],
  "small/M11.EXE": [
   "M11.PAS: <head>: declaration G0152: Text -> None",
@@ -645,8 +603,7 @@
   "M13.PAS: <head>: directives ['{$S-}'] -> []",
   "M13.PAS: <head>: lost statement 'var'",
   "M13.PAS: tpd_code_prefix_00: header 'procedure TPD_CODE_PREFIX_00;' -> 'function TPD_CODE_PREFIX_00(A1: string): string;'",
-  "M13.PAS: tpd_code_prefix_00: lost statement 'assembler'",
-  "M13.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 + 2h end'"
+  "M13.PAS: tpd_code_prefix_00: lost statement 'assembler'"
  ],
  "small/M14.EXE": [
   "M14.PAS: <head>: declaration G0152: Text -> None",
@@ -659,7 +616,6 @@
   "M15.PAS: <head>: declaration G0152: Text -> None",
   "M15.PAS: <head>: storage extent 512 -> 0",
   "M15.PAS: <head>: lost statement 'var'",
-  "M15.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
   "M15.PAS: tpd_code_prefix_00: lost statement \"WriteLn(G0152, 'y')\""
  ],
  "small/M16.EXE": [
@@ -668,8 +624,7 @@
   "M16.PAS: <head>: lost statement 'var'",
   "M16.PAS: tpd_code_prefix_00: lost statement \"Write(G0152, 'a')\"",
   "M16.PAS: tpd_code_prefix_00: lost statement \"Write(G0152, 'b')\"",
-  "M16.PAS: tpd_code_prefix_00: lost statement \"Write(G0152, 'c')\"",
-  "M16.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'"
+  "M16.PAS: tpd_code_prefix_00: lost statement \"Write(G0152, 'c')\""
  ],
  "small/M17.EXE": [
   "M17.PAS: <head>: declaration G0152: Text -> None",
@@ -684,7 +639,7 @@
   "M18.PAS: tpd_code_prefix_00: directives ['{$S+}'] -> []",
   "M18.PAS: tpd_code_prefix_00: lost statement 'assembler'",
   "M18.PAS: tpd_code_prefix_00: lost statement 'TPD_CODE_PREFIX_00'",
-  "M18.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'"
+  "M18.PAS: tpd_code_prefix_00: added assembly 'call TPD_CODE_PREFIX_00'"
  ],
  "small/M20.EXE": [
   "M20.PAS: <head>: declaration P0050: Word -> None",
@@ -697,13 +652,11 @@
   "M20.PAS: tpd_code_prefix_00: storage extent 0 -> 10",
   "M20.PAS: tpd_code_prefix_00: directives ['{$S+}'] -> []",
   "M20.PAS: tpd_code_prefix_00: lost statement 'assembler'",
-  "M20.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 + 8h end'",
   "M20.PAS: tpd_code_prefix_00: added assembly 'db $8B, $F8'"
  ],
  "small/M21.EXE": [
   "M21.PAS: <head>: declaration G0152: Text -> None",
-  "M21.PAS: <head>: storage extent 514 -> 2",
-  "M21.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'"
+  "M21.PAS: <head>: storage extent 514 -> 2"
  ],
  "small/M22.EXE": [
   "M22.PAS: <head>: declaration G0166: Text -> None",
@@ -731,8 +684,7 @@
  ],
  "small/M26.EXE": [
   "M26.PAS: <head>: declaration G0152: Text -> None",
-  "M26.PAS: <head>: storage extent 514 -> 2",
-  "M26.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'"
+  "M26.PAS: <head>: storage extent 514 -> 2"
  ],
  "small/M27.EXE": [
   "M27.PAS: <head>: added assembly 'mov word ptr P0050, ax'"
@@ -741,11 +693,15 @@
   "M28.PAS: <head>: declaration G0152: Text -> None",
   "M28.PAS: <head>: storage extent 512 -> 0",
   "M28.PAS: <head>: lost statement 'var'",
-  "M28.PAS: tpd_code_prefix_00: lost statement 'WriteLn(G0152, L2)'",
-  "M28.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'"
+  "M28.PAS: tpd_code_prefix_00: lost statement 'WriteLn(G0152, L2)'"
  ],
  "small/M29.EXE": [
-  "M29.PAS: routine names or order differ"
+  "M29.PAS: <head>: declaration G0152: Text -> None",
+  "M29.PAS: <head>: storage extent 512 -> 0",
+  "M29.PAS: <head>: lost statement 'var'",
+  "M29.PAS: tpd_code_prefix_01: lost statement \"WriteLn(G0152, 'a')\"",
+  "M29.PAS: tpd_code_prefix_01: lost statement 'TPD_CODE_PREFIX_01'",
+  "M29.PAS: tpd_code_prefix_01: unexplained statement \"WriteLn('a')\""
  ],
  "small/M30.EXE": [
   "M30.PAS: routine names or order differ"
@@ -772,10 +728,7 @@
   "M34.PAS: <head>: declaration G0156: string -> None",
   "M34.PAS: <head>: storage extent 518 -> 6",
   "M34.PAS: tpd_code_prefix_00: lost statement 'A0 := 1'",
-  "M34.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "M34.PAS: tpd_code_prefix_00: added assembly 'mov di, offset F0052'",
-  "M34.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
-  "M34.PAS: tpd_code_prefix_00: unexplained statement 'A0 := 131073'"
+  "M34.PAS: tpd_code_prefix_00: added assembly 'mov di, offset F0052'"
  ],
  "small/M35.EXE": [
   "M35.PAS: <head>: declaration G0152: Text -> None",
@@ -802,8 +755,7 @@
   "M41.PAS: <head>: declaration G0252: Text -> None",
   "M41.PAS: <head>: storage extent 768 -> 256",
   "M41.PAS: tpd_code_prefix_00: lost statement 'WriteLn(G0252, A0)'",
-  "M41.PAS: tpd_code_prefix_00: lost statement \"if False then G0052 := 'q'\"",
-  "M41.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'"
+  "M41.PAS: tpd_code_prefix_00: lost statement \"if False then G0052 := 'q'\""
  ],
  "small/M42.EXE": [
   "M42.PAS: <head>: declaration G0352: Text -> None",
@@ -814,10 +766,6 @@
   "M43.PAS: <head>: declaration G0154: Text -> None",
   "M43.PAS: <head>: declaration G0254: Text -> None",
   "M43.PAS: <head>: storage extent 770 -> 258"
- ],
- "small/M44.EXE": [
-  "M44.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "M44.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'"
  ],
  "small/N01.EXE": [
   "N01.PAS: <head>: declaration G0352: Text -> None",
@@ -856,10 +804,11 @@
   "N06.PAS: <head>: added assembly 'mov di, offset P0050'"
  ],
  "small/N08.EXE": [
+  "N08.PAS: <head>: declaration G006C: Word -> LongInt",
+  "N08.PAS: <head>: declaration G006E: Integer -> None",
   "N08.PAS: <head>: declaration G007E: Integer -> None",
   "N08.PAS: <head>: declaration G0180: Text -> None",
-  "N08.PAS: <head>: storage extent 560 -> 46",
-  "N08.PAS: <head>: added assembly 'mov di, offset F0052'"
+  "N08.PAS: <head>: storage extent 560 -> 46"
  ],
  "small/N10.EXE": [
   "N10.PAS: <head>: declaration P0050: Word -> None",
@@ -890,7 +839,7 @@
   "N14.PAS: tpd_code_prefix_00: lost statement 'assembler'",
   "N14.PAS: tpd_code_prefix_00: lost statement 'TPD_CODE_PREFIX_00'",
   "N14.PAS: tpd_code_prefix_00: added assembly ('jg', 32, False)",
-  "N14.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'",
+  "N14.PAS: tpd_code_prefix_00: added assembly 'call TPD_CODE_PREFIX_00'",
   "N14.PAS: tpd_code_prefix_00: added assembly 'db $8B, $C8'",
   "N14.PAS: tpd_code_prefix_00: added assembly 'db $8B, $DA'"
  ],
@@ -901,21 +850,19 @@
   "N15.PAS: tpd_code_prefix_00: header 'procedure TPD_CODE_PREFIX_00;' -> 'procedure TPD_CODE_PREFIX_00(var A0: Word; A1: Word);'",
   "N15.PAS: tpd_code_prefix_00: directives ['{$S+}'] -> []",
   "N15.PAS: tpd_code_prefix_00: lost statement 'assembler'",
-  "N15.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 + 8h end'",
   "N15.PAS: tpd_code_prefix_00: added assembly 'mov ax, word ptr [bp + 4]'",
   "N15.PAS: tpd_code_prefix_00: added assembly 'db $8B, $C8'",
   "N15.PAS: tpd_code_prefix_00: added assembly 'db $8B, $DA'",
   "N15.PAS: tpd_code_prefix_00: added assembly 'db $03, $C1'",
   "N15.PAS: tpd_code_prefix_00: added assembly 'db $13, $D3'",
   "N15.PAS: tpd_code_prefix_00: added assembly 'mov di, offset F0050'",
-  "N15.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'"
+  "N15.PAS: tpd_code_prefix_00: added assembly 'call TPD_CODE_PREFIX_00'"
  ],
  "small/N16.EXE": [
   "N16.PAS: <head>: declaration G0152: Text -> None",
   "N16.PAS: <head>: storage extent 512 -> 0",
   "N16.PAS: <head>: lost statement 'var'",
-  "N16.PAS: tpd_code_prefix_00: lost statement 'WriteLn(G0152, L256)'",
-  "N16.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'"
+  "N16.PAS: tpd_code_prefix_00: lost statement 'WriteLn(G0152, L256)'"
  ],
  "small/N17.EXE": [
   "N17.PAS: routine names or order differ"
@@ -929,7 +876,7 @@
   "N18.PAS: tpd_code_prefix_00: lost statement 'assembler'",
   "N18.PAS: tpd_code_prefix_00: lost statement 'TPD_CODE_PREFIX_00'",
   "N18.PAS: tpd_code_prefix_00: added assembly ('jge', 27, False)",
-  "N18.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'"
+  "N18.PAS: tpd_code_prefix_00: added assembly 'call TPD_CODE_PREFIX_00'"
  ],
  "small/N19.EXE": [
   "N19.PAS: routine names or order differ"
@@ -952,9 +899,13 @@
   "N23.PAS: <head>: declaration G0052: Text -> None",
   "N23.PAS: <head>: declaration G0158: Text -> None",
   "N23.PAS: <head>: storage extent 520 -> 8",
+  "N23.PAS: <head>: directives ['{$S-}'] -> []",
   "N23.PAS: tpd_code_prefix_00: header 'procedure TPD_CODE_PREFIX_00;' -> 'procedure TPD_CODE_PREFIX_00(A0: Pointer; A1: Word);'",
+  "N23.PAS: tpd_code_prefix_00: directives ['{$S+}'] -> []",
+  "N23.PAS: tpd_code_prefix_00: lost statement 'assembler'",
   "N23.PAS: tpd_code_prefix_00: lost statement 'TPD_CODE_PREFIX_00'",
-  "N23.PAS: tpd_code_prefix_00: added assembly 'mov di, offset F0052'"
+  "N23.PAS: tpd_code_prefix_00: added assembly 'mov di, offset F0052'",
+  "N23.PAS: tpd_code_prefix_00: added assembly 'call TPD_CODE_PREFIX_00'"
  ],
  "small/N24.EXE": [
   "N24.PAS: <head>: declaration G0052: Text -> None",
@@ -966,7 +917,7 @@
   "N24.PAS: tpd_code_prefix_00: lost statement 'assembler'",
   "N24.PAS: tpd_code_prefix_00: lost statement 'TPD_CODE_PREFIX_00'",
   "N24.PAS: tpd_code_prefix_00: added assembly 'mov di, offset F0052'",
-  "N24.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'"
+  "N24.PAS: tpd_code_prefix_00: added assembly 'call TPD_CODE_PREFIX_00'"
  ],
  "small/N25.EXE": [
   "N25.PAS: routine names or order differ"
@@ -987,8 +938,7 @@
   "N27.PAS: <head>: directives ['{$S-}'] -> []",
   "N27.PAS: <head>: lost statement 'var'",
   "N27.PAS: tpd_code_prefix_00: header 'procedure TPD_CODE_PREFIX_00;' -> 'function TPD_CODE_PREFIX_00(A1: Word): string;'",
-  "N27.PAS: tpd_code_prefix_00: lost statement 'assembler'",
-  "N27.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 + 2h end'"
+  "N27.PAS: tpd_code_prefix_00: lost statement 'assembler'"
  ],
  "small/N28.EXE": [
   "N28.PAS: <head>: declaration P0050: Word -> None",
@@ -996,8 +946,7 @@
   "N28.PAS: <head>: storage extent 514 -> 0",
   "N28.PAS: <head>: directives ['{$S-}'] -> []",
   "N28.PAS: <head>: lost statement 'var'",
-  "N28.PAS: tpd_code_prefix_00: lost statement 'assembler'",
-  "N28.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 + 2h end'"
+  "N28.PAS: tpd_code_prefix_00: lost statement 'assembler'"
  ],
  "small/N29.EXE": [
   "N29.PAS: <head>: declaration G0152: Text -> None",
@@ -1008,7 +957,7 @@
   "N29.PAS: tpd_code_prefix_00: directives ['{$S+}'] -> []",
   "N29.PAS: tpd_code_prefix_00: lost statement 'assembler'",
   "N29.PAS: tpd_code_prefix_00: lost statement 'TPD_CODE_PREFIX_00'",
-  "N29.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'"
+  "N29.PAS: tpd_code_prefix_00: added assembly 'call TPD_CODE_PREFIX_00'"
  ],
  "small/N30.EXE": [
   "N30.PAS: <head>: declaration G0152: Text -> None",
@@ -1016,9 +965,7 @@
  ],
  "small/N31.EXE": [
   "N31.PAS: <head>: declaration G0152: Text -> None",
-  "N31.PAS: <head>: storage extent 514 -> 2",
-  "N31.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "N31.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'"
+  "N31.PAS: <head>: storage extent 514 -> 2"
  ],
  "small/N32.EXE": [
   "N32.PAS: <head>: declaration G0052: Text -> None",
@@ -1038,8 +985,6 @@
   "N35.PAS: <head>: added assembly ('je', 74, False)"
  ],
  "small/N36.EXE": [
-  "N36.PAS: tpd_code_prefix_00: lost statement 'asm call TPD_CODE_PREFIX_00 end'",
-  "N36.PAS: tpd_code_prefix_00: added assembly 'mov di, offset G0050'",
-  "N36.PAS: tpd_code_prefix_00: added assembly 'call near ptr TPD_CODE_PREFIX_00'"
+  "N36.PAS: tpd_code_prefix_00: added assembly 'mov di, offset G0050'"
  ]
 }

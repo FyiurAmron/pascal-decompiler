@@ -60,7 +60,10 @@ def instruction(line):
         if values[0] in SHORT and len(values) == (3 if values[0] == 0xE9 else 2):
             return SHORT[values[0]], None, False
     jump = re.fullmatch(rf"({JUMP}) (?:near ptr |short )?@?L([0-9A-F]{{4}})", code)
-    return (jump[1], int(jump[2], 16), True) if jump else code
+    if jump:
+        return jump[1], int(jump[2], 16), True
+    # A call to a procedure of the same source is near either way.
+    return re.sub(r"^call near ptr (?=[A-Za-z_]\w*$)", "call ", code)
 
 
 def parse(text):
@@ -69,7 +72,7 @@ def parse(text):
     # Comments spanning lines are documentation. Inline ones name branches.
     text = re.sub(r"\{[^}]*\n[^}]*\}|\(\*.*?\*\)", " ", text, flags=re.S)
     current = Routine("")
-    routines, in_asm = [current], False
+    routines, forwards, in_asm = [current], {}, False
     for line in text.splitlines():
         line = line.strip()
         code = strip(line).strip()
@@ -82,14 +85,23 @@ def parse(text):
         if code == "asm":
             in_asm = True
             continue
+        inline = re.fullmatch(r"asm (.+) end;?", code)
+        if inline:
+            current.asm.append(instruction(inline[1]))
+            continue
         if not code or re.fullmatch(r"L[0-9A-F]{4}:", code) or code.startswith("label "):
             if line.startswith(("{$", "(*$")):
                 current.directives.append(line)
             continue
         header = HEADER.match(code)
+        if header and code.endswith(" forward;"):
+            forwards[header[2].lower()] = code.removesuffix(" forward;")
+            continue
         field = FIELD.match(code)
         if header:
-            current = Routine(header[2].lower(), code)
+            # The body of a forward declaration omits the parameters.
+            name = header[2].lower()
+            current = Routine(name, forwards.get(name, code))
             routines.append(current)
         elif code.startswith("uses "):
             current.uses.append([name.strip() for name in code[5:-1].split(",")])
@@ -142,6 +154,9 @@ def same_instruction(rust, python):
 
 
 def same_statement(python, rust):
+    # The unit name of a call is optional.
+    if re.sub(r"^TPD[0-9A-F]{4}\.(?=P[0-9A-F]{4}\b)", "", python) == rust:
+        return True
     # A string compared or cleared through its length byte.
     return python == rust or "''" in rust and "''" not in python \
         and re.sub(r"''", "0", rust) == python
@@ -224,7 +239,12 @@ def compare(python, rust, companions=frozenset()):
         joins = any(" + " in s and "'" in s for s in extra)
         found += compare_fields(p.fields, r.fields, notes, joins)
         directives = [d for d in r.directives if d != "{$V-}" or d in p.directives]
-        if directives != p.directives:
+        # One {$I-} region or a pair around each statement: the generated
+        # code is the same, and an exact link checks it.
+        io = lambda side: [d for d in side if not d.upper().startswith("{$I")]
+        if directives != p.directives and io(directives) == io(p.directives):
+            notes.add("policy: scope of the I/O checks")
+        elif directives != p.directives:
             found.append(f"directives {p.directives} -> {r.directives}")
         elif r.directives != p.directives:
             notes.add("policy: relaxed VAR string checks")

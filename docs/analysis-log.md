@@ -13289,6 +13289,62 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-24 Two losses of the procedure decoder against the old default:
+  - A routine-by-routine comparison of `--only-main` output against the
+    `6c8b23d0` binary (159 inputs: `corpus/synthetic`, the five corpus EXEs
+    and the probe programs) found two places where the new decoder was
+    worse. Both are fixed; every other finding is spelling, not lost code.
+  - A conditional goto to an instruction that stays in assembly was dropped,
+    so its test stayed in assembly too (LONGTWIN in `tests/native_splice.rs`).
+    A Pascal label can stand before an assembly block, so under
+    `compose` such a goto is kept. A plain `jmp` is not turned into a bare
+    `goto`: that splits the block and gains nothing. OTCHLAN gains nine
+    conditional gotos (98 to 107 `goto` tokens, 93 bare) and its main
+    source drops from 1,971 to 1,899 assembly instructions.
+  - Accumulator moves left in assembly lost their variable names
+    (`[B00D8]` became `[0D8h]`): the old route named them in
+    `bind_accumulator_globals`, the procedure decoder did not.
+    `SpanCtx.accumulators` now carries the declared variables there.
+    OTCHLAN is back to 92 named operands, DIGIWARR to 10.
+  - Over the 159 inputs the main sources now have 15,902 assembly
+    instructions against 16,878 for `6c8b23d0`; no input has more.
+- 2026-12-23 One decoder for the procedures of a program:
+  - The entry below describes two routes, a choice by assembly share and a
+    second try after an inexact link. All of that is gone. The procedures
+    are always decoded like those of a unit.
+  - The 120 DIGIWARR differences were not caused by the decoder. The
+    initialized data prefix was dropped when no `{$S-}` followed the
+    variables, and numbers that equal an entry address became `offset P`.
+    The second one now needs the segment next to it: CS or a relocated
+    segment word. The other route only hid both.
+  - Three calls in OTCHLAN and one in DIGIWARR were lost because frame
+    locals took no evidence from cross-unit calls.
+  - One procedure that does not convert keeps its body in assembly inside
+    its own frame. It no longer changes the decoding of the others. If the
+    segment itself cannot be divided, the code before the entry stays whole.
+  - New programs (`probes/py/onedecoder_probe.py`) failed although the
+    corpus was exact: value strings of different sizes were copied twice,
+    a LongInt that is only tested was typed as two words, and a file named
+    like a reserved word gave an invalid program name. These are fixed.
+  - `OPENS` passes `'abc'` to `const A: array of Char`. TPC puts it in the
+    initialized data at ds:0002h, so the rebuilt System needs that prefix as
+    a typed constant. The anchor search skipped `mov di, 2` because numbers
+    below 10 have no `h` suffix, and would have taken the count `mov ax, 2`
+    first. It now prefers the offset of a `ds:reg` far pointer, and `OPENS`
+    rebuilds exactly with the recovered `SYSTEM.TPU`.
+  - TPC 7.0 refuses a statement part with 900 dead strings and accepts 700.
+  - The link check did not count `asm call X end;` as assembly. Counted the
+    same way, the synthetic sources went from 9,882 to 9,869 instructions
+    and no program got worse.
+  - A program whose procedure is preceded by an empty dead string (`Write('')`
+    in an assembler procedure of `tests/native_inputs.rs`) failed to tile:
+    the dead-string pass refused length 0. It now decodes to Pascal again.
+  - `tests/native_corpus/direction.py` compared lines the new decoder writes
+    differently: `call near ptr P` and `call P` in one source, a forward
+    header, a call qualified by its unit, `asm X end;` on one line, and one
+    `{$I-}` region instead of pairs. They are now the same finding. With
+    that, `live_cli.py` ranks 59/59 captures not worse than Python, and the
+    synthetic findings that remain are layout or text, not lost code.
 - 2026-12-23 Synthetic programs rebuild from live source:
   - TPC rebuilds the 143 EXEs in `corpus/synthetic` byte for byte from the
     Rust projects. None uses `TPDPFX.OBJ`; 53 did before. The sources still

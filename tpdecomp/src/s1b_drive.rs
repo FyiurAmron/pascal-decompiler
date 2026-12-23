@@ -421,7 +421,7 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
     // eof targets), returning the transfer to the pool.
     let gotos: Vec<i64> = engine.found.gotos.keys().copied().collect();
     for addr in gotos {
-        let (target, _, end) = engine.found.gotos[&addr].clone();
+        let (target, statement, end) = engine.found.gotos[&addr].clone();
         if engine.ctx.main_body && starts.contains(&target) {
             if let Some(jump) = near_byte_loop_entry(engine, addr, target) {
                 let line = crate::s4::MirrorLine { insn: Some(jump.clone()), ..Default::default() };
@@ -438,6 +438,10 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
             && !starts.contains(&target)
             && !engine.found.gotos.contains_key(&target)
             && !engine.found.eof_targets.contains(&target)
+            // A Pascal label can also stand before a block of assembly. A
+            // plain jump gains nothing as `goto` and splits the block.
+            && !(engine.ctx.compose && statement.trim_start().starts_with("if ")
+                && engine.by_addr.get(&target).is_some_and(|pos| !engine.consumed.contains(pos)))
         {
             let total = engine.insns.len() as i64;
             let pos0 =

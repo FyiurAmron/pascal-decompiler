@@ -1158,6 +1158,8 @@ with no Python dependency; TPC/link checks stay opt-in and separate.
      [`splice_source::no_bare_gotos_in_reconstruction`](../tests/native_otchlan.rs#L306):
      Count 98 `goto Lxxxx;` tokens on default main output, including inline
      conditional tails; the test name does not imply a zero-goto requirement.
+     Rust counts 107: its procedure decoder keeps nine conditional gotos to
+     labels before assembly. It also pins the 93 bare gotos.
 
 183. [`test_prefix_24_boolean_param_gotos`](../tests/test_otchlan.py#L775) /
      [`splice_source::prefix_24_boolean_param_gotos`](../tests/native_otchlan.rs#L1407):

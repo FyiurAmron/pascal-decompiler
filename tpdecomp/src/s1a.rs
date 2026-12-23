@@ -5959,6 +5959,17 @@ pub fn goto_cond(
     ))
 }
 
+/// `if L = 0 then goto X`: the skip and the jump follow a LongInt compare.
+pub fn long_goto(v: &[MInsn], index: i64) -> Option<GotoCond> {
+    let (form, a, b, is_imm, width, jcc, skip, length) = long_cond(v, index)?;
+    let end = at(v, index).addr + length;
+    let jump = v.iter().skip(index as usize).take_while(|insn| insn.addr <= end).last()?;
+    let target = jump.branch_target?;
+    let transfer = jump.addr == end && jump.id == X86_INS_JMP && !jump.reloc
+        && matches!(jump.raw.as_slice(), [0xE9, _, _] | [0xEB, _]) && skip == jump.end();
+    transfer.then(|| (form, a, b, is_imm, width, jcc, target, length + jump.raw.len() as i64))
+}
+
 /// Twin of `disasm.read_str_farfield_call`.
 pub fn read_str_farfield_call(
     v: &[MInsn],

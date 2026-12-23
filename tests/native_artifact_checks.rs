@@ -601,7 +601,7 @@ fn cli_ratio_marks_binary_objects() {
     assert_eq!(shim[8], "7");
     assert_eq!(shim[10], "0");
     assert_eq!(&shim[12..], ["[PAS+OBJ", "==", "System", "equiv]"]);
-    assert_eq!(&rows["BOMBKI.PAS"][..3], ["2277", "0", "100.0"]);
+    assert_eq!(&rows["BOMBKI.PAS"][..3], ["2269", "0", "100.0"]);
     assert_eq!(rows["BOMBKI.PAS"].len(), 12);
     let system = &rows["System"];
     assert_eq!(&system[..3], ["-", "-", "-"]);

@@ -157,7 +157,7 @@ pub fn match_tpu_units(
     matches
 }
 
-fn usable(name: &str) -> bool {
+pub(crate) fn usable(name: &str) -> bool {
     name.len() <= 127 && IDENTIFIER.find(name).is_some_and(|hit| hit.as_str() == name)
         && !matches!(name.to_ascii_lowercase().as_str(),
             "and" | "array" | "asm" | "begin" | "case" | "const" | "constructor" | "destructor"

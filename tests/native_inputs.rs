@@ -2122,7 +2122,7 @@ fn recompiles_native_pre_entry_wrappers_without_python() {
         ), directive, opening, closing))].into_iter().collect();
         let original = compile_make(&CompilerBuild { sources: &parameterized, ..build }, "NATIVE").unwrap();
         let source = reconstruct_main_70(&original["NATIVE.EXE"], Path::new("NATIVE.EXE"), false).unwrap();
-        assert!(source.contains("procedure TPD_CODE_PREFIX_00(A0: Word);"));
+        assert!(source.contains("procedure TPD_CODE_PREFIX_00(A0: Word);"), "{source}");
         let sources = [("NATIVE".into(), source)].into_iter().collect();
         let rebuilt = compile_make(&CompilerBuild { sources: &sources, ..build }, "NATIVE").unwrap();
         assert_eq!(original["NATIVE.EXE"], rebuilt["NATIVE.EXE"]);
@@ -2234,7 +2234,7 @@ fn links_native_object_unit_without_python() {
     let init = object_init(&[1], &layout, &inits, &kinds, &Default::default(), &Default::default());
     let source = SourceUnit {
         entries: Default::default(), extra_entries: Default::default(), context: Default::default(),
-        options: LinkedProcedureOptions {
+        options: LinkedProcedureOptions { assembly: &Default::default(),
             data_paragraph: 2, slots: &Default::default(), string_aliases: &Default::default(),
             recorded_lines: &Default::default(), line_tables: &Default::default(),
             renames: &Default::default(), comments: false,

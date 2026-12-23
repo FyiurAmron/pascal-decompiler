@@ -251,7 +251,9 @@ fn offset_spelling_skips_byte_immediates() {
         (b"\x83\xc0\x1e", "ax, 0x1e", "ax, 0x1e"),
     ] {
         let original = MInsn { op_str: original.to_owned(), ..insn(raw, 0) };
-        let out = rewrite_link_constants(&[original], SpanLinkSymbols {
+        // Code takes the address of a procedure together with its segment.
+        let segment = insn(b"\x0e", 6);
+        let out = rewrite_link_constants(&[original, segment], SpanLinkSymbols {
             paragraph: 0, data_paragraph: 0, data_symbol: None, code_symbol: "", code_names: &code_names,
         }).unwrap();
         assert_eq!(out[0].op_str, expected);

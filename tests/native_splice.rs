@@ -78,10 +78,7 @@ mod main_prefix {
     }
 
     fn source(prefix: &[u8], call: Option<usize>, comments: bool) -> Result<String, String> {
-        // These cases cover the grouping of the code before the entry.
-        tpdecomp_rs::main_text::with_main_route(tpdecomp_rs::main_text::MainRoute::Groups, || {
-            reconstruct_main_70(&image_with_prefix(prefix, call), Path::new("PREFIX.EXE"), comments)
-        })
+        reconstruct_main_70(&image_with_prefix(prefix, call), Path::new("PREFIX.EXE"), comments)
     }
 
     // Both paths restore BP: JE skips PUSH BP / POP BP to land on C3.
@@ -100,9 +97,9 @@ mod main_prefix {
     #[test]
     fn referenced_return_keeps_raw_displacement_without_a_shell() {
         let text = source(RETURN, None, false).unwrap();
-        assert!(text.contains("assembler;"), "{text}");
-        assert!(text.contains("db 74h, 02h"), "{text}");
-        assert_eq!(text.matches("pop bp").count(), 2);
+        // Nothing calls the procedure, so main has to keep it linked.
+        assert!(text.contains("  Inc(G0056);\n  asm\n    pop bp\n    db $74, $02\n    push bp\n  end;"), "{text}");
+        assert!(text.contains("  asm call TPD_CODE_PREFIX_00 end;\nend."), "{text}");
         assert!(!text.contains("@L000C"));
         assert!(!text.lines().any(|line| line.trim() == "ret"));
     }
@@ -114,10 +111,9 @@ mod main_prefix {
         let frame = b"\x55\x89\xe5\xff\x06\x56\x00\x74\x01\xc9\xc3";
         let text = source(frame, Some(0), false).unwrap();
         assert!(text.contains("assembler;"), "{text}");
-        assert!(text.contains("db 74h, 01h"), "{text}");
-        assert!(text.contains("db 0C9h"), "{text}");
+        // The label stands for the RET that TPC adds.
+        assert!(text.contains("je @L000A\n    db $C9\n    @L000A:\n  end;"), "{text}");
         assert!(!text.contains("Inc(G0056);"));
-        assert!(!text.contains("@L000A"));
     }
 
     /// A prefix without an exact procedure form stays complete in main.
@@ -133,9 +129,10 @@ mod main_prefix {
         // The JE in the first procedure targets the second procedure's C3.
         let foreign = b"\x55\x89\xe5\x74\x07\x5d\xc3\x55\x89\xe5\x90\x5d\xc3";
         for data in [foreign.as_slice(), b"\x55\x89\xe5\x74\x01\x5d\xcb"] {
-            let text = listing(data, Some(0));
-            assert_eq!(text.matches("push bp").count(), data.windows(3).filter(|code| *code == b"\x55\x89\xe5").count());
-            assert!(text.contains("    je @L"), "{text}");
+            let text = source(data, Some(0), false).unwrap();
+            let frames = data.windows(3).filter(|code| *code == b"\x55\x89\xe5").count();
+            assert_eq!(text.matches("\nprocedure TPD_CODE_PREFIX_").count(), frames, "{text}");
+            assert!(text.contains(&format!("db $74, ${:02X}", data[4])) && !text.contains("je @L"), "{text}");
         }
     }
 
@@ -153,7 +150,7 @@ mod main_prefix {
         let (first, second) = text.split_once("procedure TPD_CODE_PREFIX_01;").unwrap();
         assert!(first.contains("procedure TPD_CODE_PREFIX_00;\nbegin"), "{text}");
         assert!(first.contains("jne @L000C") && first.contains("@L000C:"), "{text}");
-        assert!(second.contains("db 74h, 0E5h"), "{text}");
+        assert!(second.contains("db $74, $E5"), "{text}");
         assert!(!second.contains("@L0003"), "{text}");
     }
 
@@ -165,9 +162,7 @@ mod main_prefix {
         assert!(text.contains("Inc(G0056);"), "{text}");
         let (_, second) = text.split_once("procedure TPD_CODE_PREFIX_01;").unwrap();
         let (body, _) = second.split_once("\nend;").unwrap();
-        assert!(body.starts_with("\nassembler;\nasm\n"), "{text}");
-        assert!(body.contains("call TPD_CODE_PREFIX_00") && body.ends_with("pop bp"), "{text}");
-        assert!(!second.lines().any(|line| line.trim() == "TPD_CODE_PREFIX_00;"), "{text}");
+        assert_eq!(body, "\nbegin\n  TPD_CODE_PREFIX_00;\n  if G0052 = 0 then Inc(G0054);", "{text}");
     }
 
     #[test]
@@ -177,10 +172,11 @@ mod main_prefix {
         let prefix = b"\x55\x89\xe5\x83\xec\x03\xff\x06\x54\0\x89\xec\x5d\xc3";
         for comments in [false, true] {
             let text = source(prefix, Some(0), comments).unwrap();
-            assert!(text.contains("procedure TPD_CODE_PREFIX_00;\nbegin"), "{text}");
-            let (before, after) = text.split_once("Inc(G0054);").unwrap();
-            assert!(before.contains("sub sp, 3") && after.contains("mov sp, bp"), "{text}");
-            assert!(!text.lines().any(|line| matches!(line.trim(), "push bp" | "mov bp, sp" | "pop bp")), "{text}");
+            // TPC rounds locals up to a word, so no declaration gives 3.
+            assert!(text.contains("procedure TPD_CODE_PREFIX_00; assembler;"), "{text}");
+            for line in ["push bp", "mov bp, sp", "sub sp, 3", "inc word ptr [54h]", "mov sp, bp", "pop bp"] {
+                assert_eq!(text.lines().filter(|text| text.trim() == line).count(), 1, "{text}");
+            }
         }
     }
 
@@ -194,11 +190,7 @@ mod main_prefix {
             assert!(text.contains("if (G0052 = 0) and (G0054 = 0) then"), "{text}");
             assert!(!text.contains("@L0015") && !text.contains("jne "), "{text}");
             assert!(!text.lines().any(|line| matches!(line.trim(), "push bp" | "mov bp, sp" | "pop bp")), "{text}");
-            if call.is_none() {
-                assert!(text.contains("inc word ptr [56h]"), "{text}");
-            } else {
-                assert!(text.contains("Inc(G0056);"), "{text}");
-            }
+            assert!(text.contains("Inc(G0056);"), "{text}");
         }
         // The variable-free metric still charges the raw frame, two CMP/JNE
         // pairs, one shared local label, INC and one assembler opener.
@@ -223,11 +215,15 @@ mod main_prefix {
         }
         // LONGTWIN (probes/py/longtwin_probe.py): the preceding AX:DX load
         // supplies independent LongInt evidence. JNE skips the taken JMP.
-        let long = b"\x55\x89\xe5\xa1\x52\0\x8b\x16\x54\0\xa1\x52\0\x0b\x06\x54\0\x75\x02\xeb\x04\xff\x06\x56\0\x90\x5d\xc3";
-        let text = source(long, None, true).unwrap();
-        assert!(text.contains("G0052: LongInt;") && text.contains("if G0052 = 0 then goto L0019;"), "{text}");
-        assert_eq!(text.matches("L0019:").count(), 1);
-        assert!(!text.contains("jmp ") && !text.contains("jne "), "{text}");
+        // The goto also targets an instruction that stays in assembly.
+        for tail in [b"\x90".as_slice(), b"\xff\x06\x56\0"] {
+            let long = [b"\x55\x89\xe5\xa1\x52\0\x8b\x16\x54\0\xa1\x52\0\x0b\x06\x54\0\x75\x02\xeb\x04\xff\x06\x56\0".as_slice(),
+                tail, b"\x5d\xc3"].concat();
+            let text = source(&long, None, true).unwrap();
+            assert!(text.contains("G0052: LongInt;") && text.contains("if G0052 = 0 then goto L0019;"), "{text}");
+            assert_eq!(text.matches("L0019:").count(), 1);
+            assert!(!text.contains("jmp ") && !text.contains("jne "), "{text}");
+        }
         // Jump into the transfer from a second site: do not swallow it.
         let shared = b"\x55\x89\xe5\x75\x07\x80\x3e\x50\0\0\x74\x02\xeb\x01\x90\x90\x5d\xc3";
         let text = source(shared, None, false).unwrap();
@@ -243,16 +239,15 @@ mod main_prefix {
                        \x75\x07\x83\x3e\x54\0\0\x75\x01\x90\x5d\xc3";
         for call in [None, Some(0)] {
             let text = source(frame, call, false).unwrap();
-            assert!(text.contains("if G0052 = 0 then") && text.contains("if G0054 = 0 then"), "{text}");
-            assert!(text.contains("label L000C, L0016;"), "{text}");
-            for label in ["L000C", "L0016"] {
+            // A branch into the guarded statement keeps the guards in assembly.
+            for label in ["@L000C", "@L000D", "@L0016", "@L0017"] {
                 assert!(text.contains(&format!("jne {label}")) && text.contains(&format!("{label}:")), "{text}");
             }
-            assert!(!text.contains("cmp ") && !text.contains("@L"), "{text}");
+            assert!(!text.contains("if G005"), "{text}");
         }
         // A live call must also follow the mixed frame past a leading pool.
         let text = source(&[b"\x03ABC".as_slice(), frame].concat(), Some(4), false).unwrap();
-        assert!(text.contains("Write('ABC');") && text.contains("if G0052 = 0 then"), "{text}");
+        assert!(text.contains("Write('ABC');") && text.contains("jne @L"), "{text}");
         assert!(text.lines().any(|line| line.trim() == "TPD_CODE_PREFIX_00;"), "{text}");
         assert!(!text.contains("TPD_CODE_PREFIX_00 +"), "{text}");
     }
@@ -274,13 +269,12 @@ mod main_prefix {
         for displacement in [5, 11] {
             let frame = [&GUARD[..3], &[0x74, displacement], &GUARD[3..]].concat();
             let text = source(&frame, None, false).unwrap();
-            assert!(text.contains("assembler;") && text.contains("pop bp"), "{text}");
-            assert!(!text.contains("if G0052"), "{text}");
+            assert!((text.contains("je @L") || text.contains("db $74, $0B")) && !text.contains("jne "), "{text}");
         }
         let mut leave = GUARD.to_vec();
         leave[GUARD.len() - 2] = 0xC9;
         let text = source(&leave, None, false).unwrap();
-        assert!(text.contains("assembler;") && text.contains("db 0C9h"), "{text}");
+        assert!(text.contains("assembler;") && text.contains("db $C9"), "{text}");
     }
 
     #[test]
@@ -289,10 +283,10 @@ mod main_prefix {
             let text = source(&[b"\x03ABC".as_slice(), GUARD].concat(), None, comments).unwrap();
             let (before, after) = text.split_once("if False then Write('ABC');").unwrap();
             assert!(before.contains("procedure TPD_CODE_PREFIX_00;\nbegin"), "{text}");
-            assert!(after.contains("if G0052 = 0 then") && after.contains("inc word ptr [54h]"), "{text}");
-            assert_eq!(text.contains("1 dead statements"), comments);
+            assert!(after.contains("if G0052 = 0 then Inc(G0054);"), "{text}");
+            assert_eq!(text.contains("Pascal short string at 0000h"), comments);
             assert!(!text.contains("db 03h") && !text.contains("TPD_CODE_PREFIX_00 +"), "{text}");
-            assert!(text.lines().any(|line| line.trim() == "TPD_CODE_PREFIX_00;"), "{text}");
+            assert!(text.lines().any(|line| line.trim() == "asm call TPD_CODE_PREFIX_00 end;"), "{text}");
         }
         let text = source(&[INC, RECORDS, GUARD].concat(), None, false).unwrap();
         let (first, second) = text.split_once("procedure TPD_CODE_PREFIX_01;").unwrap();
@@ -304,10 +298,10 @@ mod main_prefix {
 
     #[test]
     fn unsafe_leading_records_keep_the_assembler_layout() {
+        // TPC pools a repeated string once, so dead statements cannot do it.
         for (records, call) in [(b"\x03abc\x03abc".as_slice(), None), (RECORDS, Some(1))] {
             let text = source(&[records, GUARD].concat(), call, false).unwrap();
-            assert!(text.contains("assembler;") && text.contains("db 03h, 'abc'"), "{text}");
-            assert!(text.contains("call TPD_CODE_PREFIX_00 + 8h"), "{text}");
+            assert!(text.contains("db 03h, 'abc'") && !text.contains("TPD_CODE_PREFIX_"), "{text}");
             assert!(!text.contains("if False then") && !text.contains("if G0052"), "{text}");
         }
     }
@@ -321,10 +315,10 @@ mod main_prefix {
             frame.extend_from_slice(b"\x83\x3e\x52\0\0\x75\x01\x90");
         }
         frame.extend_from_slice(b"\x5d\xc3");
+        // The probe onedecoder_probe.py compiles this form, GRD1000.
         let text = source(&frame, None, false).unwrap();
         assert_eq!(text.matches("procedure TPD_CODE_PREFIX_").count(), 1);
-        assert!(text.contains("assembler;") && !text.contains("if G0052"));
-        assert_eq!(text.matches("jne @L").count(), 1000);
+        assert_eq!(text.matches("if G0052 = 0 then\n    asm\n").count(), 1000);
     }
 
     #[test]
@@ -353,9 +347,11 @@ mod main_prefix {
 
     #[test]
     fn trailing_pool_requires_distinct_whole_unclaimed_records() {
-        for tail in [b"\x03abc\x03abc".as_slice(), b"\x01a\x01b", b"\x03abc\x04def"] {
+        for tail in [b"\x03abc\x03abc".as_slice(), b"\x03abc\x04def"] {
             assert!(!listing(&[INC, tail].concat(), Some(0)).contains("if False"), "{tail:?}");
         }
+        let single = source(&[INC, b"\x01a\x01b"].concat(), Some(0), false).unwrap();
+        assert!(single.contains("if False then string(Ptr(0, 0)^) := 'a';"), "{single}");
         let targeted = [INC, RECORDS].concat();
         assert!(!listing(&targeted, Some(INC.len())).contains("if False"));
     }

@@ -3841,6 +3841,11 @@ pub fn pool_statement_lines(
 /// Twin of `unit_reconstruct._run_pool_lines`: dead
 /// statements pooling a span's whole literal run.
 pub fn run_pool_lines(ctx: &SpanCtx) -> Option<Vec<String>> {
+    // TPC gives up on a statement part after about 800 of these
+    // (`probes/py/onedecoder_probe.py`).
+    if ctx.compose && ctx.run_order.len() > 700 {
+        return None;
+    }
     let mut offsets: Vec<i64> = ctx.variables.keys().copied().collect();
     offsets.sort();
     let mut string_var = None;

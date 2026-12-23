@@ -95,12 +95,9 @@ fn digiwarr_source_plan() -> &'static BundleFiles {
 
     static SOURCE: LazyLock<BundleFiles> = LazyLock::new(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        // Verification selects this route, because its source links exactly.
-        tpdecomp_rs::main_text::with_main_route(tpdecomp_rs::main_text::MainRoute::Groups, || {
-            reconstruct_exe_bundle_without_ledger(
-                RAW, Path::new("DIGIWARR.EXE"), root, system_symbols_at(root).as_ref(),
-            )
-        }).unwrap()
+        reconstruct_exe_bundle_without_ledger(
+            RAW, Path::new("DIGIWARR.EXE"), root, system_symbols_at(root).as_ref(),
+        ).unwrap()
     });
     &SOURCE
 }
@@ -702,7 +699,7 @@ fn plans_digiwarr_linked_procedure_bodies() {
     assert!(bodies.procedures.iter().any(|body| body.start == 271));
     let rendered = render_linked_procedures(&plan, bodies, SpanCtx {
         paragraph: 6655, rtl_safe: true, ..SpanCtx::default()
-    }, LinkedProcedureOptions {
+    }, LinkedProcedureOptions { assembly: &Default::default(),
         data_paragraph: exe.ss, slots: &Default::default(), string_aliases: &Default::default(),
         recorded_lines: &Default::default(), line_tables: &Default::default(),
         renames: &Default::default(), comments: false,

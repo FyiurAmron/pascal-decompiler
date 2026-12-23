@@ -11747,6 +11747,14 @@ impl Engine {
             .ok()
             .flatten();
             if let Some((copies, byte_length)) = prologue {
+                if let Some(names) = self.mixed_string_copies(&copies) {
+                    if let Some(stop) = self.take(pos, byte_length) {
+                        self.ctx.param_temps.extend(names);
+                        self.consumed.extend(pos..stop);
+                        self.found.dropped.extend(pos..stop);
+                        return RowVerdict::Commit(stop);
+                    }
+                }
                 let pure_open =
                     capped == 0 && copies.len() as i64 == strings;
                 let lone_capped = strings == 0
@@ -11856,6 +11864,26 @@ impl Engine {
         }
         self.ctx.param_temps.insert(depth, name);
         RowVerdict::Commit(stop)
+    }
+
+    /// Name the copies of value strings of different sizes. TPC allocates
+    /// them in declaration order, below the result.
+    fn mixed_string_copies(&self, copies: &[(i64, i64, Option<i64>)]) -> Option<Vec<(i64, String)>> {
+        if !self.ctx.compose {
+            return None;
+        }
+        let mut depth = if self.ctx.funct.as_deref() == Some("Word") { 2 } else { 0 };
+        let strings: Vec<_> = self.ctx.slots.iter().enumerate().filter(|(_, slot)| {
+            !slot.is_var && slot.typename == "string" && !slot.is_link && !slot.is_result
+        }).collect();
+        if strings.len() != copies.len() || strings.iter().all(|(_, slot)| slot.capacity.is_none()) {
+            return None;
+        }
+        strings.into_iter().map(|(index, slot)| {
+            depth += slot.capacity.map_or(256, |capacity| (capacity + 2) / 2 * 2);
+            copies.contains(&(slot.offset, depth, slot.capacity))
+                .then(|| (depth, s1b_help::param_slot_name(index as i64)))
+        }).collect()
     }
 
     /// Twin of `attempt_chain_arg_call`: chain-arg call.
@@ -12298,6 +12326,13 @@ impl Engine {
             .flatten();
             fwd = true;
         }
+        // The first half of a LongInt compare also looks like a Word test.
+        let long = s1a::long_goto(&self.insns, pos)
+            .filter(|_| crate::config::active().layout_flags().runtime_evidence);
+        if let Some(long) = long {
+            fwd = long.6 > first_addr;
+            goif = Some(long);
+        }
         let Some(goif) = goif else {
             return RowVerdict::Next;
         };
@@ -12364,8 +12399,12 @@ impl Engine {
         }
         if ok {
             let stop = stop.unwrap();
+            // The compare of a LongInt has branches of its own.
+            let own = first_addr..insn_end(&self.insns[(stop - 1) as usize]);
             if (pos + 1..stop).any(|k| {
-                self.jumpers.contains_key(&self.insns[k as usize].addr)
+                self.jumpers.get(&self.insns[k as usize].addr).is_some_and(|sources| {
+                    goif.0 != "long" || sources.iter().any(|source| !own.contains(source))
+                })
             }) {
                 ok = false;
             }

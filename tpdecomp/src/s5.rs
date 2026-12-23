@@ -892,6 +892,11 @@ pub fn var_core(
                 }
             }
         }
+        // Only a LongInt test joins both words without a compare between.
+        for stream in [code, kind_code] {
+            operands.longints.extend((0..stream.len() as i64)
+                .filter_map(|at| crate::s1a::long_cond(stream, at)).filter(|got| got.0 == "long").map(|got| got.1));
+        }
         strings.extend(operands.strings);
         longints.extend(operands.longints.into_iter().map(|cell| ((cell, cell + 2), LONGINT_PUSH | LONGINT_LOAD)));
     }
