@@ -50,6 +50,7 @@ mod s1b_ranges;
 mod s1b_nest;
 mod s1b_rows;
 mod s1b_units;
+mod s1b_while;
 pub(crate) mod stock_calls;
 pub mod s2;
 pub mod s3;

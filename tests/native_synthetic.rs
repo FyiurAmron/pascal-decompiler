@@ -113,13 +113,18 @@ fn synthetic_statements_match_their_sources() {
         // variables start at 0050h, as System's initialized data shows.
         ("N06", &["G0150 := Pos('b', G0050 + 'c');"]),
         ("M43", &["ReadLn(G0052);", "Str(G0152:3, G0052);", "WriteLn(Pos('a', G0052));"]),
+        // A while loop tests at the top and jumps back from the end of its body.
+        ("M42", &["while not Eof(G0052) do begin", "ReadLn(G0052, G0152);", "WriteLn(G0152);", "Close(G0052);"]),
+        ("N13", &["while G0052 > 0 do Dec(G0052);"]),
+        ("M25", &["while DosError = 0 do begin"]),
     ] {
         let text = body(name);
         let mut lines = text.lines().map(str::trim);
         for statement in statements {
             assert!(lines.any(|line| line == *statement), "{name}: {statement}\n{text}");
         }
-        assert!(!text.contains("Input") && !text.contains(": Text;"), "{name}: {text}");
+        // Input and Output belong to System. M42 declares a file of its own.
+        assert!(!text.contains("Input") && (name == "M42" || !text.contains(": Text;")), "{name}: {text}");
     }
 }
 

@@ -199,6 +199,13 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             pos = stop;
             continue;
         }
+        // The procedures of a program have their `while` row in the table.
+        if engine.ctx.main_body && (engine.ctx.compose || main_compose) {
+            if let RowVerdict::Commit(stop) = engine.attempt_main_while(pos) {
+                pos = stop;
+                continue;
+            }
+        }
         for name in TABLE.iter() {
             let mark = engine.found.order.len();
             let sinks = engine.ctx.compose.then(|| {
