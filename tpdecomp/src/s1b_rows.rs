@@ -12518,13 +12518,13 @@ impl Engine {
             } else if raw.first() == Some(&0xa0) && raw.len() == 3 {
                 let off = i64::from(raw[1]) | (i64::from(raw[2]) << 8);
                 let var = self.ctx.variables.get(&off);
-                if var.is_some_and(|var| var.1 == "char") {
+                if var.is_some_and(|var| var.1 == "char" || self.ctx.compose && var.1 == "byte") {
                     sel_text = Some(format!(
                         "{}{}",
                         self.ctx.prefix,
                         var.unwrap().0
                     ));
-                    sel_kind = Some("char".to_string());
+                    sel_kind = Some(var.unwrap().1.clone());
                     chain_pos = Some(pos + 1);
                 }
             } else if (raw.first() == Some(&0x8b)
@@ -12540,22 +12540,28 @@ impl Engine {
                     } else {
                         i64::from(i16::from_le_bytes([raw[2], raw[3]]))
                     };
+                    // A value parameter selects like a local of the callee.
+                    let param = (self.ctx.compose && disp > 0)
+                        .then(|| s1b_help::value_param(&self.ctx, disp))
+                        .flatten()
+                        .map(|(name, slot)| (name, slot.typename.to_lowercase()));
                     let entry = if disp < 0 {
-                        self.ctx.frame_locals.get(&-disp)
+                        self.ctx.frame_locals.get(&-disp).cloned()
                     } else {
-                        None
+                        param
                     };
                     let wanted: &[&str] = if raw.first() == Some(&0x8b) {
                         &["word", "integer"]
+                    } else if self.ctx.compose {
+                        &["char", "byte"]
                     } else {
                         &["char"]
                     };
-                    if entry.is_some_and(|entry| {
+                    if let Some(entry) = entry.filter(|entry| {
                         wanted.contains(&entry.1.as_str())
                     }) {
-                        let entry = entry.unwrap();
-                        sel_text = Some(entry.0.clone());
-                        sel_kind = Some(entry.1.clone());
+                        sel_text = Some(entry.0);
+                        sel_kind = Some(entry.1);
                         chain_pos = Some(pos + 1);
                     }
                 }
@@ -12621,7 +12627,8 @@ impl Engine {
         for (value, form, test_addr, body_addr, body_end, exit_addr) in
             arms_raw.iter()
         {
-            if *form != (sel_kind == "char") {
+            // TPC compares a Byte selector with `cmp al`, as a Char.
+            if *form != matches!(sel_kind.as_str(), "char" | "byte") {
                 return RowVerdict::Next;
             }
             let label = if sel_kind == "char" {

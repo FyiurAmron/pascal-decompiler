@@ -338,11 +338,12 @@ mod splice_source {
     #[test]
     fn no_bare_gotos_in_reconstruction() {
         let goto = Regex::new(r"\bgoto L[0-9A-F]{4};").unwrap();
-        // 93 bare and 14 conditional. Nine of the conditional ones jump
+        // 88 bare and 14 conditional. Nine of the conditional ones jump
         // to a label before assembly, which the procedure decoder keeps.
-        assert_eq!(goto.find_iter(main_source()).count(), 107);
+        // Five arms of a case on a Byte global need no goto.
+        assert_eq!(goto.find_iter(main_source()).count(), 102);
         let bare = Regex::new(r"(?m)^\s*goto L[0-9A-F]{4};").unwrap();
-        assert_eq!(bare.find_iter(main_source()).count(), 93);
+        assert_eq!(bare.find_iter(main_source()).count(), 88);
     }
 
     #[test]

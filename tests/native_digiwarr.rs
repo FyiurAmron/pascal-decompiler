@@ -70,7 +70,8 @@ fn bare_piece_call_across_label_declines() {
         assert!(!text.lines().any(|line| line.trim() == "TPD_CODE_PREFIX_01;"));
     } else {
         assert_eq!(mode, "1");
-        assert!(text.contains("    jne L0F06\n  end;\n  TPD_CODE_PREFIX_01;\n  L0F06:\n"));
+        // The call is the last statement of the `else` arm of a case.
+        assert!(text.contains("        jne L0F06\n      end;\n      TPD_CODE_PREFIX_01;\n    end;\n  end;\n  L0F06:\n"));
         assert!(!text.contains("call TPD_CODE_PREFIX_01"));
     }
 }
