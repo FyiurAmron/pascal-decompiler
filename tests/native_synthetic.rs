@@ -99,6 +99,23 @@ fn synthetic_statements_match_their_sources() {
     }
 }
 
+fn large(build: &str, name: &str) -> tpdecomp_rs::bundle_render::BundleFiles {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = root.join("corpus/synthetic/large").join(build).join(name).with_extension("EXE");
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+    reconstruct_exe_bundle_without_ledger(&fs::read(&path).unwrap(), &path, root, symbols.as_ref()).unwrap()
+}
+
+#[test]
+fn main_calls_unit_procedures_by_their_headers() {
+    // `IOp('x'); A := Cnt('y'); Swp(A, B)` in the main block of A8.
+    let bundle = large("7.0d", "A8");
+    let main = &bundle.sources["A8.PAS"];
+    for statement in ["TPD002A.P0000('x');", "TPD002A.P0053('y');", "TPD002A.P00B3(G0052, G0054);"] {
+        assert!(main.lines().any(|line| line.trim() == statement), "{statement}\n{main}");
+    }
+}
+
 #[test]
 fn dead_statements_keep_the_frame_and_constants_of_assembly() {
     // The comparison stays assembly, but it still uses a literal and a temporary.

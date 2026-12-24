@@ -995,6 +995,11 @@ fn reconstruct_main_70_once(
     } else {
         None
     };
+    if crate::config::active().layout_flags().runtime_evidence {
+        // The main body calls the units with the headers that their
+        // sources declare, as the program's own procedures do.
+        bind_unit_interfaces(&mut context, bundle);
+    }
     context.allow_near_long_else = true;
     context.main_body = true;
     context.main_comments = comments;
@@ -1742,6 +1747,16 @@ fn object_prefix_body(
 
 pub(crate) fn pre_entry_unit_splice_enabled() -> bool {
     std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() != Some(std::ffi::OsStr::new("0"))
+}
+
+fn bind_unit_interfaces(context: &mut SpanCtx, bundle: &MainBundleSymbols) {
+    for (&key, (slots, result)) in &bundle.procedure_interfaces {
+        let Some((unit, _)) = bundle.code_units.get(&key.0) else { continue };
+        let Some(name) = bundle.entries.get(&key.0).and_then(|names| names.get(&key.1)) else { continue };
+        if !slots.is_empty() {
+            bind_cross_call(context, key, unit, name, slots, *result);
+        }
+    }
 }
 
 fn prepare_pre_entry_context(mut context: SpanCtx, bundle: &MainBundleSymbols) -> SpanCtx {

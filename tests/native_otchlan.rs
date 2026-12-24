@@ -394,7 +394,7 @@ mod splice_source {
         assert!(source.contains("if (G0D38 = 'WAR') and (G01B0 = 'kr342;')"));
         assert!(source.contains(concat!(
             "if ((G01B0 = 'kr332;') and (G0D38 = 'WAR')) or ",
-            "((G01B0 = 'ku334;') and (G0D38 = 'MAG')) then begin",
+            "((G01B0 = 'ku334;') and (G0D38 = 'MAG')) then TPD0D57.P1A17('lekcja20');",
         )));
     }
 
@@ -593,7 +593,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(text.contains("{ code-referenced Pascal short string at 676Ch }"));
         assert!(!text.contains("Pascal short string at 0921h"));
         assert_eq!(text.matches("Pascal short string at ").count(), 73);
-        assert!(text.contains("if False then Write('****');"));
+        assert!(text.contains("G1270[Byte(B00DA)].F0000 := '****';"));
         assert!(text.contains("0F8h"));
         for line in text.lines() {
             assert!(line.chars().count() <= 127, "{line}");
@@ -601,12 +601,13 @@ fn one_sided_boolean_result_on_both_native_routes() {
     }
 
     #[test]
-    fn main_block_pools_its_trailing_records() {
+    fn main_block_names_its_trailing_records_in_order() {
+        // The unit calls name the records in their order, so no pool is needed.
         let text = main_source();
         let (_, main) = text.rsplit_once("\nbegin\n").unwrap();
-        assert!(main.contains("pool the main block's string records"));
-        assert!(main.find("if False then Write('****');").unwrap()
-            < main.find("if False then Write('lekcja22');").unwrap());
+        assert!(!main.contains("pool the main block's string records"));
+        assert!(main.find("TPD0D57.P1A17('lekcja1');").unwrap()
+            < main.find("TPD0D57.P1A17('lekcja22');").unwrap());
         assert!(text.contains("  WriteLn('');"));
         assert!(!text.contains("if False then G01B0 := '';"));
     }
