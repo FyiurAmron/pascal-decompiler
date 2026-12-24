@@ -914,6 +914,23 @@ pub fn var_core_at(
             operands.longints.extend((0..stream.len() as i64)
                 .filter_map(|at| crate::s1a::long_cond(stream, at)).filter(|got| got.0 == "long").map(|got| got.1));
         }
+        // The runtime returns a LongInt product or quotient in dx:ax, and
+        // the statement stores both words (`corpus/synthetic/small/N34.EXE`).
+        for stream in [code, kind_code] {
+            for window in stream.windows(3) {
+                let long = window[0].far_call.is_some_and(|(_, offset)| {
+                    helper_names.get(&offset).is_some_and(|name| matches!(name.as_str(), "long_mul" | "long_div"))
+                });
+                if let (true, &[0xa3, low, high], &[0x89, 0x16, high_low, high_high]) =
+                    (long, window[1].raw.as_slice(), window[2].raw.as_slice())
+                {
+                    let cell = i64::from(u16::from_le_bytes([low, high]));
+                    if !window[1].reloc && !window[2].reloc && i64::from(u16::from_le_bytes([high_low, high_high])) == cell + 2 {
+                        operands.longints.insert(cell);
+                    }
+                }
+            }
+        }
         strings.extend(operands.strings);
         longints.extend(operands.longints.into_iter().map(|cell| ((cell, cell + 2), LONGINT_PUSH | LONGINT_LOAD)));
     }
