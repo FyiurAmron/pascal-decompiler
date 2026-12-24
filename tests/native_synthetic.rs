@@ -102,6 +102,8 @@ fn synthetic_statements_match_their_sources() {
         // A record passed by address ends before Input, so it is no Text.
         ("M34", &["A0 := 131073;", "WriteLn(G0052);"]),
         ("N24", &["A1 := A0;", "WriteLn(G0052);"]),
+        // A function result tests a Byte parameter against a range.
+        ("M15", &["TPD_CODE_PREFIX_00 := A0 in [97..102];"]),
         // A Byte parameter selects a case.
         ("M16", &["case A0 of", "1: Write('a');", "2: Write('b');", "else Write('c');"]),
     ] {

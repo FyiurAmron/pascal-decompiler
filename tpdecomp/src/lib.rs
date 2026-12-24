@@ -46,6 +46,7 @@ pub mod s1b_compose;
 pub mod s1b_drive;
 mod s1b_help;
 mod s1b_loops;
+mod s1b_ranges;
 mod s1b_nest;
 mod s1b_rows;
 mod s1b_units;

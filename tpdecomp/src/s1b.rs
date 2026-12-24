@@ -1181,6 +1181,7 @@ impl Engine {
             "goto" => self.attempt_goto(pos),
             "case" => self.attempt_case(pos),
             "while" => self.attempt_while(pos),
+            "range_test" => self.attempt_range_test(pos),
             "char_arg_call" => self.attempt_char_arg_call(pos),
             "str_num" => self.attempt_str_num(pos),
             "word_const" => self.attempt_word_const(pos),
