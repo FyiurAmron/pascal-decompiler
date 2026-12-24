@@ -205,9 +205,13 @@ pub(crate) fn render_linked_procedures_with_relay(
     context.run_ranges.clone_from(&plan.run_ranges);
     context.params = options.slots.clone();
     let result_type = if context.compose { crate::exe::program_result_type } else { crate::exe::result_type };
+    // The procedures of a program may already know that a word is signed.
+    let signed = std::mem::take(&mut context.results);
     context.results = bodies.procedures.iter().filter(|body| !options.assembly.contains(&body.start)).filter_map(|body| {
         let slots = options.slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
-        result_type(&body.instructions, slots).map(|kind| (body.start, kind.into()))
+        let kind = result_type(&body.instructions, slots)?;
+        let integer = kind == "Word" && signed.get(&body.start).is_some_and(|kind| kind == "Integer");
+        Some((body.start, if integer { "Integer" } else { kind }.into()))
     }).collect();
     let io_checked = bodies.procedures.iter().flat_map(|body| &body.instructions).any(|insn| {
         insn.far_call.is_some_and(|(segment, offset)| {
@@ -379,9 +383,11 @@ pub(crate) fn render_linked_procedures_with_relay(
         } else {
             table
         };
-        procedures.push(procedure_text(
-            start, name, body.stack_check, recorded_line, span, options.string_aliases, table,
-        ));
+        let mut text = procedure_text(start, name, body.stack_check, recorded_line, span, options.string_aliases, table);
+        if text.result.as_deref() == Some("Word") && context.results.get(&start).is_some_and(|kind| kind == "Integer") {
+            text.result = Some("Integer".into());
+        }
+        procedures.push(text);
     }
     // A partial unit is documentary. Retain the failed bodies as BASM
     // alongside the recovered procedures, never as a link candidate.

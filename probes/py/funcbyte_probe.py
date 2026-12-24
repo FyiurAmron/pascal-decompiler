@@ -17,6 +17,8 @@ Integer products, and a test of a Boolean function call is the same in a
 `while` and in a backward `goto`.
 W1/W2: `F := A * 2` for a Word and an Integer A (`shl ax, 1` in both).
 R3/R4: `while not F do;` and `1: if not F then goto 1;` (same bytes).
+I1/I2: WriteLn of an Integer and of a Word function result: the caller
+widens the first with `cwd` (99) and the second with `xor dx, dx` (31d2).
 
 Each case prints the `sub sp` size, the copy depth and the reload. The
 second battery prints the body bytes of the procedure or the main block.
@@ -47,6 +49,8 @@ PAIRS = {
     "W2": "program W2; function F(A: Integer): Integer; begin F := A * 2 end; var X: Integer; begin X := F(X) end.\n",
     "R3": "program R3; function F: Boolean; begin F := True end; begin while not F do; end.\n",
     "R4": "program R4; function F: Boolean; begin F := True end; label 1; begin 1: if not F then goto 1 end.\n",
+    "I1": "program I1; function F(A: Integer): Integer; begin F := A end; begin WriteLn(F(5)) end.\n",
+    "I2": "program I2; function F(A: Integer): Word; begin F := A end; begin WriteLn(F(5)) end.\n",
 }
 
 

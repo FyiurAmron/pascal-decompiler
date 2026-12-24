@@ -283,6 +283,7 @@ fn result_local(
     };
     let own = context.spans.iter().copied().filter(|&start| start <= context.body_start).max()?;
     let name = context.own_entries.get(&context.paragraph)?.get(&own)?.clone();
+    let kind = if context.results.get(&own).is_some_and(|kind| kind == "Integer") { "integer" } else { kind };
     let free = context.frame_locals.keys().all(|&other| other < depth - width + 1 || other > depth);
     // A Boolean result is named only where it takes constants: a byte that
     // `al` stores there may come from an expression of another type.

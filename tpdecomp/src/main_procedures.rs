@@ -160,6 +160,7 @@ pub(crate) fn recover(
     };
     let streams = [("main".to_owned(), body.to_vec())];
     let ends: IndexMap<_, _> = plan.code.spans.iter().copied().collect();
+    let signed = signed_results(body, &bodies(&plan)?, &plan.starts);
     // One procedure that does not convert keeps its body in assembly.
     let mut assembly = HashSet::new();
     let (mut rendered, slots, results, aliases) = loop {
@@ -168,16 +169,17 @@ pub(crate) fn recover(
         // A static link has no name in a declaration outside the owner.
         assembly.extend(slots.iter().filter(|(_, slots)| slots.iter().any(|slot| slot.is_link)).map(|(&start, _)| start));
         slots.retain(|start, slots| slots.is_empty() || !assembly.contains(start));
-        let results = bodies.procedures.iter().filter(|body| !assembly.contains(&body.start)).filter_map(|body| {
+        let results: IndexMap<_, _> = bodies.procedures.iter().filter(|body| !assembly.contains(&body.start)).filter_map(|body| {
             let slots = slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
-            crate::exe::program_result_type(&body.instructions, slots).map(|kind| (body.start, kind.to_owned()))
+            let kind = crate::exe::program_result_type(&body.instructions, slots)?;
+            Some((body.start, if kind == "Word" && signed.contains(&body.start) { "Integer" } else { kind }.to_owned()))
         }).collect();
         let aliases: BTreeMap<_, _> = slots.values().flatten().filter(|slot| slot.typename == "string")
             .filter_map(|slot| slot.capacity.filter(|&capacity| capacity != 0))
             .map(|size| (size, format!("TSTR{size}"))).collect();
-        let rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own_segment(
-            context.clone(), exe.cs, &names,
-        ), crate::unit_text::LinkedProcedureOptions {
+        let mut own = own_segment(context.clone(), exe.cs, &names);
+        own.results = results.iter().filter(|(_, kind)| *kind == "Integer").map(|(&start, kind)| (start, kind.clone())).collect();
+        let rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own, crate::unit_text::LinkedProcedureOptions {
             data_paragraph, slots: &slots, string_aliases: &aliases,
             recorded_lines: &Default::default(), line_tables: &Default::default(),
             renames: &Default::default(), comments, assembly: &assembly,
@@ -229,6 +231,16 @@ pub(crate) fn recover(
     Ok(MainProcedures {
         lines, names, slots, results, aliases, constants: plan.constants.into_values().collect(), votes: rendered.votes, var_relaxed: rendered.var_relaxed, checked,
     })
+}
+
+/// Functions whose word result a caller sign-extends with `cwd`. TPC
+/// widens an Integer that way and a Word with `xor dx, dx`.
+fn signed_results(body: &[MInsn], bodies: &crate::exe::LinkedUnitBodies, starts: &[i64]) -> HashSet<i64> {
+    std::iter::once(body).chain(bodies.procedures.iter().map(|body| body.instructions.as_slice()))
+        .flat_map(|insns| insns.windows(2).filter_map(|pair| {
+            let target = pair[0].branch_target.filter(|_| pair[0].raw.len() == 3 && pair[0].raw[0] == 0xe8)?;
+            (pair[1].raw == [0x99] && starts.contains(&target)).then_some(target)
+        })).collect()
 }
 
 /// Name the program's own near calls.
