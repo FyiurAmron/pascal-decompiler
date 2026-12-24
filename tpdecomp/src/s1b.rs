@@ -1222,6 +1222,7 @@ impl Engine {
             "real_trunc_pushop" => self.attempt_real_trunc_pushop(pos),
             "goto" => self.attempt_goto(pos),
             "case" => self.attempt_case(pos),
+            "case_ranges" => self.attempt_case_ranges(pos),
             "while" => self.attempt_while(pos),
             "range_test" => self.attempt_range_test(pos),
             "char_arg_call" => self.attempt_char_arg_call(pos),

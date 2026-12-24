@@ -49,6 +49,7 @@ pub mod s1a;
 pub mod s1b;
 pub mod s1b_compose;
 pub mod s1b_drive;
+mod s1b_cases;
 mod s1b_help;
 mod s1b_loops;
 mod s1b_ranges;

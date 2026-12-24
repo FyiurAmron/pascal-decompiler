@@ -1,0 +1,279 @@
+//! `case` statements with ranges and lists of labels.
+//!
+//! TPC tests each arm on the selector in `ax` or `al` and jumps to the
+//! next arm when no label matches (probes/py/caseset_probe.py):
+//!
+//! ```text
+//! cmp ax, V; jne next                            V:
+//! cmp ax, Lo; jl next; cmp ax, Hi; jg next       Lo..Hi
+//! cmp ax, A; je body; cmp ax, B; jne next        A, B
+//! cmp ax, Lo; jl skip; cmp ax, Hi; jle body      Lo..Hi, B
+//! skip: cmp ax, B; jne next
+//! ```
+//!
+//! The range jumps are signed for an Integer selector and unsigned for a
+//! Word, Byte or Char one. Each arm but the last ends with a jump to the
+//! end of the statement.
+
+use std::collections::HashSet;
+
+use crate::s1b::{CaseArm, Engine, RowVerdict, STATEMENT_CAP};
+use crate::s6::MInsn;
+use crate::x86_ids::{X86_INS_JMP};
+
+/// One label of an arm: a value or a range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Label {
+    Value(i64),
+    Range(i64, i64),
+}
+
+/// The labels of one arm, where its body starts and where a miss goes.
+struct ArmTest {
+    labels: Vec<Label>,
+    body: i64,
+    miss: i64,
+    /// Instruction count of the test.
+    count: usize,
+}
+
+/// The value of `cmp ax, imm` or `cmp al, imm`.
+fn compared(insn: &MInsn, byte: bool) -> Option<i64> {
+    if insn.reloc {
+        return None;
+    }
+    match (insn.raw.as_slice(), byte) {
+        (&[0x3d, low, high], false) => Some(i64::from(u16::from_le_bytes([low, high]))),
+        (&[0x83, 0xf8, value], false) => Some(i64::from(value as i8) & 0xffff),
+        (&[0x3c, value], true) => Some(i64::from(value)),
+        _ => None,
+    }
+}
+
+/// A short conditional jump: its opcode and its target.
+fn jump(insn: &MInsn) -> Option<(u8, i64)> {
+    match insn.raw.as_slice() {
+        &[opcode @ 0x70..=0x7f, _] if !insn.reloc => Some((opcode, insn.branch_target?)),
+        _ => None,
+    }
+}
+
+/// The test of one arm at `pos`. Ranges must use the signed jumps when
+/// `signed`, the unsigned ones otherwise.
+fn arm_test(v: &[MInsn], pos: usize, byte: bool, signed: bool) -> Option<ArmTest> {
+    let (below, above, within) = if signed { (0x7c, 0x7f, 0x7e) } else { (0x72, 0x77, 0x76) };
+    let mut labels = Vec::new();
+    let mut at = pos;
+    // Jumps to the body of the arm, checked once it is known.
+    let mut hits = Vec::new();
+    loop {
+        let low = compared(v.get(at)?, byte)?;
+        let (opcode, target) = jump(v.get(at + 1)?)?;
+        match opcode {
+            0x74 => {
+                labels.push(Label::Value(low));
+                hits.push(target);
+                at += 2;
+            }
+            0x75 => {
+                labels.push(Label::Value(low));
+                let body = v.get(at + 2)?.addr;
+                return finish(labels, hits, body, target, at + 2 - pos);
+            }
+            _ if opcode == below => {
+                let high = compared(v.get(at + 2)?, byte)?;
+                let (closing, end) = jump(v.get(at + 3)?)?;
+                if low > high {
+                    return None;
+                }
+                labels.push(Label::Range(low, high));
+                if closing == above && end == target {
+                    let body = v.get(at + 4)?.addr;
+                    return finish(labels, hits, body, target, at + 4 - pos);
+                }
+                // A range before other labels skips to the next label.
+                if closing != within || v.get(at + 4)?.addr != target {
+                    return None;
+                }
+                hits.push(end);
+                at += 4;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn finish(labels: Vec<Label>, hits: Vec<i64>, body: i64, miss: i64, count: usize) -> Option<ArmTest> {
+    hits.iter().all(|&hit| hit == body).then_some(ArmTest { labels, body, miss, count })
+}
+
+/// The Pascal spelling of a label.
+fn spell(label: Label, kind: &str) -> String {
+    let value = |value: i64| match kind {
+        "char" => crate::s1a::char_literal(value),
+        "integer" if value >= 0x8000 => (value - 0x10000).to_string(),
+        _ => value.to_string(),
+    };
+    match label {
+        Label::Value(single) => value(single),
+        Label::Range(low, high) => format!("{}..{}", value(low), value(high)),
+    }
+}
+
+impl Engine {
+    /// The selector of a case at `pos`: its text and kind, and whether
+    /// TPC compares it in `al`.
+    fn case_selector(&self, pos: usize) -> Option<(String, String, bool)> {
+        let load = self.insns.get(pos)?;
+        if load.reloc {
+            return None;
+        }
+        let (text, kind) = match load.raw.as_slice() {
+            &[0xa1, low, high] | &[0xa0, low, high] => {
+                let offset = i64::from(u16::from_le_bytes([low, high]));
+                let entry = self.ctx.variables.get(&offset)?;
+                (crate::s1b_help::var_text(&self.ctx, offset, entry), entry.1.clone())
+            }
+            [0x8b | 0x8a, 0x46, displacement] => {
+                let depth = i64::from(*displacement as i8);
+                if depth > 0 {
+                    let (name, slot) = crate::s1b_help::value_param(&self.ctx, depth)?;
+                    (name, slot.typename.to_lowercase())
+                } else {
+                    self.ctx.frame_locals.get(&-depth)?.clone()
+                }
+            }
+            _ => return None,
+        };
+        let byte = matches!(load.raw[0], 0xa0 | 0x8a);
+        let fits = if byte { matches!(kind.as_str(), "byte" | "char") } else { matches!(kind.as_str(), "word" | "integer") };
+        fits.then_some((text, kind, byte))
+    }
+
+    /// Commit a case with at least one range or list arm. Plain arms are
+    /// left to the `case` row.
+    pub fn attempt_case_ranges(&mut self, pos: i64) -> RowVerdict {
+        self.commit_case_ranges(pos as usize).map_or(RowVerdict::Next, |stop| RowVerdict::Commit(stop as i64))
+    }
+
+    fn commit_case_ranges(&mut self, pos: usize) -> Option<usize> {
+        if !self.ctx.compose {
+            return None;
+        }
+        let (text, kind, byte) = self.case_selector(pos)?;
+        let signed = kind == "integer";
+        let v = &self.insns;
+        let index = |addr: i64| self.by_addr.get(&addr).map(|&at| at as usize);
+        let span_end = v.last()?.end();
+        let mut arms: Vec<CaseArm> = Vec::new();
+        let mut claim = vec![pos];
+        let mut end: Option<i64> = None;
+        let mut else_addr = None;
+        let mut seen = HashSet::new();
+        let mut cur = pos + 1;
+        let mut ranged = false;
+        loop {
+            let test = arm_test(v, cur, byte, signed)?;
+            for label in &test.labels {
+                let (low, high) = match *label { Label::Value(x) => (x, x), Label::Range(a, b) => (a, b) };
+                if high - low > 4096 || !(low..=high).all(|value| seen.insert(value)) {
+                    return None;
+                }
+            }
+            ranged |= test.labels.len() > 1 || test.labels.iter().any(|label| matches!(label, Label::Range(..)));
+            let test_addr = v[cur].addr;
+            let label = test.labels.iter().map(|&label| spell(label, &kind)).collect::<Vec<_>>().join(", ");
+            claim.extend(cur..cur + test.count);
+            let target = test.miss;
+            let target_at = index(target);
+            let follows = end.is_none_or(|end| target < end)
+                && target_at.is_some_and(|at| arm_test(v, at, byte, signed).is_some());
+            // The exit jump of the body, just before the next test or the else.
+            let exit = target_at.and_then(|at| at.checked_sub(1)).map(|at| &v[at])
+                .filter(|insn| insn.addr >= test.body && insn.id == X86_INS_JMP && !insn.reloc
+                    && matches!(insn.raw.first(), Some(0xeb | 0xe9)));
+            if follows {
+                let exit = exit?;
+                let out = exit.branch_target.filter(|&out| out > target)?;
+                if end.is_some_and(|end| end != out) {
+                    return None;
+                }
+                end = Some(out);
+                claim.push(index(exit.addr)?);
+                arms.push((test_addr, test.body, exit.addr, Some(exit.addr), label));
+                cur = target_at?;
+                continue;
+            }
+            if end == Some(target) {
+                arms.push((test_addr, test.body, target, None, label));
+                break;
+            }
+            if let Some(exit) = exit.filter(|exit| {
+                exit.branch_target.is_some_and(|out| out > target && end.is_none_or(|end| end == out))
+            }) {
+                end = exit.branch_target;
+                else_addr = Some(target);
+                claim.push(index(exit.addr)?);
+                arms.push((test_addr, test.body, exit.addr, Some(exit.addr), label));
+                break;
+            }
+            if end.is_none() {
+                end = Some(target);
+                arms.push((test_addr, test.body, target, None, label));
+                break;
+            }
+            return None;
+        }
+        let end = end?;
+        if !ranged || end > self.ctx.body_end || index(end).is_none() && end != span_end {
+            return None;
+        }
+        // No jump from outside may enter the statement, except at its start.
+        let start = v[pos].addr;
+        let end_at = index(end).unwrap_or(v.len());
+        for at in pos + 1..end_at {
+            if let Some(origins) = self.jumpers.get(&v[at].addr) {
+                if origins.iter().any(|&origin| (origin < start || origin >= end)
+                    && self.by_addr.get(&origin).is_none_or(|&at| !self.consumed.contains(&at)))
+                {
+                    return None;
+                }
+            }
+        }
+        if claim.iter().any(|&at| self.consumed.contains(&(at as i64))) {
+            return None;
+        }
+        let header = format!("  case {text} of");
+        if header.len() > STATEMENT_CAP || arms.iter().any(|arm| arm.4.len() + 12 > STATEMENT_CAP) {
+            return None;
+        }
+        self.consumed.extend(claim.iter().map(|&at| at as i64));
+        let first = v[pos + 1].addr;
+        self.found.cases.insert(start, (first, end, header, arms, else_addr));
+        Some(pos + 1)
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod native_tests {
+    use super::*;
+
+    #[test]
+    fn integer_arms_with_ranges_and_lists() {
+        // The tests of CI and CL in probes/py/caseset_probe.py.
+        let bytes = [
+            0x3d, 0x01, 0x00, 0x75, 0x08, 0xc7, 0x06, 0x52, 0x00, 0x01, 0x00, 0xeb, 0x1d,
+            0x3d, 0x02, 0x00, 0x7c, 0x05, 0x3d, 0x05, 0x00, 0x7e, 0x05, 0x3d, 0x08, 0x00, 0x75, 0x08,
+            0xc7, 0x06, 0x52, 0x00, 0x02, 0x00, 0xeb, 0x06, 0xc7, 0x06, 0x52, 0x00, 0x04, 0x00,
+        ];
+        let v = crate::s6::disassemble_rs(&bytes, 0x12, &Default::default());
+        let first = arm_test(&v, 0, false, true).unwrap();
+        assert_eq!(first.labels, [Label::Value(1)]);
+        let second = arm_test(&v, 4, false, true).unwrap();
+        assert_eq!(second.labels, [Label::Range(2, 5), Label::Value(8)]);
+        assert_eq!(second.count, 6);
+        assert_eq!(second.body, 0x2e);
+        assert_eq!(spell(Label::Range(2, 5), "integer"), "2..5");
+        assert!(arm_test(&v, 4, false, false).is_none());
+    }
+}

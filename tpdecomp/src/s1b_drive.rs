@@ -15,6 +15,7 @@ pub const TABLE: [&str; 161] = [
     "for_local",
     "for_byte",
     "for_global",
+    "case_ranges",
     "case",
     "while",
     "range_test",
