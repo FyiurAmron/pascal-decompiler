@@ -13289,6 +13289,155 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-24 Direction findings after the combined rounds:
+  - `synthetic.py` against the baseline from before these rounds: 298 new
+    and 89 gone findings over 159 inputs; now 923 findings in 136 inputs.
+  - Reviewed as equivalent or better: function headers with results and
+    parameters, `case` and `while` that replace gotos and Exits, `if`
+    statements around former bare calls, record fields such as
+    `G0056.AH := 9`, Registers and SearchRec declarations, LongInt cells,
+    records no longer declared as Text, dropped `P0050` pads and Text
+    declarations, symbolic `G0050` operands in BASM, and A7's unit
+    variables moved from the main source into the unit.
+  - Accepted trade: A7's main keeps 7 calls per build in BASM, because
+    BU's procedures now have parameter headers and its OBJ and TPU are
+    gone.
+  - Open: A8 types `A, B` as Word, where the source and Python say
+    Integer. The rebuild is exact.
+- 2026-12-24 Combined LongInt and function-result round on dev:
+  - corpus/synthetic, all 143 exact: 46 pure Pascal, 9,100 assembly
+    instructions (7,908 in mains), 77 `SYSLINK.OBJ` links and 272,848
+    linked binary bytes. Against the previous dev baseline the ratchet
+    found 34 programs better and none worse, and no source has more
+    assembly than on the pas-long branch alone.
+  - BOMBKI, OTCHLAN, OTCHLAN.CRACKED, DIGIWARR, MONSTRAM and the five TP
+    7.0 fixture EXEs rebuild exactly; OTCHLAN.PAS keeps 2,277 assembly
+    instructions (was 2,395) and DIGIWARR.PAS 1,261.
+  - Rust BOMBKI `--only-main` smoke, five runs each, interleaved on a
+    machine with load average 2.5 to 3.3: previous dev 0.75 to 0.94 s
+    (median 0.79), this code 0.75 to 0.88 s (median 0.86).
+- 2026-12-24 Function results and LongInt in program procedures (pas-long):
+  - A function result of a program procedure is assigned by name
+    (`F := ...`) when the body only stores to its slot. Byte and Char
+    results share the frame rules of Boolean ones; LongInt results sit
+    at [bp-4] and reload into dx:ax (probes/py/funcbyte_probe.py B0..L1).
+    A Word result that a caller widens with `cwd` is an Integer (I1/I2).
+  - Calls whose Integer, Byte or LongInt result is used, products by
+    `shl ax,1` or `mul`, `if not F then goto L` loops (R3/R4 match
+    `while`), if-else on value parameters, `Length` of a value string
+    and `{$Q+}` sums (inline `{$Q+} ... {$Q-}`) now lift.
+  - LongInt loads, stores, sums, differences, products through the
+    multiply core and compares lift in dx:ax and cx:bx; the compare
+    shapes are in probes/py/longops_probe.py. Stores of a LongInt
+    product type their cell as LongInt (runtime_evidence).
+  - On its own branch: 10,266 -> 9,399 assembly instructions, 20 -> 38
+    pure Pascal, all 143 exact.
+- 2026-12-24 Combined string and library round on dev:
+  - corpus/synthetic, all 143 exact: 37 pure Pascal, 9,610 assembly
+    instructions (8,418 in mains), 83 `SYSLINK.OBJ` links and 286,736
+    linked binary bytes. Against the previous dev baseline the ratchet
+    found 34 programs better and none worse.
+  - BOMBKI, OTCHLAN, OTCHLAN.CRACKED, DIGIWARR, MONSTRAM and the five TP
+    7.0 fixture EXEs rebuild exactly; OTCHLAN.PAS keeps 2,395 and
+    DIGIWARR.PAS 1,261 assembly instructions. The Rust BOMBKI
+    `--only-main` smoke took 0.67 to 0.70 s.
+  - The A3 builds keep a dead `if False then G00F2 := 'b';` for a literal
+    that only assembly uses, next to the dead frame statement that the
+    M03 test used to pin. The test now pins N05 and A3.
+- 2026-12-24 Main-block string expressions, Pos, while, data base (pas-lib):
+  - The stack scan of s1b_compose now also runs in the main block, after
+    the rows, under runtime_evidence. It lifts string comparisons
+    (`if S + T = 'a' then`, `if Copy(S, 1, 2) = 'a' then`), Pos,
+    Str with a width, ReadLn of a string, and Crt/Dos function results
+    (`if KeyPressed then WriteLn(ReadKey)`, `Byte(B) := WhereX`).
+  - Pos is the System entry 558bec1ec5760afc...: two far strings,
+    Integer in ax, retf 8 (one per EXE in 52 corpus programs).
+  - The main block lifts `while C do` (test, short jcc to the exit, body,
+    jmp back), including `while not Eof(F)` and `while DosError = 0`.
+    Procedures keep their own `while` row from s1b_loops.rs.
+  - The first program variable follows System's initialized block at
+    ds:0002h; two CR/LF bytes after it (Text I/O) move it to 0052h. The
+    main source now takes that base from the image instead of guessing,
+    so N06, M06, M27 and A5 lose the P0050 pad. Measured on the 143
+    synthetic EXEs; the bundle path keeps the old rule.
+  - An if-else row no longer lifts a Boolean or-expression whose then
+    part jumps into the else part (A5 `P := (A = 1) or ...`).
+  - On its own branch: 10,266 -> 9,493 assembly instructions, 20 -> 35
+    pure Pascal, all 143 exact.
+- 2026-12-24 Combined parameter and unit rounds on dev:
+  - corpus/synthetic, all 143 exact: 31 pure Pascal (was 20), 9,951
+    assembly instructions (was 10,266), 93 `SYSLINK.OBJ` links (was 102)
+    and 310,944 linked binary bytes (was 336,144). The ratchet found 59
+    programs better and none worse.
+  - A7 main 834 -> 878 and BU 0 -> 1,042 instructions, with BU's 544 to
+    720 TPU bytes gone from each build. A8 main 716 -> 192 and CU 444 ->
+    150. The other large mains 7,432 -> 7,044, the small ones 840 -> 645.
+  - BOMBKI, OTCHLAN, OTCHLAN.CRACKED, DIGIWARR, MONSTRAM and the five TP
+    7.0 fixture EXEs rebuild exactly. OTCHLAN.PAS keeps 2,395 assembly
+    instructions (was 2,566) and DIGIWARR.PAS 1,261 (was 1,304).
+  - The Rust BOMBKI `--only-main` smoke took 0.82 to 0.84 s (0.68 s at
+    9b4d7367); `de.py` took 9.05 s with the prebuilt Python extension.
+- 2026-12-24 Parameters and calls of program procedures (pas-params):
+  - Write and sums of value parameters (`WriteLn(A0)`, `P(A0 - 1)`) lift
+    in the stack scan. A function result that later code may still read
+    keeps its statement in assembly.
+  - A case selector may be a Byte parameter or global; TPC compares it
+    with `cmp al` like a Char.
+  - Stock procedures with scalar parameters (`GotoXY(L1, A1)`) take their
+    interface from the stock TPU signature. A Byte argument must come
+    from an `al` load.
+  - New `while` row (s1b_loops.rs): test, short exit and one back jump;
+    earlier jumps into the test keep a label.
+  - With Input and Output known, program variables end before Input, so a
+    pushed record below it is no Text (M34, N24, M30). Gated by
+    `runtime_evidence`.
+  - Loads and stores through var parameters lift (`A0 := A0 + 1`,
+    `A1 := A0`); Word sums use `inc`/`add` like Integer
+    (probes/py/params_probe.py WINC, WADD).
+  - New range row (s1b_ranges.rs): `R := C in [Lo..Hi]` for a Byte or Char
+    (params_probe.py BSET, CSET).
+  - On its own branch: corpus/synthetic 10,266 -> 9,659 assembly
+    instructions, 20 -> 31 pure Pascal, 102 -> 93 SYSLINK.OBJ links, all
+    exact. OTCHLAN.PAS 2,566 -> 2,527 and DIGIWARR.PAS 1,304 -> 1,261,
+    both still exact.
+- 2026-12-24 Units recovered from A7 and A8 (pas-units):
+  - BU stayed an OBJ because one body failed parameter recovery: the
+    empty virtual destructor TO1.Done (retf 6). Its body only calls the
+    System destructor helper, which reads Self at [bp+6] and the flag word
+    at [bp+0Ah]. Both object helpers now have Rust-only fingerprints
+    (obj_ctor, obj_dtor), and such a destructor gets (Word; Pointer).
+  - Compiled, the unit then failed with Error 3: its literal pools named
+    the program's string G008C. Units now see only their own variables
+    and pool through string(Ptr(0, 0)^) when they have no string.
+  - BU now compiles in all eight A7 builds and the link drops _TPDxxxx.OBJ
+    and TPDxxxx.TPU. The methods are still procedures with BASM bodies;
+    the method tables stay a typed constant.
+  - TPC emits a unit's method tables only for live Pascal uses: BASM calls,
+    a dead constructor call and a dead TypeOf keep none
+    (probes/py/objunit_probe.py, 7.0 and 7.01).
+  - The main block calls unit procedures by their recovered headers.
+    OTCHLAN main: 2566 -> 2434 assembly instructions, still exact.
+  - CU's Text is declared from its Assign/Reset/Close arms, and
+    `if IOResult <> 0 then Exit` lifts.
+- 2026-12-24 Unit CU and the main of A8 (pas-units):
+  - Word moves through ax are Pascal in units when a side is a var
+    parameter, the function result at [bp-2], FileSize or a function call.
+    A Word parameter compared with a signed jump is an Integer.
+  - An if-else whose then branch ends in a short jump past the else
+    branch lifts in units when no other row matched the test.
+  - TPC calls the right operand of F(A) + G(B) first and adds the pushed
+    result (probes/py/callsum_probe.py).
+  - FileSize of untyped and typed files shares one System entry; a
+    Rust-only fingerprint names it (probes/py/filesize_probe.py).
+  - Stock procedures with var or string parameters (Dos Intr, GetDate,
+    FindFirst, FindNext) are called by their TPU interface. A variable
+    passed to a record parameter gets that record type, and its fields
+    are named (R.AH, S.Name).
+  - A8: main 85 -> 15, CU 55 -> 17 instructions (d and s builds); all
+    eight builds exact. OTCHLAN units lose 37 instructions, still exact.
+  - Method tables as a typed constant: @TO1.Show and @TO2.Show in a unit
+    constant link the same bytes and relocations as the tables of real
+    object use (probes/py/objconst_probe.py, 7.0 and 7.01).
 - 2026-12-24 Object wrappers score as no lifting:
   - The ledger counted the declarations of a PAS+OBJ wrapper as Pascal, so
     a wrapper read 100.0%. A linked wrapper now reads 0 / 0 / 0.0 in red,

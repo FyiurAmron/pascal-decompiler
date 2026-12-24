@@ -252,4 +252,12 @@ fn dead_statements_keep_the_frame_and_constants_of_assembly() {
     assert!(lines.next().unwrap().starts_with("{ 1 dead statements: they only make TPC keep the constants and the frame"));
     assert_eq!(lines.next(), Some("if False then Write(string(Ptr(0, 0)^) + (string(Ptr(0, 0)^)));"));
     assert!(main.contains("lea di, [bp - 100h]") && !main.contains("sub sp"), "{main}");
+    // A string literal that only assembly uses keeps its store too, as in A3.
+    let bundle = large("7.0d", "A3");
+    let main = bundle.sources["A3.PAS"].rsplit_once("\nbegin\n").unwrap().1;
+    let lines: Vec<_> = main.lines().map(str::trim).take(4).collect();
+    assert!(lines[0].starts_with("{ 3 dead statements: they only make TPC keep the constants and the frame"), "{main}");
+    assert!(lines.contains(&"if False then G00F2 := 'b';"), "{main}");
+    assert!(lines.contains(&"if False then Write(string(Ptr(0, 0)^) + (string(Ptr(0, 0)^)));"), "{main}");
+    assert!(main.contains("lea di, [bp - 100h]") && !main.contains("sub sp"), "{main}");
 }

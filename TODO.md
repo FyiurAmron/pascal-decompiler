@@ -41,10 +41,11 @@ No explanations, finished items or narration shall be placed here.
 - Check split data placement when a symbolic consumer keeps the section
   after the gap live.
 - Make every project in `corpus/synthetic` pure Pascal (listed in
-  `tests/native_corpus/synthetic_link.json`). 20 of 143 are; the rest keep
-  10,266 assembly instructions (9,822 in main programs, 444 in unit CU of
-  A8), 102 link `SYSLINK.OBJ` and a rebuilt `SYSTEM.TPU`, and the A7
-  builds keep unit BU as an OBJ. All 143 already rebuild exactly; keep it.
+  `tests/native_corpus/synthetic_link.json`). 46 of 143 are; the rest keep
+  9,100 assembly instructions (7,908 in main programs, 1,042 in unit BU of
+  A7 and 150 in unit CU of A8), and 77 link `SYSLINK.OBJ` and a rebuilt
+  `SYSTEM.TPU`. BU compiles from source but needs object types to lose its
+  BASM method bodies. All 143 already rebuild exactly; keep it.
 - Keep a main frame that is not a multiple of 256 bytes out of assembly.
 - Recover LongInt, Real, record and open array parameters of the main
   program's procedures; type a LongInt test of a local.
