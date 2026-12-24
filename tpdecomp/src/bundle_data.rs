@@ -27,6 +27,76 @@ fn full_unit_bodies<'a>(image: &'a Mz, units: &'a [i64]) -> impl Iterator<Item =
     units.iter().filter_map(move |&paragraph| unit_span_bodies(image, paragraph, 0, 0)).flatten()
 }
 
+/// A global pushed as the argument of a unit parameter that the callee
+/// compares with a signed jump is an Integer, as the parameter is.
+fn signed_argument_evidence(image: &Mz, program: &[MInsn], units: &[i64]) -> IndexMap<i64, &'static str> {
+    use crate::x86_ids::{X86_INS_CMP, X86_INS_LCALL};
+
+    let signed = |insn: &MInsn| matches!(insn.mnemonic.as_str(), "jg" | "jge" | "jl" | "jle");
+    let frame = |raw: &[u8]| match raw {
+        [modrm, disp] if modrm & 0xC7 == 0x46 && (*disp as i8) > 0 => Some(i64::from(*disp as i8)),
+        _ => None,
+    };
+    let mut params: HashMap<(i64, i64), HashSet<i64>> = HashMap::new();
+    let mut callers = vec![program.to_vec()];
+    for &paragraph in units {
+        let Some(spans) = unit_span_bodies(image, paragraph, 0, 0) else { continue };
+        for span in spans {
+            let Some(first) = span.first() else { continue };
+            let found = params.entry((paragraph, first.addr)).or_default();
+            for window in span.windows(3) {
+                let [load, compare, jump] = window else { continue };
+                if load.reloc || compare.reloc || compare.id != X86_INS_CMP || !signed(jump) {
+                    continue;
+                }
+                match (load.raw.as_slice(), compare.raw.as_slice()) {
+                    ([0x8B, rest @ ..], [0x3B, other @ ..]) => {
+                        if rest.first().map(|modrm| modrm >> 3 & 7) == other.first().map(|modrm| modrm >> 3 & 7) {
+                            found.extend(frame(rest));
+                            found.extend(frame(other));
+                        }
+                    }
+                    (_, [0x83 | 0x81, rest @ ..]) if rest.first().is_some_and(|modrm| modrm >> 3 & 7 == 7) => {
+                        found.extend(frame(&rest[..2.min(rest.len())]));
+                    }
+                    _ => {}
+                }
+            }
+            callers.push(span);
+        }
+    }
+    let mut evidence = IndexMap::new();
+    for code in &callers {
+        let targets: HashSet<_> = code.iter().filter_map(|insn| insn.branch_target).collect();
+        for (index, call) in code.iter().enumerate() {
+            let Some(key) = call.far_call.filter(|_| call.id == X86_INS_LCALL) else { continue };
+            let Some(found) = params.get(&key).filter(|found| !found.is_empty()) else { continue };
+            let deepest = found.iter().copied().max().unwrap_or(0);
+            let mut depth = 6;
+            for insn in code[..index].iter().rev() {
+                if depth > deepest || insn.reloc {
+                    break;
+                }
+                match insn.raw.as_slice() {
+                    &[0xFF, 0x36, low, high] => {
+                        if found.contains(&depth) {
+                            evidence.insert(i64::from(u16::from_le_bytes([low, high])), "integer");
+                        }
+                        depth += 2;
+                    }
+                    [0x50..=0x57] | [0x06 | 0x0E | 0x16 | 0x1E] | [0x6A, _] | [0x68, _, _] => depth += 2,
+                    [0xB8..=0xBF, _, _] | [0x31 | 0x33, _] | [0xB0..=0xB7, _] | [0x8D, ..] => {}
+                    _ => break,
+                }
+                if targets.contains(&insn.addr) {
+                    break;
+                }
+            }
+        }
+    }
+    evidence
+}
+
 /// Collect typed variable evidence within each independently decoded unit body.
 pub fn unit_var_evidence(
     image: &Mz, paragraph: i64, helpers: &HashMap<i64, String>,
@@ -223,6 +293,9 @@ pub(crate) fn refine_bundle_cells(
         kinds.add_code(&program, collect_votes);
         merge(val_evidence(&program, helpers));
         pairs.extend(same_kind_pairs(body));
+        if crate::config::active().layout_flags().runtime_evidence {
+            merge(signed_argument_evidence(image, body, units));
+        }
     }
     propagate_eq_integers(items, &mut evidence, pairs);
     for code in full_unit_bodies(image, units) {

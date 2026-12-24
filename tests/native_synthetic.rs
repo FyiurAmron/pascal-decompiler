@@ -274,6 +274,20 @@ fn unit_function_compares_two_integer_parameters() {
 }
 
 #[test]
+fn signed_unit_parameters_type_their_arguments() {
+    // `var A, B: Integer` are passed to `Mx(A, B: Integer)`, which compares
+    // them with a signed jump, and by reference to `Swp(var A, B: Integer)`.
+    for build in ["7.0d", "7.0g", "7.01r"] {
+        let bundle = large(build, "A8");
+        let main = &bundle.sources["A8.PAS"];
+        for line in ["G0052: Integer; { ds:0052h }", "G0054: Integer; { ds:0054h }"] {
+            assert!(main.lines().any(|text| text.trim() == line), "{build}: {line}\n{main}");
+        }
+        assert!(bundle.sources.values().any(|source| source.contains("(var A0: Integer; var A1: Integer);")), "{build}");
+    }
+}
+
+#[test]
 fn main_sums_two_unit_function_results() {
     // `A := Cnt('y'); X1 := Mx(A, B) + Mx(B, 3)`: TPC calls the right operand first.
     let bundle = large("7.0d", "A8");
