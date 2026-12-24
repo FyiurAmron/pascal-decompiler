@@ -419,7 +419,7 @@ pub(crate) fn render_linked_procedures_with_relay(
 
 /// Value parameters that only reserve the bytes that the procedure pops.
 /// Strings and arrays would make TPC add their copy to the frame.
-fn frame_parameters(bytes: i64) -> String {
+pub(crate) fn frame_parameters(bytes: i64) -> String {
     let words: Vec<_> = (0..bytes / 2).map(|index| format!("A{index}: Word")).collect();
     if words.is_empty() { String::new() } else { format!("({})", words.join("; ")) }
 }

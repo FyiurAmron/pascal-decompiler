@@ -65,6 +65,8 @@ pub struct PreparedUnitRoutines {
     pub layout: LinkedUnitPlan,
     pub bodies: LinkedUnitBodies,
     pub slots: IndexMap<i64, Vec<ParamSlotMirror>>,
+    /// Object types whose method tables point into this unit.
+    pub objects: Option<crate::objects::ObjectPlan>,
 }
 
 /// Recover each source candidate with the whole program's known call cleanup.
@@ -127,10 +129,16 @@ pub(crate) fn prepare_unit_candidates(
                 pops.helper_pops = plan.helpers.iter().map(|(&offset, shape)| (offset, shape.pops)).collect();
             }
             let mut slots = recover_linked_body_parameters(&plan, &bodies, &pops, &streams, variables);
+            let mut bodies = bodies;
+            let mut objects = None;
             if crate::config::active().layout_flags().runtime_evidence {
                 crate::exe::sign_compared_parameters(&bodies, &mut slots);
+                objects = crate::objects::unit_plan(image, layout.data_paragraph, paragraph, &plan, &bodies, &slots);
+                if let Some(objects) = &objects {
+                    objects.prepare(&mut bodies, &mut slots);
+                }
             }
-            Ok(PreparedUnitRoutines { layout: plan, bodies, slots })
+            Ok(PreparedUnitRoutines { layout: plan, bodies, slots, objects })
         })();
         prepared.insert(paragraph, result);
     }

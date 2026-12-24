@@ -456,8 +456,14 @@ fn restore_pointer_prefix(
         } else {
             let unit = format!("TPD{paragraph:04X}");
             let name = format!("P{offset:04X}");
-            sources.get(&format!("{unit}.PAS"))?.split_once("\nimplementation\n")
+            let (interface, _) = sources.get(&format!("{unit}.PAS"))?.split_once("\nimplementation\n")
                 .filter(|(interface, _)| interface.contains(&name))?;
+            // A method of an object type is named by its type.
+            let note = format!("{{ tpdecomp method {name}: ");
+            let name = interface.find(&note).and_then(|at| {
+                let rest = &interface[at + note.len()..];
+                Some(rest[..rest.find(" }")?].to_owned())
+            }).unwrap_or(name);
             if owner.is_some() { name } else { format!("{unit}.{name}") }
         };
         if at < cursor {

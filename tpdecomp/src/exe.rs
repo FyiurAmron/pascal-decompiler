@@ -1054,6 +1054,7 @@ pub struct LinkedUnitPlan {
     pub bare: HashSet<i64>,
 }
 
+#[derive(Clone)]
 pub struct LinkedProcedureBody {
     pub start: i64,
     pub end: i64,
@@ -1068,6 +1069,7 @@ pub struct LinkedProcedureBody {
     pub special: Option<&'static str>,
 }
 
+#[derive(Clone)]
 pub struct LinkedUnitBodies {
     pub gplus: bool,
     pub procedures: Vec<LinkedProcedureBody>,

@@ -329,15 +329,37 @@ fn main_calls_dos_with_var_and_record_arguments() {
 }
 
 #[test]
+fn a_unit_declares_object_types_from_its_method_tables() {
+    // TO1 = object X: Integer; constructor Init(A: Integer); procedure Show; virtual;
+    // destructor Done; virtual end; TO2 = object(TO1) procedure Show; virtual end.
+    for build in ["7.0d", "7.0g", "7.01r"] {
+        let bundle = large(build, "A7");
+        let (_, unit) = bundle.sources.iter().find(|(name, source)| name.starts_with("TPD00") && source.contains("= object"))
+            .unwrap_or_else(|| panic!("{build}: {:?}", bundle.sources.keys()));
+        let lines: Vec<_> = unit.lines().map(str::trim).collect();
+        let at = |line: &str| lines.iter().position(|text| *text == line).unwrap_or_else(|| panic!("{build}: {line}\n{unit}"));
+        let root = at("O0002 = object");
+        let child = at("O0012 = object(O0002)");
+        assert!(root < at("M0000: Integer;") && at("M0000: Integer;") < child, "{build}\n{unit}");
+        for line in ["constructor O0002.P0000(A0: Word);", "M0000 := A0;"] {
+            at(line);
+        }
+        // The method tables of the link name the methods by their type.
+        assert!(unit.contains(": O0012.P00") && unit.contains("{ tpdecomp method "), "{build}\n{unit}");
+        assert!(!unit.contains("{$L "), "{build}\n{unit}");
+    }
+}
+
+#[test]
 fn a_unit_with_an_empty_destructor_is_source() {
     // `destructor TO1.Done; virtual; begin end;` only calls the System helper.
     for build in ["7.0d", "7.0g", "7.01s"] {
         let bundle = large(build, "A7");
-        let unit = bundle.sources.iter().find(|(name, source)| {
-            name.starts_with("TPD00") && source.contains("procedure P0000(A0: Word; A1: Word; var A2: Word);")
-        });
+        let unit = bundle.sources.iter().find(|(name, source)| name.starts_with("TPD00") && source.contains("= object"));
         let (file, unit) = unit.unwrap_or_else(|| panic!("{build}: {:?}", bundle.sources.keys()));
-        assert!(unit.contains("(A0: Word; A1: Pointer);"), "{build}: {unit}");
+        // It is the virtual destructor of the object type, without parameters.
+        assert!(unit.lines().any(|line| line.trim().starts_with("destructor P00") && line.trim().ends_with("; virtual;")),
+            "{build}: {unit}");
         assert!(!unit.contains("{$L "), "{build}: {unit}");
         let object = file.replace(".PAS", ".OBJ");
         assert!(!bundle.binaries.contains_key(&object) && !bundle.binaries.contains_key(&format!("_{object}")),

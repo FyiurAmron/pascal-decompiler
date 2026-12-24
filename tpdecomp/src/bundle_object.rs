@@ -65,7 +65,7 @@ pub fn audit_comment(
 pub(crate) fn without_notes(source: &str) -> String {
     const METADATA: &[&str] = &[
         "{ original paragraph ", "{ TPU symbols from ", "{ patch ",
-        "{ tpdecomp init-entry: ", "{ Stock System coverage: ",
+        "{ tpdecomp init-entry: ", "{ tpdecomp method ", "{ Stock System coverage: ",
         "{ documentation only: ", "{ stock code match: ", "{ stock init match: ",
         crate::system_recovery::SYSTEM_LINK_NOTE, crate::system_recovery::ALIAS_NOTE,
         crate::system_recovery::LINKED_NOTE,

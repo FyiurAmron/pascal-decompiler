@@ -438,6 +438,8 @@ pub struct MainBundleSymbols {
     pub stock_procedures: Option<std::sync::Arc<crate::stock_calls::StockProcedures>>,
     /// The record types of the parameters of `stock_procedures`.
     pub stock_records: Option<std::sync::Arc<crate::stock_calls::StockRecords>>,
+    /// Methods of object types; a caller passes them hidden parameters.
+    pub methods: HashSet<(i64, i64)>,
 }
 
 pub struct MainBundleGlobals {
@@ -455,6 +457,9 @@ pub(crate) fn simple_call_arities(bundle: &MainBundleSymbols, system: Option<i64
         let Some((unit, _)) = bundle.code_units.get(&segment) else { continue };
         for &offset in entries.keys() {
             let key = (segment, offset);
+            if bundle.methods.contains(&key) {
+                continue;
+            }
             let Some((slots, _)) = bundle.procedure_interfaces.get(&key) else {
                 // A named external without a recovered header is declared bare.
                 if Some(segment) != system && !unit.starts_with('_') {

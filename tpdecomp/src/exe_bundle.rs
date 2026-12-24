@@ -874,7 +874,13 @@ fn reconstruct_bundle_attempt(
                 let slots = slots.map(Vec::as_slice).unwrap_or_default();
                 let parameters = crate::unit_text::parameter_declarations(slots, false, &aliases);
                 let result = crate::exe::result_type(&body.instructions, slots);
-                if body.far && !declarations.contains_key(&(paragraph, name.clone())) {
+                // A caller passes a method its hidden parameters, which no
+                // Pascal call spells.
+                let method = unit.objects.as_ref().is_some_and(|plan| plan.methods.contains_key(&body.start));
+                if method {
+                    main_symbols.methods.insert((paragraph, body.start));
+                }
+                if body.far && !method && !declarations.contains_key(&(paragraph, name.clone())) {
                     main_symbols.procedure_interfaces.insert((paragraph, body.start), (slots.to_vec(), result));
                     if result.is_none() && !parameters.is_empty() {
                         recovered_procedures.push((paragraph, body.start));
@@ -1193,6 +1199,11 @@ fn reconstruct_bundle_attempt(
             if let [paragraph] = group.as_slice() {
                 if let Some(candidate) = source_candidates.remove(paragraph) {
                     votes.extend(candidate.votes);
+                    for (offset, (_, qualified)) in &candidate.methods {
+                        if let Some(name) = main_symbols.entries.get_mut(paragraph).and_then(|names| names.get_mut(offset)) {
+                            name.clone_from(qualified);
+                        }
+                    }
                     let file = format!("{}.PAS", layout.units[paragraph].0);
                     decoded.insert(*paragraph);
                     sources.insert(file, candidate.source);
@@ -1786,6 +1797,8 @@ struct SourceCandidate {
     votes: Vec<crate::s1b::VsinkVote>,
     crossed: HashSet<(i64, i64)>,
     publics: HashMap<i64, String>,
+    /// Methods: their procedure name and qualified name.
+    methods: IndexMap<i64, (String, String)>,
 }
 
 impl SourceCandidate {
@@ -1807,11 +1820,25 @@ fn emit_independent_unit(
     cache: &mut UnitCache,
 ) -> Option<SourceCandidate> {
     let comments = true;
-    let mut rendered = render_linked_procedures_with_relay(&unit.layout, unit.bodies, context, LinkedProcedureOptions {
-        data_paragraph, slots: &unit.slots, string_aliases: aliases,
-        recorded_lines: &Default::default(), line_tables,
-        renames: &Default::default(), comments, assembly: &Default::default(),
-    }, crate::span_text::SpanOrigin::LinkedUnit, relay_names, Some(audit), Some(cache)).ok()?;
+    let mut objects = unit.objects.as_ref();
+    let mut assembly = HashSet::new();
+    let (mut rendered, headings) = loop {
+        let mut rendered = render_linked_procedures_with_relay(&unit.layout, unit.bodies.clone(), context.clone(),
+            LinkedProcedureOptions {
+                data_paragraph, slots: &unit.slots, string_aliases: aliases,
+                recorded_lines: &Default::default(), line_tables,
+                renames: &Default::default(), comments, assembly: &assembly,
+            }, crate::span_text::SpanOrigin::LinkedUnit, relay_names, Some(&mut *audit), Some(&mut *cache)).ok()?;
+        let Some(plan) = objects else { break (rendered, None) };
+        match crate::objects::finish(plan, &mut rendered, &unit.slots, &assembly, aliases) {
+            Ok((retry, headings)) if retry.is_subset(&assembly) => break (rendered, Some(headings)),
+            Ok((retry, _)) => assembly.extend(retry),
+            Err(()) => {
+                objects = None;
+                assembly.clear();
+            }
+        }
+    };
     let mut uses = implementation.to_vec();
     if numeric_low || rendered.procedures.iter().flat_map(|body| &body.statements)
         .any(|line| low_data::uses_table_views(line))
@@ -1830,7 +1857,7 @@ fn emit_independent_unit(
     let publics = rendered.procedures.iter().filter(|body| {
         rendered.publics.contains(&body.start) && !rendered.near_forwards.contains(&body.start)
     }).map(|body| (body.start, body.name.clone())).collect();
-    let source = rendered.render_with_relay(UnitPreamble {
+    let mut source = rendered.render_with_relay(UnitPreamble {
         unit_name: name, source: Some((origin, "7.0")), directives: (false, false, false),
         interface_uses: interface, aliases: &string_alias_lines(aliases), types, fields,
         declares_block: !fields.is_empty(), comments,
@@ -1840,7 +1867,32 @@ fn emit_independent_unit(
         absolute_tables: &Default::default(), absolute_vars: &Default::default(),
         absolute_lines, init_labels: &Default::default(),
     }, relay_names);
-    Some(SourceCandidate { source, votes, publics, crossed: std::mem::take(&mut audit.crossed) })
+    let mut methods = IndexMap::new();
+    if let (Some(plan), Some(headings)) = (objects, headings) {
+        let names = &unit.layout.entries;
+        source = crate::objects::method_keywords(plan, &source, names);
+        methods = plan.renames(names);
+        source = crate::objects::qualify_methods(plan, &source, names);
+        let mut declaration = plan.declarations(&headings);
+        declaration.extend(plan.notes(names));
+        source = insert_interface_lines(&source, &declaration)?;
+    }
+    Some(SourceCandidate { source, votes, publics, crossed: std::mem::take(&mut audit.crossed), methods })
+}
+
+/// Insert `lines` after the interface heading and its `uses` clause.
+fn insert_interface_lines(source: &str, lines: &[String]) -> Option<String> {
+    let mut at = source.find("\ninterface\n")? + "\ninterface\n".len();
+    if source[at..].starts_with("uses ") {
+        at += source[at..].find('\n')? + 1;
+    }
+    let mut text = source[..at].to_owned();
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text.push_str(&source[at..]);
+    Some(text)
 }
 
 fn string_alias_lines(aliases: &std::collections::BTreeMap<i64, String>) -> Vec<String> {
