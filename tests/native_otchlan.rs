@@ -1010,8 +1010,9 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn main_prefix07_streq_demotes_via_kview() {
         let main = main_source();
         assert!(main.contains("procedure TPD_CODE_PREFIX_07(A0: string; A1: string;"));
-        assert!(main.contains("    if A0 = TPDLOW.Low.K0000[L769] then begin"));
-        assert!(main.contains("    if A1 = TPDLOW.Low.K0000[L769] then begin"));
+        // The stores go through var parameters.
+        assert!(main.contains("    if A0 = TPDLOW.Low.K0000[L769] then A3 := L769;"));
+        assert!(main.contains("    if A1 = TPDLOW.Low.K0000[L769] then A4 := L769;"));
         assert!(!main.contains("G0000"));
     }
 

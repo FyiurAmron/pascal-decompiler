@@ -56,6 +56,8 @@ struct Machine {
     computed: bool,
     /// A stock procedure took arguments, which the rows leave in assembly.
     called: bool,
+    /// A register was stored through a `var` parameter.
+    through_var: bool,
 }
 
 enum Step {
@@ -101,10 +103,11 @@ fn stock_argument(value: Scalar, typename: &str) -> Option<String> {
     })
 }
 
-/// Add a constant to the Integer in `ax`. TPC adds 1 with `inc` or `dec`
-/// and other constants with `add ax` or `sub ax`.
+/// Add a constant to the Integer or Word in `ax`. TPC adds 1 with `inc`
+/// or `dec` and other constants with `add ax` or `sub ax`, for both types
+/// (`WINC`, `WADD` in probes/py/params_probe.py).
 fn compose_add(m: &mut Machine, amount: i64, short: bool) -> Option<()> {
-    let value = m.ax.as_mut().filter(|value| value.kind == "integer")?;
+    let value = m.ax.as_mut().filter(|value| matches!(value.kind.as_str(), "integer" | "word"))?;
     if m.wide || short != (amount.abs() == 1) {
         return None;
     }
@@ -131,7 +134,8 @@ impl Engine {
                 Some(Step::More) => continue,
                 Some(Step::Done(line)) => line,
             };
-            let own = machine.nested || machine.called || machine.param && (machine.wrote || machine.computed);
+            let own = machine.nested || machine.called || machine.through_var
+                || machine.param && (machine.wrote || machine.computed);
             if !own || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
                 return RowVerdict::Next;
             }
@@ -221,6 +225,17 @@ impl Engine {
                 m.wide = false;
                 m.param |= offset > 0;
             }
+            [0x26, load @ (0x8b | 0x8a), 0x05] if self.ctx.compose => {
+                let Some(Address::Param(offset)) = m.di else { return None };
+                m.ax = Some(self.compose_var(offset, load == 0x8b)?);
+                m.wide = false;
+            }
+            [0x26, store @ (0x89 | 0x88), 0x05] if self.ctx.compose => {
+                let Some(Address::Param(offset)) = m.di else { return None };
+                let target = self.compose_var(offset, store == 0x89)?;
+                m.through_var = true;
+                return self.compose_store(m, target);
+            }
             [0x30 | 0x32, 0xe4] => {
                 if m.ax.as_ref()?.kind != "byte" {
                     return None;
@@ -294,6 +309,17 @@ impl Engine {
         kinds.contains(&entry.1.as_str()).then(|| Scalar {
             text: s1b_help::var_text(&self.ctx, offset, entry), kind: entry.1.clone(),
         })
+    }
+
+    /// A scalar `var` parameter, read or written through `es:[di]`.
+    fn compose_var(&self, offset: i64, word: bool) -> Option<Scalar> {
+        let slot = self.ctx.slots.iter().find(|slot| slot.offset == offset && slot.is_var && !slot.is_link)?;
+        let kind = slot.typename.to_lowercase();
+        let kinds: &[&str] = if word { &["word", "integer"] } else { &["byte", "shortint", "char", "boolean"] };
+        if !kinds.contains(&kind.as_str()) {
+            return None;
+        }
+        Some(Scalar { text: s1b_help::far_param_name(&self.ctx, offset)?, kind })
     }
 
     fn compose_local(&self, offset: i64, kinds: &[&str]) -> Option<Scalar> {
