@@ -75,6 +75,10 @@ struct Machine {
     checks: Vec<i64>,
     /// Sums and products in `ax`. `{$Q+}` checks every one of them.
     operations: usize,
+    /// The length of a string copy or local is read.
+    measured: bool,
+    /// The statement stores the result of its own function.
+    result: bool,
 }
 
 enum Step {
@@ -228,9 +232,10 @@ impl Engine {
                 Some(Step::Test(condition)) => return self.compose_test(&machine, pos, at, condition),
             };
             // After the rows, whatever the scan finds is a statement that
-            // they left in assembly.
+            // they left in assembly. A length stored to another local can be
+            // the limit of a `for` loop, which the loop rows recover.
             let own = machine.nested || machine.called || machine.through_var || machine.runtime || machine.function
-                || after_rows
+                || after_rows || machine.measured && (machine.result || machine.wrote)
                 || machine.param && (machine.wrote || machine.computed);
             let checks = !machine.checked || machine.checks.len() == machine.operations;
             if !own || !checks || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
@@ -371,6 +376,11 @@ impl Engine {
                 m.wide = false;
                 m.param |= offset > 0;
             }
+            [0x8a, 0x46 | 0x86, ..] if self.compose_length(displacement(raw, 2)?).is_some() => {
+                m.ax = self.compose_length(displacement(raw, 2)?);
+                m.wide = false;
+                m.measured = true;
+            }
             [0x8a, 0x46 | 0x86, ..] => {
                 let offset = displacement(raw, 2)?;
                 m.ax = Some(self.compose_local(offset, &["byte", "shortint", "char", "boolean"])?);
@@ -460,11 +470,15 @@ impl Engine {
                 return self.compose_store(m, target);
             }
             [0x89, 0x46 | 0x86, ..] => {
-                let target = self.compose_local(displacement(raw, 2)?, &["word", "integer"])?;
+                let offset = displacement(raw, 2)?;
+                m.result = self.result_depth() == Some(-offset);
+                let target = self.compose_local(offset, &["word", "integer"])?;
                 return self.compose_store(m, target);
             }
             [0x88, 0x46 | 0x86, ..] => {
-                let target = self.compose_local(displacement(raw, 2)?, &["byte", "shortint", "char", "boolean"])?;
+                let offset = displacement(raw, 2)?;
+                m.result = self.result_depth() == Some(-offset);
+                let target = self.compose_local(offset, &["byte", "shortint", "char", "boolean"])?;
                 return self.compose_store(m, target);
             }
             _ => return None,
@@ -503,6 +517,25 @@ impl Engine {
             return None;
         }
         Some(Scalar { text: s1b_help::far_param_name(&self.ctx, offset)?, kind })
+    }
+
+    /// The depth of the scalar result of this function, below bp.
+    fn result_depth(&self) -> Option<i64> {
+        match self.ctx.funct.as_deref()? {
+            "Word" => Some(2),
+            "Byte" | "Boolean" => Some(1),
+            _ => None,
+        }
+    }
+
+    /// The length byte of the copy of a value string, or of a string local,
+    /// read at `[bp+offset]` (`corpus/synthetic/small/N26.EXE`).
+    fn compose_length(&self, offset: i64) -> Option<Scalar> {
+        let name = self.ctx.param_temps.get(&-offset).cloned().filter(|_| self.ctx.compose).or_else(|| {
+            let (name, kind) = self.ctx.frame_locals.get(&-offset)?;
+            (self.ctx.compose && kind == "string").then(|| name.clone())
+        })?;
+        Some(Scalar { text: format!("Length({name})"), kind: "byte".into() })
     }
 
     fn compose_local(&self, offset: i64, kinds: &[&str]) -> Option<Scalar> {
