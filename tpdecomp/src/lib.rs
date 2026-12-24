@@ -15,6 +15,7 @@ pub mod bundle_object;
 pub mod bundle_plan;
 pub mod bundle_render;
 pub mod config;
+pub mod const_strings;
 pub mod data_layout;
 pub mod emu;
 pub mod exe;

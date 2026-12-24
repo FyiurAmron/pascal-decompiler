@@ -99,7 +99,9 @@ fn synthetic_statements_match_their_sources() {
         // A var parameter is read and written through es:[di].
         ("M08", &["procedure TPD_CODE_PREFIX_00(var A0: Word);", "A0 := A0 + 1;",
                   "TPD_CODE_PREFIX_00(Word(F0050));"]),
-        ("M30", &["A1 := A0;", "WriteLn(G0052);"]),
+        // A var Byte read only for its length, passed a literal, is a const string.
+        ("M30", &["procedure TPD_CODE_PREFIX_00(const A0: string; var A1: Word);", "A1 := Length(A0);",
+                  "TPD_CODE_PREFIX_00('ab', G0052);", "WriteLn(G0052);"]),
         // A value open array is one parameter; TPC copies it again.
         ("N23", &["TA3Word = array[0..2] of Word;", "procedure TPD_CODE_PREFIX_00(A0: array of Word);",
                   "WriteLn(High(A0));", "TPD_CODE_PREFIX_00(TA3Word(F0052));"]),

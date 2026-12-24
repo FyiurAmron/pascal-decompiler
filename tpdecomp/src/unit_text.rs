@@ -501,6 +501,10 @@ pub fn parameter_declarations(
         if slot.is_link || slot.is_result {
             continue;
         }
+        if slot.typename == crate::const_strings::CONST_STRING {
+            declarations.push(format!("const {}: string", crate::s1b_help::param_slot_name(index as i64)));
+            continue;
+        }
         let string = slot.typename == "string";
         let mode = if slot.is_var { "var " } else if const_strings && string { "const " } else { "" };
         let alias = slot.capacity.filter(|_| string).and_then(|cap| string_aliases.get(&cap));

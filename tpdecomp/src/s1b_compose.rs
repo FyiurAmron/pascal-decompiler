@@ -807,6 +807,12 @@ impl Engine {
 
     /// A scalar `var` parameter, read or written through `es:[di]`.
     fn compose_var(&self, offset: i64, word: bool) -> Option<Scalar> {
+        if let Some(index) = self.ctx.slots.iter()
+            .position(|slot| slot.offset == offset && slot.typename == crate::const_strings::CONST_STRING)
+        {
+            let text = format!("Length({})", s1b_help::param_slot_name(index as i64));
+            return (!word).then_some(Scalar { text, kind: "byte".into() });
+        }
         let slot = self.ctx.slots.iter().find(|slot| slot.offset == offset && slot.is_var && !slot.is_link)?;
         let kind = slot.typename.to_lowercase();
         let kinds: &[&str] = if word { &["word", "integer"] } else { &["byte", "shortint", "char", "boolean"] };
@@ -1168,6 +1174,11 @@ impl Engine {
                 })
             }
             Slot::Long(value) if slot.size == 4 && kind == "longint" => Some(value.text),
+            Slot::Address(source) if slot.typename == crate::const_strings::CONST_STRING => {
+                // The rows know no const string formal.
+                *aliased = true;
+                self.compose_text(&source)
+            }
             Slot::Address(source) if slot.size == 4 && kind == "string" => {
                 if slot.is_var && matches!(source, Address::Text(_) | Address::Code(_)) {
                     return None;
