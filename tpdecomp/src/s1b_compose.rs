@@ -54,6 +54,8 @@ struct Machine {
     wrote: bool,
     /// A sum was computed in `ax`.
     computed: bool,
+    /// A stock procedure took arguments, which the rows leave in assembly.
+    called: bool,
 }
 
 enum Step {
@@ -80,6 +82,23 @@ fn word(low: u8, high: u8) -> i64 {
 
 fn sum_kind(kind: &str) -> bool {
     matches!(kind, "word" | "integer" | "byte" | "shortint" | "longint" | "number")
+}
+
+/// Spell a pushed word as an argument of a stock parameter. TPC loads a
+/// one-byte argument into `al`, so only such loads may pass a Byte or Char.
+fn stock_argument(value: Scalar, typename: &str) -> Option<String> {
+    let number = |text: &str| text.parse::<i64>().ok();
+    Some(match (typename, value.kind.as_str()) {
+        ("Byte", "literal" | "byte") | ("Char", "char") | ("Boolean", "boolean") => value.text,
+        ("Word" | "Integer", "number" | "word" | "integer") => value.text,
+        ("Char", "literal") => crate::s1a::char_literal(number(&value.text)?),
+        ("Boolean", "literal") => match number(&value.text)? {
+            0 => "False".into(),
+            1 => "True".into(),
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 /// Add a constant to the Integer in `ax`. TPC adds 1 with `inc` or `dec`
@@ -112,7 +131,7 @@ impl Engine {
                 Some(Step::More) => continue,
                 Some(Step::Done(line)) => line,
             };
-            let own = machine.nested || machine.param && (machine.wrote || machine.computed);
+            let own = machine.nested || machine.called || machine.param && (machine.wrote || machine.computed);
             if !own || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
                 return RowVerdict::Next;
             }
@@ -137,7 +156,7 @@ impl Engine {
                 let name = self.ctx.helpers.get(&offset)?.name.clone();
                 return self.compose_runtime(m, &name);
             }
-            return None;
+            return self.compose_stock_call(m, segment, offset);
         }
         if ins.reloc {
             return None;
@@ -424,6 +443,37 @@ impl Engine {
             _ => return None,
         }
         Some(Step::More)
+    }
+
+    /// A procedure of a stock unit with scalar value parameters, such as
+    /// `GotoXY(1, Y)`. Its interface comes from the unit's TPU.
+    fn compose_stock_call(&mut self, m: &mut Machine, segment: i64, offset: i64) -> Option<Step> {
+        let signature = self.ctx.sigs.get(&segment)?.get(&offset)?;
+        if signature.result_tag.is_some() || signature.nargs == 0 || signature.params.len() as i64 != signature.nargs
+            || signature.arg_bytes.is_some_and(|bytes| bytes != 2 * signature.nargs)
+        {
+            return None;
+        }
+        let name = self.ctx.entries.get(&segment)?.get(&offset)?.clone();
+        // An own procedure of the same name would shadow it.
+        if self.ctx.spans.iter().any(|&start| s1b_help::own_name(&self.ctx, start).eq_ignore_ascii_case(&name)) {
+            return None;
+        }
+        let mut args = Vec::new();
+        for &(tag, passing) in signature.params.iter().rev() {
+            let Some(Slot::Word(value)) = m.stack.pop() else { return None };
+            if passing == 6 {
+                return None;
+            }
+            let typename = crate::tpu_signatures::scalar_type(tag)?;
+            args.push(stock_argument(value, typename)?);
+        }
+        if !m.stack.is_empty() || m.write.is_some() {
+            return None;
+        }
+        args.reverse();
+        m.called = true;
+        Some(Step::Done(format!("  {name}({});", args.join(", "))))
     }
 
     fn compose_call(&mut self, m: &mut Machine, at: i64, target: i64) -> Option<Step> {

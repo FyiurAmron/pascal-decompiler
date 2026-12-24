@@ -83,7 +83,8 @@ fn synthetic_statements_match_their_sources() {
         ("M29", &["procedure TPD_CODE_PREFIX_01; forward;", "TPD_CODE_PREFIX_01;", "WriteLn('a');", "TPD_CODE_PREFIX_00;"]),
         // An assembler procedure has no frame.
         ("M40", &["procedure TPD_CODE_PREFIX_00; assembler;", "TPD_CODE_PREFIX_00;"]),
-        ("M22", &["ClrScr;", "TPD_CODE_PREFIX_00;"]),
+        // A Crt procedure takes Byte arguments in `al`.
+        ("M22", &["GotoXY(1, 2);", "ClrScr;", "TPD_CODE_PREFIX_00;"]),
         ("N32", &["ReadLn(L256);", "WriteLn(L256);"]),
         // A value parameter is changed and tested like a local.
         ("M44", &["repeat", "Dec(A0);", "until A0 = 0;"]),
