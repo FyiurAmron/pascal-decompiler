@@ -7864,12 +7864,13 @@ def test_cli_ratio_marks_binary_objects(tmp_path, capsys):
     assert rows["PRZEDM.PAS"][11:14] == ["33", "/", "33"]
     assert rows["SWIAT.PAS"][:3] == ["434", "0", "100.0"]
     assert rows["MONSTRA.PAS"][:3] == ["52", "0", "100.0"]
-    assert rows["_TPD1C0F.PAS"][:3] == ["24", "0", "100.0"]
+    # Documentary wrappers add no code to the link: dashed shares.
+    assert rows["_TPD1C0F.PAS"][:3] == ["-", "-", "-"]
     assert rows["_TPD1C0F.PAS"][12:] == [
         "[PAS+OBJ", "==", "Crt", "equiv]"]
     # The demoted System shim: original size kept, no linked side,
     # 7 relocs against 0 (the stub never reaches the link).
-    assert rows["_TPD1C71.PAS"][:3] == ["8", "0", "100.0"]
+    assert rows["_TPD1C71.PAS"][:3] == ["-", "-", "-"]
     assert rows["_TPD1C71.PAS"][3:6] == ["3456", "/", "-"]
     assert rows["_TPD1C71.PAS"][8] == "7"
     assert rows["_TPD1C71.PAS"][10] == "0"
@@ -8076,9 +8077,9 @@ def test_bundle_table_grades_stdlib_shims(capsys):
     kept_line = next(line for line in err.splitlines()
                      if "TPD1C71.PAS" in line and "_TPD1C71" not in line)
     assert f"{red}TPD1C71.PAS" in kept_line
-    # Filename plus the inverted 7 / 7 reloc cell; the equal
-    # size and zero diffs stay green.
-    assert kept_line.count(red) == 2
+    # Filename, the 0.0 share of a linked wrapper and the inverted
+    # 7 / 7 reloc cell; the equal size and zero diffs stay green.
+    assert kept_line.count(red) == 3
     doc_line = next(line for line in err.splitlines()
                     if "_TPD1C71.PAS" in line)
     # Demoted System stub: the whole row (marker included) is white.
@@ -8459,14 +8460,14 @@ def test_bundle_table_link_colors(capsys):
 def test_bundle_table_full_pas_goes_green(capsys):
     """A native 100.0% reads green unless OBJ-backed.
 
-    Fully decompiled units paint `%pas` at the clean hue; thin
-    PAS+OBJ wrappers at 100.0 keep the number yellow (no code
-    actually converted) and paint their filename the same neutral
-    yellow. A native 100.0 filename with no red cells reads
-    green even without a ledger row.
+    Fully decompiled units paint `%pas` at the clean hue. A thin
+    PAS+OBJ wrapper converted no code, so it reads 0 / 0 / 0.0 with
+    the share in red, and its filename stays neutral yellow. A
+    native 100.0 filename with no red cells reads green even
+    without a ledger row.
     """
-    from tpdecomp.cli import (_CLEAN_HUE_INDEX, _NUMBER_HUE_INDEX,
-                              _bundle_table, _hue_esc)
+    from tpdecomp.cli import (_BLOCKED_HUE_INDEX, _CLEAN_HUE_INDEX,
+                              _NUMBER_HUE_INDEX, _bundle_table, _hue_esc)
     from tpdecomp.ledger import LedgerRow
     files = {"TPD0F5D.PAS": "unit x;\nend.\n",
              "TPD1CDD.PAS": "unit y;\nend.\n", "TPD1CDD.OBJ": b"obj"}
@@ -8476,7 +8477,8 @@ def test_bundle_table_full_pas_goes_green(capsys):
     green = _hue_esc(_CLEAN_HUE_INDEX)
     yellow = _hue_esc(_NUMBER_HUE_INDEX)
     assert f"{green}100.0" in err
-    assert f"{yellow}100.0" in err
+    assert f"{_hue_esc(_BLOCKED_HUE_INDEX)}  0.0" in err
+    assert f"{yellow}100.0" not in err
     assert f"{yellow}TPD1CDD.PAS" in err
     assert f"{green}TPD1CDD.PAS" not in err
     assert f"{green}TPD0F5D.PAS" in err
@@ -8486,8 +8488,8 @@ def test_bundle_table_zero_asm_paints_counts_green(capsys):
     """Zero-asm native rows paint `pas`/`asm` green too.
 
     A fully reconstructed unit reads done in all three
-    ratio cells; partial rows and PAS+OBJ wrappers at
-    100.0 keep their counts yellow.
+    ratio cells; partial rows and the 0 / 0 counts of a
+    PAS+OBJ wrapper stay yellow.
     """
     from tpdecomp.cli import (_CLEAN_HUE_INDEX, _NUMBER_HUE_INDEX,
                               _bundle_table, _hue_esc)

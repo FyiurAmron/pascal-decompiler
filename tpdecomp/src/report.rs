@@ -209,12 +209,19 @@ impl TableRow {
         cells[0] = name.to_owned();
         let object = marker.starts_with("[PAS+OBJ");
         let mut full = false;
-        if let Some(source) = source {
+        if let Some(source) = source.filter(|_| object) {
+            // A wrapper only declares its OBJ, so a linked one has lifted
+            // nothing. A documentary one adds no code to the link.
+            if doc_only_name(source).is_none() {
+                cells[1..4].clone_from_slice(&["0".into(), "0".into(), "0.0".into()]);
+                grades[3] = Some(RED);
+            }
+        } else if let Some(source) = source {
             let (pascal, asm) = code_ratio(source);
             cells[1] = pascal.to_string();
             cells[2] = asm.to_string();
             cells[3] = ratio(pascal, asm);
-            full = cells[3] == "100.0" && !object;
+            full = cells[3] == "100.0";
             if cells[3] != "100.0" || full {
                 grades[3] = Some(grade(full));
             }

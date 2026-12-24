@@ -219,9 +219,10 @@ def _bundle_table(files, rows, color: bool = False,
     on dynamic widths (numbers right, filenames left); numbers
     yellow exactly like _report_ratio. The filename grades its
     row: red while the size, diffs, or relocs cell itself is
-    red; green only at a 100.0 Pascal share without a PAS+OBJ
-    wrapper (a thin wrapper at 100.0 converted nothing, so it
-    never reads done); yellow otherwise.
+    red; green only at a 100.0 Pascal share; yellow otherwise.
+    A PAS+OBJ wrapper converted nothing: a linked one reads
+    0 / 0 / 0.0, the worst share, and a documentary one (never
+    linked) dashes its Pascal cells.
     The size column merges orig/linked sizes as `orig / linked`
     with a single space around the slash and each side
     space-padded from the left, so the slashes align
@@ -317,6 +318,11 @@ def _bundle_table(files, rows, color: bool = False,
             spans = (f"{converted:>{spans_c_w}} / "
                      f"{total:>{spans_t_w}}")
         marker = _object_marker(files, filename)
+        if pascal is not None and marker.startswith("[PAS+OBJ"):
+            # A wrapper only declares its OBJ: a linked one lifted
+            # nothing, a documentary one adds no code to the link.
+            pascal, asm = (None, None) \
+                if doc_only_name(files[filename]) is not None else (0, 0)
         if pascal is None:
             cells = [filename, "-", "-", "-"] + ledger + [spans]
         else:

@@ -593,10 +593,11 @@ fn cli_ratio_marks_binary_objects() {
     assert_eq!(&rows["SWIAT.PAS"][..3], ["434", "0", "100.0"]);
     assert_eq!(&rows["MONSTRA.PAS"][..3], ["52", "0", "100.0"]);
     let crt = &rows["_TPD1C0F.PAS"];
-    assert_eq!(&crt[..3], ["24", "0", "100.0"]);
+    // Documentary wrappers add no code to the link: dashed shares.
+    assert_eq!(&crt[..3], ["-", "-", "-"]);
     assert_eq!(&crt[12..], ["[PAS+OBJ", "==", "Crt", "equiv]"]);
     let shim = &rows["_TPD1C71.PAS"];
-    assert_eq!(&shim[..3], ["8", "0", "100.0"]);
+    assert_eq!(&shim[..3], ["-", "-", "-"]);
     assert_eq!(&shim[3..6], ["3456", "/", "-"]);
     assert_eq!(shim[8], "7");
     assert_eq!(shim[10], "0");

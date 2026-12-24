@@ -1410,6 +1410,7 @@ fn bundle_table(
     let code_ratio_fn = cli.getattr("code_ratio")?;
     let marker_fn = cli.getattr("_object_marker")?;
     let shim_fn = cli.getattr("stdlib_shim")?;
+    let doc_only_fn = cli.getattr("doc_only_name")?;
     // NOTE: filenames are typed str (the bundle map only ever
     // holds str keys); every lookup below dispatches through
     // the mapping protocol exactly like `_py`.
@@ -1612,6 +1613,15 @@ fn bundle_table(
         };
         let marker: String =
             marker_fn.call1((files, filename.as_str()))?.extract()?;
+        // A wrapper only declares its OBJ: a linked one lifted
+        // nothing, a documentary one adds no code to the link.
+        let counts = match counts {
+            Some(_) if marker.starts_with("[PAS+OBJ") => {
+                let text = files.call_method1("__getitem__", (filename.as_str(),))?;
+                if doc_only_fn.call1((text,))?.is_none() { Some((0, 0)) } else { None }
+            }
+            counts => counts,
+        };
         let cells = match counts {
             Some((p, a)) => {
                 let total = p.checked_add(a).ok_or_else(|| {

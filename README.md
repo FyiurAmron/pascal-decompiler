@@ -105,7 +105,10 @@ toolchain and emulator are available. Read the results at three levels:
 1. **Source:** The table counts nonblank lines after removing comments.
    `asm` blocks count as assembly, including their delimiters and `db`
    lines. Other lines count as Pascal. `[PAS+OBJ]` flags object-backed
-   units. The percentage measures source lines, not recovered machine code.
+   units. Their source only declares the object, so a linked one counts
+   0 Pascal and 0 assembly lines (0.0%), and a documentation-only one,
+   which is never linked, shows dashes. The percentage measures source
+   lines, not recovered machine code.
 2. **Ledger:** Compare original and linked segment sizes, linked paragraphs,
    relocation counts and differing bytes after masking relocations. A dash
    indicates an unavailable measurement. Zero measured differences alone
