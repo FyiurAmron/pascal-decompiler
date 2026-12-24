@@ -170,7 +170,7 @@ pub(crate) fn recover(
         slots.retain(|start, slots| slots.is_empty() || !assembly.contains(start));
         let results = bodies.procedures.iter().filter(|body| !assembly.contains(&body.start)).filter_map(|body| {
             let slots = slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
-            crate::exe::result_type(&body.instructions, slots).map(|kind| (body.start, kind.to_owned()))
+            crate::exe::program_result_type(&body.instructions, slots).map(|kind| (body.start, kind.to_owned()))
         }).collect();
         let aliases: BTreeMap<_, _> = slots.values().flatten().filter(|slot| slot.typename == "string")
             .filter_map(|slot| slot.capacity.filter(|&capacity| capacity != 0))

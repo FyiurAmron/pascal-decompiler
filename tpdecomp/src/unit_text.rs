@@ -204,9 +204,10 @@ pub(crate) fn render_linked_procedures_with_relay(
     context.spans.clone_from(&plan.starts);
     context.run_ranges.clone_from(&plan.run_ranges);
     context.params = options.slots.clone();
+    let result_type = if context.compose { crate::exe::program_result_type } else { crate::exe::result_type };
     context.results = bodies.procedures.iter().filter(|body| !options.assembly.contains(&body.start)).filter_map(|body| {
         let slots = options.slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
-        crate::exe::result_type(&body.instructions, slots).map(|kind| (body.start, kind.into()))
+        result_type(&body.instructions, slots).map(|kind| (body.start, kind.into()))
     }).collect();
     let io_checked = bodies.procedures.iter().flat_map(|body| &body.instructions).any(|insn| {
         insn.far_call.is_some_and(|(segment, offset)| {

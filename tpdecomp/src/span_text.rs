@@ -175,8 +175,13 @@ pub(crate) fn convert_span(
     comments: bool,
     origin: SpanOrigin,
 ) -> Result<ConvertedSpan, &'static str> {
-    let frame = crate::exe::prepare_span_frame(
-        &insns, &slots, context.sub_sp, context.body_start, context.body_end,
+    let result = if context.compose {
+        crate::exe::program_result_type(&insns, &slots)
+    } else {
+        crate::exe::result_type(&insns, &slots)
+    };
+    let frame = crate::exe::prepare_span_frame_with(
+        &insns, &slots, context.sub_sp, context.body_start, context.body_end, result,
     )?;
     insns.truncate(frame.instructions);
     let helpers = context.helpers.iter()
@@ -200,10 +205,17 @@ pub(crate) fn convert_span(
     context.slots = slots;
     context.frame_locals = locals;
     context.frame_caps = evidence.caps.iter().map(|(&depth, &cap)| (depth, cap)).collect();
+    let result_slot = context.compose.then(|| result_local(&insns, &context, frame.result)).flatten();
+    if let Some((depth, entry)) = &result_slot {
+        context.frame_locals.insert(*depth, entry.clone());
+    }
     let standard = context.standard_files.clone().unwrap_or_else(|| [0x06A2, 0x07A2].into_iter().collect());
-    let (engine, ok) = crate::s1b_drive::linked_shapes(insns, context, standard);
+    let (mut engine, ok) = crate::s1b_drive::linked_shapes(insns, context, standard);
     if !ok {
         return Err("shapes");
+    }
+    if let Some((depth, _)) = result_slot {
+        engine.ctx.frame_locals.shift_remove(&depth);
     }
     let ctx = &engine.ctx;
     // The declaration makes TPC copy a value string. A copy that stays in
@@ -255,6 +267,37 @@ pub(crate) fn convert_span(
     )?;
     let source_ids = rendered.into_iter().map(|line| line.identity).collect();
     Ok(ConvertedSpan { function_type: frame.result, declarations, lines, line_identities, source_ids, labels, engine })
+}
+
+/// Name the result of a function of the program as a local, so that a store
+/// to it reads `F := ...`. The body may only store to it: a Pascal read of
+/// `F` would call the function.
+fn result_local(
+    insns: &[MInsn], context: &SpanCtx, result: Option<&'static str>,
+) -> Option<(i64, (String, String))> {
+    let (depth, width, kind) = match result? {
+        "Word" => (2, 2, "word"),
+        "Byte" => (1, 1, "byte"),
+        "Boolean" => (1, 1, "boolean"),
+        _ => return None,
+    };
+    let own = context.spans.iter().copied().filter(|&start| start <= context.body_start).max()?;
+    let name = context.own_entries.get(&context.paragraph)?.get(&own)?.clone();
+    let free = context.frame_locals.keys().all(|&other| other < depth - width + 1 || other > depth);
+    // A Boolean result is named only where it takes constants: a byte that
+    // `al` stores there may come from an expression of another type.
+    let constants = kind != "boolean" || !insns.iter().any(|insn| insn.raw == [0x88, 0x46, 0xFF]);
+    (free && constants && frame_slot_written_only(insns, depth, width)).then(|| (depth, (name, kind.to_owned())))
+}
+
+/// Whether the body only stores to the bytes `[bp-depth, bp-depth+width)`.
+pub(crate) fn frame_slot_written_only(insns: &[MInsn], depth: i64, width: i64) -> bool {
+    insns.iter().all(|insn| {
+        let touched = crate::param_recovery::parameter_operands(insn).into_iter()
+            .any(|(offset, size)| offset < -depth + width && -depth < offset + size.max(1));
+        !touched || insn.id == crate::x86_ids::X86_INS_MOV && !insn.reloc
+            && matches!(insn.raw.as_slice(), [0x89 | 0x88 | 0xC7 | 0xC6, modrm, ..] if modrm >> 6 != 3)
+    })
 }
 
 /// Whether Turbo Pascal can recreate the inferred string-chain workspace.

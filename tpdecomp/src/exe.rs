@@ -162,14 +162,64 @@ pub fn result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirror]) -> 
     (immediate && boolean_only).then_some("Boolean")
 }
 
+/// `result_type` for the procedures of a program. A byte result that is
+/// stored once, or with a value other than 0 and 1, is a Byte; its callers
+/// decide how it is used. A LongInt result reloads both words into dx:ax.
+pub fn program_result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirror]) -> Option<&'static str> {
+    if let Some(kind) = result_type(insns, slots) {
+        return Some(kind);
+    }
+    if slots.iter().any(|slot| slot.is_result) {
+        return None;
+    }
+    let is_mov = |insn: &MInsn| !insn.reloc && insn.id == X86Insn::X86_INS_MOV as i64;
+    if let [body @ .., low, high] = insns {
+        if is_mov(low) && is_mov(high) && low.raw == [0x8B, 0x46, 0xFC] && high.raw == [0x8B, 0x56, 0xFE] {
+            let stored = |displacement: u8| body.iter().filter(|insn| is_mov(insn)).any(|insn| {
+                matches!(insn.raw.as_slice(), [0x89, 0x46 | 0x56, at] | [0xC7, 0x46, at, _, _] if *at == displacement)
+            });
+            return (stored(0xFC) && stored(0xFE)).then_some("LongInt");
+        }
+    }
+    let (load, body) = insns.split_last()?;
+    if !is_mov(load) || load.raw != [0x8A, 0x46, 0xFF] {
+        return None;
+    }
+    let mut values = Vec::new();
+    for insn in body.iter().filter(|insn| is_mov(insn)) {
+        match insn.raw.as_slice() {
+            [0x88, 0x46, 0xFF] => return Some("Byte"),
+            [0xC6, 0x46, 0xFF, value] => values.push(*value),
+            _ => {}
+        }
+    }
+    match values.iter().all(|value| matches!(value, 0 | 1)) {
+        _ if values.is_empty() => None,
+        true => Some("Boolean"),
+        false => Some("Byte"),
+    }
+}
+
 /// Account for result and value-string temporaries before laying out locals.
 pub fn prepare_span_frame(
-    insns: &[MInsn], slots: &[crate::model::ParamSlotMirror], sub_sp: i64, mut start: i64, mut end: i64,
+    insns: &[MInsn], slots: &[crate::model::ParamSlotMirror], sub_sp: i64, start: i64, end: i64,
 ) -> Result<SpanFramePlan, &'static str> {
-    let result = result_type(insns, slots);
+    prepare_span_frame_with(insns, slots, sub_sp, start, end, result_type(insns, slots))
+}
+
+/// `prepare_span_frame` for a result type that the caller recognized.
+pub fn prepare_span_frame_with(
+    insns: &[MInsn], slots: &[crate::model::ParamSlotMirror], sub_sp: i64, mut start: i64, mut end: i64,
+    result: Option<&'static str>,
+) -> Result<SpanFramePlan, &'static str> {
     let mut instructions = insns.len();
-    if matches!(result, Some("Word" | "Boolean")) {
-        instructions -= 1;
+    let reload = match result {
+        Some("Word" | "Boolean" | "Byte") => 1,
+        Some("LongInt") => 2,
+        _ => 0,
+    };
+    if reload != 0 {
+        instructions -= reload;
         end = insns[instructions].addr;
         if instructions == 0 {
             start = end;
@@ -178,12 +228,15 @@ pub fn prepare_span_frame(
     let caps: Vec<_> = slots.iter().filter(|slot| {
         !slot.is_var && !slot.is_link && !slot.is_result && slot.typename == "string"
     }).map(|slot| slot.capacity).collect();
+    // A byte result shares the rules of a Boolean one (probes B1, B2 and B3
+    // in `probes/py/funcbyte_probe.py`).
     let result_bytes = match result {
         Some("Word") => 2,
-        Some("Boolean") if caps.is_empty() => 1,
-        Some("Boolean") if caps.iter().all(Option::is_none) => 2,
-        Some("Boolean") if caps == [Some(8)] => 0,
-        Some("Boolean") => return Err("temps"),
+        Some("LongInt") => 4,
+        Some("Boolean" | "Byte") if caps.is_empty() => 1,
+        Some("Boolean" | "Byte") if caps.iter().all(Option::is_none) => 2,
+        Some("Boolean" | "Byte") if caps == [Some(8)] => 0,
+        Some("Boolean" | "Byte") => return Err("temps"),
         _ => 0,
     };
     let temps = caps.into_iter().try_fold(result_bytes, |total: i64, cap| {
@@ -194,7 +247,7 @@ pub fn prepare_span_frame(
         total.checked_add(width)
     }).ok_or("temps")?;
     let locals = sub_sp.checked_sub(temps).ok_or("array")?;
-    if locals < 0 || locals % 2 != 0 && !(result == Some("Boolean") && result_bytes == 1) {
+    if locals < 0 || locals % 2 != 0 && !(matches!(result, Some("Boolean" | "Byte")) && result_bytes == 1) {
         return Err("array");
     }
     Ok(SpanFramePlan { result, instructions, start, end, temps, locals })

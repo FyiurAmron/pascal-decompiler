@@ -119,6 +119,11 @@ fn synthetic_statements_match_their_sources() {
         ("M25", &["while DosError = 0 do begin"]),
         // A Crt function result is a condition and a Write argument.
         ("M23", &["ClrScr;", "WriteLn('a');", "if KeyPressed then WriteLn(ReadKey);"]),
+        // A function result is assigned by name: Boolean, Byte and LongInt.
+        ("M37", &["function TPD_CODE_PREFIX_00: Boolean;", "TPD_CODE_PREFIX_00 := True;"]),
+        ("M38", &["function TPD_CODE_PREFIX_00: Byte;", "TPD_CODE_PREFIX_00 := 99;"]),
+        ("N14", &["function TPD_CODE_PREFIX_00(A0: Integer): LongInt;"]),
+        ("N18", &["TPD_CODE_PREFIX_00 := 1;", "TPD_CODE_PREFIX_00 := TPD_CODE_PREFIX_00(A0 - 1);"]),
     ] {
         let text = body(name);
         let mut lines = text.lines().map(str::trim);

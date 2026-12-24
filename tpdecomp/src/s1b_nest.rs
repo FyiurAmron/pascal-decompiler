@@ -1029,8 +1029,11 @@ impl Engine {
             )
         })
         .ok()
-        .flatten()?;
-        let (target, raw_args, byte_length) = hit;
+        .flatten();
+        let (target, raw_args, byte_length) = match hit {
+            Some(hit) => hit,
+            None => self.own_bare_call(pos)?,
+        };
         let mut crossed = None;
         let slots;
         let callee;
@@ -1078,6 +1081,18 @@ impl Engine {
             })
             .collect();
         Some((target, args, byte_length, declarable, callee, crossed))
+    }
+
+    /// A near call of a program function without parameters, which
+    /// `call_with_args` leaves out.
+    fn own_bare_call(&self, pos: i64) -> Option<(i64, Vec<(&'static str, i64, i64)>, i64)> {
+        let call = self.insns.get(pos as usize)?;
+        let target = call.branch_target.filter(|_| {
+            self.ctx.compose && !call.reloc && call.raw.len() == 3 && call.raw[0] == 0xe8
+        })?;
+        (self.span_set.contains(&target) && self.ret_of.get(&target) == Some(&0)
+            && self.ctx.params.get(&target).is_none_or(|slots| slots.is_empty()))
+            .then_some((target, Vec::new(), 3))
     }
 
     /// Twin of the nested `_alloc_element`: Pascal
