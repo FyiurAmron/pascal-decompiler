@@ -1042,6 +1042,9 @@ fn reconstruct_main_70_once(
             MainError::Body(reason)
         })?;
         context = procedures.bind(context, exe.cs);
+        if crate::config::active().layout_flags().runtime_evidence {
+            retype_string_arguments(&mut items, &mut context, body, &procedures.slots, system);
+        }
         Some(procedures)
     } else {
         None
@@ -1824,6 +1827,47 @@ fn object_prefix_body(
 
 pub(crate) fn pre_entry_unit_splice_enabled() -> bool {
     std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() != Some(std::ffi::OsStr::new("0"))
+}
+
+/// A 256-byte global that the main block only passes to a `var S: string`
+/// parameter of its own procedures is a string, not a Text: the layout
+/// sees a lone pointer push like that of a file operation.
+fn retype_string_arguments(
+    items: &mut [crate::data_layout::DataItem], context: &mut SpanCtx, body: &[crate::s6::MInsn],
+    slots: &IndexMap<i64, Vec<crate::model::ParamSlotMirror>>, system: Option<i64>,
+) {
+    let mut passed = HashSet::new();
+    let mut loads = HashMap::<i64, usize>::new();
+    for (at, insn) in body.iter().enumerate() {
+        if let (&[0xBF, low, high], false) = (insn.raw.as_slice(), insn.reloc) {
+            *loads.entry(i64::from(u16::from_le_bytes([low, high]))).or_default() += 1;
+        }
+        let Some(target) = insn.branch_target.filter(|_| insn.raw.first() == Some(&0xE8)) else { continue };
+        let Some(last) = slots.get(&target).and_then(|slots| slots.iter().rev().find(|slot| !slot.is_result)) else { continue };
+        if !(last.is_var && last.typename == "string" && last.size == 4) || at < 3 {
+            continue;
+        }
+        let [load, segment, offset] = &body[at - 3..at] else { continue };
+        if let (&[0xBF, low, high], [0x1E], [0x57], false) = (load.raw.as_slice(), segment.raw.as_slice(), offset.raw.as_slice(), load.reloc) {
+            passed.insert(i64::from(u16::from_le_bytes([low, high])));
+        }
+    }
+    let runtime = body.iter().any(|insn| insn.far_call.is_some_and(|(segment, _)| Some(segment) == system));
+    for item in items.iter_mut().filter(|item| item.0 == "text" && item.2 == 256 && passed.contains(&item.1)) {
+        // Every load of the address is such an argument, unless the main
+        // block calls no runtime routine at all.
+        let uses = loads.get(&item.1).copied().unwrap_or_default();
+        let arguments = body.windows(4).filter(|window| {
+            window[0].raw == [0xBF, (item.1 & 0xFF) as u8, (item.1 >> 8) as u8] && window[3].raw.first() == Some(&0xE8)
+        }).count();
+        if uses != arguments && runtime {
+            continue;
+        }
+        let Some(entry) = context.variables.get_mut(&item.1) else { continue };
+        entry.1 = "string".into();
+        item.0 = "string".into();
+        context.string_caps.insert(item.1, 255);
+    }
 }
 
 fn bind_unit_interfaces(context: &mut SpanCtx, bundle: &MainBundleSymbols) {

@@ -139,6 +139,8 @@ fn synthetic_statements_match_their_sources() {
         ("M25", &["G0050: SearchRec; { ds:0050h }", "FindFirst('*.*', 0, G0050);", "while DosError = 0 do FindNext(G0050);"]),
         ("N08", &["G0052: SearchRec; { ds:0052h }", "WriteLn(G0052.Name);", "FindNext(G0052);", "if G0052.Size > 5 then Halt;"]),
         ("N12", &["G0050: Registers; { ds:0050h }", "G0050.AH := 9;", "Intr(33, G0050);"]),
+        // A global passed to a `var S: string` parameter is a string.
+        ("N36", &["G0050: string; { ds:0050h }", "TPD_CODE_PREFIX_00(G0050);"]),
         // A Crt function result is a condition and a Write argument.
         ("M23", &["ClrScr;", "WriteLn('a');", "if KeyPressed then WriteLn(ReadKey);"]),
         // A function result is assigned by name: Boolean, Byte and LongInt.
