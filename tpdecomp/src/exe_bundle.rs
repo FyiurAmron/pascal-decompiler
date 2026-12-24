@@ -923,6 +923,7 @@ fn reconstruct_bundle_attempt(
                         table_layouts: main_symbols.table_layouts.clone(),
                         record_layouts: main_symbols.record_layouts.clone(),
                         pointer_pool: crate::config::active().layout_flags().runtime_evidence,
+                        bundle_rows: crate::config::active().layout_flags().runtime_evidence,
                         ..Default::default()
                     };
                     for (&(segment, offset), (slots, result)) in &main_symbols.procedure_interfaces {

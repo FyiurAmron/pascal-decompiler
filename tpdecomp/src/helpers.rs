@@ -321,6 +321,9 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     // [bp+0Ah] of their caller's frame (`probes/py/objunit_probe.py`).
     ("8b760a83fe017211c45e068cc00bc374", "ffffffffffffffffffffffffffffffff", "obj_ctor", 0, false),
     ("837e0a007415c45e06268b318b048bcb", "ffffffffffffffffffffffffffffffff", "obj_dtor", 0, false),
+    // FileSize(f) of an untyped or typed file: LongInt in dx:ax, retf 4
+    // (`probes/py/filesize_probe.py` FS/FB/FL/FR).
+    ("e82d0072138bc18bd3268b4d0483f901", "ff0000ffffffffffffffffffffffffff", "file_size", 4, true),
 ];
 
 /// `shape_offsets` with the shapes of `SHAPES_RUNTIME` under

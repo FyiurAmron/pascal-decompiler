@@ -320,6 +320,8 @@ pub struct SpanCtx {
     /// Pool literals through `string(Ptr(0, 0)^)` when no string variable
     /// is in scope, as `compose` does.
     pub pointer_pool: bool,
+    /// Try the rows of `s1b_units` for unit procedures and their callers.
+    pub bundle_rows: bool,
     pub main_comments: bool,
     /// System routines by offset, for the notes on raw calls.
     pub far_names: std::sync::Arc<HashMap<i64, String>>,

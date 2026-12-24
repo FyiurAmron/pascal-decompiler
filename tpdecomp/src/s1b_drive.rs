@@ -192,6 +192,10 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             }
             engine.found.order.truncate(mark);
         }
+        if let RowVerdict::Commit(stop) = engine.attempt_bundle_rows(pos, false) {
+            pos = stop;
+            continue;
+        }
         for name in TABLE.iter() {
             let mark = engine.found.order.len();
             let sinks = engine.ctx.compose.then(|| {
@@ -225,6 +229,12 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             break;
         }
         if !advanced {
+            // A test that no row recognized, such as `if A > B then`
+            // between two parameters.
+            if let RowVerdict::Commit(stop) = engine.attempt_bundle_rows(pos, true) {
+                pos = stop;
+                continue;
+            }
             pos += 1;
         }
     }

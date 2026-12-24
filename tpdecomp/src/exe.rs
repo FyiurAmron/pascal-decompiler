@@ -1061,6 +1061,35 @@ fn object_helper_frame(
     Some(vec![slot(10, 2, "Word"), slot(6, 4, "Pointer")])
 }
 
+/// A Word value parameter that is loaded into a register and compared with
+/// a signed jump is an Integer: TPC compares a Word with an Integer as two
+/// LongInts, so a 16-bit compare with a signed jump has two Integers.
+pub(crate) fn sign_compared_parameters(
+    bodies: &LinkedUnitBodies, slots: &mut IndexMap<i64, Vec<crate::model::ParamSlotMirror>>,
+) {
+    let signed = |insn: &MInsn| matches!(insn.mnemonic.as_str(), "jg" | "jge" | "jl" | "jle");
+    for body in &bodies.procedures {
+        let Some(slots) = slots.get_mut(&body.start) else { continue };
+        for window in body.instructions.windows(3) {
+            let [load, compare, jump] = window else { continue };
+            let [0x8B, modrm, disp] = load.raw.as_slice() else { continue };
+            if load.reloc || modrm & 0xC7 != 0x46 || compare.id != X86Insn::X86_INS_CMP as i64 || !signed(jump) {
+                continue;
+            }
+            let register = load.op_str.split(',').next().unwrap_or_default();
+            if !compare.op_str.starts_with(&format!("{register},")) {
+                continue;
+            }
+            let offset = i64::from(*disp as i8);
+            if let Some(slot) = slots.iter_mut().find(|slot| {
+                slot.offset == offset && !slot.is_var && !slot.is_link && !slot.is_result && slot.typename == "Word"
+            }) {
+                slot.typename = "Integer".into();
+            }
+        }
+    }
+}
+
 enum UnitBodyShell {
     Frame(SpanShell),
     Special(&'static str, Range<usize>),

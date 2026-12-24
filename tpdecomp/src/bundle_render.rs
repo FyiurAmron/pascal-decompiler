@@ -123,7 +123,10 @@ pub(crate) fn prepare_unit_candidates(
             if pops.helper_pops.is_empty() {
                 pops.helper_pops = plan.helpers.iter().map(|(&offset, shape)| (offset, shape.pops)).collect();
             }
-            let slots = recover_linked_body_parameters(&plan, &bodies, &pops, &streams, variables);
+            let mut slots = recover_linked_body_parameters(&plan, &bodies, &pops, &streams, variables);
+            if crate::config::active().layout_flags().runtime_evidence {
+                crate::exe::sign_compared_parameters(&bodies, &mut slots);
+            }
             Ok(PreparedUnitRoutines { layout: plan, bodies, slots })
         })();
         prepared.insert(paragraph, result);

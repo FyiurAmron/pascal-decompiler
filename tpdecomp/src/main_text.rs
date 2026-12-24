@@ -999,6 +999,7 @@ fn reconstruct_main_70_once(
         // The main body calls the units with the headers that their
         // sources declare, as the program's own procedures do.
         bind_unit_interfaces(&mut context, bundle);
+        context.bundle_rows = true;
     }
     context.allow_near_long_else = true;
     context.main_body = true;

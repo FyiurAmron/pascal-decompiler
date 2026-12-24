@@ -1,0 +1,371 @@
+//! Rows for the procedures of units recovered from an EXE and for the
+//! calls into them from the main block (`SpanCtx::bundle_rows`).
+//!
+//! TPC moves a word through `ax`: a load, then a store. A `var` parameter
+//! is reached with `les di, [bp+P]` and `es:[di]`, and a Word function
+//! keeps its result at `[bp-2]`. In a sum of two function calls TPC calls
+//! the right operand first, keeps its result on the stack and adds it to
+//! the result of the left one (`probes/py/callsum_probe.py`).
+
+use crate::s1a;
+use crate::s1b::{Engine, RowVerdict, STATEMENT_CAP};
+use crate::s1b_help;
+use crate::span::MInsn;
+use crate::x86_ids::{X86_INS_CALL, X86_INS_LCALL};
+
+/// A word in `ax`: its Pascal text, its kind and whether a plain move row
+/// could not have spelled it.
+struct Word {
+    text: String,
+    kind: &'static str,
+    special: bool,
+    call: bool,
+}
+
+fn scalar(typename: &str) -> Option<&'static str> {
+    match typename {
+        "Word" => Some("word"),
+        "Integer" => Some("integer"),
+        _ => None,
+    }
+}
+
+fn word_kind(kind: &str) -> Option<&'static str> {
+    match kind {
+        "word" => Some("word"),
+        "integer" => Some("integer"),
+        _ => None,
+    }
+}
+
+/// The bp displacement of a `[bp+d]` operand after the opcode.
+fn frame_disp(modrm_and_disp: &[u8]) -> Option<i64> {
+    match modrm_and_disp {
+        [0x46, low] => Some(i64::from(*low as i8)),
+        [0x86, low, high] => Some(i64::from(i16::from_le_bytes([*low, *high]))),
+        _ => None,
+    }
+}
+
+impl Engine {
+    /// Try the rows of this module at `pos`: the moves before the row
+    /// table, the tests only where no row of the table matched.
+    pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
+        if !self.ctx.bundle_rows {
+            return RowVerdict::Next;
+        }
+        let rows: &[fn(&mut Self, i64) -> Option<i64>] = if tests {
+            &[Self::pair_if]
+        } else {
+            &[Self::call_pair_sum, Self::word_move]
+        };
+        for row in rows {
+            let mark = self.found.order.len();
+            let crossed = self.found.crossed.clone();
+            let relaxed = self.ctx.vrelax.len();
+            if let Some(stop) = row(self, pos) {
+                return RowVerdict::Commit(stop);
+            }
+            self.found.order.truncate(mark);
+            self.found.crossed = crossed;
+            self.ctx.vrelax.truncate(relaxed);
+        }
+        RowVerdict::Next
+    }
+
+    /// No jump may enter the instructions after the first one.
+    fn closed(&self, pos: i64, stop: i64) -> bool {
+        (pos + 1..stop).all(|at| !self.jumpers.contains_key(&self.insns[at as usize].addr))
+            && (pos..stop).all(|at| !self.consumed.contains(&at))
+    }
+
+    fn insn(&self, at: i64) -> Option<&MInsn> {
+        self.insns.get(usize::try_from(at).ok()?).filter(|insn| !insn.reloc)
+    }
+
+    /// The `var` parameter behind `les di, [bp+P]`.
+    fn var_param(&self, at: i64) -> Option<(String, &'static str)> {
+        let [0xC4, 0x7E, disp] = self.insn(at)?.raw.as_slice() else { return None };
+        let depth = i64::from(*disp as i8);
+        let slot = self.ctx.slots.iter().find(|slot| slot.offset == depth && slot.is_var && !slot.is_link)?;
+        Some((s1b_help::far_param_name(&self.ctx, depth)?, scalar(&slot.typename)?))
+    }
+
+    /// The name of this Word function, whose result lives at `[bp-2]`.
+    fn result_name(&self, at: i64) -> Option<String> {
+        if self.ctx.funct.as_deref() != Some("Word") {
+            return None;
+        }
+        let addr = self.insns.get(at as usize)?.addr;
+        let start = self.ctx.spans.iter().copied().filter(|&start| start <= addr).max()?;
+        self.ctx.entries.get(&self.ctx.paragraph)?.get(&start).cloned()
+    }
+
+    /// A load into `ax` at `pos`, and the position after it.
+    fn word_source(&mut self, pos: i64) -> Option<(Word, i64)> {
+        let first = self.insn(pos)?;
+        match first.raw.as_slice() {
+            [0x8B, rest @ ..] => {
+                let disp = frame_disp(rest)?;
+                let (text, kind) = if disp > 0 {
+                    let (name, slot) = s1b_help::value_param(&self.ctx, disp)?;
+                    (name, scalar(&slot.typename)?)
+                } else {
+                    let entry = self.ctx.frame_locals.get(&-disp)?;
+                    (entry.0.clone(), word_kind(&entry.1)?)
+                };
+                return Some((Word { text, kind, special: false, call: false }, pos + 1));
+            }
+            [0xA1, low, high] => {
+                let offset = i64::from(u16::from_le_bytes([*low, *high]));
+                let entry = self.ctx.variables.get(&offset)?;
+                let kind = word_kind(&entry.1)?;
+                let text = s1b_help::var_text(&self.ctx, offset, entry);
+                return Some((Word { text, kind, special: false, call: false }, pos + 1));
+            }
+            [0xC4, 0x7E, _] => {
+                let (text, kind) = self.var_param(pos)?;
+                if self.insn(pos + 1)?.raw != [0x26, 0x8B, 0x05] {
+                    return None;
+                }
+                return Some((Word { text, kind, special: true, call: false }, pos + 2));
+            }
+            _ => {}
+        }
+        if let Some((offset, 3)) = crate::m1::text_file_arm(&self.insns, pos) {
+            let call = self.insns.get(pos as usize + 3)?;
+            if !self.is_runtime(call, "file_size") {
+                return None;
+            }
+            let file = s1b_help::untyped_file_name(&self.ctx, offset)?;
+            return Some((Word { text: format!("FileSize({file})"), kind: "longint", special: true, call: false }, pos + 4));
+        }
+        self.word_call(pos)
+    }
+
+    fn is_runtime(&self, call: &MInsn, name: &str) -> bool {
+        call.id == X86_INS_LCALL && call.far_call.is_some_and(|(segment, offset)| {
+            self.ctx.system_seg == Some(segment) && self.ctx.helpers.get(&offset).is_some_and(|shape| shape.name == name)
+        })
+    }
+
+    /// A call of a Word or Integer function with its arguments.
+    fn word_call(&mut self, pos: i64) -> Option<(Word, i64)> {
+        let first = self.insns.get(pos as usize)?;
+        if first.reloc && first.id != X86_INS_LCALL {
+            return None;
+        }
+        let paragraph = self.ctx.paragraph;
+        let (target, args, length) = std::panic::catch_unwind(|| {
+            crate::m1::call_with_args(&self.insns, &self.probe_ctx, pos, Some(paragraph), false, 0)
+        }).ok()??;
+        let stop = self.take(pos, length)?;
+        let call = &self.insns[stop as usize - 1];
+        if call.id != X86_INS_LCALL && call.id != X86_INS_CALL {
+            return None;
+        }
+        let (slots, callee, result) = if target >= 1 << 16 {
+            let key = (target >> 16, target & 0xffff);
+            if !self.ctx.entries.get(&key.0).is_some_and(|names| names.contains_key(&key.1)) {
+                return None;
+            }
+            (self.ctx.cross_slots.get(&key)?.clone(), self.ctx.cross_names.get(&key)?.clone(),
+                self.ctx.cross_results.get(&key)?.clone())
+        } else {
+            let seen = self.ctx.entries.get(&paragraph).is_some_and(|names| names.contains_key(&target));
+            if !seen && target >= self.ctx.body_start - 3 {
+                return None;
+            }
+            (self.ctx.params.get(&target)?.clone(), s1b_help::own_name(&self.ctx, target),
+                self.ctx.results.get(&target)?.clone())
+        };
+        let kind = scalar(&result)?;
+        let declarable: Vec<_> = slots.iter().filter(|slot| !slot.is_link && !slot.is_result).collect();
+        if declarable.len() != args.len() {
+            return None;
+        }
+        let mut items = Vec::new();
+        for (slot, &(arg, pushes, start)) in declarable.into_iter().zip(&args) {
+            let fits = match slot.size {
+                2 => (arg, pushes) == ("word", 1),
+                4 | 6 => pushes == 2 && matches!(arg, "far" | "frame" | "table" | "long"),
+                _ => false,
+            };
+            if !fits {
+                return None;
+            }
+            items.push(s1b_help::param_arg_text(
+                &self.insns, start, slot, &self.ctx.variables, &self.ctx.record_text, &self.ctx.prefix,
+                &mut self.found.order, Some(&self.ctx.frame_locals), &self.ctx.slots, Some(&self.ctx.table_layouts),
+                Some(&self.ctx.frame_caps), Some(&self.ctx.string_caps), Some(&mut self.ctx.vrelax), None,
+                Some(&self.ctx.param_temps),
+            )?);
+        }
+        if target >= 1 << 16 {
+            self.found.crossed.insert((target >> 16, target & 0xffff));
+        }
+        let text = if items.is_empty() { callee } else { format!("{callee}({})", items.join(", ")) };
+        Some((Word { text, kind, special: true, call: true }, stop))
+    }
+
+    /// A store of `ax` at `at`: its target, its kind and the position after it.
+    fn word_target(&self, at: i64) -> Option<(Word, i64)> {
+        let first = self.insn(at)?;
+        match first.raw.as_slice() {
+            [0x89, rest @ ..] => {
+                let disp = frame_disp(rest)?;
+                if disp == -2 {
+                    if let Some(name) = self.result_name(at) {
+                        return Some((Word { text: name, kind: "word", special: true, call: false }, at + 1));
+                    }
+                }
+                let (text, kind) = if disp > 0 {
+                    let (name, slot) = s1b_help::value_param(&self.ctx, disp)?;
+                    (name, scalar(&slot.typename)?)
+                } else {
+                    let entry = self.ctx.frame_locals.get(&-disp)?;
+                    (entry.0.clone(), word_kind(&entry.1)?)
+                };
+                Some((Word { text, kind, special: false, call: false }, at + 1))
+            }
+            [0xA3, low, high] => {
+                let offset = i64::from(u16::from_le_bytes([*low, *high]));
+                let entry = self.ctx.variables.get(&offset)?;
+                let kind = word_kind(&entry.1)?;
+                Some((Word { text: s1b_help::var_text(&self.ctx, offset, entry), kind, special: false, call: false }, at + 1))
+            }
+            [0xC4, 0x7E, _] => {
+                let (text, kind) = self.var_param(at)?;
+                (self.insn(at + 1)?.raw == [0x26, 0x89, 0x05]).then_some((Word { text, kind, special: true, call: false }, at + 2))
+            }
+            _ => None,
+        }
+    }
+
+    fn commit_line(&mut self, pos: i64, stop: i64, line: String) -> Option<i64> {
+        if line.len() > STATEMENT_CAP || !self.closed(pos, stop) {
+            return None;
+        }
+        let first_addr = self.insns[pos as usize].addr;
+        let end = self.insns[stop as usize - 1].end();
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(first_addr, (end, vec![line]));
+        Some(stop)
+    }
+
+    /// `T := A`, `A := B`, `F := FileSize(F)`, `G := F(X)` when a side is
+    /// a `var` parameter, the function result, FileSize or a call.
+    fn word_move(&mut self, pos: i64) -> Option<i64> {
+        let (source, next) = self.word_source(pos)?;
+        let (target, stop) = self.word_target(next)?;
+        if !source.special && !target.special {
+            return None;
+        }
+        // A LongInt is truncated: TPC stores its low word.
+        if source.kind == "longint" && !matches!(target.kind, "word" | "integer") {
+            return None;
+        }
+        self.commit_line(pos, stop, format!("  {} := {};", target.text, source.text))
+    }
+
+    /// `if X < Y then` for two words of the frame or the data segment.
+    fn pair_if(&mut self, pos: i64) -> Option<i64> {
+        let [load, compare, jump] = self.insns.get(pos as usize..pos as usize + 3)? else { return None };
+        if load.reloc || compare.reloc || jump.reloc || jump.raw.len() != 2 {
+            return None;
+        }
+        let operand = |raw: &[u8]| -> Option<(&'static str, i64)> {
+            match raw {
+                [low, high] => Some(("mem", i64::from(u16::from_le_bytes([*low, *high])))),
+                _ => None,
+            }
+        };
+        let first = match load.raw.as_slice() {
+            [0xA1, rest @ ..] => operand(rest)?,
+            [0x8B, rest @ ..] => ("frame", frame_disp(rest)?),
+            _ => return None,
+        };
+        let second = match compare.raw.as_slice() {
+            [0x3B, 0x06, rest @ ..] => operand(rest)?,
+            [0x3B, rest @ ..] => ("frame", frame_disp(rest)?),
+            _ => return None,
+        };
+        // Two globals are the `num_if` row's.
+        if first.0 == "mem" && second.0 == "mem" {
+            return None;
+        }
+        let entry = |(space, value): (&str, i64)| s1b_help::word_ref_entry(&self.ctx, space, value);
+        let names = std::collections::HashMap::from([(0, entry(first)?), (1, entry(second)?)]);
+        let target = jump.branch_target?;
+        let length = (load.raw.len() + compare.raw.len() + jump.raw.len()) as i64;
+        let got = ("reg".to_owned(), 0, 1, false, 0, jump.mnemonic.clone(), target, length);
+        let text = s1a::if_cond_text(got.clone(), &names, "")?;
+        if let Some(stop) = self.if_else(pos, length, target, &text) {
+            return Some(stop);
+        }
+        self.commit_cond(Some(got), pos, Some(&text))
+    }
+
+    /// `if C then S else T` whose then branch ends with a short jump past
+    /// the else branch, also to the end of the body.
+    fn if_else(&mut self, pos: i64, length: i64, target: i64, text: &str) -> Option<i64> {
+        let stop = self.take(pos, length)?;
+        let header_stop = self.insns[stop as usize - 1].end();
+        let else_pos = *self.by_addr.get(&target)?;
+        if target <= header_stop || else_pos <= stop {
+            return None;
+        }
+        let tail_pos = else_pos - 1;
+        let tail = self.insn(tail_pos)?;
+        let [0xEB, _] = tail.raw.as_slice() else { return None };
+        let join = tail.branch_target?;
+        let join_pos = match self.by_addr.get(&join) {
+            Some(&at) => at,
+            None if join == self.ctx.body_end => self.insns.len() as i64,
+            None => return None,
+        };
+        if join <= target || self.consumed.contains(&tail_pos) || self.jumpers.get(&target).is_none_or(|from| from.len() != 1) {
+            return None;
+        }
+        // Nothing else may enter either branch or leave them.
+        for at in stop..join_pos {
+            let insn = &self.insns[at as usize];
+            if at != tail_pos && insn.branch_target.is_some() && insn.id != X86_INS_LCALL && insn.id != X86_INS_CALL {
+                return None;
+            }
+            if at != else_pos && self.jumpers.contains_key(&insn.addr) {
+                return None;
+            }
+        }
+        let header = format!("  if {text} then");
+        if header.len() > STATEMENT_CAP || self.cond_crossed(self.insns[pos as usize].addr, join) {
+            return None;
+        }
+        let first_addr = self.insns[pos as usize].addr;
+        let tail_addr = tail.addr;
+        self.consumed.extend(pos..stop);
+        self.consumed.insert(tail_pos);
+        self.found.conds.insert(first_addr, (join, header, header_stop));
+        self.found.elses.insert(first_addr, (target, join, tail_addr));
+        Some(stop)
+    }
+
+    /// `X := F(A) + G(B)`: G first, its result pushed, then F.
+    fn call_pair_sum(&mut self, pos: i64) -> Option<i64> {
+        let (right, next) = self.word_call(pos)?;
+        if self.insn(next)?.raw != [0x50] {
+            return None;
+        }
+        let (left, after) = self.word_call(next + 1)?;
+        if self.insn(after)?.raw != [0x5A] || left.kind != right.kind {
+            return None;
+        }
+        let operator = match self.insn(after + 1)?.raw.as_slice() {
+            [0x03, 0xC2] => "+",
+            [0x2B, 0xC2] => "-",
+            _ => return None,
+        };
+        let (target, stop) = self.word_target(after + 2)?;
+        self.commit_line(pos, stop, format!("  {} := {} {operator} {};", target.text, left.text, right.text))
+    }
+}

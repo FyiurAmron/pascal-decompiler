@@ -111,7 +111,7 @@ fn main_calls_unit_procedures_by_their_headers() {
     // `IOp('x'); A := Cnt('y'); Swp(A, B)` in the main block of A8.
     let bundle = large("7.0d", "A8");
     let main = &bundle.sources["A8.PAS"];
-    for statement in ["TPD002A.P0000('x');", "TPD002A.P0053('y');", "TPD002A.P00B3(G0052, G0054);"] {
+    for statement in ["TPD002A.P0000('x');", "G0052 := TPD002A.P0053('y');", "TPD002A.P00B3(G0052, G0054);"] {
         assert!(main.lines().any(|line| line.trim() == statement), "{statement}\n{main}");
     }
 }
@@ -123,6 +123,42 @@ fn a_unit_text_that_is_only_opened_and_closed_is_declared() {
     let unit = &bundle.sources["TPD002A.PAS"];
     for line in ["G00A2: Text; { ds:00A2h }", "Assign(G00A2, A0);", "Reset(G00A2);", "Exit;", "Close(G00A2);"] {
         assert!(unit.lines().any(|text| text.trim() == line), "{line}\n{unit}");
+    }
+}
+
+#[test]
+fn unit_words_move_through_var_parameters_and_results() {
+    // `Cnt := FileSize(F)` and `T := A; A := B; B := T` in unit CU. Under
+    // {$R+} the FileSize result is range checked and stays in assembly.
+    for build in ["7.0d", "7.0r", "7.01g"] {
+        let bundle = large(build, "A8");
+        let (_, unit) = bundle.sources.iter().find(|(name, source)| name.starts_with("TPD00") && source.contains("G00A2"))
+            .unwrap_or_else(|| panic!("{build}"));
+        let size = (build != "7.0r").then_some(" := FileSize(L386);");
+        for line in size.into_iter().chain(["L2 := A0;", "A0 := A1;", "A1 := L2;"]) {
+            assert!(unit.lines().any(|text| text.trim().ends_with(line.trim_start())), "{build}: {line}\n{unit}");
+        }
+    }
+}
+
+#[test]
+fn unit_function_compares_two_integer_parameters() {
+    // `if A > B then Mx := A else Mx := B` in unit CU.
+    let bundle = large("7.0d", "A8");
+    let unit = &bundle.sources["TPD002A.PAS"];
+    for line in ["function P00DD(A0: Integer; A1: Integer): Word;", "if A0 > A1 then begin", "P00DD := A0;",
+        "end else begin", "P00DD := A1;"] {
+        assert!(unit.lines().any(|text| text.trim() == line), "{line}\n{unit}");
+    }
+}
+
+#[test]
+fn main_sums_two_unit_function_results() {
+    // `A := Cnt('y'); X1 := Mx(A, B) + Mx(B, 3)`: TPC calls the right operand first.
+    let bundle = large("7.0d", "A8");
+    let main = &bundle.sources["A8.PAS"];
+    for line in ["G0052 := TPD002A.P0053('y');", "G00A0 := TPD002A.P00DD(G0052, G0054) + TPD002A.P00DD(G0054, 3);"] {
+        assert!(main.lines().any(|text| text.trim() == line), "{line}\n{main}");
     }
 }
 
