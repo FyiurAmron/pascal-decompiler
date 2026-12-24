@@ -132,7 +132,13 @@ fn synthetic_statements_match_their_sources() {
         // A while loop tests at the top and jumps back from the end of its body.
         ("M42", &["while not Eof(G0052) do begin", "ReadLn(G0052, G0152);", "WriteLn(G0152);", "Close(G0052);"]),
         ("N13", &["while G0052 > 0 do Dec(G0052);"]),
-        ("M25", &["while DosError = 0 do begin"]),
+        // The main block passes its own variables to Dos procedures by
+        // reference, with the record types of the interface of Dos.
+        ("M24", &["G0052: Word; { ds:0052h }", "GetDate(G0052, G0054, G0056, G0058);", "WriteLn(G0052);"]),
+        ("N11", &["GetDate(G0052, G0054, G0056, G0058);", "if G0052 > 1990 then WriteLn(G0054);"]),
+        ("M25", &["G0050: SearchRec; { ds:0050h }", "FindFirst('*.*', 0, G0050);", "while DosError = 0 do FindNext(G0050);"]),
+        ("N08", &["G0052: SearchRec; { ds:0052h }", "WriteLn(G0052.Name);", "FindNext(G0052);", "if G0052.Size > 5 then Halt;"]),
+        ("N12", &["G0050: Registers; { ds:0050h }", "G0050.AH := 9;", "Intr(33, G0050);"]),
         // A Crt function result is a condition and a Write argument.
         ("M23", &["ClrScr;", "WriteLn('a');", "if KeyPressed then WriteLn(ReadKey);"]),
         // A function result is assigned by name: Boolean, Byte and LongInt.

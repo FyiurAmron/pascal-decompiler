@@ -436,6 +436,8 @@ pub struct MainBundleSymbols {
     pub numeric_accumulators: HashSet<i64>,
     pub globals: Option<MainBundleGlobals>,
     pub stock_procedures: Option<std::sync::Arc<crate::stock_calls::StockProcedures>>,
+    /// The record types of the parameters of `stock_procedures`.
+    pub stock_records: Option<std::sync::Arc<crate::stock_calls::StockRecords>>,
 }
 
 pub struct MainBundleGlobals {
@@ -915,11 +917,27 @@ fn reconstruct_main_70_once(
     for block in &stock_data {
         crate::runtime_operands::place_block(&mut items, &block.cells);
     }
+    // Without a bundle data model the main source declares the variables
+    // that it passes to stock procedures by their parameter types.
+    let stock_records = bundle.stock_records.as_deref().filter(|_| {
+        bundle.globals.is_none() && crate::config::active().layout_flags().runtime_evidence
+    });
+    if let (Some(procedures), Some(records), Some(first)) = (&bundle.stock_procedures, stock_records, items.first()) {
+        let base = first.1;
+        let library: HashSet<i64> = system_files.into_iter().flat_map(|(input, output)| [input..input + 256, output..output + 256])
+            .chain(stock_data.iter().map(|block| block.cells.clone())).flatten().collect();
+        crate::stock_calls::declare_reference_cells(&mut items, body, procedures, records, |offset, size| {
+            offset >= base && !(offset..offset + size).any(|at| library.contains(&at))
+        });
+    }
     let mut own_caps = IndexMap::new();
     let (mut variables, arrays, std_files) = if let Some(globals) = &bundle.globals {
         (globals.variables.names.clone(), globals.variables.arrays.clone(), globals.standard_files.clone())
     } else {
-        let symbols = crate::bundle_data::variable_symbols(&items, |_, _| String::new());
+        let mut symbols = crate::bundle_data::variable_symbols(&items, |_, _| String::new());
+        if let Some(records) = stock_records {
+            crate::bundle_data::name_stock_fields(&mut symbols, &items, records);
+        }
         // The declared capacity of a short string, as for bundle globals.
         if crate::config::active().layout_flags().runtime_evidence {
             own_caps = symbols.string_caps;

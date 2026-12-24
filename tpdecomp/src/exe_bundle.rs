@@ -297,6 +297,7 @@ fn reconstruct_bundle_attempt(
     let mut main_symbols = MainBundleSymbols::default();
     if !stock_procedures.0.is_empty() {
         main_symbols.stock_procedures = Some(std::sync::Arc::new(stock_procedures.0.clone()));
+        main_symbols.stock_records = Some(std::sync::Arc::new(stock_procedures.1.clone()));
     }
     let mut low_data_plan = None;
     let mut can_trial_low_prefix = false;
