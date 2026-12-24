@@ -19,9 +19,10 @@ fn digiwarr_main_shell_procedures_keep_headers() {
         "procedure TPD_CODE_PREFIX_01;",
         "procedure TPD_CODE_PREFIX_02(A0: Word; A1: Word; A2: Byte; A3: Word);",
         "procedure TPD_CODE_PREFIX_03(A0: Word; A1: Word; A2: string; A3: Word);",
-        "function TPD_CODE_PREFIX_04(A0: Word): Boolean;",
-        "procedure TPD_CODE_PREFIX_05(A0: Word);",
+        // 04 and 05 are nested in 06 and take its frame as their link.
         "procedure TPD_CODE_PREFIX_06;",
+        "function TPD_CODE_PREFIX_04: Boolean;",
+        "procedure TPD_CODE_PREFIX_05;",
         "procedure TPD_CODE_PREFIX_07;",
         "procedure TPD_CODE_PREFIX_08;",
         "procedure TPD_CODE_PREFIX_09;",

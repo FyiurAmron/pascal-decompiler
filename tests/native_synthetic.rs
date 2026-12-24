@@ -117,6 +117,9 @@ fn synthetic_statements_match_their_sources() {
         ("N24", &["A1 := A0;", "TPD_CODE_PREFIX_00(2, Word(G0052));", "WriteLn(G0052);"]),
         // A function result tests a Byte parameter against a range.
         ("M15", &["TPD_CODE_PREFIX_00 := A0 in [97..102];"]),
+        // A nested procedure goes inside its owner and reads its local.
+        ("M14", &["procedure TPD_CODE_PREFIX_01;", "L2: Integer;", "procedure TPD_CODE_PREFIX_00;", "Inc(L2);",
+                  "L2 := 0;", "TPD_CODE_PREFIX_00;", "WriteLn(L2);"]),
         // A Byte parameter selects a case.
         ("M16", &["case A0 of", "1: Write('a');", "2: Write('b');", "else Write('c');"]),
         // String expressions of the main block, also in a comparison.

@@ -34,6 +34,8 @@ enum Slot {
     /// The high word of the value in dx:ax.
     High(Scalar),
     Long(Scalar),
+    /// The frame pointer pushed as the link of a nested procedure.
+    Link,
 }
 
 #[derive(Default)]
@@ -83,6 +85,10 @@ struct Machine {
     cx: Option<Scalar>,
     /// A LongInt is loaded, computed or stored. The rows know few forms.
     long: bool,
+    /// `di` holds the link of a nested procedure.
+    link: bool,
+    /// A local of the owner was read or written through the link.
+    outer: bool,
 }
 
 enum Step {
@@ -266,7 +272,7 @@ impl Engine {
         if !self.ctx.allow_temps {
             return RowVerdict::Next;
         }
-        let mut machine = Machine::default();
+        let mut machine = Machine { link: self.ctx.compose && self.link_in_di(pos), ..Machine::default() };
         for at in pos..self.insns.len() as i64 {
             let ins = &self.insns[at as usize];
             let label = at > pos && self.label_addrs.contains(&ins.addr) && !machine.checks.contains(&ins.addr);
@@ -287,7 +293,7 @@ impl Engine {
                 Some(Step::Test(condition)) => return self.compose_test(&machine, pos, at, condition),
             };
             let own = machine.nested || machine.called || machine.through_var || machine.runtime || machine.function
-                || machine.long || after_rows || machine.measured && (machine.result || machine.wrote)
+                || machine.long || machine.outer || after_rows || machine.measured && (machine.result || machine.wrote)
                 || machine.param && (machine.wrote || machine.computed);
             let checks = !machine.checked || machine.checks.len() == machine.operations;
             if !own || !checks || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
@@ -637,6 +643,11 @@ impl Engine {
                 m.di = Some(Address::Param(offset)).filter(|_| offset > 0);
             }
             [segment @ (DS | SS | CS | ES)] => m.stack.push(Slot::Segment(segment)),
+            [0x55] if self.ctx.compose => m.stack.push(Slot::Link),
+            [0x8b, 0x7e, 0x04] if self.ctx.compose && self.has_link() => m.link = true,
+            [0x36, op @ (0x8b | 0x8a | 0x89 | 0x88 | 0xff | 0xfe), modrm, disp] if modrm & 0xc7 == 0x45 => {
+                return self.compose_outer(m, op, (modrm >> 3) & 7, i64::from(disp as i8));
+            }
             [0x57] => {
                 let Some(Slot::Segment(segment)) = m.stack.pop() else { return None };
                 let address = match (segment, m.di.clone()?) {
@@ -803,6 +814,32 @@ impl Engine {
         kinds.contains(&entry.1.as_str()).then(|| Scalar {
             text: s1b_help::var_text(&self.ctx, offset, entry), kind: entry.1.clone(),
         })
+    }
+
+    /// A local of the owner through the link in `di`: `ss:[di + disp]`.
+    fn compose_outer(&self, m: &mut Machine, op: u8, reg: u8, displacement: i64) -> Option<Step> {
+        if !m.link {
+            return None;
+        }
+        let (name, kind) = self.outer_local(displacement)?;
+        let word = matches!(kind.as_str(), "word" | "integer");
+        let value = Scalar { text: name.clone(), kind };
+        m.outer = true;
+        let alone = m.stack.is_empty() && m.write.is_none();
+        match (op, reg) {
+            (0x8b, 0) if word => m.ax = Some(value),
+            (0x8a, 0) if !word => m.ax = Some(value),
+            (0x89, 0) if word => return self.compose_store(m, value),
+            (0x88, 0) if !word => return self.compose_store(m, value),
+            (0xff, 6) if word => m.stack.push(Slot::Word(value)),
+            (0xff, 0) if word && alone => return Some(Step::Done(format!("  Inc({name});"))),
+            (0xff, 1) if word && alone => return Some(Step::Done(format!("  Dec({name});"))),
+            (0xfe, 0) if !word && alone => return Some(Step::Done(format!("  Inc({name});"))),
+            (0xfe, 1) if !word && alone => return Some(Step::Done(format!("  Dec({name});"))),
+            _ => return None,
+        }
+        m.wide = false;
+        Some(Step::More)
     }
 
     /// A scalar `var` parameter, read or written through `es:[di]`.
@@ -1106,12 +1143,18 @@ impl Engine {
         }
         let slots = self.ctx.params.get(&target)?.clone();
         // The method table pushed for a constructor is no number.
-        if slots.iter().any(|slot| slot.is_link) || self.ctx.constructors.contains(&target) {
+        if self.ctx.constructors.contains(&target) {
             return None;
         }
         let mut args = Vec::new();
         let mut aliased = false;
         for slot in slots.iter().filter(|slot| !slot.is_result).rev() {
+            if slot.is_link {
+                // The owner passes its frame; a nested call names no argument.
+                let Some(Slot::Link) = m.stack.pop() else { return None };
+                aliased = true;
+                continue;
+            }
             if let Some(element) = crate::open_arrays::open_element(slot) {
                 // High above the address of the actual.
                 let (Some(Slot::Word(high)), Some(Slot::Address(Address::Data(offset)))) = (m.stack.pop(), m.stack.pop())

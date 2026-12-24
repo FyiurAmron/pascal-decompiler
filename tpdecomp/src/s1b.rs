@@ -340,6 +340,8 @@ pub struct SpanCtx {
     /// Procedures of the program that start like a constructor. Their
     /// first word is the method table, which only object types spell.
     pub constructors: HashSet<i64>,
+    /// The frame of the owner of each nested procedure.
+    pub outer_frames: IndexMap<i64, crate::nested::OuterFrame>,
     pub funct: Option<String>,
     pub frame_ws: Vec<i64>,
     pub chain_temps: Vec<(i64, i64)>,

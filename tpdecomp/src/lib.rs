@@ -33,6 +33,7 @@ pub mod m1;
 pub mod mapfile;
 pub mod model;
 pub mod mz;
+pub mod nested;
 pub mod omf;
 pub mod open_arrays;
 mod parallel;

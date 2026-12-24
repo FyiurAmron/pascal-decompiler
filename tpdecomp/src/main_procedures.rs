@@ -170,12 +170,18 @@ pub(crate) fn recover(
     let mut assembly = HashSet::new();
     let mut records = IndexMap::new();
     let mut constructors: HashSet<i64>;
+    // Nested procedures by start, with their owners, and the frames of the
+    // owners once a first pass has declared them.
+    let mut owners: IndexMap<i64, i64>;
+    let mut outer_frames = IndexMap::new();
     let (mut rendered, slots, results, aliases) = loop {
         let bodies = bodies(&plan)?;
         let mut slots = crate::exe::recover_linked_body_parameters(&plan, &bodies, &pops, &streams, &context.variables);
         // A static link has no name in a declaration outside the owner.
         assembly.extend(slots.iter().filter(|(_, slots)| slots.iter().any(|slot| slot.is_link)).map(|(&start, _)| start));
         slots.retain(|start, slots| slots.is_empty() || !assembly.contains(start));
+        owners = crate::nested::owners(&bodies.procedures, body);
+        owners.retain(|nested, _| slots.get_mut(nested).is_some_and(|slots| crate::nested::mark_link(slots)));
         let own: Vec<_> = bodies.procedures.iter().map(|body| (body.start, body.instructions.as_slice())).collect();
         let callers: Vec<_> = std::iter::once(body).chain(own.iter().map(|&(_, code)| code)).collect();
         crate::const_strings::retype(&own, &callers, &mut slots);
@@ -200,12 +206,24 @@ pub(crate) fn recover(
         own.results = results.iter().filter(|(_, kind)| *kind == "Integer").map(|(&start, kind)| (start, kind.clone())).collect();
         own.value_records.clone_from(&records);
         own.constructors.clone_from(&constructors);
+        own.outer_frames.clone_from(&outer_frames);
         let rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own, crate::unit_text::LinkedProcedureOptions {
             data_paragraph, slots: &slots, string_aliases: &aliases,
             recorded_lines: &Default::default(), line_tables: &Default::default(),
             renames: &Default::default(), comments, assembly: &assembly,
         });
         match rendered {
+            // A nested body names the locals of its owner, so it needs the
+            // owner's declarations from a first pass.
+            Ok(rendered) if !owners.is_empty() && outer_frames.is_empty() => {
+                outer_frames = owners.iter().filter_map(|(&nested, owner)| {
+                    let owner = rendered.procedures.iter().find(|procedure| procedure.start == *owner)?;
+                    Some((nested, crate::nested::frame_of(&owner.locals)))
+                }).collect();
+                if outer_frames.is_empty() {
+                    break (rendered, slots, results, aliases);
+                }
+            }
             Ok(rendered) => break (rendered, slots, results, aliases),
             Err((start, _)) if odd.remove(&start) => {
                 plan.bare.insert(start);
@@ -231,7 +249,25 @@ pub(crate) fn recover(
     }
     let checked = rendered.procedures.last().is_none_or(|procedure| procedure.stack_check);
     let io_unchecked = rendered.io_minus && !rendered.io_checked;
-    let forwards = forward_calls(&rendered.procedures, &names);
+    let mut forwards = forward_calls(&rendered.procedures, &names);
+    // Nested procedures go inside their owners.
+    let mut inner = IndexMap::<String, Vec<String>>::new();
+    for (&nested, &owner) in &owners {
+        let Some(index) = rendered.procedures.iter().position(|procedure| procedure.start == nested) else { continue };
+        let mut procedure = rendered.procedures.remove(index);
+        if assembly.contains(&nested) {
+            // The assembly body declares its frame words; the link has none.
+            procedure.header = crate::nested::frame_words(ends_bytes(&slots, nested));
+        }
+        forwards.remove(&nested);
+        let text = crate::unit_text::assemble_unit(
+            Vec::new(), vec![procedure], None, &rendered.special, &HashSet::new(), &HashSet::new(), &rendered.near,
+        );
+        let mut text: Vec<_> = text.lines().map(str::to_owned).collect();
+        text.pop(); // the unit's final `end.`
+        let owner = names.get(&owner).cloned().unwrap_or_default();
+        inner.entry(owner).or_default().extend(text);
+    }
     let mut lines = Vec::new();
     if io_unchecked {
         lines.push("{$I-}".to_owned());
@@ -246,6 +282,9 @@ pub(crate) fn recover(
     );
     let mut lines: Vec<_> = source.lines().map(str::to_owned).collect();
     lines.pop(); // the unit's final `end.`
+    if !crate::nested::splice(&mut lines, &inner) {
+        return Err((owners.keys().next().copied().unwrap_or(0), "nested"));
+    }
     if io_unchecked {
         lines.push("{$I+}".into());
     }
@@ -263,6 +302,13 @@ fn signed_results(body: &[MInsn], bodies: &crate::exe::LinkedUnitBodies, starts:
             let target = pair[0].branch_target.filter(|_| pair[0].raw.len() == 3 && pair[0].raw[0] == 0xe8)?;
             (pair[1].raw == [0x99] && starts.contains(&target)).then_some(target)
         })).collect()
+}
+
+/// The parameter bytes of a procedure, without its link.
+fn ends_bytes(slots: &IndexMap<i64, Vec<ParamSlotMirror>>, start: i64) -> i64 {
+    slots.get(&start).map_or(0, |slots| {
+        slots.iter().filter(|slot| !slot.is_link && !slot.is_result).map(|slot| slot.size).sum()
+    })
 }
 
 /// Name the program's own near calls.
