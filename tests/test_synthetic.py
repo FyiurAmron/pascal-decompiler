@@ -36,6 +36,33 @@ def test_synthetic_sources_and_binaries_pair_up():
     assert len(synthetic.inputs()) == 159
 
 
+def test_link_ranking_puts_binaries_first():
+    """Linked binary bytes outrank assembly; assembly decides only at equal bytes."""
+    def state(asm, binaries, exact=True, diffs=0):
+        return {"exact": exact, "diffs": diffs, "asm": asm, "binaries": binaries}
+
+    def verdict(old, new):
+        lines = synthetic.link_changes({"P.EXE": old}, {"P.EXE": new} if new else {})
+        return lines[0].split(": ")[1] if lines else None
+
+    system = {"SYSLINK.OBJ": 0, "SYSTEM.TPU": 3904}
+    unit = {**system, "TPD0019.TPU": 624}
+    assert verdict(state({"A.PAS": 99}, unit), state({"A.PAS": 104, "U.PAS": 127}, system)) == "better"
+    assert verdict(state({"A.PAS": 99}, system), state({"A.PAS": 104}, system)) == "WORSE"
+    assert verdict(state({"A.PAS": 99}, system), state({"A.PAS": 9}, {**system, "X.OBJ": 0})) == "WORSE"
+    assert verdict(state({}, {"SYSTEM.TPU": 10}), state({}, {"SYSTEM.TPU": 11})) == "WORSE"
+    assert verdict(state({"A.PAS": 9}, system), state({"A.PAS": 9}, system, diffs=1)) == "WORSE"
+    assert verdict(state({"A.PAS": 9}, system), state({"A.PAS": 9}, system, exact=False)) == "WORSE"
+    assert verdict(state({"A.PAS": 9}, system), None) == "better"
+    assert verdict(state({}, {}), state({}, {})) is None
+
+
+def test_object_bytes_totals_segments():
+    from tpdecomp.omf import make_binary_object
+    assert synthetic.object_bytes(make_binary_object(bytes(300), "TPDR0019")) == 300
+    assert synthetic.object_bytes(make_binary_object(b"", "TPDR0019")) == 0
+
+
 @pytest.mark.extra
 @pytest.mark.slow
 def test_synthetic_rust_is_not_newly_worse(tmp_path, monkeypatch):

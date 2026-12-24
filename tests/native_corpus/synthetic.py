@@ -16,8 +16,10 @@ the goal is live source that rebuilds the whole EXE exactly.
 `synthetic_link.json` lists the programs with something left: whether the
 rebuilt EXE is exact, the differing bytes in main, the instructions left in
 assembly in each source, and the binaries that the link needs (an OBJ or a
-TPU that a source does not mark "never linked"). None of these may get
-worse: no more differences, no source with more assembly, no new binary.
+TPU that a source does not mark "never linked") with their linked code
+bytes. A binary lifts nothing, so it ranks below any assembly. A project
+is worse with more differences, a new binary or more binary bytes. Only at
+equal binary bytes is a source with more assembly worse.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -36,8 +38,8 @@ ROOT = live_cli.ROOT
 CORPUS = ROOT / "corpus/synthetic"
 BASELINE = Path(__file__).with_name("synthetic.json")
 LINK_BASELINE = Path(__file__).with_name("synthetic_link.json")
-DONE = {"exact": True, "diffs": 0, "asm": {}, "binaries": []}
-FAILED = {"exact": False, "diffs": -1, "asm": {}, "binaries": ["?"]}
+DONE = {"exact": True, "diffs": 0, "asm": {}, "binaries": {}}
+FAILED = {"exact": False, "diffs": -1, "asm": {}, "binaries": {"?": 0}}
 
 
 def jobs(default):
@@ -109,9 +111,30 @@ def link(name, work):
     # Audit files (an underscore prefix) never reach the link.
     asm = {name: count for name, text in sources.items() if not name.startswith("_")
            and (count := sum(len(routine.asm) for routine in direction.parse(text)))}
+    sizes = {found[1]: found[2] for found in re.finditer(r"^  (\S+) +\S+ +\S+ +\S+ +\S+ / +(\S+) ", log, re.M)}
+    binaries = {}
+    for binary in linked_binaries(work, sources):
+        stem, suffix = binary.rsplit(".", 1)
+        size = sizes.get(binary if suffix.upper() == "TPU" else f"{stem}.PAS", "")
+        data = (work / binary).read_bytes()
+        binaries[binary] = int(size) if size.isdigit() else object_bytes(data) if suffix.upper() == "OBJ" \
+            else len(data)
     state = {"exact": "Decompiled byte-perfect." in log, "diffs": int(row[1]) if row else -1,
-             "asm": asm, "binaries": linked_binaries(work, sources)}
+             "asm": asm, "binaries": binaries}
     return state if state != DONE else None
+
+
+def object_bytes(data):
+    """Total the segment lengths of an OMF object without a linked ledger row."""
+    total, at = 0, 0
+    while at + 3 <= len(data):
+        kind, length = data[at], int.from_bytes(data[at + 1:at + 3], "little")
+        if kind in (0x98, 0x99):
+            acbp, field = data[at + 3], at + 4 + (3 if data[at + 3] >> 5 == 0 else 0)
+            width = 4 if kind == 0x99 else 2
+            total += 0x10000 if acbp & 2 else int.from_bytes(data[field:field + width], "little")
+        at += 3 + length
+    return total
 
 
 def linked_binaries(work, sources):
@@ -146,9 +169,13 @@ def link_changes(expected, actual):
     def worse(old, new):
         # A project that does not link is worse than any difference.
         diffs = lambda state: float("inf") if state["diffs"] < 0 else state["diffs"]
-        return (old["exact"] and not new["exact"] or diffs(new) > diffs(old)
-                or any(count > old["asm"].get(file, 0) for file, count in new["asm"].items())
-                or not set(new["binaries"]) <= set(old["binaries"]))
+        if old["exact"] and not new["exact"] or diffs(new) > diffs(old) \
+                or not new["binaries"].keys() <= old["binaries"].keys():
+            return True
+        binary = [sum(state["binaries"].values()) for state in (old, new)]
+        if binary[0] != binary[1]:
+            return binary[1] > binary[0]
+        return any(count > old["asm"].get(file, 0) for file, count in new["asm"].items())
 
     lines = []
     for name in sorted(expected.keys() | actual.keys()):

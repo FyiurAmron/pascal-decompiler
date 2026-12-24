@@ -13289,6 +13289,23 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-24 Object wrappers score as no lifting:
+  - The ledger counted the declarations of a PAS+OBJ wrapper as Pascal, so
+    a wrapper read 100.0%. A linked wrapper now reads 0 / 0 / 0.0 in red,
+    and a documentary one (`never linked`) dashes its Pascal cells. Python
+    and Rust print the same table; seven recorded table fixtures were
+    re-rendered from Python.
+  - `synthetic.py --link` now records the linked code bytes of each OBJ or
+    TPU, from the ledger's size column or the OMF segment lengths.
+    Underscore audit files are left out, since the link never receives
+    them. A project is worse with a new binary or more binary bytes; only
+    at equal binary bytes does a source with more assembly count as worse.
+  - The OTCHLAN System stub that lets `_Crt.PAS` compile on its own was
+    `TPD1BAES`, nine characters, emitted as if it were part of the build.
+    A program has one System, so the stub needs no paragraph: it is now
+    `_TPDSYS`, the `TPD` prefix and a role like `TPDLOW` and `TPDPFX`, with
+    `_` because only audit wrappers use it. The table hides it while only
+    TPU-backed wrappers use it. The nine OTCHLAN DOSBox checks pass.
 - 2026-12-24 The link ratchet measures pure Pascal:
   - `synthetic.py --link` counted assembly only in the main source and
     flagged only `TPDPFX.OBJ`. It now records the assembly of every source
