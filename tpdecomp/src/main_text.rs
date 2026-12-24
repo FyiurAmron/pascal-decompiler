@@ -908,6 +908,12 @@ fn reconstruct_main_70_once(
     };
     let system_files = files
         .filter(|&files| items.is_empty() || crate::runtime_operands::place_system_files(&mut items, files));
+    // After System's files, which end the gap before them.
+    if let Some(system) = system.filter(|_| {
+        bundle.globals.is_none() && !items.is_empty() && crate::config::active().layout_flags().runtime_evidence
+    }) {
+        items = crate::file_cells::carve_main_files(items, body, system, &helper_names);
+    }
     let stock_data: Vec<_> = bundle.code_units.iter().filter_map(|(&paragraph, (name, _))| {
         let (input, _) = system_files.filter(|_| !items.is_empty())?;
         let (start, end) = exe.relocation_segment_ranges().into_iter().find(|&(start, _)| start == paragraph)?;
@@ -1051,6 +1057,21 @@ fn reconstruct_main_70_once(
     context.main_body = true;
     context.main_comments = comments;
     context.sub_sp = main_frame.unwrap_or(0);
+    // A main block compiled with `{$I-}` checks no I/O result. Its
+    // statements need no directive of their own.
+    let unchecked_io = crate::config::active().layout_flags().runtime_evidence && {
+        let target = |insn: &crate::s6::MInsn| insn.far_call
+            .filter(|&(segment, _)| Some(segment) == system).map(|(_, offset)| offset);
+        // The check tests InOutRes, wherever typed constants have moved it:
+        // `cmp word ptr [InOutRes], 0; jne; retf`.
+        let checks = |offset: i64| system_bytes.and_then(|code| code.get(offset as usize..offset as usize + 8))
+            .is_some_and(|code| matches!(code, [0x83, 0x3E, _, _, 0x00, 0x75, 0x01, 0xCB]));
+        !body.iter().filter_map(target).any(checks)
+            && body.iter().filter_map(target).filter_map(|offset| helper_names.get(&offset)).any(|name| {
+                name.starts_with("text_") || name.starts_with("file_") || name == "eof"
+            })
+    };
+    context.io_bare = unchecked_io;
     // Like `_body_items`, only admit the helper rows (even bare calls such
     // as Randomize) when the caller supplied a variable model.
     let (mut engine, span) = if matched && !object_prefix && !unbound && recovery != BodyRecovery::Assembly {
@@ -1716,6 +1737,9 @@ fn reconstruct_main_70_once(
             source.push("assembler;".into());
             source.extend(render_body_group(&procedure.body, ""));
         }
+    }
+    if unchecked_io {
+        source.push("{$I-}".into());
     }
     if groups.len() > 1 {
         if checked {

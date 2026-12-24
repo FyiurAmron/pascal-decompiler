@@ -330,6 +330,13 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     // `{$Q+}`: run-time error 215 after an arithmetic overflow
     // (`corpus/synthetic/small/M21.EXE`).
     ("b8d700e90000", "ffffffff0000", "overflow_error", 0, false),
+    // Read(f, v) and Write(f, v) of a typed file: the file and the far
+    // address of v; `retf 4` pops the address and the caller removes the
+    // file with `add sp, 4` (`corpus/synthetic/large/*/A2.EXE`).
+    ("b43fba6400eb05b440ba6500558becc4", "ffffffffffffffffffffffffffffffff", "file_read_typed", 4, true),
+    ("b440ba6500558becc47e0ae8dcff751b", "ffffffffffffffffffffffff0000ffff", "file_write_typed", 4, true),
+    // Erase(f): DOS function 41h on the name at offset 30h of the record.
+    ("8bdc1e36c5570483c230b441cd211f73", "ffffffffffffffffffffffffffffffff", "file_erase", 4, false),
 ];
 
 /// `shape_offsets` with the shapes of `SHAPES_RUNTIME` under

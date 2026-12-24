@@ -222,7 +222,8 @@ pub fn untyped_file_name(
         return Some(entry.0.clone());
     }
     let variable = ctx.variables.get(&file_off)?;
-    if variable.1 != "file" {
+    // A typed file (`file of Integer`) has the record of an untyped one.
+    if variable.1 != "file" && !variable.1.starts_with("typed:") {
         return None;
     }
     Some(format!("{}{}", ctx.prefix, variable.0))

@@ -5532,11 +5532,13 @@ impl Engine {
             return RowVerdict::Abort;
         }
         let name = if is_rewrite { "Rewrite" } else { "Reset" };
+        // A typed file has its record size from its declaration.
+        let typed = self.ctx.variables.get(&file_off).is_some_and(|entry| entry.1.starts_with("typed:"));
         let statement = match size {
-            None => format!("  {name}({});", file_name.unwrap()),
-            Some(size) => {
+            Some(size) if !typed => {
                 format!("  {name}({}, {size});", file_name.unwrap())
             }
+            _ => format!("  {name}({});", file_name.unwrap()),
         };
         let lines = if size.is_some() || iminus {
             self.ctx.i_minus.push(true);

@@ -89,6 +89,9 @@ struct Machine {
     link: bool,
     /// A local of the owner was read or written through the link.
     outer: bool,
+    /// `Read` or `Write` of a typed file, which the caller closes with
+    /// `add sp, 4`.
+    typed: Option<&'static str>,
 }
 
 enum Step {
@@ -317,7 +320,7 @@ impl Engine {
     fn compose_test(&mut self, m: &Machine, pos: i64, at: i64, condition: Condition) -> RowVerdict {
         use crate::x86_ids::{X86_INS_JE, X86_INS_JNE};
         let Some(jump) = self.insns.get(at as usize + 1) else { return RowVerdict::Next };
-        if !(m.nested || m.stock_result) || !m.stack.is_empty() || jump.reloc || jump.raw.len() != 2
+        if !(m.nested || m.stock_result || m.runtime) || !m.stack.is_empty() || jump.reloc || jump.raw.len() != 2
             || self.consumed.contains(&(at + 1))
         {
             return RowVerdict::Next;
@@ -745,10 +748,34 @@ impl Engine {
                 m.wide = true;
             }
             [0x31 | 0x33, 0xd2] => {
-                if !matches!(m.ax.as_ref()?.kind.as_str(), "word" | "byte") {
+                // TPC widens an unsigned value or a constant of 0..32767.
+                let value = m.ax.as_ref()?;
+                let constant = value.kind == "number" && value.text.parse::<i64>().is_ok_and(|number| number >= 0);
+                if !matches!(value.kind.as_str(), "word" | "byte") && !constant {
                     return None;
                 }
                 m.wide = true;
+            }
+            // `IOResult = N`: a runtime function result compared with a constant.
+            [0x3d, low, high] if m.runtime && !m.wide => {
+                let value = m.ax.as_ref().filter(|value| sum_kind(&value.kind))?;
+                let constant = i64::from(i16::from_le_bytes([low, high]));
+                return Some(Step::Test(Condition::Equal(value.text.clone(), constant.to_string())));
+            }
+            [0x83, 0xf8, constant] if m.runtime && !m.wide => {
+                let value = m.ax.as_ref().filter(|value| sum_kind(&value.kind))?;
+                return Some(Step::Test(Condition::Equal(value.text.clone(), (constant as i8).to_string())));
+            }
+            [0x83, 0xc4, 0x04] if m.typed.is_some() => {
+                let title = m.typed.take()?;
+                let Some(Slot::Address(Address::Data(file))) = m.stack.pop() else { return None };
+                let (open, args) = m.write.take()?;
+                if open != file || !m.stack.is_empty() || !self.ctx.io_bare {
+                    return None;
+                }
+                let name = s1b_help::untyped_file_name(&self.ctx, file)?;
+                m.runtime = true;
+                return Some(Step::Done(format!("  {title}({name}, {});", args.join(", "))));
             }
             [0x52] if m.wide => m.stack.push(Slot::High(m.ax.clone()?)),
             [0x50] => match m.stack.pop() {
@@ -1081,7 +1108,39 @@ impl Engine {
                 m.wrote = true;
                 let text = s1b_help::text_file_name(&self.ctx, file)?;
                 let file = crate::s1a::file_argument(&self.standard_files, &text, file);
-                m.write = Some((-1, vec![format!("  {title}({file}{});", args.join(", "))]));
+                let line = format!("  {title}({file}{});", args.join(", "));
+                // Under `{$I-}` no check of InOutRes follows. The rows of
+                // Write and ReadLn expect one.
+                if self.ctx.io_bare {
+                    m.runtime = true;
+                    return Some(Step::Done(line));
+                }
+                m.write = Some((-1, vec![line]));
+            }
+            "ioresult" => {
+                m.ax = Some(Scalar { text: "IOResult".into(), kind: "integer".into() });
+                m.wide = false;
+                m.runtime = true;
+            }
+            "file_read_typed" | "file_write_typed" => {
+                let title = if name == "file_read_typed" { "Read" } else { "Write" };
+                if m.typed.is_some_and(|open| open != title) || m.write.is_some() && m.typed.is_none() {
+                    return None;
+                }
+                let Address::Data(component) = address(m.stack.pop())? else { return None };
+                let text = self.compose_cell(component, &["integer", "word", "byte", "shortint"])?.text;
+                let Some(Slot::Address(Address::Data(file))) = m.stack.last() else { return None };
+                m.write.get_or_insert((*file, Vec::new())).1.push(text);
+                m.typed = Some(title);
+            }
+            "file_erase" => {
+                let Address::Data(file) = address(m.stack.pop())? else { return None };
+                if !m.stack.is_empty() || !self.ctx.io_bare {
+                    return None;
+                }
+                let name = s1b_help::untyped_file_name(&self.ctx, file).or_else(|| s1b_help::text_file_name(&self.ctx, file))?;
+                m.runtime = true;
+                return Some(Step::Done(format!("  Erase({name});")));
             }
             "io_check" => {
                 let (-1, mut lines) = m.write.take()? else { return None };

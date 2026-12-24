@@ -20,6 +20,7 @@ pub mod data_layout;
 pub mod emu;
 pub mod exe;
 pub mod exe_bundle;
+mod file_cells;
 pub mod frame_layout;
 pub mod helpers;
 pub mod ledger;

@@ -761,6 +761,7 @@ pub(crate) fn render_global_record(
             "string" => ('G', "string".to_owned()),
             "text" => ('G', "Text".to_owned()),
             "file" => ('G', "file".to_owned()),
+            typed if typed.starts_with("typed:") => ('G', format!("file of {}", &typed["typed:".len()..])),
             "table" => ('G', table_type(offset, layouts.tables.get(&offset)?, layouts.pointers)?),
             "record" => {
                 let (count, _, fields) = layouts.records.get(&offset)?;

@@ -236,6 +236,21 @@ fn main_sums_two_unit_function_results() {
 }
 
 #[test]
+fn main_uses_typed_and_untyped_files_without_io_checks() {
+    // A2 is compiled with `{$I-}`: no statement checks InOutRes, so the
+    // main block takes the directive once. Its typed file has the size of
+    // the component that Read and Write pass.
+    let bundle = large("7.0d", "A2");
+    let main = &bundle.sources["A2.PAS"];
+    for line in ["G0152: file of Integer; { ds:0152h }", "G01D2: file; { ds:01D2h }", "G0354: Word; { ds:0354h }",
+        "{$I-}", "WriteLn(G0052, 'hi', 3);", "while not Eof(G0052) do begin", "ReadLn(G0052, G0252);",
+        "Rewrite(G0152);", "Write(G0152, G0352);", "Seek(G0152, 2);", "Read(G0152, G0352);",
+        "BlockRead(G01D2, B0356, 128, G0354);", "Erase(G01D2);", "if IOResult = 2 then Halt(1);"] {
+        assert!(main.lines().any(|text| text.trim() == line), "{line}\n{main}");
+    }
+}
+
+#[test]
 fn main_calls_dos_with_var_and_record_arguments() {
     // `R.AH := 9; Intr($21, R); GetDate(Y, M, D, Q); FindFirst('*.*', AnyFile, S)`
     // with `R: Registers` and `S: SearchRec` from the interface of Dos.
