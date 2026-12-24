@@ -778,6 +778,7 @@ pub(crate) fn render_global_record(
                 ('G', spelling)
             }
             "pad" => ('P', "Word".to_owned()),
+            stock if stock.starts_with("type:") => ('G', stock["type:".len()..].to_owned()),
             "filler" => ('F', filler(size)),
             "byte" => ('B', "Byte".to_owned()),
             "shortint" => ('B', "ShortInt".to_owned()),

@@ -163,6 +163,19 @@ fn main_sums_two_unit_function_results() {
 }
 
 #[test]
+fn main_calls_dos_with_var_and_record_arguments() {
+    // `R.AH := 9; Intr($21, R); GetDate(Y, M, D, Q); FindFirst('*.*', AnyFile, S)`
+    // with `R: Registers` and `S: SearchRec` from the interface of Dos.
+    let bundle = large("7.0d", "A8");
+    let main = &bundle.sources["A8.PAS"];
+    for line in ["G0056: Registers; { ds:0056h }", "G0072: SearchRec; { ds:0072h }", "G0056.AH := 9;",
+        "Intr(33, G0056);", "GetDate(G006A, G006C, G006E, G0070);", "FindFirst('*.*', 63, G0072);",
+        "WriteLn(G0072.Name);", "FindNext(G0072);"] {
+        assert!(main.lines().any(|text| text.trim() == line), "{line}\n{main}");
+    }
+}
+
+#[test]
 fn a_unit_with_an_empty_destructor_is_source() {
     // `destructor TO1.Done; virtual; begin end;` only calls the System helper.
     for build in ["7.0d", "7.0g", "7.01s"] {

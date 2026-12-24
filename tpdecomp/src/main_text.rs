@@ -435,6 +435,7 @@ pub struct MainBundleSymbols {
     pub data_names: HashMap<i64, String>,
     pub numeric_accumulators: HashSet<i64>,
     pub globals: Option<MainBundleGlobals>,
+    pub stock_procedures: Option<std::sync::Arc<crate::stock_calls::StockProcedures>>,
 }
 
 pub struct MainBundleGlobals {
@@ -1000,6 +1001,7 @@ fn reconstruct_main_70_once(
         // sources declare, as the program's own procedures do.
         bind_unit_interfaces(&mut context, bundle);
         context.bundle_rows = true;
+        context.stock_procedures.clone_from(&bundle.stock_procedures);
     }
     context.allow_near_long_else = true;
     context.main_body = true;

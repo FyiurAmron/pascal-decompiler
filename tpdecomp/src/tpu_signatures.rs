@@ -149,6 +149,47 @@ pub fn stock_signatures_at(
     candidates.into_iter().filter_map(|(key, value)| value.map(|value| (key, value))).collect()
 }
 
+/// An interface type of a stock unit: name, kind, size and fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockType {
+    pub name: String,
+    pub kind: String,
+    pub size: i64,
+    pub fields: Vec<(String, i64, String)>,
+}
+
+/// The interface types of the stock `units`, by unit and the offset of
+/// their descriptor, which is the tag of a parameter of that type. A type
+/// that two providers describe differently is left out.
+pub fn stock_types_at(root: &Path, units: &HashSet<String>) -> HashMap<(String, i64), StockType> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, HashMap<(String, i64), Option<StockType>>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut cache = CACHE.lock().unwrap();
+    let all = cache.entry(root.to_path_buf()).or_insert_with(|| {
+        let mut found: HashMap<(String, i64), Option<StockType>> = HashMap::new();
+        for SignatureProvider { bytes, .. } in signature_providers(root) {
+            let Ok(images) = split_library(&bytes) else { continue };
+            for image in images.into_iter().filter(|image| image.name != "System") {
+                let Some(version) = TpuVersion::from_magic(image.bytes) else { continue };
+                let Ok(unit) = read_tpu(image.bytes, version) else { continue };
+                for symbol in &unit.types {
+                    let described = StockType {
+                        name: symbol.name.clone(), kind: symbol.kind.clone(), size: symbol.size,
+                        fields: symbol.fields.iter().map(|field| (field.name.clone(), field.offset, field.spell.clone())).collect(),
+                    };
+                    match found.entry((image.name.clone(), symbol.self_ptr)).or_insert_with(|| Some(described.clone())) {
+                        Some(first) if *first == described => {}
+                        other => *other = None,
+                    }
+                }
+            }
+        }
+        found
+    });
+    all.iter().filter(|((unit, _), value)| units.contains(unit) && value.is_some())
+        .map(|(key, value)| (key.clone(), value.clone().unwrap())).collect()
+}
+
 struct SignatureProvider {
     source: String,
     build: &'static str,

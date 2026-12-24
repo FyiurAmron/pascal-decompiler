@@ -57,7 +57,7 @@ impl Engine {
         let rows: &[fn(&mut Self, i64) -> Option<i64>] = if tests {
             &[Self::pair_if]
         } else {
-            &[Self::call_pair_sum, Self::word_move]
+            &[Self::stock_call, Self::call_pair_sum, Self::word_move]
         };
         for row in rows {
             let mark = self.found.order.len();
@@ -348,6 +348,65 @@ impl Engine {
         self.found.conds.insert(first_addr, (join, header, header_stop));
         self.found.elses.insert(first_addr, (target, join, tail_addr));
         Some(stop)
+    }
+
+    /// `Intr($21, R)`, `GetDate(Y, M, D, Q)`, `FindFirst('*.*', AnyFile, S)`:
+    /// a stock procedure whose interface has `var` or string parameters.
+    fn stock_call(&mut self, pos: i64) -> Option<i64> {
+        let procedures = self.ctx.stock_procedures.clone()?;
+        let (key, args, stop) = crate::stock_calls::parse_call(&self.insns, pos as usize, &procedures)?;
+        let procedure = &procedures[&key];
+        let mut items = Vec::new();
+        for (param, arg) in procedure.params.iter().zip(args) {
+            use crate::stock_calls::StockArg;
+            let text = match arg {
+                StockArg::Data(offset) => {
+                    let entry = self.ctx.variables.get(&offset)?;
+                    let fits = match param.kind.as_str() {
+                        "word" | "integer" => entry.1 == param.kind,
+                        "byte" => matches!(entry.1.as_str(), "byte" | "shortint"),
+                        "string" => entry.1 == "string",
+                        kind => entry.1 == kind,
+                    };
+                    if !fits {
+                        return None;
+                    }
+                    s1b_help::var_text(&self.ctx, offset, entry)
+                }
+                StockArg::Code(offset) => {
+                    let text = self.ctx.record_text.get(&offset)?.clone();
+                    if !self.note_literal(offset) {
+                        return None;
+                    }
+                    s1b_help::pas_string_literal(&text)
+                }
+                StockArg::Word(offset) => {
+                    let entry = self.ctx.variables.get(&offset)?;
+                    if !matches!(entry.1.as_str(), "word" | "integer") {
+                        return None;
+                    }
+                    s1b_help::var_text(&self.ctx, offset, entry)
+                }
+                StockArg::Byte(offset) => {
+                    let entry = self.ctx.variables.get(&offset)?;
+                    if !matches!(entry.1.as_str(), "byte" | "shortint") {
+                        return None;
+                    }
+                    s1b_help::var_text(&self.ctx, offset, entry)
+                }
+                StockArg::Number(value) => match param.kind.as_str() {
+                    "integer" if value >= 0x8000 => (value - 0x10000).to_string(),
+                    _ => value.to_string(),
+                },
+            };
+            items.push(text);
+        }
+        let name = self.ctx.entries.get(&key.0)?.get(&key.1)?.clone();
+        // An own procedure of the same name would shadow it.
+        if self.ctx.spans.iter().any(|&start| s1b_help::own_name(&self.ctx, start).eq_ignore_ascii_case(&name)) {
+            return None;
+        }
+        self.commit_line(pos, stop as i64, format!("  {name}({});", items.join(", ")))
     }
 
     /// `X := F(A) + G(B)`: G first, its result pushed, then F.

@@ -896,6 +896,23 @@ pub fn variable_symbols(
     VariableSymbols { names, arrays, string_caps }
 }
 
+/// Name the fields of variables that have a record type of a stock unit.
+pub(crate) fn name_stock_fields(
+    symbols: &mut VariableSymbols, items: &[DataItem], records: &crate::stock_calls::StockRecords,
+) {
+    for (kind, offset, _) in items {
+        let Some(record) = kind.strip_prefix("type:").and_then(|name| records.get(name)) else { continue };
+        let Some((name, _)) = symbols.names.get(offset).cloned() else { continue };
+        for (relative, field, kind, capacity) in crate::stock_calls::named_fields(record) {
+            let at = offset + relative;
+            symbols.names.insert(at, (format!("{name}.{field}"), kind));
+            if let Some(capacity) = capacity {
+                symbols.string_caps.insert(at, capacity);
+            }
+        }
+    }
+}
+
 fn reaches(start: i64, target: i64, graph: &Dependencies) -> bool {
     let mut pending: Vec<_> = graph.get(&start).into_iter().flatten().copied().collect();
     let mut seen = HashSet::new();

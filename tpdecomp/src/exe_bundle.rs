@@ -255,6 +255,11 @@ fn reconstruct_bundle_attempt(
         provided_tpus.insert(paragraph, patch);
     }
     let patched: HashSet<_> = provided_tpus.keys().copied().collect();
+    let stock_procedures = if crate::config::active().layout_flags().runtime_evidence {
+        crate::stock_calls::stock_procedures(root, &stock.providers, &layout.entries)
+    } else {
+        Default::default()
+    };
     let demoted: HashMap<_, _> = stock.demoted.into_iter().collect();
     let demoted_paragraphs: HashSet<_> = demoted.keys().copied().collect();
     if crate::config::active().layout_flags().runtime_evidence {
@@ -290,6 +295,9 @@ fn reconstruct_bundle_attempt(
     let mut decoded = HashSet::new();
     let mut audits = IndexMap::<String, String>::new();
     let mut main_symbols = MainBundleSymbols::default();
+    if !stock_procedures.0.is_empty() {
+        main_symbols.stock_procedures = Some(std::sync::Arc::new(stock_procedures.0.clone()));
+    }
     let mut low_data_plan = None;
     let mut can_trial_low_prefix = false;
     let mut main_prefix_fields = Vec::new();
@@ -499,6 +507,19 @@ fn reconstruct_bundle_attempt(
                 &mut model.items, &image, &main, &app_units, &helpers, &reserved,
                 prefix_end, kind_changes.is_none(),
             );
+            if flags.runtime_evidence && !stock_procedures.0.is_empty() {
+                // The variables of the program that it passes by reference
+                // to a stock procedure have that parameter's type.
+                if let Some(split) = crate::exe::split_main(&main.instructions, true) {
+                    let body = &main.instructions[split.body];
+                    let cut = partition.cut;
+                    crate::stock_calls::declare_reference_cells(
+                        &mut model.items, body, &stock_procedures.0, &stock_procedures.1,
+                        |offset, size| offset >= prefix_end && offset + size <= cut
+                            && !(offset..offset + size).any(|at| reserved.contains(&at)),
+                    );
+                }
+            }
             if let Some((globals, _)) = kind_changes {
                 for (kind, offset, _) in &mut model.items {
                     if let Some(new_kind) = globals.get(offset) {
@@ -747,6 +768,7 @@ fn reconstruct_bundle_attempt(
             let mut variables = bundle_variable_symbols(&model.items, main_overlays, |address, kind| {
                 partition.qualifier(address, kind, None, &layout.units, &visible)
             });
+            crate::bundle_data::name_stock_fields(&mut variables, &model.items, &stock_procedures.1);
             variables.names.extend(stock_data.iter().flat_map(|block| block.names()));
             let mut fields = declarations.main.as_ref().map(|block| block.fields.clone()).unwrap_or_default();
             if !system_items.is_empty() {
