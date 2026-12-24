@@ -970,8 +970,21 @@ fn reconstruct_main_70_once(
     let hoisted = literals.iter().map(|(offset, _)| *offset).collect();
     let mut run_order: Vec<_> = literals.iter().map(|(offset, _)| *offset).chain(constants.keys().copied()).collect();
     run_order.sort_unstable();
+    // The declared globals, for the typecasts and aliases of arguments.
+    let data_bases = if let Some(globals) = &bundle.globals {
+        crate::value_records::declared_bases(&globals.fields)
+    } else if let Some((_, base, _)) = items.first() {
+        let mut skip = system_files.map_or_else(HashSet::new, |(input, output)| HashSet::from([input, output]));
+        skip.extend(stock_data.iter().flat_map(|block| block.cells.clone()));
+        global_record(&items, *base, &skip, GlobalLayouts {
+            pointers: &IndexMap::new(), tables: &IndexMap::new(), records: &IndexMap::new(),
+            record_bases: &IndexMap::new(), overlays: &HashSet::new(),
+        }, false).map(|record| crate::value_records::declared_bases(&record.fields)).unwrap_or_default()
+    } else {
+        IndexMap::new()
+    };
     let mut context = SpanCtx {
-        helpers, variables, arrays, paragraph: exe.cs, system_seg: system,
+        helpers, variables, arrays, paragraph: exe.cs, system_seg: system, data_bases: data_bases.clone(),
         code_units: bundle.code_units.clone(),
         entries: bundle.entries.clone(), own_entries: bundle.entries.clone(),
         sigs: bundle.signatures.clone(),
@@ -1629,11 +1642,14 @@ fn reconstruct_main_70_once(
     } else {
         None
     };
-    if let Some(fields) = fields.filter(|fields| !fields.is_empty()) {
+    if let Some(mut fields) = fields.filter(|fields| !fields.is_empty()) {
         source.push("var".into());
         if comments {
             source.extend(GLOBAL_NOTES.map(str::to_owned));
         }
+        let used = procedures.iter().flat_map(|procedures| procedures.lines.iter())
+            .chain(groups.iter().flat_map(|(_, lines)| lines.iter())).map(String::as_str);
+        fields.extend(crate::value_records::alias_declarations(used, &data_bases));
         source.extend(fields);
     }
     if let Some(placement) = prefix_placement {

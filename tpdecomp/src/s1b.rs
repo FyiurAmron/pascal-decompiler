@@ -334,6 +334,12 @@ pub struct SpanCtx {
     pub unlifted_sites: HashSet<i64>,
     /// Record types of value parameters of the program's procedures.
     pub value_records: IndexMap<String, crate::value_records::ValueRecord>,
+    /// The declared globals of the program by offset, with their sizes if
+    /// known. A typecast or an alias may name them.
+    pub data_bases: IndexMap<i64, (String, Option<i64>)>,
+    /// Procedures of the program that start like a constructor. Their
+    /// first word is the method table, which only object types spell.
+    pub constructors: HashSet<i64>,
     pub funct: Option<String>,
     pub frame_ws: Vec<i64>,
     pub chain_temps: Vec<(i64, i64)>,

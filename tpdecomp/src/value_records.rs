@@ -230,6 +230,79 @@ pub fn frame(
     Some((depth - result, names))
 }
 
+/// The name of an `absolute` alias of type `typename` over the global
+/// declared at `offset`.
+pub fn alias_name(offset: i64, typename: &str) -> String {
+    format!("V{offset:04X}_{typename}")
+}
+
+/// The size of a declared type, if it is one of the plain spellings.
+fn type_size(spelling: &str) -> Option<i64> {
+    let spelling = spelling.trim();
+    Some(match spelling {
+        "Byte" | "ShortInt" | "Char" | "Boolean" => 1,
+        "Word" | "Integer" => 2,
+        "LongInt" | "Pointer" => 4,
+        "Real" => 6,
+        "string" | "Text" => 256,
+        _ => {
+            if let Some(capacity) = spelling.strip_prefix("string[").and_then(|rest| rest.strip_suffix(']')) {
+                return Some(capacity.parse::<i64>().ok()? + 1);
+            }
+            let bound = spelling.strip_prefix("array[0..")?.strip_suffix("] of Byte")?;
+            bound.parse::<i64>().ok()? + 1
+        }
+    })
+}
+
+/// The size of a formal's type, for a value record or a scalar.
+pub fn formal_size(typename: &str, records: &IndexMap<String, ValueRecord>) -> Option<i64> {
+    records.get(typename).map(|record| record.size).or_else(|| type_size(typename))
+}
+
+/// The globals of a `var` block by offset, with their sizes. The names
+/// encode the offsets.
+pub fn declared_bases(fields: &[String]) -> IndexMap<i64, (String, Option<i64>)> {
+    fields.iter().filter(|line| !line.contains(" absolute ")).filter_map(|line| {
+        let (name, rest) = line.trim_start().split_once(':')?;
+        let (prefix, digits) = name.split_at_checked(1)?;
+        if !matches!(prefix, "G" | "B" | "F" | "P") || digits.len() != 4 {
+            return None;
+        }
+        let spelling = rest.split(';').next()?;
+        Some((i64::from_str_radix(digits, 16).ok()?, (name.to_owned(), type_size(spelling))))
+    }).collect()
+}
+
+/// Declare the aliases that `lines` use, each over the global at its offset.
+pub fn alias_declarations<'a>(
+    lines: impl IntoIterator<Item = &'a str>, bases: &IndexMap<i64, (String, Option<i64>)>,
+) -> Vec<String> {
+    static ALIAS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\bV([0-9A-F]{4})_([A-Za-z][A-Za-z0-9]*)\b").unwrap());
+    let mut found = indexmap::IndexSet::new();
+    for line in lines {
+        for capture in ALIAS.captures_iter(line) {
+            let Ok(offset) = i64::from_str_radix(&capture[1], 16) else { continue };
+            if bases.contains_key(&offset) {
+                found.insert((offset, capture[2].to_owned()));
+            }
+        }
+    }
+    found.into_iter().map(|(offset, typename)| {
+        format!("  {}: {typename} absolute {};", alias_name(offset, &typename), bases[&offset].0)
+    }).collect()
+}
+
+/// Whether a body starts like a constructor: `mov di, field` and a call of
+/// System that allocates or checks the instance, then `je` past the body.
+pub fn is_constructor(body: &[MInsn], system: i64) -> bool {
+    let [load, call, skip, ..] = body else { return false };
+    matches!(load.raw.as_slice(), [0xbf, _, _]) && !load.reloc
+        && call.far_call.is_some_and(|(segment, _)| segment == system)
+        && matches!(skip.raw.as_slice(), [0x74, _])
+}
+
 impl Engine {
     /// Drop the copy prologue of record parameters; the declaration makes
     /// TPC emit it again.

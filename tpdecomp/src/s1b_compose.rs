@@ -1077,13 +1077,17 @@ impl Engine {
             m.stack.pop(); // a near call to a far procedure
         }
         let slots = self.ctx.params.get(&target)?.clone();
-        if slots.iter().any(|slot| slot.is_link) {
+        // The method table pushed for a constructor is no number.
+        if slots.iter().any(|slot| slot.is_link) || self.ctx.constructors.contains(&target) {
             return None;
         }
         let mut args = Vec::new();
+        let mut aliased = false;
         for slot in slots.iter().filter(|slot| !slot.is_result).rev() {
-            args.push(self.compose_argument(m.stack.pop()?, slot)?);
+            args.push(self.compose_argument(m.stack.pop()?, slot, &mut aliased)?);
         }
+        // The rows have no alias for a global of another type.
+        m.called |= aliased;
         args.reverse();
         let mut text = s1b_help::own_name(&self.ctx, target);
         if !args.is_empty() {
@@ -1113,7 +1117,9 @@ impl Engine {
         Some(Step::Done(format!("  {text};")))
     }
 
-    fn compose_argument(&mut self, value: Slot, slot: &crate::model::ParamSlotMirror) -> Option<String> {
+    fn compose_argument(
+        &mut self, value: Slot, slot: &crate::model::ParamSlotMirror, aliased: &mut bool,
+    ) -> Option<String> {
         let kind = slot.typename.to_lowercase();
         match value {
             Slot::Word(value) if slot.size == 2 && !slot.is_var => {
@@ -1140,13 +1146,40 @@ impl Engine {
             }
             Slot::Address(source) if slot.size == 4 && slot.is_var => {
                 let kinds: &[&str] = &[kind.as_str()];
-                match source {
+                let direct = match source {
                     Address::Data(offset) => self.compose_cell(offset, kinds),
                     Address::Frame(depth) => self.compose_local(-depth, kinds),
                     _ => None,
-                }.map(|value| value.text)
+                }.map(|value| value.text);
+                match (direct, source) {
+                    (Some(text), _) => Some(text),
+                    (None, Address::Data(offset)) => self.compose_alias(offset, slot, aliased),
+                    (None, _) => None,
+                }
+            }
+            Slot::Address(Address::Data(offset)) if slot.size == 4 && self.ctx.value_records.contains_key(&slot.typename) => {
+                self.compose_alias(offset, slot, aliased)
             }
             _ => None,
         }
+    }
+
+    /// A global passed by address to a formal of another type. TPC needs
+    /// the actual to have the formal's type. A typecast of the same size,
+    /// or else an `absolute` alias over the declared cell, compiles to the
+    /// same push (`VC`, `VA`, `VB`, `VR` in probes/py/varargs_probe.py).
+    fn compose_alias(&self, offset: i64, slot: &crate::model::ParamSlotMirror, aliased: &mut bool) -> Option<String> {
+        let records = &self.ctx.value_records;
+        let scalar = matches!(slot.typename.as_str(), "Byte" | "ShortInt" | "Char" | "Boolean" | "Word" | "Integer"
+            | "LongInt" | "Pointer");
+        let (base, size) = self.ctx.data_bases.get(&offset)?;
+        if !self.ctx.compose || !(scalar && slot.is_var || records.contains_key(&slot.typename)) {
+            return None;
+        }
+        *aliased = true;
+        if size.is_some() && *size == crate::value_records::formal_size(&slot.typename, records) {
+            return Some(format!("{}({base})", slot.typename));
+        }
+        Some(crate::value_records::alias_name(offset, &slot.typename))
     }
 }

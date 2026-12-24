@@ -97,14 +97,19 @@ fn synthetic_statements_match_their_sources() {
         // A while loop tests a local against a parameter.
         ("M28", &["L2 := A0;", "while L2 < A1 do Inc(L2);", "WriteLn(L2);"]),
         // A var parameter is read and written through es:[di].
-        ("M08", &["procedure TPD_CODE_PREFIX_00(var A0: Word);", "A0 := A0 + 1;"]),
+        ("M08", &["procedure TPD_CODE_PREFIX_00(var A0: Word);", "A0 := A0 + 1;",
+                  "TPD_CODE_PREFIX_00(Word(F0050));"]),
         ("M30", &["A1 := A0;", "WriteLn(G0052);"]),
         // A value record is declared, and TPC copies it again.
         ("N22", &["TREC11 = record", "F0000: Integer;", "F0002: array[0..8] of Byte;",
-                  "procedure TPD_CODE_PREFIX_00(A0: TREC11);", "WriteLn(A0.F0000);"]),
+                  "procedure TPD_CODE_PREFIX_00(A0: TREC11);", "WriteLn(A0.F0000);",
+                  "TPD_CODE_PREFIX_00(V0052_TREC11);"]),
         // A record passed by address ends before Input, so it is no Text.
-        ("M34", &["A0 := 131073;", "WriteLn(G0052);"]),
-        ("N24", &["A1 := A0;", "WriteLn(G0052);"]),
+        // A var or record argument of another type is a typecast of the
+        // same size or an absolute alias (probes/py/varargs_probe.py).
+        ("M34", &["V0052_LongInt: LongInt absolute G0052;", "A0 := 131073;",
+                  "TPD_CODE_PREFIX_00(V0052_LongInt);", "WriteLn(G0052);"]),
+        ("N24", &["A1 := A0;", "TPD_CODE_PREFIX_00(2, Word(G0052));", "WriteLn(G0052);"]),
         // A function result tests a Byte parameter against a range.
         ("M15", &["TPD_CODE_PREFIX_00 := A0 in [97..102];"]),
         // A Byte parameter selects a case.
