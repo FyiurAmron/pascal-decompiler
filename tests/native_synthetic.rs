@@ -117,6 +117,23 @@ fn main_calls_unit_procedures_by_their_headers() {
 }
 
 #[test]
+fn a_unit_with_an_empty_destructor_is_source() {
+    // `destructor TO1.Done; virtual; begin end;` only calls the System helper.
+    for build in ["7.0d", "7.0g", "7.01s"] {
+        let bundle = large(build, "A7");
+        let unit = bundle.sources.iter().find(|(name, source)| {
+            name.starts_with("TPD00") && source.contains("procedure P0000(A0: Word; A1: Word; var A2: Word);")
+        });
+        let (file, unit) = unit.unwrap_or_else(|| panic!("{build}: {:?}", bundle.sources.keys()));
+        assert!(unit.contains("(A0: Word; A1: Pointer);"), "{build}: {unit}");
+        assert!(!unit.contains("{$L "), "{build}: {unit}");
+        let object = file.replace(".PAS", ".OBJ");
+        assert!(!bundle.binaries.contains_key(&object) && !bundle.binaries.contains_key(&format!("_{object}")),
+            "{build}: {:?}", bundle.binaries.keys());
+    }
+}
+
+#[test]
 fn dead_statements_keep_the_frame_and_constants_of_assembly() {
     // The comparison stays assembly, but it still uses a literal and a temporary.
     let text = body("M03");

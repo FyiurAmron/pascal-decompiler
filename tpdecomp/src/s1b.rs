@@ -317,6 +317,9 @@ pub struct SpanCtx {
     pub main_body: bool,
     /// Recover string expressions with the stack scan of `s1b_compose`.
     pub compose: bool,
+    /// Pool literals through `string(Ptr(0, 0)^)` when no string variable
+    /// is in scope, as `compose` does.
+    pub pointer_pool: bool,
     pub main_comments: bool,
     /// System routines by offset, for the notes on raw calls.
     pub far_names: std::sync::Arc<HashMap<i64, String>>,

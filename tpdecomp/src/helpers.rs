@@ -317,6 +317,10 @@ fn hex_of(bytes: &[u8]) -> String {
 /// with the program's data too (`A3 32 00` in `corpus/synthetic/small/M04.EXE`).
 static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     ("33c933dbba00008edafba300008bc10b", "ffffffffff0000ffffffff0000ffffff", "halt", 0, false),
+    // The object helpers read Self at [bp+6] and the VMT or flag word at
+    // [bp+0Ah] of their caller's frame (`probes/py/objunit_probe.py`).
+    ("8b760a83fe017211c45e068cc00bc374", "ffffffffffffffffffffffffffffffff", "obj_ctor", 0, false),
+    ("837e0a007415c45e06268b318b048bcb", "ffffffffffffffffffffffffffffffff", "obj_dtor", 0, false),
 ];
 
 /// `shape_offsets` with the shapes of `SHAPES_RUNTIME` under

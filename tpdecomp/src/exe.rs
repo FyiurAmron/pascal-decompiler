@@ -1034,8 +1034,31 @@ pub fn recover_linked_body_parameters(
         let long_globals = if body.return_bytes >= 4 { &globals } else { &no_globals };
         crate::param_recovery::recover_parameters(
             &body.instructions, body.return_bytes, body.far, &pushes, long_globals, &helpers, &shapes,
-        ).ok().map(|(slots, _)| (body.start, slots))
+        ).ok().map(|(slots, _)| slots)
+            .or_else(|| object_helper_frame(body, &pushes, &helpers))
+            .map(|slots| (body.start, slots))
     }).collect()
+}
+
+/// A destructor without parameters leaves its frame to the System helper,
+/// which reads Self at [bp+6] and the flag word at [bp+0Ah]
+/// (`probes/py/objunit_probe.py`). Only the method table calls it.
+fn object_helper_frame(
+    body: &LinkedProcedureBody, pushes: &[i64], helpers: &HashMap<i64, String>,
+) -> Option<Vec<crate::model::ParamSlotMirror>> {
+    if !crate::config::active().layout_flags().runtime_evidence || !body.far || body.return_bytes != 6
+        || pushes.iter().any(|&total| total != 6)
+        || !crate::param_recovery::access_inventory(&body.instructions).keys().all(|&offset| offset < 0)
+        || !body.instructions.iter().any(|insn| insn.far_call.is_some_and(|(_, offset)| {
+            helpers.get(&offset).is_some_and(|name| name == "obj_dtor")
+        }))
+    {
+        return None;
+    }
+    let slot = |offset, size, typename: &str| crate::model::ParamSlotMirror {
+        offset, size, is_var: false, typename: typename.into(), capacity: None, is_link: false, is_result: false,
+    };
+    Some(vec![slot(10, 2, "Word"), slot(6, 4, "Pointer")])
 }
 
 enum UnitBodyShell {

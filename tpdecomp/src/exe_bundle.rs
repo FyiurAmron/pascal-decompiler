@@ -922,6 +922,7 @@ fn reconstruct_bundle_attempt(
                         pointer_layouts: main_symbols.pointer_layouts.clone(),
                         table_layouts: main_symbols.table_layouts.clone(),
                         record_layouts: main_symbols.record_layouts.clone(),
+                        pointer_pool: crate::config::active().layout_flags().runtime_evidence,
                         ..Default::default()
                     };
                     for (&(segment, offset), (slots, result)) in &main_symbols.procedure_interfaces {
@@ -941,9 +942,14 @@ fn reconstruct_bundle_attempt(
                     if let Some((model, declarations, standard_files, system_items, overlays)) = &data_plan {
                         let partition = model.partition.as_ref().unwrap();
                         let visible = interface.iter().chain(implementation).cloned().collect();
-                        let vars = bundle_variable_symbols(&model.items, overlays.iter().copied(), |offset, kind| {
+                        let mut vars = bundle_variable_symbols(&model.items, overlays.iter().copied(), |offset, kind| {
                             partition.qualifier(offset, kind, Some(*paragraph), &layout.units, &visible)
                         });
+                        if crate::config::active().layout_flags().runtime_evidence && !partition.legacy && !main_owner {
+                            // A unit cannot name a variable of the program.
+                            vars.names.retain(|&offset, _| offset >= partition.cut
+                                || partition.segments.iter().any(|&(low, high, _)| (low..high).contains(&offset)));
+                        }
                         context.variables = vars.names;
                         if let Some(code) = model.unit_streams.get(paragraph).filter(|_| !system_items.is_empty()) {
                             let (cells, lines) = crate::bundle_data::system_aliases(

@@ -3871,7 +3871,7 @@ pub fn run_pool_lines(ctx: &SpanCtx) -> Option<Vec<String>> {
     }
     let mut lines = Vec::new();
     // The program route has probed evidence for a target without storage.
-    if ctx.compose && string_var.is_none() {
+    if (ctx.compose || ctx.pointer_pool) && string_var.is_none() {
         string_var = Some("string(Ptr(0, 0)^)".to_owned());
     }
     for off in &ctx.run_order {
