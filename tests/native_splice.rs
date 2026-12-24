@@ -265,11 +265,16 @@ mod main_prefix {
 
     #[test]
     fn mixed_frame_requires_an_uncontested_matching_teardown() {
-        // The first JE enters the compare's JNE or the shared POP BP.
-        for displacement in [5, 11] {
+        // The first JE enters the compare's JNE or the shared POP BP. A
+        // Pascal label before `end` stands for the POP BP; TPC 7.0 rebuilds
+        // both forms byte for byte.
+        for (displacement, expected) in [
+            (5, "    @L000A:\n    jne L0010\n  end;\n  Inc(G0054);\n  L0010:\nend;"),
+            (11, "    je L0010\n  end;\n  if G0052 = 0 then Inc(G0054);\n  L0010:\nend;"),
+        ] {
             let frame = [&GUARD[..3], &[0x74, displacement], &GUARD[3..]].concat();
             let text = source(&frame, None, false).unwrap();
-            assert!((text.contains("je @L") || text.contains("db $74, $0B")) && !text.contains("jne "), "{text}");
+            assert!(text.contains(expected), "{text}");
         }
         let mut leave = GUARD.to_vec();
         leave[GUARD.len() - 2] = 0xC9;

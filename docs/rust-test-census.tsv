@@ -2797,6 +2797,7 @@ Rust	tpdecomp/src/exe_bundle.rs::otchlan_ownership::standard_pair_drops_even_whe
 Rust	tpdecomp/src/exe_bundle.rs::tpd_low_trial_moves_filler_but_never_a_named_cell	core	3-not-compatible	-	Rust-only check of low-prefix trial bounds.
 Rust	tpdecomp/src/frame_layout.rs::native_array_layout::carve_frame_arrays_splits_pad	core	1-fully-compatible	tests/test_common.py::test_carve_frame_arrays_splits_pad	-
 Rust	tpdecomp/src/helpers.rs::native_catalog::helper_catalog_windows_well_formed	core	1-fully-compatible	tests/test_common.py::test_helper_catalog_windows_well_formed	-
+Rust	tpdecomp/src/helpers.rs::runtime_tests::halt_follows_the_exit_code_of_the_program	core	3-not-compatible	-	Finds Halt when the ds offset of ExitCode moves with the program's data.
 Rust	tpdecomp/src/lib.rs::live_capture::capture_caller_epochs	core	1-fully-compatible	tests/test_s3.py::test_capture_epochs	Checks the five caller resolver fields and paragraph in every live epoch.
 Rust	tpdecomp/src/lib.rs::live_capture::capture_frame_sweep_epochs	core	1-fully-compatible	tests/test_s2.py::test_capture_epochs	Checks the exact nine sweep names in every live epoch.
 Rust	tpdecomp/src/lib.rs::live_capture::capture_layout_epochs	core	1-fully-compatible	tests/test_s5.py::test_capture_epochs	Checks the live variable-scan and layout counts.

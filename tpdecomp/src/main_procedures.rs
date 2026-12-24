@@ -114,7 +114,7 @@ pub(crate) fn recover(
         .find_map(|(start, end)| (start == system).then_some(end)).ok_or((0, "bounds"))?;
     let system_code = exe.image.get(system as usize * 16..(system_end as usize * 16).min(exe.image.len()))
         .ok_or((0, "bounds"))?;
-    let helpers = crate::helpers::shape_offsets(system_code);
+    let helpers = crate::helpers::runtime_shape_offsets(system_code);
     let (records, constants, run_ranges) = tile_gaps(segment, &spans, &relocations, system)
         .map_err(|start| (start, "tiling"))?;
     let starts: Vec<_> = spans.iter().map(|span| span.0).collect();

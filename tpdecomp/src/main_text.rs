@@ -854,7 +854,7 @@ fn reconstruct_main_70_once(
     let system_bytes = exe.relocation_segment_ranges().into_iter()
         .find(|&(start, _)| Some(start) == system)
         .and_then(|(start, end)| exe.image.get(start as usize * 16..(end as usize * 16).min(exe.image.len())));
-    let system_helpers = system_bytes.map(crate::helpers::shape_offsets).unwrap_or_default();
+    let system_helpers = system_bytes.map(crate::helpers::runtime_shape_offsets).unwrap_or_default();
     let helpers: IndexMap<_, _> = system_helpers.into_iter().map(|(offset, shape)| {
         (offset, crate::model::HelperMirror {
             name: shape.name, pops: shape.pops, framed: shape.framed, note: shape.note,

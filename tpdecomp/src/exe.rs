@@ -1176,7 +1176,7 @@ pub(crate) fn plan_linked_candidate(
         .find_map(|(start, end)| (start == system).then_some(end)).ok_or("bounds")?;
     let system_code = exe.image.get(system as usize * 16..(system_end as usize * 16).min(exe.image.len()))
         .ok_or("bounds")?;
-    let helpers = crate::helpers::shape_offsets(system_code);
+    let helpers = crate::helpers::runtime_shape_offsets(system_code);
     let relocations: HashSet<i64> = exe.relocs.iter().filter_map(|&(segment, offset)| {
         (segment == paragraph).then_some(offset)
     }).collect();

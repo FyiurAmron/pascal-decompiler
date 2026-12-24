@@ -557,8 +557,7 @@
   "M03.PAS: <head>: declaration G0352: Text -> None",
   "M03.PAS: <head>: storage extent 1026 -> 512",
   "M03.PAS: <head>: directives ['{$S-}'] -> []",
-  "M03.PAS: <head>: added assembly 'mov di, offset G0052'",
-  "M03.PAS: <head>: added assembly ('jne', 75, False)"
+  "M03.PAS: <head>: added assembly 'mov di, offset G0052'"
  ],
  "small/M05.EXE": [
   "M05.PAS: <head>: added assembly 'mov ax, word ptr G0050'"
@@ -775,8 +774,7 @@
   "N02.PAS: <head>: declaration G0352: Text -> None",
   "N02.PAS: <head>: storage extent 1026 -> 512",
   "N02.PAS: <head>: directives ['{$S-}'] -> []",
-  "N02.PAS: <head>: added assembly 'mov di, offset G0052'",
-  "N02.PAS: <head>: added assembly ('jne', 73, False)"
+  "N02.PAS: <head>: added assembly 'mov di, offset G0052'"
  ],
  "small/N03.EXE": [
   "N03.PAS: <head>: declaration P0050: Word -> None",
@@ -980,9 +978,7 @@
  "small/N35.EXE": [
   "N35.PAS: <head>: declaration P0050: Word -> None",
   "N35.PAS: <head>: declaration G0154: Text -> None",
-  "N35.PAS: <head>: storage extent 516 -> 2",
-  "N35.PAS: <head>: added assembly ('jae', 74, False)",
-  "N35.PAS: <head>: added assembly ('je', 74, False)"
+  "N35.PAS: <head>: storage extent 516 -> 2"
  ],
  "small/N36.EXE": [
   "N36.PAS: tpd_code_prefix_00: added assembly 'mov di, offset G0050'"

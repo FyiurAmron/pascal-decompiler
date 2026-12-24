@@ -313,6 +313,33 @@ fn hex_of(bytes: &[u8]) -> String {
 }
 
 /// All catalogued entry offsets found in a System code image.
+/// Shapes that the Python catalog lacks. The ds offset of ExitCode moves
+/// with the program's data too (`A3 32 00` in `corpus/synthetic/small/M04.EXE`).
+static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
+    ("33c933dbba00008edafba300008bc10b", "ffffffffff0000ffffffff0000ffffff", "halt", 0, false),
+];
+
+/// `shape_offsets` with the shapes of `SHAPES_RUNTIME` under
+/// `LayoutFlags.runtime_evidence`.
+pub fn runtime_shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape> {
+    let mut found = shape_offsets(code);
+    if !crate::config::active().layout_flags().runtime_evidence {
+        return found;
+    }
+    let note = |name: &str| SHAPES_MASKED.iter().find(|shape| shape.2 == name).map_or("", |shape| shape.5);
+    for &(fingerprint, mask, name, pops, framed) in SHAPES_RUNTIME {
+        let (fingerprint, mask) = (decode_hex(fingerprint), decode_hex(mask));
+        for at in 0..code.len().saturating_sub(mask.len()) {
+            let window = &code[at..at + mask.len()];
+            if window.iter().zip(&mask).zip(&fingerprint).all(|((byte, mask), want)| byte & mask == want & mask) {
+                found.entry(at as i64).or_insert_with(|| shape(name, pops, framed, note(name)));
+            }
+        }
+    }
+    found.sort_unstable_keys();
+    found
+}
+
 pub fn shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape> {
     let mut found = indexmap::IndexMap::new();
     for at in 0..code.len().saturating_sub(16) {
@@ -464,4 +491,24 @@ fn prepared() -> &'static Prepared {
             inner,
         }
     })
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::{runtime_shape_offsets, shape_offsets};
+
+    #[test]
+    fn halt_follows_the_exit_code_of_the_program() {
+        // `corpus/synthetic/small/M04.EXE` keeps ExitCode at ds:0032h.
+        let mut code = vec![0x90; 0x116];
+        code.extend(b"\x33\xc9\x33\xdb\xba\x5d\x00\x8e\xda\xfb\xa3\x32\x00\x8b\xc1\x0b\xc3\x74\x3d");
+        assert!(!shape_offsets(&code).contains_key(&0x116));
+        assert_eq!(runtime_shape_offsets(&code)[&0x116].name, "halt");
+        // The Python catalog's own form is found once.
+        code[0x116 + 11] = 0xb8;
+        code[0x116 + 12] = 0x00;
+        let found = runtime_shape_offsets(&code);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[&0x116].name, "halt");
+    }
 }

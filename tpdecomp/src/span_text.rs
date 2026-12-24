@@ -653,6 +653,15 @@ impl Emitter<'_> {
                 continue;
             }
             let Some(&(scope, source)) = runs.get(&insn.addr) else { continue };
+            // No instruction starts at the end of the body. A label before
+            // `end` stands for it, unless the run reaches it.
+            if target == self.end {
+                let SpanOp::Assembler(run) = &self.operations[source] else { unreachable!() };
+                if self.insns[*run.last().unwrap()].end() != target && matches!(insn.raw.as_slice(), [0x70..=0x7f, _]) {
+                    targets.push(target);
+                }
+                continue;
+            }
             let Some(&(other, dest)) = runs.get(&target) else { continue };
             if scope != other || source == dest {
                 continue;

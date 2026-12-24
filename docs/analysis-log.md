@@ -13308,6 +13308,20 @@ at (8, 0) and (25, 0) throughout and are omitted.
     OTCHLAN is back to 92 named operands, DIGIWARR to 10.
   - Over the 159 inputs the main sources now have 15,902 assembly
     instructions against 16,878 for `6c8b23d0`; no input has more.
+- 2026-12-24 Halt and jumps to the end of a block:
+  - The Halt fingerprint fixed the ds offset of ExitCode at 00B8h, as in
+    OTCHLAN. Small programs keep it lower (`A3 32 00` in
+    `corpus/synthetic/small/M04.EXE`), so `Halt` stayed a raw call there.
+    `helpers::runtime_shape_offsets` masks that word too; it is used by the
+    main block and the program procedures under `runtime_evidence`, so the
+    Python catalog and its pinned helper maps are unchanged.
+  - A jump to the end of a procedure or of the main block had no label,
+    because no instruction starts there. It is now a Pascal label before
+    `end`. TPC 7.0 rebuilds that form byte for byte (`ENDJ` in
+    `probes/py/onedecoder_probe.py`, and both cases of
+    `mixed_frame_requires_an_uncontested_matching_teardown`).
+  - The synthetic sources went from 9,869 to 9,825 assembly instructions;
+    M04 and N09 have none left. All 143 still rebuild exactly.
 - 2026-12-23 One decoder for the procedures of a program:
   - The entry below describes two routes, a choice by assembly share and a
     second try after an inexact link. All of that is gone. The procedures

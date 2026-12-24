@@ -4,6 +4,7 @@ GOTO/LOCAL: a LongInt test that only guards a goto, forward and backward.
 STRV: value strings that the body may not use.
 OPENS: open array parameters by value, by reference and constant.
 ODDn: the allocation for n bytes of locals.
+ENDJ: assembly that jumps to the end of a procedure and of the main block.
 GRDn/DEADn: a body with n guards around one-byte assembly blocks, and n
 dead strings, to find where TPC refuses the size of a statement part.
 """
@@ -48,8 +49,14 @@ begin A(X); B(X); C(X); D(X); E(1, X, X) end.
 """
 
 
+ENDJ = """{$S-}program T; var A, B, C: Integer;
+procedure P; begin asm cmp A, 0; je @1; cmp B, 0; @1: jne @2; inc C; @2: end end;
+begin P; asm cmp A, 1; jne @3; inc C; @3: end end.
+"""
+
+
 def main():
-    cases = {"GOTO": GOTO, "LOCAL": LOCAL, "OPENS": OPENS, "STRV": STRV}
+    cases = {"GOTO": GOTO, "LOCAL": LOCAL, "OPENS": OPENS, "STRV": STRV, "ENDJ": ENDJ}
     for size in (1, 2, 3, 5):
         cases[f"ODD{size}"] = (f"{{$S-}}program T; var W: Integer;\nprocedure P; var F: array[1..{size}] of Byte;"
                                "\nbegin F[1] := 1 end;\nbegin P end.\n")
