@@ -2829,6 +2829,7 @@ Rust	tpdecomp/src/pre_entry_text.rs::raw_parameter_tests::hidden_result_keeps_it
 Rust	tpdecomp/src/pre_entry_text.rs::raw_parameter_tests::result_cut_releases_the_next_frame_but_still_requires_a_matching_tail	core	3-not-compatible	-	Checks that a hidden-result cut releases the following frame for its own header only with the matching POP BP tail, while a displaced result offset or LEAVE tail suppresses the cut.
 Rust	tpdecomp/src/record_tables.rs::singleton_folds_are_checked_against_original_tables	core	3-not-compatible	-	Rust-only check of overlapping singleton folds.
 Rust	tpdecomp/src/report.rs::native_ledger_reporting::ledger_uses_tpu_row	core	1-fully-compatible	tests/test_common.py::test_ledger_uses_tpu_row	-
+Rust	tpdecomp/src/report.rs::native_ledger_reporting::wrapper_stub_follows_its_wrapper	core	3-not-compatible	-	Checks that the audit-only _TPDSYS stub stays out of the ledger table only while TPU-backed wrappers alone use it.
 Rust	tpdecomp/src/runtime_operands.rs::tests::drops_only_an_unused_pad	core	3-not-compatible	-	Checks that the trial without a data pad needs an unused pad and another field.
 Rust	tpdecomp/src/runtime_operands.rs::tests::keeps_cells_that_the_program_uses_inside_the_files	core	3-not-compatible	-	Checks that a program cell inside Input prevents the placement of the System files.
 Rust	tpdecomp/src/runtime_operands.rs::tests::locates_the_data_of_stock_units	core	3-not-compatible	-	Checks the Crt and Dos blocks against scratch cells and System variables.

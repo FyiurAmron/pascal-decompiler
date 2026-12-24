@@ -375,4 +375,22 @@ mod native_ledger_reporting {
             && line.ends_with("[TPU == Crt.1 patch]")));
         assert!(!table.contains("_Crt1.PAS"));
     }
+
+    #[test]
+    fn wrapper_stub_follows_its_wrapper() {
+        let stub = "unit _TPDSYS;\ninterface\nprocedure TPDR1BAE;\n{$L _TPDSYS.OBJ}\nimplementation\n\
+            procedure TPDR1BAE; external;\nend.\n";
+        let wrapper = "unit _Crt;\n{ patch Crt.1 }\ninterface\n{$L _Crt.OBJ}\nimplementation\nuses _TPDSYS;\nend.\n";
+        let mut files: IndexMap<_, _> = [
+            ("_Crt.PAS".to_owned(), LedgerFile::Source(wrapper.into())),
+            ("_TPDSYS.PAS".to_owned(), LedgerFile::Source(stub.into())),
+            ("Crt.TPU".to_owned(), LedgerFile::Binary),
+        ].into_iter().collect();
+        assert!(shadowed("_TPDSYS.PAS", &files));
+        files.insert("_TPD1B44.PAS".into(), LedgerFile::Source("unit _TPD1B44;\nuses _TPDSYS;\nend.\n".into()));
+        assert!(!shadowed("_TPDSYS.PAS", &files));
+        files.shift_remove("_TPD1B44.PAS");
+        files.shift_remove("Crt.TPU");
+        assert!(!shadowed("_TPDSYS.PAS", &files));
+    }
 }

@@ -16,6 +16,7 @@ pub const LINKED_NOTE: &str = "{ System unit segment: binary object kept for lin
 const DOCUMENTARY_NOTE: &str = "{ documentation only: System unit equivalent, never linked }";
 pub const SYSTEM_LINK_FILE: &str = "SYSLINK.PAS";
 pub const SYSTEM_LINK_NOTE: &str = "{ Symbol-only link to the recovered SYSTEM.TPU layout }";
+const SYSTEM_STUB: &str = "_TPDSYS";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemPlacement {
@@ -90,21 +91,22 @@ impl SystemPlacement {
                 // A patched TPU binds System internally. When its wrapper
                 // is compiled from PAS+OBJ instead, the OBJ still needs the
                 // segment public, without the documentary System bytes.
-                let alias = format!("{unit}S");
+                // A program has one System, so the audit-only stub has a fixed name.
+                let alias = SYSTEM_STUB;
                 let mut needed = false;
                 for (file, source) in sources.iter_mut() {
                     let wrapper = file.strip_suffix(".PAS").is_some_and(|stem| {
                         binaries.contains_key(&format!("{stem}.OBJ")) && crate::ledger::patch_tag_name(source).is_some()
                     });
                     if wrapper {
-                        needed |= Self::rewrite_uses(source, unit, Some(&alias));
+                        needed |= Self::rewrite_uses(source, unit, Some(alias));
                     } else {
                         self.update_uses(source, unit);
                     }
                 }
                 if needed {
                     if sources.keys().chain(binaries.keys()).any(|name| {
-                        name.split('.').next().is_some_and(|stem| stem.eq_ignore_ascii_case(&alias))
+                        name.split('.').next().is_some_and(|stem| stem.eq_ignore_ascii_case(alias))
                     }) {
                         return Err(format!("System base alias conflicts with unit {alias}"));
                     }

@@ -197,7 +197,9 @@ mod crt {
             objects.insert("TURBO.TPL".into(), without_crt);
             assert!(bundle.sources["Crt.PAS"].contains("{$L Crt.OBJ}"));
             assert!(objects.contains_key("Crt.OBJ"));
-            assert!(sources["Crt"].contains("uses TPD1BAES;"));
+            // The audit-only stub supplies the System segment public.
+            assert!(sources["Crt"].contains("uses _TPDSYS;"));
+            objects.insert("_TPDSYS.OBJ".into(), bundle.binaries["_TPDSYS.OBJ"].clone());
             assert!(!objects.contains_key("_TPD1BAE.OBJ"));
             assert!(!objects.keys().any(|name| name.eq_ignore_ascii_case("Crt.TPU")));
             // Use the native OBJ linker to place the initializer on its

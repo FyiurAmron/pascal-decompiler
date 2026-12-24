@@ -30,7 +30,7 @@ end.
 
 def compare(old, new, base=BASE):
     assert old in base
-    return direction.compare(base, base.replace(old, new), {"TPDLOW", "TPD1BAES"})
+    return direction.compare(base, base.replace(old, new), {"TPDLOW", "_TPDSYS"})
 
 
 @pytest.mark.parametrize("old,new,note", [
@@ -83,11 +83,11 @@ def test_artifacts():
 
 
 def test_link_stub_needs_its_system_unit():
-    stub = (b"unit TPD1BAES;\ninterface\nprocedure TPDR1BAE;\n{$L TPD1BAES.OBJ}\n"
+    stub = (b"unit _TPDSYS;\ninterface\nprocedure TPDR1BAE;\n{$L _TPDSYS.OBJ}\n"
             b"implementation\nprocedure TPDR1BAE; external;\nend.\n")
     system = b"{ stock code match: System (TP 7.0) }\n"
     names = live_cli.system_companions
-    assert "TPD1BAES" in names([{"_TPD1BAE.PAS": system, "TPD1BAES.PAS": stub}])
-    assert "TPD1BAES" not in names([{"TPD1BAES.PAS": stub}])
+    assert "_TPDSYS" in names([{"_TPD1BAE.PAS": system, "_TPDSYS.PAS": stub}])
+    assert "_TPDSYS" not in names([{"_TPDSYS.PAS": stub}])
     changed = stub.replace(b"external;", b"external; procedure X; begin end;")
-    assert "TPD1BAES" not in names([{"_TPD1BAE.PAS": system, "TPD1BAES.PAS": changed}])
+    assert "_TPDSYS" not in names([{"_TPD1BAE.PAS": system, "_TPDSYS.PAS": changed}])

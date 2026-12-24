@@ -604,10 +604,21 @@ pub(crate) fn shadowed(filename: &str, bundle: &IndexMap<String, LedgerFile>) ->
     if filename == "SYSLINK.PAS" {
         return system_source(bundle).is_some();
     }
-    filename.strip_prefix('_').and_then(|name| name.strip_suffix(".PAS"))
-        .is_some_and(|stem| bundle.keys().any(|name| {
-            name.strip_suffix(".TPU").is_some_and(|name| name.to_lowercase() == stem.to_lowercase())
-        }))
+    let backed = |stem: &str| bundle.keys().any(|name| {
+        name.strip_suffix(".TPU").is_some_and(|name| name.eq_ignore_ascii_case(stem))
+    });
+    let Some(stem) = filename.strip_prefix('_').and_then(|name| name.strip_suffix(".PAS")) else { return false };
+    if backed(stem) {
+        return true;
+    }
+    // An audit-only unit that only TPU-backed wrappers use stays out too.
+    let mut users = bundle.iter().filter(|(_, file)| file.source().is_some_and(|text| {
+        let (interface, implementation, _) = crate::bundle_plan::unit_uses(text);
+        interface.iter().chain(&implementation).any(|name| name.eq_ignore_ascii_case(&filename[..filename.len() - 4]))
+    })).peekable();
+    users.peek().is_some() && users.all(|(name, _)| {
+        name.strip_suffix(".PAS").is_some_and(|user| backed(user.trim_start_matches('_')))
+    })
 }
 
 pub(crate) fn tpu_source<'a>(bundle: &'a IndexMap<String, LedgerFile>, stem: &str) -> &'a str {

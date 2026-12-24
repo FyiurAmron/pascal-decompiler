@@ -165,10 +165,10 @@ def system_companions(sides):
     # A link stub declares one external System entry and nothing else.
     for files in sides:
         for name, data in files.items():
-            stub = re.fullmatch(rb"unit (TPD([0-9A-F]{4})S);\s+interface\s+procedure (TPDR\2);\s+"
-                                rb"\{\$L \1\.OBJ\}\s+implementation\s+procedure \3; external;\s+end\.\s*",
+            stub = re.fullmatch(rb"unit (_TPDSYS);\s+interface\s+procedure (TPDR([0-9A-F]{4}));\s+"
+                                rb"\{\$L \1\.OBJ\}\s+implementation\s+procedure \2; external;\s+end\.\s*",
                                 data) if name.endswith(".PAS") else None
-            if stub and names & {f"{prefix}TPD{stub[2].decode()}" for prefix in ("", "_")}:
+            if stub and names & {f"{prefix}TPD{stub[3].decode()}" for prefix in ("", "_")}:
                 names.add(stub[1].decode())
     return names
 
