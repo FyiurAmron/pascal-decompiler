@@ -13289,6 +13289,16 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-24 The link ratchet measures pure Pascal:
+  - `synthetic.py --link` counted assembly only in the main source and
+    flagged only `TPDPFX.OBJ`. It now records the assembly of every source
+    and every OBJ or TPU that the link needs; an OBJ counts unless each
+    source that names it is marked "never linked". No source may gain
+    assembly and no binary may be added.
+  - Measured that way, 20 of the 143 projects are pure Pascal. The others
+    keep 10,266 instructions (9,822 in main programs and 444 in unit CU of
+    the A8 builds); 102 link `SYSLINK.OBJ` with a rebuilt `SYSTEM.TPU`, and
+    the A7 builds keep unit BU as `_TPDxxxx.OBJ` with `TPDxxxx.TPU`.
 - 2026-12-24 Two losses of the procedure decoder against the old default:
   - A routine-by-routine comparison of `--only-main` output against the
     `6c8b23d0` binary (159 inputs: `corpus/synthetic`, the five corpus EXEs

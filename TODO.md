@@ -40,10 +40,11 @@ No explanations, finished items or narration shall be placed here.
 - Probe checked file opens after a genuinely incomplete unit decode.
 - Check split data placement when a symbolic consumer keeps the section
   after the gap live.
-- Lift the assembly that remains in `corpus/synthetic` (listed in
-  `tests/native_corpus/synthetic_link.json`): record, `var` and nested
-  procedure arguments, comparisons of string sums, Real, set and method
-  calls. All 143 EXEs already rebuild exactly; keep it that way.
+- Make every project in `corpus/synthetic` pure Pascal (listed in
+  `tests/native_corpus/synthetic_link.json`). 20 of 143 are; the rest keep
+  10,266 assembly instructions (9,822 in main programs, 444 in unit CU of
+  A8), 102 link `SYSLINK.OBJ` and a rebuilt `SYSTEM.TPU`, and the A7
+  builds keep unit BU as an OBJ. All 143 already rebuild exactly; keep it.
 - Keep a main frame that is not a multiple of 256 bytes out of assembly.
 - Recover LongInt, Real, record and open array parameters of the main
   program's procedures; type a LongInt test of a local.
