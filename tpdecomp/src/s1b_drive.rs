@@ -179,6 +179,7 @@ pub const TABLE: [&str; 158] = [
 /// abort.
 pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
     let count = engine.insns.len() as i64;
+    let main_compose = main_compose(engine);
     let mut pos = 0;
     while pos < count {
         if engine.consumed.contains(&pos) || engine.ctx.unlifted_sites.contains(&engine.insns[pos as usize].addr) {
@@ -219,6 +220,8 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             }
             match verdict {
                 RowVerdict::Next => continue,
+                // A row that only declines here leaves the statement to the scan.
+                RowVerdict::Skip if main_compose => break,
                 RowVerdict::Skip => {
                     pos += 1;
                 }
@@ -229,6 +232,16 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             }
             advanced = true;
             break;
+        }
+        // The main block tries the stack scan only where no row matched,
+        // so the statements that the rows already recover stay as they are.
+        if !advanced && main_compose {
+            let mark = engine.found.order.len();
+            if let RowVerdict::Commit(stop) = engine.attempt_compose_after_rows(pos) {
+                pos = stop;
+                continue;
+            }
+            engine.found.order.truncate(mark);
         }
         if !advanced {
             // A test that no row recognized, such as `if A > B then`
@@ -241,6 +254,13 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
         }
     }
     Some(true)
+}
+
+/// The stack scan of `s1b_compose` in the main block, which only the
+/// standalone decoder renders. A program with procedures binds them with
+/// `compose` set, so the scan also ran before the rows there.
+fn main_compose(engine: &Engine) -> bool {
+    engine.ctx.main_body && crate::config::active().layout_flags().runtime_evidence
 }
 
 /// Whether the statement calls a string function without the push of the

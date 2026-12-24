@@ -106,6 +106,13 @@ fn synthetic_statements_match_their_sources() {
         ("M15", &["TPD_CODE_PREFIX_00 := A0 in [97..102];"]),
         // A Byte parameter selects a case.
         ("M16", &["case A0 of", "1: Write('a');", "2: Write('b');", "else Write('c');"]),
+        // String expressions of the main block, also in a comparison.
+        ("M03", &["if G0052 + G0152 = 'a' then WriteLn;"]),
+        ("N02", &["if Copy(G0052, 1, 2) = 'a' then WriteLn;"]),
+        // Pos is an Integer function of two strings. Without Text I/O the
+        // variables start at 0050h, as System's initialized data shows.
+        ("N06", &["G0150 := Pos('b', G0050 + 'c');"]),
+        ("M43", &["ReadLn(G0052);", "Str(G0152:3, G0052);", "WriteLn(Pos('a', G0052));"]),
     ] {
         let text = body(name);
         let mut lines = text.lines().map(str::trim);
@@ -211,12 +218,11 @@ fn a_unit_with_an_empty_destructor_is_source() {
 
 #[test]
 fn dead_statements_keep_the_frame_and_constants_of_assembly() {
-    // The comparison stays assembly, but it still uses a literal and a temporary.
-    let text = body("M03");
+    // The indexed assignment stays assembly, but it still uses a temporary.
+    let text = body("N05");
     let main = text.rsplit_once("\nbegin\n").unwrap().1;
     let mut lines = main.lines().map(str::trim);
-    assert!(lines.next().unwrap().starts_with("{ 2 dead statements: they only make TPC keep the constants and the frame"));
-    assert_eq!(lines.next(), Some("if False then G0052 := 'a';"));
+    assert!(lines.next().unwrap().starts_with("{ 1 dead statements: they only make TPC keep the constants and the frame"));
     assert_eq!(lines.next(), Some("if False then Write(string(Ptr(0, 0)^) + (string(Ptr(0, 0)^)));"));
     assert!(main.contains("lea di, [bp - 100h]") && !main.contains("sub sp"), "{main}");
 }

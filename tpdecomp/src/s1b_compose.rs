@@ -58,11 +58,16 @@ struct Machine {
     called: bool,
     /// A register was stored through a `var` parameter.
     through_var: bool,
+    /// A runtime function that no row reads was called, such as `Pos`.
+    runtime: bool,
 }
 
 enum Step {
     More,
     Done(String),
+    /// A string comparison of two operands. The jump after it decides the
+    /// operator.
+    Test(String, String),
 }
 
 const DS: u8 = 0x1e;
@@ -120,6 +125,15 @@ fn compose_add(m: &mut Machine, amount: i64, short: bool) -> Option<()> {
 impl Engine {
     /// Commit one statement that has an evaluated string operand.
     pub fn attempt_compose(&mut self, pos: i64) -> RowVerdict {
+        self.compose_statement(pos, false)
+    }
+
+    /// Commit one statement at a position where no row matched.
+    pub fn attempt_compose_after_rows(&mut self, pos: i64) -> RowVerdict {
+        self.compose_statement(pos, true)
+    }
+
+    fn compose_statement(&mut self, pos: i64, after_rows: bool) -> RowVerdict {
         if !self.ctx.allow_temps {
             return RowVerdict::Next;
         }
@@ -133,15 +147,16 @@ impl Engine {
                 None => return RowVerdict::Next,
                 Some(Step::More) => continue,
                 Some(Step::Done(line)) => line,
+                Some(Step::Test(left, right)) => return self.compose_test(&machine, pos, at, &left, &right),
             };
-            let own = machine.nested || machine.called || machine.through_var
+            // After the rows, whatever the scan finds is a statement that
+            // they left in assembly.
+            let own = machine.nested || machine.called || machine.through_var || machine.runtime || after_rows
                 || machine.param && (machine.wrote || machine.computed);
             if !own || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
                 return RowVerdict::Next;
             }
-            let level = machine.temps.len() as i64;
-            self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(level);
-            self.ctx.chain_temps.extend(machine.temps.iter().map(|&depth| (depth, level)));
+            self.claim_temps(&machine);
             for n in pos..=at {
                 self.consumed.insert(n);
             }
@@ -150,6 +165,45 @@ impl Engine {
             return RowVerdict::Commit(at + 1);
         }
         RowVerdict::Next
+    }
+
+    /// Commit `if Left = Right then` for the comparison that ends at `at`.
+    /// The short jump after it skips the then part.
+    fn compose_test(&mut self, m: &Machine, pos: i64, at: i64, left: &str, right: &str) -> RowVerdict {
+        use crate::x86_ids::{X86_INS_JE, X86_INS_JNE};
+        let Some(jump) = self.insns.get(at as usize + 1) else { return RowVerdict::Next };
+        if !m.nested || !m.stack.is_empty() || jump.reloc || jump.raw.len() != 2 || self.consumed.contains(&(at + 1)) {
+            return RowVerdict::Next;
+        }
+        let text = match jump.id {
+            X86_INS_JNE => "=",
+            X86_INS_JE => "<>",
+            _ => return RowVerdict::Next,
+        };
+        let (Some(target), header_stop) = (jump.branch_target, jump.end()) else { return RowVerdict::Next };
+        let stop = at + 2;
+        if target <= header_stop || crate::s1a::check_then_body(
+            &self.insns, pos, stop - pos, target, self.ctx.body_end, &self.by_addr, &self.label_addrs,
+            &self.jumpers, false, false,
+        ).is_none() {
+            return RowVerdict::Next;
+        }
+        let first = self.insns[pos as usize].addr;
+        let statement = format!("  if {left} {text} {right} then");
+        if statement.len() > STATEMENT_CAP || self.cond_crossed(first, target) {
+            return RowVerdict::Next;
+        }
+        self.claim_temps(m);
+        self.consumed.extend(pos..stop);
+        self.found.conds.insert(first, (target, statement, header_stop));
+        RowVerdict::Commit(stop)
+    }
+
+    /// Size the frame for the temporaries of a committed statement.
+    fn claim_temps(&mut self, m: &Machine) {
+        let level = m.temps.len() as i64;
+        self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(level);
+        self.ctx.chain_temps.extend(m.temps.iter().map(|&depth| (depth, level)));
     }
 
     fn compose_step(&mut self, m: &mut Machine, at: i64) -> Option<Step> {
@@ -427,6 +481,31 @@ impl Engine {
                 let source = address(m.stack.pop())?;
                 let source = self.compose_text(&source)?;
                 return self.compose_fill(m, format!("Copy({source}, {}, {})", index.text, count.text));
+            }
+            "str_eq" => {
+                let right = address(m.stack.pop())?;
+                let left = address(m.stack.pop())?;
+                let left = self.compose_text(&left)?;
+                let right = self.compose_text(&right)?;
+                return Some(Step::Test(left, right));
+            }
+            "str_pos" => {
+                let source = address(m.stack.pop())?;
+                let pattern = address(m.stack.pop())?;
+                let pattern = self.compose_text(&pattern)?;
+                let source = self.compose_text(&source)?;
+                m.ax = Some(Scalar { text: format!("Pos({pattern}, {source})"), kind: "integer".into() });
+                m.wide = false;
+                m.runtime = true;
+            }
+            "str_of_long" => {
+                let size = number(m.stack.pop())?.text.parse().ok()?;
+                let target = address(m.stack.pop())?;
+                let width = width(m.stack.pop())?;
+                let Some(Slot::Long(value)) = m.stack.pop() else { return None };
+                let target = self.compose_target(&target, size)?;
+                m.runtime = true;
+                return Some(Step::Done(format!("  Str({}{width}, {target});", value.text)));
             }
             "str_insert" => {
                 let size = number(m.stack.pop())?.text.parse().ok()?;

@@ -324,6 +324,9 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     // FileSize(f) of an untyped or typed file: LongInt in dx:ax, retf 4
     // (`probes/py/filesize_probe.py` FS/FB/FL/FR).
     ("e82d0072138bc18bd3268b4d0483f901", "ff0000ffffffffffffffffffffffffff", "file_size", 4, true),
+    // Pos(Substr, S): two far string pointers, the Integer result in ax
+    // (`cwd` widens it for Write in `corpus/synthetic/small/M43.EXE`).
+    ("558bec1ec5760afcac0ac0742c8ad032", "ffffffffffffffffffffffffffffffff", "str_pos", 8, true),
 ];
 
 /// `shape_offsets` with the shapes of `SHAPES_RUNTIME` under
