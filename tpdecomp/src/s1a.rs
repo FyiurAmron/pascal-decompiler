@@ -2450,6 +2450,22 @@ pub fn local_cmp_cond(
     v: &[MInsn],
     index: i64,
 ) -> Option<(&'static str, i64, i64, bool, i64, String, i64, i64)> {
+    frame_cmp_cond(v, index, false)
+}
+
+/// `local_cmp_cond` for a parameter: the depth is `[bp+depth]`.
+pub fn param_cmp_cond(
+    v: &[MInsn],
+    index: i64,
+) -> Option<(&'static str, i64, i64, bool, i64, String, i64, i64)> {
+    frame_cmp_cond(v, index, true)
+}
+
+fn frame_cmp_cond(
+    v: &[MInsn],
+    index: i64,
+    param: bool,
+) -> Option<(&'static str, i64, i64, bool, i64, String, i64, i64)> {
     if index + 1 >= v.len() as i64 {
         return None;
     }
@@ -2471,7 +2487,7 @@ pub fn local_cmp_cond(
     } else {
         return None;
     };
-    if disp >= 0 {
+    if (disp > 0) != param || disp == 0 {
         return None;
     }
     if !jcc_skip_mnemonic(second.id, &second.raw)
@@ -2482,7 +2498,7 @@ pub fn local_cmp_cond(
     }
     Some((
         "mem",
-        -disp,
+        disp.abs(),
         value,
         true,
         width,

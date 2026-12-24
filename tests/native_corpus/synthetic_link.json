@@ -95,7 +95,6 @@
  "small/M40.EXE": {"exact": true, "diffs": 0, "asm": {"M40.PAS": 2}, "binaries": []},
  "small/M42.EXE": {"exact": true, "diffs": 0, "asm": {"M42.PAS": 8}, "binaries": ["SYSLINK.OBJ", "SYSTEM.TPU"]},
  "small/M43.EXE": {"exact": true, "diffs": 0, "asm": {"M43.PAS": 30}, "binaries": ["SYSLINK.OBJ", "SYSTEM.TPU"]},
- "small/M44.EXE": {"exact": true, "diffs": 0, "asm": {"M44.PAS": 3}, "binaries": []},
  "small/N02.EXE": {"exact": true, "diffs": 0, "asm": {"N02.PAS": 16}, "binaries": ["SYSLINK.OBJ", "SYSTEM.TPU"]},
  "small/N05.EXE": {"exact": true, "diffs": 0, "asm": {"N05.PAS": 20}, "binaries": ["SYSLINK.OBJ", "SYSTEM.TPU"]},
  "small/N06.EXE": {"exact": true, "diffs": 0, "asm": {"N06.PAS": 16}, "binaries": ["SYSLINK.OBJ", "SYSTEM.TPU"]},

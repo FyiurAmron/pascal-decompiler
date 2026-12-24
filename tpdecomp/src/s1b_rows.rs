@@ -2208,6 +2208,9 @@ impl Engine {
         })
         .ok()
         .flatten();
+        // A value parameter is a local of the callee too.
+        let param = got.is_none() && self.ctx.compose;
+        let got = got.or_else(|| param.then(|| s1a::param_cmp_cond(&self.insns, pos)).flatten());
         let Some(got) = got else {
             return RowVerdict::Next;
         };
@@ -2216,9 +2219,13 @@ impl Engine {
             return RowVerdict::Next;
         }
         let depth = got.1;
-        let entry = match self.ctx.frame_locals.get(&depth) {
-            Some(entry) => entry.clone(),
-            None => return RowVerdict::Next,
+        let entry = if param {
+            s1b_help::word_ref_entry(&self.ctx, "frame", depth)
+        } else {
+            self.ctx.frame_locals.get(&depth).cloned()
+        };
+        let Some(entry) = entry else {
+            return RowVerdict::Next;
         };
         let mut single = HashMap::with_capacity(1);
         single.insert(depth, entry);
@@ -14032,27 +14039,37 @@ impl Engine {
                 } else {
                     i64::from(i16::from_le_bytes([raw[2], raw[3]]))
                 };
-                if disp >= 0 {
-                    return RowVerdict::Skip;
-                }
                 let width = if raw[0] == 0xfe { 1 } else { 2 };
-                let entry = self.ctx.frame_locals.get(&-disp);
-                if entry.is_none() {
-                    return RowVerdict::Skip;
-                }
-                let entry = entry.unwrap();
-                let ok = if width == 1 {
-                    entry.1 == "byte"
-                        || entry.1 == "shortint"
-                        || entry.1 == "char"
-                        || entry.1 == "boolean"
+                // A value parameter is a local of the callee too.
+                let param = (self.ctx.compose && disp > 0).then(|| s1b_help::value_param(&self.ctx, disp)).flatten()
+                    .filter(|(_, slot)| match width {
+                        1 => matches!(slot.typename.as_str(), "Byte" | "ShortInt" | "Char" | "Boolean"),
+                        _ => matches!(slot.typename.as_str(), "Word" | "Integer"),
+                    });
+                if let Some((name, _)) = param {
+                    name
                 } else {
-                    entry.1 == "word" || entry.1 == "integer"
-                };
-                if !ok {
-                    return RowVerdict::Skip;
+                    if disp >= 0 {
+                        return RowVerdict::Skip;
+                    }
+                    let entry = self.ctx.frame_locals.get(&-disp);
+                    if entry.is_none() {
+                        return RowVerdict::Skip;
+                    }
+                    let entry = entry.unwrap();
+                    let ok = if width == 1 {
+                        entry.1 == "byte"
+                            || entry.1 == "shortint"
+                            || entry.1 == "char"
+                            || entry.1 == "boolean"
+                    } else {
+                        entry.1 == "word" || entry.1 == "integer"
+                    };
+                    if !ok {
+                        return RowVerdict::Skip;
+                    }
+                    entry.0.clone()
                 }
-                entry.0.clone()
             }
             _ => return RowVerdict::Next,
         };

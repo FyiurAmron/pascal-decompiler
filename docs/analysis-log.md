@@ -13322,6 +13322,10 @@ at (8, 0) and (25, 0) throughout and are omitted.
     `mixed_frame_requires_an_uncontested_matching_teardown`).
   - The synthetic sources went from 9,869 to 9,825 assembly instructions;
     M04 and N09 have none left. All 143 still rebuild exactly.
+  - `Inc`/`Dec` and `until` on a value parameter of a program procedure
+    (`[bp+4]`) now lift like a local (`corpus/synthetic/small/M44.EXE`:
+    `repeat Dec(A0) until A0 = 0`). Gated by `compose`, so units are as
+    before. 9,822 instructions are left.
 - 2026-12-23 One decoder for the procedures of a program:
   - The entry below describes two routes, a choice by assembly share and a
     second try after an inexact link. All of that is gone. The procedures

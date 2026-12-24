@@ -85,6 +85,10 @@ fn synthetic_statements_match_their_sources() {
         ("M40", &["procedure TPD_CODE_PREFIX_00; assembler;", "TPD_CODE_PREFIX_00;"]),
         ("M22", &["ClrScr;", "TPD_CODE_PREFIX_00;"]),
         ("N32", &["ReadLn(L256);", "WriteLn(L256);"]),
+        // A value parameter is changed and tested like a local.
+        ("M44", &["repeat", "Dec(A0);", "until A0 = 0;"]),
+        // Halt finds ExitCode at the program's own offset.
+        ("M04", &["if G0050 = 1 then Halt;"]),
     ] {
         let text = body(name);
         let mut lines = text.lines().map(str::trim);
