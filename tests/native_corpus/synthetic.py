@@ -10,7 +10,8 @@ A finding that is not listed fails, and so does a listed one that is gone.
     python3 tests/native_corpus/synthetic.py --link [NAME...]
     python3 tests/native_corpus/synthetic.py --link --update
 
-links the Rust projects with TPC. Every program was built from Pascal, so
+links the Rust projects with TPC. `SYNTHETIC_JOBS=N` limits the parallel
+runs of both sweeps (each link starts an emulator). Every program was built from Pascal, so
 the goal is live source that rebuilds the whole EXE exactly.
 `synthetic_link.json` lists the programs with something left: whether the
 rebuilt EXE is exact, the differing bytes in main, the instructions left in
@@ -37,6 +38,10 @@ BASELINE = Path(__file__).with_name("synthetic.json")
 LINK_BASELINE = Path(__file__).with_name("synthetic_link.json")
 DONE = {"exact": True, "diffs": 0, "asm": {}, "binaries": []}
 FAILED = {"exact": False, "diffs": -1, "asm": {}, "binaries": ["?"]}
+
+
+def jobs(default):
+    return int(os.environ.get("SYNTHETIC_JOBS") or default)
 
 
 def inputs():
@@ -84,7 +89,7 @@ def findings(name, work):
 
 def sweep(work):
     names = inputs()
-    with ThreadPoolExecutor(os.cpu_count()) as pool:
+    with ThreadPoolExecutor(jobs(os.cpu_count())) as pool:
         results = pool.map(lambda name: findings(name, work / name), names)
         return {name: found for name, found in zip(names, results) if found}
 
@@ -131,7 +136,7 @@ def linked_binaries(work, sources):
 
 def link_sweep(work, names=None):
     names = names or [name for name in inputs() if name.endswith(".EXE")]
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(jobs(8)) as pool:
         results = pool.map(lambda name: link(name, work / name), names)
         return {name: state for name, state in zip(names, results) if state}
 
