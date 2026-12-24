@@ -1488,9 +1488,13 @@ impl Engine {
             jump.branch_target.unwrap(),
             length,
         );
+        let header = Some(got.clone());
         match self.commit_cond(Some(got), pos, Some(&cond)) {
             Some(stop) => RowVerdict::Commit(stop),
-            None => RowVerdict::Next,
+            None => match header.filter(|_| self.ctx.compose).and_then(|got| self.commit_cond_else(pos, &got, &cond)) {
+                Some(stop) => RowVerdict::Commit(stop),
+                None => RowVerdict::Next,
+            },
         }
     }
 

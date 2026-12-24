@@ -991,6 +991,35 @@ impl Engine {
         }
     }
 
+    /// `if C then A else B` with a short test: the then-part ends with a
+    /// jump over the else-part. Used by the procedures of a program.
+    pub(crate) fn commit_cond_else(
+        &mut self, pos: i64, got: &(String, i64, i64, bool, i64, String, i64, i64), cond: &str,
+    ) -> Option<i64> {
+        let else_start = got.6;
+        let stop = self.take(pos, got.7)?;
+        let (_, tail, _, _) = s1a::check_then_else_body(
+            &self.insns, pos, stop - pos, else_start, self.ctx.body_end,
+            &self.by_addr, &self.label_addrs, &self.jumpers, true,
+        )?;
+        let trailing = &self.insns[tail as usize];
+        let join = trailing.branch_target?;
+        let first = self.insns[pos as usize].addr;
+        if self.consumed.contains(&tail) || s1a::shortenable_jump(trailing) || self.cond_crossed(first, join) {
+            return None;
+        }
+        let header = format!("  if {cond} then");
+        if header.len() > STATEMENT_CAP {
+            return None;
+        }
+        let header_stop = self.insns[(stop - 1) as usize].end();
+        self.consumed.extend(pos..stop);
+        self.consumed.insert(tail);
+        self.found.conds.insert(first, (join, header, header_stop));
+        self.found.elses.insert(first, (else_start, join, trailing.addr));
+        Some(stop)
+    }
+
     fn commit_near_long_else(
         &mut self, pos: i64, got: Option<(String, i64, i64, bool, i64, String, i64, i64)>,
     ) -> Option<i64> {

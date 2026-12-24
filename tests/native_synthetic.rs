@@ -123,12 +123,12 @@ fn synthetic_statements_match_their_sources() {
         ("M37", &["function TPD_CODE_PREFIX_00: Boolean;", "TPD_CODE_PREFIX_00 := True;"]),
         ("M38", &["function TPD_CODE_PREFIX_00: Byte;", "TPD_CODE_PREFIX_00 := 99;"]),
         ("N14", &["function TPD_CODE_PREFIX_00(A0: Integer): LongInt;"]),
-        ("N18", &["TPD_CODE_PREFIX_00 := 1;", "TPD_CODE_PREFIX_00 := TPD_CODE_PREFIX_00(A0 - 1);"]),
+        ("N18", &["TPD_CODE_PREFIX_00 := 1;", "end else TPD_CODE_PREFIX_00 := TPD_CODE_PREFIX_00(A0 - 1);", "Delay(1);"]),
         // A product of a parameter, and a loop on a Boolean function.
         ("M09", &["TPD_CODE_PREFIX_00 := A0 * 2;"]),
         // A caller widens the result with `cwd`, so it is an Integer.
-        ("M10", &["function TPD_CODE_PREFIX_00(A0: Integer): Integer;", "TPD_CODE_PREFIX_00 := 1;",
-            "TPD_CODE_PREFIX_00 := TPD_CODE_PREFIX_00(A0 - 1) * A0;"]),
+        ("M10", &["function TPD_CODE_PREFIX_00(A0: Integer): Integer;", "if A0 < 2 then begin",
+            "TPD_CODE_PREFIX_00 := 1;", "end else TPD_CODE_PREFIX_00 := TPD_CODE_PREFIX_00(A0 - 1) * A0;"]),
         ("M37", &["L0028:", "if not TPD_CODE_PREFIX_00 then goto L0028;"]),
         // Results other than Word are read in the main block.
         ("M38", &["B0052 := TPD_CODE_PREFIX_00;"]),
