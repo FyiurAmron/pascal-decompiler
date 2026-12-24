@@ -1089,6 +1089,10 @@ impl Engine {
                     ("text_write_char", Slot::Word(value)) if value.kind == "literal" => {
                         crate::s1a::char_literal(value.text.parse().ok()?)
                     }
+                    // `{$G+}` pushes a Char constant with `push imm8`.
+                    ("text_write_char", Slot::Word(value)) if value.kind == "number" && self.ctx.g_plus => {
+                        crate::s1a::char_literal(value.text.parse().ok().filter(|byte| (0..256).contains(byte))?)
+                    }
                     _ => return None,
                 };
                 let Some(Slot::Address(Address::Data(file))) = m.stack.last() else { return None };
