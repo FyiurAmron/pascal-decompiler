@@ -120,6 +120,14 @@ pub fn system_files(system: &[u8]) -> Option<(i64, i64)> {
     inputs.next().is_none().then_some((input, input + 256))
 }
 
+/// The bytes before Input, which System places after the program's own
+/// variables. A pushed address below it cannot be a 256-byte record that
+/// runs into Input. None if the files are unknown or come first.
+pub fn program_data_size(data_size: i64, files: Option<(i64, i64)>) -> Option<i64> {
+    let (input, _) = files?;
+    (input < data_size).then_some(input)
+}
+
 /// Give the last cells to System and end the program's data before them.
 /// Return false if the program has cells after or inside them.
 pub fn place_system_files(items: &mut Vec<DataItem>, (input, output): (i64, i64)) -> bool {

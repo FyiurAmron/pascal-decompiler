@@ -892,13 +892,18 @@ fn reconstruct_main_70_once(
     } else {
         body
     };
+    let files = system_bytes.and_then(crate::runtime_operands::system_files);
     let mut items = if !unbound && bundle.globals.is_none() && data_size > 0 && !verified_code.is_empty() {
-        crate::s5::var_core(verified_code, &[], data_size, &helper_names, &crate::config::active().layout_flags())
+        let flags = crate::config::active().layout_flags();
+        let scan = |size| crate::s5::var_core(verified_code, &[], size, &helper_names, &flags);
+        crate::runtime_operands::program_data_size(data_size, files).filter(|_| flags.runtime_evidence)
+            .and_then(scan).filter(|items| !items.is_empty())
+            .or_else(|| scan(data_size))
             .unwrap_or_default()
     } else {
         Vec::new()
     };
-    let system_files = system_bytes.and_then(crate::runtime_operands::system_files)
+    let system_files = files
         .filter(|&files| items.is_empty() || crate::runtime_operands::place_system_files(&mut items, files));
     let stock_data: Vec<_> = bundle.code_units.iter().filter_map(|(&paragraph, (name, _))| {
         let (input, _) = system_files.filter(|_| !items.is_empty())?;
