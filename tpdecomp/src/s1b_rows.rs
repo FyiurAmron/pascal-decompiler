@@ -8562,8 +8562,17 @@ impl Engine {
         let Some(tail) = tail else {
             return RowVerdict::Next;
         };
-        let (_, join, tail_start) = tail;
+        let (else_start, join, tail_start) = tail;
         if !self.far_then_body_ok(first_addr, header_stop, join) {
+            return RowVerdict::Next;
+        }
+        // A jump from the then part into the else part is not an `if`. TPC
+        // emits it for a Boolean expression such as `P := (A = 1) or B`.
+        let standalone = self.ctx.compose || self.ctx.main_body && crate::config::active().layout_flags().runtime_evidence;
+        if standalone && self.insns.iter().any(|ins| {
+            (header_stop..tail_start).contains(&ins.addr)
+                && ins.branch_target.is_some_and(|target| (else_start..join).contains(&target))
+        }) {
             return RowVerdict::Next;
         }
         if let Some(tpos) = self.by_addr.get(&tail_start) {
