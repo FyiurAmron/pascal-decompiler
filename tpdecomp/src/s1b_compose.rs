@@ -64,6 +64,9 @@ struct Machine {
     stock_result: bool,
     /// The open file is read, not written.
     reading: bool,
+    /// The result of a program function is used. The rows only read Word
+    /// results, so they miss an Integer or Byte one.
+    function: bool,
 }
 
 enum Step {
@@ -211,7 +214,8 @@ impl Engine {
             };
             // After the rows, whatever the scan finds is a statement that
             // they left in assembly.
-            let own = machine.nested || machine.called || machine.through_var || machine.runtime || after_rows
+            let own = machine.nested || machine.called || machine.through_var || machine.runtime || machine.function
+                || after_rows
                 || machine.param && (machine.wrote || machine.computed);
             if !own || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
                 return RowVerdict::Next;
@@ -717,13 +721,16 @@ impl Engine {
         if slots.iter().any(|slot| slot.is_result) {
             return self.compose_fill(m, text);
         }
-        m.wide = false;
         m.ax = result.map(|kind| Scalar { text: text.clone(), kind: kind.to_lowercase() });
+        // A LongInt comes back in dx:ax.
+        m.wide = m.ax.as_ref().is_some_and(|value| value.kind == "longint");
         // The value belongs to this statement only if the next step takes it.
         let used = m.ax.is_some() && self.insns.get(at as usize + 1).is_some_and(|next| {
             !next.reloc && matches!(next.raw.first(), Some(0xa2 | 0xa3 | 0x50 | 0x88 | 0x89 | 0x99))
                 || self.ctx.compose && matches!(next.raw.as_slice(), [0xd1, 0xe0] | [0xf7, 0x26 | 0x66 | 0xa6, ..])
+                || m.wide && next.raw == [0x52]
         });
+        m.function |= used && self.ctx.compose && m.ax.as_ref().is_some_and(|value| value.kind != "word");
         if !m.stack.is_empty() || used {
             return Some(Step::More);
         }

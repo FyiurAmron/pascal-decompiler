@@ -130,6 +130,10 @@ fn synthetic_statements_match_their_sources() {
         ("M10", &["function TPD_CODE_PREFIX_00(A0: Integer): Integer;", "TPD_CODE_PREFIX_00 := 1;",
             "TPD_CODE_PREFIX_00 := TPD_CODE_PREFIX_00(A0 - 1) * A0;"]),
         ("M37", &["L0028:", "if not TPD_CODE_PREFIX_00 then goto L0028;"]),
+        // Results other than Word are read in the main block.
+        ("M38", &["B0052 := TPD_CODE_PREFIX_00;"]),
+        ("N14", &["WriteLn(TPD_CODE_PREFIX_00(5));"]),
+        ("N26", &["WriteLn(TPD_CODE_PREFIX_00('ab'));"]),
     ] {
         let text = body(name);
         let mut lines = text.lines().map(str::trim);
