@@ -895,7 +895,8 @@ fn reconstruct_main_70_once(
     let files = system_bytes.and_then(crate::runtime_operands::system_files);
     let mut items = if !unbound && bundle.globals.is_none() && data_size > 0 && !verified_code.is_empty() {
         let flags = crate::config::active().layout_flags();
-        let scan = |size| crate::s5::var_core(verified_code, &[], size, &helper_names, &flags);
+        let measured = crate::bundle_data::measured_data_base(&exe, data_paragraph);
+        let scan = |size| crate::s5::var_core_at(verified_code, &[], size, &helper_names, &flags, measured);
         crate::runtime_operands::program_data_size(data_size, files).filter(|_| flags.runtime_evidence)
             .and_then(scan).filter(|items| !items.is_empty())
             .or_else(|| scan(data_size))

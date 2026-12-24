@@ -361,6 +361,17 @@ pub fn system_data_range(image: &Mz, data_paragraph: i64) -> Option<Range<i64>> 
     (data >= 2 && data < end - base).then(|| data as i64..(relative + FINGERPRINT.len()) as i64)
 }
 
+/// The offset of the first variable of the program, 0050h or 0052h, when
+/// System's initialized data starts at 0002h. Text I/O links two more bytes
+/// (CR, LF) after the block; TPC then places the variables at 0052h.
+pub fn measured_data_base(image: &Mz, data_paragraph: i64) -> Option<i64> {
+    let range = system_data_range(image, data_paragraph)?;
+    let base = usize::try_from(data_paragraph.checked_mul(16)?).ok()?;
+    let after = image.image.get(base + range.end as usize..)?;
+    let end = range.end + if after.starts_with(b"\r\n") { 2 } else { 0 };
+    (range.start == 2 && matches!(end, 0x50 | 0x52)).then_some(end)
+}
+
 /// Split layout cells around the compiler-owned System block.
 pub fn trim_system_items(items: Vec<DataItem>, range: Range<i64>, base: i64) -> (Vec<DataItem>, Vec<DataItem>) {
     let filler = |kind: &str| matches!(kind, "filler" | "bytes" | "shbytes");

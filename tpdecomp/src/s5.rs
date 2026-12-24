@@ -869,12 +869,29 @@ pub fn var_core(
     helper_names: &HashMap<i64, String>,
     flags: &LayoutFlags,
 ) -> Option<Vec<(String, i64, i64)>> {
+    var_core_at(code, kind_code, data_size, helper_names, flags, None)
+}
+
+/// `var_core` with the data base that the image shows, if known. It is only
+/// used under `LayoutFlags.runtime_evidence`.
+pub fn var_core_at(
+    code: &[MInsn],
+    kind_code: &[MInsn],
+    data_size: i64,
+    helper_names: &HashMap<i64, String>,
+    flags: &LayoutFlags,
+    measured_base: Option<i64>,
+) -> Option<Vec<(String, i64, i64)>> {
     #[cfg(test)]
     crate::live_capture::record(|calls| calls.variable_scans += 1);
     let text_io = |insn: &MInsn| insn.far_call.is_some_and(|(_, offset)| {
         helper_names.get(&offset).is_some_and(|name| name.starts_with("text_"))
     });
-    let base = if native_file_io(code) || flags.runtime_evidence && code.iter().any(text_io) { 0x52 } else { 0x50 };
+    let base = match measured_base.filter(|_| flags.runtime_evidence) {
+        Some(base) => base,
+        None if native_file_io(code) || flags.runtime_evidence && code.iter().any(text_io) => 0x52,
+        None => 0x50,
+    };
     let (word_refs, byte_refs, sites) = collect_ds_refs(code);
     let push_offs: HashSet<i64> =
         sites.iter().map(|(off, _)| *off).collect();
