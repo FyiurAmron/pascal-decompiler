@@ -327,6 +327,9 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     // Pos(Substr, S): two far string pointers, the Integer result in ax
     // (`cwd` widens it for Write in `corpus/synthetic/small/M43.EXE`).
     ("558bec1ec5760afcac0ac0742c8ad032", "ffffffffffffffffffffffffffffffff", "str_pos", 8, true),
+    // `{$Q+}`: run-time error 215 after an arithmetic overflow
+    // (`corpus/synthetic/small/M21.EXE`).
+    ("b8d700e90000", "ffffffff0000", "overflow_error", 0, false),
 ];
 
 /// `shape_offsets` with the shapes of `SHAPES_RUNTIME` under

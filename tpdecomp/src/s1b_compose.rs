@@ -67,6 +67,14 @@ struct Machine {
     /// The result of a program function is used. The rows only read Word
     /// results, so they miss an Integer or Byte one.
     function: bool,
+    /// The sum is checked for overflow, so the statement needs `{$Q+}`.
+    checked: bool,
+    /// The next instruction that the scan reads, past an overflow check.
+    skip: i64,
+    /// The instructions that the overflow checks jump to.
+    checks: Vec<i64>,
+    /// Sums and products in `ax`. `{$Q+}` checks every one of them.
+    operations: usize,
 }
 
 enum Step {
@@ -153,6 +161,7 @@ fn compose_add(m: &mut Machine, amount: i64, short: bool) -> Option<()> {
     let sign = if amount < 0 { '-' } else { '+' };
     value.text = format!("{} {sign} {}", value.text, amount.abs());
     m.computed = true;
+    m.operations += 1;
     Some(())
 }
 
@@ -182,6 +191,7 @@ fn compose_product(m: &mut Machine, factor: Scalar) -> Option<()> {
     let text = if top_level_sum(&value.text) { format!("({})", value.text) } else { value.text.clone() };
     value.text = format!("{text} * {factor}");
     m.computed = true;
+    m.operations += 1;
     Some(())
 }
 
@@ -203,12 +213,17 @@ impl Engine {
         let mut machine = Machine::default();
         for at in pos..self.insns.len() as i64 {
             let ins = &self.insns[at as usize];
-            if self.consumed.contains(&at) || at > pos && self.label_addrs.contains(&ins.addr) {
+            let label = at > pos && self.label_addrs.contains(&ins.addr) && !machine.checks.contains(&ins.addr);
+            if self.consumed.contains(&at) || label {
                 return RowVerdict::Next;
+            }
+            if at < machine.skip {
+                continue;
             }
             let line = match self.compose_step(&mut machine, at) {
                 None => return RowVerdict::Next,
                 Some(Step::More) => continue,
+                Some(Step::Done(line)) if machine.checked => format!("  {{$Q+}} {} {{$Q-}}", line.trim_start()),
                 Some(Step::Done(line)) => line,
                 Some(Step::Test(condition)) => return self.compose_test(&machine, pos, at, condition),
             };
@@ -217,7 +232,8 @@ impl Engine {
             let own = machine.nested || machine.called || machine.through_var || machine.runtime || machine.function
                 || after_rows
                 || machine.param && (machine.wrote || machine.computed);
-            if !own || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
+            let checks = !machine.checked || machine.checks.len() == machine.operations;
+            if !own || !checks || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
                 return RowVerdict::Next;
             }
             self.claim_temps(&machine);
@@ -272,6 +288,20 @@ impl Engine {
         let level = m.temps.len() as i64;
         self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(level);
         self.ctx.chain_temps.extend(m.temps.iter().map(|&depth| (depth, level)));
+    }
+
+    /// `jno L; call overflow_error; L:` at `at`: the position of L. Only
+    /// the procedures of a program use it.
+    fn overflow_check(&self, at: i64) -> Option<i64> {
+        let [jump, call, next] = self.insns.get(at as usize..at as usize + 3)? else { return None };
+        let error = call.far_call.is_some_and(|(segment, offset)| {
+            Some(segment) == self.ctx.system_seg
+                && self.ctx.helpers.get(&offset).is_some_and(|shape| shape.name == "overflow_error")
+        });
+        let local = self.jumpers.get(&next.addr).is_some_and(|origins| origins == &[jump.addr]);
+        (self.ctx.compose && matches!(jump.raw.as_slice(), [0x71, _]) && !jump.reloc && error
+            && jump.branch_target == Some(next.addr) && local)
+            .then_some(at + 2)
     }
 
     fn compose_step(&mut self, m: &mut Machine, at: i64) -> Option<Step> {
@@ -376,8 +406,20 @@ impl Engine {
             [0xf7, 0x26, low, high] => compose_product(m, self.compose_cell(word(low, high), &["word", "integer"])?)?,
             [0x40] => compose_add(m, 1, true)?,
             [0x48] => compose_add(m, -1, true)?,
+            // `{$Q+}` adds 1 with `add` too, as `inc` sets no overflow flag
+            // the check can test (`corpus/synthetic/small/M21.EXE`).
+            [0x05, low, high] | [0x2d, low, high] if self.overflow_check(at + 1).is_some() => {
+                let amount = i64::from(i16::from_le_bytes([low, high]));
+                compose_add(m, if raw[0] == 0x05 { amount } else { -amount }, amount.abs() == 1)?;
+            }
             [0x05, low, high] => compose_add(m, i64::from(i16::from_le_bytes([low, high])), false)?,
             [0x2d, low, high] => compose_add(m, -i64::from(i16::from_le_bytes([low, high])), false)?,
+            [0x71, _] if m.computed && !m.wide && m.ax.as_ref().is_some_and(|value| value.kind == "integer") => {
+                let stop = self.overflow_check(at)?;
+                m.checked = true;
+                m.skip = stop;
+                m.checks.push(self.insns[stop as usize].addr);
+            }
             [0x99] => {
                 if !matches!(m.ax.as_ref()?.kind.as_str(), "integer" | "number") {
                     return None;

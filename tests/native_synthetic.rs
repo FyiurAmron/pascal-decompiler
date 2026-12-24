@@ -134,6 +134,8 @@ fn synthetic_statements_match_their_sources() {
         ("M38", &["B0052 := TPD_CODE_PREFIX_00;"]),
         ("N14", &["WriteLn(TPD_CODE_PREFIX_00(5));"]),
         ("N26", &["WriteLn(TPD_CODE_PREFIX_00('ab'));"]),
+        // An overflow check keeps the sum, under its own `{$Q+}`.
+        ("M21", &["{$Q+} A0 := A0 + 1; {$Q-}", "WriteLn(A0);"]),
     ] {
         let text = body(name);
         let mut lines = text.lines().map(str::trim);
