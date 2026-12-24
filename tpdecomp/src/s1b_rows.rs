@@ -6840,10 +6840,19 @@ impl Engine {
         }
         if pos > 0 {
             let prev = crate::span::at(&self.insns, pos - 1);
+            // `if IOResult <> 0 then Exit` skips over the jump alone, and
+            // its condition is already a recorded header. A jump to a label
+            // stays for the `if C then goto L` fold.
+            let whole_then = crate::config::active().layout_flags().runtime_evidence
+                && first.branch_target == Some(self.ctx.body_end)
+                && self.found.conds.values().any(|&(target, _, header_stop)| {
+                    header_stop == first.addr && target == insn_end(first)
+                });
             if !prev.reloc
                 && (prev.id != X86_INS_CALL || has_pfx(&prev.raw, &[0xF2]))
                 && prev.id != X86_INS_LCALL
                 && prev.branch_target.is_some()
+                && !whole_then
             {
                 return RowVerdict::Next;
             }
