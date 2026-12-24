@@ -89,6 +89,10 @@ fn synthetic_statements_match_their_sources() {
         ("M44", &["repeat", "Dec(A0);", "until A0 = 0;"]),
         // Halt finds ExitCode at the program's own offset.
         ("M04", &["if G0050 = 1 then Halt;"]),
+        // Value parameters are written and passed in an expression.
+        ("M07", &["WriteLn(A0);"]),
+        ("N20", &["WriteLn(A0, A1);"]),
+        ("N31", &["if A0 > 0 then begin", "WriteLn(A0);", "TPD_CODE_PREFIX_00(A0 - 1);"]),
     ] {
         let text = body(name);
         let mut lines = text.lines().map(str::trim);

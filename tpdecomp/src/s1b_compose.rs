@@ -48,6 +48,12 @@ struct Machine {
     /// The open text file and its arguments.
     write: Option<(i64, Vec<String>)>,
     nested: bool,
+    /// A value parameter is read: the rows have no Write argument for it.
+    param: bool,
+    /// The statement is a Write or WriteLn.
+    wrote: bool,
+    /// A sum was computed in `ax`.
+    computed: bool,
 }
 
 enum Step {
@@ -76,6 +82,19 @@ fn sum_kind(kind: &str) -> bool {
     matches!(kind, "word" | "integer" | "byte" | "shortint" | "longint" | "number")
 }
 
+/// Add a constant to the Integer in `ax`. TPC adds 1 with `inc` or `dec`
+/// and other constants with `add ax` or `sub ax`.
+fn compose_add(m: &mut Machine, amount: i64, short: bool) -> Option<()> {
+    let value = m.ax.as_mut().filter(|value| value.kind == "integer")?;
+    if m.wide || short != (amount.abs() == 1) {
+        return None;
+    }
+    let sign = if amount < 0 { '-' } else { '+' };
+    value.text = format!("{} {sign} {}", value.text, amount.abs());
+    m.computed = true;
+    Some(())
+}
+
 impl Engine {
     /// Commit one statement that has an evaluated string operand.
     pub fn attempt_compose(&mut self, pos: i64) -> RowVerdict {
@@ -93,7 +112,8 @@ impl Engine {
                 Some(Step::More) => continue,
                 Some(Step::Done(line)) => line,
             };
-            if !machine.nested || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
+            let own = machine.nested || machine.param && (machine.wrote || machine.computed);
+            if !own || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
                 return RowVerdict::Next;
             }
             let level = machine.temps.len() as i64;
@@ -171,18 +191,26 @@ impl Engine {
                 m.wide = false;
             }
             [0x8b, 0x46 | 0x86, ..] => {
-                m.ax = Some(self.compose_local(displacement(raw, 2)?, &["word", "integer"])?);
+                let offset = displacement(raw, 2)?;
+                m.ax = Some(self.compose_local(offset, &["word", "integer"])?);
                 m.wide = false;
+                m.param |= offset > 0;
             }
             [0x8a, 0x46 | 0x86, ..] => {
-                m.ax = Some(self.compose_local(displacement(raw, 2)?, &["byte", "shortint", "char", "boolean"])?);
+                let offset = displacement(raw, 2)?;
+                m.ax = Some(self.compose_local(offset, &["byte", "shortint", "char", "boolean"])?);
                 m.wide = false;
+                m.param |= offset > 0;
             }
             [0x30 | 0x32, 0xe4] => {
                 if m.ax.as_ref()?.kind != "byte" {
                     return None;
                 }
             }
+            [0x40] => compose_add(m, 1, true)?,
+            [0x48] => compose_add(m, -1, true)?,
+            [0x05, low, high] => compose_add(m, i64::from(i16::from_le_bytes([low, high])), false)?,
+            [0x2d, low, high] => compose_add(m, -i64::from(i16::from_le_bytes([low, high])), false)?,
             [0x99] => {
                 if !matches!(m.ax.as_ref()?.kind.as_str(), "integer" | "number") {
                     return None;
@@ -384,6 +412,7 @@ impl Engine {
                     return None;
                 }
                 let title = if name == "text_writeln" { "WriteLn" } else { "Write" };
+                m.wrote = true;
                 let text = s1b_help::text_file_name(&self.ctx, file)?;
                 let file = crate::s1a::file_argument(&self.standard_files, &text, file);
                 m.write = Some((-1, vec![format!("  {title}({file}{});", args.join(", "))]));
@@ -426,6 +455,10 @@ impl Engine {
         });
         if !m.stack.is_empty() || used {
             return Some(Step::More);
+        }
+        // Code after the call may still read the result.
+        if m.ax.is_some() && !m.nested {
+            return None;
         }
         Some(Step::Done(format!("  {text};")))
     }
