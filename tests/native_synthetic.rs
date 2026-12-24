@@ -94,6 +94,8 @@ fn synthetic_statements_match_their_sources() {
         ("M07", &["WriteLn(A0);"]),
         ("N20", &["WriteLn(A0, A1);"]),
         ("N31", &["if A0 > 0 then begin", "WriteLn(A0);", "TPD_CODE_PREFIX_00(A0 - 1);"]),
+        // A while loop tests a local against a parameter.
+        ("M28", &["L2 := A0;", "while L2 < A1 do Inc(L2);", "WriteLn(L2);"]),
         // A Byte parameter selects a case.
         ("M16", &["case A0 of", "1: Write('a');", "2: Write('b');", "else Write('c');"]),
     ] {

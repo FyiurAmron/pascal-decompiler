@@ -1,0 +1,144 @@
+//! Recover `while` loops.
+//!
+//! TPC compiles `while C do S` as the test of C, a short jump past the
+//! loop when C is false, the statement S and a jump back to the test.
+//! Nothing else enters the test, so the loop is entered by falling in.
+
+use std::collections::HashMap;
+
+use crate::s1a;
+use crate::s1b::{Engine, RowVerdict, STATEMENT_CAP};
+use crate::s1b_help;
+use crate::span::MInsn;
+use crate::x86_ids::{X86_INS_CALL, X86_INS_CMP, X86_INS_LCALL, X86_INS_MOV};
+
+type Test = (String, i64, i64);
+
+fn is_call(insn: &MInsn) -> bool {
+    insn.id == X86_INS_LCALL || insn.id == X86_INS_CALL && !crate::span::has_pfx(&insn.raw, b"\xf2")
+}
+
+/// The bp displacement or ds offset of a word operand: `[bp+d]` or `[addr]`.
+fn word_operand(raw: &[u8]) -> Option<(&'static str, i64)> {
+    match raw {
+        [0x46, low] => Some(("frame", i64::from(*low as i8))),
+        [0x86, low, high] => Some(("frame", i64::from(i16::from_le_bytes([*low, *high])))),
+        [0x06, low, high] => Some(("mem", i64::from(u16::from_le_bytes([*low, *high])))),
+        _ => None,
+    }
+}
+
+impl Engine {
+    /// Commit `while C do` when the loop test starts at `pos`.
+    pub fn attempt_while(&mut self, pos: i64) -> RowVerdict {
+        self.commit_while(pos).map_or(RowVerdict::Next, RowVerdict::Commit)
+    }
+
+    fn commit_while(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.compose {
+            return None;
+        }
+        let (text, exit, length) = self.while_test(pos)?;
+        let stop = self.take(pos, length)?;
+        let top = self.insns[pos as usize].addr;
+        let exit_pos = match self.by_addr.get(&exit) {
+            Some(&at) => at,
+            None if exit == self.ctx.body_end => self.insns.len() as i64,
+            None => return None,
+        };
+        let back_pos = exit_pos - 1;
+        if back_pos <= stop || self.consumed.contains(&back_pos) {
+            return None;
+        }
+        let back = &self.insns[back_pos as usize];
+        let short = match back.raw.as_slice() {
+            [0xeb, _] => true,
+            [0xe9, _, _] => false,
+            _ => return None,
+        };
+        if back.reloc || back.branch_target != Some(top) || short != (top - back.end() >= -128) {
+            return None;
+        }
+        // Earlier statements can end with a jump to the loop, as the arms
+        // of a case do. A label before `while` takes those.
+        if self.jumpers.get(&top).is_none_or(|origins| {
+            !origins.contains(&back.addr) || origins.iter().any(|&origin| origin != back.addr && origin > top)
+        }) {
+            return None;
+        }
+        let fall = self.insns[stop as usize].addr;
+        for at in pos + 1..back_pos {
+            let insn = &self.insns[at as usize];
+            let origins = self.jumpers.get(&insn.addr);
+            if at < stop {
+                if origins.is_some() {
+                    return None;
+                }
+                continue;
+            }
+            if insn.branch_target.is_some_and(|target| !is_call(insn) && !(fall..=back.addr).contains(&target)) {
+                return None;
+            }
+            if origins.is_some_and(|origins| origins.iter().any(|&origin| origin < top || origin >= exit)) {
+                return None;
+            }
+        }
+        let statement = format!("  while {text} do");
+        if statement.len() > STATEMENT_CAP || self.cond_crossed(top, exit) {
+            return None;
+        }
+        self.consumed.extend(pos..stop);
+        self.consumed.insert(back_pos);
+        self.found.dropped.insert(back_pos);
+        let header_end = self.insns[stop as usize - 1].end();
+        self.found.conds.insert(top, (exit, statement, header_end));
+        Some(stop)
+    }
+
+    /// The condition of a test, the target of its jump and its length.
+    fn while_test(&self, pos: i64) -> Option<Test> {
+        if let Some(got) = s1a::num_cond(&self.insns, pos, false).filter(|got| !got.5.ends_with("-over")) {
+            let (target, length) = (got.6, got.7);
+            return Some((s1a::if_cond_text(got, &self.variables_hm, &self.ctx.prefix)?, target, length));
+        }
+        for param in [false, true] {
+            let got = if param {
+                s1a::param_cmp_cond(&self.insns, pos)
+            } else {
+                s1a::local_cmp_cond(&self.insns, pos)
+            };
+            let Some(got) = got else { continue };
+            let depth = if param { got.1 } else { -got.1 };
+            let entry = s1b_help::word_ref_entry(&self.ctx, "frame", depth)?;
+            let names = HashMap::from([(got.1, entry)]);
+            let got = (got.0.to_owned(), got.1, got.2, got.3, got.4, got.5, got.6, got.7);
+            let (target, length) = (got.6, got.7);
+            return Some((s1a::if_cond_text(got, &names, "")?, target, length));
+        }
+        self.word_pair_test(pos)
+    }
+
+    /// `mov ax, A; cmp ax, B; jcc` with a local or a parameter on either side.
+    fn word_pair_test(&self, pos: i64) -> Option<Test> {
+        let [load, compare, jump] = self.insns.get(pos as usize..pos as usize + 3)? else { return None };
+        if load.reloc || compare.reloc || jump.reloc || load.id != X86_INS_MOV || compare.id != X86_INS_CMP {
+            return None;
+        }
+        let first = match load.raw.as_slice() {
+            [0xa1, low, high] => ("mem", i64::from(u16::from_le_bytes([*low, *high]))),
+            [0x8b, rest @ ..] => word_operand(rest).filter(|operand| operand.0 == "frame")?,
+            _ => return None,
+        };
+        let [0x3b, rest @ ..] = compare.raw.as_slice() else { return None };
+        let second = word_operand(rest)?;
+        if first.0 == "mem" && second.0 == "mem" || jump.raw.len() != 2 {
+            return None;
+        }
+        let target = jump.branch_target?;
+        let entry = |(space, value): (&str, i64)| s1b_help::word_ref_entry(&self.ctx, space, value);
+        let names = HashMap::from([(0, entry(first)?), (1, entry(second)?)]);
+        let length = load.raw.len() as i64 + compare.raw.len() as i64 + jump.raw.len() as i64;
+        let got = ("reg".to_owned(), 0, 1, false, 0, jump.mnemonic.clone(), target, length);
+        Some((s1a::if_cond_text(got, &names, "")?, target, length))
+    }
+}

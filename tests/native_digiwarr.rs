@@ -29,7 +29,7 @@ fn digiwarr_main_shell_procedures_keep_headers() {
         "procedure TPD_CODE_PREFIX_0B;",
     ]);
     let main = &bundle.sources["DIGIWARR.PAS"];
-    for line in ["L053D:", "jae L056F", "L258 := 'd' + L258;", "jmp L053D", "L056F:", "jbe L16ED", "L16ED:"] {
+    for line in ["while Length(L258) < 30 do L258 := 'd' + L258;", "jbe L16ED", "L16ED:"] {
         assert!(main.lines().any(|actual| actual.trim() == line), "{line}");
     }
 }

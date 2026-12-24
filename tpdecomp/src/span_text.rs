@@ -1065,7 +1065,8 @@ pub(crate) fn fold_linked_lines_in_place(lines: &mut Vec<String>, excluded: &Has
         let previous = &lines[index - 1];
         let tail = previous.trim_end_matches(crate::span::py_space);
         if !trimmed(previous).starts_with('{') && trimmed(&lines[index]) == "begin"
-            && (tail.ends_with(" then") || trimmed(previous).starts_with("for ") && tail.ends_with(" do"))
+            && (tail.ends_with(" then") || ["for ", "while "].iter().any(|head| trimmed(previous).starts_with(head))
+                && tail.ends_with(" do"))
             && previous.chars().count() + 6 <= 127
         {
             let text = format!("{previous} begin");
