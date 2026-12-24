@@ -1155,6 +1155,7 @@ fn reconstruct_main_70_once(
     // Only the constants of a dead statement need a type name.
     let mut pool_types: Vec<String> = Vec::new();
     if let Some(procedures) = &procedures {
+        pool_types.extend(crate::value_records::declarations(&procedures.records));
         for constant in procedures.constants.iter().chain(engine.ctx.constants.values()) {
             for line in constant.types() {
                 if !pool_types.contains(&line) {

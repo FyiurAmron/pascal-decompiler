@@ -332,6 +332,8 @@ pub struct SpanCtx {
     pub accumulators: Option<std::sync::Arc<(IndexMap<i64, (String, String)>, HashSet<i64>)>>,
     /// Main-body heads kept as assembler after a blocked statement split.
     pub unlifted_sites: HashSet<i64>,
+    /// Record types of value parameters of the program's procedures.
+    pub value_records: IndexMap<String, crate::value_records::ValueRecord>,
     pub funct: Option<String>,
     pub frame_ws: Vec<i64>,
     pub chain_temps: Vec<(i64, i64)>,
@@ -1205,6 +1207,7 @@ impl Engine {
             "random_arith" => self.attempt_random_arith(pos),
             "readln" => self.attempt_readln(pos),
             "param_copy" => self.attempt_param_copy(pos),
+            "record_copy" => self.attempt_record_copy(pos),
             "chain_arg_call" => self.attempt_chain_arg_call(pos),
             "real_trunc_pushop" => self.attempt_real_trunc_pushop(pos),
             "goto" => self.attempt_goto(pos),

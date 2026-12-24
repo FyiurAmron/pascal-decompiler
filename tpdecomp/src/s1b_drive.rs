@@ -11,7 +11,7 @@ use crate::span::has_pfx;
 use crate::x86_ids::{X86_INS_JMP, X86_INS_MOV};
 
 /// The row table in scan order (`unit_reconstruct._span_shapes`).
-pub const TABLE: [&str; 158] = [
+pub const TABLE: [&str; 159] = [
     "for_local",
     "for_byte",
     "for_global",
@@ -67,6 +67,7 @@ pub const TABLE: [&str; 158] = [
     "str_eq_repeat",
     "str_pair_repeat",
     "str_pair_repeat_or",
+    "record_copy",
     "param_copy",
     "bytefed_if",
     "len_if",

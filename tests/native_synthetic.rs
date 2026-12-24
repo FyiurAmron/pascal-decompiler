@@ -99,6 +99,9 @@ fn synthetic_statements_match_their_sources() {
         // A var parameter is read and written through es:[di].
         ("M08", &["procedure TPD_CODE_PREFIX_00(var A0: Word);", "A0 := A0 + 1;"]),
         ("M30", &["A1 := A0;", "WriteLn(G0052);"]),
+        // A value record is declared, and TPC copies it again.
+        ("N22", &["TREC11 = record", "F0000: Integer;", "F0002: array[0..8] of Byte;",
+                  "procedure TPD_CODE_PREFIX_00(A0: TREC11);", "WriteLn(A0.F0000);"]),
         // A record passed by address ends before Input, so it is no Text.
         ("M34", &["A0 := 131073;", "WriteLn(G0052);"]),
         ("N24", &["A1 := A0;", "WriteLn(G0052);"]),

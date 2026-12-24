@@ -197,8 +197,19 @@ pub(crate) fn convert_span(
     let mut evidence = frame_layout::linked_frame_evidence_for_dialect(
         &insns, &helpers, &starts, returns, context.paragraph, cross_bytes.as_ref(), context.g_plus,
     );
-    let (mut declarations, locals, partitioned) =
-        frame_layout::prepare_local_declarations(&insns, context.sub_sp, frame.temps, &mut evidence);
+    // The copies of record parameters follow the result and the strings.
+    let (copied, fields) = if context.compose && !context.value_records.is_empty() {
+        crate::value_records::frame(&insns, &slots, &context.value_records, frame.temps).ok_or("records")?
+    } else {
+        Default::default()
+    };
+    let temps = frame.temps + copied;
+    if temps > context.sub_sp {
+        return Err("records");
+    }
+    let (mut declarations, mut locals, partitioned) =
+        frame_layout::prepare_local_declarations(&insns, context.sub_sp, temps, &mut evidence);
+    locals.extend(fields);
     context.body_start = frame.start;
     context.body_end = frame.end;
     context.funct = frame.result.map(str::to_owned);
@@ -262,7 +273,7 @@ pub(crate) fn convert_span(
     let line_identities: Vec<_> = rendered.iter().map(SpanSourceLine::view).collect();
     let lines = line_identities.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
     frame_layout::trim_local_declarations(
-        &engine.insns, ctx, &engine.found, &lines, frame.temps,
+        &engine.insns, ctx, &engine.found, &lines, temps,
         &mut declarations, partitioned, &evidence,
     )?;
     let source_ids = rendered.into_iter().map(|line| line.identity).collect();

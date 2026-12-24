@@ -78,6 +78,7 @@ pub mod tpu_source;
 pub mod tpu_verify;
 pub mod tpulines;
 pub mod unit_text;
+pub mod value_records;
 pub mod x86_ids;
 
 #[cfg(feature = "python")]

@@ -28,6 +28,8 @@ pub(crate) struct MainProcedures {
     pub var_relaxed: bool,
     /// The `$S` state at the end of the declarations.
     pub checked: bool,
+    /// Record types of value parameters.
+    pub records: IndexMap<String, crate::value_records::ValueRecord>,
 }
 
 /// Locate the procedures. A called address outside the framed ones is an
@@ -100,6 +102,7 @@ pub(crate) fn recover(
         return Ok(MainProcedures {
             lines: Vec::new(), names: IndexMap::new(), slots: IndexMap::new(), results: IndexMap::new(),
             aliases: BTreeMap::new(), constants: Vec::new(), votes: Vec::new(), var_relaxed: false, checked: true,
+            records: IndexMap::new(),
         });
     };
     let outside = |target: &i64| (0..main.pre_entry.len() as i64).contains(target)
@@ -163,12 +166,19 @@ pub(crate) fn recover(
     let signed = signed_results(body, &bodies(&plan)?, &plan.starts);
     // One procedure that does not convert keeps its body in assembly.
     let mut assembly = HashSet::new();
+    let mut records = IndexMap::new();
     let (mut rendered, slots, results, aliases) = loop {
         let bodies = bodies(&plan)?;
         let mut slots = crate::exe::recover_linked_body_parameters(&plan, &bodies, &pops, &streams, &context.variables);
         // A static link has no name in a declaration outside the owner.
         assembly.extend(slots.iter().filter(|(_, slots)| slots.iter().any(|slot| slot.is_link)).map(|(&start, _)| start));
         slots.retain(|start, slots| slots.is_empty() || !assembly.contains(start));
+        records.clear();
+        for body in bodies.procedures.iter().filter(|body| !assembly.contains(&body.start)) {
+            if let Some(slots) = slots.get_mut(&body.start) {
+                crate::value_records::retype(&body.instructions, slots, &mut records);
+            }
+        }
         let results: IndexMap<_, _> = bodies.procedures.iter().filter(|body| !assembly.contains(&body.start)).filter_map(|body| {
             let slots = slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
             let kind = crate::exe::program_result_type(&body.instructions, slots)?;
@@ -179,6 +189,7 @@ pub(crate) fn recover(
             .map(|size| (size, format!("TSTR{size}"))).collect();
         let mut own = own_segment(context.clone(), exe.cs, &names);
         own.results = results.iter().filter(|(_, kind)| *kind == "Integer").map(|(&start, kind)| (start, kind.clone())).collect();
+        own.value_records.clone_from(&records);
         let rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own, crate::unit_text::LinkedProcedureOptions {
             data_paragraph, slots: &slots, string_aliases: &aliases,
             recorded_lines: &Default::default(), line_tables: &Default::default(),
@@ -230,6 +241,7 @@ pub(crate) fn recover(
     }
     Ok(MainProcedures {
         lines, names, slots, results, aliases, constants: plan.constants.into_values().collect(), votes: rendered.votes, var_relaxed: rendered.var_relaxed, checked,
+        records,
     })
 }
 
@@ -259,6 +271,7 @@ impl MainProcedures {
         context.spans = self.names.keys().copied().collect();
         context.params.clone_from(&self.slots);
         context.results.clone_from(&self.results);
+        context.value_records.clone_from(&self.records);
         context
     }
 }
