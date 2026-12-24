@@ -281,10 +281,33 @@ pub(crate) fn carve_bundle_io_cells(
     let main_body = split.as_ref().map_or(&[][..], |split| &main.instructions[split.body.clone()]);
     let unit_bodies: Vec<_> = full_unit_bodies(image, units).collect();
     let bodies: Vec<_> = std::iter::once(main_body).chain(unit_bodies.iter().map(Vec::as_slice)).collect();
-    let text = crate::s2::sweep_file_offsets(&bodies, helpers);
+    let mut text = crate::s2::sweep_file_offsets(&bodies, helpers);
+    if crate::config::active().layout_flags().runtime_evidence {
+        text.extend(bodies.iter().flat_map(|body| text_open_close_arms(body, system, helpers)));
+    }
     let files = sweep_untyped_files(&bodies, system, helpers);
     let (buffers, pointers) = crate::s2::sweep_buf_offsets(bodies, helpers);
     crate::data_layout::carve_io_cells(items, &text, &files, &pointers, &buffers)
+}
+
+/// A global that is only assigned, opened and closed as Text: its address
+/// goes straight to the Text forms of Assign, Reset, Rewrite or Close
+/// (`corpus/synthetic/units/CU.PAS`).
+fn text_open_close_arms<'a>(
+    body: &'a [MInsn], system: i64, helpers: &'a HashMap<i64, String>,
+) -> impl Iterator<Item = i64> + 'a {
+    (0..body.len() as i64).filter_map(move |position| {
+        let (offset, length) = crate::m1::text_file_arm(body, position).filter(|(offset, _)| *offset >= 0)?;
+        let rest = body.get((position + length) as usize..)?;
+        let call = rest.iter().take(4).find(|insn| insn.id == crate::x86_ids::X86_INS_LCALL)?;
+        let (segment, target) = call.far_call?;
+        let name = helpers.get(&target)?;
+        (segment == system && matches!(name.as_str(), "file_assign" | "file_open_reset" | "file_open_rewrite" | "file_close")
+            && rest.iter().take_while(|insn| !std::ptr::eq(*insn, call)).all(|insn| {
+                insn.id == crate::x86_ids::X86_INS_PUSH || matches!(insn.raw.first(), Some(0x8D | 0xBF))
+            }))
+            .then_some(offset)
+    })
 }
 
 /// Name globals backed by untyped-file helpers and reject conflicting Text evidence.
