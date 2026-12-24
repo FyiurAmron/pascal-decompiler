@@ -79,6 +79,10 @@ struct Machine {
     measured: bool,
     /// The statement stores the result of its own function.
     result: bool,
+    /// The second LongInt operand, in cx:bx.
+    cx: Option<Scalar>,
+    /// A LongInt is loaded, computed or stored. The rows know few forms.
+    long: bool,
 }
 
 enum Step {
@@ -86,6 +90,9 @@ enum Step {
     Done(String),
     /// A test that the jump after it decides.
     Test(Condition),
+    /// A header `if C then`: the condition, the target of its false
+    /// branch and the index of its last instruction.
+    Cond(String, i64, i64),
 }
 
 enum Condition {
@@ -114,6 +121,14 @@ fn kind_size(kind: &str) -> Option<i64> {
         "word" | "integer" => Some(2),
         _ => None,
     }
+}
+
+/// One side of a LongInt compare.
+enum LongSide {
+    Data(i64),
+    Param(i64),
+    /// The high word of a constant.
+    Number(i64),
 }
 
 const DS: u8 = 0x1e;
@@ -167,6 +182,43 @@ fn compose_add(m: &mut Machine, amount: i64, short: bool) -> Option<()> {
     m.computed = true;
     m.operations += 1;
     Some(())
+}
+
+/// Whether a value takes 32 bits in Pascal: a LongInt, or a number outside
+/// the Integer range.
+fn long_valued(value: &Scalar) -> bool {
+    value.kind == "longint"
+        || value.kind == "number" && value.text.parse::<i64>().is_ok_and(|number| !(-32768..=32767).contains(&number))
+}
+
+/// Combine dx:ax with the second operand. The left one is the first
+/// that TPC loads into dx:ax. Two Integers make an Integer product in
+/// Pascal, so the left one then takes a LongInt cast.
+fn long_binary(m: &mut Machine, left: Option<Scalar>, right: Option<Scalar>, op: &str) -> Option<()> {
+    let (left, right) = (left?, right?);
+    let widened = |value: &Scalar| matches!(value.kind.as_str(), "longint" | "number" | "integer" | "word" | "byte");
+    if !widened(&left) || !widened(&right) {
+        return None;
+    }
+    let text = |value: &Scalar, wrap: bool| {
+        if wrap && top_level_sum(&value.text) { format!("({})", value.text) } else { value.text.clone() }
+    };
+    let mut left_text = text(&left, op == "*");
+    let right_text = text(&right, op != "+");
+    if !long_valued(&left) && !long_valued(&right) {
+        left_text = format!("LongInt({left_text})");
+    }
+    m.ax = Some(Scalar { text: format!("{left_text} {op} {right_text}"), kind: "longint".into() });
+    m.wide = true;
+    m.computed = true;
+    Some(())
+}
+
+/// Store dx:ax to a LongInt.
+fn long_store(m: &Machine, target: Scalar) -> Option<Step> {
+    let value = m.ax.as_ref().filter(|_| m.wide && m.stack.is_empty() && m.cx.is_none())?;
+    matches!(value.kind.as_str(), "longint" | "number" | "integer" | "word" | "byte")
+        .then(|| Step::Done(format!("  {} := {};", target.text, value.text)))
 }
 
 /// Whether `text` adds or subtracts outside parentheses.
@@ -227,27 +279,29 @@ impl Engine {
             let line = match self.compose_step(&mut machine, at) {
                 None => return RowVerdict::Next,
                 Some(Step::More) => continue,
+                Some(Step::Cond(text, target, last)) => {
+                    return self.commit_long_header(pos, last, text, target).map_or(RowVerdict::Next, RowVerdict::Commit);
+                }
                 Some(Step::Done(line)) if machine.checked => format!("  {{$Q+}} {} {{$Q-}}", line.trim_start()),
                 Some(Step::Done(line)) => line,
                 Some(Step::Test(condition)) => return self.compose_test(&machine, pos, at, condition),
             };
-            // After the rows, whatever the scan finds is a statement that
-            // they left in assembly. A length stored to another local can be
-            // the limit of a `for` loop, which the loop rows recover.
             let own = machine.nested || machine.called || machine.through_var || machine.runtime || machine.function
-                || after_rows || machine.measured && (machine.result || machine.wrote)
+                || machine.long || after_rows || machine.measured && (machine.result || machine.wrote)
                 || machine.param && (machine.wrote || machine.computed);
             let checks = !machine.checked || machine.checks.len() == machine.operations;
             if !own || !checks || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
                 return RowVerdict::Next;
             }
             self.claim_temps(&machine);
-            for n in pos..=at {
+            // A LongInt store takes two instructions.
+            let last = at.max(machine.skip - 1);
+            for n in pos..=last {
                 self.consumed.insert(n);
             }
             let start = self.insns[pos as usize].addr;
-            self.found.flats.insert(start, (self.insns[at as usize].end(), vec![line]));
-            return RowVerdict::Commit(at + 1);
+            self.found.flats.insert(start, (self.insns[last as usize].end(), vec![line]));
+            return RowVerdict::Commit(last + 1);
         }
         RowVerdict::Next
     }
@@ -295,6 +349,246 @@ impl Engine {
         self.ctx.chain_temps.extend(m.temps.iter().map(|&depth| (depth, level)));
     }
 
+    /// A LongInt global, by the offset of its low word.
+    fn long_cell(&self, offset: i64) -> Option<Scalar> {
+        let entry = self.ctx.variables.get(&offset).filter(|entry| entry.1 == "longint")?;
+        Some(Scalar { text: s1b_help::var_text(&self.ctx, offset, entry), kind: "longint".into() })
+    }
+
+    /// A LongInt value parameter, by the bp offset of its low word.
+    fn long_param(&self, offset: i64) -> Option<Scalar> {
+        let (name, slot) = s1b_help::value_param(&self.ctx, offset).filter(|_| offset > 0)?;
+        (slot.typename == "LongInt").then(|| Scalar { text: name, kind: "longint".into() })
+    }
+
+    /// The LongInt result of this function, at `[bp-4]`, if the body only
+    /// stores to it.
+    fn long_result(&self, offset: i64) -> Option<Scalar> {
+        if offset != -4 || self.ctx.funct.as_deref() != Some("LongInt")
+            || !crate::span_text::frame_slot_written_only(&self.insns, 4, 4)
+        {
+            return None;
+        }
+        let own = self.ctx.spans.iter().copied().filter(|&start| start <= self.ctx.body_start).max()?;
+        Some(Scalar { text: s1b_help::own_name(&self.ctx, own), kind: "longint".into() })
+    }
+
+    /// Commit `if C then` from `pos` to `last`, with or without `else`.
+    fn commit_long_header(&mut self, pos: i64, last: i64, text: String, target: i64) -> Option<i64> {
+        let length = self.insns[pos as usize..=last as usize].iter().map(|insn| insn.raw.len() as i64).sum();
+        let got = ("long".to_owned(), 0, 0, true, 2, "long".to_owned(), target, length);
+        if text.len() + 10 > STATEMENT_CAP {
+            return None;
+        }
+        self.commit_cond(Some(got.clone()), pos, Some(&text)).or_else(|| self.commit_cond_else(pos, &got, &text))
+    }
+
+    /// `if X op Y then` for a LongInt X: in dx:ax, or a parameter that TPC
+    /// compares in memory. It tests the high words with two signed jumps
+    /// and the low words with one unsigned jump, or both for equality
+    /// (cases RV, RC and RP in `probes/py/longops_probe.py`).
+    fn long_compare(&self, m: &Machine, at: i64) -> Option<Option<Step>> {
+        let get = |index: i64| self.insns.get(index as usize).filter(|insn| !insn.reloc);
+        let number = |raw: &[u8]| match raw {
+            [value] => Some(i64::from(*value as i8) & 0xffff),
+            [low, high] => Some(word(*low, *high)),
+            _ => None,
+        };
+        let high = get(at)?;
+        let (memory, side) = match high.raw.as_slice() {
+            &[0x3b, 0x16, low, high] => (None, LongSide::Data(word(low, high) - 2)),
+            [0x3b, 0x56 | 0x96, ..] => (None, LongSide::Param(displacement(&high.raw, 2)? - 2)),
+            [0x83, 0xfa, rest @ ..] | [0x81, 0xfa, rest @ ..] => (None, LongSide::Number(number(rest)?)),
+            [0x83 | 0x81, 0x7e, at, rest @ ..] => (Some(i64::from(*at as i8) - 2), LongSide::Number(number(rest)?)),
+            _ => return None,
+        };
+        let jump = |index: i64, opcode: u8| {
+            get(index).filter(|insn| matches!(insn.raw.as_slice(), [op, _] if *op == opcode)).and_then(|insn| insn.branch_target)
+        };
+        let end = |index: i64| get(index).map(|insn| insn.end());
+        let mut found = None;
+        for (first, second, third, op) in [(0x7f, 0x7c, 0x76, ">"), (0x7f, 0x7c, 0x72, ">="), (0x7c, 0x7f, 0x73, "<"), (0x7c, 0x7f, 0x77, "<=")] {
+            if let (Some(taken), Some(skip), Some(last), Some(stop)) =
+                (jump(at + 1, first), jump(at + 2, second), jump(at + 4, third), end(at + 4))
+            {
+                if taken == stop && skip == last {
+                    found = Some((op, at + 3, at + 4, skip));
+                }
+            }
+        }
+        if found.is_none() {
+            if let (Some(skip), Some(last)) = (jump(at + 1, 0x75), jump(at + 3, 0x75)) {
+                found = (skip == last).then_some(("=", at + 2, at + 3, skip));
+            } else if let (Some(taken), Some(skip), Some(stop)) = (jump(at + 1, 0x75), jump(at + 3, 0x74), end(at + 3)) {
+                found = (taken == stop).then_some(("<>", at + 2, at + 3, skip));
+            }
+        }
+        let Some((op, low_at, last, target)) = found else { return Some(None) };
+        let low = get(low_at)?;
+        let right = match (&side, memory, low.raw.as_slice()) {
+            (LongSide::Data(cell), None, &[0x3b, 0x06, low, high]) if word(low, high) == *cell => self.long_cell(*cell)?,
+            (LongSide::Param(at), None, [0x3b, 0x46 | 0x86, ..]) if displacement(&low.raw, 2) == Some(*at) => {
+                self.long_param(*at)?
+            }
+            (LongSide::Number(high), None, [0x3d, rest @ ..] | [0x83, 0xf8, rest @ ..]) => {
+                let value = (high << 16 | number(rest)?) as u32 as i32;
+                Scalar { text: value.to_string(), kind: "number".into() }
+            }
+            (LongSide::Number(high), Some(at), [0x83 | 0x81, 0x7e, low_at, rest @ ..]) if i64::from(*low_at as i8) == at => {
+                let value = (high << 16 | number(rest)?) as u32 as i32;
+                Scalar { text: value.to_string(), kind: "number".into() }
+            }
+            _ => return Some(None),
+        };
+        let left = match memory {
+            Some(at) if m.ax.is_none() && m.stack.is_empty() => self.long_param(at)?,
+            None if m.wide && m.stack.is_empty() && m.cx.is_none() => m.ax.clone()?,
+            _ => return Some(None),
+        };
+        let mut left_text = left.text.clone();
+        if !long_valued(&left) && !long_valued(&right) {
+            left_text = format!("LongInt({left_text})");
+        }
+        Some(Some(Step::Cond(format!("{left_text} {op} {}", right.text), target, last)))
+    }
+
+    /// A LongInt part of a statement at `at`, which uses two instructions
+    /// for each value: dx:ax and cx:bx hold the operands
+    /// (`probes/py/longops_probe.py`). None if it is no such part.
+    fn compose_long(&mut self, m: &mut Machine, at: i64) -> Option<Option<Step>> {
+        let ins = self.insns.get(at as usize).filter(|_| self.ctx.compose)?.clone();
+        let multiply = ins.far_call.is_some_and(|(segment, offset)| {
+            Some(segment) == self.ctx.system_seg
+                && self.ctx.helpers.get(&offset).is_some_and(|shape| shape.name == "long_mul")
+        });
+        if multiply {
+            if !m.wide || m.cx.is_none() {
+                return Some(None);
+            }
+            let (left, right) = (m.ax.take(), m.cx.take());
+            m.long = true;
+            return Some(long_binary(m, left, right, "*").map(|_| Step::More));
+        }
+        if ins.reloc {
+            return None;
+        }
+        if let Some(step) = self.long_compare(m, at) {
+            return Some(step);
+        }
+        let next = self.insns.get(at as usize + 1).filter(|next| !next.reloc)?;
+        let pair = (ins.raw.as_slice(), next.raw.as_slice());
+        let long = |value: i64| Scalar { text: (value as u32 as i32).to_string(), kind: "number".into() };
+        let frame = |first: &[u8], second: &[u8]| -> Option<i64> {
+            let (low, high) = (displacement(first, 2)?, displacement(second, 2)?);
+            (high == low + 2).then_some(low)
+        };
+        let step = match pair {
+            (&[0xa1, low, high], &[0x8b, 0x16, high_low, high_high]) if word(high_low, high_high) == word(low, high) + 2 => {
+                m.ax = Some(self.long_cell(word(low, high))?);
+                m.wide = true;
+                Some(Step::More)
+            }
+            ([0x8b, 0x46 | 0x86, ..], [0x8b, 0x56 | 0x96, ..]) if ins.raw.len() == next.raw.len() => {
+                m.ax = Some(self.long_param(frame(&ins.raw, &next.raw)?)?);
+                m.wide = true;
+                Some(Step::More)
+            }
+            (&[0xb8, low, high], &[0xba, high_low, high_high]) => {
+                m.ax = Some(long(word(high_low, high_high) << 16 | word(low, high)));
+                m.wide = true;
+                Some(Step::More)
+            }
+            (&[0xb8, low, high], &[0x31 | 0x33, 0xd2]) => {
+                m.ax = Some(long(word(low, high)));
+                m.wide = true;
+                Some(Step::More)
+            }
+            (&[0x31 | 0x33, 0xc0], &[0x31 | 0x33, 0xd2]) => {
+                m.ax = Some(long(0));
+                m.wide = true;
+                Some(Step::More)
+            }
+            (&[0xb9, low, high], &[0x31 | 0x33, 0xdb]) => {
+                m.cx = Some(long(word(low, high)));
+                Some(Step::More)
+            }
+            (&[0xb9, low, high], &[0xbb, high_low, high_high]) => {
+                m.cx = Some(long(word(high_low, high_high) << 16 | word(low, high)));
+                Some(Step::More)
+            }
+            ([0x8b, 0xc8], [0x8b, 0xda]) if m.wide && m.cx.is_none() && m.ax.is_some() => {
+                m.cx = m.ax.take();
+                m.wide = false;
+                Some(Step::More)
+            }
+            ([0x59], [0x5b]) => {
+                let Some(Slot::Long(value)) = m.stack.pop() else { return Some(None) };
+                m.cx = Some(value);
+                Some(Step::More)
+            }
+            ([0x03, 0xc1], [0x13, 0xd3]) | ([0x2b, 0xc1], [0x1b, 0xd3]) => {
+                let (left, right) = (m.ax.take().filter(|_| m.wide), m.cx.take());
+                long_binary(m, left, right, if ins.raw[0] == 0x03 { "+" } else { "-" }).map(|_| Step::More)
+            }
+            (&[op @ (0x03 | 0x2b), 0x06, low, high], &[carry @ (0x13 | 0x1b), 0x16, high_low, high_high])
+                if word(high_low, high_high) == word(low, high) + 2 && (op == 0x03) == (carry == 0x13) =>
+            {
+                let right = Some(self.long_cell(word(low, high))?);
+                let left = m.ax.take().filter(|_| m.wide);
+                long_binary(m, left, right, if op == 0x03 { "+" } else { "-" }).map(|_| Step::More)
+            }
+            ([op @ (0x03 | 0x2b), 0x46 | 0x86, ..], [carry @ (0x13 | 0x1b), 0x56 | 0x96, ..])
+                if ins.raw.len() == next.raw.len() && (*op == 0x03) == (*carry == 0x13) =>
+            {
+                let right = Some(self.long_param(frame(&ins.raw, &next.raw)?)?);
+                let left = m.ax.take().filter(|_| m.wide);
+                long_binary(m, left, right, if *op == 0x03 { "+" } else { "-" }).map(|_| Step::More)
+            }
+            (&[op @ (0x05 | 0x2d), low, high], carry) => {
+                let high_word = match (op, carry) {
+                    (0x05, &[0x83, 0xd2, value]) | (0x2d, &[0x83, 0xda, value]) => i64::from(value as i8) & 0xffff,
+                    (0x05, &[0x81, 0xd2, high_low, high_high]) | (0x2d, &[0x81, 0xda, high_low, high_high]) => {
+                        word(high_low, high_high)
+                    }
+                    _ => return None,
+                };
+                let right = Some(long(high_word << 16 | word(low, high)));
+                let left = m.ax.take().filter(|_| m.wide);
+                long_binary(m, left, right, if op == 0x05 { "+" } else { "-" }).map(|_| Step::More)
+            }
+            (&[0xff, 0x36, high_low, high_high], &[0xff, 0x36, low, high]) if word(high_low, high_high) == word(low, high) + 2 => {
+                m.stack.push(Slot::Long(self.long_cell(word(low, high))?));
+                Some(Step::More)
+            }
+            ([0xff, 0x76 | 0xb6, ..], [0xff, 0x76 | 0xb6, ..]) if ins.raw.len() == next.raw.len() => {
+                let high = displacement(&ins.raw, 2)?;
+                let low = displacement(&next.raw, 2).filter(|&low| low + 2 == high)?;
+                m.stack.push(Slot::Long(self.long_param(low)?));
+                Some(Step::More)
+            }
+            (&[0xa3, low, high], &[0x89, 0x16, high_low, high_high]) if word(high_low, high_high) == word(low, high) + 2 => {
+                let target = self.long_cell(word(low, high))?;
+                long_store(m, target)
+            }
+            ([0x89, 0x46 | 0x86, ..], [0x89, 0x56 | 0x96, ..]) if ins.raw.len() == next.raw.len() => {
+                let low = frame(&ins.raw, &next.raw)?;
+                let target = self.long_result(low).or_else(|| self.long_param(low))?;
+                m.result |= low < 0;
+                long_store(m, target)
+            }
+            (&[0xc7, 0x46, 0xfc, low, high], &[0xc7, 0x46, 0xfe, high_low, high_high]) => {
+                let target = self.long_result(-4)?;
+                m.result = true;
+                (m.ax.is_none() && m.stack.is_empty())
+                    .then(|| Step::Done(format!("  {} := {};", target.text, long(word(high_low, high_high) << 16 | word(low, high)).text)))
+            }
+            _ => return None,
+        };
+        m.long = true;
+        m.skip = at + 2;
+        Some(step)
+    }
+
     /// `jno L; call overflow_error; L:` at `at`: the position of L. Only
     /// the procedures of a program use it.
     fn overflow_check(&self, at: i64) -> Option<i64> {
@@ -310,6 +604,9 @@ impl Engine {
     }
 
     fn compose_step(&mut self, m: &mut Machine, at: i64) -> Option<Step> {
+        if let Some(step) = self.compose_long(m, at) {
+            return step;
+        }
         let ins = self.insns[at as usize].clone();
         let raw = ins.raw.as_slice();
         if let Some((segment, offset)) = ins.far_call {
@@ -803,7 +1100,7 @@ impl Engine {
         let used = m.ax.is_some() && self.insns.get(at as usize + 1).is_some_and(|next| {
             !next.reloc && matches!(next.raw.first(), Some(0xa2 | 0xa3 | 0x50 | 0x88 | 0x89 | 0x99))
                 || self.ctx.compose && matches!(next.raw.as_slice(), [0xd1, 0xe0] | [0xf7, 0x26 | 0x66 | 0xa6, ..])
-                || m.wide && next.raw == [0x52]
+                || m.wide && matches!(next.raw.as_slice(), [0x52] | [0x8b, 0xc8])
         });
         m.function |= used && self.ctx.compose && m.ax.as_ref().is_some_and(|value| value.kind != "word");
         if !m.stack.is_empty() || used {

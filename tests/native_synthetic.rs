@@ -122,7 +122,10 @@ fn synthetic_statements_match_their_sources() {
         // A function result is assigned by name: Boolean, Byte and LongInt.
         ("M37", &["function TPD_CODE_PREFIX_00: Boolean;", "TPD_CODE_PREFIX_00 := True;"]),
         ("M38", &["function TPD_CODE_PREFIX_00: Byte;", "TPD_CODE_PREFIX_00 := 99;"]),
-        ("N14", &["function TPD_CODE_PREFIX_00(A0: Integer): LongInt;"]),
+        ("N14", &["function TPD_CODE_PREFIX_00(A0: Integer): LongInt;", "TPD_CODE_PREFIX_00 := 1;",
+            "end else TPD_CODE_PREFIX_00 := A0 * TPD_CODE_PREFIX_00(A0 - 1);"]),
+        // LongInt products, compares and differences in dx:ax.
+        ("N34", &["G0056 := G0052 * 3;", "if G0052 > G0056 then WriteLn(G0052 - G0056);"]),
         ("N18", &["TPD_CODE_PREFIX_00 := 1;", "end else TPD_CODE_PREFIX_00 := TPD_CODE_PREFIX_00(A0 - 1);", "Delay(1);"]),
         // A product of a parameter, and a loop on a Boolean function.
         ("M09", &["TPD_CODE_PREFIX_00 := A0 * 2;"]),
