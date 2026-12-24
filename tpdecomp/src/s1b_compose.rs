@@ -1133,6 +1133,28 @@ impl Engine {
                 m.write.get_or_insert((*file, Vec::new())).1.push(text);
                 m.typed = Some(title);
             }
+            "file_block_read" | "file_block_write" => {
+                // BlockRead(F, Buf, Count[, Result]): a nil result is two
+                // zero words, the count a Word.
+                let zero = |slot: &Slot| matches!(slot, Slot::Word(value) if value.kind == "number" && value.text == "0");
+                let result = match m.stack.pop()? {
+                    Slot::Address(Address::Data(cell)) => Some(self.compose_cell(cell, &["word"])?.text),
+                    last if zero(&last) && m.stack.pop().as_ref().is_some_and(zero) => None,
+                    _ => return None,
+                };
+                let count = number(m.stack.pop())?;
+                let Address::Data(buffer) = address(m.stack.pop())? else { return None };
+                let Address::Data(file) = address(m.stack.pop())? else { return None };
+                if !m.stack.is_empty() || !self.ctx.io_bare {
+                    return None;
+                }
+                let buffer = self.ctx.arrays.get(&buffer).map(|(text, _)| text.clone())?;
+                let file = s1b_help::untyped_file_name(&self.ctx, file)?;
+                let title = if name == "file_block_write" { "BlockWrite" } else { "BlockRead" };
+                let result = result.map_or_else(String::new, |result| format!(", {result}"));
+                m.runtime = true;
+                return Some(Step::Done(format!("  {title}({file}, {buffer}, {}{result});", count.text)));
+            }
             "file_erase" => {
                 let Address::Data(file) = address(m.stack.pop())? else { return None };
                 if !m.stack.is_empty() || !self.ctx.io_bare {
