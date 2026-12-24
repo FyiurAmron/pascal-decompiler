@@ -835,7 +835,29 @@ impl Engine {
         Some(Scalar { text: format!("Length({name})"), kind: "byte".into() })
     }
 
+    /// A global passed to an open array of `element`: a typecast to an
+    /// array of High + 1 elements, or an alias if the sizes differ.
+    fn compose_open(&self, offset: i64, high: &Scalar, element: &str) -> Option<String> {
+        let count = high.text.parse::<i64>().ok().filter(|_| high.kind == "number")? + 1;
+        let (base, size) = self.ctx.data_bases.get(&offset)?;
+        let typename = crate::open_arrays::actual_type(count, element);
+        if !self.ctx.compose || count <= 0 {
+            return None;
+        }
+        if *size == crate::open_arrays::actual_size(&typename) {
+            return Some(format!("{typename}({base})"));
+        }
+        Some(crate::value_records::alias_name(offset, &typename))
+    }
+
     fn compose_local(&self, offset: i64, kinds: &[&str]) -> Option<Scalar> {
+        // The high bound of an open array.
+        if let Some((index, _)) = self.ctx.slots.iter().enumerate()
+            .find(|(_, slot)| slot.offset == offset && crate::open_arrays::open_element(slot).is_some())
+        {
+            let text = format!("High({})", s1b_help::param_slot_name(index as i64));
+            return kinds.contains(&"word").then_some(Scalar { text, kind: "word".into() });
+        }
         let (text, kind) = if offset > 0 {
             let (name, slot) = s1b_help::value_param(&self.ctx, offset)?;
             (name, slot.typename.to_lowercase())
@@ -1084,6 +1106,14 @@ impl Engine {
         let mut args = Vec::new();
         let mut aliased = false;
         for slot in slots.iter().filter(|slot| !slot.is_result).rev() {
+            if let Some(element) = crate::open_arrays::open_element(slot) {
+                // High above the address of the actual.
+                let (Some(Slot::Word(high)), Some(Slot::Address(Address::Data(offset)))) = (m.stack.pop(), m.stack.pop())
+                else { return None };
+                args.push(self.compose_open(offset, &high, element)?);
+                aliased = true;
+                continue;
+            }
             args.push(self.compose_argument(m.stack.pop()?, slot, &mut aliased)?);
         }
         // The rows have no alias for a global of another type.

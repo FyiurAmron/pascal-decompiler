@@ -1621,6 +1621,8 @@ fn reconstruct_main_70_once(
         items.insert(0, ("pad".into(), 0x50, 2));
     }
     let types = bundle.globals.as_ref().map_or(&[][..], |globals| globals.types.as_slice());
+    pool_types.extend(crate::open_arrays::actual_declarations(procedures.iter().flat_map(|procedures| procedures.lines.iter())
+        .chain(groups.iter().flat_map(|(_, lines)| lines.iter())).map(String::as_str)));
     if !types.is_empty() || !formal_types.is_empty() || !pool_types.is_empty() {
         source.push("type".into());
         source.extend_from_slice(types);

@@ -100,6 +100,9 @@ fn synthetic_statements_match_their_sources() {
         ("M08", &["procedure TPD_CODE_PREFIX_00(var A0: Word);", "A0 := A0 + 1;",
                   "TPD_CODE_PREFIX_00(Word(F0050));"]),
         ("M30", &["A1 := A0;", "WriteLn(G0052);"]),
+        // A value open array is one parameter; TPC copies it again.
+        ("N23", &["TA3Word = array[0..2] of Word;", "procedure TPD_CODE_PREFIX_00(A0: array of Word);",
+                  "WriteLn(High(A0));", "TPD_CODE_PREFIX_00(TA3Word(F0052));"]),
         // A value record is declared, and TPC copies it again.
         ("N22", &["TREC11 = record", "F0000: Integer;", "F0002: array[0..8] of Byte;",
                   "procedure TPD_CODE_PREFIX_00(A0: TREC11);", "WriteLn(A0.F0000);",

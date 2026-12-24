@@ -1214,6 +1214,7 @@ impl Engine {
             "readln" => self.attempt_readln(pos),
             "param_copy" => self.attempt_param_copy(pos),
             "record_copy" => self.attempt_record_copy(pos),
+            "open_copy" => self.attempt_open_copy(pos),
             "chain_arg_call" => self.attempt_chain_arg_call(pos),
             "real_trunc_pushop" => self.attempt_real_trunc_pushop(pos),
             "goto" => self.attempt_goto(pos),

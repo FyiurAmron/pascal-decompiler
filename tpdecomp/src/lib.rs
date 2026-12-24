@@ -33,6 +33,7 @@ pub mod mapfile;
 pub mod model;
 pub mod mz;
 pub mod omf;
+pub mod open_arrays;
 mod parallel;
 pub mod param_recovery;
 pub mod pre_entry_text;

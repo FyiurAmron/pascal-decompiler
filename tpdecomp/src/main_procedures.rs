@@ -182,6 +182,7 @@ pub(crate) fn recover(
         for body in bodies.procedures.iter().filter(|body| !assembly.contains(&body.start)) {
             if let Some(slots) = slots.get_mut(&body.start) {
                 crate::value_records::retype(&body.instructions, slots, &mut records);
+                crate::open_arrays::retype(&body.instructions, slots);
             }
         }
         let results: IndexMap<_, _> = bodies.procedures.iter().filter(|body| !assembly.contains(&body.start)).filter_map(|body| {
