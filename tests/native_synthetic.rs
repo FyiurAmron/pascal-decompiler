@@ -117,6 +117,8 @@ fn synthetic_statements_match_their_sources() {
         ("M42", &["while not Eof(G0052) do begin", "ReadLn(G0052, G0152);", "WriteLn(G0152);", "Close(G0052);"]),
         ("N13", &["while G0052 > 0 do Dec(G0052);"]),
         ("M25", &["while DosError = 0 do begin"]),
+        // A Crt function result is a condition and a Write argument.
+        ("M23", &["ClrScr;", "WriteLn('a');", "if KeyPressed then WriteLn(ReadKey);"]),
     ] {
         let text = body(name);
         let mut lines = text.lines().map(str::trim);

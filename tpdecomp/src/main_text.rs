@@ -915,10 +915,15 @@ fn reconstruct_main_70_once(
     for block in &stock_data {
         crate::runtime_operands::place_block(&mut items, &block.cells);
     }
+    let mut own_caps = IndexMap::new();
     let (mut variables, arrays, std_files) = if let Some(globals) = &bundle.globals {
         (globals.variables.names.clone(), globals.variables.arrays.clone(), globals.standard_files.clone())
     } else {
         let symbols = crate::bundle_data::variable_symbols(&items, |_, _| String::new());
+        // The declared capacity of a short string, as for bundle globals.
+        if crate::config::active().layout_flags().runtime_evidence {
+            own_caps = symbols.string_caps;
+        }
         (symbols.names, symbols.arrays, system_files.map_or_else(
             || standard_files(verified_code, &helper_names, &items), |(input, output)| [input, output].into(),
         ))
@@ -985,6 +990,8 @@ fn reconstruct_main_70_once(
     let pre_context = context.clone();
     if let Some(globals) = &bundle.globals {
         context.string_caps.clone_from(&globals.variables.string_caps);
+    } else {
+        context.string_caps = own_caps;
     }
     let procedures = if program_route {
         let mut own = prepare_pre_entry_context(pre_context.clone(), bundle);

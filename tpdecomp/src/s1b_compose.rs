@@ -60,14 +60,45 @@ struct Machine {
     through_var: bool,
     /// A runtime function that no row reads was called, such as `Pos`.
     runtime: bool,
+    /// `ax` holds the result of a function of a stock unit.
+    stock_result: bool,
+    /// The open file is read, not written.
+    reading: bool,
 }
 
 enum Step {
     More,
     Done(String),
-    /// A string comparison of two operands. The jump after it decides the
-    /// operator.
-    Test(String, String),
+    /// A test that the jump after it decides.
+    Test(Condition),
+}
+
+enum Condition {
+    /// A string comparison of two operands.
+    Equal(String, String),
+    /// A Boolean value in `al`.
+    True(String),
+}
+
+/// The Pascal type of a scalar kind.
+fn type_name(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "byte" => "Byte",
+        "shortint" => "ShortInt",
+        "char" => "Char",
+        "boolean" => "Boolean",
+        "word" => "Word",
+        "integer" => "Integer",
+        _ => return None,
+    })
+}
+
+fn kind_size(kind: &str) -> Option<i64> {
+    match kind {
+        "byte" | "shortint" | "char" | "boolean" => Some(1),
+        "word" | "integer" => Some(2),
+        _ => None,
+    }
 }
 
 const DS: u8 = 0x1e;
@@ -147,7 +178,7 @@ impl Engine {
                 None => return RowVerdict::Next,
                 Some(Step::More) => continue,
                 Some(Step::Done(line)) => line,
-                Some(Step::Test(left, right)) => return self.compose_test(&machine, pos, at, &left, &right),
+                Some(Step::Test(condition)) => return self.compose_test(&machine, pos, at, condition),
             };
             // After the rows, whatever the scan finds is a statement that
             // they left in assembly.
@@ -167,17 +198,21 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Commit `if Left = Right then` for the comparison that ends at `at`.
-    /// The short jump after it skips the then part.
-    fn compose_test(&mut self, m: &Machine, pos: i64, at: i64, left: &str, right: &str) -> RowVerdict {
+    /// Commit `if C then` for the test that ends at `at`. The short jump
+    /// after it skips the then part.
+    fn compose_test(&mut self, m: &Machine, pos: i64, at: i64, condition: Condition) -> RowVerdict {
         use crate::x86_ids::{X86_INS_JE, X86_INS_JNE};
         let Some(jump) = self.insns.get(at as usize + 1) else { return RowVerdict::Next };
-        if !m.nested || !m.stack.is_empty() || jump.reloc || jump.raw.len() != 2 || self.consumed.contains(&(at + 1)) {
+        if !(m.nested || m.stock_result) || !m.stack.is_empty() || jump.reloc || jump.raw.len() != 2
+            || self.consumed.contains(&(at + 1))
+        {
             return RowVerdict::Next;
         }
-        let text = match jump.id {
-            X86_INS_JNE => "=",
-            X86_INS_JE => "<>",
+        let text = match (condition, jump.id) {
+            (Condition::Equal(left, right), X86_INS_JNE) => format!("{left} = {right}"),
+            (Condition::Equal(left, right), X86_INS_JE) => format!("{left} <> {right}"),
+            (Condition::True(value), X86_INS_JE) => value,
+            (Condition::True(value), X86_INS_JNE) => format!("not {value}"),
             _ => return RowVerdict::Next,
         };
         let (Some(target), header_stop) = (jump.branch_target, jump.end()) else { return RowVerdict::Next };
@@ -189,7 +224,7 @@ impl Engine {
             return RowVerdict::Next;
         }
         let first = self.insns[pos as usize].addr;
-        let statement = format!("  if {left} {text} {right} then");
+        let statement = format!("  if {text} then");
         if statement.len() > STATEMENT_CAP || self.cond_crossed(first, target) {
             return RowVerdict::Next;
         }
@@ -295,6 +330,10 @@ impl Engine {
                     return None;
                 }
             }
+            [0x08 | 0x0a, 0xc0] if m.stock_result => {
+                let value = m.ax.as_ref().filter(|value| value.kind == "boolean")?;
+                return Some(Step::Test(Condition::True(value.text.clone())));
+            }
             [0x40] => compose_add(m, 1, true)?,
             [0x48] => compose_add(m, -1, true)?,
             [0x05, low, high] => compose_add(m, i64::from(i16::from_le_bytes([low, high])), false)?,
@@ -353,6 +392,14 @@ impl Engine {
 
     fn compose_store(&self, m: &Machine, target: Scalar) -> Option<Step> {
         let value = m.ax.as_ref()?;
+        // A function result of another type of the same size is stored
+        // through a typecast of the variable, so no range check applies.
+        if m.stock_result && value.kind != target.kind {
+            let size = kind_size(&value.kind)?;
+            let cast = type_name(&value.kind)?;
+            return (m.stack.is_empty() && !m.wide && kind_size(&target.kind) == Some(size))
+                .then(|| Step::Done(format!("  {cast}({}) := {};", target.text, value.text)));
+        }
         let numeric = sum_kind(&value.kind) && sum_kind(&target.kind);
         (m.stack.is_empty() && !m.wide && (numeric || value.kind == target.kind))
             .then(|| Step::Done(format!("  {} := {};", target.text, value.text)))
@@ -487,7 +534,7 @@ impl Engine {
                 let left = address(m.stack.pop())?;
                 let left = self.compose_text(&left)?;
                 let right = self.compose_text(&right)?;
-                return Some(Step::Test(left, right));
+                return Some(Step::Test(Condition::Equal(left, right)));
             }
             "str_pos" => {
                 let source = address(m.stack.pop())?;
@@ -515,7 +562,21 @@ impl Engine {
                 let target = self.compose_target(&target, size)?;
                 return Some(Step::Done(format!("  {target} := {source};")));
             }
+            "text_read_str" => {
+                let size = number(m.stack.pop())?.text.parse().ok()?;
+                let target = address(m.stack.pop())?;
+                let target = self.compose_target(&target, size)?;
+                let Some(Slot::Address(Address::Data(file))) = m.stack.last() else { return None };
+                if m.write.is_some() && !m.reading {
+                    return None;
+                }
+                m.reading = true;
+                m.write.get_or_insert((*file, Vec::new())).1.push(target);
+            }
             "text_write_str" | "text_write_long" | "text_write_char" => {
+                if m.reading {
+                    return None;
+                }
                 let width = width(m.stack.pop())?;
                 let text = match (name, m.stack.pop()?) {
                     ("text_write_str", Slot::Address(source)) => self.compose_text(&source)?,
@@ -529,13 +590,17 @@ impl Engine {
                 let Some(Slot::Address(Address::Data(file))) = m.stack.last() else { return None };
                 m.write.get_or_insert((*file, Vec::new())).1.push(text + &width);
             }
-            "text_writeln" | "text_write_close" => {
+            "text_writeln" | "text_write_close" | "text_readln" => {
                 let Slot::Address(Address::Data(file)) = m.stack.pop()? else { return None };
                 let (open, args) = m.write.take()?;
-                if open != file || !m.stack.is_empty() {
+                if open != file || !m.stack.is_empty() || m.reading != (name == "text_readln") {
                     return None;
                 }
-                let title = if name == "text_writeln" { "WriteLn" } else { "Write" };
+                let title = match name {
+                    "text_writeln" => "WriteLn",
+                    "text_readln" => "ReadLn",
+                    _ => "Write",
+                };
                 m.wrote = true;
                 let text = s1b_help::text_file_name(&self.ctx, file)?;
                 let file = crate::s1a::file_argument(&self.standard_files, &text, file);
@@ -551,10 +616,17 @@ impl Engine {
     }
 
     /// A procedure of a stock unit with scalar value parameters, such as
-    /// `GotoXY(1, Y)`. Its interface comes from the unit's TPU.
+    /// `GotoXY(1, Y)`, or a function with a scalar result, such as
+    /// `KeyPressed`. Its interface comes from the unit's TPU.
     fn compose_stock_call(&mut self, m: &mut Machine, segment: i64, offset: i64) -> Option<Step> {
         let signature = self.ctx.sigs.get(&segment)?.get(&offset)?;
-        if signature.result_tag.is_some() || signature.nargs == 0 || signature.params.len() as i64 != signature.nargs
+        let result = match signature.result_tag {
+            Some(tag) => Some(crate::tpu_signatures::scalar_type(tag)?),
+            None => None,
+        };
+        // Only the main block reads results here; the rows of procedures do.
+        if result.is_some() && !self.ctx.main_body || result.is_none() && signature.nargs == 0
+            || signature.params.len() as i64 != signature.nargs
             || signature.arg_bytes.is_some_and(|bytes| bytes != 2 * signature.nargs)
         {
             return None;
@@ -573,12 +645,19 @@ impl Engine {
             let typename = crate::tpu_signatures::scalar_type(tag)?;
             args.push(stock_argument(value, typename)?);
         }
+        args.reverse();
+        m.called = true;
+        let text = if args.is_empty() { name } else { format!("{name}({})", args.join(", ")) };
+        if let Some(kind) = result {
+            m.ax = Some(Scalar { text, kind: kind.to_lowercase() });
+            m.wide = false;
+            m.stock_result = true;
+            return Some(Step::More);
+        }
         if !m.stack.is_empty() || m.write.is_some() {
             return None;
         }
-        args.reverse();
-        m.called = true;
-        Some(Step::Done(format!("  {name}({});", args.join(", "))))
+        Some(Step::Done(format!("  {text};")))
     }
 
     fn compose_call(&mut self, m: &mut Machine, at: i64, target: i64) -> Option<Step> {
