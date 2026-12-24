@@ -6058,7 +6058,8 @@ impl Engine {
             false,
             true,
         );
-        if scoped.is_none() {
+        let goto = scoped.is_none().then(|| self.bool_call_goto(pos, stop, join)).flatten();
+        if scoped.is_none() && goto.is_none() {
             return RowVerdict::Next;
         }
         let arg_refs: Vec<(&str, i64, i64)> = args
@@ -6076,6 +6077,19 @@ impl Engine {
         if is_jne {
             call_text = format!("not {call_text}");
         }
+        if let Some(target) = goto {
+            let tail = if target == self.ctx.body_end { "Exit;".to_owned() } else { format!("goto L{target:04X};") };
+            let statement = format!("  if {call_text} then {tail}");
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Next;
+            }
+            self.consumed.extend(pos..=stop);
+            self.found.gotos.insert(first_addr, (target, statement, join));
+            if let Some(crossed) = crossed {
+                self.found.crossed.insert(crossed);
+            }
+            return RowVerdict::Commit(stop + 1);
+        }
         let statement = format!("  if {call_text} then");
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
@@ -6091,6 +6105,25 @@ impl Engine {
             self.found.crossed.insert(crossed);
         }
         RowVerdict::Commit(stop)
+    }
+
+    /// The target of `if F then goto L`, where the then-part is only the
+    /// jump back to a statement. TPC compiles `L: if not F then goto L` and
+    /// `while not F do` alike (cases R3 and R4 in
+    /// `probes/py/funcbyte_probe.py`).
+    fn bool_call_goto(&self, pos: i64, stop: i64, join: i64) -> Option<i64> {
+        let jump = self.insns.get(stop as usize).filter(|_| self.ctx.compose)?;
+        let first_addr = self.insns[pos as usize].addr;
+        let target = jump.branch_target?;
+        if jump.reloc || jump.id != X86_INS_JMP || has_pfx(&jump.raw, &[0xF2]) || insn_end(jump) != join
+            || self.jumpers.contains_key(&jump.addr) || self.consumed.contains(&stop)
+        {
+            return None;
+        }
+        let statement = target == first_addr || self.found.flats.contains_key(&target)
+            || self.found.conds.contains_key(&target) || self.found.ors.contains_key(&target);
+        let short = (target - join).abs() <= 127;
+        (target <= first_addr && statement && short == (jump.raw.first() == Some(&0xeb))).then_some(target)
     }
 
     /// Twin of `attempt_if_delete`: char-test Delete combo.

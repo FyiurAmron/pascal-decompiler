@@ -12,7 +12,14 @@ B2: Char result with a string[8] value parameter (no bytes: the result
 L0: LongInt result without parameters (4 bytes).
 L1: LongInt result with a string[8] value parameter (4 bytes above it).
 
-Each case prints the `sub sp` size, the copy depth and the reload.
+Second hypothesis: without `{$Q+}` the code does not tell Word from
+Integer products, and a test of a Boolean function call is the same in a
+`while` and in a backward `goto`.
+W1/W2: `F := A * 2` for a Word and an Integer A (`shl ax, 1` in both).
+R3/R4: `while not F do;` and `1: if not F then goto 1;` (same bytes).
+
+Each case prints the `sub sp` size, the copy depth and the reload. The
+second battery prints the body bytes of the procedure or the main block.
 Run: TMPDIR=$PWD/build/tmp TPDECOMP_EMU=dosbox python3 probes/py/funcbyte_probe.py
 """
 import sys
@@ -35,8 +42,27 @@ CASES = {
           "begin WriteLn(F('ab')) end.\n",
 }
 
+PAIRS = {
+    "W1": "program W1; function F(A: Word): Word; begin F := A * 2 end; var X: Integer; begin X := F(X) end.\n",
+    "W2": "program W2; function F(A: Integer): Integer; begin F := A * 2 end; var X: Integer; begin X := F(X) end.\n",
+    "R3": "program R3; function F: Boolean; begin F := True end; begin while not F do; end.\n",
+    "R4": "program R4; function F: Boolean; begin F := True end; label 1; begin 1: if not F then goto 1 end.\n",
+}
+
+
+def pairs():
+    outputs = emu.compile_all("7.0", PAIRS, timeout=100)
+    for name in PAIRS:
+        if name + ".EXE" not in outputs:
+            print(name, outputs[name + ".LOG"].decode("latin1")[-160:].strip())
+            continue
+        mz = parse_mz(outputs[name + ".EXE"])
+        lo, hi = main_segment(mz)
+        print(name, bytes(mz.image[lo:hi]).rstrip(b"\0").hex())
+
 
 def main():
+    pairs()
     outputs = emu.compile_all("7.0", CASES, timeout=100)
     for name in CASES:
         if name + ".EXE" not in outputs:

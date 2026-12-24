@@ -153,6 +153,35 @@ fn compose_add(m: &mut Machine, amount: i64, short: bool) -> Option<()> {
     Some(())
 }
 
+/// Whether `text` adds or subtracts outside parentheses.
+fn top_level_sum(text: &str) -> bool {
+    let mut depth = 0;
+    text.as_bytes().windows(3).any(|window| {
+        match window[0] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        depth == 0 && matches!(window, b" + " | b" - ")
+    })
+}
+
+/// Multiply the word in `ax`. Without `{$Q+}` TPC multiplies Word and
+/// Integer alike with `mul`, and by 2 with `shl ax, 1` (probes W1 and W2
+/// in `probes/py/funcbyte_probe.py`).
+fn compose_product(m: &mut Machine, factor: Scalar) -> Option<()> {
+    let value = m.ax.as_mut().filter(|value| matches!(value.kind.as_str(), "word" | "integer"))?;
+    // A Word times an Integer is a LongInt product.
+    if m.wide || factor.kind != "number" && factor.kind != value.kind {
+        return None;
+    }
+    let factor = factor.text;
+    let text = if top_level_sum(&value.text) { format!("({})", value.text) } else { value.text.clone() };
+    value.text = format!("{text} * {factor}");
+    m.computed = true;
+    Some(())
+}
+
 impl Engine {
     /// Commit one statement that has an evaluated string operand.
     pub fn attempt_compose(&mut self, pos: i64) -> RowVerdict {
@@ -334,6 +363,13 @@ impl Engine {
                 let value = m.ax.as_ref().filter(|value| value.kind == "boolean")?;
                 return Some(Step::Test(Condition::True(value.text.clone())));
             }
+            [0xd1, 0xe0] => compose_product(m, Scalar { text: "2".into(), kind: "number".into() })?,
+            [0xf7, 0x66 | 0xa6, ..] => {
+                let offset = displacement(raw, 2)?;
+                compose_product(m, self.compose_local(offset, &["word", "integer"])?)?;
+                m.param |= offset > 0;
+            }
+            [0xf7, 0x26, low, high] => compose_product(m, self.compose_cell(word(low, high), &["word", "integer"])?)?,
             [0x40] => compose_add(m, 1, true)?,
             [0x48] => compose_add(m, -1, true)?,
             [0x05, low, high] => compose_add(m, i64::from(i16::from_le_bytes([low, high])), false)?,
@@ -686,6 +722,7 @@ impl Engine {
         // The value belongs to this statement only if the next step takes it.
         let used = m.ax.is_some() && self.insns.get(at as usize + 1).is_some_and(|next| {
             !next.reloc && matches!(next.raw.first(), Some(0xa2 | 0xa3 | 0x50 | 0x88 | 0x89 | 0x99))
+                || self.ctx.compose && matches!(next.raw.as_slice(), [0xd1, 0xe0] | [0xf7, 0x26 | 0x66 | 0xa6, ..])
         });
         if !m.stack.is_empty() || used {
             return Some(Step::More);

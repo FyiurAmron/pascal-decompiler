@@ -483,6 +483,9 @@ impl Engine {
             };
             items.push(text);
         }
+        if items.is_empty() {
+            return Some(callee.to_owned());
+        }
         Some(format!("{callee}({})", items.join(", ")))
     }
 
