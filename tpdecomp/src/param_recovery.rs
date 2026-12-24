@@ -353,6 +353,49 @@ pub fn is_long_pair(body: &[MInsn], offset: i64, long_globals: &HashSet<i64>) ->
     stores.windows(2).any(|pair| pair[1].0 - pair[0].0 == 2 && pair[1].1 != pair[0].1)
 }
 
+/// The LongInt idioms of TPC 7.0 on a value parameter whose low word is at
+/// `[bp+offset]` (`probes/py/longops_probe.py`): a load into dx:ax, or a
+/// compare in memory of the high word and then the low one. Two Word
+/// parameters never take these. A push of both words does not count: it
+/// also passes two Words on to another procedure (DIGIWARR at 0285h).
+pub fn long_value_idiom(body: &[MInsn], offset: i64) -> bool {
+    let frame = |insn: &MInsn, opcode: u8, modrm: u8| -> Option<i64> {
+        match insn.raw.as_slice() {
+            &[op, mode, at] if op == opcode && mode == modrm && !insn.reloc => Some(i64::from(at as i8)),
+            _ => None,
+        }
+    };
+    let compare = |insn: &MInsn| match insn.raw.as_slice() {
+        &[0x83 | 0x81, 0x7e, at, ..] if !insn.reloc => Some(i64::from(at as i8)),
+        _ => None,
+    };
+    body.windows(2).any(|pair| {
+        frame(&pair[0], 0x8b, 0x46) == Some(offset) && frame(&pair[1], 0x8b, 0x56) == Some(offset + 2)
+    }) || body.iter().enumerate().any(|(index, insn)| {
+        compare(insn) == Some(offset + 2)
+            && body.get(index + 1).is_some_and(|jump| matches!(jump.raw.as_slice(), [0x7f | 0x7c | 0x75, _]))
+            && body.iter().skip(index + 2).take(2).any(|low| compare(low) == Some(offset))
+    })
+}
+
+/// Join two Word value slots into one LongInt where the body uses them as
+/// one (`long_value_idiom`). Slots are sorted from the highest offset.
+pub fn join_long_values(body: &[MInsn], slots: &mut Vec<ParamSlotMirror>) {
+    let mut index = 0;
+    while index + 1 < slots.len() {
+        let (high, low) = (&slots[index], &slots[index + 1]);
+        let word = |slot: &ParamSlotMirror| {
+            slot.size == 2 && !slot.is_var && !slot.is_link && !slot.is_result
+                && matches!(slot.typename.as_str(), "Word" | "Integer")
+        };
+        if word(high) && word(low) && high.offset == low.offset + 2 && long_value_idiom(body, low.offset) {
+            slots[index + 1] = slot(low.offset, 4, false, "LongInt", None);
+            slots.remove(index);
+        }
+        index += 1;
+    }
+}
+
 /// Helpers that move a Real slot, rather than operating on Real registers.
 pub fn real_slot_helpers(helpers: &HelperNames) -> HashSet<i64> {
     helpers.iter().filter_map(|(&offset, name)| {

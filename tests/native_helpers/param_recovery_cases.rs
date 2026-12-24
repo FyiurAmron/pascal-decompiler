@@ -1,5 +1,25 @@
-use super::{hole_cover, recover_parameters, string_copy};
+use super::{hole_cover, join_long_values, recover_parameters, slot, string_copy};
 use crate::s6::disassemble_rs;
+
+#[test]
+fn long_value_idioms_join_two_word_slots() {
+    let join = |code: &[u8], words: &[i64]| {
+        let body = disassemble_rs(code, 0, &Default::default());
+        let mut slots: Vec<_> = words.iter().rev().map(|&offset| slot(offset, 2, false, "Word", None)).collect();
+        join_long_values(&body, &mut slots);
+        slots.iter().map(|slot| (slot.offset, slot.typename.clone())).collect::<Vec<_>>()
+    };
+    let long = |offset| vec![(offset, "LongInt".to_owned())];
+    // `mov ax, [bp+4]; mov dx, [bp+6]` (N29), and the compare in memory (M17).
+    assert_eq!(join(b"\x8b\x46\x04\x8b\x56\x06", &[4, 6]), long(4));
+    assert_eq!(join(b"\x83\x7e\x06\x00\x7f\x08\x7c\x23\x83\x7e\x04\x05", &[4, 6]), long(4));
+    // Pushed words may be two Words passed on (DIGIWARR) or a Real (N30),
+    // and other loads are two Words.
+    let words = |offsets: &[i64]| offsets.iter().rev().map(|&offset| (offset, "Word".to_owned())).collect::<Vec<_>>();
+    assert_eq!(join(b"\xff\x76\x06\xff\x76\x04", &[4, 6]), words(&[4, 6]));
+    assert_eq!(join(b"\xff\x76\x08\xff\x76\x06\xff\x76\x04", &[4, 6, 8]), words(&[4, 6, 8]));
+    assert_eq!(join(b"\x8b\x46\x06\x8b\x56\x04", &[4, 6]), words(&[4, 6]));
+}
 
 #[test]
 fn string_copy_at_needs_length_idiom() {

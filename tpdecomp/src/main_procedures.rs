@@ -188,6 +188,7 @@ pub(crate) fn recover(
                 })
             });
             *found = crate::param_recovery::join_real_slots(std::mem::take(found), &cells);
+            crate::param_recovery::join_long_values(&body.instructions, found);
         }
         // A static link has no name in a declaration outside the owner.
         assembly.extend(slots.iter().filter(|(_, slots)| slots.iter().any(|slot| slot.is_link)).map(|(&start, _)| start));

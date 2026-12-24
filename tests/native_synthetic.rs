@@ -160,6 +160,11 @@ fn synthetic_statements_match_their_sources() {
         ("M38", &["function TPD_CODE_PREFIX_00: Byte;", "TPD_CODE_PREFIX_00 := 99;"]),
         ("N14", &["function TPD_CODE_PREFIX_00(A0: Integer): LongInt;", "TPD_CODE_PREFIX_00 := 1;",
             "end else TPD_CODE_PREFIX_00 := A0 * TPD_CODE_PREFIX_00(A0 - 1);"]),
+        // A LongInt value parameter is one slot. N30 above keeps its Real.
+        ("N29", &["function TPD_CODE_PREFIX_00(A0: LongInt): LongInt;", "TPD_CODE_PREFIX_00 := A0 * 2;",
+            "WriteLn(TPD_CODE_PREFIX_00(3));"]),
+        ("M17", &["procedure TPD_CODE_PREFIX_00(A0: LongInt);", "if A0 > 5 then WriteLn(A0);",
+            "TPD_CODE_PREFIX_00(70000);"]),
         // LongInt products, compares and differences in dx:ax.
         ("N34", &["G0056 := G0052 * 3;", "if G0052 > G0056 then WriteLn(G0052 - G0056);"]),
         ("N18", &["TPD_CODE_PREFIX_00 := 1;", "end else TPD_CODE_PREFIX_00 := TPD_CODE_PREFIX_00(A0 - 1);", "Delay(1);"]),
