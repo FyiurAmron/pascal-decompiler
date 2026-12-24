@@ -10665,7 +10665,8 @@ impl Engine {
     pub fn attempt_for_global(&mut self, pos: i64) -> RowVerdict {
         // The reference main renderer fuses already lifted loop tails.
         // A raw short JNE stays in BASM; the unit row consumes it directly.
-        if self.ctx.main_body {
+        // The standalone main takes the loop here when its tail stays raw.
+        if self.ctx.main_body && !crate::config::active().layout_flags().runtime_evidence {
             return RowVerdict::Next;
         }
         let total = self.insns.len() as i64;

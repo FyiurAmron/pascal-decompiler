@@ -358,7 +358,9 @@ mod splice_source {
             assert!(main.contains(line), "{line}");
         }
         let multi = Regex::new(r"(?m)^\s*for G[0-9A-F]{4} := \d+ (?:to|downto) \d+ do begin$").unwrap();
-        assert_eq!(multi.find_iter(main).count(), 2);
+        // Two in a procedure and two of the main block, whose bodies stay
+        // assembly.
+        assert_eq!(multi.find_iter(main).count(), 4);
     }
 
     #[test]
@@ -1758,7 +1760,8 @@ fn voted_guest_byte_uses_the_final_declared_kind() {
 fn main_loop_entries_keep_symbolic_jumps_across_lifted_increments() {
     let main = &source_plan().sources["OTCHLAN.PAS"];
     assert!(main.contains("db 0EBh, 04h { jmp 0xc972 -- label in another asm statement, emitted as data }"));
-    for target in ["C953", "C9A5", "CA1D", "CA3B", "CA59", "CA7C", "CB73", "CB93"] {
+    // The loops at C94F and C9A1 are `for` statements of the main block.
+    for target in ["CA1D", "CA3B", "CA59", "CA7C", "CB73", "CB93"] {
         assert!(main.contains(&format!("jmp L{target}\n")), "{target}");
         assert!(main.contains(&format!("L{target}:\n")), "{target}");
     }

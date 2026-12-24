@@ -244,7 +244,7 @@ fn main_uses_typed_and_untyped_files_without_io_checks() {
     let main = &bundle.sources["A2.PAS"];
     for line in ["G0152: file of Integer; { ds:0152h }", "G01D2: file; { ds:01D2h }", "G0354: Word; { ds:0354h }",
         "{$I-}", "WriteLn(G0052, 'hi', 3);", "while not Eof(G0052) do begin", "ReadLn(G0052, G0252);",
-        "Rewrite(G0152);", "Write(G0152, G0352);", "Seek(G0152, 2);", "Read(G0152, G0352);",
+        "Rewrite(G0152);", "for G0352 := 1 to 5 do Write(G0152, G0352);", "Seek(G0152, 2);", "Read(G0152, G0352);",
         "BlockRead(G01D2, B0356, 128, G0354);", "if G0354 = 128 then BlockWrite(G01D2, B0356, G0354);",
         "Erase(G01D2);", "if IOResult = 2 then Halt(1);"] {
         assert!(main.lines().any(|text| text.trim() == line), "{line}\n{main}");
