@@ -11,7 +11,7 @@ use crate::span::has_pfx;
 use crate::x86_ids::{X86_INS_JMP, X86_INS_MOV};
 
 /// The row table in scan order (`unit_reconstruct._span_shapes`).
-pub const TABLE: [&str; 161] = [
+pub const TABLE: [&str; 162] = [
     "for_local",
     "for_byte",
     "for_global",
@@ -192,6 +192,10 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
         }
         let mut advanced = false;
         if engine.ctx.compose {
+            if let Some(stop) = engine.heap_statements(pos).or_else(|| engine.set_statements(pos)) {
+                pos = stop;
+                continue;
+            }
             let mark = engine.found.order.len();
             if let RowVerdict::Commit(stop) = engine.attempt_compose(pos) {
                 pos = stop;

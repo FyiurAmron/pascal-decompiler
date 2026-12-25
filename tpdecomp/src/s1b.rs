@@ -43,6 +43,8 @@ pub type CaseArm = (i64, i64, i64, Option<i64>, String);
 /// hash map would scramble the scan.
 #[derive(Clone, Debug, Default)]
 pub struct Found {
+    /// Two adjacent frame words used exclusively as a node pointer.
+    pub node_local: Option<i64>,
     /// addr -> (stop, statement lines).
     pub flats: IndexMap<i64, (i64, Vec<String>)>,
     /// Extra statement-part cost for grouped file writes.

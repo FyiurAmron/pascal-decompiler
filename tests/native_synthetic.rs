@@ -125,6 +125,10 @@ fn synthetic_statements_match_their_sources() {
         ("N24", &["A1 := A0;", "TPD_CODE_PREFIX_00(2, Word(G0052));", "WriteLn(G0052);"]),
         // A function result tests a Byte parameter against a range.
         ("M15", &["TPD_CODE_PREFIX_00 := A0 in [97..102];"]),
+        ("M27", &["PHeapWord = ^Word;", "V0050_PHeapWord: PHeapWord absolute G0050;",
+                  "New(V0050_PHeapWord);", "V0050_PHeapWord^ := 5;", "Dispose(V0050_PHeapWord);"]),
+        ("N35", &["TBits8 = set of 0..7;", "V0053_TBits8 := [0, 2];",
+                  "if B0052 in V0053_TBits8 then WriteLn(B0052);"]),
         // A nested procedure goes inside its owner and reads its local.
         ("M14", &["procedure TPD_CODE_PREFIX_01;", "L2: Integer;", "procedure TPD_CODE_PREFIX_00;", "Inc(L2);",
                   "L2 := 0;", "TPD_CODE_PREFIX_00;", "WriteLn(L2);"]),
@@ -304,6 +308,26 @@ fn a_unit_with_an_empty_destructor_is_source() {
         let object = file.replace(".PAS", ".OBJ");
         assert!(!bundle.binaries.contains_key(&object) && !bundle.binaries.contains_key(&format!("_{object}")),
             "{build}: {:?}", bundle.binaries.keys());
+    }
+}
+
+#[test]
+fn synthetic_node_and_set_operations() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+    for (name, statements) in [
+        ("A3", &["L4: PNode;", "New(L4);", "L4^.V := A0;", "L4^.Nx := V0052_PNode;",
+                 "V0052_PNode := L4;"][..]),
+        ("A1", &["case G0052 of", "2..5:", "7, 9:", "V021C_TSET := [48,97..122];",
+                 "Boolean(B023C) := 113 in V021C_TSET;"]),
+    ] {
+        let path = root.join("corpus/synthetic/large/7.0d").join(name).with_extension("EXE");
+        let bundle = reconstruct_exe_bundle_without_ledger(&fs::read(&path).unwrap(), &path, root, symbols.as_ref()).unwrap();
+        let text = &bundle.sources[&format!("{name}.PAS")];
+        let mut lines = text.lines().map(str::trim);
+        for statement in statements {
+            assert!(lines.any(|line| line.starts_with(statement)), "{name}: {statement}\n{text}");
+        }
     }
 }
 

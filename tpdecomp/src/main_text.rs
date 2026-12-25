@@ -1666,6 +1666,18 @@ fn reconstruct_main_70_once(
         items.insert(0, ("pad".into(), 0x50, 2));
     }
     let types = bundle.globals.as_ref().map_or(&[][..], |globals| globals.types.as_slice());
+    let used = procedures.iter().flat_map(|p| p.lines.iter())
+        .chain(groups.iter().flat_map(|(_, lines)| lines.iter()));
+    if used.clone().any(|line| line.contains("_PHeapWord")) {
+        pool_types.push("  PHeapWord = ^Word;".into());
+    }
+    if used.clone().any(|line| line.contains("_TBits8")) {
+        pool_types.push("  TBits8 = set of 0..7;".into());
+    }
+    if used.clone().any(|line| line.contains("_PNode")) {
+        pool_types.push("  PNode = ^TNode;".into());
+        pool_types.push("  TNode = record V: Word; Nx: PNode end;".into());
+    }
     pool_types.extend(crate::open_arrays::actual_declarations(procedures.iter().flat_map(|procedures| procedures.lines.iter())
         .chain(groups.iter().flat_map(|(_, lines)| lines.iter())).map(String::as_str)));
     if !types.is_empty() || !formal_types.is_empty() || !pool_types.is_empty() {

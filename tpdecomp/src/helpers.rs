@@ -316,6 +316,9 @@ fn hex_of(bytes: &[u8]) -> String {
 /// Shapes that the Python catalog lacks. The ds offset of ExitCode moves
 /// with the program's data too (`A3 32 00` in `corpus/synthetic/small/M04.EXE`).
 static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
+    // Set transfer (pointers_probe.py SC): copy CL bytes, zero the tail.
+    ("fc8bdc8cda36c5770a36c47f06368b5f048acf32ed03f18acbf3a48edaca0a00",
+     "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "set_copy", 10, false),
     ("33c933dbba00008edafba300008bc10b", "ffffffffff0000ffffffff0000ffffff", "halt", 0, false),
     // The object helpers read Self at [bp+6] and the VMT or flag word at
     // [bp+0Ah] of their caller's frame (`probes/py/objunit_probe.py`).

@@ -276,6 +276,14 @@ pub(crate) fn convert_span(
         &engine.insns, ctx, &engine.found, &lines, temps,
         &mut declarations, partitioned, &evidence,
     )?;
+    if let Some(depth) = engine.found.node_local {
+        let name = format!("L{depth}");
+        let high = format!("L{}", depth - 2);
+        let at = declarations.windows(2).position(|pair| {
+            pair[0].0 == high && pair[1].0 == name && pair.iter().all(|cell| cell.2 == 2)
+        }).ok_or("node frame")?;
+        declarations.splice(at..at + 2, [(name, "PNode".into(), 4)]);
+    }
     let source_ids = rendered.into_iter().map(|line| line.identity).collect();
     Ok(ConvertedSpan { function_type: frame.result, declarations, lines, line_identities, source_ids, labels, engine })
 }

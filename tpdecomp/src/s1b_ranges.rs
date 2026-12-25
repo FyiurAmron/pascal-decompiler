@@ -7,7 +7,9 @@
 use crate::s1a;
 use crate::s1b::{Engine, RowVerdict, STATEMENT_CAP};
 use crate::s1b_help;
+use crate::s1b_heap::{address, push_size};
 use crate::span::MInsn;
+use crate::value_records::alias_name;
 
 fn displacement(raw: &[u8]) -> Option<i64> {
     match raw {
@@ -18,6 +20,106 @@ fn displacement(raw: &[u8]) -> Option<i64> {
 }
 
 impl Engine {
+    pub(crate) fn set_statements(&mut self, pos: i64) -> Option<i64> {
+        match self.insns[pos as usize].raw.first()? {
+            0xc6 | 0x8a => self.small_set(pos),
+            0xbf => self.pooled_set(pos),
+            _ => None,
+        }
+    }
+
+    /// One-byte sets (caseset_probe.py SS). Both an out-of-range index
+    /// and a missing bit skip the same then-block.
+    fn small_set(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let assignment = code.first()?.raw[0] == 0xc6;
+        let skip = usize::from(assignment);
+        let [load, bound, outside, one, rotate, test, absent] = code.get(skip..skip + 7)? else { return None };
+        let &[0x8a, 0x0e, lo, hi] = load.raw.as_slice() else { return None };
+        let &[0x84, 6, l, h] = test.raw.as_slice() else { return None };
+        let target = absent.branch_target?;
+        if bound.raw != [0x80, 0xf9, 8] || outside.raw.first() != Some(&0x73)
+            || outside.branch_target != Some(target) || one.raw != [0xb0, 1]
+            || rotate.raw != [0xd2, 0xc0] || absent.raw.first() != Some(&0x74)
+            || self.ctx.data_bases.get(&address(l, h))?.1 != Some(1)
+        {
+            return None;
+        }
+        let offset = address(lo, hi);
+        let entry = self.ctx.variables.get(&offset)?;
+        if !matches!(entry.1.as_str(), "byte" | "shortint") {
+            return None;
+        }
+        let index = s1b_help::var_text(&self.ctx, offset, entry);
+        let set = alias_name(address(l, h), "TBits8");
+        self.straight_group(pos, skip + 7)?;
+        if assignment {
+            let &[0xc6, 6, a, b, mask] = code[0].raw.as_slice() else { return None };
+            if (a, b) != (l, h) {
+                return None;
+            }
+            let bits = (0..8).filter(|i| mask & (1 << i) != 0).map(|i| i.to_string()).collect::<Vec<_>>();
+            let line = format!("  {set} := [{}];", bits.join(", "));
+            self.consumed.insert(pos);
+            self.found.flats.insert(code[0].addr, (load.addr, vec![line]));
+            return Some(pos + 1);
+        }
+        let header = ("set".into(), offset, address(l, h), false, 1, "je".into(), target, absent.end() - load.addr);
+        self.commit_cond(Some(header), pos, Some(&format!("{index} in {set}")))
+    }
+
+    /// A 32-byte pool copy followed by a constant member test. Recover
+    /// the element from the byte displacement and its single-bit mask.
+    fn pooled_set(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let [src, cs, di, dst, ds, di2, rest @ ..] = code else { return None };
+        let &[0xbf, a, b] = src.raw.as_slice() else { return None };
+        let &[0xbf, l, h] = dst.raw.as_slice() else { return None };
+        if cs.raw != [0x0e] || ds.raw != [0x1e] || di.raw != [0x57] || di2.raw != di.raw {
+            return None;
+        }
+        let call = 6 + push_size(rest, 32, self.ctx.g_plus)?;
+        let [test, zero, skip, inc, store] = code.get(call + 1..call + 6)? else { return None };
+        let &[0xf6, 6, x, y, mask] = test.raw.as_slice() else { return None };
+        let &[0xa2, u, v] = store.raw.as_slice() else { return None };
+        let base = address(l, h);
+        let byte = address(x, y) - base;
+        if !self.helper_named(pos + call as i64, "set_copy") || !mask.is_power_of_two()
+            || !(0..32).contains(&byte) || !self.ctx.data_bases.contains_key(&base)
+            || zero.raw != [0xb0, 0] || skip.raw != [0x74, 1] || inc.raw != [0x40]
+            || skip.branch_target != Some(store.addr)
+            || self.jumpers.get(&store.addr)?.iter().any(|&origin| origin != skip.addr)
+            || store.reloc || self.ctx.unlifted_sites.contains(&store.addr)
+        {
+            return None;
+        }
+        self.straight_group(pos, call + 5)?;
+        let stop = self.take(pos, store.end() - src.addr)?;
+        let pool = address(a, b);
+        let constant = self.ctx.constants.get(&pool)?;
+        let set = alias_name(base, "TSET");
+        let mut lines = constant.set_lines(&format!("  {set} := "), ";");
+        if lines.is_empty() {
+            return None;
+        }
+        let dest = address(u, v);
+        let entry = self.ctx.variables.get(&dest)?;
+        let name = s1b_help::var_text(&self.ctx, dest, entry);
+        let result = match entry.1.as_str() {
+            "boolean" => name,
+            "shortint" | "byte" => format!("Boolean({name})"),
+            _ => return None,
+        };
+        let member = byte * 8 + i64::from(mask.trailing_zeros());
+        lines.push(format!("  {result} := {member} in {set};"));
+        if !self.found.order.contains(&pool) {
+            self.found.order.push(pool);
+        }
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(src.addr, (store.end(), lines));
+        Some(stop)
+    }
+
     pub fn attempt_range_test(&mut self, pos: i64) -> RowVerdict {
         self.commit_range_test(pos).map_or(RowVerdict::Next, RowVerdict::Commit)
     }

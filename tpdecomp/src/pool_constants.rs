@@ -142,9 +142,16 @@ impl PoolConstant {
                 let (name, cell) = Self::range_type(*low, *high);
                 vec![format!("  {{$R+}} if False then {name}({cell}[0:0]) := MemL[0:0]; {{$R-}}")]
             }
+            Self::Set(_) => self.set_lines(&format!("  if False then if {SET_TYPE}(nil)^ = "), " then;"),
+        }
+    }
+
+    pub(crate) fn set_lines(&self, prefix: &str, suffix: &str) -> Vec<String> {
+        match self {
+            Self::Bounds(..) => Vec::new(),
             Self::Set(bits) => {
                 let holds = |value: usize| value < 256 && bits[value / 8] >> (value % 8) & 1 != 0;
-                let mut lines = vec![format!("  if False then if {SET_TYPE}(nil)^ = [")];
+                let mut lines = vec![format!("{prefix}[")];
                 let mut value = 0;
                 let mut first = true;
                 while value < 256 {
@@ -168,7 +175,7 @@ impl PoolConstant {
                         line.push_str(&item);
                     }
                 }
-                lines.last_mut().unwrap().push_str("] then;");
+                lines.last_mut().unwrap().push_str(&format!("]{suffix}"));
                 lines
             }
         }

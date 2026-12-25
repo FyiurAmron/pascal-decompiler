@@ -85,6 +85,33 @@ pub fn native_file_io(code: &[MInsn]) -> bool {
     false
 }
 
+/// `native_file_io` that knows the runtime helpers. A store of the result
+/// of a helper that is no text I/O, such as GetMem or Random, does not move
+/// the data base: TPC starts it at ds:0052h only for text I/O
+/// (probes/py/helper_database_probe.py: New, Random, IOResult, ParamCount, Halt,
+/// untyped files, GetMem, ReadKey and UpCase keep ds:0050h; Write and Eof
+/// move it).
+fn runtime_file_io(code: &[MInsn], helper_names: &HashMap<i64, String>) -> bool {
+    const KEEP: [&str; 8] = [
+        "getmem", "freemem", "random_limit", "ioresult", "upcase", "halt",
+        "file_assign_untyped", "file_open_reset_untyped",
+    ];
+    let known_other = |insn: &MInsn| insn.far_call.is_some_and(|(_, offset)| {
+        helper_names.get(&offset).is_some_and(|name| KEEP.contains(&name.as_str())
+            || name.starts_with("real_") || name == "int_to_real")
+    });
+    let n = code.len();
+    for i in 0..n.saturating_sub(2) {
+        let calls = &code[i..i + 3];
+        if calls.iter().all(|insn| insn.id == X86_INS_LCALL) && !calls.iter().all(known_other) {
+            return true;
+        }
+    }
+    (0..n.saturating_sub(1)).any(|i| {
+        code[i].id == X86_INS_LCALL && is_reg_store(&code[i + 1].op_str) && !known_other(&code[i])
+    })
+}
+
 /// Twin of `reconstruct._collect_ds_refs`.
 pub fn collect_ds_refs(
     code: &[MInsn],
@@ -887,19 +914,12 @@ pub fn var_core_at(
     let text_io = |insn: &MInsn| insn.far_call.is_some_and(|(_, offset)| {
         helper_names.get(&offset).is_some_and(|name| name.starts_with("text_"))
     });
-    let file_io = if flags.runtime_evidence {
-        // A Real routine also returns a value that is stored, without file I/O.
-        let real = |insn: &MInsn| insn.far_call.is_some_and(|(_, offset)| {
-            helper_names.get(&offset).is_some_and(|name| name.starts_with("real_") || name == "int_to_real")
-        });
-        let call = |insn: &MInsn| insn.id == X86_INS_LCALL && !real(insn);
-        code.windows(3).any(|three| three.iter().all(call))
-            || code.windows(2).any(|pair| call(&pair[0]) && is_reg_store(&pair[1].op_str))
-            || code.iter().any(text_io)
-    } else {
-        native_file_io(code)
+    let base = match measured_base.filter(|_| flags.runtime_evidence) {
+        Some(base) => base,
+        None if flags.runtime_evidence && (runtime_file_io(code, helper_names) || code.iter().any(text_io)) => 0x52,
+        None if !flags.runtime_evidence && native_file_io(code) => 0x52,
+        None => 0x50,
     };
-    let base = measured_base.filter(|_| flags.runtime_evidence).unwrap_or(if file_io { 0x52 } else { 0x50 });
     let (word_refs, byte_refs, sites) = collect_ds_refs(code);
     let push_offs: HashSet<i64> =
         sites.iter().map(|(off, _)| *off).collect();

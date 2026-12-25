@@ -1,62 +1,56 @@
-"""Where TPC 7.0 places the first variable of a program.
+"""Probe the ds:0050/0052 program-data base trigger (7.01/7.0).
 
-Hypothesis: the data of a program starts at ds:0050h, or at ds:0052h when
-the program links the text I/O of System. A store after a far call, such
-as the result of GetMem or Random, says nothing about the base.
+DIGIWARR's globals start at ds:0052 in the original but the
+regenerated link places them at ds:0050 - every synthetic
+cell lands 2 bytes early. The decompiler's model says file
+I/O moves the base; what exactly pulls the extra System
+bytes is unpinned. Cases, each with a sentinel first global
+whose MAP offset is read back: plain program (DBP), Text
+var declared only (DBT), Assign call in main (DBA), file
+use only inside a uses-unit (DBU via DBUU), Write to Output
+(DBW), Reset/Rewrite triad (DBR).
+DBQ keeps I/O-like text inside an Assign filename and a comment.
 
-Each case declares `var X: Word` and stores `X := $1234` last, after:
-D0 nothing; D1 New on a ^Integer; D2 Random(10); D3 Write('a');
-D4 Eof(Input); D5 IOResult; D6 ParamCount; D7 Halt(1); D8 an untyped
-file Assign and Reset; D9 GetMem and FreeMem; DA Crt ReadKey; DB UpCase.
-Print the operand of the final `mov word ptr [X], 1234h`.
-
-Run: TMPDIR=$PWD/build/tmp TPDECOMP_EMU=dosbox python3 probes/py/database_probe.py
+Run: TMPDIR=build/tmp PYTHONPATH=.:tests python3 probes/py/database_probe.py
 """
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
 import emu
-from tpdecomp.mz import main_segment, parse_mz
+from tpdecomp.mapfile import parse_map
 
-BODIES = {
-    "D0": ("", ""),
-    "D1": ("P: ^Integer;", "New(P);"),
-    "D2": ("W: Word;", "W := Random(10);"),
-    "D3": ("", "Write('a');"),
-    "D4": ("B: Boolean;", "B := Eof(Input);"),
-    "D5": ("W: Word;", "W := IOResult;"),
-    "D6": ("W: Word;", "W := ParamCount;"),
-    "D7": ("", "if X = 1 then Halt(1);"),
-    "D8": ("F: file;", "Assign(F, 'a'); Reset(F);"),
-    "D9": ("P: Pointer;", "GetMem(P, 4); FreeMem(P, 4);"),
-    "DA": ("C: Char;", "C := ReadKey;"),
-    "DB": ("C: Char;", "C := UpCase(C);"),
+SRC = {
+    "DBP": "program DBP;\nvar FirstCell: Integer;\nbegin\n  FirstCell := 1;\nend.\n",
+    "DBT": "program DBT;\nvar FirstCell: Integer;\nvar F: Text;\nbegin\n  FirstCell := 1;\nend.\n",
+    "DBA": "program DBA;\nvar FirstCell: Integer;\nvar F: Text;\nbegin\n  Assign(F, 'x');\n  FirstCell := 1;\nend.\n",
+    "DBQ": ("program DBQ;\nvar FirstCell: Integer;\nvar F: Text;\nbegin\n"
+             "  Assign(F, 'WriteLn(');\n  { ReadLn; }\n  FirstCell := 1;\nend.\n"),
+    "DBW": "program DBW;\nvar FirstCell: Integer;\nbegin\n  Write('x');\n  FirstCell := 1;\nend.\n",
+    "DBR": "program DBR;\nvar FirstCell: Integer;\nvar F: Text;\nbegin\n  Assign(F, 'x');\n  Rewrite(F);\n  FirstCell := 1;\nend.\n",
+    "DBUU": ("unit DBUU;\ninterface\nprocedure PP; far;\n"
+             "implementation\nvar F: Text;\n"
+             "procedure PP;\nbegin\n  Assign(F, 'x');\nend;\nend.\n"),
+    "DBU": "program DBU;\nuses DBUU;\nvar FirstCell: Integer;\nbegin\n  PP;\n  FirstCell := 1;\nend.\n",
+    "DBXU": ("unit DBXU;\ninterface\nprocedure PP; far;\n"
+             "implementation\n"
+             "procedure PP;\nbegin\n  Write('x');\nend;\nend.\n"),
+    "DBX": "program DBX;\nuses DBXU;\nvar FirstCell: Integer;\nbegin\n  PP;\n  FirstCell := 1;\nend.\n",
+    "DBF": "program DBF;\nvar FirstCell: Integer;\nbegin\n  if False then Write('x');\n  FirstCell := 1;\nend.\n",
+    "DBI": "program DBI;\nvar FirstCell: Integer;\nbegin\n  FirstCell := IOResult;\nend.\n",
 }
 
-
-def source(name, declarations, statements):
-    uses = "uses Crt; " if name == "DA" else ""
-    return f"program {name}; {uses}var X: Word; {declarations}\nbegin {statements} X := $1234 end.\n"
-
-
-def main():
-    cases = {name: source(name, *body) for name, body in BODIES.items()}
-    outputs = emu.compile_all("7.0", cases, timeout=100)
-    for name in cases:
-        if name + ".EXE" not in outputs:
-            print(name, outputs[name + ".LOG"].decode("latin1")[-160:].strip())
-            continue
-        mz = parse_mz(outputs[name + ".EXE"])
-        lo, hi = main_segment(mz)
-        code = bytes(mz.image[lo:hi])
-        at = code.rfind(b"\xc7\x06")
-        while at >= 0 and code[at + 4:at + 6] != b"\x34\x12":
-            at = code.rfind(b"\xc7\x06", 0, at)
-        print(name, "X at", hex(int.from_bytes(code[at + 2:at + 4], "little")) if at >= 0 else "?")
-
-
-if __name__ == "__main__":
-    main()
+for version in ("7.01", "7.0"):
+    out = emu.compile_all(version, SRC, timeout=300, objects={})
+    for stem in ("DBP", "DBT", "DBA", "DBQ", "DBW", "DBR", "DBU", "DBX", "DBF", "DBI"):
+        assert out.get(stem + ".EXE") is not None, \
+            (stem, out.get(stem + ".LOG", b"")[-300:])
+        m = parse_map(out[stem + ".MAP"])
+        hits = [(seg, off) for (seg, off), name in m.publics.items()
+                if name == "FirstCell"]
+        if stem == "DBQ":
+            assert [off for _, off in hits] == [0x50], (version, hits)
+        print(version, stem, "FirstCell at", [(hex(s), hex(o)) for s, o in hits])
+print("DATABASE-PROBE-OK")
