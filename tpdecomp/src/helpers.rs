@@ -331,8 +331,9 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     // (`cwd` widens it for Write in `corpus/synthetic/small/M43.EXE`).
     ("558bec1ec5760afcac0ac0742c8ad032", "ffffffffffffffffffffffffffffffff", "str_pos", 8, true),
     // `{$R+}`: dx:ax against the LongInt bounds at cs:di, then run-time
-    // error 201 (`probes/py/rangecheck_probe.py`).
-    ("8bf4368e4402263b55027f077c14263b05720f", "ffffffffffffffffffffffffffffffffffffff", "range_check", 0, false),
+    // error 201. The Real and ordinal probes share this entry window
+    // (`probes/py/realops_probe.py` RCHK and `probes/py/rangecheck_probe.py`).
+    ("8bf4368e4402263b55027f077c14263b", "ffffffffffffffffffffffffffffffff", "range_check", 0, false),
     // `{$Q+}`: run-time error 215 after an arithmetic overflow
     // (`corpus/synthetic/small/M21.EXE`).
     ("b8d700e90000", "ffffffff0000", "overflow_error", 0, false),
@@ -360,9 +361,6 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     ("5253500ee8a8ff8bc88bf38bfa585b5a", "ffffffffff0000ffffffffffffffffff", "real_frac", 0, false),
     ("8bc88bf38bfae800007229cb", "ffffffffffffff0000ffffff", "real_sqr", 0, false),
     ("b501e800007201cb", "ffffff0000ffffff", "real_round", 0, false),
-    // {$R+}: the value in dx:ax against the LongInt bounds at cs:di of the
-    // caller (probe RCHK in `probes/py/realops_probe.py`).
-    ("8bf4368e4402263b55027f077c14263b", "ffffffffffffffffffffffffffffffff", "range_check", 0, false),
     // InOutRes moves with the data like ExitCode (`83 3E 4C 00` in
     // `corpus/synthetic/large/7.0d/A6.EXE`).
     ("833e3c00007501cba13c00e970fe8bf4", "ffff0000ffffffffff0000ffffffffff", "io_check", 0, false),

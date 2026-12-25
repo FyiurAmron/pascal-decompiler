@@ -390,7 +390,7 @@ fn append_carved(
     }
 }
 
-fn carve_cells(
+pub(crate) fn carve_cells(
     items: Vec<DataItem>, cuts: impl IntoIterator<Item = (i64, i64)>, label: &str,
 ) -> Vec<DataItem> {
     let mut cuts: Vec<_> = cuts.into_iter().filter(|&(offset, _)| offset % 2 == 0)
@@ -655,6 +655,7 @@ pub struct GlobalLayouts<'a> {
     pub pointers: &'a IndexMap<i64, PointerLayout>,
     pub tables: &'a IndexMap<i64, TableLayout>,
     pub records: &'a IndexMap<i64, RecordLayout>,
+    /// Lower bounds of record arrays and indexed byte buffers.
     pub record_bases: &'a IndexMap<i64, i64>,
     pub overlays: &'a HashSet<i64>,
 }
@@ -784,6 +785,10 @@ pub(crate) fn render_global_record(
             "filler" => ('F', filler(size)),
             "byte" => ('B', "Byte".to_owned()),
             "shortint" => ('B', "ShortInt".to_owned()),
+            "bytes" => {
+                let lo = layouts.record_bases.get(&offset).copied().unwrap_or(0);
+                ('B', format!("array[{lo}..{}] of Byte", lo + size - 1))
+            }
             "shbytes" => ('B', format!("array[0..{}] of ShortInt", size - 1)),
             _ => ('B', format!("array[0..{}] of Byte", size - 1)),
         };

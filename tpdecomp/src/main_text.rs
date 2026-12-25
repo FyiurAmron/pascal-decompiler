@@ -1033,6 +1033,13 @@ fn reconstruct_main_70_once(
         ..SpanCtx::default()
     };
     crate::low_data::bind_low_tables(&mut context, &bundle.low_tables);
+    let (lower_bounds, typed_constants) = if program_route && !items.is_empty()
+        && crate::config::active().layout_flags().runtime_evidence
+    {
+        let bounds = crate::main_arrays::bind(&mut context, body, &mut items, &helper_names);
+        let constants = crate::main_constants::bind(&mut context, body, &exe, data_paragraph, &helper_names, &mut items);
+        (bounds, constants)
+    } else { (IndexMap::new(), None) };
     let pre_context = context.clone();
     if let Some(globals) = &bundle.globals {
         context.string_caps.clone_from(&globals.variables.string_caps);
@@ -1686,6 +1693,7 @@ fn reconstruct_main_70_once(
     if !bundle.uses.is_empty() {
         source.push(format!("uses {};", bundle.uses.join(", ")));
     }
+    source.extend(typed_constants.into_iter().flatten());
     if items.first().is_some_and(|(_, offset, _)| *offset == 0x52)
         && !groups.iter().any(|(_, lines)| visible_io(lines.iter().map(String::as_str)))
         && !procedures.as_ref().is_some_and(|procedures| visible_io(procedures.lines.iter().map(String::as_str)))
@@ -1725,7 +1733,7 @@ fn reconstruct_main_70_once(
         });
         if library { None } else { Some(global_record(&items, *base, &skip, GlobalLayouts {
             pointers: &IndexMap::new(), tables: &IndexMap::new(), records: &IndexMap::new(),
-            record_bases: &IndexMap::new(), overlays: &HashSet::new(),
+            record_bases: &lower_bounds, overlays: &HashSet::new(),
         }, comments).ok_or("main data declarations declined")?.fields) }
     } else {
         None

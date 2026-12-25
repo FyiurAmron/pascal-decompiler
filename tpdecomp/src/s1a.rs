@@ -7169,6 +7169,12 @@ pub fn str_pair_cmp(
     i64,
     &'static str,
 )> {
+    str_pair_relation(v, index, helper_names, false)
+}
+
+pub(crate) fn str_pair_relation(
+    v: &[MInsn], index: i64, helper_names: &HashMap<i64, String>, ordered: bool,
+) -> Option<(crate::m1::OperandArm, crate::m1::OperandArm, i64, i64, &'static str)> {
     let left = crate::m1::str_operand_arm(v, index)?;
     let mut pos = index + operand_arm_used(&left);
     let right = crate::m1::str_operand_arm(v, pos)?;
@@ -7185,14 +7191,18 @@ pub fn str_pair_cmp(
         Some(name) if name == "str_eq" => {}
         _ => return None,
     }
-    if jump.reloc
-        || ((jump.id != X86_INS_JE || has_pfx(&jump.raw, &[0xF2])) && (jump.id != X86_INS_JNE || has_pfx(&jump.raw, &[0xF2])))
-        || jump.raw.len() != 2
-        || jump.branch_target.is_none()
-    {
+    if jump.reloc || jump.raw.len() != 2 || jump.branch_target.is_none() {
         return None;
     }
-    let text = if jump.id == X86_INS_JNE && !has_pfx(&jump.raw, &[0xF2]) { "=" } else { "<>" };
+    let text = match jump.raw[0] {
+        0x75 if jump.id == X86_INS_JNE => "=",
+        0x74 if jump.id == X86_INS_JE => "<>",
+        0x73 if ordered => "<",
+        0x72 if ordered => ">=",
+        0x77 if ordered => "<=",
+        0x76 if ordered => ">",
+        _ => return None,
+    };
     let length: i64 = slice_span(v, index, pos + 2)
         .iter()
         .map(|m| m.raw.len() as i64)

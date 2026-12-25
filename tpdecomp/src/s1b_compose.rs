@@ -1238,6 +1238,10 @@ impl Engine {
             "str_insert" => {
                 let size = number(m.stack.pop())?.text.parse().ok()?;
                 let target = address(m.stack.pop())?;
+                if matches!(target, Address::Param(offset) if self.ctx.slots.iter().any(|slot| slot.offset == offset && slot.is_result)) {
+                    m.param = true;
+                    m.wrote = true;
+                }
                 let source = address(m.stack.pop())?;
                 let source = self.compose_text(&source)?;
                 let target = self.compose_target(&target, size)?;
@@ -1486,6 +1490,9 @@ impl Engine {
             text = format!("{text}({})", args.join(", "));
         }
         let result = self.ctx.results.get(&target).cloned();
+        if result.is_none() && slots.iter().any(|slot| slot.is_var && slot.typename.eq_ignore_ascii_case("string")) {
+            m.called = true;
+        }
         if slots.iter().any(|slot| slot.is_result) {
             return self.compose_fill(m, text);
         }

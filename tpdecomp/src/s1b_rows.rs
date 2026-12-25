@@ -3446,8 +3446,54 @@ impl Engine {
         RowVerdict::Next
     }
 
+    /// UPD and UPR in probes/py/tconst_probe.py. A value string lives
+    /// in a frame copy. TPC recomputes the same subscript after the call.
+    fn frame_indexed_upcase(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let &[0x8b, reg @ (0xbe | 0x86), lo, hi] = code.first()?.raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        let (index, kind) = self.ctx.frame_locals.get(&depth)?;
+        let checked = reg == 0x86;
+        if checked {
+            if kind != "integer" || code.get(1)?.raw != [0x99]
+                || self.ctx.checked_bounds(code.get(2..4)?)? != (0, 255)
+                || code.get(4)?.raw != [0x8b, 0xf8] {
+                return None;
+            }
+        } else if kind != "word" && kind != "integer" {
+            return None;
+        }
+        let n = if checked { 5 } else { 1 };
+        let &[0x8a, 0x83, a, b] = code.get(n)?.raw.as_slice() else { return None };
+        let base = -i64::from(i16::from_le_bytes([a, b]));
+        let string = self.ctx.param_temps.get(&base)?;
+        let repeat = n + 3 + usize::from(checked);
+        if code.get(n + 1)?.raw != [0x50] || !self.is_helper(code.get(n + 2)?, "upcase")
+            || checked && code.get(n + 3)?.raw != [0x8a, 0xc8]
+            || !code[..n].iter().zip(code.get(repeat..repeat + n)?).all(|(x, y)| x.raw == y.raw && x.reloc == y.reloc)
+            || code.get(repeat + n)?.raw != [0x88, if checked { 0x8b } else { 0x83 }, a, b]
+        {
+            return None;
+        }
+        let span = &code[..=repeat + n];
+        if span.iter().any(|i| i.reloc && i.far_call.is_none())
+            || span[1..].iter().any(|i| self.label_addrs.contains(&i.addr)) {
+            return None;
+        }
+        let stop = self.take_rtl(pos, span.last()?.end() - span[0].addr)?;
+        let cell = format!("{string}[{index}]");
+        let line = format!("{cell} := UpCase({cell});");
+        self.commit_flat(pos, stop, if checked { format!("  {{$R+}} {line} {{$R-}}") } else { format!("  {line}") });
+        Some(stop)
+    }
+
     /// Twin of `attempt_upcase`.
     pub fn attempt_upcase(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.compose {
+            if let Some(stop) = self.frame_indexed_upcase(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let first = crate::span::at(&self.insns, pos);
         if first.id != X86_INS_MOV || first.reloc {
             return RowVerdict::Next;
@@ -4729,6 +4775,13 @@ impl Engine {
     /// Twin of `attempt_byte_table_store`: `T[C] := K`.
     pub fn attempt_byte_table_store(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
+        if let Some((count, line)) = self.ctx.indexed_stores.get(&first_addr).cloned().filter(|_| self.ctx.main_body) {
+            let stop = pos + count;
+            if stop <= self.insns.len() as i64 && (pos..stop).all(|n| !self.consumed.contains(&n)) {
+                self.commit_flat(pos, stop, line);
+                return RowVerdict::Commit(stop);
+            }
+        }
         let got = std::panic::catch_unwind(|| {
             s1a::byte_counter_load_adjust(
                 &self.insns,
@@ -8528,16 +8581,11 @@ impl Engine {
             let mut bounds = None;
             if (self.ctx.compose || self.ctx.main_body) && stop + 2 <= total {
                 let (load, check) = (&self.insns[stop as usize], &self.insns[stop as usize + 1]);
-                if let (&[0xbf, low, high], false) = (load.raw.as_slice(), load.reloc) {
-                    if self.is_helper(check, "range_check") {
-                        let at = i64::from(u16::from_le_bytes([low, high]));
-                        let Some(&crate::pool_constants::PoolConstant::Bounds(lo, hi)) = self.ctx.constants.get(&at)
-                        else {
-                            continue;
-                        };
-                        bounds = Some((lo, hi));
-                        stop += 2;
-                    }
+                if load.raw.first() == Some(&0xbf) && self.is_helper(check, "range_check") {
+                    let Some(range) = self.ctx.checked_bounds(&self.insns[stop as usize..stop as usize + 2])
+                    else { continue };
+                    bounds = Some(range);
+                    stop += 2;
                 }
             }
             let store = self.real_store_at(stop);
@@ -10476,7 +10524,7 @@ impl Engine {
     pub fn attempt_str_pair(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
-            s1a::str_pair_cmp(&self.insns, pos, &self.helper_names)
+            s1a::str_pair_relation(&self.insns, pos, &self.helper_names, self.ctx.compose)
         })
         .ok()
         .flatten();
@@ -10566,7 +10614,7 @@ impl Engine {
                     format!("  if {left} {text} {right} then {tail}");
                 if statement.len() <= crate::s1b::STATEMENT_CAP {
                     let mut flipped = None;
-                    if gtarget != self.ctx.body_end {
+                    if gtarget != self.ctx.body_end && matches!(text, "=" | "<>") {
                         let jmp = &self.insns[(total - 1) as usize];
                         let taken_rel =
                             if text == "<>" { "=" } else { "<>" };
@@ -10785,6 +10833,7 @@ impl Engine {
         // The standalone main takes the loop here when its tail stays raw.
         if self.ctx.main_body && !crate::config::active().layout_flags().runtime_evidence
             && !(self.ctx.compose && self.ctx.allow_for && self.descending_loop(pos + 3).is_some())
+            && !self.insns.get(pos as usize + 3).is_some_and(|ins| self.ctx.indexed_stores.contains_key(&ins.addr))
         {
             return RowVerdict::Next;
         }

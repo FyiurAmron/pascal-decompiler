@@ -29,6 +29,8 @@ pub mod low_data;
 pub mod main_text;
 mod main_prefix;
 mod main_procedures;
+mod main_arrays;
+mod main_constants;
 pub mod pool_constants;
 pub mod runtime_operands;
 pub mod m1;

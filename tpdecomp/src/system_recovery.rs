@@ -673,9 +673,9 @@ pub fn recovered_bundle(
     let main = result.sources.get_mut(main_file)?;
     if !system.pointers.is_empty() {
         restore_pointer_prefix(original, &mut result.sources, main_file, &system, pointer_base)?;
-    } else if system.data_prefix == [0, 0] || retained_prefix {
-        // TPC owns the first word. An existing low-data unit also keeps
-        // its prefix in place, so neither case needs a new carrier.
+    } else if system.data_prefix == [0, 0] || retained_prefix || main.contains("\nconst\n  C0002: ") {
+        // TPC owns the first word. An existing low-data unit or the
+        // program's own typed constants already retain the prefix.
         restore_stack(main, system.stack);
     } else {
         restore_data_prefix(&mut result.sources, main_file, system.data_prefix, system.stack)?;

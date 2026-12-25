@@ -72,6 +72,58 @@ fn body(name: &str) -> String {
 }
 
 #[test]
+fn indexed_strings_and_initialized_buffers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+    for version in ["7.0", "7.01"] {
+        for mode in ["d", "g", "r", "s"] {
+            let path = root.join(format!("corpus/synthetic/large/{version}{mode}/A6.EXE"));
+            let raw = fs::read(&path).unwrap();
+            let project = reconstruct_exe_bundle_without_ledger(&raw, &path, root, symbols.as_ref()).unwrap();
+            let source = &project.sources["A6.PAS"];
+            assert!(!source.contains("F0052:"), "typed constants already shift the globals");
+            for line in [
+                "A1[L258] := UpCase(A1[L258]);",
+                "TPD_CODE_PREFIX_02 := A1;",
+                "B0070: array[97..122] of Byte;",
+                "for B008E := 97 to 122 do",
+                "B0070[B008E] := B008E - 97;",
+                "TPD_CODE_PREFIX_01(G0090, 120);",
+                "C000A: string[5] = 'abc';",
+                "C0010: Word = 7;",
+                "G0090 := TPD_CODE_PREFIX_02(G0090) + C000A;",
+                "Inc(C0010);",
+                "Move(B0070, C0002, 8);",
+                "FillChar(B0070, 26, 0);",
+                "if G0090 < C000A then G0090 := '';",
+            ] {
+                assert!(source.contains(line), "{version}{mode}: missing {line}\n{source}");
+            }
+            assert_eq!(source.contains("{$R+} A1[L258]"), mode == "r");
+            assert_eq!(source.contains("{$R+,Q+} B0070["), mode == "r");
+        }
+    }
+}
+
+#[test]
+fn indexed_stores_require_matching_operands_and_bounds() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+    for (mode, bytes, statement) in [
+        ("d", &[0x88, 0x83, 0, 0xff][..], "UpCase(A1[L258])"),
+        ("r", &[97, 0, 0, 0, 122, 0, 0, 0][..], "B0070[B008E] :="),
+    ] {
+        let path = root.join(format!("corpus/synthetic/large/7.0{mode}/A6.EXE"));
+        let mut raw = fs::read(&path).unwrap();
+        let at = raw.windows(bytes.len()).position(|window| window == bytes).unwrap();
+        // Change just the store displacement or the upper index bound.
+        raw[at + bytes.len() / 2] ^= 1;
+        let source = reconstruct_exe_main(&raw, &path, root, symbols.as_ref(), &mut |_| {}).unwrap();
+        assert!(!source.contains(statement), "{source}");
+    }
+}
+
+#[test]
 fn synthetic_statements_match_their_sources() {
     for (name, statements) in [
         ("M01", &["G0050 := Copy(G0150, 1, 3);"][..]),

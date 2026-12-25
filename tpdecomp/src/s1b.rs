@@ -296,6 +296,8 @@ pub struct SpanCtx {
     pub body_end: i64,
     pub sigs: IndexMap<i64, IndexMap<i64, SigMirror>>,
     pub arrays: IndexMap<i64, (String, i64)>,
+    /// Validated byte table stores, keyed by the start of the loop body.
+    pub indexed_stores: IndexMap<i64, (i64, String)>,
     pub params: IndexMap<i64, Vec<ParamSlotMirror>>,
     pub slots: Vec<ParamSlotMirror>,
     pub frame_locals: IndexMap<i64, (String, String)>,
