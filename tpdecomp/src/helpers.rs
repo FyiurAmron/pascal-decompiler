@@ -350,6 +350,9 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     ("5253500ee8a8ff8bc88bf38bfa585b5a", "ffffffffff0000ffffffffffffffffff", "real_frac", 0, false),
     ("8bc88bf38bfae800007229cb", "ffffffffffffff0000ffffff", "real_sqr", 0, false),
     ("b501e800007201cb", "ffffff0000ffffff", "real_round", 0, false),
+    // {$R+}: the value in dx:ax against the LongInt bounds at cs:di of the
+    // caller (probe RCHK in `probes/py/realops_probe.py`).
+    ("8bf4368e4402263b55027f077c14263b", "ffffffffffffffffffffffffffffffff", "range_check", 0, false),
     // InOutRes moves with the data like ExitCode (`83 3E 4C 00` in
     // `corpus/synthetic/large/7.0d/A6.EXE`).
     ("833e3c00007501cba13c00e970fe8bf4", "ffff0000ffffffffff0000ffffffffff", "io_check", 0, false),
@@ -597,6 +600,7 @@ mod runtime_tests {
             (0xf2e, "0ac07405f6c6807406b8cf00e9d2f1b1"),
             (0xfd7, "f6c6809c80e67fb980d2bef717bf7231"),
             (0x107a, "558bec83ec060ac07503e9d00033c9f6"),
+            (0x10c0, "8bf4368e4402263b55027f077c14263b"),
         ] {
             let bytes = super::decode_hex(hex);
             code[at..at + bytes.len()].copy_from_slice(&bytes);
@@ -610,6 +614,7 @@ mod runtime_tests {
             (0xd6a, "real_mul"), (0xd70, "real_div"), (0xd8a, "real_round"), (0xdcc, "real_int"),
             (0xe1d, "real_frac"), (0xe31, "real_sqrt"), (0xe90, "real_cos"), (0xea3, "real_sin"),
             (0xf2e, "real_ln"), (0xfd7, "real_exp"), (0x107a, "real_arctan"), (0xd64, "real_sqr"),
+            (0x10c0, "range_check"),
         ] {
             assert_eq!(names.get(&at).map(String::as_str), Some(name), "{at:04X}");
         }

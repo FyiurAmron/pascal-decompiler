@@ -67,6 +67,19 @@ function F(X: Real): Real; begin F := X / 2 + 1 end;
 begin if F(2) > 1.5 then Halt end.
 """
 
+# RCHK: a local {$R+} around a Trunc or Round store compiles like the
+# {$R+,Q+} build of `corpus/synthetic/large/A6.PAS`: the result goes to the
+# range check with the bounds of the destination in di, then to the store.
+RCHK = """program RCHK;
+var R: Real; I: Integer; B: Byte; W: Word;
+begin
+  {$R+} I := Trunc(R); {$R-}
+  {$R+} I := Round(R * 2); {$R-}
+  {$R+} B := Trunc(R); {$R-}
+  {$R+} W := Round(R); {$R-}
+end.
+"""
+
 
 def system_code(mz, insns):
     calls = [insn for insn in insns if insn.far_call is not None]
@@ -97,8 +110,8 @@ def show(version, name, exe):
 
 def main():
     for version in ("7.0", "7.01"):
-        outputs = emu.compile_all(version, {"RP": RP, "RF": RF}, timeout=100)
-        for name in ("RP", "RF"):
+        outputs = emu.compile_all(version, {"RP": RP, "RF": RF, "RCHK": RCHK}, timeout=100)
+        for name in ("RP", "RF", "RCHK"):
             exe = outputs.get(name + ".EXE")
             if exe is None:
                 print(version, name, outputs.get(name + ".LOG", b"").decode("latin1")[-200:])

@@ -8523,6 +8523,23 @@ impl Engine {
                     stop += 2;
                 }
             }
+            // Under {$R+} the value goes to the range check with the bounds of
+            // the destination (probe RCHK in `probes/py/realops_probe.py`).
+            let mut bounds = None;
+            if (self.ctx.compose || self.ctx.main_body) && stop + 2 <= total {
+                let (load, check) = (&self.insns[stop as usize], &self.insns[stop as usize + 1]);
+                if let (&[0xbf, low, high], false) = (load.raw.as_slice(), load.reloc) {
+                    if self.is_helper(check, "range_check") {
+                        let at = i64::from(u16::from_le_bytes([low, high]));
+                        let Some(&crate::pool_constants::PoolConstant::Bounds(lo, hi)) = self.ctx.constants.get(&at)
+                        else {
+                            continue;
+                        };
+                        bounds = Some((lo, hi));
+                        stop += 2;
+                    }
+                }
+            }
             let store = self.real_store_at(stop);
             let Some(((tag, val), kind, length)) = store else {
                 continue;
@@ -8553,7 +8570,23 @@ impl Engine {
             let Some(dest) = dest else {
                 continue;
             };
-            let statement = format!("  {dest} := {function}({text}){delta};");
+            let statement = match bounds {
+                None => format!("  {dest} := {function}({text}){delta};"),
+                Some(bounds) => {
+                    let declared = s1b_help::word_ref_entry(&self.ctx, &tag, val).map(|entry| entry.1);
+                    let range = match declared.as_deref() {
+                        Some("integer") => (-32768, 32767),
+                        Some("word") => (0, 65535),
+                        Some("byte") => (0, 255),
+                        Some("shortint") => (-128, 127),
+                        _ => continue,
+                    };
+                    if range != bounds {
+                        continue;
+                    }
+                    format!("  {{$R+}} {dest} := {function}({text}){delta}; {{$R-}}")
+                }
+            };
             if statement.len() > crate::s1b::STATEMENT_CAP {
                 continue;
             }
