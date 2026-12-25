@@ -37,9 +37,9 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
-- Compare `tools/tpc-static` and `tools/tpc-aot` with stock emu2 on the
-  synthetic project link sweep, checking bytes and whole-sweep time before
-  backend selection.
+- Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
+  for `tools/tpc-static`, `tools/tpc-aot` and stock emu2 before backend
+  selection.
 - Probe checked file opens after a genuinely incomplete unit decode.
 - Check split data placement when a symbolic consumer keeps the section
   after the gap live.

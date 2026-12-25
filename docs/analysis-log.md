@@ -13299,6 +13299,25 @@ at (8, 0) and (25, 0) throughout and are omitted.
   in `vision_lowtwoarr.md`. With TPC 7.01 under emu2 and DOSBox-X, G and L
   add 23 in AX before scaling the index and add zero in DI. The new GD
   and LD controls read the second table directly and add 002Eh in DI.
+- 2026-12-25 Static TPC synthetic links and optimization comparison:
+  - The existing standalone decompiler rebuilt all 143 synthetic EXEs
+    byte-for-byte on the first link. The scratch `EMU2_DIR` adapter in
+    `build/tmp/static-sweep/` matched each staged TPC.EXE by its bytes and
+    ran the corresponding native compiler. Execution logs showed no
+    emulator fallback. The adapter saved EXEs for direct comparison; the
+    decompiler's two SHA-256 records also matched each input.
+  - TPC 7.01 handled 120 projects (164 invocations), 7.0 handled 23 (44
+    invocations). All 208 exited successfully. The 65 extra calls were
+    for projects with recovered SYSTEM.TPU. No project selected 5.5, so
+    this sweep adds no 5.5 coverage. The single-job run used nice 19;
+    evidence: `build/tmp/static-sweep/run-mv4dcen3/`.
+  - Matched GCC 15.2 builds of the TPC 7.01 runner passed all 12 strict
+    cases each. In 40 measured pairs compiling CATALOG with `/GD`, median
+    wall time was 24.75 ms at `-O2` and 20.05 ms at `-O3`; median CPU time
+    was 21.88 and 17.82 ms respectively. Runner sizes were 2,893,720 and
+    3,264,224 bytes. EXE and MAP bytes matched the stock emu2 reference.
+    Host load was high (one-minute load 15.08 at start, eight CPUs
+    available). Evidence: `build/tmp/static-bench/opt.UUej65GM/`.
 - 2026-12-25 Standalone Linux x86-64 TPC runners (`tools/tpc-static`):
   - The offline generator follows direct transfers and infers indirect
     targets from compiler tables and callbacks. Generated C links blocks
