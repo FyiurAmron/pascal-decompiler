@@ -37,8 +37,9 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
-- Compare `tools/tpc-aot` with stock emu2 on the synthetic project link
-  sweep, checking output bytes and whole-sweep time before backend selection.
+- Compare `tools/tpc-static` and `tools/tpc-aot` with stock emu2 on the
+  synthetic project link sweep, checking bytes and whole-sweep time before
+  backend selection.
 - Probe checked file opens after a genuinely incomplete unit decode.
 - Check split data placement when a symbolic consumer keeps the section
   after the gap live.
@@ -77,7 +78,7 @@ No explanations, finished items or narration shall be placed here.
   (rows decline them to asm; zero cases in BOMBKI units).
 - Place kept-but-clusterless TPU sections (main-only-referenced sit at cum per
   D4; zero BOMBKI cases).
-- Thin TPC emulation layer to replace the DOSBox-X/DOSEMU dependency.
+- Integrate verified local static TPC runners into compiler selection.
 - Custom thin project/machine-targeted decoder.
 - Finish the [Python-to-Rust migration](docs/rust-porting-todo.md): audit
   outstanding standalone contracts, reconcile CLI artifacts and replace

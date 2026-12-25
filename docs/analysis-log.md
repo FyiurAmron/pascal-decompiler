@@ -13299,6 +13299,26 @@ at (8, 0) and (25, 0) throughout and are omitted.
   in `vision_lowtwoarr.md`. With TPC 7.01 under emu2 and DOSBox-X, G and L
   add 23 in AX before scaling the index and add zero in DI. The new GD
   and LD controls read the second table directly and add 002Eh in DI.
+- 2026-12-25 Standalone Linux x86-64 TPC runners (`tools/tpc-static`):
+  - The offline generator follows direct transfers and infers indirect
+    targets from compiler tables and callbacks. Generated C links blocks
+    with enforced tail calls. DOS and BIOS services use live guest state.
+    Unrecognized destinations trap. Compiler selection remains unchanged.
+  - GCC 15.2 `-O0` runners matched stock emu2 in three pairs per case:
+    8 cases for installed TPC 5.5 and 12 each for 7.0 and 7.01. This
+    includes the full syntax diagnostic and byte comparisons of generated
+    files. The 7.01 `-O2` runner also matched all 12. The unoptimized
+    audits counted 7,445, 9,510 and 9,516 blocks respectively. GCC inlined
+    some successors at `-O2`; the 7.01 optimized audit reproduced the ELF
+    byte-for-byte with a matching compile and link.
+  - `tests/mutation.py` independently found the same 21,164, 24,903 and
+    24,919 instruction starts as the respective manifests. All required
+    edges were present, with ten extra conservative callback candidates
+    per 7.x image. These walks can miss paths and writes through segment
+    aliases or DOS. They do not establish that all code is immutable.
+  - All 47 Rust tests including the installed-image check passed, as did
+    `tests/runtime.sh` for CPU state, arithmetic, strings and clock services.
+    The BOMBKI Python `--only-main -v` smoke took 7.122 s wall.
 - 2026-12-25 Local static TPC runners (`tools/tpc-aot`):
   - The Rust generator emitted 4,681 blocks for the installed TPC 5.5
     and 4,669 each for 7.0 and 7.01. GCC 15.2 built each runner with
