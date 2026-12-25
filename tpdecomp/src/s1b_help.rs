@@ -1855,7 +1855,9 @@ pub fn word_table_text(
         counter = name;
     } else {
         let var = ctx.variables.get(&ident)?;
-        if var.1 != "byte" {
+        if space == "global_word" {
+            if !matches!(var.1.as_str(), "integer" | "word") { return None; }
+        } else if var.1 != "byte" {
             return None;
         }
         counter = var_text(ctx, ident, var);

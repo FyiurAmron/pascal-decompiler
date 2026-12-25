@@ -10846,12 +10846,22 @@ impl Engine {
             return RowVerdict::Next;
         }
         let init = &self.insns[pos as usize];
-        let skip = &self.insns[pos as usize + 1];
-        let step = &self.insns[pos as usize + 2];
+        // A zero Integer initializer uses xor ax,ax; mov [counter],ax.
+        let zero = self.ctx.main_body && init.raw == [0x31, 0xc0];
+        let body_pos = pos + 3 + i64::from(zero);
+        if body_pos > total { return RowVerdict::Next; }
+        let skip = &self.insns[body_pos as usize - 2];
+        let step = &self.insns[body_pos as usize - 1];
         if init.reloc || skip.reloc || step.reloc {
             return RowVerdict::Next;
         }
-        let (width, mut start_val) = if init.raw.len() == 6
+        let (width, mut start_val) = if zero {
+            let store = &self.insns[pos as usize + 1];
+            if store.reloc || !matches!(store.raw.as_slice(), [0xa3, _, _]) {
+                return RowVerdict::Next;
+            }
+            (2, 0)
+        } else if init.raw.len() == 6
             && init.raw[0] == 0xc7
             && init.raw[1] == 0x06
         {
@@ -10867,7 +10877,8 @@ impl Engine {
         } else {
             return RowVerdict::Next;
         };
-        let var_off = i64::from(init.raw[2]) | (i64::from(init.raw[3]) << 8);
+        let dest = if zero { &self.insns[pos as usize + 1].raw[1..] } else { &init.raw[2..] };
+        let var_off = i64::from(u16::from_le_bytes([dest[0], dest[1]]));
         if skip.raw != [0xeb, 0x04]
             || step.raw.len() != 4
             || step.addr != insn_end(skip)
@@ -10887,7 +10898,7 @@ impl Engine {
         let loop_top = step.addr;
         let body_start = insn_end(step);
         let mut tail_pos = None;
-        for k in pos + 3..total {
+        for k in body_pos..total {
             let ins = &self.insns[k as usize];
             if (ins.id == X86_INS_JNE && !has_pfx(&ins.raw, &[0xF2]))
                 && ins.raw.len() == 2
@@ -10900,7 +10911,7 @@ impl Engine {
         let Some(tail_pos) = tail_pos else {
             return RowVerdict::Next;
         };
-        if tail_pos < pos + 3 {
+        if tail_pos < body_pos {
             return RowVerdict::Next;
         }
         let tcmp = &self.insns[tail_pos as usize];
@@ -10949,13 +10960,13 @@ impl Engine {
             self.ctx.body_end
         };
         let tail_start = tcmp.addr;
-        if (pos..pos + 3).any(|k| self.consumed.contains(&k))
+        if (pos..body_pos).any(|k| self.consumed.contains(&k))
             || (tail_pos..end_pos).any(|k| self.consumed.contains(&k))
         {
             return RowVerdict::Next;
         }
         let mut own = std::collections::HashSet::new();
-        for k in pos..pos + 3 {
+        for k in pos..body_pos {
             own.insert(self.insns[k as usize].addr);
         }
         for k in tail_pos..end_pos {
@@ -10984,7 +10995,7 @@ impl Engine {
                 }
             }
         }
-        for k in pos + 3..tail_pos {
+        for k in body_pos..tail_pos {
             let ins = &self.insns[k as usize];
             let target = ins.branch_target;
             if target.is_none()
@@ -11036,7 +11047,7 @@ impl Engine {
         }
         let init_addr = init.addr;
         let is_integer = entry.1 == "integer";
-        for n in pos..pos + 3 {
+        for n in pos..body_pos {
             self.consumed.insert(n);
         }
         for n in tail_pos..end_pos {
@@ -11046,7 +11057,7 @@ impl Engine {
             init_addr,
             (body_start, tail_start, end, header, None, is_integer, None),
         );
-        RowVerdict::Commit(pos + 3)
+        RowVerdict::Commit(body_pos)
     }
 
     /// Twin of `attempt_lea_assign`: frame string assign.

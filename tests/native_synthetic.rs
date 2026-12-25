@@ -124,6 +124,16 @@ fn indexed_stores_require_matching_operands_and_bounds() {
 }
 
 #[test]
+fn zero_based_loop_writes_initialized_integers() {
+    let main = body("M39");
+    for line in ["C0002: array[0..2] of Integer = (1, 2, 3);",
+        "for G0058 := 0 to 2 do WriteLn(C0002[G0058]);"] {
+        assert!(main.lines().any(|text| text.trim() == line), "{line}\n{main}");
+    }
+    assert!(!main.contains("F0052") && !main.contains("P0050"), "{main}");
+}
+
+#[test]
 fn synthetic_statements_match_their_sources() {
     for (name, statements) in [
         ("M01", &["G0050 := Copy(G0150, 1, 3);"][..]),

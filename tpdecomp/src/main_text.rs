@@ -864,12 +864,12 @@ fn reconstruct_main_70_once(
         .find(|&(start, _)| Some(start) == system)
         .and_then(|(start, end)| exe.image.get(start as usize * 16..(end as usize * 16).min(exe.image.len())));
     let system_helpers = system_bytes.map(crate::helpers::runtime_shape_offsets).unwrap_or_default();
-    let helpers: IndexMap<_, _> = system_helpers.into_iter().map(|(offset, shape)| {
+    let mut helpers: IndexMap<_, _> = system_helpers.into_iter().map(|(offset, shape)| {
         (offset, crate::model::HelperMirror {
             name: shape.name, pops: shape.pops, framed: shape.framed, note: shape.note,
         })
     }).collect();
-    let helper_names = helpers.iter().map(|(&offset, helper)| (offset, helper.name.clone())).collect();
+    let mut helper_names = helpers.iter().map(|(&offset, helper)| (offset, helper.name.clone())).collect();
     let data_paragraph = exe.reloc_targets().into_iter().max().unwrap_or(exe.ss);
     let data_size = (exe.ss - data_paragraph) * 16;
     let body = &main.instructions[split.body.clone()];
@@ -923,6 +923,35 @@ fn reconstruct_main_70_once(
             items = crate::file_cells::carve_read_strings(items, body, &helper_names);
         }
     }
+    // A signed load at ds:[di+2] after doubling the index addresses a
+    // zero-based Integer array. Its initialized bytes precede System;
+    // the same size must be accounted for by the initial variable gap.
+    let integer_prefix = (|| {
+        if !crate::config::active().layout_flags().runtime_evidence || bundle.globals.is_some() {
+            return None;
+        }
+        let (kind, base, size) = items.first()?;
+        if kind != "filler" || *base != 0x52 || *size > 64 || size % 2 != 0 { return None; }
+        let range = crate::bundle_data::system_data_range(&exe, data_paragraph)?;
+        if range.start != size + 2 { return None; }
+        let start = (data_paragraph * 16 + 2) as usize;
+        let bytes = exe.image.get(start..start + *size as usize)?;
+        let (offset, shape) = crate::helpers::shifted_io_check(system_bytes?, *size)?;
+        let mut names = helper_names.clone();
+        names.insert(offset, shape.name.clone());
+        if !(0..body.len()).any(|pos| matches!(
+            crate::s1a::write_int_plaintable_call(body, pos as i64, &names),
+            Some((_, ("global_word", _, 0, 2, 2), true, ..))
+        )) { return None; }
+        helper_names = names;
+        helpers.insert(offset, crate::model::HelperMirror {
+            name: shape.name, pops: shape.pops, framed: shape.framed, note: shape.note,
+        });
+        let values = bytes.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]]).to_string())
+            .collect::<Vec<_>>().join(", ");
+        Some((size / 2, values))
+    })();
+    if integer_prefix.is_some() { items.remove(0); }
     let stock_data: Vec<_> = bundle.code_units.iter().filter_map(|(&paragraph, (name, _))| {
         let (input, _) = system_files.filter(|_| !items.is_empty())?;
         let (start, end) = exe.relocation_segment_ranges().into_iter().find(|&(start, _)| start == paragraph)?;
@@ -1033,13 +1062,17 @@ fn reconstruct_main_70_once(
         ..SpanCtx::default()
     };
     crate::low_data::bind_low_tables(&mut context, &bundle.low_tables);
-    let (lower_bounds, typed_constants) = if program_route && !items.is_empty()
+    let (lower_bounds, typed_constants) = if program_route && integer_prefix.is_none() && !items.is_empty()
         && crate::config::active().layout_flags().runtime_evidence
     {
         let bounds = crate::main_arrays::bind(&mut context, body, &mut items, &helper_names);
         let constants = crate::main_constants::bind(&mut context, body, &exe, data_paragraph, &helper_names, &mut items);
         (bounds, constants)
     } else { (IndexMap::new(), None) };
+    if let Some((count, _)) = integer_prefix {
+        context.variables.insert(2, ("C0002".into(), "table".into()));
+        context.table_layouts.insert(2, (count, 2, "integer".into(), None));
+    }
     let pre_context = context.clone();
     if let Some(globals) = &bundle.globals {
         context.string_caps.clone_from(&globals.variables.string_caps);
@@ -1722,6 +1755,10 @@ fn reconstruct_main_70_once(
         source.extend_from_slice(types);
         source.extend(pool_types);
         source.extend(formal_types.into_iter().map(|(cap, name)| format!("  {name} = string[{cap}];")));
+    }
+    if let Some((count, values)) = integer_prefix {
+        source.push("const".into());
+        source.push(format!("  C0002: array[0..{}] of Integer = ({values});", count - 1));
     }
     let fields = if let Some(globals) = &bundle.globals {
         (!globals.fields.is_empty()).then(|| globals.fields.clone())

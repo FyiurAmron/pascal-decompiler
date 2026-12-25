@@ -7697,7 +7697,13 @@ pub fn write_int_plaintable_call(
     let ((space, ident), arm_len) =
         std::panic::catch_unwind(|| plaintable_byte_arm(v, pos))
             .ok()
-            .flatten()?;
+            .flatten().or_else(|| {
+                if !crate::config::active().layout_flags().runtime_evidence { return None; }
+                let [index, shift] = v.get(pos as usize..pos as usize + 2)? else { return None };
+                let [0x8b, 0x3e, lo, hi] = *index.raw.as_slice() else { return None };
+                (!index.reloc && !shift.reloc && shift.raw == [0xd1, 0xe7])
+                    .then_some((("global_word", i64::from(u16::from_le_bytes([lo, hi]))), 2))
+            })?;
     let pos = pos + arm_len;
     if pos + 4 > total {
         return None;

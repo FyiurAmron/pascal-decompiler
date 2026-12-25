@@ -418,6 +418,18 @@ pub fn runtime_shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape
     found
 }
 
+/// Both the compare and the load in the stock check address InOutRes.
+/// A typed constant before System shifts that cell by the payload size.
+pub(crate) fn shifted_io_check(code: &[u8], size: i64) -> Option<(i64, HelperShape)> {
+    let &(hex, name, pops, framed, note) = SHAPES.iter().find(|row| row.1 == "io_check")?;
+    let mut check = decode_hex(hex);
+    let cell = u16::from_le_bytes([check[2], check[3]]).checked_add(u16::try_from(size).ok()?)?;
+    check[2..4].copy_from_slice(&cell.to_le_bytes());
+    check[9..11].copy_from_slice(&cell.to_le_bytes());
+    let offset = memchr::memmem::find(code, &check)?;
+    Some((offset as i64, shape(name, pops, framed, note)))
+}
+
 pub fn shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape> {
     let mut found = indexmap::IndexMap::new();
     for at in 0..code.len().saturating_sub(16) {
