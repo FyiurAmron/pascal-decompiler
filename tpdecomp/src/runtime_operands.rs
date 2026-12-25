@@ -30,6 +30,7 @@ fn positions(name: &str) -> (&'static [usize], Option<usize>) {
         "text_write_str" => (&[1], Some(3)),
         "text_write_char" => (&[], Some(2)),
         "text_write_long" => (&[], Some(3)),
+        "text_write_real" => (&[], Some(5)),
         "text_writeln" | "text_write_close" | "text_readln" => (&[], Some(0)),
         "text_read_int" | "text_read_char" => (&[], Some(0)),
         "text_read_str" => (&[1], Some(3)),
@@ -47,6 +48,7 @@ fn popped(name: &str) -> Option<usize> {
         "str_insert_stmt" => 6,
         "text_write_char" => 2,
         "text_write_str" | "text_write_long" | "text_read_str" => 3,
+        "text_write_real" => 5,
         "text_read_int" | "text_read_char" | "io_check" => 0,
         _ => return None,
     })

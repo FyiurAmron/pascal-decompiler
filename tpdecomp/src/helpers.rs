@@ -337,6 +337,42 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     ("b440ba6500558becc47e0ae8dcff751b", "ffffffffffffffffffffffff0000ffff", "file_write_typed", 4, true),
     // Erase(f): DOS function 41h on the name at offset 30h of the record.
     ("8bdc1e36c5570483c230b441cd211f73", "ffffffffffffffffffffffffffffffff", "file_erase", 4, false),
+    // The Real routines take and return dx:bx:ax (probe FUNCS and WRITE in
+    // `probes/py/realops_probe.py`; the same bytes in 7.0 and 7.01).
+    ("558bec83ec408b460a8b5e0c8b560e8b", "ffffffffffffffffffffffffffffffff", "text_write_real", 10, true),
+    ("3c6c725cb98321bea2dabf0f495280e6", "ffffffffffffffffffffffffffffffff", "real_sin", 0, false),
+    ("b98121bea2dabf0fc9e8abfb0ac07403", "ffffffffffffffffffff0000ffffffff", "real_cos", 0, false),
+    ("558bec83ec088bc88bf38bfa0ac0743c", "ffffffffffffffffffffffffffffffff", "real_sqrt", 0, true),
+    ("558bec83ec060ac07503e9d00033c9f6", "ffffffffffffffffffffff0000ffffff", "real_arctan", 0, true),
+    ("0ac07405f6c6807406b8cf00e950f4b1", "ffffffffffffffffffffffffff0000ff", "real_ln", 0, false),
+    ("f6c6809c80e67fb980d2bef717bf7231", "ffffffffffffffffffffffffffffffff", "real_exp", 0, false),
+    ("3ca873498bc88bf38bfa32e433db33d2", "ffffffffffffffffffffffffffffffff", "real_int", 0, false),
+    ("5253500ee8a8ff8bc88bf38bfa585b5a", "ffffffffff0000ffffffffffffffffff", "real_frac", 0, false),
+    ("8bc88bf38bfae800007229cb", "ffffffffffffff0000ffffff", "real_sqr", 0, false),
+    ("b501e800007201cb", "ffffff0000ffffff", "real_round", 0, false),
+    // InOutRes moves with the data like ExitCode (`83 3E 4C 00` in
+    // `corpus/synthetic/large/7.0d/A6.EXE`).
+    ("833e3c00007501cba13c00e970fe8bf4", "ffff0000ffffffffff0000ffffffffff", "io_check", 0, false),
+];
+
+/// Whether the System routine at `offset` takes a Real operand in
+/// dx:bx:ax or cx:si:di. The wrappers beside `real_mul` are found by their
+/// distance from it, like `s1b_help::real_helper` does.
+pub fn takes_real(names: &std::collections::HashMap<i64, String>, offset: i64) -> bool {
+    if let Some(name) = names.get(&offset) {
+        if name == "text_write_real" || name.starts_with("real_") && name != "real_random" {
+            return true;
+        }
+    }
+    let Some(mul) = names.iter().find(|(_, name)| *name == "real_mul").map(|(&at, _)| at) else { return false };
+    crate::s1b_help::REAL_WRAPPERS.iter().any(|&(delta, name)| delta == offset - mul && name != "int_to_real")
+}
+
+/// Real routines that take the operand in dx:bx:ax and leave the result
+/// there, with the Pascal function they implement.
+pub(crate) static REAL_FUNCTIONS: &[(&str, &str)] = &[
+    ("real_sin", "Sin"), ("real_cos", "Cos"), ("real_sqrt", "Sqrt"), ("real_arctan", "ArcTan"),
+    ("real_ln", "Ln"), ("real_exp", "Exp"), ("real_int", "Int"), ("real_frac", "Frac"), ("real_sqr", "Sqr"),
 ];
 
 /// `shape_offsets` with the shapes of `SHAPES_RUNTIME` under
@@ -345,6 +381,17 @@ pub fn runtime_shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape
     let mut found = shape_offsets(code);
     if !crate::config::active().layout_flags().runtime_evidence {
         return found;
+    }
+    // The catalog swaps the two Real wrappers below `real_mul`: the one 12h
+    // below it adds, the one 0Ch below subtracts (probe ADDSUB in
+    // `probes/py/realops_probe.py`), as `s1b_help::REAL_WRAPPERS` has them.
+    for shape in found.values_mut() {
+        let (name, note) = match shape.name.as_str() {
+            "real_add" => ("real_sub", "Real subtract wrapper: negates cx:si:di, then adds it to dx:bx:ax"),
+            "real_sub" => ("real_add", "Real add wrapper: adds cx:si:di to dx:bx:ax"),
+            _ => continue,
+        };
+        (shape.name, shape.note) = (name.to_owned(), note.to_owned());
     }
     let note = |name: &str| SHAPES_MASKED.iter().find(|shape| shape.2 == name).map_or("", |shape| shape.5);
     for &(fingerprint, mask, name, pops, framed) in SHAPES_RUNTIME {
@@ -530,5 +577,43 @@ mod runtime_tests {
         let found = runtime_shape_offsets(&code);
         assert_eq!(found.len(), 1);
         assert_eq!(found[&0x116].name, "halt");
+    }
+
+    #[test]
+    fn real_routines_and_wrappers_take_their_names() {
+        // The Real wrappers and routines of `corpus/synthetic/large/7.0d/A6.EXE`
+        // at their offsets there, with InOutRes at ds:004Ch.
+        let mut code = vec![0x90; 0x1100];
+        for (at, hex) in [
+            (0x291, "833e4c00007501cba14c00e970fe8bf4"),
+            (0x6fa, "558bec83ec408b460a8b5e0c8b560e8b"),
+            (0xd58, "e8ecfc723bcbe8e2fc7235cb8bc88bf38bfae89dfd7229cb0ac9742ae896fe721fcb"),
+            (0xd7a, "e807ffcbe82dffcbb500e863ff7209cbb501e85bff7201cb"),
+            (0xdcc, "3ca873498bc88bf38bfa32e433db33d2"),
+            (0xe1d, "5253500ee8a8ff8bc88bf38bfa585b5a"),
+            (0xe31, "558bec83ec088bc88bf38bfa0ac0743c"),
+            (0xe90, "b98121bea2dabf0fc9e8abfb0ac07403"),
+            (0xea3, "3c6c725cb98321bea2dabf0f495280e6"),
+            (0xf2e, "0ac07405f6c6807406b8cf00e9d2f1b1"),
+            (0xfd7, "f6c6809c80e67fb980d2bef717bf7231"),
+            (0x107a, "558bec83ec060ac07503e9d00033c9f6"),
+        ] {
+            let bytes = super::decode_hex(hex);
+            code[at..at + bytes.len()].copy_from_slice(&bytes);
+        }
+        let names: std::collections::HashMap<_, _> = runtime_shape_offsets(&code).into_iter()
+            .map(|(at, shape)| (at, shape.name)).collect();
+        // The Python catalog calls the wrapper 0Ch below the multiply an add.
+        assert_eq!(shape_offsets(&code)[&0xd5e].name, "real_add");
+        for (at, name) in [
+            (0x291, "io_check"), (0x6fa, "text_write_real"), (0xd58, "real_add"), (0xd5e, "real_sub"),
+            (0xd6a, "real_mul"), (0xd70, "real_div"), (0xd8a, "real_round"), (0xdcc, "real_int"),
+            (0xe1d, "real_frac"), (0xe31, "real_sqrt"), (0xe90, "real_cos"), (0xea3, "real_sin"),
+            (0xf2e, "real_ln"), (0xfd7, "real_exp"), (0x107a, "real_arctan"), (0xd64, "real_sqr"),
+        ] {
+            assert_eq!(names.get(&at).map(String::as_str), Some(name), "{at:04X}");
+        }
+        assert!(super::takes_real(&names, 0xd7a), "the compare beside real_mul");
+        assert!(!super::takes_real(&names, 0xd7e), "int_to_real takes an integer");
     }
 }
