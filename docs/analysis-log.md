@@ -13289,6 +13289,36 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-25 Combined files and Dos records round on dev:
+  - corpus/synthetic, all 143 exact: 67 pure Pascal, 7,368 assembly
+    instructions (6,176 in mains), 65 `SYSLINK.OBJ` links and 239,744
+    linked binary bytes. Against the previous dev baseline the ratchet
+    found 50 programs better and none worse. Every program that pas-lib
+    reported as pure on its branch is pure here too.
+  - BOMBKI, OTCHLAN, OTCHLAN.CRACKED, DIGIWARR, MONSTRAM and the five TP
+    7.0 fixture EXEs rebuild exactly; OTCHLAN.PAS keeps 2,267 assembly
+    instructions (was 2,277) and DIGIWARR.PAS 1,181 (was 1,257). The Rust
+    BOMBKI `--only-main` smoke took 0.71 to 0.75 s.
+- 2026-12-25 Main-block files, Dos records and G+ constants (pas-lib):
+  - Main globals that the main block passes by reference to Dos get the
+    parameter's type from the Dos TPU (Word, SearchRec, Registers):
+    M24, N11, M25, N08 and N12 are pure Pascal.
+  - Without any InOutRes check in the main block (all A2 builds), the
+    main takes one {$I-} and bare I/O statements. The check is found by
+    its cmp/jne/retf shape, since typed constants move InOutRes.
+  - The main source carves untyped and typed file records (128 bytes)
+    and Block I/O buffers. A file whose Read/Write components share one
+    type of the size that Reset/Rewrite push is `file of T`. New System
+    entries: typed Read and Write (retf 4; caller drops the file with
+    add sp, 4) and Erase.
+  - The main block lifts IOResult = N, unchecked WriteLn/ReadLn,
+    BlockRead/BlockWrite, `for` on globals, and {$G+} push imm8
+    constants. A2: 135/124 -> 0 asm in all 8 builds, no binaries.
+  - A global passed only to a `var S: string` parameter is a string
+    (N36).
+  - A masked io_check fingerprint at the moved InOutRes offset made the
+    A6 links inexact (9 to 11 differences) and was removed; the cause is
+    open.
 - 2026-12-25 Combined records, open arrays and nesting round on dev:
   - corpus/synthetic, all 143 exact: 53 pure Pascal, 8,901 assembly
     instructions (7,709 in mains), 76 `SYSLINK.OBJ` links and 270,624
