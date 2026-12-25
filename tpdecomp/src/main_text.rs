@@ -1078,6 +1078,9 @@ fn reconstruct_main_70_once(
         context.string_caps.clone_from(&globals.variables.string_caps);
     } else {
         context.string_caps = own_caps;
+        if crate::config::active().layout_flags().runtime_evidence {
+            crate::main_arrays::string_arrays(&mut items, body, &mut context);
+        }
     }
     let procedures = if program_route {
         let mut own = prepare_pre_entry_context(pre_context.clone(), bundle);

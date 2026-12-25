@@ -540,14 +540,15 @@ fn synthetic_node_and_set_operations() {
 }
 
 #[test]
-fn dead_statements_keep_the_frame_and_constants_of_assembly() {
-    // The indexed assignment stays assembly, but it still uses a temporary.
+fn copy_assigns_to_a_one_based_string_array() {
     let text = body("N05");
-    let main = text.rsplit_once("\nbegin\n").unwrap().1;
-    let mut lines = main.lines().map(str::trim);
-    assert!(lines.next().unwrap().starts_with("{ 1 dead statements: they only make TPC keep the constants and the frame"));
-    assert_eq!(lines.next(), Some("if False then Write(string(Ptr(0, 0)^) + (string(Ptr(0, 0)^)));"));
-    assert!(main.contains("lea di, [bp - 100h]") && !main.contains("sub sp"), "{main}");
+    assert!(text.contains("G0050: array[1..5] of string[20];"), "{text}");
+    assert!(text.contains("G0050[G00BA] := Copy(G0050[2], 1, 3);"), "{text}");
+    assert!(!text.contains("if False") && !text.contains("  asm"), "{text}");
+}
+
+#[test]
+fn dead_statements_keep_the_frame_and_constants_of_assembly() {
     // A string literal that only assembly uses keeps its store too, as in A3.
     let bundle = large("7.0d", "A3");
     let main = bundle.sources["A3.PAS"].rsplit_once("\nbegin\n").unwrap().1;

@@ -112,3 +112,44 @@ pub(crate) fn bind(
     }
     bounds
 }
+
+/// TPC folds the lower bound into the displacement of `add di,offset`.
+/// Accept a one-based table when its elements fill a whole gap up to
+/// word alignment and the assignment passes the matching capacity.
+pub(crate) fn string_arrays(items: &mut [DataItem], body: &[MInsn], ctx: &mut SpanCtx) {
+    for (pos, ins) in body.iter().enumerate() {
+        if ins.raw.first() != Some(&0xb8) { continue; }
+        let Some((("global", index, 0, stride, base), 6)) = crate::m1::str_table_arm(body, pos as i64) else {
+            continue;
+        };
+        let Some([size, push, call]) = body.get(pos + 6..pos + 9) else { continue };
+        let Some((segment, offset)) = call.far_call else { continue };
+        if !(2..=256).contains(&stride) || Some(segment) != ctx.system_seg
+            || ctx.helpers.get(&offset).is_none_or(|helper| helper.name != "str_insert")
+            || size.reloc || size.raw != [0xb8, (stride - 1) as u8, 0] || push.reloc || push.raw != [0x50]
+            || ctx.variables.contains_key(&base)
+            || ctx.variables.get(&index).is_none_or(|(_, kind)| !matches!(kind.as_str(), "integer" | "word"))
+        {
+            continue;
+        }
+        let start = base + stride;
+        let Some((kind, _, bytes)) = items.iter_mut().find(|(kind, at, _)| kind == "filler" && *at == start) else {
+            continue;
+        };
+        let count = *bytes / stride;
+        // A constant-index reference may have split a longer array at a
+        // string cell. Require the independent index variable as the end
+        // boundary, not just a gap whose size happens to fit the stride.
+        if start + *bytes != index || count < 2 || (count * stride + 1) & !1 != *bytes { continue; }
+        let cap = stride - 1;
+        *kind = format!("type:array[1..{count}] of string[{cap}]");
+        let name = format!("G{start:04X}");
+        for i in 1..=count {
+            let at = base + i * stride;
+            ctx.variables.insert(at, (format!("{name}[{i}]"), "string".into()));
+            ctx.string_caps.insert(at, cap);
+        }
+        ctx.variables.insert(base, (name, "table".into()));
+        ctx.table_layouts.insert(base, (count, stride, "string".into(), Some(cap)));
+    }
+}

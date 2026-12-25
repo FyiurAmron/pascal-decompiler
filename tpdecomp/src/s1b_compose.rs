@@ -18,6 +18,8 @@ enum Address {
     Param(i64),
     /// A temporary that holds an evaluated string.
     Text(String),
+    /// An indexed short string and its declared capacity.
+    Element(String, i64),
 }
 
 #[derive(Clone, Debug)]
@@ -313,8 +315,18 @@ impl Engine {
             if self.consumed.contains(&at) || label {
                 return RowVerdict::Next;
             }
-            if at < machine.skip {
-                continue;
+            if at < machine.skip { continue; }
+            if self.ctx.main_body && ins.raw.first() == Some(&0xb8) && !self.ctx.table_layouts.is_empty()
+                && crate::config::active().layout_flags().runtime_evidence
+            {
+                if let Some((element, length)) = self.string_element(at) {
+                    machine.stack.push(Slot::Address(element));
+                    machine.ax = None;
+                    machine.di = None;
+                    machine.wide = false;
+                    machine.skip = at + length;
+                    continue;
+                }
             }
             let line = match self.compose_step(&mut machine, at) {
                 None => return RowVerdict::Next,
@@ -1149,10 +1161,19 @@ impl Engine {
     }
 
     /// Read a string operand, or None if the address holds no string.
+    fn string_element(&self, at: i64) -> Option<(Address, i64)> {
+        let (("global", index, 0, stride, base), length) = crate::m1::str_table_arm(&self.insns, at)? else {
+            return None;
+        };
+        let capacity = self.ctx.table_layouts.get(&base)?.3?;
+        let text = s1b_help::table_source_text(&self.ctx, "global", index, 0, stride, base, Some(capacity))?;
+        Some((Address::Element(text, capacity), length))
+    }
+
     fn compose_text(&mut self, address: &Address) -> Option<String> {
         use crate::s1b_nest::StrOperand::Int;
         match address {
-            Address::Text(text) => Some(text.clone()),
+            Address::Text(text) | Address::Element(text, _) => Some(text.clone()),
             Address::Data(offset) => self.str_side_text("mov", &Int(*offset)),
             Address::Code(offset) => self.str_src_text("lit", &Int(*offset)),
             Address::Frame(depth) => self.str_side_text("lea", &Int(*depth)),
@@ -1176,6 +1197,7 @@ impl Engine {
                 s1b_help::far_param_name(&self.ctx, *offset)?;
                 255
             }
+            Address::Element(_, capacity) => *capacity,
             Address::Code(_) | Address::Text(_) => return None,
         };
         if capacity != size {
