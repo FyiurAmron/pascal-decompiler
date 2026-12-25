@@ -370,6 +370,18 @@ fn main_uses_typed_and_untyped_files_without_io_checks() {
 }
 
 #[test]
+fn byte_for_loops_run_between_value_parameters() {
+    // `for I := X1 to X2 do` with Byte value parameters for both bounds.
+    for build in ["7.0d", "7.0g", "7.0r"] {
+        let bundle = large(build, "A4");
+        let main = &bundle.sources["A4.PAS"];
+        for line in ["for L1 := A0 to A2 do begin", "for L1 := A1 to A3 do begin"] {
+            assert!(main.lines().any(|text| text.trim() == line), "{build}: {line}\n{main}");
+        }
+    }
+}
+
+#[test]
 fn g_plus_main_reads_constants_pushed_as_bytes() {
     // `{$G+}` pushes a string capacity, a Random limit and Byte arguments
     // with `push imm8`.

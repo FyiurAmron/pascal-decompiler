@@ -14988,14 +14988,21 @@ impl Engine {
                         load.raw[3],
                     ]))
                 };
-                if lboff >= 0 {
-                    return RowVerdict::Next;
+                if lboff > 0 && self.ctx.compose {
+                    // A Byte value parameter of a program procedure.
+                    let Some((name, _)) = s1b_help::value_param(&self.ctx, lboff)
+                        .filter(|(_, slot)| slot.typename == "Byte") else { return RowVerdict::Next };
+                    limit = Some(name);
+                } else {
+                    if lboff >= 0 {
+                        return RowVerdict::Next;
+                    }
+                    let resolved = self.frame_string(-lboff);
+                    if resolved.is_none() {
+                        return RowVerdict::Next;
+                    }
+                    limit = Some(format!("Length({})", resolved.unwrap().1));
                 }
-                let resolved = self.frame_string(-lboff);
-                if resolved.is_none() {
-                    return RowVerdict::Next;
-                }
-                limit = Some(format!("Length({})", resolved.unwrap().1));
                 cur += 1;
             } else if load.raw.len() == 3
                 && load.raw.first() == Some(&0xa0)
@@ -15026,9 +15033,37 @@ impl Engine {
         }
         let mut direction = None;
         let mut start_val = None;
+        let mut start_text = None;
         let mut end = None;
         let mut ldepth = None;
-        if cur + 7 <= n {
+        if cur + 7 <= n && self.ctx.compose {
+            // `for I := A to B`, both Byte value parameters of a program
+            // procedure: the start is loaded like the limit.
+            let sdepth = self.frame_disp(cur, 0x88, 0);
+            let start_ins = &self.insns[cur as usize + 1];
+            let jcc = &self.insns[cur as usize + 3];
+            let start = match start_ins.raw.as_slice() {
+                &[0x8a, 0x46, disp] if !start_ins.reloc && (disp as i8) > 0 => {
+                    s1b_help::value_param(&self.ctx, i64::from(disp as i8))
+                        .filter(|(_, slot)| slot.typename == "Byte").map(|(name, _)| name)
+                }
+                _ => None,
+            };
+            if let (Some(sdepth), Some(start)) = (sdepth, start) {
+                if self.frame_disp(cur + 2, 0x3a, 0) == Some(sdepth)
+                    && !jcc.reloc && jcc.raw.len() == 2 && jcc.branch_target.is_some()
+                    && jcc.id == X86_INS_JA && !has_pfx(&jcc.raw, &[0xF2])
+                {
+                    ldepth = Some(sdepth + 1);
+                    start_val = Some(0);
+                    start_text = Some(start);
+                    direction = Some("to");
+                    end = jcc.branch_target;
+                    cur += 4;
+                }
+            }
+        }
+        if direction.is_none() && cur + 7 <= n {
             let sdepth = self.frame_disp(cur, 0x88, 0);
             let start_ins = &self.insns[cur as usize + 1];
             let jcc = &self.insns[cur as usize + 3];
@@ -15253,8 +15288,9 @@ impl Engine {
             return RowVerdict::Next;
         }
         let counter = counter.unwrap();
+        let start = start_text.unwrap_or_else(|| start_val.to_string());
         let header = format!(
-            "  for {} := {start_val} {direction} {} do",
+            "  for {} := {start} {direction} {} do",
             counter.0,
             limit.unwrap()
         );
