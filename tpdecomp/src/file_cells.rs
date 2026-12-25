@@ -55,6 +55,56 @@ fn assigned_files(body: &[MInsn], system: i64, helpers: &HashMap<i64, String>) -
     }).collect()
 }
 
+/// Carve the short strings that `ReadLn(F, S)` fills: `{$G+}` pushes their
+/// capacity with `push imm8`, which the layout scan does not read.
+pub(crate) fn carve_read_strings(
+    items: Vec<DataItem>, body: &[MInsn], helpers: &HashMap<i64, String>,
+) -> Vec<DataItem> {
+    let mut capacities = indexmap::IndexMap::new();
+    for window in body.windows(5) {
+        let [load, segment, offset, push, call] = window else { continue };
+        let (&[0xBF, low, high], &[0x6A, capacity]) = (load.raw.as_slice(), push.raw.as_slice()) else { continue };
+        if segment.raw != [0x1E] || offset.raw != [0x57] || load.reloc || call.id != X86_INS_LCALL
+            || call.far_call.and_then(|(_, target)| helpers.get(&target)).is_none_or(|name| name != "text_read_str")
+            || !(1..0x80).contains(&capacity)
+        {
+            continue;
+        }
+        let at = i64::from(u16::from_le_bytes([low, high]));
+        let end = at + i64::from(capacity) + 1;
+        // Only a gap of the program can hold the string.
+        if items.iter().any(|item| item.1 < end && at < item.1 + item.2 && item.0 != "filler") {
+            continue;
+        }
+        capacities.insert(at, i64::from(capacity));
+    }
+    if capacities.is_empty() {
+        return items;
+    }
+    let cuts: Vec<_> = capacities.iter().map(|(&at, &capacity)| (at, capacity + 1)).collect();
+    let mut carved = Vec::new();
+    for (kind, offset, size) in items {
+        let end = offset + size;
+        let inside: Vec<_> = cuts.iter().filter(|&&(at, width)| kind == "filler" && offset <= at && at + width <= end).collect();
+        if inside.is_empty() {
+            carved.push((kind, offset, size));
+            continue;
+        }
+        let mut cursor = offset;
+        for &&(at, width) in &inside {
+            if cursor < at {
+                carved.push(("filler".into(), cursor, at - cursor));
+            }
+            carved.push(("string".into(), at, width));
+            cursor = at + width;
+        }
+        if cursor < end {
+            carved.push(("filler".into(), cursor, end - cursor));
+        }
+    }
+    carved
+}
+
 /// Carve the files and buffers that the file helpers of `body` use.
 pub(crate) fn carve_main_files(
     items: Vec<DataItem>, body: &[MInsn], system: i64, helpers: &HashMap<i64, String>,

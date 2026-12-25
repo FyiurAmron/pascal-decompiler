@@ -258,6 +258,18 @@ fn main_uses_typed_and_untyped_files_without_io_checks() {
 }
 
 #[test]
+fn g_plus_main_reads_constants_pushed_as_bytes() {
+    // `{$G+}` pushes a string capacity, a Random limit and Byte arguments
+    // with `push imm8`.
+    let bundle = large("7.0g", "A4");
+    let main = &bundle.sources["A4.PAS"];
+    for line in ["G0056: string[40]; { ds:0056h }", "TPD_CODE_PREFIX_00(1, 1, 40, 10);",
+        "G0084 := Random(100) + 1;", "ReadLn(G0056);", "ReadLn(G0084);"] {
+        assert!(main.lines().any(|text| text.trim() == line), "{line}\n{main}");
+    }
+}
+
+#[test]
 fn main_calls_dos_with_var_and_record_arguments() {
     // `R.AH := 9; Intr($21, R); GetDate(Y, M, D, Q); FindFirst('*.*', AnyFile, S)`
     // with `R: Registers` and `S: SearchRec` from the interface of Dos.

@@ -913,6 +913,9 @@ fn reconstruct_main_70_once(
         bundle.globals.is_none() && !items.is_empty() && crate::config::active().layout_flags().runtime_evidence
     }) {
         items = crate::file_cells::carve_main_files(items, body, system, &helper_names);
+        if split.g_plus {
+            items = crate::file_cells::carve_read_strings(items, body, &helper_names);
+        }
     }
     let stock_data: Vec<_> = bundle.code_units.iter().filter_map(|(&paragraph, (name, _))| {
         let (input, _) = system_files.filter(|_| !items.is_empty())?;
