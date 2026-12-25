@@ -13289,6 +13289,10 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-25 `probes/py/lowfold_probe.py` now checks the result recorded
+  in `vision_lowtwoarr.md`. With TPC 7.01 under emu2 and DOSBox-X, G and L
+  add 23 in AX before scaling the index and add zero in DI. The new GD
+  and LD controls read the second table directly and add 002Eh in DI.
 - 2026-12-25 emu2 compiler backend:
   - `tools/fetch_emu2.sh` builds emu2 9d8698d (GPL-2.0, run as a separate
     program) into `tools/emu2`. `TPDECOMP_EMU=emu2` forces it. It is the

@@ -6,7 +6,8 @@ If TPC folds a constant index offset past the stride scaling,
 exactly those bytes and the middle view is an offset read,
 not a third table. The addadj record (`T[I + C]` -> pre-add
 adjust) predicts no fold: `add di, 23` before the shift.
-Asserts the game arm shape for global and local indexes.
+TPC 7.01 adds 23 in AX before scaling in G and L. GD and LD
+read the second table directly and test the folded displacement.
 
 Run: PYTHONPATH=. python3 probes/py/lowfold_probe.py
 """
@@ -26,7 +27,7 @@ data = (ROOT / "corpus" / "OTCHLAN.EXE").read_bytes()
 mz0 = parse_mz(data)
 ds0 = max(mz0.reloc_targets()) * 16
 raw = bytes(mz0.image[ds0 + 2:ds0 + 0x88])
-TABLES = {0: (68, 2), 0x5B: (15, 3)}
+TABLES = {0: (68, 2), 0x2E: (45, 2), 0x5B: (15, 3)}
 
 U = low_data_unit_source(raw, TABLES, "U")
 assert U is not None
@@ -76,23 +77,32 @@ def arm(exe):
 
 
 def main():
-    out = emu.compile_all("7.01", {"U": U, "G": G, "L": L},
-                             timeout=600)
-    for n in ("U", "G", "L"):
+    cases = {"G": G, "L": L}
+    direct = {n + "D": src.replace(f"program {n};", f"program {n}D;")
+              .replace("K0002[J + 23]", "K0030[J]") for n, src in cases.items()}
+    sources = {"U": U, **cases, **direct}
+    out = emu.compile_all("7.01", sources, timeout=60)
+    for n in sources:
         if f"{n}.EXE" not in out and f"{n}.TPU" not in out:
             log = out.get(f"{n}.LOG", b"").decode("latin1", "replace")
             check(n + " compiles", False, log[-200:])
-    for n in ("G", "L"):
+    for n in (*cases, *direct):
         if f"{n}.EXE" not in out:
             continue
         pre, win = arm(out[f"{n}.EXE"])
-        check(n + " offset folds into base add (no pre-add)",
-              win == ["shl di, 1", "add di, 0x2e", "push ds", "push di"],
-              "%s | %s" % (pre, win))
+        if n in direct:
+            check(n + " direct second table",
+                  win == ["shl di, 1", "add di, 0x2e", "push ds", "push di"],
+                  "%s | %s" % (pre, win))
+        else:
+            check(n + " offset added before scaling",
+                  pre == ["add ax, 0x17", "mov di, ax"]
+                  and win == ["shl di, 1", "add di, 0", "push ds", "push di"],
+                  "%s | %s" % (pre, win))
     if FAILED:
         print("FAILED:", FAILED)
         raise SystemExit(1)
-    print("OK offset index folds to the K002E arm")
+    print("OK only the direct reads emitted the 002Eh displacement")
 
 
 main()
