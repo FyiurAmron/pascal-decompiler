@@ -183,7 +183,7 @@ pub fn program_result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirr
     if slots.iter().all(|slot| !slot.is_result) && real_result(insns) {
         return Some("Real");
     }
-    if let Some(kind) = result_type(insns, slots) {
+    if let Some(kind) = counted_result_type(insns, slots) {
         return Some(kind);
     }
     if slots.iter().any(|slot| slot.is_result) {
@@ -215,6 +215,34 @@ pub fn program_result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirr
         true => Some("Boolean"),
         false => Some("Byte"),
     }
+}
+
+/// The result type of a procedure of a program. A Boolean result that is
+/// stored from a counted local is a Byte: the local is incremented,
+/// decremented, or holds or meets a constant above 1.
+fn counted_result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirror]) -> Option<&'static str> {
+    let result = result_type(insns, slots);
+    if result != Some("Boolean") || !crate::config::active().layout_flags().runtime_evidence {
+        return result;
+    }
+    let Some((load, body)) = insns.split_last() else { return result };
+    let Some(slot) = load.raw.get(2..) else { return result };
+    let counted = |local: &[u8]| body.iter().filter(|insn| !insn.reloc).any(|insn| match insn.raw.as_slice() {
+        [0xFE, 0x46 | 0x86 | 0x4E | 0x8E, rest @ ..] => rest == local,
+        [0xC6 | 0x80, 0x46 | 0x86 | 0x7E | 0xBE, rest @ ..] => rest.split_last()
+            .is_some_and(|(&value, at)| at == local && value > 1 && (insn.raw[0] == 0x80) == (insn.raw[1] & 0x38 == 0x38)),
+        _ => false,
+    });
+    let byte = body.windows(2).any(|pair| {
+        let [source, store] = pair else { return false };
+        !source.reloc && !store.reloc
+            && matches!(store.raw.as_slice(), [0x88, 0x46, _] | [0x88, 0x86, _, _]) && store.raw.get(2..) == Some(slot)
+            && match source.raw.as_slice() {
+                [0x8A, 0x46 | 0x86, local @ ..] => counted(local),
+                _ => false,
+            }
+    });
+    if byte { Some("Byte") } else { result }
 }
 
 /// Account for result and value-string temporaries before laying out locals.

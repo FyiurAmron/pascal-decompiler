@@ -167,6 +167,24 @@ pub(crate) enum SpanOrigin {
     ForgedTpu,
 }
 
+/// The locals that receive the result of a stock `Char` function, such as
+/// `C := ReadKey`.
+fn stock_char_results(insns: &[MInsn], context: &SpanCtx) -> Vec<i64> {
+    insns.windows(2).filter_map(|pair| {
+        let [call, store] = pair else { return None };
+        let (segment, offset) = call.far_call?;
+        let signature = context.sigs.get(&segment)?.get(&offset)?;
+        if signature.result_tag != Some(0x01CE) || store.reloc {
+            return None;
+        }
+        match store.raw.as_slice() {
+            &[0x88, 0x46, low] => Some(-i64::from(low as i8)),
+            &[0x88, 0x86, low, high] => Some(-i64::from(i16::from_le_bytes([low, high]))),
+            _ => None,
+        }.filter(|&depth| depth > 0)
+    }).collect()
+}
+
 pub(crate) fn convert_span(
     mut insns: Vec<MInsn>,
     mut context: SpanCtx,
@@ -197,6 +215,9 @@ pub(crate) fn convert_span(
     let mut evidence = frame_layout::linked_frame_evidence_for_dialect(
         &insns, &helpers, &starts, returns, context.paragraph, cross_bytes.as_ref(), context.g_plus,
     );
+    if context.compose && crate::config::active().layout_flags().runtime_evidence {
+        evidence.chars.extend(stock_char_results(&insns, &context));
+    }
     // The copies of record parameters follow the result and the strings.
     let (copied, fields) = if context.compose && !context.value_records.is_empty() {
         crate::value_records::frame(&insns, &slots, &context.value_records, frame.temps).ok_or("records")?

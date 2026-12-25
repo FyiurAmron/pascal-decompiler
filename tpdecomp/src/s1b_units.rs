@@ -11,7 +11,9 @@ use crate::s1a;
 use crate::s1b::{Engine, RowVerdict, STATEMENT_CAP};
 use crate::s1b_help;
 use crate::span::MInsn;
-use crate::x86_ids::{X86_INS_CALL, X86_INS_LCALL};
+use crate::x86_ids::{
+    X86_INS_CALL, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JNE, X86_INS_LCALL,
+};
 
 /// A word in `ax`: its Pascal text, its kind and whether a plain move row
 /// could not have spelled it.
@@ -52,6 +54,14 @@ impl Engine {
     /// table, the tests only where no row of the table matched.
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !self.ctx.bundle_rows {
+            // The procedures of a program only take the Byte test.
+            if tests && self.ctx.compose && !self.ctx.main_body {
+                let mark = self.found.order.len();
+                if let Some(stop) = self.byte_pair_if(pos) {
+                    return RowVerdict::Commit(stop);
+                }
+                self.found.order.truncate(mark);
+            }
             return RowVerdict::Next;
         }
         let rows: &[fn(&mut Self, i64) -> Option<i64>] = if tests {
@@ -274,6 +284,9 @@ impl Engine {
         if load.reloc || compare.reloc || jump.reloc || jump.raw.len() != 2 {
             return None;
         }
+        if let (&[0x8A, ..], &[0x3A, ..]) = (load.raw.as_slice(), compare.raw.as_slice()) {
+            return self.byte_pair_if(pos);
+        }
         let operand = |raw: &[u8]| -> Option<(&'static str, i64)> {
             match raw {
                 [low, high] => Some(("mem", i64::from(u16::from_le_bytes([*low, *high])))),
@@ -300,6 +313,53 @@ impl Engine {
         let length = (load.raw.len() + compare.raw.len() + jump.raw.len()) as i64;
         let got = ("reg".to_owned(), 0, 1, false, 0, jump.mnemonic.clone(), target, length);
         let text = s1a::if_cond_text(got.clone(), &names, "")?;
+        if let Some(stop) = self.if_else(pos, length, target, &text) {
+            return Some(stop);
+        }
+        self.commit_cond(Some(got), pos, Some(&text))
+    }
+
+    /// `if A < B then` between two Byte or Char locals or value parameters
+    /// of a program procedure: `mov al, A; cmp al, B; jcc`.
+    fn byte_pair_if(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.compose || self.ctx.main_body {
+            return None;
+        }
+        let [load, compare, jump] = self.insns.get(pos as usize..pos as usize + 3)? else { return None };
+        if load.reloc || compare.reloc || jump.reloc || jump.raw.len() != 2
+            || load.raw.first() != Some(&0x8A) || compare.raw.first() != Some(&0x3A)
+        {
+            return None;
+        }
+        let operand = |raw: &[u8]| -> Option<(String, String)> {
+            let disp = frame_disp(raw)?;
+            if disp > 0 {
+                let (name, slot) = s1b_help::value_param(&self.ctx, disp)?;
+                let kind = match slot.typename.as_str() { "Byte" => "byte", "Char" => "char", _ => return None };
+                Some((name, kind.into()))
+            } else {
+                self.ctx.frame_locals.get(&-disp).cloned()
+            }
+        };
+        let (left, left_kind) = operand(&load.raw[1..])?;
+        let (right, right_kind) = operand(&compare.raw[1..])?;
+        if left_kind != right_kind || !matches!(left_kind.as_str(), "byte" | "char") {
+            return None;
+        }
+        // The jump skips the then part: it takes the negated relation.
+        let relation = match jump.id {
+            X86_INS_JE => "<>",
+            X86_INS_JNE => "=",
+            X86_INS_JA => "<=",
+            X86_INS_JAE => "<",
+            X86_INS_JB => ">=",
+            X86_INS_JBE => ">",
+            _ => return None,
+        };
+        let target = jump.branch_target?;
+        let length = (load.raw.len() + compare.raw.len() + jump.raw.len()) as i64;
+        let got = ("reg".to_owned(), 0, 1, false, 0, jump.mnemonic.clone(), target, length);
+        let text = format!("{left} {relation} {right}");
         if let Some(stop) = self.if_else(pos, length, target, &text) {
             return Some(stop);
         }

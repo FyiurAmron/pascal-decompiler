@@ -104,6 +104,8 @@ struct Machine {
     bounds: Option<(i32, i32)>,
     view: Option<(String, String)>,
     ordinal: bool,
+    /// `ax` holds the result of a function of the program.
+    own_result: bool,
 }
 
 enum Step {
@@ -327,7 +329,7 @@ impl Engine {
             // After the rows, whatever the scan finds is a statement that
             // they left in assembly.
             let own = machine.nested || machine.called || machine.through_var || machine.runtime || machine.function
-                || machine.real || machine.range.is_some() || machine.long || machine.outer || machine.short_push || after_rows
+                || machine.result || machine.real || machine.range.is_some() || machine.long || machine.outer || machine.short_push || after_rows
                 || machine.measured && (machine.result || machine.wrote)
                 || machine.ordinal || machine.param && (machine.wrote || machine.computed);
             let checks = !machine.checked || machine.checks.len() == machine.operations;
@@ -355,7 +357,7 @@ impl Engine {
     fn compose_test(&mut self, m: &Machine, pos: i64, at: i64, condition: Condition) -> RowVerdict {
         use crate::x86_ids::{X86_INS_JE, X86_INS_JNE};
         let Some(jump) = self.insns.get(at as usize + 1) else { return RowVerdict::Next };
-        if !(m.nested || m.stock_result || m.runtime) || !m.stack.is_empty() || jump.reloc || jump.raw.len() != 2
+        if !(m.nested || m.stock_result || m.runtime || m.own_result) || !m.stack.is_empty() || jump.reloc || jump.raw.len() != 2
             || self.consumed.contains(&(at + 1))
         {
             return RowVerdict::Next;
@@ -979,8 +981,25 @@ impl Engine {
             [0x88, 0x46 | 0x86, ..] => {
                 let offset = displacement(raw, 2)?;
                 m.result = self.result_depth() == Some(-offset);
-                let target = self.compose_local(offset, &["byte", "shortint", "char", "boolean"])?;
+                let target = match self.compose_local(offset, &["byte", "shortint", "char", "boolean"]) {
+                    Some(target) => target,
+                    None => {
+                        let target = self.compose_result(offset)?;
+                        m.result = true;
+                        target
+                    }
+                };
                 return self.compose_store(m, target);
+            }
+            // `F(X) = N` for a Byte or Char function of the program.
+            [0x3c, value] if m.own_result && !m.wide => {
+                let left = m.ax.as_ref()?;
+                let right = match left.kind.as_str() {
+                    "byte" => value.to_string(),
+                    "char" => crate::s1a::char_literal(i64::from(value)),
+                    _ => return None,
+                };
+                return Some(Step::Test(Condition::Equal(left.text.clone(), right)));
             }
             _ => return None,
         }
@@ -1095,6 +1114,21 @@ impl Engine {
             return Some(format!("{typename}({base})"));
         }
         Some(crate::value_records::alias_name(offset, &typename))
+    }
+
+    /// The one-byte result of this function of a program, at `[bp-1]`.
+    fn compose_result(&self, offset: i64) -> Option<Scalar> {
+        let kind = match self.ctx.funct.as_deref()? {
+            "Byte" => "byte",
+            "Char" => "char",
+            "Boolean" => "boolean",
+            _ => return None,
+        };
+        if !self.ctx.compose || self.ctx.main_body || offset != -1 || self.ctx.frame_locals.contains_key(&1) {
+            return None;
+        }
+        let own = self.ctx.spans.iter().copied().filter(|&start| start <= self.ctx.body_start).max()?;
+        Some(Scalar { text: s1b_help::own_name(&self.ctx, own), kind: kind.into() })
     }
 
     fn compose_local(&self, offset: i64, kinds: &[&str]) -> Option<Scalar> {
@@ -1412,8 +1446,9 @@ impl Engine {
             Some(tag) => Some(crate::tpu_signatures::scalar_type(tag)?),
             None => None,
         };
-        // Only the main block reads results here; the rows of procedures do.
-        if result.is_some() && !self.ctx.main_body || result.is_none() && signature.nargs == 0
+        // Only the main block and the procedures of a program read results
+        // here; the rows of unit procedures do.
+        if result.is_some() && !self.ctx.main_body && !self.ctx.compose || result.is_none() && signature.nargs == 0
             || signature.params.len() as i64 != signature.nargs
             || signature.arg_bytes.is_some_and(|bytes| bytes != 2 * signature.nargs)
         {
@@ -1497,6 +1532,8 @@ impl Engine {
             return self.compose_fill(m, text);
         }
         m.ax = result.map(|kind| Scalar { text: text.clone(), kind: kind.to_lowercase() });
+        let small = m.ax.as_ref().is_some_and(|value| matches!(value.kind.as_str(), "byte" | "char"));
+        m.own_result = small && crate::config::active().layout_flags().runtime_evidence;
         // A LongInt comes back in dx:ax.
         m.wide = m.ax.as_ref().is_some_and(|value| value.kind == "longint");
         // The value belongs to this statement only if the next step takes it.
@@ -1504,6 +1541,7 @@ impl Engine {
             !next.reloc && matches!(next.raw.first(), Some(0xa2 | 0xa3 | 0x50 | 0x88 | 0x89 | 0x99))
                 || self.ctx.compose && matches!(next.raw.as_slice(), [0xd1, 0xe0] | [0xf7, 0x26 | 0x66 | 0xa6, ..])
                 || m.wide && matches!(next.raw.as_slice(), [0x52] | [0x8b, 0xc8])
+                || !next.reloc && m.own_result && next.raw.first() == Some(&0x3c)
         });
         m.function |= used && self.ctx.compose && m.ax.as_ref().is_some_and(|value| value.kind != "word");
         if !m.stack.is_empty() || used {

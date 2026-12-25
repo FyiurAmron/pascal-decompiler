@@ -5995,6 +5995,10 @@ impl Engine {
             let entry = entry.unwrap();
             let statement = if entry.1 == "string" && value == 0 {
                 format!("  {} := '';", entry.0)
+            } else if entry.1 == "char" && self.ctx.compose {
+                // A Char local of a program procedure, such as one that
+                // receives `ReadKey`.
+                format!("  {} := {};", entry.0, s1a::char_literal(value))
             } else if entry.1 == "byte" || entry.1 == "boolean" {
                 let text = if entry.1 == "boolean" {
                     if value != 0 { "True" } else { "False" }.to_string()

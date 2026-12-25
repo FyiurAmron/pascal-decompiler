@@ -382,6 +382,20 @@ fn byte_for_loops_run_between_value_parameters() {
 }
 
 #[test]
+fn byte_function_reads_keys_into_a_char_local() {
+    // `Menu: Byte` returns a counted local; `C := ReadKey` makes C a Char.
+    for build in ["7.0d", "7.0g", "7.0r"] {
+        let bundle = large(build, "A4");
+        let main = &bundle.sources["A4.PAS"];
+        for line in ["function TPD_CODE_PREFIX_01(A0: string; A1: Byte): Byte;", "L259: Char;",
+            "L259 := ReadKey;", "if L260 < A1 then Inc(L260);", "TPD_CODE_PREFIX_01 := L260;",
+            "if TPD_CODE_PREFIX_01('ab', 4) = 2 then Sound(440);"] {
+            assert!(main.lines().any(|text| text.trim() == line), "{build}: {line}\n{main}");
+        }
+    }
+}
+
+#[test]
 fn g_plus_main_reads_constants_pushed_as_bytes() {
     // `{$G+}` pushes a string capacity, a Random limit and Byte arguments
     // with `push imm8`.
