@@ -336,6 +336,10 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     // `{$Q+}`: run-time error 215 after an arithmetic overflow
     // (`corpus/synthetic/small/M21.EXE`).
     ("b8d700e90000", "ffffffff0000", "overflow_error", 0, false),
+    // LongInt shift and checked multiplication (ordinal_probe SQ and QC).
+    ("803e4c000272060fa5c2d3e0cb83e11f", "ffffffffffffffffffffffffffffffff", "long_shl", 0, false),
+    ("803e4c0002721066c1e2108bd066d3e2", "ffffffffffffffffffffffffffffffff", "long_shl", 0, false),
+    ("803e4c0002721f66c1e010660facd010", "ffffffffffffffffffffffffffffffff", "checked_long_mul", 0, false),
     // Read(f, v) and Write(f, v) of a typed file: the file and the far
     // address of v; `retf 4` pops the address and the caller removes the
     // file with `add sp, 4` (`corpus/synthetic/large/*/A2.EXE`).

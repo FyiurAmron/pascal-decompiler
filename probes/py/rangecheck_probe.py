@@ -66,9 +66,9 @@ CASES["ST"] = ("program ST; procedure Q(K: Byte); var S: string;\n"
                "begin S[K] := 'a'; WriteLn(S) end;\nbegin Q(3) end.\n")
 
 
-def main():
+def main(version="7.0"):
     names = sys.argv[1:] or list(CASES)
-    outputs = emu.compile_all("7.0", {name: CASES[name] for name in names}, timeout=100)
+    outputs = emu.compile_all(version, {name: CASES[name] for name in names}, timeout=100)
     for name in names:
         if name + ".EXE" not in outputs:
             print(name, outputs[name + ".LOG"].decode("latin1")[-160:].strip())

@@ -1,4 +1,4 @@
-"""TPC 7.0 register choices for ordinal expressions.
+"""TPC 7.0 and 7.01 register choices for ordinal expressions.
 
 Compare low-word products (MW, MI), a three-term sum (SUM), checked
 arithmetic (QC), conversions and bit operations (BITS), Boolean values
@@ -27,8 +27,11 @@ CASES = {
     "SQ": "L := Sqr(LongInt(A)); L := LongInt(A) * A; L := L shl 4; A := L",
     "QC": "{$Q+,R+} " + SUM + ";\n" + BITS + ";\nL := LongInt(A) * B; A := L; A := Abs(B); A := -B",
     "MOV": "asm mov cx,ax; mov bx,dx end",
+    "PARTS": "if Odd(A) then U := Hi(V) else U := Lo(V); U := Swap(Word(V))",
+    "LOOP": ("for A := 2 to 7 do for B := A downto 0 do begin\n"
+             "if Integer(C) = A then Continue; if Integer(C) = B then Break; Inc(C, 4) end"),
 }
 
 if __name__ == "__main__":
     probe.CASES = {name: f"program {name};\n{HEAD}begin {body} end.\n" for name, body in CASES.items()}
-    probe.main()
+    probe.main(sys.argv.pop(1) if sys.argv[1:2] == ["7.01"] else "7.0")

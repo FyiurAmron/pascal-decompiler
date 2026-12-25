@@ -635,7 +635,7 @@ impl Engine {
 
     /// `jno L; call overflow_error; L:` at `at`: the position of L. Only
     /// the procedures of a program use it.
-    fn overflow_check(&self, at: i64) -> Option<i64> {
+    pub(crate) fn overflow_check(&self, at: i64) -> Option<i64> {
         let [jump, call, next] = self.insns.get(at as usize..at as usize + 3)? else { return None };
         let error = call.far_call.is_some_and(|(segment, offset)| {
             Some(segment) == self.ctx.system_seg

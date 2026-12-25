@@ -48,6 +48,7 @@ pub mod report;
 pub mod s1a;
 pub mod s1b;
 pub mod s1b_compose;
+mod s1b_ordinal;
 pub mod s1b_drive;
 mod s1b_cases;
 mod s1b_heap;
