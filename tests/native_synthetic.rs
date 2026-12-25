@@ -128,7 +128,7 @@ fn synthetic_statements_match_their_sources() {
         // same size or an absolute alias (probes/py/varargs_probe.py).
         ("M34", &["V0052_LongInt: LongInt absolute G0052;", "A0 := 131073;",
                   "TPD_CODE_PREFIX_00(V0052_LongInt);", "WriteLn(G0052);"]),
-        ("N24", &["A1 := A0;", "TPD_CODE_PREFIX_00(2, Word(G0052));", "WriteLn(G0052);"]),
+        ("N24", &["M0000 := A0;", "G0052.TPD_CODE_PREFIX_00(2);", "WriteLn(G0052.M0000);"]),
         // A function result tests a Byte parameter against a range.
         ("M15", &["TPD_CODE_PREFIX_00 := A0 in [97..102];"]),
         ("M27", &["PHeapWord = ^Word;", "V0050_PHeapWord: PHeapWord absolute G0050;",
@@ -362,6 +362,56 @@ fn a_unit_declares_object_types_from_its_method_tables() {
         assert!(unit.contains(": O0012.P00") && unit.contains("{ tpdecomp method "), "{build}\n{unit}");
         assert!(!unit.contains("{$L "), "{build}\n{unit}");
     }
+}
+
+#[test]
+fn main_constructs_and_dispatches_unit_objects() {
+    for build in ["7.0d", "7.0g", "7.01r"] {
+        let bundle = large(build, "A7");
+        let main = &bundle.sources["A7.PAS"];
+        for text in ["G007C: O0012;", "G0080: ^O0002;", "G007C.P0000(4);", "G007C.P0026;",
+                     "New(G0080, P0000(2));", "G0080^.P0026;", "Dispose(G0080, P00"] {
+            assert!(main.contains(text), "{build}: {text}\n{main}");
+        }
+        assert_eq!(main.contains("{$R+} G007C."), build.ends_with('r'));
+        let unit = bundle.sources.values().find(|text| text.contains("= object")).unwrap();
+        for text in ["inherited P0026;", "WriteLn(M0000);", "WriteLn('o2', M0000);"] {
+            assert!(unit.contains(text), "{build}: {text}\n{unit}");
+        }
+    }
+}
+
+#[test]
+fn program_methods_use_their_implicit_receiver() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+    for name in ["N24", "N25"] {
+        let path = root.join("corpus/synthetic/small").join(name).with_extension("EXE");
+        let bundle = reconstruct_exe_bundle_without_ledger(&fs::read(&path).unwrap(), &path, root, symbols.as_ref()).unwrap();
+        let main = &bundle.sources[&format!("{name}.PAS")];
+        assert!(main.contains("= object") && !main.contains("  asm"), "{main}");
+        let statements = if name == "N24" {
+            // METHOD and GLOBAL are byte-identical in probes/py/objstatic_probe.py.
+            ["M0000 := A0;", "G0052.TPD_CODE_PREFIX_00(2);", "WriteLn(G0052.M0000);"]
+        } else {
+            ["constructor O0002.", "G005E.TPD_CODE_PREFIX_01;", "WriteLn(M0000);"]
+        };
+        for text in statements { assert!(main.contains(text), "{text}\n{main}"); }
+    }
+}
+
+#[test]
+fn a_setter_without_a_matching_field_read_stays_a_procedure() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = root.join("corpus/synthetic/small/N24.EXE");
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+    let mut raw = fs::read(&path).unwrap();
+    // Keep the setter and its caller intact, but read a different word.
+    let read = raw.windows(6).position(|bytes| bytes == [0xa1, 0x52, 0, 0x99, 0x52, 0x50]).unwrap();
+    raw[read + 1] += 2;
+    let bundle = reconstruct_exe_bundle_without_ledger(&raw, &path, root, symbols.as_ref()).unwrap();
+    let main = &bundle.sources["N24.PAS"];
+    assert!(!main.contains("= object") && main.contains("procedure TPD_CODE_PREFIX_00"), "{main}");
 }
 
 #[test]

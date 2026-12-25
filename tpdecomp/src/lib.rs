@@ -59,6 +59,7 @@ mod s1b_nest;
 mod s1b_rows;
 mod s1b_units;
 mod s1b_while;
+mod object_calls;
 pub(crate) mod objects;
 pub(crate) mod stock_calls;
 pub mod s2;

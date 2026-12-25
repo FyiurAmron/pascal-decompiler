@@ -440,6 +440,7 @@ pub struct MainBundleSymbols {
     pub stock_records: Option<std::sync::Arc<crate::stock_calls::StockRecords>>,
     /// Methods of object types; a caller passes them hidden parameters.
     pub methods: HashSet<(i64, i64)>,
+    pub objects: IndexMap<i64, (crate::objects::ObjectPlan, IndexMap<i64, Vec<crate::model::ParamSlotMirror>>)>,
 }
 
 pub struct MainBundleGlobals {
@@ -1050,6 +1051,9 @@ fn reconstruct_main_70_once(
             MainError::Body(reason)
         })?;
         context = procedures.bind(context, exe.cs);
+        if let Some((_, calls)) = &procedures.objects {
+            calls.reserve(body, &mut context.unlifted_sites);
+        }
         if crate::config::active().layout_flags().runtime_evidence {
             retype_string_arguments(&mut items, &mut context, body, &procedures.slots, system);
         }
@@ -1204,6 +1208,15 @@ fn reconstruct_main_70_once(
             }).collect();
         }
         tape.splice(..0, prefix);
+    }
+    let mut object_calls = Vec::new();
+    for (&paragraph, (plan, slots)) in &bundle.objects {
+        if let Some(calls) = system.and_then(|system| plan.calls(body, paragraph, &exe, system, slots)) {
+            if calls.lift(&mut tape).is_some() { object_calls.push(calls); }
+        }
+    }
+    if let Some((_, calls)) = procedures.as_ref().and_then(|p| p.objects.as_ref()) {
+        calls.lift(&mut tape).ok_or("object call boundary")?;
     }
     let mut votes = std::mem::take(&mut engine.ctx.vsink);
     if let Some(procedures) = &procedures {
@@ -1717,7 +1730,17 @@ fn reconstruct_main_70_once(
     } else {
         None
     };
+    let mut method_prefix = 0;
     if let Some(mut fields) = fields.filter(|fields| !fields.is_empty()) {
+        if let Some((types, calls)) = procedures.as_ref().and_then(|p| p.objects.as_ref()) {
+            method_prefix = calls.prefix_bytes;
+            source.extend_from_slice(types);
+            calls.declare(&mut fields).ok_or("object storage")?;
+        }
+        for calls in object_calls {
+            method_prefix += calls.prefix_bytes;
+            calls.declare(&mut fields).ok_or("unit object storage")?;
+        }
         source.push("var".into());
         if comments {
             source.extend(GLOBAL_NOTES.map(str::to_owned));
@@ -1813,6 +1836,10 @@ fn reconstruct_main_70_once(
     }
     source.push("end.".into());
     let mut source = crate::reindent::plan(&(source.join("\n") + "\n"), 127).0;
+    if method_prefix > 0 {
+        source = crate::system_recovery::trim_data_block(&source, 0x52 + method_prefix)
+            .ok_or("implicit method table prefix")?;
+    }
     if program_route {
         source = crate::main_procedures::unwrap_single_statements(&source);
     }

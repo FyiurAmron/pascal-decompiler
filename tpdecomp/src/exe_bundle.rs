@@ -1199,6 +1199,9 @@ fn reconstruct_bundle_attempt(
             if let [paragraph] = group.as_slice() {
                 if let Some(candidate) = source_candidates.remove(paragraph) {
                     votes.extend(candidate.votes);
+                    if let Some(objects) = candidate.objects {
+                        main_symbols.objects.insert(*paragraph, objects);
+                    }
                     for (offset, (_, qualified)) in &candidate.methods {
                         if let Some(name) = main_symbols.entries.get_mut(paragraph).and_then(|names| names.get_mut(offset)) {
                             name.clone_from(qualified);
@@ -1793,6 +1796,7 @@ fn pad_bundle_data_base(sources: &mut IndexMap<String, String>, owner: &str, mai
 }
 
 struct SourceCandidate {
+    objects: Option<(crate::objects::ObjectPlan, IndexMap<i64, Vec<crate::model::ParamSlotMirror>>)>,
     source: String,
     votes: Vec<crate::s1b::VsinkVote>,
     crossed: HashSet<(i64, i64)>,
@@ -1820,7 +1824,7 @@ fn emit_independent_unit(
     cache: &mut UnitCache,
 ) -> Option<SourceCandidate> {
     let comments = true;
-    let mut objects = unit.objects.as_ref();
+    let objects = unit.objects.as_ref();
     let mut assembly = HashSet::new();
     let (mut rendered, headings) = loop {
         let mut rendered = render_linked_procedures_with_relay(&unit.layout, unit.bodies.clone(), context.clone(),
@@ -1833,10 +1837,9 @@ fn emit_independent_unit(
         match crate::objects::finish(plan, &mut rendered, &unit.slots, &assembly, aliases) {
             Ok((retry, headings)) if retry.is_subset(&assembly) => break (rendered, Some(headings)),
             Ok((retry, _)) => assembly.extend(retry),
-            Err(()) => {
-                objects = None;
-                assembly.clear();
-            }
+            // The prepared bodies omit the implicit constructor/destructor
+            // instructions. They cannot be rendered as ordinary procedures.
+            Err(()) => return None,
         }
     };
     let mut uses = implementation.to_vec();
@@ -1877,7 +1880,8 @@ fn emit_independent_unit(
         declaration.extend(plan.notes(names));
         source = insert_interface_lines(&source, &declaration)?;
     }
-    Some(SourceCandidate { source, votes, publics, crossed: std::mem::take(&mut audit.crossed), methods })
+    let objects = objects.map(|plan| (plan.clone(), unit.slots.clone()));
+    Some(SourceCandidate { source, votes, publics, crossed: std::mem::take(&mut audit.crossed), methods, objects })
 }
 
 /// Insert `lines` after the interface heading and its `uses` clause.

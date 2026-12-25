@@ -279,6 +279,7 @@ pub(crate) fn data_pointers(image: &Mz, data_paragraph: i64) -> Vec<(usize, i64,
 }
 
 pub struct RecoveredSystem<'a> {
+    data_paragraph: i64,
     pub tpu: Vec<u8>,
     pub data_prefix: &'a [u8],
     /// Offsets in the prefix and targets of its far pointers.
@@ -316,6 +317,7 @@ pub fn recover_system<'a>(image: &'a Mz, paragraph: i64, library: &[u8]) -> Opti
         return None;
     }
     Some(RecoveredSystem {
+        data_paragraph: end as i64 / 16,
         tpu: coalesce_startup(stock, &unit, &placed)?,
         data_prefix: &data[..base],
         pointers: data_pointers(image, end as i64 / 16).into_iter().filter(|&(at, _, _)| at < base).collect(),
@@ -391,7 +393,7 @@ pub(crate) fn initialized_prefix_source(prefix: &[u8]) -> String {
 }
 
 /// Remove the fields below `base` from the data block of the program.
-fn trim_data_block(source: &str, base: i64) -> Option<String> {
+pub(crate) fn trim_data_block(source: &str, base: i64) -> Option<String> {
     static FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^  ([BFGP])([0-9A-F]{4}): ").unwrap());
     let lines: Vec<_> = source.split('\n').collect();
     let first = lines.iter().position(|line| *line == "var")?;
@@ -435,6 +437,27 @@ fn restore_pointer_prefix(
     let body = crate::exe::split_main(&main.instructions, true)
         .map_or(main.instructions.as_slice(), |split| &main.instructions[split.body]);
     let (own, _) = crate::main_procedures::program_spans(&main, body);
+    // Live constructors make TPC emit their tables. Only omit the explicit
+    // prefix when the tables cover it completely, including all relocations.
+    let mut cursor = 2;
+    let mut tables = Vec::new();
+    for paragraph in system.pointers.iter().map(|p| p.1).collect::<std::collections::BTreeSet<_>>() {
+        tables.extend(crate::objects::method_tables(image, system.data_paragraph, paragraph));
+    }
+    tables.sort_by_key(|table| table.at);
+    for table in &tables {
+        let name = format!("O{:04X}", table.at);
+        if table.at != cursor || !sources[main_file].lines().any(|line| {
+            line.trim_start().starts_with('G') && (line.ends_with(&format!(": {name};")) || line.ends_with(&format!(": ^{name};")))
+        }) { break; }
+        cursor += 8 + 4 * table.slots.len() as i64;
+    }
+    if cursor == system.data_prefix.len() as i64 {
+        let text = sources.get_mut(main_file)?;
+        *text = trim_data_block(text, base + cursor - 2)?;
+        restore_stack(text, system.stack);
+        return Some(());
+    }
     let mut fields = Vec::new();
     let mut values = Vec::new();
     let mut bytes = |low: usize, high: usize, fields: &mut Vec<String>, values: &mut Vec<String>| {

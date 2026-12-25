@@ -117,6 +117,7 @@ pub struct ObjectPlan {
     /// The instructions of a constructor or destructor body that are its
     /// statements; TPC writes the others.
     pub cuts: IndexMap<i64, std::ops::Range<usize>>,
+    pub statements: BTreeMap<i64, Vec<String>>,
 }
 
 /// The fields that `bodies` read or write through Self at [bp+6]: a word
@@ -294,7 +295,7 @@ pub fn plan(
             methods.insert(start, Method { owner, name: names.get(&start)?.clone(), kind, is_virtual: false });
         }
     }
-    Some(ObjectPlan { types, methods, fields: BTreeMap::new(), cuts: IndexMap::new() })
+    Some(ObjectPlan { types, methods, ..Default::default() })
 }
 
 impl ObjectPlan {
@@ -430,6 +431,7 @@ pub fn unit_plan(
     }
     let method_bodies = list.iter().filter(|(start, ..)| plan.methods.contains_key(start)).map(|(_, insns, ..)| *insns);
     plan.fields = self_fields(method_bodies);
+    plan.statements = crate::object_calls::method_statements(&plan, image, layout, data_paragraph, bodies);
     Some(plan)
 }
 
@@ -551,7 +553,10 @@ pub fn finish(
                 *line = crate::tpu_match::rename_source(line, &swaps);
             }
         }
-        if bad {
+        if let Some(lines) = plan.statements.get(&procedure.start) {
+            procedure.statements.clone_from(lines);
+            procedure.labels.clear();
+        } else if bad {
             retry.insert(procedure.start);
         }
         let explicit = explicit_slots(own, method);

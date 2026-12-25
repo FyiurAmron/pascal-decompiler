@@ -17,6 +17,7 @@ use crate::s1b::{SpanCtx, VsinkVote};
 use crate::s6::MInsn;
 
 pub(crate) struct MainProcedures {
+    pub objects: Option<(Vec<String>, crate::object_calls::Calls)>,
     /// Declarations between the variables and the main block.
     pub lines: Vec<String>,
     pub names: IndexMap<i64, String>,
@@ -102,6 +103,7 @@ pub(crate) fn recover(
     let (spans, bare) = program_spans(main, body);
     let Some(&(_, size)) = spans.last() else {
         return Ok(MainProcedures {
+            objects: None,
             lines: Vec::new(), names: IndexMap::new(), slots: IndexMap::new(), results: IndexMap::new(),
             aliases: BTreeMap::new(), constants: Vec::new(), votes: Vec::new(), var_relaxed: false, checked: true,
             records: IndexMap::new(), constructors: HashSet::new(),
@@ -176,8 +178,8 @@ pub(crate) fn recover(
     // owners once a first pass has declared them.
     let mut owners: IndexMap<i64, i64>;
     let mut outer_frames = IndexMap::new();
-    let (mut rendered, slots, results, aliases) = loop {
-        let bodies = bodies(&plan)?;
+    let (mut rendered, slots, results, aliases, objects) = loop {
+        let mut bodies = bodies(&plan)?;
         let mut slots = crate::exe::recover_linked_body_parameters(&plan, &bodies, &pops, &streams, &context.variables);
         // Three words that go to a Real routine together are one Real.
         for body in &bodies.procedures {
@@ -202,6 +204,16 @@ pub(crate) fn recover(
         // A static link has no name in a declaration outside the owner.
         assembly.extend(slots.iter().filter(|(_, slots)| slots.iter().any(|slot| slot.is_link)).map(|(&start, _)| start));
         slots.retain(|start, slots| slots.is_empty() || !assembly.contains(start));
+        let objects = crate::config::active().layout_flags().runtime_evidence.then(|| {
+            let (objects, calls) = if let Some(objects) = crate::objects::unit_plan(exe, data_paragraph, exe.cs, &plan, &bodies, &slots) {
+                let calls = objects.calls(body, exe.cs, exe, system, &slots)?;
+                (objects, calls)
+            } else {
+                crate::objects::ObjectPlan::setter(exe, &plan, data_paragraph, &bodies, &slots, body)?
+            };
+            objects.prepare(&mut bodies, &mut slots);
+            Some((objects, calls))
+        }).flatten();
         owners = crate::nested::owners(&bodies.procedures, body);
         owners.retain(|nested, _| slots.get_mut(nested).is_some_and(|slots| crate::nested::mark_link(slots)));
         let own: Vec<_> = bodies.procedures.iter().map(|body| (body.start, body.instructions.as_slice())).collect();
@@ -235,18 +247,26 @@ pub(crate) fn recover(
             renames: &Default::default(), comments, assembly: &assembly,
         });
         match rendered {
-            // A nested body names the locals of its owner, so it needs the
-            // owner's declarations from a first pass.
-            Ok(rendered) if !owners.is_empty() && outer_frames.is_empty() => {
-                outer_frames = owners.iter().filter_map(|(&nested, owner)| {
-                    let owner = rendered.procedures.iter().find(|procedure| procedure.start == *owner)?;
-                    Some((nested, crate::nested::frame_of(&owner.locals)))
-                }).collect();
-                if outer_frames.is_empty() {
-                    break (rendered, slots, results, aliases);
+            Ok(mut rendered) => {
+                // A nested body needs its owner's declarations from a first pass.
+                if !owners.is_empty() && outer_frames.is_empty() {
+                    outer_frames = owners.iter().filter_map(|(&nested, owner)| {
+                        let owner = rendered.procedures.iter().find(|procedure| procedure.start == *owner)?;
+                        Some((nested, crate::nested::frame_of(&owner.locals)))
+                    }).collect();
+                    if !outer_frames.is_empty() {
+                        continue;
+                    }
                 }
+                let objects = if let Some((objects, calls)) = objects {
+                    let (retry, headings) = crate::objects::finish(&objects, &mut rendered, &slots, &assembly, &aliases)
+                        .map_err(|_| (0, "method headings"))?;
+                    if !retry.is_empty() { return Err((0, "method parameters")); }
+                    let types = objects.declarations(&headings);
+                    Some((objects, types, calls))
+                } else { None };
+                break (rendered, slots, results, aliases, objects)
             }
-            Ok(rendered) => break (rendered, slots, results, aliases),
             Err((start, _)) if odd.remove(&start) => {
                 plan.bare.insert(start);
             }
@@ -299,9 +319,14 @@ pub(crate) fn recover(
             crate::unit_text::procedure_heading(&procedure.name, &procedure.header, procedure.result.as_deref()),
             if rendered.near.contains(&procedure.start) { "" } else { "far; " }));
     }
-    let source = crate::unit_text::assemble_unit(
+    let mut source = crate::unit_text::assemble_unit(
         lines, rendered.procedures, None, &rendered.special, &forwards, &HashSet::new(), &rendered.near,
     );
+    let objects = objects.map(|(objects, types, calls)| {
+        source = crate::objects::method_keywords(&objects, &source, &names);
+        source = crate::objects::qualify_methods(&objects, &source, &names);
+        (types, calls)
+    });
     let mut lines: Vec<_> = source.lines().map(str::to_owned).collect();
     lines.pop(); // the unit's final `end.`
     if !crate::nested::splice(&mut lines, &inner) {
@@ -311,6 +336,7 @@ pub(crate) fn recover(
         lines.push("{$I+}".into());
     }
     Ok(MainProcedures {
+        objects,
         lines, names, slots, results, aliases, constants: plan.constants.into_values().collect(), votes: rendered.votes, var_relaxed: rendered.var_relaxed, checked,
         records, constructors,
     })
@@ -367,7 +393,8 @@ impl MainProcedures {
 pub(crate) fn unreferenced<'a>(lines: &'a [String], main: impl Iterator<Item = &'a str>) -> Vec<String> {
     let declared = |line: &str| {
         let name = line.strip_prefix("procedure ").or_else(|| line.strip_prefix("function "))?;
-        Some(name.split(['(', ';', ':']).next().unwrap_or(name).to_owned())
+        let name = name.split(['(', ';', ':']).next().unwrap_or(name);
+        (!name.contains('.')).then(|| name.to_owned())
     };
     let mut named = HashSet::new();
     let uses = lines.iter().map(String::as_str).filter(|line| declared(line).is_none()).chain(main);
