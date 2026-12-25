@@ -330,6 +330,9 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     // Pos(Substr, S): two far string pointers, the Integer result in ax
     // (`cwd` widens it for Write in `corpus/synthetic/small/M43.EXE`).
     ("558bec1ec5760afcac0ac0742c8ad032", "ffffffffffffffffffffffffffffffff", "str_pos", 8, true),
+    // `{$R+}`: dx:ax against the LongInt bounds at cs:di, then run-time
+    // error 201 (`probes/py/rangecheck_probe.py`).
+    ("8bf4368e4402263b55027f077c14263b05720f", "ffffffffffffffffffffffffffffffffffffff", "range_check", 0, false),
     // `{$Q+}`: run-time error 215 after an arithmetic overflow
     // (`corpus/synthetic/small/M21.EXE`).
     ("b8d700e90000", "ffffffff0000", "overflow_error", 0, false),

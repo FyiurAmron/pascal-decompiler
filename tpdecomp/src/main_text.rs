@@ -1061,6 +1061,17 @@ fn reconstruct_main_70_once(
     }
     context.allow_near_long_else = true;
     context.main_body = true;
+    if program_route {
+        context.program_gaps = if let Some(globals) = &bundle.globals {
+            globals.variables.gaps.iter().filter(|(offset, _)| {
+                let name = format!("F{offset:04X}:");
+                globals.fields.iter().any(|field| field.trim_start().starts_with(&name))
+            }).map(|(&offset, &size)| (offset, size)).collect()
+        } else {
+            items.iter().filter(|(kind, _, _)| kind == "filler")
+                .map(|(_, offset, size)| (*offset, *size)).collect()
+        };
+    }
     context.main_comments = comments;
     context.sub_sp = main_frame.unwrap_or(0);
     // A main block compiled with `{$I-}` checks no I/O result. Its

@@ -859,6 +859,7 @@ impl VarPartition {
 }
 
 pub struct VariableSymbols {
+    pub gaps: IndexMap<i64, i64>,
     pub names: IndexMap<i64, (String, String)>,
     pub arrays: IndexMap<i64, (String, i64)>,
     pub string_caps: IndexMap<i64, i64>,
@@ -904,7 +905,9 @@ pub fn variable_symbols(
             }
         }
     }
-    VariableSymbols { names, arrays, string_caps }
+    let gaps = items.iter().filter(|(kind, offset, _)| kind == "filler" && qualifier(*offset, kind).is_empty())
+        .map(|(_, offset, size)| (*offset, *size)).collect();
+    VariableSymbols { names, arrays, string_caps, gaps }
 }
 
 /// Name the fields of variables that have a record type of a stock unit.

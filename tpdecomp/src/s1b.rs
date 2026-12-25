@@ -276,6 +276,8 @@ impl VsinkVote {
 pub struct SpanCtx {
     pub helpers: IndexMap<i64, HelperMirror>,
     pub variables: IndexMap<i64, (String, String)>,
+    /// Named, unqualified gaps still present in the program's var block.
+    pub program_gaps: IndexMap<i64, i64>,
     pub prefix: String,
     pub record_text: IndexMap<i64, Vec<u8>>,
     /// Bounds and sets between the strings of `record_text`.

@@ -189,6 +189,15 @@ pub(crate) fn recover(
             });
             *found = crate::param_recovery::join_real_slots(std::mem::take(found), &cells);
             crate::param_recovery::join_long_values(&body.instructions, found);
+            // LES DI,slot; MOV AX,ES:[DI]; CWD reads a signed var.
+            for slot in found.iter_mut().filter(|s| s.is_var && s.typename == "Word") {
+                if body.instructions.windows(3).any(|w| {
+                    matches!(w[0].raw.as_slice(), &[0xc4, 0x7e, d] if i64::from(d as i8) == slot.offset)
+                        && w[1].raw == [0x26, 0x8b, 5] && w[2].raw == [0x99]
+                }) && !crate::param_recovery::var_word_slot_unsigned(&body.instructions, slot.offset) {
+                    slot.typename = "Integer".into();
+                }
+            }
         }
         // A static link has no name in a declaration outside the owner.
         assembly.extend(slots.iter().filter(|(_, slots)| slots.iter().any(|slot| slot.is_link)).map(|(&start, _)| start));

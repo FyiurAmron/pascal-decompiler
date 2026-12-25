@@ -118,6 +118,13 @@ impl Pool {
 const SET_TYPE: &str = "TSETP";
 
 impl PoolConstant {
+    /// The type that a range check with these bounds tests, and its size.
+    pub fn range_name(&self) -> Option<(String, i64)> {
+        let Self::Bounds(low, high) = self else { return None };
+        let (name, cell) = Self::range_type(*low, *high);
+        Some((name, match cell { "Mem" => 1, "MemW" => 2, _ => 4 }))
+    }
+
     fn range_type(low: i32, high: i32) -> (String, &'static str) {
         let builtin = match (low, high) {
             (-32768, 32767) => Some("Integer"),

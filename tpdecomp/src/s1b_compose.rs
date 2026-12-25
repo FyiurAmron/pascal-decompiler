@@ -99,6 +99,8 @@ struct Machine {
     short_push: bool,
     /// A Real was pushed, which the rows do not follow.
     real: bool,
+    /// `{$R+}` checked dx:ax against the bounds of this type, of this size.
+    range: Option<(String, i64)>,
 }
 
 enum Step {
@@ -127,6 +129,18 @@ fn type_name(kind: &str) -> Option<&'static str> {
         "boolean" => "Boolean",
         "word" => "Word",
         "integer" => "Integer",
+        _ => return None,
+    })
+}
+
+/// The values of an ordinal kind, for a range check.
+fn kind_range(kind: &str) -> Option<(i64, i64)> {
+    Some(match kind {
+        "byte" => (0, 255),
+        "shortint" => (-128, 127),
+        "word" => (0, 65535),
+        "integer" => (-32768, 32767),
+        "longint" => (i64::from(i32::MIN), i64::from(i32::MAX)),
         _ => return None,
     })
 }
@@ -221,10 +235,15 @@ fn long_binary(m: &mut Machine, left: Option<Scalar>, right: Option<Scalar>, op:
     };
     let mut left_text = text(&left, op == "*");
     let right_text = text(&right, op != "+");
-    if !long_valued(&left) && !long_valued(&right) {
+    // A Word and an Integer already meet in LongInt arithmetic
+    // (`corpus/synthetic/small/N15.EXE`); two Integers or two Words do not.
+    let kinds = [left.kind.as_str(), right.kind.as_str()];
+    let mixed = kinds.contains(&"word") && kinds.contains(&"integer");
+    if !long_valued(&left) && !long_valued(&right) && !mixed {
         left_text = format!("LongInt({left_text})");
     }
     m.ax = Some(Scalar { text: format!("{left_text} {op} {right_text}"), kind: "longint".into() });
+    m.operations += 1;
     m.wide = true;
     m.computed = true;
     Some(())
@@ -305,7 +324,7 @@ impl Engine {
             // After the rows, whatever the scan finds is a statement that
             // they left in assembly.
             let own = machine.nested || machine.called || machine.through_var || machine.runtime || machine.function
-                || machine.real || machine.long || machine.outer || machine.short_push || after_rows
+                || machine.real || machine.range.is_some() || machine.long || machine.outer || machine.short_push || after_rows
                 || machine.measured && (machine.result || machine.wrote)
                 || machine.param && (machine.wrote || machine.computed);
             let checks = !machine.checked || machine.checks.len() == machine.operations;
@@ -644,6 +663,12 @@ impl Engine {
     }
 
     fn compose_step(&mut self, m: &mut Machine, at: i64) -> Option<Step> {
+        // A checked value must reach its store unchanged.
+        if m.range.is_some() && !matches!(self.insns[at as usize].raw.as_slice(),
+            [0xc4, 0x7e | 0xbe, ..] | [0x26, 0x89 | 0x88, 5] | [0xa2 | 0xa3, _, _] | [0x89 | 0x88, 0x46 | 0x86, ..])
+        {
+            return None;
+        }
         if self.ctx.compose || self.ctx.main_body {
             if let Some((text, stop)) = self.compose_real(at) {
                 m.stack.push(Slot::Real(text));
@@ -774,7 +799,7 @@ impl Engine {
             }
             [0x05, low, high] => compose_add(m, i64::from(i16::from_le_bytes([low, high])), false)?,
             [0x2d, low, high] => compose_add(m, -i64::from(i16::from_le_bytes([low, high])), false)?,
-            [0x71, _] if m.computed && !m.wide && m.ax.as_ref().is_some_and(|value| value.kind == "integer") => {
+            [0x71, _] if m.computed && m.ax.as_ref()?.kind == if m.wide { "longint" } else { "integer" } => {
                 let stop = self.overflow_check(at)?;
                 m.checked = true;
                 m.skip = stop;
@@ -879,6 +904,17 @@ impl Engine {
 
     fn compose_store(&self, m: &Machine, target: Scalar) -> Option<Step> {
         let value = m.ax.as_ref()?;
+        if let Some((name, size)) = &m.range {
+            // Under `{$R+}` the store tests the bounds of its target type, so
+            // a target of another type of that size takes a cast. A call or
+            // index in the value would add checks of its own.
+            let plain = !m.function && !m.called && !m.nested && m.temps.is_empty() && !value.text.contains('[');
+            if !plain || !m.stack.is_empty() || m.wide || kind_size(&target.kind) != Some(*size) {
+                return None;
+            }
+            let target = if type_name(&target.kind) == Some(name.as_str()) { target.text } else { format!("{name}({})", target.text) };
+            return Some(Step::Done(format!("  {{$R+}} {target} := {}; {{$R-}}", value.text)));
+        }
         // A function result of another type of the same size is stored
         // through a typecast of the variable, so no range check applies.
         if m.stock_result && value.kind != target.kind {
@@ -1256,6 +1292,21 @@ impl Engine {
             "io_check" => {
                 let (-1, mut lines) = m.write.take()? else { return None };
                 return lines.pop().map(Step::Done);
+            }
+            // `mov di, B; call range_check` tests dx:ax against the bounds
+            // at cs:B before a store narrows it (`probes/py/rangecheck_probe.py`).
+            "range_check" if self.ctx.compose || self.ctx.main_body => {
+                let Some(Address::Data(bounds)) = m.di.take() else { return None };
+                let constant = self.ctx.constants.get(&bounds)?;
+                let crate::pool_constants::PoolConstant::Bounds(low, high) = *constant else { return None };
+                let value = m.ax.as_ref().filter(|_| m.wide && m.cx.is_none() && m.range.is_none())?;
+                // TPC checks only a value that can leave the range.
+                let (from, to) = kind_range(&value.kind)?;
+                if from >= i64::from(low) && to <= i64::from(high) {
+                    return None;
+                }
+                m.range = Some(constant.range_name()?);
+                m.wide = false;
             }
             _ => return None,
         }
