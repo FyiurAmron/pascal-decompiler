@@ -92,6 +92,9 @@ struct Machine {
     /// `Read` or `Write` of a typed file, which the caller closes with
     /// `add sp, 4`.
     typed: Option<&'static str>,
+    /// A `{$G+}` constant was pushed with `push imm8`, which the rows do
+    /// not read.
+    short_push: bool,
 }
 
 enum Step {
@@ -295,8 +298,11 @@ impl Engine {
                 Some(Step::Done(line)) => line,
                 Some(Step::Test(condition)) => return self.compose_test(&machine, pos, at, condition),
             };
+            // After the rows, whatever the scan finds is a statement that
+            // they left in assembly.
             let own = machine.nested || machine.called || machine.through_var || machine.runtime || machine.function
-                || machine.long || machine.outer || after_rows || machine.measured && (machine.result || machine.wrote)
+                || machine.long || machine.outer || machine.short_push || after_rows
+                || machine.measured && (machine.result || machine.wrote)
                 || machine.param && (machine.wrote || machine.computed);
             let checks = !machine.checked || machine.checks.len() == machine.operations;
             if !own || !checks || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
@@ -785,7 +791,10 @@ impl Engine {
                     m.stack.push(Slot::Word(m.ax.clone()?));
                 }
             },
-            [0x6a, value] => m.stack.push(Slot::Word(scalar(i64::from(value as i8).to_string(), "number")?)),
+            [0x6a, value] => {
+                m.short_push |= self.ctx.g_plus;
+                m.stack.push(Slot::Word(scalar(i64::from(value as i8).to_string(), "number")?));
+            }
             [0x68, low, high] => {
                 let value = i64::from(i16::from_le_bytes([low, high]));
                 m.stack.push(Slot::Word(scalar(value.to_string(), "number")?));
@@ -1085,6 +1094,15 @@ impl Engine {
                 let text = match (name, m.stack.pop()?) {
                     ("text_write_str", Slot::Address(source)) => self.compose_text(&source)?,
                     ("text_write_long", Slot::Long(value)) => value.text,
+                    // `{$G+}` pushes a LongInt constant as two `push imm8`.
+                    ("text_write_long", Slot::Word(low)) if self.ctx.g_plus && low.kind == "number" => {
+                        let Some(Slot::Word(high)) = m.stack.pop() else { return None };
+                        let (low, high) = (low.text.parse::<i64>().ok()?, high.text.parse::<i64>().ok()?);
+                        if high != 0 || !(0..0x80).contains(&low) {
+                            return None;
+                        }
+                        low.to_string()
+                    }
                     ("text_write_char", Slot::Word(value)) if value.kind == "char" => value.text,
                     ("text_write_char", Slot::Word(value)) if value.kind == "literal" => {
                         crate::s1a::char_literal(value.text.parse().ok()?)
@@ -1120,6 +1138,12 @@ impl Engine {
                     return Some(Step::Done(line));
                 }
                 m.write = Some((-1, vec![line]));
+            }
+            "random_limit" if self.ctx.g_plus => {
+                let limit = number(m.stack.pop())?;
+                m.ax = Some(Scalar { text: format!("Random({})", limit.text), kind: "word".into() });
+                m.wide = false;
+                m.runtime = true;
             }
             "ioresult" => {
                 m.ax = Some(Scalar { text: "IOResult".into(), kind: "integer".into() });
@@ -1205,6 +1229,12 @@ impl Engine {
                 return None;
             }
             let typename = crate::tpu_signatures::scalar_type(tag)?;
+            // `{$G+}` pushes a Byte constant with `push imm8`.
+            let value = match value {
+                Scalar { kind, text } if self.ctx.g_plus && kind == "number" && typename == "Byte"
+                    && text.parse::<i64>().is_ok_and(|byte| (0..256).contains(&byte)) => Scalar { kind: "literal".into(), text },
+                value => value,
+            };
             args.push(stock_argument(value, typename)?);
         }
         args.reverse();
