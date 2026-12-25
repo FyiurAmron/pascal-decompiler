@@ -126,6 +126,8 @@ pub fn stock_procedures(
 /// One argument as pushed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StockArg {
+    /// Depth of a local or a copied value string below bp.
+    Frame(i64),
     /// The address of a cell of the data segment.
     Data(i64),
     /// A string in the code segment.
@@ -154,11 +156,15 @@ pub fn parse_call(
     for param in &procedure.params {
         let address = || match (raw(at)?, raw(at + 1)?, raw(at + 2)?) {
             ([0xBF, low, high], [segment @ (0x1E | 0x0E)], [0x57]) => Some((*segment, word(*low, *high))),
+            ([0x8d, 0xbe, lo, hi], [0x16], [0x57]) => Some((0x16, -i64::from(i16::from_le_bytes([*lo, *hi])))),
+            ([0x8d, 0x7e, disp], [0x16], [0x57]) => Some((0x16, -i64::from(*disp as i8))),
             _ => None,
         };
         let (arg, used) = if param.var || param.kind == "string" {
             let (segment, offset) = address()?;
             match (segment, param.var) {
+                (0x16, _) if offset > 0 && crate::config::active().layout_flags().runtime_evidence =>
+                    (StockArg::Frame(offset), 3),
                 (0x1E, _) => (StockArg::Data(offset), 3),
                 (0x0E, false) => (StockArg::Code(offset), 3),
                 _ => return None,
@@ -271,6 +277,12 @@ pub fn declare_reference_cells(
 pub fn reference_cells(
     code: &[MInsn], procedures: &StockProcedures, records: &StockRecords,
 ) -> Vec<(i64, String, i64)> {
+    reference_locations(code, procedures, records, false)
+}
+
+pub(crate) fn reference_locations(
+    code: &[MInsn], procedures: &StockProcedures, records: &StockRecords, frame: bool,
+) -> Vec<(i64, String, i64)> {
     let mut cells = Vec::new();
     for (index, insn) in code.iter().enumerate() {
         let Some(key) = insn.far_call.filter(|_| insn.id == X86_INS_LCALL) else { continue };
@@ -281,7 +293,11 @@ pub fn reference_cells(
         });
         let Some((_, args, _)) = found else { continue };
         for (param, arg) in procedure.params.iter().zip(args) {
-            let StockArg::Data(offset) = arg else { continue };
+            let offset = match arg {
+                StockArg::Data(offset) if !frame => offset,
+                StockArg::Frame(depth) if frame && param.kind.starts_with("type:") => depth,
+                _ => continue,
+            };
             if !param.var {
                 continue;
             }

@@ -418,6 +418,14 @@ fn g_plus_main_reads_constants_pushed_as_bytes() {
 }
 
 #[test]
+fn find_first_uses_a_local_search_record() {
+    let text = body("N19");
+    for line in ["L300: SearchRec;", "FindFirst(A0, 0, L300);", "WriteLn(A0);"] {
+        assert!(text.lines().any(|text| text.trim() == line), "{line}\n{text}");
+    }
+}
+
+#[test]
 fn main_calls_dos_with_var_and_record_arguments() {
     // `R.AH := 9; Intr($21, R); GetDate(Y, M, D, Q); FindFirst('*.*', AnyFile, S)`
     // with `R: Registers` and `S: SearchRec` from the interface of Dos.

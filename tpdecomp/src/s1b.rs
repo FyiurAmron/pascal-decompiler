@@ -332,6 +332,7 @@ pub struct SpanCtx {
     pub bundle_rows: bool,
     /// Stock procedures with `var` or string parameters.
     pub stock_procedures: Option<std::sync::Arc<crate::stock_calls::StockProcedures>>,
+    pub stock_records: Option<std::sync::Arc<crate::stock_calls::StockRecords>>,
     pub main_comments: bool,
     /// System routines by offset, for the notes on raw calls.
     pub far_names: std::sync::Arc<HashMap<i64, String>>,

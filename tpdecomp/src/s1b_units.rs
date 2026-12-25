@@ -54,10 +54,10 @@ impl Engine {
     /// table, the tests only where no row of the table matched.
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !self.ctx.bundle_rows {
-            // The procedures of a program only take the Byte test.
-            if tests && self.ctx.compose && !self.ctx.main_body {
+            if self.ctx.compose && !self.ctx.main_body {
                 let mark = self.found.order.len();
-                if let Some(stop) = self.byte_pair_if(pos) {
+                let hit = if tests { self.byte_pair_if(pos) } else { self.stock_call(pos) };
+                if let Some(stop) = hit {
                     return RowVerdict::Commit(stop);
                 }
                 self.found.order.truncate(mark);
@@ -420,6 +420,13 @@ impl Engine {
         for (param, arg) in procedure.params.iter().zip(args) {
             use crate::stock_calls::StockArg;
             let text = match arg {
+                StockArg::Frame(depth) if !param.var && param.kind == "string" =>
+                    self.ctx.param_temps.get(&depth)?.clone(),
+                StockArg::Frame(depth) => {
+                    let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                    if kind != &param.kind || !kind.starts_with("type:") { return None; }
+                    name.clone()
+                }
                 StockArg::Data(offset) => {
                     let entry = self.ctx.variables.get(&offset)?;
                     let fits = match param.kind.as_str() {

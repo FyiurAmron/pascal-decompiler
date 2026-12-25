@@ -228,8 +228,25 @@ pub(crate) fn convert_span(
     if temps > context.sub_sp {
         return Err("records");
     }
+    let mut records = context.stock_procedures.as_deref().zip(context.stock_records.as_deref())
+        .filter(|(_, types)| context.compose && !types.is_empty())
+        .map(|(procedures, types)| crate::stock_calls::reference_locations(&insns, procedures, types, true))
+        .unwrap_or_default();
+    for (depth, _, size) in &mut records {
+        // The TPU gives the packed record size; TPC rounds the stack
+        // slot up to a word (SearchRec occupies 43 bytes in 44).
+        *size = (*size + 1) & !1;
+        evidence.buffers.entry(*depth).or_insert(*size);
+    }
     let (mut declarations, mut locals, partitioned) =
         frame_layout::prepare_local_declarations(&insns, context.sub_sp, temps, &mut evidence);
+    for (depth, kind, size) in &records {
+        if let Some((_, tag)) = locals.get_mut(depth) {
+            if tag == "buf" && evidence.buffers.get(depth) == Some(size) {
+                tag.clone_from(kind);
+            }
+        }
+    }
     locals.extend(fields);
     context.body_start = frame.start;
     context.body_end = frame.end;
@@ -304,6 +321,13 @@ pub(crate) fn convert_span(
             pair[0].0 == high && pair[1].0 == name && pair.iter().all(|cell| cell.2 == 2)
         }).ok_or("node frame")?;
         declarations.splice(at..at + 2, [(name, "PNode".into(), 4)]);
+    }
+    for (depth, kind, size) in records {
+        let Some((name, tag)) = ctx.frame_locals.get(&depth) else { continue };
+        if tag != &kind { continue; }
+        let (_, ty, _) = declarations.iter_mut().find(|(id, _, bytes)| id == name && *bytes == size)
+            .ok_or("record frame")?;
+        *ty = kind.strip_prefix("type:").ok_or("record type")?.to_owned();
     }
     let source_ids = rendered.into_iter().map(|line| line.identity).collect();
     for (name, view) in &engine.ctx.index_views {

@@ -1084,6 +1084,10 @@ fn reconstruct_main_70_once(
     }
     let procedures = if program_route {
         let mut own = prepare_pre_entry_context(pre_context.clone(), bundle);
+        if crate::config::active().layout_flags().runtime_evidence {
+            own.stock_procedures.clone_from(&bundle.stock_procedures);
+            own.stock_records.clone_from(&bundle.stock_records);
+        }
         own.far_arity = Some(simple_call_arities(bundle, system));
         own.far_names = symbols.map(|symbols| symbols.offsets.clone()).unwrap_or_default().into();
         own.accumulators = bundle.globals.as_ref()
