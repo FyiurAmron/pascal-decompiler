@@ -19,6 +19,43 @@ pub(crate) fn push_size(code: &[MInsn], size: u8, g_plus: bool) -> Option<usize>
 }
 
 impl Engine {
+    /// A zero dword by itself is ambiguous. Use the typed head from the
+    /// procedure that links a new node into it (pointers_probe.py PZ).
+    fn node_head_statement(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let (base, count, line) = match code {
+            [zero, low, high, ..] if zero.raw == [0x31, 0xc0] => {
+                let &[0xa3, a, b] = low.raw.as_slice() else { return None };
+                let &[0xa3, c, d] = high.raw.as_slice() else { return None };
+                let base = address(a, b);
+                if address(c, d) != base + 2 {
+                    return None;
+                }
+                (base, 3, format!("  {} := nil;", alias_name(base, "PNode")))
+            }
+            [high, low, rest @ ..] => {
+                let &[0xff, 0x36, c, d] = high.raw.as_slice() else { return None };
+                let &[0xff, 0x36, a, b] = low.raw.as_slice() else { return None };
+                let base = address(a, b);
+                let call = 2 + push_size(rest, 6, self.ctx.g_plus)?;
+                if address(c, d) != base + 2 || call >= code.len()
+                    || !self.helper_named(pos + call as i64, "freemem")
+                {
+                    return None;
+                }
+                (base, call + 1, format!("  Dispose({});", alias_name(base, "PNode")))
+            }
+            _ => return None,
+        };
+        if !self.ctx.node_heads.contains(&base) {
+            return None;
+        }
+        let stop = self.straight_group(pos, count)?;
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(code[0].addr, (code[count - 1].end(), vec![line]));
+        Some(stop)
+    }
+
     /// Reject branches into a group and relocations outside its RTL calls.
     pub(crate) fn straight_group(&self, pos: i64, count: usize) -> Option<i64> {
         let code = self.insns.get(pos as usize..pos as usize + count)?;
@@ -31,6 +68,11 @@ impl Engine {
     }
 
     pub(crate) fn heap_statements(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.node_heads.is_empty() {
+            if let Some(stop) = self.node_head_statement(pos) {
+                return Some(stop);
+            }
+        }
         let code = self.insns.get(pos as usize..)?;
         let size = match code.first()?.raw.as_slice() {
             &[0xb8, size, 0] | &[0x6a, size] if matches!(size, 2 | 6) => size,

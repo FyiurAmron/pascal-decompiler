@@ -341,6 +341,14 @@ impl MainProcedures {
         context.results.clone_from(&self.results);
         context.value_records.clone_from(&self.records);
         context.constructors.clone_from(&self.constructors);
+        // Only a live assignment of the node local establishes the head.
+        // Other four-byte globals, including LongInts, retain their type.
+        context.node_heads = self.lines.iter().filter_map(|line| {
+            let (digits, depth) = line.trim().strip_prefix('V')?.split_once("_PNode := L")?;
+            depth.strip_suffix(';')?.parse::<u16>().ok()?;
+            let base = i64::from_str_radix(digits, 16).ok()?;
+            (context.data_bases.get(&base)?.1 == Some(4)).then_some(base)
+        }).collect();
         context
     }
 }

@@ -339,6 +339,8 @@ pub struct SpanCtx {
     /// The declared globals of the program by offset, with their sizes if
     /// known. A typecast or an alias may name them.
     pub data_bases: IndexMap<i64, (String, Option<i64>)>,
+    /// Globals assigned a freshly allocated node by a recovered procedure.
+    pub node_heads: HashSet<i64>,
     /// Procedures of the program that start like a constructor. Their
     /// first word is the method table, which only object types spell.
     pub constructors: HashSet<i64>,

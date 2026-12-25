@@ -317,7 +317,7 @@ fn synthetic_node_and_set_operations() {
     let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
     for (name, statements) in [
         ("A3", &["L4: PNode;", "New(L4);", "L4^.V := A0;", "L4^.Nx := V0052_PNode;",
-                 "V0052_PNode := L4;"][..]),
+                 "V0052_PNode := L4;", "V0052_PNode := nil;", "Dispose(V0052_PNode);"][..]),
         ("A1", &["case G0052 of", "2..5:", "7, 9:", "V021C_TSET := [48,97..122];",
                  "Boolean(B023C) := 113 in V021C_TSET;"]),
     ] {
