@@ -13289,6 +13289,29 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-25 OTCHLAN's low typed constants (TPDLOW):
+  - ds:0002h..0087h holds four typed constants: two `array[1..23] of
+    string[1]` with the letters a..z without q, v and x (0002h, 0030h),
+    `array[1..5] of string[2] = ('dd', 'd', '', 'u', 'uu')` (005Eh) and,
+    after one alignment byte, `array['a'..'z'] of Byte` (006Eh). No
+    instruction in any module reads the last one; its y and z entries are
+    23 and 24 where the letters' positions are 22 and 23.
+  - They spell room codes: two base-23 letters for east-west, a decimal
+    north-south number and a level suffix. The main program builds the
+    current code, picks the area from it (`ku337;` is `miasto.are`) and
+    steps it for `east`, `west`, `north`, `south`, `up` and `down`;
+    TPD0D57.P63F9 parses a code; TPD17C6 builds one.
+  - TPC 7.0 places the main program's typed constants first, then each
+    unit's in code-segment order, then System's. It links typed constants
+    that nothing reads, and gives a unit without code a zero-length code
+    segment (probes/py/lowconst_probe.py ORD, REV, DEP, DEAD, ONLY, VARS).
+    A unit holding only the four constants reproduces ds:0002h..0087h
+    (OT, OT2).
+  - Declared as interface constants of TPD0D57, with TPDLOW removed and
+    its views renamed, OTCHLAN and OTCHLAN.CRACKED relink byte for byte
+    with TPC 7.01, 0 ledger differences. A separate unit without code
+    gives the same bytes, so the EXE does not show which the original
+    had.
 - 2026-12-25 Combined files and Dos records round on dev:
   - corpus/synthetic, all 143 exact: 67 pure Pascal, 7,368 assembly
     instructions (6,176 in mains), 65 `SYSLINK.OBJ` links and 239,744
