@@ -4621,14 +4621,14 @@ fn low_data_unit_source(
         }
         used.call_method1("add", (&offset,))?;
         variants.push((
-            offset,
+            offset.clone(),
             factor,
             op.call_method1("sub", (&count, 1))?,
             op.call_method1(
                 "add",
                 (
                     "K",
-                    builtins.call_method1("format", (&base, "04X"))?,
+                    builtins.call_method1("format", (op.call_method1("add", (&offset, 2))?, "04X"))?,
                 ),
             )?,
         ));
@@ -20788,7 +20788,8 @@ fn scan_pre_entry_spans(
                     let unit: String = builtins
                         .call_method1("format", (&low_unit, ""))?
                         .extract()?;
-                    format!("{unit}.Low.K{hex}")
+                    let start: i64 = low_base.extract::<i64>()? + low_layout.get_item(1)?.extract::<i64>()?;
+                    format!("{unit}.Low.K{start:04X}")
                         .into_pyobject(py)?
                         .into_any()
                 };

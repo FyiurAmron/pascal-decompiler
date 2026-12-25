@@ -320,7 +320,7 @@ mod crt {
     #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
     fn otchlan_per_owner_13ed_links() {
         let sources = &build().bundle.sources;
-        assert!(sources.contains_key("TPDLOW.PAS"));
+        assert!(!sources.contains_key("TPDLOW.PAS"));
         let guest = &sources["TPD13ED.PAS"];
         assert!(!guest.contains("Full reconstruction parked"));
         assert!(guest.contains("procedure TPDR13ED(A0: Boolean; A1: string);"));
@@ -341,7 +341,7 @@ mod crt {
         assert!(!guest.contains("Full reconstruction parked"));
         assert!(!guest.contains("absolute $"));
         assert!(!guest.contains("{$L TPD17C6.OBJ}"));
-        assert!(guest.contains("K005B[G5870]"));
+        assert!(guest.contains("K005E[G5870]"));
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!(tpdecomp_rs::emu::exe_compiler_at(root, RAW).unwrap().0, "7.01");

@@ -2289,11 +2289,22 @@ cell base and fills the tail, so every offset after it stays put.
 
 The absolute-table sweep (`sweep_absolute_tables`) reaches the main renderer
 through `scan_pre_entry_spans`: linked typed constants below the variable block
-are named through the shared TPDLOW unit (`TPDLOW.Low.K0000[...]`, `K002E`,
-`K005B`), and the main program's uses clause lists TPDLOW when it names one. The
+are named through the shared TPDLOW unit (`TPDLOW.Low.K0002[...]`, `K0030`,
+`K005E`), and the main program's uses clause lists TPDLOW when it names one. The
 main's pre-entry procedures resolve the same string, data-table, record and
 pointer layouts as physical units, so a chain like 17C6's direction expression
 renders with the same table views.
+
+The standalone Rust decompiler then places those constants
+(`low_constants.rs`). It splits the prefix into separate typed constants
+(`K0002: array[1..23] of string[1]`), declares them in the interface of the unit
+that most plausibly held them and drops TPDLOW. A unit qualifies when every
+reader already uses it and no unit before it in code-segment order can hold
+typed constants, because TPC links them in that order. Among those, the unit
+that owns the variables used beside the constants wins, then a unit that reads
+them, then the one with more users. Constants that only the main program reads
+go to its own `const` section. Without such an owner TPDLOW stays. Every valid
+owner links to the same EXE, so the link cannot confirm the choice.
 
 String-expression rows accept a scaled table or pointer-table source inside
 `Copy` (`Copy(G1229[I], 1, 4)`), and a pushed copy index/count may come from a

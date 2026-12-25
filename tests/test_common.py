@@ -5228,11 +5228,11 @@ def test_low_data_unit_source_variant_views():
     assert src is not None
     assert "unit TPDLOW;" in src
     assert "0: (Bytes: array[0..193] of Byte);" in src
-    assert "1: (K0000: array[1..97] of string[1]);" in src
+    assert "1: (K0002: array[1..97] of string[1]);" in src
     assert ("2: (Pad002E: array[0..45] of Byte; "
-            "K002E: array[1..74] of string[1]);") in src
+            "K0030: array[1..74] of string[1]);") in src
     assert ("3: (Pad005C: array[0..91] of Byte; "
-            "K005B: array[1..34] of string[2]);") in src
+            "K005E: array[1..34] of string[2]);") in src
     assert "const Low: TLow = (Bytes: (" in src
     assert "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15" in src
     assert low_data_unit_source(b"\0" * 10, {0: (100, 2)}, "X") is None

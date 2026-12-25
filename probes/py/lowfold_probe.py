@@ -30,8 +30,8 @@ TABLES = {0: (68, 2), 0x5B: (15, 3)}
 
 U = low_data_unit_source(raw, TABLES, "U")
 assert U is not None
-assert "K0000: array[1..67] of string[1]" in U
-assert "K005B: array[1..14] of string[2]" in U
+assert "K0002: array[1..67] of string[1]" in U
+assert "K005E: array[1..14] of string[2]" in U
 
 G = """program G;
 uses U;
@@ -39,7 +39,7 @@ var J: Word;
     S: string[1];
 begin
   J := 1;
-  S := U.Low.K0000[J + 23];
+  S := U.Low.K0002[J + 23];
 end.
 """
 L = """program L;
@@ -49,7 +49,7 @@ procedure P;
 var J: Word;
 begin
   J := 1;
-  S := U.Low.K0000[J + 23];
+  S := U.Low.K0002[J + 23];
 end;
 begin
   P;

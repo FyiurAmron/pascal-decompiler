@@ -21,6 +21,9 @@ pub struct BundleFiles {
     pub main_group_metrics: crate::main_text::MainGroupMetrics,
     #[doc(hidden)]
     pub low_prefix_trial: Option<Box<BundleFiles>>,
+    /// The bytes from DS:0002h that typed constants of a source declare.
+    #[doc(hidden)]
+    pub placed_prefix: Option<Vec<u8>>,
     #[cfg(all(test, not(feature = "python")))]
     pub(crate) standard_files: Option<std::collections::HashSet<i64>>,
 }

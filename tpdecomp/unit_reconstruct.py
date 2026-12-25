@@ -16057,7 +16057,7 @@ def scan_pre_entry_spans(
             # view instead: the K declaration is linked and
             # byte-verified, while no G declaration can
             # exist below the var block (OTCHLAN base 0 is
-            # both the str_eq TABLE and TPDLOW's K0000 head;
+            # both the str_eq TABLE and TPDLOW's K0002 head;
             # the K view spells both).
             declared = {base: (f"G{base:04X}", "table")
                         for base, layout in table_layouts.items()
@@ -16078,7 +16078,7 @@ def scan_pre_entry_spans(
                            if base not in low_tables}
             for low_base, low_layout in low_tables.items():
                 low_name = f"K{low_base:04X}" if low_unit is None \
-                    else f"{low_unit}.Low.K{low_base:04X}"
+                    else f"{low_unit}.Low.K{low_base + low_layout[1]:04X}"
                 span_variables.setdefault(low_base, (low_name, "table"))
                 span_tables.setdefault(
                     low_base, (low_layout[0], low_layout[1],
@@ -17692,7 +17692,7 @@ def low_data_unit_source(
         if offset < 0 or offset in used or offset + size > len(raw):
             return None
         used.add(offset)
-        variants.append((offset, factor, count - 1, f"K{base:04X}"))
+        variants.append((offset, factor, count - 1, f"K{base + factor:04X}"))
     if not variants:
         return None
     lines = [f"unit {unit_name};", "interface", "type",
@@ -21784,7 +21784,7 @@ def reconstruct_linked_unit(
             if base >= low_limit or base not in absolute_tables}
         for base, (count, factor) in absolute_tables.items():
             low_name = f"K{base:04X}" if low_unit is None \
-                else f"{low_unit}.Low.K{base:04X}"
+                else f"{low_unit}.Low.K{base + factor:04X}"
             unit_variables.setdefault(base, (low_name, "table"))
             unit_tables.setdefault(
                 base, (count, factor, "string", factor - 1))

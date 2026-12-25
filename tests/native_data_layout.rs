@@ -1062,7 +1062,7 @@ fn low_tables_stop_at_the_first_refined_word_without_a_fingerprint() {
     let files = reconstruct_exe_bundle_without_ledger(&raw, Path::new("Low.EXE"), root, None).unwrap();
     assert!(files.sources["TPD0003.PAS"].contains("G0054: Integer;"));
     let low = files.sources.get("TPDLOW.PAS").expect("missing table at DS:0000h");
-    assert!(low.contains("Bytes: array[0..81] of Byte);") && low.contains("K0000: array[1..41] of string[1]"), "{low}");
+    assert!(low.contains("Bytes: array[0..81] of Byte);") && low.contains("K0002: array[1..41] of string[1]"), "{low}");
     assert!(files.sources["TPD0003.PAS"].lines().any(|line| line.starts_with("uses ") && line.contains("TPDLOW")));
 }
 
@@ -1087,7 +1087,7 @@ fn low_table_needs_only_complete_elements_in_the_image() {
         let low = files.sources.get("TPDLOW.PAS");
         assert_eq!(low.is_some(), limit == 0x62);
         if let Some(low) = low {
-            assert!(low.contains("Bytes: array[0..93] of Byte);") && low.contains("K0000: array[1..31] of string[2]"), "{low}");
+            assert!(low.contains("Bytes: array[0..93] of Byte);") && low.contains("K0003: array[1..31] of string[2]"), "{low}");
         }
     }
 }

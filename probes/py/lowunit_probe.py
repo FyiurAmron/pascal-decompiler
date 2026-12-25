@@ -40,9 +40,9 @@ var I: Word;
     C: Char;
 begin
   I := 1;
-  C := TPDLOW.Low.K0000[I][1];
-  C := TPDLOW.Low.K002E[I][1];
-  C := TPDLOW.Low.K005B[I][1];
+  C := TPDLOW.Low.K0002[I][1];
+  C := TPDLOW.Low.K0030[I][1];
+  C := TPDLOW.Low.K005E[I][1];
 end.
 """
 out = compile_make("7.01", {"TPDLOW": low, "M": main}, "M",

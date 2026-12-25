@@ -34,8 +34,8 @@ assert len(raw) == 134
 
 U1 = low_data_unit_source(raw, TABLES, "U1")
 assert U1 is not None
-assert "K0000: array[1..67] of string[1]" in U1
-assert "K005B: array[1..14] of string[2]" in U1
+assert "K0002: array[1..67] of string[1]" in U1
+assert "K005E: array[1..14] of string[2]" in U1
 
 
 def zero_based_unit_source(raw, tables, unit_name):
@@ -111,6 +111,9 @@ MAINS = {}
 for unit in ("U1", "U0"):
     for n, (view, width, local, _) in enumerate(SPECS, 1):
         tag = "Q%d%s%s" % (n, "L" if local else "G", unit[1])
+        if unit == "U1":
+            # The decompiler names a table by its first element.
+            view = "K%04X" % (int(view[1:], 16) + width + 1)
         MAINS[tag] = read_main(unit, view, width, tag, local)
 
 FAILED = []

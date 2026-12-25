@@ -16,9 +16,9 @@ mod layout_evidence {
         ).unwrap();
         for line in [
             "unit TPDLOW;", "0: (Bytes: array[0..193] of Byte);",
-            "1: (K0000: array[1..97] of string[1]);",
-            "2: (Pad002E: array[0..45] of Byte; K002E: array[1..74] of string[1]);",
-            "3: (Pad005C: array[0..91] of Byte; K005B: array[1..34] of string[2]);",
+            "1: (K0002: array[1..97] of string[1]);",
+            "2: (Pad002E: array[0..45] of Byte; K0030: array[1..74] of string[1]);",
+            "3: (Pad005C: array[0..91] of Byte; K005E: array[1..34] of string[2]);",
             "const Low: TLow = (Bytes: (", "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
         ] {
             assert!(source.contains(line), "{line}");
@@ -429,7 +429,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             assert!(!bundle.binaries.contains_key(&format!("{unit}.OBJ")));
         }
         let (interface, implementation) = host().split_once("\nimplementation\n").unwrap();
-        assert!(implementation.contains("uses TPD13ED, TPDLOW;"));
+        assert!(implementation.contains("uses TPD13ED;"));
         assert!(!interface.contains("uses TPD13ED"));
 
         let (interface, implementation) = bundle.sources["TPD13ED.PAS"]
@@ -437,7 +437,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(!interface.contains("uses"));
         let uses = implementation.lines().find_map(|line| line.strip_prefix("uses ")).unwrap();
         assert!(uses.trim_end_matches(';').split(", ").any(|unit| unit == "TPD0D57"));
-        assert!(bundle.sources["TPD17C6.PAS"].contains("uses TPD0D57, TPD13ED, Crt, TPDLOW;"));
+        assert!(bundle.sources["TPD17C6.PAS"].contains("uses TPD0D57, TPD13ED, Crt;"));
 
         let uses = Regex::new(r"^\s*uses\s+(.*?);\s*$").unwrap();
         for (filename, source) in &bundle.sources {
@@ -498,7 +498,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(!bundle.binaries.contains_key("TPD1BAE.OBJ"));
         assert!(bundle.sources["_TPD1BAE.PAS"]
             .contains("{ documentation only: System unit equivalent, never linked }"));
-        assert!(main_source().contains("uses Crt, Dos, TPD0D57, TPD13ED, TPD17C6, TPD0CFB, TPDLOW;"));
+        assert!(main_source().contains("uses Crt, Dos, TPD0D57, TPD13ED, TPD17C6, TPD0CFB;"));
         let name = Regex::new(r"\bTPD1BAE\b").unwrap();
         for (filename, source) in &bundle.sources {
             if filename == "_TPD1BAE.PAS" {
@@ -511,10 +511,10 @@ fn one_sided_boolean_result_on_both_native_routes() {
     }
 
     #[test]
-    fn linked_obj_data_segment_words_relocate_to_the_data_unit() {
+    fn linked_obj_data_segment_words_relocate_through_input() {
         let bundle = plan();
-        assert!(bundle.sources["_TPD1BAE.PAS"].contains("uses TPDLOW;"));
-        assert!(bundle.binaries["_TPD1BAE.OBJ"].windows(4).any(|word| word == b"\x03LOW"));
+        assert!(!bundle.sources["_TPD1BAE.PAS"].contains("uses "));
+        assert!(bundle.binaries["_TPD1BAE.OBJ"].windows(6).any(|word| word == b"\x05INPUT"));
     }
 
     #[test]
@@ -752,11 +752,10 @@ fn one_sided_boolean_result_on_both_native_routes() {
             assert!(!unit.contains(line), "{line}");
         }
         for line in [
-            "TPDLOW",
             "G5870 := G5870 + 1;",
             concat!("G46D0[L1281].F0006 := ",
-                "TPDLOW.Low.K0000[G586A] + TPDLOW.Low.K002E[G586C] + ",
-                "L1024 + TPDLOW.Low.K005B[G5870] + ';';"),
+                "K0002[G586A] + K0030[G586C] + ",
+                "L1024 + K005E[G5870] + ';';"),
             "if G46D0[L1281].F0006 = 'le345;' then begin",
             "G46D0[L1281].F0006 := 'ld345;';",
         ] {
@@ -991,20 +990,30 @@ fn one_sided_boolean_result_on_both_native_routes() {
     }
 
     #[test]
-    fn otchlan_main_names_linked_low_tables() {
-        let text = main_source();
-        let uses = text.lines().find_map(|line| line.strip_prefix("uses ")).unwrap();
-        assert!(uses.trim_end_matches(';').split(", ").any(|name| name == "TPDLOW"));
-        assert!(text.contains("TPDLOW.Low.K0000["));
-        assert!(text.contains("TPDLOW.Low.K005B["));
+    fn low_constants_live_with_the_room_variables() {
+        // TPD0D57 declares every variable used beside the tables.
+        let bundle = plan();
+        assert!(!bundle.sources.contains_key("TPDLOW.PAS"));
+        assert!(!bundle.sources.values().any(|source| source.contains("TPDLOW")));
+        let (interface, _) = host().split_once("\nimplementation\n").unwrap();
+        for line in [
+            "uses Dos, Crt;\nconst\n  K0002: array[1..23] of string[1] = ('a', 'b', ",
+            "\n  K0030: array[1..23] of string[1] = ('a', 'b', ",
+            "\n  K005E: array[1..5] of string[2] = ('dd', 'd', '', 'u', 'uu');\n",
+            "\n  K006E: array[0..25] of Byte = (1, 2, ",
+        ] {
+            assert!(interface.contains(line), "{line}");
+        }
+        assert!(main_source().contains("  G02E2 := K0002[G02FA];"));
+        assert!(main_source().contains("  G02F2 := K005E[G0300];"));
     }
 
     #[test]
     fn main_strtable_append_chain() {
         let main = main_source();
         assert!(main.contains("  Str(Integer(G3F82[L80]), L10);"));
-        assert!(main.contains(concat!("  L60 := TPDLOW.Low.K0000[L76] + ",
-            "TPDLOW.Low.K002E[L78] + L10 + TPDLOW.Low.K005B[L82] + ';';")));
+        assert!(main.contains(concat!("  L60 := K0002[L76] + ",
+            "K0030[L78] + L10 + K005E[L82] + ';';")));
         assert!(host().contains("G3F82: array[0..700] of Word;"));
     }
 
@@ -1013,8 +1022,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let main = main_source();
         assert!(main.contains("procedure TPD_CODE_PREFIX_07(A0: string; A1: string;"));
         // The stores go through var parameters.
-        assert!(main.contains("    if A0 = TPDLOW.Low.K0000[L769] then A3 := L769;"));
-        assert!(main.contains("    if A1 = TPDLOW.Low.K0000[L769] then A4 := L769;"));
+        assert!(main.contains("    if A0 = K0002[L769] then A3 := L769;"));
+        assert!(main.contains("    if A1 = K0002[L769] then A4 := L769;"));
         assert!(!main.contains("G0000"));
     }
 

@@ -13289,6 +13289,25 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-25 Rust places the low typed constants in a unit
+  (`low_constants.rs`):
+  - The prefix is split at each table's base plus one stride. A table ends at
+    the next one or at the first element that is not a zero-padded string. An
+    odd start needs a zero alignment byte. The rest becomes a Byte array.
+  - The owner must be used by every reader, and no unit before it in
+    code-segment order may hold typed constants or an OBJ. The unit owning
+    most variables in the same statements wins, then a unit that reads the
+    constants, then the one with more users. A main program that is the only
+    reader keeps them itself. TPDLOW stays when no unit qualifies.
+  - OTCHLAN and OTCHLAN.CRACKED: TPD0D57 declares K0002, K0030, K005E and
+    K006E; both relink byte for byte with TPC 7.01. The output of the other
+    146 EXEs tried (synthetic, BOMBKI, MONSTRAM, DIGIWARR) is unchanged.
+  - The documentary System object now binds its data words through `Input`
+    in every case.
+  - Python keeps TPDLOW, but both CLIs name a table by its first element
+    (`K0002`, not the folded base `K0000`). direction.py treats the unit
+    prefix as optional. For the two OTCHLAN files in the `main` and `unlinked`
+    modes the reported worse lines are the same 1,078 as before.
 - 2026-12-25 OTCHLAN's low typed constants (TPDLOW):
   - ds:0002h..0087h holds four typed constants: two `array[1..23] of
     string[1]` with the letters a..z without q, v and x (0002h, 0030h),

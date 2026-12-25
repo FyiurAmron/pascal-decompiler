@@ -758,7 +758,7 @@ def test_no_bare_gotos_in_reconstruction(otchlan_text):
     # A2 then goto L9A8D;`; probe PARGOTO in
     # probes/py/parrel_probe.py), two back.
     # The str_eq TABLE carve converts PREFIX_07's two 0B5B
-    # sites through TPDLOW's K0000 view, whose repeat loop
+    # sites through TPDLOW's K0002 view, whose repeat loop
     # keeps its entry jump a bare goto (L135A, one back).
     # The word-table store row converts the G3F82 loop body,
     # whose new Pascal label turns the loop-entry jump into
@@ -2608,9 +2608,9 @@ def test_main_strtable_append_chain(otchlan_bundle):
     """
     text = otchlan_bundle["OTCHLAN.PAS"]
     assert "  Str(Integer(G3F82[L80]), L10);" in text
-    assert ("  L60 := TPDLOW.Low.K0000[L76] + "
-            "TPDLOW.Low.K002E[L78] + L10 + "
-            "TPDLOW.Low.K005B[L82] + ';';" in text)
+    assert ("  L60 := TPDLOW.Low.K0002[L76] + "
+            "TPDLOW.Low.K0030[L78] + L10 + "
+            "TPDLOW.Low.K005E[L82] + ';';" in text)
     host = otchlan_bundle["TPD0D57.PAS"]
     assert "G3F82: array[0..700] of Word;" in host
 
@@ -2794,7 +2794,7 @@ def test_otchlan_main_names_linked_low_tables(otchlan_bundle):
     """Main pre-entry chains name the shared TPDLOW typed constants.
 
     TPD17C6 already renders its direction chain through
-    TPDLOW.Low.K0000/K002E/K005B; the main's spliced procedures use
+    TPDLOW.Low.K0002/K0030/K005E; the main's spliced procedures use
     the same views (PREFIX_24), so the program's uses clause must
     expose TPDLOW directly.
     """
@@ -2802,8 +2802,8 @@ def test_otchlan_main_names_linked_low_tables(otchlan_bundle):
     uses = next(line for line in text.splitlines()
                 if line.startswith("uses "))
     assert "TPDLOW" in uses.removeprefix("uses ").rstrip(";").split(", ")
-    assert "TPDLOW.Low.K0000[" in text
-    assert "TPDLOW.Low.K005B[" in text
+    assert "TPDLOW.Low.K0002[" in text
+    assert "TPDLOW.Low.K005E[" in text
 
 
 def test_frame_array_copy_source_renders_element(otchlan_bundle):
@@ -2855,17 +2855,17 @@ def test_main_framepair_streq_converts_loop(otchlan_bundle):
 
 
 def test_main_prefix07_streq_demotes_via_kview(otchlan_bundle):
-    """PREFIX_07's str_eq sites read the K0000 view (vision_streqdstable.md).
+    """PREFIX_07's str_eq sites read the K0002 view (vision_streqdstable.md).
 
     The base-0 TABLE is both the str_eq source pool and
-    TPDLOW's K0000 head; no G declaration can exist below
+    TPDLOW's K0002 head; no G declaration can exist below
     the var block, so the rows spell it through the linked
     K view (probe T2 in probes/py/strdstable_probe.py).
     """
     main = otchlan_bundle["OTCHLAN.PAS"]
     assert "procedure TPD_CODE_PREFIX_07(A0: string; A1: string;" in main
-    assert "    if A0 = TPDLOW.Low.K0000[L769] then begin" in main
-    assert "    if A1 = TPDLOW.Low.K0000[L769] then begin" in main
+    assert "    if A0 = TPDLOW.Low.K0002[L769] then begin" in main
+    assert "    if A1 = TPDLOW.Low.K0002[L769] then begin" in main
     assert "G0000" not in main
 
 
@@ -3828,7 +3828,7 @@ def test_unit_1ad0_expression_chain_game_site(
     byte tables, the two counters and the 5870h cursor, then
     compares and rewrites scaled 0x46D0 record strings. The
     low tables now come from the shared low unit, so the chain
-    renders `TPDLOW.Low.K0000[...]` and `TPDLOW.Low.K005B[G5870]`
+    renders `TPDLOW.Low.K0002[...]` and `TPDLOW.Low.K005E[G5870]`
     instead of a unit-local absolute alias; the host-gap 5870h
     cursor is a real owner-side Word in the host record. Probe
     EXPR9 in probes/py/strexpr_probe.py pins the three-arm
@@ -3843,8 +3843,8 @@ def test_unit_1ad0_expression_chain_game_site(
     assert "W5870" not in text
     assert "G5870 := G5870 + 1;" in text
     assert ("G46D0[L1281].F0006 := "
-            "TPDLOW.Low.K0000[G586A] + TPDLOW.Low.K002E[G586C] + "
-            "L1024 + TPDLOW.Low.K005B[G5870] + ';';") in text
+            "TPDLOW.Low.K0002[G586A] + TPDLOW.Low.K0030[G586C] + "
+            "L1024 + TPDLOW.Low.K005E[G5870] + ';';") in text
     assert ("if G46D0[L1281].F0006 = 'le345;' then begin"
             in text)
     assert ("G46D0[L1281].F0006 := 'ld345;';" in text)

@@ -49,7 +49,7 @@ var I: Word;
     S: string[1];
 begin
   I := 1;
-  S := U.Low.K0000[I];
+  S := U.Low.K0002[I];
 end.
 """
 R2 = """program R2;
@@ -58,7 +58,7 @@ var I: Word;
     C: Char;
 begin
   I := 1;
-  C := U.Low.K0000[I][1];
+  C := U.Low.K0002[I][1];
 end.
 """
 R3 = """program R3;
@@ -67,7 +67,7 @@ var I: Word;
     S: string[2];
 begin
   I := 1;
-  S := U.Low.K005B[I];
+  S := U.Low.K005E[I];
 end.
 """
 V = """program V;

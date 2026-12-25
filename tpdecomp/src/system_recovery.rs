@@ -626,7 +626,9 @@ pub fn recovered_bundle(
     let system = recover_system(original, paragraph, library)?;
     let mut result = files.clone();
     let original_main = result.sources.get(main_file)?;
-    let retained_prefix = system.data_prefix.strip_prefix(&[0, 0]).filter(|prefix| !prefix.is_empty())
+    let low_prefix = system.data_prefix.strip_prefix(&[0, 0]).filter(|prefix| !prefix.is_empty());
+    let placed_prefix = low_prefix.is_some() && low_prefix == files.placed_prefix.as_deref();
+    let retained_prefix = placed_prefix || low_prefix
         .zip(result.sources.get("TPDLOW.PAS")).is_some_and(|(prefix, source)| {
             if crate::low_data::initializes_prefix(source, prefix) {
                 result.sources.values().any(|source| crate::low_data::uses_table_views(source))

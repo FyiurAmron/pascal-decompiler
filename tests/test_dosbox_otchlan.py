@@ -216,7 +216,7 @@ def test_otchlan_per_owner_13ed_links(monkeypatch,
     assert "Full reconstruction parked" not in src
     assert "absolute $" not in src
     assert "{$L TPD17C6.OBJ}" not in src
-    assert "K005B[G5870]" in src
+    assert "K005E[G5870]" in src
     src = bundle["TPD13ED.PAS"]
     # The runtime's standard pair is measured per run and drops
     # from the record, so the unit carries no Text declaration and

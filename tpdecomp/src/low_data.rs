@@ -9,6 +9,7 @@ pub(crate) const UNIT: &str = "TPDLOW";
 
 pub(crate) struct LowDataPlan {
     pub source: String,
+    pub prefix: Vec<u8>,
     pub tables: BTreeMap<i64, (i64, i64)>,
     users: BTreeMap<i64, BTreeSet<i64>>,
 }
@@ -52,7 +53,7 @@ impl LowDataPlan {
         let end = base.checked_add(usize::try_from(covered).ok()?)?;
         let prefix = image.image.get(base.checked_add(2)?..end)?;
         let source = low_data_unit_source(prefix, &tables, UNIT)?;
-        Some(Self { source, tables, users })
+        Some(Self { source, prefix: prefix.to_vec(), tables, users })
     }
 
     pub(crate) fn has_user(&self, paragraph: i64) -> bool {
@@ -70,7 +71,7 @@ pub(crate) fn bind_low_tables<'a>(
     ctx: &mut SpanCtx, tables: impl IntoIterator<Item = (&'a i64, &'a (i64, i64))>,
 ) {
     for (&base, &(count, stride)) in tables {
-        ctx.variables.insert(base, (format!("{UNIT}.Low.K{base:04X}"), "table".into()));
+        ctx.variables.insert(base, (format!("{UNIT}.Low.K{:04X}", base + stride), "table".into()));
         ctx.table_layouts.insert(base, (count, stride, "string".into(), Some(stride - 1)));
         ctx.local_tables.insert(base);
     }
@@ -102,7 +103,7 @@ pub fn low_data_unit_source(
         if offset > 0 {
             write!(source, "Pad{offset:04X}: array[0..{}] of Byte; ", offset - 1).unwrap();
         }
-        writeln!(source, "K{base:04X}: array[1..{}] of string[{}]);", count - 1, stride - 1).unwrap();
+        writeln!(source, "K{:04X}: array[1..{}] of string[{}]);", base + stride, count - 1, stride - 1).unwrap();
     }
     source.push_str("  end;\n");
     source.push_str(&typed_initializer(prefix));

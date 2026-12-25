@@ -71,6 +71,8 @@ def parse(text):
     text = re.sub(r"(?ms)^\s*(label|uses)\b[^;]*;", lambda m: " ".join(m[0].split()), text)
     # Comments spanning lines are documentation. Inline ones name branches.
     text = re.sub(r"\{[^}]*\n[^}]*\}|\(\*.*?\*\)", " ", text, flags=re.S)
+    # Rust declares TPDLOW's tables in a unit. An exact link checks the bytes.
+    text = re.sub(r"(?m)^const\n(?:  K[0-9A-F]{4}: .*\n(?:    .*\n)*)+", "", text)
     current = Routine("")
     routines, forwards, in_asm = [current], {}, False
     for line in text.splitlines():
@@ -154,7 +156,8 @@ def same_instruction(rust, python):
 
 
 def same_statement(python, rust):
-    # The unit name of a call is optional.
+    # The unit name of a call or of a low table is optional.
+    python = python.replace("TPDLOW.Low.K", "K")
     if re.sub(r"^TPD[0-9A-F]{4}\.(?=P[0-9A-F]{4}\b)", "", python) == rust:
         return True
     # A string compared or cleared through its length byte.

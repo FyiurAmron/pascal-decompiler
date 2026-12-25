@@ -1329,14 +1329,10 @@ fn reconstruct_bundle_attempt(
         let mut notes = vec![LINKED_NOTE.into()];
         notes.extend(stock_note);
         layout.units.insert(system, system_symbols.clone());
-        let documentary_low_data = placement == SystemPlacement::Documentary && low_data_plan.is_some();
         let mut relocations = bundle_relocations(&image, &layout, &Default::default());
-        let data_carrier = if documentary_low_data { "Low" } else { "Input" };
-        let has_data_fixups = relocations.set_data_carrier(&image, &layout, system, data_carrier);
-        let implementation: Vec<_> = (documentary_low_data && has_data_fixups).then(|| low_data::UNIT.to_owned())
-            .into_iter().collect();
+        relocations.set_data_carrier(&image, &layout, system, "Input");
         let documentary = emit_object_unit(&image, &layout, &relocations, ObjectUnit {
-            members: &[system], notes: &notes, interface_uses: &[], implementation_uses: &implementation,
+            members: &[system], notes: &notes, interface_uses: &[], implementation_uses: &[],
             data_declarations: &[], public_declarations: &Default::default(),
             init: if stock_system { ObjectInit::Empty } else {
                 init.and_then(|offset| layout.entries.get(&system)?.get(&offset))
@@ -1366,11 +1362,11 @@ fn reconstruct_bundle_attempt(
     if let Some(object) = prefix_object {
         binaries.insert(crate::main_prefix::OBJECT.into(), object);
     }
-    let has_low_provider = if let Some(plan) = low_data_plan {
+    let has_low_provider = if let Some(plan) = &low_data_plan {
         let main = &mut sources[&main_program_file(path)];
         let uses_end = main_uses_end(main).ok_or("low-data views require a linked unit list")?;
         main.insert_str(uses_end, ", TPDLOW");
-        sources.insert("TPDLOW.PAS".into(), plan.source);
+        sources.insert("TPDLOW.PAS".into(), plan.source.clone());
         true
     } else if let Some(range) = system_range {
         let base = (layout.data_paragraph * 16) as usize;
@@ -1406,6 +1402,14 @@ fn reconstruct_bundle_attempt(
     }
     let partial = span_counts.values().any(|count| count.blocked);
     crate::data_layout::drop_padding_from_sources(&mut sources, &padding, crate::config::active().drop_padding && !partial);
+    let placed_prefix = low_data_plan.filter(|plan| {
+        let mut order: Vec<_> = layout.units.iter().filter(|(&paragraph, _)| paragraph != system).collect();
+        order.sort_unstable_by_key(|(&paragraph, _)| paragraph);
+        let order: Vec<_> = order.into_iter().map(|(_, (name, _))| name.clone()).collect();
+        crate::low_constants::place(
+            &mut sources, &mut audits, &main_program_file(path), &order, &plan.prefix, &plan.tables,
+        )
+    }).map(|plan| plan.prefix);
     // Keep documentary text out of dependency, data and alias decisions.
     for (file, audit) in audits {
         sources[&file].push_str(&audit);
@@ -1422,7 +1426,7 @@ fn reconstruct_bundle_attempt(
     let changes = vote_layout.filter(|_| !votes.is_empty()).map(|(items, evidence)| evidence.select(&votes, &items))
         .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
     Ok((BundleFiles {
-        sources, binaries, span_counts, pre_entry_scan, main_group_metrics, low_prefix_trial: None,
+        sources, binaries, span_counts, pre_entry_scan, main_group_metrics, low_prefix_trial: None, placed_prefix,
         #[cfg(all(test, not(feature = "python")))]
         standard_files: main_symbols.globals.as_ref().map(|globals| globals.standard_files.clone()),
     }, changes, names, can_trial_low_prefix))
