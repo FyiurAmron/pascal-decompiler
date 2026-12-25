@@ -162,10 +162,27 @@ pub fn result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirror]) -> 
     (immediate && boolean_only).then_some("Boolean")
 }
 
+const REAL_RESULT_STORE: [[u8; 3]; 3] = [[0x89, 0x46, 0xfa], [0x89, 0x5e, 0xfc], [0x89, 0x56, 0xfe]];
+const REAL_RESULT_LOAD: [[u8; 3]; 3] = [[0x8b, 0x46, 0xfa], [0x8b, 0x5e, 0xfc], [0x8b, 0x56, 0xfe]];
+
+/// A Real function stores its result in the six bytes below bp and reloads
+/// them into dx:bx:ax at the end (probe FUNC in `probes/py/realops_probe.py`).
+pub fn real_result(insns: &[MInsn]) -> bool {
+    let triple = |three: &[MInsn], want: &[[u8; 3]; 3]| {
+        three.iter().zip(want).all(|(insn, raw)| !insn.reloc && insn.raw == raw)
+    };
+    let Some(split) = insns.len().checked_sub(3) else { return false };
+    triple(&insns[split..], &REAL_RESULT_LOAD)
+        && insns[..split].windows(3).any(|three| triple(three, &REAL_RESULT_STORE))
+}
+
 /// `result_type` for the procedures of a program. A byte result that is
 /// stored once, or with a value other than 0 and 1, is a Byte; its callers
 /// decide how it is used. A LongInt result reloads both words into dx:ax.
 pub fn program_result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirror]) -> Option<&'static str> {
+    if slots.iter().all(|slot| !slot.is_result) && real_result(insns) {
+        return Some("Real");
+    }
     if let Some(kind) = result_type(insns, slots) {
         return Some(kind);
     }
@@ -216,6 +233,7 @@ pub fn prepare_span_frame_with(
     let reload = match result {
         Some("Word" | "Boolean" | "Byte") => 1,
         Some("LongInt") => 2,
+        Some("Real") => 3,
         _ => 0,
     };
     if reload != 0 {
@@ -232,6 +250,7 @@ pub fn prepare_span_frame_with(
     // in `probes/py/funcbyte_probe.py`).
     let result_bytes = match result {
         Some("Word") => 2,
+        Some("Real") => 6,
         Some("LongInt") => 4,
         Some("Boolean" | "Byte") if caps.is_empty() => 1,
         Some("Boolean" | "Byte") if caps.iter().all(Option::is_none) => 2,

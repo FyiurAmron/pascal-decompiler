@@ -87,7 +87,7 @@ pub fn item_alignment(kind: &str, size: i64) -> Option<i64> {
     }
     if matches!(
         kind,
-        "word" | "integer" | "longint" | "string" | "text" | "pointer" | "pad"
+        "word" | "integer" | "longint" | "real" | "string" | "text" | "pointer" | "pad"
     ) {
         return Some(2);
     }
@@ -281,7 +281,7 @@ pub fn refine_global_items(
         let (owner, offset, size) = &mut items[index];
         match (owner.as_str(), kind) {
             ("filler", _) => hits.entry(index).or_default().push((address, kind)),
-            (_, "byte") | ("integer" | "bytes" | "longint", _) | ("word", "word") | ("pointer", "pointer") => {}
+            (_, "byte") | ("integer" | "bytes" | "longint" | "real", _) | ("word", "word") | ("pointer", "pointer") => {}
             ("word", "integer") if address == *offset && *size == 2 => *owner = kind.to_owned(),
             _ => return None,
         }
@@ -757,6 +757,7 @@ pub(crate) fn render_global_record(
             "word" => ('G', "Word".to_owned()),
             "integer" => ('G', "Integer".to_owned()),
             "longint" => ('G', "LongInt".to_owned()),
+            "real" => ('G', "Real".to_owned()),
             "string" if size != 256 => ('G', format!("string[{}]", size - 1)),
             "string" => ('G', "string".to_owned()),
             "text" => ('G', "Text".to_owned()),

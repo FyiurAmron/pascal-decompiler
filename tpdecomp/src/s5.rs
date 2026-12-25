@@ -887,11 +887,19 @@ pub fn var_core_at(
     let text_io = |insn: &MInsn| insn.far_call.is_some_and(|(_, offset)| {
         helper_names.get(&offset).is_some_and(|name| name.starts_with("text_"))
     });
-    let base = match measured_base.filter(|_| flags.runtime_evidence) {
-        Some(base) => base,
-        None if native_file_io(code) || flags.runtime_evidence && code.iter().any(text_io) => 0x52,
-        None => 0x50,
+    let file_io = if flags.runtime_evidence {
+        // A Real routine also returns a value that is stored, without file I/O.
+        let real = |insn: &MInsn| insn.far_call.is_some_and(|(_, offset)| {
+            helper_names.get(&offset).is_some_and(|name| name.starts_with("real_") || name == "int_to_real")
+        });
+        let call = |insn: &MInsn| insn.id == X86_INS_LCALL && !real(insn);
+        code.windows(3).any(|three| three.iter().all(call))
+            || code.windows(2).any(|pair| call(&pair[0]) && is_reg_store(&pair[1].op_str))
+            || code.iter().any(text_io)
+    } else {
+        native_file_io(code)
     };
+    let base = measured_base.filter(|_| flags.runtime_evidence).unwrap_or(if file_io { 0x52 } else { 0x50 });
     let (word_refs, byte_refs, sites) = collect_ds_refs(code);
     let push_offs: HashSet<i64> =
         sites.iter().map(|(off, _)| *off).collect();
@@ -934,6 +942,8 @@ pub fn var_core_at(
         strings.extend(operands.strings);
         longints.extend(operands.longints.into_iter().map(|cell| ((cell, cell + 2), LONGINT_PUSH | LONGINT_LOAD)));
     }
+    let reals = if flags.runtime_evidence { real_cells(code, kind_code) } else { HashSet::new() };
+    longints.retain(|&(low, _), _| !reals.iter().any(|&real| (real..real + 6).contains(&low)));
     let mut signed = integer_refs(code);
     let mut unsigned = unsigned_word_refs(code);
     let mut unit_bytes = HashSet::new();
@@ -986,7 +996,7 @@ pub fn var_core_at(
     shortstrings.extend(streq_sweep(&streams, helper_names).into_iter());
     let stream_refs: Vec<&[MInsn]> =
         streams.iter().map(|s| s.as_slice()).collect();
-    var_layout(
+    let items = var_layout(
         base,
         data_size,
         &word_refs,
@@ -1002,7 +1012,104 @@ pub fn var_core_at(
         &string_caps_sweep(&streams, helper_names),
         &unit_refs,
         flags,
-    )
+    )?;
+    Some(join_real_cells(items, &reals))
+}
+
+/// Globals that TPC moves as one six-byte Real: three consecutive words
+/// loaded into dx:bx:ax or cx:si:di, or stored from dx:bx:ax (probe RP in
+/// `probes/py/realops_probe.py`). Pushes are no evidence: three word
+/// arguments look the same.
+pub fn real_cells(code: &[MInsn], kind_code: &[MInsn]) -> HashSet<i64> {
+    let mut found = HashSet::new();
+    for stream in [code, kind_code] {
+        for window in stream.windows(3) {
+            if let Some(cell) = real_triple(window) {
+                found.insert(cell);
+            }
+        }
+    }
+    found
+}
+
+fn real_triple(window: &[MInsn]) -> Option<i64> {
+    let cell = |insn: &MInsn| -> Option<(u8, Option<u8>, i64)> {
+        if insn.reloc {
+            return None;
+        }
+        match *insn.raw.as_slice() {
+            [0xa1, low, high] => Some((0x8b, Some(0), word_at(low, high))),
+            [0xa3, low, high] => Some((0x89, Some(0), word_at(low, high))),
+            [op @ (0x8b | 0x89), modrm, low, high] if modrm & 0xc7 == 0x06 => {
+                Some((op, Some(modrm >> 3 & 7), word_at(low, high)))
+            }
+            _ => None,
+        }
+    };
+    let [first, second, third] = [cell(&window[0])?, cell(&window[1])?, cell(&window[2])?];
+    let ops = [first.0, second.0, third.0];
+    let regs = [first.1, second.1, third.1];
+    let cells = [first.2, second.2, third.2];
+    match ops {
+        [0x8b, 0x8b, 0x8b] if regs == [Some(0), Some(3), Some(2)] || regs == [Some(1), Some(6), Some(7)] => {}
+        [0x89, 0x89, 0x89] if regs == [Some(0), Some(3), Some(2)] => {}
+        _ => return None,
+    }
+    (cells[1] == cells[0] + 2 && cells[2] == cells[0] + 4).then_some(cells[0])
+}
+
+fn word_at(low: u8, high: u8) -> i64 {
+    i64::from(u16::from_le_bytes([low, high]))
+}
+
+#[cfg(test)]
+mod real_tests {
+    use super::{join_real_cells, real_cells};
+
+    #[test]
+    fn a_real_global_is_one_item() {
+        let code = |bytes: &[u8]| crate::s6::disassemble_rs(bytes, 0, &Default::default());
+        // `R := R * 2` in `corpus/synthetic/small/M06.EXE`.
+        let body = code(&[
+            0xa1, 0x50, 0x00, 0x8b, 0x1e, 0x52, 0x00, 0x8b, 0x16, 0x54, 0x00,
+            0xb9, 0x82, 0x00, 0x31, 0xf6, 0x31, 0xff,
+            0xa3, 0x50, 0x00, 0x89, 0x1e, 0x52, 0x00, 0x89, 0x16, 0x54, 0x00,
+        ]);
+        assert_eq!(real_cells(&body, &[]), [0x50].into());
+        // Three pushed words can be three arguments.
+        let pushes = code(&[0xff, 0x36, 0x54, 0x00, 0xff, 0x36, 0x52, 0x00, 0xff, 0x36, 0x50, 0x00]);
+        assert!(real_cells(&pushes, &[]).is_empty());
+        let items = vec![
+            ("integer".into(), 0x50, 2), ("integer".into(), 0x52, 2), ("integer".into(), 0x54, 2),
+            ("word".into(), 0x56, 2),
+        ];
+        assert_eq!(join_real_cells(items.clone(), &[0x50].into()), [
+            ("real".into(), 0x50, 6), ("word".into(), 0x56, 2),
+        ]);
+        assert_eq!(join_real_cells(items.clone(), &[0x54].into()), items, "three words must follow");
+    }
+}
+
+/// Merge the three word cells of each Real into one item.
+fn join_real_cells(items: Vec<(String, i64, i64)>, reals: &HashSet<i64>) -> Vec<(String, i64, i64)> {
+    let mut out: Vec<(String, i64, i64)> = Vec::with_capacity(items.len());
+    let mut index = 0;
+    while index < items.len() {
+        let (_, offset, _) = items[index];
+        let words = items.get(index..index + 3).filter(|cells| {
+            reals.contains(&offset) && cells.iter().enumerate().all(|(step, (kind, at, size))| {
+                matches!(kind.as_str(), "word" | "integer") && *size == 2 && *at == offset + 2 * step as i64
+            })
+        });
+        if words.is_some() {
+            out.push(("real".into(), offset, 6));
+            index += 3;
+            continue;
+        }
+        out.push(items[index].clone());
+        index += 1;
+    }
+    out
 }
 
 /// Test-only probes (differentials; production uses

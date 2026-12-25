@@ -1085,6 +1085,7 @@ impl Engine {
             "long_div" => self.attempt_long_div(pos),
             "move" => self.attempt_move(pos),
             "real_if" => self.attempt_real_if(pos),
+            "real_store" => self.attempt_real_store(pos),
             "write" => self.attempt_write(pos),
             "byte_self_arith" => self.attempt_byte_self_arith(pos),
             "fillchar" => self.attempt_fillchar(pos),

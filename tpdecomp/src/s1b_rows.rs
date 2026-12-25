@@ -989,6 +989,87 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// The variable that three word stores, low word first, fill with a
+    /// Real. `words` says how each word is stored: (opcode, modrm with the
+    /// register, immediate length). Returns (name, the six bytes when they
+    /// are immediates).
+    fn real_store_target(&self, at: i64, immediate: bool) -> Option<(String, Vec<u8>)> {
+        let three = self.insns.get(at as usize..at as usize + 3)?;
+        let mut cells = Vec::with_capacity(3);
+        let mut bytes = Vec::with_capacity(6);
+        for (insn, register) in three.iter().zip([0u8, 3, 2]) {
+            if insn.reloc {
+                return None;
+            }
+            let (space, offset, value) = match (immediate, insn.raw.as_slice()) {
+                (false, &[0xa3, low, high]) if register == 0 => ("mem", i64::from(u16::from_le_bytes([low, high])), None),
+                (false, &[0x89, modrm, low, high]) if modrm == 0x06 | register << 3 => {
+                    ("mem", i64::from(u16::from_le_bytes([low, high])), None)
+                }
+                (false, &[0x89, modrm, disp]) if modrm == 0x46 | register << 3 => ("frame", i64::from(disp as i8), None),
+                (false, &[0x89, modrm, low, high]) if modrm == 0x86 | register << 3 => {
+                    ("frame", i64::from(i16::from_le_bytes([low, high])), None)
+                }
+                (true, &[0xc7, 0x06, low, high, a, b]) => ("mem", i64::from(u16::from_le_bytes([low, high])), Some([a, b])),
+                (true, &[0xc7, 0x46, disp, a, b]) => ("frame", i64::from(disp as i8), Some([a, b])),
+                _ => return None,
+            };
+            cells.push((space, offset));
+            bytes.extend(value.into_iter().flatten());
+        }
+        let (space, low) = cells[0];
+        if cells[1] != (space, low + 2) || cells[2] != (space, low + 4) {
+            return None;
+        }
+        let name = if space == "mem" {
+            let entry = self.ctx.variables.get(&low).filter(|entry| entry.1 == "real")?;
+            s1b_help::var_text(&self.ctx, low, entry)
+        } else if low > 0 {
+            let (name, slot) = s1b_help::value_param(&self.ctx, low)?;
+            (slot.typename == "Real").then_some(name)?
+        } else if low == -6 && self.ctx.funct.as_deref() == Some("Real") {
+            let own = self.ctx.spans.iter().copied().filter(|&start| start <= self.ctx.body_start).max()?;
+            s1b_help::own_name(&self.ctx, own)
+        } else {
+            return None;
+        };
+        Some((name, bytes))
+    }
+
+    /// `R := <Real expression>` and `R := <literal>` for a Real global, a
+    /// Real value parameter or the result of a Real function (probes RP and
+    /// FUNC in `probes/py/realops_probe.py`). The data model of the Python
+    /// implementation has no Real variable, so only program code reaches it.
+    pub fn attempt_real_store(&mut self, pos: i64) -> RowVerdict {
+        if !self.ctx.compose {
+            return RowVerdict::Next;
+        }
+        let first_addr = self.insns[pos as usize].addr;
+        let mut found = self.real_store_target(pos, true)
+            .map(|(name, bytes)| (name, s1b_help::real_literal(&bytes), pos + 3));
+        if found.is_none() {
+            for (text, mid, _) in self.real_parses_cached(pos) {
+                if let Some((name, _)) = self.real_store_target(mid, false) {
+                    found = Some((name, text, mid + 3));
+                    break;
+                }
+            }
+        }
+        let Some((name, text, stop)) = found else { return RowVerdict::Next };
+        let statement = format!("  {name} := {text};");
+        if statement.len() > crate::s1b::STATEMENT_CAP || (pos..stop).any(|n| self.consumed.contains(&n))
+            || self.main_call_has_interior_label(pos, stop)
+        {
+            return RowVerdict::Next;
+        }
+        let end = insn_end(&self.insns[(stop - 1) as usize]);
+        for n in pos..stop {
+            self.consumed.insert(n);
+        }
+        self.found.flats.insert(first_addr, (end, vec![statement]));
+        RowVerdict::Commit(stop)
+    }
+
     /// Twin of `attempt_write`.
     pub fn attempt_write(&mut self, pos: i64) -> RowVerdict {
         let Some((file_off, groups, is_writeln, byte_length)) =
@@ -8418,11 +8499,14 @@ impl Engine {
             if mid >= total {
                 continue;
             }
-            if s1b_help::real_helper(&self.ctx, &self.insns[mid as usize])
-                != Some("real_trunc".to_string())
-            {
+            // `real_round` is a Rust-only fingerprint (`helpers::SHAPES_RUNTIME`).
+            let function = if s1b_help::real_helper(&self.ctx, &self.insns[mid as usize]).as_deref() == Some("real_trunc") {
+                "Trunc"
+            } else if self.is_helper(&self.insns[mid as usize], "real_round") {
+                "Round"
+            } else {
                 continue;
-            }
+            };
             let mut stop = mid + 1;
             let mut delta = String::new();
             if stop + 2 <= total {
@@ -8469,7 +8553,7 @@ impl Engine {
             let Some(dest) = dest else {
                 continue;
             };
-            let statement = format!("  {dest} := Trunc({text}){delta};");
+            let statement = format!("  {dest} := {function}({text}){delta};");
             if statement.len() > crate::s1b::STATEMENT_CAP {
                 continue;
             }

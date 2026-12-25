@@ -435,6 +435,120 @@ pub fn is_real_slot(body: &[MInsn], offset: i64, real_helpers: &HashSet<i64>) ->
     })
 }
 
+/// The bp displacement of `mov reg, [bp+disp]`, with the register number.
+fn frame_load(insn: &MInsn) -> Option<(u8, i64)> {
+    if insn.reloc {
+        return None;
+    }
+    match *insn.raw.as_slice() {
+        [0x8b, modrm, disp] if modrm & 0xc7 == 0x46 => Some((modrm >> 3 & 7, i64::from(disp as i8))),
+        [0x8b, modrm, low, high] if modrm & 0xc7 == 0x86 => {
+            Some((modrm >> 3 & 7, i64::from(i16::from_le_bytes([low, high]))))
+        }
+        _ => None,
+    }
+}
+
+/// The bp displacement of `push word ptr [bp+disp]`.
+fn frame_push(insn: &MInsn) -> Option<i64> {
+    if insn.reloc {
+        return None;
+    }
+    match *insn.raw.as_slice() {
+        [0xff, 0x76, disp] => Some(i64::from(disp as i8)),
+        [0xff, 0xb6, low, high] => Some(i64::from(i16::from_le_bytes([low, high]))),
+        _ => None,
+    }
+}
+
+/// Parameters that the body moves as one Real: three words loaded into
+/// dx:bx:ax or cx:si:di, or pushed high word first, right before a System
+/// routine that takes a Real (probes FUNC and WRITE in
+/// `probes/py/realops_probe.py`).
+pub fn real_parameter_cells(body: &[MInsn], takes_real: impl Fn(&MInsn) -> bool) -> HashSet<i64> {
+    let mut cells = HashSet::new();
+    for (index, three) in body.windows(3).enumerate() {
+        let loads: Option<Vec<_>> = three.iter().map(frame_load).collect();
+        let cell = match loads.as_deref() {
+            Some(&[(r0, d0), (r1, d1), (r2, d2)])
+                if ([r0, r1, r2] == [0, 3, 2] || [r0, r1, r2] == [1, 6, 7]) && d1 == d0 + 2 && d2 == d0 + 4 =>
+            {
+                d0
+            }
+            _ => match three.iter().map(frame_push).collect::<Option<Vec<_>>>().as_deref() {
+                Some(&[p0, p1, p2]) if p1 == p2 + 2 && p0 == p2 + 4 => p2,
+                _ => continue,
+            },
+        };
+        if cell <= 0 {
+            continue;
+        }
+        // The value goes to the routine before anything else is called.
+        let consumer = body[index + 3..].iter().take(8).find(|insn| {
+            insn.id == X86_INS_LCALL || insn.branch_target.is_some() || insn.mnemonic.starts_with("ret")
+        });
+        if consumer.is_some_and(&takes_real) {
+            cells.insert(cell);
+        }
+    }
+    cells
+}
+
+/// Join the value slots that tile six bytes into one Real slot where `cells`
+/// says so.
+pub fn join_real_slots(mut slots: Vec<ParamSlotMirror>, cells: &HashSet<i64>) -> Vec<ParamSlotMirror> {
+    let scalar = |slot: &ParamSlotMirror| {
+        matches!(slot.typename.as_str(), "Word" | "Integer" | "LongInt" | "Byte")
+            && !slot.is_var && !slot.is_link && !slot.is_result
+    };
+    for &cell in cells {
+        let mut inside: Vec<_> = slots.iter().filter(|slot| slot.offset < cell + 6 && cell < slot.offset + slot.size)
+            .collect();
+        inside.sort_by_key(|slot| slot.offset);
+        let mut cursor = cell;
+        for slot in &inside {
+            if slot.offset != cursor || !scalar(slot) {
+                cursor = -1;
+                break;
+            }
+            cursor += slot.size;
+        }
+        if cursor != cell + 6 {
+            continue;
+        }
+        slots.retain(|slot| !(cell..cell + 6).contains(&slot.offset));
+        slots.push(slot(cell, 6, false, "Real", None));
+    }
+    slots.sort_by_key(|slot| std::cmp::Reverse(slot.offset));
+    slots
+}
+
+#[cfg(test)]
+mod real_tests {
+    use super::{join_real_slots, real_parameter_cells, slot};
+
+    #[test]
+    fn three_words_for_a_real_routine_are_one_real() {
+        let code = |bytes: &[u8]| crate::s6::disassemble_rs(bytes, 0, &Default::default());
+        // `F := X / 2` in `corpus/synthetic/small/M18.EXE`: X goes to the divide.
+        let body = code(&[
+            0x8b, 0x46, 0x04, 0x8b, 0x5e, 0x06, 0x8b, 0x56, 0x08,
+            0xb9, 0x82, 0x00, 0x31, 0xf6, 0x31, 0xff, 0x9a, 0xf2, 0x0a, 0x08, 0x00,
+        ]);
+        let real = |insn: &crate::s6::MInsn| insn.far_call == Some((8, 0xaf2));
+        assert_eq!(real_parameter_cells(&body, real), [4].into());
+        assert!(real_parameter_cells(&body, |_| false).is_empty());
+        // `WriteLn(R)` in `corpus/synthetic/small/N30.EXE` pushes the high word first.
+        let pushes = code(&[0xff, 0x76, 0x08, 0xff, 0x76, 0x06, 0xff, 0x76, 0x04, 0x9a, 0x93, 0x06, 0x06, 0x00]);
+        assert_eq!(real_parameter_cells(&pushes, |insn| insn.far_call.is_some()), [4].into());
+        let words = vec![slot(8, 2, false, "Word", None), slot(6, 2, false, "Word", None), slot(4, 2, false, "Word", None)];
+        assert_eq!(join_real_slots(words.clone(), &[4].into()), [slot(4, 6, false, "Real", None)]);
+        let var = vec![slot(8, 2, false, "Word", None), slot(4, 4, true, "Word", None)];
+        assert_eq!(join_real_slots(var.clone(), &[4].into()), var, "a var slot stays");
+        assert_eq!(join_real_slots(words.clone(), &[6].into()), words, "the slots must tile the Real");
+    }
+}
+
 /// Infer an unused slot only if all parsed callers cover it the same way.
 pub fn hole_cover(
     shapes: &[PushShape], base: i64, top: i64, offset: i64, end: i64,

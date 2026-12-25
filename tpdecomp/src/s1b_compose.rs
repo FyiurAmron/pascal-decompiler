@@ -36,6 +36,8 @@ enum Slot {
     Long(Scalar),
     /// The frame pointer pushed as the link of a nested procedure.
     Link,
+    /// A Real pushed high word first.
+    Real(String),
 }
 
 #[derive(Default)]
@@ -95,6 +97,8 @@ struct Machine {
     /// A `{$G+}` constant was pushed with `push imm8`, which the rows do
     /// not read.
     short_push: bool,
+    /// A Real was pushed, which the rows do not follow.
+    real: bool,
 }
 
 enum Step {
@@ -301,7 +305,7 @@ impl Engine {
             // After the rows, whatever the scan finds is a statement that
             // they left in assembly.
             let own = machine.nested || machine.called || machine.through_var || machine.runtime || machine.function
-                || machine.long || machine.outer || machine.short_push || after_rows
+                || machine.real || machine.long || machine.outer || machine.short_push || after_rows
                 || machine.measured && (machine.result || machine.wrote)
                 || machine.param && (machine.wrote || machine.computed);
             let checks = !machine.checked || machine.checks.len() == machine.operations;
@@ -618,7 +622,36 @@ impl Engine {
             .then_some(at + 2)
     }
 
+    /// A Real value pushed as an argument: (text, index after the pushes).
+    fn compose_real(&mut self, at: i64) -> Option<(String, i64)> {
+        if let Some(pushed) = s1b_help::real_pushed_leaf(&self.ctx, &self.insns, at) {
+            return Some(pushed);
+        }
+        let ins = self.insns[at as usize].clone();
+        // Only a load into ax or a call opens an expression in dx:bx:ax.
+        let opens = !ins.reloc && match ins.raw.as_slice() {
+            [0xb8, ..] | [0xa1, ..] | [0x31 | 0x33, 0xc0] | [0xe8, ..] => true,
+            [0x8b | 0x8a | 0xa0, ..] => true,
+            _ => ins.far_call.is_some(),
+        };
+        if !opens {
+            return None;
+        }
+        let (text, stop, _) = self.real_parses_cached(at).into_iter()
+            .filter(|(_, stop, _)| crate::s1a::push_acc(&self.insns, *stop))
+            .max_by_key(|(_, stop, _)| *stop)?;
+        Some((text, stop + 3))
+    }
+
     fn compose_step(&mut self, m: &mut Machine, at: i64) -> Option<Step> {
+        if self.ctx.compose || self.ctx.main_body {
+            if let Some((text, stop)) = self.compose_real(at) {
+                m.stack.push(Slot::Real(text));
+                m.real = true;
+                m.skip = stop;
+                return Some(Step::More);
+            }
+        }
         if let Some(step) = self.compose_long(m, at) {
             return step;
         }
@@ -800,7 +833,21 @@ impl Engine {
                 m.stack.push(Slot::Word(scalar(value.to_string(), "number")?));
             }
             [0xff, 0x36, low, high] => {
-                m.stack.push(Slot::Word(self.compose_cell(word(low, high), &["word", "integer"])?));
+                let cell = word(low, high);
+                // A LongInt goes high word first, as for `Write(L)`.
+                let high_word = match m.stack.last() {
+                    Some(Slot::High(value)) if self.ctx.compose => Some(value.text.clone()),
+                    _ => None,
+                };
+                if let Some(text) = high_word {
+                    let low = self.compose_cell(cell, &["longint"]).filter(|low| low.text == text)?;
+                    m.stack.pop();
+                    m.stack.push(Slot::Long(low));
+                } else if let Some(value) = self.compose_cell(cell - 2, &["longint"]).filter(|_| self.ctx.compose) {
+                    m.stack.push(Slot::High(value));
+                } else {
+                    m.stack.push(Slot::Word(self.compose_cell(cell, &["word", "integer"])?));
+                }
             }
             [0xff, 0x76 | 0xb6, ..] => {
                 m.stack.push(Slot::Word(self.compose_local(displacement(raw, 2)?, &["word", "integer"])?));
@@ -1116,6 +1163,20 @@ impl Engine {
                 let Some(Slot::Address(Address::Data(file))) = m.stack.last() else { return None };
                 m.write.get_or_insert((*file, Vec::new())).1.push(text + &width);
             }
+            // Without a width TPC passes 17, without decimals -1 (probe WRITE
+            // in `probes/py/realops_probe.py`).
+            "text_write_real" => {
+                let decimals = number(m.stack.pop())?;
+                let width = number(m.stack.pop())?;
+                let Some(Slot::Real(text)) = m.stack.pop() else { return None };
+                let format = match (width.text.as_str(), decimals.text.as_str()) {
+                    ("17", "-1") => String::new(),
+                    (width, "-1") => format!(":{width}"),
+                    (width, decimals) => format!(":{width}:{decimals}"),
+                };
+                let Some(Slot::Address(Address::Data(file))) = m.stack.last() else { return None };
+                m.write.get_or_insert((*file, Vec::new())).1.push(text + &format);
+            }
             "text_writeln" | "text_write_close" | "text_readln" => {
                 let Slot::Address(Address::Data(file)) = m.stack.pop()? else { return None };
                 let (open, args) = m.write.take()?;
@@ -1337,6 +1398,7 @@ impl Engine {
                 *aliased = true;
                 self.compose_text(&source)
             }
+            Slot::Real(text) if slot.size == 6 && kind == "real" && !slot.is_var => Some(text),
             Slot::Address(source) if slot.size == 4 && kind == "string" => {
                 if slot.is_var && matches!(source, Address::Text(_) | Address::Code(_)) {
                     return None;

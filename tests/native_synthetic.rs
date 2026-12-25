@@ -90,6 +90,14 @@ fn synthetic_statements_match_their_sources() {
         ("M44", &["repeat", "Dec(A0);", "until A0 = 0;"]),
         // Halt finds ExitCode at the program's own offset.
         ("M04", &["if G0050 = 1 then Halt;"]),
+        // Real globals, parameters, results, literals and Write formats.
+        ("M05", &["G0050: Real; { ds:0050h }", "if G0050 > 1.5 then Halt;"]),
+        ("M06", &["G0050 := G0050 * 2.0;"]),
+        ("M18", &["function TPD_CODE_PREFIX_00(A0: Real): Real;", "TPD_CODE_PREFIX_00 := A0 / 2.0;",
+            "WriteLn(TPD_CODE_PREFIX_00(1.0):4:1);"]),
+        ("N07", &["TPD_CODE_PREFIX_00 := A0 / 2.0 + 1.0;", "if TPD_CODE_PREFIX_00(2.0) > 1.5 then Halt;"]),
+        ("N13", &["G0054: Real; { ds:0054h }", "if G0054 > 1.5 then Halt;"]),
+        ("N30", &["procedure TPD_CODE_PREFIX_00(A0: Real);", "WriteLn(A0);", "TPD_CODE_PREFIX_00(1.5);"]),
         // Value parameters are written and passed in an expression.
         ("M07", &["WriteLn(A0);"]),
         ("N20", &["WriteLn(A0, A1);"]),

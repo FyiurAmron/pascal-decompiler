@@ -1519,7 +1519,122 @@ pub fn real_reg_leaf(
             }
         }
     }
+    // Only the Rust data model types a global as Real.
+    if anchor.0 == "mem" {
+        if let Some(entry) = ctx.variables.get(&anchor.1).filter(|entry| entry.1 == "real") {
+            return Some((var_text(ctx, anchor.1, entry), cursor));
+        }
+    }
     None
+}
+
+/// The Real routines that take their operand in dx:bx:ax and leave the
+/// result there, by the Pascal function they implement.
+fn real_function(ctx: &SpanCtx, ins: &MInsn) -> Option<&'static str> {
+    let (segment, offset) = ins.far_call?;
+    if ins.id != X86_INS_LCALL || Some(segment) != ctx.system_seg {
+        return None;
+    }
+    let name = &ctx.helpers.get(&offset)?.name;
+    crate::helpers::REAL_FUNCTIONS.iter().find(|(helper, _)| helper == name).map(|&(_, function)| function)
+}
+
+/// A Real argument pushed high word first: a value parameter or a global,
+/// or the accumulator after an expression. Returns (text, stop).
+pub fn real_pushed_leaf(ctx: &SpanCtx, insns: &[MInsn], pos: i64) -> Option<(String, i64)> {
+    let words: Vec<_> = insns.get(pos as usize..pos as usize + 3)?.iter().map(|ins| {
+        if ins.reloc {
+            return None;
+        }
+        match *ins.raw.as_slice() {
+            [0xff, 0x36, low, high] => Some(("mem", i64::from(u16::from_le_bytes([low, high])))),
+            [0xff, 0x76, disp] => Some(("frame", i64::from(disp as i8))),
+            [0xff, 0xb6, low, high] => Some(("frame", i64::from(i16::from_le_bytes([low, high])))),
+            _ => None,
+        }
+    }).collect::<Option<_>>()?;
+    let (space, low) = words[2];
+    if words[1] != (space, low + 2) || words[0] != (space, low + 4) {
+        return None;
+    }
+    let text = if space == "mem" {
+        let entry = ctx.variables.get(&low).filter(|entry| entry.1 == "real")?;
+        var_text(ctx, low, entry)
+    } else {
+        let (name, slot) = value_param(ctx, low)?;
+        (slot.typename == "Real").then_some(name)?
+    };
+    Some((text, pos + 3))
+}
+
+/// A call of an own function with a Real result. Its Real arguments are
+/// pushed in declaration order. Returns (text, stop).
+fn real_call_leaf(
+    ctx: &mut SpanCtx,
+    insns: &[MInsn],
+    pos: i64,
+    depth: i64,
+    helper_names: &HashMap<i64, String>,
+) -> Option<(String, i64)> {
+    if depth >= 4 || !(ctx.compose || ctx.main_body) || !ctx.results.values().any(|kind| kind == "Real") {
+        return None;
+    }
+    real_call_from(ctx, insns, pos, Vec::new(), depth, helper_names)
+}
+
+/// The rest of `real_call_leaf` after the arguments in `args`. An argument
+/// can end where a longer one would also end, so each parse is tried.
+fn real_call_from(
+    ctx: &mut SpanCtx,
+    insns: &[MInsn],
+    cursor: i64,
+    mut args: Vec<String>,
+    depth: i64,
+    helper_names: &HashMap<i64, String>,
+) -> Option<(String, i64)> {
+    let ins = insns.get(cursor as usize)?;
+    if args.len() > 8 {
+        return None;
+    }
+    if let (Some(target), [0xe8, _, _], false) = (ins.branch_target, ins.raw.as_slice(), ins.reloc) {
+        if ctx.results.get(&target).map(String::as_str) != Some("Real") {
+            return None;
+        }
+        let slots = ctx.params.get(&target)?;
+        let declared: Vec<_> = slots.iter().filter(|slot| !slot.is_result && !slot.is_link).collect();
+        if declared.len() != args.len() || declared.iter().any(|slot| slot.typename != "Real" || slot.is_var) {
+            return None;
+        }
+        let name = own_name(ctx, target);
+        let text = if args.is_empty() { name } else { format!("{name}({})", args.join(", ")) };
+        return Some((text, cursor + 1));
+    }
+    if let Some((text, stop)) = real_pushed_leaf(ctx, insns, cursor) {
+        args.push(text);
+        return real_call_from(ctx, insns, stop, args, depth, helper_names);
+    }
+    // The caller is still parsing its own position, so an argument gets a
+    // memo of its own.
+    let mut parses = real_parses_memo(ctx, insns, cursor, depth + 1, &mut HashMap::new(), helper_names);
+    parses.retain(|(_, stop, _)| s1a::push_acc(insns, *stop));
+    parses.sort_by_key(|(_, stop, _)| std::cmp::Reverse(*stop));
+    for (text, stop, _) in parses {
+        let mut longer = args.clone();
+        longer.push(text);
+        if let Some(found) = real_call_from(ctx, insns, stop + 3, longer, depth, helper_names) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// `-X` for the accumulator: TPC flips the sign bit unless the exponent
+/// is zero (probe NEG in `probes/py/realops_probe.py`).
+fn real_negation(insns: &[MInsn], mid: i64) -> bool {
+    insns.get(mid as usize..mid as usize + 3).is_some_and(|three| {
+        three[0].raw == [0x08, 0xc0] && three[1].raw == [0x74, 0x03] && three[2].raw == [0x80, 0xf6, 0x80]
+            && three.iter().all(|ins| !ins.reloc)
+    })
 }
 
 /// Twin of `unit_reconstruct._record_field_at`: (field text,
@@ -2762,6 +2877,9 @@ fn real_parses_memo(
     if let Some((text, stop)) = real_const(insns, pos, (0, 3, 2)) {
         cands.push((text, stop, 0));
     }
+    if let Some((text, stop)) = real_call_leaf(ctx, insns, pos, depth, helper_names) {
+        cands.push((text, stop, 0));
+    }
     let mut out = cands;
     if depth < 8 {
         for _ in 0..4 {
@@ -2825,6 +2943,19 @@ fn real_parses_memo(
                     continue;
                 }
                 out.push((format!("Trunc({ttext})"), mid + 2, 0));
+            }
+            // Functions of a Real, which leave the result in dx:bx:ax.
+            let own = ctx.compose || ctx.main_body;
+            for (text, mid, prec) in out.clone() {
+                let Some(ins) = insns.get(mid as usize) else { continue };
+                if let Some(function) = real_function(ctx, ins) {
+                    out.push((format!("{function}({text})"), mid + 1, 0));
+                } else if own && real_negation(insns, mid) {
+                    let text = if prec != 0 || text.starts_with('-') { format!("-({text})") } else { format!("-{text}") };
+                    out.push((text, mid + 3, 2));
+                } else if own && !ins.reloc && ins.raw == [0x80, 0xe6, 0x7f] {
+                    out.push((format!("Abs({text})"), mid + 1, 0));
+                }
             }
             if out.len() == grown {
                 break;

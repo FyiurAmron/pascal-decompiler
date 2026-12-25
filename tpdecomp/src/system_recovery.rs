@@ -561,6 +561,11 @@ fn restore_data_prefix(
             }
         }
     }
+    // A visible transfer makes TPC start the variables at ds:0052h itself,
+    // so the sources declare no pad for the first word.
+    if sources.iter().any(|(filename, text)| filename.ends_with(".PAS") && crate::main_text::source_has_visible_io(text)) {
+        covered[..2].fill(true);
+    }
     if !covered.iter().all(|&byte| byte) {
         return None;
     }

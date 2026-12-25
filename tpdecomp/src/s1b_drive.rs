@@ -11,7 +11,7 @@ use crate::span::has_pfx;
 use crate::x86_ids::{X86_INS_JMP, X86_INS_MOV};
 
 /// The row table in scan order (`unit_reconstruct._span_shapes`).
-pub const TABLE: [&str; 160] = [
+pub const TABLE: [&str; 161] = [
     "for_local",
     "for_byte",
     "for_global",
@@ -24,6 +24,7 @@ pub const TABLE: [&str; 160] = [
     "dispose",
     "eof_goto",
     "real_if",
+    "real_store",
     "real_trunc_store",
     "real_trunc_arith",
     "real_trunc",

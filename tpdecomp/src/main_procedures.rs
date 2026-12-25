@@ -120,6 +120,8 @@ pub(crate) fn recover(
     let system_code = exe.image.get(system as usize * 16..(system_end as usize * 16).min(exe.image.len()))
         .ok_or((0, "bounds"))?;
     let helpers = crate::helpers::runtime_shape_offsets(system_code);
+    let helper_names: std::collections::HashMap<_, _> =
+        helpers.iter().map(|(&offset, shape)| (offset, shape.name.clone())).collect();
     let (records, constants, run_ranges) = tile_gaps(segment, &spans, &relocations, system)
         .map_err(|start| (start, "tiling"))?;
     let starts: Vec<_> = spans.iter().map(|span| span.0).collect();
@@ -177,6 +179,16 @@ pub(crate) fn recover(
     let (mut rendered, slots, results, aliases) = loop {
         let bodies = bodies(&plan)?;
         let mut slots = crate::exe::recover_linked_body_parameters(&plan, &bodies, &pops, &streams, &context.variables);
+        // Three words that go to a Real routine together are one Real.
+        for body in &bodies.procedures {
+            let Some(found) = slots.get_mut(&body.start) else { continue };
+            let cells = crate::param_recovery::real_parameter_cells(&body.instructions, |insn| {
+                insn.far_call.is_some_and(|(segment, offset)| {
+                    segment == system && crate::helpers::takes_real(&helper_names, offset)
+                })
+            });
+            *found = crate::param_recovery::join_real_slots(std::mem::take(found), &cells);
+        }
         // A static link has no name in a declaration outside the owner.
         assembly.extend(slots.iter().filter(|(_, slots)| slots.iter().any(|slot| slot.is_link)).map(|(&start, _)| start));
         slots.retain(|start, slots| slots.is_empty() || !assembly.contains(start));
