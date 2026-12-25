@@ -13299,6 +13299,18 @@ at (8, 0) and (25, 0) throughout and are omitted.
   in `vision_lowtwoarr.md`. With TPC 7.01 under emu2 and DOSBox-X, G and L
   add 23 in AX before scaling the index and add zero in DI. The new GD
   and LD controls read the second table directly and add 002Eh in DI.
+- 2026-12-25 Local static TPC runners (`tools/tpc-aot`):
+  - The Rust generator emitted 4,681 blocks for the installed TPC 5.5
+    and 4,669 each for 7.0 and 7.01. GCC 15.2 built each runner with
+    `-O3` and no LTO against emu2 9d8698d. All 35 release tests passed.
+  - `check.py --repeat 7` matched stock emu2 on all 15 cases, including
+    the syntax error log, pinned unit, `/M /GD` source-unit build and
+    1,445-line catalog. Separate stats runs counted 1,447,421, 1,495,322
+    and 1,495,104 translated dispatches for the respective catalog builds.
+  - Catalog medians in ms (stock/generated): 5.5 178.2/123.4, 7.0
+    204.3/122.3, 7.01 215.8/159.6. Several small cases ran slower.
+    See `tools/tpc-aot/README.md` for the setup and complete table.
+    The BOMBKI Python main smoke took 11.869 s wall during the build.
 - 2026-12-25 emu2 compiler backend:
   - `tools/fetch_emu2.sh` builds emu2 9d8698d (GPL-2.0, run as a separate
     program) into `tools/emu2`. `TPDECOMP_EMU=emu2` forces it. It is the

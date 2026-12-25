@@ -1,0 +1,9 @@
+[package]
+name = "tpc-aot"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+capstone = { version = "0.14", default-features = false, features = ["std", "full", "arch_x86"] }
