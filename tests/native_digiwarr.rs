@@ -56,9 +56,10 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
 #[test]
 fn bare_piece_call_across_label_declines() {
     if std::env::var_os("TPDECOMP_TEST_DIGIWARR_ROUTE").is_none() {
-        for mode in ["0", "1"] {
-            run_default_route_case("bare_piece_call_across_label_declines", Some(mode));
-        }
+        // Each route reconstructs DIGIWARR in its own process; run both at once.
+        let children: Vec<_> = ["0", "1"].into_iter()
+            .map(|mode| spawn_default_route_case("bare_piece_call_across_label_declines", Some(mode))).collect();
+        children.into_iter().for_each(check_default_route_case);
         return;
     }
 
@@ -78,16 +79,37 @@ fn bare_piece_call_across_label_declines() {
 }
 
 fn run_default_route_case(test: &str, mode: Option<&str>) {
+    check_default_route_case(spawn_default_route_case(test, mode));
+}
+
+fn spawn_default_route_case(test: &str, mode: Option<&str>) -> std::process::Child {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", test]);
+    command.args(["--exact", test]).stdout(std::process::Stdio::piped());
     if let Some(mode) = mode {
         command.env("TPDECOMP_TEST_DIGIWARR_ROUTE", "1").env("TPDECOMP_MAIN_PROCS_AS_UNITS", mode);
     } else {
         command.env_remove("TPDECOMP_MAIN_PROCS_AS_UNITS");
     }
-    let output = command.output().unwrap();
+    command.spawn().unwrap()
+}
+
+fn check_default_route_case(child: std::process::Child) {
+    let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+/// The default bundle, built once for the tests that read it.
+fn digiwarr_bundle() -> &'static BundleFiles {
+    use std::{path::Path, sync::LazyLock};
+    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
+    use tpdecomp_rs::toolchain::system_symbols_at;
+
+    static BUNDLE: LazyLock<BundleFiles> = LazyLock::new(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        reconstruct_exe_bundle(RAW, Path::new("DIGIWARR.EXE"), root, system_symbols_at(root).as_ref()).unwrap()
+    });
+    &BUNDLE
 }
 
 fn digiwarr_source_plan() -> &'static BundleFiles {
@@ -132,17 +154,9 @@ fn kept_system_refs_ratchet() {
 
 #[test]
 fn harvested_params_win_over_unanimous() {
-    use std::path::Path;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
     // The reference checks the ordinary bundle, before link verification
     // can alias a unit's public entry points.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let symbols = system_symbols_at(root);
-    let files = reconstruct_exe_bundle_without_ledger(
-        RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref(),
-    ).unwrap();
+    let files = digiwarr_source_plan();
     let text = &files.sources["TPD0C6B.PAS"];
     for needle in [
         "procedure P0214(A0: Byte);", "procedure P0313(A0: Byte);",
@@ -257,15 +271,8 @@ fn digiwarr_unit_refs_survive_degenerate_span() {
 
 #[test]
 fn digiwarr_trivial_cross_call_renders_qualified() {
-    use std::path::Path;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_with_policy;
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let symbols = system_symbols_at(root);
-    let bundle = reconstruct_exe_bundle_with_policy(
-        RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref(), None, &Default::default(),
-    ).unwrap();
+    // The default policy: no rejected aliases and no forced objects.
+    let bundle = digiwarr_bundle();
     let text = &bundle.sources["TPD0176.PAS"];
     assert!(text.contains("  TPD0BB0.P0000;"));
     assert!(!text.lines().any(|line| line == "  P0000;"));
@@ -283,13 +290,7 @@ fn trivial_push_imm_args() {
 
 #[test]
 fn digiwarr_decompiles_with_pieces() {
-    use std::path::Path;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let symbols = system_symbols_at(root);
-    let bundle = reconstruct_exe_bundle(RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref()).unwrap();
+    let bundle = digiwarr_bundle();
     let text = &bundle.sources["DIGIWARR.PAS"];
     assert!(!text.contains("WARNING: compiler glue"));
     assert!(!text.contains("unclassified"));
@@ -300,13 +301,7 @@ fn digiwarr_decompiles_with_pieces() {
 
 #[test]
 fn digiwarr_obj_ds_fixup_uses_input_carrier() {
-    use std::path::Path;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let symbols = system_symbols_at(root);
-    let bundle = reconstruct_exe_bundle(RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref()).unwrap();
+    let bundle = digiwarr_bundle();
     let object = &bundle.binaries["TPD1A34.OBJ"];
     let input_symbol = b"\x05INPUT";
     assert!(object.windows(input_symbol.len()).any(|bytes| bytes == input_symbol));
@@ -331,13 +326,7 @@ fn digiwarr_init_spans_become_init_sections() {
 
 #[test]
 fn digiwarr_data_base_pad() {
-    use std::path::Path;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let symbols = system_symbols_at(root);
-    let bundle = reconstruct_exe_bundle(RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref()).unwrap();
+    let bundle = digiwarr_bundle();
     let unit = &bundle.sources["TPD0C6B.PAS"];
     assert!(unit.contains("  P0050: Word;"));
     let pad = unit.find("P0050: Word;").unwrap();
@@ -369,13 +358,7 @@ fn digiwarr_decoded_units_carry_init_sections() {
 
 #[test]
 fn digiwarr_link_order_is_paragraph_order() {
-    use std::path::Path;
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let symbols = system_symbols_at(root);
-    let bundle = reconstruct_exe_bundle(RAW, Path::new("DIGIWARR.EXE"), root, symbols.as_ref()).unwrap();
+    let bundle = digiwarr_bundle();
     let main_uses = bundle.sources["DIGIWARR.PAS"].lines().find(|line| line.starts_with("uses "));
     assert_eq!(main_uses, Some(concat!(
         "uses TPD1A34, TPD1A2A, Dos, TPD19FF, TPD174C, ",
