@@ -1721,6 +1721,9 @@ fn reconstruct_main_70_once(
             .chain(groups.iter().flat_map(|(_, lines)| lines.iter())).map(String::as_str);
         fields.extend(crate::value_records::alias_declarations(used, &data_bases));
         source.extend(fields);
+        for (name, view) in &engine.ctx.index_views {
+            source.push(format!("  {name}: {view};"));
+        }
     }
     if let Some(placement) = prefix_placement {
         source.push(placement.note());

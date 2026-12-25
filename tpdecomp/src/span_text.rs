@@ -285,6 +285,9 @@ pub(crate) fn convert_span(
         declarations.splice(at..at + 2, [(name, "PNode".into(), 4)]);
     }
     let source_ids = rendered.into_iter().map(|line| line.identity).collect();
+    for (name, view) in &engine.ctx.index_views {
+        declarations.push((name.clone(), view.clone(), 0));
+    }
     Ok(ConvertedSpan { function_type: frame.result, declarations, lines, line_identities, source_ids, labels, engine })
 }
 

@@ -101,6 +101,9 @@ struct Machine {
     real: bool,
     /// `{$R+}` checked dx:ax against the bounds of this type, of this size.
     range: Option<(String, i64)>,
+    bounds: Option<(i32, i32)>,
+    view: Option<(String, String)>,
+    ordinal: bool,
 }
 
 enum Step {
@@ -326,12 +329,15 @@ impl Engine {
             let own = machine.nested || machine.called || machine.through_var || machine.runtime || machine.function
                 || machine.real || machine.range.is_some() || machine.long || machine.outer || machine.short_push || after_rows
                 || machine.measured && (machine.result || machine.wrote)
-                || machine.param && (machine.wrote || machine.computed);
+                || machine.ordinal || machine.param && (machine.wrote || machine.computed);
             let checks = !machine.checked || machine.checks.len() == machine.operations;
             if !own || !checks || !machine.stack.is_empty() || line.len() > STATEMENT_CAP {
                 return RowVerdict::Next;
             }
             self.claim_temps(&machine);
+            if let Some((name, view)) = machine.view {
+                self.ctx.index_views.insert(name, view);
+            }
             // A LongInt store takes two instructions.
             let last = at.max(machine.skip - 1);
             for n in pos..=last {
@@ -662,7 +668,69 @@ impl Engine {
         Some((text, stop + 3))
     }
 
+    /// TPC moves the index to DI, scales it, and subtracts the scaled
+    /// lower bound from the displacement (rangecheck_probe RA1, AL, ST).
+    fn index_store(&self, m: &mut Machine, at: i64) -> Option<Step> {
+        let index = m.ax.as_ref()?;
+        let next = |n: i64| self.insns.get(n as usize).filter(|i| {
+            !i.reloc && !self.consumed.contains(&n) && !self.label_addrs.contains(&i.addr)
+        }).map(|i| i.raw.as_slice());
+        if m.wide || m.cx.is_some() || !m.stack.is_empty() {
+            return None;
+        }
+        let Some((low, high)) = m.bounds else {
+            let &[0xc6, 0x83, lo, hi, c] = next(at + 1)? else { return None };
+            let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            if kind != "string" || index.kind != "byte" || self.insns[at as usize - 1].raw != [0x30, 0xe4] {
+                return None;
+            }
+            m.skip = at + 2;
+            m.computed = true;
+            let value = crate::s1a::char_literal(i64::from(c));
+            return Some(Step::Done(format!("  {name}[{}] := {value};", index.text)));
+        };
+        let stride = if next(at + 1)? == [0xd1, 0xe7] { 2 } else { 1 };
+        let store = next(at + stride)?;
+        let (&op, rest) = store.split_first()?;
+        let (&mode, rest) = rest.split_first()?;
+        if i64::from(op) != 0xc5 + stride || high < low {
+            return None;
+        }
+        let (disp, value) = rest.split_at_checked(rest.len().checked_sub(stride as usize)?)?;
+        let displacement = displacement(disp, 0)?;
+        let base = displacement + i64::from(low) * stride;
+        let size = (i64::from(high) - i64::from(low) + 1) * stride;
+        let anchor = match mode {
+            0x85 if self.ctx.main_body && self.ctx.program_gaps.get(&base) == Some(&size) => format!("F{base:04X}"),
+            0x43 | 0x83 if self.ctx.compose && base < 0 && -base <= self.ctx.sub_sp && size <= -base => {
+                let (name, kind) = self.ctx.frame_locals.get(&-base)?;
+                if kind_size(kind) != Some(stride) || self.ctx.frame_locals.keys().any(|d| *d < -base && *d > -base - size) {
+                    return None;
+                }
+                name.clone()
+            }
+            _ => return None,
+        };
+        let (kind, literal) = match *value {
+            [b] => ("Byte", i64::from(b)),
+            [l, h] => ("Integer", i64::from(i16::from_le_bytes([l, h]))),
+            _ => return None,
+        };
+        let name = format!("Arr{anchor}");
+        let view = format!("array[{low}..{high}] of {kind} absolute {anchor}");
+        if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &view) {
+            return None;
+        }
+        m.skip = at + stride + 1;
+        m.view = Some((name.clone(), view));
+        Some(Step::Done(format!("  {{$R+}} {name}[{}] := {literal}; {{$R-}}", index.text)))
+    }
+
     fn compose_step(&mut self, m: &mut Machine, at: i64) -> Option<Step> {
+        if self.insns[at as usize].raw == [0x8b, 0xf8] && !self.insns[at as usize].reloc {
+            return self.index_store(m, at);
+        }
         // A checked value must reach its store unchanged.
         if m.range.is_some() && !matches!(self.insns[at as usize].raw.as_slice(),
             [0xc4, 0x7e | 0xbe, ..] | [0x26, 0x89 | 0x88, 5] | [0xa2 | 0xa3, _, _] | [0x89 | 0x88, 0x46 | 0x86, ..])
@@ -788,11 +856,28 @@ impl Engine {
                 compose_product(m, self.compose_local(offset, &["word", "integer"])?)?;
                 m.param |= offset > 0;
             }
-            [0xf7, 0x26, low, high] => compose_product(m, self.compose_cell(word(low, high), &["word", "integer"])?)?,
+            [0xf7, 0x26, low, high] => {
+                let mut factor = self.compose_cell(word(low, high), &["word", "integer"])?;
+                // Unchecked Integer and Word products both use MUL. Match
+                // the left type so TPC keeps a word product (ordinal_probe MI).
+                if self.ctx.main_body && m.ax.as_ref()?.kind == "integer" && factor.kind == "word" {
+                    m.ordinal = true;
+                    factor.text = format!("Integer({})", factor.text);
+                    factor.kind = "integer".into();
+                }
+                compose_product(m, factor)?;
+            }
+            [0x83, op @ (0x06 | 0x2e), low, high, amount @ 2..=127]
+                if self.ctx.main_body && m.ax.is_none() && m.stack.is_empty() && m.di.is_none() => {
+                let target = self.compose_cell(word(low, high), &["word", "integer"])?;
+                let name = if op == 0x06 { "Inc" } else { "Dec" };
+                m.ordinal = true;
+                return Some(Step::Done(format!("  {name}({}, {amount});", target.text)));
+            }
             [0x40] => compose_add(m, 1, true)?,
             [0x48] => compose_add(m, -1, true)?,
-            // `{$Q+}` adds 1 with `add` too, as `inc` sets no overflow flag
-            // the check can test (`corpus/synthetic/small/M21.EXE`).
+            // TPC chooses ADD for checked +1 (ordinal_probe QC) and
+            // INC for unchecked +1 (BITS). Both update OF.
             [0x05, low, high] | [0x2d, low, high] if self.overflow_check(at + 1).is_some() => {
                 let amount = i64::from(i16::from_le_bytes([low, high]));
                 compose_add(m, if raw[0] == 0x05 { amount } else { -amount }, amount.abs() == 1)?;
@@ -1306,6 +1391,7 @@ impl Engine {
                     return None;
                 }
                 m.range = Some(constant.range_name()?);
+                m.bounds = Some((low, high));
                 m.wide = false;
             }
             _ => return None,

@@ -75,6 +75,12 @@ fn body(name: &str) -> String {
 fn synthetic_statements_match_their_sources() {
     for (name, statements) in [
         ("M01", &["G0050 := Copy(G0150, 1, 3);"][..]),
+        ("N15", &["procedure TPD_CODE_PREFIX_00(var A0: Integer; A1: Word);",
+            "{$R+} A0 := A0 + A1; {$R-}", "TPD_CODE_PREFIX_00(Integer(F0050), 3);"]),
+        ("N16", &["L256[A0] := 'a';"]),
+        ("M19", &["ArrF0050: array[1..5] of Integer absolute F0050;", "{$R+} ArrF0050[G005A] := 1; {$R-}"]),
+        ("M20", &["ArrL10: array[1..5] of Integer absolute L10;", "{$R+} ArrL10[A0] := 1; {$R-}"]),
+        ("M31", &["G0050 := G0052 * Integer(G0050);", "Inc(G0050, 2);"]),
         ("M02", &["G0050 := G0050 + G0150;"]),
         // A string argument and a sum of a variable and a literal.
         ("N03", &["WriteLn(G0052 + G0152);"]),
