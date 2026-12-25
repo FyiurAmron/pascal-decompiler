@@ -2707,12 +2707,31 @@ Rust	tests/native_stock_patches.rs::recorded_rte200_patch_6	opt-in	1-fully-compa
 Rust	tests/native_stock_patches.rs::recorded_rte200_patch_7	opt-in	1-fully-compatible	tests/test_common.py::test_recorded_rte200_patch_definitions[tools/tp701.patches-7-builds5-pins5]	-
 Rust	tests/native_stock_patches.rs::recorded_rte200_patch_8	opt-in	1-fully-compatible	tests/test_common.py::test_recorded_rte200_patch_definitions[tools/tp701.patches-8-builds6-pins6]	-
 Rust	tests/native_stock_patches.rs::stock_patch_roundtrip	opt-in	1-fully-compatible	tests/test_common.py::test_stock_patch_roundtrip	-
+Rust	tests/native_synthetic.rs::indexed_strings_and_initialized_buffers	core	3-not-compatible	-	Checks A6 indexed stores, typed constants and check directives across eight builds.
+Rust	tests/native_synthetic.rs::indexed_stores_require_matching_operands_and_bounds	core	3-not-compatible	-	Rejects A6 stores after a displacement or range bound changes.
+Rust	tests/native_synthetic.rs::zero_based_loop_writes_initialized_integers	core	3-not-compatible	-	Checks M39's Integer constant array and zero-based loop.
+Rust	tests/native_synthetic.rs::ordinal_expressions_and_nested_loops_are_pascal	core	3-not-compatible	-	Checks A5 arithmetic, Boolean expressions, loops and checked assignments without assembly.
+Rust	tests/native_synthetic.rs::signed_unit_parameters_type_their_arguments	core	3-not-compatible	-	Checks A8 Integer globals and signed var parameters.
+Rust	tests/native_synthetic.rs::byte_for_loops_run_between_value_parameters	core	3-not-compatible	-	Checks A4 loop bounds supplied by Byte parameters.
+Rust	tests/native_synthetic.rs::byte_function_reads_keys_into_a_char_local	core	3-not-compatible	-	Checks A4's counted Byte result, Char local and ReadKey call.
+Rust	tests/native_synthetic.rs::find_first_uses_a_local_search_record	core	3-not-compatible	-	Checks N19's local SearchRec passed to FindFirst.
+Rust	tests/native_synthetic.rs::a_unit_declares_object_types_from_its_method_tables	core	3-not-compatible	-	Checks A7 object inheritance, fields and qualified methods.
+Rust	tests/native_synthetic.rs::main_constructs_and_dispatches_unit_objects	core	3-not-compatible	-	Checks A7 construction, virtual and inherited calls and disposal.
+Rust	tests/native_synthetic.rs::program_methods_use_their_implicit_receiver	core	3-not-compatible	-	Checks N24 and N25 methods and field reads without assembly.
+Rust	tests/native_synthetic.rs::a_setter_without_a_matching_field_read_stays_a_procedure	core	3-not-compatible	-	Rejects object recovery when N24's field read does not match.
+Rust	tests/native_synthetic.rs::synthetic_node_and_set_operations	core	3-not-compatible	-	Checks A3 linked nodes and A1 case arms and set operations.
+Rust	tests/native_synthetic.rs::copy_assigns_to_a_one_based_string_array	core	3-not-compatible	-	Checks N05's indexed Copy assignment without assembly or dead statements.
 Rust	tests/native_synthetic.rs::dead_statements_keep_the_frame_and_constants_of_assembly	core	3-not-compatible	-	Checks that dead statements replace the frame allocation and the literal that an assembly comparison uses.
 Rust	tests/native_synthetic.rs::synthetic_main_programs_reconstruct	core	3-not-compatible	-	Checks that every EXE in corpus/synthetic yields a lone main source that needs no TPDPFX.OBJ.
 Rust	tests/native_synthetic.rs::synthetic_projects_reconstruct	core	3-not-compatible	-	Checks that every EXE in corpus/synthetic yields a project with its procedures as source, without TPDPFX.OBJ.
 Rust	tests/native_synthetic.rs::synthetic_statements_match_their_sources	core	3-not-compatible	-	Checks the recovered statements of one-feature programs (value, var, const string, record and open array parameters, typecast and alias arguments, nested procedures, case, while, range test, stock calls) against their Pascal sources.
 Rust	tests/native_synthetic.rs::main_uses_typed_and_untyped_files_without_io_checks	core	3-not-compatible	-	Checks that the A2 7.0d and 7.0g mains are pure Pascal: a file of Integer, an untyped file, one {$I-}, typed Read and Write, block I/O, Erase and IOResult = 2.
 Rust	tests/native_synthetic.rs::g_plus_main_reads_constants_pushed_as_bytes	core	3-not-compatible	-	Checks that the A4 7.0g main reads constants pushed with push imm8: the string[40] ReadLn, the Random limit and Byte arguments.
+Rust	tpdecomp/src/helpers.rs::runtime_tests::real_routines_and_wrappers_take_their_names	core	3-not-compatible	-	Checks A6 Real routine and wrapper signatures and shifted InOutRes.
+Rust	tpdecomp/src/param_recovery.rs::native_parameters::long_value_idioms_join_two_word_slots	core	3-not-compatible	-	Checks LongInt value parameter recovery from two words.
+Rust	tpdecomp/src/param_recovery.rs::real_tests::three_words_for_a_real_routine_are_one_real	core	3-not-compatible	-	Checks Real argument recovery from three words at a Real helper call.
+Rust	tpdecomp/src/s1b_cases.rs::native_tests::integer_arms_with_ranges_and_lists	core	3-not-compatible	-	Checks Integer case ranges and label lists.
+Rust	tpdecomp/src/s5.rs::real_tests::a_real_global_is_one_item	core	3-not-compatible	-	Checks that a six-byte Real global occupies one layout item.
 Rust	tpdecomp/src/low_constants.rs::tests::literals_quote_text_and_number_controls	core	3-not-compatible	-	Checks the string literals of typed constants.
 Rust	tpdecomp/src/low_constants.rs::tests::tables_end_at_the_next_one_and_at_an_invalid_string	core	3-not-compatible	-	Checks where each table of the DS prefix ends.
 Rust	tpdecomp/src/low_constants.rs::tests::the_main_program_owns_what_only_it_reads	core	3-not-compatible	-	Checks the const section of the main program.

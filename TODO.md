@@ -44,13 +44,11 @@ No explanations, finished items or narration shall be placed here.
 - Check split data placement when a symbolic consumer keeps the section
   after the gap live.
 - Make every project in `corpus/synthetic` pure Pascal (listed in
-  `tests/native_corpus/synthetic_link.json`). 67 of 143 are; the rest keep
-  7,368 assembly instructions (6,176 in main programs, 1,192 in units BU of
-  A7 and CU of A8), and 65 link `SYSLINK.OBJ` and a rebuilt `SYSTEM.TPU`.
-  BU compiles from source but needs object types to lose its BASM method
-  bodies. All 143 already rebuild exactly; keep it.
+  `tests/native_corpus/synthetic_link.json`). Remove the remaining 3,290
+  assembly instructions (2,444 in mains and 846 in units) across 43
+  projects. Remove `SYSLINK.OBJ` and `SYSTEM.TPU` dependencies in 36.
+  Preserve all 143 exact links.
 - Keep a main frame that is not a multiple of 256 bytes out of assembly.
-- Recover Real parameters of the main program's procedures.
 - Decide whether to delete the grouping of pre-entry code. Only
   `TPDECOMP_MAIN_PROCS_AS_UNITS=0` and `asm_group_metrics` still use it.
 - Reconcile the remaining OTCHLAN and DIGIWARR Pascal and BASM differences

@@ -13436,6 +13436,32 @@ at (8, 0) and (25, 0) throughout and are omitted.
   - A masked io_check fingerprint at the moved InOutRes offset made the
     A6 links inexact (9 to 11 differences) and was removed; the cause is
     open.
+- 2026-12-25 Local dev integration d8a4a0ce..6a713940:
+  The recovered code, probes and tests matched 1a125bf1. All 143 emu2
+  link records matched the scratch sweep. The updated link ratchet retains
+  43 projects, including 36 with System binaries. The link test passed.
+  Two bounded Python versus standalone Rust sweeps of 159 inputs agreed:
+  200 findings added and 161 removed across 48 inputs, leaving 981 on 136
+  inputs. A6 combines three words into a Real, declares typed constants
+  and initializes B008E in the for header, as M39 does for G0058. A7
+  uses an object pointer and A8 signed var parameters. N24 qualifies the
+  setter with its object type. N05's five 21-byte strings leave one byte
+  of alignment before G00BA. N35 writes [0, 2] through a set alias of
+  B0053, the same bits as 5. No new Rust failure finding appeared.
+  The census matches 1,559 passing and 160 ignored Rust tests by name
+  and tier; the emu2 timeout child repeats one test. OTCHLAN.EXE and
+  DIGIWARR.EXE rebuilt byte-perfectly. BOMBKI --only-main took 0.938 s
+  standalone and 9.494 s with pure Python.
+- 2026-12-25 Scratch integration from 268dd40e:
+  Reserve complete object calls before lifting scalar arguments (N24/N25),
+  recognize Byte result stores even when the frame already names the result
+  (A4), and share the 16-byte range-check signature across the Real and
+  ordinal probes. The standalone release linked 143 synthetic EXEs exactly:
+  67 improved, none worse against the unchanged dev baseline. Pure Pascal
+  projects rose from 67 to 100, assembly instructions fell from 7,368 to
+  3,290 and binary bytes from 239,744 to 154,320. The release Rust suite
+  passed 1,559 distinct tests with 160 ignored. OTCHLAN.EXE and DIGIWARR.EXE each
+  rebuilt byte-perfectly. BOMBKI --only-main took 0.709 s wall.
 - 2026-12-25 Combined records, open arrays and nesting round on dev:
   - corpus/synthetic, all 143 exact: 53 pure Pascal, 8,901 assembly
     instructions (7,709 in mains), 76 `SYSLINK.OBJ` links and 270,624

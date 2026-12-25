@@ -361,10 +361,10 @@ found in the original set of partial mappings.
 
 | Grade | Python core | Python extra | Python total | Rust total |
 | --- | ---: | ---: | ---: | ---: |
-| 1. Fully compatible | 1062 | 372 | 1434 | 1429 |
-| 2. Partially compatible | 9 | 0 | 9 | 9 |
-| 3. Not compatible | 3 | 1 | 4 | 238 |
-| Total | 1074 | 373 | 1447 | 1676 |
+| 1. Fully compatible | 1055 | 370 | 1425 | 1420 |
+| 2. Partially compatible | 16 | 2 | 18 | 18 |
+| 3. Not compatible | 3 | 1 | 4 | 281 |
+| Total | 1074 | 373 | 1447 | 1719 |
 
 1. **Fully compatible:** equivalent inputs, behavior under test, and
    assertions. Native types, precomputed constants for fixed cases, and
