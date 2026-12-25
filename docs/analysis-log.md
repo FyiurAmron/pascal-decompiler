@@ -13289,6 +13289,12 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-25 Refreshed `synthetic.json` after reviewing the differences
+  from 78ea27c8. Two runs agreed on 54 added and 35 removed findings.
+  A2's initialization is in the `for` header; N12's byte store is now
+  `G0050.AH := 9`. M14 nests its procedure. N22 and N23 recover record
+  and open-array parameters. The independent link sweep matched the
+  143-executable baseline (60 improvements since 78ea27c8, none worse).
 - 2026-12-25 `probes/py/lowfold_probe.py` now checks the result recorded
   in `vision_lowtwoarr.md`. With TPC 7.01 under emu2 and DOSBox-X, G and L
   add 23 in AX before scaling the index and add zero in DI. The new GD
