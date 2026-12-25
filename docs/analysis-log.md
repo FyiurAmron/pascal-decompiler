@@ -13289,6 +13289,41 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-25 Combined records, open arrays and nesting round on dev:
+  - corpus/synthetic, all 143 exact: 53 pure Pascal, 8,901 assembly
+    instructions (7,709 in mains), 76 `SYSLINK.OBJ` links and 270,624
+    linked binary bytes. Against the previous dev baseline the ratchet
+    found 24 programs better and none worse, and no source has more
+    assembly than on the pas-params branch alone (A7 left out: its unit
+    is source only on dev).
+  - BOMBKI, OTCHLAN, OTCHLAN.CRACKED, DIGIWARR, MONSTRAM and the five TP
+    7.0 fixture EXEs rebuild exactly; DIGIWARR.PAS keeps 1,257 assembly
+    instructions (was 1,261).
+  - The seven DIGIWARR tests that each rebuilt the bundle now share two
+    cached builds, and the two route tests run their child processes at
+    once: `native_digiwarr` takes 16 to 18 s instead of 34 to 37 s.
+- 2026-12-25 Records, open arrays and nested procedures of a program (pas-params):
+  - A value record of other than 1, 2 or 4 bytes is passed by address and
+    copied with rep movsb into the frame, in declaration order
+    (probes/py/recparam_probe.py). The copy declares a record type
+    TREC<size> with the fields the body reads, and the prologue is dropped
+    (value_records.rs). N22 is pure Pascal.
+  - A value open array copies (High + 1) * size below the frame and
+    restores SP (probes/py/openarr_probe.py). The address and High slots
+    become one `array of Byte|Word|LongInt` parameter, and the actual is a
+    typecast to TA<count><element> (open_arrays.rs). N23 is pure Pascal.
+  - A var actual must have the formal's type (Error 26), and a variable
+    typecast must keep the size (Error 122, 61). A typecast of equal size,
+    or else an `absolute` alias V<offset>_<type>, gives the same push
+    (probes/py/varargs_probe.py). M08, M34, N24 are pure Pascal.
+  - A var Byte read only for its length and always passed a code literal
+    is a `const S: string` (const_strings.rs). M30 is pure Pascal.
+  - A procedure called only by one owner with `push bp`, and reading
+    [bp+4] only into di, is nested: its link slot is undeclared, the owner's
+    L<depth> locals name ss:[di-depth], and its text goes inside the owner
+    (nested.rs). M14 is pure Pascal; DIGIWARR 04 and 05 nest in 06.
+  - Procedures that start like a constructor keep their calls in assembly
+    in the main block, so a method table is not spelled as a number.
 - 2026-12-24 Direction findings after the combined rounds:
   - `synthetic.py` against the baseline from before these rounds: 298 new
     and 89 gone findings over 159 inputs; now 923 findings in 136 inputs.
