@@ -11,6 +11,13 @@ struct Scan<'a> {
     checked: Option<bool>,
 }
 
+pub(crate) struct Descending {
+    header: String,
+    body: usize,
+    tail: usize,
+    guards: Vec<(usize, String)>,
+}
+
 fn word(lo: u8, hi: u8) -> i64 {
     i64::from(u16::from_le_bytes([lo, hi]))
 }
@@ -168,8 +175,9 @@ impl Scan<'_> {
             return None;
         }
         let checked = self.take(&[0x99]);
-        if checked && !if kind == "byte" { self.range(0, 255)? } else { self.range(-128, 127)? } {
-            return None;
+        if checked {
+            let (low, high) = if kind == "byte" { (0, 255) } else { (-128, 127) };
+            self.range(low, high)?.then_some(())?;
         }
         self.store(format!("{lhs} {op} {n}"), kind, checked)
     }
@@ -245,9 +253,176 @@ impl Scan<'_> {
         self.helper("long_shl")?;
         self.long_store(format!("{rhs} shl {n}"))
     }
+
+    fn jump(&mut self, opcode: u8) -> Option<i64> {
+        let [op, _] = *self.raw()? else { return None };
+        (op == opcode).then_some(())?;
+        let target = self.engine.insns[self.at].branch_target?;
+        self.at += 1;
+        Some(target)
+    }
+
+    fn here(&self) -> i64 {
+        self.engine.insns[self.at - 1].end()
+    }
+
+    fn boolean(&mut self) -> Option<String> {
+        let (expr, skip) = if self.raw()?.first() == Some(&0xa1) {
+            let lhs = self.cell(&[0xa1], "integer")?;
+            let rhs = self.cell(&[0x3b, 6], "integer")?;
+            let (op, skip) = match *self.engine.insns.get(self.at + 1)?.raw.as_slice() {
+                [0x7d, _] => ("<", 0x7d),
+                [0x7f, _] => ("<=", 0x7f),
+                [0x7e, _] => (">", 0x7e),
+                [0x7c, _] => (">=", 0x7c),
+                [0x75, _] => ("=", 0x75),
+                [0x74, _] => ("<>", 0x74),
+                _ => return None,
+            };
+            (format!("{lhs} {op} {rhs}"), skip)
+        } else {
+            (format!("not {}", self.zero_test()?), 0x75)
+        };
+        self.take(&[0xb0, 0]).then_some(())?;
+        let store = self.jump(skip)?;
+        (self.take(&[0x40]) && self.here() == store).then_some(())?;
+        self.store(expr, "boolean", false)
+    }
+
+    fn zero_test(&mut self) -> Option<String> {
+        let [0x80, 0x3e, lo, hi, 0] = *self.raw()? else { return None };
+        let offset = word(lo, hi);
+        let ctx = &self.engine.ctx;
+        let entry = ctx.variables.get(&offset)?;
+        let name = var_text(ctx, offset, entry);
+        self.at += 1;
+        match entry.1.as_str() {
+            "boolean" => Some(name),
+            "shortint" | "byte" => Some(format!("Boolean({name})")),
+            _ => None,
+        }
+    }
+
+    fn compare_literal(&mut self) -> Option<(String, i8)> {
+        let [0x83, 0x3e, lo, hi, n] = *self.raw()? else { return None };
+        let offset = word(lo, hi);
+        let ctx = &self.engine.ctx;
+        let entry = ctx.variables.get(&offset).filter(|v| v.1 == "integer")?;
+        self.at += 1;
+        Some((var_text(ctx, offset, entry), n as i8))
+    }
+
+    /// Two paths to True, one to False; the final jump joins at the store.
+    fn disjunction(&mut self) -> Option<String> {
+        let (lhs, a) = self.compare_literal()?;
+        let yes = self.jump(0x74)?;
+        let (rhs, b) = self.compare_literal()?;
+        let no = self.jump(0x74)?;
+        let test = self.zero_test()?;
+        if self.jump(0x75)? != yes || self.here() != no || !self.take(&[0xb0, 0]) {
+            return None;
+        }
+        let store = self.jump(0xeb)?;
+        if self.here() != yes || !self.take(&[0xb0, 1]) || self.here() != store {
+            return None;
+        }
+        self.store(format!("({lhs} = {a}) or ({rhs} <> {b}) and {test}"), "boolean", false)
+    }
+
+    fn parts(&mut self) -> Option<String> {
+        let test = self.cell(&[0xa0], "integer")?;
+        self.take(&[0xd0, 0xe8]).then_some(())?;
+        let otherwise = self.jump(0x73)?;
+        let [0xa0, l, h] = *self.raw()? else { return None };
+        self.at += 1;
+        self.take(&[0x30, 0xe4]).then_some(())?;
+        let lhs = self.cell(&[0xa3], "word")?;
+        let join = self.jump(0xeb)?;
+        let [0xa0, lo, hi] = *self.raw()? else { return None };
+        if self.here() != otherwise || word(lo, hi) + 1 != word(l, h) {
+            return None;
+        }
+        let rhs = self.cell(&[0xa0], "integer")?;
+        if !self.take(&[0x30, 0xe4]) || self.cell(&[0xa3], "word")? != lhs || self.here() != join {
+            return None;
+        }
+        Some(format!("if Odd({test}) then {lhs} := Hi({rhs}) else {lhs} := Lo({rhs});"))
+    }
 }
 
 impl Engine {
+    /// `for I := X downto 0`: TPC tests X before storing it, jumps over
+    /// the first Dec(I), then tests I at the tail. A guarded Continue goes
+    /// to that test; a Break goes past the back edge (ordinal_probe LOOP).
+    pub(crate) fn descending_loop(&self, pos: i64) -> Option<Descending> {
+        let start = pos as usize;
+        let mut scan = Scan { engine: self, at: start, checked: None };
+        let initial = scan.cell(&[0xa1], "integer")?;
+        scan.take(&[0x09, 0xc0]).then_some(())?;
+        let exit = scan.jump(0x7c)?;
+        let [0xa3, lo, hi] = *scan.raw()? else { return None };
+        let counter = scan.cell(&[0xa3], "integer")?;
+        if counter.starts_with("Integer(") || !scan.take(&[0xeb, 4]) {
+            return None;
+        }
+        let step = scan.here();
+        scan.take(&[0xff, 0x0e, lo, hi]).then_some(())?;
+        let body = scan.at;
+        let tail = (*self.by_addr.get(&exit)? as usize).checked_sub(2)?;
+        if tail <= body || self.insns[tail].raw != [0x83, 0x3e, lo, hi, 0]
+            || self.insns[tail + 1].branch_target != Some(step) || !matches!(self.insns[tail + 1].raw.as_slice(), [0x75, _])
+        {
+            return None;
+        }
+        let top = self.insns[start].addr;
+        let test = self.insns[tail].addr;
+        let mut guards = Vec::new();
+        while scan.at < tail && scan.raw()?.first() == Some(&0xa1) {
+            let at = scan.at;
+            let lhs = scan.cell(&[0xa1], "integer")?;
+            let rhs = scan.cell(&[0x3b, 6], "integer")?;
+            let next = scan.jump(0x75)?;
+            let action = match scan.jump(0xeb)? {
+                target if target == test => "Continue",
+                target if target == exit => "Break",
+                _ => return None,
+            };
+            if scan.here() != next {
+                return None;
+            }
+            guards.push((at, format!("  if {lhs} = {rhs} then {action};")));
+        }
+        if guards.is_empty() || scan.at >= tail || self.jumpers.get(&step)?.as_slice() != [self.insns[tail + 1].addr] {
+            return None;
+        }
+        for n in start..tail + 2 {
+            let i = &self.insns[n];
+            if i.reloc || self.consumed.contains(&(n as i64)) || self.ctx.unlifted_sites.contains(&i.addr)
+                || n > start && self.jumpers.get(&i.addr).is_some_and(|sources| sources.iter().any(|&a| !(top..exit).contains(&a)))
+                || (scan.at..tail).contains(&n) && i.branch_target.is_some()
+                || n > start && n < body && i.addr != step && self.label_addrs.contains(&i.addr)
+            {
+                return None;
+            }
+        }
+        let header = format!("  for {counter} := {initial} downto 0 do");
+        Some(Descending { header, body, tail, guards })
+    }
+
+    pub(crate) fn commit_descending(&mut self, pos: i64) -> Option<i64> {
+        let Descending { header, body, tail, guards } = self.descending_loop(pos)?;
+        let start = self.insns[pos as usize].addr;
+        self.found.fors.insert(start, (self.insns[body].addr, self.insns[tail].addr,
+            self.insns[tail + 1].end(), header, None, true, None));
+        self.consumed.extend(pos..body as i64);
+        self.consumed.extend(tail as i64..tail as i64 + 2);
+        for (at, text) in guards {
+            self.found.flats.insert(self.insns[at].addr, (self.insns[at + 3].end(), vec![text]));
+            self.consumed.extend(at as i64..at as i64 + 4);
+        }
+        Some(body as i64)
+    }
+
     pub(crate) fn ordinal_statement(&mut self, pos: i64) -> Option<i64> {
         let (stop, text) = self.ordinal_text(pos)?;
         self.consumed.extend(pos..stop);
@@ -258,10 +433,11 @@ impl Engine {
     fn ordinal_text(&self, pos: i64) -> Option<(i64, String)> {
         let start = pos as usize;
         let first = &self.insns[start];
-        if !matches!(first.raw.first(), Some(0xa0 | 0xa1)) {
+        if !matches!(first.raw.first(), Some(0xa0 | 0xa1 | 0x80 | 0x83)) {
             return None;
         }
-        for parse in [Scan::sum, Scan::unary, Scan::byte_sum, Scan::bits, Scan::wide, Scan::long_load] {
+        for parse in [Scan::sum, Scan::unary, Scan::byte_sum, Scan::bits, Scan::wide, Scan::long_load,
+            Scan::boolean, Scan::disjunction, Scan::parts] {
             let mut scan = Scan { engine: self, at: start, checked: None };
             let Some(mut text) = parse(&mut scan) else { continue };
             let stop = scan.at as i64;

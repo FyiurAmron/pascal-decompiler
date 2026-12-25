@@ -38,7 +38,19 @@ impl Engine {
     fn while_condition(&self, pos: i64) -> Option<(String, i64, i64)> {
         if let Some(got) = s1a::num_cond(&self.insns, pos, false).filter(|got| !got.5.ends_with("-over")) {
             let (exit, length) = (got.6, got.7);
-            return Some((s1a::if_cond_text(got, &self.variables_hm, &self.ctx.prefix)?, exit, length));
+            let first = s1a::if_cond_text(got, &self.variables_hm, &self.ctx.prefix)?;
+            // Short-circuit conjunction: both false branches leave the loop.
+            if self.ctx.compose {
+                let next = self.take(pos, length)?;
+                if let Some(rhs) = s1a::num_cond(&self.insns, next, false)
+                    .filter(|r| r.6 == exit && !r.5.ends_with("-over"))
+                {
+                    let length = length + rhs.7;
+                    let second = s1a::if_cond_text(rhs, &self.variables_hm, &self.ctx.prefix)?;
+                    return Some((format!("({first}) and ({second})"), exit, length));
+                }
+            }
+            return Some((first, exit, length));
         }
         let local = s1a::local_cmp_cond(&self.insns, pos);
         let is_local = local.is_some();

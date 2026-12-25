@@ -192,6 +192,18 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
         }
         let mut advanced = false;
         if engine.ctx.main_body && engine.ctx.compose {
+            if engine.ctx.allow_for {
+                if let Some(stop) = engine.commit_descending(pos) {
+                    pos = stop;
+                    continue;
+                }
+                if engine.insns[pos as usize].raw.first() == Some(&0xc7) {
+                    if let RowVerdict::Commit(stop) = engine.attempt_for_global(pos) {
+                        pos = stop;
+                        continue;
+                    }
+                }
+            }
             if let Some(stop) = engine.ordinal_statement(pos) {
                 pos = stop;
                 continue;

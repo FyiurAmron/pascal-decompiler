@@ -10783,7 +10783,9 @@ impl Engine {
         // The reference main renderer fuses already lifted loop tails.
         // A raw short JNE stays in BASM; the unit row consumes it directly.
         // The standalone main takes the loop here when its tail stays raw.
-        if self.ctx.main_body && !crate::config::active().layout_flags().runtime_evidence {
+        if self.ctx.main_body && !crate::config::active().layout_flags().runtime_evidence
+            && !(self.ctx.compose && self.ctx.allow_for && self.descending_loop(pos + 3).is_some())
+        {
             return RowVerdict::Next;
         }
         let total = self.insns.len() as i64;

@@ -205,6 +205,29 @@ fn large(build: &str, name: &str) -> tpdecomp_rs::bundle_render::BundleFiles {
 }
 
 #[test]
+fn ordinal_expressions_and_nested_loops_are_pascal() {
+    for build in ["7.0d", "7.01r"] {
+        let bundle = large(build, "A5");
+        let text = &bundle.sources["A5.PAS"];
+        assert!(!text.lines().any(|line| line.trim() == "asm"), "{build}: {text}");
+        for statement in [
+            "G005E := G005E shl 4;",
+            "G005E := Sqr(LongInt(G0050));",
+            "Boolean(B0062) := (G0050 = 1) or (G0052 <> 2) and Boolean(B0063);",
+            "for G0052 := G0050 downto 0 do begin",
+            "then Continue;", "then Break;",
+            "while (G0050 > 0) and (G0052 > 0) do begin",
+        ] {
+            assert!(text.contains(statement), "{build}: {statement}\n{text}");
+        }
+        if build.ends_with('r') {
+            assert!(text.contains("{$Q+} {$R+} Byte(B005A) := Byte(B005B) + 1; {$R-} {$Q-}"));
+            assert!(text.contains("{$R+} G0050 := G005E; {$R-}"));
+        }
+    }
+}
+
+#[test]
 fn main_calls_unit_procedures_by_their_headers() {
     // `IOp('x'); A := Cnt('y'); Swp(A, B)` in the main block of A8.
     let bundle = large("7.0d", "A8");
