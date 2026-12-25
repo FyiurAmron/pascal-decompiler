@@ -1,5 +1,6 @@
 tools/tp70/
 tools/tp55/
+tools/emu2/
 __pycache__/
 build/
 *.egg-info/

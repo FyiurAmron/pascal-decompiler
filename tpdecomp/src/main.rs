@@ -187,8 +187,7 @@ fn write_exe_bundle(
     use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_project, ProjectMode};
 
     let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(root)).flatten();
-    let compiler = if no_ledger || (tpdecomp_rs::emu::dosbox_cmd().is_none()
-        && tpdecomp_rs::emu::dosemu_cmd().is_none()) {
+    let compiler = if no_ledger || !tpdecomp_rs::emu::emulator_available() {
         None
     } else {
         verified_exe_compiler_at(root, data).map_err(|error| error.to_string())?
@@ -438,7 +437,7 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
     // setting. Only verification can fall back to a 7.01-only installation.
     let requested = !no_solve && version == TpuVersion::Tp70 && read_tpu(&data, version).is_ok();
     settings.solve_checksums = requested && tpdecomp_rs::emu::compiler_dir_at(&root, "7.0").is_some()
-        && tpdecomp_rs::emu::dosbox_cmd().is_some();
+        && tpdecomp_rs::emu::emulator_available();
     if requested && !settings.solve_checksums {
         eprintln!("tpdecomp: solver skipped (no emulator)");
     }

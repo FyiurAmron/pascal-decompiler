@@ -95,9 +95,16 @@ in Pascal source.
 
 The repository provides `tools/extract_bpo70.sh`, `tools/extract_bpo701.sh`
 and `tools/fetch_tp55.sh` to set up the compilers. To use existing compiler
-directories, set `TP70_DIR`, `TP701_DIR` or `TP55_DIR`. Install DOSBox-X
-(`xvfb-run` for headless use) or DOSEMU2. Set `TPDECOMP_EMU=dosbox` or
-`TPDECOMP_EMU=dosemu` to select a backend.
+directories, set `TP70_DIR`, `TP701_DIR` or `TP55_DIR`.
+
+The compilers run in a DOS emulator. The first one found is used:
+
+1. emu2: run `tools/fetch_emu2.sh` to build it into `tools/emu2`, put it on
+   the PATH or set `EMU2_DIR`. It starts fastest.
+2. DOSBox-X (`xvfb-run` for headless use).
+3. DOSEMU2.
+
+Set `TPDECOMP_EMU` to `emu2`, `dosbox` or `dosemu` to select one.
 
 For a TP 7.0 project, omit `--no-ledger` to request a link when the
 toolchain and emulator are available. Read the results at three levels:
@@ -118,7 +125,8 @@ toolchain and emulator are available. Read the results at three levels:
    in the output directory.
 
 For eligible TP 7.0 TPU inputs, both CLIs automatically try the checksum
-solver when TPC 7.0 and DOSBox-X are available. Use `--no-solve` for plain
+solver when TPC 7.0 and an emulator are available (Python also requires
+DOSBox-X). Use `--no-solve` for plain
 reconstruction. Check the reported verdict: a unit may compile successfully
 and still differ from the input.
 

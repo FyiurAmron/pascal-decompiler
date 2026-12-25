@@ -64,7 +64,7 @@ impl TpuCompiler {
         let versions: &[&str] = if version == TpuVersion::Tp55 { &["5.5"] } else { &["7.0", "7.01"] };
         let Some(version) = versions.iter().copied().find(|version| compiler_dir_at(root, version).is_some())
         else { return Ok(None) };
-        if crate::emu::dosbox_cmd().is_none() {
+        if !crate::emu::emulator_available() {
             return Ok(None);
         }
         let compiler = verified_compiler_at(root, version)?;

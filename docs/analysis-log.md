@@ -13289,6 +13289,20 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-25 emu2 compiler backend:
+  - `tools/fetch_emu2.sh` builds emu2 9d8698d (GPL-2.0, run as a separate
+    program) into `tools/emu2`. `TPDECOMP_EMU=emu2` forces it. It is the
+    default when installed, then DOSBox-X, then DOSEMU2.
+  - emu2 has no COMMAND.COM, so each `tpc ... > LOG` line gets its own
+    process. The time limit covers the session. The user's EMU2_ variables
+    are not passed on.
+  - Compared with DOSBox-X, the published projects are byte-identical for the
+    five corpus EXEs, MONSTRA.TPU, the TP 7.0 and 5.5 unit fixtures and 40
+    sampled synthetic binaries. Both synthetic link sweeps match the
+    recorded baseline: 2.4 s with emu2, 11.8 s with DOSBox-X.
+  - Whole CLI runs, emu2 against DOSBox-X: OTCHLAN 4.3/5.6 s, CRACKED
+    5.4/7.8 s, DIGIWARR 11.4/14.1 s, BOMBKI 1.7/2.8 s, MONSTRAM 0.11/0.45 s.
+  - Tests that call `dosbox_cmd` directly still run DOSBox-X.
 - 2026-12-25 Rust places the low typed constants in a unit
   (`low_constants.rs`):
   - The prefix is split at each table's base plus one stride. A table ends at

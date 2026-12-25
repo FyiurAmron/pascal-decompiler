@@ -1,7 +1,8 @@
 """Compile PAS sources with a real Turbo Pascal compiler running headless.
 
-Two DOS backends: DOSBox-X preferred (fastest here), DOSEMU2 as fallback
-(JIT, no KVM needed). `TPDECOMP_EMU=dosemu|dosbox` forces one.
+Three DOS backends: emu2 (one short process per compiler run, see
+`tools/fetch_emu2.sh`), then DOSBox-X, then DOSEMU2 (JIT, no KVM needed).
+`TPDECOMP_EMU=emu2|dosbox|dosemu` forces one.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -18,7 +20,7 @@ from ._accel import _enabled, _rust
 ROOT = Path(__file__).resolve().parent.parent
 
 __all__ = ["ROOT", "compile_all", "compile_make", "compiler_dir",
-           "compiler_units_dir", "dosbox_cmd", "dosemu_cmd"]
+           "compiler_units_dir", "dosbox_cmd", "dosemu_cmd", "emu2_cmd"]
 
 
 def compiler_dir(version: str) -> Optional[Path]:
@@ -59,13 +61,24 @@ def dosemu_cmd() -> Optional[list]:
     return [exe] if exe else None
 
 
+def emu2_cmd() -> Optional[list]:
+    """The emu2 command: `EMU2_DIR`, else `tools/emu2`, else PATH."""
+    env = os.environ.get("EMU2_DIR")
+    exe = shutil.which("emu2", path=env or str(ROOT / "tools" / "emu2"))
+    if exe is None and not env:
+        exe = shutil.which("emu2")
+    return [exe] if exe else None
+
+
 def _emu_flavor() -> str:
-    """Backend to use: env override, else dosbox when present, else dosemu."""
+    """Backend to use: env override, else the first of emu2, dosbox and dosemu."""
     force = os.environ.get("TPDECOMP_EMU", "").strip().lower()
-    if force in ("dosemu", "dosbox"):
+    if force in ("emu2", "dosemu", "dosbox"):
         return force
     if force:
-        raise ValueError("TPDECOMP_EMU must be dosemu or dosbox, got %r" % force)
+        raise ValueError("TPDECOMP_EMU must be emu2, dosbox or dosemu, got %r" % force)
+    if emu2_cmd() is not None:
+        return "emu2"
     if dosbox_cmd() is not None:
         return "dosbox"
     return "dosemu"
@@ -97,13 +110,44 @@ def _run_dosemu(work: Path, lines: List[str], timeout: int) -> None:
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _run_emu2(work: Path, lines: List[str], timeout: int) -> None:
+    """Run each `program arguments > LOG` line in its own process.
+
+    emu2 has no COMMAND.COM. The time limit covers all lines.
+    """
+    cmd = emu2_cmd()
+    if cmd is None:
+        raise FileNotFoundError("emu2 backend selected but emu2 is not installed")
+    # Drive mappings and code pages of the user do not apply here.
+    env = {name: value for name, value in os.environ.items() if not name.startswith("EMU2_")}
+    start = time.monotonic()
+    for line in lines:
+        command, _, log = line.partition(">")
+        words = command.split()
+        if not words or any(c in line.replace(">", "", 1) for c in "<>|%") or len(log.split()) > 1:
+            raise ValueError("emu2 cannot run the batch line %r" % line)
+        program = next((p for p in (_find(work, words[0], ext) for ext in ("", ".COM", ".EXE")) if p), None)
+        if program is None:
+            raise FileNotFoundError("the DOS program is not in the work directory")
+        full = cmd + [program.name] + words[1:]
+        left = None if timeout is None else max(0.0, timeout - (time.monotonic() - start))
+        with open(work / log.strip() if log.strip() else os.devnull, "wb") as out:
+            try:
+                subprocess.run(full, cwd=work, env=env, timeout=left, stdin=subprocess.DEVNULL,
+                               stdout=out, stderr=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                raise subprocess.TimeoutExpired(full, timeout) from None
+
+
 def _run_session(work: Path, lines: List[str], timeout: int) -> None:
     flavor = _emu_flavor()
-    if flavor == "dosemu":
+    if flavor == "emu2":
+        _run_emu2(work, lines, timeout)
+    elif flavor == "dosemu":
         if dosemu_cmd() is None:
             if os.environ.get("TPDECOMP_EMU", "").strip():
                 raise FileNotFoundError("dosemu backend selected but dosemu is not installed")
-            raise FileNotFoundError("no DOS emulator available (need dosbox-x or dosemu)")
+            raise FileNotFoundError("no DOS emulator available (need emu2, dosbox-x or dosemu)")
         _run_dosemu(work, lines, timeout)
     else:
         if dosbox_cmd() is None:

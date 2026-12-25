@@ -1,9 +1,10 @@
 //! Compile PAS sources with a real Turbo Pascal compiler running headless.
 //!
 //! Twin of `emu.py` (that file keeps the API and routes here).
-//! Two DOS backends: DOSBox-X preferred
-//! (fastest here), DOSEMU2 as fallback (JIT, no KVM
-//! needed). `TPDECOMP_EMU=dosemu|dosbox` forces one.
+//! Three DOS backends: emu2 (one short process per
+//! compiler run, see `tools/fetch_emu2.sh`), then DOSBox-X, then
+//! DOSEMU2 (JIT, no KVM needed).
+//! `TPDECOMP_EMU=emu2|dosbox|dosemu` forces one.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -198,17 +199,48 @@ pub fn dosemu_cmd() -> Option<Vec<String>> {
     which("dosemu").map(|exe| vec![exe])
 }
 
-/// Backend to use: env override, else dosbox when present, else dosemu.
+/// The emu2 command: `EMU2_DIR`, else `tools/emu2` of the project, else PATH.
+pub fn emu2_cmd() -> Option<Vec<String>> {
+    let usable = |directory: PathBuf| {
+        let path = directory.join("emu2");
+        std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && is_executable(&meta))
+            .then(|| vec![path.to_string_lossy().into_owned()])
+    };
+    if let Some(directory) = std::env::var_os("EMU2_DIR").filter(|directory| !directory.is_empty()) {
+        return usable(directory.into());
+    }
+    let executable = std::env::current_exe().ok();
+    let local = executable.as_deref().into_iter().flat_map(std::path::Path::ancestors).skip(1)
+        .chain([std::path::Path::new(env!("CARGO_MANIFEST_DIR"))])
+        .find_map(|root| usable(root.join("tools/emu2")));
+    local.or_else(|| which("emu2").map(|exe| vec![exe]))
+}
+
+/// Whether the backend that a compile would use is installed. An invalid
+/// `TPDECOMP_EMU` counts as available, so that the compile reports it.
+pub fn emulator_available() -> bool {
+    match emu_flavor().as_deref() {
+        Ok("emu2") => emu2_cmd().is_some(),
+        Ok("dosbox") => dosbox_cmd().is_some(),
+        Ok(_) => dosemu_cmd().is_some(),
+        Err(_) => true,
+    }
+}
+
+/// Backend to use: env override, else the first of emu2, dosbox and dosemu.
 fn emu_flavor() -> Result<String, CompileError> {
     let force = std::env::var("TPDECOMP_EMU")
         .unwrap_or_default()
         .trim()
         .to_lowercase();
-    if force == "dosemu" || force == "dosbox" {
+    if matches!(force.as_str(), "emu2" | "dosemu" | "dosbox") {
         return Ok(force);
     }
     if !force.is_empty() {
         return Err(CompileError::Backend(force));
+    }
+    if emu2_cmd().is_some() {
+        return Ok("emu2".to_string());
     }
     if dosbox_cmd().is_some() {
         return Ok("dosbox".to_string());
@@ -232,7 +264,7 @@ impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => error.fmt(f),
-            Self::Backend(name) => write!(f, "TPDECOMP_EMU must be dosemu or dosbox, got {name:?}"),
+            Self::Backend(name) => write!(f, "TPDECOMP_EMU must be emu2, dosbox or dosemu, got {name:?}"),
             Self::Encoding { index, .. } => write!(f, "character at position {index} is outside Latin-1"),
             Self::Timestamp => f.write_str("timestamp out of range for platform time_t"),
             Self::HashMismatch(path) => write!(f, "toolchain file {} does not match its recorded SHA", path.display()),
@@ -259,7 +291,7 @@ impl From<CompileError> for PyErr {
             CompileError::Backend(name) => Python::attach(|py| {
                 let name = name.into_pyobject(py)?.repr()?.to_string();
                 Ok::<_, PyErr>(pyo3::exceptions::PyValueError::new_err(
-                    format!("TPDECOMP_EMU must be dosemu or dosbox, got {name}")
+                    format!("TPDECOMP_EMU must be emu2, dosbox or dosemu, got {name}")
                 ))
             }).unwrap_or_else(|error| error),
             CompileError::Encoding { text, index } =>
@@ -300,14 +332,24 @@ fn run_timed(
     for (k, v) in env_extra {
         command.env(k, v);
     }
+    let limit = timeout.map(|seconds| std::time::Duration::from_secs(seconds.max(0) as u64));
+    run_command(check_signals, command, cmd, limit, timeout.unwrap_or_default())
+}
+
+/// Wait for a prepared command. `seconds` is the limit to report.
+fn run_command(
+    check_signals: &mut CheckSignals, mut command: std::process::Command,
+    cmd: &[String], wait: Option<std::time::Duration>, seconds: i64,
+) -> Result<(), CompileError> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
     let mut child = command.spawn()?;
-    let wait = timeout.map(|t| std::time::Duration::from_secs(t.max(0) as u64));
     let start = std::time::Instant::now();
+    // A small compile takes a few milliseconds under emu2.
+    let mut pause = std::time::Duration::from_micros(500);
     let result = (|| {
         loop {
             if child.try_wait()?.is_some() {
@@ -315,11 +357,12 @@ fn run_timed(
             }
             if wait.is_some_and(|duration| start.elapsed() >= duration) {
                 return Err(CompileError::Timeout {
-                    command: cmd.to_vec(), seconds: timeout.unwrap_or_default(),
+                    command: cmd.to_vec(), seconds,
                 });
             }
             check_signals()?;
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(std::time::Duration::from_millis(5));
         }
     })();
     if result.is_err() {
@@ -393,7 +436,7 @@ fn run_dosemu(
     let cmd = dosemu_cmd().ok_or_else(|| {
         let forced = !std::env::var("TPDECOMP_EMU").unwrap_or_default().trim().is_empty();
         missing(if forced { "dosemu backend selected but dosemu is not installed" }
-                else { "no DOS emulator available (need dosbox-x or dosemu)" })
+                else { "no DOS emulator available (need emu2, dosbox-x or dosemu)" })
     })?;
     let full = [
         cmd,
@@ -415,16 +458,63 @@ fn run_dosemu(
     run_timed(check_signals, &full, &[("TERM", "dumb")], true, timeout)
 }
 
+/// Split a batch line `program arguments > LOG` for a run without a shell.
+fn emu2_line(line: &str) -> Option<(Vec<&str>, Option<&str>)> {
+    let (command, log) = match line.split_once('>') {
+        Some((command, log)) => (command, Some(log.trim())),
+        None => (line, None),
+    };
+    let words: Vec<_> = command.split_whitespace().collect();
+    let plain = |text: &str| !text.is_empty() && !text.contains(['<', '>', '|', '%', ' ']);
+    (!words.is_empty() && words.iter().all(|word| plain(word)) && log.is_none_or(plain)).then_some((words, log))
+}
+
+/// emu2 has no COMMAND.COM, so each line gets its own process. The time
+/// limit covers all of them.
+fn run_emu2(
+    check_signals: &mut CheckSignals, work: &std::path::Path, lines: &[String], timeout: Option<i64>,
+) -> Result<(), CompileError> {
+    use std::process::Stdio;
+    let cmd = emu2_cmd().ok_or_else(|| missing("emu2 backend selected but emu2 is not installed"))?;
+    let start = std::time::Instant::now();
+    let limit = timeout.map(|seconds| std::time::Duration::from_secs(seconds.max(0) as u64));
+    for line in lines {
+        let (words, log) = emu2_line(line).ok_or_else(|| missing("emu2 cannot run this batch line"))?;
+        let mut program = None;
+        for extension in ["", ".COM", ".EXE"] {
+            program = program.or(find_file(work, words[0], extension)?);
+        }
+        let program = program.ok_or_else(|| missing("the DOS program is not in the work directory"))?;
+        let mut full = cmd.clone();
+        // The name must not start with a dash or keep a host directory.
+        full.push(program.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        full.extend(words[1..].iter().map(|word| (*word).to_owned()));
+        let mut command = std::process::Command::new(&full[0]);
+        command.args(&full[1..]).current_dir(work).stdin(Stdio::null()).stderr(Stdio::null());
+        command.stdout(match log {
+            Some(log) => std::fs::File::create(work.join(log))?.into(),
+            None => Stdio::null(),
+        });
+        // Drive mappings and code pages of the user do not apply here.
+        for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("EMU2_")) {
+            command.env_remove(name);
+        }
+        let left = limit.map(|limit| limit.saturating_sub(start.elapsed()));
+        run_command(check_signals, command, &full, left, timeout.unwrap_or_default())?;
+    }
+    Ok(())
+}
+
 fn run_session(
     check_signals: &mut CheckSignals,
     work: &std::path::Path,
     lines: &[String],
     timeout: Option<i64>,
 ) -> Result<(), CompileError> {
-    if emu_flavor()? == "dosemu" {
-        run_dosemu(check_signals, work, lines, timeout)
-    } else {
-        run_dosbox(check_signals, work, lines, false, timeout)
+    match emu_flavor()?.as_str() {
+        "emu2" => run_emu2(check_signals, work, lines, timeout),
+        "dosemu" => run_dosemu(check_signals, work, lines, timeout),
+        _ => run_dosbox(check_signals, work, lines, false, timeout),
     }
 }
 
@@ -618,25 +708,68 @@ fn compile_all_using(
 }
 
 #[cfg(all(unix, test, not(feature = "python")))]
+mod emu2_tests {
+    use super::*;
+
+    #[test]
+    fn batch_lines_split_without_a_shell() {
+        assert_eq!(emu2_line("tpc /M /GD A.PAS > A.LOG"), Some((vec!["tpc", "/M", "/GD", "A.PAS"], Some("A.LOG"))));
+        assert_eq!(emu2_line("A.EXE"), Some((vec!["A.EXE"], None)));
+        for line in ["", "> A.LOG", "A >", "A > B C", "A > B > C", "A < B > C", "A | B", "echo %PATH%"] {
+            assert_eq!(emu2_line(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_time_limit_covers_all_lines() {
+        use std::os::unix::fs::PermissionsExt;
+        const WORK: &str = "TPDECOMP_TEST_EMU2_WORK";
+        let Some(work) = std::env::var_os(WORK) else {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("build/tmp");
+            std::fs::create_dir_all(&root).unwrap();
+            let scratch = TempWork::create(&root).unwrap();
+            let emulator = scratch.path.join("emu2");
+            // The user's EMU2_ settings must not reach the emulator.
+            std::fs::write(&emulator, "#!/bin/sh\necho \"$EMU2_CWD$*\"\nexec sleep 0.6\n").unwrap();
+            std::fs::set_permissions(&emulator, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::write(scratch.path.join("TPC.EXE"), b"").unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "emu::emu2_tests::the_time_limit_covers_all_lines"])
+                .env(WORK, &scratch.path).env("EMU2_DIR", &scratch.path).env("EMU2_CWD", "C:")
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        };
+        let work = std::path::Path::new(&work);
+        let lines = ["tpc A.PAS > A.LOG", "tpc B.PAS > B.LOG"].map(String::from);
+        let error = run_emu2(&mut || Ok(()), work, &lines, Some(1)).unwrap_err();
+        assert!(matches!(error, CompileError::Timeout { seconds: 1, .. }), "{error}");
+        assert_eq!(std::fs::read(work.join("A.LOG")).unwrap(), b"TPC.EXE A.PAS\n");
+        assert_eq!(std::fs::read(work.join("B.LOG")).unwrap(), b"TPC.EXE B.PAS\n");
+        let error = run_emu2(&mut || Ok(()), work, &["none".into()], Some(1)).unwrap_err();
+        assert!(error.to_string().contains("not in the work directory"));
+    }
+}
+
+#[cfg(all(unix, test, not(feature = "python")))]
 mod native_emulator_parity {
     use super::*;
     use std::path::Path;
 
     #[test]
-    #[ignore = "requires both DOSBox-X and DOSEMU2 plus the Turbo Pascal 7.0 compiler"]
-    fn dosemu_matches_dosbox() {
-        assert!(dosemu_cmd().is_some());
-        assert!(dosbox_cmd().is_some());
+    #[ignore = "requires emu2, DOSBox-X, DOSEMU2 and the Turbo Pascal 7.0 compiler"]
+    fn emulators_match_dosbox() {
+        assert!(emu2_cmd().is_some() && dosemu_cmd().is_some() && dosbox_cmd().is_some());
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let work = root.join("build/tmp");
         std::fs::create_dir_all(&work).unwrap();
         let Some(output) = std::env::var_os("TPDECOMP_TEST_EMULATOR_OUTPUT") else {
             let scratch = TempWork::create(&work).unwrap();
-            let outputs = ["dosemu", "dosbox"].map(|backend| {
+            let outputs = ["emu2", "dosemu", "dosbox"].map(|backend| {
                 let directory = scratch.path.join(backend);
                 std::fs::create_dir(&directory).unwrap();
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--ignored", "--exact", "emu::native_emulator_parity::dosemu_matches_dosbox"])
+                    .args(["--ignored", "--exact", "emu::native_emulator_parity::emulators_match_dosbox"])
                     .env("TPDECOMP_EMU", backend)
                     .env("TPDECOMP_TEST_EMULATOR_OUTPUT", &directory)
                     .status().unwrap();
@@ -649,7 +782,8 @@ mod native_emulator_parity {
                 assert_eq!(outputs.keys().map(String::as_str).collect::<Vec<_>>(), ["P1.EXE", "U1.TPU", "U2.LOG"]);
                 outputs
             });
-            assert_eq!(outputs[0], outputs[1]);
+            assert_eq!(outputs[0], outputs[2]);
+            assert_eq!(outputs[1], outputs[2]);
             return;
         };
         let compiler = verified_compiler_at(root, "7.0").unwrap();
@@ -949,7 +1083,9 @@ pub mod bridge {
         let emu = py.import("tpdecomp.emu")?;
         let flavor =
             emu.getattr("_emu_flavor")?.call0()?;
-        if flavor.eq("dosemu")? {
+        if flavor.eq("emu2")? {
+            emu.getattr("_run_emu2")?.call1((work, lines, timeout))?;
+        } else if flavor.eq("dosemu")? {
             if emu.getattr("dosemu_cmd")?.call0()?.is_none() {
                 if emu
                     .getattr("os")?
@@ -966,7 +1102,7 @@ pub mod bridge {
                 }
                 return Err(
                     pyo3::exceptions::PyFileNotFoundError::new_err(
-                        "no DOS emulator available (need dosbox-x or dosemu)",
+                        "no DOS emulator available (need emu2, dosbox-x or dosemu)",
                     ),
                 );
             }
@@ -1075,7 +1211,7 @@ pub mod bridge {
             .call_method1("get", ("TPDECOMP_EMU", ""))?
             .call_method0("strip")?
             .call_method0("lower")?;
-        if force.eq("dosemu")? || force.eq("dosbox")? {
+        if force.eq("emu2")? || force.eq("dosemu")? || force.eq("dosbox")? {
             return Ok(force.unbind());
         }
         if force.is_truthy()? {
@@ -1083,12 +1219,15 @@ pub mod bridge {
                 .call_method1(
                     "mod",
                     (
-                        "TPDECOMP_EMU must be dosemu or dosbox, got %r",
+                        "TPDECOMP_EMU must be emu2, dosbox or dosemu, got %r",
                         &force,
                     ),
                 )?
                 .extract()?;
             return Err(pyo3::exceptions::PyValueError::new_err(msg));
+        }
+        if !emu.getattr("emu2_cmd")?.call0()?.is_none() {
+            return Ok("emu2".into_pyobject(py)?.into_any().unbind());
         }
         if !emu.getattr("dosbox_cmd")?.call0()?.is_none() {
             return Ok("dosbox".into_pyobject(py)?.into_any().unbind());

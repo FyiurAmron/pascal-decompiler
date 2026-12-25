@@ -250,7 +250,7 @@ fn cli_tpu_skips_verify_without_toolchain() {
     const COMPILER: &str = "TPDECOMP_TEST_DISCOVERABLE_COMPILER";
     if let Some(compiler) = std::env::var_os(COMPILER) {
         assert_eq!(tpdecomp_rs::emu::verified_compiler_at(root(), "7.0").unwrap(), PathBuf::from(compiler));
-        assert!(tpdecomp_rs::emu::dosbox_cmd().is_none());
+        assert!(!tpdecomp_rs::emu::emulator_available());
         return;
     }
 
@@ -260,7 +260,7 @@ fn cli_tpu_skips_verify_without_toolchain() {
     fs::create_dir_all(&compiler).unwrap();
     fs::write(compiler.join("TPC.EXE"), b"discovery-only compiler fixture").unwrap();
     let isolate = |command: &mut Command| {
-        command.env("TP70_DIR", &compiler).env("PATH", &scratch.0);
+        command.env("TP70_DIR", &compiler).env("EMU2_DIR", &scratch.0).env("PATH", &scratch.0);
     };
     let mut discovery = Command::new(std::env::current_exe().unwrap());
     discovery.args(["--exact", "cli_tpu_skips_verify_without_toolchain"]).env(COMPILER, &compiler);
@@ -473,7 +473,7 @@ fn cli_clusters_and_prefixes_keep_the_single_file_encoding() {
     unit[67..74].copy_from_slice(b"\x06\xc9toile");
     let input = scratch.write("symbol.TPU", &unit);
     let run = |options: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_tpdecomp")).env("PATH", &scratch.0)
+        Command::new(env!("CARGO_BIN_EXE_tpdecomp")).env("EMU2_DIR", &scratch.0).env("PATH", &scratch.0)
             .arg(&input).args(options).output().unwrap()
     };
     assert_eq!(run(&["--det"]).stdout, run(&["-d"]).stdout);
@@ -493,7 +493,7 @@ fn exe_project_preserves_unicode_provenance_without_a_backend() {
     let input = scratch.write("\u{17b}aba.EXE", include_bytes!("fixtures/tp70/EMPTY.EXE"));
     let directory = scratch.0.join("project");
     let result = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
-        .env("PATH", &scratch.0).arg(&input).args(["-vn", "-p"]).arg(&directory).output().unwrap();
+        .env("EMU2_DIR", &scratch.0).env("PATH", &scratch.0).arg(&input).args(["-vn", "-p"]).arg(&directory).output().unwrap();
     let log = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{log}");
     assert!(log.contains("ledger skipped: no Turbo Pascal toolchain or DOSBox-X"), "{log}");
@@ -741,7 +741,7 @@ fn cli_project_dir_is_shorthand_for_tpu() {
         unit[offset] = 96;
     }
     let project = |input: &Path| {
-        tpu_cli(&scratch, input).env("PATH", &scratch.0).args(["-m", "--no-solve"]).output().unwrap()
+        tpu_cli(&scratch, input).env("EMU2_DIR", &scratch.0).env("PATH", &scratch.0).args(["-m", "--no-solve"]).output().unwrap()
     };
     for (filename, name) in [("1-test-long.TPU", "U1_test_"), ("123456789.TPU", "U1234567")] {
         let result = project(&scratch.write(filename, &unit));

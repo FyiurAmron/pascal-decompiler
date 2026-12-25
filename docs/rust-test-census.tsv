@@ -654,7 +654,7 @@ Python	tests/test_dosbox_tpu.py::test_batched_matches_oracle	core	1-fully-compat
 Python	tests/test_dosbox_tpu.py::test_cli_tpu_defaults_to_byte_perfect	core	1-fully-compatible	tests/native_artifact_checks.rs::cli_tpu_defaults_to_byte_perfect	-
 Python	tests/test_dosbox_tpu.py::test_system_unit_verifies_through_alias	core	1-fully-compatible	tests/native_artifact_checks.rs::system_unit_verifies_through_alias	-
 Python	tests/test_dosbox_tpu.py::test_cli_system_reports_alias_note	core	1-fully-compatible	tests/native_artifact_checks.rs::cli_system_reports_alias_note	-
-Python	tests/test_dosemu_parity.py::test_dosemu_matches_dosbox	core	1-fully-compatible	tpdecomp/src/emu.rs::native_emulator_parity::dosemu_matches_dosbox	-
+Python	tests/test_dosemu_parity.py::test_dosemu_matches_dosbox	core	1-fully-compatible	tpdecomp/src/emu.rs::native_emulator_parity::emulators_match_dosbox	-
 Python	tests/test_longexpr.py::test_chain_trees	core	1-fully-compatible	tests/native_longexpr.rs::chain_trees	-
 Python	tests/test_longexpr.py::test_chain_renders[L01]	core	1-fully-compatible	tests/native_longexpr.rs::chain_renders_l01	-
 Python	tests/test_longexpr.py::test_chain_renders[L02]	core	1-fully-compatible	tests/native_longexpr.rs::chain_renders_l02	-
@@ -2799,13 +2799,15 @@ Rust	tpdecomp/src/bundle_link.rs::system_placement_tests::demote_system_alias_li
 Rust	tpdecomp/src/bundle_link.rs::system_placement_tests::demote_unreferenced_system	core	1-fully-compatible	tests/test_common.py::test_demote_unreferenced_system	-
 Rust	tpdecomp/src/bundle_link.rs::tpu_exclusion_tests::bundle_tpu_wins_by_exclusion	core	1-fully-compatible	tests/test_common.py::test_bundle_tpu_wins_by_exclusion	-
 Rust	tpdecomp/src/bundle_object.rs::audit_tests::audit_comment_wraps_partial_text	core	1-fully-compatible	tests/test_common.py::test_audit_comment_wraps_partial_text	-
+Rust	tpdecomp/src/emu.rs::emu2_tests::batch_lines_split_without_a_shell	core	3-not-compatible	-	Checks which batch lines emu2 can run.
+Rust	tpdecomp/src/emu.rs::emu2_tests::the_time_limit_covers_all_lines	core	3-not-compatible	-	Checks the logs, environment and time limit of an emu2 session.
 Rust	tpdecomp/src/emu.rs::native_dos_runtime::arithmetic_statements_run_clean	opt-in	1-fully-compatible	tests/test_dosbox_common.py::test_arithmetic_statements_run_clean	-
 Rust	tpdecomp/src/emu.rs::native_dos_runtime::implicit_file_io_runs_clean	opt-in	1-fully-compatible	tests/test_dosbox_common.py::test_implicit_file_io_runs_clean	-
 Rust	tpdecomp/src/emu.rs::native_dos_runtime::implicit_integer_read_runs_clean	opt-in	1-fully-compatible	tests/test_dosbox_common.py::test_implicit_integer_read_runs_clean	-
 Rust	tpdecomp/src/emu.rs::native_dos_runtime::numeric_ifs_run_clean	opt-in	1-fully-compatible	tests/test_dosbox_common.py::test_numeric_ifs_run_clean	-
 Rust	tpdecomp/src/emu.rs::native_dos_runtime::repeat_loops_run_clean	opt-in	1-fully-compatible	tests/test_dosbox_common.py::test_repeat_loops_run_clean	-
 Rust	tpdecomp/src/emu.rs::native_dos_runtime::string_ifs_run_clean	opt-in	1-fully-compatible	tests/test_dosbox_common.py::test_string_ifs_run_clean	-
-Rust	tpdecomp/src/emu.rs::native_emulator_parity::dosemu_matches_dosbox	opt-in	1-fully-compatible	tests/test_dosemu_parity.py::test_dosemu_matches_dosbox	-
+Rust	tpdecomp/src/emu.rs::native_emulator_parity::emulators_match_dosbox	opt-in	1-fully-compatible	tests/test_dosemu_parity.py::test_dosemu_matches_dosbox	-
 Rust	tpdecomp/src/emu.rs::native_ledger_compiler_choice::ledger_explicit_toolchains_win	core	3-not-compatible	-	Rust-only supplementary test for the alignment gate.
 Rust	tpdecomp/src/emu.rs::native_ledger_compiler_choice::ledger_falls_back_without_detected_toolchain	core	3-not-compatible	-	Rust-only supplementary test for the alignment gate.
 Rust	tpdecomp/src/emu.rs::native_ledger_compiler_choice::ledger_prefers_detected_toolchain	core	3-not-compatible	-	Rust-only supplementary test for the alignment gate.
