@@ -1928,15 +1928,93 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// probes/py/far_word_delta.py: smaller literals use one or two INC/DEC.
+    fn far_word_delta(&self, pos: i64) -> Option<(i64, String)> {
+        let tail = self.insns.get(pos as usize..)?;
+        let &[0x8b, 0x46, src @ 1..=127] = tail.first()?.raw.as_slice() else {
+            return None;
+        };
+        let (op, value, count) = match tail.get(1)?.raw.as_slice() {
+            &[opcode @ (0x40 | 0x48)] => {
+                let twice = tail.get(2)?.raw == [opcode];
+                (if opcode == 0x40 { "+" } else { "-" },
+                 if twice { 2 } else { 1 }, if twice { 5 } else { 4 })
+            }
+            &[opcode @ (0x05 | 0x2d), lo, hi] => {
+                let value = u16::from_le_bytes([lo, hi]);
+                if !(3..=32767).contains(&value) {
+                    return None;
+                }
+                (if opcode == 0x05 { "+" } else { "-" }, value, 4)
+            }
+            _ => return None,
+        };
+        let span = tail.get(..count)?;
+        let &[0xc4, 0x7e, dst @ 1..=127] = span[count - 2].raw.as_slice() else {
+            return None;
+        };
+        let store = span.last()?;
+        if store.raw != [0x26, 0x89, 0x05] || span.iter().any(|i| i.reloc)
+            || span[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let (source, slot) = s1b_help::value_param(&self.ctx, i64::from(src))?;
+        if slot.size != 2 || !matches!(slot.typename.as_str(), "Word" | "Integer") {
+            return None;
+        }
+        let n = self.ctx.slots.iter().position(|s| {
+            s.offset == i64::from(dst) && s.is_var && s.size == 4
+                && matches!(s.typename.as_str(), "Word" | "Integer")
+                && !s.is_link && !s.is_result
+        })?;
+        let dest = s1b_help::param_slot_name(n as i64);
+        let stop = self.take(pos, store.end() - span[0].addr)?;
+        (stop == pos + count as i64).then(|| (stop, format!("  {dest} := {source} {op} {value};")))
+    }
+
     /// Twin of `attempt_far_param_store`.
     pub fn attempt_far_store(&mut self, pos: i64) -> RowVerdict {
+        if let Some((stop, statement)) = self.far_word_delta(pos) {
+            self.commit_flat(pos, stop, statement);
+            return RowVerdict::Commit(stop);
+        }
+        // Signed var clamp: TPC reuses ES:DI (probes/py/var_clamp_probe.py).
+        if let Some(span) = self.insns.get(pos as usize..pos as usize + 5) {
+            if let [0xc4, 0x7e, disp @ 1..=127] = span[0].raw.as_slice() {
+                let depth = i64::from(*disp);
+                if span[1].raw == [0x26, 0x83, 0x3d, 0]
+                    && span[2].raw == [0x7d, 5]
+                    && span[3].raw == [0x31, 0xc0]
+                    && span[4].raw == [0x26, 0x89, 5]
+                    && !span.iter().any(|i| i.reloc)
+                    && !span[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+                    && self.take(pos, 14) == Some(pos + 5)
+                {
+                    if let Some(slot) = self.ctx.slots.iter().find(|s| s.offset == depth
+                        && s.size == 4 && s.is_var && !s.is_link && !s.is_result
+                        && matches!(s.typename.as_str(), "Word" | "Integer"))
+                    {
+                        if let Some(name) = s1b_help::far_param_name(&self.ctx, depth) {
+                            let test = if slot.typename == "Word" {
+                                format!("Integer({name})")
+                            } else {
+                                name.clone()
+                            };
+                            self.commit_flat(pos, pos + 5, format!("  if {test} < 0 then {name} := 0;"));
+                            return RowVerdict::Commit(pos + 5);
+                        }
+                    }
+                }
+            }
+        }
         let got = std::panic::catch_unwind(|| {
             s1a::far_slot_store(&self.insns, pos)
         })
         .ok()
         .flatten();
         let Some((depth, kind, value, byte_length)) = got else {
-            return RowVerdict::Next;
+            return self.attempt_far_word_update(pos);
         };
         let name = s1b_help::far_param_name(&self.ctx, depth);
         let stop = self.take(pos, byte_length);
@@ -1972,6 +2050,58 @@ impl Engine {
         };
         self.commit_flat(pos, stop, statement);
         RowVerdict::Commit(stop)
+    }
+
+    // probes/py/far_word_update.py: D := D +/- X reuses ES:DI.
+    fn attempt_far_word_update(&mut self, pos: i64) -> RowVerdict {
+        let Some([les, load, delta, store]) = self.insns.get(pos as usize..pos as usize + 4)
+        else {
+            return RowVerdict::Next;
+        };
+        let &[0xc4, 0x7e, dst @ 1..=127] = les.raw.as_slice() else {
+            return RowVerdict::Next;
+        };
+        if load.raw.as_slice() != [0x26, 0x8b, 0x05]
+            || store.raw.as_slice() != [0x26, 0x89, 0x05]
+            || les.reloc
+            || [load, delta, store].iter().any(|i| i.reloc || self.jumpers.contains_key(&i.addr))
+            || self.take(pos, 12) != Some(pos + 4)
+        {
+            return RowVerdict::Next;
+        }
+        let Some((n, target)) = self.ctx.slots.iter().enumerate().find(|(_, s)| {
+            s.offset == i64::from(dst) && s.is_var && s.size == 4
+                && matches!(s.typename.as_str(), "Word" | "Integer") && !s.is_link && !s.is_result
+        }) else {
+            return RowVerdict::Next;
+        };
+        let dest = s1b_help::param_slot_name(n as i64);
+        let rhs = match delta.raw.as_slice() {
+            &[0x05 | 0x2d, lo, hi] => {
+                let value = u16::from_le_bytes([lo, hi]);
+                if !(3..=32767).contains(&value) {
+                    return RowVerdict::Next;
+                }
+                value.to_string()
+            }
+            &[0x03 | 0x2b, 0x46, src @ 1..=127] => {
+                let Some((name, slot)) = s1b_help::value_param(&self.ctx, i64::from(src)) else {
+                    return RowVerdict::Next;
+                };
+                if slot.size != 2 || !matches!(slot.typename.as_str(), "Word" | "Integer") {
+                    return RowVerdict::Next;
+                }
+                if slot.typename == target.typename {
+                    name
+                } else {
+                    format!("{}({name})", target.typename)
+                }
+            }
+            _ => return RowVerdict::Next,
+        };
+        let op = if matches!(delta.raw[0], 0x05 | 0x03) { "+" } else { "-" };
+        self.commit_flat(pos, pos + 4, format!("  {dest} := {dest} {op} {rhs};"));
+        RowVerdict::Commit(pos + 4)
     }
 
     /// Twin of `attempt_halt`.
@@ -2010,8 +2140,62 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Twin of `_far_long_update` (probes/py/farcarry_probe.py).
+    fn far_long_update(&self, pos: i64) -> Option<(String, i64)> {
+        let body = self.insns.get(pos as usize..)?;
+        if body.len() < 7 || body[1].raw != [0x99] {
+            return None;
+        }
+        let (0, ("frame", disp)) = s1a::reg_load(&body[0])? else {
+            return None;
+        };
+        if disp >= 0 {
+            return None;
+        }
+        let src = s1b_help::word_ref_text(&self.ctx, "frame", disp, "integer")?;
+        let (op, les, len) = if body[2].raw == [0x8b, 0xc8] {
+            if body.len() < 11 || body[3].raw != [0x8b, 0xda]
+                || body[5].raw != [0x26, 0x8b, 0x05]
+                || body[6].raw != [0x26, 0x8b, 0x55, 0x02]
+                || body[7].raw != [0x2b, 0xc1] || body[8].raw != [0x1b, 0xd3]
+            {
+                return None;
+            }
+            ("-", 4, 11)
+        } else {
+            if body[3].raw != [0x26, 0x03, 0x05]
+                || body[4].raw != [0x26, 0x13, 0x55, 0x02]
+            {
+                return None;
+            }
+            ("+", 2, 7)
+        };
+        if body[..len].iter().any(|i| i.reloc)
+            || body[len - 2].raw != [0x26, 0x89, 0x05]
+            || body[len - 1].raw != [0x26, 0x89, 0x55, 0x02]
+        {
+            return None;
+        }
+        let ptr = &body[les].raw;
+        if ptr.len() != 3 || ptr[..2] != [0xc4, 0x7e] || !(1..128).contains(&ptr[2]) {
+            return None;
+        }
+        let depth = ptr[2] as i64;
+        if !self.ctx.slots.iter().any(|s| {
+            s.offset == depth && s.is_var && s.size == 4 && s.typename == "LongInt"
+        }) {
+            return None;
+        }
+        let dest = s1b_help::far_param_name(&self.ctx, depth)?;
+        Some((format!("  {dest} := {dest} {op} {src};"), pos + len as i64))
+    }
+
     /// Twin of `attempt_long_arith`.
     pub fn attempt_long_arith(&mut self, pos: i64) -> RowVerdict {
+        if let Some((line, stop)) = self.far_long_update(pos) {
+            self.commit_flat(pos, stop, line);
+            return RowVerdict::Commit(stop);
+        }
         let Some((lo, src, op, arg, is_imm, sext, byte_length)) =
             s1a::long_arith_assign(&self.insns, pos)
         else {
@@ -3219,8 +3403,89 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    fn param_long_copy(&mut self, pos: i64) -> Option<i64> {
+        let (disp, depth) = crate::param_recovery::param_long_copy(&self.insns, pos as usize)?;
+        let (text, source) = s1b_help::value_param(&self.ctx, disp)?;
+        if source.size != 4 || source.typename != "LongInt" {
+            return None;
+        }
+        let stop = self.take(pos, 16)?;
+        if stop != pos + 5 || self.insns[pos as usize + 1..stop as usize]
+            .iter().any(|ins| self.jumpers.contains_key(&ins.addr))
+        {
+            return None;
+        }
+        let target = self.var_long_target(depth)?;
+        self.commit_flat(pos, stop, format!("  {target} := {text};"));
+        Some(stop)
+    }
+
+    fn var_long_target(&self, depth: i64) -> Option<String> {
+        if depth <= 0 || !self.ctx.slots.iter().any(|s| {
+            s.offset == depth && s.is_var && s.size == 4 && !s.is_link
+                && !s.is_result && s.typename == "LongInt"
+        }) {
+            return None;
+        }
+        s1b_help::far_param_name(&self.ctx, depth)
+    }
+
+    /// Full var LongInt store after 16-bit arithmetic (probes/py/varlong_probe.py).
+    fn signed_param_long_store(&mut self, pos: i64) -> Option<i64> {
+        let (disp, op, constant, length) = s1a::long_paramside_leaf(&self.insns, pos)?;
+        // +/-1 and +/-2 use INC/DEC; negative literals can widen a Word first.
+        if op.is_empty() || !(3..0x8000).contains(&constant) {
+            return None;
+        }
+        let (_, source) = s1b_help::value_param(&self.ctx, disp)?;
+        if !matches!(source.typename.as_str(), "Word" | "Integer") {
+            return None;
+        }
+        let stop = self.take(pos, length + 10)?;
+        if stop != pos + 6 || self.insns[pos as usize + 1..stop as usize]
+            .iter().any(|ins| self.jumpers.contains_key(&ins.addr))
+        {
+            return None;
+        }
+        let [les, low, high] = &self.insns[pos as usize + 3..stop as usize] else {
+            return None;
+        };
+        let [0xc4, 0x7e, depth] = les.raw.as_slice() else { return None };
+        if les.reloc || low.reloc || high.reloc
+            || low.raw != [0x26, 0x89, 0x05]
+            || high.raw != [0x26, 0x89, 0x55, 0x02]
+        {
+            return None;
+        }
+        let depth = i64::from(*depth as i8);
+        let target = self.var_long_target(depth)?;
+        let text = self.longexpr_text(&s1a::LongNode::Param(disp, op.into(), constant))?;
+        self.commit_flat(pos, stop, format!("  {target} := {text};"));
+        Some(stop)
+    }
+
     /// Twin of `attempt_long_expr`.
     pub fn attempt_long_expr(&mut self, pos: i64) -> RowVerdict {
+        let first = crate::span::at(&self.insns, pos);
+        if let Some((value, depth, dest)) =
+            crate::param_recovery::long_value_sub(&self.insns[pos as usize..])
+        {
+            let name = |off, by_ref| {
+                self.ctx.slots.iter().position(|s| {
+                    s.offset == off && s.typename == "LongInt" && s.size == 4
+                        && !s.is_link && !s.is_result && s.is_var == by_ref
+                }).map(|i| s1b_help::param_slot_name(i as i64))
+            };
+            if let (Some(src), Some(dst), Some((local, kind))) =
+                (name(value, false), name(dest, true), self.ctx.frame_locals.get(&depth))
+            {
+                let len = self.insns[pos as usize + 10].end() - first.addr;
+                if let Some(stop) = self.take(pos, len).filter(|_| kind == "integer") {
+                    self.commit_flat(pos, stop, format!("  {dst} := {src} - {local};"));
+                    return RowVerdict::Commit(stop);
+                }
+            }
+        }
         let got = std::panic::catch_unwind(|| {
             s1a::long_expr_chain_in_segment(
                 &self.insns,
@@ -3233,7 +3498,9 @@ impl Engine {
         .ok()
         .flatten();
         let Some((dst, tree, byte_length)) = got else {
-            return RowVerdict::Next;
+            return self.signed_param_long_store(pos)
+                .or_else(|| self.param_long_copy(pos))
+                .map_or(RowVerdict::Next, RowVerdict::Commit);
         };
         let target;
         if let s1a::LongDst::Far(off) = dst {
