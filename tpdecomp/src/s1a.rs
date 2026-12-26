@@ -4905,36 +4905,53 @@ pub fn frame_char_store(
     Some((base, counter, source, widened, store.end() - load.addr))
 }
 
-/// Read a character using an adjusted byte index.
+/// `V := Ord(S[I])` or `V := Ord(S[I + K])`. The Byte pair widens
+/// the index before DI; the word pair widens the character after DI.
 pub fn frame_char_read(
     v: &[MInsn],
     index: i64,
-) -> Option<(i64, i64, i64, i64, i64)> {
+) -> Option<(i64, i64, i64, bool, i64, i64)> {
     let row = v.get(index as usize..)?;
     let load = row.first()?;
-    if load.raw.len() != 4 || !load.raw.starts_with(b"\x8a\x86")
-        || row.get(1)?.raw != [0x30, 0xe4]
-    {
+    if load.raw.len() != 4 {
         return None;
     }
-    let (adjust, pos) = match row.get(2)?.raw.as_slice() {
-        [0x40] if row.get(3)?.raw == [0x40] => (2, 4),
-        [0x40] => (1, 3),
-        [5, lo, hi] => {
-            let n = i64::from(i16::from_le_bytes([*lo, *hi]));
-            if n < 3 {
-                return None;
-            }
-            (n, 3)
+    let (byte_index, adjust, pos) = if let Some((_, byte, end)) = byte_counter_load(row, 0, None) {
+        (byte, 0, end as usize)
+    } else {
+        if !load.raw.starts_with(b"\x8a\x86") || row.get(1)?.raw != [0x30, 0xe4] {
+            return None;
         }
-        _ => return None,
+        let (adjust, di) = match row.get(2)?.raw.as_slice() {
+            [0x40] if row.get(3)?.raw == [0x40] => (2, 4),
+            [0x40] => (1, 3),
+            [5, lo, hi] => {
+                let n = i64::from(i16::from_le_bytes([*lo, *hi]));
+                if n < 3 {
+                    return None;
+                }
+                (n, 3)
+            }
+            _ => return None,
+        };
+        if row.get(di)?.raw != [0x8b, 0xf8] {
+            return None;
+        }
+        (true, adjust, di + 1)
     };
-    let read = row.get(pos + 1)?;
-    let store = row.get(pos + 2)?;
-    if row[..pos + 3].iter().any(|i| i.reloc)
-        || row[pos].raw != [0x8b, 0xf8]
+    let read = row.get(pos)?;
+    let (end, opcode) = if byte_index {
+        (pos + 1, 0x88)
+    } else {
+        if row.get(pos + 1)?.raw != [0x30, 0xe4] {
+            return None;
+        }
+        (pos + 2, 0x89)
+    };
+    let store = row.get(end)?;
+    if row[..=end].iter().any(|i| i.reloc)
         || read.raw.len() != 4 || !read.raw.starts_with(b"\x8a\x83")
-        || store.raw.len() != 4 || !store.raw.starts_with(b"\x88\x86")
+        || store.raw.len() != 4 || !store.raw.starts_with(&[opcode, 0x86])
     {
         return None;
     }
@@ -4944,7 +4961,7 @@ pub fn frame_char_read(
     if base.min(counter).min(dest) <= 128 {
         return None;
     }
-    Some((base, counter, dest, adjust, store.end() - load.addr))
+    Some((base, counter, dest, byte_index, adjust, store.end() - load.addr))
 }
 
 /// Twin of `disasm._byte_counter_load_adjust`.

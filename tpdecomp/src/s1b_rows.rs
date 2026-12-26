@@ -217,6 +217,10 @@ pub(crate) fn nested_output_call(v: &[MInsn], ctx: &crate::s1b::SpanCtx)
     Some((target, base, value, [a, b, w]))
 }
 
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/frame_ord_read.rs"]
+mod frame_ord_read;
+
 impl From<&s1a::MoveBufTarget> for MoveBufTarget {
     /// Matcher buffer targets spell render-side (absolute
     /// offsets render numerically, exactly like `{}`).
@@ -11381,7 +11385,7 @@ impl Engine {
             .map(|(d, i, v, wide, len)| (d, i, v, wide, len, None))
             .or_else(|| {
                 s1a::frame_char_read(&self.insns, pos)
-                    .map(|(d, i, v, k, len)| (d, i, v, true, len, Some(k)))
+                    .map(|(d, i, v, wide, k, len)| (d, i, v, wide, len, Some(k)))
             });
         if let Some((depth, counter, source, widened, length, adjust)) = access {
             let (Some(stop), Some((_, base)), Some(idx), Some(value)) = (
@@ -11395,14 +11399,17 @@ impl Engine {
             let types_ok = if widened {
                 idx.1 == "byte" && value.1 == "byte"
             } else {
-                (idx.1 == "word" || idx.1 == "integer") && value.1 == "integer"
+                (idx.1 == "word" || idx.1 == "integer")
+                    && (value.1 == "integer" || (adjust.is_some() && value.1 == "word"))
             };
             if !types_ok || (pos + 1..stop)
                 .any(|m| self.jumpers.contains_key(&self.insns[m as usize].addr))
             {
                 return RowVerdict::Next;
             }
-            let line = if let Some(k) = adjust {
+            let line = if adjust == Some(0) {
+                format!("  {} := Ord({base}[{}]);", value.0, idx.0)
+            } else if let Some(k) = adjust {
                 format!("  {} := Ord({base}[{} + {k}]);", value.0, idx.0)
             } else {
                 format!("  {base}[{}] := Chr({});", idx.0, value.0)
