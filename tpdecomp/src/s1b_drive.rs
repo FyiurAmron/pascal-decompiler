@@ -590,6 +590,7 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
         }
         if target != engine.ctx.body_end
             && !starts.contains(&target)
+            && !engine.frame_bound_loop_label(target)
             && !engine.found.gotos.contains_key(&target)
             && !engine.found.eof_targets.contains(&target)
             && !(engine.folded_targets.contains(&target)

@@ -2141,11 +2141,15 @@ impl Engine {
         let end = usize::try_from(*self.by_addr.get(&join)?).ok()?;
         let (back, stores) = self.insns.get(start + 2..end)?.split_last()?;
         let top = back.branch_target?;
+        // A retry can reload both bounds by re-entering the completed
+        // for statement. Its counter test alone is not a restart point.
+        let restart = self.found.fors.get(&top).is_some_and(|row| row.2 == test.addr)
+            && self.frame_bound_loop_label(top);
         let header = format!("  if {cond} then");
         if !matches!(test.raw.as_slice(), [0x80, 0xbe, _, _, 0])
             || skip.raw.first() != Some(&0x74) || join - skip.end() > 122
             || !matches!(back.raw.as_slice(), [0xe9, _, _]) || join - top <= 129
-            || !self.found.flats.contains_key(&top) || stores.is_empty()
+            || !(restart || self.found.flats.contains_key(&top)) || stores.is_empty()
             || stores.iter().any(|i| !matches!(i.raw.as_slice(),
                 [0xc6, 0x86, _, _, _] | [0xc7, 0x86, _, _, _, _]))
             || self.insns[start + 1..end].iter().any(|i| i.reloc || self.label_addrs.contains(&i.addr))
@@ -12155,7 +12159,8 @@ impl Engine {
         if ok && !fwd {
             let starts = self.found.flats.contains_key(&target)
                 || self.found.conds.contains_key(&target)
-                || self.found.ors.contains_key(&target);
+                || self.found.ors.contains_key(&target)
+                || self.frame_bound_loop_label(target);
             if !starts {
                 ok = false;
             }
@@ -20196,6 +20201,14 @@ impl Engine {
         Some(pos + 3)
     }
 
+    // Both the upper-bound load and the counter test can carry a label.
+    pub(crate) fn frame_bound_loop_label(&self, target: i64) -> bool {
+        self.found.fors.iter().any(|(head, row)| {
+            (*head == target || row.1 == target) && row.4.is_some() && row.6.is_some()
+                && self.by_addr.get(head).is_some_and(|&p| self.frame_disp(p, 0x8b, 0).is_some())
+        })
+    }
+
     /// Twin of `attempt_for_local`: frame-local for loop.
     pub fn attempt_for_local(&mut self, pos: i64) -> RowVerdict {
         if !self.ctx.allow_for {
@@ -20213,6 +20226,7 @@ impl Engine {
         }
         let limit: Option<String>;
         let mut shared_field = false;
+        let mut local_start = None;
         if load.raw.first() == Some(&0xa0)
             && load.raw.len() == 3
             && !load.reloc
@@ -20258,6 +20272,22 @@ impl Engine {
             limit = Some(format!("Length({field})"));
             shared_field = true;
             cur += 6;
+        } else if cur + 9 <= n && self.insns[cur as usize + 4].raw == [0x7e, 3] {
+            // TPC saves the upper bound before fetching the lower into AX.
+            let bound = |at| {
+                let depth = self.frame_disp(at, 0x8b, 0)?;
+                let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                (kind == "word").then_some((depth, name.clone()))
+            };
+            let (Some((hi, upper)), Some((lo, lower)), Some(temp)) =
+                (bound(cur), bound(cur + 2), self.frame_disp(cur + 1, 0x89, 0))
+            else { return RowVerdict::Next };
+            if hi >= temp || lo >= temp || temp != self.ctx.sub_sp {
+                return RowVerdict::Next;
+            }
+            limit = Some(upper);
+            local_start = Some(lower);
+            cur += 1;
         } else {
             return RowVerdict::Next;
         }
@@ -20268,15 +20298,13 @@ impl Engine {
         let start_ins = &self.insns[cur as usize + 1];
         if ldepth.is_none()
             || start_ins.reloc
-            || start_ins.raw.first() != Some(&0xb8)
-            || start_ins.raw.len() != 3
+            || (local_start.is_none()
+                && (start_ins.raw.first() != Some(&0xb8) || start_ins.raw.len() != 3))
             || self.frame_disp(cur + 2, 0x3b, 0) != ldepth
         {
             return RowVerdict::Next;
         }
         let ldepth = ldepth.unwrap();
-        let start_val = i64::from(start_ins.raw[1])
-            | (i64::from(start_ins.raw[2]) << 8);
         let jcc = &self.insns[cur as usize + 3];
         cur += 4;
         if jcc.reloc || jcc.raw.len() != 2 || jcc.branch_target.is_none() {
@@ -20391,6 +20419,13 @@ impl Engine {
         }) {
             return RowVerdict::Next;
         }
+        if local_start.is_some()
+            && (end - self.insns[pos as usize + 5].end() <= 127
+                || last.raw.first() != Some(&0xe9)
+                || self.insns[tail_pos as usize + 2].reloc)
+        {
+            return RowVerdict::Next;
+        }
         if (pos..head_stop).any(|k| self.consumed.contains(&k))
             || (tail_pos..end_pos).any(|k| self.consumed.contains(&k))
         {
@@ -20417,6 +20452,7 @@ impl Engine {
             for origin in origins.iter() {
                 if own.contains(target)
                     && !(case_entry && *target == load.addr && *origin == self.insns[pos as usize - 2].addr)
+                    && !(local_start.is_some() && *target == load.addr && *origin >= end)
                     && !(*target == load.addr && self.preceding_loop_exit(pos, *origin))
                     && !(shared_field && *target == load.addr && *origin < load.addr
                         && pos > 0 && self.insns[pos as usize - 1].branch_target == Some(end)
@@ -20482,16 +20518,15 @@ impl Engine {
             return RowVerdict::Next;
         }
         let counter = counter.unwrap();
-        let value = if signed && start_val >= 0x8000 {
-            start_val - 0x10000
-        } else {
-            start_val
-        };
-        let header = format!(
-            "  for {} := {value} {direction} {} do",
-            counter.0,
-            limit.unwrap()
-        );
+        // A cast on the control variable selects signed branches without
+        // changing Word comparisons that use it elsewhere in this frame.
+        let cast = local_start.is_some() && counter.1 == "word";
+        let control = if cast { format!("Integer({})", counter.0) } else { counter.0.clone() };
+        let lower = local_start.unwrap_or_else(|| {
+            let value = u16::from_le_bytes([start_ins.raw[1], start_ins.raw[2]]);
+            if signed { (value as i16).to_string() } else { value.to_string() }
+        });
+        let header = format!("  for {control} := {lower} {direction} {} do", limit.unwrap());
         if header.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
@@ -20510,7 +20545,7 @@ impl Engine {
                 end,
                 header,
                 Some(idepth),
-                signed,
+                signed && !cast,
                 Some(ldepth),
             ),
         );
