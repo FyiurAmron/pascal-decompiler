@@ -10078,6 +10078,11 @@ impl Engine {
 
     /// Twin of `attempt_byte_table_if`: `if T[C] = K then`.
     pub fn attempt_byte_table_if(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.g_plus {
+            if let Some(stop) = self.indexed_byte_guard(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let got = std::panic::catch_unwind(|| {
             s1a::byte_counter_load_adjust(
                 &self.insns,

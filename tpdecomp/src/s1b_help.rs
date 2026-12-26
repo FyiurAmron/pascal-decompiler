@@ -2146,6 +2146,12 @@ pub fn ptr_table_field(
             format!("{counter} + {adjust}")
         };
     }
+    pointer_field_at(ctx, &counter, factor, base, field)
+}
+
+pub(crate) fn pointer_field_at(
+    ctx: &SpanCtx, counter: &str, factor: i64, base: i64, field: i64,
+) -> Option<(String, String, Option<i64>)> {
     let layout = ctx.table_layouts.get(&base)?;
     let var = ctx.variables.get(&base)?;
     if var.1 != "table" || layout.1 != factor || layout.2 != "pointer" {

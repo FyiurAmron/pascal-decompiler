@@ -100,6 +100,7 @@ pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
             _ if (2..=256).contains(size) && typ == &format!("string[{}]", size - 1) => typ.as_str(),
             "Char" => "char", "Boolean" => "boolean", "Pointer" => "pointer",
             matrix if matrix.starts_with("array[") && matrix.contains(',') => matrix,
+            _ if *size > 1 && typ == &format!("array[0..{}] of Byte", size - 1) => typ.as_str(),
             _ => continue,
         };
         if let Some(depth) = name.strip_prefix('L').and_then(|digits| digits.parse::<i64>().ok()) {
@@ -146,6 +147,10 @@ impl Engine {
     /// The owner's scalar at `ss:[di + displacement]`, unless a local of
     /// this procedure has the same name.
     pub(crate) fn outer_local(&self, displacement: i64) -> Option<(String, String)> {
+        self.outer_storage(displacement).filter(|(_, kind)| !kind.starts_with("array["))
+    }
+
+    pub(crate) fn outer_storage(&self, displacement: i64) -> Option<(String, String)> {
         let frame = self.ctx.outer_frames.get(&self.own_start()?)?;
         let (name, kind) = frame.get(&-displacement).cloned().filter(|_| displacement < 0)?;
         if kind == "pointer" || kind.starts_with("array[") {
