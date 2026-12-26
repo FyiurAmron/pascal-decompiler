@@ -34,10 +34,16 @@ pub(crate) fn rebase_lookups(text: &mut String, start: i64, size: i64, prefix_en
         let (name, decl) = line.strip_suffix(';')?.split_once(": ")?;
         let key = name.strip_prefix("Lookup")?;
         let base = u16::from_str_radix(key.get(..4)?, 16).ok()?;
-        let columns = key.get(4..)?.strip_prefix('C')?.parse().ok()?;
-        let disp = i64::from(base as i16);
-        if decl != folded_view(disp, columns, start, size, &anchor)? { return None }
-        let view = folded_view(disp, columns, 2, prefix_end - 2, "LinkedDataPrefix")?;
+        let suffix = key.get(4..)?;
+        let make = |at, len, name: &str| {
+            if let Some(stride) = suffix.strip_prefix('B') {
+                crate::ds_index_view::byte_view(i64::from(base), stride.parse().ok()?, at, len, name)
+            } else {
+                folded_view(i64::from(base as i16), suffix.strip_prefix('C')?.parse().ok()?, at, len, name)
+            }
+        };
+        if decl != make(start, size, &anchor)? { return None }
+        let view = make(2, prefix_end - 2, "LinkedDataPrefix")?;
         if view.len() + name.len() + 5 > STATEMENT_CAP { return None }
         changes.push((line.to_owned(), format!("{name}: {view};")));
     }

@@ -6,18 +6,23 @@ use crate::s1b_help::{jcc_rel, jcc_skip, pointer_field_at, var_text};
 use crate::s6::MInsn;
 use crate::span::{i_le, u_le};
 
+#[path = "far_index_guard.rs"]
+mod far_index_guard;
+
 struct Guard {
     left: String,
-    value: u8,
+    right: String,
     branch: usize,
-    view: Option<(String, String)>,
+    views: Vec<(String, String)>,
 }
 
 impl Engine {
     pub(crate) fn indexed_byte_guard(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         let guard = if code.first()?.raw == [0x8b, 0x7e, 4] {
-            self.outer_grid_guard(code)?
+            self.outer_grid_guard(code).or_else(|| self.far_index_guard(pos))?
+        } else if code[0].raw.first() == Some(&0xc4) {
+            self.far_index_guard(pos)?
         } else {
             self.pointer_byte_guard(code)?
         };
@@ -36,18 +41,17 @@ impl Engine {
         } else {
             (guard.branch, skip, jcc.branch_target?)
         };
-        if code[..=last].iter().any(|i| i.reloc)
-            || code[1..=last].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        if code[..=last].iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || code[..=last].windows(2).any(|p| p[0].end() != p[1].addr)
+            || code[1..=last].iter().any(|i| self.jumpers.contains_key(&i.addr) || self.label_addrs.contains(&i.addr))
         {
             return None;
         }
-        let text = format!("{} {relation} {}", guard.left, guard.value);
+        let text = format!("{} {relation} {}", guard.left, guard.right);
         let length = code[last].end() - code[0].addr;
         let got = ("table".into(), 0, 0, true, 1, jcc.mnemonic.clone(), target, length);
         let stop = self.commit_cond(Some(got), pos, Some(&text))?;
-        if let Some((name, view)) = guard.view {
-            self.ctx.index_views.insert(name, view);
-        }
+        self.ctx.index_views.extend(guard.views);
         Some(stop)
     }
 
@@ -80,7 +84,7 @@ impl Engine {
             return None;
         }
         Some(Guard {
-            left: format!("{name}[{row}, {col}]"), value: *value, branch: 6, view: Some((name, view)),
+            left: format!("{name}[{row}, {col}]"), right: value.to_string(), branch: 6, views: vec![(name, view)],
         })
     }
 
@@ -117,6 +121,6 @@ impl Engine {
             _ => return None,
         };
         let (left, ty, _) = pointer_field_at(&self.ctx, &index, 4, u_le(base), offset)?;
-        (ty == "byte").then_some(Guard { left, value, branch: at + 3, view: None })
+        (ty == "byte").then_some(Guard { left, right: value.to_string(), branch: at + 3, views: vec![] })
     }
 }

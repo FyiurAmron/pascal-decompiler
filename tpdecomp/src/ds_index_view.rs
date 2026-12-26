@@ -43,7 +43,38 @@ impl Storage {
     }
 }
 
+// The selector is an unsigned byte. Keep the prefix and matrix on one
+// declaration line so restored initialized data can replace the filler.
+pub(crate) fn byte_view(base: i64, stride: i64, start: i64, size: i64, anchor: &str) -> Option<String> {
+    if !(2..=32767).contains(&stride) || !(0..base).contains(&start)
+        || !(1..=65520).contains(&size) || start + size > 65536
+    {
+        return None;
+    }
+    let pad = base - start;
+    let rows = ((size - pad) / stride).min(256);
+    if rows < 1 { return None }
+    Some(format!("packed record P: array[1..{pad}] of Byte; A: array[0..{},0..{}] of Byte end absolute {anchor}",
+        rows - 1, stride - 1))
+}
+
 impl Engine {
+    pub(crate) fn byte_lookup_view(&self, base: i64, stride: i64, index: &str) -> Option<(String, String, String)> {
+        let storage = Storage::find(&self.ctx, base, true)?;
+        if !storage.gap {
+            return self.ds_index_view(base, stride, 1, index, "Byte", false);
+        }
+        let name = format!("Lookup{base:04X}B{stride}");
+        let view = byte_view(base, stride, storage.start, storage.size, &storage.name)?;
+        if view.len() + name.len() + 5 > STATEMENT_CAP
+            || self.ctx.frame_locals.values().chain(self.ctx.outer_frames.values().flat_map(|f| f.values()))
+                .any(|(n, _)| n.eq_ignore_ascii_case(&storage.name))
+        {
+            return None;
+        }
+        Some((format!("{name}.A[{index},0]"), name, view))
+    }
+
     /// Return the expression and a pending (name, declaration). Callers
     /// install the declaration only after the entire statement is safe.
     pub(crate) fn ds_index_view(
@@ -55,6 +86,7 @@ impl Engine {
             "Byte" => ("B", 1),
             "Word" => ("W", 2),
             "Integer" => ("I", 2),
+            "Pointer" if stride == 4 && columns == 1 => ("Ptrs", 4),
             _ => return None,
         };
         let pitch = stride.checked_mul(columns)?;
@@ -69,7 +101,7 @@ impl Engine {
                 }
                 Storage { name: "LinkedDataPrefix".into(), start: 2, size: end - 2, gap: false }
             }
-            _ => Storage::find(&self.ctx, base, byte_rows)?,
+            _ => Storage::find(&self.ctx, base, byte_rows || ty == "Pointer")?,
         };
         let anchor = &storage.name;
         let size = storage.size.min(65520);
