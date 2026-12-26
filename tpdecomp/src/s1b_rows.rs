@@ -307,6 +307,26 @@ mod frame_ord_read;
 mod local_word_count_tests {
     use crate::s1b::{Engine, RowVerdict, SpanCtx};
 
+    #[test]
+    fn shared_back_edges_form_one_until_conjunction() {
+        let code = [
+            0x90, 0x90,
+            0x83, 0x7e, 0xfe, 60, 0x73, 0xf8,
+            0x83, 0x7e, 0xfc, 24, 0x73, 0xf2,
+        ];
+        let mut ctx = SpanCtx::default();
+        ctx.body_end = code.len() as i64;
+        ctx.frame_locals.insert(2, ("Minute".into(), "word".into()));
+        ctx.frame_locals.insert(4, ("Hour".into(), "word".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false);
+        e.label_addrs.insert(8);
+        assert_eq!(e.attempt_local_repeat(2), RowVerdict::Next);
+        assert!(e.consumed.is_empty());
+        e.label_addrs.remove(&8);
+        assert_eq!(e.attempt_local_repeat(2), RowVerdict::Commit(6));
+        assert_eq!(e.found.repeats[&2], (0, 14, "  until (Minute < 60) and (Hour < 24);".into()));
+    }
+
     fn example() -> Engine {
         // Static TPC 7.01: N := N - 20; repeat ReadLn(F,S); I := I + 1
         // until I = N. Omit the ReadLn calls and shorten the back edge.
@@ -4961,8 +4981,35 @@ impl Engine {
         if stop.is_none() {
             return RowVerdict::Next;
         }
-        let stop = stop.unwrap();
-        let line = format!("  until {};", text.unwrap());
+        let mut stop = stop.unwrap();
+        let mut condition = text.unwrap();
+        // In a short-circuit conjunction each failed comparison jumps
+        // directly to the loop head. Validate the entire latch together.
+        if !param && !self.label_addrs.contains(&self.insns[(stop - 1) as usize].addr) {
+            let first_stop = stop;
+            while let Some(next) = s1a::local_cmp_cond(&self.insns, stop) {
+                if next.6 != target {
+                    break;
+                }
+                let Some(end) = self.take(stop, next.7) else { return RowVerdict::Next };
+                if (stop..end).any(|i| self.label_addrs.contains(&self.insns[i as usize].addr)) {
+                    return RowVerdict::Next;
+                }
+                let Some(entry) = self.ctx.frame_locals.get(&next.1) else { return RowVerdict::Next };
+                single.clear();
+                single.insert(next.1, entry.clone());
+                let owned = (next.0.into(), next.1, next.2, next.3, next.4, next.5, next.6, next.7);
+                let Some(term) = s1a::if_cond_text(owned, &single, "") else {
+                    return RowVerdict::Next;
+                };
+                if stop == first_stop {
+                    condition = format!("({condition})");
+                }
+                condition.push_str(&format!(" and ({term})"));
+                stop = end;
+            }
+        }
+        let line = format!("  until {condition};");
         if line.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
