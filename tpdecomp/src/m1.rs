@@ -2945,6 +2945,17 @@ pub fn call_with_args(
             }
             return None;
         }
+        // Both far arguments use one LES.
+        if !shapes_only && ins.raw.len() == 3 && ins.raw.starts_with(b"\xc4\x7e")
+            && (1..128).contains(&ins.raw[2]) && pos + 5 <= total
+            && slice_span(v, pos + 1, pos + 5).iter().zip([6, 0x57, 6, 0x57])
+                .all(|(item, opcode)| !item.reloc && item.raw == [opcode])
+        {
+            args.extend([("far", 2, pos); 2]);
+            pushed += 8;
+            pos += 5;
+            continue;
+        }
         if let Some((_, _, _, armlen)) = frame_array_arm(v, pos) {
             if pos + armlen + 2 <= total {
                 let [seg, off] = slice2(v, pos + armlen);

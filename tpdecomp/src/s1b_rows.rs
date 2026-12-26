@@ -13948,6 +13948,51 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Recover two Integer arguments before the output string.
+    fn nested_product_args(&self, pos: i64) -> Option<(i64, Vec<String>)> {
+        let v = &self.insns;
+        let p = pos as usize;
+        let first = v.get(p)?;
+        let (depth, start) = match first.raw.as_slice() {
+            &[0xff, 0x76, d] => (-i64::from(d as i8), pos + 1),
+            &[0xff, 0xb6, a, b] => (-i64::from(i16::from_le_bytes([a, b])), pos + 1),
+            _ => {
+                let ("local", depth, 1) = s1a::index_counter_load(first)? else { return None };
+                if v.get(p + 1)?.raw != [0x30, 0xe4] || v.get(p + 2)?.raw != [0x50] {
+                    return None;
+                }
+                (depth, pos + 3)
+            }
+        };
+        let (local, kind) = self.ctx.frame_locals.get(&depth)?;
+        if !matches!((start - pos, kind.as_str()), (1, "word" | "integer") | (3, "byte")) {
+            return None;
+        }
+        let ((inner, factor, disp, width), mult, used) = s1a::scaled_word_mul(v, start)?;
+        let crate::m1::ScaledInner::Ifield(
+            ("counter", "local", key, 0), stride, offset,
+        ) = inner else { return None };
+        let push = (start + used) as usize;
+        if s1a::index_counter_load(&v[start as usize])? != ("local", key, 1)
+            || self.ctx.frame_locals.get(&key)?.1 != "byte"
+            || s1b_help::ifield_kind(&self.ctx, stride, offset, 2)? != "integer"
+            || s1b_help::ifield_kind(&self.ctx, factor, disp, width)? != "integer"
+            || !(7..=32767).contains(&mult) || mult & (mult - 1) == 0
+            || v.get(push)?.raw != [0x50] || v[p..=push].iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let part = s1b_help::IfieldPart {
+            counter: s1b_help::IfieldCounter::from_scaled(&inner),
+            factor, disp, width,
+        };
+        let field = s1b_help::indexed_field_text(&self.ctx, &part)?;
+        if field.contains(" - 1") {
+            return None;
+        }
+        Some((push as i64 + 1, vec![local.clone(), format!("{mult} * {field}")]))
+    }
+
     /// Twin of `attempt_param_call`: recovered-signature call.
     pub fn attempt_param_call(&mut self, pos: i64) -> RowVerdict {
         if (self.ctx.params.is_empty() && self.ctx.cross_slots.is_empty())
@@ -13968,8 +14013,21 @@ impl Engine {
         })
         .ok()
         .flatten();
-        let Some((target, args, byte_length)) = hit else {
-            return RowVerdict::Next;
+        let mut items = Vec::new();
+        let (target, args, byte_length) = if let Some(hit) = hit {
+            hit
+        } else {
+            let Some((tail, prefix)) = self.nested_product_args(pos) else {
+                return RowVerdict::Next;
+            };
+            let Some((target, args, length)) =
+                crate::m1::call_with_args(&self.insns, &self.probe_ctx, tail, None, false, 4)
+            else { return RowVerdict::Next };
+            if target >= 1 << 16 || args.as_slice() != [("far", 2, tail)] {
+                return RowVerdict::Next;
+            }
+            items = prefix;
+            (target, args, length + self.insns[tail as usize].addr - first_addr)
         };
         let slots;
         let callee;
@@ -13988,6 +14046,12 @@ impl Engine {
             callee = Some(s1b_help::own_name(&self.ctx, target));
         }
         let callee = callee.unwrap();
+        if !items.is_empty() && !slots.unwrap().iter()
+            .map(|s| (s.size, s.is_var, s.typename.as_str()))
+            .eq([(2, false, "Integer"), (2, false, "Integer"), (4, true, "string")])
+        {
+            return RowVerdict::Next;
+        }
         let declarable: Vec<_> = slots
             .unwrap()
             .iter()
@@ -14002,7 +14066,6 @@ impl Engine {
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
-        let mut items = Vec::new();
         let mut ok = true;
         let mut kind_only = true;
         let mut provisional = Vec::new();
@@ -14019,7 +14082,7 @@ impl Engine {
         };
         let mut record_arg = false;
         for (slot, (kind, pushes, start)) in
-            declarable.iter().zip(args.iter())
+            declarable.iter().skip(items.len()).zip(args.iter())
         {
             if *kind == "ptable" {
                 let Some(((space, id, adjust, factor, base), field, _)) =
@@ -14058,6 +14121,19 @@ impl Engine {
                 ok = false;
                 kind_only = false;
                 break;
+            }
+            if *kind == "far" {
+                if let [0xc4, 0x7e, depth] = crate::span::at(&self.insns, *start).raw.as_slice() {
+                    if slot.size != 4 || slot.typename != "string" {
+                        return RowVerdict::Next;
+                    }
+                    let Some(name) = s1b_help::far_string_param(&self.ctx, i64::from(*depth), true)
+                    else {
+                        return RowVerdict::Next;
+                    };
+                    items.push(name);
+                    continue;
+                }
             }
             if *kind == "table" {
                 if let Some(field) = s1b_help::record_string_arg(

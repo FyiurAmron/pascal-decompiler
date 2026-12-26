@@ -1116,15 +1116,12 @@ pub fn param_arg_text(
         if slot.typename == "string" {
             let arm = crate::m1::frame_array_arm(insns, pos);
             if let Some((folded, stride, counter, _)) = arm {
-                if slot.is_var {
-                    return None;
-                }
                 let folded_text = folded.to_string();
                 let stride_text = stride.to_string();
                 let name = frame.values().find_map(|entry| {
                     let parts: Vec<&str> =
                         entry.1.split(':').collect();
-                    if parts.len() >= 3
+                    if parts.len() >= 3 && parts[0] == "array"
                         && parts[1] == folded_text
                         && parts[2] == stride_text
                     {
@@ -1133,7 +1130,7 @@ pub fn param_arg_text(
                         None
                     }
                 })?;
-                if counter.0 == "local" {
+                let index_text = if counter.0 == "local" {
                     let entry = frame.get(&counter.1)?;
                     if entry.1 != "byte"
                         && entry.1 != "word"
@@ -1141,16 +1138,22 @@ pub fn param_arg_text(
                     {
                         return None;
                     }
-                    return Some(format!("{name}[{}]", entry.0));
+                    entry.0.clone()
+                } else {
+                    let entry = variables.get(&counter.1)?;
+                    if !matches!(entry.1.as_str(), "byte" | "word" | "integer") {
+                        return None;
+                    }
+                    format!("{prefix}{}", entry.0)
+                };
+                if slot.is_var {
+                    // A sized element passed by reference needs {$V-}.
+                    if stride > 256 {
+                        return None;
+                    }
+                    sink?.push(true);
                 }
-                let entry = variables.get(&counter.1)?;
-                if entry.1 != "byte"
-                    && entry.1 != "word"
-                    && entry.1 != "integer"
-                {
-                    return None;
-                }
-                return Some(format!("{name}[{prefix}{}]", entry.0));
+                return Some(format!("{name}[{index_text}]"));
             }
         }
         if !slot.is_var

@@ -15,6 +15,36 @@ use crate::span::has_pfx;
 use crate::tpulines::LineView;
 use crate::x86_ids::{X86_INS_CALL, X86_INS_INT, X86_INS_INT3, X86_INS_LCALL};
 
+/// Match a final var string reused as a value string by the next
+/// cross-unit call. All consumer arguments must be frame addresses.
+fn shared_string_args(body: &[MInsn], ctx: &SpanCtx) -> HashSet<i64> {
+    let mut depths = HashSet::new();
+    for (pos, ins) in body.iter().enumerate().skip(3) {
+        let Some(last) = ins.far_call.and_then(|key| ctx.cross_slots.get(&key))
+            .and_then(|slots| slots.last()) else { continue };
+        if !last.is_var || last.typename != "string" {
+            continue;
+        }
+        let Some((out, _)) = crate::m1::lea_str_arm(body, pos as i64 - 3) else { continue };
+        let mut at = pos + 1;
+        let mut args = Vec::new();
+        while let Some((depth, _)) = crate::m1::lea_str_arm(body, at as i64) {
+            args.push(depth);
+            at += 3;
+        }
+        let Some(slots) = body.get(at).and_then(|call| call.far_call)
+            .and_then(|key| ctx.cross_slots.get(&key)) else { continue };
+        if slots.len() == args.len() && slots.iter().all(|s| s.size == 4)
+            && args.iter().zip(slots).any(|(&depth, s)| {
+                depth == out && s.typename == "string" && !s.is_var
+            })
+        {
+            depths.insert(out);
+        }
+    }
+    depths
+}
+
 #[derive(Default)]
 pub struct SpanLine {
     pub text: String,
@@ -205,9 +235,8 @@ pub(crate) fn convert_span(
     let helpers = context.helpers.iter()
         .map(|(&offset, helper)| (offset, helper.name.clone())).collect();
     let starts = context.spans.iter().copied().collect();
-    // Linked units use cross-unit signatures for rendering but infer
-    // frame locals only from same-paragraph calls. The procedures of a
-    // program infer them from both.
+    // Linked units restrict cross-unit frame evidence to typed string
+    // buffers shared by consecutive calls.
     let own_procedure = origin == SpanOrigin::PreEntry || context.compose;
     let cross_bytes = (own_procedure && !context.cross_bytes.is_empty()).then(|| {
         context.cross_bytes.iter().map(|(&site, &bytes)| (site, bytes)).collect()
@@ -215,6 +244,9 @@ pub(crate) fn convert_span(
     let mut evidence = frame_layout::linked_frame_evidence_for_dialect(
         &insns, &helpers, &starts, returns, context.paragraph, cross_bytes.as_ref(), context.g_plus,
     );
+    if !own_procedure {
+        evidence.arguments.extend(shared_string_args(&insns, &context));
+    }
     if context.compose && crate::config::active().layout_flags().runtime_evidence {
         evidence.chars.extend(stock_char_results(&insns, &context));
     }
