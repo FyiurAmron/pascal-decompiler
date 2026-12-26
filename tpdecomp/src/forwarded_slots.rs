@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) struct Change {
     target: i64,
+    relays: Vec<i64>,
     depths: HashSet<i64>,
     wide_payload: bool,
 }
@@ -77,7 +78,7 @@ fn storage(
 
 // A sibling may pass on its last two Word arguments unchanged. Their
 // declarations alone cannot establish a pointer: follow one such relay
-// back to every incoming SS pair, without changing the relay's header.
+// back to every incoming SS pair before refining both signatures.
 fn relay(
     caller: &LinkedProcedureBody, at: usize, ctx: &SpanCtx, joins: &HashSet<i64>,
 ) -> Option<i64> {
@@ -89,7 +90,8 @@ fn relay(
     let [.., hi, lo, link] = slots.as_slice() else { return None };
     if caller.far || !link.is_link || link.offset != 4 || link.size != 2 || link.is_var
         || slots.iter().any(|s| s.is_result) || slots.iter().map(|s| s.size).sum::<i64>() != caller.return_bytes
-        || hi.offset != 8 || lo.offset != 6
+        || hi.offset != 8 || lo.offset != 6 || ctx.results.contains_key(&caller.start)
+        || slots.windows(2).any(|w| w[0].offset != w[1].offset + w[1].size)
         || [hi, lo].iter().any(|s| s.size != 2 || s.typename != "Word" || s.is_var || s.is_result || s.is_link)
         || frame_push(high, false)? != hi.offset || frame_push(low, false)? != lo.offset
         || load.raw != [0x8b, 0x7e, 4] || push.raw != [0x57]
@@ -158,6 +160,7 @@ pub(super) fn collect(
         }
         let Some(wide_payload) = extraction(&body.instructions) else { continue };
         let mut depths = HashSet::new();
+        let mut relays = Vec::new();
         let mut common = None;
         if !calls.iter().all(|&(caller, at)| {
             let owner = if let Some((owner, depth)) = storage(
@@ -172,6 +175,7 @@ pub(super) fn collect(
                     return false;
                 }
                 let Some(owner) = relay(caller, at, ctx, &joins) else { return false };
+                relays.push(caller.start);
                 let Some(sources) = sites.get(&caller.start) else { return false };
                 for &(source, end) in sources {
                     let Some((frame, depth)) = storage(
@@ -189,7 +193,7 @@ pub(super) fn collect(
             continue;
         }
         if let Some(owner) = common {
-            plans.entry(owner).or_default().push(Change { target, depths, wide_payload });
+            plans.entry(owner).or_default().push(Change { target, relays, depths, wide_payload });
         }
     }
     plans
@@ -200,6 +204,16 @@ pub(super) fn apply(changes: &[Change], locals: &[(String, String, i64)], ctx: &
     for change in changes {
         if !change.depths.iter().all(|d| frame.get(d).is_some_and(|(_, kind)| kind == "pointer")) {
             continue;
+        }
+        // The relay's only uses of +8 and +6 are the adjacent pushes.
+        // Merge at +6 while preserving every preceding argument and RET size.
+        for relay in &change.relays {
+            let slots = &mut ctx.params[relay];
+            let high = slots.len() - 3;
+            slots.remove(high);
+            let low = &mut slots[high];
+            low.size = 4;
+            low.typename = "Pointer".into();
         }
         for slot in &mut ctx.params[&change.target] {
             if slot.offset == 6 {
@@ -293,11 +307,17 @@ mod tests {
         call.branch_target = Some(32);
         call.raw[1] = call.raw[1].wrapping_add(32);
         let changes = collect(&bodies, &ctx, &IndexMap::new(), &HashSet::new());
+        let old = ctx.params.clone();
+        apply(&changes[&256], &[("L4".into(), "LongInt".into(), 4)], &mut ctx);
+        assert_eq!(ctx.params, old);
         apply(&changes[&256], &[("L4".into(), "Pointer".into(), 4)], &mut ctx);
         assert_eq!(ctx.params[&0][1].typename, "Pointer");
-        assert_eq!(ctx.params[&32][1].size, 2);
-        ctx.params.get_mut(&0).unwrap()[1].typename = "Word".into();
-        ctx.params.get_mut(&0).unwrap()[1].is_var = true;
+        let slots = &ctx.params[&32];
+        assert_eq!(slots.len(), 3);
+        assert_eq!((slots[1].offset, slots[1].size, slots[1].typename.as_str()), (6, 4, "Pointer"));
+        assert!(slots[2].is_link);
+        assert_eq!(slots.iter().map(|s| s.size).sum::<i64>(), bodies[2].return_bytes);
+        ctx.params = old;
         bodies.push(body(128, &[0x55, 0xe8, 0x9c, 0xff], false));
         assert!(collect(&bodies, &ctx, &IndexMap::new(), &HashSet::new()).is_empty());
     }

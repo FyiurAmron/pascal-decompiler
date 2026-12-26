@@ -21,7 +21,91 @@ fn word(slot: &Slot) -> bool {
     slot.size == 2 && !slot.is_var && matches!(slot.typename.as_str(), "Word" | "Integer")
 }
 
+fn coordinate_bias(code: &[MInsn]) -> Option<String> {
+    match code {
+        [] => Some(String::new()),
+        [ins] if matches!(ins.raw.as_slice(), [0x2d, _, _]) => {
+            let n = i_le(&ins.raw[1..]);
+            (n >= 3).then(|| format!(" - {n}"))
+        }
+        [_] | [_, _] if code.iter().all(|i| i.raw == [0x40]) => Some(format!(" + {}", code.len())),
+        [_] | [_, _] if code.iter().all(|i| i.raw == [0x48]) => Some(format!(" - {}", code.len())),
+        _ => None,
+    }
+}
+
 impl Engine {
+    // A coordinate can load the link once and leave DI live for the row
+    // calculation. A local right operand instead precedes the link load.
+    fn pair_string_row(&self, code: &[MInsn], shared: bool) -> Option<String> {
+        let [index @ .., scale, add, bias, ss, di] = code else { return None };
+        let stride = super::outer_string::row_stride(scale)?;
+        if !shared && code.first()?.raw == [0x8b, 0x7e, 4] {
+            return Some(self.outer_row(code, stride)?.text);
+        }
+        let [0x81, 0xc7, lo, hi] = bias.raw.as_slice() else { return None };
+        let folded = -i_le(&[*lo, *hi]);
+        if add.raw != [3, 0xf8] || ss.raw != [0x16] || di.raw != [0x57] {
+            return None;
+        }
+        let [right, extend, save, rest @ ..] = index else { return None };
+        let (right, rest) = if shared {
+            (self.row_index_byte(right, extend)?, rest)
+        } else {
+            let [link, tail @ ..] = rest else { return None };
+            let ("local", depth, 1) = crate::s1a::index_counter_load(right)? else { return None };
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            if kind != "byte" || extend.raw != [0x30, 0xe4] || link.raw != [0x8b, 0x7e, 4] {
+                return None;
+            }
+            (name.clone(), tail)
+        };
+        let [left, widen, sum, dec] = rest else { return None };
+        if save.raw != [0x8b, 0xd0] || sum.raw != [3, 0xc2] || dec.raw != [0x48] {
+            return None;
+        }
+        let left = self.row_index_byte(left, widen)?;
+        let rows = self.outer_string_array(1, folded, stride)?;
+        Some(format!("{rows}[{left} + {right} - 1]"))
+    }
+
+    fn pair_string(&self, code: &[MInsn], shared: bool) -> Option<(String, Option<i64>)> {
+        if !shared && code.len() == 3 {
+            let ("lit", id, _) = crate::m1::str_chain_arm(code, 0)? else { return None };
+            let text = self.ctx.record_text.get(&id)?;
+            return (text.len() <= 255).then(|| (help::pas_string_literal(text), Some(id)));
+        }
+        if !shared && code.len() == 4 {
+            let (_, name, _) = self.outer_string_arm(*self.by_addr.get(&code[0].addr)?)?;
+            return Some((name, None));
+        }
+        Some((self.pair_string_row(code, shared)?, None))
+    }
+
+    // A Pointer local can supply two individual Word formals. TPC 7.0
+    // pushes the high then low word directly through this absolute view.
+    fn pair_word_view(&self, pair: &[MInsn], hops: usize) -> Option<(String, String)> {
+        let [high, low] = pair else { return None };
+        let disp = frame_push(low, true)?;
+        if disp > -4 || frame_push(high, true)? != disp + 2 {
+            return None;
+        }
+        let (anchor, kind) = self.ancestor_local(hops, disp)?;
+        // A synthesized capture alias is declared only for statement uses.
+        // The absolute declaration itself must name the original local.
+        if kind != "pointer" || crate::frame_layout::declared_depth(&anchor, "Pointer") != Some(-disp) {
+            return None;
+        }
+        let name = format!("Words{anchor}");
+        let view = crate::ancestor_arrays::absolute_view("array[0..1] of Word", &anchor);
+        if self.ctx.index_views.get(&name).is_some_and(|old| old != &view)
+            || self.ctx.frame_locals.values().any(|(local, _)| local.eq_ignore_ascii_case(&name))
+        {
+            return None;
+        }
+        Some((name, view))
+    }
+
     fn frame_element_arg(&self, index: &str, read: &MInsn) -> Option<String> {
         let disp = match read.raw.as_slice() {
             [0x8a, 0x43, d] => i64::from(*d as i8),
@@ -76,15 +160,16 @@ impl Engine {
                 let index = self.scalar_local_text(disp, &["word", "integer"])?;
                 self.frame_element_arg(&index, read)
             }
-            [load, extend, push] if !byte && extend.raw == [0x98] && push.raw == [0x50] => {
-                self.signed_coordinate(load)
-            }
             // TPC evaluates the right operand into DX first.
-            [right, sx, save, left, sy, add, dec, push] if !byte && sx.raw == [0x98]
+            [right, sx, save, left, sy, add, bias @ .., push] if !byte && sx.raw == [0x98]
                 && save.raw == [0x8b, 0xd0] && sy.raw == [0x98] && add.raw == [3, 0xc2]
-                && dec.raw == [0x48] && push.raw == [0x50] =>
+                && push.raw == [0x50] =>
             {
-                Some(format!("{} + {} - 1", self.signed_coordinate(left)?, self.signed_coordinate(right)?))
+                Some(format!("{} + {}{}", self.signed_coordinate(left)?, self.signed_coordinate(right)?,
+                    coordinate_bias(bias)?))
+            }
+            [load, extend, bias @ .., push] if !byte && extend.raw == [0x98] && push.raw == [0x50] => {
+                Some(format!("{}{}", self.signed_coordinate(load)?, coordinate_bias(bias)?))
             }
             [load, clear, rest @ ..] => {
                 let ("local", depth, 1) = crate::s1a::index_counter_load(load)? else { return None };
@@ -235,14 +320,42 @@ impl Engine {
         if scalars.is_empty() {
             return None;
         }
+        let string_pair = scalars.last()?.typename == "string";
+        if string_pair && (!di || !outer || !scalars[..scalars.len() - 1].iter().all(word)
+            || self.ret_of.get(&target) != Some(&(visible.first()?.offset + visible.first()?.size - 4)))
+        {
+            return None;
+        }
+        let mut literal = None;
+        let mut shared = false;
         let mut args = Vec::new();
         for (i, slot) in scalars.iter().enumerate() {
+            if string_pair && i + 1 == scalars.len() {
+                if slot.is_var || slot.size != 4 {
+                    return None;
+                }
+                let (text, id) = self.pair_string(prefix, shared)?;
+                literal = id;
+                args.push(text);
+                prefix = &[];
+                break;
+            }
             let end = prefix.iter().position(|ins| ins.id == crate::x86_ids::X86_INS_PUSH)? + 1;
+            if string_pair && i + 2 == scalars.len() && word(slot) {
+                if let [link, read, extend, push] = &prefix[..end] {
+                    if link.raw == [0x8b, 0x7e, 4] && push.raw == [0x50] {
+                        args.push(self.row_index_byte(read, extend)?);
+                        shared = true;
+                        prefix = &prefix[end..];
+                        continue;
+                    }
+                }
+            }
             if element_last && i + 1 == scalars.len() && end < 3 {
                 return None;
             }
             let arg = self.pair_scalar(&prefix[..end], slot).or_else(|| {
-                if !element_last || !word(slot) {
+                if !(element_last || string_pair) || !word(slot) {
                     return None;
                 }
                 let start = *self.by_addr.get(&prefix[0].addr)? as usize;
@@ -255,12 +368,20 @@ impl Engine {
         if !prefix.is_empty() {
             return None;
         }
-        if !element_last {
+        let view = if string_pair && tail.len() == 2 && tail.iter().all(word) {
+            self.pair_word_view(pair, hops)
+        } else { None };
+        if let Some((name, _)) = &view {
+            args.extend([format!("{name}[1]"), format!("{name}[0]")]);
+        } else if !element_last {
             args.extend(self.pair_actuals(pair, tail, hops)?);
         }
         let line = format!("  {}({});", help::own_name(&self.ctx, target), args.join(", "));
-        if line.len() > STATEMENT_CAP {
+        if line.len() > STATEMENT_CAP || literal.is_some_and(|id| !self.note_literal(id)) {
             return None;
+        }
+        if let Some((name, declaration)) = view {
+            self.ctx.index_views.insert(name, declaration);
         }
         self.commit_flat(pos, stop, line);
         Some(stop)
@@ -289,22 +410,121 @@ mod tests {
     }
 
     #[test]
-    fn linked_string_element_and_two_words() {
-        // TPC 7.0 {$G+}: D(x,y,Ord(s[i]),h,l) in a sibling nested procedure.
+    fn literal_and_bounded_outer_string_share_a_word_view() {
+        // TPC 7.0 {$G+}: WordsL4: array[0..1] of Word absolute L4.
+        // TPD0C6B 2B6B, 2B83 and 2B9B match through E8 after rebasing literals.
+        let mut e = strings(vec![0x6a, 25, 0x6a, 18, 0xbf, 42, 0, 0x0e, 0x57]);
+        e.ctx.record_text.insert(42, b" PROG: ".to_vec());
+        e.ctx.index_views.insert("WordsL4".into(), "Word absolute L2".into());
+        assert_eq!(e.forward_pair_call(0), None);
+        assert!(e.found.order.is_empty() && e.consumed.is_empty());
+        e.ctx.index_views.clear();
+        assert_eq!(e.forward_pair_call(0), Some(10));
+        assert_eq!(e.found.order, [42]);
+        assert_eq!(e.found.flats[&0].1, ["  P0100(25, 18, ' PROG: ', WordsL4[1], WordsL4[0]);"]);
+        assert_eq!(e.ctx.index_views["WordsL4"], "array[0..1] of Word absolute L4");
+
+        let mut e = strings(vec![0x6a, 7, 0x6a, 19, 0x8b, 0x7e, 4, 0x81, 0xc7, 10, 0xdf, 0x16, 0x57]);
+        assert_eq!(e.forward_pair_call(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.ctx.outer_frames.get_mut(&0).unwrap().insert(8438, ("L8438".into(), "string[8]".into()));
+        assert_eq!(e.forward_pair_call(0), Some(11));
+        assert_eq!(e.found.flats[&0].1, ["  P0100(7, 19, L8438, WordsL4[1], WordsL4[0]);"]);
+    }
+
+    fn strings(mut code: Vec<u8>) -> Engine {
+        code.extend([0x8b, 0x7e, 4, 0x36, 0xff, 0x75, 0xfe, 0x36, 0xff, 0x75, 0xfc, 0x57]);
+        let mut link = slot(4, "Word");
+        link.is_link = true;
+        let mut e = engine(code, vec![
+            slot(16, "Word"), slot(14, "Word"), slot(10, "string"),
+            slot(8, "Word"), slot(6, "Word"), link.clone(),
+        ]);
+        e.ctx.spans.push(0);
+        e.ctx.nested_owners.extend([(0, 512), (256, 512)]);
+        e.ctx.slots.push(link);
+        e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[("L4".into(), "Pointer".into(), 4)]));
+        e
+    }
+
+    #[test]
+    fn signed_coordinates_and_literal_reload_the_grandparent() {
+        // Static TPC 7.0: TPD0C6B 40C3, with the string and call rebased.
         let mut link = slot(4, "Word");
         link.is_link = true;
         let mut e = engine(vec![
+            0x8a, 0x46, 12, 0x98, 0x48, 0x50, 0x8a, 0x46, 6, 0x98, 0x8b, 0xd0,
+            0x8a, 0x46, 10, 0x98, 3, 0xc2, 0x2d, 3, 0, 0x50, 0xbf, 42, 0, 0x0e, 0x57,
+            0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 0x36, 0xff, 0x75, 0xfa, 0x36, 0xff, 0x75, 0xf8, 0x57,
+        ], vec![slot(16, "Word"), slot(14, "Word"), slot(10, "string"),
+            slot(8, "Word"), slot(6, "Word"), link.clone()]);
+        e.ctx.spans.push(0);
+        e.ctx.nested_owners.extend([(0, 320), (320, 512), (256, 512)]);
+        e.ctx.slots = vec![slot(12, "Byte"), slot(10, "Byte"), slot(8, "Byte"), slot(6, "Byte"), link];
+        e.ctx.outer_frames.entry(0).or_default();
+        e.ctx.outer_frames.insert(320, crate::nested::frame_of(&[("L8".into(), "Pointer".into(), 4)]));
+        assert_eq!(e.forward_pair_call(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.ctx.record_text.insert(42, b"AB".to_vec());
+        assert_eq!(e.forward_pair_call(0), Some(21));
+        assert_eq!(e.found.flats[&0].1,
+            ["  P0100(ShortInt(A0) - 1, ShortInt(A1) + ShortInt(A3) - 3, 'AB', WordsL8[1], WordsL8[0]);"]);
+    }
+
+    #[test]
+    fn coordinate_keeps_di_for_a_declared_string_row() {
+        // TPC 7.0 G+: Put(5,Y,A[X+Y-1],WordsL4[1],WordsL4[0]).
+        let mut e = strings(vec![
+            0x6a, 5, 0x8b, 0x7e, 4, 0x36, 0x8a, 0x85, 0x32, 0xff, 0x30, 0xe4, 0x50,
+            0x36, 0x8a, 0x85, 0x32, 0xff, 0x30, 0xe4, 0x8b, 0xd0,
+            0x36, 0x8a, 0x85, 0x33, 0xff, 0x30, 0xe4, 3, 0xc2, 0x48,
+            0x6b, 0xc0, 27, 3, 0xf8, 0x81, 0xc7, 0x19, 0xff, 0x16, 0x57,
+        ]);
+        e.ctx.outer_frames.get_mut(&0).unwrap().extend(crate::nested::frame_of(&[
+            ("LCC".into(), "array[1..7] of string[26]".into(), 189),
+            ("L205".into(), "Byte".into(), 1), ("L206".into(), "Byte".into(), 1),
+        ]));
+        e.insns[12].raw[2] = 26;
+        assert_eq!(e.forward_pair_call(0), None);
+        e.insns[12].raw[2] = 27;
+        e.label_addrs.insert(e.insns[5].addr);
+        assert_eq!(e.forward_pair_call(0), None);
+        e.label_addrs.clear();
+        assert_eq!(e.forward_pair_call(0), Some(22));
+        assert_eq!(e.found.flats[&0].1,
+            ["  P0100(5, L206, LCC[L205 + L206 - 1], WordsL4[1], WordsL4[0]);"]);
+    }
+
+    #[test]
+    fn linked_string_element_forwards_words_or_a_verified_pointer() {
+        // TPC 7.0 {$G+,S-}: D(x,y,Ord(s[i]),q) with q: Pointer matches
+        // TPD0C6B:297C's 102 bytes except for the near call displacement.
+        for pointer in [false, true] {
+            check_string_element(pointer);
+        }
+    }
+
+    fn check_string_element(pointer: bool) {
+        let mut link = slot(4, "Word");
+        link.is_link = true;
+        let mut tail = if pointer { vec![slot(6, "Pointer")] } else { vec![slot(8, "Word"), slot(6, "Word")] };
+        tail.push(link);
+        let mut formals = vec![slot(14, "Word"), slot(12, "Word"), slot(10, "Byte")];
+        formals.extend_from_slice(&tail);
+        let mut e = engine(vec![
             0xff, 0x76, 16, 0xff, 0x76, 14, 0x8a, 0x86, 0xff, 0xfe, 0x30, 0xe4, 0x8b, 0xf8,
             0x8a, 0x83, 0, 0xff, 0x50, 0xff, 0x76, 8, 0xff, 0x76, 6, 0x8b, 0x7e, 4, 0x57,
-        ], vec![slot(14, "Word"), slot(12, "Word"), slot(10, "Byte"), slot(8, "Word"), slot(6, "Word"), link.clone()]);
-        e.ctx.slots = vec![slot(16, "Word"), slot(14, "Word"), slot(10, "string"), slot(8, "Word"), slot(6, "Word"), link];
+        ], formals);
+        e.ctx.slots = vec![slot(16, "Word"), slot(14, "Word"), slot(10, "string")];
+        e.ctx.slots.extend(tail);
         e.ctx.param_temps.insert(256, "A2".into());
         e.ctx.frame_locals.insert(257, ("L257".into(), "byte".into()));
         e.label_addrs.insert(e.insns[5].addr);
         assert_eq!(e.forward_pair_call(0), None);
         e.label_addrs.clear();
         assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(12));
-        assert_eq!(e.found.flats[&0].1[0], "  P0100(A0, A1, Ord(A2[L257]), A3, A4);");
+        let args = if pointer { "A3" } else { "A3, A4" };
+        assert_eq!(e.found.flats[&0].1[0], format!("  P0100(A0, A1, Ord(A2[L257]), {args});"));
     }
 
     #[test]
