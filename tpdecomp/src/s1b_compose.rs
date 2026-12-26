@@ -8,6 +8,8 @@
 use crate::s1b::{Engine, RowVerdict, STATEMENT_CAP};
 use crate::s1b_help;
 
+mod outer_triples;
+
 #[derive(Clone, Debug, PartialEq)]
 enum Address {
     Data(i64),
@@ -328,7 +330,9 @@ impl Engine {
                     continue;
                 }
             }
-            let line = match self.compose_step(&mut machine, at) {
+            let triple = (at == pos && self.ctx.g_plus && self.ctx.compose && self.has_link())
+                .then(|| self.outer_triple_store(&mut machine, pos)).flatten();
+            let line = match triple.or_else(|| self.compose_step(&mut machine, at)) {
                 None => return RowVerdict::Next,
                 Some(Step::More) => continue,
                 Some(Step::Cond(text, target, last)) => {
