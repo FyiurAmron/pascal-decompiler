@@ -114,7 +114,23 @@ impl Engine {
     }
 
     fn matrix_table(&self, code: &[MInsn], target: i64, hops: usize, views: &mut Views) -> Option<String> {
-        let (x, y, sx, sy, pitch, kind, rest) = if code.first()?.raw.first() == Some(&0x8a) {
+        let captured = code.first()?.raw == [0x8b, 0x7e, 4];
+        let (x, y, sx, sy, pitch, kind, rest) = if captured {
+            // DI already names the parent for both products and stays
+            // live through the row and column additions.
+            let [_, a, px, b, py, dy, scale, rest @ ..] = code else { return None };
+            let (0, ImulSource::Outer(x), _) = imul_immediate(a)? else { return None };
+            let (0, ImulSource::Outer(y), _) = imul_immediate(b)? else { return None };
+            if hops != 1 || x > -2 || y > -2 || px.raw != [0x50] || py.raw != [0x50]
+                || ss(dy, 0x8b, 0x55)? != y
+            {
+                return None;
+            }
+            let sx = stride(a, ImulSource::Outer(x))?;
+            let sy = stride(b, ImulSource::Outer(y))?;
+            let pitch = stride(scale, ImulSource::Outer(x))?;
+            (-x, -y, sx, sy, pitch, "word", rest)
+        } else if code.first()?.raw.first() == Some(&0x8a) {
             let [x, ex, a, px, y, ey, b, py, y2, ey2, dx, x2, ex2, scale, rest @ ..] = code else { return None };
             if x.raw != x2.raw || y.raw != y2.raw || dx.raw != [0x8b, 0xd0]
                 || [ex, ey, ey2, ex2].iter().any(|i| i.raw != [0x98])
@@ -144,7 +160,10 @@ impl Engine {
             }
             (-x, -y, sx, sy, pitch, "word", rest)
         };
-        let coordinate = |depth| {
+        let coordinate = |depth: i64| {
+            if captured {
+                return self.cell_scalar(1, -depth);
+            }
             let (name, ty) = self.ctx.frame_locals.get(&depth)?;
             match (kind, ty.as_str()) {
                 ("shortint", "byte") => Some(format!("ShortInt({name})")),
@@ -153,10 +172,13 @@ impl Engine {
             }
         };
         let (x, y) = (coordinate(x)?, coordinate(y)?);
-        if link(rest)? != hops {
-            return None;
-        }
-        let [row, col, load, cbw, di, shl, push] = rest.get(hops..)? else { return None };
+        let rest = if captured {
+            rest
+        } else {
+            if link(rest)? != hops { return None; }
+            rest.get(hops..)?
+        };
+        let [row, col, load, cbw, di, shl, push] = rest else { return None };
         let [0xff, 0xb5, lo, hi] = push.raw.as_slice() else { return None };
         let offset = i64::from(u16::from_le_bytes([*lo, *hi]));
         if row.raw != [3, 0xf8] || col.raw != [3, 0xfa] || cbw.raw != [0x98]
@@ -180,17 +202,120 @@ impl Engine {
         Some(format!("{x} * {sx}, {y} * {sy}, {read}"))
     }
 
+    // A row passed by address to a string formal includes its length byte.
+    // TPC folds the one-based lower bound into ADD DI,disp after scaling.
+    fn matrix_string_row(&self, code: &[MInsn], views: &mut Views) -> Option<String> {
+        let [literal, base, y, zy, push, y2, zy2, dx, z, zz, sum, dec, scale, row, bias, seg, ptr] =
+            code else { return None };
+        let [0x6a, x @ 0..=127] = literal.raw.as_slice() else { return None };
+        let [0x81, 0xc7, lo, hi] = bias.raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([*lo, *hi]));
+        let pitch = stride(scale, ImulSource::Register(0))?;
+        if base.raw != [0x8b, 0x7e, 4] || y.raw != y2.raw || push.raw != [0x50]
+            || [zy, zy2, zz].iter().any(|i| i.raw != [0x30, 0xe4])
+            || dx.raw != [0x8b, 0xd0] || sum.raw != [3, 0xc2] || dec.raw != [0x48]
+            || row.raw != [3, 0xf8] || seg.raw != [0x16] || ptr.raw != [0x57]
+            || depth <= 128 || pitch > 256
+        {
+            return None;
+        }
+        let byte = |ins| {
+            let (name, kind) = self.ancestor_local(1, ss(ins, 0x8a, 0x45)?)?;
+            (kind == "byte").then_some(name)
+        };
+        let (y, z) = (byte(y)?, byte(z)?);
+        if let Some(name) = self.outer_string_array(1, depth, pitch) {
+            return Some(format!("{x}, {y}, {name}[{z} + {y} - 1]"));
+        }
+        let (anchor, size) = self.ctx.outer_buffers.get(&self.own_start()?)?.get(&(depth - pitch))?;
+        let rows = size / pitch;
+        if rows < 2 || self.ctx.frame_buffers.values().any(|v| v.0.eq_ignore_ascii_case(anchor))
+            || self.ctx.frame_locals.values().any(|v| v.0.eq_ignore_ascii_case(anchor))
+        {
+            return None;
+        }
+        let name = format!("OuterStrings{depth}x{pitch}");
+        let ty = format!("array[1..{rows}] of string[{}]", pitch - 1);
+        let decl = crate::ancestor_arrays::absolute_view(&ty, anchor);
+        if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &decl) {
+            return None;
+        }
+        views.push((name.clone(), decl));
+        Some(format!("{x}, {y}, {name}[{z} + {y} - 1]"))
+    }
+
+    // Each PUSH recomputes DI from the same signed local. Fold the
+    // constant row into the lower bound and keep only complete rows.
+    fn local_word_args(&self, pos: i64, code: &[MInsn], views: &mut Views) -> Option<String> {
+        let depth = self.frame_disp(pos, 0x8a, 0)?;
+        let (index, kind) = self.ctx.frame_locals.get(&depth)?;
+        let (7, ImulSource::Register(0), pitch) = imul_immediate(&code[2])? else { return None };
+        if kind != "byte" || (depth <= 128) != (code[0].raw.len() == 3)
+            || pitch < 6 || pitch % 2 != 0 || (pitch as u64).is_power_of_two()
+            || code[1].raw != [0x98]
+        {
+            return None;
+        }
+        let mut args = Vec::new();
+        let mut chunks = code.chunks_exact(4);
+        for arg in &mut chunks {
+            if !arg[..3].iter().zip(code).all(|(a, b)| a.raw == b.raw) {
+                return None;
+            }
+            let disp = match arg[3].raw.as_slice() {
+                &[0xff, 0x73, d @ 128..=255] => i64::from(d as i8),
+                &[0xff, 0xb3, lo, hi] => {
+                    let d = i16::from_le_bytes([lo, hi]);
+                    if d >= -128 { return None; }
+                    i64::from(d)
+                }
+                _ => return None,
+            };
+            let (&base, (anchor, size)) = self.ctx.frame_buffers.iter()
+                .find(|(base, (_, size))| (0..*size - 1).contains(&(**base + disp)))?;
+            let offset = base + disp;
+            let low = -(offset / pitch);
+            let high = low + size / pitch - 1;
+            if high < 0 || offset % 2 != 0 { return None; }
+            let name = format!("Words{}x{pitch}", base + low * pitch);
+            let view = format!("array[{low}..{high},0..{}] of Word absolute {anchor}", pitch / 2 - 1);
+            if self.ctx.index_views.get(&name).is_some_and(|old| old != &view)
+                || views.iter().any(|(n, v)| n != &name || v != &view)
+            {
+                return None;
+            }
+            args.push(format!("{name}[ShortInt({index}),{}]", offset % pitch / 2));
+            if views.is_empty() { views.push((name, view)); }
+        }
+        if let [push] = chunks.remainder() {
+            let &[0xff, 0x36, lo, hi] = push.raw.as_slice() else { return None };
+            let offset = i64::from(u16::from_le_bytes([lo, hi]));
+            let (expr, name, view) = self.ds_index_view(offset, 2, 1, "0", "Word", true)?;
+            views.push((name, view));
+            args.push(expr);
+        }
+        (args.len() == 3).then(|| args.join(", "))
+    }
+
     pub(super) fn matrix_call(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !self.has_link() || self.ctx.nested_owners.is_empty() {
             return None;
         }
         let code = self.insns.get(pos as usize..)?;
-        let (outer, prefix) = match code.first()?.raw.as_slice() {
-            [0x8b, 0x7e, 4] => (true, 23),
-            [0x8a, ..] => (false, 21 + link(code.get(14..)?)?),
-            [0x69 | 0x6b, ..] => (false, 13 + link(code.get(6..)?)?),
+        let (value, prefix) = match code.first()?.raw.as_slice() {
+            [0x6a, _] => ("string", 17),
+            [0x8b, 0x7e, 4] if matches!(code.get(1)?.raw.as_slice(), [0x36, 0x69 | 0x6b, ..]) => ("Word", 14),
+            [0x8b, 0x7e, 4] => ("Byte", 23),
+            [0x8a, ..] if matches!(code.get(3)?.raw.as_slice(), [0xff, 0x73 | 0xb3, ..]) => {
+                ("Word", if code.get(8)?.raw.first() == Some(&0xff) { 9 } else { 12 })
+            }
+            [0x8a, ..] => ("Word", 21 + link(code.get(14..)?)?),
+            [0x69 | 0x6b, ..] => ("Word", 13 + link(code.get(6..)?)?),
             _ => return None,
         };
+        let outer = value != "Word";
+        let string_row = value == "string";
+        let extra = if string_row { 2 } else { 0 };
         let hops = link(code.get(prefix..)?)?;
         let end = prefix + hops + 4;
         let code = code.get(..end)?;
@@ -203,18 +328,19 @@ impl Engine {
         if self.ctx.nested_owners.get(&child)? != self.ctx.nested_owners.get(&target)? || (outer && hops != 1)
             || !matches!(call.raw.as_slice(), [0xe8, _, _]) || di.raw != [0x57]
             || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
-            || self.ret_of.get(&target) != Some(&12)
+            || self.ret_of.get(&target) != Some(&(12 + extra))
             || code.iter().any(|i| i.reloc) || code.windows(2).any(|p| p[0].end() != p[1].addr
                 || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
         {
             return None;
         }
         let slots = self.ctx.params.get(&target)?;
-        let value = if outer { "Byte" } else { "Word" };
-        if slots.len() != 5 || slots.iter().zip([(14, "Word"), (12, "Word"), (10, value),
+        let local = matches!(prefix, 9 | 12);
+        if slots.len() != 5 || slots.iter().zip([(14 + extra, "Word"), (12 + extra, "Word"), (10, value),
             (6, "Pointer"), (4, "Word")]).any(|(s, (offset, kind))| {
-                s.offset != offset || s.typename != kind || s.is_var || s.is_result
-                    || s.is_link != (offset == 4) || s.size != if offset == 6 { 4 } else { 2 }
+                let signed_coord = local && offset >= 12 && s.typename == "Integer";
+                s.offset != offset || (!signed_coord && s.typename != kind) || s.is_var || s.is_result
+                    || s.is_link != (offset == 4) || s.size != if offset == 6 || kind == "string" { 4 } else { 2 }
             })
         {
             return None;
@@ -239,7 +365,12 @@ impl Engine {
             return None;
         }
         let mut views = Vec::new();
-        let args = if outer {
+        let args = if local {
+            self.far_span(pos, pos + end as i64)?;
+            self.local_word_args(pos, &code[..prefix], &mut views)?
+        } else if string_row {
+            self.matrix_string_row(&code[..prefix], &mut views)?
+        } else if outer {
             self.matrix_coords(&code[..prefix], target, &mut views)?
         } else {
             self.matrix_table(&code[..prefix], target, hops, &mut views)?
