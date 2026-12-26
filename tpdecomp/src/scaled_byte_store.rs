@@ -1,4 +1,5 @@
-//! G+ byte assignments that keep the RHS in DL across a single DI scale.
+//! G+ byte assignments with a single DI scale and an immediate or DL source.
+use crate::index_expr::signed_byte_scale;
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help::{self, ImulSource};
 
@@ -54,7 +55,31 @@ impl Engine {
         Some((cell, mode == 0x85, pos + extend as i64 + 3))
     }
 
+    fn scaled_immediate_byte(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..4)?;
+        let [0xc6, 0x85, lo, hi, value] = code[3].raw.as_slice() else { return None };
+        let (index, stride) = signed_byte_scale(code, 7)?;
+        let stop = pos + 4;
+        if self.straight_group(pos, 4)? != stop || code[3].reloc
+            || code.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        {
+            return None;
+        }
+        let disp = i64::from(u16::from_le_bytes([*lo, *hi]));
+        let index = self.render_index_expr(&index)?;
+        let (target, name, view) = self.ds_index_view(disp, stride, 1, &index, "Byte", true)?;
+        let line = format!("  {target} := {value};");
+        if line.len() > STATEMENT_CAP { return None }
+        self.ctx.index_views.insert(name, view);
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
     pub(super) fn scaled_byte_store(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus { return None }
+        if let Some(stop) = self.scaled_immediate_byte(pos) {
+            return Some(stop);
+        }
         let code = &self.insns;
         let first = code.get(pos as usize)?;
         let mut views = Vec::new();
@@ -121,6 +146,92 @@ mod tests {
     const STORE: &[u8] = b"\x88\x95\x26\xa8";
     const NEG: &[u8] = b"\x8a\x85\xb0\xa7\x98\xf7\xd8\x8a\xd0";
     const SHIFT: &[u8] = b"\xc4\x7e\x04\x26\x8a\x05\x30\xe4\xc1\xe8\x04\x8a\xd0";
+
+    // Static TPC 7.0 {$G+,S-,Q-,R-}, M[-9..575,0..12], N[0..584,0..12]
+    // absolute Data, T[-1..21,0..6] and U[-7..10,0..8] absolute More.
+    // X is a DS byte. More has four trailing bytes beyond U's last row.
+    const IMMEDIATE: &[u8] = &[
+        0x8a, 0x46, 0xff, 0x98, 0x6b, 0xf8, 13, 0xc6, 0x85, 0x27, 0xa8, 0,
+        0x8a, 0x46, 0xff, 0x98, 0x6b, 0xf8, 13, 0xc6, 0x85, 0x2a, 0xa8, 1,
+        0xa0, 0x60, 0xc5, 0x98, 0x6b, 0xf8, 13, 0xc6, 0x85, 0xb2, 0xa7, 1,
+        0xa0, 0x60, 0xc5, 0x98, 0x6b, 0xf8, 7, 0xc6, 0x85, 0x6c, 0xc5, 0,
+        0x8a, 0x46, 0xff, 0x98, 0x6b, 0xf8, 9, 0xc6, 0x85, 0xa6, 0xc5, 1,
+        0xa0, 0x60, 0xc5, 0x98, 0x6b, 0xf8, 9, 0xc6, 0x85, 0xa6, 0xc5, 1,
+        0xa0, 0x60, 0xc5, 0x98, 0x6b, 0xf8, 9, 0xc6, 0x85, 0xa7, 0xc5, 0,
+        0xa0, 0x60, 0xc5, 0x98, 0x6b, 0xf8, 9, 0xc6, 0x85, 0xa8, 0xc5, 0,
+    ];
+
+    fn immediate() -> Engine {
+        let mut ctx = SpanCtx { g_plus: true, body_end: IMMEDIATE.len() as i64, ..Default::default() };
+        ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        ctx.variables.insert(0xc560, ("X".into(), "byte".into()));
+        ctx.program_gaps.extend([(0xa7aa, 7606), (0xc564, 166)]);
+        Engine::new(crate::s6::disassemble_rs(IMMEDIATE, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn immediate_stores_share_complete_rows_and_preserve_folded_columns() {
+        let mut e = immediate();
+        for (pos, expected) in [
+            (0, "  MA81F_13[ShortInt(I),8] := 0;"),
+            (4, "  MA81F_13[ShortInt(I),11] := 1;"),
+            (8, "  MA7AA_13[ShortInt(X),8] := 1;"),
+            (12, "  MC56B_7[ShortInt(X),1] := 0;"),
+            (16, "  MC5A3_9[ShortInt(I),3] := 1;"),
+            (20, "  MC5A3_9[ShortInt(X),3] := 1;"),
+            (24, "  MC5A3_9[ShortInt(X),4] := 0;"),
+            (28, "  MC5A3_9[ShortInt(X),5] := 0;"),
+        ] {
+            assert_eq!(e.attempt_byte_table_store(pos), RowVerdict::Commit(pos + 4));
+            assert_eq!(e.found.flats[&(pos * 3)].1, [expected]);
+            assert!(!e.consumed.contains(&(pos + 4)));
+        }
+        assert_eq!(e.ctx.index_views.len(), 4);
+        assert_eq!(e.ctx.index_views["MC5A3_9"], "array[-7..10,0..8] of Byte absolute FC564");
+        assert_eq!(e.ctx.index_views["MA81F_13"], "array[-9..575,0..12] of Byte absolute FA7AA");
+        assert_eq!(e.ctx.index_views["MC56B_7"], "array[-1..21,0..6] of Byte absolute FC564");
+    }
+
+    #[test]
+    fn immediate_ds_store_rejects_incomplete_row_and_guarded_span() {
+        for case in 0..5 {
+            let mut e = immediate();
+            match case {
+                // $C606 is the first byte outside the 18 complete rows.
+                0 => e.insns[23].raw[2..4].copy_from_slice(&0xc606u16.to_le_bytes()),
+                1 => { e.ctx.program_gaps.shift_remove(&0xc564); }
+                2 => e.ctx.variables.get_mut(&0xc560).unwrap().1 = "word".into(),
+                3 => { e.ctx.unlifted_sites.insert(e.insns[22].addr); }
+                _ => { e.consumed.insert(21); }
+            }
+            let prior = e.consumed.clone();
+            assert_eq!(e.scaled_byte_store(20), None, "case {case}");
+            assert_eq!(e.consumed, prior);
+            assert!(e.found.flats.is_empty() && e.ctx.index_views.is_empty());
+        }
+    }
+
+    #[test]
+    fn immediate_rejects_partial_rows_other_widths_and_alternate_entries() {
+        for case in 0..9 {
+            let mut e = immediate();
+            match case {
+                0 => e.insns[1].raw = vec![0x30, 0xe4],
+                1 => e.insns[2].raw[1] = 0xc0,
+                2 => e.insns[3].raw = vec![0xc7, 0x85, 0x27, 0xa8, 0, 0],
+                3 => e.insns[3].raw = vec![3, 0xfa],
+                4 => e.insns[3].reloc = true,
+                5 => { e.label_addrs.insert(e.insns[2].addr); }
+                6 => { e.ctx.program_gaps.insert(0xa7aa, 129); }
+                7 => { e.ctx.index_views.insert("MA81F_13".into(), "Word".into()); }
+                _ => e.ctx.frame_locals.get_mut(&1).unwrap().1 = "word".into(),
+            }
+            let prior = e.ctx.index_views.clone();
+            assert_eq!(e.scaled_byte_store(0), None, "case {case}");
+            assert_eq!(e.ctx.index_views, prior);
+            assert!(e.consumed.is_empty() && e.found.flats.is_empty());
+        }
+    }
 
     fn engine(source: &[u8]) -> Engine {
         with_index(source, INDEX)
