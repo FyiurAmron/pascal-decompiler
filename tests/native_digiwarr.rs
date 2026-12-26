@@ -155,6 +155,15 @@ fn digiwarr_byte_copies_render() {
 }
 
 #[test]
+fn signed_row_values_feed_word_cells() {
+    let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
+    assert!(unit.contains("Cells[ShortInt(Grid9130R413C0D9443.Rows[ShortInt(L1)].F9)].F19 := 1;"));
+    assert!(unit.contains("Cells[ShortInt(Grid9130R413C0D9443.Rows[ShortInt(L1)].F9)].F14 :="));
+    assert!(unit.contains("ShortInt(Grid9130R413C0D9443.Rows[ShortInt(L1)].F3) * 20 - ShortInt(L2) * 3 - 3;"));
+    assert!(unit.contains("ShortInt(Grid9130R413C0D9443.Rows[ShortInt(L1)].F2) * 20 + ShortInt(L2) * 3 + 3;"));
+}
+
+#[test]
 fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
     let mut total = 0;

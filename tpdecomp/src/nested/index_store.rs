@@ -140,6 +140,86 @@ impl Engine {
         self.commit_cell_store(pos, stop, &target, key, &value.to_string())
     }
 
+    // A row field is sign-extended into AX and optionally scaled and
+    // adjusted by a local product saved in DX. CX carries the result
+    // through the independent two-dimensional destination calculation.
+    pub(super) fn row_value_store(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        if code.first()?.raw.first() != Some(&0x8a) || code.get(1)?.raw != [0x98] { return None; }
+        let (start, delta) = if code.get(2)?.raw == [0x8b, 0xf0] {
+            let term = parse(code.get(..5)?, LiveDi::None)?;
+            if term.end != 5 || !matches!(&term.expr, Expr::Scale(inner, 3)
+                if matches!(**inner, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0))
+                || code.get(5)?.raw != [0x8b, 0xd0] { return None; }
+            (pos + 6, Some(self.render_index_expr(&term.expr)?))
+        } else { (pos, None) };
+        let field = self.unit_row_field(start)?;
+        let tail = self.insns.get(field.access as usize..)?;
+        if field.width != 1 || !matches!(tail[0].raw.as_slice(), [0x36, 0x8a, 0x45 | 0x85, ..])
+            || tail.get(1)?.raw != [0x98] { return None; }
+        let mut src = format!("ShortInt({})", field.text);
+        let mut at = 2;
+        if let Some((0, ImulSource::Register(0), scale)) = imul_immediate(tail.get(at)?) {
+            if scale <= 3 || (scale as u64).is_power_of_two() { return None; }
+            src.push_str(&format!(" * {scale}"));
+            at += 1;
+        }
+        if let Some(term) = delta {
+            let sign = match tail.get(at)?.raw.as_slice() {
+                [3, 0xc2] => "+",
+                [0x2b, 0xc2] => "-",
+                _ => return None,
+            };
+            let [op @ (5 | 0x2d), lo, hi] = tail.get(at + 1)?.raw.as_slice() else { return None };
+            let bias = i16::from_le_bytes([*lo, *hi]);
+            if bias < 3 { return None; }
+            src.push_str(&format!(" {sign} {term} {} {bias}", if *op == 5 { "+" } else { "-" }));
+            at += 2;
+        }
+        if tail.get(at)?.raw != [0x8b, 0xc8] { return None; }
+        let (stop, target, key) = self.unit_cell_store(field.access + at as i64 + 1, 2)?;
+        self.commit_cell_store(pos, stop, &target, key, &src)?;
+        self.found.array_refs.insert(field.key);
+        Some(stop)
+    }
+
+    // The column comes from the same row as the destination. Require
+    // both address calculations to use the identical index and link path.
+    pub(super) fn row_column_store(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        if code.first()?.raw.first() != Some(&0x8a) || code.get(1)?.raw != [0x98] { return None; }
+        let source = self.cell_destination(pos, 2).filter(|(end, _, _)|
+            matches!(self.insns[*end as usize - 1].raw.as_slice(), [0x36, 0x8b, 0x4d | 0x8d, ..]));
+        let start = source.as_ref().map_or(pos, |s| s.0);
+        let field = self.unit_row_field(start)?;
+        let row = self.insns.get(start as usize..field.access as usize)?;
+        let Expr::Scale(index, pitch) = parse(row, LiveDi::None)?.expr else { return None };
+        if !matches!(*index, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0)
+            || pitch != field.stride || field.width != 1 { return None; }
+        let tail = self.insns.get(field.access as usize..)?;
+        let [load, extend, mul, save, rest @ ..] = tail else { return None };
+        let (0, ImulSource::Register(0), stride) = imul_immediate(mul)? else { return None };
+        if !matches!(load.raw.as_slice(), [0x36, 0x8a, 0x45 | 0x85, ..]) || extend.raw != [0x98]
+            || stride <= 3 || (stride as u64).is_power_of_two() || save.raw != [0x8b, 0xd0]
+            || !row.iter().map(|i| &i.raw).eq(rest.get(..row.len())?.iter().map(|i| &i.raw))
+            || rest.get(row.len())?.raw != [3, 0xfa] { return None; }
+        let store = rest.get(row.len() + 1)?;
+        let (disp, width) = crate::ancestor_arrays::field_access(store)?;
+        if (store.raw[2] & 0xc0 == 0x40) != i8::try_from(disp).is_ok() { return None; }
+        let (value, extra) = match (source, store.raw.as_slice()) {
+            (None, [0x36, 0xc6, .., n]) => (n.to_string(), None),
+            (Some((_, text, key)), [0x36, 0x89, 0x4d | 0x8d, ..]) => (text, Some(key)),
+            _ => return None,
+        };
+        let (target, key) = self.unit_cell_ref(field.hops, disp, width,
+            (pitch, &self.render_index_expr(&index)?), (stride, &format!("ShortInt({})", field.text)))?;
+        let stop = field.access + 6 + row.len() as i64;
+        self.commit_cell_store(pos, stop, &target, key, &value)?;
+        self.found.array_refs.insert(field.key);
+        self.found.array_refs.extend(extra);
+        Some(stop)
+    }
+
     pub(super) fn unit_product_store(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !self.has_link() || self.insns.get(pos as usize)?.raw != [0x8b, 0x7e, 4] {
             return None;

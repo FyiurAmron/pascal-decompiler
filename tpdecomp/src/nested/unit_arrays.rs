@@ -197,6 +197,8 @@ impl Engine {
             .or_else(|| self.unit_matrix_store(pos))
             .or_else(|| self.cell_matrix_store(pos))
             .or_else(|| self.unit_literal_cell(pos))
+            .or_else(|| self.row_value_store(pos))
+            .or_else(|| self.row_column_store(pos))
             .or_else(|| self.unit_product_store(pos)).or_else(|| self.unit_lookup_store(pos))
             .or_else(|| self.unit_division_store(pos))
         {
