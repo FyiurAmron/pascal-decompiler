@@ -144,6 +144,37 @@ mod local_word_count_tests {
     }
 }
 
+#[cfg(test)]
+mod adjusted_word_guards {
+    use crate::s1b::{Engine, RowVerdict, SpanCtx};
+
+    #[test]
+    fn long_flag_skip_and_short_empty_string_exit() {
+        // TPC 7.01: if Flags[I + 1000] <> 0 then begin
+        //   if Names[I - 200] = '' then goto Done; ... end;
+        let mut code = vec![
+            0x8b, 0x86, 0xfe, 0xfd, 0x05, 0xe8, 3, 0x8b, 0xf8,
+            0x80, 0xbd, 0, 0x20, 0, 0x75, 3, 0xe9, 0x88, 0,
+            0x8b, 0x86, 0xfe, 0xfd, 0x2d, 200, 0, 0xba, 31, 0, 0xf7, 0xe2,
+            0x8b, 0xf8, 0x80, 0xbd, 0, 0x30, 0, 0x75, 2, 0xeb, 124,
+        ];
+        code.resize(155, 0x90);
+        code.extend([0x81, 0xbe, 0xfe, 0xfd, 210, 0, 0x74, 3, 0xe9, 0x56, 0xff, 0x90]);
+        let mut ctx = SpanCtx { body_start: 256, body_end: 423, ..Default::default() };
+        ctx.frame_locals.insert(514, ("I".into(), "word".into()));
+        ctx.variables.insert(0x2000, ("Flags".into(), "table".into()));
+        ctx.variables.insert(0x3000, ("Names".into(), "table".into()));
+        ctx.table_layouts.insert(0x2000, (2001, 1, "byte".into(), None));
+        ctx.table_layouts.insert(0x3000, (11, 31, "string".into(), Some(30)));
+        let insns = crate::s6::disassemble_rs(&code, 256, &Default::default());
+        let mut engine = Engine::new(insns, ctx, false);
+        assert_eq!(engine.attempt_byte_table_goto(0), RowVerdict::Commit(6));
+        assert_eq!(engine.found.conds[&256], (411, "  if Flags[I + 1000] <> 0 then".into(), 275));
+        assert_eq!(engine.attempt_ifield_zero_store(6), RowVerdict::Commit(14));
+        assert_eq!(engine.found.gotos[&275], (422, "  if Names[I - 200] = '' then goto L01A6;".into(), 298));
+    }
+}
+
 impl From<&s1a::MoveBufTarget> for MoveBufTarget {
     /// Matcher buffer targets spell render-side (absolute
     /// offsets render numerically, exactly like `{}`).
@@ -7824,20 +7855,26 @@ impl Engine {
         let widened = load.is_some_and(|load| load.2 == 1);
         let mut store = &self.insns[end as usize];
         let mut limit = end + 1;
-        // Inline length byte.
-        if rhs.is_none() && widened && counter.1 == "local" && counter.3 == 0
+        // A Word index with a subtracted lower bound uses the same
+        // instruction count as a zero-extended Byte index.
+        let adjusted_word = !widened && (-32767..=-2).contains(&counter.3)
+            && rows.get(1).is_some_and(|ins| ins.raw.first() == Some(&0x2d))
+            && store.raw.first() == Some(&0x80);
+        if rhs.is_none() && counter.1 == "local"
+            && ((widened && counter.3 == 0) || adjusted_word)
             && end == pos + 5 && rows[3].raw == [0xf7, 0xe2]
             && matches!(store.raw.as_slice(), [0xc6, 0x85, _, _, 0] | [0x80, 0xbd, _, _, 0])
         {
             let base = i64::from(u16::from_le_bytes([store.raw[2], store.raw[3]]));
-            if !self.ctx.frame_locals.get(&counter.2).is_some_and(|v| v.1 == "byte")
+            let kind = if adjusted_word { "word" } else { "byte" };
+            if !self.ctx.frame_locals.get(&counter.2).is_some_and(|v| v.1 == kind)
                 || !self.ctx.table_layouts.get(&base).is_some_and(|v|
                     v.1 == factor && v.2 == "string" && v.3 == Some(factor - 1))
             {
                 return RowVerdict::Next;
             }
             let Some(cell) = s1b_help::table_source_text(
-                &self.ctx, "local", counter.2, 0, factor, base, None,
+                &self.ctx, "local", counter.2, counter.3, factor, base, None,
             ) else { return RowVerdict::Next };
             let (target, line) = if store.raw[0] == 0x80 {
                 let Some(jump) = rows.get(7) else { return RowVerdict::Next };
@@ -11737,7 +11774,23 @@ impl Engine {
         } else {
             format!("{} + {adjust}", entry.0)
         };
-        if widened && adjust > 0 && imm == 0 && cond == "=" && jump.raw[0] == 0xe9 {
+        let flag_pair = widened && adjust > 0 && imm == 0 && cond == "=" && jump.raw[0] == 0xe9;
+        // A long then-body reverses the short test and jumps over
+        // the body. A bounded loop may contain a forward break.
+        if !widened && entry.1 == "word" && (2..=32767).contains(&adjust)
+            && imm == 0 && jcc.raw == [0x75, 3] && jump.raw.first() == Some(&0xe9)
+            && target > jump_end + 127
+        {
+            let bounded = s1a::biased_byte_bound(
+                &self.insns, pos as usize, loadpos as usize, depth, adjust,
+            ).is_some_and(|limit| self.ctx.table_layouts.get(&base).is_some_and(|layout| limit < layout.0));
+            let got = ("table".into(), 0, 0, true, 1, "je".into(), target, byte_length);
+            let text = format!("{name}[{index}] <> 0");
+            if let Some(end) = self.commit_cond_scoped(Some(got), pos, Some(&text), false, bounded) {
+                return RowVerdict::Commit(end);
+            }
+        }
+        if flag_pair {
             if let Some(end) = self.table_and_local_flag(
                 pos, stop, target, &format!("{name}[{index}]"),
             ) {
