@@ -1,0 +1,193 @@
+//! G+ Copy-led assignments. Keep the entire chain provisional until the
+//! final System assignment, including all temporary addresses.
+
+use super::{Engine, MInsn, s1b_help};
+use crate::index_expr::{self, Expr, LiveDi, Source, Widen};
+use crate::m1::lea_str_arm;
+use crate::s1b::STATEMENT_CAP;
+
+const LINK: [u8; 3] = [0x8b, 0x7e, 4];
+
+struct Assignment {
+    count: usize,
+    levels: i64,
+    lines: Vec<String>,
+    view: Option<(String, String)>,
+}
+
+fn same(a: &[MInsn], b: &[MInsn]) -> bool {
+    a.iter().map(|i| &i.raw).eq(b.iter().map(|i| &i.raw))
+}
+
+impl Engine {
+    pub(super) fn indexed_string_copy(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus || !self.ctx.allow_temps || !self.has_link() || self.ctx.system_seg.is_none() {
+            return None;
+        }
+        let code = self.insns.get(pos as usize..)?;
+        let (temp, _) = lea_str_arm(code, 0)?;
+        if temp < 256 || code.get(3)?.raw != LINK {
+            return None;
+        }
+        let copy = 3 + code[3..].iter().position(|i| i.far_call.is_some())?;
+        if !self.helper_named(pos + copy as i64, "str_copy_fn") {
+            return None;
+        }
+        let assignment = if temp == self.ctx.sub_sp {
+            self.far_row_copy(pos, code, copy)?
+        } else if temp + 512 == self.ctx.sub_sp {
+            self.split_row_copy(code, copy, temp)?
+        } else {
+            return None;
+        };
+        let stop = self.straight_group(pos, assignment.count)?;
+        let span = code.get(..assignment.count)?;
+        if !self.helper_named(stop - 1, "str_insert")
+            || span.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+            || assignment.lines.iter().any(|line| line.len() > STATEMENT_CAP)
+            || self.ctx.frame_locals.keys().chain(self.ctx.param_temps.keys()).any(|&d| d > temp - 256)
+        {
+            return None;
+        }
+        // A later reference to a payload byte also keeps the workspace live.
+        // The usual scratch checks below handle reuse of whole string slots.
+        if self.insns[stop as usize..].iter().any(|i| {
+            crate::s1a::bp_operands(i.id, &i.op_str).iter().any(|&(off, _)| {
+                (temp - 255..=self.ctx.sub_sp).contains(&-off) && (temp + off) % 256 != 0
+            })
+        }) {
+            return None;
+        }
+        let temps = (0..assignment.levels).map(|i| temp + i * 256);
+        if !temps.clone().all(|d| self.temp_scratch_free(d, Some(stop)) || self.temp_dead_slot(d, pos, stop)) {
+            return None;
+        }
+        if let Some((name, view)) = assignment.view {
+            if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &view) {
+                return None;
+            }
+            self.ctx.index_views.insert(name, view);
+        }
+        self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(assignment.levels);
+        self.ctx.chain_temps.extend(temps.map(|d| (d, assignment.levels)));
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(span[0].addr, (span.last()?.end(), assignment.lines));
+        Some(stop)
+    }
+
+    // Copy(Rows[I], First, Last - First) through a far parameter.
+    fn far_row_copy(&self, pos: i64, code: &[MInsn], copy: usize) -> Option<Assignment> {
+        let hops = 1 + code[4..].iter().take_while(|i| i.raw == [0x36, 0x8b, 0x7d, 4]).count();
+        let at = 3 + hops;
+        let parsed = index_expr::parse(code.get(at..)?, LiveDi::Outer(hops))?;
+        let Expr::Scale(inner, stride @ 2..=256) = parsed.expr else { return None };
+        let Expr::Leaf(Source::Outer(level, disp), Widen::Unsigned) = *inner else { return None };
+        if parsed.reg != 0 || parsed.end != 3 || super::outer_string::row_stride(&code[at + 2])? != stride {
+            return None;
+        }
+        let (index, kind) = self.ancestor_local(level, disp)?;
+        let base = self.far_base(pos + (at + parsed.end) as i64)?;
+        if kind != "byte" || base.hops == 0 || base.view.is_some() {
+            return None;
+        }
+        let [add, bias, es, di, link, first, wide, push, again, extend, save, last, widen, sub, count] =
+            code.get((base.end - pos) as usize..copy)? else { return None };
+        let [0x81, 0xc7, a, b] = bias.raw.as_slice() else { return None };
+        if add.raw != [3, 0xf8] || i64::from(i16::from_le_bytes([*a, *b])) != -stride
+            || es.raw != [6] || di.raw != [0x57] || link.raw != LINK || first.raw != again.raw
+            || extend.raw != wide.raw || push.raw != [0x50] || save.raw != [0x8b, 0xd0]
+            || sub.raw != [0x2b, 0xc2] || count.raw != [0x50]
+        {
+            return None;
+        }
+        let first = self.row_index_byte(first, wide)?;
+        let last = self.row_index_byte(last, widen)?;
+        let (_, target, capacity) = self.outer_string_arm(pos + copy as i64 + 1)?;
+        if s1b_help::push_immediate(code.get(copy + 5)?)? != capacity {
+            return None;
+        }
+        let cap = stride - 1;
+        let array = format!("array[1..255] of string[{cap}]");
+        let (rows, view) = if base.is_var && base.typename == "Byte" {
+            let name = format!("Rows{}{cap}", base.name);
+            (name.clone(), (name, format!("{array} absolute {}", base.name)))
+        } else if !base.is_var && base.typename == "Pointer" && !self.ctx.compose {
+            // An untyped pointer must be dereferenced before casting the array.
+            let ty = format!("TStringRows{cap}");
+            (format!("{ty}({}^)", base.name), (ty, format!("type:{array}")))
+        } else {
+            return None;
+        };
+        Some(Assignment {
+            count: copy + 7, levels: 1, view: Some(view),
+            lines: vec![format!("  {target} := Copy({rows}[{index}], {first}, {last} - {first});")],
+        })
+    }
+
+    // The first Copy owns the concatenation result. The converted Char
+    // and trailing Copy each have their own 256-byte workspace.
+    fn split_row_copy(&self, code: &[MInsn], copy: usize, temp: i64) -> Option<Assignment> {
+        let bounds = copy.checked_sub(6)?;
+        let arm = code.get(3..bounds)?;
+        let [one, link, load, wide, dec, push] = &code[bounds..copy] else { return None };
+        if s1b_help::push_immediate(one)? != 1 || link.raw != LINK || dec.raw != [0x48] || push.raw != [0x50]
+            || lea_str_arm(code, copy as i64 + 1)?.0 != temp + 256
+        {
+            return None;
+        }
+        let column = self.row_index_byte(load, wide)?;
+        let [reload, ch, save, convert, append] = code.get(copy + 4..copy + 9)? else { return None };
+        let [0x36, 0x8a, 0x45 | 0x85, disp @ ..] = ch.raw.as_slice() else { return None };
+        if reload.raw != LINK || save.raw != [0x50] || !self.is_helper(convert, "str_of_char")
+            || !self.is_helper(append, "str_append") || lea_str_arm(code, copy as i64 + 9)?.0 != temp + 512
+        {
+            return None;
+        }
+        let (name, kind) = self.outer_local(crate::frame_layout::displacement(disp)?)?;
+        let character = match kind.as_str() {
+            "char" => name,
+            "byte" | "shortint" => format!("Chr({name})"),
+            _ => return None,
+        };
+        let suffix = copy + 12;
+        let start = suffix + arm.len();
+        if !same(arm, code.get(suffix..start)?) {
+            return None;
+        }
+        let [link, col, ext, push, again, widen, dx] = code.get(start..start + 7)? else { return None };
+        if link.raw != LINK || col.raw != load.raw || again.raw != load.raw || ext.raw != wide.raw
+            || widen.raw != wide.raw || push.raw != [0x50] || dx.raw != [0x8b, 0xd0]
+        {
+            return None;
+        }
+        // DI still holds the link from the column load. Length repeats
+        // the scaled index without reloading that link or pushing SS:DI.
+        let [_, index @ .., bias, _, _] = arm else { return None };
+        let length = start + 7 + index.len();
+        if !same(index, code.get(start + 7..length)?) || index.iter().any(|i| i.raw == [0x8b, 0xd0]) {
+            return None; // A summed index would overwrite the saved column.
+        }
+        let [len, zero, sub, inc, push, tail, append] = code.get(length..length + 7)? else { return None };
+        let [0x36, 0x8a, 0x45 | 0x85, disp @ ..] = len.raw.as_slice() else { return None };
+        if crate::frame_layout::displacement(disp)? != crate::frame_layout::displacement(bias.raw.get(2..)?)?
+            || zero.raw != [0x30, 0xe4] || sub.raw != [0x2b, 0xc2] || inc.raw != [0x40]
+            || push.raw != [0x50] || !self.is_helper(tail, "str_copy_fn") || !self.is_helper(append, "str_append")
+        {
+            return None;
+        }
+        let dest = length + 7;
+        let size = dest + arm.len();
+        let cap = s1b_help::push_immediate(code.get(size)?)?;
+        if !(1..=255).contains(&cap) || !same(arm, code.get(dest..size)?) {
+            return None;
+        }
+        let row = self.outer_row(arm, cap + 1)?.text;
+        Some(Assignment {
+            count: size + 2, levels: 3, view: None,
+            lines: vec![
+                format!("  {row} := Copy({row}, 1, {column} - 1) + {character} +"),
+                format!("    Copy({row}, {column}, Length({row}) - {column} + 1);"),
+            ],
+        })
+    }
+}

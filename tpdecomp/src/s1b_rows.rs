@@ -33,6 +33,8 @@ mod indexed_buffers;
 mod outer_char;
 #[path = "outer_string_concat.rs"]
 mod outer_string_concat;
+#[path = "indexed_string_copy.rs"]
+mod indexed_string_copy;
 #[path = "record_call.rs"]
 mod record_call;
 #[path = "outer_string.rs"]
@@ -21820,6 +21822,9 @@ impl Engine {
 
     /// Twin of `attempt_expr_chain`: string chain assign.
     pub fn attempt_expr_chain(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.indexed_string_copy(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.outer_string_concat(pos) {
             return RowVerdict::Commit(stop);
         }

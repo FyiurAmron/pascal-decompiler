@@ -20,15 +20,15 @@ fn follow_links(mut code: &[MInsn], mut hops: usize) -> (usize, &[MInsn]) {
     (hops, code)
 }
 
-struct Row<'a> {
+pub(super) struct Row<'a> {
     index: &'a [MInsn],
     hops: usize,
     bias: &'a [u8],
-    text: String,
+    pub(super) text: String,
 }
 
 impl Engine {
-    fn outer_row<'a>(&self, arm: &'a [MInsn], stride: i64) -> Option<Row<'a>> {
+    pub(super) fn outer_row<'a>(&self, arm: &'a [MInsn], stride: i64) -> Option<Row<'a>> {
         let [prefix @ .., add, bias, ss, di] = arm else { return None };
         if prefix.first()?.raw != LINK || arm.iter().any(|i| i.reloc) || add.raw != [0x03, 0xf8]
             || ss.raw != [0x16] || di.raw != [0x57]

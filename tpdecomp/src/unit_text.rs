@@ -750,9 +750,21 @@ fn assemble_scopes(
             };
             let model = if publics.contains(&start) || near.contains(&start) { "" } else { " far;" };
             lines.push(format!("{head};{model}"));
-            if !procedure.locals.is_empty() {
+            // A cast of an untyped far pointer needs a named array type.
+            // These declarations, like absolute views, consume no frame bytes.
+            let mut types = procedure.locals.iter().filter_map(|(name, kind, size)| {
+                if *size != 0 { return None }
+                Some((name, kind.strip_prefix("type:")?))
+            }).peekable();
+            if types.peek().is_some() {
+                lines.push("type".into());
+                lines.extend(types.map(|(name, ty)| format!("  {name} = {ty};")));
+            }
+            let mut variables = procedure.locals.iter()
+                .filter(|(_, ty, size)| *size != 0 || !ty.starts_with("type:")).peekable();
+            if variables.peek().is_some() {
                 lines.push("var".into());
-                lines.extend(procedure.locals.iter().map(|(name, kind, _)| format!("  {name}: {kind};")));
+                lines.extend(variables.map(|(name, kind, _)| format!("  {name}: {kind};")));
             }
             if !procedure.labels.is_empty() {
                 lines.extend(label_declaration(&procedure.labels));
