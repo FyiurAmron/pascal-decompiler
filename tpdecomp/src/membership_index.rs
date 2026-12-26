@@ -214,4 +214,22 @@ fn membership_uses_visible_grandparent_matrix_without_its_pad() {
     assert_eq!(e.found.conds[&0].1, "  if Cells[I, J] in [1..3, 5..7] then");
     assert!(e.found.array_refs.contains(&(128, "Cells".into())));
     assert!(e.ctx.index_views.is_empty());
+
+    // With a visible pad, isolated hits can skip a coordinate guard.
+    let mut ctx = e.ctx;
+    ctx.unit_arrays.clear();
+    ctx.outer_buffers.entry(0).or_default();
+    ctx.outer_buffers.insert(64, crate::ancestor_arrays::byte_buffers(&[
+        ("L100".into(), "array[0..99] of Byte".into(), 100),
+    ]));
+    let mut list = bytes[..30].to_vec();
+    list.extend([0x3c, 2, 0x74, 8, 0x3c, 6, 0x74, 4, 0x8a, 0x46, 0xfe, 0x98, 0x90]);
+    ctx.body_end = list.len() as i64;
+    let mut e = Engine::new(crate::s6::disassemble_rs(&list, 0, &Default::default()), ctx, false);
+    let test = e.membership_test(0).unwrap();
+    assert_eq!((test.hit, test.miss), (42, 38));
+    assert!(test.text.ends_with(" in [2, 6]"));
+    assert_eq!(e.commit_membership(0), None); // Incomplete guard.
+    e.insns[12].branch_target = Some(41);
+    assert!(e.membership_test(0).is_none());
 }

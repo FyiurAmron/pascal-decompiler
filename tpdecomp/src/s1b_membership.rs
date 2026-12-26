@@ -131,6 +131,14 @@ impl Engine {
                 }
                 // Short-circuit OR: the miss continues to the next load.
                 _ if miss == Some(next.addr) && hit? > next.addr => {}
+                // A list of isolated values emits only JE hits. The
+                // coordinate guard still has to verify the shared body.
+                _ if miss.is_none() && signed.is_none() && runs.len() >= 2
+                    && indexed.as_ref().is_some_and(|m| m.view.is_some() && m.key.is_none())
+                    && next.raw.first() == Some(&0x8a) && hit? > next.addr =>
+                {
+                    miss = Some(next.addr);
+                }
                 _ => return None,
             }
             break;
