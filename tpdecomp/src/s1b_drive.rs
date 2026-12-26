@@ -10,6 +10,27 @@ use crate::s1b_help;
 use crate::span::has_pfx;
 use crate::x86_ids::{X86_INS_JMP, X86_INS_MOV};
 
+#[cfg(all(test, not(feature = "python")))]
+#[test]
+fn shared_goto_crosses_only_complete_alternatives() {
+    // Model the post-scan rows. NOPs stand for a string disjunction,
+    // its assignment, the fallback statement and the asm destination.
+    let bytes = [0xeb, 5, 0x90, 0x90, 0xeb, 1, 0x90, 0x90];
+    for (miss, keep) in [(6, true), (7, false)] {
+        let ctx = crate::s1b::SpanCtx { body_end: 8, ..Default::default() };
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.consumed.extend(0..5);
+        e.found.gotos.insert(0, (7, "  goto L0007;".into(), 2));
+        e.found.ors.insert(2, (3, miss, vec!["  if (S = 'A') or (S = 'B') then".into()]));
+        e.found.flats.insert(3, (4, vec!["  I := 1;".into()]));
+        e.found.gotos.insert(4, (7, "  goto L0007;".into(), 6));
+        e.found.flats.insert(6, (7, vec!["  I := 2;".into()]));
+        assert_eq!(tail(&mut e), Some(false));
+        assert_eq!(e.found.gotos.contains_key(&0), keep);
+        assert!(e.found.gotos.contains_key(&4));
+    }
+}
+
 /// The row table in scan order (`unit_reconstruct._span_shapes`).
 pub const TABLE: [&str; 162] = [
     "for_local",
@@ -585,7 +606,23 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
         if statement.trim_start().starts_with("goto ") && end < target
             && engine.by_addr.get(&target).is_some_and(|pos| !engine.consumed.contains(pos))
         {
+            // Consecutive string alternatives can each assign a value
+            // and jump to the same asm boundary. Walk only complete
+            // arms: the miss must land just past the matching goto.
             let mut cursor = end;
+            while let Some(&(body, miss, _)) = engine.found.ors.get(&cursor) {
+                if body <= cursor || miss > target || engine.found.elses.contains_key(&cursor) {
+                    break;
+                }
+                let Some(&(jump, _)) = engine.found.flats.get(&body) else { break };
+                let Some((dest, line, stop)) = engine.found.gotos.get(&jump) else { break };
+                if jump <= body || jump >= miss || *stop != miss || *dest != target
+                    || !line.trim_start().starts_with("goto ")
+                {
+                    break;
+                }
+                cursor = miss;
+            }
             while let Some(&(next, _)) = engine.found.flats.get(&cursor) {
                 if next <= cursor || next > target {
                     break;
