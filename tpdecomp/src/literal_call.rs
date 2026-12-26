@@ -20,6 +20,9 @@ impl Engine {
             if push_immediate(ins).is_some() {
                 args.push(("immediate", 1, tail));
                 tail += 1;
+            } else if let Some(("cs" | "ds", _, 3)) = crate::s1a::string_ptr_arm(&self.insns, tail) {
+                args.push(("far", 2, tail));
+                tail += 3;
             } else if !ins.reloc && matches!(ins.raw.as_slice(), [0xc4, 0x3e, _, _]) {
                 let push = self.insns.get(tail as usize + 1)?;
                 let kind = match push.raw.as_slice() {
@@ -39,8 +42,9 @@ impl Engine {
         // Let the usual scanner check the return size and consume PUSH CS
         // only as part of a near call to a far procedure.
         let paragraph = self.ctx.paragraph;
+        let bytes = args.iter().map(|arg| 2 * arg.1).sum();
         let (target, rest, length) = crate::m1::call_with_args(
-            &self.insns, &self.probe_ctx, tail, Some(paragraph), false, 2 * args.len() as i64,
+            &self.insns, &self.probe_ctx, tail, Some(paragraph), false, bytes,
         )?;
         let stop = self.take(tail, length)?;
         if !rest.is_empty() || (pos + 1..stop).any(|i| self.label_addrs.contains(&self.insns[i as usize].addr)) {
@@ -59,7 +63,10 @@ impl Engine {
             || self.ctx.cross_results.contains_key(&key)
             || self.ctx.far_funcs.contains_key(&key)
             || slots.len() != args.len()
-            || slots.iter().any(|s| s.is_link || s.is_result || s.is_var || s.size != 2)
+            || slots.iter().zip(&args).any(|(s, &(kind, pushes, _))| {
+                s.is_link || s.is_result || s.is_var || s.size != 2 * pushes
+                    || (kind == "far" && s.typename != "string")
+            })
         {
             return None;
         }
@@ -86,4 +93,26 @@ impl Engine {
 
 pub(super) fn argument(insn: &MInsn, slot: &ParamSlotMirror) -> Option<String> {
     crate::s1b_help::immediate_argument(push_immediate(insn)?, slot)
+}
+
+#[cfg(test)]
+#[test]
+fn mixed_string_and_immediate_arguments_require_matching_slots() {
+    let code = b"\xbf\x20\x00\x1e\x57\xbf\x30\x00\x0e\x57\x6a\x03\x9a\x10\x00\x20\x00";
+    let key = (32, 16);
+    let mut ctx = crate::s1b::SpanCtx {
+        g_plus: true, body_end: code.len() as i64, ..Default::default()
+    };
+    let slot = |offset, size, kind: &str| ParamSlotMirror {
+        offset, size, typename: kind.into(), is_var: false, is_link: false,
+        is_result: false, capacity: None,
+    };
+    ctx.cross_bytes.insert((key.0 << 16) | key.1, 10);
+    ctx.cross_slots.insert(key, vec![slot(12, 4, "string"), slot(8, 4, "string"), slot(6, 2, "Byte")]);
+    let mut e = Engine::new(crate::s6::disassemble_rs(code, 0, &[15].into()), ctx, true);
+    let (_, args, len) = e.literal_call_args(0).unwrap();
+    assert_eq!(args, [("far", 2, 0), ("far", 2, 3), ("immediate", 1, 6)]);
+    assert_eq!(len, code.len() as i64);
+    e.ctx.cross_slots[&key][1].is_var = true;
+    assert!(e.literal_call_args(0).is_none());
 }

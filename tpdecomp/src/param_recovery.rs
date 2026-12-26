@@ -277,6 +277,39 @@ fn signed_jump(insn: &MInsn) -> bool {
         && !has_pfx(&insn.raw, b"\xf2")
 }
 
+// In a byte case dispatch the failed equality test keeps AL live for
+// the next arm. Direct comparisons of the same slot elsewhere can look
+// Boolean even when the case selector admits more than two values.
+fn byte_dispatch(body: &[MInsn], at: usize) -> bool {
+    let Some([load, first, skip, ..]) = body.get(at..) else { return false };
+    if !matches!(load.raw.as_slice(), [0x8a, 0x46, _] | [0x8a, 0x86, _, _])
+        || !matches!(first.raw.as_slice(), [0x3c, 0 | 1])
+        || !matches!(skip.raw.as_slice(), [0x75, 1..=127])
+        || load.end() != first.addr || first.end() != skip.addr
+    {
+        return false;
+    }
+    let Some(target) = skip.branch_target else { return false };
+    body[at + 3..].windows(2).any(|pair| {
+        pair[0].addr == target && matches!(pair[0].raw.as_slice(), [0x3c, 2..=255])
+            && pair[0].end() == pair[1].addr && matches!(pair[1].raw.as_slice(), [0x74 | 0x75, _])
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn selector_with_a_non_boolean_second_arm() {
+    let kind = |skip, arm| {
+        let code = [0x8a, 0x46, 6, 0x3c, 1, 0x75, skip, 0x90, 0x3c, arm, 0x75, 1,
+                    0x90, 0x80, 0x7e, 6, 1, 0x75, 0];
+        let body = crate::s6::disassemble_rs(&code, 0, &Default::default());
+        scalar_kind(&body, 6, 1, &[0, 7])
+    };
+    assert_eq!(kind(1, 2), "Byte");
+    assert_eq!(kind(1, 0), "Boolean");
+    assert_eq!(kind(2, 2), "Boolean");
+}
+
 /// Infer the scalar spelling of a two-byte slot from its consumers.
 pub fn scalar_kind(body: &[MInsn], offset: i64, width: i64, positions: &[usize]) -> &'static str {
     if width == 1 || offset % 2 != 0 {
@@ -284,7 +317,8 @@ pub fn scalar_kind(body: &[MInsn], offset: i64, width: i64, positions: &[usize])
             Some((position, compared_immediate(body.get(position)?)?))
         }).collect();
         let boolean = !comparisons.is_empty()
-            && comparisons.iter().all(|&(_, value)| matches!(value, 0 | 1));
+            && comparisons.iter().all(|&(_, value)| matches!(value, 0 | 1))
+            && !positions.iter().any(|&at| byte_dispatch(body, at));
         for (position, value) in comparisons {
             let jump = body.get(position + 1).is_some_and(|insn| {
                 (signed_jump(insn) || matches!(insn.id,
