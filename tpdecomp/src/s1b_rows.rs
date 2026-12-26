@@ -1110,12 +1110,26 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
+        if self.jumpers.contains_key(&self.insns[pos as usize + 1].addr) {
+            return RowVerdict::Next;
+        }
         let Some(stop) = self.take(pos, byte_length) else {
             return RowVerdict::Abort;
         };
         let target = self.ctx.variables.get(&offset)
             .filter(|entry| matches!(entry.1.as_str(), "word" | "integer"))
             .map(|entry| s1b_help::var_text(&self.ctx, offset, entry))
+            .or_else(|| {
+                let entry = self.ctx.variables.get(&offset)?;
+                let (count, stride, kind, _) = self.ctx.table_layouts.get(&offset)?;
+                if entry.1 != "table" || *count < 1 || *stride != 2
+                    || !matches!(kind.as_str(), "integer" | "word")
+                {
+                    return None;
+                }
+                let prefix = if self.ctx.local_tables.contains(&offset) { "" } else { &self.ctx.prefix };
+                Some(format!("{prefix}{}[0]", entry.0))
+            })
             .or_else(|| {
                 let (name, kind, _) = s1b_help::record_field_at(&self.ctx, offset)?;
                 matches!(kind.as_str(), "word" | "integer").then_some(name)

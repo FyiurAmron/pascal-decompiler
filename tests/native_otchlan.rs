@@ -335,6 +335,15 @@ mod splice_source {
         &plan().sources["TPD0D57.PAS"]
     }
 
+    mod adjacent_word_clears {
+        #[test]
+        fn gap_tail_and_table_head_keep_distinct_owners() {
+            let unit = super::host();
+            assert!(unit.contains("W3BC6: array[0..477] of Word absolute F3BC6;"));
+            assert!(unit.contains("  W3BC6[476] := 0;\n  W3BC6[477] := 0;\n  G3F82[0] := 0;"));
+        }
+    }
+
     mod integer_plus_word_call {
         #[test]
         fn reloads_signed_operand_after_call() {

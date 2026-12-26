@@ -980,6 +980,9 @@ fn reconstruct_bundle_attempt(
                         if let Some(record) = block {
                             context.program_gaps.extend(record.integer_gaps.iter().map(|&at| (at, 2)));
                         }
+                        if let (Some(owner), Some(code)) = (block, model.unit_streams.get(paragraph)) {
+                            bind_zeroed_gap_words(&mut context, owner, &vars.gaps, code, &mut absolute_lines);
+                        }
                     }
                     if let Some(plan) = &low_data_plan {
                         plan.bind_unit(&mut context, *paragraph);
@@ -1530,6 +1533,47 @@ fn main_prefix_gaps(
     let gaps = [items[0].clone(), ("filler".into(), system.start, end - system.start)];
     let layouts = GlobalLayouts { overlays: &HashSet::new(), ..layouts };
     crate::data_layout::global_record(&gaps, *base, &HashSet::new(), layouts, true).map(|block| block.fields)
+}
+
+/// A run of independent word clears can start in the tail of a byte
+/// gap and finish at the first element of a word table. Keep the table
+/// bounds and expose only the cleared gap cells through a private view.
+fn bind_zeroed_gap_words(
+    ctx: &mut crate::s1b::SpanCtx, owner: &GlobalRecord, gaps: &IndexMap<i64, i64>,
+    code: &[crate::span::MInsn], declarations: &mut Vec<String>,
+) {
+    for (pos, row) in code.windows(6).enumerate() {
+        let Some((at, _)) = crate::s1a::word_zero_assign(row, 4) else { continue };
+        if !ctx.table_layouts.get(&at).is_some_and(|(count, stride, kind, _)| {
+            *count > 0 && *stride == 2 && matches!(kind.as_str(), "integer" | "word")
+        }) || !owner.names.get(&at).is_some_and(|entry| entry.1 == "table") {
+            continue;
+        }
+        let Some((&base, &size)) = gaps.iter().find(|&(&base, &size)| {
+            base + size == at && size >= 4 && size % 2 == 0 && base % 2 == 0
+        }) else { continue };
+        let anchor = format!("  F{base:04X}: array[0..{}] of Byte;", size - 1);
+        if !owner.fields.iter().any(|line| line.starts_with(&anchor)) {
+            continue;
+        }
+        let mut start = at;
+        let mut cursor = pos + 4;
+        while cursor >= 2 && start > base && code[cursor - 1].end() == code[cursor].addr
+            && crate::s1a::word_zero_assign(code, cursor as i64 - 2) == Some((start - 2, 5))
+            && !ctx.variables.contains_key(&(start - 2))
+        {
+            cursor -= 2;
+            start -= 2;
+        }
+        if at - start < 4 {
+            continue;
+        }
+        declarations.push(format!("  W{base:04X}: array[0..{}] of Word absolute F{base:04X};", size / 2 - 1));
+        for offset in (start..at).step_by(2) {
+            ctx.variables.insert(offset, (format!("W{base:04X}[{}]", (offset - base) / 2), "word".into()));
+            ctx.local_names.insert(offset);
+        }
+    }
 }
 
 fn bundle_variable_symbols(
