@@ -7768,6 +7768,52 @@ impl Engine {
         Some((self.take(pos, span.iter().map(|i| i.raw.len() as i64).sum())?, line))
     }
 
+    /// TPC saves K * T[I].B in CX while recomputing DI for T[I].A.
+    fn byte_indexed_product(&self, pos: i64, counter: crate::m1::Counter4, stride: i64)
+        -> Option<(String, i64)>
+    {
+        let ("counter", "local", depth, 0) = counter else { return None };
+        let rows = self.insns.get(pos as usize..pos as usize + 14)?;
+        let (index, kind) = self.ctx.frame_locals.get(&depth)?;
+        if kind != "byte" || s1a::index_counter_load(&rows[0])? != ("local", depth, 1)
+            || rows[0].raw.len() != (if depth <= 128 { 3 } else { 4 })
+            || rows[2].raw.first() != Some(&0xba) || stride < 5 || stride % 2 == 0
+            || rows[7].raw != [0x8b, 0xc8]
+            || !rows[..5].iter().zip(&rows[8..13]).all(|(a, b)| a.raw == b.raw)
+            || rows.iter().any(|i| i.reloc)
+            || rows[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let (scale, source, _) = s1a::ifield_mul_consumer(rows, 5, 14)?;
+        if !rows[6].raw.starts_with(&[0xf7, 0xa5]) || rows[6].raw.len() != 4
+            || !(7..=32767).contains(&scale) || scale & (scale - 1) == 0
+        {
+            return None;
+        }
+        let &[0x89, 0x8d, lo, hi] = rows[13].raw.as_slice() else { return None };
+        let dest = i64::from(u16::from_le_bytes([lo, hi]));
+        for (&base, layout) in &self.ctx.record_layouts {
+            if layout.stride != stride || !matches!(layout.lo, 0 | 1) {
+                continue;
+            }
+            let origin = base - layout.lo * stride;
+            let (src, dst) = (source - origin, dest - origin);
+            let integer = |off| layout.fields.iter().any(|(o, k, _)| *o == off && k == "integer");
+            if !integer(src) || !integer(dst) {
+                continue;
+            }
+            let name = s1b_help::record_name(&self.ctx, base)?;
+            let item = format!("{name}[{index}]");
+            let line = format!("  {item}.F{dst:04X} := {scale} * {item}.F{src:04X};");
+            if line.len() > crate::s1b::STATEMENT_CAP {
+                return None;
+            }
+            return Some((line, self.take(pos, rows[13].end() - rows[0].addr)?));
+        }
+        None
+    }
+
     /// Twin of `attempt_ifield_word_read`: `W := T[i].F`.
     pub fn attempt_ifield_word_read(&mut self, pos: i64) -> RowVerdict {
         let total = self.insns.len() as i64;
@@ -7818,6 +7864,12 @@ impl Engine {
         }
         if end + 2 > total {
             return RowVerdict::Next;
+        }
+        if end == pos + 5 {
+            if let Some((statement, stop)) = self.byte_indexed_product(pos, counter, factor) {
+                self.commit_flat(pos, stop, statement);
+                return RowVerdict::Commit(stop);
+            }
         }
         if end == pos + 3 {
             if let Some((statement, stop)) = self.word_field_update(pos, counter, factor) {
