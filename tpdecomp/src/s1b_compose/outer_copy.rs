@@ -6,6 +6,56 @@ use crate::s1b_help::{imul_immediate, push_immediate, ImulSource};
 use crate::s6::MInsn;
 
 impl Engine {
+    // Copy the suffix to the next row and delete it from the current row.
+    // Both calls recompute the identical source address and bounds.
+    fn split_outer_row(&mut self, pos: i64, temp: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..pos as usize + 74)?;
+        let stop = self.straight_group(pos, code.len())?;
+        if !self.has_link() || !self.helper_named(pos + 31, "str_copy_fn")
+            || !self.helper_named(pos + 44, "str_insert") || !self.helper_named(pos + 73, "str_delete")
+            || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr))
+            || !same_ops(&code[3..31], &code[45..73])
+            || !same_ops(&code[3..6], &code[32..35]) || code[35].raw != [0x40]
+            || !same_ops(&code[6..13], &code[36..43])
+            || !same_ops(&code[4..10], &code[20..26])
+        {
+            return None;
+        }
+        let raw = |i: usize| code[i].raw.as_slice();
+        let link = [0x8b, 0x7e, 4];
+        let (0, ImulSource::Register(0), stride) = imul_immediate(&code[6])? else { return None };
+        if raw(3) != link || raw(5) != [0x98] || raw(7) != link || raw(8) != [0x36,0x8b,0x7d,4]
+            || raw(9) != [3,0xf8] || !matches!(raw(10), [0x81,0xc7,_,_])
+            || raw(11) != [0x16] || raw(12) != [0x57] || raw(13) != link
+            || raw(14) != raw(17) || raw(15) != [0x98] || raw(16) != [0x50]
+            || raw(18) != [0x98] || raw(19) != [0x8b,0xd0]
+            || !matches!(raw(26), [0x36,0x8a,0x85,_,_]) || raw(26)[3..] != raw(10)[2..]
+            || raw(27) != [0x30,0xe4] || raw(28) != [0x2b,0xc2] || raw(29) != [0x40]
+            || raw(30) != [0x50] || push_immediate(&code[43])? != stride - 1
+        {
+            return None;
+        }
+        let signed = |i| {
+            let &[0x36,0x8a,0x45,d] = raw(i) else { return None };
+            let (name, kind) = self.outer_local(i64::from(d as i8))?;
+            (kind == "byte").then(|| format!("ShortInt({name})"))
+        };
+        let row = signed(4)?;
+        let start = signed(14)?;
+        let array = self.outer_string_array(2, -displacement(raw(10), 2)?, stride)?;
+        let source = format!("{array}[{row}]");
+        let args = format!("{source}, {start},");
+        let count = format!("    Length({source}) - {start} + 1);");
+        let lines = vec![format!("  {array}[{row} + 1] := Copy({args}"), count.clone(),
+            format!("  Delete({args}"), count];
+        if lines.iter().any(|s| s.len() > STATEMENT_CAP) { return None; }
+        self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(1);
+        self.ctx.chain_temps.push((temp, 1));
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(code[0].addr, (code[73].end(), lines));
+        Some(stop)
+    }
+
     fn copy_bounds(&self, code: &[MInsn], depth: i64, source: &str) -> Option<(String, usize)> {
         match code {
             [first, load, widen, sub, push, ..] if push.raw == [0x50] => {
@@ -80,15 +130,29 @@ impl Engine {
         Some((target, code.len() - tail.len() + 5))
     }
 
-    pub(super) fn outer_copy(&mut self, pos: i64) -> Option<i64> {
+    // Linked units skip the composition scan. Only admit the paired
+    // Copy/Delete here; the ordinary Copy rows have separate unit gates.
+    pub(crate) fn unit_row_split(&mut self, pos: i64) -> Option<i64> {
+        let temp = self.outer_copy_temp(pos)?;
+        self.split_outer_row(pos, temp)
+    }
+
+    fn outer_copy_temp(&self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         let (temp, _) = lea_str_arm(code, 0)?;
-        let (depth, _) = lea_str_arm(code, 3)?;
-        if temp != self.ctx.sub_sp || depth > temp - 256 || !self.temp_scratch_free(temp, None)
+        if temp != self.ctx.sub_sp || !self.temp_scratch_free(temp, None)
             || self.ctx.frame_locals.keys().any(|&d| d > temp - 256)
         {
             return None;
         }
+        Some(temp)
+    }
+
+    pub(super) fn outer_copy(&mut self, pos: i64) -> Option<i64> {
+        let temp = self.outer_copy_temp(pos)?;
+        let code = self.insns.get(pos as usize..)?;
+        let Some((depth, _)) = lea_str_arm(code, 3) else { return self.split_outer_row(pos, temp) };
+        if depth > temp - 256 { return None; }
         let (_, source) = self.frame_string(depth)?;
         let (bounds, args) = self.copy_bounds(&code[6..], depth, &source)?;
         let dest = code.get(7 + args..)?;
@@ -113,4 +177,17 @@ impl Engine {
         self.found.flats.insert(code[0].addr, (code[count - 1].end(), vec![line]));
         Some(stop)
     }
+}
+
+fn same_ops(a: &[MInsn], b: &[MInsn]) -> bool {
+    a.iter().map(|i| &i.raw).eq(b.iter().map(|i| &i.raw))
+}
+
+#[test]
+fn repeated_row_load_requires_matching_displacement() {
+    let code = crate::s6::disassemble_rs(
+        &[0x36,0x8a,0x45,0xfd, 0x36,0x8a,0x45,0xfd, 0x36,0x8a,0x45,0xfc],
+        0, &Default::default());
+    assert!(same_ops(&code[..1], &code[1..2]));
+    assert!(!same_ops(&code[..1], &code[2..]));
 }

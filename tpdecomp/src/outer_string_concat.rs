@@ -232,6 +232,41 @@ mod tests {
     }
 
     #[test]
+    fn unit_split_requires_matching_delete_and_free_workspace() {
+        let link = [0x8b, 0x7e, 4];
+        let row = [0x36, 0x8a, 0x45, 0xfe, 0x98];
+        let scale = [0x6b, 0xc0, 29, 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8];
+        let address = [0x81, 0xc7, 0xe3, 0xfd, 0x16, 0x57];
+        let col = [0x36, 0x8a, 0x45, 0xff, 0x98];
+        let args = [
+            &link[..], &row, &scale, &address, &link, &col, &[0x50], &col, &[0x8b, 0xd0],
+            &row, &scale, &[0x36, 0x8a, 0x85, 0xe3, 0xfd, 0x30, 0xe4, 0x2b, 0xc2, 0x40, 0x50],
+        ].concat();
+        let code = [
+            &[0x8d, 0xbe, 0, 0xff, 0x16, 0x57][..], &args, &[0x9a, 1, 0, 8, 0],
+            &link, &row, &[0x40], &scale, &address, &[0x6a, 28, 0x9a, 3, 0, 8, 0],
+            &args, &[0x9a, 2, 0, 8, 0],
+        ].concat();
+        let mut ctx = scan(false).ctx.clone();
+        ctx.body_end = code.len() as i64;
+        let parent = ctx.outer_frames.get_mut(&0).unwrap();
+        parent.insert(1, ("J".into(), "byte".into()));
+        parent.insert(2, ("I".into(), "byte".into()));
+        ctx.helpers.get_mut(&1).unwrap().name = "str_copy_fn".into();
+        ctx.helpers.get_mut(&2).unwrap().name = "str_delete".into();
+        let mut e = Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false);
+        e.ctx.sub_sp += 2;
+        assert_eq!(e.unit_row_split(0), None);
+        e.ctx.sub_sp -= 2;
+        e.insns[46].raw[3] = 0xfd;
+        assert_eq!(e.unit_row_split(0), None);
+        e.insns[46].raw[3] = 0xfe;
+        assert_eq!(e.unit_row_split(0), Some(74));
+        assert!(e.found.flats[&0].1[0].starts_with("  L200[ShortInt(I) + 1] := Copy("));
+        assert!(e.found.flats[&0].1[2].starts_with("  Delete(L200[ShortInt(I)], ShortInt(J),"));
+    }
+
+    #[test]
     fn writes_back_and_leaves_jump() {
         for (sum, index) in [(true, "L254 + L256 - 1"), (false, "L2")] {
             let mut e = scan(sum);
