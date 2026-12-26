@@ -6384,18 +6384,56 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_delete`.
-    pub fn attempt_delete(&mut self, pos: i64) -> RowVerdict {
+    // G+ leaves the destination of a var parameter in ES:DI. Only a
+    // complete LES arm establishes the identity of the length byte.
+    fn delete_immediate_count(&self, pos: i64) -> Option<(String, String, String, i64)> {
+        let (kind, dst, index) = s1a::delete_destination(&self.insns, pos)?;
+        let name = match kind {
+            "ptr" => s1b_help::far_string_param(&self.ctx, dst, true)?,
+            "lea" => self.frame_string(dst)?.1,
+            _ => return None,
+        };
+        let v = &self.insns;
+        let (text, count_pos) = if kind == "ptr" && v.get(index as usize)?.raw == [0x26, 0x8a, 0x05] {
+            if v.get(index as usize + 1)?.raw != [0x30, 0xe4] {
+                return None;
+            }
+            let (imm, steps, push) = crate::m1::word_push_adjust(v, index + 2);
+            if imm != 0 || !(-1..=1).contains(&steps) || push != index + 2 + steps.abs()
+                || v.get(push as usize)?.raw != [0x50]
+                || v[index as usize..=push as usize].iter().any(|i| i.reloc)
+            {
+                return None;
+            }
+            let suffix = match steps { -1 => " - 1", 1 => " + 1", _ => "" };
+            (format!("Length({name}){suffix}"), push + 1)
+        } else {
+            let arg = crate::m1::word_push_arg(v, index)?;
+            let (tag, val) = push_arg_kind_val(&arg);
+            (self.index_text(tag, &val, true)?, index + arg.count())
+        };
+        let count = s1b_help::push_immediate(v.get(count_pos as usize)?)?;
+        let call = v.get(count_pos as usize + 1)?;
+        if !self.is_helper(call, "str_delete") {
+            return None;
+        }
+        Some((name, text, count.to_string(), call.end() - v[pos as usize].addr))
+    }
+
+    fn delete_args(&mut self, pos: i64) -> Option<(String, String, String, i64)> {
+        if self.ctx.g_plus {
+            if let Some(args) = self.delete_immediate_count(pos) {
+                return Some(args);
+            }
+        }
         let hit = std::panic::catch_unwind(|| {
             s1a::delete_call(&self.insns, pos, &self.helper_names)
         })
         .ok()
         .flatten();
-        let Some((dst_kind, dst, iarg, carg, byte_length)) = hit else {
-            return RowVerdict::Next;
-        };
+        let (dst_kind, dst, iarg, carg, byte_length) = hit?;
         if dst_kind == "split" {
-            return RowVerdict::Next;
+            return None;
         }
         let dst_text = if dst_kind == "ptr" {
             s1b_help::far_string_param(&self.ctx, dst, true)
@@ -6411,16 +6449,14 @@ impl Engine {
         let (ckind, cval) = push_arg_kind_val(&carg);
         let index_text = self.index_text(ikind, &ival, true);
         let count_text = self.index_text(ckind, &cval, true);
-        if dst_text.is_none() || index_text.is_none() || count_text.is_none()
-        {
+        Some((dst_text?, index_text?, count_text?, byte_length))
+    }
+
+    pub fn attempt_delete(&mut self, pos: i64) -> RowVerdict {
+        let Some((dst, index, count, byte_length)) = self.delete_args(pos) else {
             return RowVerdict::Next;
-        }
-        let line = format!(
-            "  Delete({}, {}, {});",
-            dst_text.unwrap(),
-            index_text.unwrap(),
-            count_text.unwrap()
-        );
+        };
+        let line = format!("  Delete({dst}, {index}, {count});");
         if line.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }

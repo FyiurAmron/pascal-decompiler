@@ -8727,18 +8727,11 @@ pub fn seek_const_call(
     Some((file_off, (hi << 16) | lo, length))
 }
 
-/// Twin of `disasm.delete_call`.
-pub fn delete_call(
+/// Destination and first index instruction, shared by both CPU dialects.
+pub(crate) fn delete_destination(
     v: &[MInsn],
     index: i64,
-    helper_names: &HashMap<i64, String>,
-) -> Option<(
-    &'static str,
-    i64,
-    crate::m1::PushArg,
-    crate::m1::PushArg,
-    i64,
-)> {
+) -> Option<(&'static str, i64, i64)> {
     if index >= v.len() as i64 {
         return None;
     }
@@ -8799,6 +8792,22 @@ pub fn delete_call(
     } else {
         return None;
     }
+    Some((dst_kind, dst, pos))
+}
+
+/// Twin of `disasm.delete_call`.
+pub fn delete_call(
+    v: &[MInsn],
+    index: i64,
+    helper_names: &HashMap<i64, String>,
+) -> Option<(
+    &'static str,
+    i64,
+    crate::m1::PushArg,
+    crate::m1::PushArg,
+    i64,
+)> {
+    let (dst_kind, dst, mut pos) = delete_destination(v, index)?;
     let index_arg = crate::m1::word_push_arg(v, pos)?;
     pos += index_arg.count();
     let count_arg = crate::m1::word_push_arg(v, pos)?;
