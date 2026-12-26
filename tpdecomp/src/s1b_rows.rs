@@ -30,6 +30,8 @@ mod linked_literal_call;
 mod gplus_write;
 #[path = "far_predicate.rs"]
 mod far_predicate;
+#[path = "frame_readln.rs"]
+pub(crate) mod frame_readln;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -18008,6 +18010,9 @@ impl Engine {
 
     /// Twin of `attempt_readln`: ReadLn forms.
     pub fn attempt_readln(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.frame_readln(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let hit = s1a::readln_call(&self.insns, pos, &self.helper_names);
         if hit.is_none() {
             let local = std::panic::catch_unwind(|| {

@@ -85,7 +85,7 @@ mod tests {
         let mut code = body.to_vec();
         code.extend([0x9a, 8, 0, 3, 0]);
         let mut ctx = SpanCtx {
-            g_plus: true, spans: vec![0], body_end: code.len() as i64, system_seg: Some(3),
+            g_plus: true, rtl_safe: true, spans: vec![0], body_end: code.len() as i64, system_seg: Some(3),
             ..SpanCtx::default()
         };
         ctx.helpers.insert(8, HelperMirror {

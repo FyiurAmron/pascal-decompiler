@@ -244,6 +244,7 @@ pub(crate) fn convert_span(
     let mut evidence = frame_layout::linked_frame_evidence_for_dialect(
         &insns, &helpers, &starts, returns, context.paragraph, cross_bytes.as_ref(), context.g_plus,
     );
+    crate::s1b_rows::frame_readln::collect(&insns, &context, &mut evidence);
     if !own_procedure {
         evidence.arguments.extend(shared_string_args(&insns, &context));
     }
