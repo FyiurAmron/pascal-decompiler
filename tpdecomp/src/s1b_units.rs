@@ -112,7 +112,14 @@ impl Engine {
         }
         let addr = self.insns.get(at as usize)?.addr;
         let start = self.ctx.spans.iter().copied().filter(|&start| start <= addr).max()?;
-        self.ctx.entries.get(&self.ctx.paragraph)?.get(&start).cloned()
+        // A private routine can be absent from the public entry map.
+        // Use the declaration's generated name only for a known Word
+        // function, keeping any explicit entry rename.
+        let public = self.ctx.entries.get(&self.ctx.paragraph).is_some_and(|e| e.contains_key(&start));
+        if !public && self.ctx.results.get(&start).map(String::as_str) != Some("Word") {
+            return None;
+        }
+        Some(s1b_help::own_name(&self.ctx, start))
     }
 
     /// A load into `ax` at `pos`, and the position after it.
