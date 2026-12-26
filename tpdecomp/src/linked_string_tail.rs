@@ -1,29 +1,81 @@
-//! A nested procedure forwards its owner's frame after a string and scalars.
+//! A value string followed by scalar arguments and a static link.
+use super::{forward_pair, matrix_call};
 use crate::s1b::{Engine, STATEMENT_CAP};
-use crate::s1b_help::{own_name, pas_string_literal, push_immediate};
+use crate::s1b_help::{immediate_argument, own_name, push_immediate};
+use crate::s6::MInsn;
 
 enum Actual {
     Literal(i64),
-    Text(String),
-    Outer(String, String),
+    Text,
+    Scalar(String, String),
+    Length(String),
 }
 
-fn immediate(value: i64, formal: &str) -> Option<String> {
-    // G+ pushes the sign-extended low byte even for a Byte formal.
-    match formal {
-        "Byte" => Some((i8::try_from(value).ok()? as u8).to_string()),
-        "ShortInt" => Some(i8::try_from(value).ok()?.to_string()),
-        "Integer" => Some(value.to_string()),
-        "Word" => Some((value as u16).to_string()),
-        "Boolean" if value == 0 => Some("False".into()),
-        "Boolean" if value == 1 => Some("True".into()),
-        _ => None,
+// The same local string is addressed for the call and read for Length.
+// TPC 7.0 emits ADD AX,imm16 for + (-n), but SUB AX,n for - n.
+fn length_tail(code: &[MInsn], depth: i64, name: &str) -> Option<String> {
+    let [load, clear, save, base, sub, copy, shift, add, adjust, push] = code.get(..10)? else { return None };
+    let &[0xb8, lo, hi] = base.raw.as_slice() else { return None };
+    let &[0x05, a, b] = adjust.raw.as_slice() else { return None };
+    let base = i16::from_le_bytes([lo, hi]);
+    let bias = i16::from_le_bytes([a, b]);
+    if crate::s1a::index_counter_load(load)? != ("local", depth, 1)
+        || (depth <= 128) != (load.raw.len() == 3) || clear.raw != [0x30, 0xe4]
+        || save.raw != [0x8b, 0xd0] || base <= 0 || sub.raw != [0x2b, 0xc2]
+        || copy.raw != [0x8b, 0xf0] || shift.raw != [0xd1, 0xe0] || add.raw != [1, 0xf0]
+        || !(-32767..=-3).contains(&bias) || push.raw != [0x50]
+    {
+        return None;
     }
+    Some(format!("({base} - Length({name})) * 3 + ({bias})"))
 }
 
 impl Engine {
+    // When DI supplies both the argument loads and the link, only exact
+    // SS loads and scalar pushes may intervene before PUSH DI.
+    fn string_tail_link(&self, pos: usize, actuals: &mut Vec<Actual>) -> Option<(i64, i64)> {
+        if let Some(call) = self.scalar_link_target(pos) {
+            return Some(call);
+        }
+        let code = self.insns.get(pos..)?;
+        let hops = matrix_call::link(code)?;
+        if !self.has_link() || code.get(hops)?.raw == [0x57] {
+            return None;
+        }
+        let mut at = hops;
+        while code.get(at)?.raw != [0x57] {
+            let (width, disp) = if let Some(d) = matrix_call::ss(&code[at], 0x8a, 0x45) {
+                if code.get(at + 1)?.raw != [0x50] {
+                    return None;
+                }
+                at += 2;
+                (1, d)
+            } else {
+                let d = forward_pair::frame_push(&code[at], true)?;
+                at += 1;
+                (2, d)
+            };
+            let (name, kind) = if disp > 0 {
+                self.ancestor_scalar(hops, disp, width)?
+            } else {
+                self.ancestor_local(hops, disp)?
+            };
+            if !matches!((width, kind.as_str()), (2, "word" | "integer")
+                | (1, "byte" | "shortint" | "boolean" | "char"))
+            {
+                return None;
+            }
+            actuals.push(Actual::Scalar(name, kind));
+        }
+        let call = code.get(at + 1)?;
+        let target = call.branch_target?;
+        let owner = crate::nested::parameters::owners(&self.ctx, self.own_start()?).nth(hops - 1)?;
+        (matches!(call.raw.as_slice(), [0xe8, _, _]) && self.ctx.nested_owners.get(&target) == Some(&owner))
+            .then_some((target, call.end()))
+    }
+
     pub(super) fn linked_string_tail(&mut self, pos: i64) -> Option<i64> {
-        if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() || !self.has_link() {
+        if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
             return None;
         }
         let code = self.insns.get(usize::try_from(pos).ok()?..)?;
@@ -32,73 +84,45 @@ impl Engine {
             actuals.push(Actual::Literal(value));
         }
         let mut at = actuals.len();
-        let (source, id, bytes) = crate::m1::str_chain_arm(code, at as i64)?;
-        let text = match source {
-            "lit" => {
-                let literal = self.ctx.record_text.get(&id)?;
-                (literal.len() <= 255).then(|| pas_string_literal(literal))?
-            }
-            "lea" if bytes == (if id <= 128 { 5 } else { 6 }) => {
-                let (name, kind) = self.ctx.frame_locals.get(&id)?;
-                (kind == "string").then(|| name.clone())?
+        let string_pos = pos + at as i64;
+        let (source, id, 3) = crate::s1a::string_ptr_arm(code, at as i64)? else { return None };
+        let local = match source {
+            "cs" if self.ctx.run_order.is_empty() || self.ctx.run_order.contains(&id) => None,
+            "ss" if (id <= 128) == (code[at].raw.len() == 3) => {
+                let (scope, name) = self.frame_string(id)?;
+                let cap = self.ctx.frame_caps.get(&id).copied().unwrap_or(255);
+                if scope != "local" || !(1..=255).contains(&cap) {
+                    return None;
+                }
+                Some((name, cap))
             }
             _ => return None,
         };
-        actuals.push(Actual::Text(text));
+        actuals.push(Actual::Text);
         let before_tail = actuals.len();
         at += 3;
+        if let Some((name, _)) = &local {
+            if let Some(expr) = length_tail(&code[at..], id, name) {
+                actuals.push(Actual::Length(expr));
+                at += 10;
+            }
+        }
         while let Some(value) = push_immediate(code.get(at)?) {
             actuals.push(Actual::Literal(value));
             at += 1;
         }
-        // The string setup overwrote DI, so the first parent access must
-        // reload it. Subsequent SS:[DI+disp] arguments reuse that same DI.
-        if code.get(at)?.raw != [0x8b, 0x7e, 4] {
-            return None;
-        }
-        at += 1;
-        while code.get(at)?.raw != [0x57] {
-            let (byte, disp) = match code[at].raw.as_slice() {
-                &[0x36, 0xff, 0x75, d] => (false, i64::from(d as i8)),
-                &[0x36, 0x8a, 0x45, d] => (true, i64::from(d as i8)),
-                &[0x36, op, mode, a, b] if matches!((op, mode), (0xff, 0xb5) | (0x8a, 0x85)) => {
-                    let d = i16::from_le_bytes([a, b]);
-                    if d >= -128 {
-                        return None;
-                    }
-                    (op == 0x8a, i64::from(d))
-                }
-                _ => return None,
-            };
-            at += 1;
-            if byte {
-                if code.get(at)?.raw != [0x50] {
-                    return None;
-                }
-                at += 1;
-            }
-            let (name, kind) = self.outer_local(disp)?;
-            if !matches!((byte, kind.as_str()), (false, "word" | "integer")
-                | (true, "byte" | "shortint" | "boolean" | "char"))
-            {
-                return None;
-            }
-            actuals.push(Actual::Outer(name, kind));
-        }
+        let (target, end) = self.string_tail_link(pos as usize + at, &mut actuals)?;
         if actuals.len() == before_tail {
             return None;
         }
-        let call = code.get(at + 1)?;
-        let target = call.branch_target?;
-        let stop = pos + at as i64 + 2;
-        if !matches!(call.raw.as_slice(), [0xe8, _, _])
-            || self.ctx.nested_owners.get(&target)? != self.ctx.nested_owners.get(&self.own_start()?)?
-            || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
-            || code[..at + 2].windows(2).any(|p| p[0].end() != p[1].addr)
-            || code[..at + 2].iter().enumerate().any(|(i, ins)| {
-                ins.reloc || (i != 0 && self.label_addrs.contains(&ins.addr))
+        let stop = self.take(pos, end - code[0].addr)?;
+        let span = code.get(..(stop - pos) as usize)?;
+        if self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
+            || span.windows(2).any(|p| p[0].end() != p[1].addr)
+            || span.iter().enumerate().any(|(i, ins)| {
+                ins.reloc || self.ctx.unlifted_sites.contains(&ins.addr)
+                    || (i != 0 && (self.label_addrs.contains(&ins.addr) || self.jumpers.contains_key(&ins.addr)))
             })
-            || self.take(pos, call.end() - code[0].addr) != Some(stop)
         {
             return None;
         }
@@ -109,16 +133,33 @@ impl Engine {
             return None;
         }
         let mut args = Vec::new();
-        for (actual, slot) in actuals.into_iter().zip(slots) {
+        let mut offset = 6;
+        for (actual, slot) in actuals.into_iter().zip(slots).rev() {
+            if slot.offset != offset {
+                return None;
+            }
             args.push(match actual {
-                Actual::Text(text) if slot.size == 4 && slot.typename == "string" => text,
-                Actual::Literal(value) if slot.size == 2 => immediate(value, &slot.typename)?,
-                Actual::Outer(name, kind) if slot.size == 2 && kind.eq_ignore_ascii_case(&slot.typename) => name,
+                Actual::Text if slot.size == 4 && slot.typename == "string" => {
+                    let cap = slot.capacity.unwrap_or(255);
+                    if !(1..=255).contains(&cap) {
+                        return None;
+                    }
+                    match &local {
+                        Some((name, size)) if *size <= cap => name.clone(),
+                        None => self.cs_literal_arg(string_pos, slot.capacity)?.1,
+                        _ => return None,
+                    }
+                }
+                Actual::Literal(value) => immediate_argument(value, slot)?,
+                Actual::Scalar(name, kind) if slot.size == 2 && kind.eq_ignore_ascii_case(&slot.typename) => name,
+                Actual::Length(expr) if slot.size == 2 && slot.typename == "Byte" => expr,
                 _ => return None,
             });
+            offset += slot.size;
         }
+        args.reverse();
         let line = format!("  {}({});", own_name(&self.ctx, target), args.join(", "));
-        if line.len() > STATEMENT_CAP || (source == "lit" && !self.note_literal(id)) {
+        if line.len() > STATEMENT_CAP || (source == "cs" && !self.note_literal(id)) {
             return None;
         }
         self.commit_flat(pos, stop, line);
@@ -132,21 +173,29 @@ mod tests {
     use crate::s1b::{Engine, SpanCtx};
 
     fn example(args: &[u8], kinds: &[&str]) -> Engine {
+        with_link(args, kinds, false)
+    }
+
+    fn with_link(args: &[u8], kinds: &[&str], owner: bool) -> Engine {
         let mut code = args.to_vec();
-        code.extend([0x57, 0xe8]);
+        code.extend([if owner { 0x55 } else { 0x57 }, 0xe8]);
         code.extend((-(code.len() as i16) - 2 - 32).to_le_bytes());
         let mut ctx = SpanCtx {
             g_plus: true, spans: vec![0, 32], body_start: 32, body_end: 32 + code.len() as i64,
             ..Default::default()
         };
-        ctx.nested_owners.extend([(0, 128), (32, 128)]);
         ctx.record_text.insert(16, b"Test".to_vec());
         ctx.frame_locals.insert(10, ("S".into(), "string".into()));
         let link = ParamSlotMirror {
             offset: 4, size: 2, typename: "Word".into(), capacity: None,
             is_link: true, is_var: false, is_result: false,
         };
-        ctx.slots.push(link.clone());
+        if owner {
+            ctx.nested_owners.insert(0, 32);
+        } else {
+            ctx.nested_owners.extend([(0, 128), (32, 128)]);
+            ctx.slots.push(link.clone());
+        }
         let mut slots = vec![link.clone()];
         let mut offset = 6;
         for &kind in kinds.iter().rev() {
@@ -159,6 +208,81 @@ mod tests {
         slots.reverse();
         ctx.params.insert(0, slots);
         Engine::new(crate::s6::disassemble_rs(&code, 32, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn bounded_sibling_local_and_two_hop_literal() {
+        // TPC 7.0 {$G+,S-}: string[5] local at BP-10, then two Byte arguments.
+        let kinds = ["Word", "Word", "string", "Byte", "Byte"];
+        let mut e = example(&[
+            0x6a, 0, 0x6a, 18, 0x8d, 0x7e, 0xf6, 0x16, 0x57,
+            0x6a, 0, 0x6a, 0, 0x8b, 0x7e, 4,
+        ], &kinds);
+        e.ctx.frame_caps.insert(10, 5);
+        e.ctx.params[&0][2].capacity = Some(4);
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.params[&0][2].capacity = Some(5);
+        assert_eq!(e.linked_string_tail(0), Some(10));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(0, 18, S, 0, 0);"]);
+
+        let mut e = example(&[
+            0x6a, 1, 0x6a, 17, 0xbf, 16, 0, 0x0e, 0x57, 0x6a, 12, 0x6a, 255,
+            0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4,
+        ], &kinds);
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.nested_owners.extend([(32, 64), (64, 128)]);
+        e.ctx.params[&0][2].capacity = Some(3);
+        assert_eq!(e.linked_string_tail(0), None);
+        assert!(e.found.order.is_empty() && e.consumed.is_empty());
+        e.ctx.params[&0][2].capacity = Some(4);
+        assert_eq!(e.linked_string_tail(0), Some(11));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(1, 17, 'Test', 12, 255);"]);
+        assert_eq!(e.found.order, [16]);
+    }
+
+    #[test]
+    fn two_hop_scalar_must_belong_to_the_frame_passed_in_di() {
+        let mut e = example(&[
+            0xbf, 16, 0, 0x0e, 0x57, 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4,
+            0x36, 0x8a, 0x45, 0xfe, 0x50,
+        ], &["string", "Byte"]);
+        e.ctx.nested_owners.extend([(32, 64), (64, 128)]);
+        e.ctx.outer_frames.entry(32).or_default().insert(2, ("Nearer".into(), "byte".into()));
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.outer_frames.entry(64).or_default().insert(2, ("Flag".into(), "byte".into()));
+        assert_eq!(e.linked_string_tail(0), Some(9));
+        assert_eq!(e.found.flats[&32].1, ["  P0000('Test', Flag);"]);
+    }
+
+    #[test]
+    fn owner_passes_length_of_the_same_string_then_pushes_bp() {
+        // TPC 7.0 emits 05 FB FF for + (-5), but 2D 05 00 for - 5.
+        let mut e = with_link(&[
+            0x6a, 6, 0x6a, 9, 0x8d, 0xbe, 0x20, 0xf6, 0x16, 0x57,
+            0x8a, 0x86, 0x20, 0xf6, 0x30, 0xe4, 0x8b, 0xd0, 0xb8, 33, 0,
+            0x2b, 0xc2, 0x8b, 0xf0, 0xd1, 0xe0, 1, 0xf0, 5, 0xfb, 0xff, 0x50, 0x6a, 254,
+        ], &["Word", "Word", "string", "Byte", "Byte"], true);
+        e.ctx.frame_locals.insert(2528, ("Line".into(), "string".into()));
+        e.insns[5].raw[2] += 1;
+        assert_eq!(e.linked_string_tail(0), None);
+        e.insns[5].raw[2] -= 1;
+        e.ctx.params[&0][3].offset += 2;
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.params[&0][3].offset -= 2;
+        assert_eq!(e.linked_string_tail(0), Some(18));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(6, 9, Line, (33 - Length(Line)) * 3 + (-5), 254);"]);
+    }
+
+    #[test]
+    fn owner_rejects_noncanonical_byte_and_hidden_slot_mismatch() {
+        let mut e = with_link(&[0xbf, 16, 0, 0x0e, 0x57, 0x68, 255, 0], &["string", "Byte"], true);
+        assert_eq!(e.linked_string_tail(0), None);
+        let mut e = with_link(&[0xbf, 16, 0, 0x0e, 0x57, 0x6a, 255], &["string", "ShortInt"], true);
+        e.ctx.params[&0][2].is_link = false;
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.params[&0][2].is_link = true;
+        assert_eq!(e.linked_string_tail(0), Some(6));
+        assert_eq!(e.found.flats[&32].1, ["  P0000('Test', -1);"]);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! G+ scalar expressions immediately before a CS string and a static link.
+//! G+ scalar expressions immediately before a string and a static link.
 use crate::s1b::Engine;
 use crate::s1b_help::{self as help, ImulSource};
 use crate::s1a;
@@ -7,6 +7,23 @@ impl Engine {
     pub(in crate::s1b_rows) fn pushed_coordinate(&self, pos: usize) -> Option<(String, usize)> {
         let code = self.insns.get(pos..)?;
         let load = code.first()?;
+        if let Some(("local", depth, 1)) = s1a::index_counter_load(load) {
+            if let Some((_, name)) = self.frame_string(depth) {
+                use crate::index_expr::{self, Expr, LiveDi, Source, Widen};
+                let parsed = index_expr::parse(code, LiveDi::None)?;
+                let Expr::Scale(inner, 3) = parsed.expr else { return None };
+                let Expr::Scale(base, 2) = *inner else { return None };
+                if *base != Expr::Leaf(Source::Frame(-depth), Widen::Unsigned)
+                    || parsed.reg != 0 || !parsed.uses_si { return None; }
+                let [save, constant, sub, push, ..] = code.get(parsed.end..)? else { return None };
+                let &[0xb8, lo, hi] = constant.raw.as_slice() else { return None };
+                let right = i16::from_le_bytes([lo, hi]);
+                if save.raw != [0x8b, 0xd0] || right <= 0 || sub.raw != [0x2b, 0xc2] || push.raw != [0x50] {
+                    return None;
+                }
+                return Some((format!("{right} - Length({name}) * 6"), pos + parsed.end + 4));
+            }
+        }
         let (mut text, mut at) = if let Some((0, ImulSource::Frame(disp), factor)) = help::imul_immediate(load) {
             let (name, kind) = self.ctx.frame_locals.get(&-disp)?;
             if disp >= 0 || !matches!(kind.as_str(), "integer" | "word")

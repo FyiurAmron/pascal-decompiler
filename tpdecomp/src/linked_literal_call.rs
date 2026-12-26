@@ -1,4 +1,4 @@
-//! G+ nested procedure calls ending in a shortstring constant and a frame link.
+//! G+ nested procedure calls ending in a short string and a frame link.
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::{s1a, s1b_help};
 
@@ -97,14 +97,22 @@ impl Engine {
                 _ => return None,
             });
         }
-        let (offset, text, next) = self.cs_literal_arg(at, string.capacity)?;
-        if next != at + 3 || (!self.ctx.run_order.is_empty() && !self.ctx.run_order.contains(&offset)) {
-            return None;
-        }
+        let (text, literal) = if let Some((offset, text, next)) = self.cs_literal_arg(at, string.capacity) {
+            if next != at + 3 || (!self.ctx.run_order.is_empty() && !self.ctx.run_order.contains(&offset)) {
+                return None;
+            }
+            (text, Some(offset))
+        } else {
+            let ("lea", depth, _) = crate::m1::str_chain_arm(&self.insns, at)? else { return None };
+            let (space, name) = self.frame_string(depth)?;
+            if space != "local" || self.ctx.frame_caps.get(&depth).copied().unwrap_or(255)
+                > string.capacity.unwrap_or(255) { return None; }
+            (name, None)
+        };
         items.push(text);
         let name = s1b_help::own_name(&self.ctx, target);
         let lines = s1a::fold_call(&format!("  {name}("), &items, ");", ",", 100, STATEMENT_CAP as i64);
-        if lines.iter().any(|line| line.len() > STATEMENT_CAP) || !self.note_literal(offset) {
+        if lines.iter().any(|line| line.len() > STATEMENT_CAP) || literal.is_some_and(|off| !self.note_literal(off)) {
             return None;
         }
         self.consumed.extend(pos..stop);
@@ -129,6 +137,21 @@ mod tests {
                 is_link: offset == 4, capacity: (size == 4).then_some(3),
             }).collect());
         Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn right_aligned_frame_string_needs_no_literal() {
+        let mut ctx = sample().ctx;
+        ctx.params.get_mut(&0).unwrap()[0].typename = "Word".into();
+        ctx.frame_caps.insert(258, 3);
+        ctx.frame_locals.insert(258, ("L258".into(), "string".into()));
+        let mut code = b"\x8a\x86\xfe\xfe\x30\xe4\xd1\xe0\x8b\xf0\xd1\xe0\x01\xf0\
+            \x8b\xd0\xb8\x2c\x01\x2b\xc2\x50\x8d\xbe\xfe\xfe\x16\x57\x55\xe8".to_vec();
+        code.extend((-258i16 - code.len() as i16).to_le_bytes());
+        let mut e = Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false);
+        assert_eq!(e.linked_literal_call(0), Some(15));
+        assert_eq!(e.found.flats[&256].1, ["  P0000(300 - Length(L258) * 6, L258);"]);
+        assert!(e.found.order.is_empty());
     }
 
     #[test]
