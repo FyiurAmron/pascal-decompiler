@@ -23,6 +23,8 @@ impl Engine {
             self.outer_grid_guard(code).or_else(|| self.far_index_guard(pos))?
         } else if code[0].raw.first() == Some(&0xc4) {
             self.far_index_guard(pos)?
+        } else if let Some((left, value, branch, view)) = self.signed_grid_cell(pos, 0x80) {
+            Guard { left, right: value.to_string(), branch, views: vec![view] }
         } else {
             self.pointer_byte_guard(code)?
         };

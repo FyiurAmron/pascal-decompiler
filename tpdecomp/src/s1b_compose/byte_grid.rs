@@ -87,9 +87,83 @@ impl Engine {
         Some(ByteGridView { name, declaration, expression })
     }
 
+    // Both CMP and MOV use DX for the signed column. A local grid
+    // multiplies directly into DI; a parent grid needs DI for the link.
+    pub(crate) fn signed_grid_cell(
+        &self, pos: i64, opcode: u8,
+    ) -> Option<(String, u8, usize, (String, String))> {
+        let code = self.insns.get(pos as usize..)?;
+        let [col, cbw, save, row, extend, mul, ..] = code else { return None };
+        if cbw.raw != [0x98] || save.raw != [0x8b, 0xd0] || extend.raw != [0x98] {
+            return None;
+        }
+        let index = |bytes: &[u8]| {
+            let [0x8a, op @ (0x46 | 0x86), d @ ..] = bytes else { return None };
+            let (name, kind) = self.ctx.frame_locals.get(&-offset(d, *op == 0x46)?)?;
+            match kind.as_str() {
+                "byte" => Some(format!("ShortInt({name})")),
+                "shortint" => Some(name.clone()),
+                _ => None,
+            }
+        };
+        let (reg, ImulSource::Register(0), stride) = imul_immediate(mul)? else { return None };
+        if stride <= 6 || (stride as u64).is_power_of_two() { return None; }
+        let (hops, at, operand) = match reg {
+            7 if code.get(6)?.raw == [3, 0xfa] => (0, 7, code.get(7)?.raw.as_slice()),
+            0 if code.get(6)?.raw == [0x8b, 0x7e, 4] && code.get(7)?.raw == [3, 0xf8]
+                && code.get(8)?.raw == [3, 0xfa] => (1, 9, code.get(9)?.raw.strip_prefix(&[0x36])?),
+            _ => return None,
+        };
+        let [op, rm, disp @ .., literal] = operand else { return None };
+        let base: u8 = if hops == 0 { 3 } else { 5 };
+        let group = if opcode == 0x80 { 0x38 } else { 0 };
+        if *op != opcode || *rm & 0x3f != (base | group) || !matches!(*rm >> 6, 1 | 2) {
+            return None;
+        }
+        let grid = self.byte_grid_view(hops, -offset(disp, *rm >> 6 == 1)?, stride)?;
+        let text = format!("{}[{}, {}]", grid.expression, index(&row.raw)?, index(&col.raw)?);
+        Some((text, *literal, at + 1, (grid.name, grid.declaration)))
+    }
+
+    // TPC reads both coordinates through one captured var parameter,
+    // then reloads DI to reach the grid through a separate link chain.
+    fn far_grid_store(&self, pos: i64) -> Option<(String, u8, usize, (String, String))> {
+        if self.insns.get(pos as usize)?.raw != [0x8b, 0x7e, 4] { return None }
+        let base = self.far_base(pos)?;
+        if !base.is_var || base.typename != "Byte" { return None }
+        let col = self.far_leaf_at(&base, base.end)?;
+        if col.reg != 2 || col.width != 2 || col.index.is_some() || col.disp <= 0 { return None }
+        let code = self.insns.get(col.end as usize..)?;
+        let (0, ImulSource::Es(row), stride) = imul_immediate(code.first()?)? else { return None };
+        if row <= 0 || row == col.disp || stride <= 6 || (stride as u64).is_power_of_two() {
+            return None;
+        }
+        let hops = crate::nested::row::links(&code[1..])?;
+        let [ax, dx, store, ..] = code.get(1 + hops..)? else { return None };
+        if ax.raw != [3, 0xf8] || dx.raw != [3, 0xfa] { return None }
+        let [0x36, 0xc6, op @ (0x45 | 0x85), disp @ .., value] = store.raw.as_slice() else { return None };
+        let grid = self.byte_grid_view(hops, -offset(disp, *op == 0x45)?, stride)?;
+        let word = |d| format!("Word((@PChar(@{})[{d}])^)", base.name);
+        let cell = format!("{}[{}, {}]", grid.expression, word(row), word(col.disp));
+        Some((cell, *value, (col.end - pos) as usize + hops + 4, (grid.name, grid.declaration)))
+    }
+
     pub(crate) fn byte_grid_store(&mut self, pos: i64) -> Option<i64> {
         if self.ctx.frame_buffers.is_empty() && self.ctx.outer_buffers.is_empty() {
             return None;
+        }
+        if let Some((cell, value, count, (name, decl))) = self.signed_grid_cell(pos, 0xc6)
+            .or_else(|| self.far_grid_store(pos))
+        {
+            let line = format!("  {cell} := {value};");
+            let stop = pos + count as i64;
+            if line.len() > crate::s1b::STATEMENT_CAP || (pos..stop).any(|p| self.consumed.contains(&p)) {
+                return None;
+            }
+            self.far_span(pos, stop)?;
+            self.ctx.index_views.insert(name, decl);
+            self.commit_flat(pos, stop, line);
+            return Some(stop);
         }
         let get = |at: i64| self.insns.get(at as usize).filter(|ins| {
             !ins.reloc && !self.consumed.contains(&at) && (pos == at || !self.label_addrs.contains(&ins.addr))
@@ -97,7 +171,8 @@ impl Engine {
         let raw = |at| get(at).map(|ins| ins.raw.as_slice());
         let word = |disp| self.compose_local(disp, &["word", "integer"]).map(|v| v.text);
         let outer_word = |disp| self.outer_local(disp)
-            .filter(|(_, ty)| matches!(ty.as_str(), "integer" | "word")).map(|v| v.0);
+            .filter(|(_, ty)| matches!(ty.as_str(), "integer" | "word")).map(|v| v.0)
+            .or_else(|| self.cell_scalar(1, disp));
         let byte = |at| {
             let [0x8a, op @ (0x46 | 0x86), disp @ ..] = raw(at)? else { return None };
             let kind = match raw(at + 1)? {
@@ -131,7 +206,18 @@ impl Engine {
         if stride <= 3 || (stride as u64).is_power_of_two() || raw(add)? != [3, 0xf8] {
             return None;
         }
-        let store = add + 1 + i64::from(outer);
+        let mut store = add + 1 + i64::from(outer);
+        // A guarded write recomputes the same address after the JNE.
+        let mut guard = None;
+        if outer && store == pos + 5 && raw(store)?.starts_with(&[0x36, 0x80]) {
+            let [_, _, op @ (0x7d | 0xbd), disp @ .., value] = raw(store)? else { return None };
+            if !matches!(raw(store + 1)?, [0x75, _])
+                || get(store + 1)?.branch_target != Some(get(store + 7)?.end())
+                || (0..5).any(|n| raw(pos + n) != raw(store + 2 + n)) { return None; }
+            self.far_span(pos, store + 8)?;
+            guard = Some((-offset(disp, *op == 0x7d)?, *value));
+            store += 7;
+        }
         let (depth, literal) = match (outer, raw(store)?) {
             (false, [0xc6, op @ (0x43 | 0x83), disp @ .., value]) => (-offset(disp, *op == 0x43)?, *value),
             (true, [0x36, 0xc6, op @ (0x45 | 0x85), disp @ .., value])
@@ -139,12 +225,17 @@ impl Engine {
             _ => return None,
         };
         let grid = self.byte_grid_view(usize::from(outer), depth, stride)?;
-        let line = format!("  {}[{row}, {column}] := {literal};", grid.expression);
+        let cell = format!("{}[{row}, {column}]", grid.expression);
+        let lines = if let Some((tested, value)) = guard {
+            if tested != depth { return None; }
+            vec![format!("  if {cell} = {value} then"), format!("    {cell} := {literal};")]
+        } else { vec![format!("  {cell} := {literal};")] };
+        if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) { return None; }
         let start = get(pos)?.addr;
         let end = get(store)?.end();
         self.ctx.index_views.insert(grid.name, grid.declaration);
         self.consumed.extend(pos..=store);
-        self.found.flats.insert(start, (end, vec![line]));
+        self.found.flats.insert(start, (end, lines));
         Some(store + 1)
     }
 }
@@ -179,6 +270,34 @@ mod tests {
             ctx.frame_locals = crate::nested::frame_of(&locals);
         }
         Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn captured_word_coordinates_reload_the_grid_owner() {
+        // Static TPC 7.0 reproduced the four P3A66 stores with these
+        // word casts. Use smaller field offsets and two links here.
+        let bytes = [
+            0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6, 0x26, 0x8b, 0x55, 10,
+            0x26, 0x6b, 0x45, 8, 10, 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4,
+            3, 0xf8, 3, 0xfa, 0x36, 0xc6, 0x45, 0x9c, 7,
+        ];
+        let mut e = scan(&bytes, true);
+        e.ctx.compose = false;
+        e.ctx.nested_owners.extend([(0, 40), (40, 80)]);
+        let buffers = e.ctx.outer_buffers[&0].clone();
+        e.ctx.outer_buffers.insert(40, buffers);
+        e.ctx.params.insert(0, e.ctx.slots.clone());
+        e.ctx.params.insert(40, vec![crate::model::ParamSlotMirror {
+            offset: 6, size: 4, is_var: true, typename: "Byte".into(),
+            capacity: None, is_link: false, is_result: false,
+        }, e.ctx.slots[0].clone()]);
+        e.label_addrs.insert(16);
+        assert_eq!(e.byte_grid_store(0), None);
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        e.label_addrs.remove(&16);
+        assert_eq!(e.byte_grid_store(0), Some(9));
+        assert_eq!(e.found.flats[&0].1[0],
+            "  OuterGrid2x100x10[Word((@PChar(@A0)[8])^), Word((@PChar(@A0)[10])^)] := 7;");
     }
 
     #[test]
@@ -269,6 +388,24 @@ mod tests {
     }
 
     #[test]
+    fn guarded_grid_write_requires_identical_addresses() {
+        let address = [0x8b, 0x7e, 4, 0x36, 0x8b, 0x55, 0x98, 0x36, 0x6b, 0x45, 0x9a, 10,
+            3, 0xf8, 3, 0xfa];
+        let mut code = address.to_vec();
+        code.extend([0x36, 0x80, 0x7d, 0x9c, 13, 0x75, 21]);
+        code.extend(address);
+        code.extend([0x36, 0xc6, 0x45, 0x9c, 14]);
+        let mut e = scan(&code, true);
+        assert_eq!(e.byte_grid_store(0), Some(13));
+        assert_eq!(e.found.flats[&0].1[0], "  if OuterGrid100x10[L102, L104] = 13 then");
+        for at in [19, 22, 29, 42] {
+            code[at] ^= 1;
+            assert_eq!(scan(&code, true).byte_grid_store(0), None);
+            code[at] ^= 1;
+        }
+    }
+
+    #[test]
     fn outer_word_product_requires_link() {
         let code = [0x8b, 0x7e, 4, 0x36, 0x8b, 0x55, 0x98, 0x36, 0x6b, 0x45, 0x9a, 10,
             3, 0xf8, 3, 0xfa, 0x36, 0xc6, 0x45, 0x9c, 14];
@@ -278,6 +415,35 @@ mod tests {
         let mut e = scan(&code, true);
         e.ctx.slots.clear();
         assert_eq!(e.byte_grid_store(0), None);
+    }
+
+    #[test]
+    fn signed_subscripts_address_local_and_parent_grids() {
+        let prefix: &[u8] = &[0x8a, 0x46, 0x9a, 0x98, 0x8b, 0xd0, 0x8a, 0x46, 0x9b, 0x98];
+        for (outer, address, rm, name, count) in [
+            (false, &[0x6b, 0xf8, 10, 3, 0xfa][..], 0x43, "LocalGrid100x10", 8),
+            (true, &[0x6b, 0xc0, 10, 0x8b, 0x7e, 4, 3, 0xf8, 3, 0xfa, 0x36][..],
+                0x45, "OuterGrid100x10", 10),
+        ] {
+            let engine = |op, mode| {
+                let mut e = scan(&[prefix, address, &[op, mode, 0x9c, 1]].concat(), outer);
+                e.ctx.frame_locals.insert(101, ("I".into(), "byte".into()));
+                e.ctx.frame_locals.insert(102, ("J".into(), "byte".into()));
+                e
+            };
+            let cell = format!("{name}[ShortInt(I), ShortInt(J)]");
+            let mut store = engine(0xc6, rm);
+            store.consumed.insert(3);
+            assert_eq!(store.byte_grid_store(0), None);
+            assert!(store.ctx.index_views.is_empty());
+            store.consumed.clear();
+            assert_eq!(store.byte_grid_store(0), Some(count));
+            assert_eq!(store.found.flats[&0].1, [format!("  {cell} := 1;")]);
+            let cmp = engine(0x80, rm | 0x38);
+            let (left, value, branch, _) = cmp.signed_grid_cell(0, 0x80).unwrap();
+            assert_eq!((left, value, branch), (cell, 1, count as usize));
+            assert!(engine(0x80, rm).signed_grid_cell(0, 0x80).is_none());
+        }
     }
 
     #[test]

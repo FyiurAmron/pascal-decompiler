@@ -27,7 +27,7 @@ fn word(ins: &MInsn, op: u8) -> Option<i64> {
 }
 
 impl Engine {
-    fn cell_scalar(&self, hops: usize, disp: i64) -> Option<String> {
+    pub(crate) fn cell_scalar(&self, hops: usize, disp: i64) -> Option<String> {
         if hops > self.ctx.nested_owners.len() { return None }
         if let Some((name, kind)) = self.ancestor_local(hops, disp) {
             return match kind.as_str() {
