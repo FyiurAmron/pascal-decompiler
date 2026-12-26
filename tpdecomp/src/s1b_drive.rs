@@ -194,7 +194,9 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             continue;
         }
         let mut advanced = false;
-        if engine.ctx.allow_for && matches!(engine.insns[pos as usize].raw.as_slice(), [0xc7, 0x46 | 0x86, ..]) {
+        if engine.ctx.allow_for && matches!(engine.insns[pos as usize].raw.as_slice(),
+            [0xc7, 0x46 | 0x86, ..] | [0x31, 0xc0])
+        {
             if let Some(stop) = engine.constant_word_for(pos) {
                 pos = stop;
                 continue;

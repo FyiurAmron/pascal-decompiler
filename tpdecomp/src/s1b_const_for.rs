@@ -4,14 +4,29 @@ use crate::s1b::Engine;
 impl Engine {
     pub(super) fn constant_word_for(&mut self, pos: i64) -> Option<i64> {
         let start = pos as usize;
-        let [init, skip, step] = self.insns.get(start..start + 3)? else { return None };
-        let (depth, first, _) = crate::s1a::frame_word_const(init)?;
+        let init = self.insns.get(start)?;
+        // G+ initializes a zero Word with XOR AX,AX; MOV [BP+d],AX.
+        // The store uses the same operand as the immediate form.
+        let (depth, first, operand, head) = if init.raw == [0x31, 0xc0] {
+            let store = self.insns.get(start + 1)?;
+            if !self.ctx.g_plus || store.addr != init.end() || self.label_addrs.contains(&store.addr)
+                || self.ctx.unlifted_sites.contains(&store.addr)
+            {
+                return None;
+            }
+            (self.frame_disp(pos + 1, 0x89, 0)?, 0, &store.raw[1..], 4)
+        } else {
+            let (depth, first, _) = crate::s1a::frame_word_const(init)?;
+            if first == 0 { return None }
+            (depth, first, &init.raw[1..init.raw.len() - 2], 3)
+        };
+        let body = start + head;
+        let [skip, step] = self.insns.get(body - 2..body)? else { return None };
         // MOV and INC share the complete ModR/M and displacement. CMP
         // changes only the opcode extension, from /0 to /7.
-        let operand = &init.raw[1..init.raw.len() - 2];
         let (counter, kind) = self.ctx.frame_locals.get(&depth)?;
         if depth < 2 || (depth <= 128) != (operand.len() == 2)
-            || !(kind == "word" || kind == "integer" && depth > 128 && first == 1) || first == 0
+            || !(kind == "word" || kind == "integer" && depth > 128 && first == 1)
             || step.raw.strip_prefix(&[0xff])? != operand || skip.raw != [0xeb, step.raw.len() as u8]
             || skip.branch_target != Some(step.end()) || self.label_addrs.contains(&skip.addr)
         {
@@ -21,9 +36,14 @@ impl Engine {
         // JE +3 around it, leaving any subsequent transfer independent.
         let &[origin] = self.jumpers.get(&step.addr)?.as_slice() else { return None };
         let back = *self.by_addr.get(&origin)? as usize;
-        if back <= start + 5 { return None; }
+        if back <= body + 2 { return None; }
         let tail = back - 2;
         let [cmp, done, jump] = self.insns.get(tail..=back)? else { return None };
+        if first == 0 && (crate::s1a::shortenable_jump(jump)
+            || self.insns[start..=back].windows(2).any(|p| p[0].end() != p[1].addr))
+        {
+            return None;
+        }
         let [opcode, mode, rest @ ..] = cmp.raw.as_slice() else { return None };
         if *mode != (operand[0] | 0x38) { return None; }
         let limit = match (*opcode, rest.strip_prefix(&operand[1..])?) {
@@ -39,7 +59,7 @@ impl Engine {
             || !matches!(jump.raw.as_slice(), [0xe9, _, _])
             || done.end() - step.addr <= 128
             || self.label_addrs.contains(&done.addr) || self.label_addrs.contains(&jump.addr)
-            || self.take(pos, step.end() - init.addr)? != pos + 3
+            || self.take(pos, step.end() - init.addr)? != body as i64
             || self.take(tail as i64, jump.end() - cmp.addr)? != back as i64 + 1
             || [init, skip, step, cmp, done, jump].iter().any(|i| {
                 i.reloc || self.ctx.unlifted_sites.contains(&i.addr)
@@ -49,7 +69,18 @@ impl Engine {
         }
         // Allow internal continues to the comparison. Reject external
         // entries, direct counter stores and extra increments/decrements.
-        for i in &self.insns[start + 3..=tail] {
+        for i in &self.insns[body..=tail] {
+            if first == 0 {
+                let reads = matches!(i.raw.first(), Some(0x8b | 0x03 | 0x69 | 0x6b))
+                    || matches!(i.raw.as_slice(), [0x81 | 0x83, mode, ..] if mode & 0x38 == 0x38);
+                if i.branch_target.is_some_and(|target| !(step.end()..=cmp.addr).contains(&target))
+                    || !reads && crate::s1a::bp_operands(i.id, &i.op_str).iter().any(|&(off, width)| {
+                        off < 2 - depth && off + width.max(1) > -depth
+                    })
+                {
+                    return None;
+                }
+            }
             let writes_counter = matches!(i.raw.as_slice(),
                 [0x89 | 0xc7 | 0xff, mode, rest @ ..]
                 if mode & 0xc7 == operand[0] && rest.starts_with(&operand[1..])
@@ -64,9 +95,9 @@ impl Engine {
         if header.len() > crate::s1b::STATEMENT_CAP { return None; }
         self.found.fors.insert(init.addr, (step.end(), cmp.addr, jump.end(), header,
             Some(depth), kind == "integer", None));
-        self.consumed.extend(pos..pos + 3);
+        self.consumed.extend(pos..body as i64);
         self.consumed.extend(tail as i64..=back as i64);
-        Some(pos + 3)
+        Some(body as i64)
     }
 }
 

@@ -3,6 +3,9 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help::word_ref_entry;
 use crate::span::MInsn;
 
+#[path = "indexed_memory.rs"]
+mod indexed_memory;
+
 fn raw(code: &[MInsn], at: usize) -> Option<&[u8]> {
     Some(&code.get(at)?.raw)
 }
@@ -61,9 +64,40 @@ impl Engine {
         (raw(code, pop)? == [7]).then(|| (format!("[${seg:04X}:{offset}]"), pop + 1))
     }
 
+    // TPC stages the character in CL before evaluating the destination.
+    fn mem_string_byte(&mut self, pos: i64) -> Option<i64> {
+        use crate::index_expr::{self, LiveDi};
+        let code = self.insns.get(pos as usize..)?;
+        let (7, ("frame", disp)) = crate::s1a::reg_load(code.first()?)? else { return None };
+        let index = self.scalar_local_text(disp, &["word", "integer"])?;
+        let [0x8a, mode @ (0x4b | 0x8b), bytes @ ..] = raw(code, 1)? else { return None };
+        let d = crate::frame_layout::displacement(bytes)?;
+        if d >= 0 || (*mode == 0x4b) != (d >= -128) { return None; }
+        let (_, text) = self.frame_string(-d)?;
+        let seg = segment(code, 2)?;
+        let offset = index_expr::parse(&code[4..], LiveDi::None)?;
+        let pop = 4 + offset.end;
+        if offset.reg != 7 || raw(code, pop)? != [7] || raw(code, pop + 1)? != [0x26, 0x88, 0x0d]
+            || code[1..pop + 2].iter().any(|i| self.label_addrs.contains(&i.addr))
+        {
+            return None;
+        }
+        let expr = self.render_index_expr(&offset.expr)?;
+        let stop = self.straight_group(pos, pop + 2)?;
+        self.commit_line(pos, stop, format!("  Mem[${seg:04X}:{expr}] := Ord({text}[{index}]);"))
+    }
+
     pub(super) fn segment_memory(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus {
             return None;
+        }
+        if let Some(stop) = self.mem_string_byte(pos) {
+            return Some(stop);
+        }
+        if self.has_link() && !self.ctx.outer_frames.is_empty() {
+            if let Some(stop) = self.indexed_memory(pos) {
+                return Some(stop);
+            }
         }
         let start = pos as usize;
         let code = &self.insns;
@@ -160,6 +194,24 @@ mod tests {
     }
 
     // Static TPC 7.0 {$G+}, with varied addresses and a resolved DS operand.
+    #[test]
+    fn indexed_character_stays_in_cl_until_the_es_store() {
+        let mut e = engine(b"\x8b\xbe\xfe\xfe\x8a\x8b\x00\xff\xb8\x00\xb8\x50\
+            \x8b\x86\xfe\xfe\xd1\xe0\x8b\xd0\x8a\x46\x0a\x30\xe4\x69\xc0\xa0\x00\
+            \x03\xc2\x8b\xf8\x07\x26\x88\x0d");
+        e.ctx.param_temps.insert(256, "S".into());
+        e.ctx.frame_locals.insert(258, ("I".into(), "word".into()));
+        e.ctx.slots = vec![crate::model::ParamSlotMirror {
+            offset: 10, size: 2, typename: "Byte".into(), capacity: None,
+            is_var: false, is_link: false, is_result: false,
+        }];
+        e.jumpers.insert(12, vec![0]);
+        assert_eq!(e.segment_memory(0), None);
+        e.jumpers.clear();
+        assert_eq!(e.segment_memory(0), Some(14));
+        assert_eq!(e.found.flats[&0].1, ["  Mem[$B800:A0 * 160 + I * 2] := Ord(S[I]);"]);
+    }
+
     #[test]
     fn reads_and_computed_addresses() {
         for (code, expected) in [
