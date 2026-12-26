@@ -84,7 +84,7 @@ impl Engine {
     fn row_with_view<'a>(&self, arm: &'a [MInsn], stride: i64,
         views: Option<&mut Vec<(String, String)>>) -> Option<Row<'a>> {
         let [prefix @ .., add, bias, ss, di] = arm else { return None };
-        if prefix.first()?.raw != LINK || arm.iter().any(|i| i.reloc) || add.raw != [0x03, 0xf8]
+        if arm.iter().any(|i| i.reloc) || add.raw != [0x03, 0xf8]
             || ss.raw != [0x16] || di.raw != [0x57]
         {
             return None;
@@ -93,8 +93,20 @@ impl Engine {
             [0x81, 0xc7, _, _] | [0x83, 0xc7, _] => -i_le(&bias.raw[2..]),
             _ => return None,
         };
-        let (mut hops, rest) = follow_links(prefix, 0);
-        let mut index = self.row_index_at(hops, rest.first()?, rest.get(1)?)?;
+        let (mut hops, mut index, rest) = if prefix.first()?.raw == LINK {
+            let (hops, rest) = follow_links(prefix, 0);
+            (hops, self.row_index_at(hops, rest.first()?, rest.get(1)?)?, rest)
+        } else {
+            // A local right operand needs no link. The left operand
+            // must establish DI before any captured load or row access.
+            let ("local", depth, 1) = crate::s1a::index_counter_load(prefix.first()?)? else { return None };
+            if prefix.get(1)?.raw != [0x30, 0xe4] || prefix.get(2)?.raw != [0x8b, 0xd0]
+                || prefix.get(3)?.raw != LINK || (depth <= 128) != (prefix[0].raw.len() == 3)
+            {
+                return None;
+            }
+            (0, self.scalar_local_text(-depth, &["byte"])?, prefix)
+        };
         let mut rest = rest.get(2..)?;
         if rest.first()?.raw == [0x8b, 0xd0] {
             (hops, rest) = follow_links(&rest[1..], hops);

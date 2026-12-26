@@ -96,7 +96,9 @@ impl Engine {
         let mut view = None;
         let code = self.insns.get(pos as usize..)?;
         let first = code.first()?;
-        let (end, text, stride) = if first.raw == [0x8b, 0x7e, 4] {
+        let saved_local = first.raw.first() == Some(&0x8a)
+            && code.get(2).is_some_and(|i| i.raw == [0x8b, 0xd0]);
+        let (end, text, stride) = if first.raw == [0x8b, 0x7e, 4] || saved_local {
             // Reuse the captured-index grammar, including summed indices.
             let end = code.iter().take(32).position(|i| i.raw == [0x16])? + 2;
             let arm = code.get(..end)?;
@@ -509,6 +511,27 @@ mod tests {
         e.ctx.system_seg = Some(3);
         assert!(matches!(e.attempt_str_pair(0), crate::s1b::RowVerdict::Commit(16)));
         assert_eq!(e.found.conds[&0].1, "  if L200[L4] < L200[L2] then");
+    }
+
+    #[test]
+    fn local_saved_in_dx_is_the_right_operand_of_a_captured_row_sum() {
+        let mut e = example(b"\x8a\x46\xff\x30\xe4\x8b\xd0\x8b\x7e\x04\x36\x8a\x45\xd7\
+            \x30\xe4\x03\xc2\x48\x6b\xc0\x09\x03\xf8\x81\xc7\xd3\xff\x16\x57\
+            \x8d\x7e\xf6\x16\x57\x6a\x08");
+        e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[
+            ("L24".into(), "array[1..4] of string[8]".into(), 36),
+            ("L41".into(), "Byte".into(), 1),
+        ]));
+        e.ctx.frame_locals.insert(10, ("S".into(), "string".into()));
+        e.ctx.frame_caps.insert(10, 8);
+        e.ctx.frame_locals.insert(1, ("I".into(), "word".into()));
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        e.insns[3].raw[2] = 6;
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[3].raw[2] = 4;
+        assert_eq!(e.outer_string_assignment(0), Some(18));
+        assert_eq!(e.found.flats[&0].1, ["  S := L24[L41 + I - 1];"]);
     }
 
     #[test]
