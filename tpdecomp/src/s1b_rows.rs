@@ -12680,11 +12680,14 @@ impl Engine {
             // `if IOResult <> 0 then Exit` skips over the jump alone, and
             // its condition is already a recorded header. A jump to a label
             // stays for the `if C then goto L` fold.
-            let whole_then = crate::config::active().layout_flags().runtime_evidence
-                && first.branch_target == Some(self.ctx.body_end)
-                && self.found.conds.values().any(|&(target, _, header_stop)| {
-                    header_stop == first.addr && target == insn_end(first)
-                });
+            let whole_then = first.branch_target == Some(self.ctx.body_end)
+                && ((crate::config::active().layout_flags().runtime_evidence
+                    && self.found.conds.values().any(|&(target, _, header_stop)| {
+                        header_stop == first.addr && target == insn_end(first)
+                    }))
+                    || (self.ctx.g_plus && self.found.ors.values().any(|&(body, join, _)| {
+                        body == first.addr && join == insn_end(first)
+                    })));
             // A transfer ending a then arm can be followed by the jump
             // around its else arm. Keep both when the first is already
             // Pascal and another edge identifies the join or skips Exit.
