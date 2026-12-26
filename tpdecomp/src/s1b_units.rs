@@ -7,6 +7,8 @@
 //! the right operand first, keeps its result on the stack and adds it to
 //! the result of the left one (`probes/py/callsum_probe.py`).
 
+mod signed_field_call;
+
 use crate::s1a;
 #[path = "s1b_intr.rs"]
 mod intr;
@@ -56,6 +58,9 @@ impl Engine {
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
             if let Some(stop) = self.intr_call(pos) {
+                return RowVerdict::Commit(stop);
+            }
+            if let Some(stop) = self.signed_field_call(pos) {
                 return RowVerdict::Commit(stop);
             }
             if let Some(stop) = self.integer_plus_word_call(pos) {
