@@ -167,7 +167,12 @@ impl Engine {
             let insn = &self.insns[at as usize];
             let origins = self.jumpers.get(&insn.addr);
             if at < stop {
-                if origins.is_some() {
+                // A long comparison can jump over its own near exit
+                // into the next comparison of the same condition.
+                if origins.is_some_and(|from| at < pos + 2
+                    || from.as_slice() != [self.insns[at as usize - 2].addr]
+                    || self.insns[at as usize - 1].raw.first() != Some(&0xe9)
+                    || self.insns[at as usize - 1].branch_target != Some(exit)) {
                     return None;
                 }
                 continue;

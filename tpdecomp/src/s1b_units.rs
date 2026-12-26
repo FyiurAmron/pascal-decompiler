@@ -10,6 +10,7 @@
 mod lookup_call;
 mod signed_field_call;
 mod masked_wait;
+mod scaled_bytes;
 pub(crate) mod string_call;
 
 use crate::s1a;
@@ -64,6 +65,10 @@ impl Engine {
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
             if self.ctx.g_plus {
+                if let Some(stop) = self.scaled_bytes(pos).or_else(|| self.add_word_parameter(pos))
+                    .or_else(|| self.indexed_limit_loop(pos)).or_else(|| self.bounded_table_count(pos)) {
+                    return RowVerdict::Commit(stop);
+                }
                 if let Some(stop) = self.lookup_byte_call(pos).or_else(|| self.masked_wait(pos)) {
                     return RowVerdict::Commit(stop);
                 }

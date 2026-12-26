@@ -228,9 +228,25 @@ fn heap_views_preserve_pointer_arguments_and_factor_order() {
 }
 
 #[test]
+fn indexed_payload_limit_includes_header() {
+    let unit = &digiwarr_source_plan().sources["TPD0BB0.PAS"];
+    assert!(unit.contains("L132 := Limits03BE[L129].N;"));
+    assert!(unit.contains("if Integer(L132) - 50 > 4092 then L132 := 4142;"));
+}
+
+#[test]
 fn nested_character_position_uses_the_same_string() {
     let unit = &digiwarr_source_plan().sources["TPD0BB0.PAS"];
     assert!(unit.contains("P05B9(140 - Length(A1) * 10 + L257 * 20, A0, Ord(A1[L257]));"));
+}
+
+#[test]
+fn weighted_buffer_bytes_use_one_based_indices() {
+    let unit = &digiwarr_source_plan().sources["TPD0BB0.PAS"];
+    assert!(unit.contains("while (Limits03BE[ShortInt(A0)].N >= Integer(L2)) and (Integer(L6) < 4092) do"));
+    assert_eq!(unit.matches("L6 := L2 + A1;").count(), 2);
+    assert!(unit.contains("PByteBlock(Buffers03B6[ShortInt(A0)].Buf)^[L2] - 256)"));
+    assert!(unit.contains("PByteBlock(TPD0C6B.G03BC)^[L6] := L4 + 128;"));
 }
 
 #[test]

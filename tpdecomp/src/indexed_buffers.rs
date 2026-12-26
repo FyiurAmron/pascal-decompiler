@@ -15,7 +15,7 @@ struct Buffer {
 impl Engine {
     // Both file and memory helpers consume a Byte index widened into AX
     // and scaled into DI before loading a record field.
-    pub(super) fn buffer_index(&self, code: &[MInsn]) -> Option<(String, i64)> {
+    pub(crate) fn buffer_index(&self, code: &[MInsn]) -> Option<(String, i64)> {
         let (scope, key, 1) = s1a::index_counter_load(code.first()?)? else { return None };
         if code[0].raw.len() == 4 && (key <= 127 || (scope == "local" && key == 128)) {
             return None;
@@ -68,7 +68,7 @@ impl Engine {
         Some(Buffer { text, used: 4, view })
     }
 
-    pub(super) fn record_buffer(&self, index: &str, stride: i64, load: &MInsn)
+    pub(crate) fn record_buffer(&self, index: &str, stride: i64, load: &MInsn)
         -> Option<(String, Option<(String, String)>)>
     {
         let &[0xc4, 0xbd, lo, hi] = load.raw.as_slice() else { return None };
