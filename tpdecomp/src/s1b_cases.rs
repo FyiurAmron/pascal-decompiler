@@ -177,6 +177,45 @@ fn spell(label: Label, kind: &str) -> String {
 }
 
 impl Engine {
+    /// G+ unit selectors that leave the result in AL/AX for the whole
+    /// dispatch. The ordinary case row owns the tests and common exit.
+    pub(crate) fn retained_case_selector(&self, pos: usize) -> Option<(String, String, i64)> {
+        if !self.ctx.g_plus {
+            return None;
+        }
+        let rows = self.insns.get(pos..)?;
+        let load = rows.first().filter(|i| !i.reloc)?;
+        match load.raw.as_slice() {
+            &[0xa0 | 0xa1, lo, hi] if matches!(rows.get(1)?.raw.first(), Some(0x3c | 0x3d | 0x83)) => {
+                let offset = i64::from(u16::from_le_bytes([lo, hi]));
+                let (name, kind, _) = crate::s1b_help::record_field_at(&self.ctx, offset)?;
+                match (load.raw[0], kind.as_str()) {
+                    (0xa0, "byte" | "char") | (0xa1, "word" | "integer") =>
+                        Some((name, kind, pos as i64 + 1)),
+                    _ => None,
+                }
+            }
+            [0x8b | 0xa1, ..] if rows.get(1)?.raw == [0x99] => {
+                // CWD; MOV CX, divisor; IDIV CX; XCHG DX, AX.
+                let &[0xb9, lo, hi] = rows.get(2)?.raw.as_slice() else { return None };
+                let divisor = i16::from_le_bytes([lo, hi]);
+                if divisor < 2 || rows.get(3)?.raw != [0xf7, 0xf9] || rows.get(4)?.raw != [0x92]
+                    || rows[1..5].iter().any(|i| i.reloc)
+                {
+                    return None;
+                }
+                let (name, kind, _) = self.case_selector(pos)?;
+                let lhs = match kind.as_str() {
+                    "integer" => name,
+                    "word" => format!("Integer({name})"),
+                    _ => return None,
+                };
+                Some((format!("{lhs} mod {divisor}"), "integer".into(), pos as i64 + 5))
+            }
+            _ => None,
+        }
+    }
+
     /// The selector of a case at `pos`: its text and kind, and whether
     /// TPC compares it in `al`.
     fn case_selector(&self, pos: usize) -> Option<(String, String, bool)> {

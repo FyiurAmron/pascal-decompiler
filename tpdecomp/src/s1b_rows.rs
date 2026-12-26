@@ -19459,7 +19459,12 @@ impl Engine {
         let indexed = self.insns.get(pos as usize + 6)
             .filter(|i| i.raw.first() == Some(&0x3c))
             .and_then(|_| self.array_first_char(pos as usize));
-        if let Some((text, chain, crossed)) = self.incremented_case_call(pos) {
+        if let Some((text, kind, chain)) = self.retained_case_selector(pos as usize) {
+            require_multiple_arms = true;
+            sel_text = Some(text);
+            sel_kind = Some(kind);
+            chain_pos = Some(chain);
+        } else if let Some((text, chain, crossed)) = self.incremented_case_call(pos) {
             incremented = true;
             selector_cross = crossed;
             sel_text = Some(text);
@@ -19520,7 +19525,8 @@ impl Engine {
                     let long_byte = raw[0] == 0x8a && disp > 0
                         && self.insns.get(pos as usize + 2).is_some_and(|j| j.raw == [0x74, 3])
                         && self.insns.get(pos as usize + 1).is_some_and(|c| c.raw.first() == Some(&0x3c));
-                    let param = ((self.ctx.compose || long_byte) && disp > 0)
+                    let unit_param = !self.ctx.compose && self.ctx.g_plus && disp > 0 && !long_byte;
+                    let param = ((self.ctx.compose || long_byte || unit_param) && disp > 0)
                         .then(|| s1b_help::value_param(&self.ctx, disp))
                         .flatten()
                         .filter(|(_, slot)| self.ctx.compose || slot.size == 2)
@@ -19532,7 +19538,7 @@ impl Engine {
                     };
                     let wanted: &[&str] = if raw.first() == Some(&0x8b) {
                         &["word", "integer"]
-                    } else if self.ctx.compose || long_byte || (disp < 0 && (size == 3 || disp < -128)) {
+                    } else if self.ctx.compose || long_byte || unit_param || (disp < 0 && (size == 3 || disp < -128)) {
                         &["char", "byte"]
                     } else {
                         &["char"]
@@ -19553,7 +19559,7 @@ impl Engine {
                         // A unit's local Byte uses the same AL dispatch as
                         // Char, with numeric labels. Require a chain here;
                         // frame_byte_case handles a single long arm.
-                        require_multiple_arms = !self.ctx.compose && entry.1 == "byte";
+                        require_multiple_arms = unit_param || (!self.ctx.compose && entry.1 == "byte");
                         sel_text = Some(entry.0);
                         sel_kind = Some(entry.1);
                         chain_pos = Some(pos + 1);
