@@ -67,7 +67,7 @@ pub(crate) fn linked_frame_evidence_for_dialect(
         untyped.remove(&depth);
     }
     words.extend(block_results);
-    FrameEvidence {
+    let mut evidence = FrameEvidence {
         caps: caps.into_iter().collect(),
         operations: string_ops.into_iter().collect(),
         files: files.into_iter().collect(),
@@ -78,7 +78,41 @@ pub(crate) fn linked_frame_evidence_for_dialect(
         buffers: buffers.into_iter().collect(),
         pointers: pointers.into_iter().collect(),
         chars: chars.into_iter().collect(),
+    };
+    if g_plus {
+        for code in body.windows(8) {
+            if let Some((depth, _, bound, _)) = indexed_fill(code) {
+                // Keep anonymous storage anonymous. Renumbering subsequent
+                // pads can hide an outer array behind a child's local pad.
+                if evidence.arguments.contains(&depth) && !evidence.caps.contains_key(&depth)
+                    && !evidence.operations.contains(&depth) {
+                    evidence.buffers.entry(depth).or_insert(bound + 1);
+                }
+            }
+        }
     }
+    evidence
+}
+
+// A zero-based fill establishes the extent of an otherwise untyped
+// buffer. Require the exact counter and both private loop edges.
+pub(crate) fn indexed_fill(code: &[MInsn]) -> Option<(i64, i64, i64, u8)> {
+    let [zero, init, skip, step, index, store, cmp, back] = code else { return None };
+    let &[0x89, 0x86, a, b] = init.raw.as_slice() else { return None };
+    let &[0xc6, 0x83, lo, hi, value] = store.raw.as_slice() else { return None };
+    let &[0x81, 0xbe, c, d, l, h] = cmp.raw.as_slice() else { return None };
+    let counter = -i64::from(i16::from_le_bytes([a,b]));
+    let depth = -i64::from(i16::from_le_bytes([lo,hi]));
+    let bound = i64::from(u16::from_le_bytes([l,h]));
+    if zero.raw != [0x31, 0xc0] || skip.raw != [0xeb, 4] || skip.branch_target != Some(index.addr)
+        || step.raw != [0xff, 0x86, a, b] || index.raw != [0x8b, 0xbe, a, b] || (a,b) != (c,d)
+        || back.raw.first() != Some(&0x75) || back.branch_target != Some(step.addr)
+        || counter < depth + 2 || depth % 2 != 0 || !(128..depth).contains(&bound) || bound % 2 == 0
+        || code.iter().any(|i| i.reloc) || code.windows(2).any(|p| p[0].end() != p[1].addr)
+    {
+        return None;
+    }
+    Some((depth, counter, bound, value))
 }
 
 /// Declare locals and add any inferred exact-fit string capacities for matching.

@@ -62,7 +62,7 @@ impl Engine {
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
             if self.ctx.g_plus {
-                if let Some(stop) = self.byte_return_move(pos) {
+                if let Some(stop) = self.indexed_fill_loop(pos).or_else(|| self.byte_return_move(pos)) {
                     return RowVerdict::Commit(stop);
                 }
             }
@@ -113,6 +113,23 @@ impl Engine {
     }
 
     /// No jump may enter the instructions after the first one.
+    fn indexed_fill_loop(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..pos as usize + 8)?;
+        let (depth, counter, bound, value) = crate::frame_layout::indexed_fill(code)?;
+        let (name, size) = self.ctx.frame_buffers.get(&depth)?;
+        let (index, ty) = self.ctx.frame_locals.get(&counter)?;
+        if *size != bound + 1 || ty != "word" || code[1..].iter().any(|i| {
+            self.ctx.unlifted_sites.contains(&i.addr) || self.jumpers.get(&i.addr).is_some_and(|sources|
+                sources.iter().any(|&a| !(code[0].addr..code[7].end()).contains(&a)))
+        }) {
+            return None;
+        }
+        let line = format!("  for {index} := 0 to {bound} do {name}[{index}] := {value};");
+        let stop = self.take(pos, code[7].end() - code[0].addr)?;
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
     fn byte_return_move(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         let (lhs, rhs, count) = if code.first()?.raw == [0x55] {

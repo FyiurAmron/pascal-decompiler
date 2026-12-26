@@ -312,6 +312,16 @@ pub(crate) fn convert_span(
     context.frame_locals = locals;
     if context.g_plus {
         context.frame_buffers = crate::ancestor_arrays::byte_buffers(&declarations);
+        // A complete fill proves the pad is an addressable byte buffer.
+        // Keep the existing declaration so later pads retain their names.
+        for code in insns.windows(8) {
+            let Some((depth, _, bound, _)) = frame_layout::indexed_fill(code) else { continue };
+            if let Some((name, size)) = context.frame_buffers.get(&depth) {
+                if *size == bound + 1 && name.starts_with("Pad") {
+                    context.frame_locals.entry(depth).or_insert_with(|| (name.clone(), "buf".into()));
+                }
+            }
+        }
         for buffers in context.outer_buffers.values_mut() {
             buffers.retain(|_, (anchor, _)| !declarations.iter().any(|(name, _, _)| name.eq_ignore_ascii_case(anchor)));
         }

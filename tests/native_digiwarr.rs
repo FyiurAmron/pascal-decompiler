@@ -130,6 +130,12 @@ fn digiwarr_source_plan() -> &'static BundleFiles {
 #[test]
 fn digiwarr_byte_copies_render() {
     let files = &digiwarr_source_plan().sources;
+    for counter in ["L1538", "L1666"] {
+        assert!(files["TPD0BB0.PAS"].contains(&format!(
+            "for {counter} := 0 to 767 do Pad1[{counter}] := 0;"
+        )));
+    }
+    assert!(files["TPD0BB0.PAS"].contains("TPD0C6B.P044B(@Pad1);"));
     let main = &files["DIGIWARR.PAS"];
     assert!(main.lines().any(|line| line == "  B85FA := B04A6;"));
     assert!(!main.contains("mov byte ptr [85FAh], al"));
@@ -160,6 +166,8 @@ fn nested_character_call_and_command_line_indices() {
     assert_eq!(main.matches("  TPD_CODE_PREFIX_0A(").count(), 13);
     assert!(main.contains("G04B2 := TPD0C6B.P4C9F(False, False);"));
     assert!(main.contains("G04BB := TPD0C6B.P4C9F(False, False);"));
+    assert!(main.contains("L1666: array[0..767] of Byte;"));
+    assert!(main.contains("for L1668 := 0 to 767 do L1666[L1668] := 0;"));
     for local in ["L1672", "L1676"] {
         assert!(main.contains(&format!("{local}: Pointer;")));
     }
@@ -556,13 +564,14 @@ fn frame_untyped_partition() {
     let helpers = shape_offsets(&image.image[(system * 16) as usize..(system_end * 16) as usize])
         .into_iter().map(|(offset, shape)| (offset, shape.name)).collect();
     let files = sweep_frame_untyped(&body, &helpers);
-    assert_eq!(files, HashSet::from([1536, 1666]));
+    // The address at BP-1536 belongs to the call preceding Assign.
+    assert_eq!(files, HashSet::from([1666]));
 
     let evidence = FrameEvidence { untyped: files.into_iter().collect(), ..Default::default() };
     let (decls, locals) = partition_locals(&body, 0x682, 0, &evidence).expect("frame partition declined");
-    assert!(decls.contains(&("L1536".into(), "file".into(), 128)));
+    assert!(!decls.contains(&("L1536".into(), "file".into(), 128)));
     assert!(decls.contains(&("L1666".into(), "file".into(), 128)));
-    assert_eq!(locals[&1536], ("L1536".into(), "file".into()));
+    assert!(!locals.contains_key(&1536));
     assert_eq!(locals[&1666], ("L1666".into(), "file".into()));
     assert_eq!(decls.iter().map(|(_, _, size)| size).sum::<i64>(), 0x682);
 }

@@ -617,6 +617,17 @@ fn untyped_file_arms<'a>(
             if !is_untyped_file_helper(helper) {
                 return None;
             }
+            // Assign(F, literal) consumes two complete addresses. Do
+            // not borrow an earlier procedure's buffer argument across
+            // its call when the ten-instruction search windows overlap.
+            if helper == "file_assign_untyped" && pos >= 7
+                && matches!(v[pos as usize - 7].raw.first(), Some(0x9a | 0xe8))
+                && crate::s1a::string_ptr_arm(v, pos - 3).is_some_and(|arm| arm.0 == "cs")
+            {
+                if let Some((file, 3)) = crate::m1::text_file_arm(v, pos - 6) {
+                    return Some(file);
+                }
+            }
             // The first recognized arm ends the search, even when
             // it is not in the address space requested by the caller.
             ((pos - 10).max(0)..pos).find_map(|at| crate::m1::text_file_arm(v, at).map(|arm| arm.0))
