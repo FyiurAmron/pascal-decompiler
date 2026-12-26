@@ -17,6 +17,26 @@ fn word(base: &Base, offset: i64) -> Option<String> {
 }
 
 impl Engine {
+    // TPC retains a captured var address across a local byte initialization.
+    // Require both stores to be Pascal already: asm can force a fresh LES.
+    fn initialized_field_base(&self, pos: i64) -> Option<Base> {
+        let init = self.insns.get((pos - 1) as usize)?;
+        if !matches!(init.raw.as_slice(), [0xc6, 0x46, 128..=255, _]) {
+            return None;
+        }
+        let base = self.live_far_base(pos - 1)?;
+        let store = self.insns.get(base.end as usize)?;
+        let start = self.insns[base.start as usize].addr;
+        if base.end + 2 != pos || !store.raw.starts_with(&[0x26, 0xc6])
+            || self.found.flats.get(&start)?.0 != init.addr
+            || self.found.flats.get(&init.addr)?.0 != self.insns[pos as usize].addr
+        {
+            return None;
+        }
+        self.far_span(base.start, pos + 1)?;
+        Some(base)
+    }
+
     /// Only the first fall-through arm can inherit the selector's ES:DI.
     /// Require the case row to have already claimed the selector and test.
     fn case_field_base(&self, pos: i64) -> Option<Base> {
@@ -88,6 +108,8 @@ impl Engine {
             let (base, at) = if let Some(base) = self.far_base(pos + 6) {
                 let at = base.end;
                 (base, at)
+            } else if !row && code.get(7)?.raw == [0x48] {
+                (self.initialized_field_base(pos)?, pos + 6)
             } else {
                 (self.case_field_base(pos)?, pos + 6)
             };
@@ -102,6 +124,10 @@ impl Engine {
                 let step = i16::from_le_bytes([lo, hi]);
                 if step < 3 { return None }
                 (format!("{sum} - {step}"), at + 2)
+            } else if self.insns.get(at as usize + 1)?.raw == [0x48]
+                && self.insns.get(at as usize + 2)?.raw == [0x48]
+            {
+                (format!("{sum} - 2"), at + 3)
             } else {
                 (sum, at + 1)
             }
@@ -157,5 +183,61 @@ impl Engine {
         }
         self.commit_flat(pos, stop, line);
         Some(stop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::SpanCtx;
+    use crate::s6::disassemble_rs;
+
+    #[test]
+    fn adjusted_sum_uses_explicit_or_retained_captured_address() {
+        // Static TPC 7.0 {$G+}: a signed field sum minus two uses DEC AX twice.
+        let address = b"\x8b\x7e\x04\x36\xc4\x7d\x0c";
+        let divisor = b"\xa0\x34\x12\x30\xe4\x40\x8b\xc8\xa0\x34\x12\x30\xe4";
+        let tail = b"\x26\x03\x85\x00\x01\x48\x48\x99\xf7\xf9\x92\x88\x46\xfe";
+        for retained in [false, true] {
+            let bytes = if retained {
+                [&address[..], b"\x26\xc6\x45\x06\x00\xc6\x46\xff\x03", divisor, tail].concat()
+            } else {
+                [&divisor[..], address, tail].concat()
+            };
+            let link = ParamSlotMirror {
+                offset: 4, size: 2, typename: "Word".into(), capacity: None,
+                is_link: true, is_result: false, is_var: false,
+            };
+            let mut ctx = SpanCtx {
+                g_plus: true, body_end: bytes.len() as i64, spans: vec![0, 64],
+                nested_owners: [(0, 64)].into(), slots: vec![link.clone()], ..Default::default()
+            };
+            ctx.params.insert(64, vec![ParamSlotMirror {
+                offset: 12, size: 4, typename: "Byte".into(), is_link: false,
+                is_var: true, ..link.clone()
+            }, link]);
+            ctx.variables.insert(0x1234, ("Max".into(), "shortint".into()));
+            ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+            ctx.frame_locals.insert(2, ("J".into(), "byte".into()));
+            let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+            let pos = if retained {
+                e.commit_flat(0, 3, "  PChar(@A0)[6] := #0;".into());
+                assert_eq!(e.local_field_remainder(4), None);
+                e.commit_flat(3, 4, "  I := 3;".into());
+                let join = e.insns[4].addr;
+                e.label_addrs.insert(join);
+                assert_eq!(e.local_field_remainder(4), None);
+                e.label_addrs.remove(&join);
+                4
+            } else { 0 };
+            let end = e.insns.len();
+            e.insns[end - 5].raw[0] = 0x40;
+            assert_eq!(e.local_field_remainder(pos), None);
+            e.insns[end - 5].raw[0] = 0x48;
+            assert_eq!(e.local_field_remainder(pos), Some(end as i64));
+            assert_eq!(e.found.flats[&e.insns[pos as usize].addr].1,
+                ["  J := (Byte(Max) + Integer((@PChar(@A0)[256])^) - 2) mod (Byte(Max) + 1);"]);
+        }
     }
 }
