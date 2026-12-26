@@ -3277,25 +3277,32 @@ impl Engine {
         }
         let cond = match self.param_cond_text(pos, pos + 1) {
             Some(cond) => cond,
-            // Compare the first character in a by-value string copy.
-            None if jump.raw[0] == 0x75 && !first.reloc && first.raw.len() == 5
-                && first.raw.starts_with(&[0x80, 0xbe]) =>
-            {
-                let disp = i16::from_le_bytes([first.raw[2], first.raw[3]]) as i64;
-                let Some(("lea", depth, _, _, length)) =
-                    s1a::delete_call(&self.insns, pos + 2, &self.helper_names)
-                else {
+            // In a by-value string copy S[1] is one byte above the
+            // length. JE skips the whole then block on a prefix match.
+            None if matches!(jump.raw[0], 0x74 | 0x75) => {
+                let Some((_, cell, value, true, 0, _, join, _)) =
+                    s1a::local_cmp_cond(&self.insns, pos) else {
                     return RowVerdict::Next;
                 };
-                if disp >= -128 || depth != 1 - disp
-                    || jump.branch_target != Some(jump.addr + 2 + length)
-                {
+                if cell <= 128 {
                     return RowVerdict::Next;
                 }
+                let depth = cell + 1;
                 let Some(name) = self.ctx.param_temps.get(&depth) else {
                     return RowVerdict::Next;
                 };
-                format!("{name}[1] = {}", s1b_help::pas_string_literal(&first.raw[4..]))
+                let op = if jump.raw[0] == 0x74 {
+                    "<>"
+                } else {
+                    let Some(("lea", dest, _, _, length)) =
+                        s1a::delete_call(&self.insns, pos + 2, &self.helper_names)
+                    else { return RowVerdict::Next };
+                    if dest != depth || join != jump.end() + length {
+                        return RowVerdict::Next;
+                    }
+                    "="
+                };
+                format!("{name}[1] {op} {}", s1a::char_literal(value))
             }
             None => return RowVerdict::Next,
         };
