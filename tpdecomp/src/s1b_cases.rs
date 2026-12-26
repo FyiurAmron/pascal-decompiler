@@ -120,13 +120,18 @@ fn jump(insn: &MInsn) -> Option<(u8, i64)> {
 /// The test of one arm at `pos`. Ranges must use the signed jumps when
 /// `signed`, the unsigned ones otherwise.
 fn arm_test(v: &[MInsn], pos: usize, byte: bool, signed: bool) -> Option<ArmTest> {
+    // Compare and deduplicate in the selector's domain, including ranges
+    // spanning zero where the encoded lower bound exceeds the upper one.
+    let bound = |insn: &MInsn| {
+        compared(insn, byte).map(|x| if byte && signed { i64::from(x as i8) } else { x })
+    };
     let (below, above, within) = if signed { (0x7c, 0x7f, 0x7e) } else { (0x72, 0x77, 0x76) };
     let mut labels = Vec::new();
     let mut at = pos;
     // Jumps to the body of the arm, checked once it is known.
     let mut hits = Vec::new();
     loop {
-        let low = compared(v.get(at)?, byte)?;
+        let low = bound(v.get(at)?)?;
         let (opcode, target) = jump(v.get(at + 1)?)?;
         match opcode {
             0x74 => {
@@ -151,7 +156,7 @@ fn arm_test(v: &[MInsn], pos: usize, byte: bool, signed: bool) -> Option<ArmTest
             // Long signed ranges invert both conditions around near JMPs.
             0x7d if byte && signed => {
                 let [skip, upper, hit, miss, body] = v.get(at + 2..at + 7)? else { return None };
-                let high = compared(upper, true)?;
+                let high = bound(upper)?;
                 if target != upper.addr || low > high || jump(hit)? != (0x7e, body.addr)
                     || skip.reloc || miss.reloc || skip.raw.first() != Some(&0xe9)
                     || miss.raw.first() != Some(&0xe9) || skip.branch_target != miss.branch_target {
@@ -161,7 +166,7 @@ fn arm_test(v: &[MInsn], pos: usize, byte: bool, signed: bool) -> Option<ArmTest
                 return finish(labels, hits, body.addr, miss.branch_target?, at + 6 - pos);
             }
             _ if opcode == below => {
-                let high = compared(v.get(at + 2)?, byte)?;
+                let high = bound(v.get(at + 2)?)?;
                 let (closing, end) = jump(v.get(at + 3)?)?;
                 if low > high {
                     return None;
@@ -338,7 +343,7 @@ impl Engine {
         } else { self.case_selector(pos)? };
         if unit && matrix.is_none() && grid.is_none() && captured.is_none()
             && !global && !v[pos].raw.starts_with(&[0x8a, 0x86]) {
-            if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 128..=255]) {
+            if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 1..=255]) {
                 return None;
             }
             match v.get(pos + 2)?.raw.first()? {
@@ -355,7 +360,7 @@ impl Engine {
                     text = format!("ShortInt({text})");
                     kind = "shortint".into();
                 }
-                0x72 => {
+                0x72 if v[pos].raw[2] >= 128 => {
                     // A final nested case can reload AL and share the
                     // enclosing case's exit, even with just one range.
                     let miss = arm_test(v, pos + 1, true, false)?.miss;
@@ -497,8 +502,45 @@ impl Engine {
         if let Some((_, key)) = matrix { self.found.array_refs.insert(key); }
         if let Some((_, _, (name, view))) = grid { self.ctx.index_views.insert(name, view); }
         let first = v[first_test].addr;
+        if unit && kind == "shortint" && self.ctx.funct.as_deref() == Some("Boolean") {
+            for arm in &arms {
+                if let Some((at, stop, line)) = self.byte_result_arm(arm) {
+                    self.commit_flat(at, stop, line);
+                }
+            }
+        }
         self.found.cases.insert(start, (first, end, header, arms, else_addr));
         Some(first_test)
+    }
+
+    // A Boolean declaration may carry the full AL value. Preserve the byte
+    // with an explicit cast rather than testing it for nonzero.
+    fn byte_result_arm(&self, arm: &CaseArm) -> Option<(i64, i64, String)> {
+        let at = *self.by_addr.get(&arm.1)?;
+        let name = self.unit_result_name(at, "Boolean")?;
+        let (source, store) = match self.insns[at as usize].raw.as_slice() {
+            &[0x8a, 0x46, disp @ 1..=127] => {
+                let (arg, slot) = crate::s1b_help::value_param(&self.ctx, i64::from(disp))?;
+                if slot.typename != "Byte" { return None; }
+                (arg, at + 1)
+            }
+            _ => {
+                let leaf = self.far_leaf(at)?;
+                if leaf.base.start != at || !leaf.base.is_var || leaf.base.typename != "Byte"
+                    || leaf.width != 1 || leaf.reg != 0 || leaf.index.is_some()
+                    || !(1..=32767).contains(&leaf.disp) { return None; }
+                (format!("PChar(@{})[{}]", leaf.base.name, leaf.disp), leaf.end)
+            }
+        };
+        let last = self.insns.get(store as usize)?;
+        if last.raw != [0x88, 0x46, 0xff] || last.end() != arm.2
+            || self.ctx.frame_locals.contains_key(&1)
+            || self.take(at, arm.2 - arm.1)? != store + 1
+            || self.insns[at as usize..=store as usize].iter().any(|i|
+                i.reloc || self.ctx.unlifted_sites.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
+        { return None; }
+        let line = format!("  {name} := Boolean({source});");
+        (line.len() <= STATEMENT_CAP).then_some((at, store + 1, line))
     }
 }
 
@@ -529,6 +571,29 @@ mod native_tests {
         assert_eq!((*end, *fallback), (411, Some(283)));
         assert_eq!(arms[1].4, "4, 9");
         assert_eq!(e.consumed.len(), 11);
+    }
+
+    #[test]
+    fn signed_byte_parameter_range_crosses_zero() {
+        let bytes = [
+            0x8a, 0x46, 4, 0x3c, 0xf6, 0x7c, 7, 0x3c, 10, 0x7f, 3,
+            0x90, 0xeb, 5, 0x3c, 11, 0x75, 1, 0x90, 0x90,
+        ];
+        let ctx = crate::s1b::SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64,
+            slots: vec![crate::model::ParamSlotMirror {
+                offset: 4, size: 2, typename: "Byte".into(), capacity: None,
+                is_var: false, is_link: false, is_result: false,
+            }],
+            ..Default::default()
+        };
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.insns[7].raw[1] = 0xff;
+        assert_eq!(e.commit_case_ranges(0), None);
+        e.insns[7].raw[1] = 11;
+        assert_eq!(e.commit_case_ranges(0), Some(1));
+        assert_eq!(e.found.cases[&0].2, "  case ShortInt(A0) of");
+        assert_eq!(e.found.cases[&0].3[0].4, "-10..10");
     }
 
     #[test]

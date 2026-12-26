@@ -5,6 +5,8 @@ use crate::far_record::disp;
 
 #[path = "guarded_triple.rs"]
 mod guarded_triple;
+#[path = "signed_dispatch.rs"]
+mod signed_dispatch;
 
 impl Engine {
     pub(super) fn shifted_triple(&self, pos: i64) -> Option<(String, String, String)> {
@@ -38,7 +40,7 @@ impl Engine {
         if !self.ctx.g_plus {
             return None;
         }
-        if let Some(stop) = self.guarded_triple(pos) {
+        if let Some(stop) = self.guarded_triple(pos).or_else(|| self.signed_dispatch(pos)) {
             return Some(stop);
         }
         let v = self.insns.get(pos as usize..)?;
