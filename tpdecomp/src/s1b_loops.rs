@@ -112,7 +112,10 @@ impl Engine {
 
     fn commit_while(&mut self, pos: i64) -> Option<i64> {
         if self.ctx.g_plus {
-            if let Some((text, exit, length)) = self.length_test(pos).or_else(|| self.last_char_test(pos)) {
+            if let Some((text, exit, length)) = self.length_test(pos)
+                .or_else(|| self.last_char_test(pos))
+                .or_else(|| self.captured_limit_test(pos))
+            {
                 return self.commit_while_body(pos, &text, exit, length);
             }
         }

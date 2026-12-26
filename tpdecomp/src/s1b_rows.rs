@@ -21162,7 +21162,8 @@ impl Engine {
         let width_bit = i64::from(!byte);
         let ldepth = self.frame_disp(cur, 0x88 + width_bit, 0);
         let start_ins = &self.insns[cur as usize + 1];
-        let compare = bounds.as_ref().map_or(cur + 2, |b| b.compare);
+        let compare = word.as_ref().map(|w| w.compare)
+            .or_else(|| bounds.as_ref().map(|b| b.compare)).unwrap_or(cur + 2);
         if ldepth.is_none()
             || start_ins.reloc
             || (byte && bounds.is_none() && !matches!(start_ins.raw.as_slice(), [0xb0, _]))
@@ -21436,7 +21437,7 @@ impl Engine {
         let control = if byte { byte_operand(&counter.0, &counter.1) }
             else if cast { format!("Integer({})", counter.0) } else { counter.0.clone() };
         let lower = local_start.or_else(|| bounds.map(|b| b.lower))
-            .or_else(|| word.as_ref().map(|w| w.lower.to_string())).unwrap_or_else(|| {
+            .or_else(|| word.as_ref().map(|w| w.lower.clone())).unwrap_or_else(|| {
             if byte {
                 let value = start_ins.raw[1];
                 return if signed { (value as i8).to_string() } else { value.to_string() };
