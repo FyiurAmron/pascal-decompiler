@@ -64,6 +64,26 @@ fn complete_linked_calls_share_an_absolute_view() {
 }
 
 #[test]
+fn sibling_results_keep_the_store_width() {
+    for (tail, text) in [
+        (&b"\x8b\x7e\x04\x57\xe8\xac\xff\x88\x46\xff"[..], "  N := Ord(P0040(RowsA0[A0, 0]));"),
+        (&b"\x8b\x7e\x04\x57\xe8\xac\xff\x98\x89\x46\xfe"[..], "  I := ShortInt(P0040(RowsA0[A0, 0]));"),
+        (&b"\x8a\x46\xfe\x50\x8b\x7e\x04\x57\xe8\xc2\xff"[..], "  P005A(RowsA0[A0, 0], Byte(I));"),
+    ] {
+        let template = example(true);
+        let mut bytes: Vec<_> = template.insns[..10].iter().flat_map(|i| i.raw.clone()).collect();
+        bytes.extend_from_slice(tail);
+        let mut ctx = template.ctx;
+        ctx.body_end = ctx.body_start + bytes.len() as i64;
+        ctx.frame_locals.insert(1, ("N".into(), "byte".into()));
+        ctx.frame_locals.insert(2, ("I".into(), "integer".into()));
+        let mut e = Engine::new(disassemble_rs(&bytes, ctx.body_start, &Default::default()), ctx, false);
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(e.insns.len() as i64));
+        assert_eq!(e.found.flats[&e.ctx.body_start].1, [text]);
+    }
+}
+
+#[test]
 fn owner_qualification_applies_to_the_view_and_both_indices() {
     let mut e = example(true);
     e.ctx.ancestor_param_names.insert((0xc3, 0), "A0_P00C3".into());

@@ -53,7 +53,16 @@ impl Engine {
         if !outer && !rest[0].raw.starts_with(&[0xc4, 0x7e]) {
             return None;
         }
-        let code = rest.get(..if outer { 27 } else { 11 })?;
+        let count = if !outer {
+            11
+        } else if rest.get(10)?.raw != PARENT {
+            15 // second argument from a local
+        } else if rest.get(11)?.raw == [0x57] {
+            if rest.get(13)?.raw == [0x98] { 15 } else { 14 }
+        } else {
+            27
+        };
+        let code = rest.get(..count)?;
         let stop = pos + code.len() as i64;
         if code.iter().any(|i| i.reloc)
             || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
@@ -82,7 +91,25 @@ impl Engine {
         };
         let name = format!("Rows{anchor}");
         let arg = |col| format!("{name}[{anchor}, {col}]");
-        let line = if outer {
+        let line = if outer && code[10].raw != PARENT {
+            if code[11].raw != [0x50] || code[12].raw != PARENT || code[13].raw != [0x57] {
+                return None;
+            }
+            let depth = self.frame_disp(pos + 10, 0x8a, 0)?;
+            let local = self.scalar_local_text(-depth, &["byte", "shortint", "word", "integer"])?;
+            let procedure = self.row_callee(&code[14], owner, false, 2)?;
+            format!("  {procedure}({}, Byte({local}));", arg(column))
+        } else if outer && count < 27 {
+            let function = self.row_callee(&code[12], owner, true, 1)?;
+            let (opcode, cast, kinds) = if count == 15 {
+                (0x89, "ShortInt", &["integer", "word"])
+            } else {
+                (0x88, "Ord", &["byte", "shortint"])
+            };
+            let depth = self.frame_disp(stop - 1, opcode, 0)?;
+            let local = self.scalar_local_text(-depth, kinds)?;
+            format!("  {local} := {cast}({function}({}));", arg(column))
+        } else if outer {
             // Both arguments reload the same far pointer. The inner Boolean
             // stays in AL and AX is pushed without widening it.
             if code[10].raw != PARENT || code[20].raw != PARENT || code[21].raw != [0x57]
