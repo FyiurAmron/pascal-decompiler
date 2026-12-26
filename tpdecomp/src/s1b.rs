@@ -282,6 +282,9 @@ pub struct SpanCtx {
     pub index_views: IndexMap<String, String>,
     /// Stock Dos.Intr entry with its Registers layout confirmed by the TPU.
     pub intr_target: Option<(i64, i64)>,
+    /// Byte array declarations available as absolute anchors, by BP depth.
+    pub frame_buffers: IndexMap<i64, (String, i64)>,
+    pub outer_buffers: IndexMap<i64, IndexMap<i64, (String, i64)>>,
     pub prefix: String,
     pub record_text: IndexMap<i64, Vec<u8>>,
     /// Bounds and sets between the strings of `record_text`.

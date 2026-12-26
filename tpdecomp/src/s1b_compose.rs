@@ -9,6 +9,7 @@ use crate::s1b::{Engine, RowVerdict, STATEMENT_CAP};
 use crate::s1b_help;
 
 mod outer_triples;
+mod byte_grid;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Address {

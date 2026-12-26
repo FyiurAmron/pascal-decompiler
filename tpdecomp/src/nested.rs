@@ -14,9 +14,9 @@ use crate::s1b::Engine;
 use crate::s6::MInsn;
 
 pub(crate) mod unit;
+pub mod word_copy;
 
-/// The frame of an owner by depth: scalar locals, strings and named byte buffers.
-/// Negative depths denote parameters above BP, including far pointers.
+/// The frame of an owner by depth: (name, kind) of each known local.
 pub type OuterFrame = IndexMap<i64, (String, String)>;
 
 fn reads_link(nested: &LinkedProcedureBody) -> bool {
@@ -148,7 +148,8 @@ impl Engine {
     /// The owner's scalar at `ss:[di + displacement]`, unless a local of
     /// this procedure has the same name.
     pub(crate) fn outer_local(&self, displacement: i64) -> Option<(String, String)> {
-        self.outer_storage(displacement).filter(|(_, kind)| kind != "pointer" && !kind.starts_with("array["))
+        self.outer_storage(displacement)
+            .filter(|(_, kind)| kind != "pointer" && !kind.starts_with("array["))
     }
 
     pub(crate) fn outer_storage(&self, displacement: i64) -> Option<(String, String)> {

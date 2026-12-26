@@ -178,6 +178,7 @@ pub(crate) fn recover(
     // owners once a first pass has declared them.
     let mut owners: IndexMap<i64, i64>;
     let mut outer_frames = IndexMap::new();
+    let mut outer_buffers = IndexMap::new();
     let (mut rendered, slots, results, aliases, objects) = loop {
         let mut bodies = bodies(&plan)?;
         let mut slots = crate::exe::recover_linked_body_parameters(&plan, &bodies, &pops, &streams, &context.variables);
@@ -253,6 +254,7 @@ pub(crate) fn recover(
             }
         }
         own.value_records.clone_from(&records);
+        own.outer_buffers.clone_from(&outer_buffers);
         let rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own, crate::unit_text::LinkedProcedureOptions {
             data_paragraph, slots: &slots, string_aliases: &aliases,
             recorded_lines: &Default::default(), line_tables: &Default::default(),
@@ -264,6 +266,9 @@ pub(crate) fn recover(
                 if !owners.is_empty() && outer_frames.is_empty() {
                     outer_frames = owners.iter().filter_map(|(&nested, owner)| {
                         let owner = rendered.procedures.iter().find(|procedure| procedure.start == *owner)?;
+                        if g_plus {
+                            outer_buffers.insert(nested, crate::ancestor_arrays::byte_buffers(&owner.locals));
+                        }
                         Some((nested, crate::nested::frame_of(&owner.locals)))
                     }).collect();
                     if !outer_frames.is_empty() {

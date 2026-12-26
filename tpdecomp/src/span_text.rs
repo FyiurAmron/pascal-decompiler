@@ -291,6 +291,12 @@ pub(crate) fn convert_span(
     context.funct = frame.result.map(str::to_owned);
     context.slots = slots;
     context.frame_locals = locals;
+    if context.g_plus {
+        context.frame_buffers = crate::ancestor_arrays::byte_buffers(&declarations);
+        for buffers in context.outer_buffers.values_mut() {
+            buffers.retain(|_, (anchor, _)| !declarations.iter().any(|(name, _, _)| name == anchor));
+        }
+    }
     context.frame_caps = evidence.caps.iter().map(|(&depth, &cap)| (depth, cap)).collect();
     let result_slot = context.compose.then(|| result_local(&insns, &context, frame.result)).flatten();
     if let Some((depth, entry)) = &result_slot {
@@ -368,6 +374,16 @@ pub(crate) fn convert_span(
         *ty = kind.strip_prefix("type:").ok_or("record type")?.to_owned();
     }
     let source_ids = rendered.into_iter().map(|line| line.identity).collect();
+    if !ctx.index_views.is_empty() && !ctx.frame_buffers.is_empty() {
+        let buffers = crate::ancestor_arrays::byte_buffers(&declarations);
+        for (depth, entry) in &ctx.frame_buffers {
+            if buffers.get(depth) != Some(entry)
+                && ctx.index_views.values().any(|view| view.ends_with(&format!(" absolute {}", entry.0)))
+            {
+                return Err("trimmed array anchor");
+            }
+        }
+    }
     for (name, view) in &engine.ctx.index_views {
         declarations.push((name.clone(), view.clone(), 0));
     }
