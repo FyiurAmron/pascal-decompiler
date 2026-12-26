@@ -86,6 +86,8 @@ mod saved_byte_bound_tests;
 
 #[path = "saved_byte_for.rs"]
 mod saved_byte_for;
+#[path = "saved_word_for.rs"]
+mod saved_word_for;
 
 use crate::s1a;
 use crate::s1b::{Engine, RowVerdict};
@@ -20886,7 +20888,8 @@ impl Engine {
     pub(crate) fn frame_bound_loop_label(&self, target: i64) -> bool {
         self.found.fors.iter().any(|(head, row)| {
             (*head == target || row.1 == target) && row.4.is_some() && row.6.is_some()
-                && self.by_addr.get(head).is_some_and(|&p| self.frame_disp(p, 0x8b, 0).is_some())
+                && self.by_addr.get(head).is_some_and(|&p| self.frame_disp(p, 0x8b, 0).is_some()
+                    || self.saved_word_input(p).is_some())
         })
     }
 
@@ -20910,7 +20913,11 @@ impl Engine {
         let mut local_start = None;
         let mut byte_kind = None;
         let bounds = self.unsigned_byte_bounds(pos);
-        if let Some(ref b) = bounds {
+        let word = self.saved_word_input(pos);
+        if let Some(ref w) = word {
+            limit = Some(w.upper.clone());
+            cur = w.save;
+        } else if let Some(ref b) = bounds {
             byte_kind = Some("byte");
             limit = Some(b.upper.clone());
             cur = b.save;
@@ -21001,7 +21008,7 @@ impl Engine {
         if ldepth.is_none()
             || start_ins.reloc
             || (byte && bounds.is_none() && !matches!(start_ins.raw.as_slice(), [0xb0, _]))
-            || (!byte && local_start.is_none()
+            || (!byte && local_start.is_none() && word.is_none()
                 && (start_ins.raw.first() != Some(&0xb8) || start_ins.raw.len() != 3))
             || self.frame_disp(compare, 0x3a + width_bit, 0) != ldepth
         {
@@ -21106,6 +21113,11 @@ impl Engine {
             return RowVerdict::Next;
         }
         let tail_start = self.insns[tail_pos as usize].addr;
+        if let Some(w) = &word {
+            if !self.saved_word_edges(w, pos..head_stop, tail_pos..end_pos, idepth, ldepth) {
+                return RowVerdict::Next;
+            }
+        }
         let near_byte = byte && matches!(jcc.raw.as_slice(), [0x7e | 0x76, 3]);
         if byte && (near_byte || bounds.is_some()) && !self.saved_byte_edges(
             pos, head_stop, tail_pos, end_pos, compare, idepth, ldepth, bounds.is_some(),
@@ -21184,6 +21196,7 @@ impl Engine {
         for (target, origins) in self.jumpers.iter() {
             for origin in origins.iter() {
                 if own.contains(target)
+                    && !(word.is_some() && *target == load.addr && *origin < load.addr)
                     && !(byte && *target == load.addr && self.found.fors.iter().any(|(&head, row)| {
                         row.0 == load.addr && end <= row.1 && (head..row.0).contains(origin)
                     }))
@@ -21264,7 +21277,8 @@ impl Engine {
         };
         let control = if byte { byte_operand(&counter.0, &counter.1) }
             else if cast { format!("Integer({})", counter.0) } else { counter.0.clone() };
-        let lower = local_start.or_else(|| bounds.map(|b| b.lower)).unwrap_or_else(|| {
+        let lower = local_start.or_else(|| bounds.map(|b| b.lower))
+            .or_else(|| word.as_ref().map(|w| w.lower.to_string())).unwrap_or_else(|| {
             if byte {
                 let value = start_ins.raw[1];
                 return if signed { (value as i8).to_string() } else { value.to_string() };
@@ -21279,6 +21293,9 @@ impl Engine {
         let header = format!("  for {control} := {lower} {direction} {limit} do");
         if header.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
+        }
+        if let Some((name, view)) = word.and_then(|w| w.view) {
+            self.ctx.index_views.insert(name, view);
         }
         for n in pos..head_stop {
             self.consumed.insert(n);
