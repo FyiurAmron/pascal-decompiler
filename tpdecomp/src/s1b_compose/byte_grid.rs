@@ -19,6 +19,14 @@ impl Engine {
     /// Resolve a positive BP depth without committing a declaration. Callers
     /// insert the view in index_views only after validating their entire span.
     pub(crate) fn byte_grid_view(&self, hops: usize, depth: i64, stride: i64) -> Option<ByteGridView> {
+        self.grid_with_origin(hops, depth, stride, false)
+    }
+
+    // A one-based row folds one extra pitch into the SS displacement.
+    // Only accept it at the exact start of an enclosing buffer.
+    pub(crate) fn grid_with_origin(
+        &self, hops: usize, depth: i64, stride: i64, one_based: bool,
+    ) -> Option<ByteGridView> {
         if !self.ctx.g_plus || depth <= 0 || stride <= 0 {
             return None;
         }
@@ -40,6 +48,10 @@ impl Engine {
         };
         let mut candidates = buffers.iter().filter_map(|(&base, (anchor, size))| {
             let prefix = base - depth;
+            if one_based && (hops == 0 || prefix != -stride) {
+                return None;
+            }
+            let prefix = if one_based { 0 } else { prefix };
             if !(0..*size).contains(&prefix) {
                 return None;
             }
@@ -60,7 +72,8 @@ impl Engine {
             1 => format!("OuterGrid{depth}x{stride}"),
             _ => format!("OuterGrid{hops}x{depth}x{stride}"),
         };
-        let array = format!("array[0..{},0..{}] of Byte", rows - 1, stride - 1);
+        let low = i64::from(one_based);
+        let array = format!("array[{low}..{},0..{}] of Byte", rows - 1 + low, stride - 1);
         let (ty, expression) = if prefix == 0 {
             (array, name.clone())
         } else {

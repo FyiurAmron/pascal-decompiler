@@ -17638,8 +17638,7 @@ impl Engine {
         let (target, args, byte_length) = if let Some(hit) = hit {
             hit
         } else {
-            if let Some((stop, line)) = self.matrix_call(pos) {
-                self.commit_flat(pos, stop, line);
+            if let Some(stop) = self.matrix_call(pos) {
                 return RowVerdict::Commit(stop);
             }
             if let Some(stop) = self.record_field_call(pos).or_else(|| self.nested_output_statement(pos))
