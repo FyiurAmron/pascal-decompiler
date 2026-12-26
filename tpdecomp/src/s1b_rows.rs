@@ -10774,6 +10774,31 @@ impl Engine {
         Some(RowVerdict::Commit(stop))
     }
 
+    // Both false paths use E9 to the same join. TPC skips the first
+    // transfer on a nonzero table byte and the second on a clear flag.
+    fn table_and_local_flag(
+        &mut self, pos: i64, second: i64, target: i64, table: &str,
+    ) -> Option<i64> {
+        let (_, depth, 0, true, 0, branch, skip, _) =
+            s1a::local_cmp_cond(&self.insns, second)? else { return None };
+        let transfer = self.insns.get(second as usize + 2)?;
+        let end = insn_end(transfer);
+        if branch != "je" || skip != end || transfer.reloc
+            || !matches!(transfer.raw.as_slice(), [0xe9, _, _])
+            || transfer.branch_target != Some(target) || target - end <= 127
+        {
+            return None;
+        }
+        let flag = self.ctx.frame_locals.get(&depth)?;
+        if flag.1 != "byte" {
+            return None;
+        }
+        let text = format!("({table} <> 0) and ({} = 0)", flag.0);
+        let length = end - self.insns[pos as usize].addr;
+        let got = ("table".into(), 0, 0, true, 1, branch, target, length);
+        self.commit_cond_scoped(Some(got), pos, Some(&text), false, true)
+    }
+
     /// Twin of `attempt_byte_table_goto`: table if-goto.
     pub fn attempt_byte_table_goto(&mut self, pos: i64) -> RowVerdict {
         if let Some(result) = self.frame_string_guards(pos) {
@@ -10890,6 +10915,13 @@ impl Engine {
         } else {
             format!("{} + {adjust}", entry.0)
         };
+        if widened && adjust > 0 && imm == 0 && cond == "=" && jump.raw[0] == 0xe9 {
+            if let Some(end) = self.table_and_local_flag(
+                pos, stop, target, &format!("{name}[{index}]"),
+            ) {
+                return RowVerdict::Commit(end);
+            }
+        }
         let statement = format!(
             "  if {name}[{index}] {cond} {imm} then goto L{target:04X};"
         );
