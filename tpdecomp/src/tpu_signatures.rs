@@ -150,12 +150,21 @@ pub fn stock_signatures_at(
 }
 
 /// An interface type of a stock unit: name, kind, size and fields.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StockType {
     pub name: String,
     pub kind: String,
     pub size: i64,
     pub fields: Vec<(String, i64, String)>,
+}
+
+impl From<&crate::tpu_layout::TypeSym> for StockType {
+    fn from(symbol: &crate::tpu_layout::TypeSym) -> Self {
+        Self {
+            name: symbol.name.clone(), kind: symbol.kind.clone(), size: symbol.size,
+            fields: symbol.fields.iter().map(|field| (field.name.clone(), field.offset, field.spell.clone())).collect(),
+        }
+    }
 }
 
 /// The interface types of the stock `units`, by unit and the offset of
@@ -173,10 +182,7 @@ pub fn stock_types_at(root: &Path, units: &HashSet<String>) -> HashMap<(String, 
                 let Some(version) = TpuVersion::from_magic(image.bytes) else { continue };
                 let Ok(unit) = read_tpu(image.bytes, version) else { continue };
                 for symbol in &unit.types {
-                    let described = StockType {
-                        name: symbol.name.clone(), kind: symbol.kind.clone(), size: symbol.size,
-                        fields: symbol.fields.iter().map(|field| (field.name.clone(), field.offset, field.spell.clone())).collect(),
-                    };
+                    let described = StockType::from(symbol);
                     match found.entry((image.name.clone(), symbol.self_ptr)).or_insert_with(|| Some(described.clone())) {
                         Some(first) if *first == described => {}
                         other => *other = None,

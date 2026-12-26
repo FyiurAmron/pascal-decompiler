@@ -8,8 +8,7 @@
 //! descriptor in the TPU that declares it, so a record type such as
 //! `Registers` of Dos is found among the interface types of that unit.
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::HashMap;
 
 use indexmap::IndexMap;
 
@@ -71,16 +70,15 @@ fn field_kind(spell: &str) -> Option<(String, Option<i64>)> {
 /// The procedures of the stock units at `entries` whose parameters all
 /// have a known kind, and the record types those parameters use.
 pub fn stock_procedures(
-    root: &Path, providers: &IndexMap<i64, String>, entries: &IndexMap<i64, IndexMap<i64, String>>,
+    providers: &IndexMap<i64, String>, entries: &IndexMap<i64, IndexMap<i64, String>>,
+    signatures: &HashMap<(String, String), crate::model::SigMirror>,
+    types: &HashMap<(String, i64), crate::tpu_signatures::StockType>,
 ) -> (StockProcedures, StockRecords) {
     let mut procedures = StockProcedures::new();
     let mut records = StockRecords::new();
     if providers.is_empty() {
         return (procedures, records);
     }
-    let units: HashSet<String> = providers.values().cloned().collect();
-    let signatures = crate::tpu_signatures::stock_signatures_at(root, &units);
-    let types = crate::tpu_signatures::stock_types_at(root, &units);
     for (&paragraph, unit) in providers {
         let Some(names) = entries.get(&paragraph) else { continue };
         for (&offset, name) in names {

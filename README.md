@@ -41,6 +41,12 @@ build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
 build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -p build/rust-project
 ```
 
+Without a compiler, standalone Rust uses the same source recovery as
+`--no-ledger`. When stock libraries are missing, it can identify known
+TP 7.x code blocks using embedded fingerprints and recover calls from
+their interface metadata. A byte-perfect result still requires a link
+and comparison.
+
 The standalone port is in progress. The Python CLI can also use an
 optional Rust extension for selected operations. To build the extension,
 install `maturin` in your virtual environment and run

@@ -13289,6 +13289,21 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Standalone Rust now tries source dependencies even when no
+  compiler is available. The offline catalog checks SHA-256 over complete
+  blocks with TPU fixups masked. The snapshot test derives the metadata
+  from the extracted TP 7.0 and 7.01 units in `corpus/`.
+  With an empty tools directory and no sibling TPUs, BOMBKI recovered
+  `until KeyPressed;` and all three source units, including TPD129D
+  (33/33 spans). Automatic and `--no-ledger` projects matched byte for
+  byte in that setup and also with only the TP 7.01 TPL installed.
+  Compiling just the four offline application PAS files with TPC 7.01
+  `/B` in fresh directories reproduced all 141,264 bytes of BOMBKI.EXE
+  for recovery with and without sibling TPUs. Across the
+  143 synthetic EXEs, non-audit PAS files matched the installed-library
+  unlinked plans after excluding stock and System provenance comments.
+  The synthetic link ratchet was unchanged. BOMBKI `--only-main` took
+  2.604 s standalone and 9.763 s through `de.py` during verification.
 - 2026-12-26 Rust 1.100.0: all-target checks and release builds ran
   without compiler warnings for standalone Rust and the Python extension.
   The extension now propagates errors when inserting procedure header

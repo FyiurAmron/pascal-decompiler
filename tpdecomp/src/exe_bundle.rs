@@ -226,7 +226,7 @@ fn reconstruct_bundle_attempt(
     }
     let mut layout = bundle_layout(&image, |paragraph| kinds.get(&paragraph).copied());
     let inits = unit_init_entries(&main.instructions);
-    let catalog = StockCatalog::discover(root);
+    let catalog = StockCatalog::for_image(root, &image);
     let patches = crate::stock_catalog::PatchedUnit::discover(root);
     let (stock, matched_patches) = catalog.bind_with_patches(&image, &mut layout, &kinds, &inits, &patches);
     if let Some(log) = &mut progress {
@@ -252,8 +252,10 @@ fn reconstruct_bundle_attempt(
         provided_tpus.insert(paragraph, patch);
     }
     let patched: HashSet<_> = provided_tpus.keys().copied().collect();
+    let units = stock.providers.values().cloned().collect();
+    let (signatures, types) = catalog.interfaces(root, &units);
     let stock_procedures = if crate::config::active().layout_flags().runtime_evidence {
-        crate::stock_calls::stock_procedures(root, &stock.providers, &layout.entries)
+        crate::stock_calls::stock_procedures(&stock.providers, &layout.entries, &signatures, &types)
     } else {
         Default::default()
     };
@@ -782,11 +784,6 @@ fn reconstruct_bundle_attempt(
                 standard_files: standard_files.clone(),
             });
         }
-        let signatures = if stock.providers.is_empty() {
-            HashMap::new()
-        } else {
-            crate::tpu_signatures::stock_signatures_at(root, &stock.providers.values().cloned().collect())
-        };
         let mut declarations = HashMap::new();
         for (&paragraph, entries) in &layout.entries {
             let Some(stock) = stock.providers.get(&paragraph) else { continue };

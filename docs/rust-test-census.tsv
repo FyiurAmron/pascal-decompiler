@@ -1472,6 +1472,7 @@ Rust	tests/native_artifact_checks.rs::dots_color_only_on_live_terminal	core	1-fu
 Rust	tests/native_artifact_checks.rs::exe_project_preserves_unicode_provenance_without_a_backend	core	3-not-compatible	-	Checks that a project run for an EXE named with U+017B succeeds with no compiler backend available, keeps the original name in the provenance comment of the sanitised `_ABA.PAS`, and writes no byte-perfect ledger.
 Rust	tests/native_artifact_checks.rs::exe_selection_does_not_fall_through_a_mismatched_pin	core	3-not-compatible	-	Rust-only check of compiler selection after a failed hash check.
 Rust	tests/native_artifact_checks.rs::monstra_ignores_siblings	core	1-fully-compatible	tests/test_tpu_engine.py::test_monstra_ignores_siblings	-
+Rust	tests/native_artifact_checks.rs::offline_project_keeps_stock_calls_and_source_dependencies	core	3-not-compatible	-	Checks standalone BOMBKI recovery in an empty tools directory.
 Rust	tests/native_artifact_checks.rs::predict_declines	core	1-fully-compatible	tests/test_cksum_closed.py::test_predict_declines	-
 Rust	tests/native_artifact_checks.rs::predict_mins_pins	core	1-fully-compatible	tests/test_cksum_closed.py::test_predict_mins_pins	-
 Rust	tests/native_artifact_checks.rs::printer_init_lifts_file_intrinsics	core	1-fully-compatible	tests/test_tpu_engine.py::test_printer_init_lifts_file_intrinsics	-
@@ -3050,6 +3051,8 @@ Rust	tpdecomp/src/span_text.rs::native_guard_rendering::main_tape_pins_a_conditi
 Rust	tpdecomp/src/stock_catalog.rs::native_stock_catalog::stock_code_identifies_dos_date_block	opt-in	1-fully-compatible	tests/test_otchlan.py::test_stock_code_identifies_dos_date_block	-
 Rust	tpdecomp/src/stock_catalog.rs::native_stock_catalog::stock_data_start_follows_the_linked_var_block	opt-in	3-not-compatible	-	Checks the linked Crt and System data starts in MONSTRAM and the rejection of an operand that disagrees.
 Rust	tpdecomp/src/stock_catalog.rs::native_stock_catalog::stock_init_registry_covers_bundled_toolchains	opt-in	1-fully-compatible	tests/test_common.py::test_stock_init_registry_covers_bundled_toolchains	-
+Rust	tpdecomp/src/stock_catalog/offline.rs::offline_match_checks_the_entire_unrelocated_block	core	3-not-compatible	-	Checks masked and unmasked Crt block changes.
+Rust	tpdecomp/src/stock_catalog/offline.rs::stock_metadata_matches_extracted_units	core	3-not-compatible	-	Recreates offline metadata from extracted TP 7.x units.
 Rust	tpdecomp/src/system_recovery.rs::data_block_tests::a_far_pointer_anchors_the_prefix	core	3-not-compatible	-	Anchors the initialized data prefix at a `ds:reg` far pointer, not at an earlier count.
 Rust	tpdecomp/src/system_recovery.rs::data_block_tests::trims_the_fields_that_the_constant_replaces	core	3-not-compatible	-	Checks the program fields around the typed constant for initialized data.
 Rust	tpdecomp/src/tpu_body.rs::fixture_bodies::unit_routines_match_source_unit1_tp55	core	1-fully-compatible	tests/test_common.py::test_unit_routines_match_source[UNIT1-tp55-5.5]	-

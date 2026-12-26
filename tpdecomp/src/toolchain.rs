@@ -161,7 +161,7 @@ pub fn system_symbols_at(root: &Path) -> Option<SystemSymbols> {
             }
         }
     }
-    None
+    crate::stock_catalog::system_symbols()
 }
 
 /// Runtime libraries and standalone units scanned in provider order.

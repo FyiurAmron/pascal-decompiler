@@ -47,7 +47,8 @@ No explanations, finished items or narration shall be placed here.
   `tests/native_corpus/synthetic_link.json`). Remove the remaining 3,290
   assembly instructions (2,444 in mains and 846 in units) across 43
   projects. Remove `SYSLINK.OBJ` and `SYSTEM.TPU` dependencies in 36.
-  Preserve all 143 exact links.
+  Preserve all 143 exact links and compare the application sources with
+  an isolated standalone build without installed stock libraries.
 - Keep a main frame that is not a multiple of 256 bytes out of assembly.
 - Decide whether to delete the grouping of pre-entry code. Only
   `TPDECOMP_MAIN_PROCS_AS_UNITS=0` and `asm_group_metrics` still use it.

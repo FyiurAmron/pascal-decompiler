@@ -757,6 +757,50 @@ fn cli_project_dir_is_shorthand_for_tpu() {
 }
 
 #[test]
+fn offline_project_keeps_stock_calls_and_source_dependencies() {
+    let scratch = Scratch::new();
+    let exe = scratch.0.join("tpdecomp");
+    fs::copy(env!("CARGO_BIN_EXE_tpdecomp"), &exe).unwrap();
+    fs::create_dir(scratch.0.join("tools")).unwrap();
+    scratch.write("tpdecomp.ini", include_bytes!("../tpdecomp.ini"));
+    let input = scratch.write("BOMBKI.EXE", include_bytes!("../corpus/BOMBKI/BOMBKI.EXE"));
+    let command = || {
+        let mut cli = Command::new(&exe);
+        cli.current_dir(&scratch.0)
+            .env_remove("TP70_DIR").env_remove("TP701_DIR").env_remove("TP55_DIR")
+            .env_remove("TPDECOMP_EMU").env("PATH", &scratch.0).env("EMU2_DIR", &scratch.0)
+            .arg(&input);
+        cli
+    };
+    let run = |project: &str, extra: &[&str]| {
+        let out = command().args(["-vn", "-p", project]).args(extra).output().unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        let dir = scratch.0.join(project);
+        assert!(!dir.join("byte-perfect.txt").exists());
+        assert!(!dir.join("TPD129D.OBJ").exists(), "{log}");
+        assert!(log.contains("units: decoded 3 of 3"), "{log}");
+        assert!(!log.contains("retrying with a single data owner"), "{log}");
+        let source = fs::read_to_string(dir.join("BOMBKI.PAS")).unwrap();
+        assert!(source.contains("until KeyPressed;"));
+        assert!(source.contains("System routine names from SYSTEM.TPU"));
+        for name in ["BOMBKI.PAS", "TPD129D.PAS", "TPD1BC4.PAS", "TPD0F5D.PAS"] {
+            let row = log.lines().find(|line| line.split_whitespace().next() == Some(name)).unwrap();
+            assert_eq!(row.split_whitespace().nth(3), Some("100.0"), "{row}");
+        }
+        fs::read_dir(dir).unwrap().map(|item| {
+            let file = item.unwrap();
+            (file.file_name(), fs::read(file.path()).unwrap())
+        }).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(run("automatic", &[]), run("unlinked", &["--no-ledger"]));
+    let main = command().arg("--only-main").output().unwrap();
+    assert!(main.status.success());
+    assert!(String::from_utf8_lossy(&main.stdout).contains("until KeyPressed;"));
+    assert!(String::from_utf8_lossy(&main.stderr).contains("0 asm (100.0% pas)"));
+}
+
+#[test]
 fn cli_project_dir_writes_bundle() {
     use std::collections::BTreeMap;
 

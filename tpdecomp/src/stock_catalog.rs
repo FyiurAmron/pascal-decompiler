@@ -12,6 +12,9 @@ use crate::mz::Mz;
 use crate::toolchain::{stock_roots_at, STOCK_FILENAMES};
 use crate::tpu_layout::{read_tpu, unit_offsets, Block, CodeUnit, TpuVersion};
 
+mod offline;
+pub(crate) use offline::system_symbols;
+
 #[cfg(all(test, not(feature = "python")))]
 #[path = "../../tests/native_helpers/stock_catalog_cases.rs"]
 mod native_stock_catalog;
@@ -77,6 +80,7 @@ impl StockSegment<'_> {
 pub struct StockCatalog {
     initializers: Vec<StockBlock>,
     blocks: Vec<StockBlock>,
+    offline_units: HashSet<String>,
 }
 
 pub struct StockBindings {
