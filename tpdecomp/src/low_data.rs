@@ -7,6 +7,47 @@ use crate::{bundle_data, m1, mz::Mz, s1b::SpanCtx};
 
 pub(crate) const UNIT: &str = "TPDLOW";
 
+/// Cheap filter before a second render. The indexed Real scanner still
+/// has to prove the subscript, all three words and the entire expression.
+pub(crate) fn reads_prefix_real(bodies: &crate::exe::LinkedUnitBodies, end: i64) -> bool {
+    bodies.gplus && bodies.procedures.iter().any(|body| body.instructions.windows(3).any(|words| {
+        let [0x8b, 0x85, lo, hi] = *words[0].raw.as_slice() else { return false };
+        let at = i64::from(u16::from_le_bytes([lo, hi]));
+        at >= 2 && at + 6 <= end && words.iter().zip([0x85, 0x9d, 0x95]).enumerate()
+            .all(|(i, (ins, reg))| {
+                let [lo, hi] = ((at + 2 * i as i64) as u16).to_le_bytes();
+                !ins.reloc && ins.raw == [0x8b, reg, lo, hi]
+            })
+    }))
+}
+
+pub(crate) fn uses_prefix_view(source: &str) -> bool {
+    source.lines().any(|line| line.ends_with(" absolute LinkedDataPrefix;"))
+}
+
+/// Late public-name and import changes outside the new statements must
+/// survive. Only replace a unique, unchanged region of the implementation.
+pub(crate) fn prefix_implementation(current: &str, original: &str, alternate: &str) -> Option<String> {
+    let (_, current) = current.split_once("\nimplementation\n")?;
+    let (interface, original) = original.split_once("\nimplementation\n")?;
+    let (other, alternate) = alternate.split_once("\nimplementation\n")?;
+    if interface != other {
+        return None;
+    }
+    let start: usize = original.split_inclusive('\n').zip(alternate.split_inclusive('\n'))
+        .take_while(|(a, b)| a == b).map(|(line, _)| line.len()).sum();
+    let original = &original[start..];
+    let alternate = &alternate[start..];
+    let tail: usize = original.split_inclusive('\n').rev().zip(alternate.split_inclusive('\n').rev())
+        .take_while(|(a, b)| a == b).map(|(line, _)| line.len()).sum();
+    let before = original.get(..original.len().checked_sub(tail)?)?;
+    let after = alternate.get(..alternate.len().checked_sub(tail)?)?;
+    if before.is_empty() || current.matches(before).count() != 1 || !uses_prefix_view(after) {
+        return None;
+    }
+    Some(current.replacen(before, after, 1))
+}
+
 pub(crate) struct LowDataPlan {
     pub source: String,
     pub prefix: Vec<u8>,

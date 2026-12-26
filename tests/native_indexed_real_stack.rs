@@ -67,6 +67,19 @@ fn saved_signed_selector_is_the_subtrahend() {
     let mut bad = *code;
     bad[27] = 0xc1;
     assert!(matches!(engine(&bad).attempt_real_store(0), RowVerdict::Next));
+
+    // The same lookup in an initialized prefix, before any named gap.
+    let mut low = *code;
+    for (at, offset) in [(40, 8), (44, 10), (48, 12)] {
+        low[at..at + 2].copy_from_slice(&[offset, 0]);
+    }
+    let mut fallback = engine(&low);
+    assert!(matches!(fallback.attempt_real_store(0), RowVerdict::Next));
+    assert!(fallback.ctx.index_views.is_empty() && fallback.consumed.is_empty());
+    let mut trial = engine(&low);
+    trial.ctx.linked_prefix_end = Some(20);
+    assert!(matches!(trial.attempt_real_store(0), RowVerdict::Commit(_)));
+    assert_eq!(trial.ctx.index_views["R0008"], "array[-1..1] of Real absolute LinkedDataPrefix");
 }
 
 #[test]

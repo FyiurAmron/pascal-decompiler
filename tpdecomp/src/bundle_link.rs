@@ -229,7 +229,13 @@ fn verify_recovered_system(
     // The variables start at either base, after the initialized data.
     let has_pointers = image.reloc_targets().into_iter().max()
         .is_some_and(|data| !crate::system_recovery::data_pointers(&image, data).is_empty());
-    let (mut candidate, mut result) = std::iter::once(files).chain(files.low_prefix_trial.as_deref())
+    // A linked-prefix view trial has the same initialized bytes as the
+    // original plan. Prefer the additional Pascal only on an exact link.
+    let trial = files.low_prefix_trial.as_deref();
+    let views = trial.is_some_and(|trial| trial.placed_prefix.is_some()
+        && trial.sources.values().any(|source| crate::low_data::uses_prefix_view(source)));
+    let plans = if views { [trial, Some(files)] } else { [Some(files), trial] };
+    let (mut candidate, mut result) = plans.into_iter().flatten()
         .flat_map(|files| std::iter::once(files.clone()).chain(crate::runtime_operands::without_pad(files)))
         .flat_map(|files| [(files.clone(), 0x52), (files, 0x50)])
         .filter(|&(_, base)| base == 0x52 || has_pointers)

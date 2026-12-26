@@ -62,7 +62,15 @@ impl Engine {
             return None;
         }
         let byte_rows = ty == "Byte" && signed && columns == 1 && stride > 1;
-        let storage = Storage::find(&self.ctx, base, byte_rows)?;
+        let storage = match self.ctx.linked_prefix_end {
+            Some(end) if ty == "Real" && (2..end).contains(&base) => {
+                if end > 65536 || base + width > end {
+                    return None;
+                }
+                Storage { name: "LinkedDataPrefix".into(), start: 2, size: end - 2, gap: false }
+            }
+            _ => Storage::find(&self.ctx, base, byte_rows)?,
+        };
         let anchor = &storage.name;
         let size = storage.size.min(65520);
         let rows = ByteRows::new(storage.start, size, base, pitch)?;
@@ -133,6 +141,21 @@ mod tests {
         ctx.variables.insert(start, ("Data[0]".into(), "byte".into()));
         ctx.arrays.insert(start, ("Data".into(), size));
         Engine::new(Vec::new(), ctx, false)
+    }
+
+    #[test]
+    fn prefix_real_requires_complete_storage_and_unshadowed_anchor() {
+        let mut e = Engine::new(Vec::new(), SpanCtx::default(), false);
+        assert!(e.ds_index_view(8, 6, 1, "I", "Real", true).is_none());
+        // TPC 7.0 {$G+}: absolute on an imported 18-byte typed constant
+        // at DS:2 yields the Real loads at DI+8, DI+10, DI+12.
+        e.ctx.linked_prefix_end = Some(20);
+        let (_, _, view) = e.ds_index_view(8, 6, 1, "I", "Real", true).unwrap();
+        assert_eq!(view, "array[-1..1] of Real absolute LinkedDataPrefix");
+        assert!(e.ds_index_view(15, 6, 1, "I", "Real", true).is_none());
+        assert!(e.ds_index_view(8, 6, 1, "I", "Word", true).is_none());
+        e.ctx.frame_locals.insert(1, ("linkedDataPrefix".into(), "byte".into()));
+        assert!(e.ds_index_view(8, 6, 1, "I", "Real", true).is_none());
     }
 
     #[test]

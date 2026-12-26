@@ -314,6 +314,17 @@ fn reconstruct_bundle_attempt(
     let mut unit_relocation_targets = IndexMap::new();
     let mut object_entry_names = HashSet::new();
     let system_range = system_data_range(&image, layout.data_paragraph);
+    let mut prefix_readers = Vec::new();
+    let prefix_system = system_range.as_ref().filter(|range| range.start >= 8 && tpu_dir.is_some()
+        && !trial_low_prefix).and_then(|range| {
+        libraries.values().find_map(|library| {
+            crate::system_recovery::recover_system(&image, system, library).filter(|provider| {
+                provider.data_paragraph == layout.data_paragraph
+                    && provider.pointers.is_empty() && provider.data_prefix.starts_with(&[0, 0])
+                    && provider.data_prefix.len() as i64 == range.start
+            })
+        })
+    });
     // Both the debug budget and final renames must use the same assignment
     // of sibling TPUs, including any filler absorbed into a unit's extent.
     let siblings = tpu_dir.filter(|_| !layout.units.is_empty()).map(|directory| {
@@ -1016,14 +1027,26 @@ fn reconstruct_bundle_attempt(
                     let tables = line_tables.get(paragraph).unwrap_or(&no_tables);
                     let data_paragraph = layout.data_paragraph;
                     let mut cache = caches.remove(paragraph).unwrap_or_default();
+                    let prefix_end = prefix_system.as_ref().map(|provider| provider.data_prefix.len() as i64)
+                        .filter(|&end| !audit_only && unit.objects.is_none()
+                            && low_data::reads_prefix_real(&unit.bodies, end));
                     jobs.push(move || {
                         let total = unit.layout.starts.len();
-                        let source = emit_independent_unit(
-                            unit, data_paragraph, name, origin, context, block, audit_only, &types, source_interface,
+                        let render = |ctx, report: &mut crate::bundle_render::UnitAudit, memo: &mut UnitCache| emit_independent_unit(
+                            &unit, data_paragraph, name, origin, ctx, block, audit_only, &types, source_interface,
                             source_implementation, system, aliases, tables, relay_names,
-                            &mut audit, &absolute_lines, numeric_low, &mut cache,
+                            report, &absolute_lines, numeric_low, memo,
                         );
-                        (paragraph, group.len(), file, total, source, audit, cache)
+                        let alternate = prefix_end.and_then(|end| {
+                            let mut trial = context.clone();
+                            trial.linked_prefix_end = Some(end);
+                            let mut report = crate::bundle_render::UnitAudit::default();
+                            let result = render(trial, &mut report, &mut UnitCache::default())?;
+                            (report.declined.is_empty() && report.park_reason.is_none()
+                                && low_data::uses_prefix_view(&result.source)).then_some(result.source)
+                        });
+                        let source = render(context, &mut audit, &mut cache);
+                        (paragraph, group.len(), file, total, source, audit, cache, alternate)
                     });
                 } else {
                     count.blocked = true;
@@ -1040,7 +1063,7 @@ fn reconstruct_bundle_attempt(
         let probe = data_plan.as_ref().filter(|_| main_owner).map(|(model, ..)| model);
         let no_record = probe.is_some_and(|model| !model.can_host_record());
         let mut complete_objects = Vec::new();
-        for (paragraph, members, file, total, source, audit, cache) in crate::parallel::ordered(jobs, 4, |job| job()) {
+        for (paragraph, members, file, total, source, audit, cache, alternate) in crate::parallel::ordered(jobs, 4, |job| job()) {
             caches.insert(*paragraph, cache);
             let count = span_counts.get_mut(&file).unwrap();
             let Some(source) = source else {
@@ -1078,6 +1101,10 @@ fn reconstruct_bundle_attempt(
                 }
                 audits.entry(file).or_default().push_str(&source.parked(total, reason));
             } else {
+                if let Some(alternate) = alternate {
+                    prefix_readers.push((file, crate::unit_text::fold_long_headers(&source.source),
+                        crate::unit_text::fold_long_headers(&alternate)));
+                }
                 source_candidates.insert(*paragraph, source);
             }
         }
@@ -1429,11 +1456,19 @@ fn reconstruct_bundle_attempt(
     votes.extend(main_votes);
     let changes = vote_layout.filter(|_| !votes.is_empty()).map(|(items, evidence)| evidence.select(&votes, &items))
         .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
-    Ok((BundleFiles {
+    let mut files = BundleFiles {
         sources, binaries, span_counts, pre_entry_scan, main_group_metrics, low_prefix_trial: None, placed_prefix,
         #[cfg(all(test, not(feature = "python")))]
         standard_files: main_symbols.globals.as_ref().map(|globals| globals.standard_files.clone()),
-    }, changes, names, can_trial_low_prefix))
+    };
+    if let Some(provider) = prefix_system.filter(|_| !can_trial_low_prefix) {
+        files.low_prefix_trial = prefix_readers.iter().find_map(|(file, original, alternate)| {
+            let replacement = low_data::prefix_implementation(files.sources.get(file)?, original, alternate)?;
+            crate::system_recovery::prefix_view_trial(&files, &main_program_file(path), file, &replacement, &provider)
+                .map(Box::new)
+        });
+    }
+    Ok((files, changes, names, can_trial_low_prefix))
 }
 
 /// Move only filler in the two provider ranges. Never hide a named cell.
@@ -1843,7 +1878,7 @@ impl SourceCandidate {
 }
 
 fn emit_independent_unit(
-    unit: PreparedUnitRoutines, data_paragraph: i64, name: &str, origin: &str,
+    unit: &PreparedUnitRoutines, data_paragraph: i64, name: &str, origin: &str,
     context: crate::s1b::SpanCtx, block: Option<&GlobalRecord>, audit_only: bool, types: &[String],
     interface: &[String], implementation: &[String],
     system: (&str, &str),

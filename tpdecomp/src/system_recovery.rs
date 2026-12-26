@@ -279,7 +279,7 @@ pub(crate) fn data_pointers(image: &Mz, data_paragraph: i64) -> Vec<(usize, i64,
 }
 
 pub struct RecoveredSystem<'a> {
-    data_paragraph: i64,
+    pub(crate) data_paragraph: i64,
     pub tpu: Vec<u8>,
     pub data_prefix: &'a [u8],
     /// Offsets in the prefix and targets of its far pointers.
@@ -674,6 +674,57 @@ fn restored_prefix_preserves_folded_lookup_displacements() {
     assert!(text.contains("P: array[1..18] of Byte; A: array[0..127] of Word end absolute LinkedDataPrefix;"));
 }
 
+/// Keep one initialized declaration and the existing import graph. A new
+/// reverse implementation edge can exchange the linked order of two units.
+pub(crate) fn prefix_view_trial(
+    files: &BundleFiles, main: &str, reader: &str, replacement: &str, system: &RecoveredSystem<'_>,
+) -> Option<BundleFiles> {
+    let prefix = system.data_prefix;
+    if !system.pointers.is_empty() || files.placed_prefix.is_some() || files.sources.contains_key("TPDLOW.PAS")
+        || !crate::low_data::uses_prefix_view(replacement)
+        || files.sources.values().any(|text| text.to_ascii_lowercase().contains("linkeddataprefix"))
+    {
+        return None;
+    }
+    let mut trial = files.clone();
+    let sources = &mut trial.sources;
+    let text = sources.get_mut(reader)?;
+    let (interface, _) = text.split_once("\nimplementation\n")?;
+    *text = format!("{interface}\nimplementation\n{replacement}");
+    restore_data_prefix(sources, main, prefix, system.stack)?;
+    let head = "\nconst\n  LinkedDataPrefix: array[0..";
+    let owner = sources.iter().find(|(_, text)| text.contains(head))?.0.clone();
+    let unit = reader.strip_suffix(".PAS")?;
+    let imports = |text: &str, name: &str| {
+        let (interface, implementation, _) = crate::bundle_plan::unit_uses(text);
+        interface.iter().chain(&implementation).any(|used| used.eq_ignore_ascii_case(name))
+    };
+    if owner == main || !sources[&owner].split_once("\nimplementation\n")?.0.contains(head) {
+        return None;
+    }
+    if owner != reader && !imports(&sources[reader], owner.strip_suffix(".PAS")?) {
+        // The original numeric reference that keeps the prefix live must
+        // have access to the reader through an existing uses clause.
+        let owner_text = sources.get_mut(&owner)?;
+        if !imports(owner_text, unit) {
+            return None;
+        }
+        let start = owner_text.find(head)? + 1;
+        let end = start + owner_text[start..].find("\nvar\n")? + 1;
+        let declaration = owner_text[start..end].to_owned();
+        owner_text.replace_range(start..end, "");
+        if owner_text.matches("LinkedDataPrefix + ").count() != 1 {
+            return None;
+        }
+        *owner_text = owner_text.replace("LinkedDataPrefix + ", &format!("{unit}.LinkedDataPrefix + "));
+        let reader_text = sources.get_mut(reader)?;
+        let insert = reader_text.split_once("\nimplementation\n")?.0.find("\nvar\n")? + 1;
+        reader_text.insert_str(insert, &declaration);
+    }
+    trial.placed_prefix = Some(prefix[2..].to_vec());
+    Some(trial)
+}
+
 fn restore_stack(main: &mut String, stack: i64) {
     static PROGRAM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^(program [^;\n]+;)$").unwrap());
     if stack != 16384 && (1024..=65520).contains(&stack) {
@@ -739,6 +790,48 @@ pub fn recovered_bundle(
 #[cfg(test)]
 mod data_block_tests {
     use super::{restore_data_prefix, trim_data_block};
+
+    #[test]
+    fn indexed_prefix_keeps_the_existing_dependency_direction() {
+        let mut files = super::BundleFiles::default();
+        files.sources.insert("MAIN.PAS".into(), "program Main;\nuses Reader, Owner;\nbegin end.\n".into());
+        let owner = concat!(
+            "unit Owner;\ninterface\nvar\n",
+            "  P0050: Word; { pads TPC's ds:0050h base to ds:0052h when no transfer is visible }\n",
+            "  F0052: array[0..9] of Byte; { unreferenced gap at ds:0052h }\n",
+            "  G005C: Word;\nimplementation\nuses Reader;\nbegin\n  asm\n",
+            "    cmp al, byte ptr [4h]\n  end;\nend.\n",
+        );
+        files.sources.insert("OWNER.PAS".into(), owner.into());
+        let reader = "unit Reader;\ninterface\nvar\n  Keep: Word;\nimplementation\nprocedure PublicName;\nbegin\n  Old;\nend;\nend.\n";
+        files.sources.insert("READER.PAS".into(), reader.into());
+        let original = reader.replace("PublicName", "BeforeRename");
+        let alternate = original.replace("begin\n  Old;", "var\n  R: array[0..0] of Real absolute LinkedDataPrefix;\nbegin\n  Keep := Trunc(R[0]);");
+        let body = crate::low_data::prefix_implementation(reader, &original, &alternate).unwrap();
+        assert!(body.contains("procedure PublicName;"));
+        assert!(crate::low_data::prefix_implementation(&reader.replace("Old", "Changed"), &original, &alternate).is_none());
+        let mut system = super::RecoveredSystem {
+            data_paragraph: 1, data_prefix: b"\0\0abcdefghij", stack: 16384, tpu: vec![], pointers: vec![],
+        };
+        let trial = |files: &super::BundleFiles, system: &super::RecoveredSystem<'_>| {
+            super::prefix_view_trial(files, "MAIN.PAS", "READER.PAS", &body, system)
+        };
+        let moved = trial(&files, &system).unwrap();
+        assert!(moved.sources["READER.PAS"].contains("LinkedDataPrefix: array[0..9]"));
+        assert!(moved.sources["READER.PAS"].contains("  Keep: Word;"));
+        assert!(moved.sources["OWNER.PAS"].contains("[READER.LinkedDataPrefix + 02h]"));
+        assert!(moved.sources["OWNER.PAS"].contains("  G005C: Word;"));
+        assert_eq!(files.sources["OWNER.PAS"], owner);
+        assert_eq!(files.sources["READER.PAS"], reader);
+        system.pointers.push((2, 0, 0));
+        assert!(trial(&files, &system).is_none());
+        system.pointers.clear();
+        files.sources["OWNER.PAS"] = owner.replace("uses Reader;\n", "");
+        assert!(trial(&files, &system).is_none());
+        let kept = super::prefix_view_trial(&files, "MAIN.PAS", "READER.PAS", &format!("uses Owner;\n{body}"), &system).unwrap();
+        assert!(kept.sources["OWNER.PAS"].contains("LinkedDataPrefix: array[0..9]"));
+        assert!(!kept.sources["READER.PAS"].contains("LinkedDataPrefix: array"));
+    }
 
     #[test]
     fn a_far_pointer_anchors_the_prefix() {

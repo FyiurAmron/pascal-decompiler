@@ -229,7 +229,7 @@ impl Scan<'_> {
                     self.take(&[0x5b])?;
                     self.take(&[0x5a])?;
                     let base = self.triple(0x89)?;
-                    if !saved.is_empty() || !acc.2 {
+                    if !saved.is_empty() || !acc.2 || self.engine.ctx.linked_prefix_end.is_some_and(|end| base < end) {
                         return None;
                     }
                     let lhs = self.field(idx, base, true)?;
