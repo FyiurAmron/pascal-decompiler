@@ -15,7 +15,7 @@ use crate::s6::MInsn;
 
 pub(crate) mod unit;
 
-/// The frame of an owner by depth: (name, kind) of each scalar or string local.
+/// The frame of an owner by depth: (name, kind) of each known local.
 pub type OuterFrame = IndexMap<i64, (String, String)>;
 
 fn reads_link(nested: &LinkedProcedureBody) -> bool {
@@ -89,16 +89,17 @@ pub fn mark_link(slots: &mut [ParamSlotMirror]) -> bool {
     true
 }
 
-/// The frame of an owner from its declared locals. A scalar local is named
+/// The frame of an owner from its declared locals. A local is named
 /// by its depth, `L<depth>`.
 pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
     let mut frame = OuterFrame::new();
     for (name, typ, size) in locals {
         let kind = match typ.as_str() {
             "Integer" => "integer", "Word" => "word", "Byte" => "byte", "ShortInt" => "shortint",
-            "Char" => "char", "Boolean" => "boolean",
             "string" if *size == 256 => "string",
             _ if (2..=256).contains(size) && typ == &format!("string[{}]", size - 1) => typ.as_str(),
+            "Char" => "char", "Boolean" => "boolean", "Pointer" => "pointer",
+            matrix if matrix.starts_with("array[") && matrix.contains(',') => matrix,
             _ => continue,
         };
         if let Some(depth) = name.strip_prefix('L').and_then(|digits| digits.parse::<i64>().ok()) {
@@ -142,11 +143,14 @@ impl Engine {
         self.ctx.slots.iter().any(|slot| slot.is_link && slot.offset == 4)
     }
 
-    /// The owner's local at `ss:[di + displacement]`, unless a local of
+    /// The owner's scalar at `ss:[di + displacement]`, unless a local of
     /// this procedure has the same name.
     pub(crate) fn outer_local(&self, displacement: i64) -> Option<(String, String)> {
         let frame = self.ctx.outer_frames.get(&self.own_start()?)?;
         let (name, kind) = frame.get(&-displacement).cloned().filter(|_| displacement < 0)?;
+        if kind == "pointer" || kind.starts_with("array[") {
+            return None;
+        }
         (!self.ctx.frame_locals.values().any(|(own, _)| *own == name)).then_some((name, kind))
     }
 

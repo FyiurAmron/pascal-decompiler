@@ -45,6 +45,8 @@ mod self_index_call;
 mod forward_pair;
 #[path = "linked_string_tail.rs"]
 mod linked_string_tail;
+#[path = "matrix_call.rs"]
+mod matrix_call;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -17522,6 +17524,10 @@ impl Engine {
         let (target, args, byte_length) = if let Some(hit) = hit {
             hit
         } else {
+            if let Some((stop, line)) = self.matrix_call(pos) {
+                self.commit_flat(pos, stop, line);
+                return RowVerdict::Commit(stop);
+            }
             if let Some(stop) = self.record_field_call(pos).or_else(|| self.nested_output_statement(pos))
                 .or_else(|| self.buffer_flag_call(pos))
             {
