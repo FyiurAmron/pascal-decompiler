@@ -2355,6 +2355,34 @@ impl Engine {
         (line.len() <= crate::s1b::STATEMENT_CAP).then_some(line)
     }
 
+    // At the last statement of a for loop the nonempty path reloads
+    // the counter. Only a jump across that exact tail is a Break,
+    // even when the procedure epilogue happens to follow the loop.
+    fn empty_string_break(&mut self, pos: i64, depth: i64) -> Option<i64> {
+        let (_, name) = self.frame_string(depth)?;
+        let [cmp, skip, jump] = self.insns.get(pos as usize..pos as usize + 3)? else {
+            return None;
+        };
+        let latch = jump.end();
+        let exit = jump.branch_target?;
+        if (depth <= 128) != (cmp.raw.len() == 4)
+            || skip.raw != [0x75, 2] || skip.branch_target != Some(latch)
+            || jump.reloc || !matches!(jump.raw.as_slice(), [0xeb, _])
+            || self.jumpers.contains_key(&skip.addr) || self.jumpers.contains_key(&jump.addr)
+            || !self.found.fors.values().any(|(start, tail, end, ..)| {
+                *start <= cmp.addr && *tail == latch && *end == exit
+            })
+        {
+            return None;
+        }
+        let line = format!("  if {name} = '' then Break;");
+        if line.len() > crate::s1b::STATEMENT_CAP || self.take(pos, latch - cmp.addr)? != pos + 3 {
+            return None;
+        }
+        self.commit_flat(pos, pos + 3, line);
+        Some(pos + 3)
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.paired_word_zero_guards(pos)
@@ -2374,6 +2402,11 @@ impl Engine {
                 .map_or(RowVerdict::Next, RowVerdict::Commit);
         };
         let depth = got.1;
+        if got.4 == 0 && got.2 == 0 && got.5 == "jne" {
+            if let Some(stop) = self.empty_string_break(pos, depth) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let entry = match self.ctx.frame_locals.get(&depth) {
             Some(entry) => entry.clone(),
             // S[1] is one byte above the length at BP-(depth+1).
