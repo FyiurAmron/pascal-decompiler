@@ -17,6 +17,52 @@ fn field(base: &str, operand: &[u8], word: bool) -> Option<String> {
 }
 
 impl Engine {
+    // A with statement evaluates the pointer once. Separate PChar
+    // assignments would reload ES:DI after each potentially aliasing store.
+    fn local_byte_initializers(&mut self, setup: &Base) -> Option<i64> {
+        // WITH reserves a far pointer in the scratch frame. A two-byte
+        // gap below the locals would grow ENTER by another two bytes.
+        // A previous string expression already reserves 256 bytes. Its
+        // provisional buffer remains in the frame until locals are trimmed.
+        let deepest = self.ctx.frame_locals.keys().chain(self.ctx.frame_buffers.keys()).max()?;
+        let workspace = self.ctx.frame_ws.first().copied().unwrap_or(0);
+        if self.ctx.sub_sp < deepest + 4 && !(workspace > 0 && self.ctx.sub_sp >= 256) {
+            return None;
+        }
+        let depth = -setup.offset;
+        let (anchor, _) = self.ctx.frame_locals.get(&depth)?;
+        let name = format!("Block{depth}");
+        let views = [
+            ("TByteFields".to_owned(), "type:record Cells: array[0..32766] of Byte end".to_owned()),
+            (name.clone(), format!("^TByteFields absolute {anchor}")),
+        ];
+        if views.iter().any(|(n, ty)| self.ctx.index_views.get(n).is_some_and(|old| old != ty)) {
+            return None;
+        }
+        let mut lines = vec![format!("  with {name}^ do begin")];
+        let mut stop = setup.end;
+        for ins in &self.insns[stop as usize..] {
+            let [0x26, 0xc6, operand @ .., value] = ins.raw.as_slice() else { break };
+            let Some(dst) = field("Cells", operand, false) else { break };
+            lines.push(format!("    {dst} := {value};"));
+            stop += 1;
+        }
+        if stop - setup.end < 2 {
+            return None;
+        }
+        self.far_span(setup.start, stop)?;
+        let start = self.insns[setup.start as usize].addr;
+        let end = self.insns[stop as usize - 1].end();
+        if self.take(setup.start, end - start)? != stop {
+            return None;
+        }
+        lines.push("  end;".into());
+        self.ctx.index_views.extend(views);
+        self.consumed.extend(setup.start..stop);
+        self.found.flats.insert(start, (end, lines));
+        Some(stop)
+    }
+
     fn move_local(&self, pos: i64, opcode: u8, word: bool) -> Option<&str> {
         let depth = self.frame_disp(pos, opcode.into(), 0)?;
         let raw = &self.insns[pos as usize].raw;
@@ -78,6 +124,7 @@ impl Engine {
             return Some(stop);
         }
         let first = self.insns.get(pos as usize)?;
+        let addr = first.addr;
         let start = match first.raw.as_slice() {
             [0xc4, ..] | [0x8b, 0x7e, 4] => pos,
             [0x8a | 0x8b, ..] => pos + 1,
@@ -88,6 +135,11 @@ impl Engine {
             return None;
         }
         let base = if setup.view.is_some() {
+            if start == pos {
+                if let Some(stop) = self.local_byte_initializers(&setup) {
+                    return Some(stop);
+                }
+            }
             setup.name.clone()
         } else if setup.is_var && setup.typename == "Byte" {
             format!("PChar(@{})", setup.name)
@@ -117,14 +169,14 @@ impl Engine {
             return None;
         }
         let end = self.insns[stop as usize - 1].end();
-        if self.take(pos, end - first.addr)? != stop {
+        if self.take(pos, end - addr)? != stop {
             return None;
         }
         if let Some((name, view)) = setup.view {
             self.ctx.index_views.insert(name, view);
         }
         self.consumed.extend(pos..stop);
-        self.found.flats.insert(first.addr, (end, lines));
+        self.found.flats.insert(addr, (end, lines));
         Some(stop)
     }
 }

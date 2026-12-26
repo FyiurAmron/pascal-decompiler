@@ -41,9 +41,39 @@ fn parameter_keeps_di_for_constants_siblings_and_locals() {
 }
 
 #[test]
+fn with_keeps_local_pointer_for_byte_initializers() {
+    let code = [0xc4,0x7e,0xfc, 0x26,0xc6,5,1, 0x26,0xc6,0x45,1,0,
+        0x26,0xc6,0x85,0,1,17, 0x40];
+    let mut engine = example(&code);
+    engine.ctx.sub_sp = 8;
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Commit(2)));
+    assert!(!engine.ctx.index_views.contains_key("Block4"));
+    let mut engine = example(&code);
+    engine.ctx.sub_sp = 262;
+    engine.ctx.frame_buffers.insert(262, ("Pad1".into(), 256));
+    engine.ctx.frame_ws = vec![1];
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Commit(4)));
+    let mut engine = example(&code);
+    engine.ctx.sub_sp = 10;
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Commit(4)));
+    assert_eq!(engine.ctx.index_views["Block4"], "^TByteFields absolute L");
+    assert_eq!(engine.ctx.index_views["TByteFields"], "type:record Cells: array[0..32766] of Byte end");
+    assert_eq!(engine.found.flats[&0].1, [
+        "  with Block4^ do begin",
+        "    Cells[0] := 1;",
+        "    Cells[1] := 0;",
+        "    Cells[256] := 17;",
+        "  end;",
+    ]);
+}
+
+#[test]
 fn pointer_alias_requires_reload_and_intact_pair() {
     let mut engine = example(&[0xc4,0x7e,0xfc, 0x26,0xc6,5,1, 0x26,0xc6,0x45,1,0]);
+    engine.ctx.sub_sp = 10;
+    engine.jumpers.insert(7, vec![30]);
     assert!(matches!(engine.attempt_far_store(0), RowVerdict::Commit(2)));
+    assert!(!engine.ctx.index_views.contains_key("Block4"));
     assert_eq!(engine.ctx.index_views["Fields4"], "PChar absolute L");
     assert_eq!(engine.found.flats[&0].1, ["  Fields4[0] := #1;"]);
     let code = [0x8a,0x46,0xfb, 0xc4,0x7e,0xfc, 0x26,0x88,0x85,0xf4,2];
