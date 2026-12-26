@@ -317,7 +317,22 @@ pub(crate) fn convert_span(
     context.funct = frame.result.map(str::to_owned);
     context.slots = slots;
     context.frame_locals = locals;
+    // An anonymous trailing pad can hide the anchor of a captured matrix.
+    // Rename only unused padding, before deriving any local buffer views.
+    let mut renamed_pad = None;
     if context.g_plus {
+        if let Some((name, _, size)) = declarations.last_mut() {
+            if name.starts_with("Pad") && *size <= 2
+                && !context.frame_locals.values().any(|(id, _)| id == name)
+                && context.outer_buffers.values().any(|buffers| buffers.values()
+                    .any(|(anchor, bytes)| anchor == name && *bytes > *size))
+                && insns.windows(3).any(|w| w[0].raw == [3, 0xf8] && w[1].raw == [3, 0xfa]
+                    && w[2].raw.starts_with(&[0x36, 0x8a]))
+            {
+                renamed_pad = Some(name.clone());
+                name.insert_str(0, "Local");
+            }
+        }
         context.frame_buffers = crate::ancestor_arrays::byte_buffers(&declarations);
         // A complete fill proves the pad is an addressable byte buffer.
         // Keep the existing declaration so later pads retain their names.
@@ -394,6 +409,13 @@ pub(crate) fn convert_span(
         &engine.insns, ctx, &engine.found, &lines, temps,
         &mut declarations, partitioned, &evidence,
     )?;
+    if let Some(old) = renamed_pad {
+        if declarations.iter().any(|(id, _, _)| id == &old)
+            && ctx.index_views.values().any(|ty| ty.ends_with(&format!(" absolute {old}")))
+        {
+            return Err("shadowed array anchor");
+        }
+    }
     if let Some(depth) = engine.found.node_local {
         let name = format!("L{depth}");
         let high = format!("L{}", depth - 2);

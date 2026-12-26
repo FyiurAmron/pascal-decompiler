@@ -35,7 +35,9 @@ impl Engine {
             if body <= pos || pair[0].3.is_none() {
                 return false;
             }
-            misses.insert(pair[1].0, self.insns[body as usize - 1].addr);
+            // Both bounds of a signed range can miss to the next arm.
+            // Accept only incoming edges from this arm's claimed tests.
+            misses.insert(pair[1].0, (pair[0].0, self.insns[body as usize - 1].addr));
         }
         arms.iter().all(|arm| arm.1 < arm.2) && claim.iter().all(|&at| {
             let ins = &self.insns[at as usize];
@@ -56,7 +58,13 @@ impl Engine {
                 }
             }
             match misses.get(&ins.addr) {
-                Some(&from) => self.jumpers.get(&ins.addr).is_some_and(|sources| sources.as_slice() == [from]),
+                Some(&(first, last)) => self.jumpers.get(&ins.addr).is_some_and(|sources| {
+                    sources.contains(&last) && sources.iter().all(|from| {
+                        (first..=last).contains(from) && self.by_addr.get(from).is_some_and(|i| {
+                            claim.contains(i) && self.insns[*i as usize].branch_target == Some(ins.addr)
+                        })
+                    })
+                }),
                 None => !self.label_addrs.contains(&ins.addr) && !self.jumpers.contains_key(&ins.addr),
             }
         })
@@ -72,8 +80,12 @@ mod tests {
     // Static TPC 7.0 {$G+,S-}: nested procedure, var A: Byte, B: ShortInt.
     // Each arm contains Inc(B) or Dec(B); those instructions stay unclaimed.
     fn dispatch(selector: &[u8], first: u8, second: u8) -> Engine {
+        dispatch_branch(selector, first, 0x75, second)
+    }
+
+    fn dispatch_branch(selector: &[u8], first: u8, branch: u8, second: u8) -> Engine {
         let mut bytes = selector.to_vec();
-        bytes.extend([0x3c, first, 0x75, 6, 0xfe, 6, 0, 0, 0xeb, 8,
+        bytes.extend([0x3c, first, branch, 6, 0xfe, 6, 0, 0, 0xeb, 8,
             0x3c, second, 0x75, 4, 0xfe, 0x0e, 0, 0]);
         let mut ctx = SpanCtx {
             body_end: bytes.len() as i64, g_plus: true, spans: vec![0, 64],
@@ -89,6 +101,26 @@ mod tests {
             is_link: false, is_result: false, is_var: true,
         }]);
         Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn signed_row_range_has_two_misses() {
+        let selector = [
+            0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6, 0x26, 0x8a, 5,
+            0x30, 0xe4, 0x8b, 0xf0, 0xd1, 0xe0, 1, 0xf0, 3, 0xf8, 0x26, 0x8a, 0x45, 1,
+            0x3c, 0, 0x74, 8, 0x3c, 5, 0x7c, 10,
+        ];
+        let make = || dispatch_branch(&selector, 7, 0x7f, 1);
+        let mut e = make();
+        assert!(matches!(e.attempt_case_ranges(0), RowVerdict::Commit(9)));
+        let case = &e.found.cases[&0];
+        assert_eq!(case.2, "  case ShortInt(RowsA0[A0, 1]) of");
+        assert_eq!(case.3[0].4, "0, 5..7");
+        assert!(e.ctx.index_views.contains_key("RowsA0"));
+        let mut e = make();
+        e.jumpers.get_mut(&e.insns[17].addr).unwrap().push(e.insns[15].addr);
+        assert!(matches!(e.attempt_case_ranges(0), RowVerdict::Next));
+        assert!(e.ctx.index_views.is_empty());
     }
 
     #[test]

@@ -42,7 +42,8 @@ pub(super) fn shape(code: &[MInsn]) -> Option<(i64, i64)> {
 pub(super) fn cell_shape(code: &[MInsn], hops: usize) -> Option<(i64, i64)> {
     let [mul, link, rest @ .., ax, cx, store] = code else { return None };
     if link.raw != LINK || rest.len() + 1 != hops || rest.iter().any(|i| i.raw != [0x36, 0x8b, 0x7d, 4])
-        || ax.raw != [3, 0xf8] || cx.raw != [3, 0xf9] || !store.raw.starts_with(&[0x36, 0xc6]) { return None; }
+        || ax.raw != [3, 0xf8] || cx.raw != [3, 0xf9]
+        || !matches!(store.raw.as_slice(), [0x36, 0xc6 | 0x8a, 0x45 | 0x85, ..]) { return None; }
     let (0, ImulSource::Outer(_), pitch) = imul_immediate(mul)? else { return None };
     let (disp, 1) = field_access(store)? else { return None };
     (pitch > 2 && !(pitch as u64).is_power_of_two()).then_some((-disp, pitch))
@@ -57,6 +58,13 @@ fn word_fields_index_a_matrix_inside_a_larger_pad() {
     assert_eq!(cell_shape(&code, 1), None);
     let dims = cell_shape(&code, 2).unwrap();
     assert_eq!(dims, (4182, 50));
+    let mut load = bytes[..bytes.len() - 1].to_vec();
+    let opcode = load.len() - 4;
+    load[opcode] = 0x8a;
+    let mut read = crate::s6::disassemble_rs(&load, 0, &Default::default());
+    assert_eq!(cell_shape(&read, 2), Some(dims));
+    read.last_mut().unwrap().raw[2] = 0x8d; // CL cannot supply an AL dispatch
+    assert_eq!(cell_shape(&read, 2), None);
     let mut wrong = code.clone();
     wrong[4].raw[1] = 0xfa;
     assert_eq!(cell_shape(&wrong, 2), None);
@@ -92,8 +100,18 @@ pub(super) fn declare(arrays: &mut Arrays, locals: &mut LocalDeclarations, keys:
     }
 }
 
+pub(crate) struct CellMatrix {
+    pub stop: i64,
+    pub text: String,
+    pub view: (String, String),
+    pub keys: [(i64, String); 2],
+}
+
 impl Engine {
-    pub(super) fn cell_matrix_store(&mut self, pos: i64) -> Option<i64> {
+    // Keep both index aliases and the matrix view pending until the entire
+    // dispatch has passed the same control-flow checks as other byte grids.
+    pub(crate) fn cell_matrix(&self, pos: i64, opcode: u8) -> Option<CellMatrix> {
+        if self.ctx.unit_arrays.is_empty() { return None; }
         if self.insns.get(pos as usize)?.raw.first() != Some(&0x8a) { return None; }
         let (at, col, col_key) = self.cell_destination(pos, 2)?;
         if !matches!(self.insns[at as usize - 1].raw.as_slice(), [0x36, 0x8b, 0x4d | 0x8d, ..]) {
@@ -103,18 +121,30 @@ impl Engine {
         let hops = super::super::row::links(&self.insns[next as usize..])?;
         let stop = next + hops as i64 + 3;
         let tail = self.insns.get(next as usize - 1..stop as usize)?;
+        if tail.last()?.raw.get(1) != Some(&opcode) { return None; }
         let dims = cell_shape(tail, hops)?;
         let grid = self.byte_grid_view(hops, dims.0, dims.1)?;
-        let name = &grid.expression;
-        let value = tail.last()?.raw.last()?;
-        let lines = vec![format!("  {name}[{row},"), format!("    {col}] := {value};")];
-        if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) { return None; }
         self.far_span(pos, stop)?;
         let start = self.insns[pos as usize].addr;
         let end = tail.last()?.end();
         if self.take(pos, end - start)? != stop { return None; }
-        self.ctx.index_views.insert(grid.name, grid.declaration);
-        self.found.array_refs.extend([col_key, row_key]);
+        Some(CellMatrix {
+            stop, text: format!("{}[{row},\n    {col}]", grid.expression),
+            view: (grid.name, grid.declaration), keys: [col_key, row_key],
+        })
+    }
+
+    pub(super) fn cell_matrix_store(&mut self, pos: i64) -> Option<i64> {
+        let cell = self.cell_matrix(pos, 0xc6)?;
+        let stop = cell.stop;
+        let start = self.insns[pos as usize].addr;
+        let store = &self.insns[stop as usize - 1];
+        let end = store.end();
+        let value = store.raw.last()?;
+        let lines: Vec<_> = format!("  {} := {value};", cell.text).lines().map(str::to_owned).collect();
+        if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) { return None; }
+        self.ctx.index_views.insert(cell.view.0, cell.view.1);
+        self.found.array_refs.extend(cell.keys);
         self.found.flats.insert(start, (end, lines));
         self.consumed.extend(pos..stop);
         Some(stop)

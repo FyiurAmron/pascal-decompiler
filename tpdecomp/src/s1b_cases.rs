@@ -301,8 +301,28 @@ impl Engine {
             return None;
         }
         let matrix = self.matrix_selector(pos);
-        let grid = if unit && matrix.is_none() { self.grid_case_selector(pos) } else { None };
+        let mut grid = if unit && matrix.is_none() { self.grid_case_selector(pos) } else { None };
+        let mut cell_keys = None;
+        if unit && matrix.is_none() && grid.is_none() {
+            if let Some(cell) = self.cell_matrix(pos as i64, 0x8a) {
+                grid = Some((cell.text, cell.stop as usize, cell.view));
+                cell_keys = Some(cell.keys);
+            }
+        }
         let v = &self.insns;
+        // A var Byte may index its own three-byte rows. Require a signed
+        // range in the first test before casting the selected byte.
+        let mut signed_row = false;
+        if unit && matrix.is_none() && grid.is_none() && v.get(pos)?.raw == [0x8b, 0x7e, 4] {
+            if let Some(row) = self.triple_case_selector(pos) {
+                let test = arm_test(v, row.1, true, true)?;
+                if !test.labels.iter().any(|label| matches!(label, Label::Range(..))) {
+                    return None;
+                }
+                grid = Some(row);
+                signed_row = true;
+            }
+        }
         let global = unit && matches!(v.get(pos)?.raw.as_slice(), [0xa0, _, _]);
         let captured = if unit && matrix.is_none() && grid.is_none()
             && v.get(pos + 3).is_some_and(|i| i.raw.first() == Some(&0x7c))
@@ -315,7 +335,7 @@ impl Engine {
         let (mut text, mut kind, byte) = if let Some((element, _)) = &matrix {
             (format!("ShortInt({element})"), "shortint".into(), true)
         } else if let Some((element, _, _)) = &grid {
-            (element.clone(), "byte".into(), true)
+            (element.clone(), if signed_row { "shortint" } else { "byte" }.into(), true)
         } else if let Some(name) = &captured {
             (format!("ShortInt({name})"), "shortint".into(), true)
         } else if global {
@@ -495,11 +515,13 @@ impl Engine {
             return None;
         }
         let header = format!("  case {text} of");
-        if header.len() > STATEMENT_CAP || arms.iter().any(|arm| arm.4.len() + 12 > STATEMENT_CAP) {
+        if header.lines().any(|line| line.len() > STATEMENT_CAP)
+            || arms.iter().any(|arm| arm.4.len() + 12 > STATEMENT_CAP) {
             return None;
         }
         self.consumed.extend(claim.iter().map(|&at| at as i64));
         if let Some((_, key)) = matrix { self.found.array_refs.insert(key); }
+        if let Some(keys) = cell_keys { self.found.array_refs.extend(keys); }
         if let Some((_, _, (name, view))) = grid { self.ctx.index_views.insert(name, view); }
         let first = v[first_test].addr;
         if unit && kind == "shortint" && self.ctx.funct.as_deref() == Some("Boolean") {

@@ -15,10 +15,18 @@ impl Engine {
     // A list case and a constant set test can start with the same
     // indexed AL load. Keep the alias pending until all arms agree.
     pub(crate) fn grid_case_selector(&self, start: usize) -> Option<(String, usize, (String, String))> {
-        if self.insns.get(start)?.raw.first() != Some(&0x8a) || self.ctx.outer_buffers.is_empty() {
+        if self.ctx.outer_buffers.is_empty() {
             return None;
         }
-        let member = self.indexed_member(start)?;
+        let member = match self.insns.get(start)?.raw.as_slice() {
+            [0x8a, ..] => self.indexed_member(start)?,
+            [0x8b, 0x7e, 4] => {
+                let grid = self.grid_member(start as i64)?;
+                self.far_span(start as i64, grid.load as i64 + 1)?;
+                grid
+            }
+            _ => return None,
+        };
         Some((member.text, member.load + 1, member.view?))
     }
 
@@ -51,6 +59,13 @@ impl Engine {
         Some(selector)
     }
 
+    pub(crate) fn triple_case_selector(&self, pos: usize) -> Option<(String, usize, (String, String))> {
+        let row = self.triple_member(pos as i64)?;
+        let view = row.view?;
+        self.available_index_view(&view.0, &view.1)
+            .then(|| (format!("ShortInt({})", row.text), row.load + 1, view))
+    }
+
     fn triple_member(&self, pos: i64) -> Option<Indexed> {
         let base = self.far_base(pos)?;
         if !base.is_var || base.typename != "Byte" {
@@ -72,6 +87,30 @@ impl Engine {
     }
 
     fn grid_member(&self, pos: i64) -> Option<Indexed> {
+        self.grid_access(pos, false)
+    }
+
+    // A case arm can recompute the selector's address to replace the byte.
+    // Match each store independently, including its own link chain.
+    pub(crate) fn far_grid_store(&mut self, pos: i64) -> Option<i64> {
+        if self.ctx.compose || self.insns.get(pos as usize)?.raw != [0x8b, 0x7e, 4] {
+            return None;
+        }
+        let cell = self.grid_access(pos, true)?;
+        let stop = cell.load as i64 + 1;
+        self.far_span(pos, stop)?;
+        let value = self.insns[cell.load].raw.last()?;
+        let line = format!("  {} := {value};", cell.text);
+        if line.len() > crate::s1b::STATEMENT_CAP || (pos..stop).any(|p| self.consumed.contains(&p)) {
+            return None;
+        }
+        let (name, decl) = cell.view?;
+        self.ctx.index_views.insert(name, decl);
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
+    fn grid_access(&self, pos: i64, store: bool) -> Option<Indexed> {
         if (self.ctx.outer_buffers.is_empty() && self.ctx.unit_arrays.is_empty()) || !self.has_link() {
             return None;
         }
@@ -79,14 +118,14 @@ impl Engine {
         // DX holds the column while TPC scales the row into AX.
         let (row, column, stride, mut at) = if code.first()?.raw.first() == Some(&0x8a) {
             let col = parse(code, LiveDi::None)?;
-            if !matches!(col.expr, Expr::Leaf(Source::Frame(d), Widen::Signed | Widen::Unsigned) if d < 0)
+            if !matches!(col.expr, Expr::Leaf(Source::Frame(_), Widen::Signed | Widen::Unsigned))
                 || code.get(col.end)?.raw != [0x8b, 0xd0]
             {
                 return None;
             }
             let row = parse(&code[col.end + 1..], LiveDi::None)?;
             let Expr::Scale(index, stride) = row.expr else { return None };
-            if row.reg != 0 || !matches!(*index, Expr::Leaf(Source::Frame(d), Widen::Signed | Widen::Unsigned) if d < 0) {
+            if row.reg != 0 || !matches!(*index, Expr::Leaf(Source::Frame(_), Widen::Signed | Widen::Unsigned)) {
                 return None;
             }
             (self.render_index_expr(&index)?, self.render_index_expr(&col.expr)?, stride, col.end + 1 + row.end)
@@ -118,7 +157,11 @@ impl Engine {
         if code.get(at)?.raw != [3, 0xf8] || code.get(at + 1)?.raw != [3, 0xfa] {
             return None;
         }
-        let [0x36, 0x8a, operand @ ..] = code.get(at + 2)?.raw.as_slice() else { return None };
+        let operand = match (store, code.get(at + 2)?.raw.as_slice()) {
+            (false, [0x36, 0x8a, operand @ ..]) => operand,
+            (true, [0x36, 0xc6, operand @ .., _]) => operand,
+            _ => return None,
+        };
         let depth = -disp(operand)?;
         if operand[0] & 0x38 != 0 {
             return None;
