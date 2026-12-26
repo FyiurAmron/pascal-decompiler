@@ -151,7 +151,7 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::model::ParamSlotMirror;
     use crate::s1b::SpanCtx;
@@ -177,10 +177,14 @@ mod tests {
             0x69, 0xc0, 200, 0, 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8, 3, 0xfa,
             0x36, if byte { 0x88 } else { 0x89 }, 0x8d, 0xa8, 0xfd,
         ]);
-        let insns = crate::s6::disassemble_rs(&code, 4, &Default::default());
+        engine(&code, is_var, 600)
+    }
+
+    pub(in crate::nested::unit_arrays) fn engine(code: &[u8], is_var: bool, size: i64) -> Engine {
+        let insns = crate::s6::disassemble_rs(code, 4, &Default::default());
         let mut evidence = crate::ancestor_arrays::Evidence::default();
         evidence.observe(&insns, 2);
-        let mut locals = vec![("Frame".into(), "array[0..599] of Byte".into(), 600)];
+        let mut locals = vec![("Frame".into(), format!("array[0..{}] of Byte", size - 1), size)];
         let mut ctx = SpanCtx { g_plus: true, spans: vec![0, 128, 160], body_start: 4,
             nested_owners: [(0, 128), (128, 160)].into(), ..Default::default() };
         let link = ParamSlotMirror {
@@ -196,7 +200,7 @@ mod tests {
         ]);
         ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
         ctx.frame_locals.insert(2, ("J".into(), "byte".into()));
-        ctx.unit_arrays.insert(160, evidence.declare(&mut locals, 600));
+        ctx.unit_arrays.insert(160, evidence.declare(&mut locals, size));
         Engine::new(insns, ctx, false)
     }
 

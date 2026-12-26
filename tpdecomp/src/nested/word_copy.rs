@@ -46,7 +46,7 @@ fn index(code: &mut &[MInsn], allow_previous: bool) -> Option<(Index, bool)> {
     (local_depth > 0 && stride >= 2).then_some((Index { local_depth, stride }, previous))
 }
 
-fn element(code: &mut &[MInsn], load: bool) -> Option<Element> {
+pub(super) fn element(code: &mut &[MInsn], load: bool, reg: u8) -> Option<Element> {
     let (column, previous_column) = index(code, load)?;
     take(code, &[0x8b, 0xd0])?;
     let (row, _) = index(code, false)?;
@@ -57,7 +57,8 @@ fn element(code: &mut &[MInsn], load: bool) -> Option<Element> {
     }
     take(code, &[3, 0xf8])?;
     take(code, &[3, 0xfa])?;
-    let &[0x36, op, 0x8d, lo, hi] = code.first()?.raw.as_slice() else { return None };
+    let &[0x36, op, mode, lo, hi] = code.first()?.raw.as_slice() else { return None };
+    if mode != (0x85 | (reg << 3)) { return None }
     let displacement = i64::from(i16::from_le_bytes([lo, hi]));
     if op != (if load { 0x8b } else { 0x89 }) || displacement >= -128 || row.stride < column.stride {
         return None;
@@ -79,9 +80,9 @@ pub fn recognize(mut code: &[MInsn], g_plus: bool) -> Option<(Source, Element, u
             code = &code[1..];
             Source::Global(u16::from_le_bytes([lo, hi]))
         }
-        _ => Source::Element(element(&mut code, true)?),
+        _ => Source::Element(element(&mut code, true, 1)?),
     };
-    let target = element(&mut code, false)?;
+    let target = element(&mut code, false, 1)?;
     let count = start.len() - code.len();
     let span = &start[..count];
     if span.iter().any(|i| i.reloc) || span.windows(2).any(|w| w[0].end() != w[1].addr) {

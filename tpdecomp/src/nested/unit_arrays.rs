@@ -14,6 +14,8 @@ use std::collections::{HashMap, HashSet};
 mod index_store;
 #[path = "lookup_store.rs"]
 mod lookup_store;
+#[path = "division_store.rs"]
+mod division_store;
 pub(crate) use lookup_store::rebase_lookups;
 
 #[derive(Default)]
@@ -153,7 +155,9 @@ impl Engine {
         if !self.ctx.g_plus || !self.has_link() {
             return None;
         }
-        if let Some(stop) = self.unit_product_store(pos).or_else(|| self.unit_lookup_store(pos)) {
+        if let Some(stop) = self.unit_product_store(pos).or_else(|| self.unit_lookup_store(pos))
+            .or_else(|| self.unit_division_store(pos))
+        {
             return Some(stop);
         }
         let code = self.insns.get(pos as usize..)?;

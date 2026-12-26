@@ -48,7 +48,7 @@ pub(crate) fn rebase_lookups(text: &mut String, start: i64, size: i64, prefix_en
 }
 
 impl Engine {
-    fn lookup_view(&self, base: u16, columns: i64, index: &str) -> Option<(String, String, String)> {
+    pub(super) fn lookup_view(&self, base: u16, columns: i64, index: &str) -> Option<(String, String, String)> {
         if let Some(view) = self.ds_index_view(i64::from(base), 2, columns, index, "Word", columns == 1) {
             return Some(view);
         }
@@ -79,7 +79,7 @@ impl Engine {
         Some((format!("{name}.A[{index}]"), name, decl))
     }
 
-    pub(super) fn unit_lookup_store(&mut self, pos: i64) -> Option<i64> {
+    pub(super) fn lookup_selector(&self, pos: i64) -> Option<(i64, i64, String)> {
         if !self.ctx.g_plus || self.insns.get(pos as usize)?.raw != [0x8b, 0x7e, 4] {
             return None;
         }
@@ -111,9 +111,14 @@ impl Engine {
             }
             (9, pitch / 2, format!("{},{column}", self.render_index_expr(&src)?))
         };
-        let &[op @ (0x8a | 0x8b), 0x8d, lo, hi] = code.get(at)?.raw.as_slice() else { return None };
+        Some((field.end + at, columns, index))
+    }
+
+    pub(super) fn unit_lookup_store(&mut self, pos: i64) -> Option<i64> {
+        let (at, columns, index) = self.lookup_selector(pos)?;
+        let &[op @ (0x8a | 0x8b), 0x8d, lo, hi] = self.insns.get(at as usize)?.raw.as_slice() else { return None };
         let width = i64::from(op & 1) + 1;
-        let (stop, target, key) = self.unit_cell_store(field.end + at as i64 + 1, width)?;
+        let (stop, target, key) = self.unit_cell_store(at + 1, width)?;
         let (access, name, decl) = self.lookup_view(u16::from_le_bytes([lo, hi]), columns, &index)?;
         let src = if width == 1 { format!("Byte({access})") } else { access };
         self.commit_cell_store(pos, stop, &target, key, &src)?;

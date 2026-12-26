@@ -193,6 +193,19 @@ impl Evidence {
     /// Add aliases without moving or replacing any existing locals. The
     /// bounds describe complete rows that fit in the frame, not loop limits.
     pub fn declare(&self, locals: &mut LocalDeclarations, sub_sp: i64) -> Arrays {
+        // A Word and a store to its high byte need separate absolute
+        // views: Hi(word) is not assignable in TPC. Keep conflicting
+        // Word pairs together so the usual overlap check rejects them.
+        let high = |&(row, cell, disp): &Key, width: i64| {
+            cell > 0 && width == 1 && self.0.get(&(row, cell, disp - 1)) == Some(&2)
+        };
+        if self.0.iter().any(|(key, &width)| high(key, width)) {
+            let (bytes, rest) = self.0.iter().map(|(&key, &width)| (key, width))
+                .partition::<BTreeMap<_, _>, _>(|(key, width)| high(key, *width));
+            let mut arrays = Evidence(rest).declare(locals, sub_sp);
+            arrays.0.extend(Evidence(bytes).declare(locals, sub_sp).0);
+            return arrays;
+        }
         let mut arrays = Arrays::default();
         let Some((depth, anchors)) = storage(locals, sub_sp) else { return arrays };
         let mut entries = self.0.iter().peekable();
