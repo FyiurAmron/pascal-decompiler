@@ -1130,6 +1130,32 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Boolean inversion on a byte cell.
+    fn boolean_toggle(&self, pos: i64) -> Option<(i64, String)> {
+        let seq = self.insns.get(pos as usize..pos as usize + 5)?;
+        if seq[1].raw != [0xb0, 0] || seq[2].raw != [0x75, 1] || seq[3].raw != [0x40]
+            || seq[2].branch_target != Some(seq[4].addr) || seq.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let (scope, key) = match (seq[0].raw.as_slice(), seq[4].raw.as_slice()) {
+            ([0x80, 0x3e, lo, hi, 0], [0xa2, a, b]) if lo == a && hi == b =>
+                ("global", i64::from(u16::from_le_bytes([*lo, *hi]))),
+            ([0x80, 0x7e, d, 0], [0x88, 0x46, a]) if d == a && *d >= 128 =>
+                ("local", -i64::from(*d as i8)),
+            ([0x80, 0xbe, lo, hi, 0], [0x88, 0x86, a, b]) if lo == a && hi == b => {
+                let depth = -i64::from(i16::from_le_bytes([*lo, *hi]));
+                if depth <= 128 {
+                    return None;
+                }
+                ("local", depth)
+            }
+            _ => return None,
+        };
+        let name = s1b_help::widen_name(&self.ctx, scope, key, &["byte", "shortint"])?;
+        Some((pos + 5, format!("  Boolean({name}) := not Boolean({name});")))
+    }
+
     /// Twin of `_byte_adjust` (probes/py/byte_self_adjust.py).
     fn byte_adjust(&self, pos: i64) -> Option<(i64, String)> {
         let seq = self.insns.get(pos as usize..)?;
@@ -1180,14 +1206,19 @@ impl Engine {
         .ok()
         .flatten();
         let Some((offset, oper, arg, byte_length)) = hit else {
-            let Some((stop, line)) = self.byte_adjust(pos) else {
+            let toggle = self.boolean_toggle(pos);
+            let inversion = toggle.is_some();
+            let Some((stop, line)) = toggle.or_else(|| self.byte_adjust(pos)) else {
                 return RowVerdict::Next;
             };
             let start = self.insns[pos as usize].addr;
             let end = self.insns[stop as usize - 1].end();
             if self.take(pos, end - start) != Some(stop)
                 || line.len() > crate::s1b::STATEMENT_CAP
-                || (start + 1..end).any(|addr| self.jumpers.contains_key(&addr))
+                || (start + 1..end).any(|addr| self.jumpers.get(&addr).is_some_and(|sources| {
+                    !(inversion && addr == self.insns[stop as usize - 1].addr
+                        && sources.as_slice() == [self.insns[pos as usize + 2].addr])
+                }))
             {
                 return RowVerdict::Skip;
             }
@@ -1603,10 +1634,13 @@ impl Engine {
             s1a::repeat_bool_far_end(&self.insns, pos).map(|(seg, off, top, bytes, jump)| {
                 (seg, off, top, bytes, jump != "jne")
             }).or_else(|| {
-                if !self.ctx.main_body {
-                    return None;
-                }
-                s1a::repeat_bool_end(&self.insns, pos).map(|(seg, off, top, bytes, jump)| {
+                s1a::repeat_bool_end(&self.insns, pos).filter(|&(seg, off, ..)| {
+                    self.ctx.main_body || (
+                        self.sigs_hm.get(&seg).and_then(|group| group.get(&off))
+                            .is_some_and(|&(args, bytes)| args == 0 && bytes.unwrap_or(0) == 0)
+                        && !(pos + 1..pos + 3).any(|i| self.jumpers.contains_key(&self.insns[i as usize].addr))
+                    )
+                }).map(|(seg, off, top, bytes, jump)| {
                     (seg, off, top, bytes, jump != "je")
                 })
             })
@@ -2028,8 +2062,74 @@ impl Engine {
         (stop == pos + count as i64).then(|| (stop, format!("  {dest} := {source} {op} {value};")))
     }
 
+    // LES, MOV AX, ES:[DI], MOV [DS:off], AX.
+    fn far_word_global(&self, pos: i64) -> Option<String> {
+        let span = self.insns.get(pos as usize..pos as usize + 3)?;
+        let &[0xc4, 0x7e, depth @ 1..=127] = span[0].raw.as_slice() else { return None };
+        let &[0xa3, lo, hi] = span[2].raw.as_slice() else { return None };
+        if span[1].raw != [0x26, 0x8b, 5] || span.iter().any(|i| i.reloc)
+            || span[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.take(pos, 9) != Some(pos + 3)
+        {
+            return None;
+        }
+        let offset = i64::from(u16::from_le_bytes([lo, hi]));
+        let dest = self.ctx.variables.get(&offset)?;
+        if !matches!(dest.1.as_str(), "word" | "integer") {
+            return None;
+        }
+        let n = self.ctx.slots.iter().position(|s| {
+            s.offset == i64::from(depth) && s.is_var && s.size == 4
+                && !s.is_link && !s.is_result && matches!(s.typename.as_str(), "Word" | "Integer")
+        })?;
+        let name = s1b_help::var_text(&self.ctx, offset, dest);
+        Some(format!("  {name} := {};", s1b_help::param_slot_name(n as i64)))
+    }
+
+    // Two LES stores to the same var Byte.
+    fn string_flag(&self, pos: i64) -> Option<String> {
+        let span = self.insns.get(pos as usize..pos as usize + 7)?;
+        let [cmp, jne, yes, one, skip, no, zero] = span else { return None };
+        let &[0x80, 0xbe, lo, hi, ch] = cmp.raw.as_slice() else { return None };
+        let &[0xc4, 0x7e, dst @ 1..=127] = yes.raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        if depth <= 128 || jne.raw != [0x75, 9] || skip.raw != [0xeb, 7]
+            || yes.raw != no.raw || one.raw != [0x26, 0xc6, 5, 1]
+            || zero.raw != [0x26, 0xc6, 5, 0] || span.iter().any(|i| i.reloc)
+            || self.jumpers.get(&no.addr)?.as_slice() != [jne.addr]
+            || [jne, yes, one, skip, zero].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.take(pos, 23)? != pos + 7
+        {
+            return None;
+        }
+        let n = self.ctx.slots.iter().position(|s| {
+            s.offset == i64::from(dst) && s.is_var && s.size == 4
+                && s.typename == "Byte" && !s.is_link && !s.is_result
+        })?;
+        let dest = s1b_help::param_slot_name(n as i64);
+        let src = s1b_help::char_src_text(&self.ctx, "local", depth, 0, None)?;
+        if !src.ends_with(']') {
+            return None;
+        }
+        let literal = if (32..=126).contains(&ch) && ch != 39 {
+            format!("'{}'", char::from(ch))
+        } else {
+            format!("#{ch}")
+        };
+        let line = format!("  if {src} = {literal} then {dest} := 1 else {dest} := 0;");
+        (line.len() <= crate::s1b::STATEMENT_CAP).then_some(line)
+    }
+
     /// Twin of `attempt_far_param_store`.
     pub fn attempt_far_store(&mut self, pos: i64) -> RowVerdict {
+        if let Some(statement) = self.far_word_global(pos) {
+            self.commit_flat(pos, pos + 3, statement);
+            return RowVerdict::Commit(pos + 3);
+        }
+        if let Some(line) = self.string_flag(pos) {
+            self.commit_flat(pos, pos + 7, line);
+            return RowVerdict::Commit(pos + 7);
+        }
         if let Some((stop, statement)) = self.far_word_delta(pos) {
             self.commit_flat(pos, stop, statement);
             return RowVerdict::Commit(stop);
