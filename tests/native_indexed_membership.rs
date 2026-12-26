@@ -52,6 +52,24 @@ fn grandparent_grid_preserves_signed_indices_and_shared_body() {
     assert!(split.ctx.index_views.is_empty());
 }
 
+// Static TPC 7.0 -B -GD: replacing the two grid tests in d52 P29BD
+// with [27..29] and [30..32] preserved DIGIWARR.EXE byte for byte.
+#[test]
+fn indexed_range_falls_through_only_between_shared_exits() {
+    let bytes = [GRID, &[0x3c, 27, 0x72, 7, 0x3c, 29, 0x77, 3, 0xfe, 0x46, 0xff]].concat();
+    let mut e = scan(&bytes);
+    assert!(matches!(e.attempt_range_test(0), RowVerdict::Commit(15)));
+    assert_eq!(e.found.conds[&0], (40,
+        "  if OuterGrid2x4182x50.Rows[ShortInt(L1), ShortInt(L2)] in [27..29] then".into(), 37));
+    for (offset, value) in [(3, 4), (5, 27), (6, 0x76), (7, 0)] {
+        let mut bad = bytes.clone();
+        bad[GRID.len() + offset] = value;
+        let mut e = scan(&bad);
+        assert!(matches!(e.attempt_range_test(0), RowVerdict::Next));
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+    }
+}
+
 // Static TPC 7.0 in d10 P29BD: ShortInt(X) in [0,5..7] emitted JB/JA.
 // The single case arm below emitted JL/JG and the same ES:DI triple.
 #[test]

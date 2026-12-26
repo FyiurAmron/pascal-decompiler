@@ -25,6 +25,20 @@ fn shared_body_with_guarded_alternative() {
         "  if (Key in [64, 67..68, 117]) or ((Key in [59, 62, 66]) and (Flag = 0)) then".into(), 41));
 }
 
+#[test]
+fn excluded_range_shares_the_fallthrough_body() {
+    let mut code = [0xa0, 8, 0, 0x3c, 7, 0x72, 4, 0x3c, 8, 0x76, 1, 0x90];
+    let mut e = scan(&code);
+    assert_eq!(e.attempt_range_test(0), RowVerdict::Commit(5));
+    assert_eq!(e.found.conds[&0].1, "  if not (Flag in [7..8]) then");
+    let mut signed = scan(&code);
+    signed.ctx.variables.get_mut(&8).unwrap().1 = "shortint".into();
+    assert_eq!(signed.attempt_range_test(0), RowVerdict::Commit(5));
+    assert_eq!(signed.found.conds[&0].1, "  if not (Byte(Flag) in [7..8]) then");
+    code[6] = 3;
+    assert_eq!(scan(&code).attempt_range_test(0), RowVerdict::Next);
+}
+
 // TPD0176:10C7 comparison tail with forward near escapes.
 #[test]
 fn near_misses_must_agree() {

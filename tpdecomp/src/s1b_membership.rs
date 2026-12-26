@@ -34,7 +34,14 @@ impl Engine {
         let code = &self.insns;
         let mut indexed = None;
         let (source, kind, load) = if code.get(start + 1)?.raw.starts_with(&[0x3c]) {
-            let (source, kind) = self.range_source(code.get(start)?)?;
+            let ins = code.get(start)?;
+            let (source, kind) = self.range_source(ins).or_else(|| {
+                let ("mem", offset) = s1a::byte_load(ins)? else { return None };
+                let entry = self.ctx.variables.get(&offset)?;
+                if entry.1 != "shortint" || ins.raw[0] != 0xa0 { return None; }
+                let name = crate::s1b_help::var_text(&self.ctx, offset, entry);
+                Some((format!("Byte({name})"), "byte".into()))
+            })?;
             (source, kind, start)
         } else if let Some((source, load)) = self.mem_byte_source(start) {
             (source, "byte".into(), load)
@@ -47,6 +54,7 @@ impl Engine {
         };
         let mut runs = Vec::new();
         let mut signed = None;
+        let mut single_range = false;
         let (mut hit, mut miss) = (None, None);
         let mut i = load + 1;
         loop {
@@ -81,6 +89,14 @@ impl Engine {
             match branch.raw.as_slice() {
                 [op, _] if *op == accept + 1 => {
                     shared(&mut miss, branch)?;
+                    // For a lone indexed range, JB and JA skip the body.
+                    // There is no earlier equality branch to establish hit.
+                    if indexed.is_some() && runs.len() == 1 && lower.raw[0] == 0x72
+                        && *op == 0x77 && miss? > branch.end()
+                    {
+                        hit = Some(branch.end());
+                        single_range = true;
+                    }
                     if hit? != branch.end() {
                         return None;
                     }
@@ -105,7 +121,14 @@ impl Engine {
             }
             break;
         }
-        if runs.len() < 2 || hit? == miss? {
+        // A single excluded range branches below Lo into the body
+        // and skips it for AL <= Hi. Above Hi falls through.
+        let inverted = runs.len() == 1 && load == start && i == start + 5
+            && runs[0].1.is_some() && miss? == code[i].addr && hit? > code[i].addr
+            && !matches!(code[i].raw.as_slice(), [0x3c, _]);
+        if inverted {
+            std::mem::swap(&mut hit, &mut miss);
+        } else if (runs.len() < 2 && !single_range) || hit? == miss? {
             return None;
         }
         let signed = signed.unwrap_or(false);
@@ -126,8 +149,9 @@ impl Engine {
             });
         }
         let labels = labels.join(", ");
+        let text = format!("{source} in [{labels}]");
         Some(Test {
-            text: format!("{source} in [{labels}]"),
+            text: if inverted { format!("not ({text})") } else { text },
             memory: load != start,
             hit: hit?,
             miss: miss?,
