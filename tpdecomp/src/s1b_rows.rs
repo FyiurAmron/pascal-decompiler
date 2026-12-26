@@ -19,6 +19,8 @@ mod frame_relations;
 mod segment_memory;
 #[path = "frame_scale.rs"]
 mod frame_scale;
+#[path = "frame_string_literal.rs"]
+pub(crate) mod frame_string_literal;
 #[path = "record_call.rs"]
 mod record_call;
 #[path = "outer_string.rs"]
@@ -17119,6 +17121,11 @@ impl Engine {
 
     /// Twin of `attempt_lea_assign`: frame string assign.
     pub fn attempt_lea_assign(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.g_plus {
+            if let Some(stop) = self.frame_literal_store(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
             self.literal_to_local(pos)

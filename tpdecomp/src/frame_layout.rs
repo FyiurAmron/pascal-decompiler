@@ -47,8 +47,11 @@ pub(crate) fn linked_frame_evidence_for_dialect(
 ) -> FrameEvidence {
     let s2::FrameSweeps {
         mut files, mut untyped, mut words, buffers: (buffers, pointers, block_results),
-        caps, string_ops, arguments, arrays, chars,
+        caps, string_ops, arguments, mut arrays, chars,
     } = s2::sweep_bundle(body, helpers, starts, returns, Some(paragraph), false, cross_bytes, g_plus);
+    if g_plus {
+        crate::s1b_rows::frame_string_literal::collect_arrays(body, helpers, &mut arrays);
+    }
     let clashes: Vec<_> = files.intersection(&untyped).copied().collect();
     for depth in clashes {
         files.remove(&depth);
