@@ -192,6 +192,7 @@ impl<'a> LayoutEvidence<'a> {
         let mut words = BTreeMap::<_, TableEvidence>::new();
         let mut bytes = BTreeMap::<_, TableEvidence>::new();
         let mut biased = BTreeMap::<i64, i64>::new();
+        let mut guarded_words = Vec::new();
         for body in &self.units {
             let bounds = s1a::sweep_table_bounds(body, None);
             let bound = |end, space: &str, offset| {
@@ -199,6 +200,9 @@ impl<'a> LayoutEvidence<'a> {
                     .or_else(|| bounds.get(&(None, space.into(), offset)).copied())
             };
             for (pos, insn) in body.iter().enumerate() {
+                if let Some((base, bound, _)) = s1a::word_table_continue(body, pos) {
+                    guarded_words.push((base, bound));
+                }
                 if let Some((base, limit)) = biased_byte_use(body, pos) {
                     let old = biased.entry(base).or_default();
                     *old = (*old).max(limit);
@@ -238,6 +242,12 @@ impl<'a> LayoutEvidence<'a> {
             for (base, bound) in body.windows(7).filter_map(word_index_fill) {
                 let cell = bytes.entry(base).or_default();
                 cell.elements.insert(("byte", None));
+                cell.bound = cell.bound.max(Some(bound));
+            }
+        }
+        // A loop may index farther than the file I/O that typed the alias.
+        for (base, bound) in guarded_words {
+            if let Some(cell) = words.get_mut(&base) {
                 cell.bound = cell.bound.max(Some(bound));
             }
         }

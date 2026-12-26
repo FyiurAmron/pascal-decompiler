@@ -4035,7 +4035,24 @@ impl Engine {
             self.consumed.insert(n);
         }
         self.found.repeats.insert(first.addr, (target, end, line));
+        self.fold_word_table_continue(target, first.addr);
         RowVerdict::Commit(stop)
+    }
+
+    // Only replace the resolved guard after the enclosing repeat survived
+    // loop validation. Its until test cannot carry a Pascal label.
+    fn fold_word_table_continue(&mut self, top: i64, test: i64) -> Option<()> {
+        let pos = *self.by_addr.get(&top)? as usize + 1;
+        let addr = self.insns.get(pos)?.addr;
+        let (dest, line, end) = self.found.gotos.get(&addr)?;
+        let (base, bound, target) = s1a::word_table_continue(&self.insns, pos)?;
+        if target != test || *dest != test || self.ctx.table_layouts.get(&base)?.0 <= bound {
+            return None;
+        }
+        let head = line.strip_suffix(&format!("goto L{test:04X};"))?;
+        self.found.flats.insert(addr, (*end, vec![format!("{head}Continue;")]));
+        self.found.gotos.shift_remove(&addr);
+        Some(())
     }
 
     /// Twin of `attempt_ptr_source`.

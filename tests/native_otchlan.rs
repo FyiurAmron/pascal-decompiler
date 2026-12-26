@@ -1277,7 +1277,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn unit_13ed_indexed_file_io_demotes_via_overlay() {
         let user = &plan().sources["TPD13ED.PAS"];
         assert!(host().contains("G31EA: array[1..39] of T31EA; { ds:31EAh }"));
-        assert!(host().contains("G3732: array[0..30] of Integer absolute F3732;"));
+        assert!(host().contains("G3732: array[0..60] of Integer absolute F3732;"));
         assert!(user.contains("      WriteLn(L514, G3732[L257]);"));
         assert!(user.contains("      ReadLn(L514, G3732[L257]);"));
         for helper in ["09EC", "0840", "0800", "0990", "04F4"] {
@@ -1289,7 +1289,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn word_table_shapes_convert() {
         let unit = &plan().sources["TPD13ED.PAS"];
         for line in ["G3732[L257] := 0;", "G3732[L1538] := L1540;", "L4 := G3732[L2];",
-            "G3732[L2] := G3732[L2] - A0;", "G3732[L2] := 0;", "cmp word ptr [di + 3732h], 0"] {
+            "G3732[L2] := G3732[L2] - A0;", "G3732[L2] := 0;", "if G3732[L2] = 0 then Continue;"] {
             assert_eq!(unit.matches(line).count(), 1, "{line}");
         }
         assert_eq!(main_source().matches("G3F82[L2] := L2;").count(), 1);

@@ -7480,6 +7480,30 @@ pub fn word_table_idx_cmp(
     ))
 }
 
+/// `Inc(I); if T[I] = 0 then Continue; ... until I = N`.
+/// The short transfer must land on the test of the same word counter,
+/// whose back edge in turn lands on the increment before this guard.
+pub(crate) fn word_table_continue(v: &[MInsn], pos: usize) -> Option<(i64, i64, i64)> {
+    let inc = v.get(pos.checked_sub(1)?)?;
+    if inc.reloc || !matches!(inc.raw.as_slice(), [0xff, 0x46, _] | [0xff, 0x86, _, _]) {
+        return None;
+    }
+    let (depth, false, "word", base, 0, target, "=", _, _) = word_table_idx_cmp(v, pos as i64)?
+        else { return None };
+    let transfer = &v[pos + 4];
+    if i_le(&inc.raw[2..]) != -depth || transfer.raw[0] != 0xeb || target <= transfer.end() {
+        return None;
+    }
+    let test = v.binary_search_by_key(&target, |i| i.addr).ok()?;
+    let (_, slot, bound, _, width, jump, back, _) = local_cmp_cond(v, test as i64)?;
+    if slot != depth || width == 0 || jump != "jne" || back != inc.addr
+        || bound == 0 || (width == 1 && bound >= 128) || base + 2 * (bound + 1) > 65536
+    {
+        return None;
+    }
+    Some((base, bound, target))
+}
+
 /// Twin of `disasm.sweep_table_uses`.
 pub fn sweep_table_uses(
     v: &[MInsn],
