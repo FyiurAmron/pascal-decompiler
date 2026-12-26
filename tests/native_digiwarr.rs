@@ -154,6 +154,12 @@ fn digiwarr_byte_copies_render() {
     assert!(unit.lines().any(|line| line == "  TPD19FF.BC816 := TPD19FF.B8656;"));
 }
 
+}
+
+#[test]
+fn packed_byte_copy_preserves_the_row() {
+    let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
+    assert!(unit.contains("Rows[ShortInt(L1)].F8 := Grid9130R413C0D9443.Rows[ShortInt(L1)].F7;"));
 #[test]
 fn captured_flag_guards_signed_dispatch() {
     let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];

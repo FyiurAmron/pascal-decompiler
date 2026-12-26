@@ -93,7 +93,7 @@ impl Engine {
         Some(RowField { text, key, access, width, disp, stride, hops })
     }
 
-    fn immediate_row_byte(&self, pos: i64) -> Option<(RowField, Option<String>)> {
+    fn row_byte_update(&self, pos: i64) -> Option<(RowField, Option<String>)> {
         let code = self.insns.get(pos as usize..)?;
         let (index, stride) = signed_byte_scale(code, 0)?;
         if !matches!(index, Expr::Leaf(Source::Frame(_), _)) { return None }
@@ -102,6 +102,10 @@ impl Engine {
         match self.insns[dst.access as usize].raw.as_slice() {
             [0x36, 0xc6, 0x45 | 0x85, .., value] => Some((dst, Some(value.to_string()))),
             [0x36, 0xfe, 0x45 | 0x85, ..] => Some((dst, None)),
+            [0x36, 0x8a, 0x55 | 0x95, ..] => {
+                let target = self.row_dl_destination(dst.access + 1)?;
+                (target.key == dst.key).then_some((target, Some(dst.text)))
+            }
             _ => None,
         }
     }
@@ -121,6 +125,41 @@ impl Engine {
         };
         let dst = self.row_dl_destination(leaf.end)?;
         Some((dst, format!("Ord(PChar({pointer})[{}])", leaf.disp)))
+    }
+
+    // A one-based group number uses signed division before TPC saves
+    // the low byte in DL. A direct byte parameter needs no AX staging.
+    fn row_param_byte(&self, pos: i64) -> Option<(RowField, String)> {
+        let code = self.insns.get(pos as usize..)?;
+        let &[0x8a, reg @ (0x56 | 0x46), offset @ 1..=127] = code.first()?.raw.as_slice()
+            else { return None };
+        let (name, slot) = crate::s1b_help::value_param(&self.ctx, i64::from(offset))?;
+        if slot.size != 2 { return None }
+        let kind = slot.typename.as_str();
+        if reg == 0x56 {
+            let src = match kind {
+                "Boolean" | "Char" => format!("Ord({name})"),
+                "Byte" => name,
+                "ShortInt" => format!("Byte({name})"),
+                _ => return None,
+            };
+            return Some((self.row_dl_destination(pos + 1)?, src));
+        }
+        let arg = match kind {
+            "Byte" => format!("ShortInt({name})"),
+            "ShortInt" => name,
+            _ => return None,
+        };
+        let seq = code.get(..8)?;
+        let &[0xb9, lo, hi] = seq[4].raw.as_slice() else { return None };
+        let divisor = i16::from_le_bytes([lo, hi]);
+        if divisor < 2 || (divisor as u16).is_power_of_two()
+            || seq[1].raw != [0x98] || seq[2].raw != [0x48] || seq[3].raw != [0x99]
+            || seq[5].raw != [0xf7, 0xf9] || seq[6].raw != [0x40] || seq[7].raw != [0x8a, 0xd0]
+        {
+            return None;
+        }
+        Some((self.row_dl_destination(pos + 8)?, format!("Byte(({arg} - 1) div {divisor} + 1)")))
     }
 
     fn row_dl_destination(&self, pos: i64) -> Option<RowField> {
@@ -220,13 +259,16 @@ impl Engine {
                 let (dst, src) = self.row_far_byte(pos)?;
                 (dst, Some(src), None)
             }
-            0x8a if self.insns.get(pos as usize + 3)?.raw == [0x8b, 0x7e, 4] => {
-                let (dst, src) = self.immediate_row_byte(pos)?;
-                (dst, src, None)
-            }
             0x8a => {
-                let (dst, src, view) = self.row_word_pair(pos)?;
-                (dst, Some(src), Some(view))
+                if let Some((dst, src)) = self.row_param_byte(pos) {
+                    (dst, Some(src), None)
+                } else if self.insns.get(pos as usize + 3)?.raw == [0x8b, 0x7e, 4] {
+                    let (dst, src) = self.row_byte_update(pos)?;
+                    (dst, src, None)
+                } else {
+                    let (dst, src, view) = self.row_word_pair(pos)?;
+                    (dst, Some(src), Some(view))
+                }
             }
             _ => return None,
         };
@@ -412,6 +454,36 @@ mod tests {
             assert_eq!(text.split_whitespace().collect::<Vec<_>>().join(" "),
                 format!("{} := ({numerator}) mod (Byte(Max) + 1);", dst.text));
             assert!(e.found.array_refs.contains(&dst.key));
+        }
+    }
+
+    #[test]
+    fn row_parameter_stores_preserve_signed_division_and_boolean_bytes() {
+        let group = b"\x8a\x46\x08\x98\x48\x99\xb9\x03\x00\xf7\xf9\x40\x8a\xd0";
+        for (prefix, kind, expected) in [
+            (&group[..], "Byte", "Byte((ShortInt(A0) - 1) div 3 + 1)"),
+            (&b"\x8a\x56\x08"[..], "Boolean", "Ord(A0)"),
+        ] {
+            let bytes = [prefix, &BYTE[12..]].concat();
+            let mut e = example(&bytes, 3);
+            let slot = ParamSlotMirror {
+                offset: 8, size: 2, is_link: false, is_var: false, is_result: false,
+                typename: kind.into(), capacity: None,
+            };
+            e.ctx.slots.insert(0, slot);
+            let stop = e.insns.len() as i64;
+            let dst = e.unit_row_field(stop - 8).unwrap();
+            if kind == "Byte" {
+                e.insns[5].raw[1] = 0xf1; // DIV instead of IDIV
+                assert_eq!(e.unit_row_store(0), None);
+                e.insns[5].raw[1] = 0xf9;
+            }
+            e.ctx.slots[0].is_var = true;
+            assert_eq!(e.unit_row_store(0), None);
+            assert!(e.found.array_refs.is_empty());
+            e.ctx.slots[0].is_var = false;
+            assert_eq!(e.attempt_word_copy_frame(0), RowVerdict::Commit(stop));
+            assert_eq!(e.found.flats[&0].1[0], format!("  {} := {expected};", dst.text));
         }
     }
 
