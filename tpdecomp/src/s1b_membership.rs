@@ -7,6 +7,7 @@ use crate::span::MInsn;
 
 struct Test {
     text: String,
+    memory: bool,
     hit: i64,
     miss: i64,
     next: usize,
@@ -20,10 +21,13 @@ fn shared(outcome: &mut Option<i64>, jump: &MInsn) -> Option<()> {
 impl Engine {
     fn membership_test(&self, start: usize) -> Option<Test> {
         let code = &self.insns;
-        if !code.get(start + 1)?.raw.starts_with(&[0x3c]) {
-            return None;
-        }
-        let (source, kind) = self.range_source(code.get(start)?)?;
+        let (source, kind, load) = if code.get(start + 1)?.raw.starts_with(&[0x3c]) {
+            let (source, kind) = self.range_source(code.get(start)?)?;
+            (source, kind, start)
+        } else {
+            let (source, load) = self.mem_byte_source(start)?;
+            (source, "byte".into(), load)
+        };
         let literal = |n: u8| {
             if kind == "char" {
                 s1a::char_literal(n.into())
@@ -34,7 +38,7 @@ impl Engine {
         let mut runs = Vec::new();
         let mut previous = None;
         let (mut hit, mut miss) = (None, None);
-        let mut i = start + 1;
+        let mut i = load + 1;
         loop {
             let &[0x3c, lo] = code.get(i)?.raw.as_slice() else { return None };
             if previous.is_some_and(|last: u8| lo <= last.saturating_add(1)) {
@@ -101,6 +105,7 @@ impl Engine {
         }
         Some(Test {
             text: format!("{source} in [{}]", runs.join(", ")),
+            memory: load != start,
             hit: hit?,
             miss: miss?,
             next: i,
@@ -112,7 +117,7 @@ impl Engine {
             return None;
         }
         let start = pos as usize;
-        let Test { mut text, hit, mut miss, mut next } = self.membership_test(start)?;
+        let Test { mut text, memory, hit, mut miss, mut next } = self.membership_test(start)?;
         if self.insns.get(next)?.addr == miss {
             // (X in A) or ((X in B) and (G = K))
             let right = self.membership_test(next)?;
@@ -137,6 +142,11 @@ impl Engine {
         }
         let length = hit - self.insns[start].addr;
         let header = ("set".into(), 0, 0, false, 1, "jne".into(), miss, length);
+        if memory {
+            if let Some(stop) = self.commit_cond_else(pos, &header, &text) {
+                return Some(stop);
+            }
+        }
         self.commit_cond(Some(header), pos, Some(&text))
     }
 }

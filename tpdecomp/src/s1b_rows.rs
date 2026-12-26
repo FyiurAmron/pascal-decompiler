@@ -12,6 +12,8 @@ use std::collections::HashMap;
 mod guarded_word_add;
 #[path = "frame_relations.rs"]
 mod frame_relations;
+#[path = "segment_memory.rs"]
+mod segment_memory;
 #[path = "record_call.rs"]
 mod record_call;
 #[path = "outer_string.rs"]
@@ -4093,7 +4095,29 @@ impl Engine {
         if !seen && target >= self.ctx.body_start - 3 {
             return RowVerdict::Abort;
         }
-        let line = format!("  {};", s1b_help::own_name(&self.ctx, target));
+        let name = s1b_help::own_name(&self.ctx, target);
+        // An empty repeat has its back edge on the call itself. There is
+        // no separate body to register with the repeat renderer.
+        if self.ctx.g_plus && self.ctx.bundle_rows && seen && byte_length == 4
+            && self.ctx.results.get(&target).is_some_and(|kind| kind == "Boolean")
+            && self.ctx.params.get(&target).is_none_or(|slots| slots.is_empty())
+        {
+            if let Some([push, call, test, retry]) = self.insns.get(pos as usize..pos as usize + 4) {
+                let line = format!("  repeat until {name};");
+                if push.raw == [0x0e] && call.branch_target == Some(target)
+                    && test.raw == [0x08, 0xc0] && matches!(retry.raw.as_slice(), [0x74, _])
+                    && retry.branch_target == Some(push.addr) && line.len() <= crate::s1b::STATEMENT_CAP
+                    && self.jumpers.get(&push.addr).is_some_and(|j| j.as_slice() == [retry.addr])
+                    && [push, call, test, retry].iter().all(|i| !self.ctx.unlifted_sites.contains(&i.addr))
+                    && [call, test, retry].iter().all(|i| !i.reloc && !self.label_addrs.contains(&i.addr))
+                    && self.take(pos, retry.end() - push.addr) == Some(stop + 2)
+                {
+                    self.commit_flat(pos, stop + 2, line);
+                    return RowVerdict::Commit(stop + 2);
+                }
+            }
+        }
+        let line = format!("  {name};");
         self.commit_flat(pos, stop, line);
         RowVerdict::Commit(stop)
     }
@@ -5301,6 +5325,9 @@ impl Engine {
 
     /// Twin of `attempt_ptr_store`.
     pub fn attempt_ptr_store(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.segment_memory(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let got = std::panic::catch_unwind(|| {
             s1a::ptr_byte_store(&self.insns, pos)
         })

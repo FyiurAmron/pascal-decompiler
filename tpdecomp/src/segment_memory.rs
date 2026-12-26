@@ -1,0 +1,252 @@
+//! TPC keeps the segment on the stack while evaluating the offset in DI.
+use crate::s1b::{Engine, STATEMENT_CAP};
+use crate::s1b_help::word_ref_entry;
+use crate::span::MInsn;
+
+fn raw(code: &[MInsn], at: usize) -> Option<&[u8]> {
+    Some(&code.get(at)?.raw)
+}
+
+fn segment(code: &[MInsn], at: usize) -> Option<u16> {
+    if raw(code, at + 1)? != [0x50] {
+        return None;
+    }
+    match raw(code, at)? {
+        [0x31, 0xc0] => Some(0),
+        [0xb8, lo, hi] if *lo != 0 || *hi != 0 => Some(u16::from_le_bytes([*lo, *hi])),
+        _ => None,
+    }
+}
+
+impl Engine {
+    /// Byte source for the ordinary AL set comparisons.
+    pub(crate) fn mem_byte_source(&self, start: usize) -> Option<(String, usize)> {
+        let (addr, load) = self.mem_address(start, true)?;
+        (raw(&self.insns, load)? == [0x26, 0x8a, 5]).then(|| (format!("Mem{addr}"), load))
+    }
+
+    // Return the address and the index of the ES:[DI] operation.
+    fn mem_address(&self, at: usize, computed: bool) -> Option<(String, usize)> {
+        let code = &self.insns;
+        let seg = segment(code, at)?;
+        let (offset, pop) = match raw(code, at + 2)? {
+            [0x31, 0xff] => ("0".into(), at + 3),
+            [0xbf, lo, hi] if *lo != 0 || *hi != 0 => {
+                (u16::from_le_bytes([*lo, *hi]).to_string(), at + 3)
+            }
+            [0x8b, ..] if computed && raw(code, at + 3)? == [0xd1, 0xe0]
+                && raw(code, at + 4)? == [0x8b, 0xf8] =>
+            {
+                let depth = self.frame_disp(at as i64 + 2, 0x8b, 0)?;
+                let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                if kind != "word" {
+                    return None;
+                }
+                (format!("{name} * 2"), at + 5)
+            }
+            _ if computed => {
+                let (inner, load) = self.mem_address(at + 2, false)?;
+                if raw(code, load)? != [0x26, 0x8b, 5] || raw(code, load + 2)? != [0x8b, 0xf8] {
+                    return None;
+                }
+                let [5, lo, hi] = raw(code, load + 1)? else { return None };
+                let bias = u16::from_le_bytes([*lo, *hi]);
+                if !(128..=32767).contains(&bias) {
+                    return None;
+                }
+                (format!("MemW{inner} + {bias}"), load + 3)
+            }
+            _ => return None,
+        };
+        (raw(code, pop)? == [7]).then(|| (format!("[${seg:04X}:{offset}]"), pop + 1))
+    }
+
+    pub(super) fn segment_memory(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus {
+            return None;
+        }
+        let start = pos as usize;
+        let code = &self.insns;
+        let (addr, op) = self.mem_address(start, true)?;
+        let mut guard = None;
+        let (line, stop) = match raw(code, op)? {
+            [0x26, 0xc6, 5, n] => (format!("  Mem{addr} := {n};"), op + 1),
+            [0x26, 0xc7, 5, lo, hi] => {
+                let n = u16::from_le_bytes([*lo, *hi]);
+                (format!("  MemW{addr} := {n};"), op + 1)
+            }
+            [0x26, 0x83, 0x3d, limit] if *limit < 128 => {
+                let jump = code.get(op + 1)?;
+                let (dest, store) = self.mem_address(op + 2, false)?;
+                let [0x26, 0xc7, 5, lo, hi] = raw(code, store)? else { return None };
+                if dest != addr || !matches!(jump.raw.as_slice(), [0x75, _])
+                    || jump.branch_target? != code[store].end()
+                {
+                    return None;
+                }
+                guard = Some((op + 2, format!("MemW{addr} = {limit}")));
+                let n = u16::from_le_bytes([*lo, *hi]);
+                (format!("  MemW{addr} := {n};"), store + 1)
+            }
+            [0x26, 0x8b, 5] if raw(code, op + 1)? == [0x40] => {
+                let twice = raw(code, op + 2)? == [0x40];
+                let save = op + 2 + usize::from(twice);
+                if raw(code, save)? != [0x8b, 0xd0] {
+                    return None;
+                }
+                let (dest, store) = self.mem_address(save + 1, false)?;
+                if raw(code, store)? != [0x26, 0x89, 0x15] {
+                    return None;
+                }
+                let n = if twice { 2 } else { 1 };
+                (format!("  MemW{dest} := MemW{addr} + {n};"), store + 1)
+            }
+            [0x26, load @ (0x8a | 0x8b), 5] => {
+                let word = *load == 0x8b;
+                let (name, kind) = match raw(code, op + 1)? {
+                    [0x88, 0x46, 0xff] if !word && !self.ctx.frame_locals.contains_key(&1) => {
+                        (self.boolean_result_name()?.into(), "boolean".into())
+                    }
+                    [store, lo, hi] if *store == 0xa2 + u8::from(word) => {
+                        let offset = i64::from(u16::from_le_bytes([*lo, *hi]));
+                        word_ref_entry(&self.ctx, "mem", offset)?
+                    }
+                    _ => {
+                        let depth = self.frame_disp(op as i64 + 1, 0x88 + i64::from(word), 0)?;
+                        self.ctx.frame_locals.get(&depth)?.clone()
+                    }
+                };
+                let value = match (word, kind.as_str()) {
+                    (true, "word") => format!("MemW{addr}"),
+                    (false, "byte") => format!("Mem{addr}"),
+                    (false, "shortint") => format!("ShortInt(Mem{addr})"),
+                    (false, "boolean") => format!("Boolean(Mem{addr})"),
+                    _ => return None,
+                };
+                (format!("  {name} := {value};"), op + 2)
+            }
+            _ => return None,
+        };
+        let length = code[stop - 1].end() - code[start].addr;
+        if line.len() > STATEMENT_CAP || self.take(pos, length)? != stop as i64
+            || code[start..stop].iter().any(|i| i.reloc)
+            || code[start + 1..stop].iter().any(|i| self.label_addrs.contains(&i.addr))
+        {
+            return None;
+        }
+        let body = if let Some((then, test)) = guard {
+            let header = code[then].addr - code[start].addr;
+            let target = code[stop - 1].end();
+            let cond = ("memw".into(), 0, 0, false, 0, "jne".into(), target, header);
+            self.commit_cond(Some(cond), pos, Some(&test))?
+        } else {
+            pos
+        };
+        self.commit_flat(body, stop as i64, line);
+        Some(stop as i64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::s1b::{RowVerdict, SpanCtx};
+
+    fn engine(bytes: &[u8]) -> Engine {
+        let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+        ctx.frame_locals.insert(4, ("Index".into(), "word".into()));
+        ctx.variables.insert(80, ("Value".into(), "shortint".into()));
+        Engine::new(crate::s6::disassemble_rs(bytes, 0, &Default::default()), ctx, false)
+    }
+
+    // Static TPC 7.0 {$G+}, with varied addresses and a resolved DS operand.
+    #[test]
+    fn reads_and_computed_addresses() {
+        for (code, expected) in [
+            (&b"\x31\xc0\x50\xbf\x20\x04\x07\x26\x8b\x05\x89\x46\xfc"[..],
+                "  Index := MemW[$0000:1056];"),
+            (&b"\xb8\x00\xb8\x50\x8b\x46\xfc\xd1\xe0\x8b\xf8\x07\x26\xc6\x05\x07"[..],
+                "  Mem[$B800:Index * 2] := 7;"),
+            (&b"\x31\xc0\x50\x31\xc0\x50\xbf\x20\x04\x07\x26\x8b\x05\x05\x01\x04\x8b\xf8\x07\x26\x8a\x05\xa2\x50\x00"[..],
+                "  Value := ShortInt(Mem[$0000:MemW[$0000:1056] + 1025]);"),
+        ] {
+            let mut e = engine(code);
+            assert!(matches!(e.attempt_ptr_store(0), RowVerdict::Commit(_)));
+            assert_eq!(e.found.flats[&0].1, [expected]);
+        }
+    }
+
+    const WRAP: &[u8] = b"\x31\xc0\x50\xbf\x20\x04\x07\x26\x83\x3d\x40\x75\x0c\
+        \x31\xc0\x50\xbf\x20\x04\x07\x26\xc7\x05\x10\x00";
+
+    // TPC 7.0 {$G+}: repeat until Ready; if Mem[...] in [0,224]
+    // then ... else ReadFlag := Boolean(Mem[...]).
+    fn polling_function() -> Engine {
+        let bytes = b"\x0e\xe8\x86\xff\x08\xc0\x74\xf8\
+            \x31\xc0\x50\x31\xc0\x50\xbf\x1a\x04\x07\x26\x8b\x05\x05\x00\x04\x8b\xf8\x07\x26\x8a\x05\
+            \x3c\x00\x74\x04\x3c\xe0\x75\x1f\xc6\x46\xff\x00\
+            \x31\xc0\x50\x31\xc0\x50\xbf\x1a\x04\x07\x26\x8b\x05\x05\x01\x04\x8b\xf8\x07\x26\x8a\x05\
+            \xa2\x50\x00\xeb\x1e\
+            \x31\xc0\x50\x31\xc0\x50\xbf\x1a\x04\x07\x26\x8b\x05\x05\x00\x04\x8b\xf8\x07\x26\x8a\x05\
+            \x88\x46\xff\xc6\x06\x50\x00\x00";
+        let mut ctx = SpanCtx {
+            g_plus: true, bundle_rows: true, body_start: 0x76, body_end: 0xd9,
+            funct: Some("Boolean".into()), spans: vec![0, 0x72], ..Default::default()
+        };
+        ctx.entries.entry(0).or_default().insert(0, "Ready".into());
+        ctx.entries.entry(0).or_default().insert(0x72, "ReadFlag".into());
+        ctx.results.insert(0, "Boolean".into());
+        ctx.params.insert(0, vec![]);
+        ctx.variables.insert(80, ("Value".into(), "shortint".into()));
+        Engine::new(crate::s6::disassemble_rs(bytes, 0x76, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn memory_membership_keeps_else_and_boolean_result() {
+        let mut e = polling_function();
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(4));
+        assert_eq!(e.found.flats[&0x76].1, ["  repeat until Ready;"]);
+        assert_eq!(e.attempt_range_test(4), RowVerdict::Commit(19));
+        assert_eq!(e.found.conds[&0x7e].1, "  if Mem[$0000:MemW[$0000:1050] + 1024] in [0, 224] then");
+        assert_eq!(e.found.elses[&0x7e], (0xbb, 0xd9, 0xb9));
+        assert_eq!(e.segment_memory(33), Some(45));
+        assert_eq!(e.found.flats[&0xbb].1, ["  ReadFlag := Boolean(Mem[$0000:MemW[$0000:1050] + 1024]);"]);
+    }
+
+    #[test]
+    fn reject_entry_into_address_and_untyped_results() {
+        let mut e = polling_function();
+        e.jumpers.insert(e.insns[6].addr, vec![0x76]);
+        e.label_addrs.insert(e.insns[6].addr);
+        assert_eq!(e.attempt_range_test(4), RowVerdict::Next);
+        e.ctx.funct = None;
+        assert_eq!(e.segment_memory(33), None);
+        e.ctx.results.clear();
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(2));
+    }
+
+    #[test]
+    fn word_update_and_wrap() {
+        let mut e = engine(b"\x31\xc0\x50\xbf\x20\x04\x07\x26\x8b\x05\x40\x40\x8b\xd0\
+            \x31\xc0\x50\xbf\x22\x04\x07\x26\x89\x15");
+        assert_eq!(e.segment_memory(0), Some(13));
+        assert_eq!(e.found.flats[&0].1, ["  MemW[$0000:1058] := MemW[$0000:1056] + 2;"]);
+        let mut e = engine(WRAP);
+        assert_eq!(e.segment_memory(0), Some(11));
+        assert_eq!(e.found.conds[&0], (25, "  if MemW[$0000:1056] = 64 then".into(), 13));
+        assert_eq!(e.found.flats[&13].1, ["  MemW[$0000:1056] := 16;"]);
+    }
+
+    #[test]
+    fn reject_wrong_segment_join_destination_or_external_entry() {
+        for index in [6, 12, 17] {
+            let mut bytes = WRAP.to_vec();
+            bytes[index] ^= 1;
+            assert_eq!(engine(&bytes).segment_memory(0), None);
+        }
+        let mut e = engine(WRAP);
+        e.label_addrs.insert(13);
+        assert_eq!(e.segment_memory(0), None);
+        assert!(e.consumed.is_empty());
+    }
+}
