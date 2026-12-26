@@ -215,6 +215,12 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             continue;
         }
         let mut advanced = false;
+        if engine.ctx.allow_for && engine.insns[pos as usize].raw.starts_with(&[0xc6, 0x46]) {
+            if let Some(stop) = engine.byte_call_for(pos) {
+                pos = stop;
+                continue;
+            }
+        }
         if engine.ctx.allow_for && matches!(engine.insns[pos as usize].raw.as_slice(),
             [0xc7, 0x46 | 0x86, ..] | [0x31, 0xc0])
         {
