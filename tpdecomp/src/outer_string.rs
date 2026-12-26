@@ -10,6 +10,7 @@ struct Endpoint {
     capacity: i64,
     outer: bool,
     literal: Option<i64>,
+    view: Option<(String, String)>,
 }
 
 /// Canonical G+ IMUL AX, AX, stride for an array of short strings.
@@ -92,6 +93,7 @@ impl Engine {
     // A BP index is evaluated before loading DI. The number of link
     // loads, not the displacement alone, selects the array declaration.
     fn declared_row(&self, pos: i64) -> Option<Endpoint> {
+        let mut view = None;
         let code = self.insns.get(pos as usize..)?;
         let first = code.first()?;
         let (end, text, stride) = if first.raw == [0x8b, 0x7e, 4] {
@@ -131,10 +133,19 @@ impl Engine {
                 return None;
             }
             let folded = -crate::frame_layout::displacement(&bias.raw[2..])?;
-            let name = self.outer_string_array(hops, folded, stride)?;
+            let name = if let Some(name) = self.outer_string_array(hops, folded, stride) {
+                name
+            } else {
+                if hops != 1 || folded <= 128 || stride <= 2 || (stride as u64).is_power_of_two() {
+                    return None;
+                }
+                let (name, decl) = self.outer_string_alias(folded, stride)?;
+                view = Some((name.clone(), decl));
+                name
+            };
             (end, format!("{name}[{index}]"), stride)
         };
-        Some(Endpoint { next: pos + end as i64, text, capacity: stride - 1, outer: true, literal: None })
+        Some(Endpoint { next: pos + end as i64, text, capacity: stride - 1, outer: true, literal: None, view })
     }
 
     pub(super) fn outer_row_relation(&self, pos: i64) -> Option<(String, String, i64, i64, &'static str)> {
@@ -143,6 +154,7 @@ impl Engine {
         }
         let lhs = self.declared_row(pos)?;
         let rhs = self.declared_row(lhs.next)?;
+        if lhs.view.is_some() || rhs.view.is_some() { return None; }
         let rows = self.insns.get(pos as usize..rhs.next as usize + 2)?;
         if rows[..rows.len() - 2].iter().any(|i| i.reloc)
             || rows.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr)
@@ -171,7 +183,7 @@ impl Engine {
             "lit" if !write => (s1b_help::pas_string_literal(self.ctx.record_text.get(&id)?), 0),
             _ => return None,
         };
-        Some(Endpoint { next, text, capacity, outer: kind == "outer", literal: (kind == "lit").then_some(id) })
+        Some(Endpoint { next, text, capacity, outer: kind == "outer", literal: (kind == "lit").then_some(id), view: None })
     }
 
     pub(super) fn outer_string_assignment(&mut self, pos: i64) -> Option<i64> {
@@ -195,6 +207,9 @@ impl Engine {
         }
         let source = self.string_endpoint(pos, false)?;
         let target = self.string_endpoint(source.next, true)?;
+        // A buffer alone does not establish a string layout. Require two
+        // matching row addresses and the assignment helper's capacity.
+        if source.view != target.view { return None; }
         let rows = self.insns.get(pos as usize..target.next as usize + 2)?;
         let (call, args) = rows.split_last()?;
         if !(source.outer || target.outer) || !self.is_helper(call, "str_insert")
@@ -209,6 +224,9 @@ impl Engine {
         let line = format!("  {} := {};", target.text, source.text);
         if line.len() > STATEMENT_CAP || source.literal.is_some_and(|id| !self.note_literal(id)) {
             return None;
+        }
+        if let Some((name, decl)) = source.view {
+            self.ctx.index_views.insert(name, decl);
         }
         self.commit_flat(pos, stop, line);
         Some(stop)
@@ -472,6 +490,22 @@ mod tests {
         e.ctx.system_seg = Some(3);
         assert!(matches!(e.attempt_str_pair(0), crate::s1b::RowVerdict::Commit(16)));
         assert_eq!(e.found.conds[&0].1, "  if L200[L4] < L200[L2] then");
+    }
+
+    #[test]
+    fn adjacent_string_copy_requires_two_complete_buffer_rows() {
+        let mut e = example(b"\x8a\x46\xff\x30\xe4\x48\x6b\xc0\x09\x8b\x7e\x04\
+            \x03\xf8\x81\xc7\x2f\xff\x16\x57\
+            \x8a\x46\xff\x30\xe4\x6b\xc0\x09\x8b\x7e\x04\
+            \x03\xf8\x81\xc7\x2f\xff\x16\x57\x6a\x08");
+        e.ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        e.ctx.outer_buffers.entry(0).or_default().insert(200, ("Pad".into(), 17));
+        assert_eq!(e.outer_string_assignment(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.ctx.outer_buffers.entry(0).or_default().insert(200, ("Pad".into(), 36));
+        assert_eq!(e.outer_string_assignment(0), Some(19));
+        assert_eq!(e.found.flats[&0].1, ["  OuterStrings209x9[I] := OuterStrings209x9[I - 1];"]);
+        assert_eq!(e.ctx.index_views["OuterStrings209x9"], "array[1..4] of string[8] absolute Pad");
     }
 
     #[test]

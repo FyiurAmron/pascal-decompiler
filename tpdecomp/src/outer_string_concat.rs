@@ -29,6 +29,11 @@ pub(super) struct Row<'a> {
 
 impl Engine {
     pub(super) fn outer_row<'a>(&self, arm: &'a [MInsn], stride: i64) -> Option<Row<'a>> {
+        self.row_with_view(arm, stride, None)
+    }
+
+    fn row_with_view<'a>(&self, arm: &'a [MInsn], stride: i64,
+        views: Option<&mut Vec<(String, String)>>) -> Option<Row<'a>> {
         let [prefix @ .., add, bias, ss, di] = arm else { return None };
         if prefix.first()?.raw != LINK || arm.iter().any(|i| i.reloc) || add.raw != [0x03, 0xf8]
             || ss.raw != [0x16] || di.raw != [0x57]
@@ -66,7 +71,10 @@ impl Engine {
         if !tail.is_empty() {
             return None;
         }
-        let name = self.outer_string_array(hops, folded, stride)?;
+        let name = match views {
+            Some(views) if hops == 1 => self.outer_string_view(folded, stride, views)?,
+            _ => self.outer_string_array(hops, folded, stride)?,
+        };
         Some(Row {
             index: &prefix[..prefix.len() - links.len()],
             hops, bias: &bias.raw, text: format!("{name}[{index}]"),
@@ -102,9 +110,10 @@ impl Engine {
         if !(1..=255).contains(&capacity) || !self.helper_named(pos + call_at as i64, "str_insert") {
             return None;
         }
-        let read = self.outer_row(&code[3..copy], capacity + 1)?;
+        let mut views = Vec::new();
+        let read = self.row_with_view(&code[3..copy], capacity + 1, Some(&mut views))?;
         let write_arm = code.get(write..push)?;
-        let dest = self.outer_row(write_arm, capacity + 1)?;
+        let dest = self.row_with_view(write_arm, capacity + 1, Some(&mut views))?;
         // The link may be reloaded before ADD DI,AX or continued from
         // the index frame. Require identical index evaluation through IMUL.
         if read.hops != dest.hops || read.bias != dest.bias
@@ -125,6 +134,7 @@ impl Engine {
         if statement.len() > crate::s1b::STATEMENT_CAP || !self.note_literal(literal) {
             return None;
         }
+        self.ctx.index_views.extend(views);
         self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(1);
         self.ctx.chain_temps.push((temp, 1));
         self.commit_flat(pos, stop, statement);
@@ -207,6 +217,18 @@ mod tests {
         }
         ctx.nested_owners.extend([(0, 1), (1, 2)]);
         Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn buffer_view_requires_two_complete_rows_and_matching_write() {
+        let mut e = scan(true);
+        e.ctx.outer_frames.get_mut(&0).unwrap().shift_remove(&512);
+        e.ctx.outer_buffers.entry(0).or_default().insert(512, ("Pad1".into(), 53));
+        assert_eq!(e.outer_string_concat(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.ctx.outer_buffers.get_mut(&0).unwrap().insert(512, ("Pad1".into(), 55));
+        assert!(e.outer_string_concat(0).is_some());
+        assert_eq!(e.ctx.index_views["OuterStrings539x27"], "array[1..2] of string[26] absolute Pad1");
     }
 
     #[test]

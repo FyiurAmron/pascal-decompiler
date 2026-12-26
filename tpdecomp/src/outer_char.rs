@@ -51,12 +51,16 @@ impl Engine {
             return None;
         }
         let code = self.insns.get(pos as usize..)?;
+        let mut views = Vec::new();
         let (count, line) = if code.first()?.raw == LINK {
-            // Only the indexed UpCase arm below is verified in linked units.
-            if !self.ctx.compose || !self.ctx.g_plus {
+            if !self.ctx.g_plus {
                 return None;
             }
-            (16, self.outer_row_char(code.get(..16)?)?)
+            let line = self.outer_row_char(code.get(..16)?, &mut views)?;
+            if !self.ctx.compose && views.is_empty() {
+                return None;
+            }
+            (16, line)
         } else {
             (13, self.outer_upcase(code.get(..13)?)?)
         };
@@ -67,6 +71,7 @@ impl Engine {
             return None;
         }
         let stop = self.take_rtl(pos, span.last()?.end() - span[0].addr)?;
+        self.ctx.index_views.extend(views);
         self.commit_flat(pos, stop, line);
         Some(stop)
     }
@@ -101,7 +106,7 @@ impl Engine {
 
     // The column expression is saved first, then the row sum is
     // multiplied by the declared short-string width (including length).
-    fn outer_row_char(&self, code: &[MInsn]) -> Option<String> {
+    fn outer_row_char(&self, code: &[MInsn], views: &mut Vec<(String, String)>) -> Option<String> {
         let [_, col, z1, dec_col, cx, right, z2, dx, left, z3, sum, dec_row, mul, row, column, store] = code else {
             return None;
         };
@@ -115,7 +120,7 @@ impl Engine {
         let stride = super::outer_string::row_stride(mul)?;
         let [0x36, 0xc6, 0x45 | 0x85, disp @ .., value] = store.raw.as_slice() else { return None };
         let folded = -displacement(disp)?;
-        let name = self.outer_string_array(1, folded, stride)?;
+        let name = self.outer_string_view(folded, stride, views)?;
         Some(format!("  {name}[{} + {} - 1][{} - 1] := {};",
             self.row_index_byte(left, z3)?, self.row_index_byte(right, z2)?,
             self.row_index_byte(col, z1)?, char_literal(i64::from(*value))))

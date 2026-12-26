@@ -224,9 +224,23 @@ impl Engine {
             (kind == "byte").then_some(name)
         };
         let (y, z) = (byte(y)?, byte(z)?);
+        let name = self.outer_string_view(depth, pitch, views)?;
+        Some(format!("{x}, {y}, {name}[{z} + {y} - 1]"))
+    }
+
+    pub(super) fn outer_string_view(&self, depth: i64, pitch: i64, views: &mut Views) -> Option<String> {
         if let Some(name) = self.outer_string_array(1, depth, pitch) {
-            return Some(format!("{x}, {y}, {name}[{z} + {y} - 1]"));
+            return Some(name);
         }
+        if !(3..=256).contains(&pitch) || (pitch as u64).is_power_of_two() {
+            return None;
+        }
+        let (name, decl) = self.outer_string_alias(depth, pitch)?;
+        views.push((name.clone(), decl));
+        Some(name)
+    }
+
+    pub(super) fn outer_string_alias(&self, depth: i64, pitch: i64) -> Option<(String, String)> {
         let (anchor, size) = self.ctx.outer_buffers.get(&self.own_start()?)?.get(&(depth - pitch))?;
         let rows = size / pitch;
         if rows < 2 || self.ctx.frame_buffers.values().any(|v| v.0.eq_ignore_ascii_case(anchor))
@@ -240,8 +254,7 @@ impl Engine {
         if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &decl) {
             return None;
         }
-        views.push((name.clone(), decl));
-        Some(format!("{x}, {y}, {name}[{z} + {y} - 1]"))
+        Some((name, decl))
     }
 
     // Each PUSH recomputes DI from the same signed local. Fold the
