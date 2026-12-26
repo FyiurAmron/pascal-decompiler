@@ -75,6 +75,40 @@ fn storage(
     Some((owner, -disp))
 }
 
+// A sibling may pass on its last two Word arguments unchanged. Their
+// declarations alone cannot establish a pointer: follow one such relay
+// back to every incoming SS pair, without changing the relay's header.
+fn relay(
+    caller: &LinkedProcedureBody, at: usize, ctx: &SpanCtx, joins: &HashSet<i64>,
+) -> Option<i64> {
+    let [high, low, load, push, call] = caller.instructions.get(at.checked_sub(4)?..=at)? else {
+        return None;
+    };
+    let owner = *ctx.nested_owners.get(&caller.start)?;
+    let slots = ctx.params.get(&caller.start)?;
+    let [.., hi, lo, link] = slots.as_slice() else { return None };
+    if caller.far || !link.is_link || link.offset != 4 || link.size != 2 || link.is_var
+        || slots.iter().any(|s| s.is_result) || slots.iter().map(|s| s.size).sum::<i64>() != caller.return_bytes
+        || hi.offset != 8 || lo.offset != 6
+        || [hi, lo].iter().any(|s| s.size != 2 || s.typename != "Word" || s.is_var || s.is_result || s.is_link)
+        || frame_push(high, false)? != hi.offset || frame_push(low, false)? != lo.offset
+        || load.raw != [0x8b, 0x7e, 4] || push.raw != [0x57]
+        || !matches!(call.raw.as_slice(), [0xe8, _, _])
+        || caller.instructions[at - 4..=at].iter().any(|i| i.reloc || joins.contains(&i.addr))
+        || caller.instructions[at - 4..=at].windows(2).any(|p| p[0].end() != p[1].addr)
+    {
+        return None;
+    }
+    let uses = access_inventory(&caller.instructions);
+    for (offset, pos) in [(hi.offset, at - 4), (lo.offset, at - 3)] {
+        let (2, refs) = uses.get(&offset)? else { return None };
+        if refs.as_slice() != [pos] || uses.contains_key(&(offset + 1)) {
+            return None;
+        }
+    }
+    Some(owner)
+}
+
 pub(super) fn collect(
     bodies: &[LinkedProcedureBody], ctx: &SpanCtx, entries: &IndexMap<i64, String>,
     assembly: &HashSet<i64>,
@@ -126,10 +160,28 @@ pub(super) fn collect(
         let mut depths = HashSet::new();
         let mut common = None;
         if !calls.iter().all(|&(caller, at)| {
-            let Some((owner, depth)) = storage(
+            let owner = if let Some((owner, depth)) = storage(
                 &caller.instructions[..=at], caller.start, body.far, ctx, &joins,
-            ) else { return false };
-            depths.insert(depth);
+            ) {
+                depths.insert(depth);
+                owner
+            } else {
+                if body.far || entries.contains_key(&caller.start) || assembly.contains(&caller.start)
+                    || joins.contains(&caller.start) || caller.special.is_some()
+                {
+                    return false;
+                }
+                let Some(owner) = relay(caller, at, ctx, &joins) else { return false };
+                let Some(sources) = sites.get(&caller.start) else { return false };
+                for &(source, end) in sources {
+                    let Some((frame, depth)) = storage(
+                        &source.instructions[..=end], source.start, false, ctx, &joins,
+                    ) else { return false };
+                    if frame != owner { return false }
+                    depths.insert(depth);
+                }
+                owner
+            };
             owner > caller.start && owner > target
                 && (body.far || ctx.nested_owners.get(&target) == Some(&owner))
                 && common.replace(owner).is_none_or(|old| old == owner)
@@ -221,6 +273,33 @@ mod tests {
             assert_eq!(slots.last().unwrap().is_link, !far);
             assert_eq!(slots.iter().map(|s| s.size).sum::<i64>(), bodies[0].return_bytes);
         }
+    }
+
+    #[test]
+    fn unchanged_word_pair_requires_pointer_sources_at_every_relay_call() {
+        let (mut ctx, mut bodies) = example(false);
+        let mut slots = ctx.params[&0].clone();
+        slots[1].size = 2;
+        slots[1].is_var = false;
+        let mut high = slots[1].clone();
+        high.offset = 8;
+        slots.insert(1, high);
+        ctx.params.insert(32, slots);
+        ctx.nested_owners.insert(32, 256);
+        bodies.push(body(32, &[
+            0x6a, 1, 0xff, 0x76, 8, 0xff, 0x76, 6, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xd1, 0xff,
+        ], false));
+        let call = bodies[1].instructions.last_mut().unwrap();
+        call.branch_target = Some(32);
+        call.raw[1] = call.raw[1].wrapping_add(32);
+        let changes = collect(&bodies, &ctx, &IndexMap::new(), &HashSet::new());
+        apply(&changes[&256], &[("L4".into(), "Pointer".into(), 4)], &mut ctx);
+        assert_eq!(ctx.params[&0][1].typename, "Pointer");
+        assert_eq!(ctx.params[&32][1].size, 2);
+        ctx.params.get_mut(&0).unwrap()[1].typename = "Word".into();
+        ctx.params.get_mut(&0).unwrap()[1].is_var = true;
+        bodies.push(body(128, &[0x55, 0xe8, 0x9c, 0xff], false));
+        assert!(collect(&bodies, &ctx, &IndexMap::new(), &HashSet::new()).is_empty());
     }
 
     #[test]

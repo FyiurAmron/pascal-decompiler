@@ -16,6 +16,10 @@ use crate::pool_constants::{Pool, PoolConstant, PoolReferences};
 use crate::s1b::{SpanCtx, VsinkVote};
 use crate::s6::MInsn;
 
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/string_siblings.rs"]
+mod string_siblings;
+
 pub(crate) struct MainProcedures {
     pub objects: Option<(Vec<String>, crate::object_calls::Calls)>,
     /// Declarations between the variables and the main block.
@@ -216,6 +220,9 @@ pub(crate) fn recover(
             Some((objects, calls))
         }).flatten();
         owners = crate::nested::owners(&bodies.procedures, body);
+        if g_plus && !owners.is_empty() {
+            extend_string_siblings(&bodies.procedures, body, &slots, &assembly, &mut owners);
+        }
         owners.retain(|nested, _| slots.get_mut(nested).is_some_and(|slots| crate::nested::mark_link(slots)));
         let own: Vec<_> = bodies.procedures.iter().map(|body| (body.start, body.instructions.as_slice())).collect();
         let callers: Vec<_> = std::iter::once(body).chain(own.iter().map(|&(_, code)| code)).collect();
@@ -357,6 +364,45 @@ pub(crate) fn recover(
         lines, names, slots, results, aliases, constants: plan.constants.into_values().collect(), votes: rendered.votes, var_relaxed: rendered.var_relaxed, checked,
         records, constructors,
     })
+}
+
+// A string iterator and the procedure receiving each character can both
+// precede the siblings called directly by the owner. Reuse the unit link
+// proof, but keep the program emitter's single-level, declaration-order
+// constraint: it cannot move a forward heading inside a procedure.
+fn extend_string_siblings(
+    bodies: &[crate::exe::LinkedProcedureBody], main: &[MInsn],
+    slots: &IndexMap<i64, Vec<ParamSlotMirror>>, assembly: &HashSet<i64>,
+    owners: &mut IndexMap<i64, i64>,
+) {
+    let mut excluded = assembly.clone();
+    excluded.extend(main.iter().filter_map(|i| i.branch_target));
+    let mut ctx = SpanCtx { g_plus: true, params: slots.clone(), ..Default::default() };
+    crate::nested::unit::recover(bodies, &mut ctx, &excluded, None);
+    let roots: HashSet<_> = owners.values().copied().collect();
+    for root in roots {
+        if assembly.contains(&root) || owners.contains_key(&root) {
+            continue;
+        }
+        let Some(first) = bodies.iter().position(|b| ctx.nested_owners.get(&b.start) == Some(&root)) else {
+            continue;
+        };
+        let Some(end) = bodies.iter().position(|b| b.start == root) else { continue };
+        let Some(group) = bodies.get(first..end) else { continue };
+        if !group.iter().any(|b| !owners.contains_key(&b.start) && slots.get(&b.start)
+            .is_some_and(|args| args.iter().any(|s| s.typename == "string" && !s.is_var && !s.is_result)))
+            || group.iter().any(|b| ctx.nested_owners.get(&b.start) != Some(&root)
+                || owners.get(&b.start).is_some_and(|owner| *owner != root)
+                || b.instructions.iter().any(|i| i.raw.first() == Some(&0xe8)
+                    && i.branch_target.is_some_and(|target| target > b.start && target <= root)))
+        {
+            continue;
+        }
+        for b in group {
+            owners.insert(b.start, root);
+        }
+    }
+    owners.sort_keys();
 }
 
 /// Functions whose word result a caller sign-extends with `cwd`. TPC

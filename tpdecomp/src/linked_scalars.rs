@@ -111,7 +111,7 @@ impl Engine {
     }
 
     /// Validate each load against the proven chain of lexical owners.
-    fn scalar_link_target(&self, at: usize) -> Option<(i64, i64)> {
+    pub(super) fn scalar_link_target(&self, at: usize) -> Option<(i64, i64)> {
         let code = self.insns.get(at..)?;
         let caller = self.own_start()?;
         let (owner, push) = if code.first()?.raw == [0x55] {

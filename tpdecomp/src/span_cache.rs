@@ -18,6 +18,7 @@ mod unit_nesting;
 /// renaming. In particular, do not retain a copy of the engine per body.
 #[derive(Clone)]
 pub(crate) struct UnitSpan {
+    pub string_copies: IndexMap<i64, String>,
     pub array_refs: HashSet<(i64, String)>,
     pub slots: Vec<ParamSlotMirror>,
     pub function_type: Option<&'static str>,
@@ -35,6 +36,7 @@ impl From<ConvertedSpan> for UnitSpan {
     fn from(span: ConvertedSpan) -> Self {
         let ctx = span.engine.ctx;
         Self {
+            string_copies: ctx.param_temps,
             array_refs: span.engine.found.array_refs,
             slots: ctx.slots, function_type: span.function_type,
             declarations: span.declarations, labels: span.labels,

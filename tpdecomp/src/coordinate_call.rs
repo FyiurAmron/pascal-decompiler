@@ -4,7 +4,7 @@ use crate::s1b_help::{self as help, ImulSource};
 use crate::s1a;
 
 impl Engine {
-    pub(super) fn pushed_coordinate(&self, pos: usize) -> Option<(String, usize)> {
+    pub(in crate::s1b_rows) fn pushed_coordinate(&self, pos: usize) -> Option<(String, usize)> {
         let code = self.insns.get(pos..)?;
         let load = code.first()?;
         let (mut text, mut at) = if let Some((0, ImulSource::Frame(disp), factor)) = help::imul_immediate(load) {
@@ -24,7 +24,28 @@ impl Engine {
                 (2, "word" | "integer", _) => (name.clone(), 1),
                 _ => return None,
             };
-            if let Some(shift) = help::shift_immediate(code.get(at)?) {
+            if let Some((0, ImulSource::Register(0), factor)) = help::imul_immediate(code.get(at)?) {
+                // TPC saves the right product in DX while evaluating
+                // Length(parentString) * scale + bias in AX.
+                let [save, link, read, clear, mul, add, sum, push] = code.get(at + 1..at + 9)? else { return None };
+                let (0, ImulSource::Register(0), scale) = help::imul_immediate(mul)? else { return None };
+                let &[0x05, lo, hi] = add.raw.as_slice() else { return None };
+                let bias = i16::from_le_bytes([lo, hi]);
+                if width != 1 || !self.has_link() || save.raw != [0x8b, 0xd0] || link.raw != [0x8b, 0x7e, 4]
+                    || clear.raw != [0x30, 0xe4] || sum.raw != [3, 0xc2] || push.raw != [0x50]
+                    || bias < 3 || [factor, scale].iter().any(|&v| v < 7 || (v as u16).is_power_of_two())
+                {
+                    return None;
+                }
+                let disp = crate::s1b_rows::matrix_call::ss(read, 0x8a, 0x45)?;
+                let (name, kind) = self.outer_storage(disp)?;
+                if kind != "string_copy" || self.ctx.slots.iter().enumerate().any(|(i, slot)| {
+                    !slot.is_link && !slot.is_result && help::param_slot_name(i as i64) == name
+                }) {
+                    return None;
+                }
+                return Some((format!("Length({name}) * {scale} + {bias} + {value} * {factor}"), pos + at + 9));
+            } else if let Some(shift) = help::shift_immediate(code.get(at)?) {
                 if shift.op != "shl" || shift.width != 2 || shift.rm != 0xc0 || !(2..=14).contains(&shift.count) {
                     return None;
                 }

@@ -425,6 +425,7 @@ pub(crate) fn render_linked_procedures_with_relay(
         } else {
             table
         };
+        let string_copies = std::mem::take(&mut span.string_copies);
         let mut text = procedure_text(start, name, body.stack_check, recorded_line, span, options.string_aliases, table);
         arrays.declare(&mut text, body.sub_sp);
         if text.result.as_deref() == Some("Word") && context.results.get(&start).is_some_and(|kind| kind == "Integer") {
@@ -436,7 +437,13 @@ pub(crate) fn render_linked_procedures_with_relay(
             }
             for (&child, &owner) in &context.nested_owners {
                 if owner == start {
-                    context.outer_frames.insert(child, crate::nested::frame_of(&text.locals));
+                    let mut frame = crate::nested::frame_of(&text.locals);
+                    // Value-string copies precede the declared locals. Keep
+                    // their proven BP depths for Length in nested arguments.
+                    for (&depth, name) in &string_copies {
+                        frame.entry(depth).or_insert_with(|| (name.clone(), "string_copy".into()));
+                    }
+                    context.outer_frames.insert(child, frame);
                     context.outer_buffers.insert(child, crate::ancestor_arrays::byte_buffers(&text.locals));
                 }
             }
