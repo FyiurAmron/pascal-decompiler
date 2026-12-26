@@ -238,6 +238,47 @@ impl From<&s1a::MoveBufTarget> for MoveBufTarget {
     }
 }
 
+#[cfg(test)]
+mod signed_frame_guards {
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::{Engine, RowVerdict, SpanCtx};
+
+    fn guard(code: &[u8], mut ctx: SpanCtx) -> Option<String> {
+        ctx.body_end = code.len() as i64;
+        let insns = crate::s6::disassemble_rs(code, 0, &Default::default());
+        let mut engine = Engine::new(insns, ctx, false);
+        match engine.attempt_local_if(0) {
+            RowVerdict::Commit(3) => Some(engine.found.conds[&0].1.clone()),
+            RowVerdict::Next => None,
+            other => panic!("unexpected guard verdict: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn signed_local_against_global() {
+        let mut ctx = SpanCtx::default();
+        ctx.frame_locals.insert(2, ("Count".into(), "word".into()));
+        ctx.variables.insert(256, ("Limit".into(), "integer".into()));
+        let mut code = [0x8b, 0x46, 0xfe, 0x3b, 6, 0, 1, 0x7e, 1, 0x90];
+        assert_eq!(guard(&code, ctx.clone()).as_deref(), Some("  if Integer(Count) > Limit then"));
+        code[7] = 0x76;
+        assert_eq!(guard(&code, ctx), None);
+    }
+
+    #[test]
+    fn signed_value_parameters_only() {
+        let mut ctx = SpanCtx::default();
+        ctx.slots = [10, 8].map(|offset| ParamSlotMirror {
+            offset, size: 2, is_var: false, typename: "Integer".into(),
+            capacity: None, is_link: false, is_result: false,
+        }).to_vec();
+        let code = [0x8b, 0x46, 10, 0x3b, 0x46, 8, 0x7e, 1, 0x90];
+        assert_eq!(guard(&code, ctx.clone()).as_deref(), Some("  if A0 > A1 then"));
+        ctx.slots[1].is_var = true;
+        assert_eq!(guard(&code, ctx), None);
+    }
+}
+
 impl From<&s1a::ComputedOperand> for ComputedOperand {
     /// Matcher operands: immediates stay immediates, every
     /// other tag reads as a variable lookup.
@@ -2138,6 +2179,41 @@ impl Engine {
         self.commit_cond(Some(got), pos, Some(&cond))
     }
 
+    // MOV AX,[BP+d]; CMP AX,mem; JLE join. JLE compares signed
+    // values, even when the frame partition named the local a Word.
+    fn signed_frame_guard(&mut self, pos: i64) -> Option<i64> {
+        let [load, cmp, skip] = self.insns.get(pos as usize..pos as usize + 3)? else {
+            return None;
+        };
+        if cmp.reloc || skip.reloc || !matches!(skip.raw.as_slice(), [0x7e, 1..=127]) {
+            return None;
+        }
+        let (space, offset, 2) = s1a::index_counter_load(load)? else { return None };
+        let integer_param = |depth| {
+            let (name, slot) = s1b_help::value_param(&self.ctx, depth)?;
+            (slot.size == 2 && slot.typename.eq_ignore_ascii_case("integer")).then_some(name)
+        };
+        let (left, right) = match (space, cmp.raw.as_slice()) {
+            ("local", &[0x3b, 0x06, lo, hi]) => {
+                let (name, kind) = self.ctx.frame_locals.get(&offset)?;
+                let left = match kind.as_str() {
+                    "word" => format!("Integer({name})"),
+                    "integer" => name.clone(),
+                    _ => return None,
+                };
+                let base = i64::from(u16::from_le_bytes([lo, hi]));
+                (left, s1b_help::widen_name(&self.ctx, "global", base, &["integer"])?)
+            }
+            ("param", &[0x3b, 0x46, disp @ 1..=127]) => {
+                (integer_param(offset)?, integer_param(i64::from(disp))?)
+            }
+            _ => return None,
+        };
+        let got = ("frame".into(), 0, 0, false, 2, "jle".into(),
+                   skip.branch_target?, skip.end() - load.addr);
+        self.commit_cond(Some(got), pos, Some(&format!("{left} > {right}")))
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.paired_word_zero_guards(pos)
@@ -2152,7 +2228,8 @@ impl Engine {
         .ok()
         .flatten();
         let Some(got) = got else {
-            return self.deep_word_call_guard(pos).or_else(|| self.array_char_if(pos))
+            return self.deep_word_call_guard(pos).or_else(|| self.signed_frame_guard(pos))
+                .or_else(|| self.array_char_if(pos))
                 .map_or(RowVerdict::Next, RowVerdict::Commit);
         };
         let depth = got.1;
