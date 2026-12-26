@@ -100,8 +100,6 @@ impl Engine {
         (addr == code[call - 1].addr).then_some(depth)
     }
 
-    /// Preserve the field update and its guard when the shared DI load
-    /// makes a split into independent BASM and Pascal rows inexact.
     // The function result is the first Word below its BP. A nested
     // procedure can assign it and then exit through its own epilogue.
     fn parent_word_result(&mut self, pos: i64) -> Option<i64> {
@@ -150,6 +148,8 @@ impl Engine {
         Some(stop)
     }
 
+    /// Preserve the field update and its guard when the shared DI load
+    /// makes a split into independent BASM and Pascal rows inexact.
     pub(crate) fn unit_link_updates(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         if code.first()?.raw != [0x8b, 0x7e, 4] || !self.has_link() || !self.ctx.g_plus

@@ -148,7 +148,8 @@ fn single_call(caller: &LinkedProcedureBody, child: &LinkedProcedureBody, ctx: &
     }
     child.return_bytes > 2 || ctx.results.contains_key(&child.start) && code.get(at + 1).is_some_and(|next| {
         next.addr == code[at].end() && !next.reloc
-            && matches!(next.raw.as_slice(), [0x3c, _] | [0x08 | 0x0a, 0xc0] | [0x50] | [0x88, 0x46, _])
+            && (matches!(next.raw.as_slice(), [0x3c, _] | [0x08 | 0x0a, 0xc0] | [0x50] | [0x88, 0x46, _])
+                || matches!(next.raw.as_slice(), &[0x88, 0x86, lo, hi] if i16::from_le_bytes([lo, hi]) < -128))
     })
 }
 
@@ -182,6 +183,8 @@ pub(crate) fn recover(
         }
         let mut group = Vec::<Candidate>::new();
         let mut accepted = 0;
+        let mut witnesses = 0;
+        let mut frame_calls = 0;
         for (child_index, child) in bodies[..index].iter().enumerate().rev() {
             let start = child.start;
             if ctx.nested_owners.contains_key(&start) {
@@ -202,7 +205,17 @@ pub(crate) fn recover(
             {
                 break;
             }
-            let Some(usage) = usage(child) else { break };
+            let Some(mut usage) = usage(child) else { break };
+            // A child can pass its link exclusively through its own
+            // nested procedures. Require a complete chain to an earlier
+            // sibling; closed() still has to prove that sibling's owner.
+            if usage == Usage::Unused && incoming.iter().any(|(&target, sites)| {
+                target < start && sites.iter().any(|&(caller, depth)| {
+                    depth.is_some_and(|n| n >= 2 && ancestor(&ctx.nested_owners, caller, n - 1) == Some(start))
+                })
+            }) {
+                usage = Usage::Forward;
+            }
             let mut candidate = Candidate { start, usage, direct: false, siblings: Vec::new() };
             if !calls.iter().all(|&(caller, depth)| match depth {
                 Some(0) if caller == owner.start => {
@@ -228,6 +241,13 @@ pub(crate) fn recover(
                     // for the visible arguments or a function result.
                     if single_call(owner, child, ctx) {
                         pending.insert(owner.start, start);
+                        // Require direct calls that use this frame
+                        // before admitting a dormant result-producing leaf.
+                        if ctx.results.contains_key(&start) {
+                            witnesses = if ctx.nested_owners.values().any(|&p| p == start) { 1 } else { 2 };
+                            group.push(candidate);
+                            continue;
+                        }
                     }
                     break;
                 }
@@ -247,11 +267,15 @@ pub(crate) fn recover(
                     break;
                 }
             }
+            if usage == Usage::Access {
+                frame_calls += calls.iter().filter(|&&(_, depth)| depth == Some(0)).count();
+            }
             group.push(candidate);
-            if closed(&group) {
+            if frame_calls >= witnesses && closed(&group) {
                 accepted = group.len();
             }
         }
+        if accepted != 0 { pending.remove(&owner.start); }
         for child in &group[..accepted] {
             mark_link(ctx.params.get_mut(&child.start).unwrap());
             ctx.nested_owners.insert(child.start, owner.start);
@@ -370,6 +394,56 @@ mod tests {
         recover(&bodies, &mut base, &HashSet::new(), None);
         assert!(!base.nested_owners.contains_key(&64));
         assert!(!base.nested_owners.contains_key(&0));
+    }
+
+    #[test]
+    fn wide_result_store_requires_two_direct_frame_calls() {
+        let mut bodies = [body(0, &[]), body(64, &[]), body(128, &[]),
+            body(192, &[(0, 0), (0, 64), (0, 128)])];
+        bodies[2].instructions.clear();
+        let caller = &mut bodies[3].instructions;
+        caller.push(MInsn::from_text(caller.last().unwrap().end(), vec![0x88, 0x86, 0xf2, 0xfe],
+            "mov", "byte ptr [bp - 0x10e], al", None));
+        let mut ctx = context(&bodies);
+        ctx.results.insert(128, "Byte".into());
+        let mut weak = ctx.clone();
+        recover(&bodies[1..], &mut weak, &HashSet::new(), None);
+        assert!(weak.nested_owners.is_empty());
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.nested_owners.get(&128), Some(&192));
+        bodies[3].instructions[3].branch_target = Some(64);
+        recover(&bodies[1..], &mut weak, &HashSet::new(), None);
+        assert_eq!(weak.nested_owners.get(&128), Some(&192));
+    }
+
+    #[test]
+    fn descendant_can_forward_an_otherwise_unused_link() {
+        let mut bodies = [body(0, &[]), body(64, &[(2, 0)]), body(128, &[(0, 64)]),
+            body(192, &[(0, 128), (0, 128)])];
+        bodies[2].instructions.drain(..2);
+        let mut ctx = context(&bodies);
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.nested_owners, HashMap::from([(64, 128), (128, 192), (0, 192)]));
+        bodies[1] = body(64, &[(3, 0)]);
+        let mut invalid = context(&bodies);
+        recover(&bodies, &mut invalid, &HashSet::new(), None);
+        assert!(!invalid.nested_owners.contains_key(&0));
+    }
+
+    #[test]
+    fn adjacent_function_with_children_still_needs_an_earlier_witness() {
+        let mut bodies = [body(0, &[]), body(64, &[]), body(128, &[(0, 64)]),
+            body(192, &[(0, 0), (0, 128)])];
+        bodies[2].instructions.drain(..2);
+        let caller = &mut bodies[3].instructions;
+        caller.push(MInsn::from_text(caller.last().unwrap().end(), vec![0x3c, 13], "cmp", "al, 13", None));
+        let mut ctx = context(&bodies);
+        ctx.results.insert(128, "Byte".into());
+        let mut detached = ctx.clone();
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.nested_owners, HashMap::from([(64, 128), (128, 192), (0, 192)]));
+        recover(&bodies[1..], &mut detached, &HashSet::new(), None);
+        assert_eq!(detached.nested_owners, HashMap::from([(64, 128)]));
     }
 
     #[test]
