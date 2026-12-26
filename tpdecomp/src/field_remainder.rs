@@ -22,7 +22,7 @@ struct Update {
 }
 
 fn update(code: &[MInsn]) -> Option<Update> {
-    let [link, pointer, load, widen, step, ..] = code else { return None };
+    let [link, pointer, load, widen, ..] = code else { return None };
     if link.raw != [0x8b, 0x7e, 4] {
         return None;
     }
@@ -48,19 +48,30 @@ fn update(code: &[MInsn]) -> Option<Update> {
         [0x30, 0xe4] => false,
         _ => return None,
     };
-    let (add, tail) = match step.raw.as_slice() {
-        [0x40] if code.get(5)?.raw == [0x40] => (2, 6),
-        [0x40] => (1, 5),
+    let (add, divisor, store) = adjusted_remainder(code, 4)?;
+    let dest = &code[store];
+    match dest.raw.as_slice() {
+        [0x26, 0x88, disp @ ..] if disp == &load.raw[2..] => {}
+        [0x88, 0x46, 128..=255] | [0x88, 0x86, _, 128..=255] => {}
+        _ => return None,
+    }
+    Some(Update { param, field, signed, add, divisor, store })
+}
+
+fn adjusted_remainder(code: &[MInsn], at: usize) -> Option<(u16, i16, usize)> {
+    let (add, tail) = match code.get(at)?.raw.as_slice() {
+        [0x40] if code.get(at + 1)?.raw == [0x40] => (2, at + 2),
+        [0x40] => (1, at + 1),
         [5, lo, hi] => {
             let add = u16::from_le_bytes([*lo, *hi]);
             if !(3..=32767).contains(&add) {
                 return None;
             }
-            (add, 5)
+            (add, at + 1)
         }
         _ => return None,
     };
-    let [cwd, cx, div, swap, dest, ..] = code.get(tail..)? else { return None };
+    let [cwd, cx, div, swap, _, ..] = code.get(tail..)? else { return None };
     let &[0xb9, lo, hi] = cx.raw.as_slice() else { return None };
     let divisor = i16::from_le_bytes([lo, hi]);
     let store = tail + 4;
@@ -69,12 +80,7 @@ fn update(code: &[MInsn]) -> Option<Update> {
     {
         return None;
     }
-    match dest.raw.as_slice() {
-        [0x26, 0x88, disp @ ..] if disp == &load.raw[2..] => {}
-        [0x88, 0x46, 128..=255] | [0x88, 0x86, _, 128..=255] => {}
-        _ => return None,
-    }
-    Some(Update { param, field, signed, add, divisor, store })
+    Some((add, divisor, store))
 }
 
 #[cfg(test)]
@@ -108,6 +114,59 @@ mod tests {
         ctx.frame_locals.insert(3, ("L3".into(), "byte".into()));
         declare(&code, &[pointer], &ctx.slots, ctx.outer_frames.entry(0).or_default(), &mut ctx.value_records);
         Engine::new(code, ctx, false)
+    }
+
+    #[test]
+    fn signed_step_wraps_at_unsigned_limit() {
+        for (middle, step, count) in [
+            (&b"\x8a\x46\xfe\x98\x40"[..], "1", 11),
+            (&b"\xa0\x34\x12\x30\xe4\x8b\xd0\x8a\x46\xfe\x98\x03\xc2"[..], "Byte(Max)", 14),
+        ] {
+            let bytes = [&b"\xa0\x34\x12\x30\xe4\x40\x8b\xc8"[..], middle,
+                b"\x99\xf7\xf9\x92\x88\x46\xfe"].concat();
+            let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+            ctx.variables.insert(0x1234, ("Max".into(), "shortint".into()));
+            ctx.frame_locals.insert(2, ("I".into(), "byte".into()));
+            let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+            e.insns[4].raw[1] ^= 1;
+            assert_eq!(e.field_remainder(0), None);
+            e.insns[4].raw[1] ^= 1;
+            assert_eq!(e.field_remainder(0), Some(count));
+            assert_eq!(e.found.flats[&0].1, [format!("  I := (ShortInt(I) + {step}) mod (Byte(Max) + 1);")]);
+        }
+    }
+
+    #[test]
+    fn signed_step_with_word_adjustment() {
+        for (middle, rhs, count) in [
+            (&b"\x03\x46\xfa\x8b\xc8\x8a\x46\xfe\x98\x40"[..],
+                "(ShortInt(I) + 1) mod (Byte(Max) + Integer(N))", 11),
+            (&b"\x40\x8b\xc8\xa0\x34\x12\x30\xe4\x8b\xd0\x8a\x46\xfe\x98\x03\xc2\x2b\x46\xfa\x40"[..],
+                "(ShortInt(I) + Byte(Max) - Integer(N) + 1) mod (Byte(Max) + 1)", 16),
+        ] {
+            let bytes = [&b"\xa0\x34\x12\x30\xe4"[..], middle, b"\x99\xf7\xf9\x92\x88\x46\xfe"].concat();
+            let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+            ctx.variables.insert(0x1234, ("Max".into(), "shortint".into()));
+            ctx.frame_locals.insert(2, ("I".into(), "byte".into()));
+            let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+            assert_eq!(e.field_remainder(0), None);
+            e.ctx.frame_locals.insert(6, ("N".into(), "word".into()));
+            assert_eq!(e.field_remainder(0), Some(count));
+            assert_eq!(e.found.flats[&0].1, [format!("  I := {rhs};")]);
+        }
+    }
+
+    #[test]
+    fn deep_local_byte_remainder_needs_a_matching_store() {
+        let bytes = b"\x8a\x86\xee\xe6\x30\xe4\x40\x99\xb9\x02\x00\xf7\xf9\x92\x88\x86\xee\xe6";
+        let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+        ctx.frame_locals.insert(6418, ("N".into(), "byte".into()));
+        let mut e = Engine::new(disassemble_rs(bytes, 0, &Default::default()), ctx, false);
+        e.insns[7].raw[2] += 1;
+        assert_eq!(e.field_remainder(0), None);
+        e.insns[7].raw[2] -= 1;
+        assert_eq!(e.field_remainder(0), Some(8));
+        assert_eq!(e.found.flats[&0].1, ["  N := (N + 1) mod 2;"]);
     }
 
     #[test]
@@ -180,9 +239,75 @@ impl Engine {
         Some(local)
     }
 
+    fn step_adjustment(&self, pos: i64, opcode: i64) -> Option<String> {
+        let depth = self.frame_disp(pos, opcode, 0)?;
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        if depth <= 128 && self.insns[pos as usize].raw.len() == 4 {
+            return None;
+        }
+        match kind.as_str() {
+            "word" => Some(format!("Integer({name})")),
+            "integer" => Some(name.clone()),
+            _ => None,
+        }
+    }
+
+    // TPC evaluates the divisor first. A second load of the same
+    // unsigned limit into DX steps backwards modulo limit + 1.
+    fn bounded_step(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let ("mem", key) = crate::s1a::byte_load(code.first()?)? else { return None };
+        if code[0].raw[0] != 0xa0 || code.get(1)?.raw != [0x30, 0xe4]
+            || code.get(3)?.raw != [0x8b, 0xc8] { return None; }
+        let limit = crate::s1b_help::widen_name(&self.ctx, "global", key, &["byte", "shortint"])?;
+        let limit = format!("Byte({limit})");
+        let (at, tail, step, extra) = if code.get(4)?.raw == code[0].raw {
+            if code[2].raw != [0x40] || code.get(5)?.raw != code[1].raw || code.get(6)?.raw != [0x8b, 0xd0]
+                || code.get(9)?.raw != [3, 0xc2] { return None; }
+            if code.get(10)?.raw == [0x99] {
+                (7, 10, limit.clone(), "1".to_owned())
+            } else {
+                let delta = self.step_adjustment(pos + 10, 0x2b)?;
+                if code.get(11)?.raw != [0x40] { return None; }
+                (7, 12, format!("{limit} - {delta} + 1"), "1".to_owned())
+            }
+        } else {
+            if code.get(6)?.raw != [0x40] { return None; }
+            let extra = if code[2].raw == [0x40] {
+                "1".to_owned()
+            } else {
+                self.step_adjustment(pos + 2, 3)?
+            };
+            (4, 7, "1".to_owned(), extra)
+        };
+        let [load, extend] = code.get(at..at + 2)? else { return None };
+        let [cwd, div, swap, store] = code.get(tail..tail + 4)? else { return None };
+        if load.raw.first() != Some(&0x8a) || load.raw[1..] != store.raw[1..]
+            || extend.raw != [0x98] || cwd.raw != [0x99] || div.raw != [0xf7, 0xf9]
+            || swap.raw != [0x92] || code[1..tail + 4].iter().any(|i| self.label_addrs.contains(&i.addr))
+        { return None; }
+        let local = self.remainder_local(pos + tail as i64 + 3)?;
+        let line = format!("  {local} := (ShortInt({local}) + {step}) mod ({limit} + {extra});");
+        if line.len() > STATEMENT_CAP { return None; }
+        self.commit_line(pos, self.straight_group(pos, tail + 4)?, line)
+    }
+
+    fn local_byte_remainder(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let depth = self.frame_disp(pos, 0x8a, 0)?;
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        if kind != "byte" || code.get(1)?.raw != [0x30, 0xe4] { return None; }
+        let (add, divisor, store) = adjusted_remainder(code, 2)?;
+        if self.remainder_local(pos + store as i64)? != name || code[0].raw[1..] != code[store].raw[1..]
+            || code[1..=store].iter().any(|i| self.label_addrs.contains(&i.addr)) { return None; }
+        let stop = self.straight_group(pos, store + 1)?;
+        self.commit_line(pos, stop, format!("  {name} := ({name} + {add}) mod {divisor};"))
+    }
+
     pub(super) fn field_remainder(&mut self, pos: i64) -> Option<i64> {
         if self.ctx.g_plus {
-            if let Some(stop) = self.local_field_remainder(pos) {
+            if let Some(stop) = self.bounded_step(pos) { return Some(stop); }
+            if let Some(stop) = self.local_byte_remainder(pos).or_else(|| self.local_field_remainder(pos)) {
                 return Some(stop);
             }
         }
