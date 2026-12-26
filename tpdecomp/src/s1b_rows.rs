@@ -43,6 +43,8 @@ pub(crate) mod frame_readln;
 mod self_index_call;
 #[path = "forward_pair.rs"]
 mod forward_pair;
+#[path = "linked_string_tail.rs"]
+mod linked_string_tail;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -17496,6 +17498,9 @@ impl Engine {
             if let Some(stop) = self.forward_pair_call(pos) {
                 return RowVerdict::Commit(stop);
             }
+        }
+        if let Some(stop) = self.linked_string_tail(pos) {
+            return RowVerdict::Commit(stop);
         }
         if (self.ctx.params.is_empty() && self.ctx.cross_slots.is_empty())
             || pos >= self.insns.len() as i64
