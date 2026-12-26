@@ -21,6 +21,8 @@ mod segment_memory;
 mod frame_scale;
 #[path = "frame_string_literal.rs"]
 pub(crate) mod frame_string_literal;
+#[path = "field_remainder.rs"]
+pub(crate) mod field_remainder;
 #[path = "record_call.rs"]
 mod record_call;
 #[path = "outer_string.rs"]
@@ -7897,6 +7899,9 @@ impl Engine {
 
     /// Twin of `attempt_word_mod`.
     pub fn attempt_word_mod(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.field_remainder(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let Some((dst, src, divisor, byte_length)) =
             s1a::word_mod_assign(&self.insns, pos)
         else {

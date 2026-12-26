@@ -238,13 +238,21 @@ pub(crate) fn recover(
             .map(|size| (size, format!("TSTR{size}"))).collect();
         let mut own = own_segment(context.clone(), exe.cs, &names);
         own.results = results.iter().filter(|(_, kind)| *kind == "Integer").map(|(&start, kind)| (start, kind.clone())).collect();
-        own.value_records.clone_from(&records);
         own.constructors.clone_from(&constructors);
         own.outer_frames.clone_from(&outer_frames);
         // Assembly headers substitute Word for the original parameter types.
         own.nested_owners = owners.iter().filter_map(|(&child, &owner)| {
             (!assembly.contains(&child) && !assembly.contains(&owner)).then_some((child, owner))
         }).collect();
+        for body in &bodies.procedures {
+            let Some(owner) = own.nested_owners.get(&body.start) else { continue };
+            if let (Some(frame), Some(params), Some(inner)) = (
+                own.outer_frames.get_mut(&body.start), slots.get(owner), slots.get(&body.start),
+            ) {
+                crate::s1b_rows::field_remainder::declare(&body.instructions, params, inner, frame, &mut records);
+            }
+        }
+        own.value_records.clone_from(&records);
         let rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own, crate::unit_text::LinkedProcedureOptions {
             data_paragraph, slots: &slots, string_aliases: &aliases,
             recorded_lines: &Default::default(), line_tables: &Default::default(),
