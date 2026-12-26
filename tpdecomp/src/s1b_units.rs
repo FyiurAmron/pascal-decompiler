@@ -52,11 +52,17 @@ fn frame_disp(modrm_and_disp: &[u8]) -> Option<i64> {
     }
 }
 
+#[path = "split_cells.rs"]
+mod split_cells;
+
 impl Engine {
     /// Try the rows of this module at `pos`: the moves before the row
     /// table, the tests only where no row of the table matched.
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
+            if let Some(stop) = self.split_cell_move(pos) {
+                return RowVerdict::Commit(stop);
+            }
             if let Some(stop) = self.intr_call(pos) {
                 return RowVerdict::Commit(stop);
             }
