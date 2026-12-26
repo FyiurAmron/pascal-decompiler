@@ -697,6 +697,25 @@ pub(crate) fn assemble_unit(
     assemble_scopes(lines, procedures, init, special, near_forwards, publics, near, &HashMap::new())
 }
 
+/// Named array types for pointer casts and typed files precede their
+/// variables. Like absolute views, these consume no frame bytes.
+pub(crate) fn emit_locals(lines: &mut Vec<String>, locals: &[(String, String, i64)]) {
+    let mut types = locals.iter().filter_map(|(name, kind, size)| {
+        if *size != 0 { return None }
+        Some((name, kind.strip_prefix("type:")?))
+    }).peekable();
+    if types.peek().is_some() {
+        lines.push("type".into());
+        lines.extend(types.map(|(name, ty)| format!("  {name} = {ty};")));
+    }
+    let mut variables = locals.iter()
+        .filter(|(_, ty, size)| *size != 0 || !ty.starts_with("type:")).peekable();
+    if variables.peek().is_some() {
+        lines.push("var".into());
+        lines.extend(variables.map(|(name, kind, _)| format!("  {name}: {kind};")));
+    }
+}
+
 fn assemble_scopes(
     mut lines: Vec<String>,
     procedures: Vec<ProcedureText>,
@@ -750,22 +769,7 @@ fn assemble_scopes(
             };
             let model = if publics.contains(&start) || near.contains(&start) { "" } else { " far;" };
             lines.push(format!("{head};{model}"));
-            // A cast of an untyped far pointer needs a named array type.
-            // These declarations, like absolute views, consume no frame bytes.
-            let mut types = procedure.locals.iter().filter_map(|(name, kind, size)| {
-                if *size != 0 { return None }
-                Some((name, kind.strip_prefix("type:")?))
-            }).peekable();
-            if types.peek().is_some() {
-                lines.push("type".into());
-                lines.extend(types.map(|(name, ty)| format!("  {name} = {ty};")));
-            }
-            let mut variables = procedure.locals.iter()
-                .filter(|(_, ty, size)| *size != 0 || !ty.starts_with("type:")).peekable();
-            if variables.peek().is_some() {
-                lines.push("var".into());
-                lines.extend(variables.map(|(name, kind, _)| format!("  {name}: {kind};")));
-            }
+            emit_locals(&mut lines, &procedure.locals);
             if !procedure.labels.is_empty() {
                 lines.extend(label_declaration(&procedure.labels));
             }

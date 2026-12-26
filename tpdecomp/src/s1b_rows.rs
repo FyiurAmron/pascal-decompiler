@@ -71,6 +71,8 @@ mod matrix_call;
 mod scaled_byte_store;
 #[path = "indexed_file.rs"]
 mod indexed_file;
+#[path = "typed_file.rs"]
+mod typed_file;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -12809,6 +12811,9 @@ impl Engine {
 
     /// Twin of `attempt_blockrw`: BlockRead/BlockWrite.
     pub fn attempt_blockrw(&mut self, pos: i64) -> RowVerdict {
+        if let Some(hit) = self.typed_frame_transfer(pos) {
+            return hit;
+        }
         let hit = s1a::block_transfer_call(
             &self.insns,
             pos,

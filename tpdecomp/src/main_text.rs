@@ -1842,10 +1842,7 @@ fn reconstruct_main_70_once(
             source.push(format!("procedure TPD_CODE_PREFIX_{index:02X}{header};"));
         }
         if let Some(shell) = &procedure.shell {
-            if !shell.locals.is_empty() {
-                source.push("var".into());
-                source.extend(shell.locals.iter().map(|(name, kind, _)| format!("  {name}: {kind};")));
-            }
+            crate::unit_text::emit_locals(&mut source, &shell.locals);
         }
         if procedure.shell.is_some() || procedure.body.iter().any(|line| line.stmt) {
             declare_body_labels(&mut source, &procedure.body);
