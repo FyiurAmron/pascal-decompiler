@@ -2588,9 +2588,91 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// TPC 7.01 widens a Byte field to DX:AX before testing it against
+    /// a LongInt value parameter. See tests/native_field_long_else.rs.
+    fn field_long_else(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..13)?;
+        let [0x8a, 0x85, lo, hi] = code[5].raw.as_slice() else { return None };
+        let [0x3b, 0x46, low] = code[11].raw.as_slice() else { return None };
+        let target = code[12].branch_target?;
+        if !(4..=125).contains(low)
+            || code[6].raw != [0x30, 0xe4] || code[7].raw != [0x31, 0xd2]
+            || code[8].raw != [0x3b, 0x56, *low + 2]
+            || code[9].raw != [0x7c, 7] || code[9].branch_target != Some(code[12].end())
+            || !matches!(code[10].raw.as_slice(), [0x7f, _])
+            || code[10].branch_target != Some(target)
+            || !matches!(code[12].raw.as_slice(), [0x77, _])
+            || code.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let (("counter", "local", depth, 0), stride, 5) =
+            crate::m1::ifield_chain(code, 0, 13)? else { return None };
+        if code[0].raw.first() != Some(&0x8a) || code[2].raw.first() != Some(&0xba)
+            || code[0].raw.len() != (if depth <= 128 { 3 } else { 4 })
+        {
+            return None;
+        }
+        let index = self.ctx.frame_locals.get(&depth).filter(|v| v.1 == "byte")?;
+        let addr = i64::from(u16::from_le_bytes([*lo, *hi]));
+        let field = s1b_help::record_field_ref(&self.ctx, &index.0, stride, addr, 1)?;
+        let param = self.ctx.slots.iter().position(|s| {
+            s.offset == i64::from(*low) && s.size == 4 && s.typename == "LongInt"
+                && !s.is_var && !s.is_result && !s.is_link
+        })?;
+        let cond = format!("{field} <= {}", s1b_help::param_slot_name(param as i64));
+        let len = code[12].end() - code[0].addr;
+        let got = ("table".into(), 0, 0, false, 4, "ja".into(), target, len);
+        self.commit_cond_else(pos, &got, &cond)
+    }
+
+    // TPC widens the Byte field before a signed Integer comparison.
+    // For a distant join JLE enters the body, jumping over the near JMP.
+    fn widened_field_param_guard(&mut self, pos: i64) -> Option<i64> {
+        let rows = self.insns.get(pos as usize..pos as usize + 8)?;
+        let [scale, _, _, load, widen, cmp, enter, skip] = rows else { return None };
+        let &[0x8a, 0x85, lo, hi] = load.raw.as_slice() else { return None };
+        let &[0x3b, 0x46, offset] = cmp.raw.as_slice() else { return None };
+        let body = insn_end(skip);
+        let join = skip.branch_target?;
+        if scale.raw.first() != Some(&0xb8) || widen.raw != [0x30, 0xe4]
+            || offset == 0 || offset > 127 || enter.raw != [0x7e, 3]
+            || enter.branch_target != Some(body) || skip.raw.first() != Some(&0xe9)
+            || join - body <= 127 || rows.iter().any(|i| i.reloc)
+            || rows[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.take(pos, body - scale.addr)? != pos + 8
+        {
+            return None;
+        }
+        let (crate::m1::ScaledInner::Counter(("counter", "local", depth, 0)), stride, end) =
+            crate::m1::ifield_scaled(&self.insns, pos, self.insns.len() as i64)?
+        else { return None };
+        let (index, kind) = self.ctx.frame_locals.get(&depth)?;
+        let (param, slot) = s1b_help::value_param(&self.ctx, i64::from(offset))?;
+        if end != pos + 3 || kind != "word" || slot.size != 2 || slot.typename != "Integer" {
+            return None;
+        }
+        let disp = i64::from(u16::from_le_bytes([lo, hi]));
+        let field = s1b_help::record_field_ref(&self.ctx, index, stride, disp, 1)?;
+        let header = format!("  if {field} <= {param} then");
+        if field.contains(" - ") || header.len() > crate::s1b::STATEMENT_CAP
+            || !self.far_then_body_ok(scale.addr, body, join)
+        {
+            return None;
+        }
+        self.found.conds.insert(scale.addr, (join, header, body));
+        self.consumed.extend(pos..pos + 8);
+        Some(pos + 8)
+    }
+
     /// Twin of `attempt_ifield_byte_if`.
     pub fn attempt_ifield_byte_if(&mut self, pos: i64) -> RowVerdict {
-        let head = self.ifield_cmp_head(pos, 1);
+        if let Some(stop) = self.field_long_else(pos).or_else(|| self.widened_field_param_guard(pos)) {
+            return RowVerdict::Commit(stop);
+        }
+        let head = self.ifield_cmp_head(pos, 1)
+            .map(|(field, kind, imm, end)| (field, kind, imm.to_string(), end))
+            .or_else(|| self.folded_byte_guard(pos, false));
         let Some((field_ref, fkind, imm, jcpos)) = head else {
             return RowVerdict::Next;
         };
@@ -6329,9 +6411,9 @@ impl Engine {
         Some((format!("Length({name})"), "byte".into(), rhs.0.clone(), end + 1))
     }
 
-    /// Twin of `_folded_byte_guard` (probes/py/fieldlocal_probe.py).
-    fn folded_byte_guard(&self, pos: i64) -> Option<(String, String, String, i64)> {
-        if self.insns.get(pos as usize)?.raw.first() == Some(&0xb8) {
+    /// Byte field versus a frame Byte. The goto row also accepts length tests.
+    fn folded_byte_guard(&self, pos: i64, allow_length: bool) -> Option<(String, String, String, i64)> {
+        if allow_length && self.insns.get(pos as usize)?.raw.first() == Some(&0xb8) {
             return self.field_length_exit(pos);
         }
         let ("local", depth, 1) = s1a::index_counter_load(self.insns.get(pos as usize)?)? else {
@@ -6356,20 +6438,19 @@ impl Engine {
         }
         let (kind, rhs) = match field.raw.as_slice() {
             [0x8a, 0x85, _, _] => {
-                let [0x3a, 0x46, disp] = cmp.raw.as_slice() else {
-                    return None;
-                };
-                if cmp.reloc || *disp < 128 {
+                let depth = self.frame_disp(end + 1, 0x3a, 0)?;
+                // TPC uses disp8 through BP-128, then disp16.
+                if (depth <= 128) != (cmp.raw.len() == 3) {
                     return None;
                 }
-                let local = self.ctx.frame_locals.get(&(256 - i64::from(*disp)))?;
+                let local = self.ctx.frame_locals.get(&depth)?;
                 if local.1 != "byte" {
                     return None;
                 }
                 end += 1;
                 ("byte", local.0.clone())
             }
-            [0x80, 0xbd, _, _, 0] => ("string", "0".to_string()),
+            [0x80, 0xbd, _, _, 0] if allow_length => ("string", "0".to_string()),
             _ => return None,
         };
         let disp = i64::from(u16::from_le_bytes([field.raw[2], field.raw[3]]));
@@ -6398,7 +6479,7 @@ impl Engine {
         let head = self.ifield_cmp_head(pos, 1);
         let folded = head.is_none();
         let head = head.map(|(field, kind, imm, end)| (field, kind, imm.to_string(), end))
-            .or_else(|| self.folded_byte_guard(pos));
+            .or_else(|| self.folded_byte_guard(pos, true));
         let Some((field_ref, fkind, imm, jcpos)) = head else {
             return RowVerdict::Next;
         };
