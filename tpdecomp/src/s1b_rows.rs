@@ -4147,8 +4147,36 @@ impl Engine {
         plain.then_some((target, 3))
     }
 
+    // The byte reload identifies a Boolean-sized result. Keep the raw
+    // byte comparison even for values outside the Boolean range.
+    fn repeat_byte_call(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus || self.ctx.compose || self.ctx.main_body { return None; }
+        let [call, cmp, back, ..] = self.insns.get(pos as usize..)? else { return None };
+        let &[0x3c, value] = cmp.raw.as_slice() else { return None };
+        if value == 0 || !matches!(call.raw.as_slice(), [0xe8, _, _])
+            || back.raw != [0x75, 0xf9] || back.branch_target? != call.addr
+            || self.label_addrs.contains(&cmp.addr) || self.label_addrs.contains(&back.addr)
+        {
+            return None;
+        }
+        let target = call.branch_target?;
+        if target >= self.ctx.body_start || !self.span_set.contains(&target)
+            || self.ret_of.get(&target) != Some(&0) || self.ctx.declined_calls.contains_key(&target)
+            || self.ctx.results.get(&target)?.as_str() != "Boolean"
+            || !self.ctx.params.get(&target)?.is_empty()
+        {
+            return None;
+        }
+        let name = s1b_help::own_name(&self.ctx, target);
+        let stop = self.straight_group(pos, 3)?;
+        self.commit_line(pos, stop, format!("  repeat until Byte({name}) = {value};"))
+    }
+
     /// Twin of `attempt_near_call`.
     pub fn attempt_near_call(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.repeat_byte_call(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if self.ctx.g_plus && !self.ctx.nested_owners.is_empty() {
             if let Some(stop) = self.self_index_call(pos).or_else(|| self.linked_buffer_call(pos))
                 .or_else(|| self.unit_link_updates(pos)) {
