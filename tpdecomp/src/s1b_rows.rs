@@ -22085,7 +22085,7 @@ impl Engine {
         if let Some(stop) = self.indexed_string_copy(pos) {
             return RowVerdict::Commit(stop);
         }
-        if let Some(stop) = self.outer_string_concat(pos) {
+        if let Some(stop) = self.outer_row_delete(pos).or_else(|| self.outer_string_concat(pos)) {
             return RowVerdict::Commit(stop);
         }
         use crate::span::Val;

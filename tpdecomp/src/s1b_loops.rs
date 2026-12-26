@@ -128,6 +128,18 @@ impl Engine {
     fn length_test(&self, pos: i64) -> Option<Test> {
         let rows = self.insns.get(pos as usize..)?;
         let first = rows.first()?;
+        if first.raw.first() == Some(&0x8a) {
+            let links = rows.get(4..)?.iter().take_while(|i| i.raw == [0x36, 0x8b, 0x7d, 4]).count();
+            let (prefix, tail) = rows.split_at_checked(5 + links)?;
+            let [cmp, skip, ..] = tail else { return None };
+            let &[0x36, 0x80, 0xbd, lo, hi, bound] = cmp.raw.as_slice() else { return None };
+            if cmp.reloc || skip.reloc || !matches!(skip.raw.as_slice(), [0x73, _]) {
+                return None;
+            }
+            let folded = -i64::from(i16::from_le_bytes([lo, hi]));
+            let (row, _) = self.local_indexed_outer_row(prefix, folded)?;
+            return Some((format!("Length({row}) < {bound}"), skip.branch_target?, skip.end() - first.addr));
+        }
         let outer = first.raw == [0x8b, 0x7e, 4];
         let cmp = rows.get(usize::from(outer))?;
         let skip = rows.get(usize::from(outer) + 1)?;

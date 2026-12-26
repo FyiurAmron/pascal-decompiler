@@ -28,6 +28,55 @@ pub(super) struct Row<'a> {
 }
 
 impl Engine {
+    // A local index is widened and scaled before DI walks the static links.
+    // The length comparison uses the same prefix as both address arms.
+    pub(crate) fn local_indexed_outer_row(&self, prefix: &[MInsn], folded: i64) -> Option<(String, i64)> {
+        let [load, widen, mul, link, links @ .., add] = prefix else { return None };
+        let [0x8a, 0x46 | 0x86, disp @ ..] = load.raw.as_slice() else { return None };
+        if !self.has_link() || widen.raw != [0x30, 0xe4] || link.raw != LINK
+            || links.iter().any(|i| i.raw != [0x36, 0x8b, 0x7d, 4])
+            || add.raw != [3, 0xf8] || prefix.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let index = self.scalar_local_text(crate::frame_layout::displacement(disp)?, &["byte"])?;
+        let stride = super::outer_string::row_stride(mul)?;
+        let name = self.outer_string_array(1 + links.len(), folded, stride)?;
+        Some((format!("{name}[{index}]"), stride))
+    }
+
+    // Delete(Rows[I], J - 1, count). The row lives two links up;
+    // TPC reloads the immediate parent's link for the position.
+    pub(super) fn outer_row_delete(&mut self, pos: i64) -> Option<i64> {
+        let at = usize::try_from(pos).ok()?;
+        let code = self.insns.get(at..at + 17)?;
+        if code[0].raw != LINK || !self.ctx.g_plus || !self.has_link()
+            || code[4].raw != LINK || code[5].raw != [0x36, 0x8b, 0x7d, 4]
+            || code[10].raw != LINK || code[13].raw != [0x48] || code[14].raw != [0x50]
+            || !self.helper_named(pos + 16, "str_delete")
+            || code[..16].iter().any(|i| i.reloc)
+            || code.windows(2).any(|p| p[0].end() != p[1].addr
+                || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr)
+                || self.ctx.unlifted_sites.contains(&p[1].addr))
+        {
+            return None;
+        }
+        let stride = super::outer_string::row_stride(&code[3])?;
+        let row = self.outer_row(&code[..10], stride)?.text;
+        let index = self.row_index_byte(&code[11], &code[12])?;
+        let count = s1b_help::push_immediate(&code[15])?;
+        let line = format!("  Delete({row}, {index} - 1, {count});");
+        if !(1..=255).contains(&count) || line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        let stop = self.take_rtl(pos, code[16].end() - code[0].addr)?;
+        if stop != pos + 17 {
+            return None;
+        }
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
     pub(super) fn outer_row<'a>(&self, arm: &'a [MInsn], stride: i64) -> Option<Row<'a>> {
         self.row_with_view(arm, stride, None)
     }
@@ -89,7 +138,8 @@ impl Engine {
         }
         let code = self.insns.get(pos as usize..)?;
         let (temp, _) = crate::m1::lea_str_arm(code, 0)?;
-        if !(256..=self.ctx.sub_sp).contains(&temp) || code.get(3)?.raw != LINK {
+        if !(256..=self.ctx.sub_sp).contains(&temp)
+            || !(code.get(3)?.raw == LINK || code[3].raw.first() == Some(&0x8a)) {
             return None;
         }
         let copy = 3 + code[3..].iter().position(|i| i.far_call.is_some())?;
@@ -111,17 +161,31 @@ impl Engine {
             return None;
         }
         let mut views = Vec::new();
-        let read = self.row_with_view(&code[3..copy], capacity + 1, Some(&mut views))?;
+        let read_arm = &code[3..copy];
         let write_arm = code.get(write..push)?;
-        let dest = self.row_with_view(write_arm, capacity + 1, Some(&mut views))?;
-        // The link may be reloaded before ADD DI,AX or continued from
-        // the index frame. Require identical index evaluation through IMUL.
-        if read.hops != dest.hops || read.bias != dest.bias
-            || !read.index.iter().map(|i| &i.raw).eq(dest.index.iter().map(|i| &i.raw))
-        {
-            return None;
-        }
-        let row = read.text;
+        let row = if code[3].raw == LINK {
+            let read = self.row_with_view(read_arm, capacity + 1, Some(&mut views))?;
+            let dest = self.row_with_view(write_arm, capacity + 1, Some(&mut views))?;
+            // A captured index can continue walking links or reload DI.
+            if read.hops != dest.hops || read.bias != dest.bias
+                || !read.index.iter().map(|i| &i.raw).eq(dest.index.iter().map(|i| &i.raw))
+            {
+                return None;
+            }
+            read.text
+        } else {
+            let [prefix @ .., bias, ss, di] = read_arm else { return None };
+            if !matches!(bias.raw.as_slice(), [0x81, 0xc7, _, _])
+                || ss.raw != [0x16] || di.raw != [0x57]
+                || read_arm.iter().chain(write_arm).any(|i| i.reloc)
+                || !read_arm.iter().map(|i| &i.raw).eq(write_arm.iter().map(|i| &i.raw))
+            {
+                return None;
+            }
+            let (row, stride) = self.local_indexed_outer_row(prefix, -i_le(&bias.raw[2..]))?;
+            if stride != capacity + 1 { return None; }
+            row
+        };
         let stop = self.take_rtl(pos, call.end() - code[0].addr)?;
         if code[..=call_at].windows(2).any(|p| p[0].end() != p[1].addr
             || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
@@ -220,6 +284,42 @@ mod tests {
     }
 
     #[test]
+    fn local_byte_indexes_grandparent_row_in_length_loop_and_append() {
+        let prefix = [0x8a, 0x86, 0xff, 0xfe, 0x30, 0xe4, 0x6b, 0xc0, 29,
+            0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8];
+        let mut code = prefix.to_vec();
+        code.extend([0x36, 0x80, 0xbd, 0xe3, 0xfd, 28, 0x73, 0]);
+        let body = code.len();
+        code.extend([0x8d, 0xbe, 0xfe, 0xfd, 0x16, 0x57]);
+        let mut arm = prefix.to_vec();
+        arm.extend([0x81, 0xc7, 0xe3, 0xfd, 0x16, 0x57]);
+        code.extend(&arm);
+        code.extend([0x9a, 1, 0, 8, 0, 0xbf, 17, 0, 0x0e, 0x57, 0x9a, 2, 0, 8, 0]);
+        code.extend(arm);
+        code.extend([0x6a, 28, 0x9a, 3, 0, 8, 0, 0xeb, 0]);
+        let end = code.len();
+        code[body - 1] = (end - body) as u8;
+        code[end - 1] = (-(end as i8)) as u8;
+        let mut ctx = scan(false).ctx.clone();
+        ctx.body_end = end as i64;
+        ctx.sub_sp = 514;
+        ctx.frame_locals.insert(257, ("I".into(), "byte".into()));
+        let make = || Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx.clone(), false);
+        let mut e = make();
+        assert!(matches!(e.attempt_while(0), RowVerdict::Commit(8)));
+        assert_eq!(e.found.conds[&0].1, "  while Length(L200[I]) < 28 do");
+        assert!(e.outer_string_concat(8).is_some());
+        assert_eq!(e.found.flats[&(body as i64)].1, ["  L200[I] := L200[I] + 'ab';"]);
+        let mut e = make();
+        e.insns[6].raw[3] ^= 1;
+        assert!(matches!(e.attempt_while(0), RowVerdict::Next));
+        let write = e.insns.len() - 12;
+        e.insns[write].raw[2] ^= 1;
+        assert_eq!(e.outer_string_concat(8), None);
+        assert!(e.found.order.is_empty());
+    }
+
+    #[test]
     fn buffer_view_requires_two_complete_rows_and_matching_write() {
         let mut e = scan(true);
         e.ctx.outer_frames.get_mut(&0).unwrap().shift_remove(&512);
@@ -264,6 +364,26 @@ mod tests {
         assert_eq!(e.unit_row_split(0), Some(74));
         assert!(e.found.flats[&0].1[0].starts_with("  L200[ShortInt(I) + 1] := Copy("));
         assert!(e.found.flats[&0].1[2].starts_with("  Delete(L200[ShortInt(I)], ShortInt(J),"));
+    }
+
+    #[test]
+    fn delete_requires_parent_reload_and_delete_helper() {
+        let bytes = [
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xfe, 0x98, 0x6b, 0xc0, 29,
+            0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8, 0x81, 0xc7, 0xe3, 0xfd, 0x16, 0x57,
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xff, 0x98, 0x48, 0x50, 0x6a, 1, 0x9a, 1, 0, 8, 0,
+        ];
+        let mut ctx = scan(false).ctx.clone();
+        ctx.body_end = bytes.len() as i64;
+        ctx.outer_frames.get_mut(&0).unwrap().insert(1, ("J".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        assert_eq!(e.outer_row_delete(0), None);
+        e.ctx.helpers.get_mut(&1).unwrap().name = "str_delete".into();
+        e.insns[10].raw[2] = 6;
+        assert_eq!(e.outer_row_delete(0), None);
+        e.insns[10].raw[2] = 4;
+        assert_eq!(e.outer_row_delete(0), Some(17));
+        assert_eq!(e.found.flats[&0].1[0], "  Delete(L200[L2], ShortInt(J) - 1, 1);");
     }
 
     #[test]
