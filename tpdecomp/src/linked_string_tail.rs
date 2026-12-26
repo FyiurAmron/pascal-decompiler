@@ -1,4 +1,4 @@
-//! A value string followed by scalar arguments and a static link.
+//! A value string with scalar arguments and a static link.
 use super::{forward_pair, matrix_call};
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help::{immediate_argument, own_name, push_immediate};
@@ -9,6 +9,7 @@ enum Actual {
     Text,
     Scalar(String, String),
     Length(String),
+    ByteRef(String),
 }
 
 // The same local string is addressed for the call and read for Length.
@@ -74,6 +75,12 @@ impl Engine {
             } else {
                 self.ancestor_local(hops, disp)?
             };
+            // MOV AL reads only the low byte of a wider outer local.
+            // Preserve that truncation before applying the formal type.
+            if width == 1 && disp < 0 && matches!(kind.as_str(), "word" | "integer") {
+                values.push((format!("Byte({name})"), "low_byte".into()));
+                continue;
+            }
             if !matches!((width, kind.as_str()), (2, "word" | "integer")
                 | (1, "byte" | "shortint" | "boolean" | "char"))
             {
@@ -112,12 +119,18 @@ impl Engine {
         }
         let string_pos = pos + at as i64;
         let (source, id, 3) = crate::s1a::string_ptr_arm(code, at as i64)? else { return None };
+        // A copied value parameter can itself be the final argument.
+        // Its SS address names the caller's private copy, not the incoming
+        // far pointer. Require a scalar prefix to anchor the whole call.
+        let forwarded = source == "ss" && self.ctx.param_temps.contains_key(&id)
+            && code.get(at + 3)?.raw == [0x55]
+            && !actuals.is_empty() && actuals.iter().all(|arg| matches!(arg, Actual::Literal(_)));
         let local = match source {
             "cs" if self.ctx.run_order.is_empty() || self.ctx.run_order.contains(&id) => None,
             "ss" if (id <= 128) == (code[at].raw.len() == 3) => {
                 let (scope, name) = self.frame_string(id)?;
                 let cap = self.ctx.frame_caps.get(&id).copied().unwrap_or(255);
-                if scope != "local" || !(1..=255).contains(&cap) {
+                if (scope != "local" && !forwarded) || !(1..=255).contains(&cap) {
                     return None;
                 }
                 Some((name, cap))
@@ -133,6 +146,19 @@ impl Engine {
                 at += 10;
             }
         }
+        // LES DI,SS:[DI+d]; PUSH ES; PUSH DI forwards the address
+        // held by a captured Pointer. The callee supplies its pointee type.
+        if let Some(hops) = matrix_call::link(&code[at..]) {
+            let load = at + hops;
+            if let Some(d) = matrix_call::ss(code.get(load)?, 0xc4, 0x7d) {
+                let (name, slot) = self.ancestor_far(hops, d)?;
+                if slot.is_var || code.get(load + 1)?.raw != [0x06] || code.get(load + 2)?.raw != [0x57] {
+                    return None;
+                }
+                actuals.push(Actual::ByteRef(name));
+                at = load + 3;
+            }
+        }
         while let Some(value) = push_immediate(code.get(at)?) {
             actuals.push(Actual::Literal(value));
             at += 1;
@@ -140,7 +166,7 @@ impl Engine {
         let mut values = Vec::new();
         let (target, end) = self.string_tail_link(pos as usize + at, &mut values, false)?;
         actuals.extend(values.into_iter().map(|(name, kind)| Actual::Scalar(name, kind)));
-        if actuals.len() == before_tail {
+        if actuals.len() == before_tail && !forwarded {
             return None;
         }
         let stop = self.take(pos, end - code[0].addr)?;
@@ -156,17 +182,18 @@ impl Engine {
         }
         let (link, slots) = self.ctx.params.get(&target)?.split_last()?;
         if !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
-            || slots.len() != actuals.len() || slots.iter().any(|s| s.is_link || s.is_var || s.is_result)
+            || slots.len() != actuals.len() || slots.iter().any(|s| s.is_link || s.is_result)
         {
             return None;
         }
         let mut args = Vec::new();
         let mut offset = 6;
         for (actual, slot) in actuals.into_iter().zip(slots).rev() {
-            if slot.offset != offset {
+            if slot.offset != offset || slot.is_var != matches!(&actual, Actual::ByteRef(_)) {
                 return None;
             }
             args.push(match actual {
+                Actual::ByteRef(name) if slot.size == 4 && slot.typename == "Byte" => format!("Byte({name}^)"),
                 Actual::Text if slot.size == 4 && slot.typename == "string" => {
                     let cap = slot.capacity.unwrap_or(255);
                     if !(1..=255).contains(&cap) {
@@ -180,6 +207,10 @@ impl Engine {
                 }
                 Actual::Literal(value) => immediate_argument(value, slot)?,
                 Actual::Scalar(name, kind) if slot.size == 2 && kind.eq_ignore_ascii_case(&slot.typename) => name,
+                Actual::Scalar(name, kind) if slot.size == 2 && kind == "low_byte" && slot.typename == "Byte" => name,
+                Actual::Scalar(name, kind) if slot.size == 2 && kind == "low_byte" && slot.typename == "Boolean" => {
+                    format!("Boolean({name})")
+                }
                 Actual::Length(expr) if slot.size == 2 && slot.typename == "Byte" => expr,
                 _ => return None,
             });
@@ -227,15 +258,34 @@ mod tests {
         let mut slots = vec![link.clone()];
         let mut offset = 6;
         for &kind in kinds.iter().rev() {
-            let size = if kind == "string" { 4 } else { 2 };
+            let is_var = kind.starts_with("var ");
+            let kind = kind.strip_prefix("var ").unwrap_or(kind);
+            let size = if is_var || kind == "string" { 4 } else { 2 };
             slots.push(ParamSlotMirror {
-                offset, size, typename: kind.into(), is_link: false, ..link.clone()
+                offset, size, typename: kind.into(), is_link: false, is_var, ..link.clone()
             });
             offset += size;
         }
         slots.reverse();
         ctx.params.insert(0, slots);
         Engine::new(crate::s6::disassemble_rs(&code, 32, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn child_call_forwards_copied_string_after_immediate() {
+        let args = [0x6a, 42, 0x8d, 0xbe, 0, 0xfe, 0x16, 0x57];
+        let mut e = with_link(&args, &["Byte", "string"], true);
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.param_temps.insert(512, "A1".into());
+        e.ctx.params[&0][1].capacity = Some(80);
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.params[&0][1].capacity = None;
+        e.ctx.params[&0][1].is_var = true;
+        assert_eq!(e.linked_string_tail(0), None);
+        assert!(e.consumed.is_empty());
+        e.ctx.params[&0][1].is_var = false;
+        assert_eq!(e.linked_string_tail(0), Some(6));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(42, A1);"]);
     }
 
     #[test]
@@ -265,6 +315,21 @@ mod tests {
         e.ctx.params[&0][2].capacity = Some(4);
         assert_eq!(e.linked_string_tail(0), Some(11));
         assert_eq!(e.found.flats[&32].1, ["  P0000(1, 17, 'Test', 12, 255);"]);
+        assert_eq!(e.found.order, [16]);
+    }
+
+    #[test]
+    fn sibling_boolean_uses_the_low_byte_without_a_comparison() {
+        let mut e = example(&[
+            0xbf, 16, 0, 0x0e, 0x57, 0x8b, 0x7e, 4,
+            0x36, 0x8a, 0x85, 0x00, 0xff, 0x50,
+        ], &["string", "Word"]);
+        e.ctx.outer_frames.entry(32).or_default().insert(256, ("Count".into(), "word".into()));
+        assert_eq!(e.linked_string_tail(0), None);
+        assert!(e.found.order.is_empty() && e.consumed.is_empty());
+        e.ctx.params[&0][1].typename = "Boolean".into();
+        assert_eq!(e.linked_string_tail(0), Some(8));
+        assert_eq!(e.found.flats[&32].1, ["  P0000('Test', Boolean(Byte(Count)));"]);
         assert_eq!(e.found.order, [16]);
     }
 
@@ -299,6 +364,32 @@ mod tests {
         e.ctx.params[&0][3].offset -= 2;
         assert_eq!(e.linked_string_tail(0), Some(18));
         assert_eq!(e.found.flats[&32].1, ["  P0000(6, 9, Line, (33 - Length(Line)) * 3 + (-5), 254);"]);
+    }
+
+    #[test]
+    fn captured_pointer_as_var_byte_after_literal() {
+        let mut e = with_link(&[
+            0xbf, 16, 0, 0x0e, 0x57, 0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6,
+            0x06, 0x57, 0x6a, 7,
+        ], &["string", "var Byte", "Byte"], true);
+        let link = e.ctx.params[&0][3].clone();
+        e.ctx.slots.push(link.clone());
+        e.ctx.nested_owners.insert(32, 128);
+        e.ctx.params.insert(128, vec![ParamSlotMirror {
+            offset: 6, size: 4, typename: "Pointer".into(), is_link: false, ..link
+        }]);
+        e.ctx.params[&0][1].is_var = false;
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.params[&0][1].is_var = true;
+        e.ctx.params[&128][0].is_var = true;
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.params[&128][0].is_var = false;
+        e.insns[5].raw[0] = 0x16;
+        assert_eq!(e.linked_string_tail(0), None);
+        assert!(e.found.order.is_empty());
+        e.insns[5].raw[0] = 0x06;
+        assert_eq!(e.linked_string_tail(0), Some(10));
+        assert_eq!(e.found.flats[&32].1, ["  P0000('Test', Byte(A0^), 7);"]);
     }
 
     #[test]
