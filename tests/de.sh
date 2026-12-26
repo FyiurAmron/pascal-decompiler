@@ -31,18 +31,37 @@ output=$root/build/$name
 
 case ${DE:-rs} in
     rs)
-        # Cargo repeats the compiler warnings on every build; show them
-        # only when the build fails.
         log=$root/build/tmp/de-build.log
         binary=$root/build/target/release/tpdecomp
         mkdir -p "$root/build/tmp"
-        # A rebuild takes a minute or two and prints nothing, so say so.
-        if [ ! -x "$binary" ] || [ -n "$(cd "$root" && find tpdecomp/src Cargo.toml Cargo.lock -newer "$binary" -print -quit)" ]; then
-            echo "de.sh: building tpdecomp (a minute or two)..." >&2
-        fi
-        if ! (cd "$root" && cargo build -q --release --offline --no-default-features --bin tpdecomp) >"$log" 2>&1; then
+        # Keep cached builds quiet. Report elapsed time even if Cargo is
+        # waiting for a lock or rebuilding due to a toolchain change.
+        (
+            prefix='de.sh: building tpdecomp'
+            stop_progress() {
+                kill "${timer:-}" 2>/dev/null || :
+                if [ -z "$prefix" ]; then printf '\n' >&2; fi
+                exit 0
+            }
+            trap stop_progress TERM
+            while :; do
+                sleep 1 &
+                timer=$!
+                wait "$timer"
+                printf '%s.' "$prefix" >&2
+                prefix=
+            done
+        ) &
+        progress=$!
+        trap 'kill "$progress" 2>/dev/null || :' EXIT
+        status=0
+        (cd "$root" && cargo build -q --release --offline --no-default-features --bin tpdecomp) >"$log" 2>&1 || status=$?
+        kill "$progress" 2>/dev/null || :
+        wait "$progress" 2>/dev/null || :
+        trap - EXIT
+        if [ "$status" -ne 0 ]; then
             cat "$log" >&2
-            exit 1
+            exit "$status"
         fi
         set -- "$binary" "$input" "$@" ;;
     py)
