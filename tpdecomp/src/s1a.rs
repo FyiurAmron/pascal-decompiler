@@ -12731,6 +12731,32 @@ pub fn long_cond(
         return None;
     }
     let (hi, hiv) = long_cmp(first)?;
+    // probes/py/long_eq_near.py: the low word is unsigned even
+    // when its immediate is encoded as a sign-extended byte.
+    if hiv == 0 && first.raw.len() == 5 && index + 4 <= total {
+        let high_skip = at(v, index + 1);
+        let low = at(v, index + 2);
+        let low_skip = at(v, index + 3);
+        // Leave the single-transfer <> form to the far matcher below.
+        let skips_transfer = index + 4 < total && {
+            let transfer = at(v, index + 4);
+            transfer.raw.first() == Some(&0xe9) && low_skip.branch_target == Some(transfer.end())
+        };
+        if long_jcc(high_skip, X86_INS_JNE) && long_jcc(low_skip, X86_INS_JNE)
+            && high_skip.branch_target == low_skip.branch_target
+            && low_skip.branch_target? > low_skip.end()
+            && !skips_transfer
+        {
+            if let Some((lo, imm)) = long_cmp(low) {
+                if lo + 2 == hi && hi < 0xffff && imm != 0
+                    && (low.raw.len() == 5) == (-128..=127).contains(&imm)
+                {
+                    return Some(("long".into(), lo, imm & 0xffff, true, 2, "eq".into(),
+                                 low_skip.branch_target?, low_skip.end() - first.addr));
+                }
+            }
+        }
+    }
     if index + 5 > total {
         return None;
     }

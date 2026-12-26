@@ -1056,8 +1056,105 @@ impl Engine {
         }
     }
 
+    /// WB in probes/py/widebytecall_probe.py: the Byte actual is
+    /// widened before the Word push; the other comparison operand
+    /// sign-extends after the unsigned result has been saved.
+    fn wide_byte_call_eq(&self, pos: i64) -> Option<(String, i64, i64)> {
+        use crate::s1b_help::{own_name, widen_name};
+        let row = self.insns.get(pos as usize..pos as usize + 16)?;
+        if row[1].raw != [0x30, 0xe4]
+            || row[2].raw != [0x50]
+            || !matches!(row[3].raw.as_slice(), [0xb0, _])
+            || row[4].raw != [0x50]
+            || row[5].raw != [0x0e]
+            || !matches!(row[6].raw.as_slice(), [0xe8, _, _])
+            || row[7].raw != [0x31, 0xd2]
+            || row[8].raw != [0x8b, 0xc8]
+            || row[9].raw != [0x8b, 0xda]
+            || row[11].raw != [0x99]
+            || row[12].raw != [0x3b, 0xd3]
+            || !matches!(row[13].raw.as_slice(), [0x75, _])
+            || row[14].raw != [0x3b, 0xc1]
+            || !matches!(row[15].raw.as_slice(), [0x75, _])
+            || row.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let join = row[15].branch_target?;
+        let target = row[6].branch_target?;
+        let ctx = &self.ctx;
+        let slots = ctx.params.get(&target)?;
+        if row[13].branch_target != Some(join)
+            || !ctx.spans.contains(&target)
+            || ctx.results.get(&target)? != "Word"
+            || slots.len() != 2
+            || slots[0].typename != "Word"
+            || slots[1].typename != "Byte"
+            || slots.iter().any(|s| s.size != 2 || s.is_var || s.is_link || s.is_result)
+        {
+            return None;
+        }
+        let (scope, key) = s1a::widen_operand(&row[0].raw, true, false)?;
+        let arg = widen_name(ctx, scope, key, &["byte"])?;
+        let (scope, key) = s1a::widen_operand(&row[10].raw, true, true)?;
+        let signed = widen_name(ctx, scope, key, &["integer"]).or_else(|| {
+            widen_name(ctx, scope, key, &["word"]).map(|w| format!("Integer({w})"))
+        })?;
+        let text = format!("{}({arg}, {}) = {signed}", own_name(ctx, target), row[3].raw[1]);
+        Some((text, join, row[15].end() - row[0].addr))
+    }
+
+    /// Signed frame word <= DS LongInt (probes/py/local_long_le.py).
+    fn commit_local_long_le(&mut self, pos: i64) -> Option<i64> {
+        let header = self.insns.get(pos as usize..pos as usize + 7)?;
+        let [load, cwd, high, less, greater, low, above] = header else { return None };
+        let depth = match load.raw.as_slice() {
+            [0x8b, 0x46, d] => -i64::from(*d as i8),
+            [0x8b, 0x86, a, b] => -i64::from(i16::from_le_bytes([*a, *b])),
+            _ => return None,
+        };
+        let target = above.branch_target?;
+        let end = above.addr + above.raw.len() as i64;
+        if depth < 2 || load.raw.len() != (if depth <= 128 { 3 } else { 4 })
+            || cwd.raw != [0x99] || less.raw != [0x7c, 8]
+            || !greater.raw.starts_with(&[0x7f]) || !above.raw.starts_with(&[0x77])
+            || target <= end || greater.branch_target != Some(target)
+            || header.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let [0x3b, 0x06, a, b] = low.raw.as_slice() else { return None };
+        let [0x3b, 0x16, c, d] = high.raw.as_slice() else { return None };
+        let off = i64::from(u16::from_le_bytes([*a, *b]));
+        let (global, kind) = self.variables_hm.get(&off)?;
+        if kind != "longint" || i64::from(u16::from_le_bytes([*c, *d])) != off + 2 {
+            return None;
+        }
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        let lhs = match kind.as_str() {
+            "integer" => name.clone(),
+            "word" => format!("Integer({name})"),
+            _ => return None,
+        };
+        let text = format!("{lhs} <= {}{global}", self.ctx.prefix);
+        let got = ("local_long".into(), depth, off, false, 4, "le".into(), target, end - load.addr);
+        self.commit_cond_scoped(Some(got), pos, Some(&text), true, false)
+    }
+
     /// Twin of `attempt_long_if`: LongInt relational header if.
     pub fn attempt_long_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.commit_long_product_guard(pos) {
+            return RowVerdict::Commit(stop);
+        }
+        if let Some((text, join, length)) = self.wide_byte_call_eq(pos) {
+            let got = ("wide_byte_call".into(), 0, 0, false, 4, "jne".into(), join, length);
+            if let Some(stop) = self.commit_cond_scoped(Some(got), pos, Some(&text), true, false) {
+                return RowVerdict::Commit(stop);
+            }
+        }
+        if let Some(stop) = self.commit_local_long_le(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let got = s1a::long_cond(&self.insns, pos);
         let alternative = self.ctx.allow_near_long_else.then(|| got.clone()).flatten();
         let stop = self.commit_cond(got, pos, None)

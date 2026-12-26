@@ -4021,6 +4021,107 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Twin of `_long_product_guard` (probes/py/product_guard.py).
+    pub(crate) fn commit_long_product_guard(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..13)?;
+        let raw = |n: usize| code[n].raw.as_slice();
+        let &[0xb8, a, b] = raw(0) else { return None };
+        let &[0xf7, 0x26, c, d] = raw(1) else { return None };
+        let &[0x3b, 0x06, e, f] = raw(6) else { return None };
+        let factor = u16::from_le_bytes([a, b]);
+        let src = i64::from(u16::from_le_bytes([c, d]));
+        let dst = u16::from_le_bytes([e, f]);
+        // The nonnegative Integer sweep keeps MUL for zero as well.
+        if factor > 32767 || (1..=6).contains(&factor) || factor.is_power_of_two() || dst > 0xfffc {
+            return None;
+        }
+        let [g, h] = (dst + 2).to_le_bytes();
+        if raw(2) != [0x99] || raw(3) != [0x3b, 0x16, g, h]
+            || (0..3).any(|n| raw(n) != raw(n + 8))
+            || raw(11) != [0xa3, e, f] || raw(12) != [0x89, 0x16, g, h]
+            || code.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let op = match (raw(4), raw(5), raw(7)) {
+            ([0x7f, 8], [0x7c, 21], [0x76, 15]) => ">",
+            ([0x7f, 8], [0x7c, 21], [0x72, 15]) => ">=",
+            ([0x7c, 8], [0x7f, 21], [0x73, 15]) => "<",
+            ([0x7c, 8], [0x7f, 21], [0x77, 15]) => "<=",
+            _ => return None,
+        };
+        let stop = self.take(pos, 37)?;
+        if stop != pos + 13 || self.jumpers.iter().any(|(&addr, origins)| {
+            code[0].addr < addr && addr < insn_end(&code[12])
+                && (addr != code[8].addr || origins.as_slice() != [code[4].addr])
+        }) {
+            return None;
+        }
+        let dst = i64::from(dst);
+        let source = self.ctx.variables.get(&src).filter(|v| v.1 == "integer")?;
+        let target = self.ctx.variables.get(&dst).filter(|v| v.1 == "longint")?;
+        let product = format!("{factor} * {}", s1b_help::var_text(&self.ctx, src, source));
+        let name = s1b_help::var_text(&self.ctx, dst, target);
+        let line = format!("  if {product} {op} {name} then {name} := {product};");
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
+    /// Signed global limit against a widened call sum (probes/py/global_call_sum.py).
+    fn global_call_sum(&mut self, pos: i64) -> Option<(String, i64, i64)> {
+        let start = usize::try_from(pos).ok()?;
+        let w = self.insns.get(start..start + 23)?;
+        if !w[0].raw.starts_with(b"\xff\x36") || w.iter().any(|i| i.reloc) {
+            return None;
+        }
+        let raw = |n: usize| w[n].raw.as_slice();
+        if !raw(1).starts_with(b"\xb0") || raw(2) != b"\x50"
+            || raw(3) != b"\x0e" || !raw(4).starts_with(b"\xe8")
+            || raw(5) != b"\x31\xd2" || raw(6) != b"\x8b\xc8" || raw(7) != b"\x8b\xda"
+            || !raw(8).starts_with(b"\xa1") || raw(9) != b"\x99"
+            || raw(10) != b"\x03\xc1" || raw(11) != b"\x13\xd3"
+            || raw(12) != raw(6) || raw(13) != raw(7)
+            || !raw(14).starts_with(b"\xa1") || raw(15) != b"\x99"
+            || raw(16) != b"\x3b\xd3" || raw(17) != b"\x7f\x0c" || raw(18) != b"\x7d\x03"
+            || !raw(19).starts_with(b"\xe9") || raw(20) != b"\x3b\xc1"
+            || raw(21) != b"\x73\x03" || !raw(22).starts_with(b"\xe9")
+        {
+            return None;
+        }
+        let target = w[22].branch_target?;
+        if target - insn_end(&w[22]) <= 127 || w[19].branch_target != Some(target)
+            || w[1..].iter().any(|i| {
+            self.jumpers.get(&i.addr).is_some_and(|origins| {
+                origins.iter().any(|&origin| origin != w[18].addr)
+            })
+        }) {
+            return None;
+        }
+        let arg = u16::from_le_bytes(raw(0)[2..].try_into().ok()?) as i64;
+        let callee = w[4].branch_target?;
+        let slots = self.ctx.params.get(&callee)?;
+        if !matches!(self.ctx.variables.get(&arg)?.1.as_str(), "integer" | "word")
+            || !self.fctx.span_set.contains(&callee) || self.fctx.ret_of.get(&callee) != Some(&4)
+            || self.fctx.results.get(&callee)? != "Word"
+            || slots.len() != 2 || slots[0].typename != "Word" || slots[1].typename != "Byte"
+            || slots.iter().any(|s| s.is_var || s.is_link || s.is_result)
+        {
+            return None;
+        }
+        let length = insn_end(&w[22]) - w[0].addr;
+        let limit = u16::from_le_bytes(raw(14)[1..].try_into().ok()?) as i64;
+        let base = u16::from_le_bytes(raw(8)[1..].try_into().ok()?) as i64;
+        let left = self.longexpr_text(&s1a::LongNode::FMem(limit))?;
+        let right = self.longexpr_text(&s1a::LongNode::FMem(base))?;
+        let call = self.longexpr_text(&s1a::LongNode::FuncCall(
+            callee, vec![("word".into(), 1, pos), ("word".into(), 1, pos + 1)],
+        ))?;
+        Some((format!("{left} >= {right} + {call}"), target, length))
+    }
+
     /// Twin of `attempt_long_far`.
     pub fn attempt_long_far(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
@@ -4029,14 +4130,18 @@ impl Engine {
         })
         .ok()
         .flatten();
-        let Some(got) = got else {
+        let (text, target, length) = if let Some(got) = got {
+            if got.0 != "long" {
+                return RowVerdict::Next;
+            }
+            let (target, length) = (got.6, got.7);
+            (s1a::if_cond_text(got, &self.variables_hm, &self.ctx.prefix), target, length)
+        } else if let Some((text, target, length)) = self.global_call_sum(pos) {
+            (Some(text), target, length)
+        } else {
             return RowVerdict::Next;
         };
-        if got.0 != "long" {
-            return RowVerdict::Next;
-        }
-        let target = got.6;
-        let stop = self.take(pos, got.7);
+        let stop = self.take(pos, length);
         if stop.is_none() || stop.is_some_and(|stop| stop <= pos + 5) {
             return RowVerdict::Next;
         }
@@ -4047,7 +4152,6 @@ impl Engine {
             return RowVerdict::Next;
         }
         let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
-        let text = s1a::if_cond_text(got, &self.variables_hm, &self.ctx.prefix);
         if text.is_none() {
             return RowVerdict::Next;
         }
