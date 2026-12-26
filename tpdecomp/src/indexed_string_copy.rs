@@ -20,11 +20,59 @@ fn same(a: &[MInsn], b: &[MInsn]) -> bool {
 }
 
 impl Engine {
+    // Pad an enclosing row up to the insertion column. The guard and the
+    // loop compare the same operands in opposite orders. Both exit at the
+    // Copy chain, which must own the same temporary before we lift the loop.
+    fn pad_before_copy(&mut self, pos: i64) -> Option<i64> {
+        let v = self.insns.get(pos as usize..)?;
+        let next = v.get(62)?.addr;
+        if v[0].raw != LINK || v[15].raw.first() != Some(&0x7e) || v[30].raw.first() != Some(&0x7d)
+            || v[15].branch_target != Some(next) || v[30].branch_target != Some(next)
+            || v[61].raw.first() != Some(&0xeb) || v[61].branch_target != Some(v[16].addr)
+            || self.jumpers.get(&v[16].addr)?.as_slice() != [v[61].addr]
+            || self.straight_group(pos, 16)? != pos + 16 || self.straight_group(pos + 16, 46)? != pos + 62
+            || v[1..62].iter().any(|i| i.addr != v[16].addr && self.label_addrs.contains(&i.addr))
+        {
+            return None;
+        }
+        let arm = &v[34..44];
+        let [0x36, 0x8a, 0x45 | 0x85, disp @ ..] = v[7].raw.as_slice() else { return None };
+        if !same(&v[..7], &arm[..7]) || !same(arm, &v[49..59])
+            || !same(&v[1..10], &v[20..29]) || !same(&v[11..14], &v[16..19])
+            || v[11].raw != LINK || v[8].raw != [0x30, 0xe4] || v[9].raw != [0x40]
+            || v[10].raw != [0x8b, 0xd0] || v[19].raw != v[10].raw
+            || v[14].raw != [0x3b, 0xc2] || v[29].raw != v[14].raw
+            || crate::frame_layout::displacement(disp)? != crate::frame_layout::displacement(arm[7].raw.get(2..)?)?
+            || lea_str_arm(v, 31)?.0 != lea_str_arm(v, 62)?.0
+            || !self.helper_named(pos + 44, "str_copy") || !self.helper_named(pos + 48, "str_append")
+            || !self.helper_named(pos + 60, "str_insert")
+        {
+            return None;
+        }
+        let cap = s1b_help::push_immediate(&v[59])?;
+        if !(1..=255).contains(&cap) { return None; }
+        let row = self.outer_row(arm, cap + 1)?.text;
+        let column = self.row_index_byte(&v[12], &v[13])?;
+        let (id, literal, end) = self.cs_literal_arg(pos + 45, Some(1))?;
+        if end != pos + 48 || self.ctx.record_text.get(&id)?.len() != 1 { return None; }
+        let lines = vec![format!("  if {column} > Length({row}) + 1 then"),
+            format!("    while Length({row}) + 1 < {column} do"),
+            format!("      {row} := {row} + {literal};")];
+        if lines.iter().any(|s| s.len() > STATEMENT_CAP) { return None; }
+        let start = v[0].addr;
+        let stop = self.indexed_string_copy(pos + 62)?;
+        self.note_literal(id);
+        self.consumed.extend(pos..pos + 62);
+        self.found.flats.insert(start, (next, lines));
+        Some(stop)
+    }
+
     pub(super) fn indexed_string_copy(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !self.ctx.allow_temps || !self.has_link() || self.ctx.system_seg.is_none() {
             return None;
         }
         let code = self.insns.get(pos as usize..)?;
+        if code.first()?.raw == LINK { return self.pad_before_copy(pos); }
         let (temp, _) = lea_str_arm(code, 0)?;
         if temp < 256 || code.get(3)?.raw != LINK {
             return None;

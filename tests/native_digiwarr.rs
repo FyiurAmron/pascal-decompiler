@@ -170,6 +170,15 @@ fn signed_row_values_feed_word_cells() {
 }
 
 #[test]
+fn guarded_string_edits_keep_their_length_tests() {
+    let files = &digiwarr_source_plan().sources;
+    let unit = &files["TPD0C6B.PAS"];
+    assert_eq!(unit.matches("Delete(A0, Length(A0), 1);").count(), 2);
+    assert!(unit.contains("while Length(L8C4[ShortInt(L2)]) + 1 < ShortInt(L1) do"));
+    assert!(unit.contains("L8C4[ShortInt(L2)] := L8C4[ShortInt(L2)] + ' ';"));
+}
+
+#[test]
 fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
     let mut total = 0;
