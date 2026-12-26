@@ -123,6 +123,35 @@ impl Scan<'_> {
         Some(format!("if {name} in [{low}..{high}] then {name} := {name} {sign} {delta}"))
     }
 
+    // TPC evaluates the right byte first. The signed branch requires
+    // an explicit Integer cast on the Word bound.
+    fn byte_sum_bound(&mut self) -> Option<(String, i64)> {
+        let start = self.at;
+        let code = self.engine.insns.get(start..start + 9)?;
+        if !matches!(code[0].raw.as_slice(), [0x8a, 0x46 | 0x86, ..])
+            || !matches!(code[3].raw.as_slice(), [0x8a, 0x46 | 0x86, ..])
+            || !matches!(code[7].raw.as_slice(), [0x3b, 0x46 | 0x86, ..])
+            || !matches!(code[8].raw.as_slice(), [0x7d, 1..=127])
+        {
+            return None;
+        }
+        let (right, ty) = self.cell(0x8a)?;
+        if ty != "byte" || !self.eat(&[0x30, 0xe4]) || !self.eat(&[0x8b, 0xd0]) {
+            return None;
+        }
+        let (left, ty) = self.cell(0x8a)?;
+        if ty != "byte" || !self.eat(&[0x30, 0xe4]) || !self.eat(&[0x03, 0xc2])
+            || !self.eat(&[0x48])
+        {
+            return None;
+        }
+        let (bound, ty) = self.cell(0x3b)?;
+        if ty != "word" { return None; }
+        self.engine.straight_group(start as i64, 9)?;
+        self.at += 1;
+        Some((format!("{left} + {right} - 1 < Integer({bound})"), code[8].branch_target?))
+    }
+
     fn relation(&mut self) -> Option<(String, i64)> {
         let start = self.at;
         if matches!(self.engine.insns.get(self.at)?.raw.as_slice(), [0x8b, 0x46 | 0x86, ..]) {
@@ -183,6 +212,31 @@ mod tests {
             ctx.frame_locals.insert(depth, (name.into(), kind.into()));
         }
         Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn widened_byte_sum_uses_signed_word_bound() {
+        let mut code = [
+            0x8a, 0x46, 0xfc, 0x30, 0xe4, 0x8b, 0xd0,
+            0x8a, 0x46, 0xfd, 0x30, 0xe4, 0x03, 0xc2, 0x48,
+            0x3b, 0x46, 0xfa, 0x7d, 3, 0xfe, 0x46, 0xfc,
+        ];
+        let sample = |bytes: &[u8]| {
+            let mut e = engine(bytes);
+            e.ctx.frame_locals.clear();
+            for (depth, name, ty) in [(3, "A", "byte"), (4, "B", "byte"), (6, "N", "word")] {
+                e.ctx.frame_locals.insert(depth, (name.into(), ty.into()));
+            }
+            e
+        };
+        let mut e = sample(&code);
+        assert_eq!(e.frame_relation_guard(0), Some(9));
+        assert_eq!(e.found.conds[&0], (23, "  if A + B - 1 < Integer(N) then".into(), 20));
+        let mut e = sample(&code);
+        e.jumpers.insert(7, vec![20]);
+        assert_eq!(e.frame_relation_guard(0), None);
+        code[18] = 0x73;
+        assert_eq!(sample(&code).frame_relation_guard(0), None);
     }
 
     // Static TPC 7.0 {$G+}: I,J: ShortInt; S: String[10].
@@ -499,7 +553,10 @@ impl Engine {
             }
         }
         let mut scan = Scan { engine: self, at: start, link: false };
-        let (mut text, target) = scan.relation()?;
+        let (mut text, target) = scan.byte_sum_bound().or_else(|| {
+            scan.at = start;
+            scan.relation()
+        })?;
         if target == self.insns[start].addr {
             let stop = self.straight_group(pos, scan.at - start)?;
             let line = format!("  repeat until {text};");

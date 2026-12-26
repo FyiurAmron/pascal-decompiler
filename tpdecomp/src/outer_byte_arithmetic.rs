@@ -10,6 +10,9 @@ impl Engine {
         if !(self.ctx.compose || self.ctx.bundle_rows) || !self.ctx.g_plus || !self.has_link() {
             return None;
         }
+        if code.get(2).is_some_and(|i| i.raw == [0x8b, 0xd0]) {
+            return self.outer_sum_guard(pos);
+        }
         let (count, line) = if code.first()?.raw.first() == Some(&0xa1) {
             self.outer_quotients(code)?
         } else if code.first()?.raw != [0x8b, 0x7e, 4] {
@@ -56,6 +59,39 @@ impl Engine {
         let x = self.captured_byte(&code[n + 1], 0x88, 0x45)?;
         let y = self.captured_byte(code.get(n + 6)?, 0x88, 0x45)?;
         Some((n + 7, format!("  {x} := {a}; {y} := {b};")))
+    }
+
+    // The local right operand survives the link load in DX. DI then
+    // serves both the left operand and the signed upper bound.
+    fn outer_sum_guard(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..11)?;
+        let [load, widen, save, link, lhs, extend, add, dec, cmp, skip, jump] = code else {
+            return None;
+        };
+        let target = jump.branch_target?;
+        if widen.raw != [0x30, 0xe4] || save.raw != [0x8b, 0xd0]
+            || link.raw != [0x8b, 0x7e, 4] || extend.raw != widen.raw
+            || add.raw != [0x03, 0xc2] || dec.raw != [0x48]
+            || skip.raw != [0x7e, 3] || skip.branch_target != Some(jump.end())
+            || !matches!(jump.raw.as_slice(), [0xe9, _, _])
+            || target - jump.end() <= 127 || !self.by_addr.contains_key(&target)
+            || code.iter().any(|i| i.reloc)
+            || code.windows(2).any(|p| p[0].end() != p[1].addr
+                || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
+            || self.take(pos, jump.end() - load.addr)? != pos + 11
+        {
+            return None;
+        }
+        let right = self.local_al_byte(pos, 0x8a)?;
+        let (left, ty) = self.outer_local(ss(lhs, 0x8a, 0x45)?)?;
+        let bound = self.signed_outer_bound(ss(cmp, 0x3b, 0x45)?)?;
+        let text = format!("  if {left} + {right} - 1 > {bound} then goto L{target:04X};");
+        if ty != "byte" || text.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.found.gotos.insert(load.addr, (target, text, jump.end()));
+        self.consumed.extend(pos..pos + 11);
+        Some(pos + 11)
     }
 
     fn captured_byte(&self, ins: &MInsn, op: u8, mode: u8) -> Option<String> {
@@ -248,6 +284,30 @@ mod tests {
             assert_eq!(e.outer_byte_arithmetic(0), Some(count as i64));
             let x = if bias.is_empty() { "X" } else { "(X - 120)" };
             assert_eq!(e.found.flats[&10].1, [format!("  B := {x} div 20; C := Y div 20;")]);
+        }
+    }
+
+    #[test]
+    fn sum_guard_requires_signed_skip_and_shared_frame() {
+        let mut bytes = vec![
+            0x8a,0x46,0xff, 0x30,0xe4, 0x8b,0xd0, 0x8b,0x7e,4,
+            0x36,0x8a,0x85,0x27,0xf7, 0x30,0xe4, 3,0xc2, 0x48,
+            0x36,0x3b,0x85,0x28,0xf7, 0x7e,3, 0xe9,128,0,
+        ];
+        bytes.extend([0x90; 129]);
+        let make = || {
+            let mut ctx = example().ctx;
+            ctx.body_end = 10 + bytes.len() as i64;
+            Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false)
+        };
+        let mut e = make();
+        assert_eq!(e.outer_byte_arithmetic(0), Some(11));
+        assert_eq!(e.found.gotos[&10].1, "  if B + A - 1 > Integer(N) then goto L00A8;");
+        for (index, byte, value) in [(9, 0, 0x76), (3, 2, 6), (8, 3, 0x27)] {
+            let mut e = make();
+            e.insns[index].raw[byte] = value;
+            assert_eq!(e.outer_byte_arithmetic(0), None);
+            assert!(e.consumed.is_empty());
         }
     }
 
