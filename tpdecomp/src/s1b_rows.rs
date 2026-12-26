@@ -1511,6 +1511,26 @@ impl Engine {
         Some(pos + 10)
     }
 
+    // Both the local and the Boolean parameter skip the same body.
+    fn local_boolean_guard(&self, pos: i64, target: i64, flag: &str) -> Option<(String, i64)> {
+        let param = s1a::param_cmp_cond(&self.insns, pos)?;
+        if param.2 != 0 || param.4 != 0 || param.6 != target
+            || (param.1 <= 127) != (param.7 == 6)
+        {
+            return None;
+        }
+        let (name, slot) = s1b_help::value_param(&self.ctx, param.1)?;
+        if slot.typename != "Boolean" || slot.size != 2 {
+            return None;
+        }
+        let invert = match param.5.as_str() {
+            "je" => "",
+            "jne" => "not ",
+            _ => return None,
+        };
+        Some((format!("({flag} = 0) and {invert}{name}"), param.7))
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         let got = std::panic::catch_unwind(|| {
@@ -1550,6 +1570,17 @@ impl Engine {
         if byte_test && owned.2 == 0 && owned.5 == "jne" {
             if let Some(stop) = self.far_byte_veto(pos, &entry.0) {
                 return RowVerdict::Commit(stop);
+            }
+            if let Some((text, length)) = self.local_boolean_guard(pos + 2, owned.6, &entry.0) {
+                let mut pair = owned.clone();
+                pair.7 += length;
+                if (depth <= 128) == (owned.7 == 6) {
+                    if let Some(stop) = self.commit_cond_scoped(
+                        Some(pair), pos, Some(&text), true, false,
+                    ) {
+                        return RowVerdict::Commit(stop);
+                    }
+                }
             }
         }
         let mut single = HashMap::with_capacity(1);
@@ -8193,6 +8224,26 @@ impl Engine {
         s1b_help::record_field_ref(&self.ctx, index, 4, base, 2)
     }
 
+    // A value parameter survives in DX while the byte index is scaled in DI.
+    fn param_dx_store(&self, pos: i64) -> Option<(i64, String)> {
+        let start = pos as usize;
+        let rows = self.insns.get(start..start + 7)?;
+        let [0x8b, 0x56, offset @ 1..=127] = rows[0].raw.as_slice() else { return None };
+        let (source, slot) = s1b_help::value_param(&self.ctx, i64::from(*offset))?;
+        if rows[0].reloc || slot.size != 2 || slot.typename != "Word"
+            || rows[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let target = self.local_dx_field(start + 1, [0x89, 0x95])?;
+        let statement = format!("  {target} := {source};");
+        if target.contains(" - ") || statement.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        let stop = self.take(pos, insn_end(&rows[6]) - rows[0].addr)?;
+        Some((stop, statement))
+    }
+
     // The same nested address can feed a local, a word push or a zero store.
     // Match each independently: an intervening call can change the index.
     fn nested_word_use(
@@ -8321,6 +8372,10 @@ impl Engine {
     /// Twin of `attempt_ifield_word_read`: `W := T[i].F`.
     pub fn attempt_ifield_word_read(&mut self, pos: i64) -> RowVerdict {
         let total = self.insns.len() as i64;
+        if let Some((stop, line)) = self.param_dx_store(pos) {
+            self.commit_flat(pos, stop, line);
+            return RowVerdict::Commit(stop);
+        }
         if pos + 3 < total && self.insns[pos as usize + 2].raw[..] == [0x8b, 0xc8] {
             let Some((stop, line)) = self.nested_field_update(pos, pos as usize + 3) else {
                 return RowVerdict::Next;
