@@ -182,6 +182,23 @@ impl Engine {
             let stop = self.take(pos, write.end() - code[0].addr)?;
             return self.commit_line(pos, stop, format!("  {name} := {};", write.raw.last()?));
         }
+        // A local address calculation overwrites DI, ending the run of
+        // captured assignments without a sibling call consuming the link.
+        let writes = code[depth..].iter().take_while(|i| store(i).is_some()).count();
+        let end = depth + writes;
+        if writes >= 2 && code.get(end)?.raw.starts_with(&[0x8d, 0xbe]) {
+            let stop = self.straight_group(pos, end)?;
+            self.far_span(pos, stop)?;
+            let mut lines = Vec::new();
+            for i in &code[depth..end] {
+                let line = format!("  {} := {};", byte(store(i)?)?, i.raw.last()?);
+                if line.len() > crate::s1b::STATEMENT_CAP { return None; }
+                lines.push(line);
+            }
+            self.found.flats.insert(code[0].addr, (code[end - 1].end(), lines));
+            self.consumed.extend(pos..stop);
+            return Some(stop);
+        }
         let (_, at) = path(code)?;
         let target = self.link_only_target(code, depth, at)?;
         if target >= self.own_start()? {
@@ -357,6 +374,20 @@ mod tests {
             assert!(bad.unit_link_updates(0).is_none());
             assert!(bad.consumed.is_empty());
         }
+    }
+
+    #[test]
+    fn captured_stores_stop_before_local_address() {
+        let bytes = [0x36, 0xc6, 0x45, 0xfe, 4, 0x36, 0xc6, 0x45, 0xfd, 0,
+            0x8d, 0xbe, 0x76, 0xff];
+        let mut e = scan(&bytes);
+        assert_eq!(e.unit_link_updates(0), Some(3));
+        assert_eq!(e.found.flats[&68].1, ["  Count := 4;", "  Row := 0;"]);
+        assert!(!e.consumed.contains(&3));
+        let mut bad = scan(&bytes);
+        bad.label_addrs.insert(bad.insns[2].addr);
+        assert_eq!(bad.unit_link_updates(0), None);
+        assert!(bad.consumed.is_empty());
     }
 
     #[test]
