@@ -17,6 +17,103 @@ fn field(base: &str, operand: &[u8], word: bool) -> Option<String> {
 }
 
 impl Engine {
+    // TPC folds the array lower bound into the store displacement.
+    // Adding the bias to the index instead emits an extra ADD before LES.
+    fn indexed_word_initializer(&mut self, pos: i64) -> Option<i64> {
+        let [load, shift, _, add, first, tail @ ..] = self.insns.get(pos as usize..)? else {
+            return None;
+        };
+        if shift.raw != [0xd1, 0xe0] || add.raw != [0x03, 0xf8] {
+            return None;
+        }
+        let index = self.move_local(pos, 0x8b, true)?;
+        let base = self.far_base(pos + 2)?;
+        if base.view.is_none() || base.end != pos + 3 {
+            return None;
+        }
+        let (operand, value, stop) = match first.raw.as_slice() {
+            [0x26, 0xc7, operand @ .., lo, hi] => {
+                let value = u16::from_le_bytes([*lo, *hi]);
+                if value == 0 {
+                    return None;
+                }
+                (operand, value, pos + 5)
+            }
+            [0x31, 0xc0] => {
+                let [0x26, 0x89, operand @ ..] = tail.first()?.raw.as_slice() else {
+                    return None;
+                };
+                (operand, 0, pos + 6)
+            }
+            _ => return None,
+        };
+        let bias = disp(operand)?;
+        if operand[0] & 0x38 != 0 || bias < 0 || bias % 2 != 0 {
+            return None;
+        }
+        let depth = -base.offset;
+        let (anchor, _) = self.ctx.frame_locals.get(&depth)?;
+        let ty = format!("TWords{bias}");
+        let name = format!("Words{depth}_{bias}");
+        let low = -(bias / 2);
+        let views = [
+            (ty.clone(), format!("type:array[{low}..{}] of Word", low + 16382)),
+            (name.clone(), format!("^{ty} absolute {anchor}")),
+        ];
+        let line = format!("  {name}^[{index}] := {value};");
+        self.far_span(pos, stop)?;
+        let end = self.insns[stop as usize - 1].end();
+        if line.len() > STATEMENT_CAP || self.take(pos, end - load.addr)? != stop
+            || views.iter().any(|(n, t)| self.ctx.index_views.get(n).is_some_and(|old| old != t))
+        {
+            return None;
+        }
+        self.ctx.index_views.extend(views);
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(load.addr, (end, vec![line]));
+        Some(stop)
+    }
+
+    // TPC evaluates Random's unsigned limit before loading the local
+    // pointer, then stores the full AX result at a fixed displacement.
+    fn random_word_field(&mut self, pos: i64) -> Option<i64> {
+        let [load, clear, push, call, les, store] = self.insns.get(pos as usize..pos as usize + 6)? else {
+            return None;
+        };
+        let &[0xa0, lo, hi] = load.raw.as_slice() else { return None };
+        let [0x26, 0x89, operand @ ..] = store.raw.as_slice() else { return None };
+        let (seg, off) = call.far_call?;
+        if clear.raw != [0x30, 0xe4] || push.raw != [0x50]
+            || !matches!(call.raw.as_slice(), [0x9a, _, _, _, _])
+            || self.ctx.system_seg != Some(seg) || self.ctx.helpers.get(&off)?.name != "random_limit"
+        {
+            return None;
+        }
+        let offset = i64::from(u16::from_le_bytes([lo, hi]));
+        let entry = self.ctx.variables.get(&offset)?;
+        if !matches!(entry.1.as_str(), "byte" | "shortint") {
+            return None;
+        }
+        let limit = crate::s1b_help::var_text(&self.ctx, offset, entry);
+        let base = self.far_base(pos + 4)?;
+        let view = base.view?;
+        let dst = field(&base.name, operand, true)?;
+        let line = format!("  {dst} := Random(Byte({limit}));");
+        let stop = pos + 6;
+        self.far_span(pos, pos + 3)?;
+        self.far_span(pos + 4, stop)?;
+        if line.len() > STATEMENT_CAP || [call, les].iter().any(|i| {
+            self.jumpers.contains_key(&i.addr) || self.label_addrs.contains(&i.addr)
+                || self.ctx.unlifted_sites.contains(&i.addr)
+        }) || self.take_rtl(pos, store.end() - load.addr)? != stop {
+            return None;
+        }
+        self.ctx.index_views.insert(view.0, view.1);
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(load.addr, (store.end(), vec![line]));
+        Some(stop)
+    }
+
     // A with statement evaluates the pointer once. Separate PChar
     // assignments would reload ES:DI after each potentially aliasing store.
     fn local_byte_initializers(&mut self, setup: &Base) -> Option<i64> {
@@ -124,7 +221,13 @@ impl Engine {
         }
         let first = self.insns.get(pos as usize)?;
         let addr = first.addr;
-        let start = match first.raw.as_slice() {
+        if first.raw.first() == Some(&0x8b) {
+            if let Some(stop) = self.indexed_word_initializer(pos) {
+                return Some(stop);
+            }
+        }
+        let start = match self.insns[pos as usize].raw.as_slice() {
+            [0xa0, ..] => return self.random_word_field(pos),
             [0xc4, ..] | [0x8b, 0x7e, 4] => pos,
             [0x8a | 0x8b, ..] => pos + 1,
             _ => return None,
@@ -177,5 +280,40 @@ impl Engine {
         self.consumed.extend(pos..stop);
         self.found.flats.insert(addr, (end, lines));
         Some(stop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::s1b::SpanCtx;
+    use crate::s6::disassemble_rs;
+
+    #[test]
+    fn indexed_word_initializers_fold_separate_bounds() {
+        let code = [
+            0x8b, 0x46, 0xfe, 0xd1, 0xe0, 0xc4, 0x7e, 0xfa, 3, 0xf8,
+            0x26, 0xc7, 0x45, 8, 1, 0,
+            0x8b, 0x46, 0xfe, 0xd1, 0xe0, 0xc4, 0x7e, 0xfa, 3, 0xf8,
+            0x31, 0xc0, 0x26, 0x89, 0x85, 0x80, 0,
+        ];
+        let mut ctx = SpanCtx {
+            g_plus: true, body_start: 1, body_end: 1 + code.len() as i64,
+            ..Default::default()
+        };
+        for depth in [2, 4, 6] {
+            ctx.frame_locals.insert(depth, (format!("L{depth}"), "word".into()));
+        }
+        let mut e = Engine::new(disassemble_rs(&code, 1, &Default::default()), ctx, true);
+        e.label_addrs.insert(e.insns[3].addr);
+        assert_eq!(e.far_record_moves(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.label_addrs.remove(&e.insns[3].addr);
+        assert_eq!(e.far_record_moves(0), Some(5));
+        assert_eq!(e.far_record_moves(5), Some(11));
+        assert_eq!(e.found.flats[&1].1, ["  Words6_8^[L2] := 1;"]);
+        assert_eq!(e.found.flats[&17].1, ["  Words6_128^[L2] := 0;"]);
+        assert_eq!(e.ctx.index_views["TWords8"], "type:array[-4..16378] of Word");
+        assert_eq!(e.ctx.index_views["Words6_128"], "^TWords128 absolute L6");
     }
 }

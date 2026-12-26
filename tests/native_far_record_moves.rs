@@ -68,6 +68,29 @@ fn with_keeps_local_pointer_for_byte_initializers() {
 }
 
 #[test]
+fn random_word_field_requires_system_and_unbroken_setup() {
+    let code = [
+        0xa0,0x20,0, 0x30,0xe4, 0x50, 0x9a,0x40,0,0x30,0,
+        0xc4,0x7e,0xfc, 0x26,0x89,0x85,0,1,
+    ];
+    let mut engine = example(&code);
+    engine.ctx.helpers.insert(0x40, tpdecomp_rs::model::HelperMirror {
+        name: "random_limit".into(), pops: 2, framed: false, note: String::new(),
+    });
+    engine.ctx.variables.insert(0x20, ("N".into(), "shortint".into()));
+    engine.ctx.system_seg = Some(0x31);
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Next));
+    engine.ctx.system_seg = Some(0x30);
+    engine.jumpers.insert(11, vec![30]);
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Next));
+    assert!(engine.ctx.index_views.is_empty() && engine.consumed.is_empty());
+    engine.jumpers.clear();
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Commit(6)));
+    assert_eq!(engine.ctx.index_views["Fields4"], "PChar absolute L");
+    assert_eq!(engine.found.flats[&0].1, ["  Word((@Fields4[256])^) := Random(Byte(N));"]);
+}
+
+#[test]
 fn pointer_alias_requires_reload_and_intact_pair() {
     let mut engine = example(&[0xc4,0x7e,0xfc, 0x26,0xc6,5,1, 0x26,0xc6,0x45,1,0]);
     engine.ctx.sub_sp = 10;
