@@ -2888,6 +2888,9 @@ fn text_head(text: &str) -> &[u8] {
     after.split(|b| *b == b',').next().unwrap_or(b"")
 }
 
+#[path = "scaled_outer_args.rs"]
+mod scaled_outer_args;
+
 type CallArgs = (i64, Vec<(&'static str, i64, i64)>, i64);
 
 /// Twin of `disasm.call_with_args`.
@@ -2914,6 +2917,20 @@ pub(crate) fn typed_call_args(
 pub(crate) fn bool_call_args(
     v: &[MInsn], ctx: &ProbeCtx, index: i64, paragraph: i64, g_plus: bool,
 ) -> Option<CallArgs> {
+    if g_plus && v.get(index as usize)?.raw == [0x8b, 0x7e, 4]
+        && scaled_outer_args::pair(v, index).is_some()
+    {
+        let tail = index + 11;
+        let (target, args, length) =
+            scan_call_args(v, ctx, tail, Some(paragraph), false, 4, false, true)?;
+        if args.iter().any(|arg| arg.0 != "immediate") {
+            return None;
+        }
+        let mut all = vec![("scaled_outer", 1, index), ("scaled_outer", 1, index + 6)];
+        all.extend(args);
+        let prefix: i64 = slice_span(v, index, tail).iter().map(|ins| ins.raw.len() as i64).sum();
+        return Some((target, all, prefix + length));
+    }
     scan_call_args(v, ctx, index, Some(paragraph), false, 0, false, g_plus)
 }
 

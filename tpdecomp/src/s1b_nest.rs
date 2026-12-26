@@ -445,8 +445,11 @@ impl Engine {
     ) -> Option<String> {
         let mark = self.found.order.len();
         let mut items = Vec::new();
+        if let [("scaled_outer", 1, start), ("scaled_outer", 1, _), ..] = args {
+            items.extend(self.scaled_outer_args(*start, declarable)?);
+        }
         for (slot, (kind, pushes, start)) in
-            declarable.iter().zip(args.iter())
+            declarable.iter().zip(args.iter()).skip(items.len())
         {
             if self.ctx.g_plus && (*kind, *pushes) == ("immediate", 1) {
                 let value = self.insns.get(*start as usize).and_then(s1b_help::push_immediate);
@@ -1132,10 +1135,10 @@ impl Engine {
         }
         // A pushed immediate describes one scalar value, never a piece
         // of a pointer, a hidden link or a split multiword argument.
-        if raw_args.iter().any(|arg| arg.0 == "immediate")
+        if raw_args.iter().any(|arg| matches!(arg.0, "immediate" | "scaled_outer"))
             && (slots.iter().any(|s| s.is_link || s.is_var || s.is_result || s.size != 2)
                 || raw_args.iter().any(|&(kind, count, _)| {
-                    count != 1 || !matches!(kind, "word" | "immediate")
+                    count != 1 || !matches!(kind, "word" | "immediate" | "scaled_outer")
                 }))
         {
             return None;
