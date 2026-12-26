@@ -11,6 +11,42 @@ use crate::s1b_heap::{address, push_size};
 use crate::span::MInsn;
 use crate::value_records::alias_name;
 
+#[cfg(test)]
+mod retry_byte_set {
+    use super::*;
+    use crate::s1b::SpanCtx;
+
+    fn scan(below: u8, within: u8) -> Engine {
+        // Static TPC 7.0 {$G+,S-}: repeat K := F until K in [2..4,7]
+        // where F is a nested Byte function and K is a local Byte.
+        let code = [
+            0x55, 0xe8, 0xe9, 0xff, 0x88, 0x46, 0xff,
+            0x8a, 0x46, 0xff, 0x3c, 2, 0x72, below, 0x3c, 4,
+            0x76, within, 0x3c, 7, 0x75, 0xea,
+        ];
+        let mut ctx = SpanCtx::default();
+        ctx.g_plus = true;
+        ctx.body_end = code.len() as i64;
+        ctx.frame_locals.insert(1, ("K".into(), "byte".into()));
+        Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn retry_edges_share_the_body_and_only_the_test_is_consumed() {
+        let mut e = scan(0xf2, 4);
+        assert_eq!(e.attempt_range_test(3), RowVerdict::Commit(10));
+        assert_eq!(e.found.repeats[&7], (0, 22, "  until K in [2..4,7];".into()));
+        assert_eq!(e.consumed, (3..10).collect());
+        assert_eq!(scan(0xf3, 4).attempt_range_test(3), RowVerdict::Next);
+        assert_eq!(scan(0xf2, 2).attempt_range_test(3), RowVerdict::Next);
+        let mut external = scan(0xf2, 4);
+        external.label_addrs.insert(18);
+        assert_eq!(external.attempt_range_test(3), RowVerdict::Next);
+    }
+}
+#[path = "s1b_membership.rs"]
+mod membership;
+
 fn displacement(raw: &[u8]) -> Option<i64> {
     match raw {
         [0x46, low] => Some(i64::from(*low as i8)),
@@ -121,7 +157,48 @@ impl Engine {
     }
 
     pub fn attempt_range_test(&mut self, pos: i64) -> RowVerdict {
-        self.commit_range_test(pos).map_or(RowVerdict::Next, RowVerdict::Commit)
+        self.repeat_byte_set(pos).or_else(|| self.commit_range_test(pos))
+            .or_else(|| self.commit_membership(pos))
+            .map_or(RowVerdict::Next, RowVerdict::Commit)
+    }
+
+    /// `until K in [Lo..Hi,Extra]`: a value below Lo retries immediately;
+    /// only values above Hi reach the singleton comparison.
+    fn repeat_byte_set(&mut self, pos: i64) -> Option<i64> {
+        let test = self.insns.get(pos as usize..pos as usize + 7)?;
+        let [load, low, below, high, within, extra, retry] = test else { return None };
+        let (&[0x3c, lo], &[0x3c, hi], &[0x3c, value]) =
+            (low.raw.as_slice(), high.raw.as_slice(), extra.raw.as_slice()) else { return None };
+        let top = retry.branch_target?;
+        if !self.ctx.g_plus || lo == 0 || hi.saturating_sub(lo) < 2 || value.saturating_sub(hi) < 2
+            || !matches!(below.raw.as_slice(), [0x72, _]) || below.branch_target != Some(top)
+            || within.raw != [0x76, 4] || within.branch_target != Some(retry.end())
+            || !matches!(retry.raw.as_slice(), [0x75, _])
+            || test.iter().any(|i| i.reloc || self.label_addrs.contains(&i.addr)
+                || self.ctx.unlifted_sites.contains(&i.addr))
+        {
+            return None;
+        }
+        let (source, kind) = self.range_source(load)?;
+        let line = format!("  until {source} in [{lo}..{hi},{value}];");
+        let stop = self.take(pos, retry.end() - load.addr)?;
+        if kind != "byte" || line.len() > STATEMENT_CAP || stop != pos + 7
+            || !self.loop_ok(top, pos, retry.end())
+            || self.jumpers.iter().any(|(&target, sources)| {
+                (top..load.addr).contains(&target) && sources.iter().any(|&origin| {
+                    if target == top {
+                        origin != below.addr && origin != retry.addr
+                    } else {
+                        !(top..load.addr).contains(&origin)
+                    }
+                })
+            })
+        {
+            return None;
+        }
+        self.consumed.extend(pos..stop);
+        self.found.repeats.insert(load.addr, (top, retry.end(), line));
+        Some(stop)
     }
 
     fn commit_range_test(&mut self, pos: i64) -> Option<i64> {
