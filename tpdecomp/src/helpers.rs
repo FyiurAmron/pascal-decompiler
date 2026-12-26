@@ -314,6 +314,10 @@ fn hex_of(bytes: &[u8]) -> String {
 /// Shapes that the Python catalog lacks. The ds offset of ExitCode moves
 /// with the program's data too (`A3 32 00` in `corpus/synthetic/small/M04.EXE`).
 static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
+    // The heap walker takes a relocated callback offset in BX. One callback
+    // accumulates block sizes with carry, the other keeps the largest size.
+    ("bb0000eb3781c20010eb0503440472f5", "ff0000ffffffffffffffffffffffffff", "mem_avail", 0, false),
+    ("bb0000eb1b3b5406770d72053b440473", "ff0000ffffffffffffffffffffffffff", "max_avail", 0, false),
     // Set transfer (pointers_probe.py SC): copy CL bytes, zero the tail.
     ("fc8bdc8cda36c5770a36c47f06368b5f048acf32ed03f18acbf3a48edaca0a00",
      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "set_copy", 10, false),

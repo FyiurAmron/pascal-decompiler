@@ -26,6 +26,8 @@ mod word_inequality;
 mod literal_call;
 #[path = "linked_literal_call.rs"]
 mod linked_literal_call;
+#[path = "gplus_write.rs"]
+mod gplus_write;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -1590,6 +1592,11 @@ impl Engine {
 
     /// Twin of `attempt_write`.
     pub fn attempt_write(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.g_plus {
+            if let Some(stop) = self.gplus_write(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let Some((file_off, groups, is_writeln, byte_length)) = self.write_shape(pos) else {
             return RowVerdict::Next;
         };

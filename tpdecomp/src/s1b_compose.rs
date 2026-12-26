@@ -164,6 +164,7 @@ fn kind_size(kind: &str) -> Option<i64> {
 
 /// One side of a LongInt compare.
 enum LongSide {
+    Saved,
     Data(i64),
     Param(i64),
     /// The high word of a constant.
@@ -445,11 +446,57 @@ impl Engine {
         self.commit_cond(Some(got.clone()), pos, Some(&text)).or_else(|| self.commit_cond_else(pos, &got, &text))
     }
 
+    /// TPC evaluates the right operand first, saving it in BX:CX. The
+    /// extension determines signedness even for a cast of a Word parameter.
+    pub(crate) fn commit_long_order_guard(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus {
+            return None;
+        }
+        let rows = self.insns.get(pos as usize..)?;
+        let first = rows.first()?;
+        let mut m = Machine { wide: true, ..Machine::default() };
+        let at = if first.far_call.is_some() {
+            if !first.reloc || !self.helper_named(pos, "max_avail")
+                || !matches!(rows.get(1)?.raw.as_slice(), [0x83, 0xfa, _] | [0x81, 0xfa, _, _])
+            {
+                return None;
+            }
+            m.ax = Some(Scalar { text: "MaxAvail".into(), kind: "longint".into() });
+            pos + 1
+        } else {
+            if rows.get(6)?.raw != [0x3b, 0xd3] || rows[2].raw != [0x8b, 0xc8]
+                || rows[3].raw != [0x8b, 0xda] || rows[..6].iter().any(|row| row.reloc)
+            {
+                return None;
+            }
+            let operand = |i: usize| {
+                let kinds = &["integer", "word"];
+                let value = match rows[i].raw.as_slice() {
+                    &[0xa1, lo, hi] => self.compose_cell(word(lo, hi), kinds)?,
+                    raw @ [0x8b, 0x46 | 0x86, ..] => self.compose_local(displacement(raw, 2)?, kinds)?,
+                    _ => return None,
+                };
+                let cast = match rows[i + 1].raw.as_slice() {
+                    [0x99] => "Integer",
+                    [0x31, 0xd2] => "Word",
+                    _ => return None,
+                };
+                let text = if value.kind.eq_ignore_ascii_case(cast) { value.text } else { format!("{cast}({})", value.text) };
+                Some(Scalar { text, kind: cast.to_lowercase() })
+            };
+            m.cx = Some(operand(0)?);
+            m.ax = Some(operand(4)?);
+            pos + 6
+        };
+        let Step::Cond(text, target, last) = self.long_compare(&m, at, true)?? else { return None };
+        self.commit_long_header(pos, last, text, target)
+    }
+
     /// `if X op Y then` for a LongInt X: in dx:ax, or a parameter that TPC
     /// compares in memory. It tests the high words with two signed jumps
     /// and the low words with one unsigned jump, or both for equality
     /// (cases RV, RC and RP in `probes/py/longops_probe.py`).
-    fn long_compare(&self, m: &Machine, at: i64) -> Option<Option<Step>> {
+    fn long_compare(&self, m: &Machine, at: i64, ordering: bool) -> Option<Option<Step>> {
         let get = |index: i64| self.insns.get(index as usize).filter(|insn| !insn.reloc);
         let number = |raw: &[u8]| match raw {
             [value] => Some(i64::from(*value as i8) & 0xffff),
@@ -458,6 +505,7 @@ impl Engine {
         };
         let high = get(at)?;
         let (memory, side) = match high.raw.as_slice() {
+            [0x3b, 0xd3] if ordering && m.cx.is_some() => (None, LongSide::Saved),
             &[0x3b, 0x16, low, high] => (None, LongSide::Data(word(low, high) - 2)),
             [0x3b, 0x56 | 0x96, ..] => (None, LongSide::Param(displacement(&high.raw, 2)? - 2)),
             [0x83, 0xfa, rest @ ..] | [0x81, 0xfa, rest @ ..] => (None, LongSide::Number(number(rest)?)),
@@ -478,7 +526,7 @@ impl Engine {
                 }
             }
         }
-        if found.is_none() {
+        if found.is_none() && !ordering {
             if let (Some(skip), Some(last)) = (jump(at + 1, 0x75), jump(at + 3, 0x75)) {
                 found = (skip == last).then_some(("=", at + 2, at + 3, skip));
             } else if let (Some(taken), Some(skip), Some(stop)) = (jump(at + 1, 0x75), jump(at + 3, 0x74), end(at + 3)) {
@@ -488,6 +536,7 @@ impl Engine {
         let Some((op, low_at, last, target)) = found else { return Some(None) };
         let low = get(low_at)?;
         let right = match (&side, memory, low.raw.as_slice()) {
+            (LongSide::Saved, None, [0x3b, 0xc1]) if low_at == at + 3 => m.cx.clone()?,
             (LongSide::Data(cell), None, &[0x3b, 0x06, low, high]) if word(low, high) == *cell => self.long_cell(*cell)?,
             (LongSide::Param(at), None, [0x3b, 0x46 | 0x86, ..]) if displacement(&low.raw, 2) == Some(*at) => {
                 self.long_param(*at)?
@@ -504,7 +553,7 @@ impl Engine {
         };
         let left = match memory {
             Some(at) if m.ax.is_none() && m.stack.is_empty() => self.long_param(at)?,
-            None if m.wide && m.stack.is_empty() && m.cx.is_none() => m.ax.clone()?,
+            None if m.wide && m.stack.is_empty() && (m.cx.is_none() || matches!(side, LongSide::Saved)) => m.ax.clone()?,
             _ => return Some(None),
         };
         let mut left_text = left.text.clone();
@@ -534,7 +583,7 @@ impl Engine {
         if ins.reloc {
             return None;
         }
-        if let Some(step) = self.long_compare(m, at) {
+        if let Some(step) = self.long_compare(m, at, false) {
             return Some(step);
         }
         let next = self.insns.get(at as usize + 1).filter(|next| !next.reloc)?;

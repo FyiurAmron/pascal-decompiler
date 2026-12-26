@@ -1355,6 +1355,9 @@ impl Engine {
         if let Some(stop) = self.commit_long_product_guard(pos) {
             return RowVerdict::Commit(stop);
         }
+        if let Some(stop) = self.commit_long_order_guard(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some((text, join, length)) = self.wide_byte_call_eq(pos) {
             let got = ("wide_byte_call".into(), 0, 0, false, 4, "jne".into(), join, length);
             if let Some(stop) = self.commit_cond_scoped(Some(got), pos, Some(&text), true, false) {
