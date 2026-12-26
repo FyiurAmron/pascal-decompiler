@@ -681,7 +681,7 @@ fn assemble_scopes(
     near: &HashSet<i64>,
     owners: &HashMap<i64, i64>,
 ) -> String {
-    let mut children = HashMap::<i64, Vec<String>>::new();
+    let mut children = crate::nested::unit::scope_forwards(&mut lines, &procedures, near_forwards, owners);
     let mut checking = true;
     for (index, procedure) in procedures.iter().enumerate() {
         let top = lines.len();
