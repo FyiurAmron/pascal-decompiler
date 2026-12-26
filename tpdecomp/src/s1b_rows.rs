@@ -1889,10 +1889,44 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // TPC tests a var Byte in place through ES:DI.
+    fn var_byte_guard(&mut self, pos: i64) -> Option<i64> {
+        let row = self.insns.get(pos as usize..pos as usize + 3)?;
+        let [load, cmp, jump] = row else { return None };
+        let &[0xc4, 0x7e, depth @ 1..=127] = load.raw.as_slice() else { return None };
+        if cmp.raw != [0x26, 0x80, 0x3d, 0] || !matches!(jump.raw.as_slice(), [0x74 | 0x75, _])
+            || row.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let index = self.ctx.slots.iter().position(|s| {
+            s.offset == i64::from(depth) && s.is_var && s.size == 4
+                && s.typename == "Byte" && !s.is_link && !s.is_result
+        })?;
+        let name = s1b_help::param_slot_name(index as i64);
+        let got = ("param".into(), 0, 0, true, 1, jump.mnemonic.clone(),
+                   jump.branch_target?, jump.end() - load.addr);
+        if jump.raw[0] == 0x75 {
+            return self.commit_cond_else(pos, &got, &format!("{name} = 0"));
+        }
+        // A guarded assignment can change the flag through an alias.
+        // Keep the following independent zero test and transfer intact.
+        let next = *self.by_addr.get(&got.6)?;
+        if next <= pos + 3 || self.insns[next as usize].raw != load.raw
+            || self.var_byte_goto_cond(next)? != format!("{name} = 0")
+        {
+            return None;
+        }
+        self.commit_cond(Some(got), pos, Some(&format!("{name} <> 0")))
+    }
+
     /// Twin of `attempt_param_cond`.
     pub fn attempt_param_cond(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.slots.is_empty() || pos + 1 >= self.insns.len() as i64 {
             return RowVerdict::Next;
+        }
+        if let Some(stop) = self.var_byte_guard(pos) {
+            return RowVerdict::Commit(stop);
         }
         let first = crate::span::at(&self.insns, pos);
         let jump = crate::span::at(&self.insns, pos + 1);
@@ -6206,6 +6240,36 @@ impl Engine {
         RowVerdict::Commit(pos + 4)
     }
 
+    // LES loads a var Byte address. JE skips the transfer on zero,
+    // while JNE skips it on nonzero. A string length uses the same
+    // memory operand, so require a recovered Byte slot.
+    fn var_byte_goto_cond(&self, pos: i64) -> Option<String> {
+        let start = usize::try_from(pos).ok()?;
+        let [load, cmp, skip, transfer] = self.insns.get(start..start + 4)? else {
+            return None;
+        };
+        let [0xc4, 0x7e, disp @ 1..=127] = load.raw.as_slice() else {
+            return None;
+        };
+        if load.reloc || cmp.reloc || skip.reloc || cmp.raw != [0x26, 0x80, 0x3d, 0]
+            || !matches!(transfer.raw.as_slice(), [0xeb, _])
+            || insn_end(load) != cmp.addr || insn_end(cmp) != skip.addr
+            || insn_end(skip) != transfer.addr
+        {
+            return None;
+        }
+        let op = match skip.raw.as_slice() {
+            [0x74, 2] => "<>",
+            [0x75, 2] => "=",
+            _ => return None,
+        };
+        let index = self.ctx.slots.iter().position(|slot| {
+            slot.offset == i64::from(*disp) && slot.is_var && slot.size == 4
+                && slot.typename == "Byte" && !slot.is_link && !slot.is_result
+        })?;
+        Some(format!("{} {op} 0", s1b_help::param_slot_name(index as i64)))
+    }
+
     /// Twin of `attempt_param_goto`: param `if` goto.
     pub fn attempt_param_goto(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.slots.is_empty()
@@ -6214,14 +6278,21 @@ impl Engine {
             return RowVerdict::Next;
         }
         let first = crate::span::at(&self.insns, pos);
-        let jump = crate::span::at(&self.insns, pos + 1);
-        let jmp = crate::span::at(&self.insns, pos + 2);
         if first.raw.first() == Some(&0x8a) {
             return self.byte_param_exit(pos);
         }
-        if first.id != X86_INS_CMP || jump.branch_target.is_none() {
+        let (cmp_pos, cond) = if first.id == X86_INS_LES {
+            (pos + 1, self.var_byte_goto_cond(pos))
+        } else if first.id == X86_INS_CMP {
+            (pos, self.param_cond_text(pos, pos + 1))
+        } else {
             return RowVerdict::Next;
-        }
+        };
+        let Some(cond) = cond else {
+            return RowVerdict::Next;
+        };
+        let jump = crate::span::at(&self.insns, cmp_pos + 1);
+        let jmp = crate::span::at(&self.insns, cmp_pos + 2);
         if jump.raw.len() != 2
             || (jmp.id != X86_INS_JMP || has_pfx(&jmp.raw, &[0xF2]))
             || jmp.reloc
@@ -6231,10 +6302,6 @@ impl Engine {
         }
         let jmp_end = insn_end(jmp);
         if jump.branch_target != Some(jmp_end) {
-            return RowVerdict::Next;
-        }
-        let cond = self.param_cond_text(pos, pos + 1);
-        if cond.is_none() {
             return RowVerdict::Next;
         }
         let gtarget = jmp.branch_target.unwrap();
@@ -6262,12 +6329,9 @@ impl Engine {
             }
             _ => return RowVerdict::Next,
         }
-        let total = self.take(
-            pos,
-            first.raw.len() as i64
-                + jump.raw.len() as i64
-                + jmp.raw.len() as i64,
-        );
+        let length = self.insns[pos as usize..=cmp_pos as usize + 2]
+            .iter().map(|ins| ins.raw.len() as i64).sum();
+        let total = self.take(pos, length);
         let Some(total) = total else {
             return RowVerdict::Next;
         };
@@ -6276,7 +6340,7 @@ impl Engine {
         {
             return RowVerdict::Next;
         }
-        let statement = format!("  if {} then {tail}", cond.unwrap());
+        let statement = format!("  if {cond} then {tail}");
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
