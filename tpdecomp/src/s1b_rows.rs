@@ -16955,11 +16955,31 @@ impl Engine {
         RowVerdict::Commit(body_pos)
     }
 
+    /// G+ pushes the capacity directly. Only accept the fixed local
+    /// form here; indexed and far destinations have separate rules.
+    fn literal_to_local(&self, pos: i64) -> Option<(crate::m1::AsgArm, crate::m1::AsgArm, i64, i64)> {
+        use crate::m1::{immediate_local_copy, AsgArm};
+        if !self.ctx.g_plus {
+            return None;
+        }
+        let copy = self.insns.get(pos as usize..pos as usize + 8)?;
+        let (offset, depth, cap) = immediate_local_copy(copy)?;
+        if !self.is_helper(&copy[7], "str_insert")
+            || self.ctx.param_temps.contains_key(&depth)
+            || copy[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let length = copy.iter().map(|insn| insn.raw.len() as i64).sum();
+        Some((AsgArm::Lit(offset), AsgArm::Lea(depth), cap, length))
+    }
+
     /// Twin of `attempt_lea_assign`: frame string assign.
     pub fn attempt_lea_assign(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
-            crate::m1::lea_str_assign(&self.insns, &self.probe_ctx, pos)
+            self.literal_to_local(pos)
+                .or_else(|| crate::m1::lea_str_assign(&self.insns, &self.probe_ctx, pos))
         })
         .ok()
         .flatten();

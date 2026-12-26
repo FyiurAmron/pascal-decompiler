@@ -155,6 +155,15 @@ pub fn trim_local_declarations(
     let Some(bytes) = workspace.checked_mul(256).filter(|&bytes| bytes > 0) else {
         return Ok(());
     };
+    // Expression workspaces become known only after scanning statements.
+    // Keeping a named copy there would allocate the same bytes twice.
+    if ctx.g_plus && body.windows(8).any(|copy| {
+        let Some((_, depth, cap)) = crate::m1::immediate_local_copy(copy) else { return false };
+        depth > ctx.sub_sp.saturating_sub(bytes) && evidence.caps.get(&depth) == Some(&cap)
+            && ctx.frame_locals.get(&depth).is_some_and(|(name, kind)| kind == "string" && referenced(name))
+    }) {
+        return Err("temps");
+    }
     let Some(end) = ctx.sub_sp.checked_sub(bytes).filter(|&end| end >= temps) else {
         return Ok(());
     };
@@ -331,21 +340,56 @@ pub fn partition_locals(
             scalars.push(region);
         }
     }
+    // A far argument can be a single byte. Its speculative 256-byte
+    // slot must not hide a fixed literal copy with a confirmed bound.
+    // A folded array may start at index zero or one; reserve the union
+    // of both possible ranges before treating a copy as independent.
+    let mut fixed = Vec::new();
+    let mut elements = BTreeSet::new();
+    if !evidence.caps.is_empty() {
+        for copy in body.windows(8) {
+            let Some((_, depth, cap)) = crate::m1::immediate_local_copy(copy) else { continue };
+            if evidence.caps.get(&depth) != Some(&cap) || depth % 2 != 0 {
+                continue;
+            }
+            let region = Region::new(depth, cap + 1, "string");
+            if !in_frame(region) || !clean(region)
+                || scalars.iter().any(|&r| r.kind != "byte" && region.overlaps(r))
+            {
+                continue;
+            }
+            if evidence.arrays.iter().any(|(&(folded, stride), &bound)| {
+                stride > 0 && bound > 0 && region.lo <= folded
+                    && region.hi > folded.saturating_sub(stride.saturating_mul(bound))
+            }) {
+                elements.insert(depth);
+            } else {
+                fixed.push(region);
+            }
+        }
+    }
     let mut string_signals = stored;
     string_signals.extend(evidence.caps.iter().filter_map(|(&depth, &cap)| (cap == 255).then_some(depth)));
     string_signals.extend(&evidence.operations);
     let candidates: BTreeSet<_> = string_signals.union(&evidence.arguments).copied()
+        .filter(|depth| !elements.contains(depth))
         .filter(|depth| used.contains(depth) && (string_signals.contains(depth) || !evidence.buffers.contains_key(depth)))
         .filter(|depth| evidence.caps.get(depth).is_none_or(|&cap| cap == 255)).collect();
     let mut open = Vec::new();
     for &depth in &candidates {
         let region = Region::new(depth, 256, "string");
+        if !string_signals.contains(&depth) && overlaps(region, &fixed) {
+            continue;
+        }
         if depth >= 256 && depth % 2 == 0 && in_frame(region) && clean(region) && !overlaps(region, &open) {
             open.push(region);
         }
     }
     let mut sized = Vec::new();
     for (&depth, &cap) in evidence.caps.iter().filter(|&(_, &cap)| cap != 255) {
+        if elements.contains(&depth) {
+            continue;
+        }
         let region = Region::new(depth, cap + 1, "string");
         if depth % 2 == 0 && in_frame(region) && !overlaps(region, &open) && clean(region)
             && !scalars.iter().any(|&other| other.kind != "byte" && region.overlaps(other))

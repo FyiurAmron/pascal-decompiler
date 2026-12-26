@@ -1973,6 +1973,23 @@ fn string_capacity_push(v: &[MInsn], pos: i64, g_plus: bool) -> Option<(i64, i64
     Some((i64::from(u16::from_le_bytes([*lo, *hi])), pos + 2))
 }
 
+/// CS literal and fixed SS local with an immediate capacity. The caller
+/// checks the helper identity (or requires independent capacity evidence).
+pub(crate) fn immediate_local_copy(v: &[MInsn]) -> Option<(i64, i64, i64)> {
+    if v.first()?.raw.first() != Some(&0xbf) {
+        return None;
+    }
+    let ("lit", offset, _) = str_chain_arm(v, 0)? else { return None };
+    let (depth, _) = lea_str_arm(v, 3)?;
+    let (cap, call) = string_capacity_push(v, 6, true)?;
+    if depth <= cap || (depth <= 128) != (v[3].raw.len() == 3)
+        || v.get(call as usize)?.id != X86_INS_LCALL
+    {
+        return None;
+    }
+    Some((offset, depth, cap))
+}
+
 /// One address arm of a `lea_str_assign` hit.
 #[derive(Clone, Copy)]
 pub enum AsgArm {
