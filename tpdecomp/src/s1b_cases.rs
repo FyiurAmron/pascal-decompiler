@@ -280,16 +280,45 @@ impl Engine {
             return None;
         }
         let matrix = self.matrix_selector(pos);
+        let v = &self.insns;
+        let global = unit && matches!(v.get(pos)?.raw.as_slice(), [0xa0, _, _]);
+        let mut nested_end = None;
         let (mut text, mut kind, byte) = if let Some((element, _)) = &matrix {
             (format!("ShortInt({element})"), "shortint".into(), true)
+        } else if global {
+            // Unsigned range branches determine the selector's type even
+            // when the recovered DS declaration is signed.
+            let (name, kind, _) = self.retained_case_selector(pos)?;
+            let text = match kind.as_str() {
+                "byte" => name,
+                "shortint" => format!("Byte({name})"),
+                _ => return None,
+            };
+            (text, "byte".into(), true)
         } else { self.case_selector(pos)? };
-        let v = &self.insns;
-        if unit && matrix.is_none() {
-            // A signed range over a local Byte retains AL on each miss.
-            if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 128..=255])
-                || v.get(pos + 2)?.raw.first() != Some(&0x7c) { return None; }
-            text = format!("ShortInt({text})");
-            kind = "shortint".into();
+        if unit && matrix.is_none() && !global {
+            if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 128..=255]) {
+                return None;
+            }
+            match v.get(pos + 2)?.raw.first()? {
+                0x7c => {
+                    text = format!("ShortInt({text})");
+                    kind = "shortint".into();
+                }
+                0x72 => {
+                    // A final nested case can reload AL and share the
+                    // enclosing case's exit, even with just one range.
+                    let miss = arm_test(v, pos + 1, true, false)?.miss;
+                    if !self.found.cases.values().any(|(_, end, _, arms, _)|
+                        *end == miss && arms.last().is_some_and(|arm|
+                            arm.1 <= v[pos].addr && arm.2 == miss && arm.3.is_none()))
+                    {
+                        return None;
+                    }
+                    nested_end = Some(miss);
+                }
+                _ => return None,
+            }
         }
         let signed = matches!(kind.as_str(), "integer" | "shortint");
         let index = |addr: i64| self.by_addr.get(&addr).map(|&at| at as usize);
@@ -302,15 +331,20 @@ impl Engine {
         let mut seen = HashSet::new();
         let mut cur = first_test;
         let mut ranged = false;
+        let mut has_range = false;
         loop {
             let test = arm_test(v, cur, byte, signed)?;
+            if (global || nested_end.is_some()) && test.miss <= test.body {
+                return None;
+            }
             for label in &test.labels {
                 let (low, high) = match *label { Label::Value(x) => (x, x), Label::Range(a, b) => (a, b) };
-                if unit && high > 127 || high - low > 4096 || !(low..=high).all(|value| seen.insert(value)) {
+                if unit && signed && high > 127 || high - low > 4096 || !(low..=high).all(|value| seen.insert(value)) {
                     return None;
                 }
             }
-            ranged |= test.labels.len() > 1 || test.labels.iter().any(|label| matches!(label, Label::Range(..)));
+            has_range |= test.labels.iter().any(|label| matches!(label, Label::Range(..)));
+            ranged |= test.labels.len() > 1 || has_range;
             let test_addr = v[cur].addr;
             let label = test.labels.iter().map(|&label| spell(label, &kind)).collect::<Vec<_>>().join(", ");
             claim.extend(cur..cur + test.count);
@@ -355,7 +389,11 @@ impl Engine {
             return None;
         }
         let end = end?;
-        if unit && (arms.len() < 2 || claim.iter().any(|&at| self.ctx.unlifted_sites.contains(&v[at].addr))
+        if (global || nested_end.is_some()) && !has_range
+            || nested_end.is_some_and(|miss| end != miss || arms.len() != 1) {
+            return None;
+        }
+        if unit && (arms.len() < 2 && nested_end.is_none() || claim.iter().any(|&at| self.ctx.unlifted_sites.contains(&v[at].addr))
             || claim.iter().any(|&at| self.jumpers.get(&v[at].addr).is_some_and(|sources| {
                 at != pos && sources.iter().any(|&addr| {
                     // A nested case may converge on its enclosing arm's
@@ -401,6 +439,32 @@ mod native_tests {
     use super::*;
 
     #[test]
+    fn unsigned_global_and_nested_local_ranges_share_exit() {
+        let bytes = [
+            0xa0, 0, 0, 0x3c, 1, 0x75, 3, 0x90, 0xeb, 21,
+            0x3c, 5, 0x72, 17, 0x3c, 8, 0x77, 13, 0x90,
+            0x8a, 0x46, 0xfe, 0x3c, 128, 0x72, 5, 0x3c, 200, 0x77, 1, 0x90, 0x90,
+        ];
+        let mut ctx = crate::s1b::SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64, ..Default::default()
+        };
+        ctx.variables.insert(0, ("B".into(), "shortint".into()));
+        ctx.frame_locals.insert(2, ("I".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        assert_eq!(e.commit_case_ranges(10), None);
+        e.insns[8].branch_target = Some(30);
+        assert_eq!(e.commit_case_ranges(0), None);
+        assert!(e.consumed.is_empty());
+        e.insns[8].branch_target = Some(31);
+        assert_eq!(e.commit_case_ranges(0), Some(1));
+        assert_eq!(e.found.cases[&0].2, "  case Byte(B) of");
+        assert_eq!(e.found.cases[&0].3[1].4, "5..8");
+        assert_eq!(e.commit_case_ranges(10), Some(11));
+        assert_eq!(e.found.cases[&19].3[0].4, "128..200");
+        assert!([3, 9, 15].iter().all(|i| !e.consumed.contains(i)));
+    }
+
+    #[test]
     fn signed_long_range_requires_a_shared_miss() {
         let bytes = [0x3c, 0, 0x74, 14, 0x3c, 11, 0x7d, 3, 0xe9, 0xfe, 0,
             0x3c, 14, 0x7e, 3, 0xe9, 0xf7, 0, 0x90];
@@ -411,6 +475,28 @@ mod native_tests {
         assert!(arm_test(&v, 0, true, false).is_none());
         v[7].branch_target = Some(264);
         assert!(arm_test(&v, 0, true, true).is_none());
+    }
+
+    #[test]
+    fn deep_byte_case_ends_in_unsigned_range_list() {
+        let bytes = [0x8a, 0x86, 0x38, 0xff,
+            0x3c, 1, 0x75, 3, 0x90, 0xeb, 17,
+            0x3c, 20, 0x72, 4, 0x3c, 23, 0x76, 8,
+            0x3c, 5, 0x72, 5, 0x3c, 8, 0x77, 1, 0x90, 0x90];
+        let mut ctx = crate::s1b::SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64, ..Default::default()
+        };
+        ctx.frame_locals.insert(200, ("Key".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.jumpers.entry(19).or_default().push(8);
+        assert_eq!(e.commit_case_ranges(0), None);
+        e.jumpers.get_mut(&19).unwrap().pop();
+        assert_eq!(e.commit_case_ranges(0), Some(1));
+        let case = &e.found.cases[&0];
+        assert_eq!(case.2, "  case Key of");
+        assert_eq!(case.3[1].4, "20..23, 5..8");
+        assert_eq!((case.1, case.4), (28, None));
+        assert!(!e.consumed.contains(&3) && !e.consumed.contains(&13));
     }
 
     #[test]
