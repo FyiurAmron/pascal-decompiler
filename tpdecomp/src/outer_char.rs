@@ -56,11 +56,14 @@ impl Engine {
             if !self.ctx.g_plus {
                 return None;
             }
-            let line = self.outer_row_char(code.get(..16)?, &mut views)?;
+            if code.get(1)?.raw.starts_with(&[0x36, 0x80]) {
+                return self.outer_char_scan(pos);
+            }
+            let (cell, value) = self.outer_row_char(code.get(1..16)?, false, &mut views)?;
             if !self.ctx.compose && views.is_empty() {
                 return None;
             }
-            (16, line)
+            (16, format!("  {cell} := {value};"))
         } else {
             (13, self.outer_upcase(code.get(..13)?)?)
         };
@@ -104,10 +107,42 @@ impl Engine {
         })
     }
 
+    // The first comparison leaves DI pointing at the parent for the
+    // subscript calculation. The loop body must reload it after indexing.
+    fn outer_char_scan(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..22)?;
+        let [0x36, 0x8a, mode @ (0x45 | 0x85), disp @ ..] = code[3].raw.as_slice() else {
+            return None;
+        };
+        let end = code[21].end();
+        if code[1].raw.strip_prefix(&[0x36, 0x80, *mode + 0x38])?.strip_suffix(&[1])? != disp
+            || code[20].raw.strip_prefix(&[0x36, 0xfe, *mode + 8])? != disp
+            || code[19].raw != LINK
+            || code[2].raw.first()? != &0x76 || code[2].branch_target != Some(end)
+            || code[18].raw.first()? != &0x75 || code[18].branch_target != Some(end)
+            || code[21].raw.first()? != &0xeb || code[21].branch_target != Some(code[0].addr)
+            || code.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || code.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+            || self.take(pos, end - code[0].addr)? != pos + 22
+        {
+            return None;
+        }
+        let mut views = Vec::new();
+        let (cell, value) = self.outer_row_char(&code[3..18], true, &mut views)?;
+        let col = self.row_index_byte(&code[3], &code[4])?;
+        let line = format!("  while ({col} > 1) and ({cell} = {value}) do Dec({col});");
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.ctx.index_views.extend(views);
+        self.commit_flat(pos, pos + 22, line);
+        Some(pos + 22)
+    }
+
     // The column expression is saved first, then the row sum is
     // multiplied by the declared short-string width (including length).
-    fn outer_row_char(&self, code: &[MInsn], views: &mut Vec<(String, String)>) -> Option<String> {
-        let [_, col, z1, dec_col, cx, right, z2, dx, left, z3, sum, dec_row, mul, row, column, store] = code else {
+    fn outer_row_char(&self, code: &[MInsn], compare: bool, views: &mut Vec<(String, String)>) -> Option<(String, String)> {
+        let [col, z1, dec_col, cx, right, z2, dx, left, z3, sum, dec_row, mul, row, column, store] = code else {
             return None;
         };
         if [z1, z2, z3].iter().any(|i| i.raw != [0x30, 0xe4])
@@ -118,11 +153,15 @@ impl Engine {
             return None;
         }
         let stride = super::outer_string::row_stride(mul)?;
-        let [0x36, 0xc6, 0x45 | 0x85, disp @ .., value] = store.raw.as_slice() else { return None };
+        let (disp, value) = match (compare, store.raw.as_slice()) {
+            (false, [0x36, 0xc6, 0x45 | 0x85, disp @ .., value])
+            | (true, [0x36, 0x80, 0x7d | 0xbd, disp @ .., value]) => (disp, value),
+            _ => return None,
+        };
         let folded = -displacement(disp)?;
         let name = self.outer_string_view(folded, stride, views)?;
-        Some(format!("  {name}[{} + {} - 1][{} - 1] := {};",
+        Some((format!("{name}[{} + {} - 1][{} - 1]",
             self.row_index_byte(left, z3)?, self.row_index_byte(right, z2)?,
-            self.row_index_byte(col, z1)?, char_literal(i64::from(*value))))
+            self.row_index_byte(col, z1)?), char_literal(i64::from(*value))))
     }
 }

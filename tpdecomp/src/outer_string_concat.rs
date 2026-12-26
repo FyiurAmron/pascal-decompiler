@@ -332,6 +332,33 @@ mod tests {
     }
 
     #[test]
+    fn row_scan_requires_shared_exit_and_same_counter() {
+        let mut bytes = vec![
+            0x8b, 0x7e, 4, 0x36, 0x80, 0x7d, 0xfe, 1, 0x76, 0,
+            0x36, 0x8a, 0x45, 0xfe, 0x30, 0xe4, 0x48, 0x8b, 0xc8,
+            0x36, 0x8a, 0x85, 0, 0xff, 0x30, 0xe4, 0x8b, 0xd0,
+            0x36, 0x8a, 0x85, 2, 0xff, 0x30, 0xe4, 3, 0xc2, 0x48,
+            0x6b, 0xc0, 27, 3, 0xf8, 3, 0xf9, 0x36, 0x80, 0xbd, 0xe5, 0xfd, 32,
+            0x75, 9, 0x8b, 0x7e, 4, 0x36, 0xfe, 0x4d, 0xfe, 0xeb, 0,
+        ];
+        let len = bytes.len();
+        bytes[9] = (len - 10) as u8;
+        bytes[len - 1] = (256 - len) as u8;
+        let mut ctx = scan(true).ctx.clone();
+        ctx.body_end = len as i64;
+        ctx.outer_frames.get_mut(&0).unwrap().insert(2, ("J".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.insns[18].branch_target = None;
+        assert_eq!(e.outer_char_store(0), None);
+        e.insns[18].branch_target = Some(len as i64);
+        e.insns[20].raw[3] = 0xff;
+        assert_eq!(e.outer_char_store(0), None);
+        e.insns[20].raw[3] = 0xfe;
+        assert_eq!(e.outer_char_store(0), Some(22));
+        assert_eq!(e.found.flats[&0].1, ["  while (J > 1) and (L200[L254 + L256 - 1][J - 1] = ' ') do Dec(J);"]);
+    }
+
+    #[test]
     fn buffer_view_requires_two_complete_rows_and_matching_write() {
         let mut e = scan(true);
         e.ctx.outer_frames.get_mut(&0).unwrap().shift_remove(&512);

@@ -188,6 +188,56 @@ impl Engine {
         Some(Endpoint { next, text, capacity, outer: kind == "outer", literal: (kind == "lit").then_some(id), view: None })
     }
 
+    // A circular search stops at the sentinel or a prefix match. A previous
+    // bounded assignment establishes the view over a captured length byte.
+    pub(super) fn prefix_search(&mut self, pos: i64) -> Option<i64> {
+        let at = pos as usize;
+        let code = self.insns.get(at..at + 27)?;
+        let back = &code[26];
+        if !matches!(back.raw.as_slice(), [0xeb, _]) || back.branch_target? != code[0].addr
+            || [2usize, 17].into_iter().any(|i| code[i].raw.first() != Some(&0x74)
+                || code[i].branch_target != Some(back.end()))
+            || code[0].raw != code[7].raw || code[0].raw != code[18].raw
+            || code[16].raw != [0x3d, 1, 0] || !self.is_helper(&code[15], "str_pos")
+            || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr))
+            || code.windows(2).any(|p| p[0].end() != p[1].addr)
+        {
+            return None;
+        }
+        let local = |i: usize, op| {
+            let (&opcode, operand) = code[i].raw.split_first()?;
+            if opcode != op { return None; }
+            let (0, s1b_help::ImulSource::Frame(d)) = s1b_help::index_operand(None, operand)?
+                else { return None };
+            self.scalar_local_text(d, &["byte"])
+        };
+        let index = local(0, 0x8a)?;
+        let limit = local(1, 0x3a)?;
+        if index == limit || local(25, 0x88)? != index { return None; }
+        let row = self.declared_row(pos + 7)?;
+        if row.view.is_some() || row.next != pos + 15 { return None; }
+        let (8, step) = self.outer_mod_step(pos + 18, &code[18..])? else { return None };
+        let disp = self.outer_address_disp(pos + 3)?;
+        let (anchor, kind) = self.outer_local(disp)?;
+        if kind != "byte" { return None; }
+        let cap = self.insns[..at].windows(6).rev().find_map(|arm| {
+            if !self.is_helper(&arm[5], "str_insert")
+                || crate::nested::unit_arrays::fixed_strings::address_disp(&arm[..4])? != disp
+            { return None; }
+            s1b_help::push_immediate(&arm[4])
+        })?;
+        if !(1..=255).contains(&cap) || cap >= -disp { return None; }
+        let name = format!("Prefix{}", -disp);
+        let decl = format!("string[{cap}] absolute {anchor}");
+        if self.ctx.index_views.get(&name).is_some_and(|old| *old != decl) { return None; }
+        let line = format!("  while ({index} <> {limit}) and (Pos({name}, {}) <> 1) do{}", row.text, &step[1..]);
+        let stop = self.take_rtl(pos, back.end() - code[0].addr)?;
+        self.straight_group(pos, 27)?;
+        self.commit_line(pos, stop, line)?;
+        self.ctx.index_views.insert(name, decl);
+        Some(stop)
+    }
+
     pub(super) fn outer_string_assignment(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus { return None; }
         if matches!(self.insns.get(pos as usize)?.raw.first(), Some(0x8d | 0xbf)) {
@@ -392,6 +442,36 @@ mod tests {
     }
 
     #[test]
+    fn circular_prefix_search_requires_shared_exit_and_bounded_pattern() {
+        let mut e = example(b"\x8b\x7e\x04\x81\xc7\x00\xfe\x16\x57\x6a\x08\x9a\x08\x00\x03\x00\
+            \x8a\x46\xff\x3a\x46\xfe\x74\x3b\x8b\x7e\x04\x81\xc7\x00\xfe\x16\x57\
+            \x8a\x46\xff\x30\xe4\x6b\xc0\x09\x8b\x7e\x04\x03\xf8\x81\xc7\xd7\xfe\x16\x57\
+            \x9a\x0a\x00\x03\x00\x3d\x01\x00\x74\x15\x8a\x46\xff\x30\xe4\x8b\x7e\x04\
+            \x99\x36\xf7\xbd\x80\xfe\x92\x40\x88\x46\xff\xeb\xbd");
+        e.ctx.helpers.insert(10, HelperMirror {
+            name: "str_pos".into(), pops: 8, framed: true, note: String::new(),
+        });
+        e.ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        e.ctx.frame_locals.insert(2, ("J".into(), "byte".into()));
+        let frame = e.ctx.outer_frames.get_mut(&0).unwrap();
+        frame.insert(512, ("Len".into(), "byte".into()));
+        frame.insert(384, ("N".into(), "word".into()));
+        frame.insert(288, ("Rows".into(), "array:297:9:1".into()));
+        e.ctx.bundle_rows = true;
+        let target = e.insns[8].branch_target.take();
+        assert_eq!(e.outer_byte_arithmetic(6), None);
+        e.insns[8].branch_target = target;
+        e.insns[1].raw[2] = 1;
+        assert_eq!(e.outer_byte_arithmetic(6), None);
+        e.insns[1].raw[2] = 0;
+        assert_eq!(e.outer_byte_arithmetic(6), Some(33));
+        assert_eq!(e.ctx.index_views["Prefix512"], "string[8] absolute Len");
+        assert_eq!(e.found.flats[&16].1, [
+            "  while (I <> J) and (Pos(Prefix512, Rows[I]) <> 1) do I := I mod Integer(N) + 1;",
+        ]);
+    }
+
+    #[test]
     fn val_of_outer_copy_requires_byte_args_and_word_outputs() {
         let mut e = example(b"\x8d\xbe\xf0\xfe\x16\x57\x8b\x7e\x04\x81\xc7\xea\xff\x16\x57\
             \x8a\x46\xff\x30\xe4\x50\x8a\x46\xfe\x30\xe4\x50\x9a\x09\x00\x03\x00\
@@ -533,6 +613,41 @@ mod tests {
         e.ctx.string_caps.insert(0x1234, 8);
         assert_eq!(e.outer_string_assignment(0), Some(8));
         assert_eq!(e.found.flats[&0].1, ["  S := L258;"]);
+    }
+
+    #[test]
+    fn far_row_scan_checks_membership_edges_and_row_bias() {
+        let mut code = b"\x8b\x7e\x04\x36\x80\x7d\xfa\x0b\x77\x3d\x36\x8a\x45\xfa\x30\xe4\
+            \x8b\xd0\x8b\x7e\x04\x36\x8b\x7d\x04\x36\x8a\x85\x00\xff\x30\xe4\
+            \x6b\xc0\x0c\x8b\x7e\x04\x36\x8b\x7d\x04\x36\xc4\x7d\x06\x03\xf8\
+            \x03\xfa\x26\x8a\x45\xf4\x3c\x09\x74\x04\x3c\x20\x75\x09\x8b\x7e\
+            \x04\x36\xfe\x45\xfa\xeb\xb9".to_vec();
+        let engine = |bytes: &[u8]| {
+            let mut e = example(bytes);
+            e.ctx.nested_owners.insert(0, 100);
+            e.ctx.nested_owners.insert(100, 200);
+            e.ctx.params.insert(100, e.ctx.slots.clone());
+            e.ctx.params.insert(200, vec![ParamSlotMirror {
+                offset: 6, size: 4, is_var: true, typename: "Byte".into(), capacity: None,
+                is_link: false, is_result: false,
+            }]);
+            e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[("L6".into(), "Byte".into(), 1)]));
+            e.ctx.outer_frames.insert(100, crate::nested::frame_of(&[("L256".into(), "Byte".into(), 1)]));
+            e
+        };
+        let mut e = engine(&code);
+        assert_eq!(e.far_row_scan(0), Some(24));
+        assert_eq!(e.found.flats[&0].1, ["  while (L6 <= 11) and (RowsA011[L256][L6] in [#9,#32]) do Inc(L6);"]);
+        code[60] = 0x74;
+        assert_eq!(engine(&code).far_row_scan(0), None);
+        code[57] = 13;
+        let mut e = engine(&code);
+        assert_eq!(e.far_row_scan(0), Some(24));
+        assert!(e.found.flats[&0].1[0].contains("and not ("));
+        code[53] += 1;
+        let mut e = engine(&code);
+        assert_eq!(e.far_row_scan(0), None);
+        assert!(e.ctx.index_views.is_empty());
     }
 
     #[test]

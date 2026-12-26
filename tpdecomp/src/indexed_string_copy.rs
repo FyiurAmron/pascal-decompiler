@@ -8,6 +8,10 @@ use crate::s1b::STATEMENT_CAP;
 
 const LINK: [u8; 3] = [0x8b, 0x7e, 4];
 
+fn row_view(base: &str, cap: i64) -> (String, String) {
+    (format!("Rows{base}{cap}"), format!("array[1..255] of string[{cap}] absolute {base}"))
+}
+
 struct Assignment {
     count: usize,
     levels: i64,
@@ -20,6 +24,57 @@ fn same(a: &[MInsn], b: &[MInsn]) -> bool {
 }
 
 impl Engine {
+    // A bounded scan saves the column in DX before computing the row.
+    // The first equality either skips the second test or exits the loop.
+    pub(crate) fn far_row_scan(&mut self, pos: i64) -> Option<i64> {
+        let v = self.insns.get(pos as usize..)?.get(..24)?;
+        let &[0x36, 0x80, 0x7d, d, limit] = v[1].raw.as_slice() else { return None };
+        let exit = v[23].end();
+        if !self.ctx.g_plus || v[0].raw != LINK || v[2].raw.first() != Some(&0x77)
+            || v[2].branch_target != Some(exit) || v[3].raw != [0x36, 0x8a, 0x45, d]
+            || v[4].raw != [0x30, 0xe4] || v[5].raw != [0x8b, 0xd0]
+            || v[6].raw != LINK || v[7].raw != [0x36, 0x8b, 0x7d, 4]
+            || v[9].raw != v[4].raw || !same(&v[6..8], &v[11..13])
+            || v[14].raw != [3, 0xf8] || v[15].raw != [3, 0xfa]
+            || v[18].raw.first() != Some(&0x74) || v[20].branch_target != Some(exit)
+            || v[21].raw != LINK || v[22].raw != [0x36, 0xfe, 0x45, d]
+            || v[23].raw.first() != Some(&0xeb) || v[23].branch_target != Some(v[0].addr)
+        {
+            return None;
+        }
+        let &[0x3c, lo] = v[17].raw.as_slice() else { return None };
+        let &[0x3c, hi] = v[19].raw.as_slice() else { return None };
+        let neg = match (v[20].raw.first()?, v[18].branch_target?) {
+            (0x75, addr) if addr == v[21].addr
+                && self.jumpers.get(&addr)?.as_slice() == [v[18].addr] => "",
+            (0x74, addr) if addr == exit && !self.jumpers.contains_key(&v[21].addr) => "not ",
+            _ => return None,
+        };
+        let stride = super::outer_string::row_stride(&v[10])?;
+        let cap = stride - 1;
+        let base = self.far_base(pos + 11)?;
+        if hi <= lo.saturating_add(1) || cap != i64::from(limit) || stride > 127
+            || v[16].raw != [0x26, 0x8a, 0x45, (-stride) as u8]
+            || base.end != pos + 14 || !base.is_var || base.typename != "Byte"
+            || self.straight_group(pos, 21)? != pos + 21
+            || self.straight_group(pos + 21, 3)? != pos + 24
+            || v[20].end() != v[21].addr
+            || v[1..21].iter().chain(&v[22..]).any(|i| self.label_addrs.contains(&i.addr))
+        {
+            return None;
+        }
+        let col = self.row_index_byte(&v[3], &v[4])?;
+        let row = self.row_index_at(2, &v[8], &v[9])?;
+        let (rows, view) = row_view(&base.name, cap);
+        let line = format!("  while ({col} <= {limit}) and {neg}({rows}[{row}][{col}] in [#{lo},#{hi}]) do Inc({col});");
+        if line.len() > STATEMENT_CAP || self.ctx.index_views.get(&rows).is_some_and(|old| old != &view) {
+            return None;
+        }
+        self.ctx.index_views.insert(rows, view);
+        self.commit_flat(pos, pos + 24, line);
+        Some(pos + 24)
+    }
+
     // TPC reuses DI for a Pointer in the index owner's frame. A second
     // walk before LES is consistent with a var array. Require a private
     // target and two frame addresses at every call before changing its ABI.
@@ -215,8 +270,8 @@ impl Engine {
         let cap = stride - 1;
         let array = format!("array[1..255] of string[{cap}]");
         let (rows, view) = if base.is_var && base.typename == "Byte" {
-            let name = format!("Rows{}{cap}", base.name);
-            (name.clone(), (name, format!("{array} absolute {}", base.name)))
+            let view = row_view(&base.name, cap);
+            (view.0.clone(), view)
         } else if !base.is_var && base.typename == "Pointer" && !self.ctx.compose && base.hops != level {
             // An untyped pointer must be dereferenced before casting the array.
             let ty = format!("TStringRows{cap}");

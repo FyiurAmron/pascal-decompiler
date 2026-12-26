@@ -34,9 +34,18 @@ impl Engine {
         if code.first()?.raw.first() == Some(&0xa0) {
             return self.outer_inc_choice(pos);
         }
+        if code.get(1)?.raw.first() == Some(&0x3a) {
+            return self.prefix_search(pos);
+        }
         if code.get(2).is_some_and(|i| i.raw == [0x8b, 0xd0]) {
             return self.outer_sum_guard(pos);
         }
+        if code.get(5).is_some_and(|i| i.raw == [0x36, 0x8b, 0x7d, 4]) {
+            if let Some(stop) = self.outer_length_limit(pos) {
+                return Some(stop);
+            }
+        }
+        let code = self.insns.get(pos as usize..)?;
         let (count, line) = if code.first()?.raw.first() == Some(&0xa1) {
             self.outer_quotients(code)?
         } else if code.first()?.raw != [0x8b, 0x7e, 4] {
@@ -181,6 +190,48 @@ impl Engine {
         Some(stop)
     }
 
+    // Length of a grandparent string row, plus one. The comparison
+    // leaves DI on the parent, so the assignment omits the first link.
+    fn outer_length_limit(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..28)?;
+        let link = [0x8b, 0x7e, 4];
+        let jump = &code[27];
+        let target = jump.branch_target?;
+        if code[0].raw != link || code[4].raw != link || code[5].raw != [0x36, 0x8b, 0x7d, 4]
+            || code[6].raw != [3, 0xf8] || code[8].raw != [0x30, 0xe4] || code[9].raw != [0x40]
+            || code[10].raw != [0x8b, 0xd0] || code[11].raw != link || code[13].raw != [0x98]
+            || code[14].raw != [0x3b, 0xc2] || code[15].raw.first() != Some(&0x7e)
+            || code[15].branch_target != Some(jump.end())
+            || code[1..10].iter().zip(&code[16..25]).any(|(a, b)| a.raw != b.raw)
+            || code[25].raw != link || jump.raw.first() != Some(&0xeb)
+            || target <= jump.end() || !self.by_addr.contains_key(&target)
+            || code.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+            || self.cond_crossed(code[0].addr, jump.end())
+        {
+            return None;
+        }
+        let stride = super::outer_string::row_stride(&code[3])?;
+        let rows = self.outer_string_array(2, -ss(&code[7], 0x8a, 0x45)?, stride)?;
+        let index = self.row_index_byte(&code[1], &code[2])?;
+        let signed = self.row_index_byte(&code[12], &code[13])?;
+        let dest = self.captured_byte(&code[26], 0x88, 0x45)?;
+        if ss(&code[12], 0x8a, 0x45)? != ss(&code[26], 0x88, 0x45)? {
+            return None;
+        }
+        let rhs = format!("Length({rows}[{index}]) + 1");
+        let header = format!("  if {signed} > {rhs} then");
+        let store = format!("  {dest} := {rhs};");
+        let stop = self.straight_group(pos, code.len())?;
+        if header.len().max(store.len()) > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.found.conds.insert(code[0].addr, (jump.end(), header, code[16].addr));
+        self.found.flats.insert(code[16].addr, (jump.addr, vec![store]));
+        self.found.gotos.insert(jump.addr, (target, format!("  goto L{target:04X};"), jump.end()));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
     // The local right operand survives the link load in DX. DI then
     // serves both the left operand and the signed upper bound.
     fn outer_sum_guard(&mut self, pos: i64) -> Option<i64> {
@@ -308,7 +359,7 @@ impl Engine {
         (ty == "byte" && (depth <= 128) == (ins.raw.len() == 3)).then_some(name)
     }
 
-    fn outer_mod_step(&self, pos: i64, code: &[MInsn]) -> Option<(usize, String)> {
+    pub(super) fn outer_mod_step(&self, pos: i64, code: &[MInsn]) -> Option<(usize, String)> {
         let src = self.local_al_byte(pos, 0x8a)?;
         if code.get(1)?.raw != [0x30, 0xe4] { return None }
         let reload = code.get(2)?.raw == [0x8b, 0x7e, 4];
@@ -485,6 +536,33 @@ mod tests {
             assert_eq!(e.outer_byte_arithmetic(0), Some(count as i64));
             let x = if bias.is_empty() { "X" } else { "(X - 120)" };
             assert_eq!(e.found.flats[&10].1, [format!("  B := {x} div 20; C := Y div 20;")]);
+        }
+    }
+
+    #[test]
+    fn row_length_limit_requires_matching_row_and_destination() {
+        let row = b"\x36\x8a\x45\xfe\x98\x6b\xc0\x09\x8b\x7e\x04\x36\x8b\x7d\x04\
+                    \x03\xf8\x36\x8a\x45\xd9\x30\xe4\x40";
+        let bytes = [&b"\x8b\x7e\x04"[..], row,
+            b"\x8b\xd0\x8b\x7e\x04\x36\x8a\x45\xff\x98\x3b\xc2\x7e\x21",
+            row, b"\x8b\x7e\x04\x36\x88\x45\xff\xeb\x01\x90\x90"].concat();
+        let make = || {
+            let mut ctx = example().ctx;
+            ctx.body_end = 10 + bytes.len() as i64;
+            ctx.nested_owners.insert(1, 0);
+            ctx.outer_frames.insert(5, [(1, ("Col".into(), "byte".into())),
+                (2, ("I".into(), "byte".into()))].into());
+            ctx.outer_frames.insert(1, [(30, ("Rows".into(), "array:39:9:1".into()))].into());
+            Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false)
+        };
+        let mut e = make();
+        assert_eq!(e.outer_byte_arithmetic(0), Some(28));
+        assert_eq!(e.found.conds[&10].1, "  if ShortInt(Col) > Length(Rows[ShortInt(I)]) + 1 then");
+        assert_eq!(e.found.flats[&e.insns[16].addr].1[0], "  Col := Length(Rows[ShortInt(I)]) + 1;");
+        for (i, j) in [(16, 3), (26, 3), (15, 0)] {
+            let mut e = make();
+            e.insns[i].raw[j] ^= 1;
+            assert_eq!(e.outer_byte_arithmetic(0), None);
         }
     }
 
