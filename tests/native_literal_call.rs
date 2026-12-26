@@ -32,6 +32,17 @@ fn local_with_slots(code: &[u8], slots: Vec<ParamSlotMirror>) -> Engine {
 }
 
 #[test]
+fn pointer_components_require_word_formals_and_a_pointer() {
+    let code = b"\xc4\x3e\x00\x02\x06\xc4\x3e\x00\x02\x57\x6a\x14\xe8\x11\x00";
+    let mut e = local_with_slots(code, vec![slot(8, "Word"), slot(6, "Word"), slot(4, "Word")]);
+    e.ctx.variables.insert(512, ("Buf".into(), "integer".into()));
+    assert_eq!(e.attempt_param_call(0), RowVerdict::Next);
+    e.ctx.variables.insert(512, ("Buf".into(), "pointer".into()));
+    assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(6));
+    assert_eq!(e.found.flats[&0].1, ["  Paint(Seg(Buf^), Ofs(Buf^), 20);"]);
+}
+
+#[test]
 fn byte_literals_in_near_and_far_procedures() {
     // TPC 7.0, TPD174C.PAS: P01DA(189, 0) emits 6A BD 6A 00.
     let mut near = local(b"\x6a\xbd\x6a\x00\xe8\x19\x00");

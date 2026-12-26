@@ -17649,6 +17649,13 @@ impl Engine {
         for (slot, (kind, pushes, start)) in
             declarable.iter().skip(items.len()).zip(args.iter())
         {
+            if matches!(*kind, "segment" | "offset") {
+                let Some(text) = self.pointer_component(&self.insns[*start as usize], kind, slot) else {
+                    return RowVerdict::Next;
+                };
+                items.push(text);
+                continue;
+            }
             if *kind == "immediate" {
                 let Some(text) = literal_call::argument(&self.insns[*start as usize], slot) else {
                     return RowVerdict::Next;
