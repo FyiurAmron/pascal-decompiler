@@ -10,6 +10,8 @@ use std::collections::HashMap;
 
 #[path = "guarded_word_add.rs"]
 mod guarded_word_add;
+#[path = "frame_relations.rs"]
+mod frame_relations;
 #[path = "record_call.rs"]
 mod record_call;
 #[path = "outer_string.rs"]
@@ -2567,6 +2569,7 @@ impl Engine {
         .flatten();
         let Some(got) = got else {
             return self.deep_word_call_guard(pos).or_else(|| self.signed_frame_guard(pos))
+                .or_else(|| self.frame_relation_guard(pos))
                 .or_else(|| self.array_char_if(pos))
                 .map_or(RowVerdict::Next, RowVerdict::Commit);
         };
