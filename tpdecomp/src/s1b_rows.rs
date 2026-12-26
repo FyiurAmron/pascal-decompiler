@@ -2295,10 +2295,10 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `_far_long_update` (probes/py/farcarry_probe.py).
+    /// Preserve carry propagation and the order of the two word stores.
     fn far_long_update(&self, pos: i64) -> Option<(String, i64)> {
         let body = self.insns.get(pos as usize..)?;
-        if body.len() < 7 || body[1].raw != [0x99] {
+        if body.len() < 6 || body[1].raw != [0x99] {
             return None;
         }
         let (0, ("frame", disp)) = s1a::reg_load(&body[0])? else {
@@ -2308,22 +2308,44 @@ impl Engine {
             return None;
         }
         let src = s1b_help::word_ref_text(&self.ctx, "frame", disp, "integer")?;
-        let (op, les, len) = if body[2].raw == [0x8b, 0xc8] {
-            if body.len() < 11 || body[3].raw != [0x8b, 0xda]
+        let sub = body[2].raw == [0x8b, 0xc8];
+        if sub && body[3].raw != [0x8b, 0xda] {
+            return None;
+        }
+        let (op, les, len) = if sub { ("-", 4, 11) } else { ("+", 2, 7) };
+        let opcode: &[u8] = if sub { &[0xa1] } else { &[0x03, 0x06] };
+        if let Some(low) = body[les].raw.strip_prefix(opcode) {
+            let [a, b] = *low else { return None };
+            let addr = u16::from_le_bytes([a, b]);
+            let seq = body.get(..len - 1)?;
+            if addr > 0xfffc || seq.iter().any(|i| i.reloc) {
+                return None;
+            }
+            let [c, d] = (addr + 2).to_le_bytes();
+            if seq[len - 3].raw != [0xa3, a, b] || seq[len - 2].raw != [0x89, 0x16, c, d]
+                || (sub && (seq[5].raw != [0x8b, 0x16, c, d]
+                    || seq[6].raw != [0x2b, 0xc1] || seq[7].raw != [0x1b, 0xd3]))
+                || (!sub && seq[3].raw != [0x13, 0x16, c, d])
+            {
+                return None;
+            }
+            let dest = s1b_help::word_ref_text(&self.ctx, "mem", addr as i64, "longint")?;
+            return Some((format!("  {dest} := {dest} {op} {src};"), pos + seq.len() as i64));
+        }
+        if sub {
+            if body.len() < 11
                 || body[5].raw != [0x26, 0x8b, 0x05]
                 || body[6].raw != [0x26, 0x8b, 0x55, 0x02]
                 || body[7].raw != [0x2b, 0xc1] || body[8].raw != [0x1b, 0xd3]
             {
                 return None;
             }
-            ("-", 4, 11)
         } else {
-            if body[3].raw != [0x26, 0x03, 0x05]
+            if body.len() < 7 || body[3].raw != [0x26, 0x03, 0x05]
                 || body[4].raw != [0x26, 0x13, 0x55, 0x02]
             {
                 return None;
             }
-            ("+", 2, 7)
         };
         if body[..len].iter().any(|i| i.reloc)
             || body[len - 2].raw != [0x26, 0x89, 0x05]
@@ -3655,11 +3677,51 @@ impl Engine {
         s1b_help::far_param_name(&self.ctx, depth)
     }
 
-    /// Full var LongInt store after 16-bit arithmetic (probes/py/varlong_probe.py).
+    /// Narrow DX:AX before the signed limit test.
+    fn narrowed_wrap(&mut self, pos: i64, disp: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..pos as usize + 10)?;
+        let [_, _, low, high, store, cmp, skip, load, sub, last] = code else { return None };
+        let [0x03, 0x06, a, b] = low.raw.as_slice() else { return None };
+        let [0x13, 0x16, c, d] = high.raw.as_slice() else { return None };
+        let [0x89, 0x46, dest] = store.raw.as_slice() else { return None };
+        let [0x81, 0x7e, lhs, x, y] = cmp.raw.as_slice() else { return None };
+        let base = i64::from(u16::from_le_bytes([*a, *b]));
+        let limit = u16::from_le_bytes([*x, *y]);
+        let depth = -i64::from(*dest as i8);
+        if code[1..].iter().any(|i| i.reloc || self.jumpers.contains_key(&i.addr))
+            || i64::from(u16::from_le_bytes([*c, *d])) != base + 2
+            || depth <= 0 || dest != lhs || !(128..32768).contains(&limit)
+            || skip.raw != [0x7e, 9] || skip.branch_target != Some(last.end())
+            || load.raw != [0x8b, 0x46, *dest] || sub.raw != [0x2d, *x, *y]
+            || last.raw != store.raw || self.take(pos, 31)? != pos + 10
+        {
+            return None;
+        }
+        let (source, slot) = s1b_help::value_param(&self.ctx, disp)?;
+        let global = self.ctx.variables.get(&base)?;
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        if slot.size != 2 || slot.typename != "Integer" || global.1 != "longint" || kind != "integer" {
+            return None;
+        }
+        let rhs = s1b_help::var_text(&self.ctx, base, global);
+        let sum = format!("  {name} := Integer({source} + {rhs});");
+        let header = format!("  if {name} > {limit} then");
+        let wrap = format!("  {name} := {name} - {limit};");
+        self.found.conds.insert(cmp.addr, (last.end(), header, load.addr));
+        self.consumed.extend(pos + 5..pos + 7);
+        self.commit_flat(pos, pos + 5, sum);
+        self.commit_flat(pos + 7, pos + 10, wrap);
+        Some(pos + 10)
+    }
+
+    /// Signed parameter arithmetic into a narrowed local or full var LongInt.
     fn signed_param_long_store(&mut self, pos: i64) -> Option<i64> {
         let (disp, op, constant, length) = s1a::long_paramside_leaf(&self.insns, pos)?;
+        if op.is_empty() {
+            return self.narrowed_wrap(pos, disp);
+        }
         // +/-1 and +/-2 use INC/DEC; negative literals can widen a Word first.
-        if op.is_empty() || !(3..0x8000).contains(&constant) {
+        if !(3..0x8000).contains(&constant) {
             return None;
         }
         let (_, source) = s1b_help::value_param(&self.ctx, disp)?;
