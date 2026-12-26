@@ -1851,6 +1851,43 @@ impl Engine {
         self.commit_cond(Some(got), pos, Some(&cond))
     }
 
+    // A nonzero Byte enters a long arm. Its final short jump shares
+    // a destination with a test in the following arm. Keep that jump
+    // separate: inner branches can land directly on it.
+    fn long_flag_arm(&mut self, pos: i64, flag: &str) -> Option<i64> {
+        let [cmp, skip, jump] = self.insns.get(pos as usize..pos as usize + 3)? else {
+            return None;
+        };
+        let target = jump.branch_target?;
+        let end = jump.end();
+        if skip.raw != [0x75, 3] || skip.branch_target != Some(end)
+            || jump.reloc || !matches!(jump.raw.as_slice(), [0xe9, _, _])
+            || target - end <= 127
+        {
+            return None;
+        }
+        let got = ("mem".into(), 0, 0, true, 0, "je".into(), target, end - cmp.addr);
+        let text = format!("{flag} <> 0");
+        // Nested tests at the end of a for body can all skip to the
+        // counter comparison. The loop retains ownership of its tail.
+        if self.found.fors.values().any(|row| row.0 <= cmp.addr && row.1 == target) {
+            return self.commit_cond(Some(got), pos, Some(&text));
+        }
+        if self.jumpers.get(&target)?.as_slice() != [jump.addr] {
+            return None;
+        }
+        let next = *self.by_addr.get(&target)? as usize;
+        let tail = self.insns.get(next.checked_sub(1)?)?;
+        let join = tail.branch_target?;
+        if tail.reloc || tail.end() != target || !matches!(tail.raw.as_slice(), [0xeb, _])
+            || join <= target || !self.by_addr.contains_key(&join)
+            || !self.jumpers.get(&join)?.iter().any(|&src| (target..join).contains(&src))
+        {
+            return None;
+        }
+        self.commit_cond_scoped(Some(got), pos, Some(&text), false, true)
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.deep_word_goto(pos) {
@@ -1918,6 +1955,11 @@ impl Engine {
                     ) {
                         return RowVerdict::Commit(stop);
                     }
+                }
+            }
+            if (depth <= 128) == (self.insns[pos as usize].raw.len() == 4) {
+                if let Some(stop) = self.long_flag_arm(pos, &entry.0) {
+                    return RowVerdict::Commit(stop);
                 }
             }
         }
