@@ -12,6 +12,7 @@ mod outer_triples;
 mod linked_concat;
 mod byte_grid;
 mod outer_copy;
+mod frame_bound;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Address {
@@ -473,6 +474,10 @@ impl Engine {
             }
             m.ax = Some(Scalar { text: "MaxAvail".into(), kind: "longint".into() });
             pos + 1
+        } else if let Some((left, right, at)) = self.frame_bound(pos) {
+            m.ax = Some(left);
+            m.cx = Some(right);
+            at
         } else {
             if rows.get(6)?.raw != [0x3b, 0xd3] || rows[2].raw != [0x8b, 0xc8]
                 || rows[3].raw != [0x8b, 0xda] || rows[..6].iter().any(|row| row.reloc)
@@ -536,7 +541,9 @@ impl Engine {
                 }
             }
         }
-        if found.is_none() && !ordering {
+        let captured_bound = matches!(side, LongSide::Saved)
+            && m.cx.as_ref().is_some_and(|rhs| rhs.kind == "shortint");
+        if found.is_none() && (!ordering || captured_bound) {
             if let (Some(skip), Some(last)) = (jump(at + 1, 0x75), jump(at + 3, 0x75)) {
                 found = (skip == last).then_some(("=", at + 2, at + 3, skip));
             } else if let (Some(taken), Some(skip), Some(stop)) = (jump(at + 1, 0x75), jump(at + 3, 0x74), end(at + 3)) {
@@ -546,7 +553,7 @@ impl Engine {
         let Some((op, low_at, last, target)) = found else { return Some(None) };
         let low = get(low_at)?;
         let right = match (&side, memory, low.raw.as_slice()) {
-            (LongSide::Saved, None, [0x3b, 0xc1]) if low_at == at + 3 => m.cx.clone()?,
+            (LongSide::Saved, None, [0x3b, 0xc1]) => m.cx.clone()?,
             (LongSide::Data(cell), None, &[0x3b, 0x06, low, high]) if word(low, high) == *cell => self.long_cell(*cell)?,
             (LongSide::Param(at), None, [0x3b, 0x46 | 0x86, ..]) if displacement(&low.raw, 2) == Some(*at) => {
                 self.long_param(*at)?
