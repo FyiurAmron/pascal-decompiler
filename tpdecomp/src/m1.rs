@@ -2824,6 +2824,8 @@ fn text_head(text: &str) -> &[u8] {
     after.split(|b| *b == b',').next().unwrap_or(b"")
 }
 
+type CallArgs = (i64, Vec<(&'static str, i64, i64)>, i64);
+
 /// Twin of `disasm.call_with_args`.
 #[allow(clippy::too_many_arguments)]
 pub fn call_with_args(
@@ -2833,7 +2835,22 @@ pub fn call_with_args(
     paragraph: Option<i64>,
     shapes_only: bool,
     pushed_bias: i64,
-) -> Option<(i64, Vec<(&'static str, i64, i64)>, i64)> {
+) -> Option<CallArgs> {
+    scan_call_args(v, ctx, index, paragraph, shapes_only, pushed_bias, false)
+}
+
+/// Only callers checking each recovered formal can distinguish a pushed
+/// zero Word from an untyped register clear.
+pub(crate) fn typed_call_args(
+    v: &[MInsn], ctx: &ProbeCtx, index: i64, paragraph: i64,
+) -> Option<CallArgs> {
+    scan_call_args(v, ctx, index, Some(paragraph), false, 0, true)
+}
+
+fn scan_call_args(
+    v: &[MInsn], ctx: &ProbeCtx, index: i64, paragraph: Option<i64>,
+    shapes_only: bool, pushed_bias: i64, typed: bool,
+) -> Option<CallArgs> {
     let total = v.len() as i64;
     if index >= total {
         return None;
@@ -3112,7 +3129,10 @@ pub fn call_with_args(
         if pos + 1 < total {
             let setup = at(v, pos);
             let push = at(v, pos + 1);
-            if setup.id == X86_INS_MOV
+            // TPC emits XOR AX,AX; PUSH AX for a zero Word argument.
+            // As in the mixed call scanner, param_arg_text checks the formal.
+            let zero = typed && setup.raw == [0x31, 0xc0] && push.raw == [0x50];
+            if (setup.id == X86_INS_MOV || zero)
                 && (shapes_only || !setup.reloc)
                 && push.id == X86_INS_PUSH
                 && (shapes_only || !push.reloc)

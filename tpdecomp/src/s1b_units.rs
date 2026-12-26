@@ -171,7 +171,7 @@ impl Engine {
         }
         let paragraph = self.ctx.paragraph;
         let (target, args, length) = std::panic::catch_unwind(|| {
-            crate::m1::call_with_args(&self.insns, &self.probe_ctx, pos, Some(paragraph), false, 0)
+            crate::m1::typed_call_args(&self.insns, &self.probe_ctx, pos, paragraph)
         }).ok()??;
         let stop = self.take(pos, length)?;
         let call = &self.insns[stop as usize - 1];

@@ -14437,14 +14437,7 @@ impl Engine {
         }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let hit = std::panic::catch_unwind(|| {
-            crate::m1::call_with_args(
-                &self.insns,
-                &self.probe_ctx,
-                pos,
-                Some(self.ctx.paragraph),
-                false,
-                0,
-            )
+            crate::m1::typed_call_args(&self.insns, &self.probe_ctx, pos, self.ctx.paragraph)
         })
         .ok()
         .flatten();
