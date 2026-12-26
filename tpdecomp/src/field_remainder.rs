@@ -11,6 +11,8 @@ use indexmap::IndexMap;
 
 #[path = "local_field_remainder.rs"]
 mod local;
+#[path = "far_field_remainder.rs"]
+mod far;
 
 struct Update {
     param: i64,
@@ -71,6 +73,11 @@ fn adjusted_remainder(code: &[MInsn], at: usize) -> Option<(u16, i16, usize)> {
         }
         _ => return None,
     };
+    let (divisor, store) = remainder_tail(code, tail)?;
+    Some((add, divisor, store))
+}
+
+fn remainder_tail(code: &[MInsn], tail: usize) -> Option<(i16, usize)> {
     let [cwd, cx, div, swap, _, ..] = code.get(tail..)? else { return None };
     let &[0xb9, lo, hi] = cx.raw.as_slice() else { return None };
     let divisor = i16::from_le_bytes([lo, hi]);
@@ -80,7 +87,7 @@ fn adjusted_remainder(code: &[MInsn], at: usize) -> Option<(u16, i16, usize)> {
     {
         return None;
     }
-    Some((add, divisor, store))
+    Some((divisor, store))
 }
 
 #[cfg(test)]
@@ -307,6 +314,7 @@ impl Engine {
     pub(super) fn field_remainder(&mut self, pos: i64) -> Option<i64> {
         if self.ctx.g_plus {
             if let Some(stop) = self.bounded_step(pos) { return Some(stop); }
+            if let Some(stop) = self.far_field_remainder(pos) { return Some(stop); }
             if let Some(stop) = self.local_byte_remainder(pos).or_else(|| self.local_field_remainder(pos)) {
                 return Some(stop);
             }

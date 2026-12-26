@@ -1,10 +1,10 @@
-//! Local byte results of signed division through a captured var Byte.
+//! Local and packed row byte results of signed division through a captured var Byte.
 //! TPC evaluates a runtime divisor first and keeps it in CX.
 
-use super::{update, Engine, MInsn, STATEMENT_CAP};
+use super::{update, Engine, STATEMENT_CAP};
 use crate::far_record::{disp, Base};
 
-fn anchor(base: &Base) -> Option<String> {
+pub(super) fn anchor(base: &Base) -> Option<String> {
     (base.hops > 0 && base.is_var && base.typename == "Byte")
         .then(|| format!("PChar(@{})", base.name))
 }
@@ -44,7 +44,8 @@ impl Engine {
         Some(leaf.base)
     }
 
-    fn runtime_field_mod(&self, pos: i64, code: &[MInsn]) -> Option<(String, i64)> {
+    pub(crate) fn runtime_field_mod(&self, pos: i64, row: bool) -> Option<(String, i64)> {
+        let code = self.insns.get(pos as usize..)?;
         let [load, clear, inc, save, first, ..] = code else { return None };
         let &[0xa0, lo, hi] = load.raw.as_slice() else { return None };
         if clear.raw != [0x30, 0xe4] || inc.raw != [0x40] || save.raw != [0x8b, 0xc8] {
@@ -72,15 +73,31 @@ impl Engine {
             if operand[0] & 0x38 != 0 {
                 return None;
             }
-            (format!("{size} + {}", word(&base, field)?), at + 1)
+            let sum = format!("{size} + {}", word(&base, field)?);
+            if row {
+                let &[0x2d, lo, hi] = self.insns.get(at as usize + 1)?.raw.as_slice() else { return None };
+                let step = i16::from_le_bytes([lo, hi]);
+                if step < 3 { return None }
+                (format!("{sum} - {step}"), at + 2)
+            } else {
+                (sum, at + 1)
+            }
         } else {
             let leaf = self.far_leaf(pos + 4)?;
-            if leaf.base.start != pos + 4 || leaf.index.is_some() || leaf.width != 2 || leaf.reg != 0
-                || self.insns.get(leaf.end as usize)?.raw != [0x40]
-            {
+            if leaf.base.start != pos + 4 || leaf.index.is_some() || leaf.width != 2 || leaf.reg != 0 {
                 return None;
             }
-            (format!("{} + 1", word(&leaf.base, leaf.disp)?), leaf.end + 1)
+            let adjust = self.insns.get(leaf.end as usize)?.raw.as_slice();
+            let step = if row {
+                let &[5, lo, hi] = adjust else { return None };
+                let add = i16::from_le_bytes([lo, hi]);
+                if add < 3 { return None }
+                add
+            } else {
+                if adjust != [0x40] { return None }
+                1
+            };
+            (format!("{} + {step}", word(&leaf.base, leaf.disp)?), leaf.end + 1)
         };
         let [cwd, div, swap, ..] = self.insns.get(tail as usize..)? else { return None };
         if cwd.raw != [0x99] || div.raw != [0xf7, 0xf9] || swap.raw != [0x92] {
@@ -92,7 +109,7 @@ impl Engine {
     pub(super) fn local_field_remainder(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         let (rhs, store) = match code.first()?.raw.as_slice() {
-            [0xa0, ..] => self.runtime_field_mod(pos, code)?,
+            [0xa0, ..] => self.runtime_field_mod(pos, false)?,
             [0x8b, 0x7e, 4] => {
                 let u = update(code)?;
                 let leaf = self.far_leaf(pos)?;

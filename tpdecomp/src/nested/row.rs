@@ -119,13 +119,18 @@ impl Engine {
             (true, "byte" | "shortint" | "word" | "integer") => format!("@{}", base.name),
             _ => return None,
         };
-        let dst = self.unit_row_field(leaf.end)?;
+        let dst = self.row_dl_destination(leaf.end)?;
+        Some((dst, format!("Ord(PChar({pointer})[{}])", leaf.disp)))
+    }
+
+    fn row_dl_destination(&self, pos: i64) -> Option<RowField> {
+        let dst = self.unit_row_field(pos)?;
         if dst.width != 1 || !matches!(self.insns[dst.access as usize].raw.as_slice(),
             [0x36, 0x88, 0x55 | 0x95, ..])
         {
             return None;
         }
-        Some((dst, format!("Ord(PChar({pointer})[{}])", leaf.disp)))
+        Some(dst)
     }
 
     // A six-byte cell has a LongInt followed by a Word. A power-of-two
@@ -204,6 +209,13 @@ impl Engine {
     pub(crate) fn unit_row_store(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !self.has_link() { return None }
         let (dst, src, view) = match self.insns.get(pos as usize)?.raw.first()? {
+            0xa0 => {
+                // XCHG leaves the remainder in AX. TPC saves AL in DL
+                // before reusing AX for the scaled row index.
+                let (src, save) = self.runtime_field_mod(pos, true)?;
+                if self.insns.get(save as usize)?.raw != [0x8a, 0xd0] { return None }
+                (self.row_dl_destination(save + 1)?, Some(src), None)
+            }
             0x8b | 0xc4 => {
                 let (dst, src) = self.row_far_byte(pos)?;
                 (dst, Some(src), None)
@@ -223,7 +235,8 @@ impl Engine {
         let lhs = if view.is_some() { format!("LongInt((@{})^)", dst.text) } else { dst.text };
         let lines = if let Some(src) = src {
             let line = format!("  {lhs} := {src};");
-            if line.len() <= STATEMENT_CAP { vec![line] }
+            // Leave room for case-arm indentation on a runtime remainder.
+            if line.len() <= STATEMENT_CAP && self.insns[pos as usize].raw[0] != 0xa0 { vec![line] }
             else { vec![format!("  {lhs} :="), format!("    {src};")] }
         } else {
             vec![format!("  Inc({lhs});")]
@@ -351,6 +364,36 @@ mod tests {
         let check = example(&guard, 3);
         assert_eq!(check.unit_row_field(0).unwrap().text, field.text);
         assert!(check.consumed.is_empty());
+    }
+
+    #[test]
+    fn row_remainder_needs_the_staged_low_byte() {
+        // Static TPC 7.0 {$G+}: positive and wrapping steps into a byte row.
+        let divisor = b"\xa0\xcd\x04\x30\xe4\x40\x8b\xc8";
+        let tail = b"\x99\xf7\xf9\x92\x8a\xd0";
+        for (prefix, field, numerator) in [
+            (&[][..], &b"\x26\x8b\x85\xf0\x02\x05\x09\x00"[..], "Integer((@PChar(@A0)[752])^) + 9"),
+            (&divisor[..5], &b"\x26\x03\x85\xf0\x02\x2d\x08\x00"[..], "Byte(Max) + Integer((@PChar(@A0)[752])^) - 8"),
+        ] {
+            let bytes = [&divisor[..], prefix, &BYTE[..7], field, tail, &BYTE[12..]].concat();
+            let mut e = example(&bytes, 3);
+            let param = &mut e.ctx.params.get_mut(&64).unwrap()[0];
+            param.typename = "Byte".into();
+            param.is_var = true;
+            e.ctx.variables.insert(0x4cd, ("Max".into(), "shortint".into()));
+            let stop = e.insns.len() as i64;
+            let dst = e.unit_row_field(stop - 8).unwrap();
+            let save = &mut e.insns[stop as usize - 9];
+            save.raw[1] = 0xc8;
+            assert_eq!(e.unit_row_store(0), None);
+            assert!(e.found.array_refs.is_empty());
+            e.insns[stop as usize - 9].raw[1] = 0xd0;
+            assert_eq!(e.attempt_word_copy_frame(0), RowVerdict::Commit(stop));
+            let text = e.found.flats[&0].1.join(" ");
+            assert_eq!(text.split_whitespace().collect::<Vec<_>>().join(" "),
+                format!("{} := ({numerator}) mod (Byte(Max) + 1);", dst.text));
+            assert!(e.found.array_refs.contains(&dst.key));
+        }
     }
 
     #[test]

@@ -53,6 +53,8 @@ fn load(ins: &MInsn) -> Option<(u8, i64, i64)> {
 // parameters, whose address is in a separate positive-displacement slot.
 fn preserves(ins: &MInsn) -> bool {
     match ins.raw.as_slice() {
+        // ADD AX,imm16; IDIV CX; XCHG AX,DX in adjacent byte updates.
+        [0x05, _, _] | [0xf7, 0xf9] | [0x92] => true,
         [0x50..=0x57] | [0x06] | [0x40..=0x42] | [0x48..=0x4a] | [0x98 | 0x99]
         | [0x30, 0xe4] | [0x31, 0xc0 | 0xd2] | [0xb0..=0xb2, _]
         | [0xb8..=0xba, _, _] | [0xa0 | 0xa1, _, _] => true,
