@@ -2114,9 +2114,36 @@ impl Engine {
         Some(pos + count)
     }
 
+    // TPC tests the full Word, then loads only its low byte for the
+    // argument. Leave the push and call to the regular call matcher.
+    fn positive_word_byte_call(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..5)?;
+        let [0x83, 0xbe, lo, hi, 0] = code[0].raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([*lo, *hi]));
+        if depth <= 128 || code[1].raw != [0x76, 8]
+            || code[1].branch_target != Some(code[4].end())
+            || code[2].raw != [0x8a, 0x86, *lo, *hi] || code[3].raw != [0x50]
+            || !matches!(code[4].raw.as_slice(), [0xe8, _, _])
+            || code.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        if kind != "word" {
+            return None;
+        }
+        let cond = format!("{name} > 0");
+        let got = ("mem".into(), depth, 0, true, 1, "jbe".into(),
+                   code[4].end(), code[1].end() - code[0].addr);
+        self.commit_cond(Some(got), pos, Some(&cond))
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
-        if let Some(stop) = self.paired_word_zero_guards(pos).or_else(|| self.deep_word_goto(pos)) {
+        if let Some(stop) = self.paired_word_zero_guards(pos)
+            .or_else(|| self.deep_word_goto(pos))
+            .or_else(|| self.positive_word_byte_call(pos))
+        {
             return RowVerdict::Commit(stop);
         }
         let got = std::panic::catch_unwind(|| {
