@@ -137,6 +137,11 @@ pub(crate) fn prepare_unit_candidates(
                 if let Some(objects) = &objects {
                     objects.prepare(&mut bodies, &mut slots);
                 }
+                if objects.is_none() && bodies.gplus {
+                    crate::s1b_units::string_call::recover(
+                        paragraph, &plan, &bodies, &streams[0].1, variables, &mut slots,
+                    );
+                }
             }
             Ok(PreparedUnitRoutines { layout: plan, bodies, slots, objects })
         })();

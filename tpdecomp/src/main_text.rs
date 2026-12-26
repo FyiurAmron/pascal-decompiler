@@ -489,6 +489,12 @@ pub(crate) fn bind_cross_call(
     context: &mut SpanCtx, key: (i64, i64), unit: &str, name: &str,
     slots: &[crate::model::ParamSlotMirror], result: Option<&str>,
 ) {
+    if result == Some("string") && slots.first().is_some_and(|s| s.is_result)
+        && !slots.iter().any(|s| s.is_link)
+    {
+        context.cross_strings.insert(key, (format!("{unit}.{name}"), slots.to_vec()));
+        return;
+    }
     if slots.iter().any(|slot| slot.is_link || slot.is_result) {
         return;
     }
@@ -2007,6 +2013,7 @@ fn prepare_pre_entry_context(mut context: SpanCtx, bundle: &MainBundleSymbols) -
         let Some((unit, _)) = bundle.code_units.get(&segment) else { continue };
         let Some(name) = bundle.entries.get(&segment).and_then(|names| names.get(&offset)) else { continue };
         if slots.iter().any(|slot| slot.is_link || slot.is_result) {
+            bind_cross_call(&mut context, key, unit, name, slots, *result);
             continue;
         }
         let bytes: i64 = slots.iter().map(|slot| slot.size).sum();

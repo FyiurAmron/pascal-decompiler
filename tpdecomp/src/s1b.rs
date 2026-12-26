@@ -326,6 +326,8 @@ pub struct SpanCtx {
     pub cross_slots: IndexMap<(i64, i64), Vec<ParamSlotMirror>>,
     pub cross_names: IndexMap<(i64, i64), String>,
     pub cross_results: IndexMap<(i64, i64), String>,
+    /// String functions leave the caller's far result address on the stack.
+    pub cross_strings: IndexMap<(i64, i64), (String, Vec<ParamSlotMirror>)>,
     pub results: IndexMap<i64, String>,
     pub g_plus: bool,
     pub allow_for: bool,

@@ -8,6 +8,7 @@
 //! the result of the left one (`probes/py/callsum_probe.py`).
 
 mod signed_field_call;
+pub(crate) mod string_call;
 
 use crate::s1a;
 #[path = "s1b_intr.rs"]
@@ -60,6 +61,9 @@ impl Engine {
     /// table, the tests only where no row of the table matched.
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
+            if let Some(stop) = self.string_function_call(pos) {
+                return RowVerdict::Commit(stop);
+            }
             if let Some(stop) = self.split_cell_move(pos) {
                 return RowVerdict::Commit(stop);
             }

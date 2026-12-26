@@ -204,7 +204,11 @@ pub fn trim_local_declarations(
     if partitioned && !ctx.frame_locals.is_empty() {
         let mut evidence = evidence.clone();
         evidence.arrays.clear();
-        evidence.pointers.clear();
+        // A newly discovered string result workspace shortens the frame.
+        // Preserve proven pointer locals below that workspace: splitting
+        // them into words invalidates GetMem and captured dereferences.
+        evidence.pointers.retain(|depth| *depth <= end
+            && ctx.frame_locals.get(depth).is_some_and(|(_, kind)| kind == "pointer"));
         // Keep transfer extents when trimming: separately addressed
         // elements still belong to their buffer.
         if let Some((trimmed, names)) = partition_locals(body, end, temps, &evidence) {

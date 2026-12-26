@@ -158,6 +158,13 @@ fn kept_system_refs_ratchet() {
 fn nested_character_call_and_command_line_indices() {
     let main = &digiwarr_source_plan().sources["DIGIWARR.PAS"];
     assert_eq!(main.matches("  TPD_CODE_PREFIX_0A(").count(), 13);
+    assert!(main.contains("G04B2 := TPD0C6B.P4C9F(False, False);"));
+    assert!(main.contains("G04BB := TPD0C6B.P4C9F(False, False);"));
+    for local in ["L1672", "L1676"] {
+        assert!(main.contains(&format!("{local}: Pointer;")));
+    }
+    assert!(main.contains("TPD0176.P9FE5(L6419, L6420, L6421, L6422, L6423, L6424, L6425);"));
+    assert!(main.contains("TPD0176.P9FE5(255, 255, 255, 255, 255, 255, 255);"));
     assert!(main.contains("TPD_CODE_PREFIX_02(A0, A1, Ord(A2[L257]));"));
     assert_eq!(main.matches("Val(ParamStr(1), L2, L4);").count(), 2);
     assert_eq!(main.matches("if ParamCount > ").count(), 4);
