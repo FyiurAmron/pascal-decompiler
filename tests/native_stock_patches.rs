@@ -134,6 +134,45 @@ fn patch_cli_flags_and_refusal() {
     fs::remove_dir(directory).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "requires stock Turbo Pascal 7.01 library"]
+fn patch_offer_rejects_a_library_with_a_mismatched_pin() {
+    use std::fs;
+    use std::process::Command;
+
+    let directory = root().join(format!("build/tmp/native-stock-pin-{}", std::process::id()));
+    let compiler = directory.join("tools/tp70");
+    fs::create_dir_all(&compiler).unwrap();
+    // A 7.01 library installed as 7.0 matches the input but not its pin.
+    fs::copy(root().join("tools/tp701/TURBO.TPL"), compiler.join("TURBO.TPL")).unwrap();
+    fs::write(compiler.join("TPC.EXE"), b"fixture").unwrap();
+    fs::write(directory.join("tpdecomp.ini"), b"").unwrap();
+    let binary = directory.join("tpdecomp");
+    fs::copy(env!("CARGO_BIN_EXE_tpdecomp"), &binary).unwrap();
+    let run = |digest: &str| {
+        fs::write(directory.join("tools/test.sha256"),
+            format!("{digest} tools/tp70/TURBO.TPL\n{} tools/tp70/TPC.EXE\n", "0".repeat(64))).unwrap();
+        let output = Command::new(&binary)
+            .env_remove("TP70_DIR").env_remove("TP701_DIR")
+            .arg("--yes").arg(root().join("corpus/OTCHLAN.EXE"))
+            .arg("-p").arg(directory.join("project")).output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let patches = directory.join("tools/tp70.patches");
+
+    let rejected = run(&"0".repeat(64));
+    assert!(rejected.contains("patch skipped (Crt: toolchain file"), "{rejected}");
+    assert!(!rejected.contains("patch recorded"), "{rejected}");
+    assert!(!patches.exists());
+
+    let accepted = run(&stock().sha256);
+    assert!(accepted.contains("patch recorded: tp70.patches/crt.tpu.patch.1"), "{accepted}");
+    assert!(patches.join("crt.tpu.patch.1").is_file());
+    fs::remove_dir_all(directory).unwrap();
+}
+
 fn check(index: usize, pins: &[(usize, Option<&[u8]>, &[u8])]) {
     let text = std::fs::read_to_string(patches().join(format!("crt.tpu.patch.{index}"))).unwrap();
     let patch = parse_stock_patch(&text).unwrap();

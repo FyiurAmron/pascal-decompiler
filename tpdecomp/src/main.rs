@@ -142,6 +142,9 @@ fn offer_stock_patches(data: &[u8], root: &Path, accept: Option<bool>) -> Durati
         let directory = root.join(format!("tools/tp{tag}.patches"));
         let result = (|| {
             let stock = stock_image_at(root, unit, build).ok_or("stock TPU provider is absent")?;
+            // A mislabeled library would record the patch under the wrong build.
+            tpdecomp_rs::emu::check_recorded_at(root, &root.join(&stock.source))
+                .map_err(|error| error.to_string())?;
             StockPatch::from_window(&window, &stock)?.offer(
                 &directory, &stock.bytes, paragraph, accept, terminal, &mut input, &mut diagnostics,
                 || start.elapsed(),

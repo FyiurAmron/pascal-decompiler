@@ -13289,6 +13289,11 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Stock patch offers: a TP 7.01 `TURBO.TPL` installed as
+  `tools/tp70` recorded the OTCHLAN.EXE Crt patch as a 7.0 record before
+  the compiler hash check failed. The offer now checks the library
+  against its recorded SHA first and skips the patch on a mismatch.
+  With both pinned libraries installed, OTCHLAN.EXE links byte-perfect.
 - 2026-12-26 OTCHLAN.PAS, procedure at 6B23h: `WriteLn` recorded
   the `';'` argument to `P6877` before the preceding string. This
   reversed entries 32 and 33 (zero-based) in a run of 73 literals.

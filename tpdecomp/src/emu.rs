@@ -49,15 +49,23 @@ pub fn verified_compiler_at(
 ) -> Result<PathBuf, CompileError> {
     let compiler = compiler_dir_at(root, version)
         .ok_or_else(|| missing("the Turbo Pascal compiler is not available"))?;
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let expected = crate::toolchain::expected_hashes_at(&root);
     for name in ["TPC.EXE", "TURBO.TPL"] {
         let path = compiler.join(name);
-        if path.exists() && crate::toolchain::verify_file_at(&root, &path, &expected) == Some(false) {
-            return Err(CompileError::HashMismatch(path));
+        if path.exists() {
+            check_recorded_at(root, &path)?;
         }
     }
     Ok(compiler)
+}
+
+/// Reject a toolchain file that contradicts its recorded hash.
+pub fn check_recorded_at(root: &std::path::Path, path: &std::path::Path) -> Result<(), CompileError> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let expected = crate::toolchain::expected_hashes_at(&root);
+    if crate::toolchain::verify_file_at(&root, path, &expected) == Some(false) {
+        return Err(CompileError::HashMismatch(path.to_path_buf()));
+    }
+    Ok(())
 }
 
 /// Prefer the input's compiler build, then the default verification toolchains.
