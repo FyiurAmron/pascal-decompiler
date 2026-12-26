@@ -16015,8 +16015,83 @@ impl Engine {
         RowVerdict::Next
     }
 
+    /// A frame byte or string length skips a short forward goto.
+    /// At a loop tail this can be followed by the counter's near
+    /// backward goto. Keep the tests separate: each has its own skip.
+    fn frame_exit_goto(&mut self, pos: i64) -> Option<i64> {
+        let [cmp, skip, jump] = self.insns.get(pos as usize..pos as usize + 3)? else {
+            return None;
+        };
+        let target = jump.branch_target?;
+        let end = jump.end();
+        if cmp.reloc || skip.reloc || jump.reloc || skip.branch_target != Some(end)
+            || self.jumpers.contains_key(&skip.addr) || self.jumpers.contains_key(&jump.addr)
+            || !self.by_addr.contains_key(&target) || target >= self.ctx.body_end
+        {
+            return None;
+        }
+        let depth = match cmp.raw.as_slice() {
+            [0x80, 0xbe, lo, hi, 0] | [0x81, 0xbe, lo, hi, _, _] => {
+                -i64::from(i16::from_le_bytes([*lo, *hi]))
+            }
+            _ => return None,
+        };
+        if depth <= 128 {
+            return None;
+        }
+        let condition = match (cmp.raw.as_slice(), skip.raw.as_slice(), jump.raw.as_slice()) {
+            // A value string's stack copy may have been modified through
+            // a var argument. Test its current length at the branch.
+            ([0x80, ..], [0x75, 3], [0xe9, _, _])
+                if target > end && !s1a::shortenable_jump(jump)
+                    && !self.ctx.frame_locals.contains_key(&depth) =>
+            {
+                let name = self.ctx.param_temps.get(&depth)?;
+                format!("{name} = ''")
+            }
+            ([0x80, ..], [op @ (0x75 | 0x76), 2], [0xeb, _]) if target > end => {
+                let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                let value = match kind.as_str() {
+                    "string" => format!("Length({name})"),
+                    "byte" => name.clone(),
+                    _ => return None,
+                };
+                let relation = if *op == 0x76 { ">" } else { "=" };
+                format!("{value} {relation} 0")
+            }
+            ([0x81, 0xbe, _, _, lo, hi], [0x74, 3], [0xe9, _, _])
+                if target < cmp.addr && end - target > 128 =>
+            {
+                let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                let prev = self.insns.get((pos - 3) as usize)?;
+                let (exit, _, stop) = self.found.gotos.get(&prev.addr)?;
+                let limit = u16::from_le_bytes([*lo, *hi]);
+                if *exit != end || *stop != cmp.addr || !(128..=32767).contains(&limit)
+                    || !matches!(kind.as_str(), "word" | "integer")
+                    || !self.found.flats.contains_key(&target)
+                {
+                    return None;
+                }
+                format!("{name} <> {limit}")
+            }
+            _ => return None,
+        };
+        let line = format!("  if {condition} then goto L{target:04X};");
+        if line.len() > crate::s1b::STATEMENT_CAP || self.take(pos, end - cmp.addr)? != pos + 3 {
+            return None;
+        }
+        self.found.gotos.insert(cmp.addr, (target, line, end));
+        // The loop exit can start an unconverted comparison.
+        self.folded_targets.insert(target);
+        self.consumed.extend(pos..pos + 3);
+        Some(pos + 3)
+    }
+
     /// Twin of `attempt_goto`: `if C then goto L`.
     pub fn attempt_goto(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.frame_exit_goto(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let mut goif = std::panic::catch_unwind(|| {
             s1a::goto_cond(&self.insns, pos, false, true)
@@ -19187,5 +19262,49 @@ impl Engine {
             (body_start, tail_start, end, header, Some(idepth), signed, ldepth),
         );
         RowVerdict::Commit(head_stop)
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod frame_exit_goto_tests {
+    use super::*;
+    use crate::s1b::SpanCtx;
+
+    #[test]
+    fn short_frame_guards_and_near_counter_jump() {
+        // TPC 7.01: var S: string; B: Byte; I: Word;
+        // Back: Inc(I) repeated 32 times; three guards around Inc(I);
+        // More: if B > 0 then goto Done; if I <> 300 then goto Back.
+        let mut code = [0xff, 0x86, 0xfc, 0xfe].repeat(32);
+        code.extend_from_slice(&[
+            0x80, 0xbe, 0x00, 0xff, 0, 0x76, 2, 0xeb, 0x32, 0xff, 0x86, 0xfc, 0xfe,
+            0x80, 0xbe, 0xff, 0xfe, 0, 0x76, 2, 0xeb, 0x25, 0xff, 0x86, 0xfc, 0xfe,
+            0x80, 0xbe, 0x00, 0xff, 0, 0x75, 2, 0xeb, 4, 0xff, 0x86, 0xfc, 0xfe,
+            0x80, 0xbe, 0xff, 0xfe, 0, 0x76, 2, 0xeb, 11,
+            0x81, 0xbe, 0xfc, 0xfe, 0x2c, 1, 0x74, 3, 0xe9, 0x45, 0xff,
+            0xc6, 0x86, 0xff, 0xfe, 0,
+        ]);
+        let mut ctx = SpanCtx::default();
+        ctx.body_end = code.len() as i64;
+        for (depth, name, kind) in [(256, "S", "string"), (257, "B", "byte"), (260, "I", "word")] {
+            ctx.frame_locals.insert(depth, (name.into(), kind.into()));
+        }
+        let mut engine = Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false);
+        engine.found.flats.insert(0, (4, vec!["  Inc(I);".into()]));
+        engine.insns[34].reloc = true;
+        assert_eq!(engine.frame_exit_goto(32), None);
+        engine.insns[34].reloc = false;
+        assert_eq!(engine.frame_exit_goto(47), None);
+        for (pos, expected) in [
+            (32, "  if Length(S) > 0 then goto L00BB;"),
+            (36, "  if B > 0 then goto L00BB;"),
+            (40, "  if Length(S) = 0 then goto L00A7;"),
+            (44, "  if B > 0 then goto L00BB;"),
+            (47, "  if I <> 300 then goto L0000;"),
+        ] {
+            assert_eq!(engine.frame_exit_goto(pos), Some(pos + 3));
+            let addr = engine.insns[pos as usize].addr;
+            assert_eq!(engine.found.gotos[&addr].1, expected);
+        }
     }
 }
