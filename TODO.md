@@ -38,8 +38,7 @@ No explanations, finished items or narration shall be placed here.
 ### 3. General
 
 - Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
-  for `tools/tpc-static`, `tools/tpc-aot` and stock emu2 before backend
-  selection.
+  for `tools/tpc-static`, `tools/tpc-aot` and stock emu2.
 - Probe checked file opens after a genuinely incomplete unit decode.
 - Check split data placement when a symbolic consumer keeps the section
   after the gap live.
@@ -77,7 +76,6 @@ No explanations, finished items or narration shall be placed here.
   (rows decline them to asm; zero cases in BOMBKI units).
 - Place kept-but-clusterless TPU sections (main-only-referenced sit at cum per
   D4; zero BOMBKI cases).
-- Integrate verified local static TPC runners into compiler selection.
 - Custom thin project/machine-targeted decoder.
 - Audit outstanding [standalone contracts](docs/rust-porting-todo.md)
   and add native regression tests for confirmed gaps.

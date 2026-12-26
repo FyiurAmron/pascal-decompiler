@@ -1,10 +1,9 @@
 //! Compile PAS sources with a real Turbo Pascal compiler running headless.
 //!
-//! Twin of `emu.py` (that file keeps the API and routes here).
-//! Three DOS backends: emu2 (one short process per
+//! A matching native TPC runner takes priority over emu2 (one short process per
 //! compiler run, see `tools/fetch_emu2.sh`), then DOSBox-X, then
 //! DOSEMU2 (JIT, no KVM needed).
-//! `TPDECOMP_EMU=emu2|dosbox|dosemu` forces one.
+//! `TPDECOMP_EMU=static|emu2|dosbox|dosemu` forces one.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -219,36 +218,53 @@ pub fn emu2_cmd() -> Option<Vec<String>> {
     local.or_else(|| which("emu2").map(|exe| vec![exe]))
 }
 
-/// Whether the backend that a compile would use is installed. An invalid
-/// `TPDECOMP_EMU` counts as available, so that the compile reports it.
-pub fn emulator_available() -> bool {
-    match emu_flavor().as_deref() {
-        Ok("emu2") => emu2_cmd().is_some(),
-        Ok("dosbox") => dosbox_cmd().is_some(),
-        Ok(_) => dosemu_cmd().is_some(),
-        Err(_) => true,
-    }
+enum Backend {
+    Static(PathBuf),
+    Emu2,
+    Dosbox,
+    Dosemu,
 }
 
-/// Backend to use: env override, else the first of emu2, dosbox and dosemu.
-fn emu_flavor() -> Result<String, CompileError> {
+/// Only look in a runner directory explicitly trusted by the user. The
+/// sidecar identifies the input compiler, not the native executable.
+fn static_runner(compiler: &std::path::Path) -> Option<PathBuf> {
+    let root = PathBuf::from(std::env::var_os("TPDECOMP_STATIC_DIR").filter(|s| !s.is_empty())?);
+    let digest = crate::toolchain::file_sha_at(&compiler.join("TPC.EXE")).ok()?;
+    for version in ["55", "70", "701"] {
+        let path = root.join(version).join("tpc");
+        let Ok(record) = std::fs::read_to_string(path.with_extension("sha256")) else { continue };
+        if record.trim().eq_ignore_ascii_case(&digest)
+            && path.metadata().is_ok_and(|m| m.is_file() && is_executable(&m))
+        {
+            return path.canonicalize().ok();
+        }
+    }
+    None
+}
+
+/// Check the selected image before offering verification. Recheck the
+/// staged copy at dispatch so a changed image cannot use a stale runner.
+pub fn backend_available(compiler: &std::path::Path) -> Result<bool, CompileError> {
+    Ok(backend(compiler)?.is_some())
+}
+
+fn backend(compiler: &std::path::Path) -> Result<Option<Backend>, CompileError> {
     let force = std::env::var("TPDECOMP_EMU")
         .unwrap_or_default()
         .trim()
         .to_lowercase();
-    if matches!(force.as_str(), "emu2" | "dosemu" | "dosbox") {
-        return Ok(force);
-    }
-    if !force.is_empty() {
-        return Err(CompileError::Backend(force));
-    }
-    if emu2_cmd().is_some() {
-        return Ok("emu2".to_string());
-    }
-    if dosbox_cmd().is_some() {
-        return Ok("dosbox".to_string());
-    }
-    Ok("dosemu".to_string())
+    let emu2 = || emu2_cmd().map(|_| Backend::Emu2);
+    let dosbox = || dosbox_cmd().map(|_| Backend::Dosbox);
+    let dosemu = || dosemu_cmd().map(|_| Backend::Dosemu);
+    Ok(match force.as_str() {
+        "" => static_runner(compiler).map(Backend::Static).or_else(emu2).or_else(dosbox).or_else(dosemu),
+        "static" => Some(Backend::Static(static_runner(compiler)
+            .ok_or_else(|| missing("no static runner matches TPC.EXE in TPDECOMP_STATIC_DIR"))?)),
+        "emu2" => emu2(),
+        "dosbox" => dosbox(),
+        "dosemu" => dosemu(),
+        _ => return Err(CompileError::Backend(force)),
+    })
 }
 
 #[derive(Debug)]
@@ -267,7 +283,7 @@ impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => error.fmt(f),
-            Self::Backend(name) => write!(f, "TPDECOMP_EMU must be emu2, dosbox or dosemu, got {name:?}"),
+            Self::Backend(name) => write!(f, "TPDECOMP_EMU must be static, emu2, dosbox or dosemu, got {name:?}"),
             Self::Encoding { index, .. } => write!(f, "character at position {index} is outside Latin-1"),
             Self::Timestamp => f.write_str("timestamp out of range for platform time_t"),
             Self::HashMismatch(path) => write!(f, "toolchain file {} does not match its recorded SHA", path.display()),
@@ -336,14 +352,14 @@ fn run_timed(
         command.env(k, v);
     }
     let limit = timeout.map(|seconds| std::time::Duration::from_secs(seconds.max(0) as u64));
-    run_command(check_signals, command, cmd, limit, timeout.unwrap_or_default())
+    run_command(check_signals, command, cmd, limit, timeout.unwrap_or_default()).map(|_| ())
 }
 
 /// Wait for a prepared command. `seconds` is the limit to report.
 fn run_command(
     check_signals: &mut CheckSignals, mut command: std::process::Command,
     cmd: &[String], wait: Option<std::time::Duration>, seconds: i64,
-) -> Result<(), CompileError> {
+) -> Result<std::process::ExitStatus, CompileError> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -355,8 +371,8 @@ fn run_command(
     let mut pause = std::time::Duration::from_micros(500);
     let result = (|| {
         loop {
-            if child.try_wait()?.is_some() {
-                return Ok(());
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
             }
             if wait.is_some_and(|duration| start.elapsed() >= duration) {
                 return Err(CompileError::Timeout {
@@ -472,17 +488,20 @@ fn emu2_line(line: &str) -> Option<(Vec<&str>, Option<&str>)> {
     (!words.is_empty() && words.iter().all(|word| plain(word)) && log.is_none_or(plain)).then_some((words, log))
 }
 
-/// emu2 has no COMMAND.COM, so each line gets its own process. The time
-/// limit covers all of them.
-fn run_emu2(
+/// Direct backends start a process per compiler command under one deadline.
+fn run_direct(
     check_signals: &mut CheckSignals, work: &std::path::Path, lines: &[String], timeout: Option<i64>,
+    runner: Option<PathBuf>,
 ) -> Result<(), CompileError> {
     use std::process::Stdio;
-    let cmd = emu2_cmd().ok_or_else(|| missing("emu2 backend selected but emu2 is not installed"))?;
+    let cmd = match &runner {
+        Some(path) => vec![path.to_string_lossy().into_owned()],
+        None => emu2_cmd().ok_or_else(|| missing("emu2 backend selected but emu2 is not installed"))?,
+    };
     let start = std::time::Instant::now();
     let limit = timeout.map(|seconds| std::time::Duration::from_secs(seconds.max(0) as u64));
     for line in lines {
-        let (words, log) = emu2_line(line).ok_or_else(|| missing("emu2 cannot run this batch line"))?;
+        let (words, log) = emu2_line(line).ok_or_else(|| missing("cannot run this batch line directly"))?;
         let mut program = None;
         for extension in ["", ".COM", ".EXE"] {
             program = program.or(find_file(work, words[0], extension)?);
@@ -490,10 +509,21 @@ fn run_emu2(
         let program = program.ok_or_else(|| missing("the DOS program is not in the work directory"))?;
         let mut full = cmd.clone();
         // The name must not start with a dash or keep a host directory.
-        full.push(program.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        if runner.is_none() {
+            full.push(program.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        } else if program.file_name() != Some(std::ffi::OsStr::new("TPC.EXE")) {
+            return Err(missing("static TPC can only run TPC.EXE"));
+        }
         full.extend(words[1..].iter().map(|word| (*word).to_owned()));
         let mut command = std::process::Command::new(&full[0]);
-        command.args(&full[1..]).current_dir(work).stdin(Stdio::null()).stderr(Stdio::null());
+        if runner.is_some() {
+            // Native runtime faults go to stderr; keep the diagnostic
+            // visible even when the per-source compiler log is discarded.
+            command.env("TPC_DIR", work.canonicalize()?);
+        } else {
+            command.stderr(Stdio::null());
+        }
+        command.args(&full[1..]).current_dir(work).stdin(Stdio::null());
         command.stdout(match log {
             Some(log) => std::fs::File::create(work.join(log))?.into(),
             None => Stdio::null(),
@@ -503,7 +533,12 @@ fn run_emu2(
             command.env_remove(name);
         }
         let left = limit.map(|limit| limit.saturating_sub(start.elapsed()));
-        run_command(check_signals, command, &full, left, timeout.unwrap_or_default())?;
+        let status = run_command(check_signals, command, &full, left, timeout.unwrap_or_default())?;
+        // TPC reports source errors in its log. The native runtime reserves
+        // 125 for its own failures; never retry a failed runner silently.
+        if runner.is_some() && matches!(status.code(), None | Some(125)) {
+            return Err(std::io::Error::other(format!("static TPC failed: {status}")).into());
+        }
     }
     Ok(())
 }
@@ -514,10 +549,12 @@ fn run_session(
     lines: &[String],
     timeout: Option<i64>,
 ) -> Result<(), CompileError> {
-    match emu_flavor()?.as_str() {
-        "emu2" => run_emu2(check_signals, work, lines, timeout),
-        "dosemu" => run_dosemu(check_signals, work, lines, timeout),
-        _ => run_dosbox(check_signals, work, lines, false, timeout),
+    match backend(work)? {
+        Some(Backend::Static(path)) => run_direct(check_signals, work, lines, timeout, Some(path)),
+        Some(Backend::Emu2) => run_direct(check_signals, work, lines, timeout, None),
+        Some(Backend::Dosemu) => run_dosemu(check_signals, work, lines, timeout),
+        Some(Backend::Dosbox) => run_dosbox(check_signals, work, lines, false, timeout),
+        None => Err(missing("no compiler backend available")),
     }
 }
 
@@ -745,11 +782,11 @@ mod emu2_tests {
         };
         let work = std::path::Path::new(&work);
         let lines = ["tpc A.PAS > A.LOG", "tpc B.PAS > B.LOG"].map(String::from);
-        let error = run_emu2(&mut || Ok(()), work, &lines, Some(1)).unwrap_err();
+        let error = run_direct(&mut || Ok(()), work, &lines, Some(1), None).unwrap_err();
         assert!(matches!(error, CompileError::Timeout { seconds: 1, .. }), "{error}");
         assert_eq!(std::fs::read(work.join("A.LOG")).unwrap(), b"TPC.EXE A.PAS\n");
         assert_eq!(std::fs::read(work.join("B.LOG")).unwrap(), b"TPC.EXE B.PAS\n");
-        let error = run_emu2(&mut || Ok(()), work, &["none".into()], Some(1)).unwrap_err();
+        let error = run_direct(&mut || Ok(()), work, &["none".into()], Some(1), None).unwrap_err();
         assert!(error.to_string().contains("not in the work directory"));
     }
 }

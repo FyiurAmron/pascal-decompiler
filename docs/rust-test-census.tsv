@@ -1472,6 +1472,7 @@ Rust	tests/native_artifact_checks.rs::dots_color_only_on_live_terminal	core	1-fu
 Rust	tests/native_artifact_checks.rs::exe_project_preserves_unicode_provenance_without_a_backend	core	3-not-compatible	-	Checks that a project run for an EXE named with U+017B succeeds with no compiler backend available, keeps the original name in the provenance comment of the sanitised `_ABA.PAS`, and writes no byte-perfect ledger.
 Rust	tests/native_artifact_checks.rs::exe_selection_does_not_fall_through_a_mismatched_pin	core	3-not-compatible	-	Rust-only check of compiler selection after a failed hash check.
 Rust	tests/native_artifact_checks.rs::monstra_ignores_siblings	core	1-fully-compatible	tests/test_tpu_engine.py::test_monstra_ignores_siblings	-
+Rust	tests/native_artifact_checks.rs::native_tpc_dispatch_checks_each_compiler_image	core	3-not-compatible	-	Checks native TPC image selection, arguments, overrides, fallback and runtime failures.
 Rust	tests/native_artifact_checks.rs::offline_project_keeps_stock_calls_and_source_dependencies	core	3-not-compatible	-	Checks standalone BOMBKI recovery in an empty tools directory.
 Rust	tests/native_artifact_checks.rs::predict_declines	core	1-fully-compatible	tests/test_cksum_closed.py::test_predict_declines	-
 Rust	tests/native_artifact_checks.rs::predict_mins_pins	core	1-fully-compatible	tests/test_cksum_closed.py::test_predict_mins_pins	-

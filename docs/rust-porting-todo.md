@@ -367,8 +367,8 @@ found in the original set of partial mappings.
 | --- | ---: | ---: | ---: | ---: |
 | 1. Fully compatible | 1055 | 370 | 1425 | 1420 |
 | 2. Partially compatible | 16 | 2 | 18 | 18 |
-| 3. Not compatible | 3 | 1 | 4 | 284 |
-| Total | 1074 | 373 | 1447 | 1722 |
+| 3. Not compatible | 3 | 1 | 4 | 285 |
+| Total | 1074 | 373 | 1447 | 1723 |
 
 1. **Fully compatible:** equivalent inputs, behavior under test, and
    assertions. Native types, precomputed constants for fixed cases, and

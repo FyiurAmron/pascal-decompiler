@@ -187,10 +187,13 @@ fn write_exe_bundle(
     use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_project, ProjectMode};
 
     let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(root)).flatten();
-    let compiler = if no_ledger || !tpdecomp_rs::emu::emulator_available() {
+    let compiler = if no_ledger {
         None
     } else {
-        verified_exe_compiler_at(root, data).map_err(|error| error.to_string())?
+        verified_exe_compiler_at(root, data).and_then(|selected| match selected {
+            Some((version, path)) => Ok(tpdecomp_rs::emu::backend_available(&path)?.then_some((version, path))),
+            None => Ok(None),
+        }).map_err(|error| error.to_string())?
     };
     let mut ledger = None;
     let mut verification = None;
@@ -233,7 +236,7 @@ fn write_exe_bundle(
         }
     } else {
         if !no_ledger {
-            ledger = Some("ledger skipped: no Turbo Pascal toolchain or DOSBox-X".into());
+            ledger = Some("ledger skipped: no Turbo Pascal toolchain or compiler backend".into());
         }
         let files = reconstruct_exe_project(
             data, path, root, symbols.as_ref(), ProjectMode::Unlinked, Some(&mut |message| progress.log(message)),
@@ -441,10 +444,11 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
     // CLI solving is on by default for TP 7, independently of the library
     // setting. Only verification can fall back to a 7.01-only installation.
     let requested = !no_solve && version == TpuVersion::Tp70 && read_tpu(&data, version).is_ok();
-    settings.solve_checksums = requested && tpdecomp_rs::emu::compiler_dir_at(&root, "7.0").is_some()
-        && tpdecomp_rs::emu::emulator_available();
+    settings.solve_checksums = requested && tpdecomp_rs::emu::compiler_dir_at(&root, "7.0")
+        .map(|path| tpdecomp_rs::emu::backend_available(&path)).transpose()
+        .map_err(|error| error.to_string())?.unwrap_or(false);
     if requested && !settings.solve_checksums {
-        eprintln!("tpdecomp: solver skipped (no emulator)");
+        eprintln!("tpdecomp: solver skipped (no compiler or backend)");
     }
     if let Some(directory) = project.as_deref() {
         let unit = read_tpu(&data, version).map_err(|error| error.to_string())?;

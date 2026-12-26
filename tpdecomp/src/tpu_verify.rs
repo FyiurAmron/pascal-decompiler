@@ -62,9 +62,11 @@ impl TpuCompiler {
         objects: IndexMap<String, Vec<u8>>,
     ) -> Result<Option<Self>, CompileError> {
         let versions: &[&str] = if version == TpuVersion::Tp55 { &["5.5"] } else { &["7.0", "7.01"] };
-        let Some(version) = versions.iter().copied().find(|version| compiler_dir_at(root, version).is_some())
+        let Some((version, directory)) = versions.iter().copied().find_map(|version| {
+            compiler_dir_at(root, version).map(|path| (version, path))
+        })
         else { return Ok(None) };
-        if !crate::emu::emulator_available() {
+        if !crate::emu::backend_available(&directory)? {
             return Ok(None);
         }
         let compiler = verified_compiler_at(root, version)?;
@@ -174,7 +176,7 @@ pub fn verify_unit_rebuild(
         Ok(unit) => unit,
         Err(error) => return Ok(skipped(None, format!("input TPU does not parse ({error})"))),
     };
-    let no_toolchain = || skipped(None, "no Turbo Pascal toolchain or DOSBox-X".into());
+    let no_toolchain = || skipped(None, "no Turbo Pascal toolchain or compiler backend".into());
     let Some(compiler) = TpuCompiler::prepare(root, work_root, path, version, &unit, objects)? else {
         return Ok(no_toolchain());
     };

@@ -115,17 +115,34 @@ The repository provides `tools/extract_bpo70.sh`, `tools/extract_bpo701.sh`
 and `tools/fetch_tp55.sh` to set up the compilers. To use existing compiler
 directories, set `TP70_DIR`, `TP701_DIR` or `TP55_DIR`.
 
-The compilers run in a DOS emulator. The first one found is used:
+To use native TPC runners built separately with `stado`, set
+`TPDECOMP_STATIC_DIR` to a trusted directory. Use subdirectories `55`,
+`70` and `701` for the versions you have. Each contains the executable
+`tpc` and a `tpc.sha256` file holding the SHA-256 of the original `TPC.EXE`
+used to generate that runner. For example, after building the 7.01 runner
+from the checkout's compiler:
+
+```sh
+export TPDECOMP_STATIC_DIR="$HOME/.local/share/tpdecomp/runners"
+install -Dm755 /path/to/generated/tpc "$TPDECOMP_STATIC_DIR/701/tpc"
+sha256sum tools/tp701/TPC.EXE | cut -d' ' -f1 > "$TPDECOMP_STATIC_DIR/701/tpc.sha256"
+```
+
+The digest checks compiler compatibility. Only install runners you trust.
+Keep the original compiler and library available for staging. The CLI
+prefers a matching runner and otherwise tries these emulators in order:
 
 1. emu2: run `tools/fetch_emu2.sh` to build it into `tools/emu2`, put it on
    the PATH or set `EMU2_DIR`. It starts fastest.
 2. DOSBox-X (`xvfb-run` for headless use).
 3. DOSEMU2.
 
-Set `TPDECOMP_EMU` to `emu2`, `dosbox` or `dosemu` to select one.
+Set `TPDECOMP_EMU` to `static`, `emu2`, `dosbox` or `dosemu` to force a
+backend. Forced static verification requires an image match. A runner
+failure is reported without retrying under an emulator.
 
 For a TP 7.0 project, omit `--no-ledger` to request a link when the
-toolchain and emulator are available. Read the results at three levels:
+toolchain and backend are available. Read the results at three levels:
 
 1. **Source:** The table counts nonblank lines after removing comments.
    `asm` blocks count as assembly, including their delimiters and `db`
@@ -143,7 +160,7 @@ toolchain and emulator are available. Read the results at three levels:
    in the output directory.
 
 For eligible TP 7.0 TPU inputs, the CLI automatically tries the checksum
-solver when TPC 7.0 and an emulator are available. Use `--no-solve` for plain
+solver when TPC 7.0 and a backend are available. Use `--no-solve` for plain
 reconstruction. Check the reported verdict: a unit may compile successfully
 and still differ from the input.
 

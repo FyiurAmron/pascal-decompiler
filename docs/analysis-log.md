@@ -13289,6 +13289,23 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Standalone installation and compiler dispatch:
+  Ubuntu 26.04 apt simulation resolved the verification dependencies.
+  The setup script ran with sudo calls stubbed and cached dependencies.
+  A temporary prefix containing spaces passed detection, offline BOMBKI
+  recovery and a byte-perfect 7.01 link with external emu2. Work files
+  and the signature cache went under the user's XDG state directory.
+  Native runners and emu2 produced identical HELLO.EXE files for each
+  of TPC 5.5, 7.0 and 7.01. The 7.0 runner came from `stado`. The
+  5.5 and 7.01 runners came from earlier local static compiler trials.
+  Matching the original compiler image alone cannot establish runner
+  correctness: an older 7.01 runner exited 125 at 1010:49DA on A5
+  (7.01d). The later GCC -O3 runner compiled A5 and linked BOMBKI exactly.
+  With `TPDECOMP_EMU=static`, the synthetic link ratchet was unchanged.
+  All 143 digest pairs matched the corresponding input EXEs. The native
+  7.0 batched oracle check passed. The UNIT1 TPU checks retained the
+  emu2 difference counts (8 bytes for 5.5 and 3 for 7.0 without solving).
+  Standalone BOMBKI `--only-main -v` took 0.806 s wall.
 - 2026-12-26 Standalone Rust is the sole development target. The default
   test suite and timed BOMBKI smoke check now use Rust with bindings
   disabled. Python remains available for comparisons and tooling.

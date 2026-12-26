@@ -245,12 +245,89 @@ fn cli_tpu_defaults_to_byte_perfect() {
     assert!(!record.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn native_tpc_dispatch_checks_each_compiler_image() {
+    use std::os::unix::fs::PermissionsExt;
+    use tpdecomp_rs::emu::{backend_available, compile_all, compile_make, CompilerBuild};
+
+    const CHILD: &str = "TPDECOMP_TEST_NATIVE_TPC";
+    if let Some(case) = std::env::var_os(CHILD) {
+        let work = std::env::current_dir().unwrap();
+        let compiler = work.join("compiler");
+        let available = backend_available(&compiler);
+        if case == "forced mismatch" {
+            assert!(available.unwrap_err().to_string().contains("no static runner matches"));
+            return;
+        }
+        if case == "no backend" {
+            assert!(!available.unwrap());
+            return;
+        }
+        assert!(available.unwrap());
+        let build = CompilerBuild {
+            compiler: &compiler, units: None, work_root: &work, timeout: Some(5),
+            sources: &[("HELLO".into(), "program Hello; begin end.".into())].into(),
+            objects: None, mtimes: &Default::default(),
+        };
+        let result = compile_all(&build, &Default::default());
+        if case == "runtime failure" {
+            assert!(result.unwrap_err().to_string().contains("static TPC failed"));
+        } else if case == "native" {
+            assert_eq!(result.unwrap()["HELLO.EXE"], b"HELLO.PAS");
+            let make = CompilerBuild { objects: Some(&Default::default()), ..build };
+            assert_eq!(compile_make(&make, "HELLO").unwrap()["HELLO.EXE"], b"/M /GD HELLO.PAS");
+        } else {
+            assert_eq!(result.unwrap()["HELLO.EXE"], b"TPC.EXE HELLO.PAS");
+        }
+        return;
+    }
+
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.0.join("compiler")).unwrap();
+    let image = scratch.write("compiler/TPC.EXE", b"compiler A");
+    let digest = tpdecomp_rs::toolchain::file_sha_at(&image).unwrap();
+    let executable = |name: &str, script: &[u8]| {
+        let path = scratch.write(name, script);
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    executable("emu2", b"#!/bin/sh\nprintf %s \"$*\" > HELLO.EXE\n");
+    let run = |case: &str, force: &str| {
+        let out = Command::new(std::env::current_exe().unwrap()).current_dir(&scratch.0)
+            .args(["--exact", "native_tpc_dispatch_checks_each_compiler_image"])
+            .env(CHILD, case).env("TPDECOMP_STATIC_DIR", &scratch.0).env("TPDECOMP_EMU", force)
+            .env("EMU2_DIR", if case == "no backend" { scratch.0.join("missing") } else { scratch.0.clone() })
+            .env("PATH", &scratch.0).output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{case}: {}", String::from_utf8_lossy(&out.stdout));
+        if case == "runtime failure" {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("native fault"));
+        }
+    };
+    for version in ["55", "70", "701"] {
+        fs::create_dir(scratch.0.join(version)).unwrap();
+        executable(&format!("{version}/tpc"),
+            b"#!/bin/sh\n[ \"$TPC_DIR\" = \"$PWD\" ] || exit 125\nprintf %s \"$*\" > HELLO.EXE\n");
+        let record = scratch.write(&format!("{version}/tpc.sha256"), digest.as_bytes());
+        run("native", "");
+        run("override", "emu2");
+        fs::write(record, "mismatch").unwrap();
+        run("fallback", "");
+        run("no backend", "");
+        run("forced mismatch", "static");
+    }
+    scratch.write("701/tpc.sha256", digest.as_bytes());
+    executable("701/tpc", b"#!/bin/sh\necho 'native fault' >&2\nexit 125\n");
+    run("runtime failure", "");
+}
+
 #[test]
 fn cli_tpu_skips_verify_without_toolchain() {
     const COMPILER: &str = "TPDECOMP_TEST_DISCOVERABLE_COMPILER";
     if let Some(compiler) = std::env::var_os(COMPILER) {
-        assert_eq!(tpdecomp_rs::emu::verified_compiler_at(root(), "7.0").unwrap(), PathBuf::from(compiler));
-        assert!(!tpdecomp_rs::emu::emulator_available());
+        let path = tpdecomp_rs::emu::verified_compiler_at(root(), "7.0").unwrap();
+        assert_eq!(path, PathBuf::from(compiler));
+        assert!(!tpdecomp_rs::emu::backend_available(&path).unwrap());
         return;
     }
 
@@ -280,7 +357,7 @@ fn cli_tpu_skips_verify_without_toolchain() {
     assert_timed_summary(&stderr, &format!("u.tpu: {lines} PAS lines in {} in ", source.display()));
     assert!(!stderr.contains("byte-perfect"), "{stderr}");
     assert!(stderr.contains("verify skipped"), "{stderr}");
-    assert!(stderr.contains("solver skipped (no emulator)"), "{stderr}");
+    assert!(stderr.contains("solver skipped (no compiler or backend)"), "{stderr}");
     assert!(!stderr.contains("recovering TPU checksums"), "{stderr}");
     assert!(!scratch.0.join("project/byte-perfect.txt").exists());
 
@@ -496,7 +573,7 @@ fn exe_project_preserves_unicode_provenance_without_a_backend() {
         .env("EMU2_DIR", &scratch.0).env("PATH", &scratch.0).arg(&input).args(["-vn", "-p"]).arg(&directory).output().unwrap();
     let log = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{log}");
-    assert!(log.contains("ledger skipped: no Turbo Pascal toolchain or DOSBox-X"), "{log}");
+    assert!(log.contains("ledger skipped: no Turbo Pascal toolchain or compiler backend"), "{log}");
     let main = fs::read_to_string(directory.join("_ABA.PAS")).unwrap();
     assert!(main.contains("reconstructed from \u{17b}aba.EXE"), "{main}");
     assert!(!directory.join("byte-perfect.txt").exists());
