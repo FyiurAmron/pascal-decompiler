@@ -1,6 +1,7 @@
-//! G+ predicates sharing ES:DI across accesses to a var Byte parameter.
+//! G+ predicates sharing ES:DI across accesses to var parameters.
 use crate::s1b::Engine;
 use crate::s1b_help;
+use crate::far_record::disp;
 
 impl Engine {
     pub(super) fn shifted_triple(&self, pos: i64) -> Option<(String, String, String)> {
@@ -35,6 +36,7 @@ impl Engine {
             return None;
         }
         let v = self.insns.get(pos as usize..)?;
+        let mut guarded_store = None;
         let (count, test, views) = match v.first()?.raw.first()? {
             0xc4 => {
                 let v = v.get(..10)?;
@@ -51,9 +53,69 @@ impl Engine {
                 let test = format!("{selector} in [{value}]");
                 (10, test, vec![(name, view)])
             }
+            0x8a if v.get(2)?.raw == [0x8b, 0x7e, 4] => {
+                let base = self.far_base(pos + 2)?;
+                // TPC reloads a Pointer value between comparisons. Only
+                // a captured var parameter keeps this single LES live.
+                if base.hops == 0 || !base.is_var || base.typename != "Byte" {
+                    return None;
+                }
+                let cmp = (base.end - pos) as usize;
+                let target = v.get(cmp + 1)?.branch_target?;
+                let relation = |at: usize| {
+                    let branch = v.get(at)?;
+                    if branch.branch_target != Some(target) { return None }
+                    match branch.raw.as_slice() {
+                        [0x75, _] => Some("="),
+                        [0x74, _] => Some("<>"),
+                        _ => None,
+                    }
+                };
+                let words = format!("Coords{}", base.name);
+                let coordinate = |load: usize, at: usize| {
+                    let [0x26, 0x3b, operand @ ..] = v.get(at)?.raw.as_slice() else { return None };
+                    let offset = disp(operand)?;
+                    let op = relation(at + 1)?;
+                    let depth = self.frame_disp(pos + load as i64, 0x8a, 0)?;
+                    if operand[0] & 0x38 != 0 || offset < 0 || offset % 2 != 0
+                        || (depth <= 128) != (v[load].raw.len() == 3) || v[load + 1].raw != [0x98]
+                    {
+                        return None;
+                    }
+                    let name = s1b_help::widen_name(&self.ctx, "local", depth, &["byte"])?;
+                    let index = offset / 2;
+                    Some((index, format!("(ShortInt({name}) {op} {words}[{index}])")))
+                };
+                let (a, x) = coordinate(0, cmp)?;
+                let (b, y) = coordinate(cmp + 2, cmp + 4)?;
+                if a == b { return None }
+                let mut count = cmp + 6;
+                let mut test = format!("{x} and {y}");
+                let mut views = vec![(words, format!("array[0..{}] of Integer absolute {}", a.max(b), base.name))];
+                if let [0x26, 0x80, tail @ ..] = v.get(count)?.raw.as_slice() {
+                    let [operand @ .., 0] = tail else { return None };
+                    let offset = disp(operand)?;
+                    let op = relation(count + 1)?;
+                    if operand[0] & 0x38 != 0x38 || !(0..32767).contains(&offset)
+                        || [a, b].contains(&(offset / 2))
+                    {
+                        return None;
+                    }
+                    let flags = format!("Flags{}", base.name);
+                    test.push_str(&format!(" and ({flags}[{offset}] {op} 0)"));
+                    views.push((flags, format!("array[0..{offset}] of Byte absolute {}", base.name)));
+                    count += 2;
+                }
+                self.far_span(pos, pos + count as i64)?;
+                (count, test, views)
+            }
             0x8a => {
-                let v = v.get(..11)?;
-                let anchor = self.record_anchor(pos + 2)?;
+                v.get(..11)?;
+                let base = self.far_base(pos + 2)?;
+                if base.hops != 0 || !base.is_var {
+                    return None;
+                }
+                let anchor = base.name;
                 let coordinate = |n: usize, cmp: usize| {
                     let depth = self.frame_disp(pos + n as i64, 0x8a, 0)?;
                     let name = s1b_help::widen_name(&self.ctx, "local", depth, &["byte"])?;
@@ -72,20 +134,53 @@ impl Engine {
                     return None;
                 };
                 let flag = u16::from_le_bytes([lo, hi]);
-                if b != a + 1 || flag >= 32767 || flag / 2 <= b
-                    || !matches!(v[10].raw.as_slice(), [0x74, _])
-                {
+                if b != a + 1 || flag >= 32767 || flag / 2 <= b {
                     return None;
                 }
                 let words = format!("Coords{anchor}");
                 let bytes = format!("Flags{anchor}");
-                let test = format!(
-                    "(ShortInt({x}) = {words}[{a}]) and (ShortInt({y}) = {words}[{b}]) and ({bytes}[{flag}] <> 0)"
+                let op = match (base.typename.as_str(), v[10].raw.as_slice()) {
+                    ("Byte", [0x74, _]) => "<>",
+                    ("Word", [0x75, _]) => "=",
+                    _ => return None,
+                };
+                let mut test = format!(
+                    "(ShortInt({x}) = {words}[{a}]) and (ShortInt({y}) = {words}[{b}]) and ({bytes}[{flag}] {op} 0)"
                 );
-                (11, test, vec![
+                let mut views = vec![
                     (words, format!("array[0..{b}] of Integer absolute {anchor}")),
                     (bytes, format!("array[0..{flag}] of Byte absolute {anchor}")),
-                ])
+                ];
+                if base.typename == "Word" {
+                    // A second LES switches records. TPC keeps that ES:DI
+                    // across the last flag test and the guarded byte store.
+                    let other = self.far_base(pos + 11)?;
+                    if other.hops != 0 || !other.is_var || other.typename != "Byte" {
+                        return None;
+                    }
+                    let other = other.name;
+                    let [0x26, 0x80, cmp @ .., 0] = v.get(12)?.raw.as_slice() else { return None };
+                    let [0x26, 0xc6, dst @ .., value] = v.get(14)?.raw.as_slice() else { return None };
+                    let read = disp(cmp)?;
+                    let write = disp(dst)?;
+                    if cmp[0] & 0x38 != 0x38 || dst[0] & 0x38 != 0
+                        || !(0..32767).contains(&read) || !(0..32767).contains(&write)
+                        || !matches!(v[13].raw.as_slice(), [0x75, _])
+                        || v[13].branch_target != Some(v[14].end())
+                        || v[10].branch_target != v[13].branch_target
+                        || self.consumed.contains(&(pos + 14))
+                    {
+                        return None;
+                    }
+                    self.far_span(pos, pos + 15)?;
+                    let flags = format!("Flags{other}");
+                    test.push_str(&format!(" and ({flags}[{read}] = 0)"));
+                    guarded_store = Some(format!("  {flags}[{write}] := {value};"));
+                    views.push((flags, format!("array[0..{}] of Byte absolute {other}", read.max(write))));
+                    (14, test, views)
+                } else {
+                    (11, test, views)
+                }
             }
             _ => return None,
         };
@@ -112,7 +207,81 @@ impl Engine {
         let got = ("far_record".into(), 0, 0, false, 0, branch.mnemonic.clone(), target, length);
         let stop = self.commit_cond_scoped(Some(got), pos, Some(&test), false, past)?;
         self.ctx.index_views.extend(views);
+        if let Some(line) = guarded_store {
+            self.commit_flat(stop, stop + 1, line);
+            return Some(stop + 1);
+        }
         Some(stop)
+    }
+}
+
+#[cfg(test)]
+mod captured_guards {
+    use super::*;
+    use crate::{model::ParamSlotMirror, s1b::SpanCtx, s6::disassemble_rs};
+
+    // TPC 7.0 /B /GD, d33 P18F7. A1 as var Byte (callers passing
+    // the buffers directly) kept one LES for both words and the flag.
+    fn example(flag: Option<u8>) -> Engine {
+        let extra = if flag.is_some() { 8 } else { 0 };
+        let mut bytes = vec![
+            0x8a, 0x46, 255, 0x98, 0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 8,
+            0x26, 0x3b, 0x85, 0xf0, 2, 0x75, 15 + extra,
+            0x8a, 0x46, 254, 0x98, 0x26, 0x3b, 0x85, 0xf2, 2, 0x75, 4 + extra,
+        ];
+        if let Some(op) = flag {
+            bytes.extend([0x26, 0x80, 0xbd, 0xfb, 2, 0, op, 4]);
+        }
+        bytes.extend([0xc6, 0x46, 252, 1]);
+        let mut ctx = SpanCtx {
+            g_plus: true, spans: vec![0, 128], body_end: bytes.len() as i64,
+            nested_owners: [(0, 128)].into(), ..Default::default()
+        };
+        let link = ParamSlotMirror {
+            offset: 4, size: 2, is_link: true, typename: "Word".into(),
+            is_result: false, is_var: false, capacity: None,
+        };
+        ctx.slots.push(link.clone());
+        ctx.params.insert(128, vec![ParamSlotMirror {
+            offset: 8, size: 4, is_link: false, is_var: true, typename: "Byte".into(), ..link
+        }]);
+        ctx.frame_locals.insert(1, ("X".into(), "byte".into()));
+        ctx.frame_locals.insert(2, ("Y".into(), "byte".into()));
+        Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn optional_flag_preserves_polarity_and_body() {
+        for (flag, tail) in [(None, ""), (Some(0x74), " and (FlagsA0[763] <> 0)"),
+            (Some(0x75), " and (FlagsA0[763] = 0)")]
+        {
+            let mut e = example(flag);
+            let stop = if flag.is_some() { 12 } else { 10 };
+            assert_eq!(e.far_record_predicate(0), Some(stop));
+            let line = format!("  if (ShortInt(X) = CoordsA0[376]) and (ShortInt(Y) = CoordsA0[377]){tail} then");
+            assert_eq!(e.found.conds[&0], (e.ctx.body_end, line, e.ctx.body_end - 4));
+            assert!(!e.consumed.contains(&stop) && e.found.flats.is_empty());
+            assert_eq!(e.ctx.index_views["CoordsA0"], "array[0..377] of Integer absolute A0");
+            assert_eq!(e.ctx.index_views.contains_key("FlagsA0"), flag.is_some());
+        }
+    }
+
+    #[test]
+    fn reject_split_failures_aliasing_and_unproven_base() {
+        for fault in 0..7 {
+            let mut e = example(Some(0x74));
+            match fault {
+                0 => e.insns[9].branch_target = Some(37),
+                1 => e.insns[11].branch_target = Some(37),
+                2 => e.insns[8].raw[3] = 0xf0,
+                3 => e.insns[4].raw[2] = 0x84,
+                4 => { e.jumpers.insert(18, vec![64]); }
+                5 => e.ctx.params[&128][0].is_var = false,
+                _ => e.insns[7].raw = vec![0x99],
+            }
+            assert_eq!(e.far_record_predicate(0), None);
+            assert!(e.found.conds.is_empty() && e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        }
     }
 }
 
@@ -180,6 +349,41 @@ mod tests {
             let mut e = engine(&code, 12);
             assert_eq!(e.far_record_predicate(0), None);
             assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn signed_coordinates_guard_a_store_in_another_record() {
+        // Static TPC 7.0 /B /GD: absolute views on var Byte and var Word.
+        let code = b"\x8a\x46\xff\x98\xc4\x7e\x06\x26\x3b\x85\xf0\x02\x75\x24\
+            \x8a\x46\xfe\x98\x26\x3b\x85\xf2\x02\x75\x19\x26\x80\xbd\xfb\x02\x00\x75\x11\
+            \xc4\x7e\x0a\x26\x80\xbd\xfd\x02\x00\x75\x06\x26\xc6\x85\x9f\x04\x01";
+        for fault in 0..6 {
+            let mut e = engine(code, 10);
+            let mut word = e.ctx.slots[0].clone();
+            word.offset = 6;
+            word.typename = "Word".into();
+            e.ctx.slots.push(word);
+            e.ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
+            e.ctx.frame_locals.insert(2, ("L2".into(), "byte".into()));
+            match fault {
+                1 => e.insns[13].branch_target = Some(49),
+                2 => e.insns[14].reloc = true,
+                3 => e.ctx.slots[1].is_var = false,
+                4 => e.insns[14].raw[2] = 0x86,
+                5 => { e.label_addrs.insert(44); }
+                _ => {}
+            }
+            if fault == 0 {
+                assert_eq!(e.far_record_predicate(0), Some(15));
+                assert_eq!(e.found.conds[&0].1,
+                    "  if (ShortInt(L1) = CoordsA1[376]) and (ShortInt(L2) = CoordsA1[377]) and (FlagsA1[763] = 0) and (FlagsA0[765] = 0) then");
+                assert_eq!(e.found.flats[&44].1[0], "  FlagsA0[1183] := 1;");
+                assert_eq!(e.ctx.index_views["FlagsA0"], "array[0..1183] of Byte absolute A0");
+            } else {
+                assert_eq!(e.far_record_predicate(0), None);
+                assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+            }
         }
     }
 
