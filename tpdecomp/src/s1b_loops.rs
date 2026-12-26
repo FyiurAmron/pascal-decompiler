@@ -98,6 +98,14 @@ impl Engine {
             return None;
         }
         let (text, exit, length) = self.while_test(pos)?;
+        self.commit_while_body(pos, &text, exit, length)
+    }
+
+    /// Validate the loop boundaries independently of the test spelling.
+    /// A long test can jump over its exit transfer into the body.
+    pub(crate) fn commit_while_body(
+        &mut self, pos: i64, text: &str, exit: i64, length: i64,
+    ) -> Option<i64> {
         let stop = self.take(pos, length)?;
         let top = self.insns[pos as usize].addr;
         let exit_pos = match self.by_addr.get(&exit) {

@@ -7750,13 +7750,23 @@ impl Engine {
         if jump.raw.len() == 2 && disp.abs() > 127 {
             return RowVerdict::Next;
         }
+        let file = entry.unwrap().0.clone();
+        // A distant `while not Eof(F)` exit uses JE over the near
+        // jump. The last instruction before cleanup must jump to Eof.
+        if disp > 127 && jump.raw.first() == Some(&0xe9)
+            && !self.jumpers.contains_key(&(target - 3))
+        {
+            let text = format!("not Eof({file})");
+            if let Some(stop) = self.commit_while_body(pos, &text, target, jump_end - first_addr) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let tail = if target == self.ctx.body_end {
             "Exit;".to_string()
         } else {
             format!("goto L{target:04X};")
         };
-        let statement =
-            format!("  if Eof({}) then {tail}", entry.unwrap().0);
+        let statement = format!("  if Eof({file}) then {tail}");
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
