@@ -1,7 +1,7 @@
 //! G+ scalar arithmetic ending in a direct frame store.
 
 use crate::s1b::{Engine, STATEMENT_CAP};
-use crate::s1b_help::{imul_immediate, shift_immediate, word_ref_text, ImulSource};
+use crate::s1b_help::{imul_immediate, index_operand, shift_immediate, value_param, word_ref_text, ImulSource};
 use crate::s6::MInsn;
 
 fn divisor(insn: &MInsn) -> Option<i16> {
@@ -10,16 +10,105 @@ fn divisor(insn: &MInsn) -> Option<i16> {
     (value > 1).then_some(value)
 }
 
+// A direct BP operand with AL/AX and the shortest signed displacement.
+fn frame_operand(ins: &MInsn, opcode: u8) -> Option<i64> {
+    let (&op, operand) = ins.raw.split_first()?;
+    let (0, ImulSource::Frame(d)) = index_operand(None, operand)? else { return None };
+    (op == opcode).then_some(d)
+}
+
+// A following Jcc, ADC, PUSHF etc. can still observe the second INC
+// across register loads or argument setup. Stop at a new flag producer
+// or the procedure boundary; do not follow unknown control flow.
+fn inc_flags_dead(rest: &[MInsn]) -> bool {
+    for ins in rest {
+        match ins.mnemonic.as_str() {
+            "mov" | "lea" | "les" | "lds" | "push" | "pop" | "xchg" | "cbw" | "cwd"
+            | "nop" | "cld" | "std" | "leave" => continue,
+            "add" | "sub" | "and" | "xor" | "or" | "test" | "cmp" | "neg" | "inc" | "dec"
+            | "imul" | "mul" | "call" | "lcall" | "ret" | "retf" => return true,
+            _ => return false,
+        }
+    }
+    true
+}
+
 impl Engine {
+    fn scalar_slot(&self, d: i64, kind: &str) -> Option<String> {
+        if d >= 0 {
+            let (_, slot) = value_param(&self.ctx, d)?;
+            if d < 4 || d % 2 != 0 || slot.size != 2 || self.ctx.slots.iter().filter(|s| {
+                s.offset < d + 2 && s.offset.saturating_add(s.size) > d
+            }).count() != 1 {
+                return None;
+            }
+        }
+        word_ref_text(&self.ctx, "frame", d, kind)
+    }
+
+    // The biased product wraps in AX before XOR DX,DX. The other
+    // operand is sign-extended to BX:CX first. Only the low sum is stored.
+    fn mixed_param_sum(&self, w: &[MInsn]) -> Option<String> {
+        let [load, cbw, cwd, cx, bx, mul, add, clear, low, high, store] = w else { return None };
+        if cbw.raw != [0x98] || cwd.raw != [0x99] || cx.raw != [0x8b, 0xc8]
+            || bx.raw != [0x8b, 0xda] || clear.raw != [0x31, 0xd2]
+            || low.raw != [3, 0xc1] || high.raw != [0x13, 0xd3]
+        {
+            return None;
+        }
+        let byte = frame_operand(load, 0x8a)?;
+        let (0, ImulSource::Frame(word), factor) = imul_immediate(mul)? else { return None };
+        let &[5, lo, hi] = add.raw.as_slice() else { return None };
+        let bias = u16::from_le_bytes([lo, hi]);
+        if byte <= 0 || word <= 0 || word != frame_operand(store, 0x89)?
+            || factor < 7 || (factor as u16).is_power_of_two() || !(3..=32767).contains(&bias)
+        {
+            return None;
+        }
+        let dst = self.scalar_slot(word, "word")?;
+        let rhs = self.scalar_slot(byte, "byte")?;
+        Some(format!("  {dst} := Word(LongInt(Word({dst} * {factor} + {bias})) + ShortInt({rhs}));"))
+    }
+
+    fn add_two(&self, code: &[MInsn]) -> Option<String> {
+        let [load, first, second, store, rest @ ..] = code else { return None };
+        if first.raw != [0x40] || second.raw != [0x40] { return None }
+        let d = frame_operand(load, 0x8b)?;
+        if d == -1 || frame_operand(store, 0x89)? != d || self.label_addrs.contains(&load.addr)
+            || self.jumpers.contains_key(&load.addr) || !inc_flags_dead(rest)
+        {
+            return None;
+        }
+        if d < 0 && (self.ctx.param_temps.contains_key(&-d) || self.found.fors.values().any(|row| {
+            // Saved byte bounds can use an adjusted depth. Reserve both
+            // bytes of the bookkeeping slot, including partial overlaps.
+            row.6.is_some_and(|depth| (depth + d).abs() <= 1)
+                || row.4 == Some(-d) && (row.0..row.2).contains(&load.addr)
+        })) {
+            return None;
+        }
+        // A compare and back edge can instead be the loop's latch.
+        if let [cmp, branch, ..] = rest {
+            if cmp.mnemonic == "cmp" && branch.branch_target.is_some_and(|to| to <= load.addr) {
+                return None;
+            }
+        }
+        let name = self.scalar_slot(d, "word")?;
+        Some(format!("  {name} := {name} + 2;"))
+    }
+
     pub(super) fn frame_scale(&self, pos: i64) -> Option<(i64, String)> {
         let w = self.insns.get(pos as usize..)?;
         let (count, line) = match w.first()?.raw.first()? {
             0xa0 => (17, self.scaled_byte(w.get(..17)?)?),
+            0x8a => (11, self.mixed_param_sum(w.get(..11)?)?),
+            0x8b if w.get(1)?.raw == [0x40] => (4, self.add_two(w)?),
             0x69 | 0x6b | 0x8b => self.scaled_word(w)?,
             _ => return None,
         };
         let code = w.get(..count)?;
-        if line.len() > STATEMENT_CAP || code.iter().any(|i| i.reloc)
+        if line.len() > STATEMENT_CAP || code.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || code.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
             || code[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
         {
             return None;
@@ -99,6 +188,100 @@ mod tests {
     use crate::model::ParamSlotMirror;
     use crate::s1b::{Engine, RowVerdict, SpanCtx};
     use crate::s6::disassemble_rs;
+
+    // TPC 7.0 {$G+,S-,Q-,R-}, P(A,B: Word; S: string; X,Y: Byte; Z: Word).
+    // A := Word(LongInt(Word(A * 10 + 7)) + ShortInt(X)).
+    const MIX: &[u8] = &[
+        0x8a, 0x46, 8, 0x98, 0x99, 0x8b, 0xc8, 0x8b, 0xda, 0x6b, 0x46, 16, 10,
+        5, 7, 0, 0x31, 0xd2, 3, 0xc1, 0x13, 0xd3, 0x89, 0x46, 16,
+    ];
+
+    fn mixed() -> Engine {
+        let mut second = MIX.to_vec();
+        for i in [2, 11, 24] { second[i] -= 2 }
+        let mut e = scan(&[MIX, &second, &[0x50]].concat());
+        let template = e.ctx.slots[0].clone();
+        e.ctx.slots = [(16, "Word"), (14, "Word"), (10, "string"), (8, "Byte"), (6, "Byte"), (4, "Word")]
+            .into_iter().map(|(offset, kind)| ParamSlotMirror {
+                offset, typename: kind.into(), size: if offset == 10 { 4 } else { 2 }, ..template.clone()
+            }).collect();
+        e
+    }
+
+    #[test]
+    fn add_two_keeps_adjacent_operations_separate() {
+        // TPC 7.0 {$G+}: two padded locals at depths 142 and 1514,
+        // then the value-parameter update from the mixed-sum probe.
+        let code = [
+            0x8b, 0x86, 0x72, 0xff, 0x40, 0x40, 0x89, 0x86, 0x72, 0xff,
+            0x8b, 0x86, 0x16, 0xfa, 0x40, 0x40, 0x89, 0x86, 0x16, 0xfa,
+            0x8b, 0x46, 16, 0x40, 0x40, 0x89, 0x46, 16, 0xc9, 0xc2, 14, 0,
+        ];
+        let mut ctx = mixed().ctx;
+        ctx.body_end = code.len() as i64;
+        for depth in [142, 1514] {
+            ctx.frame_locals.insert(depth, (format!("L{depth}"), "word".into()));
+        }
+        let mut e = Engine::new(disassemble_rs(&code, 0, &Default::default()), ctx, false);
+        for (pos, addr, name) in [(0, 0, "L142"), (4, 10, "L1514"), (8, 20, "A0")] {
+            assert_eq!(e.attempt_word_arith(pos), RowVerdict::Commit(pos + 4));
+            assert_eq!(e.found.flats[&addr].1, [format!("  {name} := {name} + 2;")]);
+            assert!(!e.consumed.contains(&(pos + 4)));
+        }
+    }
+
+    #[test]
+    fn add_two_rejects_live_flags_bounds_latches_and_mismatches() {
+        let update = b"\x8b\x46\xfe\x40\x40\x89\x46\xfe";
+        for tail in [&b"\x75\x02"[..], b"\x8b\xde\x9f", b"\x3d\x04\x00\x72\xf3"] {
+            assert!(scan(&[update.as_slice(), tail].concat()).frame_scale(0).is_none());
+        }
+        for case in 0..7 {
+            let mut e = scan(update);
+            match case {
+                0 => e.insns[3].raw[2] = 0xfc,
+                1 => e.insns[1].raw = vec![0xff, 0x46, 0xfe],
+                2 => e.insns[0].raw = vec![0x8b, 0x86, 0xfe, 0xff],
+                3 => { e.found.fors.insert(0, (0, 8, 10, String::new(), None, false, Some(3))); }
+                4 => { e.label_addrs.insert(3); }
+                5 => e.insns[3].reloc = true,
+                _ => e.ctx.frame_locals.get_mut(&2).unwrap().1 = "byte".into(),
+            }
+            assert!(e.frame_scale(0).is_none());
+        }
+    }
+
+    #[test]
+    fn mixed_sum_preserves_word_wrap_and_parameter_order() {
+        let mut e = mixed();
+        for (pos, word, byte) in [(0, "A0", "A3"), (11, "A1", "A4")] {
+            assert_eq!(e.attempt_word_arith(pos), RowVerdict::Commit(pos + 11));
+            let addr = e.insns[pos as usize].addr;
+            assert_eq!(e.found.flats[&addr].1, [format!(
+                "  {word} := Word(LongInt(Word({word} * 10 + 7)) + ShortInt({byte}));"
+            )]);
+            assert!(!e.consumed.contains(&(pos + 11)));
+        }
+    }
+
+    #[test]
+    fn mixed_sum_rejects_bad_slots_registers_and_joins() {
+        for case in 0..9 {
+            let mut e = mixed();
+            match case {
+                0 => e.ctx.slots[3].is_var = true,
+                1 => e.ctx.slots[0].size = 4,
+                2 => e.ctx.slots[0].typename = "Integer".into(),
+                3 => e.insns[4].raw[1] = 0xd8,
+                4 => e.insns[7].raw[0] = 0x33,
+                5 => e.insns[9].raw[1] = 0xd1,
+                6 => e.insns[10].raw[2] = 14,
+                7 => e.insns[5].reloc = true,
+                _ => { e.label_addrs.insert(e.insns[7].addr); }
+            }
+            assert!(e.frame_scale(0).is_none());
+        }
+    }
 
     fn scan(code: &[u8]) -> Engine {
         let slot = |offset, kind: &str| ParamSlotMirror {
