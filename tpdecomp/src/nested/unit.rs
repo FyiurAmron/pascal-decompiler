@@ -159,6 +159,7 @@ pub(crate) fn recover(
     bodies: &[LinkedProcedureBody], ctx: &mut SpanCtx, excluded: &HashSet<i64>, init: Option<i64>,
 ) {
     let mut incoming = HashMap::<i64, Vec<(i64, Option<usize>)>>::new();
+    let mut byte_stores = HashSet::new();
     for body in bodies {
         let code = &body.instructions;
         let labels: HashSet<_> = code.iter().filter_map(|i| i.branch_target).collect();
@@ -171,6 +172,11 @@ pub(crate) fn recover(
             }
             if let Some(target) = insn.branch_target {
                 if insn.raw.first() == Some(&0xe8) {
+                    if code.get(at + 1).is_some_and(|store| !store.reloc && store.addr == insn.end()
+                        && matches!(store.raw.as_slice(), [0x88, 0x46, 128..=255] | [0x88, 0x86, _, 128..=255]))
+                    {
+                        byte_stores.insert(target);
+                    }
                     incoming.entry(target).or_default().push((body.start, paths.remove(&at)));
                 }
             }
@@ -285,6 +291,21 @@ pub(crate) fn recover(
             }
         }
     }
+    // Include dormant helpers accepted with their parent. The AL reload
+    // alone also fits Boolean, but TPC folds Boolean(nonzero) to True.
+    for body in bodies {
+        let start = body.start;
+        let Some(&owner) = ctx.nested_owners.get(&start) else { continue };
+        if byte_stores.contains(&start)
+            && incoming[&start].as_slice() == [(owner, Some(0))]
+            && ctx.params.get(&start).is_some_and(|p| p.len() == 1)
+            && ctx.results.get(&start).is_some_and(|kind| kind == "Boolean")
+            && body.instructions.last().is_some_and(|i| i.raw == [0x8a, 0x46, 0xff])
+            && body.instructions.iter().any(|i| !i.reloc && matches!(i.raw.as_slice(), [0xc6, 0x46, 0xff, 2..=255]))
+        {
+            ctx.results.insert(start, "Byte".into());
+        }
+    }
 }
 
 /// Seed the declaration buffers with forward headings in the same scope
@@ -394,6 +415,33 @@ mod tests {
         recover(&bodies, &mut base, &HashSet::new(), None);
         assert!(!base.nested_owners.contains_key(&64));
         assert!(!base.nested_owners.contains_key(&0));
+    }
+
+    #[test]
+    fn nested_byte_result_requires_a_matching_constant_and_caller_store() {
+        let mut bodies = [body(0, &[]), body(64, &[]), body(128, &[(0, 64)]),
+            body(192, &[(0, 0), (0, 128)])];
+        bodies[1].instructions = crate::s6::disassemble_rs(
+            b"\xc6\x46\xff\x13\x88\x46\xff\x8a\x46\xff", 68, &Default::default(),
+        );
+        let caller = &mut bodies[2].instructions;
+        caller.push(MInsn::from_text(caller.last().unwrap().end(), vec![0x88, 0x46, 0xfe],
+            "mov", "byte ptr [bp - 2], al", None));
+        let mut base = context(&bodies);
+        base.results.insert(64, "Boolean".into());
+        let mut ctx = base.clone();
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.results[&64], "Byte");
+        ctx.body_start = 68;
+        ctx.body_end = 75;
+        ctx.funct = Some(ctx.results[&64].clone());
+        ctx.slots = ctx.params[&64].clone();
+        let mut engine = Engine::new(bodies[1].instructions.clone(), ctx, false);
+        assert_eq!(engine.attempt_bundle_rows(0, false), crate::s1b::RowVerdict::Commit(1));
+        assert_eq!(engine.found.flats[&68].1, ["  P0040 := 19;"]);
+        bodies[1].instructions[0].raw[3] = 1;
+        recover(&bodies, &mut base, &HashSet::new(), None);
+        assert_eq!(base.results[&64], "Boolean");
     }
 
     #[test]

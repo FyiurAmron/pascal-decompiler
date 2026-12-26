@@ -244,6 +244,13 @@ pub(crate) fn convert_span(
 ) -> Result<ConvertedSpan, &'static str> {
     let result = if context.compose {
         crate::exe::program_result_type(&insns, &slots)
+    } else if origin == SpanOrigin::LinkedUnit && matches!(slots.as_slice(), [link] if link.is_link)
+        && context.spans.iter().copied().filter(|&s| s <= context.body_start).max().is_some_and(|start| {
+            context.nested_owners.contains_key(&start) && context.results.get(&start).is_some_and(|r| r == "Byte")
+        })
+    {
+        // Static-link recovery has checked the sole caller's AL store.
+        Some("Byte")
     } else {
         crate::exe::result_type(&insns, &slots)
     };
