@@ -17688,6 +17688,50 @@ impl Engine {
         self.commit_cond_scoped(Some(got), pos, Some(&cond), true, true)
     }
 
+    /// Word function with a constant Word argument followed by INC AX.
+    /// The call owns only the selector; case_chain validates the arm exits.
+    fn incremented_case_call(&self, pos: i64) -> Option<(String, i64, Option<(i64, i64)>)> {
+        let code = self.insns.get(pos as usize..)?;
+        let [0xb8, lo, hi] = code.first()?.raw.as_slice() else { return None };
+        if code.get(1)?.raw != [0x50] {
+            return None;
+        }
+        let inc = match code.get(2)?.raw.as_slice() {
+            [0x0e] if matches!(code.get(3)?.raw.as_slice(), [0xe8, _, _]) => 4,
+            [0x9a, _, _, _, _] if code[2].reloc => 3,
+            _ => return None,
+        };
+        if code.get(inc)?.raw != [0x40] || code[inc].reloc
+            || code.get(inc + 1)?.raw.first() != Some(&0x3d)
+            || code[1..=inc + 1].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let (target, args, length) = crate::m1::call_with_args(
+            &self.insns, &self.probe_ctx, pos, Some(self.ctx.paragraph), false, 0,
+        )?;
+        if args.as_slice() != [("word", 1, pos)] || code[0].addr + length != code[inc].addr {
+            return None;
+        }
+        let (name, slots, result, crossed) = if target >= 1 << 16 {
+            let key = (target >> 16, target & 0xffff);
+            self.ctx.entries.get(&key.0)?.get(&key.1)?;
+            (self.ctx.cross_names.get(&key)?.clone(), self.ctx.cross_slots.get(&key)?,
+             self.ctx.cross_results.get(&key)?, Some(key))
+        } else {
+            let name = self.ctx.entries.get(&self.ctx.paragraph)?.get(&target)?;
+            (name.clone(), self.ctx.params.get(&target)?, self.ctx.results.get(&target)?, None)
+        };
+        let [slot] = slots.as_slice() else { return None };
+        if result != "Word" || slot.size != 2 || slot.typename != "Word"
+            || slot.is_var || slot.is_link || slot.is_result
+        {
+            return None;
+        }
+        let arg = u16::from_le_bytes([*lo, *hi]);
+        Some((format!("{name}({arg}) + 1"), pos + inc as i64 + 1, crossed))
+    }
+
     /// Twin of `attempt_case`: `case SEL of` dispatch.
     pub fn attempt_case(&mut self, pos: i64) -> RowVerdict {
         if pos >= self.insns.len() as i64 {
@@ -17709,10 +17753,18 @@ impl Engine {
             }
         }
         let ins = crate::span::at(&self.insns, pos);
+        let mut selector_cross = None;
+        let mut incremented = false;
         let indexed = self.insns.get(pos as usize + 6)
             .filter(|i| i.raw.first() == Some(&0x3c))
             .and_then(|_| self.array_first_char(pos as usize));
-        if let Some(text) = &indexed {
+        if let Some((text, chain, crossed)) = self.incremented_case_call(pos) {
+            incremented = true;
+            selector_cross = crossed;
+            sel_text = Some(text);
+            sel_kind = Some("word".into());
+            chain_pos = Some(chain);
+        } else if let Some(text) = &indexed {
             sel_text = Some(text.clone());
             sel_kind = Some("char".to_string());
             chain_pos = Some(pos + 6);
@@ -17826,6 +17878,9 @@ impl Engine {
             if got.as_ref().is_none_or(|g| g.0.len() == 1 && g.2.is_none()) {
                 return self.word_call_if(pos, &text).map_or(RowVerdict::Next, RowVerdict::Commit);
             }
+        }
+        if incremented && got.as_ref().is_none_or(|g| g.0.len() < 2) {
+            return RowVerdict::Next;
         }
         if got.is_none() {
             let total = self.insns.len() as i64;
@@ -17959,6 +18014,9 @@ impl Engine {
             self.consumed.insert(*n);
         }
         let chain_addr = self.insns[chain_pos as usize].addr;
+        if let Some(key) = selector_cross {
+            self.found.crossed.insert(key);
+        }
         self.found.cases.insert(
             start,
             (chain_addr, end, header, arms, else_addr),
