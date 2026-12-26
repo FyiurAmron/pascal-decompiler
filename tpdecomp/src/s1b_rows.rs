@@ -2889,8 +2889,44 @@ impl Engine {
         RowVerdict::Commit(pos + 3)
     }
 
+    fn indexed_equalities(&self, start: usize) -> Option<(String, i64, i64)> {
+        let code = self.insns.get(start..start + 28)?;
+        let target = code[13].branch_target?;
+        let term = |offset: usize| {
+            let cmp = &code[offset + 12];
+            let branch = &code[offset + 13];
+            if cmp.raw != [0x3b, 0xc2] || cmp.reloc || branch.reloc
+                || branch.raw.len() != 2 || branch.raw[0] != 0x75
+                || branch.branch_target != Some(target)
+            {
+                return None;
+            }
+            // TPC evaluates the right operand into DX before loading AX.
+            let right = self.local_dx_field(start + offset, [0x8b, 0x95])?;
+            let left = self.local_dx_field(start + offset + 6, [0x8b, 0x85])?;
+            Some(format!("({left} = {right})"))
+        };
+        let text = format!("{} and {}", term(0)?, term(14)?);
+        let length = code.iter().map(|ins| ins.raw.len() as i64).sum();
+        Some((text, target, length))
+    }
+
     /// Twin of `attempt_ifield_word_if`.
     pub fn attempt_ifield_word_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some((text, target, length)) = self.indexed_equalities(pos as usize) {
+            let got = ("table".to_string(), 0, 0, true, 2, "jne".to_string(), target, length);
+            return match self.commit_cond(Some(got), pos, Some(&text)) {
+                Some(stop) => RowVerdict::Commit(stop),
+                None => RowVerdict::Next,
+            };
+        }
+        if let Some((text, target, length)) = self.field_local_eq(pos) {
+            let got = ("field-local".into(), 0, 0, false, 2, "jne".into(), target, length);
+            return match self.commit_cond_scoped(Some(got), pos, Some(&text), false, true) {
+                Some(stop) => RowVerdict::Commit(stop),
+                None => RowVerdict::Next,
+            };
+        }
         let head = self.ifield_cmp_head(pos, 2);
         let Some((field_ref, fkind, imm, jcpos)) = head else {
             return RowVerdict::Next;
@@ -2954,6 +2990,40 @@ impl Engine {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,
         }
+    }
+
+    /// Word field equality before a possible Break (probes/py/field_local_cmp.py).
+    fn field_local_eq(&self, pos: i64) -> Option<(String, i64, i64)> {
+        let rows = self.insns.get(pos as usize..pos as usize + 6)?;
+        let (read, cmp, jump) = (&rows[3], &rows[4], &rows[5]);
+        if rows[0].raw.first() != Some(&0xb8) || read.reloc || cmp.reloc || jump.reloc
+            || jump.raw.len() != 2 || jump.raw[0] != 0x75
+        {
+            return None;
+        }
+        let &[0x8b, 0x85, lo, hi] = read.raw.as_slice() else { return None };
+        let disp = i64::from(u16::from_le_bytes([lo, hi]));
+        let depth = match cmp.raw.as_slice() {
+            &[0x3b, 0x46, d] => -i64::from(d as i8),
+            &[0x3b, 0x86, lo, hi] => -i64::from(i16::from_le_bytes([lo, hi])),
+            _ => return None,
+        };
+        let (rhs, kind) = self.ctx.frame_locals.get(&depth)?;
+        if depth <= 0 || kind != "word" { return None; }
+        let (crate::m1::ScaledInner::Counter(counter), stride, end) =
+            crate::m1::ifield_scaled(&self.insns, pos, self.insns.len() as i64)?
+        else { return None };
+        if end != pos + 3 || counter.1 != "local"
+            || s1b_help::counter_kind(&self.ctx, counter.0, counter.1, counter.2)? != "word"
+            || s1b_help::ifield_kind(&self.ctx, stride, disp, 2)? != "word"
+        {
+            return None;
+        }
+        let index = &self.ctx.frame_locals.get(&counter.2)?.0;
+        let field = s1b_help::record_field_ref(&self.ctx, index, stride, disp, 2)?;
+        if field.contains(" - ") { return None; }
+        let length = jump.addr + 2 - rows[0].addr;
+        Some((format!("{field} = {rhs}"), jump.branch_target?, length))
     }
 
     /// Twin of `attempt_ioresult_zero`.
@@ -5097,8 +5167,15 @@ impl Engine {
         let Some(text) = text else {
             return RowVerdict::Next;
         };
-        let reference =
+        let mut reference =
             s1b_help::record_field_ref(&self.ctx, &text, factor, base, 1);
+        let mut value = store.raw[4].to_string();
+        if reference.is_none() && store.raw[4] == 0 {
+            reference = s1b_help::record_string_ref(
+                &self.ctx, &text, factor, base, None, false,
+            );
+            value = "''".into();
+        }
         let Some(reference) = reference else {
             return RowVerdict::Next;
         };
@@ -5110,7 +5187,7 @@ impl Engine {
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
-        let statement = format!("  {reference} := {};", store.raw[4]);
+        let statement = format!("  {reference} := {value};");
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
@@ -5467,10 +5544,73 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Twin of `_folded_byte_guard` (probes/py/fieldlocal_probe.py).
+    fn folded_byte_guard(&self, pos: i64) -> Option<(String, String, String, i64)> {
+        let ("local", depth, 1) = s1a::index_counter_load(self.insns.get(pos as usize)?)? else {
+            return None;
+        };
+        let index = self.ctx.frame_locals.get(&depth)?;
+        if index.1 != "byte" {
+            return None;
+        }
+        let (inner, stride, mut end) =
+            crate::m1::ifield_scaled(&self.insns, pos, self.insns.len() as i64)?;
+        let crate::m1::ScaledInner::Counter(counter) = inner else {
+            return None;
+        };
+        if counter != ("counter", "local", depth, 0) || end != pos + 5 {
+            return None;
+        }
+        let field = self.insns.get(end as usize)?;
+        let cmp = self.insns.get(end as usize + 1)?;
+        if field.reloc {
+            return None;
+        }
+        let (kind, rhs) = match field.raw.as_slice() {
+            [0x8a, 0x85, _, _] => {
+                let [0x3a, 0x46, disp] = cmp.raw.as_slice() else {
+                    return None;
+                };
+                if cmp.reloc || *disp < 128 {
+                    return None;
+                }
+                let local = self.ctx.frame_locals.get(&(256 - i64::from(*disp)))?;
+                if local.1 != "byte" {
+                    return None;
+                }
+                end += 1;
+                ("byte", local.0.clone())
+            }
+            [0x80, 0xbd, _, _, 0] => ("string", "0".to_string()),
+            _ => return None,
+        };
+        let disp = i64::from(u16::from_le_bytes([field.raw[2], field.raw[3]]));
+        for (base, layout) in self.ctx.record_layouts.iter() {
+            if layout.stride != stride || layout.lo != 1 {
+                continue;
+            }
+            let off = disp + stride - base;
+            let Some(name) = s1b_help::record_name(&self.ctx, *base) else {
+                continue;
+            };
+            if layout.fields.iter().any(|(o, k, _)| *o == off && k == kind) {
+                let mut text = format!("{name}[{}].F{off:04X}", index.0);
+                if kind == "string" {
+                    text = format!("Length({text})");
+                }
+                return Some((text, "byte".into(), rhs, end));
+            }
+        }
+        None
+    }
+
     /// Twin of `attempt_ifield_byte_goto`: byte field if-goto.
     pub fn attempt_ifield_byte_goto(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let head = self.ifield_cmp_head(pos, 1);
+        let folded = head.is_none();
+        let head = head.map(|(field, kind, imm, end)| (field, kind, imm.to_string(), end))
+            .or_else(|| self.folded_byte_guard(pos));
         let Some((field_ref, fkind, imm, jcpos)) = head else {
             return RowVerdict::Next;
         };
@@ -5548,6 +5688,9 @@ impl Engine {
         }
         let end = insn_end(&self.insns[(stop - 1) as usize]);
         self.found.gotos.insert(first_addr, (target, statement, end));
+        if folded {
+            self.folded_targets.insert(target);
+        }
         RowVerdict::Commit(stop)
     }
 
@@ -5640,11 +5783,53 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_ifield_zero_store`: `T[i].F := 0`.
+    /// Twin of `attempt_ifield_zero_store` (T581/T582/T466 in
+    /// probes/py/idxscale_probe.py): constants and CX-held words.
     pub fn attempt_ifield_zero_store(&mut self, pos: i64) -> RowVerdict {
         let total = self.insns.len() as i64;
+        let rows = &self.insns[pos as usize..];
+        let mut index = pos;
+        let mut rhs = None;
+        let mut multiplier = None;
+        let mut raw = rows[0].raw.as_slice();
+        match raw {
+            [0xb8, lo, hi] if rows.len() > 3 && rows[2].raw == [0x8b, 0xc8] => {
+                let value = u16::from_le_bytes([*lo, *hi]);
+                if !(2..=32767).contains(&value) {
+                    return RowVerdict::Next;
+                }
+                multiplier = Some(value);
+                raw = rows[1].raw.as_slice();
+                if !matches!(raw, [0xf7, 0x66 | 0xa6, ..]) {
+                    return RowVerdict::Next;
+                }
+                index += 3;
+            }
+            [0x8b, 0x4e | 0x8e, ..] => index += 1,
+            _ => {}
+        }
+        if index != pos {
+            if index >= total || rows[..(index - pos) as usize].iter().any(|i| i.reloc) {
+                return RowVerdict::Next;
+            }
+            let disp = match raw {
+                [_, 0x4e | 0x66, d] => i64::from(*d as i8),
+                [_, 0x8e | 0xa6, lo, hi] => i64::from(i16::from_le_bytes([*lo, *hi])),
+                _ => return RowVerdict::Next,
+            };
+            let Some((name, kind)) = self.ctx.frame_locals.get(&-disp) else {
+                return RowVerdict::Next;
+            };
+            if disp >= 0 || kind != "word" {
+                return RowVerdict::Next;
+            }
+            rhs = Some(match multiplier {
+                Some(value) => format!("{value} * {name}"),
+                None => name.clone(),
+            });
+        }
         let got = std::panic::catch_unwind(|| {
-            crate::m1::ifield_scaled(&self.insns, pos, total)
+            crate::m1::ifield_scaled(&self.insns, index, total)
         })
         .ok()
         .flatten();
@@ -5657,25 +5842,39 @@ impl Engine {
         if counter.0 != "counter" {
             return RowVerdict::Next;
         }
-        if end + 2 > total {
+        if end >= total {
             return RowVerdict::Next;
         }
-        let zero = &self.insns[end as usize];
-        let store = &self.insns[end as usize + 1];
-        if zero.reloc || zero.raw != [0x31, 0xc0] {
-            return RowVerdict::Next;
-        }
-        if store.reloc
-            || store.id != X86_INS_MOV
-            || store.raw.len() != 4
-            || store.raw[0] != 0x89
-            || store.raw[1] != 0x85
-        {
+        let load = s1a::index_counter_load(crate::span::at(&self.insns, index));
+        let widened = load.is_some_and(|load| load.2 == 1);
+        let mut store = &self.insns[end as usize];
+        let mut limit = end + 1;
+        let rhs = match (rhs, store.raw.as_slice()) {
+            (Some(value), [0x89, 0x8d, _, _])
+                if widened && end >= 2
+                    && self.insns[end as usize - 1].raw == [0x8b, 0xf8]
+                    && self.insns[end as usize - 2].raw == [0xf7, 0xe2] => value,
+            (None, [0xc7, 0x85, _, _, lo, hi]) => {
+                let value = u16::from_le_bytes([*lo, *hi]);
+                if !(1..=32767).contains(&value) {
+                    return RowVerdict::Next;
+                }
+                value.to_string()
+            }
+            (None, [0x31, 0xc0]) if !store.reloc && limit < total => {
+                store = &self.insns[limit as usize];
+                limit += 1;
+                if !matches!(store.raw.as_slice(), [0x89, 0x85, _, _]) {
+                    return RowVerdict::Next;
+                }
+                "0".to_string()
+            }
+            _ => return RowVerdict::Next,
+        };
+        if store.reloc || store.id != X86_INS_MOV {
             return RowVerdict::Next;
         }
         let base = i64::from(store.raw[2]) | (i64::from(store.raw[3]) << 8);
-        let load = s1a::index_counter_load(crate::span::at(&self.insns, pos));
-        let widened = load.is_some_and(|load| load.2 == 1);
         let kind = s1b_help::counter_kind(
             &self.ctx,
             counter.0,
@@ -5712,7 +5911,7 @@ impl Engine {
         let Some(reference) = reference else {
             return RowVerdict::Next;
         };
-        let byte_length: i64 = self.insns[pos as usize..(end + 2) as usize]
+        let byte_length: i64 = self.insns[pos as usize..limit as usize]
             .iter()
             .map(|i| i.raw.len() as i64)
             .sum();
@@ -5720,7 +5919,7 @@ impl Engine {
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
-        let statement = format!("  {reference} := 0;");
+        let statement = format!("  {reference} := {rhs};");
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
@@ -6284,12 +6483,15 @@ impl Engine {
         };
         let cond_text =
             format!("{name}[{index}] {cond} {}", cmp_ins.raw[4]);
+        let bounded = adjust > 0 && !widened && s1a::biased_byte_bound(
+            &self.insns, pos as usize, loadpos as usize, depth, adjust,
+        ).is_some_and(|limit| limit < layout.unwrap().0);
         let length: i64 = self.insns[pos as usize..(loadpos + 2) as usize]
             .iter()
             .map(|i| i.raw.len() as i64)
             .sum();
         let got = (
-            "table".to_string(),
+            (if bounded { "biased_table" } else { "table" }).to_string(),
             0,
             0,
             true,
@@ -6382,9 +6584,175 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Word-indexed Integer updates (probes/py/word_field_update.py).
+    fn word_field_update(&self, pos: i64, counter: crate::m1::Counter4, factor: i64)
+        -> Option<(String, i64)>
+    {
+        let rows = self.insns.get(pos as usize..)?;
+        if counter.1 != "local" || factor < 5 || factor % 2 == 0
+            || rows[0].raw.first() != Some(&0xb8) || rows.get(5)?.raw != [0x8b, 0xc8]
+            || s1b_help::counter_kind(&self.ctx, counter.0, counter.1, counter.2)?.as_str() != "word"
+        {
+            return None;
+        }
+        let index = s1b_help::ifield_counter_text(&self.ctx, &s1b_help::IfieldCounter::Flat(
+            counter.0.into(), counter.1.into(), counter.2, counter.3,
+        ))?;
+        let field = |raw: &[u8], opcode: [u8; 2]| {
+            let disp = i64::from(u16::from_le_bytes(raw.strip_prefix(&opcode)?.try_into().ok()?));
+            if s1b_help::ifield_kind(&self.ctx, factor, disp, 2)? != "integer" {
+                return None;
+            }
+            s1b_help::record_field_ref(&self.ctx, &index, factor, disp, 2)
+                .filter(|name| name.contains(&format!("[{index}].")))
+        };
+        let repeated = |start: usize, count: usize| {
+            rows[..count].iter().zip(&rows[start..start + count]).all(|(a, b)| a.raw == b.raw)
+        };
+        let (statement, read, count) = match (rows[3].raw.as_slice(), rows[4].raw.as_slice()) {
+            (read, [0x05, lo, hi]) => {
+                let dest = field(read, [0x8b, 0x85])?;
+                let value = i16::from_le_bytes([*lo, *hi]);
+                if value <= 0 { return None; }
+                (format!("  {dest} := {dest} + {value};"), read, 10)
+            }
+            ([0xb8, lo, hi], mul) => {
+                let body = rows.get(12..22)?;
+                let read = rows[9].raw.as_slice();
+                let dest = field(read, [0x8b, 0x85])?;
+                let src = field(mul, [0xf7, 0xa5])?;
+                let scale = u16::from_le_bytes([*lo, *hi]);
+                let skip = body.iter().map(|i| i.raw.len()).sum::<usize>();
+                if !(3..=32767).contains(&scale) || scale.is_power_of_two()
+                    || rows[10].raw != [0x3b, 0xc1] || rows[11].raw != [0x7e, skip as u8]
+                    || !repeated(12, 9)
+                {
+                    return None;
+                }
+                let rhs = format!("{scale} * {src}");
+                (format!("  if {dest} > {rhs} then {dest} := {rhs};"), read, 22)
+            }
+            _ => return None,
+        };
+        let window = rows.get(..count)?;
+        if !repeated(6, 3) || window.last()?.raw != [0x89, 0x8d, read[2], read[3]]
+            || window.iter().any(|i| i.reloc)
+            || window[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || statement.len() > crate::s1b::STATEMENT_CAP
+        {
+            return None;
+        }
+        let length = window.iter().map(|i| i.raw.len() as i64).sum();
+        Some((statement, self.take(pos, length)?))
+    }
+
+    /// T9F1 in probes/py/idxscale_probe.py: CX saves the widened
+    /// byte and then the difference across identical index chains.
+    fn nested_field_sub(&self, pos: i64) -> Option<(i64, String)> {
+        let v = &self.insns;
+        let p = pos as usize;
+        let ("local", depth, 1) = s1a::index_counter_load(&v[p])? else {
+            return None;
+        };
+        let (delta, kind) = self.ctx.frame_locals.get(&depth)?;
+        if kind != "byte" || v[p + 1].raw[..] != [0x30, 0xe4] {
+            return None;
+        }
+        let start = p + 3;
+        let (inner, factor, disp, 2, length) =
+            crate::m1::scaled_word_field(v, start as i64)?
+        else {
+            return None;
+        };
+        let crate::m1::ScaledInner::Ifield(
+            ("counter", "local", key, 0), stride, offset,
+        ) = inner else {
+            return None;
+        };
+        let end = start + length as usize;
+        let repeat = end + 2;
+        let limit = repeat + length as usize;
+        let span = v.get(p..limit)?;
+        let [lo, hi] = (disp as u16).to_le_bytes();
+        if v[end].raw[..] != [0x2b, 0xc1]
+            || v[end + 1].raw[..] != [0x8b, 0xc8]
+            || v[end - 1].raw[..] != [0x8b, 0x85, lo, hi]
+            || v[limit - 1].raw[..] != [0x89, 0x8d, lo, hi]
+            || span.iter().any(|i| i.reloc)
+            || (0..length as usize - 1).any(|k| v[start + k].raw != v[repeat + k].raw)
+            || s1a::index_counter_load(&v[start])? != ("local", key, 1)
+            || self.ctx.frame_locals.get(&key)?.1 != "byte"
+            || s1b_help::ifield_kind(&self.ctx, stride, offset, 2)? != "integer"
+            || s1b_help::ifield_kind(&self.ctx, factor, disp, 2)? != "integer"
+        {
+            return None;
+        }
+        let part = s1b_help::IfieldPart {
+            counter: s1b_help::IfieldCounter::from_scaled(&inner),
+            factor,
+            disp,
+            width: 2,
+        };
+        let field = s1b_help::indexed_field_text(&self.ctx, &part)?;
+        let line = format!("  {field} := {field} - {delta};");
+        if field.contains(" - 1") || line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        let stop = self.take(pos, span.iter().map(|i| i.raw.len() as i64).sum())?;
+        Some((stop, line))
+    }
+
+    // DX survives the two shifts used to scale a second byte local.
+    fn local_dx_field(&self, pos: usize, opcode: [u8; 2]) -> Option<String> {
+        let code = self.insns.get(pos..pos + 6)?;
+        let ("local", depth, 1) = s1a::index_counter_load(&code[0])? else {
+            return None;
+        };
+        let (index, kind) = self.ctx.frame_locals.get(&depth)?;
+        let access = &code[5].raw;
+        if kind != "byte"
+            || code[1].raw != [0x30, 0xe4]
+            || code[2].raw != [0x8b, 0xf8]
+            || code[3].raw != [0xd1, 0xe7]
+            || code[4].raw != code[3].raw
+            || access.len() != 4
+            || access[..2] != opcode
+            || code.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let base = i64::from(u16::from_le_bytes([access[2], access[3]]));
+        s1b_help::record_field_ref(&self.ctx, index, 4, base, 2)
+    }
+
     /// Twin of `attempt_ifield_word_read`: `W := T[i].F`.
     pub fn attempt_ifield_word_read(&mut self, pos: i64) -> RowVerdict {
         let total = self.insns.len() as i64;
+        if pos + 3 < total && self.insns[pos as usize + 2].raw[..] == [0x8b, 0xc8] {
+            let Some((stop, line)) = self.nested_field_sub(pos) else {
+                return RowVerdict::Next;
+            };
+            self.commit_flat(pos, stop, line);
+            return RowVerdict::Commit(stop);
+        }
+        let start = pos as usize;
+        if pos + 12 <= total && self.insns[start].raw.starts_with(&[0x8a]) {
+            if let Some(source) = self.local_dx_field(start, [0x8b, 0x95]) {
+                let Some(target) = self.local_dx_field(start + 6, [0x89, 0x95]) else {
+                    return RowVerdict::Next;
+                };
+                let statement = format!("  {target} := {source};");
+                if statement.len() > crate::s1b::STATEMENT_CAP {
+                    return RowVerdict::Next;
+                }
+                let len = self.insns[start..start + 12].iter().map(|i| i.raw.len() as i64).sum();
+                let Some(stop) = self.take(pos, len) else {
+                    return RowVerdict::Next;
+                };
+                self.commit_flat(pos, stop, statement);
+                return RowVerdict::Commit(stop);
+            }
+        }
         let got = std::panic::catch_unwind(|| {
             crate::m1::ifield_scaled(&self.insns, pos, total)
         })
@@ -6401,6 +6769,12 @@ impl Engine {
         }
         if end + 2 > total {
             return RowVerdict::Next;
+        }
+        if end == pos + 3 {
+            if let Some((statement, stop)) = self.word_field_update(pos, counter, factor) {
+                self.commit_flat(pos, stop, statement);
+                return RowVerdict::Commit(stop);
+            }
         }
         let read = &self.insns[end as usize];
         let dest = &self.insns[end as usize + 1];
