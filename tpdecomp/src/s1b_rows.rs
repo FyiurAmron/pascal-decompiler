@@ -2029,6 +2029,24 @@ impl Engine {
         Some(pos + 2)
     }
 
+    fn same_far_call_arms(&self, else_start: i64) -> bool {
+        let Some(&split) = self.by_addr.get(&else_start) else { return false };
+        if split < 2 {
+            return false;
+        }
+        let call = &self.insns[split as usize - 2];
+        if call.raw.first() != Some(&0x9a) || call.raw.len() != 5 {
+            return false;
+        }
+        let skip = &self.insns[split as usize - 1];
+        let Some(join) = skip.branch_target else { return false };
+        if skip.raw.first() != Some(&0xeb) || join <= else_start {
+            return false;
+        }
+        let Some(&end) = self.by_addr.get(&join) else { return false };
+        end > split && self.insns[end as usize - 1].raw == call.raw
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.paired_word_zero_guards(pos).or_else(|| self.deep_word_goto(pos)) {
@@ -2088,6 +2106,8 @@ impl Engine {
                 return RowVerdict::Commit(stop);
             }
         }
+        let byte_threshold = entry.1 == "byte" && owned.4 == 0 && owned.5 == "jb"
+            && (depth <= 128) == (self.insns[pos as usize].raw.len() == 4);
         if byte_test && owned.2 == 0 && owned.5 == "jne" {
             if let Some(stop) = self.far_byte_veto(pos, &entry.0) {
                 return RowVerdict::Commit(stop);
@@ -2114,6 +2134,13 @@ impl Engine {
         let cond = s1a::if_cond_text(owned.clone(), &single, "");
         if byte_test && owned.2 == 0 && depth > 128 {
             if let Some(stop) = cond.as_deref().and_then(|text| self.local_retry_guard(pos, text)) {
+                return RowVerdict::Commit(stop);
+            }
+        }
+        // A short unsigned threshold selects two argument lists for
+        // the same far call. The trailing EB belongs to the else split.
+        if byte_threshold && self.same_far_call_arms(owned.6) {
+            if let Some(stop) = cond.as_deref().and_then(|text| self.commit_cond_else(pos, &owned, text)) {
                 return RowVerdict::Commit(stop);
             }
         }
@@ -2623,6 +2650,41 @@ impl Engine {
         Some(tail)
     }
 
+    // A Boolean selects between two calls of the same far procedure
+    // within this segment. Leave argument recovery to the call rows.
+    fn boolean_call_arms(&self, pos: i64) -> Option<()> {
+        let head = self.insns.get(pos as usize)?;
+        let jump = self.insns.get(pos as usize + 1)?;
+        let &[0x80, 0x7e, depth @ 1..=127, 0] = head.raw.as_slice() else { return None };
+        let (_, slot) = s1b_help::value_param(&self.ctx, i64::from(depth))?;
+        if slot.typename != "Boolean" || slot.size != 2 || head.reloc || jump.reloc
+            || !matches!(jump.raw.as_slice(), [0x74, 1..=127])
+        {
+            return None;
+        }
+        let other = jump.branch_target?;
+        let split = *self.by_addr.get(&other)?;
+        let skip = self.insns.get(split.checked_sub(1)? as usize)?;
+        if !matches!(skip.raw.as_slice(), [0xeb, 1..=127])
+            || self.jumpers.get(&other)?.len() != 1 || self.jumpers.contains_key(&skip.addr)
+        {
+            return None;
+        }
+        let join = skip.branch_target?;
+        let stop = if join == self.ctx.body_end { self.insns.len() as i64 } else { *self.by_addr.get(&join)? };
+        let callee = |start: i64, end: i64| {
+            let arm = self.insns.get(start as usize..end as usize)?;
+            let [args @ .., cs, call] = arm else { return None };
+            if cs.raw != [0x0e] || !matches!(call.raw.as_slice(), [0xe8, _, _])
+                || arm.iter().any(|i| i.reloc) || args.iter().any(|i| i.branch_target.is_some())
+            {
+                return None;
+            }
+            call.branch_target
+        };
+        (callee(pos + 2, split - 1)? == callee(split, stop)?).then_some(())
+    }
+
     /// Twin of `attempt_param_cond`.
     pub fn attempt_param_cond(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.word_pair_equality(pos) {
@@ -2697,7 +2759,8 @@ impl Engine {
         let header = Some(got.clone());
         match self.commit_cond(Some(got), pos, Some(&cond)) {
             Some(stop) => RowVerdict::Commit(stop),
-            None => match header.filter(|_| self.ctx.compose).and_then(|got| self.commit_cond_else(pos, &got, &cond)) {
+            None => match header.filter(|_| self.ctx.compose || self.boolean_call_arms(pos).is_some())
+                .and_then(|got| self.commit_cond_else(pos, &got, &cond)) {
                 Some(stop) => RowVerdict::Commit(stop),
                 None => RowVerdict::Next,
             },
