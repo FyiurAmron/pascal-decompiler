@@ -60,6 +60,44 @@ pub(crate) fn byte_view(base: i64, stride: i64, start: i64, size: i64, anchor: &
 }
 
 impl Engine {
+    // A word can occupy two bytes of a filler, or the low byte of
+    // a scalar followed by one padding byte. Do not name a filler
+    // replaced by a linked prefix, or cross a live declaration.
+    pub(crate) fn gap_word_store(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let (addr, value, count) = match code.first()?.raw.as_slice() {
+            [0x31, 0xc0] => {
+                let &[0xa3, lo, hi] = code.get(1)?.raw.as_slice() else { return None };
+                (u16::from_le_bytes([lo, hi]), 0, 2)
+            }
+            &[0xc7, 6, lo, hi, a, b] if (a, b) != (0, 0) =>
+                (u16::from_le_bytes([lo, hi]), u16::from_le_bytes([a, b]), 1),
+            _ => return None,
+        };
+        let base = i64::from(addr);
+        if self.ctx.main_body || base > 65534 || self.ctx.linked_prefix_end.is_some_and(|end| base < end) {
+            return None;
+        }
+        let target = if let Some(entry) = self.ctx.variables.get(&base) {
+            if !matches!(entry.1.as_str(), "byte" | "shortint")
+                || self.ctx.program_gaps.get(&(base + 1)) != Some(&1)
+                || self.ctx.arrays.contains_key(&base) { return None; }
+            var_text(&self.ctx, base, entry)
+        } else {
+            let storage = Storage::find(&self.ctx, base, true)?;
+            if !storage.gap || base + 2 > storage.start + storage.size
+                || self.ctx.linked_prefix_end.is_some_and(|end| storage.start < end) { return None; }
+            if base == storage.start {
+                storage.name
+            } else {
+                self.move_gap_byte(base, 2)?
+            }
+        };
+        let line = format!("  Word((@{target})^) := {value};");
+        let stop = self.straight_group(pos, count)?;
+        self.commit_line(pos, stop, line)
+    }
+
     pub(crate) fn byte_lookup_view(&self, base: i64, stride: i64, index: &str) -> Option<(String, String, String)> {
         // A linked prefix trial can recover initialized byte tables that
         // have no provisional array or filler. DS:0..1 precede the anchor.
@@ -227,6 +265,21 @@ mod tests {
         ctx.variables.insert(start, ("Data[0]".into(), "byte".into()));
         ctx.arrays.insert(start, ("Data".into(), size));
         Engine::new(Vec::new(), ctx, false)
+    }
+
+    #[test]
+    fn gap_words_require_two_available_bytes() {
+        let code = crate::s6::disassemble_rs(b"\x31\xc0\xa3\x18\x01", 0, &Default::default());
+        let mut ctx = SpanCtx { g_plus: true, body_end: 5, ..Default::default() };
+        ctx.program_gaps.insert(0x100, 26);
+        let mut ok = Engine::new(code.clone(), ctx.clone(), false);
+        assert_eq!(ok.gap_word_store(0), Some(2));
+        assert_eq!(ok.found.flats[&0].1, ["  Word((@F0100[24])^) := 0;"]);
+        ctx.linked_prefix_end = Some(0x120);
+        assert_eq!(Engine::new(code.clone(), ctx.clone(), false).gap_word_store(0), None);
+        ctx.linked_prefix_end = None;
+        ctx.program_gaps.insert(0x100, 25);
+        assert_eq!(Engine::new(code, ctx, false).gap_word_store(0), None);
     }
 
     #[test]
