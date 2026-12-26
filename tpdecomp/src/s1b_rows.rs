@@ -13324,6 +13324,9 @@ impl Engine {
 
     /// Twin of `attempt_if_else_near`: near then-else.
     pub fn attempt_if_else_near(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.byte_length_else(pos) {
+            return RowVerdict::Commit(stop);
+        }
         fn taken_ok(jcc: &str) -> bool {
             matches!(
                 jcc,

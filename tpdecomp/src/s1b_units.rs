@@ -412,6 +412,25 @@ impl Engine {
         self.commit_cond(Some(got), pos, Some(&text))
     }
 
+    /// `if I < Length(S) then ... else ...` reads the live length byte,
+    /// even inside a loop with a separate saved upper bound.
+    pub(crate) fn byte_length_else(&mut self, pos: i64) -> Option<i64> {
+        let jump = self.insn(pos + 2)?;
+        if !matches!(jump.raw.as_slice(), [0x73, _]) || !self.closed(pos, pos + 3) {
+            return None;
+        }
+        let index = self.frame_disp(pos, 0x8a, 0)?;
+        let depth = self.frame_disp(pos + 1, 0x3a, 0)?;
+        let (name, kind) = self.ctx.frame_locals.get(&index)?;
+        if kind != "byte" || index == depth {
+            return None;
+        }
+        let (_, string) = self.frame_string(depth)?;
+        let text = format!("{name} < Length({string})");
+        let length = jump.end() - self.insns[pos as usize].addr;
+        self.if_else(pos, length, jump.branch_target?, &text)
+    }
+
     /// `if C then S else T` whose then branch ends with a short jump past
     /// the else branch, also to the end of the body.
     fn if_else(&mut self, pos: i64, length: i64, target: i64, text: &str) -> Option<i64> {
