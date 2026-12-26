@@ -284,6 +284,8 @@ impl Engine {
         let v = &self.insns;
         let global = unit && matches!(v.get(pos)?.raw.as_slice(), [0xa0, _, _]);
         let mut nested_end = None;
+        let mut long_local = false;
+        let mut local_singleton = false;
         let (mut text, mut kind, byte) = if let Some((element, _)) = &matrix {
             (format!("ShortInt({element})"), "shortint".into(), true)
         } else if let Some((element, _, _)) = &grid {
@@ -304,6 +306,15 @@ impl Engine {
                 return None;
             }
             match v.get(pos + 2)?.raw.first()? {
+                0x74 if v[pos + 2].raw == [0x74, 3] => {
+                    // A long singleton can precede a list arm. Keep AL
+                    // live through the miss instead of closing the case
+                    // after the singleton in frame_byte_case.
+                    long_local = true;
+                }
+                // A short local can start with ordinary singleton arms.
+                // AL survives each miss into a final unsigned range list.
+                0x75 => local_singleton = true,
                 0x7c => {
                     text = format!("ShortInt({text})");
                     kind = "shortint".into();
@@ -359,6 +370,11 @@ impl Engine {
             let target_at = index(target);
             let follows = end.is_none_or(|end| target < end)
                 && target_at.is_some_and(|at| arm_test(v, at, byte, signed).is_some());
+            if local_singleton && !follows && (end != Some(target)
+                || !matches!(test.labels.last(), Some(Label::Range(..))))
+            {
+                return None;
+            }
             // The exit jump of the body, just before the next test or the else.
             let exit = target_at.and_then(|at| at.checked_sub(1)).map(|at| &v[at])
                 .filter(|insn| insn.addr >= test.body && insn.id == X86_INS_JMP && !insn.reloc
@@ -400,7 +416,10 @@ impl Engine {
             || nested_end.is_some_and(|miss| end != miss || arms.len() != 1) {
             return None;
         }
-        if grid.is_some() && !self.valid_al_dispatch(pos as i64, &arms,
+        if long_local && (has_range || else_addr.is_none()) {
+            return None;
+        }
+        if (grid.is_some() || long_local) && !self.valid_al_dispatch(pos as i64, &arms,
             &claim.iter().map(|&at| at as i64).collect()) {
             return None;
         }
@@ -451,6 +470,31 @@ mod native_tests {
     use super::*;
 
     #[test]
+    fn long_local_singleton_then_list_and_else() {
+        let mut bytes = vec![0x8a, 0x46, 0xff, 0x3c, 1, 0x74, 3, 0xe9, 131, 0];
+        bytes.extend([0x90; 128]);
+        bytes.extend([0xe9, 14, 1, 0x3c, 4, 0x74, 7, 0x3c, 9, 0x74, 3, 0xe9, 131, 0]);
+        bytes.extend([0x90; 128]);
+        bytes.extend([0xe9, 128, 0]);
+        bytes.extend([0x90; 128]);
+        let mut ctx = crate::s1b::SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64, ..Default::default()
+        };
+        ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.jumpers.entry(141).or_default().push(10);
+        assert_eq!(e.commit_case_ranges(0), None);
+        assert!(e.consumed.is_empty());
+        e.jumpers.get_mut(&141).unwrap().pop();
+        assert_eq!(e.commit_case_ranges(0), Some(1));
+        let (_, end, header, arms, fallback) = &e.found.cases[&0];
+        assert_eq!(header, "  case I of");
+        assert_eq!((*end, *fallback), (411, Some(283)));
+        assert_eq!(arms[1].4, "4, 9");
+        assert_eq!(e.consumed.len(), 11);
+    }
+
+    #[test]
     fn unsigned_global_and_nested_local_ranges_share_exit() {
         let bytes = [
             0xa0, 0, 0, 0x3c, 1, 0x75, 3, 0x90, 0xeb, 21,
@@ -487,6 +531,28 @@ mod native_tests {
         assert!(arm_test(&v, 0, true, false).is_none());
         v[7].branch_target = Some(264);
         assert!(arm_test(&v, 0, true, true).is_none());
+    }
+
+    #[test]
+    fn short_local_singleton_then_unsigned_ranges() {
+        let bytes = [0x8a, 0x46, 0xfe,
+            0x3c, 1, 0x75, 5, 0x74, 1, 0x90, 0xeb, 17,
+            0x3c, 20, 0x72, 4, 0x3c, 23, 0x76, 8,
+            0x3c, 5, 0x72, 5, 0x3c, 8, 0x77, 1, 0x90, 0x90];
+        let mut ctx = crate::s1b::SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64, ..Default::default()
+        };
+        ctx.frame_locals.insert(2, ("Key".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        // The arm may converge on its exit, but cannot enter the range tests.
+        e.jumpers.entry(10).or_default().push(7);
+        e.jumpers.entry(20).or_default().push(9);
+        assert_eq!(e.commit_case_ranges(0), None);
+        e.jumpers.get_mut(&20).unwrap().pop();
+        assert_eq!(e.commit_case_ranges(0), Some(1));
+        let case = &e.found.cases[&0];
+        assert_eq!(case.3[1].4, "20..23, 5..8");
+        assert_eq!((case.1, case.4), (29, None));
     }
 
     #[test]
