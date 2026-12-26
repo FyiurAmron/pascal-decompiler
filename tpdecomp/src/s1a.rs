@@ -7649,7 +7649,15 @@ pub fn val_call(
             }
         }
     }
-    let (code_off, code_len) = code_arm?;
+    val_tail(v, index, pos, code_arm?, source, helper_names)
+}
+
+/// The error position pointer, System.Val and its result store are
+/// independent of how the source string was evaluated.
+pub(crate) fn val_tail(
+    v: &[MInsn], index: i64, pos: i64, (code_off, code_len): (i64, i64),
+    source: ValSource, helper_names: &HashMap<i64, String>,
+) -> Option<((String, i64), (&'static str, i64), ValSource, i64)> {
     let call_at = pos + code_len;
     if call_at >= v.len() as i64 {
         return None;

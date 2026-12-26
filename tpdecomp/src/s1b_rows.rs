@@ -21,6 +21,8 @@ mod row_guard;
 mod segment_memory;
 #[path = "port_io.rs"]
 mod port_io;
+#[path = "command_line.rs"]
+mod command_line;
 #[path = "frame_scale.rs"]
 mod frame_scale;
 #[path = "frame_string_literal.rs"]
@@ -2632,6 +2634,9 @@ impl Engine {
 
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.wide_integer_bound(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.paired_word_zero_guards(pos)
             .or_else(|| self.deep_word_goto(pos))
             .or_else(|| self.positive_word_byte_call(pos))
@@ -15136,12 +15141,16 @@ impl Engine {
 
     /// Twin of `attempt_val`: `Val(S, V, Code)`.
     pub fn attempt_val(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.param_count_guard(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let hit = std::panic::catch_unwind(|| {
             s1a::val_call(&self.insns, pos, &self.helper_names)
         })
         .ok()
-        .flatten();
+        .flatten()
+        .or_else(|| self.param_str_val(pos));
         let Some((dest, code, src, byte_length)) = hit else {
             return RowVerdict::Next;
         };
@@ -15172,6 +15181,10 @@ impl Engine {
                         None,
                     )
                 }
+            }
+            s1a::ValSource::Arm("paramstr", index) => {
+                temp = Some(self.ctx.sub_sp);
+                Some(format!("ParamStr({index})"))
             }
             s1a::ValSource::Arm(kind, val) => {
                 self.str_src_text(kind, &StrOperand::Int(*val))
@@ -15260,15 +15273,15 @@ impl Engine {
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
-        if let (Some(temp), Some((_, space, ident, adjust))) = (temp, part) {
-            let level = s1a::string_chain_levels(&[
+        if let Some(temp) = temp {
+            let level = part.map_or(1, |(_, space, ident, adjust)| s1a::string_chain_levels(&[
                 crate::span::Val::Tuple(vec![
                     crate::span::Val::Str("char".to_string()),
                     crate::span::Val::Str(space.to_string()),
                     crate::span::Val::Int(ident),
                     crate::span::Val::Int(adjust),
                 ]),
-            ]);
+            ]));
             let head = &mut self.ctx.frame_ws[0];
             *head = (*head).max(level);
             self.ctx.chain_temps.push((temp, level));

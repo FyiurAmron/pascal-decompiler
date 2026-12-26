@@ -314,6 +314,10 @@ fn hex_of(bytes: &[u8]) -> String {
 /// Shapes that the Python catalog lacks. The ds offset of ExitCode moves
 /// with the program's data too (`A3 32 00` in `corpus/synthetic/small/M04.EXE`).
 static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
+    // TPC 7.0: ParamStr pops the index, leaving the hidden result pointer
+    // for Val. ParamCount shares the PSP scanner; the PSP segment cell moves.
+    ("558bec8b56060bd27405e84900eb30b4", "ffffffffffffffffffffffffffffffff", "param_str", 2, true),
+    ("33d2e8020093cb8e060000bf8000268a", "ffffffffffffffffff0000ffffffffff", "param_count", 0, false),
     // The heap walker takes a relocated callback offset in BX. One callback
     // accumulates block sizes with carry, the other keeps the largest size.
     ("bb0000eb3781c20010eb0503440472f5", "ff0000ffffffffffffffffffffffffff", "mem_avail", 0, false),

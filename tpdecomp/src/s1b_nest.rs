@@ -501,6 +501,9 @@ impl Engine {
     /// Twin of the nested `_temp_slot_write`: whether the
     /// use at n redefines the scratch slot.
     pub fn temp_slot_write(&self, n: i64, depth: i64) -> bool {
+        if self.param_str_result(n).is_some_and(|(temp, _)| temp == depth) {
+            return true;
+        }
         if self.outer_concat_redefines(n, depth) {
             return true;
         }
