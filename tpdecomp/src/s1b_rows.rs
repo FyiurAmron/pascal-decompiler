@@ -6682,6 +6682,30 @@ impl Engine {
         s1b_help::record_field_ref(&self.ctx, &index, 4, i64::from(addr), 2)
     }
 
+    // Integer +/- Word widens both operands, then saves just the low
+    // word in CX while evaluating the destination index. See the TPC
+    // sequences in tests/native_mixed_field_store.rs.
+    fn mixed_field_rhs(&self, pos: i64) -> Option<String> {
+        let rows = self.insns.get(pos as usize..)?.get(..9)?;
+        let ("local", depth, 2) = s1a::index_counter_load(&rows[0])? else { return None };
+        let (word, kind) = self.ctx.frame_locals.get(&depth)?;
+        let &[0xa1, lo, hi] = rows[4].raw.as_slice() else { return None };
+        let off = i64::from(u16::from_le_bytes([lo, hi]));
+        let (integer, signed) = s1b_help::word_ref_entry(&self.ctx, "mem", off)?;
+        if kind != "word" || signed != "integer" || rows[1].raw != [0x31, 0xd2]
+            || rows[2].raw != [0x8b, 0xc8] || rows[3].raw != [0x8b, 0xda]
+            || rows[5].raw != [0x99] || rows[8].raw != [0x8b, 0xc8]
+        {
+            return None;
+        }
+        let op = match (rows[6].raw.as_slice(), rows[7].raw.as_slice()) {
+            ([0x03, 0xc1], [0x13, 0xd3]) => "+",
+            ([0x2b, 0xc1], [0x1b, 0xd3]) => "-",
+            _ => return None,
+        };
+        Some(format!("{integer} {op} {word}"))
+    }
+
     /// Twin of `attempt_ifield_zero_store` (T581/T582/T466 in
     /// probes/py/idxscale_probe.py): constants and CX-held words.
     pub fn attempt_ifield_zero_store(&mut self, pos: i64) -> RowVerdict {
@@ -6733,6 +6757,12 @@ impl Engine {
         let mut multiplier = None;
         let mut raw = rows[0].raw.as_slice();
         match raw {
+            [0x8b, 0x46 | 0x86, ..] if rows.len() > 9 => {
+                if let Some(value) = self.mixed_field_rhs(pos) {
+                    rhs = Some(value);
+                    index += 9;
+                }
+            }
             [0xb8, lo, hi] if rows.len() > 3 && rows[2].raw == [0x8b, 0xc8] => {
                 let value = u16::from_le_bytes([*lo, *hi]);
                 if !(2..=32767).contains(&value) {
@@ -6748,7 +6778,8 @@ impl Engine {
             [0x8b, 0x4e | 0x8e, ..] => index += 1,
             _ => {}
         }
-        if index != pos {
+        let mixed = rhs.is_some();
+        if index != pos && !mixed {
             if index >= total || rows[..(index - pos) as usize].iter().any(|i| i.reloc) {
                 return RowVerdict::Next;
             }
@@ -6858,6 +6889,13 @@ impl Engine {
             return RowVerdict::Next;
         }
         let base = i64::from(store.raw[2]) | (i64::from(store.raw[3]) << 8);
+        if mixed && (s1b_help::ifield_kind(&self.ctx, factor, base, 2).as_deref() != Some("integer")
+            || rows[..(limit - pos) as usize].iter().enumerate().any(|(n, i)| {
+                i.reloc || (n > 0 && self.jumpers.contains_key(&i.addr))
+            }))
+        {
+            return RowVerdict::Next;
+        }
         let kind = s1b_help::counter_kind(
             &self.ctx,
             counter.0,
