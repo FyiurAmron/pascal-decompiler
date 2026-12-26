@@ -5221,8 +5221,39 @@ impl Engine {
         Some((addr, addr, op.into(), depth, false, 6 + delta.raw.len() as i64))
     }
 
+    // TPC evaluates the parenthesized increment in AX before loading
+    // the multiplier in DX. Constant record indices fold into the store.
+    fn incremented_field_product(&self, pos: i64) -> Option<(i64, String)> {
+        let rows = self.insns.get(pos as usize..)?.get(..5)?;
+        let [load, inc, scale, mul, store] = rows else { return None };
+        let &[0xa1, sl, sh] = load.raw.as_slice() else { return None };
+        let &[0xba, ml, mh] = scale.raw.as_slice() else { return None };
+        let &[0xa3, dl, dh] = store.raw.as_slice() else { return None };
+        let factor = u16::from_le_bytes([ml, mh]);
+        if inc.raw != [0x40] || mul.raw != [0xf7, 0xe2]
+            || !(7..=32767).contains(&factor) || factor.is_power_of_two()
+            || rows.iter().any(|i| i.reloc)
+            || rows[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let src = i64::from(u16::from_le_bytes([sl, sh]));
+        let dst = i64::from(u16::from_le_bytes([dl, dh]));
+        let source = s1b_help::word_ref_text(&self.ctx, "mem", src, "integer")?;
+        let (target, kind, _) = s1b_help::record_field_at(&self.ctx, dst)?;
+        let line = format!("  {target} := ({source} + 1) * {factor};");
+        if kind != "integer" || line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        Some((self.take(pos, store.end() - load.addr)?, line))
+    }
+
     /// Twin of `attempt_word_arith`.
     pub fn attempt_word_arith(&mut self, pos: i64) -> RowVerdict {
+        if let Some((stop, line)) = self.incremented_field_product(pos) {
+            self.commit_flat(pos, stop, line);
+            return RowVerdict::Commit(stop);
+        }
         // Only ModR/M 06 is an absolute AX operand.
         let hit = s1a::word_arith_assign(&self.insns, pos)
             .filter(|hit| hit.4 || self.insns[pos as usize + 1].raw[1] == 6);
