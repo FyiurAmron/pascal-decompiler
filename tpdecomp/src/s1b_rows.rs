@@ -3312,6 +3312,17 @@ impl Engine {
 
     // TPC compares two Integer parameters through AX, but compares a
     // constant in memory. JL skips the then arm and its jump over else.
+    fn ordinal_param_else(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus || !self.insns.get(pos as usize)?.raw.starts_with(&[0x80, 0x7e])
+            || self.insns.get(pos as usize + 1)?.raw.first() != Some(&0x75) { return None }
+        let (_, off, n @ 1..=255, byte, width, jump, target, len) = s1a::param_cmp_cond(&self.insns, pos)?
+            else { return None };
+        let (name, slot) = s1b_help::value_param(&self.ctx, off)?;
+        if slot.size != 2 || slot.typename != "Boolean" { return None }
+        let got = ("param".into(), off, n, byte, width, jump, target, len);
+        self.commit_cond_else(pos, &got, &format!("Byte({name}) = {n}"))
+    }
+
     fn integer_param_else(&mut self, pos: i64) -> Option<i64> {
         let start = pos as usize;
         let first = self.insns.get(start)?;
@@ -3439,6 +3450,9 @@ impl Engine {
             return RowVerdict::Commit(stop);
         }
         if !self.ctx.compose {
+            if let Some(stop) = self.ordinal_param_else(pos) {
+                return RowVerdict::Commit(stop);
+            }
             if let Some(stop) = self.integer_param_else(pos) {
                 return RowVerdict::Commit(stop);
             }

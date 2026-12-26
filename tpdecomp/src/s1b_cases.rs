@@ -53,6 +53,18 @@ mod long_parameter_tests {
     }
 
     #[test]
+    fn boolean_slot_keeps_the_full_selector_byte() {
+        let mut e = dispatch();
+        e.ctx.g_plus = true;
+        e.ctx.slots[0].typename = "Boolean".into();
+        e.ctx.slots[0].is_var = true;
+        assert_eq!(e.attempt_case(0), RowVerdict::Next);
+        e.ctx.slots[0].is_var = false;
+        assert_eq!(e.attempt_case(0), RowVerdict::Commit(1));
+        assert_eq!(e.found.cases[&0].2, "  case Byte(A0) of");
+    }
+
+    #[test]
     fn byte_parameter_and_targeted_arm_exit() {
         let mut engine = dispatch();
         assert_eq!(engine.attempt_case(0), RowVerdict::Commit(1));
@@ -216,6 +228,13 @@ impl Engine {
         let rows = self.insns.get(pos..)?;
         let load = rows.first().filter(|i| !i.reloc)?;
         match load.raw.as_slice() {
+            // A recovered Boolean can carry ordinal values beyond 1.
+            // Cast at the dispatch without changing a public signature.
+            &[0x8a, 0x46, d @ 4..=127] if rows.get(1)?.raw.first() == Some(&0x3c) => {
+                let (name, slot) = crate::s1b_help::value_param(&self.ctx, i64::from(d))?;
+                (slot.size == 2 && slot.typename == "Boolean")
+                    .then(|| (format!("Byte({name})"), "byte".into(), pos as i64 + 1))
+            }
             &[0xa0 | 0xa1, lo, hi] if matches!(rows.get(1)?.raw.first(), Some(0x3c | 0x3d | 0x83)) => {
                 let offset = i64::from(u16::from_le_bytes([lo, hi]));
                 let (name, kind, _) = crate::s1b_help::record_field_at(&self.ctx, offset)
