@@ -185,6 +185,7 @@ impl Engine {
             return None;
         }
         if let Some(stop) = self.unit_triple_store(pos)
+            .or_else(|| self.unit_literal_cell(pos))
             .or_else(|| self.unit_product_store(pos)).or_else(|| self.unit_lookup_store(pos))
             .or_else(|| self.unit_division_store(pos))
         {

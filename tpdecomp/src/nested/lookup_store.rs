@@ -154,11 +154,24 @@ impl Engine {
         }
         let (at, columns, index) = if code[0].raw.first() == Some(&0x8a) {
             let parsed = parse(code, LiveDi::None)?;
-            let Expr::Scale(inner, 2) = parsed.expr else { return None };
-            if parsed.reg != 7 || !matches!(inner.as_ref(), Expr::Offset(_, -2..=2))
-                || code.get(parsed.end - 2)?.raw != [0x8b, 0xf8]
-                || code.get(parsed.end - 1)?.raw != [0xd1, 0xe7] { return None; }
-            (pos + parsed.end as i64, 1, self.render_index_expr(&inner)?)
+            let (end, index) = match &parsed.expr {
+                Expr::Scale(inner, 2) if parsed.reg == 7 && matches!(inner.as_ref(), Expr::Offset(_, -2..=2)) =>
+                    (parsed.end, self.render_index_expr(inner)?),
+                // TPC saves the signed subscript in DX before loading
+                // the upper bound into AX for a descending table.
+                Expr::Leaf(Source::Frame(d), Widen::Signed) if *d < 0 && parsed.reg == 0 => {
+                    let [save, bound, sub, ..] = &code[parsed.end..] else { return None };
+                    let &[0xb8, lo, hi] = bound.raw.as_slice() else { return None };
+                    let n = i16::from_le_bytes([lo, hi]);
+                    if n <= 0 || save.raw != [0x8b, 0xd0] || sub.raw != [0x2b, 0xc2] { return None; }
+                    (parsed.end + 5, format!("{n} - {}", self.render_index_expr(&parsed.expr)?))
+                }
+                _ => return None,
+            };
+            if code.get(end - 2)?.raw != [0x8b, 0xf8] || code.get(end - 1)?.raw != [0xd1, 0xe7] {
+                return None;
+            }
+            (pos + end as i64, 1, index)
         } else {
             self.lookup_selector(pos)?
         };

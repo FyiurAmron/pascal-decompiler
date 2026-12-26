@@ -80,6 +80,15 @@ impl Engine {
     /// `DX := column; AX := row; DI := ancestor + AX + DX; [DI+d] := CX/CL`.
     /// The caller validates entries and ownership for the entire statement.
     pub(crate) fn unit_cell_store(&self, pos: i64, width: i64) -> Option<(i64, String, (i64, String))> {
+        let (stop, target, key) = self.cell_destination(pos, width)?;
+        let store = &self.insns[stop as usize - 1];
+        if store.raw[1] != (if width == 2 { 0x89 } else { 0x88 }) || store.raw[2] & 0x38 != 8 {
+            return None;
+        }
+        Some((stop, target, key))
+    }
+
+    fn cell_destination(&self, pos: i64, width: i64) -> Option<(i64, String, (i64, String))> {
         if !self.ctx.g_plus || !matches!(width, 1 | 2) { return None }
         let code = self.insns.get(pos as usize..)?;
         let column = parse(code, LiveDi::None)?;
@@ -88,12 +97,18 @@ impl Engine {
             return None;
         }
         let mut at = column.end + 1;
-        let hops = links(&code[at..])?;
+        let hops = links(&code[at..]).unwrap_or(0);
         at += hops;
-        let row = parse(&code[at..], LiveDi::Outer(hops))?;
+        let live = if hops == 0 { LiveDi::None } else { LiveDi::Outer(hops) };
+        let row = parse(&code[at..], live)?;
         let Expr::Scale(owner_index, pitch) = &row.expr else { return None };
+        let valid_row = match owner_index.as_ref() {
+            Expr::Leaf(Source::Outer(n, d), Widen::Unsigned) => *n == hops && *d > 0,
+            Expr::Leaf(Source::Frame(d), Widen::Signed) => hops == 0 && *d < 0,
+            _ => false,
+        };
         if row.reg != 0 || row.uses_dx
-            || !matches!(owner_index.as_ref(), Expr::Leaf(Source::Outer(_, d), Widen::Unsigned) if *d > 0)
+            || !valid_row
             || [*stride, *pitch].iter().any(|&s| s < 2 || (s as u64).is_power_of_two())
         {
             return None;
@@ -102,15 +117,23 @@ impl Engine {
         let depth = links(&code[at..])?;
         at += depth;
         let [add_ax, add_dx, store] = code.get(at..at + 3)? else { return None };
-        let [0x36, op, operand @ ..] = store.raw.as_slice() else { return None };
+        let (disp, actual) = crate::ancestor_arrays::field_access(store)?;
         if add_ax.raw != [3, 0xf8] || add_dx.raw != [3, 0xfa]
-            || *op != (if width == 2 { 0x89 } else { 0x88 }) || operand.first()? & 0x38 != 8
+            || actual != width || (store.raw[2] & 0xc0 == 0x40) != i8::try_from(disp).is_ok()
         {
             return None;
         }
-        let disp = crate::far_record::disp(operand)?;
         let (target, key) = self.unit_index_cell(depth, disp, width, &row.expr, &column.expr)?;
         Some((pos + at as i64 + 3, target, key))
+    }
+
+    pub(super) fn unit_literal_cell(&mut self, pos: i64) -> Option<i64> {
+        if self.ctx.unit_arrays.is_empty() || self.insns.get(pos as usize)?.raw.first() != Some(&0x8a) {
+            return None;
+        }
+        let (stop, target, key) = self.cell_destination(pos, 1)?;
+        let [0x36, 0xc6, .., value] = self.insns[stop as usize - 1].raw.as_slice() else { return None };
+        self.commit_cell_store(pos, stop, &target, key, &value.to_string())
     }
 
     pub(super) fn unit_product_store(&mut self, pos: i64) -> Option<i64> {
@@ -202,6 +225,32 @@ pub(super) mod tests {
         ctx.frame_locals.insert(2, ("J".into(), "byte".into()));
         ctx.unit_arrays.insert(160, evidence.declare(&mut locals, size));
         Engine::new(insns, ctx, false)
+    }
+
+    #[test]
+    fn signed_local_rows_use_the_final_link_chain() {
+        let code = [0x8a, 0x46, 0xfe, 0x98, 0x6b, 0xc0, 10, 0x8b, 0xd0,
+            0x8a, 0x46, 0xff, 0x98, 0x69, 0xc0, 200, 0, 0x8b, 0x7e, 4,
+            0x36, 0x8b, 0x7d, 4, 3, 0xf8, 3, 0xfa, 0x36, 0xc6, 0x85, 0xa8, 0xfd, 1];
+        let mut e = engine(&code, false, 600);
+        assert_eq!(e.unit_array_copy(0), Some(12));
+        let text = e.found.flats[&4].1.join(" ");
+        assert!(text.contains("Rows[ShortInt(I)].Cells[ShortInt(J)]") && text.ends_with(":= 1;"), "{text}");
+    }
+
+    #[test]
+    fn descending_word_lookup_requires_bound_minus_index() {
+        let mut code = vec![0x8a, 0x46, 0xff, 0x98, 0x8b, 0xd0, 0xb8, 8, 0,
+            0x2b, 0xc2, 0x8b, 0xf8, 0xd1, 0xe7, 0x8b, 0x8d, 30, 0];
+        for valid in [true, false] {
+            let mut e = fixture(code.clone(), true, false, false);
+            e.ctx.program_gaps.insert(82, 790);
+            assert_eq!(e.unit_array_copy(0).is_some(), valid);
+            if valid {
+                assert!(e.found.flats[&4].1.join(" ").contains("[8 - ShortInt(I)]"));
+            }
+            code[10] = 0xd0;
+        }
     }
 
     #[test]
