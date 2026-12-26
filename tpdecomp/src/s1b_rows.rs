@@ -4104,7 +4104,8 @@ impl Engine {
             &self.span_set,
             &declined,
         );
-        let Some((target, byte_length)) = hit.or_else(|| self.own_near_call(pos)) else {
+        let Some((target, byte_length)) = hit.or_else(|| self.own_near_call(pos))
+            .or_else(|| self.unit_link_call(pos)) else {
             return RowVerdict::Next;
         };
         let stop = self.take(pos, byte_length);

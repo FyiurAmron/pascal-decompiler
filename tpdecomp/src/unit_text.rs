@@ -83,6 +83,7 @@ pub(crate) struct RelayNames {
 
 pub struct LinkedProcedureText {
     pub procedures: Vec<ProcedureText>,
+    pub unit_owners: HashMap<i64, i64>,
     pub init: Option<i64>,
     /// Procedure that the linker step installs as the startup entry.
     pub startup: Option<String>,
@@ -119,9 +120,10 @@ impl LinkedProcedureText {
             special: &self.special, init_labels: init_labels.unwrap_or(declarations.init_labels),
             ..declarations
         }));
-        let mut source = assemble_unit(
+        let mut source = assemble_scopes(
             lines, self.procedures, self.init,
             &self.special, &self.near_forwards, &self.publics, &self.near,
+            &self.unit_owners,
         );
         if let Some(name) = self.startup {
             let name = relay_names.and_then(|names| names.restored.get(&name)).unwrap_or(&name);
@@ -213,6 +215,13 @@ pub(crate) fn render_linked_procedures_with_relay(
         let integer = kind == "Word" && signed.get(&body.start).is_some_and(|kind| kind == "Integer");
         Some((body.start, if integer { "Integer" } else { kind }.into()))
     }).collect();
+    if bodies.gplus && origin == SpanOrigin::LinkedUnit && !context.compose
+        && options.line_tables.is_empty() && options.recorded_lines.is_empty()
+        && bodies.procedures.len() == plan.starts.len()
+    {
+        let excluded = plan.entries.keys().chain(options.assembly).copied().chain(init).collect();
+        crate::nested::unit::recover(&bodies.procedures, &mut context, &excluded, init);
+    }
     let io_checked = bodies.procedures.iter().flat_map(|body| &body.instructions).any(|insn| {
         insn.far_call.is_some_and(|(segment, offset)| {
             segment == plan.system && plan.helpers.get(&offset).is_some_and(|shape| shape.name == "io_check")
@@ -315,7 +324,7 @@ pub(crate) fn render_linked_procedures_with_relay(
             }
             continue;
         }
-        let slots = options.slots.get(&start).cloned();
+        let slots = context.params.get(&start).cloned();
         if body.needs_recovery && slots.is_none() {
             let Some(audit) = audit.as_deref_mut() else { return Err((start, "params")) };
             audit.declined.insert(start, ("recover", instructions));
@@ -395,7 +404,7 @@ pub(crate) fn render_linked_procedures_with_relay(
         init = None;
         startup = None;
         for (&start, (_, instructions)) in failed.iter() {
-            let slots = options.slots.get(&start).map(Vec::as_slice).unwrap_or_default();
+            let slots = context.params.get(&start).map(Vec::as_slice).unwrap_or_default();
             let (name, _, recorded_line) = procedure_info(start);
             procedures.push(ProcedureText {
                 start, name, recorded_line,
@@ -412,6 +421,7 @@ pub(crate) fn render_linked_procedures_with_relay(
         init, &special.keys().copied().collect(), &near,
     );
     Ok(LinkedProcedureText {
+        unit_owners: context.unit_owners,
         procedures, init, startup, special, publics, near, near_forwards,
         io_checked, io_minus, var_relaxed, gplus: bodies.gplus, votes,
     })
@@ -615,7 +625,7 @@ pub fn finish_unit(
 }
 
 pub(crate) fn assemble_unit(
-    mut lines: Vec<String>,
+    lines: Vec<String>,
     procedures: Vec<ProcedureText>,
     init: Option<i64>,
     special: &BTreeMap<i64, String>,
@@ -623,6 +633,20 @@ pub(crate) fn assemble_unit(
     publics: &HashSet<i64>,
     near: &HashSet<i64>,
 ) -> String {
+    assemble_scopes(lines, procedures, init, special, near_forwards, publics, near, &HashMap::new())
+}
+
+fn assemble_scopes(
+    mut lines: Vec<String>,
+    procedures: Vec<ProcedureText>,
+    init: Option<i64>,
+    special: &BTreeMap<i64, String>,
+    near_forwards: &HashSet<i64>,
+    publics: &HashSet<i64>,
+    near: &HashSet<i64>,
+    owners: &HashMap<i64, i64>,
+) -> String {
+    let mut children = HashMap::<i64, Vec<String>>::new();
     let mut checking = true;
     for (index, procedure) in procedures.iter().enumerate() {
         let top = lines.len();
@@ -632,6 +656,7 @@ pub(crate) fn assemble_unit(
             checking = procedure.stack_check;
             lines.push(if checking { "{$S+}" } else { "{$S-}" }.to_owned());
         }
+        let declaration = lines.len();
         if init == Some(start) {
             // Initialization has no procedure frame. Only absolute aliases
             // belong here; allocating frame locals would change DS layout.
@@ -671,6 +696,9 @@ pub(crate) fn assemble_unit(
             if !procedure.labels.is_empty() {
                 lines.extend(label_declaration(&procedure.labels));
             }
+            if let Some(nested) = children.remove(&start) {
+                lines.extend(nested);
+            }
             lines.push("begin".into());
             lines.extend(procedure.statements.iter().cloned());
             lines.push("end;".into());
@@ -682,6 +710,9 @@ pub(crate) fn assemble_unit(
             let taken = lines.len() - top + usize::from(next.stack_check != checking);
             let blanks = there.saturating_sub(here).saturating_sub(taken as i64).max(0) as usize;
             lines.extend(std::iter::repeat_n(String::new(), blanks));
+        }
+        if let Some(&owner) = owners.get(&start) {
+            children.entry(owner).or_default().extend(lines.drain(declaration..));
         }
     }
     if init.is_none() {

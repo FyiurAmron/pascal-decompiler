@@ -13,8 +13,25 @@ use crate::model::ParamSlotMirror;
 use crate::s1b::Engine;
 use crate::s6::MInsn;
 
+pub(crate) mod unit;
+
 /// The frame of an owner by depth: (name, kind) of each scalar or string local.
 pub type OuterFrame = IndexMap<i64, (String, String)>;
+
+fn reads_link(nested: &LinkedProcedureBody) -> bool {
+    let mut loads = false;
+    for insn in &nested.instructions {
+        let operands = crate::param_recovery::parameter_operands(insn);
+        if !operands.iter().any(|&(offset, _)| (4..6).contains(&offset)) {
+            continue;
+        }
+        if insn.raw != [0x8b, 0x7e, 0x04] || insn.reloc {
+            return false;
+        }
+        loads = true;
+    }
+    loads
+}
 
 /// The owner of each procedure that only its owner calls with `push bp`
 /// and that reads the link at `[bp + 4]` only to load `di`.
@@ -24,20 +41,7 @@ pub fn owners(procedures: &[LinkedProcedureBody], main: &[MInsn]) -> IndexMap<i6
         if nested.far || nested.special.is_some() || nested.return_bytes < 2 {
             continue;
         }
-        let mut loads = 0;
-        let mut plain = true;
-        for insn in &nested.instructions {
-            let operands = crate::param_recovery::parameter_operands(insn);
-            if !operands.iter().any(|&(offset, _)| (4..6).contains(&offset)) {
-                continue;
-            }
-            if insn.raw == [0x8b, 0x7e, 0x04] && !insn.reloc {
-                loads += 1;
-            } else {
-                plain = false;
-            }
-        }
-        if !plain || loads == 0 {
+        if !reads_link(nested) {
             continue;
         }
         let calls_in = |code: &[MInsn]| code.iter().enumerate().filter(|(_, insn)| {
