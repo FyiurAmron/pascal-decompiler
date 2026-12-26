@@ -18197,6 +18197,38 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// TPC widens a global Integer with CWD, but a short string's
+    /// length byte with two zero extensions. Both store DX:AX low first.
+    fn widened_global_pair(&self, pos: i64) -> Option<(i64, String, i64)> {
+        let rows = self.insns.get(pos as usize..)?;
+        let &[op @ (0xa0 | 0xa1), lo, hi] = rows.first()?.raw.as_slice() else {
+            return None;
+        };
+        let src = i64::from(u16::from_le_bytes([lo, hi]));
+        let entry = self.ctx.variables.get(&src)?;
+        let (rhs, store) = match (op, entry.1.as_str()) {
+            (0xa1, "integer") if rows.get(1)?.raw == [0x99] => {
+                (s1b_help::var_text(&self.ctx, src, entry), 2)
+            }
+            (0xa0, "string") if rows.get(1)?.raw == [0x30, 0xe4]
+                && rows.get(2)?.raw == [0x31, 0xd2] => {
+                (format!("Length({})", s1b_help::var_text(&self.ctx, src, entry)), 3)
+            }
+            _ => return None,
+        };
+        let span = rows.get(..store + 2)?;
+        let &[0xa3, lo, hi] = span[store].raw.as_slice() else { return None };
+        let off = u16::from_le_bytes([lo, hi]);
+        let [lo, hi] = off.checked_add(2)?.to_le_bytes();
+        if off > 0xfffc || span[store + 1].raw != [0x89, 0x16, lo, hi]
+            || span.iter().any(|i| i.reloc)
+            || span[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        Some((i64::from(off), rhs, span.iter().map(|i| i.raw.len() as i64).sum()))
+    }
+
     /// Widen after summing.
     fn tripled_word_sum(&self, pos: i64) -> Option<(i64, String, i64)> {
         let p = pos as usize;
@@ -18253,6 +18285,8 @@ impl Engine {
                 (off, text, len)
             } else if let Some(sum) = self.tripled_word_sum(pos) {
                 sum
+            } else if let Some(pair) = self.widened_global_pair(pos) {
+                pair
             } else {
                 let frame_hit = std::panic::catch_unwind(|| {
                     s1a::frame_word_const(first)
@@ -20539,5 +20573,51 @@ mod guarded_length_loop {
         assert_eq!(row.3, "  for I := 1 to Length(S) do");
         assert!(matches!(scan(1, 17).attempt_for_local(0), RowVerdict::Next));
         assert!(matches!(scan(2, 18).attempt_for_local(0), RowVerdict::Next));
+    }
+}
+
+#[cfg(test)]
+mod widened_global_pair_tests {
+    use super::*;
+    use crate::s1b::SpanCtx;
+
+    fn engine() -> Engine {
+        // Static TPC 7.01: pair: array[0..1] of Integer absolute System.RandSeed;
+        // I: Integer; S: string; LongInt(pair) := I; LongInt(pair) := Length(S);
+        let code = [
+            0xa1, 0x50, 0, 0x99, 0xa3, 0x3e, 0, 0x89, 0x16, 0x40, 0,
+            0xa0, 0x52, 0, 0x30, 0xe4, 0x31, 0xd2, 0xa3, 0x3e, 0, 0x89, 0x16, 0x40, 0,
+        ];
+        let mut ctx = SpanCtx { body_end: code.len() as i64, ..Default::default() };
+        for (off, name, kind) in [
+            (0x3e, "Pair[0]", "integer"), (0x40, "Pair[1]", "integer"),
+            (0x50, "I", "integer"), (0x52, "S", "string"),
+        ] {
+            ctx.variables.insert(off, (name.into(), kind.into()));
+        }
+        Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn distinguishes_signed_word_and_length() {
+        let mut e = engine();
+        assert!(matches!(e.attempt_word_const(0), RowVerdict::Commit(4)));
+        assert!(matches!(e.attempt_word_const(4), RowVerdict::Commit(9)));
+        assert_eq!(e.found.flats[&0].1[0], "  LongInt(Pair) := I;");
+        assert_eq!(e.found.flats[&11].1[0], "  LongInt(Pair) := Length(S);");
+    }
+
+    #[test]
+    fn requires_matching_types_and_contiguous_alias() {
+        let mut e = engine();
+        e.ctx.variables.get_mut(&0x50).unwrap().1 = "word".into();
+        e.ctx.variables.get_mut(&0x52).unwrap().1 = "byte".into();
+        assert!(e.widened_global_pair(0).is_none());
+        assert!(e.widened_global_pair(4).is_none());
+        let mut e = engine();
+        e.insns[3].raw[2] += 2;
+        assert!(e.widened_global_pair(0).is_none());
+        e.ctx.variables.get_mut(&0x40).unwrap().0 = "Elsewhere[1]".into();
+        assert!(matches!(e.attempt_word_const(4), RowVerdict::Next));
     }
 }
