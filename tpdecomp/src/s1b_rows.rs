@@ -8933,12 +8933,23 @@ impl Engine {
         let Some((counter, factor, loadpos)) = scaled else {
             return RowVerdict::Next;
         };
-        if factor != 2 || counter.1 != "local" {
+        let direct = counter.1 == "global";
+        if factor != 2 || (!direct && counter.1 != "local") {
             return RowVerdict::Next;
         }
-        let depth = counter.2;
-        let entry = self.ctx.frame_locals.get(&depth);
-        if entry.is_none_or(|entry| {
+        // Direct DS index and A3 store.
+        let entry = if direct {
+            if loadpos != pos + 2
+                || !self.insns[pos as usize].raw.starts_with(&[0x8b, 0x3e])
+                || self.insns[pos as usize + 1].raw != [0xd1, 0xe7]
+            {
+                return RowVerdict::Next;
+            }
+            s1b_help::word_ref_entry(&self.ctx, "mem", counter.2)
+        } else {
+            self.ctx.frame_locals.get(&counter.2).cloned()
+        };
+        if entry.as_ref().is_none_or(|entry| {
             entry.1 != "byte" && entry.1 != "word" && entry.1 != "integer"
         }) {
             return RowVerdict::Next;
@@ -8962,24 +8973,27 @@ impl Engine {
         }
         let base = i64::from(read.raw[2]) | (i64::from(read.raw[3]) << 8);
         let dest = &self.insns[loadpos as usize + 1];
-        if dest.reloc
-            || dest.id != X86_INS_MOV
-            || dest.raw[0] != 0x89
-            || !((dest.raw.len() == 3 && dest.raw[1] == 0x46)
-                || (dest.raw.len() == 4 && dest.raw[1] == 0x86))
-        {
+        if dest.reloc || dest.id != X86_INS_MOV {
             return RowVerdict::Next;
         }
-        let disp = if dest.raw.len() == 3 {
-            i64::from(dest.raw[2] as i8)
-        } else {
-            i64::from(i16::from_le_bytes([dest.raw[2], dest.raw[3]]))
+        let target = match (direct, dest.raw.as_slice()) {
+            (true, [0xa3, lo, hi]) => {
+                if (pos + 1..loadpos + 2).any(|n| self.jumpers.contains_key(&self.insns[n as usize].addr)) {
+                    return RowVerdict::Next;
+                }
+                let offset = i64::from(u16::from_le_bytes([*lo, *hi]));
+                s1b_help::word_ref_entry(&self.ctx, "mem", offset)
+            }
+            (false, [0x89, 0x46, disp]) if *disp >= 128 => {
+                self.ctx.frame_locals.get(&-i64::from(*disp as i8)).cloned()
+            }
+            (false, [0x89, 0x86, lo, hi]) if *hi >= 128 => {
+                let disp = i64::from(i16::from_le_bytes([*lo, *hi]));
+                self.ctx.frame_locals.get(&-disp).cloned()
+            }
+            _ => return RowVerdict::Next,
         };
-        if disp >= 0 {
-            return RowVerdict::Next;
-        }
-        let target = self.ctx.frame_locals.get(&-disp);
-        if target.is_none_or(|target| {
+        if target.as_ref().is_none_or(|target| {
             target.1 != "word" && target.1 != "integer"
         }) {
             return RowVerdict::Next;
