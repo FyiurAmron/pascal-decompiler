@@ -47,17 +47,15 @@ impl Engine {
         } else {
             self.far_pointer_test(self.insns.get(pos as usize..)?)?
         };
-        for (name, decl) in &guard.views {
-            let collision = |n: &str| n.eq_ignore_ascii_case(name);
-            if self.ctx.index_views.iter().any(|(n, v)| collision(n) && (n != name || v != decl))
-                || self.ctx.frame_locals.values().chain(self.ctx.outer_frames.values().flat_map(|f| f.values()))
-                    .chain(self.ctx.variables.values()).any(|(n, _)| collision(n))
-                || self.ctx.arrays.values().any(|(n, _)| collision(n))
-            {
-                return None;
-            }
-        }
-        Some(guard)
+        guard.views.iter().all(|(name, decl)| self.available_index_view(name, decl)).then_some(guard)
+    }
+
+    pub(crate) fn available_index_view(&self, name: &str, decl: &str) -> bool {
+        let collision = |n: &str| n.eq_ignore_ascii_case(name);
+        !self.ctx.index_views.iter().any(|(n, v)| collision(n) && (n != name || v != decl))
+            && !self.ctx.frame_locals.values().chain(self.ctx.outer_frames.values().flat_map(|f| f.values()))
+                .chain(self.ctx.variables.values()).any(|(n, _)| collision(n))
+            && !self.ctx.arrays.values().any(|(n, _)| collision(n))
     }
 
     // CL is the right operand. The column is saved in DX before the row
@@ -91,9 +89,15 @@ impl Engine {
         Some(Guard { left, right: value.to_string(), branch: (at - pos) as usize + 3, views: vec![(name, decl)] })
     }
 
+    fn far_pointer_test(&self, code: &[MInsn]) -> Option<Guard> {
+        let (cell, branch, view) = self.far_pointer_cell(code)?;
+        let [0x26, 0x80, 0x3d, value] = code.get(branch)?.raw.as_slice() else { return None };
+        Some(Guard { left: format!("Ord({cell})"), right: value.to_string(), branch: branch + 1, views: vec![view] })
+    }
+
     // PChar(@PChar(T[X])[Y*stride])[I*5]. TPC computes the outer
     // subscript first, retaining it in CX across the DX and LES setup.
-    fn far_pointer_test(&self, code: &[MInsn]) -> Option<Guard> {
+    pub(crate) fn far_pointer_cell(&self, code: &[MInsn]) -> Option<(String, usize, (String, String))> {
         let hops = links(code)?;
         if !self.has_link() { return None }
         let p = parse(&code[hops..], LiveDi::Outer(hops))?;
@@ -122,17 +126,16 @@ impl Engine {
         let (table, m) = signed_index(&code[at..], 7)?;
         let Expr::Scale(x, 4) = table else { return None };
         at += m;
-        let [les, dx, cx, cmp, ..] = code.get(at..)? else { return None };
+        let [les, dx, cx, ..] = code.get(at..)? else { return None };
         let [0xc4, 0xbd, lo, hi] = les.raw.as_slice() else { return None };
-        let [0x26, 0x80, 0x3d, value] = cmp.raw.as_slice() else { return None };
         if code[at - 1].raw != [0xc1, 0xe7, 2] || dx.raw != [3, 0xfa] || cx.raw != [3, 0xf9] {
             return None;
         }
         let base = i64::from(u16::from_le_bytes([*lo, *hi]));
         let (ptr, name, decl) = self.ds_index_view(base, 4, 1, &self.render_index_expr(&x)?, "Pointer", true)?;
         let row = self.render_index_expr(&y)?;
-        let left = format!("Ord(PChar(@PChar({ptr})[{row}*{stride}])[{col}*5])");
-        Some(Guard { left, right: value.to_string(), branch: at + 4, views: vec![(name, decl)] })
+        let cell = format!("PChar(@PChar({ptr})[{row}*{stride}])[{col}*5]");
+        Some((cell, at + 3, (name, decl)))
     }
 }
 
@@ -192,6 +195,85 @@ mod tests {
         ctx.variables.insert(0x451, ("Y".into(), "byte".into()));
         ctx.program_gaps.insert(80, 1024);
         Engine::new(disassemble_rs(bytes, 0, &Default::default()), ctx, false)
+    }
+
+    fn real_scan(store: bool) -> Engine {
+        // Same address calculation as POINTER, followed by a displaced
+        // byte load and conversion. The reverse path loads CX:SI:DI.
+        let index = [0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xff, 0x98, 0x6b, 0xf8, 7];
+        let mut code = index.to_vec();
+        code.extend([0x8b, 0x85, 0xb4, 0, 0x8b, 0x9d, 0xb6, 0, 0x8b, 0x95, 0xb8, 0]);
+        if store {
+            code.extend([0x52, 0x53, 0x50]);
+            code.extend_from_slice(&POINTER[..POINTER.len() - 10]);
+            code.extend([0x26, 0x8a, 0x45, 4, 0x30, 0xe4, 0x31, 0xd2, 0x9a, 0xbb, 8, 9, 0,
+                0x59, 0x5e, 0x5f, 0x9a, 0xa7, 8, 9, 0, 0x8b, 0x7e, 4,
+                0x36, 0x89, 0x45, 0xf8, 0x36, 0x89, 0x5d, 0xfa, 0x36, 0x89, 0x55, 0xfc]);
+        } else {
+            code.extend([0x8b, 0x7e, 4, 0x36, 0x8b, 0x4d, 0xf8, 0x36, 0x8b, 0x75, 0xfa,
+                0x36, 0x8b, 0x7d, 0xfc, 0x9a, 0x9b, 8, 9, 0, 0x52, 0x53, 0x50]);
+            code.extend(index);
+            code.extend([0x58, 0x5b, 0x5a, 0x89, 0x85, 0xb4, 0, 0x89, 0x9d, 0xb6, 0, 0x89, 0x95, 0xb8, 0]);
+        }
+        let mut e = scan(&code);
+        e.ctx.system_seg = Some(9);
+        e.ctx.helpers.insert(0x8a7, crate::model::HelperMirror {
+            name: "real_mul".into(), pops: 0, framed: false, note: String::new(),
+        });
+        for depth in [4, 6, 8] {
+            e.ctx.outer_frames.entry(0).or_default().insert(depth, (format!("L{depth}"), "word".into()));
+        }
+        e
+    }
+
+    #[test]
+    fn indexed_real_uses_outer_words_and_displaced_far_byte() {
+        for (store, text) in [
+            (true, "  RealL8 := Ord(PChar(@PChar(@PChar(Ptrs0260.A[ShortInt(X)])[ShortInt(Y)*45])[ShortInt(I)*5])[4]) * R00B4.A[ShortInt(I)].V;"),
+            (false, "  R00B4.A[ShortInt(I)].V := R00B4.A[ShortInt(I)].V - RealL8;"),
+        ] {
+            let mut e = real_scan(store);
+            assert_eq!(e.indexed_real_assignment(0), Some((text.into(), e.insns.len() as i64)));
+            assert_eq!(e.ctx.index_views["RealL8"], "Real absolute L8");
+        }
+    }
+
+    #[test]
+    fn indexed_real_requires_three_local_argument_words() {
+        let index = [0x8a, 0x46, 0xff, 0x98, 0x6b, 0xf8, 7];
+        let mut code = index.to_vec();
+        code.extend([0x8b, 0x85, 0xb4, 0, 0x8b, 0x9d, 0xb6, 0, 0x8b, 0x95, 0xb8, 0]);
+        code.extend([0x8b, 0x4e, 0xf8, 0x8b, 0x76, 0xfa, 0x8b, 0x7e, 0xfc,
+            0x9a, 0x9b, 8, 9, 0, 0x52, 0x53, 0x50]);
+        code.extend(index);
+        code.extend([0x58, 0x5b, 0x5a, 0x89, 0x85, 0xb4, 0, 0x89, 0x9d, 0xb6, 0, 0x89, 0x95, 0xb8, 0]);
+        let mut e = scan(&code);
+        e.ctx.system_seg = Some(9);
+        e.ctx.helpers.insert(0x8a7, crate::model::HelperMirror {
+            name: "real_mul".into(), pops: 0, framed: false, note: String::new(),
+        });
+        e.ctx.sub_sp = 8;
+        for depth in [4, 8] {
+            e.ctx.frame_locals.insert(depth, (format!("L{depth}"), "word".into()));
+        }
+        assert!(e.indexed_real_assignment(0).is_none());
+        assert!(e.ctx.index_views.is_empty());
+        e.ctx.frame_locals.insert(6, ("L6".into(), "word".into()));
+        let text = "  R00B4.A[ShortInt(J)].V := R00B4.A[ShortInt(J)].V - RealL8;";
+        assert_eq!(e.indexed_real_assignment(0), Some((text.into(), e.insns.len() as i64)));
+        assert_eq!(e.ctx.index_views["RealL8"], "Real absolute L8");
+    }
+
+    #[test]
+    fn incomplete_outer_real_does_not_publish_views() {
+        let mut e = real_scan(true);
+        e.insns.last_mut().unwrap().raw[3] -= 1;
+        assert!(e.indexed_real_assignment(0).is_none());
+        assert!(e.ctx.index_views.is_empty());
+        let mut e = real_scan(false);
+        e.ctx.frame_locals.insert(6, ("L6".into(), "word".into()));
+        assert!(e.indexed_real_assignment(0).is_none());
+        assert!(e.ctx.index_views.is_empty());
     }
 
     #[test]

@@ -42,8 +42,26 @@ impl Engine {
         {
             return None;
         }
-        real_cmp_with_leaves(&mut self.ctx, &self.insns, pos, &self.helper_names, &leaves)
-            .filter(|cmp| cmp.3 == at as i64 + 2)
+        let mut cmp = real_cmp_with_leaves(&mut self.ctx, &self.insns, pos, &self.helper_names, &leaves)
+            .filter(|cmp| cmp.3 == at as i64 + 2)?;
+        // For a large then arm TPC jumps into the body on success,
+        // over a near transfer to the join. Keep both in the header.
+        if jump.raw[1] == 3 {
+            if let Some(skip) = self.insns.get(at + 2).filter(|i| i.raw.first() == Some(&0xe9)) {
+                if skip.reloc || skip.addr != jump.end() || jump.branch_target != Some(skip.end())
+                    || skip.branch_target? - skip.end() <= 127
+                    || self.label_addrs.contains(&skip.addr) || self.jumpers.contains_key(&skip.addr)
+                    || self.consumed.contains(&cmp.3)
+                    || self.jumpers.get(&skip.end())?.as_slice() != [jump.addr]
+                {
+                    return None;
+                }
+                cmp.2 = crate::s1b_help::rel_not(&cmp.2)?.into();
+                cmp.3 += 1;
+                cmp.4 = skip.end();
+            }
+        }
+        Some(cmp)
     }
 }
 
@@ -117,6 +135,60 @@ mod tests {
             assert!(matches!(e.attempt_real_if(0), RowVerdict::Next));
             assert!(e.ctx.index_views.is_empty());
             assert!(e.consumed.is_empty());
+        }
+    }
+
+    fn after_outer_store() -> (Engine, i64) {
+        let mut ctx = example(false).ctx;
+        ctx.compose = true;
+        ctx.spans = vec![0];
+        ctx.slots.push(crate::model::ParamSlotMirror {
+            offset: 4, size: 2, is_var: false, typename: "Word".into(), capacity: None,
+            is_link: true, is_result: false,
+        });
+        ctx.outer_frames.insert(0, crate::nested::frame_of(&[
+            ("L1".into(), "Byte".into(), 1), ("L4".into(), "Word".into(), 2),
+            ("L6".into(), "Word".into(), 2), ("L8".into(), "Word".into(), 2),
+        ]));
+        let row = [0x36, 0x8a, 0x45, 0xff, 0x98, 0x6b, 0xf8, 7,
+            0x8b, 0x85, 0xb4, 0, 0x8b, 0x9d, 0xb6, 0, 0x8b, 0x95, 0xb8, 0];
+        let mut code = vec![0x8b, 0x7e, 4];
+        code.extend(row);
+        code.extend([0x8b, 0x7e, 4, 0x36, 0x89, 0x45, 0xf8, 0x36, 0x89, 0x5d, 0xfa, 0x36, 0x89, 0x55, 0xfc]);
+        let addr = code.len() as i64;
+        code.extend(row);
+        code.extend([0x52, 0x53, 0x50, 0x8a, 0x46, 0xff, 0x98, 0x6b, 0xf8, 13,
+            0x8b, 0x85, 0x18, 1, 0x8b, 0x9d, 0x1a, 1, 0x8b, 0x95, 0x1c, 1,
+            0x59, 0x5e, 0x5f, 0x9a, 0xb7, 8, 9, 0, 0x76, 3, 0xe9, 128, 0]);
+        code.extend([0x90; 128]);
+        ctx.body_end = code.len() as i64;
+        let mut e = Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false);
+        let pos = e.by_addr[&addr];
+        assert!(matches!(e.attempt_real_store(0), RowVerdict::Commit(stop) if stop == pos));
+        (e, pos)
+    }
+
+    #[test]
+    fn reused_link_and_near_skip_form_one_header() {
+        let (mut e, pos) = after_outer_store();
+        let addr = e.insns[pos as usize].addr;
+        let end = e.ctx.body_end;
+        assert!(matches!(e.attempt_real_if(pos), RowVerdict::Commit(stop) if e.insns[stop as usize].addr == end - 128));
+        assert_eq!(e.found.conds[&addr], (end,
+            "  if R0118.A[ShortInt(I)].V <= R00B4.A[ShortInt(L1)].V then".into(), end - 128));
+    }
+
+    #[test]
+    fn reused_link_requires_private_fallthrough() {
+        for label in [true, false] {
+            let (mut e, pos) = after_outer_store();
+            if label {
+                e.label_addrs.insert(e.insns[pos as usize].addr);
+            } else {
+                e.found.flats.clear();
+            }
+            assert!(matches!(e.attempt_real_if(pos), RowVerdict::Next));
+            assert!(!e.ctx.index_views.contains_key("R0118"));
         }
     }
 }
