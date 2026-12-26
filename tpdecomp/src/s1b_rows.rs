@@ -10431,7 +10431,7 @@ impl Engine {
     pub fn attempt_call_result(&mut self, pos: i64) -> RowVerdict {
         let hit = s1a::random_call(&self.insns, pos, &self.helper_names);
         let frame = hit.is_none();
-        let (destination, limit, is_var, addend, callee, byte_length) =
+        let (destination, argument, addend, callee, byte_length) =
             if let Some((off, limit, is_var, addend, callee, length)) = hit {
                 let Some((name, kind)) = self.ctx.variables.get(&off) else {
                     return RowVerdict::Next;
@@ -10439,9 +10439,20 @@ impl Engine {
                 if kind != "word" && kind != "integer" {
                     return RowVerdict::Next;
                 }
-                (format!("{}{name}", self.ctx.prefix), limit, is_var, addend, callee, length)
-            } else if let Some((dest, limit, addend, callee, length)) = self.frame_call_store(pos) {
-                (dest, limit, false, addend, callee, length)
+                let argument = if is_var {
+                    let Some((arg, kind)) = self.ctx.variables.get(&limit) else {
+                        return RowVerdict::Next;
+                    };
+                    if kind != "word" && kind != "integer" {
+                        return RowVerdict::Next;
+                    }
+                    format!("{}{arg}", self.ctx.prefix)
+                } else {
+                    limit.to_string()
+                };
+                (format!("{}{name}", self.ctx.prefix), argument, addend, callee, length)
+            } else if let Some(store) = self.frame_call_store(pos) {
+                store
             } else {
                 return RowVerdict::Next;
             };
@@ -10512,17 +10523,6 @@ impl Engine {
         if frame && (slots.len() != 1 || declarable[0].is_var || declarable[0].typename != "Word") {
             return RowVerdict::Next;
         }
-        let argument = if is_var {
-            let arg = self.ctx.variables.get(&limit);
-            if arg.is_none_or(|arg| {
-                arg.1 != "word" && arg.1 != "integer"
-            }) {
-                return RowVerdict::Next;
-            }
-            format!("{}{}", self.ctx.prefix, arg.unwrap().0)
-        } else {
-            format!("{limit}")
-        };
         let stop = self.take(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Abort;
@@ -10540,22 +10540,45 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// probes/py/frame_call_store_probe.py: arithmetic precedes AL truncation.
-    fn frame_call_store(&self, pos: i64) -> Option<(String, i64, i64, s1a::RandomCallee, i64)> {
-        if self.ctx.frame_locals.is_empty() || self.insns[pos as usize].raw.first() != Some(&0xb8) {
+    /// Arithmetic precedes AL truncation (tests/native_length_word_result.rs).
+    fn frame_call_store(&self, pos: i64) -> Option<(String, String, i64, s1a::RandomCallee, i64)> {
+        if self.ctx.frame_locals.is_empty() {
             return None;
         }
-        let ("imm", limit, 0, 0, addend, callee, length) =
-            s1a::random_head(&self.insns, pos, &self.helper_names)? else {
-                return None;
-            };
+        let first = &self.insns[pos as usize];
+        let length_arg = first.raw.first() == Some(&0x8a);
+        let (argument, push, addend, callee, length) = match first.raw.first()? {
+            0xb8 => {
+                let ("imm", limit, 0, 0, addend, callee, length) =
+                    s1a::random_head(&self.insns, pos, &self.helper_names)? else { return None };
+                if limit > 32767 {
+                    return None;
+                }
+                (limit.to_string(), pos + 1, addend, callee, length)
+            }
+            0x8a => {
+                // Length(S) widens the local string's length byte before PUSH AX.
+                let depth = self.frame_disp(pos, 0x8a, 0)?;
+                let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                let widen = self.insns.get(pos as usize + 1)?;
+                if kind != "string" || (depth <= 128) != (first.raw.len() == 3)
+                    || widen.reloc || widen.raw != [0x30, 0xe4]
+                {
+                    return None;
+                }
+                let ("regax", _, 0, 0, 1, callee, length) =
+                    s1a::random_head(&self.insns, pos + 2, &self.helper_names)? else { return None };
+                (format!("Length({name})"), pos + 2, 1, callee,
+                 length + (first.raw.len() + widen.raw.len()) as i64)
+            }
+            _ => return None,
+        };
         let end = self.take(pos, length)?;
         let store = self.insns.get(end as usize)?;
-        let call = pos + if matches!(callee, s1a::RandomCallee::Manual(_)) { 3 } else { 2 };
+        let call = push + if matches!(callee, s1a::RandomCallee::Manual(_)) { 2 } else { 1 };
         if self.consumed.contains(&end)
             || (pos + 1..=end).any(|i| self.jumpers.contains_key(&self.insns[i as usize].addr))
             || end != call + 1 + i64::from(addend != 0)
-            || limit > 32767
             || (matches!(callee, s1a::RandomCallee::Far(..)) && !self.insns[call as usize].reloc)
             || (addend == 1 && self.insns[end as usize - 1].raw != [0x40])
             || addend == 2 || addend > 32767
@@ -10566,12 +10589,13 @@ impl Engine {
         let depth = self.frame_disp(end, if narrow { 0x88 } else { 0x89 }, 0)?;
         let (name, kind) = self.ctx.frame_locals.get(&depth)?;
         if (depth <= 128) != (store.raw.len() == 3)
+            || (length_arg && !narrow)
             || (narrow && kind != "byte")
             || (!narrow && kind != "word" && kind != "integer")
         {
             return None;
         }
-        Some((name.clone(), limit, addend, callee, length + store.raw.len() as i64))
+        Some((name.clone(), argument, addend, callee, length + store.raw.len() as i64))
     }
 
     /// Twin of `attempt_random_pushed_trunc`: pushed-trunc long.
