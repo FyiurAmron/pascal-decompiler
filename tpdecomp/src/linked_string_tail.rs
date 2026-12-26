@@ -164,7 +164,7 @@ impl Engine {
             at += 1;
         }
         let mut values = Vec::new();
-        let (target, end) = self.string_tail_link(pos as usize + at, &mut values, false)?;
+        let (target, end) = self.string_tail_link(pos as usize + at, &mut values, true)?;
         actuals.extend(values.into_iter().map(|(name, kind)| Actual::Scalar(name, kind)));
         if actuals.len() == before_tail && !forwarded {
             return None;
@@ -206,6 +206,12 @@ impl Engine {
                     }
                 }
                 Actual::Literal(value) => immediate_argument(value, slot)?,
+                Actual::Scalar(name, kind) if kind == "pointer" => {
+                    if slot.size != 4 || slot.typename != "Pointer" {
+                        return None;
+                    }
+                    name
+                }
                 Actual::Scalar(name, kind) if slot.size == 2 && kind.eq_ignore_ascii_case(&slot.typename) => name,
                 Actual::Scalar(name, kind) if slot.size == 2 && kind == "low_byte" && slot.typename == "Byte" => name,
                 Actual::Scalar(name, kind) if slot.size == 2 && kind == "low_byte" && slot.typename == "Boolean" => {
@@ -217,11 +223,26 @@ impl Engine {
             offset += slot.size;
         }
         args.reverse();
-        let line = format!("  {}({});", own_name(&self.ctx, target), args.join(", "));
-        if line.len() > STATEMENT_CAP || (source == "cs" && !self.note_literal(id)) {
+        let name = own_name(&self.ctx, target);
+        let line = format!("  {name}({});", args.join(", "));
+        let lines = if line.len() <= STATEMENT_CAP {
+            vec![line]
+        } else if source == "cs" && before_tail < args.len() {
+            let mut opener = format!("  {name}(");
+            for arg in &args[..before_tail - 1] {
+                opener.push_str(arg);
+                opener.push_str(", ");
+            }
+            let closer = format!(", {});", args[before_tail..].join(", "));
+            crate::s1b_help::wrapped_literal(self.ctx.record_text.get(&id)?, &opener, &closer)?
+        } else {
+            return None;
+        };
+        if lines.iter().any(|line| line.len() > STATEMENT_CAP) || (source == "cs" && !self.note_literal(id)) {
             return None;
         }
-        self.commit_flat(pos, stop, line);
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(self.insns[pos as usize].addr, (end, lines));
         Some(stop)
     }
 }
@@ -260,7 +281,7 @@ mod tests {
         for &kind in kinds.iter().rev() {
             let is_var = kind.starts_with("var ");
             let kind = kind.strip_prefix("var ").unwrap_or(kind);
-            let size = if is_var || kind == "string" { 4 } else { 2 };
+            let size = if is_var || matches!(kind, "string" | "Pointer") { 4 } else { 2 };
             slots.push(ParamSlotMirror {
                 offset, size, typename: kind.into(), is_link: false, is_var, ..link.clone()
             });
@@ -269,6 +290,28 @@ mod tests {
         slots.reverse();
         ctx.params.insert(0, slots);
         Engine::new(crate::s6::disassemble_rs(&code, 32, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn wrapped_literal_and_captured_pointer_share_the_parent_link() {
+        let mut e = example(&[
+            0x6a, 2, 0xbf, 16, 0, 0x0e, 0x57, 0x8b, 0x7e, 4,
+            0x36, 0xff, 0x75, 0xfe, 0x36, 0xff, 0x75, 0xfc,
+        ], &["Word", "string", "Pointer"]);
+        e.ctx.record_text.insert(16, vec![200; 32]);
+        e.ctx.outer_frames.entry(32).or_default().insert(4, ("Buf".into(), "pointer".into()));
+        e.ctx.params[&0][2].is_var = true;
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.params[&0][2].is_var = false;
+        e.insns[5].raw[3] = 0xff;
+        assert_eq!(e.linked_string_tail(0), None);
+        assert!(e.found.order.is_empty() && e.consumed.is_empty());
+        e.insns[5].raw[3] = 0xfe;
+        assert_eq!(e.linked_string_tail(0), Some(9));
+        let lines = &e.found.flats[&32].1;
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.join("").replace(" +    ", ""), format!("  P0000(2, {}, Buf);", "#200".repeat(32)));
+        assert_eq!(e.found.order, [16]);
     }
 
     #[test]

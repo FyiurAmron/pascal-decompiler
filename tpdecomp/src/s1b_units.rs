@@ -8,6 +8,7 @@
 //! the result of the left one (`probes/py/callsum_probe.py`).
 
 mod lookup_call;
+mod outer_pointer_call;
 mod signed_field_call;
 mod masked_wait;
 mod scaled_bytes;
@@ -76,6 +77,9 @@ impl Engine {
                     return RowVerdict::Commit(stop);
                 }
                 if self.ctx.linked_prefix_end.is_some() {
+                    if let Some(stop) = self.outer_pointer_call(pos) {
+                        return RowVerdict::Commit(stop);
+                    }
                     if let Some(stop) = self.prefix_byte_statement(pos) {
                         return RowVerdict::Commit(stop);
                     }

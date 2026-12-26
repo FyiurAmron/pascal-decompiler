@@ -4260,8 +4260,10 @@ pub fn pool_statement_lines(
     if line.len() <= 120 {
         return Some(vec![line]);
     }
-    let opener = "  if False then Write(";
-    let closer = ");";
+    wrapped_literal(text, "  if False then Write(", ");")
+}
+
+pub(crate) fn wrapped_literal(text: &[u8], opener: &str, closer: &str) -> Option<Vec<String>> {
     let indent = "    ";
     let parts = pas_string_parts(text);
     let mut lines = Vec::new();
