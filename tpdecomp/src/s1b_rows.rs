@@ -1098,8 +1098,36 @@ impl Engine {
         RowVerdict::Commit(pos + 4)
     }
 
+    /// Byte(IntegerGlobal) loads AL directly. A following ShortInt
+    /// conversion belongs to the next expression (tests/native_low_byte_copy.rs).
+    fn low_byte_to_local(&self, pos: i64) -> Option<String> {
+        let load = self.insns.get(pos as usize)?;
+        let [0xa0, lo, hi] = load.raw.as_slice() else { return None };
+        let store = self.insns.get(pos as usize + 1)?;
+        let depth = self.frame_disp(pos + 1, 0x88, 0)?;
+        if load.reloc || self.label_addrs.contains(&store.addr)
+            || (depth <= 128) != (store.raw.len() == 3)
+            || self.take(pos, store.end() - load.addr)? != pos + 2
+        {
+            return None;
+        }
+        let addr = i64::from(u16::from_le_bytes([*lo, *hi]));
+        let src = self.ctx.variables.get(&addr)?;
+        let (dst, kind) = self.ctx.frame_locals.get(&depth)?;
+        if src.1 != "integer" || kind != "byte" {
+            return None;
+        }
+        let name = s1b_help::var_text(&self.ctx, addr, src);
+        let line = format!("  {dst} := Byte({name});");
+        (line.len() <= crate::s1b::STATEMENT_CAP).then_some(line)
+    }
+
     /// Twin of `attempt_byte_copy`.
     pub fn attempt_byte_copy(&mut self, pos: i64) -> RowVerdict {
+        if let Some(line) = self.low_byte_to_local(pos) {
+            self.commit_flat(pos, pos + 2, line);
+            return RowVerdict::Commit(pos + 2);
+        }
         let Some((dst, src, _)) = s1a::byte_copy(&self.insns, pos) else {
             return RowVerdict::Next;
         };
