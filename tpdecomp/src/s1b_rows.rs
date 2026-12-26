@@ -2214,6 +2214,32 @@ impl Engine {
         self.commit_cond(Some(got), pos, Some(&format!("{left} > {right}")))
     }
 
+    // A local zero test skips the entire assignment and the short Exit.
+    // Check the closing transfer before allowing it out of the then-body.
+    fn widened_store_exit(&self, pos: i64, target: i64) -> Option<String> {
+        let span = self.insns.get(pos as usize..pos as usize + 7)?;
+        let [_, skip, load, clear, les, store, exit] = span else { return None };
+        let ("local", depth, 1) = s1a::index_counter_load(load)? else { return None };
+        let &[0xc4, 0x7e, disp @ 1..=127] = les.raw.as_slice() else { return None };
+        if (depth <= 128) != (load.raw.len() == 3)
+            || clear.raw != [0x30, 0xe4] || store.raw != [0x26, 0x89, 5]
+            || skip.raw.first() != Some(&0x74) || exit.raw.first() != Some(&0xeb)
+            || exit.branch_target != Some(self.ctx.body_end) || exit.end() != target
+            || target >= self.ctx.body_end || span.iter().any(|i| i.reloc)
+            || span[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.take(pos, target - span[0].addr)? != pos + 7
+        {
+            return None;
+        }
+        let source = s1b_help::widen_name(&self.ctx, "local", depth, &["byte"])?;
+        let n = self.ctx.slots.iter().position(|slot| {
+            slot.offset == i64::from(disp) && slot.is_var && slot.size == 4
+                && slot.typename == "Word" && !slot.is_link && !slot.is_result
+        })?;
+        let line = format!("  {} := {source};", s1b_help::param_slot_name(n as i64));
+        (line.len() <= crate::s1b::STATEMENT_CAP).then_some(line)
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.paired_word_zero_guards(pos)
@@ -2318,6 +2344,17 @@ impl Engine {
         if byte_threshold && self.same_far_call_arms(owned.6) {
             if let Some(stop) = cond.as_deref().and_then(|text| self.commit_cond_else(pos, &owned, text)) {
                 return RowVerdict::Commit(stop);
+            }
+        }
+        if byte_test && owned.2 == 0 && owned.5 == "je"
+            && (depth <= 128) == (self.insns[pos as usize].raw.len() == 4)
+        {
+            if let (Some(text), Some(line)) = (&cond, self.widened_store_exit(pos, owned.6)) {
+                if self.commit_cond_scoped(Some(owned.clone()), pos, Some(text), true, false).is_some() {
+                    self.commit_flat(pos + 2, pos + 6, line);
+                    // The normal transfer row handles Exit.
+                    return RowVerdict::Commit(pos + 6);
+                }
             }
         }
         // Nested byte guards with separate joins can share a forward
