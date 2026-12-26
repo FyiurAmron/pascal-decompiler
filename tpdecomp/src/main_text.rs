@@ -1997,7 +1997,7 @@ fn bind_unit_interfaces(context: &mut SpanCtx, bundle: &MainBundleSymbols) {
     for (&key, (slots, result)) in &bundle.procedure_interfaces {
         let Some((unit, _)) = bundle.code_units.get(&key.0) else { continue };
         let Some(name) = bundle.entries.get(&key.0).and_then(|names| names.get(&key.1)) else { continue };
-        if !slots.is_empty() {
+        if !slots.is_empty() || context.g_plus && *result == Some("Boolean") {
             bind_cross_call(context, key, unit, name, slots, *result);
         }
     }

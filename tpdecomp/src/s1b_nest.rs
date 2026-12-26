@@ -1153,6 +1153,14 @@ impl Engine {
     /// `call_with_args` leaves out.
     fn own_bare_call(&self, pos: i64) -> Option<(i64, Vec<(&'static str, i64, i64)>, i64)> {
         let call = self.insns.get(pos as usize)?;
+        if self.ctx.g_plus && call.reloc && call.raw.first() == Some(&0x9a) {
+            let (seg, off) = call.far_call?;
+            let target = (seg << 16) | off;
+            return (seg != 0 && seg != self.ctx.paragraph && call.raw.len() == 5
+                && self.ctx.cross_bytes.get(&target) == Some(&0)
+                && self.ctx.cross_slots.get(&(seg, off))?.is_empty())
+                .then_some((target, Vec::new(), 5));
+        }
         let target = call.branch_target.filter(|_| {
             self.ctx.compose && !call.reloc && call.raw.len() == 3 && call.raw[0] == 0xe8
         })?;

@@ -37,6 +37,16 @@ fn guard(cross: bool, branch: u8) -> Engine {
 }
 
 #[test]
+fn bare_far_guard_needs_an_empty_interface() {
+    let mut e = guard(true, 0x74);
+    e.ctx.cross_slots.get_mut(&(2, 0)).unwrap().clear();
+    assert_eq!(e.attempt_bool_call_if(4), RowVerdict::Next);
+    e.ctx.cross_bytes.insert(2 << 16, 0);
+    assert_eq!(e.attempt_bool_call_if(4), RowVerdict::Commit(7));
+    assert_eq!(e.found.conds[&0x4a].1, "  if U.F then");
+}
+
+#[test]
 fn scalar_boolean_guard_keeps_body_and_join() {
     for (cross, branch, text, stop) in [(true, 0x74, "U.F", 7), (false, 0x75, "not F", 8)] {
         let mut e = guard(cross, branch);
