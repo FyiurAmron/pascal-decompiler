@@ -20097,6 +20097,66 @@ impl Engine {
         s1b_help::ptr_table_text(&self.ctx, "local", id, 0, 4, base, i64::from(*field), None)
     }
 
+    // A successful search skips the inner counter test. Exhaustion
+    // falls through to the same second jump, past the outer test.
+    fn nested_search_for(&mut self, pos: i64) -> Option<i64> {
+        let p = pos as usize;
+        let [init, skip, step] = self.insns.get(p..p + 3)? else { return None };
+        let &[0xc7, 0x86, lo, hi, 1, 0] = init.raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        let (counter, kind) = self.ctx.frame_locals.get(&depth)?;
+        if depth <= 128 || kind != "word" || skip.raw != [0xeb, 4]
+            || step.raw != [0xff, 0x86, lo, hi] || skip.branch_target != Some(step.end())
+        {
+            return None;
+        }
+        let &[back] = self.jumpers.get(&step.addr)?.as_slice() else { return None };
+        let tail = *self.by_addr.get(&back)? as usize;
+        if tail <= p + 5 { return None; }
+        let [hit, cmp, again, leave, outer, done, next] = self.insns.get(tail - 2..tail + 5)?
+            else { return None };
+        let &[0x83, 0xbe, a, b, limit @ 1..=127] = cmp.raw.as_slice() else { return None };
+        let &[0x81, 0xbe, x, y, _, _] = outer.raw.as_slice() else { return None };
+        let outer_step = *self.by_addr.get(&next.branch_target?)?;
+        let exit = leave.branch_target?;
+        if (a, b) != (lo, hi) || hit.raw != [0xeb, 7] || hit.branch_target != Some(leave.addr)
+            || !matches!(again.raw.as_slice(), [0x75, _]) || again.branch_target != Some(step.addr)
+            || leave.raw != [0xeb, 11] || exit != next.end() || !self.by_addr.contains_key(&exit)
+            || (x, y) == (lo, hi) || self.insns[outer_step as usize].raw != [0xff, 0x86, x, y]
+            || done.raw != [0x74, 3] || done.branch_target != Some(exit)
+            || !matches!(next.raw.as_slice(), [0xe9, _, _]) || next.branch_target? >= init.addr
+            || self.jumpers.get(&leave.addr)?.as_slice() != [hit.addr]
+            || !self.jumpers.get(&cmp.addr)?.iter().any(|&src| step.end() <= src && src < hit.addr)
+        {
+            return None;
+        }
+        let header = format!("  for {counter} := 1 to {limit} do");
+        if header.len() > crate::s1b::STATEMENT_CAP
+            || self.take(pos, step.end() - init.addr)? != pos + 3
+            || self.take(tail as i64 - 2, leave.end() - hit.addr)? != tail as i64 + 2
+            || [init, skip, step, hit, cmp, again, leave, outer, done, next].iter()
+                .any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || self.insns[p + 1..=tail].iter().any(|i| self.jumpers.get(&i.addr)
+                .is_some_and(|from| from.iter().any(|&src| src < init.addr || src >= leave.addr)))
+            || self.insns[p + 3..tail - 2].iter().any(|i| matches!(i.raw.as_slice(),
+                [0x89 | 0xc7 | 0xff, mode, x, y, ..] if mode & 0xc7 == 0x86 && (*x, *y) == (lo, hi)))
+        {
+            return None;
+        }
+        self.found.fors.insert(init.addr, (step.end(), cmp.addr, leave.addr, header,
+            Some(depth), false, None));
+        self.found.flats.insert(hit.addr, (cmp.addr, vec!["  Break;".into()]));
+        if self.found.fors.values().any(|r| r.0 <= init.addr && r.1 == outer.addr && r.2 == exit) {
+            self.found.flats.insert(leave.addr, (outer.addr, vec!["  Break;".into()]));
+        } else {
+            self.found.gotos.insert(leave.addr, (exit, format!("  goto L{exit:04X};"), outer.addr));
+            self.folded_targets.insert(exit);
+        }
+        self.consumed.extend(pos..pos + 3);
+        self.consumed.extend(tail as i64 - 2..=tail as i64 + 1);
+        Some(pos + 3)
+    }
+
     /// Twin of `attempt_for_local`: frame-local for loop.
     pub fn attempt_for_local(&mut self, pos: i64) -> RowVerdict {
         if !self.ctx.allow_for {
@@ -20109,7 +20169,8 @@ impl Engine {
             if load.raw.get(1) == Some(&0x46) {
                 return self.shallow_word_for(pos).map_or(RowVerdict::Next, RowVerdict::Commit);
             }
-            return self.record_search_loop(pos).map_or(RowVerdict::Next, RowVerdict::Commit);
+            return self.record_search_loop(pos).or_else(|| self.nested_search_for(pos))
+                .map_or(RowVerdict::Next, RowVerdict::Commit);
         }
         let limit: Option<String>;
         let mut shared_field = false;

@@ -593,7 +593,9 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
             && !engine.found.gotos.contains_key(&target)
             && !engine.found.eof_targets.contains(&target)
             && !(engine.folded_targets.contains(&target)
-                && engine.by_addr.get(&target).is_some_and(|pos| !engine.consumed.contains(pos)))
+                && ((engine.found.fors.contains_key(&target)
+                        && engine.found.fors.values().any(|row| row.2 == addr))
+                    || engine.by_addr.get(&target).is_some_and(|pos| !engine.consumed.contains(pos))))
             && !(engine.ctx.compose && statement.trim_start().starts_with("if ")
                 && engine.by_addr.get(&target).is_some_and(|pos| !engine.consumed.contains(pos)))
         {
