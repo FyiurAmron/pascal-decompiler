@@ -18,7 +18,9 @@ struct Guard {
 
 impl Engine {
     pub(crate) fn indexed_byte_guard(&mut self, pos: i64) -> Option<i64> {
-        if let Some(stop) = self.outer_matrix_clamp(pos).or_else(|| self.outer_field_negation(pos)) {
+        if let Some(stop) = self.outer_matrix_clamp(pos).or_else(|| self.outer_field_negation(pos))
+            .or_else(|| self.signed_lookup_copy(pos))
+        {
             return Some(stop);
         }
         let code = self.insns.get(pos as usize..)?;
@@ -29,7 +31,7 @@ impl Engine {
         } else if let Some((left, value, branch, view)) = self.signed_grid_cell(pos, 0x80) {
             Guard { left, right: value.to_string(), branch, views: vec![view] }
         } else {
-            self.pointer_byte_guard(code)?
+            self.di_byte_guard(code)?
         };
         let jcc = code.get(guard.branch)?;
         let (skip, sign) = jcc_skip(jcc.id, &jcc.raw)?;
@@ -54,8 +56,16 @@ impl Engine {
         }
         let text = format!("{} {relation} {}", guard.left, guard.right);
         let length = code[last].end() - code[0].addr;
+        // A sentinel scan has the same header as the following table
+        // test. Let the loop validator claim its private back edge first.
+        let scan = last == 4 && code[1].raw == [0x98] && code[2].raw == [0x8b, 0xf8]
+            && code[3].raw.starts_with(&[0x80, 0xbd]) && matches!(jcc.raw[0], 0x74 | 0x75);
         let got = ("table".into(), 0, 0, true, 1, jcc.mnemonic.clone(), target, length);
-        let stop = self.commit_cond(Some(got), pos, Some(&text))?;
+        let stop = if scan {
+            self.commit_while_body(pos, &text, target, length)
+        } else {
+            None
+        }.or_else(|| self.commit_cond(Some(got), pos, Some(&text)))?;
         self.ctx.index_views.extend(guard.views);
         Some(stop)
     }
@@ -93,7 +103,7 @@ impl Engine {
         })
     }
 
-    fn pointer_byte_guard(&self, code: &[MInsn]) -> Option<Guard> {
+    fn di_index(&self, code: &[MInsn]) -> Option<(String, usize)> {
         let first = code.first()?;
         let (space, id, at) = if let Some((space, id)) = crate::m1::index_di_load(first) {
             (space, id, 1)
@@ -118,6 +128,49 @@ impl Engine {
             (3, "byte", [0x98]) => format!("ShortInt({index})"),
             _ => return None,
         };
+        Some((index, at))
+    }
+
+    fn signed_lookup_copy(&mut self, pos: i64) -> Option<i64> {
+        let stop = pos + 5;
+        let code = self.insns.get(pos as usize..stop as usize)?;
+        let [0x8a, 0x85, base @ ..] = code[3].raw.as_slice() else { return None };
+        let [0xa2, dst @ ..] = code[4].raw.as_slice() else { return None };
+        let (index, 3) = self.di_index(code)? else { return None };
+        let dst = u_le(dst);
+        let entry = self.ctx.variables.get(&dst)?;
+        if code[1].raw != [0x98] || entry.1 != "byte" {
+            return None;
+        }
+        let (cell, name, view) = self.byte_lookup_view(u_le(base), 1, &index)?;
+        let line = format!("  {} := {cell};", var_text(&self.ctx, dst, entry));
+        self.far_span(pos, stop)?;
+        if line.len() > crate::s1b::STATEMENT_CAP
+            || self.ctx.index_views.get(&name).is_some_and(|old| old != &view)
+            || self.take(pos, code[4].end() - code[0].addr)? != stop
+        {
+            return None;
+        }
+        self.ctx.index_views.insert(name, view);
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
+    fn di_byte_guard(&self, code: &[MInsn]) -> Option<Guard> {
+        let (index, at) = self.di_index(code)?;
+        // A signed byte index can address the table directly, without
+        // the scale and LES used for an array of far pointers.
+        if let [0x80, 0xbd, lo, hi, value] = *code.get(at)?.raw.as_slice() {
+            if at != 3 || code[1].raw != [0x98] { return None; }
+            let base = i64::from(u16::from_le_bytes([lo, hi]));
+            let (left, name, view) = self.byte_lookup_view(base, 1, &index)?;
+            if self.ctx.index_views.get(&name).is_some_and(|old| old != &view) {
+                return None;
+            }
+            return Some(Guard {
+                left, right: value.to_string(), branch: at + 1, views: vec![(name, view)],
+            });
+        }
         if code.get(at)?.raw != [0xc1, 0xe7, 2] { return None; }
         let [0xc4, 0xbd, base @ ..] = code.get(at + 1)?.raw.as_slice() else { return None };
         let (offset, value) = match *code.get(at + 2)?.raw.as_slice() {
@@ -127,5 +180,54 @@ impl Engine {
         };
         let (left, ty, _) = pointer_field_at(&self.ctx, &index, 4, u_le(base), offset)?;
         (ty == "byte").then_some(Guard { left, right: value.to_string(), branch: at + 3, views: vec![] })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::s1b::SpanCtx;
+    use crate::s6::disassemble_rs;
+
+    #[test]
+    fn signed_table_scan_and_copy_share_a_view() {
+        let bytes = [
+            0xa0, 4, 0, 0x98, 0x8b, 0xf8, 0x80, 0xbd, 0x20, 1, 42,
+            0x75, 6, 0xfe, 6, 4, 0, 0xeb, 0xed,
+            0xa0, 4, 0, 0x98, 0x8b, 0xf8, 0x8a, 0x85, 0x20, 1, 0xa2, 5, 0,
+        ];
+        let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+        ctx.variables.insert(4, ("I".into(), "byte".into()));
+        ctx.variables.insert(5, ("B".into(), "byte".into()));
+        ctx.local_names.extend([4, 5]);
+        ctx.program_gaps.insert(256, 96);
+        let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        assert_eq!(e.indexed_byte_guard(0), Some(5));
+        assert_eq!(e.found.conds[&0].1, "  while Lookup0120B1.A[ShortInt(I)] = 42 do");
+        assert!(e.found.dropped.contains(&6));
+        e.label_addrs.insert(25);
+        assert_eq!(e.indexed_byte_guard(7), None);
+        e.label_addrs.remove(&25);
+        assert_eq!(e.indexed_byte_guard(7), Some(12));
+        assert_eq!(e.found.flats[&19].1[0], "  B := Lookup0120B1.A[ShortInt(I)];");
+        assert_eq!(e.ctx.index_views.len(), 1);
+    }
+
+    #[test]
+    fn signed_byte_table_guard_requires_a_visible_table() {
+        let bytes = [
+            0xa0, 4, 0, 0x98, 0x8b, 0xf8, 0x80, 0xbd, 0x20, 1, 255,
+            0x75, 4, 0xc6, 0x46, 0xff, 0,
+        ];
+        let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+        ctx.variables.insert(4, ("I".into(), "byte".into()));
+        ctx.local_names.insert(4);
+        ctx.frame_locals.insert(1, ("J".into(), "byte".into()));
+        let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        assert!(e.indexed_byte_guard(0).is_none());
+        e.ctx.program_gaps.insert(256, 96);
+        assert_eq!(e.indexed_byte_guard(0), Some(5));
+        assert_eq!(e.found.conds[&0].1, "  if Lookup0120B1.A[ShortInt(I)] = 255 then");
+        assert!(e.ctx.index_views["Lookup0120B1"].ends_with("absolute F0100"));
     }
 }

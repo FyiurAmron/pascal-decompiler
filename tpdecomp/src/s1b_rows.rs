@@ -359,6 +359,27 @@ mod signed_frame_guards {
     use crate::model::ParamSlotMirror;
     use crate::s1b::{Engine, RowVerdict, SpanCtx};
 
+    #[test]
+    fn adjusted_unsigned_bound_and_store() {
+        let build = |suffix: &[u8]| {
+            let mut code = vec![0xa0, 0, 1, 0x30, 0xe4, 0x2d, 7, 0];
+            code.extend_from_slice(suffix);
+            let mut ctx = SpanCtx::default();
+            ctx.body_end = code.len() as i64;
+            ctx.frame_locals.insert(256, ("Index".into(), "byte".into()));
+            ctx.variables.insert(256, ("Limit".into(), "shortint".into()));
+            Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+        };
+        let mut tail = [0x8b, 0xd0, 0x8a, 0x86, 0, 0xff, 0x30, 0xe4, 0x3b, 0xc2, 0x7d, 1, 0x90];
+        let mut e = build(&tail);
+        assert_eq!(e.adjusted_byte_guard(0), Some(8));
+        assert_eq!(e.found.conds[&0].1, "  if Index < Byte(Limit) - 7 then");
+        tail[10] = 0x73;
+        assert_eq!(build(&tail).adjusted_byte_guard(0), None);
+        assert_eq!(build(&[0x88, 0x86, 0, 0xff]).byte_adjust(0),
+            Some((4, "  Index := Byte(Limit) - 7;".into())));
+    }
+
     fn guard(code: &[u8], mut ctx: SpanCtx) -> Option<String> {
         ctx.body_end = code.len() as i64;
         let insns = crate::s6::disassemble_rs(code, 0, &Default::default());
@@ -1756,7 +1777,7 @@ impl Engine {
     }
 
     /// Twin of `_byte_adjust` (probes/py/byte_self_adjust.py).
-    fn byte_adjust(&self, pos: i64) -> Option<(i64, String)> {
+    fn adjusted_byte_expr(&self, pos: i64) -> Option<(usize, String)> {
         let seq = self.insns.get(pos as usize..)?;
         if seq.get(1)?.raw != [0x30, 0xe4] {
             return None;
@@ -1776,6 +1797,35 @@ impl Engine {
             [0x2d, n, 0] if *n >= 3 => ("-", *n as usize, 3),
             _ => return None,
         };
+        let name = s1b_help::widen_name(&self.ctx, scope, key, &["byte"]).or_else(|| {
+            s1b_help::widen_name(&self.ctx, scope, key, &["shortint"])
+                .map(|name| format!("Byte({name})"))
+        })?;
+        Some((store, format!("{name} {sign} {amount}")))
+    }
+
+    // TPC saves the adjusted bound in DX, then compares in signed
+    // word precision: the subtraction can produce a negative bound.
+    fn adjusted_byte_guard(&mut self, pos: i64) -> Option<i64> {
+        let (save, bound) = self.adjusted_byte_expr(pos)?;
+        let seq = self.insns.get(pos as usize..)?;
+        let [dx, load, widen, cmp, jump] = seq.get(save..save + 5)? else { return None };
+        if dx.raw != [0x8b, 0xd0] || widen.raw != [0x30, 0xe4]
+            || cmp.raw != [0x3b, 0xc2] || !matches!(jump.raw.as_slice(), [0x7d, 1..=127])
+            || seq[..save + 5].iter().any(|i| i.reloc)
+            || seq[1..save + 5].iter().any(|i| self.label_addrs.contains(&i.addr))
+        {
+            return None;
+        }
+        let ("local", depth) = s1a::widen_operand(&load.raw, true, false)? else { return None };
+        if depth <= 128 && load.raw.len() == 4 { return None }
+        let left = s1b_help::widen_name(&self.ctx, "local", depth, &["byte"])?;
+        self.commit_word_guard(pos, pos as usize + save + 4, &format!("{left} < {bound}"))
+    }
+
+    fn byte_adjust(&self, pos: i64) -> Option<(i64, String)> {
+        let (store, expr) = self.adjusted_byte_expr(pos)?;
+        let seq = self.insns.get(pos as usize..)?;
         let last = seq.get(store)?;
         if seq[..=store].iter().any(|i| i.reloc) {
             return None;
@@ -1794,15 +1844,13 @@ impl Engine {
         };
         // XOR AH,AH widens an unsigned read even when the low byte is
         // written back to a ShortInt. Inc(S) would update memory directly.
-        if scope == "global" && dst == scope && key == offset {
-            if let Some(name) = s1b_help::widen_name(&self.ctx, scope, key, &["shortint"]) {
-                return Some((pos + store as i64 + 1,
-                    format!("  {name} := Byte({name}) {sign} {amount};")));
+        let target = s1b_help::widen_name(&self.ctx, dst, offset, &["byte"]).or_else(|| {
+            if dst != "global" || s1a::widen_operand(&seq[0].raw, true, false)? != (dst, offset) {
+                return None;
             }
-        }
-        let name = s1b_help::widen_name(&self.ctx, scope, key, &["byte"])?;
-        let target = s1b_help::widen_name(&self.ctx, dst, offset, &["byte"])?;
-        Some((pos + store as i64 + 1, format!("  {target} := {name} {sign} {amount};")))
+            s1b_help::widen_name(&self.ctx, dst, offset, &["shortint"])
+        })?;
+        Some((pos + store as i64 + 1, format!("  {target} := {expr};")))
     }
 
     // TPC 7.0/7.01 sign-extend the counter for addition, then reload
@@ -1854,6 +1902,9 @@ impl Engine {
 
     /// Twin of `attempt_byte_self_arith`.
     pub fn attempt_byte_self_arith(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.adjusted_byte_guard(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.signed_step_backedge(pos) {
             return RowVerdict::Commit(stop);
         }
