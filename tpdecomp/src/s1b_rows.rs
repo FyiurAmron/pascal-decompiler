@@ -16,6 +16,54 @@ use crate::s1b::{Engine, RowVerdict};
 use crate::s1b_help::{self, ComputedGroup, ComputedOperand, MoveBufTarget};
 use crate::s1b_nest::{StrOperand, TablePart};
 use crate::span::{MInsn, has_pfx};
+
+#[cfg(test)]
+mod integer_param_else_tests {
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::{Engine, RowVerdict, SpanCtx};
+    use crate::s6::disassemble_rs;
+
+    fn scan(compare: &[u8], lhs: &str, skip: u8) -> Engine {
+        // TPC 7.0/7.01: if B >= A (or 25, 200) then X := 3 else Fallback.
+        let mut code = compare.to_vec();
+        code.extend([0x7c, 8, 0xc7, 6, 0x50, 0, 3, 0, 0xeb, skip, 0x0e, 0xe8, 0xd1, 0xff]);
+        let slot = |offset, kind: &str| ParamSlotMirror {
+            offset, size: 2, is_var: false, typename: kind.into(),
+            capacity: None, is_link: false, is_result: false,
+        };
+        let ctx = SpanCtx {
+            slots: vec![slot(8, "Integer"), slot(6, lhs)],
+            body_end: code.len() as i64,
+            ..SpanCtx::default()
+        };
+        Engine::new(disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn signed_parameter_branches() {
+        for (compare, rhs, stop) in [
+            (&[0x8b, 0x46, 6, 0x3b, 0x46, 8][..], "A0", 3),
+            (&[0x83, 0x7e, 6, 25][..], "25", 2),
+            (&[0x81, 0x7e, 6, 200, 0][..], "200", 2),
+        ] {
+            let mut e = scan(compare, "Integer", 4);
+            assert!(matches!(e.attempt_param_cond(0), RowVerdict::Commit(n) if n == stop));
+            let join = e.ctx.body_end;
+            assert_eq!(e.found.conds[&0].1, format!("  if A1 >= {rhs} then"));
+            assert_eq!(e.found.elses[&0], (join - 4, join, join - 6));
+            assert!(e.consumed.contains(&(stop + 1)));
+        }
+    }
+
+    #[test]
+    fn reject_unsigned_operand_or_bad_join() {
+        let pair = [0x8b, 0x46, 6, 0x3b, 0x46, 8];
+        for mut e in [scan(&pair, "Word", 4), scan(&pair, "Integer", 3)] {
+            assert!(matches!(e.attempt_param_cond(0), RowVerdict::Next));
+            assert!(e.consumed.is_empty());
+        }
+    }
+}
 use crate::x86_ids::{X86_INS_CALL, X86_INS_CMP, X86_INS_DEC, X86_INS_INC, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_LCALL, X86_INS_LES, X86_INS_MOV, X86_INS_PUSH, X86_INS_XOR};
 
 #[cfg(test)]
@@ -2185,6 +2233,88 @@ impl Engine {
         self.commit_cond(Some(got), pos, Some(&format!("{name} <> 0")))
     }
 
+    // TPC compares two Integer parameters through AX, but compares a
+    // constant in memory. JL skips the then arm and its jump over else.
+    fn integer_param_else(&mut self, pos: i64) -> Option<i64> {
+        let start = pos as usize;
+        let first = self.insns.get(start)?;
+        let integer = |off: u8| {
+            let (name, slot) = s1b_help::value_param(&self.ctx, i64::from(off))?;
+            (off < 128 && slot.size == 2 && slot.typename == "Integer").then_some(name)
+        };
+        let (left, right, count) = match *first.raw.as_slice() {
+            [0x8b, 0x46, lhs] => {
+                let &[0x3b, 0x46, rhs] = self.insns.get(start + 1)?.raw.as_slice() else {
+                    return None;
+                };
+                (integer(lhs)?, integer(rhs)?, 3)
+            }
+            [0x83, 0x7e, lhs, n] if n < 128 => (integer(lhs)?, n.to_string(), 2),
+            [0x81, 0x7e, lhs, lo, hi] => {
+                let n = i16::from_le_bytes([lo, hi]);
+                if n < 128 {
+                    return None;
+                }
+                (integer(lhs)?, n.to_string(), 2)
+            }
+            _ => return None,
+        };
+        let header = self.insns.get(start..start + count)?;
+        let jump = header.last()?;
+        if !matches!(jump.raw.as_slice(), [0x7c, _]) || header.iter().any(|i| i.reloc) {
+            return None;
+        }
+        let target = jump.branch_target?;
+        let tail = self.by_addr.get(&target)?.checked_sub(1)?;
+        let transfer = self.insns.get(tail as usize)?;
+        if self.jumpers.get(&target)?.len() != 1
+            || self.jumpers.contains_key(&transfer.addr)
+            || !matches!(transfer.raw.as_slice(), [0xeb, 1..=127])
+        {
+            return None;
+        }
+        let length = insn_end(jump) - first.addr;
+        let got = ("param".into(), 0, 0, count == 2, 2, "jl".into(), target, length);
+        self.commit_cond_else(pos, &got, &format!("{left} >= {right}"))
+    }
+
+    // A successful threshold test ends in a forward goto. TPC still
+    // emits a second jump around the failure call for the Pascal else.
+    fn threshold_else(&self, pos: i64) -> Option<(i64, i64, i64)> {
+        let cmp = &self.insns[pos as usize];
+        let skip = &self.insns[pos as usize + 1];
+        if cmp.reloc || skip.reloc || !matches!(skip.raw.as_slice(), [0x7c, _])
+            || !matches!(cmp.raw.as_slice(), [0x83, 0x7e, _, _] | [0x81, 0x7e, _, _, _])
+        {
+            return None;
+        }
+        let tail = self.else_tail_ok(cmp.addr, insn_end(skip), skip.branch_target?)?;
+        let (failure, join, around) = tail;
+        let index = *self.by_addr.get(&around)?;
+        if index <= pos + 2 || self.jumpers.contains_key(&around)
+            || self.jumpers.get(&failure)?.as_slice() != [skip.addr]
+        {
+            return None;
+        }
+        let success = &self.insns[index as usize - 1];
+        let dest = success.branch_target?;
+        let call_start = *self.by_addr.get(&failure)? as usize;
+        let call_end = *self.by_addr.get(&join)? as usize;
+        let call = self.insns.get(call_start..call_end)?;
+        let one_call = matches!(call, [c] if c.id == X86_INS_CALL || c.id == X86_INS_LCALL)
+            || matches!(call, [cs, c] if cs.raw == [0x0e] && c.id == X86_INS_CALL);
+        if !matches!(success.raw.as_slice(), [0xeb, _] | [0xe9, _, _])
+            || success.reloc || insn_end(success) != around || s1a::shortenable_jump(success)
+            || dest <= join || !self.by_addr.contains_key(&dest)
+            || !one_call
+            || self.insns[pos as usize + 2..index as usize - 1].iter()
+                .any(|i| i.id != X86_INS_CALL && i.branch_target.is_some())
+        {
+            return None;
+        }
+        Some(tail)
+    }
+
     /// Twin of `attempt_param_cond`.
     pub fn attempt_param_cond(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.slots.is_empty() || pos + 1 >= self.insns.len() as i64 {
@@ -2192,6 +2322,11 @@ impl Engine {
         }
         if let Some(stop) = self.var_byte_guard(pos) {
             return RowVerdict::Commit(stop);
+        }
+        if !self.ctx.compose {
+            if let Some(stop) = self.integer_param_else(pos) {
+                return RowVerdict::Commit(stop);
+            }
         }
         let first = crate::span::at(&self.insns, pos);
         let jump = crate::span::at(&self.insns, pos + 1);
@@ -2238,6 +2373,16 @@ impl Engine {
             jump.branch_target.unwrap(),
             length,
         );
+        if let Some(tail) = self.threshold_else(pos) {
+            let mut scoped = got.clone();
+            scoped.6 = tail.1;
+            let addr = first.addr;
+            if let Some(stop) = self.commit_cond_scoped(Some(scoped), pos, Some(&cond), false, true) {
+                self.consumed.insert(self.by_addr[&tail.2]);
+                self.found.elses.insert(addr, tail);
+                return RowVerdict::Commit(stop);
+            }
+        }
         let header = Some(got.clone());
         match self.commit_cond(Some(got), pos, Some(&cond)) {
             Some(stop) => RowVerdict::Commit(stop),
