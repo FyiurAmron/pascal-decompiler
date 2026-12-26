@@ -142,6 +142,31 @@ pub(crate) fn prepare_unit_candidates(
         })();
         prepared.insert(paragraph, result);
     }
+    // A forwarded address has no local dereference to tell far_slot its type.
+    // Use the recovered callee contract before publishing caller interfaces.
+    let mut string_outputs = std::collections::HashSet::new();
+    for (&paragraph, unit) in &prepared {
+        let Ok(unit) = unit else { continue };
+        for (&entry, slots) in &unit.slots {
+            if slots.len() == 3 && slots.iter().enumerate().all(|(i, s)| {
+                s.size == 4 && !s.is_link && !s.is_result && s.typename == "string"
+                    && s.is_var == (i == 2) && s.capacity.is_none()
+            }) {
+                string_outputs.insert((paragraph, entry));
+            }
+        }
+    }
+    if !string_outputs.is_empty() {
+        for unit in prepared.values_mut().filter_map(|unit| unit.as_mut().ok()) {
+            for body in &unit.bodies.procedures {
+                if let Some(slots) = unit.slots.get_mut(&body.start) {
+                    crate::param_recovery::forwarded_string_output(
+                        &body.instructions, slots, &string_outputs,
+                    );
+                }
+            }
+        }
+    }
     Ok(prepared)
 }
 

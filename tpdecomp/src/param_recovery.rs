@@ -196,6 +196,61 @@ pub fn far_slot(
     })
 }
 
+/// Refine the default var Word only when the slot is used exclusively to
+/// forward a string output after two SS-relative string inputs.
+pub(crate) fn forwarded_string_output(
+    body: &[MInsn], slots: &mut [ParamSlotMirror], targets: &HashSet<(i64, i64)>,
+) {
+    for (pos, window) in body.windows(10).enumerate() {
+        let call = &window[9];
+        if !call.far_call.is_some_and(|key| targets.contains(&key))
+            || call.raw.first() != Some(&0x9a) || !call.reloc
+            || crate::m1::lea_str_arm(window, 0).is_none()
+            || crate::m1::lea_str_arm(window, 3).is_none()
+            || window[6..9].iter().any(|ins| ins.reloc)
+            || window[7].raw != [0x06] || window[8].raw != [0x57]
+        {
+            continue;
+        }
+        let [0xc4, 0x7e, disp] = window[6].raw.as_slice() else { continue };
+        let offset = i64::from(*disp as i8);
+        let Some(slot) = slots.iter_mut().find(|s| {
+            s.offset == offset && s.size == 4 && s.is_var && s.typename == "Word"
+                && !s.is_link && !s.is_result
+        }) else { continue };
+        if body.iter().enumerate().any(|(i, ins)| {
+            i != pos + 6 && parameter_operands(ins).iter().any(|&(start, width)| {
+                start < offset + 4 && offset < start + width
+            })
+        }) {
+            continue;
+        }
+        slot.typename = "string".into();
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod forwarded_output_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_forwarded_address_takes_the_callee_string_type() {
+        let code = b"\x8d\xbe\xfa\xfe\x16\x57\x8d\xbe\x00\xff\x16\x57\
+                     \xc4\x7e\x06\x06\x57\x9a\x34\x12\x78\x56";
+        let mut body = crate::s6::disassemble_rs(code, 0, &[20].into());
+        let mut slots = [slot(6, 4, true, "Word", None)];
+        forwarded_string_output(&body, &mut slots, &HashSet::new());
+        assert_eq!(slots[0].typename, "Word");
+        let targets = [(0x5678, 0x1234)].into();
+        body.extend(crate::s6::disassemble_rs(b"\x8b\x46\x08", 22, &HashSet::new()));
+        forwarded_string_output(&body, &mut slots, &targets);
+        assert_eq!(slots[0].typename, "Word");
+        body.pop();
+        forwarded_string_output(&body, &mut slots, &targets);
+        assert_eq!(slots[0].typename, "string");
+    }
+}
+
 fn compared_immediate(insn: &MInsn) -> Option<i64> {
     if !matches!(insn.id, X86_INS_CMP | X86_INS_TEST) {
         return None;
