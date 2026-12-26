@@ -1267,8 +1267,58 @@ impl Engine {
         Some((pos + store as i64 + 1, format!("  {target} := {name} {sign} {amount};")))
     }
 
+    // TPC 7.0/7.01 sign-extend the counter for addition, then reload
+    // the stored low byte for the unsigned comparison (native_signed_step).
+    fn signed_step_backedge(&mut self, pos: i64) -> Option<i64> {
+        let rows = self.insns.get(pos as usize..pos as usize + 8)?;
+        if rows[1].raw != [0x98] || rows[2].raw != [0x40]
+            || rows[4].raw != rows[0].raw || rows[6].raw != [0x74, 3]
+            || !matches!(rows[7].raw.as_slice(), [0xe9, _, _])
+            || rows.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let depth = self.frame_disp(pos, 0x8a, 0)?;
+        let limit = self.frame_disp(pos + 5, 0x3a, 0)?;
+        let (counter, kind) = self.ctx.frame_locals.get(&depth)?;
+        let (bound, bound_kind) = self.ctx.frame_locals.get(&limit)?;
+        let signed = match kind.as_str() {
+            "shortint" => counter.clone(),
+            "byte" => format!("ShortInt({counter})"),
+            _ => return None,
+        };
+        if bound_kind != "byte"
+            || self.frame_disp(pos + 3, 0x88, 0)? != depth
+            || [(0usize, depth), (3, depth), (5, limit)].iter()
+                .any(|&(i, d)| rows[i].raw.len() == 4 && d <= 128)
+        {
+            return None;
+        }
+        let target = rows[7].branch_target?;
+        let end = rows[7].end();
+        if rows[6].branch_target != Some(end) || end - target <= 129
+            || !self.found.flats.contains_key(&target)
+            || (rows[0].addr + 1..end).any(|a| self.jumpers.contains_key(&a))
+            || self.take(pos, end - rows[0].addr)? != pos + 8
+        {
+            return None;
+        }
+        let step = format!("  {counter} := {signed} + 1;");
+        let branch = format!("  if Byte({counter}) <> {bound} then goto L{target:04X};");
+        if step.len().max(branch.len()) > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.found.gotos.insert(rows[4].addr, (target, branch, end));
+        self.consumed.extend(pos + 4..pos + 8);
+        self.commit_flat(pos, pos + 4, step);
+        Some(pos + 8)
+    }
+
     /// Twin of `attempt_byte_self_arith`.
     pub fn attempt_byte_self_arith(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.signed_step_backedge(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let hit = std::panic::catch_unwind(|| {
             s1a::byte_self_arith(&self.insns, pos)
         })
