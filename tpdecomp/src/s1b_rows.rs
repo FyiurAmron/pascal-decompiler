@@ -12022,6 +12022,24 @@ impl Engine {
         Some(pos + 2)
     }
 
+    // A completed repeat owns its backward branch. The following
+    // Exit skips an independently entered outer counter test.
+    fn exit_after_inner_repeat(&self, pos: i64) -> bool {
+        if pos < 2 { return false; }
+        let Some([test, back, exit, outer, done, again]) =
+            self.insns.get(pos as usize - 2..pos as usize + 4)
+        else { return false };
+        let Some((top, end, _)) = self.found.repeats.get(&test.addr) else { return false };
+        *end == exit.addr && back.branch_target == Some(*top)
+            && self.consumed.contains(&(pos - 1))
+            && exit.raw.first() == Some(&0xeb) && exit.branch_target == Some(self.ctx.body_end)
+            && self.jumpers.get(&outer.addr).is_some_and(|edges| edges.iter().any(|a| a < top))
+            && outer.raw.starts_with(&[0x80, 0x7e]) && done.raw == [0x74, 3]
+            && done.branch_target == exit.branch_target && insn_end(again) == self.ctx.body_end
+            && again.raw.first() == Some(&0xe9) && again.branch_target.is_some_and(|a| a < *top)
+            && !outer.reloc && !done.reloc && !again.reloc
+    }
+
     /// Twin of `attempt_bare_goto`: source-level goto.
     pub fn attempt_bare_goto(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
@@ -12057,6 +12075,7 @@ impl Engine {
                 && (prev.id != X86_INS_CALL || has_pfx(&prev.raw, &[0xF2]))
                 && prev.id != X86_INS_LCALL
                 && prev.branch_target.is_some()
+                && !self.exit_after_inner_repeat(pos)
                 && !whole_then
                 && !shared_join
                 && !(prev.id == X86_INS_JMP && insn_end(prev) == first.addr
