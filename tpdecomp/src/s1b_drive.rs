@@ -371,6 +371,43 @@ fn near_byte_loop_entry(engine: &Engine, address: i64, target: i64) -> Option<&c
     loops_back.then_some(jump)
 }
 
+/// TPC emits a jump around the else arm even when the then arm ends
+/// in a goto out of the loop. The loop's own tail has no statement
+/// to label. Recover the else before forward-goto fixup drops its jump.
+fn fold_loop_reset(engine: &mut Engine, body: i64, latch: i64, exit: i64) -> Option<()> {
+    let at = *engine.by_addr.get(&latch)? as usize;
+    let [leave, skip, reset] = engine.insns.get(at.checked_sub(3)?..at)? else { return None };
+    if leave.addr < body || leave.reloc || leave.id != X86_INS_JMP || leave.branch_target != Some(exit)
+        || leave.end() != skip.addr || skip.end() != reset.addr || reset.end() != latch
+        || skip.reloc || skip.branch_target != Some(latch) || skip.raw.first() != Some(&0xeb)
+        || !matches!(reset.raw.as_slice(), [0xc6, 0x46, _, 0] | [0xc6, 0x86, _, _, 0])
+        || reset.reloc || engine.jumpers.contains_key(&skip.addr)
+        || engine.found.flats.get(&reset.addr)?.0 != latch
+    {
+        return None;
+    }
+    let (dest, _, end) = engine.found.gotos.get(&leave.addr)?;
+    if *dest != exit || *end != skip.addr {
+        return None;
+    }
+    let [origin] = engine.jumpers.get(&reset.addr)?.as_slice() else { return None };
+    let (&head, _) = engine.found.conds.iter().find(|&(&head, &(target, _, start))| {
+        body <= head && head <= *origin && *origin < start && start <= leave.addr
+            && target == reset.addr && !engine.found.elses.contains_key(&head)
+    })?;
+    let pos = at as i64 - 2;
+    if engine.cond_crossed(head, latch)
+        || engine.consumed.contains(&pos) && !engine.found.gotos.contains_key(&skip.addr)
+    {
+        return None;
+    }
+    engine.found.conds.get_mut(&head)?.0 = latch;
+    engine.found.elses.insert(head, (reset.addr, latch, skip.addr));
+    engine.found.gotos.shift_remove(&skip.addr);
+    engine.consumed.insert(pos);
+    Some(())
+}
+
 /// Twin of the `_span_shapes` post-scan tail: goto-loop
 /// rewrite, forward-goto fixup, stray-literal and pool
 /// gates, for-closure retry, and the landing gate. Returns
@@ -501,6 +538,10 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
         let end = engine.insns[(stop - 1) as usize].addr
             + engine.insns[(stop - 1) as usize].raw.len() as i64;
         engine.found.gotos.insert(test_addr, (target, statement, end));
+    }
+    let loops: Vec<_> = engine.found.fors.values().map(|row| (row.0, row.1, row.2)).collect();
+    for (body, latch, exit) in loops {
+        fold_loop_reset(engine, body, latch, exit);
     }
     // Forward-goto fixup: drop gotos whose target never
     // converted (except the epilogue, fellow gotos, and
