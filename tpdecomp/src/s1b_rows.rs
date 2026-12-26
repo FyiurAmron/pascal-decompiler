@@ -5936,6 +5936,28 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // A nested compound test can have a private else arm ending at
+    // the enclosing then arm's jump. Preserve that outer jump.
+    fn string_chain_else(&self, first: i64, body: i64, otherwise: i64) -> Option<(i64, i64, i64)> {
+        let tail = self.else_tail_ok(first, body, otherwise)?;
+        let (_, join, around) = tail;
+        if !self.found.elses.iter().any(|(&outer, &(_, _, jump))| outer < first && jump == join)
+            || self.cond_crossed(first, join) || self.jumpers.contains_key(&around)
+            || self.jumpers.get(&otherwise)?.iter().any(|&addr| addr < first || addr >= body)
+        {
+            return None;
+        }
+        let index = *self.by_addr.get(&around)? as usize;
+        let call = self.insns.get(index.checked_sub(1)?)?;
+        if call.addr < body || insn_end(call) != around || call.reloc
+            || !matches!(call.raw.as_slice(), [0xe8, _, _])
+            || !matches!(self.insns[index].raw.as_slice(), [0xeb, _])
+        {
+            return None;
+        }
+        Some(tail)
+    }
+
     /// Twin of `attempt_or_ands`.
     pub fn attempt_or_ands(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
@@ -6014,10 +6036,18 @@ impl Engine {
         if !self.or_chain_ok(pos, stop, body, join, header_stop) {
             return RowVerdict::Next;
         }
+        let mut end = join;
+        if body == header_stop && runs.iter().flatten().all(|term| term.0 == "str") {
+            if let Some(tail) = self.string_chain_else(first_addr, body, join) {
+                self.consumed.insert(self.by_addr[&tail.2]);
+                self.found.elses.insert(first_addr, tail);
+                end = tail.1;
+            }
+        }
         for n in pos..stop {
             self.consumed.insert(n);
         }
-        self.found.ors.insert(first_addr, (body, join, header));
+        self.found.ors.insert(first_addr, (body, end, header));
         RowVerdict::Commit(stop)
     }
 

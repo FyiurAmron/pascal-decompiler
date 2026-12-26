@@ -867,6 +867,19 @@ impl Emitter<'_> {
         self.operations.push(SpanOp::Assembler(std::mem::take(&mut self.pending)));
     }
 
+    fn emit_arms(&mut self, addr: i64, body: i64, end: i64, level: usize) -> Option<()> {
+        if let Some(&(otherwise, join, tail)) = self.shapes.elses.get(&addr) {
+            if end != join {
+                return None;
+            }
+            self.emit_range(body, tail, level + 1)?;
+            self.statement("  end else begin", Some((tail, otherwise)));
+            self.emit_range(otherwise, join, level + 1)
+        } else {
+            self.emit_range(body, end, level + 1)
+        }
+    }
+
     fn emit_range(&mut self, lo: i64, hi: i64, level: usize) -> Option<()> {
         if level > 256 {
             return None;
@@ -955,16 +968,7 @@ impl Emitter<'_> {
                 self.statement(statement, Some((addr, *header_end)));
                 self.last_line().conditional_start = Some(addr);
                 self.statement("  begin", None);
-                if let Some(&(otherwise, join, tail)) = self.shapes.elses.get(&addr) {
-                    if *end != join {
-                        return None;
-                    }
-                    self.emit_range(*header_end, tail, level + 1)?;
-                    self.statement("  end else begin", Some((tail, otherwise)));
-                    self.emit_range(otherwise, join, level + 1)?;
-                } else {
-                    self.emit_range(*header_end, *end, level + 1)?;
-                }
+                self.emit_arms(addr, *header_end, *end, level)?;
                 self.statement("  end;", None);
                 self.last_line().conditional_end = Some(addr);
                 *end
@@ -981,7 +985,7 @@ impl Emitter<'_> {
                     self.continuation(line);
                 }
                 self.statement("  begin", None);
-                self.emit_range(*head, *end, level + 1)?;
+                self.emit_arms(addr, *head, *end, level)?;
                 self.statement("  end;", None);
                 self.last_line().conditional_end = Some(addr);
                 *end
