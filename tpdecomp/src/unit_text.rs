@@ -6,6 +6,8 @@ use indexmap::IndexMap;
 
 #[path = "forwarded_slots.rs"]
 mod forwarded_slots;
+#[path = "interrupt_counter.rs"]
+mod interrupt_counter;
 
 pub struct UnitPreamble<'a> {
     pub unit_name: &'a str,
@@ -322,7 +324,7 @@ pub(crate) fn render_linked_procedures_with_relay(
             code_symbol, code_names: &code_names,
         }).unwrap_or(body.instructions);
         if let Some(kind) = body.special {
-            let statements = match render_special_body(&instructions, &ctx, options.comments) {
+            let mut statements = match render_special_body(&instructions, &ctx, options.comments) {
                 Ok(lines) => lines,
                 Err(reason) => {
                     let Some(audit) = audit.as_deref_mut() else { return Err((start, reason)) };
@@ -330,8 +332,17 @@ pub(crate) fn render_linked_procedures_with_relay(
                     continue;
                 }
             };
+            let mut locals = Vec::new();
+            if kind == "interrupt" && origin == SpanOrigin::LinkedUnit && ctx.g_plus
+                && ctx.run_order.is_empty() && table.is_none() && recorded_line.is_none()
+            {
+                if let Some((lines, views)) = interrupt_counter::lift(&instructions, &ctx, &returns) {
+                    statements = lines;
+                    locals = views;
+                }
+            }
             procedures.push(ProcedureText {
-                start, name, header: String::new(), result: None, locals: Vec::new(),
+                start, name, header: String::new(), result: None, locals,
                 statements, labels: BTreeMap::new(), stack_check: false, recorded_line,
             });
             special.insert(start, kind.to_owned());
@@ -756,6 +767,7 @@ fn assemble_scopes(
         if let Some(kind) = special.get(&start) {
             lines.push(format!("procedure {name}; {kind};"));
             if kind == "interrupt" {
+                emit_locals(&mut lines, &procedure.locals);
                 lines.push("begin".into());
             }
             lines.extend(procedure.statements.iter().cloned());
