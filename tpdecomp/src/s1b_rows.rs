@@ -6995,10 +6995,61 @@ impl Engine {
         None
     }
 
+    // A word field supplies the second index, either biased for a byte
+    // table or scaled for a record. See tests/native_nested_zero_guard.rs.
+    fn nested_zero_guard(&self, pos: i64, width: i64) -> Option<(String, String, i64, i64)> {
+        let rows = self.insns.get(pos as usize..pos as usize + 11)?;
+        let ("local", depth, 1) = s1a::index_counter_load(&rows[0])? else { return None };
+        let (index, kind) = self.ctx.frame_locals.get(&depth)?;
+        if kind != "byte" || rows[7].raw != [0x8b, 0xf8] || rows[..9].iter().any(|i| i.reloc) {
+            return None;
+        }
+        let (counter, stride, end) =
+            crate::m1::ifield_chain(&self.insns, pos, self.insns.len() as i64)?;
+        if counter != ("counter", "local", depth, 0) || end != pos + 5 {
+            return None;
+        }
+        let addr = |lo, hi| i64::from(u16::from_le_bytes([lo, hi]));
+        let &[op, 0xbd, lo, hi, 0] = rows[8].raw.as_slice() else { return None };
+        let outer = addr(lo, hi);
+        let inner = |base| {
+            if s1b_help::ifield_kind(&self.ctx, stride, base, 2)? != "integer" {
+                return None;
+            }
+            s1b_help::record_field_ref(&self.ctx, index, stride, base, 2)
+                .filter(|field| !field.contains(" - "))
+        };
+        let (text, kind) = match (width, op, rows[5].raw.as_slice(), rows[6].raw.as_slice()) {
+            (1, 0x80, &[0x8b, 0x85, a, b], &[0x05, c, d]) => {
+                let bias = addr(c, d);
+                let (_, size, kind, _) = self.ctx.table_layouts.get(&outer)?;
+                let (name, ty) = self.ctx.variables.get(&outer)?;
+                if !(3..=32767).contains(&bias) || *size != 1 || kind != "byte" || ty != "table" {
+                    return None;
+                }
+                let prefix = if self.ctx.local_tables.contains(&outer) { "" } else { &self.ctx.prefix };
+                let key = inner(addr(a, b))?;
+                (format!("{prefix}{name}[{key} + {bias}]"), "byte")
+            }
+            (2, 0x83, &[0xb8, a, b], &[0xf7, 0xa5, c, d]) => {
+                let factor = addr(a, b);
+                let key = inner(addr(c, d))?;
+                if s1b_help::ifield_kind(&self.ctx, factor, outer, 2)? != "integer" {
+                    return None;
+                }
+                let field = s1b_help::record_field_ref(&self.ctx, &key, factor, outer, 2)
+                    .filter(|field| !field.contains(" - "))?;
+                (field, "integer")
+            }
+            _ => return None,
+        };
+        Some((text, kind.into(), 0, pos + 8))
+    }
+
     /// Twin of `attempt_ifield_byte_goto`: byte field if-goto.
     pub fn attempt_ifield_byte_goto(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
-        let head = self.ifield_cmp_head(pos, 1);
+        let head = self.ifield_cmp_head(pos, 1).or_else(|| self.nested_zero_guard(pos, 1));
         let folded = head.is_none();
         let head = head.map(|(field, kind, imm, end)| (field, kind, imm.to_string(), end))
             .or_else(|| self.folded_byte_guard(pos, true));
@@ -7091,7 +7142,7 @@ impl Engine {
     /// Twin of `attempt_ifield_word_goto`: word field if-goto.
     pub fn attempt_ifield_word_goto(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
-        let head = self.ifield_cmp_head(pos, 2);
+        let head = self.ifield_cmp_head(pos, 2).or_else(|| self.nested_zero_guard(pos, 2));
         let Some((field_ref, fkind, imm, jcpos)) = head else {
             return RowVerdict::Next;
         };
