@@ -184,6 +184,9 @@ impl Engine {
         if self.ctx.outer_frames.is_empty() || !self.has_link() {
             return None;
         }
+        if let Some(stop) = self.outer_string_pos(pos) {
+            return Some(stop);
+        }
         if let Some(stop) = self.indexed_outer_assignment(pos) {
             return Some(stop);
         }
@@ -203,6 +206,65 @@ impl Engine {
         let line = format!("  {} := {};", target.text, source.text);
         if line.len() > STATEMENT_CAP || source.literal.is_some_and(|id| !self.note_literal(id)) {
             return None;
+        }
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
+    // Pos(pattern, outer) or Pos(pattern, Copy(outer, i, Length(outer) + 1 - i)).
+    // The latter reloads the same index and follows the link again for Length.
+    fn outer_string_pos(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let (source, id, 3) = crate::s1a::string_ptr_arm(code, 0)? else { return None };
+        let (pattern, literal) = match source {
+            "ss" if (id <= 128) == (code[0].raw.len() == 3) => (self.frame_string(id)?.1, None),
+            "cs" if self.ctx.run_order.is_empty() || self.ctx.run_order.contains(&id) =>
+                (self.cs_literal_arg(pos, None)?.1, Some(id)),
+            _ => return None,
+        };
+        let byte = |ins: &MInsn, op: u8| {
+            let &[opcode, 0x46, disp] = ins.raw.as_slice() else { return None };
+            let depth = -i64::from(disp as i8);
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            (opcode == op && depth > 0 && kind == "byte").then(|| name.clone())
+        };
+        let temp = crate::m1::lea_str_arm(code, 3).map(|p| p.0);
+        let (text, call) = if let Some(depth) = temp {
+            if !self.ctx.allow_temps || depth < 256 || depth != self.ctx.sub_sp || !self.temp_scratch_free(depth, None)
+                || self.ctx.frame_locals.keys().any(|&d| d > depth - 256)
+            {
+                return None;
+            }
+            let (disp, name, _) = self.outer_string_arm(pos + 6)?;
+            let [load, widen, push, again, extend, save, link, len, zero, inc, sub, arg, copy] =
+                code.get(10..23)? else { return None };
+            let index = byte(load, 0x8a)?;
+            if widen.raw != [0x30, 0xe4] || push.raw != [0x50] || again.raw != load.raw
+                || extend.raw != widen.raw || save.raw != [0x8b, 0xd0] || link.raw != [0x8b, 0x7e, 4]
+                || super::matrix_call::ss(len, 0x8a, 0x45)? != disp || zero.raw != widen.raw
+                || inc.raw != [0x40] || sub.raw != [0x2b, 0xc2] || arg.raw != [0x50]
+                || !self.is_helper(copy, "str_copy_fn")
+            {
+                return None;
+            }
+            (format!("Copy({name}, {index}, Length({name}) + 1 - {index})"), 23)
+        } else {
+            (self.outer_string_arm(pos + 3)?.1, 7)
+        };
+        let target = byte(code.get(call + 1)?, 0x88)?;
+        if !self.is_helper(&code[call], "str_pos")
+            || code[1..call + 2].iter().any(|ins| self.label_addrs.contains(&ins.addr))
+        {
+            return None;
+        }
+        let stop = self.straight_group(pos, call + 2)?;
+        let line = format!("  {target} := Pos({pattern}, {text});");
+        if line.len() > STATEMENT_CAP || literal.is_some_and(|id| !self.note_literal(id)) {
+            return None;
+        }
+        if let Some(depth) = temp {
+            self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(1);
+            self.ctx.chain_temps.push((depth, 1));
         }
         self.commit_flat(pos, stop, line);
         Some(stop)
@@ -247,6 +309,52 @@ mod tests {
         ctx.record_text.insert(12, b"Hi".to_vec());
         ctx.frame_locals.insert(258, ("L258".into(), "string".into()));
         Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn pos_of_copied_parameter_in_outer_string() {
+        let mut e = example(b"\x8d\x7e\xf6\x16\x57\x8b\x7e\x04\x81\xc7\xea\xff\x16\x57\
+            \x9a\x0a\x00\x03\x00\x88\x46\xf5");
+        e.ctx.param_temps.insert(10, "A0".into());
+        e.ctx.frame_locals.insert(11, ("N".into(), "byte".into()));
+        e.ctx.helpers.insert(10, HelperMirror {
+            name: "str_pos".into(), pops: 8, framed: true, note: String::new(),
+        });
+        let interior = e.insns[3].addr;
+        e.label_addrs.insert(interior);
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.label_addrs.remove(&interior);
+        assert_eq!(e.outer_string_assignment(0), Some(9));
+        assert_eq!(e.found.flats[&0].1, ["  N := Pos(A0, L22);"]);
+    }
+
+    #[test]
+    fn pos_of_outer_suffix_requires_matching_length_and_index() {
+        let mut e = example(b"\xbf\x0c\x00\x0e\x57\x8d\xbe\xf0\xfe\x16\x57\
+            \x8b\x7e\x04\x81\xc7\xea\xff\x16\x57\
+            \x8a\x46\xff\x30\xe4\x50\x8a\x46\xff\x30\xe4\x8b\xd0\
+            \x8b\x7e\x04\x36\x8a\x45\xea\x30\xe4\x40\x2b\xc2\x50\
+            \x9a\x09\x00\x03\x00\x9a\x0a\x00\x03\x00\x88\x46\xfe");
+        e.ctx.allow_temps = true;
+        e.ctx.sub_sp = 272;
+        e.ctx.frame_locals.clear();
+        e.ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        e.ctx.frame_locals.insert(2, ("N".into(), "byte".into()));
+        for (off, name) in [(9, "str_copy_fn"), (10, "str_pos")] {
+            e.ctx.helpers.insert(off, HelperMirror {
+                name: name.into(), pops: 8, framed: true, note: String::new(),
+            });
+        }
+        e.insns[17].raw[3] += 1;
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[17].raw[3] -= 1;
+        e.insns[13].raw[2] -= 1;
+        assert_eq!(e.outer_string_assignment(0), None);
+        assert!(e.found.order.is_empty() && e.ctx.chain_temps.is_empty());
+        e.insns[13].raw[2] += 1;
+        assert_eq!(e.outer_string_assignment(0), Some(25));
+        assert_eq!(e.found.flats[&0].1, ["  N := Pos('Hi', Copy(L22, I, Length(L22) + 1 - I));"]);
+        assert_eq!(e.ctx.chain_temps, [(272, 1)]);
     }
 
     #[test]
