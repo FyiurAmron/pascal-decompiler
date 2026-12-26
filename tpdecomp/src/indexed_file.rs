@@ -26,7 +26,7 @@ impl Engine {
     }
 
     pub(super) fn indexed_file(&mut self, pos: i64, seek: bool) -> Option<RowVerdict> {
-        if !self.ctx.g_plus || (seek && self.ctx.record_layouts.is_empty()) {
+        if !self.ctx.g_plus {
             return None;
         }
         let (offset, skip) = crate::m1::text_file_arm(&self.insns, pos)?;
@@ -48,8 +48,22 @@ impl Engine {
                 return None;
             }
             let base = i64::from(u16::from_le_bytes([lo, hi]));
-            let position = s1b_help::record_field_matching(&self.ctx, &index, stride, base, |k| k == "longint")?;
-            (format!("  Seek({file}, {position} + {delta});"), at as i64 + 10, None)
+            let (position, view) = if let Some(field) = s1b_help::record_field_matching(
+                &self.ctx, &index, stride, base, |k| k == "longint",
+            ) {
+                (field, None)
+            } else {
+                // Both halves use DI with the same folded displacement
+                // and no index bias. Anchor the low word at element zero.
+                if !(5..=127).contains(&stride) || (stride as u64).is_power_of_two()
+                    || base + 256 * stride > 65536 || base < 128 { return None; }
+                let anchor = s1b_help::widen_name(&self.ctx, "global", base, &["word", "integer"])?;
+                let name = format!("Positions{base:04X}");
+                let view = format!("array[0..255] of packed record Offset: LongInt; Pad: array[1..{}] of Byte end absolute {anchor}", stride - 4);
+                if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &view) { return None; }
+                (format!("{name}[{index}].Offset"), Some((name, view)))
+            };
+            (format!("  Seek({file}, {position} + {delta});"), at as i64 + 10, view)
         } else {
             let (buffer, view) = self.record_buffer(&index, stride, v.get(3)?)?;
             if v.get(4)?.raw != [0x06] || v.get(5)?.raw != [0x57] {
@@ -124,6 +138,18 @@ mod tests {
         e.insns[9].raw[2] = 0;
         assert!(matches!(e.attempt_seek(0), RowVerdict::Commit(13)));
         assert_eq!(e.found.flats[&0].1, ["  {$I-}", "  Seek(F, Rows[I].F0004 + 50);", "  {$I+}"]);
+    }
+
+    #[test]
+    fn seek_view_uses_the_low_word_without_an_index_bias() {
+        let mut e = scan(&[INDEX, &[0x8b, 0x85, 4, 2, 0x8b, 0x95, 6, 2, 5, 50, 0,
+            0x83, 0xd2, 0, 0x52, 0x50, 0x9a, 1, 0, 1, 0]]);
+        e.ctx.record_layouts.clear();
+        assert_eq!(e.attempt_seek(0), RowVerdict::Next);
+        e.ctx.variables.insert(0x204, ("Low".into(), "integer".into()));
+        assert_eq!(e.attempt_seek(0), RowVerdict::Commit(13));
+        assert_eq!(e.found.flats[&0].1[1], "  Seek(F, Positions0204[I].Offset + 50);");
+        assert!(e.ctx.index_views["Positions0204"].ends_with("end absolute Low"));
     }
 
     #[test]
