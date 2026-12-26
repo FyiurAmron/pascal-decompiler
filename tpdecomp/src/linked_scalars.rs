@@ -131,12 +131,44 @@ impl Engine {
         Some((target, call.end()))
     }
 
+    // The string length and character use the same frame displacement.
+    // CX preserves the scaled index while DX holds the scaled length.
+    fn positioned_character(&self, pos: i64) -> Option<Vec<Argument<'_>>> {
+        let v = self.insns.get(pos as usize..pos as usize + 20)?;
+        let &[0x8a, 0x86, _, _] = v[0].raw.as_slice() else { return None };
+        let &[0x8a, 0x86, lo, hi] = v[4].raw.as_slice() else { return None };
+        let &[0xb8, a, b] = v[8].raw.as_slice() else { return None };
+        let &[0x8a, 0x46, p @ 4..=127] = v[12].raw.as_slice() else { return None };
+        if v[1].raw != [0x30, 0xe4] || v[3].raw != [0x8b, 0xc8]
+            || v[5].raw != v[1].raw || v[7].raw != [0x8b, 0xd0] || v[9].raw != [0x2b, 0xc2]
+            || v[10].raw != [3, 0xc1] || v[11].raw != [0x50] || v[13].raw != v[1].raw
+            || v[14].raw != [0x50] || v[15].raw != v[0].raw || v[16].raw != v[1].raw
+            || v[17].raw != [0x8b, 0xf8] || v[18].raw != [0x8a, 0x83, lo, hi] || v[19].raw != [0x50]
+        { return None; }
+        let scale = |i: usize| {
+            let (0, ImulSource::Register(0), k) = imul_immediate(&v[i])? else { return None };
+            (k > 3 && !(k as u64).is_power_of_two()).then_some(k)
+        };
+        let counter = self.frame_disp(pos, 0x8a, 0)?;
+        let depth = self.frame_disp(pos + 4, 0x8a, 0)?;
+        if counter <= 128 || depth <= 128 { return None; }
+        let (_, text) = self.frame_string(depth)?;
+        let index = crate::s1b_help::widen_name(&self.ctx, "local", counter, &["byte"])?;
+        let other = crate::s1b_help::widen_name(&self.ctx, "param", p.into(), &["byte"])?;
+        let origin = u16::from_le_bytes([a, b]);
+        Some(vec![
+            Argument::Product(format!("{origin} - Length({text}) * {} + {index} * {}", scale(6)?, scale(2)?)),
+            Argument::Product(other),
+            Argument::Scalar(format!("Ord({text}[{index}])"), "byte".into()),
+        ])
+    }
+
     pub(super) fn linked_scalar_call(&self, pos: i64) -> Option<(i64, String)> {
         if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
             return None;
         }
-        let mut args = Vec::new();
-        let mut at = pos;
+        let mut args = self.positioned_character(pos).unwrap_or_default();
+        let mut at = if args.is_empty() { pos } else { pos + 20 };
         loop {
             let insn = self.insns.get(at as usize)?;
             if push_immediate(insn).is_some() {

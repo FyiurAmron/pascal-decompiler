@@ -72,6 +72,14 @@ impl Engine {
                     return None;
                 }
                 (format!("{value} * {}", 1u16 << shift.count), at + 1)
+            } else if width == 1 && code[1].raw == [0x30, 0xe4] && code[at].raw == [0x8b, 0xf0] {
+                // TPC G+ saves the widened byte in SI and doubles AX twice
+                // before adding the saved value, even with IMUL available.
+                let [first, second, add] = code.get(at + 1..at + 4)? else { return None };
+                if first.raw != [0xd1, 0xe0] || second.raw != first.raw || add.raw != [0x01, 0xf0] {
+                    return None;
+                }
+                (format!("{value} * 5"), at + 4)
             } else if width == 1 {
                 (format!("Integer({value})"), at)
             } else {
@@ -162,6 +170,22 @@ mod tests {
         e.ctx.slots[0].is_var = false;
         assert_eq!(e.linked_literal_call(0), Some(e.insns.len() as i64));
         assert_eq!(e.found.flats[&256].1, ["  P0000(1, A0 + 1, 'text');"]);
+    }
+
+    #[test]
+    fn five_times_byte_before_linked_literal() {
+        let mut expr = [
+            0x8a, 0x46, 0xff, 0x30, 0xe4, 0x8b, 0xf0, 0xd1, 0xe0, 0xd1, 0xe0,
+            0x01, 0xf0, 0x05, 4, 0,
+        ];
+        let mut e = example(&expr, true);
+        assert_eq!(e.linked_literal_call(0), Some(e.insns.len() as i64));
+        assert_eq!(e.found.flats[&256].1, ["  P0000(1, I * 5 + 4, 'text');"]);
+
+        expr[12] = 0xd0; // ADD AX,DX does not use the saved value.
+        let mut e = example(&expr, true);
+        assert_eq!(e.linked_literal_call(0), None);
+        assert!(e.found.order.is_empty() && e.consumed.is_empty());
     }
 
     #[test]

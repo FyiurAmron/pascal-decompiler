@@ -207,6 +207,12 @@ fn heap_views_preserve_pointer_arguments_and_factor_order() {
 }
 
 #[test]
+fn nested_character_position_uses_the_same_string() {
+    let unit = &digiwarr_source_plan().sources["TPD0BB0.PAS"];
+    assert!(unit.contains("P05B9(140 - Length(A1) * 10 + L257 * 20, A0, Ord(A1[L257]));"));
+}
+
+#[test]
 fn nested_buffer_pairs_cover_the_unused_pointer_slot() {
     let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
     for name in ["P357A", "P6EF7"] {
