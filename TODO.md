@@ -46,7 +46,7 @@ No explanations, finished items or narration shall be placed here.
 - Keep a main frame that is not a multiple of 256 bytes out of assembly.
 - Decide whether to delete the grouping of pre-entry code. Only
   `TPDECOMP_MAIN_PROCS_AS_UNITS=0` and `asm_group_metrics` still use it.
-- Check remaining OTCHLAN and DIGIWARR Pascal and BASM differences against
+- Check remaining DIGIWARR Pascal and BASM differences against
   the original instructions, preserving typed lifts and exact links.
 - Find a compiler-checked way to keep raw pre-entry parameter headers when
   the procedure and main use different `$G` epilogues.

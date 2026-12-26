@@ -1,5 +1,8 @@
 #![cfg(not(feature = "python"))]
 
+#[path = "native_helpers/otchlan.rs"]
+mod otchlan;
+
 mod layout_evidence {
     use std::collections::HashMap;
     use std::sync::LazyLock;
@@ -355,22 +358,7 @@ mod splice_source {
 
     #[test]
     fn application_sources_are_pascal() {
-        for file in ["OTCHLAN.PAS", "TPD0CFB.PAS", "TPD0D57.PAS", "TPD13ED.PAS", "TPD17C6.PAS"] {
-            let source = &plan().sources[file];
-            let (pascal, asm) = tpdecomp_rs::reindent::code_ratio(source);
-            assert!(pascal > 0, "{file}");
-            assert_eq!(asm, 0, "{file}");
-            assert!(!source.contains("{$L ") && !source.contains(" external;"), "{file}");
-        }
-    }
-
-    #[test]
-    fn main_transfer_counts() {
-        let goto = Regex::new(r"\bgoto L[0-9A-F]{4};").unwrap();
-        // Include conditional transfers as well as standalone jumps.
-        assert_eq!(goto.find_iter(main_source()).count(), 145);
-        let bare = Regex::new(r"(?m)^\s*goto L[0-9A-F]{4};").unwrap();
-        assert_eq!(bare.find_iter(main_source()).count(), 88);
+        super::otchlan::assert_otchlan(include_bytes!("../corpus/OTCHLAN.EXE"), plan());
     }
 
     #[test]

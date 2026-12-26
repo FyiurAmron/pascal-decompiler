@@ -13296,6 +13296,10 @@ at (8, 0) and (25, 0) throughout and are omitted.
   exports restored Crt.1 with both files present. Static TPC 7.01 then
   matched the original EXE SHA-256 with zero assembly lines in the five
   application sources. BOMBKI main smoke: 0.389 s.
+- 2026-12-26 OTCHLAN.EXE milestone: the standalone Rust ratchet pins
+  the original SHA-256 and requires live Pascal with zero assembly in
+  the main program and four application units. The source plan and
+  the TPC 7.01 rebuild passed. Only runtime binaries are allowed.
 - 2026-12-26 Rust OTCHLAN.EXE: static TPC 7.01 rebuilt the original
   SHA-256 `616dc8e6b60281ecadf18745234f318ee79969650e0b58d5262a746314d620f2`.
   The ledger counted zero assembly lines in OTCHLAN.PAS, TPD0CFB.PAS,

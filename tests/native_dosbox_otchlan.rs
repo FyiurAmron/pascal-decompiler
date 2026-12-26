@@ -1,5 +1,8 @@
 #![cfg(not(feature = "python"))]
 
+#[path = "native_helpers/otchlan.rs"]
+mod otchlan;
+
 fn verify_otchlan(raw: &[u8], filename: &str, main_file: &str) -> tpdecomp_rs::bundle_link::VerifiedReconstruction {
     use std::path::Path;
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
@@ -37,33 +40,7 @@ fn compiles_raw_otchlan_bundle() {
     let raw = include_bytes!("../corpus/OTCHLAN.EXE");
     let rebuilt = verify_otchlan(raw, "OTCHLAN.EXE", "OTCHLAN.PAS");
     let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{}", failure.error));
-    assert!(linked.verification.byte_exact);
-    assert_eq!(linked.link.executable.as_slice(), raw);
-    let original = tpdecomp_rs::mz::parse_mz_bytes(raw).unwrap();
-    let rebuilt = tpdecomp_rs::mz::parse_mz_bytes(&linked.link.executable).unwrap();
-    let original_ds = original.reloc_targets().into_iter().max().unwrap() as usize * 16;
-    let rebuilt_ds = rebuilt.reloc_targets().into_iter().max().unwrap() as usize * 16;
-    assert_eq!(&original.image[original_ds..], &rebuilt.image[rebuilt_ds..]);
-    // The first pre-entry load of G58AC must use its original DS offset.
-    assert_eq!(&rebuilt.image[0x04BE..0x04C1], &original.image[0x04BE..0x04C1]);
-    // The following owner's leading filler must remain in its declaration.
-    assert_eq!(&rebuilt.image[0x4CD5..0x4CD8], &original.image[0x4CD5..0x4CD8]);
-    // The recursive call enters the regenerated frame, not the BASM body.
-    assert_eq!(&rebuilt.image[0xAA64..0xAA67], &original.image[0xAA64..0xAA67]);
-    let source = &linked.files.sources["OTCHLAN.PAS"];
-    assert!(source.contains("procedure TPD_CODE_PREFIX_14(A0: Integer; A1: Integer; var A2: string);"));
-    assert!(source.contains("procedure TPD_CODE_PREFIX_15(var A0: Word);"));
-    if std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() != Some(std::ffi::OsStr::new("0")) {
-        assert!(source.contains("for L2843 := 1 to Length(G0346[L2824].F000B) do begin"));
-        assert!(source.contains("L1536 := L1536 + L1280;"));
-        assert!(linked.files.sources.values().any(|unit| {
-            unit.contains("G0346: array[1..20] of T0346;")
-        }));
-        assert!(source.contains("procedure TPD_CODE_PREFIX_16(A0: string);"));
-    } else {
-        assert!(source.contains("procedure TPD_CODE_PREFIX_16(const A0: string);"));
-    }
-    assert!(source.contains("procedure TPD_CODE_PREFIX_17(A0: Byte);"));
+    otchlan::assert_otchlan(&linked.link.executable, &linked.files);
 }
 
 mod crt {

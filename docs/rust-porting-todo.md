@@ -338,7 +338,7 @@ route if the link is not exact.
 
 ### Remaining production checks
 
-- Compare the live Pascal in the DIGIWARR and OTCHLAN projects at the
+- Compare the live Pascal in the DIGIWARR project at the
   statement and declaration level. Check the target of every changed
   branch, actual parameter types and the backing storage of each absolute
   view. Distinguish added recovery from a missing statement or a reference

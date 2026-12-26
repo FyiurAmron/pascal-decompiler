@@ -10,16 +10,11 @@ use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle_for_link
 use tpdecomp_rs::report::bundle_table;
 use tpdecomp_rs::toolchain::system_symbols_at;
 
-// Mirrors _LINK_RATCHET in tests/test_dosbox_common.py. Every size and
-// masked-difference cap is zero.
+#[path = "native_helpers/otchlan.rs"]
+mod otchlan;
+
+// Every size and masked-difference cap is zero.
 const LINK_RATCHET: &[(&str, &str)] = &[
-    ("OTCHLAN.EXE", "Crt.TPU"),
-    ("OTCHLAN.EXE", "OTCHLAN.PAS"),
-    ("OTCHLAN.EXE", "TPD0CFB.PAS"),
-    ("OTCHLAN.EXE", "TPD0D57.PAS"),
-    ("OTCHLAN.EXE", "TPD13ED.PAS"),
-    ("OTCHLAN.EXE", "TPD17C6.PAS"),
-    ("OTCHLAN.EXE", "_TPD1B44.PAS"),
     ("BOMBKI.EXE", "BOMBKI.PAS"),
     ("BOMBKI.EXE", "TPD0F5D.PAS"),
     ("BOMBKI.EXE", "TPD129D.PAS"),
@@ -74,6 +69,10 @@ fn link_ratchet_only_improves() {
         let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{filename}: {}", failure.error));
         let report = rebuilt.report;
         assert!(report.verified, "{filename}: {:?}", report.escalated);
+        if filename == "OTCHLAN.EXE" {
+            otchlan::assert_otchlan(&linked.link.executable, &linked.files);
+            continue;
+        }
         if filename == "DIGIWARR.EXE" {
             assert_eq!(linked.link.executable.as_slice(), raw);
             assert_eq!(report.rounds, 1);
