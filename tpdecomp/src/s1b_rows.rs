@@ -2413,7 +2413,19 @@ impl Engine {
                 }
             }
         }
-        let stop = self.commit_cond(Some(owned), pos, cond.as_deref());
+        // A guard may skip `F := True; Exit` to a final `F := False`.
+        // The Exit targets the result reload, beyond the then-block.
+        let exit_ok = byte_test && owned.2 == 0 && owned.5 == "je"
+            && self.insns.get(pos as usize + 2..pos as usize + 5).is_some_and(|tail| {
+                let (yes, exit, no) = (&tail[0], &tail[1], &tail[2]);
+                owned.6 == no.addr && no.end() == self.ctx.body_end
+                    && exit.raw == [0xeb, 4] && !exit.reloc
+                    && exit.branch_target == Some(self.ctx.body_end)
+                    && yes.raw == [0xc6, 0x46, 0xff, 1] && !yes.reloc
+                    && no.raw == [0xc6, 0x46, 0xff, 0] && !no.reloc
+                    && self.boolean_result_name().is_some()
+            });
+        let stop = self.commit_cond_scoped(Some(owned), pos, cond.as_deref(), exit_ok, false);
         match stop {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,
@@ -10153,6 +10165,18 @@ impl Engine {
         RowVerdict::Next
     }
 
+    /// Unit functions reserve the byte at BP-1 before copying value strings.
+    fn boolean_result_name(&self) -> Option<&str> {
+        if !self.ctx.bundle_rows || self.ctx.main_body
+            || self.ctx.funct.as_deref() != Some("Boolean")
+            || self.ctx.frame_locals.contains_key(&1)
+        {
+            return None;
+        }
+        let start = self.ctx.spans.iter().filter(|&&s| s <= self.ctx.body_start).max()?;
+        self.ctx.entries.get(&self.ctx.paragraph)?.get(start).map(String::as_str)
+    }
+
     /// Twin of `attempt_byte_const`: byte constant stores.
     pub fn attempt_byte_const(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
@@ -10185,24 +10209,27 @@ impl Engine {
             let Some((depth, value, _)) = frame_hit else {
                 return RowVerdict::Next;
             };
-            let entry = self.ctx.frame_locals.get(&depth);
-            if entry.is_none() {
+            let (name, kind) = if let Some((name, kind)) = self.ctx.frame_locals.get(&depth) {
+                (name.as_str(), kind.as_str())
+            } else if depth == 1 && value <= 1 && first.raw.len() == 4 {
+                let Some(name) = self.boolean_result_name() else { return RowVerdict::Skip };
+                (name, "boolean")
+            } else {
                 return RowVerdict::Skip;
-            }
-            let entry = entry.unwrap();
-            let statement = if entry.1 == "string" && value == 0 {
-                format!("  {} := '';", entry.0)
-            } else if entry.1 == "char" && self.ctx.compose {
+            };
+            let statement = if kind == "string" && value == 0 {
+                format!("  {name} := '';")
+            } else if kind == "char" && self.ctx.compose {
                 // A Char local of a program procedure, such as one that
                 // receives `ReadKey`.
-                format!("  {} := {};", entry.0, s1a::char_literal(value))
-            } else if entry.1 == "byte" || entry.1 == "boolean" {
-                let text = if entry.1 == "boolean" {
+                format!("  {name} := {};", s1a::char_literal(value))
+            } else if kind == "byte" || kind == "boolean" {
+                let text = if kind == "boolean" {
                     if value != 0 { "True" } else { "False" }.to_string()
                 } else {
                     format!("{value}")
                 };
-                format!("  {} := {text};", entry.0)
+                format!("  {name} := {text};")
             } else {
                 return RowVerdict::Skip;
             };
