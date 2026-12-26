@@ -261,6 +261,49 @@ mod tests {
     }
 
     #[test]
+    fn deep_guards_require_shared_short_circuit_destinations() {
+        let mut code = [
+            0x83, 0xbe, 0x50, 0xff, 0, 0x75, 14,
+            0x83, 0xbe, 0x52, 0xff, 0xf6, 0x7c, 7,
+            0x83, 0xbe, 0x52, 0xff, 20, 0x7e, 3,
+            0xfe, 0x46, 0xfe, 0x90,
+        ];
+        let sample = |bytes: &[u8]| {
+            let mut e = engine(bytes);
+            e.ctx.frame_locals.insert(176, ("Err".into(), "word".into()));
+            e.ctx.frame_locals.insert(174, ("N".into(), "word".into()));
+            e
+        };
+        let mut e = sample(&code);
+        assert_eq!(e.deep_frame_guard(0), Some(6));
+        assert_eq!(e.found.conds[&0].1,
+            "  if (Err <> 0) or (Integer(N) < -10) or (Integer(N) > 20) then");
+        code[13] = 10;
+        assert_eq!(sample(&code).deep_frame_guard(0), None);
+        code[13] = 7;
+        code[2] = 0x52;
+        code[5] = 0x74;
+        code[12] = 0x74;
+        code[19] = 0x75;
+        let mut e = sample(&code);
+        assert_eq!(e.deep_frame_guard(0), Some(6));
+        assert_eq!(e.found.conds[&0].1,
+            "  if (Integer(N) = 0) or (Integer(N) = -10) or (Integer(N) = 20) then");
+        code[16] = 0x50;
+        assert_eq!(sample(&code).deep_frame_guard(0), None);
+    }
+
+    #[test]
+    fn deep_empty_string_can_guard_an_exit() {
+        let code = [0x80, 0xbe, 0x00, 0xff, 0, 0x75, 2, 0xeb, 1, 0x90];
+        let mut e = engine(&code);
+        assert_eq!(e.deep_frame_guard(0), None);
+        e.ctx.frame_locals.insert(256, ("Text".into(), "string".into()));
+        assert_eq!(e.deep_frame_guard(0), Some(2));
+        assert_eq!(e.found.conds[&0].1, "  if Length(Text) = 0 then");
+    }
+
+    #[test]
     fn widened_byte_sum_uses_signed_word_bound() {
         let mut code = [
             0x8a, 0x46, 0xfc, 0x30, 0xe4, 0x8b, 0xd0,
@@ -615,6 +658,59 @@ impl Engine {
         self.found.flats.insert(code[0].addr, (join, vec![first, second]));
         self.consumed.extend(pos..stop);
         Some(stop)
+    }
+
+    // TPC uses a signed byte immediate even with a full BP displacement.
+    // In a disjunction the first two branches enter the body directly.
+    pub(super) fn deep_frame_guard(&mut self, pos: i64) -> Option<i64> {
+        let tail = self.insns.get(pos as usize..)?;
+        let &[op @ (0x80 | 0x83), 0xbe, lo, hi, imm] = tail.first()?.raw.as_slice()
+            else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        if !self.ctx.g_plus || depth <= 128 {
+            return None;
+        }
+        let (count, text, past) = if op == 0x80 {
+            if imm != 0 || !matches!(tail.get(1)?.raw.as_slice(), [0x75, 1..=127]) {
+                return None;
+            }
+            let (_, name) = self.frame_string(depth)?;
+            (2, format!("Length({name}) = 0"), false)
+        } else {
+            let [first, a, lower, b, upper, skip] = tail.get(..6)? else { return None };
+            let &[0x83, 0xbe, lo, hi, min] = lower.raw.as_slice() else { return None };
+            let other = -i64::from(i16::from_le_bytes([lo, hi]));
+            if other <= 128 || upper.raw.get(..4)? != &lower.raw[..4]
+                || a.branch_target? != skip.end() || b.branch_target? != skip.end()
+            {
+                return None;
+            }
+            let (flag, kind) = self.ctx.frame_locals.get(&depth)?;
+            let (value, ty) = self.ctx.frame_locals.get(&other)?;
+            if kind != "word" || ty != "word" {
+                return None;
+            }
+            let (min, max) = (min as i8, *upper.raw.get(4)? as i8);
+            match (a.raw.as_slice(), b.raw.as_slice(), skip.raw.as_slice()) {
+                ([0x75, _], [0x7c, _], [0x7e, 1..=127]) if imm == 0 && min < max => {
+                    (6, format!("({flag} <> 0) or (Integer({value}) < {min}) or (Integer({value}) > {max})"), false)
+                }
+                ([0x74, _], [0x74, _], [0x75, 1..=127]) if first.raw[..4] == lower.raw[..4] => {
+                    (6, format!("(Integer({value}) = {}) or (Integer({value}) = {min}) or (Integer({value}) = {max})", imm as i8), true)
+                }
+                _ => return None,
+            }
+        };
+        let header = tail.get(..count)?;
+        if header.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || header[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let last = header.last()?;
+        let got = ("frame".into(), depth, 0, false, 1, last.mnemonic.clone(),
+                   last.branch_target?, last.end() - header[0].addr);
+        self.commit_cond_scoped(Some(got), pos, Some(&text), true, past)
     }
 
     pub(super) fn frame_relation_guard(&mut self, pos: i64) -> Option<i64> {

@@ -2832,7 +2832,8 @@ impl Engine {
         if let Some(stop) = self.wide_integer_bound(pos) {
             return RowVerdict::Commit(stop);
         }
-        if let Some(stop) = self.paired_word_zero_guards(pos)
+        if let Some(stop) = self.deep_frame_guard(pos)
+            .or_else(|| self.paired_word_zero_guards(pos))
             .or_else(|| self.deep_word_goto(pos))
             .or_else(|| self.positive_word_byte_call(pos))
         {
