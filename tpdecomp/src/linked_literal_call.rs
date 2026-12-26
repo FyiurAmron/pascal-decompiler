@@ -8,6 +8,7 @@ mod coordinate_call;
 enum Coordinate {
     Immediate(i64),
     Computed(String),
+    WidenedByte(String),
 }
 
 impl Engine {
@@ -37,6 +38,20 @@ impl Engine {
             } else if let Some((expr, next)) = self.pushed_coordinate(at as usize) {
                 values.push(Coordinate::Computed(expr));
                 at = next as i64;
+            } else if self.has_link() && self.insns[at as usize].raw == [0x8b, 0x7e, 4] {
+                // The literal reloads DI, so the static link after it must
+                // still be proven independently of this captured argument.
+                let code = &self.insns[at as usize..];
+                let hops = super::matrix_call::link(code)?;
+                let disp = super::matrix_call::ss(code.get(hops)?, 0x8a, 0x45)?;
+                let (name, kind) = self.ancestor_local(hops, disp)?;
+                if kind != "byte" || code.get(hops + 1)?.raw != [0x30, 0xe4]
+                    || code.get(hops + 2)?.raw != [0x50]
+                {
+                    return None;
+                }
+                values.push(Coordinate::WidenedByte(name));
+                at += hops as i64 + 3;
             } else {
                 break;
             }
@@ -93,6 +108,7 @@ impl Engine {
         for (slot, value) in prefix.iter().zip(values) {
             items.push(match value {
                 Coordinate::Immediate(n) => s1b_help::immediate_argument(n, slot)?,
+                Coordinate::WidenedByte(name) if matches!(slot.typename.as_str(), "Word" | "Integer") => name,
                 Coordinate::Computed(expr) if matches!(slot.typename.as_str(), "Word" | "Integer" | "Byte") => expr,
                 _ => return None,
             });
@@ -175,6 +191,28 @@ mod tests {
         assert_eq!(e.linked_literal_call(0), None);
         e.insns[4].raw = vec![0x8b, 0x7e, 4];
         assert_eq!(e.linked_literal_call(0), Some(8));
+    }
+
+    #[test]
+    fn captured_byte_before_literal_requires_word_formal_and_unsigned_load() {
+        let mut ctx = sample().ctx;
+        ctx.spans.push(256);
+        ctx.slots.push(ctx.params[&0][2].clone());
+        ctx.outer_frames.entry(256).or_default().insert(300, ("Col".into(), "byte".into()));
+        let code = [
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x85, 0xd4, 0xfe, 0x30, 0xe4, 0x50,
+            0xbf, 64, 0, 0x0e, 0x57, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xe9, 0xfe,
+        ];
+        let mut e = Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false);
+        assert_eq!(e.linked_literal_call(0), None);
+        e.ctx.params.get_mut(&0).unwrap()[0].typename = "Word".into();
+        e.insns[2].raw = vec![0x98];
+        assert_eq!(e.linked_literal_call(0), None);
+        assert!(e.found.order.is_empty() && e.consumed.is_empty());
+        e.insns[2].raw = vec![0x30, 0xe4];
+        assert_eq!(e.linked_literal_call(0), Some(10));
+        assert_eq!(e.found.flats[&256].1, ["  P0000(Col, 'a''b');"]);
+        assert_eq!(e.found.order, [64]);
     }
 
     #[test]
