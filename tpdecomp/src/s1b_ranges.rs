@@ -166,6 +166,7 @@ impl Engine {
         self.word_mask_test(pos).or_else(|| self.repeat_byte_set(pos))
             .or_else(|| self.remainder_poll(pos))
             .or_else(|| self.commit_range_test(pos))
+            .or_else(|| self.signed_pair_store(pos))
             .or_else(|| self.commit_membership(pos))
             .map_or(RowVerdict::Next, RowVerdict::Commit)
     }

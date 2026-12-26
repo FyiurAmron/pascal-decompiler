@@ -67,9 +67,21 @@ impl Engine {
                     return None;
                 }
                 let cmp = (base.end - pos) as usize;
-                let target = v.get(cmp + 1)?.branch_target?;
+                let first = v.get(cmp + 1)?;
+                let last = v.get(cmp + 5)?;
+                let target = last.branch_target?;
+                // In a two-term disjunction the first Jcc enters the body
+                // directly. Its sense is the reverse of a failure branch.
+                let either = first.branch_target != Some(target);
+                if either && (first.branch_target != Some(last.end())
+                    || !matches!(first.raw.as_slice(), [0x75, _])
+                    || !matches!(last.raw.as_slice(), [0x74, _]))
+                {
+                    return None;
+                }
                 let relation = |at: usize| {
                     let branch = v.get(at)?;
+                    if either && at == cmp + 1 { return Some("<>") }
                     if branch.branch_target != Some(target) { return None }
                     match branch.raw.as_slice() {
                         [0x75, _] => Some("="),
@@ -96,9 +108,10 @@ impl Engine {
                 let (b, y) = coordinate(cmp + 2, cmp + 4)?;
                 if a == b { return None }
                 let mut count = cmp + 6;
-                let mut test = format!("{x} and {y}");
+                let mut test = if either { format!("{x} or {y}") } else { format!("{x} and {y}") };
                 let mut views = vec![(words, format!("array[0..{}] of Integer absolute {}", a.max(b), base.name))];
                 if let [0x26, 0x80, tail @ ..] = v.get(count)?.raw.as_slice() {
+                    if either { return None }
                     let [operand @ .., 0] = tail else { return None };
                     let offset = disp(operand)?;
                     let op = relation(count + 1)?;
@@ -269,6 +282,23 @@ mod captured_guards {
             assert!(!e.consumed.contains(&stop) && e.found.flats.is_empty());
             assert_eq!(e.ctx.index_views["CoordsA0"], "array[0..377] of Integer absolute A0");
             assert_eq!(e.ctx.index_views.contains_key("FlagsA0"), flag.is_some());
+        }
+    }
+
+    #[test]
+    fn either_coordinate_differs() {
+        // Static TPC 7.0 /B /GD, P18F7 with the second buffer passed by var.
+        for delta in [0, 1] {
+            let source = example(None);
+            let mut bytes: Vec<u8> = source.insns.iter().flat_map(|i| i.raw.iter().copied()).collect();
+            bytes[17] = 11 + delta;
+            bytes[27] = 0x74;
+            let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), source.ctx, false);
+            assert_eq!(e.far_record_predicate(0), (delta == 0).then_some(10));
+            if delta == 0 {
+                assert_eq!(e.found.conds[&0].1,
+                    "  if (ShortInt(X) <> CoordsA0[376]) or (ShortInt(Y) <> CoordsA0[377]) then");
+            }
         }
     }
 

@@ -28,11 +28,15 @@ fn word(ins: &MInsn, op: u8) -> Option<i64> {
 
 impl Engine {
     pub(crate) fn cell_scalar(&self, hops: usize, disp: i64) -> Option<String> {
+        self.cell_ordinal(hops, disp, "Word")
+    }
+
+    fn cell_ordinal(&self, hops: usize, disp: i64, ty: &str) -> Option<String> {
         if hops > self.ctx.nested_owners.len() { return None }
         if let Some((name, kind)) = self.ancestor_local(hops, disp) {
             return match kind.as_str() {
-                "word" => Some(name),
-                "integer" => Some(format!("Word({name})")),
+                "word" | "integer" if kind.eq_ignore_ascii_case(ty) => Some(name),
+                "word" | "integer" => Some(format!("{ty}({name})")),
                 _ => None,
             };
         }
@@ -55,7 +59,47 @@ impl Engine {
         {
             return None;
         }
-        Some(format!("Word((@{name}[{offset}])^)"))
+        Some(format!("{ty}((@{name}[{offset}])^)"))
+    }
+
+    // Static TPC 7.0 retains DI through the second comparison and byte
+    // store. Comparing ShortInt with Word would promote both to LongInt.
+    pub(crate) fn signed_pair_store(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        if !self.ctx.g_plus || !matches!(code.first()?.raw.as_slice(), [0x8a, 0x46, 128..=255])
+            || code.get(1)?.raw != [0x98] || !self.has_link()
+        {
+            return None;
+        }
+        let hops = links(&code[2..])?;
+        let at = 2 + hops;
+        let [a, skip, y, extend, b, miss, store] = code.get(at..at + 7)? else { return None };
+        let [0x36, 0xc6, op @ .., value] = store.raw.as_slice() else { return None };
+        let flag = crate::far_record::disp(op)?;
+        let first = word(a, 0x3b)?;
+        if op[0] & 0x38 != 0 || word(b, 0x3b)? != first + 2
+            || !matches!(y.raw.as_slice(), [0x8a, 0x46, 128..=255]) || extend.raw != [0x98]
+            || [skip, miss].iter().any(|j| j.raw.first() != Some(&0x75) || j.branch_target != Some(store.end()))
+            || code[..at + 7].iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || code[..at + 7].windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        {
+            return None;
+        }
+        let (target, kind) = self.ancestor_local(hops, flag)?;
+        if kind != "byte" { return None }
+        let test = |index, disp| {
+            let depth = self.frame_disp(index, 0x8a, 0)?;
+            let name = crate::s1b_help::widen_name(&self.ctx, "local", depth, &["byte"])?;
+            let rhs = self.cell_ordinal(hops, disp, "Integer")?;
+            Some(format!("(ShortInt({name}) = {rhs})"))
+        };
+        let x = test(pos, first)?;
+        let y = test(pos + at as i64 + 2, first + 2)?;
+        let line = format!("  if {x} and {y} then {target} := {value};");
+        if line.len() > crate::s1b::STATEMENT_CAP { return None }
+        let stop = self.take(pos, store.end() - code[0].addr)?;
+        self.commit_flat(pos, stop, line);
+        Some(stop)
     }
 
     fn cell_test(&self, pos: i64, live: LiveDi) -> Option<(Test, usize)> {
@@ -167,6 +211,29 @@ mod tests {
         let mut locals = vec![("Rest".into(), "array[0..9129] of Byte".into(), 9130)];
         ctx.unit_arrays.insert(768, evidence.declare(&mut locals, 9130));
         Engine::new(decode(bytes), ctx, false)
+    }
+
+    #[test]
+    fn signed_pair_retains_di_only_with_matching_exits() {
+        let bytes = [
+            &b"\x8a\x46\xff\x98"[..], LINK,
+            b"\x36\x3b\x85\xfa\xed\x75\x11\x8a\x46\xfe\x98\x36\x3b\x85\xfc\xed\x75\x06\x36\xc6\x85\x06\xee\x00",
+        ].concat();
+        let make = || {
+            let mut e = scan(&bytes);
+            e.ctx.outer_frames.entry(512).or_default().insert(4602, ("Flag".into(), "byte".into()));
+            e
+        };
+        let mut e = make();
+        assert_eq!(e.signed_pair_store(0), Some(11));
+        assert_eq!(e.found.flats[&0].1[0],
+            "  if (ShortInt(I) = Integer((@Pad4[1170])^)) and (ShortInt(J) = Integer((@Pad4[1172])^)) then Flag := 0;");
+        let mut e = make();
+        e.label_addrs.insert(e.insns[6].addr);
+        assert!(e.signed_pair_store(0).is_none());
+        let mut e = make();
+        e.insns[5].branch_target = Some(0);
+        assert!(e.signed_pair_store(0).is_none());
     }
 
     #[test]
