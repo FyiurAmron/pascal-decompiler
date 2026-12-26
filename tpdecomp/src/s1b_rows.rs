@@ -1130,6 +1130,48 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Twin of `_byte_adjust` (probes/py/byte_self_adjust.py).
+    fn byte_adjust(&self, pos: i64) -> Option<(i64, String)> {
+        let seq = self.insns.get(pos as usize..)?;
+        if seq.get(1)?.raw != [0x30, 0xe4] {
+            return None;
+        }
+        let load = &seq[0].raw;
+        let (scope, key) = s1a::widen_operand(load, true, false)?;
+        if scope == "param" || (scope == "local" && load.len() == 4 && key <= 128) {
+            return None;
+        }
+        let op = seq.get(2)?.raw.as_slice();
+        let (sign, amount, store) = match op {
+            [0x40] | [0x48] => {
+                let n = if seq.get(3)?.raw.as_slice() == op { 2 } else { 1 };
+                (if op[0] == 0x40 { "+" } else { "-" }, n, 2 + n)
+            }
+            [0x05, n, 0] if *n >= 3 => ("+", *n as usize, 3),
+            [0x2d, n, 0] if *n >= 3 => ("-", *n as usize, 3),
+            _ => return None,
+        };
+        let last = seq.get(store)?;
+        if seq[..=store].iter().any(|i| i.reloc) {
+            return None;
+        }
+        let (dst, offset) = match last.raw.as_slice() {
+            [0xa2, lo, hi] => ("global", i64::from(u16::from_le_bytes([*lo, *hi]))),
+            [0x88, 0x46, disp] if *disp >= 128 => ("local", -i64::from(*disp as i8)),
+            [0x88, 0x86, lo, hi] => {
+                let depth = -i64::from(i16::from_le_bytes([*lo, *hi]));
+                if depth <= 128 {
+                    return None;
+                }
+                ("local", depth)
+            }
+            _ => return None,
+        };
+        let name = s1b_help::widen_name(&self.ctx, scope, key, &["byte"])?;
+        let target = s1b_help::widen_name(&self.ctx, dst, offset, &["byte"])?;
+        Some((pos + store as i64 + 1, format!("  {target} := {name} {sign} {amount};")))
+    }
+
     /// Twin of `attempt_byte_self_arith`.
     pub fn attempt_byte_self_arith(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
@@ -1138,7 +1180,19 @@ impl Engine {
         .ok()
         .flatten();
         let Some((offset, oper, arg, byte_length)) = hit else {
-            return RowVerdict::Next;
+            let Some((stop, line)) = self.byte_adjust(pos) else {
+                return RowVerdict::Next;
+            };
+            let start = self.insns[pos as usize].addr;
+            let end = self.insns[stop as usize - 1].end();
+            if self.take(pos, end - start) != Some(stop)
+                || line.len() > crate::s1b::STATEMENT_CAP
+                || (start + 1..end).any(|addr| self.jumpers.contains_key(&addr))
+            {
+                return RowVerdict::Skip;
+            }
+            self.commit_flat(pos, stop, line);
+            return RowVerdict::Commit(stop);
         };
         let stop = self.take(pos, byte_length);
         let target = match stop {
@@ -2913,10 +2967,37 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // probes/py/local_delta_probe.py: G := G +/- L.
+    fn local_delta(&self, pos: i64) -> Option<(i64, i64, String, i64, bool, i64)> {
+        let code = self.insns.get(pos as usize..)?;
+        let [load, delta, store, ..] = code else { return None };
+        let [0xa1, lo, hi] = load.raw.as_slice() else { return None };
+        if load.reloc || store.reloc || store.raw.as_slice() != [0xa3, *lo, *hi] {
+            return None;
+        }
+        let opcode = *delta.raw.first()?;
+        let op = match opcode {
+            0x03 => "+",
+            0x2b => "-",
+            _ => return None,
+        };
+        let depth = self.frame_disp(pos + 1, opcode as i64, 0)?;
+        if depth <= 128 && delta.raw.len() != 3 {
+            return None;
+        }
+        let addr = u16::from_le_bytes([*lo, *hi]) as i64;
+        Some((addr, addr, op.into(), depth, false, 6 + delta.raw.len() as i64))
+    }
+
     /// Twin of `attempt_word_arith`.
     pub fn attempt_word_arith(&mut self, pos: i64) -> RowVerdict {
-        let hit = s1a::word_arith_assign(&self.insns, pos);
-        let Some((dst, src, op, arg, is_imm, byte_length)) = hit else {
+        // Only ModR/M 06 is an absolute AX operand.
+        let hit = s1a::word_arith_assign(&self.insns, pos)
+            .filter(|hit| hit.4 || self.insns[pos as usize + 1].raw[1] == 6);
+        let local = hit.is_none();
+        let Some((dst, src, op, arg, is_imm, byte_length)) =
+            hit.or_else(|| self.local_delta(pos))
+        else {
             return RowVerdict::Next;
         };
         let stop = self.take(pos, byte_length);
@@ -2940,7 +3021,12 @@ impl Engine {
             }
             format!("{source} {op} {value}")
         } else {
-            let Some((operand, operand_kind)) = word(arg) else {
+            let operand = if local {
+                s1b_help::word_ref_entry(&self.ctx, "frame", -arg)
+            } else {
+                word(arg)
+            };
+            let Some((operand, operand_kind)) = operand else {
                 return RowVerdict::Skip;
             };
             if operand_kind != source_kind {
@@ -5527,7 +5613,53 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_word_self_arith`: `V := V +/- 1`.
+    /// probes/py/local_product.py: cast before adding the signed global.
+    fn local_product_update(&mut self, pos: i64) -> RowVerdict {
+        let Some([load, mul, add, store]) =
+            self.insns.get(pos as usize..pos as usize + 4)
+        else {
+            return RowVerdict::Next;
+        };
+        if add.reloc || store.reloc || add.raw.len() != 4
+            || !add.raw.starts_with(&[0x03, 0x06])
+            || !store.raw.starts_with(&[0xa3]) || store.raw[1..] != add.raw[2..]
+        {
+            return RowVerdict::Next;
+        }
+        let (Some(left), Some(right)) =
+            (self.frame_disp(pos, 0x8b, 0), self.frame_disp(pos + 1, 0xf7, 4))
+        else {
+            return RowVerdict::Next;
+        };
+        if load.raw.len() != 3 + usize::from(left > 128)
+            || mul.raw.len() != 3 + usize::from(right > 128)
+        {
+            return RowVerdict::Next;
+        }
+        let offset = i64::from(u16::from_le_bytes([add.raw[2], add.raw[3]]));
+        let (Some(a), Some(b), Some(entry)) = (
+            self.ctx.frame_locals.get(&left),
+            self.ctx.frame_locals.get(&right),
+            self.ctx.variables.get(&offset),
+        ) else {
+            return RowVerdict::Next;
+        };
+        if a.1 != "word" || b.1 != "word" || entry.1 != "integer" {
+            return RowVerdict::Next;
+        }
+        let dst = s1b_help::var_text(&self.ctx, offset, entry);
+        let statement = format!("  {dst} := Integer({} * {}) + {dst};", a.0, b.0);
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Skip;
+        }
+        let Some(stop) = self.take(pos, (load.raw.len() + mul.raw.len() + 7) as i64) else {
+            return RowVerdict::Abort;
+        };
+        self.commit_flat(pos, stop, statement);
+        RowVerdict::Commit(stop)
+    }
+
+    /// Twin of `attempt_word_self_arith`: self-update by one or a product.
     pub fn attempt_word_self_arith(&mut self, pos: i64) -> RowVerdict {
         if pos + 3 > self.insns.len() as i64 {
             return RowVerdict::Next;
@@ -5535,11 +5667,40 @@ impl Engine {
         let first = crate::span::at(&self.insns, pos);
         let middle = crate::span::at(&self.insns, pos + 1);
         let last = crate::span::at(&self.insns, pos + 2);
+        if middle.raw.starts_with(&[0xf7]) {
+            return self.local_product_update(pos);
+        }
         if first.reloc || middle.reloc || last.reloc {
             return RowVerdict::Next;
         }
         if first.id != X86_INS_MOV || last.id != X86_INS_MOV {
             return RowVerdict::Next;
+        }
+        if let Some((disp, offset)) = s1a::param_global_sub(&self.insns, pos) {
+            let Some((name, slot)) = s1b_help::value_param(&self.ctx, disp) else {
+                return RowVerdict::Next;
+            };
+            let Some((cell, kind)) = s1b_help::word_ref_entry(&self.ctx, "mem", offset) else {
+                return RowVerdict::Next;
+            };
+            if slot.size != 2 || !matches!(slot.typename.as_str(), "Word" | "Integer")
+                || !matches!(kind.as_str(), "word" | "integer")
+                || self.jumpers.contains_key(&middle.addr) || self.jumpers.contains_key(&last.addr)
+                || self.take(pos, 10) != Some(pos + 3)
+            {
+                return RowVerdict::Next;
+            }
+            let rhs = if slot.typename.eq_ignore_ascii_case(&kind) {
+                cell
+            } else {
+                format!("{}({cell})", slot.typename)
+            };
+            let statement = format!("  {name} := {name} - {rhs};");
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Next;
+            }
+            self.commit_flat(pos, pos + 3, statement);
+            return RowVerdict::Commit(pos + 3);
         }
         let op = if (middle.id == X86_INS_INC && !has_pfx(&middle.raw, &[0xF0])) && middle.raw == [0x40] {
             "+"

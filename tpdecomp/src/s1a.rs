@@ -3647,6 +3647,23 @@ pub fn random_sub_call(
     Some((dst_off, limit, sub, length))
 }
 
+/// BP slot and DS word for X := X - G (probes/py/param_global_sub.py).
+pub fn param_global_sub(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
+    let [load, sub, store] = v.get(index as usize..index as usize + 3)? else {
+        return None;
+    };
+    let &[0x8b, 0x46, disp @ 1..=127] = load.raw.as_slice() else {
+        return None;
+    };
+    if load.reloc || sub.reloc || store.reloc || store.raw != [0x89, 0x46, disp]
+        || sub.raw.len() != 4 || !sub.raw.starts_with(b"\x2b\x06")
+        || load.end() != sub.addr || sub.end() != store.addr
+    {
+        return None;
+    }
+    Some((i64::from(disp), u_le(&sub.raw[2..])))
+}
+
 /// Twin of `disasm.word_arith_assign`.
 pub fn word_arith_assign(
     v: &[MInsn],

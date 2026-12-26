@@ -144,6 +144,8 @@ fn body_var_evidence(bodies: &[Vec<MInsn>], helpers: &HashMap<i64, String>) -> I
                 if !immediate {
                     note(arg, "word");
                 }
+            } else if let Some((_, address)) = s1a::param_global_sub(body, pos) {
+                note(address, "word");
             } else if let Some((ptr, _, false, _)) = s1a::les_ptr_load(body, pos) {
                 note(ptr, "pointer");
             } else if insn.id == X86_INS_CMP && !insn.reloc && body.get(index + 1).is_some_and(|jump| {

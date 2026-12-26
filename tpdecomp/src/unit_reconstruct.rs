@@ -15415,6 +15415,12 @@ fn unit_var_evidence(
                 pos += 1;
                 continue;
             }
+            let hit = uc.getattr("_param_global_sub")?.call1((&body_list, &poso))?;
+            if !hit.is_none() {
+                var_note(&evidence, &hit.get_item(1)?, "word")?;
+                pos += 1;
+                continue;
+            }
             let got = uc
                 .getattr("les_ptr_load")?
                 .call1((&body_list, &poso))?;
