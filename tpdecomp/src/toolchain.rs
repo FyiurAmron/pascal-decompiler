@@ -12,6 +12,17 @@ use indexmap::IndexMap;
 use pyo3::prelude::*;
 use sha2::{Digest, Sha256};
 
+/// Detect the installed layout relative to the binary, independent of cwd.
+pub fn installed_config() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    if !bin.ends_with("bin") {
+        return None;
+    }
+    let config = bin.parent()?.join("share/tpdecomp/tpdecomp.ini");
+    config.is_file().then_some(config)
+}
+
 /// Repo root: parent of the directory holding this extension.
 ///
 /// The Python original resolves its own file; the extension

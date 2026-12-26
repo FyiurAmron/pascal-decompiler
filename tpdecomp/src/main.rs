@@ -366,8 +366,16 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
         }
     }
     let path = Path::new(input.ok_or(USAGE)?);
-    let root = project_root()?;
-    let mut settings = config::Config::load(&root, config_path.as_deref())?;
+    // Keep compiler work, caches and recorded patches out of the installation.
+    let installed = tpdecomp_rs::toolchain::installed_config();
+    let root = if installed.is_some() {
+        let absolute = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|home| home.join(".local/state")))
+            .ok_or("set HOME or XDG_STATE_HOME for tpdecomp data")?.join("tpdecomp")
+    } else {
+        project_root()?
+    };
+    let mut settings = config::Config::load(&root, config_path.as_deref().or(installed.as_deref()))?;
     let comments = settings.comments;
     let system_names = settings.system_names;
     config::install_cli_config(settings.clone());

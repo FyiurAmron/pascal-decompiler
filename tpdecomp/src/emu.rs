@@ -209,6 +209,9 @@ pub fn emu2_cmd() -> Option<Vec<String>> {
     if let Some(directory) = std::env::var_os("EMU2_DIR").filter(|directory| !directory.is_empty()) {
         return usable(directory.into());
     }
+    if crate::toolchain::installed_config().is_some() {
+        return which("emu2").map(|exe| vec![exe]);
+    }
     let executable = std::env::current_exe().ok();
     let local = executable.as_deref().into_iter().flat_map(std::path::Path::ancestors).skip(1)
         .chain([std::path::Path::new(env!("CARGO_MANIFEST_DIR"))])

@@ -44,6 +44,27 @@ TP 7.x code blocks using embedded fingerprints and recover calls from
 their interface metadata. A byte-perfect result still requires a link
 and comparison.
 
+## Installation
+
+Run `tools/install.sh` to install under `~/.local`, or pass `--prefix`
+with an absolute directory. For a system installation, run
+`tools/install.sh --prefix /usr/local --system` as a regular user. Only
+the two file installation commands use sudo. Put `PREFIX/bin` on PATH.
+
+Rerun the same command to upgrade. It replaces `bin/tpdecomp` and
+`share/tpdecomp/tpdecomp.ini` under the prefix. Keep custom settings
+separately and pass `--config`. Remove those two installed files to
+uninstall. Work files, caches and patches live under
+`$XDG_STATE_HOME/tpdecomp` (default `~/.local/state/tpdecomp`).
+
+The installed CLI runs independently of the checkout. To use verification
+tools from `tools/setup_ubuntu.sh --verify`, set these from the checkout:
+
+```sh
+export TP55_DIR="$PWD/tools/tp55" TP70_DIR="$PWD/tools/tp70"
+export TP701_DIR="$PWD/tools/tp701" EMU2_DIR="$PWD/tools/emu2"
+```
+
 ## Choosing the output
 
 | Input | Options | Result |
