@@ -755,6 +755,37 @@ impl Engine {
                 )
             },
         );
+        // A nonzero status bypasses both
+        // unsigned bounds and enters the body directly.
+        let range = got.as_ref().and_then(|head| {
+            if head.0 != "mem" || head.2 != 0 || !head.3 || head.4 != 1
+                || head.5 != "jne" || head.6 != self.insns.get(pos as usize + 6)?.addr
+            {
+                return None;
+            }
+            let low = s1a::local_cmp_cond(&self.insns, pos + 2)?;
+            let high = s1a::local_cmp_cond(&self.insns, pos + 4)?;
+            if low.1 != high.1 || low.6 != high.6 || low.4 != 2 || high.4 != 2
+                || low.5 != "jb" || high.5 != "ja" || low.1 <= 128
+                || low.2 < 128 || low.2 > high.2 || high.2 >= 0xff80
+            {
+                return None;
+            }
+            let (name, kind) = self.ctx.frame_locals.get(&low.1)?;
+            if kind != "word" {
+                return None;
+            }
+            let status = s1a::or_rung_text(head.clone(), &self.variables_hm, &self.ctx.prefix)?;
+            let cond = format!("({status}) or (({name} >= {}) and ({name} <= {}))", low.2, high.2);
+            let full = (high.0.to_string(), high.1, high.2, high.3, high.4,
+                        high.5, high.6, head.7 + low.7 + high.7);
+            Some((full, cond))
+        });
+        if let Some((full, cond)) = range {
+            if let Some(stop) = self.commit_cond(Some(full), pos, Some(&cond)) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         match self.commit_cond(got, pos, None) {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,
@@ -5026,8 +5057,46 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // Compare the high words signed,
+    // then the low words unsigned when the high words are equal.
+    fn interval_prefix(&self, pos: i64) -> Option<(i64, Vec<String>)> {
+        let start = pos as usize;
+        if !self.insns[start].raw.starts_with(&[0x83, 0x3e]) || start + 10 >= self.insns.len() {
+            return None;
+        }
+        let prefix = &self.insns[start..start + 10];
+        let [high, lt, gt, low, le, high2, gt2, lt2, low2, ge] = prefix else { return None };
+        if high.raw.len() != 5 || high.raw[4] != 0 || high2.raw != high.raw
+            || low.raw.len() != 6 || !low.raw.starts_with(&[0x81, 0x3e])
+            || low2.raw.len() != 6 || low2.raw[..4] != low.raw[..4]
+            || gt.raw != [0x7f, 8] || lt2.raw != [0x7c, 8] || prefix.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let body = lt.branch_target?;
+        for (ins, op) in [(lt, 0x7c), (le, 0x76), (gt2, 0x7f), (ge, 0x73)] {
+            if ins.raw.len() != 2 || ins.raw[0] != op || ins.branch_target != Some(body) {
+                return None;
+            }
+        }
+        let word = |bytes: &[u8]| i64::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+        let off = word(&low.raw[2..]);
+        let entry = self.ctx.variables.get(&off)?;
+        let lower = word(&low.raw[4..]);
+        let upper = word(&low2.raw[4..]);
+        if off + 2 != word(&high.raw[2..]) || entry.1 != "longint"
+            || lower < 128 || lower >= upper || upper > 32767
+        {
+            return None;
+        }
+        let name = s1b_help::var_text(&self.ctx, off, entry);
+        Some((body, vec![format!("({name} <= {lower})"), format!("({name} >= {upper})")]))
+    }
+
     /// Twin of `attempt_or`.
     pub fn attempt_or(&mut self, pos: i64) -> RowVerdict {
+        let interval = self.interval_prefix(pos);
+        let start = if interval.is_some() { pos + 10 } else { pos };
         for local in [false, true] {
             if local
                 && self.ctx.frame_locals.is_empty()
@@ -5036,7 +5105,7 @@ impl Engine {
                 return RowVerdict::Next;
             }
             let chain = std::panic::catch_unwind(|| {
-                s1a::or_chain(&self.insns, pos, &self.helper_names, local)
+                s1a::or_chain(&self.insns, start, &self.helper_names, local)
             })
             .ok()
             .flatten();
@@ -5044,12 +5113,18 @@ impl Engine {
                 continue;
             }
             let (disjuncts, head, target, byte_length) = chain.unwrap();
-            let stop = self.take_rtl(pos, byte_length);
+            let extra = self.insns[start as usize].addr - self.insns[pos as usize].addr;
+            let stop = self.take_rtl(pos, byte_length + extra);
+            if let Some((body, _)) = &interval {
+                if *body != head || stop.is_none_or(|stop| !self.or_chain_ok(pos, stop, head, target, head)) {
+                    return RowVerdict::Next;
+                }
+            }
             if stop.is_none() {
                 return RowVerdict::Abort;
             }
             let stop = stop.unwrap();
-            let mut parts = Vec::new();
+            let mut parts = interval.map(|(_, parts)| parts).unwrap_or_default();
             for (var_off, literal) in disjuncts.iter() {
                 let variable;
                 let name;
