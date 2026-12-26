@@ -79,6 +79,7 @@ pub(crate) enum ImulSource {
     Frame(i64),
     Global(i64),
     Outer(i64),
+    Es(i64),
 }
 
 /// Destination register, source and signed factor. The caller checks G+.
@@ -87,9 +88,9 @@ pub(crate) fn imul_immediate(insn: &MInsn) -> Option<(u8, ImulSource, i64)> {
     if insn.reloc {
         return None;
     }
-    let (ss, raw) = match insn.raw.as_slice() {
-        [0x36, rest @ ..] => (true, rest),
-        raw => (false, raw),
+    let (segment, raw) = match insn.raw.as_slice() {
+        [seg @ (0x26 | 0x36), rest @ ..] => (Some(*seg), rest),
+        raw => (None, raw),
     };
     let (operand, factor) = match raw {
         [0x6b, operand @ .., imm] => (operand, i64::from(*imm as i8)),
@@ -102,12 +103,19 @@ pub(crate) fn imul_immediate(insn: &MInsn) -> Option<(u8, ImulSource, i64)> {
         }
         _ => return None,
     };
+    let (reg, source) = index_operand(segment, operand)?;
+    Some((reg, source, factor))
+}
+
+/// ModR/M and displacement shared by IMUL and the index load/add forms.
+pub(crate) fn index_operand(segment: Option<u8>, operand: &[u8]) -> Option<(u8, ImulSource)> {
     let (&modrm, disp) = operand.split_first()?;
-    let source = match (ss, modrm & 0xc7, disp) {
-        (false, 0xc0..=0xc7, []) => ImulSource::Register(modrm & 7),
-        (false, 0x06, [lo, hi]) => ImulSource::Global(i64::from(u16::from_le_bytes([*lo, *hi]))),
-        (false, 0x46, [_]) | (true, 0x45, [_])
-        | (false, 0x86, [_, _]) | (true, 0x85, [_, _]) => {
+    let source = match (segment, modrm & 0xc7, disp) {
+        (None, 0xc0..=0xc7, []) => ImulSource::Register(modrm & 7),
+        (None, 0x06, [lo, hi]) => ImulSource::Global(i64::from(u16::from_le_bytes([*lo, *hi]))),
+        (Some(0x26), 5, []) => ImulSource::Es(0),
+        (None, 0x46, [_]) | (Some(0x36 | 0x26), 0x45, [_])
+        | (None, 0x86, [_, _]) | (Some(0x36 | 0x26), 0x85, [_, _]) => {
             let offset = match disp {
                 [lo] => i64::from(*lo as i8),
                 [lo, hi] => i64::from(i16::from_le_bytes([*lo, *hi])),
@@ -116,11 +124,16 @@ pub(crate) fn imul_immediate(insn: &MInsn) -> Option<(u8, ImulSource, i64)> {
             if disp.len() == 2 && i8::try_from(offset).is_ok() {
                 return None;
             }
-            if ss { ImulSource::Outer(offset) } else { ImulSource::Frame(offset) }
+            match segment {
+                Some(0x36) => ImulSource::Outer(offset),
+                Some(0x26) if offset != 0 => ImulSource::Es(offset),
+                None => ImulSource::Frame(offset),
+                _ => return None,
+            }
         }
         _ => return None,
     };
-    Some(((modrm >> 3) & 7, source, factor))
+    Some(((modrm >> 3) & 7, source))
 }
 
 /// Twin of `reconstruct.param_slot_name`: Pascal name of the

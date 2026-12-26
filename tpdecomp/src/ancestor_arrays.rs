@@ -159,7 +159,9 @@ fn address(code: &[MInsn], hops: usize) -> Option<(Key, i64)> {
     }
     let cell = if cells {
         if take()?.raw != [0x8b, 0xd0] { return None }
-        let (0, _, cell) = imul_immediate(take()?)? else { return None };
+        let (0, source, cell) = imul_immediate(take()?)? else { return None };
+        // This backward scan does not establish an incoming ES:DI.
+        if matches!(source, ImulSource::Es(_)) { return None }
         if cell < width || row < cell * 2 { return None }
         cell
     } else {
