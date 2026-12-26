@@ -2780,7 +2780,6 @@ fn db_string_items(
     use pyo3::types::PySlice;
     let rc = py.import("tpdecomp.reconstruct")?;
     let op = py.import("operator")?;
-    let builtins = py.import("builtins")?;
     let len = text.len()?;
     let mut items: Vec<Py<PyAny>> = Vec::new();
     let mut pos: usize = 0;
@@ -5462,7 +5461,6 @@ fn frame_of(
 ) -> PyResult<Py<PyAny>> {
     use pyo3::types::PyBytes;
     let rc = py.import("tpdecomp.reconstruct")?;
-    let op = py.import("operator")?;
     let builtins = py.import("builtins")?;
     let params = PyDict::new(py);
     let slots = PyDict::new(py);
@@ -20305,6 +20303,8 @@ fn num_cond_sites(
     relocs: &Bound<'_, PyAny>,
     helpers: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyAny>> {
+    // Keep the Python keyword even though numeric tests need no helper lookup.
+    let _ = helpers;
     let rc = py.import("tpdecomp.reconstruct")?;
     let builtins = py.import("builtins")?;
     let three = unpack_n(
@@ -22236,7 +22236,7 @@ impl<'py> PreItemsCx<'py> {
         let wcond = self.map_get(&self.chunk_conds.clone(), &addr)?;
         if !wcond.is_none() {
             let triple = unpack_n(&wcond, 3)?;
-            let (mut length, mut target) =
+            let (length, target) =
                 (triple[1].clone(), triple[2].clone());
             let _statement = triple[0].clone();
             let head_jmp: Option<Bound<'py, PyAny>> =
@@ -23370,7 +23370,6 @@ struct BodyCx<'py> {
     string_caps: Bound<'py, PyAny>,
     record_layouts: Bound<'py, PyAny>,
     writes_arg: Bound<'py, PyAny>,
-    split: Bound<'py, PyAny>,
     readln_sites: Bound<'py, PyAny>,
     random_sites: Bound<'py, PyAny>,
     random_expr_sites: Bound<'py, PyAny>,
@@ -25498,7 +25497,6 @@ fn body_items(
         string_caps,
         record_layouts,
         writes_arg: writes.clone(),
-        split: split.clone(),
         readln_sites: PyDict::new(py).into_any(),
         random_sites: PyDict::new(py).into_any(),
         random_expr_sites: PyDict::new(py).into_any(),
@@ -27518,7 +27516,7 @@ fn body_items(
         cx.goto_candidates.call_method0("items")?.try_iter()?
     {
         let pair = unpack_n(&item?, 2)?;
-        let spec = unpack_n(&pair[1], 3)?;
+        unpack_n(&pair[1], 3)?;
         let skip_eff: Bound<'_, PyAny> = if cx
             .goto_skip
             .is_truthy()?
@@ -28062,22 +28060,13 @@ fn body_items(
                 n += 1;
                 continue;
             }
-            let mut cond: Bound<'_, PyAny> =
-                py.None().into_bound(py).into_any();
-            let mut top: Bound<'_, PyAny> =
-                (-1i64).into_pyobject(py)?.into_any();
-            let mut until: Bound<'_, PyAny> =
-                (-1i64).into_pyobject(py)?.into_any();
-            let mut endlen: Bound<'_, PyAny> =
-                0i64.into_pyobject(py)?.into_any();
+            let (cond, top, until, endlen, exit);
             let body_list = pyo3::types::PyList::new(
                 py,
                 cx.body.clone(),
             )?;
             let end =
                 cx.rc.getattr("repeat_cond_end")?.call1((&body_list, n))?;
-            let mut exit: Bound<'_, PyAny> =
-                py.None().into_bound(py).into_any();
             if !end.is_none() {
                 let oct = unpack_n(&end, 8)?;
                 top = oct[5].clone();
@@ -30056,7 +30045,7 @@ fn asm_groups(
                         .value(py)
                         .getattr("starts")?;
                     if starts.le(&no_cut)? {
-                        let mut err = pyo3::exceptions::PyRuntimeError::new_err(
+                        let err = pyo3::exceptions::PyRuntimeError::new_err(
                             "parameterized span cut did not settle",
                         );
                         err.set_cause(py, Some(e));
@@ -30079,7 +30068,7 @@ fn asm_groups(
                         ),
                     )?;
                     if !fresh.is_truthy()? {
-                        let mut err = pyo3::exceptions::PyRuntimeError::new_err(
+                        let err = pyo3::exceptions::PyRuntimeError::new_err(
                             "statement split blocked by an irreducible label edge",
                         );
                         err.set_cause(py, Some(e));
@@ -30609,7 +30598,7 @@ fn asm_groups_once(
             }
             write_hoisted =
                 pyo3::types::PySet::new(py, &hoist)?.into_any();
-            let mut both = PyDict::new(py);
+            let both = PyDict::new(py);
             both.call_method1("update", (&literals,))?;
             both.call_method1("update", (&stmt_write_literals,))?;
             let chunk_write_stmts_v = rc
@@ -30920,7 +30909,7 @@ fn asm_groups_once(
         &progress,
         rc.getattr("_BLOCK_EXTRA")?,
     ));
-    let mut groups: Vec<Bound<'_, PyAny>> = match probe {
+    let groups: Vec<Bound<'_, PyAny>> = match probe {
         Ok(g) => g.try_iter()?.collect::<PyResult<_>>()?,
         Err(e) => {
             let blocked_cls =
@@ -31291,7 +31280,7 @@ fn asm_groups_once(
             ),))?;
         }
     }
-    let mut headered: Bound<'_, PyAny> = PyDict::new(py).into_any();
+    let headered: Bound<'_, PyAny> = PyDict::new(py).into_any();
     let mut uncut: Vec<Bound<'_, PyAny>> = Vec::new();
     let piece_at = rc.getattr("_piece_by_insn")?.call1((
         &pre_groups,
@@ -31337,7 +31326,7 @@ fn asm_groups_once(
         headered.set_item(
             &index,
             (start.clone(), end.clone()).into_pyobject(py)?,
-        );
+        )?;
     }
     if !uncut.is_empty() {
         let exc = rc.getattr("_UncutParam")?.call1((
@@ -31459,7 +31448,7 @@ fn asm_groups_once(
         ))?;
         return Err(pyo3::PyErr::from_value(exc));
     }
-    let mut header_slots: Bound<'_, PyAny> = PyDict::new(py).into_any();
+    let header_slots: Bound<'_, PyAny> = PyDict::new(py).into_any();
     for item in headered.call_method0("items")?.try_iter()? {
         let pair = unpack_n(&item?, 2)?;
         let start = unpack_n(&pair[1], 2)?[0].clone();
@@ -32149,16 +32138,13 @@ fn reconstruct(
     let mut var_names: Bound<'_, PyAny> =
         py.None().into_bound(py).into_any();
     if prof.getattr("dialect")?.eq("asm")? {
-        let mut var_items: Bound<'_, PyAny> =
-            py.None().into_bound(py).into_any();
-        if refined_items.is_none() {
-            var_items = rc
+        let mut var_items = if refined_items.is_none() {
+            rc
                 .getattr("_var_items")?
-                .call1((data, &split, &pre_relocs))?;
+                .call1((data, &split, &pre_relocs))?
         } else {
-            var_items = builtins
-                .call_method1("list", (&refined_items,))?;
-        }
+            builtins.call_method1("list", (&refined_items,))?
+        };
         let mut cut: Bound<'_, PyAny> =
             py.None().into_bound(py).into_any();
         if !var_carve.is_none() {
@@ -33274,7 +33260,7 @@ fn reconstruct(
             }
         }
         if pre_headers.is_truthy()? {
-            let mut claimants: Bound<'_, PyAny> =
+            let claimants: Bound<'_, PyAny> =
                 PyDict::new(py).into_any();
             for (index, group) in pre_groups.iter().enumerate() {
                 let rows: Vec<Bound<'_, PyAny>> = group

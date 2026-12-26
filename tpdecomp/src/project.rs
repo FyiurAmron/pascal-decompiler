@@ -35,10 +35,6 @@ fn ord_err(op: pyo3::pyclass::CompareOp, cls: &str) -> pyo3::PyErr {
     ))
 }
 
-fn q(py: Python<'_>, s: &str) -> PyResult<String> {
-    Ok(s.into_pyobject(py)?.repr()?.to_string())
-}
-
 /// `set(obj)`: any iterable (tuple/list/dict-keys included).
 fn iset(obj: &Bound<'_, PyAny>) -> PyResult<HashSet<i64>> {
     let mut out = HashSet::new();

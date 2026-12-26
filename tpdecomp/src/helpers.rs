@@ -5,10 +5,8 @@
 //! run uncached and still beat the cached Python (see the
 //! port commit's benchmark note).
 
-use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use indexmap::IndexMap;
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
 

@@ -296,6 +296,7 @@ pub enum MoveBufTarget {
     Pair(i64, String),
 }
 
+#[cfg(any(test, feature = "python"))]
 #[derive(Clone, Debug)]
 pub enum BufferProbeInput {
     Integer(i64),
@@ -303,6 +304,7 @@ pub enum BufferProbeInput {
     Unsupported,
 }
 
+#[cfg(any(test, feature = "python"))]
 pub fn move_buf_probe(
     ctx: &SpanCtx, kind: &str, target: BufferProbeInput,
 ) -> Result<Option<String>, crate::span::ProbeArgsError> {
@@ -317,6 +319,7 @@ pub fn move_buf_probe(
     Ok(move_buf_text(ctx, kind, &operand))
 }
 
+#[cfg(any(test, feature = "python"))]
 pub fn has_pointer_table_field(len: usize) -> bool {
     len >= 7
 }
@@ -1435,6 +1438,7 @@ pub fn word_ref_entry(
 }
 
 /// Resolve a word reference whose tag has not yet been validated.
+#[cfg(any(test, feature = "python"))]
 pub fn word_ref_entry_with_tag(
     ctx: &SpanCtx,
     tag: &crate::span::Val,
@@ -2088,9 +2092,7 @@ pub fn trunccall_at(
         return None;
     }
     let call = crate::span::at(insns, call_at);
-    let mut name = None;
-    let mut slots = None;
-    let mut result = None;
+    let (name, slots, result);
     if (call.id == X86_INS_CALL && !has_pfx(&call.raw, &[0xF2]))
         && call.raw.first().copied() == Some(0xe8)
         && call.raw.len() == 3
@@ -2523,9 +2525,7 @@ pub fn call_fed_leaf(
     if stop >= insns.len() as i64 {
         return None;
     }
-    let mut callee = None;
-    let mut result = None;
-    let slots;
+    let (callee, result, slots);
     if target >= 1 << 16 {
         let (seg, off) = (target >> 16, target & 0xffff);
         slots = ctx.cross_slots.get(&(seg, off));
@@ -3513,8 +3513,7 @@ pub fn render_write(
                 if *width != 0 {
                     return None;
                 }
-                let mut callee = None;
-                let slots;
+                let (callee, slots);
                 if *target >= 1 << 16 {
                     let (seg, off) = (target >> 16, target & 0xffff);
                     slots = ctx.cross_slots.get(&(seg, off));

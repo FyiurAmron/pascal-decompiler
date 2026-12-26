@@ -460,7 +460,7 @@ fn restore_pointer_prefix(
     }
     let mut fields = Vec::new();
     let mut values = Vec::new();
-    let mut bytes = |low: usize, high: usize, fields: &mut Vec<String>, values: &mut Vec<String>| {
+    let bytes = |low: usize, high: usize, fields: &mut Vec<String>, values: &mut Vec<String>| {
         for start in (low..high).step_by(16) {
             let row = &system.data_prefix[start..high.min(start + 16)];
             fields.push(format!("    B{start:04X}: array[0..{}] of Byte;", row.len() - 1));

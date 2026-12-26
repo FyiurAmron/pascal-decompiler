@@ -72,8 +72,6 @@ fn self_op_cell_battery() {
 
 #[test]
 fn live_shape_parity() {
-    use match_value::SweepValue;
-
     let Some(cases) = shape_oracle::cases() else {
         return;
     };

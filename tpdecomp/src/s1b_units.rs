@@ -21,7 +21,6 @@ struct Word {
     text: String,
     kind: &'static str,
     special: bool,
-    call: bool,
 }
 
 fn scalar(typename: &str) -> Option<&'static str> {
@@ -124,21 +123,21 @@ impl Engine {
                     let entry = self.ctx.frame_locals.get(&-disp)?;
                     (entry.0.clone(), word_kind(&entry.1)?)
                 };
-                return Some((Word { text, kind, special: false, call: false }, pos + 1));
+                return Some((Word { text, kind, special: false }, pos + 1));
             }
             [0xA1, low, high] => {
                 let offset = i64::from(u16::from_le_bytes([*low, *high]));
                 let entry = self.ctx.variables.get(&offset)?;
                 let kind = word_kind(&entry.1)?;
                 let text = s1b_help::var_text(&self.ctx, offset, entry);
-                return Some((Word { text, kind, special: false, call: false }, pos + 1));
+                return Some((Word { text, kind, special: false }, pos + 1));
             }
             [0xC4, 0x7E, _] => {
                 let (text, kind) = self.var_param(pos)?;
                 if self.insn(pos + 1)?.raw != [0x26, 0x8B, 0x05] {
                     return None;
                 }
-                return Some((Word { text, kind, special: true, call: false }, pos + 2));
+                return Some((Word { text, kind, special: true }, pos + 2));
             }
             _ => {}
         }
@@ -148,7 +147,7 @@ impl Engine {
                 return None;
             }
             let file = s1b_help::untyped_file_name(&self.ctx, offset)?;
-            return Some((Word { text: format!("FileSize({file})"), kind: "longint", special: true, call: false }, pos + 4));
+            return Some((Word { text: format!("FileSize({file})"), kind: "longint", special: true }, pos + 4));
         }
         self.word_call(pos)
     }
@@ -215,7 +214,7 @@ impl Engine {
             self.found.crossed.insert((target >> 16, target & 0xffff));
         }
         let text = if items.is_empty() { callee } else { format!("{callee}({})", items.join(", ")) };
-        Some((Word { text, kind, special: true, call: true }, stop))
+        Some((Word { text, kind, special: true }, stop))
     }
 
     /// A store of `ax` at `at`: its target, its kind and the position after it.
@@ -226,7 +225,7 @@ impl Engine {
                 let disp = frame_disp(rest)?;
                 if disp == -2 {
                     if let Some(name) = self.result_name(at) {
-                        return Some((Word { text: name, kind: "word", special: true, call: false }, at + 1));
+                        return Some((Word { text: name, kind: "word", special: true }, at + 1));
                     }
                 }
                 let (text, kind) = if disp > 0 {
@@ -236,17 +235,17 @@ impl Engine {
                     let entry = self.ctx.frame_locals.get(&-disp)?;
                     (entry.0.clone(), word_kind(&entry.1)?)
                 };
-                Some((Word { text, kind, special: false, call: false }, at + 1))
+                Some((Word { text, kind, special: false }, at + 1))
             }
             [0xA3, low, high] => {
                 let offset = i64::from(u16::from_le_bytes([*low, *high]));
                 let entry = self.ctx.variables.get(&offset)?;
                 let kind = word_kind(&entry.1)?;
-                Some((Word { text: s1b_help::var_text(&self.ctx, offset, entry), kind, special: false, call: false }, at + 1))
+                Some((Word { text: s1b_help::var_text(&self.ctx, offset, entry), kind, special: false }, at + 1))
             }
             [0xC4, 0x7E, _] => {
                 let (text, kind) = self.var_param(at)?;
-                (self.insn(at + 1)?.raw == [0x26, 0x89, 0x05]).then_some((Word { text, kind, special: true, call: false }, at + 2))
+                (self.insn(at + 1)?.raw == [0x26, 0x89, 0x05]).then_some((Word { text, kind, special: true }, at + 2))
             }
             _ => None,
         }

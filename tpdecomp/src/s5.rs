@@ -404,7 +404,6 @@ pub fn shortstring_cmps(
 /// Twin of `reconstruct._byte_kind_weights`.
 pub fn byte_kind_weights(code: &[MInsn]) -> HashMap<i64, (i64, i64, i64)> {
     let mut weights: HashMap<i64, [i64; 3]> = HashMap::new();
-    let n = code.len();
     for (i, ins) in code.iter().enumerate() {
         let text = ins.text();
         if !text.contains("byte ptr [") {
@@ -1298,7 +1297,6 @@ pub mod probe {
     #[pyo3(signature = (base, data_size, word_refs, byte_refs, push_offs, longints, strings, word_cells, shortstrings, short_cells, extra_bytes, elements, caps, foreign_refs, conservative, scalar_bytes, scalar_run_max))]
     #[allow(clippy::too_many_arguments)]
     fn s5_var_layout(
-        py: Python<'_>,
         base: i64,
         data_size: i64,
         word_refs: &Bound<pyo3::types::PyAny>,

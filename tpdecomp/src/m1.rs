@@ -359,10 +359,12 @@ pub fn index_counter_load(m: &MInsn) -> Option<(&'static str, i64, i64)> {
     None
 }
 
+#[cfg(feature = "python")]
 fn val3(a: Val, b: Val, c: Val) -> Val {
     Val::Tuple(vec![a, b, c])
 }
 
+#[cfg(feature = "python")]
 fn val2(a: Val, b: Val) -> Val {
     Val::Tuple(vec![a, b])
 }

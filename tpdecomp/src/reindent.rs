@@ -360,7 +360,6 @@ pub mod bridge {
         py: Python<'_>,
         line: &Bound<PyAny>,
     ) -> PyResult<Py<PyAny>> {
-        let builtins = py.import("builtins")?;
         let op = py.import("operator")?;
         let out = pyo3::types::PyList::empty(py);
         let n = line.len()?.into_pyobject(py)?.into_any();

@@ -481,15 +481,7 @@ impl Reloc {
 
     #[getter]
     fn target(&self) -> PyResult<&'static str> {
-        let idx = self.rtype >> 6;
-        let table = ["code", "cs_const", "var", "ds_const"];
-        if (0..4).contains(&idx) {
-            Ok(table[idx as usize])
-        } else if (-4..0).contains(&idx) {
-            Ok(table[(idx + 4) as usize])
-        } else {
-            Err(PyIndexError::new_err("tuple index out of range"))
-        }
+        reloc_target(self.rtype)
     }
 
     fn __richcmp__(

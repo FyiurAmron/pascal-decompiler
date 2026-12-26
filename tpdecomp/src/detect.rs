@@ -114,7 +114,6 @@ struct ScanInsn {
     raw: Vec<u8>,
     id: i64,
     far_call: Option<Py<PyAny>>,
-    branch_target: Option<i64>,
     mnemonic: String,
     text: String,
 }
@@ -127,7 +126,6 @@ fn scan_insn(ins: &Bound<PyAny>, full: bool) -> PyResult<ScanInsn> {
         raw: bytes_of(&ins.getattr("raw")?)?,
         id: ins.getattr("id")?.extract::<i64>()?,
         far_call: if far.is_none() { None } else { Some(far.unbind()) },
-        branch_target: None,
         mnemonic: if full {
             ins.getattr("mnemonic")?.extract::<String>()?
         } else {

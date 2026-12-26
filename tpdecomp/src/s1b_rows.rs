@@ -2613,7 +2613,6 @@ impl Engine {
 
     /// Twin of `attempt_ptr_store`.
     pub fn attempt_ptr_store(&mut self, pos: i64) -> RowVerdict {
-        let first = crate::span::at(&self.insns, pos);
         let got = std::panic::catch_unwind(|| {
             s1a::ptr_byte_store(&self.insns, pos)
         })
@@ -3024,7 +3023,6 @@ impl Engine {
 
     /// Twin of `attempt_long_expr`.
     pub fn attempt_long_expr(&mut self, pos: i64) -> RowVerdict {
-        let first = crate::span::at(&self.insns, pos);
         let got = std::panic::catch_unwind(|| {
             s1a::long_expr_chain_in_segment(
                 &self.insns,
@@ -3617,7 +3615,6 @@ impl Engine {
 
     /// Twin of `attempt_random_two`.
     pub fn attempt_random_two(&mut self, pos: i64) -> RowVerdict {
-        let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
             s1a::random_two_call(&self.insns, pos, &self.helper_names)
         })
@@ -6185,7 +6182,7 @@ impl Engine {
             return RowVerdict::Next;
         };
         let join = jump.branch_target.unwrap();
-        let is_jne = (jump.id == X86_INS_JNE && !has_pfx(&jump.raw, &[0xF2]));
+        let is_jne = jump.id == X86_INS_JNE && !has_pfx(&jump.raw, &[0xF2]);
         let header_stop = insn_end(&self.insns[(stop - 1) as usize]);
         if join <= header_stop {
             return RowVerdict::Next;
@@ -14257,7 +14254,7 @@ impl Engine {
         if (modrm >> 3) & 7 != want || modrm & 7 != 6 {
             return RowVerdict::Next;
         }
-        let is_inc = (ins.id == X86_INS_INC && !has_pfx(&ins.raw, &[0xF0]));
+        let is_inc = ins.id == X86_INS_INC && !has_pfx(&ins.raw, &[0xF0]);
         let name = match modrm >> 6 {
             0 if raw.len() == 4 => {
                 let width = if raw[0] == 0xfe { 1 } else { 2 };

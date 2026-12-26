@@ -5703,7 +5703,6 @@ fn carve_frame_arrays(
             decls.try_iter()?.collect::<PyResult<_>>()?;
         for (k, decl) in decl_list.iter().enumerate() {
             let (name, _typename, size) = unpack3(decl)?;
-            let start = cursor.clone();
             let end = op.call_method1(
                 "sub",
                 (op.call_method1("add", (&cursor, &size))?, 1),
@@ -7650,12 +7649,7 @@ fn trunccall_at(
         return Ok(None);
     }
     let call = instructions.get_item(&call_at)?;
-    let mut name: Bound<'_, PyAny> =
-        py.None().into_bound(py).into_any();
-    let mut slots: Bound<'_, PyAny> =
-        py.None().into_bound(py).into_any();
-    let mut result: Bound<'_, PyAny> =
-        py.None().into_bound(py).into_any();
+    let (name, slots, result);
     if (call.getattr("id")?.eq(uc.getattr("X86_INS_CALL")?)?
         && !uc
             .getattr("_has_pfx")?
@@ -14685,7 +14679,6 @@ fn sweep_pointer_fields(
     let uc = py.import("tpdecomp.unit_reconstruct")?;
     let rc = py.import("tpdecomp.reconstruct")?;
     let op = py.import("operator")?;
-    let builtins = py.import("builtins")?;
     let (mz, art, system_seg, bounds) =
         sweep_scaffold(py, &uc, &rc, data)?;
     if art.getattr("version")?.ne("7.0")? || system_seg.is_none() {
@@ -15521,7 +15514,6 @@ fn unit_var_evidence(
 struct EmitCx<'py> {
     py: Python<'py>,
     uc: Bound<'py, PyAny>,
-    rc: Bound<'py, PyAny>,
     op: Bound<'py, PyAny>,
     builtins: Bound<'py, PyAny>,
     instructions: Bound<'py, PyAny>,
@@ -16481,7 +16473,6 @@ fn emit_span(
     let mut cx = EmitCx {
         py,
         uc: uc.clone().into_any(),
-        rc: rc.clone().into_any(),
         op: op.clone().into_any(),
         builtins: builtins.clone().into_any(),
         instructions: instructions.clone(),
@@ -17734,7 +17725,6 @@ fn table_anchor<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     use pyo3::types::PyBytes;
     let builtins = py.import("builtins")?;
-    let none = || py.None().into_bound(py).into_any();
     if base.is_none() && end.lt(&body.len()?)? {
         let les = body.get_item(end)?;
         if les.getattr("id")?.eq(uc.getattr("X86_INS_LES")?)?
@@ -17868,9 +17858,9 @@ fn table_elem_kind<'py>(
                     .call_method1("add", (&capacity, 1))?
                     .eq(factor)?
                 {
-                    return Ok((("string", capacity)
+                    return Ok(("string", capacity)
                         .into_pyobject(py)?
-                        .into_any()));
+                        .into_any());
                 }
                 return Ok(none());
             }
@@ -18614,7 +18604,6 @@ fn record_folded_table<'py>(
 
 /// The `sweep_record_tables` displacement grouper.
 fn record_groups<'py>(
-    py: Python<'py>,
     op: &Bound<'py, PyAny>,
     builtins: &Bound<'py, PyAny>,
     by_factor: &Bound<'py, PyAny>,
@@ -19260,7 +19249,7 @@ fn sweep_record_tables(
     {
         let factor = factor?;
         for group in
-            record_groups(py, &op, &builtins, &by_factor, &factor)?
+            record_groups(&op, &builtins, &by_factor, &factor)?
         {
             if group.len() != 1 {
                 continue;
@@ -19608,7 +19597,7 @@ fn sweep_record_tables(
                 }
             }
             if let Some(sized) = shifted_sized {
-                let mut folded =
+                let folded =
                     pyo3::types::PySet::empty(py)?;
                 for (off, kind, _) in &sized {
                     if kind.eq("string")? {
@@ -19619,7 +19608,7 @@ fn sweep_record_tables(
                 }
                 folded.discard(py.None())?;
                 let extent = op.call_method1("mul", (&count, &factor))?;
-                let mut superseded = pyo3::types::PySet::empty(py)?;
+                let superseded = pyo3::types::PySet::empty(py)?;
                 for fb in folded.try_iter()? {
                     let fb = fb?;
                     if fb.is_none() {
@@ -19817,7 +19806,7 @@ fn sweep_record_tables(
                 Some(s) => s,
                 None => continue,
             };
-            let mut folded = pyo3::types::PySet::empty(py)?;
+            let folded = pyo3::types::PySet::empty(py)?;
             for (off, kind, _) in &sized {
                 if kind.eq("string")? {
                     folded.add(record_folded_table(
@@ -19827,7 +19816,7 @@ fn sweep_record_tables(
             }
             folded.discard(py.None())?;
             let extent = op.call_method1("mul", (&count, &factor))?;
-            let mut superseded = pyo3::types::PySet::empty(py)?;
+            let superseded = pyo3::types::PySet::empty(py)?;
             for fb in folded.try_iter()? {
                 let fb = fb?;
                 if fb.is_none() {

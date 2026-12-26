@@ -13289,6 +13289,12 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Rust 1.100.0: all-target checks and release builds ran
+  without compiler warnings for standalone Rust and the Python extension.
+  The extension now propagates errors when inserting procedure header
+  spans into the Python dictionary. Standalone library and two integration
+  suites passed 316 tests; core pytest passed 1,100. BOMBKI `--only-main`
+  took 1.277 s standalone and 5.062 s through `de.py` with the extension.
 - 2026-12-25 Refreshed `synthetic.json` after reviewing the differences
   from 78ea27c8. Two runs agreed on 54 added and 35 removed findings.
   A2's initialization is in the `for` header; N12's byte store is now

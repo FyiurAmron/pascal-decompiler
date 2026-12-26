@@ -267,7 +267,7 @@ pub mod bridge {
                 let fk = builtins
                     .call_method1("format", (key, ""))?
                     .extract::<String>()?;
-                let mut err = pyo3::exceptions::PyValueError::new_err(
+                let err = pyo3::exceptions::PyValueError::new_err(
                     format!(
                         "config {fs}: [output] {fk} must be a boolean (yes/no)"
                     ),

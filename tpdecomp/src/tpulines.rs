@@ -756,26 +756,23 @@ pub fn reflow_body(
     let (mut i, mut j) = (0usize, 0usize);
     let mut n = grouped.len();
     let m = entries.len();
-    macro_rules! blanks_to_nonzero {
-        () => {{
-            while j < m && entries[j] == 0 {
-                out.push(String::new());
-                prev_asm = false;
-                j += 1;
-            }
-            j < m
-        }};
-    }
     while i < n {
         let (kind, texts, size) = (
             grouped[i].kind.clone(),
             grouped[i].texts.clone(),
             grouped[i].size,
         );
-        if kind == ItemKind::Asm {
-            if !blanks_to_nonzero!() {
+        if matches!(kind, ItemKind::Asm | ItemKind::Stmt | ItemKind::Fused) {
+            while j < m && entries[j] == 0 {
+                out.push(String::new());
+                prev_asm = false;
+                j += 1;
+            }
+            if j >= m {
                 return None;
             }
+        }
+        if kind == ItemKind::Asm {
             let need = texts.len();
             if j + need > m || (size - entries[j]).abs() > tol {
                 return None;
@@ -788,9 +785,6 @@ pub fn reflow_body(
             j += need;
             i += 1;
         } else if kind == ItemKind::Stmt || kind == ItemKind::Fused {
-            if !blanks_to_nonzero!() {
-                return None;
-            }
             if kind == ItemKind::Fused && entries[j] < size - tol {
                 split_fused(&mut grouped, i, entries[j])?;
                 n = grouped.len();
