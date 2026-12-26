@@ -9,6 +9,9 @@ use crate::s6::MInsn;
 use crate::value_records::ValueRecord;
 use indexmap::IndexMap;
 
+#[path = "local_field_remainder.rs"]
+mod local;
+
 struct Update {
     param: i64,
     field: i64,
@@ -167,7 +170,22 @@ pub(crate) fn declare(
 }
 
 impl Engine {
+    fn remainder_local(&self, store: i64) -> Option<&str> {
+        let dest = self.insns.get(store as usize)?;
+        let depth = self.frame_disp(store, 0x88, 0)?;
+        let (local, kind) = self.ctx.frame_locals.get(&depth)?;
+        if !matches!(kind.as_str(), "byte" | "shortint") || depth <= 128 && dest.raw.len() == 4 {
+            return None;
+        }
+        Some(local)
+    }
+
     pub(super) fn field_remainder(&mut self, pos: i64) -> Option<i64> {
+        if self.ctx.g_plus {
+            if let Some(stop) = self.local_field_remainder(pos) {
+                return Some(stop);
+            }
+        }
         let code = self.insns.get(pos as usize..)?;
         let u = update(code)?;
         if !self.has_link() || code[1..=u.store].iter().any(|i| {
@@ -186,12 +204,7 @@ impl Engine {
         let (lhs, rhs) = if dest.raw[0] == 0x26 {
             (format!("with {record} do {field}"), field)
         } else {
-            let depth = self.frame_disp(pos + u.store as i64, 0x88, 0)?;
-            let (local, kind) = self.ctx.frame_locals.get(&depth)?;
-            if !matches!(kind.as_str(), "byte" | "shortint") || (depth <= 128 && dest.raw.len() == 4) {
-                return None;
-            }
-            (local.clone(), format!("{record}.{field}"))
+            (self.remainder_local(pos + u.store as i64)?.to_owned(), format!("{record}.{field}"))
         };
         let rhs = if u.signed { format!("ShortInt({rhs})") } else { rhs };
         let line = format!("  {lhs} := ({rhs} + {}) mod {};", u.add, u.divisor);
