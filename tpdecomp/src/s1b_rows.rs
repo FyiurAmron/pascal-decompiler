@@ -8891,7 +8891,9 @@ impl Engine {
                 return RowVerdict::Commit(stop);
             }
         }
-        if self.ctx.g_plus && !self.ctx.main_body && self.insns[pos as usize].raw.first() == Some(&0x8a) {
+        if self.ctx.g_plus && !self.ctx.main_body
+            && matches!(self.insns[pos as usize].raw.first(), Some(0x8a | 0xa0))
+        {
             if let Some((stop, line)) = self.matrix_byte_store(pos) {
                 self.commit_flat(pos, stop, line);
                 return RowVerdict::Commit(stop);
