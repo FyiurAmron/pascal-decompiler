@@ -6062,16 +6062,32 @@ impl Engine {
         let tail = self.else_tail_ok(first, body, otherwise)?;
         let (_, join, around) = tail;
         if !self.found.elses.iter().any(|(&outer, &(_, _, jump))| outer < first && jump == join)
-            || self.cond_crossed(first, join) || self.jumpers.contains_key(&around)
+            || self.cond_crossed(first, join)
             || self.jumpers.get(&otherwise)?.iter().any(|&addr| addr < first || addr >= body)
         {
             return None;
         }
         let index = *self.by_addr.get(&around)? as usize;
+        if !matches!(self.insns[index].raw.as_slice(), [0xeb, _]) {
+            return None;
+        }
+        if let Some(sources) = self.jumpers.get(&around) {
+            // After scanning the then arm, its final nested if/else may
+            // own the only jump here. No emitted goto may need this label.
+            let &[source] = sources.as_slice() else { return None };
+            if !self.found.elses.iter().any(|(&inner, &(_, end, skip))| {
+                inner >= body && inner < source && end == around && skip == source
+            }) {
+                return None;
+            }
+            let start = *self.by_addr.get(&otherwise)?;
+            let (_, literal, length) = s1a::writeln_call(&self.insns, start, &self.helper_names)?;
+            return (self.ctx.record_text.contains_key(&literal) && otherwise + length == join
+                && self.take_rtl(start, length)? == *self.by_addr.get(&join)?).then_some(tail);
+        }
         let call = self.insns.get(index.checked_sub(1)?)?;
         if call.addr < body || insn_end(call) != around || call.reloc
             || !matches!(call.raw.as_slice(), [0xe8, _, _])
-            || !matches!(self.insns[index].raw.as_slice(), [0xeb, _])
         {
             return None;
         }
@@ -12244,6 +12260,65 @@ impl Engine {
             && !outer.reloc && !done.reloc && !again.reloc
     }
 
+    // TPC retains the else skip after a goto to shared cleanup. The
+    // diagnostic can fall through or jump to that same cleanup. The
+    // jump at the join belongs to the enclosing statement.
+    fn diagnostic_else_skip(&mut self, pos: i64) -> Option<i64> {
+        let [success, skip] = self.insns.get(pos as usize - 1..=pos as usize)? else {
+            return None;
+        };
+        let (cleanup, _, end) = self.found.gotos.get(&success.addr)?;
+        let otherwise = skip.end();
+        let join = skip.branch_target?;
+        if *end != skip.addr || !matches!(success.raw.as_slice(), [0xe9, _, _])
+            || !matches!(skip.raw.as_slice(), [0xeb, 1..=127])
+            || self.jumpers.contains_key(&skip.addr) || self.consumed.contains(&pos)
+            || *cleanup <= join || !self.by_addr.contains_key(cleanup)
+        {
+            return None;
+        }
+        let last = *self.by_addr.get(&join)? as usize;
+        if self.insns[last].id != X86_INS_JMP {
+            return None;
+        }
+        let arm = self.insns.get(pos as usize + 1..last)?;
+        let (tail, calls) = arm.split_last()?;
+        let calls = if tail.id == X86_INS_JMP {
+            if tail.reloc || tail.branch_target != Some(*cleanup) || s1a::shortenable_jump(tail) {
+                return None;
+            }
+            calls
+        } else {
+            arm
+        };
+        if !calls.iter().any(|i| i.id == X86_INS_LCALL)
+            || calls.iter().any(|i| i.branch_target.is_some())
+            || arm[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let (&first, &(_, _, body)) = self.found.conds.iter().rev().find(|(addr, c)| {
+            c.0 == otherwise && c.2 <= success.addr && !self.found.elses.contains_key(*addr)
+        })?;
+        let head = *self.by_addr.get(&first)?;
+        let len = *self.by_addr.get(&body)? - head;
+        if len <= 0 {
+            return None;
+        }
+        // Validate both arms with the local cleanup as the permitted exit.
+        let (_, trail, _, _) = s1a::check_then_else_body(
+            &self.insns, head, len, otherwise, *cleanup, &self.by_addr,
+            &self.label_addrs, &self.jumpers, true,
+        )?;
+        if trail != pos || self.cond_crossed(first, join) {
+            return None;
+        }
+        self.found.conds.get_mut(&first)?.0 = join;
+        self.found.elses.insert(first, (otherwise, join, skip.addr));
+        self.consumed.insert(pos);
+        Some(pos + 1)
+    }
+
     /// Twin of `attempt_bare_goto`: source-level goto.
     pub fn attempt_bare_goto(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
@@ -12256,7 +12331,27 @@ impl Engine {
         if let Some(stop) = self.split_loop_transfers(pos) {
             return RowVerdict::Commit(stop);
         }
+        if pos > 0 {
+            if let Some(stop) = self.diagnostic_else_skip(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let first = crate::span::at(&self.insns, pos);
+        // Retry the compound header once its nested else has been recorded.
+        // Leave the diagnostic itself to the ordinary WriteLn row.
+        if first.raw.first() == Some(&0xeb) && self.jumpers.contains_key(&first.addr) {
+            let otherwise = first.end();
+            if let Some((&head, &(body, _, _))) = self.found.ors.iter()
+                .find(|&(&head, &(_, end, _))| end == otherwise && !self.found.elses.contains_key(&head))
+            {
+                if let Some(tail) = self.string_chain_else(head, body, otherwise) {
+                    self.found.ors.get_mut(&head).unwrap().1 = tail.1;
+                    self.found.elses.insert(head, tail);
+                    self.consumed.insert(pos);
+                    return RowVerdict::Commit(pos + 1);
+                }
+            }
+        }
         if pos > 0 {
             let prev = crate::span::at(&self.insns, pos - 1);
             // `if IOResult <> 0 then Exit` skips over the jump alone, and
