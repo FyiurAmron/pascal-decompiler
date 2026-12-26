@@ -6962,6 +6962,27 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // A taken string comparison enters the then-body directly; the
+    // indexed comparison skips it. Only fuse when the two landings agree.
+    fn string_or_word_field(&self, stop: i64, body: i64) -> Option<(String, i64, i64)> {
+        let first = self.insns.get((stop - 1) as usize)?;
+        if first.reloc || first.raw.len() != 2 || stop >= self.insns.len() as i64 {
+            return None;
+        }
+        let (field, kind, value, cmp) = self.ifield_cmp_head(stop, 2)?;
+        let skip = self.insns.get((cmp + 1) as usize)?;
+        if skip.end() != body || skip.reloc || skip.raw.len() != 2 {
+            return None;
+        }
+        let (rel, signed) = s1b_help::jcc_skip(skip.id, &skip.raw)?;
+        if (kind == "integer" && signed == Some("u"))
+            || (kind == "word" && (signed == Some("s") || value < 0))
+        {
+            return None;
+        }
+        Some((format!("({field} {rel} {value})"), skip.branch_target?, cmp + 2))
+    }
+
     /// Twin of `attempt_str_eq_local`: frame-local string if.
     pub fn attempt_str_eq_local(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.frame_locals.is_empty() && self.ctx.param_temps.is_empty()
@@ -7028,13 +7049,19 @@ impl Engine {
         {
             return RowVerdict::Abort;
         }
-        let statement = format!(
-            "  if {} {text} {} then",
-            variable.unwrap().0,
-            s1b_help::pas_string_literal(
-                self.ctx.record_text.get(&literal).unwrap()
-            )
-        );
+        let name = variable.unwrap().0;
+        let value = s1b_help::pas_string_literal(self.ctx.record_text.get(&literal).unwrap());
+        if let Some((right, join, end)) = self.string_or_word_field(stop, target) {
+            let taken = if text == "=" { "<>" } else { "=" };
+            let parts = vec![format!("({name} {taken} {value})"), right];
+            let span = self.take(pos, target - first_addr);
+            if span == Some(end) {
+                if let RowVerdict::Commit(next) = self.finish_num_or(pos, span, parts, target, join) {
+                    return RowVerdict::Commit(next);
+                }
+            }
+        }
+        let statement = format!("  if {name} {text} {value} then");
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Abort;
         }
