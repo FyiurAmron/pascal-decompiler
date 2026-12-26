@@ -129,7 +129,7 @@ pub fn trim_local_declarations(
             .filter_map(|&(counter, _, _)| counter.map(|c| &names[&c].0)).collect();
         for (name, typ, _) in &mut trimmed {
             if signed.contains(name) {
-                *typ = "Integer".into();
+                *typ = (if typ == "Byte" { "ShortInt" } else { "Integer" }).into();
             }
         }
         *declarations = trimmed;
@@ -374,6 +374,17 @@ pub fn partition_locals(
             }
         }
         let region = Region { lo, hi: depth, kind: "string" };
+        // One separately passed byte bounded on both sides by byte locals.
+        if !inside && region.size() == 1 && evidence.arguments.contains(&(depth - 1))
+            && evidence.arguments.contains(&depth) && !string_signals.contains(&depth)
+            && !evidence.caps.contains_key(&depth) && !evidence.buffers.contains_key(&depth)
+            && [depth - 1, depth + 1].iter().all(|d| {
+                scalars.iter().any(|r| r.hi == *d && r.kind == "byte")
+            })
+        {
+            scalars.push(Region::new(depth, 1, "byte"));
+            continue;
+        }
         if !inside && (2..=255).contains(&region.size()) && clean(region) {
             // Separate byte addresses at the end of a var argument run
             // outweigh a gap-only string[1] (probes/py/byte_tail_probe.py).
@@ -449,7 +460,10 @@ pub fn partition_locals(
             combined.push(region);
         }
     }
-    render_locals(combined, sub_sp, temps, total, &evidence.arrays)
+    let (mut declarations, mut names) =
+        render_locals(combined, sub_sp, temps, total, &evidence.arrays)?;
+    merge_long_locals(body, &accesses, &mut declarations, &mut names);
+    Some((declarations, names))
 }
 
 fn append_pad(
@@ -505,6 +519,50 @@ fn render_locals(
     carve_frame_arrays(&mut declarations, &mut names, arrays);
     (declarations.iter().map(|(_, _, size)| size).sum::<i64>() == total)
         .then_some((declarations, names))
+}
+
+fn merge_long_locals(
+    body: &[MInsn], accesses: &[Vec<(i64, i64)>],
+    declarations: &mut LocalDeclarations, names: &mut LocalNames,
+) {
+    // Exclusive zero-extended DX:AX store and signed-high/unsigned-low
+    // compare identify a single LongInt local.
+    for (p, ins) in body.iter().enumerate() {
+        let [0x89, 0x86, a, b] = ins.raw.as_slice() else { continue };
+        if p == 0 || body[p - 1].raw != [0x31, 0xd2] {
+            continue;
+        }
+        let depth = -i64::from(i16::from_le_bytes([*a, *b]));
+        if depth <= 130 || [depth, depth - 2].iter().any(|d| {
+            names.get(d).is_none_or(|v| v.1 != "word")
+        }) {
+            continue;
+        }
+        let refs: Vec<_> = accesses.iter().enumerate().flat_map(|(n, ops)| {
+            ops.iter().filter_map(move |&(off, width)| {
+                (off < 4 - depth && off + width.max(1) > -depth).then_some(n)
+            })
+        }).collect();
+        if refs.len() != 4 || refs[..2] != [p, p + 1] || refs[3] != refs[2] + 3 {
+            continue;
+        }
+        let q = refs[2];
+        let [c, d] = ((2 - depth) as i16).to_le_bytes();
+        if q + 4 >= body.len() || body[p + 1].raw != [0x89, 0x96, c, d]
+            || body[q].raw != [0x3b, 0x96, c, d] || body[q + 1].raw != [0x7f, 8]
+            || body[q + 2].raw != [0x7c, 8] || body[q + 3].raw != [0x3b, 0x86, *a, *b]
+            || body[q + 4].raw != [0x76, 2]
+        {
+            continue;
+        }
+        let name = names[&depth].0.clone();
+        let pair = [(names[&(depth - 2)].0.clone(), "Word".into(), 2), (name.clone(), "Word".into(), 2)];
+        if let Some(n) = declarations.windows(2).position(|w| w == pair) {
+            declarations.splice(n..n + 2, [(name.clone(), "LongInt".into(), 4)]);
+            names.shift_remove(&(depth - 2));
+            names.insert(depth, (name, "longint".into()));
+        }
+    }
 }
 
 #[cfg(all(test, not(feature = "python")))]
