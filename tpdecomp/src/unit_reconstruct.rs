@@ -10704,6 +10704,16 @@ fn param_arg_text(
     };
     if slot.getattr("size")?.eq(2)? {
         let setup = instructions.get_item(pos)?;
+        if setup.getattr("raw")?.eq(PyBytes::new(py, b"\x31\xc0"))?
+            && slot.getattr("typename")?.eq("Word")?
+        {
+            let next = pos.extract::<isize>()? + 1;
+            if next < instructions.len()? as isize
+                && instructions.get_item(next)?.getattr("raw")?.eq(PyBytes::new(py, b"\x50"))?
+            {
+                return Ok(Some(pyo3::types::PyString::new(py, "0").into_any().unbind()));
+            }
+        }
         if setup.getattr("id")?.eq(uc.getattr("X86_INS_PUSH")?)? {
             if setup
                 .getattr("raw")?
@@ -10890,6 +10900,23 @@ fn param_arg_text(
         {
             return Ok(None);
         }
+        if slot.getattr("typename")?.eq("Boolean")? {
+            let raw = setup.getattr("raw")?.extract::<Vec<u8>>()?;
+            if let [0xa0, lo, hi] = raw.as_slice() {
+                let next = instructions.get_item(op.call_method1("add", (pos, 1))?)?;
+                let addr = u16::from_le_bytes([*lo, *hi]);
+                let entry = variables.call_method1("get", (addr,))?;
+                if next.getattr("raw")?.eq(PyBytes::new(py, b"\x50"))?
+                    && !entry.is_none()
+                    && (entry.get_item(1)?.eq("byte")? || entry.get_item(1)?.eq("shortint")?)
+                {
+                    let name = entry.get_item(0)?;
+                    return Ok(Some(pyo3::types::PyString::new(
+                        py, &format!("Boolean({prefix}{name})"),
+                    ).into_any().unbind()));
+                }
+            }
+        }
         let vec = re_mod.call_method1(
             "match",
             (
@@ -10898,7 +10925,18 @@ fn param_arg_text(
             ),
         )?;
         if !vec.is_none() {
-            if slot.getattr("typename")?.ne("Byte")? {
+            let boolean = slot.getattr("typename")?.eq("Boolean")?;
+            if boolean {
+                if vec.call_method1("group", (1,))?.ne("al")?
+                    || vec.call_method1("group", (3,))?.ne("-")?
+                    || instructions
+                        .get_item(op.call_method1("add", (pos, 1))?)?
+                        .getattr("raw")?
+                        .ne(PyBytes::new(py, b"\x50"))?
+                {
+                    return Ok(None);
+                }
+            } else if slot.getattr("typename")?.ne("Byte")? {
                 return Ok(None);
             }
             let name;
@@ -10960,6 +10998,13 @@ fn param_arg_text(
                     return Ok(None);
                 }
                 name = entry.get_item(0)?;
+            }
+            if boolean {
+                if entry.get_item(1)?.ne("byte")? {
+                    return Ok(None);
+                }
+                let text = format!("Boolean({})", name.str()?);
+                return Ok(Some(text.into_pyobject(py)?.into_any().unbind()));
             }
             if entry.get_item(1)?.eq("byte")? {
                 return Ok(Some(name.unbind()));

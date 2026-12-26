@@ -775,7 +775,14 @@ impl Engine {
         );
         let text = s1b_help::ifield_counter_text(&self.ctx, &counter_arg)?;
         let field_ref =
-            s1b_help::record_field_ref(&self.ctx, &text, factor, base, width)?;
+            s1b_help::record_field_ref(&self.ctx, &text, factor, base, width);
+        if field_ref.is_none() && width == 1 && cmp_.raw[4] == 0 {
+            let field = s1b_help::record_string_ref(
+                &self.ctx, &text, factor, base, None, false,
+            )?;
+            return Some((format!("Length({field})"), "byte".into(), 0, end));
+        }
+        let field_ref = field_ref?;
         let fkind = s1b_help::ifield_kind(&self.ctx, factor, base, width)?;
         let mut imm = cmp_.raw[4] as i64;
         if width == 2 && imm >= 0x80 {

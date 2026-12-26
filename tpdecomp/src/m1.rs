@@ -2428,7 +2428,10 @@ pub fn str_mixed_arg_call(
         if pos + 1 < total {
             let setup = at(v, pos);
             let push = at(v, pos + 1);
-            if setup.id == X86_INS_MOV
+            // probes/py/string_zero_arg_probe.py: zero Word actual.
+            let zero = setup.raw.as_slice() == b"\x31\xc0"
+                && push.raw.as_slice() == b"\x50";
+            if (setup.id == X86_INS_MOV || zero)
                 && !setup.reloc
                 && push.id == X86_INS_PUSH
                 && !push.reloc
@@ -2958,6 +2961,17 @@ pub fn call_with_args(
             }
         }
         if !shapes_only {
+            // probes/py/ptrfieldarg_probe.py: word local, wide field add.
+            if ins.raw.starts_with(b"\x8b\x7e") || ins.raw.starts_with(b"\x8b\xbe") {
+                if let Some((_, field, arm)) = ptr_table_push_arm(v, pos) {
+                    if field != 0 && at(v, pos + arm - 3).raw.starts_with(b"\x81\xc7") {
+                        args.push(("ptable", 2, pos));
+                        pushed += 4;
+                        pos += arm;
+                        continue;
+                    }
+                }
+            }
             if let Some((_, arm)) = str_table_arm(v, pos) {
                 args.push(("table", 2, pos));
                 pushed += 4;

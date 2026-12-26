@@ -11330,22 +11330,70 @@ impl Engine {
         let mut ok = true;
         let mut kind_only = true;
         let mut provisional = Vec::new();
+        let args = if args.len() > declarable.len() {
+            let joined = crate::s3::global_long_args(&self.insns, args, |addr| {
+                self.ctx.variables.get(&addr).is_some_and(|entry| entry.1 == "longint")
+            });
+            if joined.len() != declarable.len() {
+                return RowVerdict::Next;
+            }
+            joined
+        } else {
+            args
+        };
+        let mut record_arg = false;
         for (slot, (kind, pushes, start)) in
             declarable.iter().zip(args.iter())
         {
+            if *kind == "ptable" {
+                let Some(((space, id, adjust, factor, base), field, _)) =
+                    crate::m1::ptr_table_push_arm(&self.insns, *start)
+                else {
+                    return RowVerdict::Next;
+                };
+                if slot.size != 4 || slot.typename != "string"
+                    || !matches!(self.ctx.frame_locals.get(&id).map(|v| v.1.as_str()),
+                                 Some("word" | "integer"))
+                {
+                    return RowVerdict::Next;
+                }
+                let Some((name, ty, Some(cap))) = s1b_help::ptr_table_field(
+                    &self.ctx, space, id, adjust, factor, base, field,
+                ) else {
+                    return RowVerdict::Next;
+                };
+                if ty != "string" {
+                    return RowVerdict::Next;
+                }
+                if slot.is_var && cap != 255 {
+                    self.ctx.vrelax.push(true);
+                }
+                items.push(name);
+                continue;
+            }
             if (slot.size == 2 && (*kind, *pushes) != ("word", 1))
                 || ((slot.size == 4 || slot.size == 6)
                     && (*kind, *pushes) != ("far", 2)
                     && (*kind, *pushes) != ("frame", 2)
                     && (*kind, *pushes) != ("table", 2)
+                    && (*kind, *pushes) != ("global_long", 2)
                     && (*kind, *pushes) != ("long", 2))
             {
                 ok = false;
                 kind_only = false;
                 break;
             }
+            if *kind == "table" {
+                if let Some(field) = s1b_help::record_string_arg(
+                    &self.ctx, &self.insns, *start, slot,
+                ) {
+                    record_arg = true;
+                    items.push(field);
+                    continue;
+                }
+            }
             let before = provisional.len();
-            let text = s1b_help::param_arg_text(
+            let mut text = s1b_help::param_arg_text(
                 &self.insns,
                 *start,
                 slot,
@@ -11362,6 +11410,19 @@ impl Engine {
                 Some(&mut provisional),
                 Some(&self.ctx.param_temps),
             );
+            if record_arg && text.is_none() && provisional.len() > before
+                && slot.is_var && slot.typename == "Word"
+            {
+                if let Some(crate::s1b::VsinkVote::Var(addr, need)) = provisional.last() {
+                    if let Some(entry) = self.ctx.variables.get(addr) {
+                        if need == "word" && entry.1 == "integer" {
+                            let name = s1b_help::var_text(&self.ctx, *addr, entry);
+                            text = Some(format!("Word({name})"));
+                            provisional.pop();
+                        }
+                    }
+                }
+            }
             if text.is_none() {
                 ok = false;
                 if provisional.len() == before {

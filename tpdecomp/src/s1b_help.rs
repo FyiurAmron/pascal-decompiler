@@ -925,6 +925,13 @@ pub fn param_arg_text(
     let frame = frame_locals.unwrap_or(&no_frame);
     if slot.size == 2 {
         let setup = crate::span::at(insns, pos);
+        if setup.raw.as_slice() == b"\x31\xc0"
+            && slot.typename == "Word"
+            && pos + 1 < insns.len() as i64
+            && crate::span::at(insns, pos + 1).raw.as_slice() == b"\x50"
+        {
+            return Some("0".into());
+        }
         if setup.id == X86_INS_PUSH {
             if setup.raw.len() >= 2
                 && setup.raw[..2] == [0xff, 0x36]
@@ -985,8 +992,30 @@ pub fn param_arg_text(
         if setup.id != X86_INS_MOV || pos + 1 >= insns.len() as i64 {
             return None;
         }
+        // probes/py/boolarg_probe.py: Boolean(global) keeps AL intact.
+        if slot.typename == "Boolean"
+            && setup.raw.len() == 3 && setup.raw[0] == 0xa0
+            && crate::span::at(insns, pos + 1).raw == [0x50]
+        {
+            let addr = u16::from_le_bytes([setup.raw[1], setup.raw[2]]);
+            let entry = variables.get(&i64::from(addr))?;
+            return matches!(entry.1.as_str(), "byte" | "shortint")
+                .then(|| format!("Boolean({prefix}{})", entry.0));
+        }
         let text = insn_text(setup);
         if let Some(vec) = pats.byte_cell.captures(&text) {
+            // probes/py/boolframe_probe.py: no AH cleanup or normalization.
+            if slot.typename == "Boolean" {
+                if &vec[1] != "al"
+                    || vec.get(3)?.as_str() != "-"
+                    || crate::span::at(insns, pos + 1).raw != [0x50]
+                {
+                    return None;
+                }
+                let depth = i64::from_str_radix(vec[4].strip_prefix("0x")?, 16).ok()?;
+                let entry = frame.get(&depth)?;
+                return (entry.1 == "byte").then(|| format!("Boolean({})", entry.0));
+            }
             if slot.typename != "Byte" {
                 return None;
             }
@@ -1261,6 +1290,34 @@ pub fn param_arg_text(
             digits.parse::<i64>().ok()?
         };
         if seg_text == "push ds" {
+            // Constant var Byte indices fold to DS offsets (probes/py/table_byte_arg.py).
+            // Only mutable zero-based global tables qualify, never Low aliases.
+            if !variables.contains_key(&value) && slot.is_var && slot.typename == "Byte"
+                && reg == "di" && setup.raw.first() == Some(&0xbf) && !setup.reloc
+            {
+                let mut actual = None;
+                for (&base, (count, stride, kind, cap)) in table_layouts? {
+                    if kind != "string" || !(2..=256).contains(stride)
+                        || *cap != Some(*stride - 1) || value <= base
+                    {
+                        continue;
+                    }
+                    let delta = value.checked_sub(base)?;
+                    let index = delta / *stride;
+                    let Some((name, ty)) = variables.get(&base) else { continue };
+                    if index >= *count || ty != "table"
+                        || name.rsplit('.').next()? != format!("G{base:04X}")
+                    {
+                        continue;
+                    }
+                    let offset = delta % *stride;
+                    if offset == 0 || actual.is_some() {
+                        return None;
+                    }
+                    actual = Some(format!("Byte({prefix}{name}[{index}][{offset}])"));
+                }
+                return actual;
+            }
             let entry = variables.get(&value)?;
             if slot.is_var {
                 let need = var_want(&slot.typename);
@@ -2008,6 +2065,56 @@ pub fn table_source_text(
             format!("{index_text} + {adjust}")
         };
     }
+    if let Some(field) = record_string_ref(ctx, &index_text, factor, base, capacity, true) {
+        return Some(field);
+    }
+    let layout = ctx.table_layouts.get(&base)?;
+    let var = ctx.variables.get(&base)?;
+    if layout.1 != factor || layout.2 != "string" || var.1 != "table" {
+        return None;
+    }
+    if capacity.is_some() && layout.3 != capacity {
+        return None;
+    }
+    let name = if ctx.local_tables.contains(&base) {
+        var.0.clone()
+    } else {
+        format!("{}{}", ctx.prefix, var.0)
+    };
+    Some(format!("{name}[{index_text}]"))
+}
+
+/// Value string from a scaled record (probes/py/record_arg.py).
+pub fn record_string_arg(
+    ctx: &SpanCtx,
+    insns: &[MInsn],
+    pos: i64,
+    slot: &ParamSlotMirror,
+) -> Option<String> {
+    if slot.size != 4 || slot.is_var || slot.typename != "string" {
+        return None;
+    }
+    let ((space, ident, adjust, factor, base), _) =
+        crate::m1::str_table_arm(insns, pos)?;
+    if s1a::index_counter_load(insns.get(pos as usize)?) != Some((space, ident, 1))
+        || counter_kind(ctx, "counter", space, ident)? != "byte"
+    {
+        return None;
+    }
+    let counter = IfieldCounter::from_counter4("counter", space, ident, adjust);
+    let text = ifield_counter_text(ctx, &counter)?;
+    record_string_ref(ctx, &text, factor, base, None, false)
+}
+
+/// Twin of `unit_reconstruct._record_string_ref`.
+pub fn record_string_ref(
+    ctx: &SpanCtx,
+    index_text: &str,
+    factor: i64,
+    base: i64,
+    capacity: Option<i64>,
+    allow_adjust: bool,
+) -> Option<String> {
     for (rec_base, layout) in ctx.record_layouts.iter() {
         if layout.stride != factor {
             continue;
@@ -2028,6 +2135,9 @@ pub fn table_source_text(
                         "{name}[{index_text}].F{off:04X}"
                     ));
                 }
+                if !allow_adjust {
+                    continue;
+                }
                 let folded = if index_text.contains(' ')
                     || index_text.contains('+')
                     || index_text.contains('-')
@@ -2045,20 +2155,7 @@ pub fn table_source_text(
             }
         }
     }
-    let layout = ctx.table_layouts.get(&base)?;
-    let var = ctx.variables.get(&base)?;
-    if layout.1 != factor || layout.2 != "string" || var.1 != "table" {
-        return None;
-    }
-    if capacity.is_some() && layout.3 != capacity {
-        return None;
-    }
-    let name = if ctx.local_tables.contains(&base) {
-        var.0.clone()
-    } else {
-        format!("{}{}", ctx.prefix, var.0)
-    };
-    Some(format!("{name}[{index_text}]"))
+    None
 }
 
 /// Twin of `unit_reconstruct._trunccall_at`: (call text, stop,
