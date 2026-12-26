@@ -132,13 +132,16 @@ impl Engine {
         (kind == "byte").then_some(name)
     }
 
+    pub(crate) fn unit_matrix_key(&self, hops: usize, dims: (i64, i64)) -> Option<(i64, String)> {
+        let owner = super::ancestor(&self.ctx.nested_owners, self.own_start()?, hops)?;
+        let alias = self.ctx.unit_arrays.get(&owner)?.2.get(&dims)?;
+        self.unit_array_key(hops, alias)
+    }
+
     fn matrix_element(&self, code: &[MInsn]) -> Option<(String, (i64, String))> {
-        let owner = self.ctx.nested_owners.get(&self.own_start()?)?;
-        let views = &self.ctx.unit_arrays.get(owner)?.2;
-        if views.is_empty() { return None; }
         let (dims, row, col) = address(code)?;
-        let alias = views.get(&dims)?;
-        let key = self.unit_array_key(1, alias)?;
+        let key = self.unit_matrix_key(1, dims)?;
+        let alias = &key.1;
         Some((format!("{alias}[{}, {}]", self.render_index_expr(&row)?, self.render_index_expr(&col)?), key))
     }
 

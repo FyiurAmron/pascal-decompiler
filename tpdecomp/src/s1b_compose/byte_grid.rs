@@ -182,6 +182,34 @@ mod tests {
     }
 
     #[test]
+    fn grid_case_preserves_list_order_and_rejects_an_extra_miss_entry() {
+        // Static TPC 7.0 {$G+}: JE enters the arm and JNE retests AL
+        // without repeating the selector. The list order survives compilation.
+        let bytes = [
+            0x8a, 0x46, 0xfe, 0x98, 0x8b, 0xd0, 0x8a, 0x46, 0xff, 0x98,
+            0x6b, 0xc0, 10, 0x8b, 0x7e, 4, 3, 0xf8, 3, 0xfa, 0x36, 0x8a, 0x45, 0x9c,
+            0x3c, 9, 0x74, 4, 0x3c, 3, 0x75, 3, 0x90, 0xeb, 9,
+            0x3c, 8, 0x74, 4, 0x3c, 5, 0x75, 1, 0x90, 0x90,
+        ];
+        let mut e = scan(&bytes, true);
+        e.ctx.compose = false;
+        e.ctx.nested_owners.insert(0, 64);
+        e.ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        e.ctx.frame_locals.insert(2, ("J".into(), "byte".into()));
+        e.jumpers.entry(35).or_default().push(32);
+        assert_eq!(e.attempt_case_ranges(0), crate::s1b::RowVerdict::Next);
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        e.jumpers.get_mut(&35).unwrap().pop();
+        assert_eq!(e.attempt_case_ranges(0), crate::s1b::RowVerdict::Commit(10));
+        let case = &e.found.cases[&0];
+        assert_eq!(case.2, "  case OuterGrid100x10[ShortInt(I), ShortInt(J)] of");
+        assert_eq!(case.3[0].4, "9, 3");
+        assert_eq!(case.3[1].4, "8, 5");
+        assert!(e.ctx.index_views.contains_key("OuterGrid100x10"));
+        assert!(!e.consumed.contains(&14) && !e.consumed.contains(&20));
+    }
+
+    #[test]
     fn complete_rows_inside_a_grandparent_pad() {
         // TPC 7.0 {$G+}: the prefix in this zero-storage view preserves
         // the two-link SS:[DI-1056h] access in TPD0176.P08B4.

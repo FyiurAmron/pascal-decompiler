@@ -280,11 +280,14 @@ impl Engine {
             return None;
         }
         let matrix = self.matrix_selector(pos);
+        let grid = if unit && matrix.is_none() { self.grid_case_selector(pos) } else { None };
         let v = &self.insns;
         let global = unit && matches!(v.get(pos)?.raw.as_slice(), [0xa0, _, _]);
         let mut nested_end = None;
         let (mut text, mut kind, byte) = if let Some((element, _)) = &matrix {
             (format!("ShortInt({element})"), "shortint".into(), true)
+        } else if let Some((element, _, _)) = &grid {
+            (element.clone(), "byte".into(), true)
         } else if global {
             // Unsigned range branches determine the selector's type even
             // when the recovered DS declaration is signed.
@@ -296,7 +299,7 @@ impl Engine {
             };
             (text, "byte".into(), true)
         } else { self.case_selector(pos)? };
-        if unit && matrix.is_none() && !global {
+        if unit && matrix.is_none() && grid.is_none() && !global {
             if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 128..=255]) {
                 return None;
             }
@@ -324,7 +327,11 @@ impl Engine {
         let index = |addr: i64| self.by_addr.get(&addr).map(|&at| at as usize);
         let span_end = v.last()?.end();
         let mut arms: Vec<CaseArm> = Vec::new();
-        let first_test = pos + if matrix.is_some() { 18 } else { 1 };
+        let first_test = match &grid {
+            Some((_, test, _)) => *test,
+            None if matrix.is_some() => pos + 18,
+            None => pos + 1,
+        };
         let mut claim: Vec<_> = (pos..first_test).collect();
         let mut end: Option<i64> = None;
         let mut else_addr = None;
@@ -393,6 +400,10 @@ impl Engine {
             || nested_end.is_some_and(|miss| end != miss || arms.len() != 1) {
             return None;
         }
+        if grid.is_some() && !self.valid_al_dispatch(pos as i64, &arms,
+            &claim.iter().map(|&at| at as i64).collect()) {
+            return None;
+        }
         if unit && (arms.len() < 2 && nested_end.is_none() || claim.iter().any(|&at| self.ctx.unlifted_sites.contains(&v[at].addr))
             || claim.iter().any(|&at| self.jumpers.get(&v[at].addr).is_some_and(|sources| {
                 at != pos && sources.iter().any(|&addr| {
@@ -428,6 +439,7 @@ impl Engine {
         }
         self.consumed.extend(claim.iter().map(|&at| at as i64));
         if let Some((_, key)) = matrix { self.found.array_refs.insert(key); }
+        if let Some((_, _, (name, view))) = grid { self.ctx.index_views.insert(name, view); }
         let first = v[first_test].addr;
         self.found.cases.insert(start, (first, end, header, arms, else_addr));
         Some(first_test)

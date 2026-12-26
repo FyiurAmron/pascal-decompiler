@@ -12,6 +12,16 @@ pub(super) struct Indexed {
 }
 
 impl Engine {
+    // A list case and a constant set test can start with the same
+    // indexed AL load. Keep the alias pending until all arms agree.
+    pub(crate) fn grid_case_selector(&self, start: usize) -> Option<(String, usize, (String, String))> {
+        if self.insns.get(start)?.raw.first() != Some(&0x8a) || self.ctx.outer_buffers.is_empty() {
+            return None;
+        }
+        let member = self.indexed_member(start)?;
+        Some((member.text, member.load + 1, member.view?))
+    }
+
     pub(super) fn indexed_member(&self, start: usize) -> Option<Indexed> {
         let pos = start as i64;
         let code = self.insns.get(start..)?;
@@ -62,7 +72,7 @@ impl Engine {
     }
 
     fn grid_member(&self, pos: i64) -> Option<Indexed> {
-        if self.ctx.outer_buffers.is_empty() || !self.has_link() {
+        if (self.ctx.outer_buffers.is_empty() && self.ctx.unit_arrays.is_empty()) || !self.has_link() {
             return None;
         }
         let code = self.insns.get(pos as usize..)?;
@@ -113,10 +123,52 @@ impl Engine {
         if operand[0] & 0x38 != 0 {
             return None;
         }
+        // A nearer pad can hide the storage name while the owner's
+        // previously established matrix alias remains visible.
+        if let Some(key) = self.unit_matrix_key(hops, (depth, stride)) {
+            return Some(Indexed {
+                text: format!("{}[{row}, {column}]", key.1), load: pos as usize + at + 2,
+                view: None, key: Some(key),
+            });
+        }
         let grid = self.byte_grid_view(hops, depth, stride)?;
         Some(Indexed {
             text: format!("{}[{row}, {column}]", grid.expression), load: pos as usize + at + 2,
             view: Some((grid.name, grid.declaration)), key: None,
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn membership_uses_visible_grandparent_matrix_without_its_pad() {
+    let bytes = [
+        0x8a, 0x46, 0xfd, 0x30, 0xe4, 0x8b, 0xd0,
+        0x8a, 0x46, 0xfe, 0x30, 0xe4, 0x6b, 0xc0, 10,
+        0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8, 3, 0xfa,
+        0x36, 0x8a, 0x45, 0x9c,
+        0x3c, 1, 0x72, 15, 0x3c, 3, 0x76, 8,
+        0x3c, 5, 0x72, 7, 0x3c, 7, 0x77, 3, 0xff, 0x46, 0xfa,
+    ];
+    let mut ctx = crate::s1b::SpanCtx {
+        g_plus: true, spans: vec![0, 64, 128], body_end: bytes.len() as i64,
+        nested_owners: [(0, 64), (64, 128)].into(), ..Default::default()
+    };
+    ctx.slots.push(crate::model::ParamSlotMirror {
+        offset: 4, size: 2, typename: "Word".into(), capacity: None,
+        is_link: true, is_result: false, is_var: false,
+    });
+    ctx.frame_locals.insert(2, ("I".into(), "byte".into()));
+    ctx.frame_locals.insert(3, ("J".into(), "byte".into()));
+    ctx.unit_arrays.entry(128).or_default().2.insert((100, 10), "Cells".into());
+    let code = crate::s6::disassemble_rs(&bytes, 0, &Default::default());
+    let mut e = Engine::new(code, ctx, false);
+    e.ctx.unit_arrays.entry(64).or_default().2.insert((100, 10), "Cells".into());
+    assert_eq!(e.commit_membership(0), None);
+    assert!(e.found.array_refs.is_empty());
+    e.ctx.unit_arrays.shift_remove(&64);
+    assert_eq!(e.commit_membership(0), Some(19));
+    assert_eq!(e.found.conds[&0].1, "  if Cells[I, J] in [1..3, 5..7] then");
+    assert!(e.found.array_refs.contains(&(128, "Cells".into())));
+    assert!(e.ctx.index_views.is_empty());
 }
