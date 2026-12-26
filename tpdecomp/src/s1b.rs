@@ -1190,6 +1190,45 @@ impl Engine {
         self.commit_cond_scoped(Some(got), pos, Some(&text), true, false)
     }
 
+    /// `(N >= low) and (N <= high)` with a shared short else branch.
+    /// The signed high-word test skips the unsigned low-word comparison
+    /// on success, first to the second test, then to the body.
+    fn commit_long_interval(&mut self, pos: i64) -> Option<i64> {
+        let rows = self.insns.get(pos as usize..pos as usize + 10)?;
+        for half in rows.chunks_exact(5) {
+            if !matches!(half[0].raw.as_slice(), [0x83, 0x3e, _, _, 0])
+                || half[1].branch_target != Some(half[4].end())
+                || half[2].branch_target != rows[4].branch_target
+                || half[4].branch_target != rows[4].branch_target
+            {
+                return None;
+            }
+        }
+        for (i, op) in [(1, 0x7f), (2, 0x7c), (4, 0x72), (6, 0x7c), (7, 0x7f), (9, 0x77)] {
+            if rows[i].reloc || rows[i].raw.len() != 2 || rows[i].raw[0] != op {
+                return None;
+            }
+        }
+        let (off, low) = s1a::long_cmp(&rows[3])?;
+        let (other, high) = s1a::long_cmp(&rows[8])?;
+        if off != other || off > 0xfffc || rows[0].raw != rows[5].raw
+            || s1a::long_cmp(&rows[0])? != (off + 2, 0) || rows[5].reloc
+            || (rows[3].raw.len() == 5) != (-128..=127).contains(&low)
+            || (rows[8].raw.len() == 5) != (-128..=127).contains(&high)
+        {
+            return None;
+        }
+        let entry = self.ctx.variables.get(&off)?;
+        if entry.1 != "longint" {
+            return None;
+        }
+        let name = crate::s1b_help::var_text(&self.ctx, off, entry);
+        let cond = format!("({name} >= {}) and ({name} <= {})", low & 0xffff, high & 0xffff);
+        let length = rows[9].end() - rows[0].addr;
+        let got = ("long".into(), off, low, true, 2, "ge".into(), rows[4].branch_target?, length);
+        self.commit_cond_else(pos, &got, &cond)
+    }
+
     /// Twin of `attempt_long_if`: LongInt relational header if.
     pub fn attempt_long_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.commit_byte_diff(pos) {
@@ -1206,6 +1245,11 @@ impl Engine {
         }
         if let Some(stop) = self.commit_local_long_le(pos) {
             return RowVerdict::Commit(stop);
+        }
+        if self.ctx.allow_near_long_else {
+            if let Some(stop) = self.commit_long_interval(pos) {
+                return RowVerdict::Commit(stop);
+            }
         }
         let got = s1a::long_cond(&self.insns, pos);
         let alternative = self.ctx.allow_near_long_else.then(|| got.clone()).flatten();
@@ -2390,5 +2434,46 @@ pub mod probe {
         m.add_function(wrap_pyfunction!(found_roundtrip, m)?)?;
         m.add_class::<LockstepEngine>()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod long_interval_tests {
+    use super::*;
+
+    fn interval() -> Engine {
+        // Static TPC 7.01, N: LongInt; B: Byte;
+        // if (N >= 1000) and (N <= 3000) then B := 2 else B := 1;
+        let code = [
+            0x83, 0x3e, 0x52, 0, 0, 0x7f, 10, 0x7c, 32,
+            0x81, 0x3e, 0x50, 0, 0xe8, 3, 0x72, 24,
+            0x83, 0x3e, 0x52, 0, 0, 0x7c, 10, 0x7f, 15,
+            0x81, 0x3e, 0x50, 0, 0xb8, 11, 0x77, 7,
+            0xc6, 6, 0x54, 0, 2, 0xeb, 5, 0xc6, 6, 0x54, 0, 1,
+        ];
+        let mut ctx = SpanCtx {
+            body_end: code.len() as i64, allow_near_long_else: true,
+            main_body: true, ..Default::default()
+        };
+        ctx.variables.insert(0x50, ("N".into(), "longint".into()));
+        Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn both_bounds_share_one_else() {
+        let mut e = interval();
+        assert!(matches!(e.attempt_long_if(0), RowVerdict::Commit(10)));
+        assert_eq!(e.found.conds[&0], (46, "  if (N >= 1000) and (N <= 3000) then".into(), 34));
+        assert_eq!(e.found.elses[&0], (41, 46, 39));
+    }
+
+    #[test]
+    fn reject_other_cell_or_different_failure_target() {
+        let mut e = interval();
+        e.insns[8].raw[2] += 4;
+        assert!(e.commit_long_interval(0).is_none());
+        let mut e = interval();
+        e.insns[9].branch_target = Some(46);
+        assert!(e.commit_long_interval(0).is_none());
     }
 }
