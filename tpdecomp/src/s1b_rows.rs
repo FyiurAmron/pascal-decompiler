@@ -6789,11 +6789,16 @@ impl Engine {
 
     /// Twin of `attempt_upcase`.
     pub fn attempt_upcase(&mut self, pos: i64) -> RowVerdict {
-        if self.ctx.compose {
+        if self.ctx.compose || (self.ctx.bundle_rows && self.ctx.g_plus) {
             if let Some(stop) = self.outer_char_store(pos) {
                 return RowVerdict::Commit(stop);
             }
-            if let Some(stop) = self.frame_indexed_upcase(pos) {
+            if self.ctx.compose {
+                if let Some(stop) = self.frame_indexed_upcase(pos) {
+                    return RowVerdict::Commit(stop);
+                }
+            }
+            if let Some(stop) = self.buffer_upcase(pos) {
                 return RowVerdict::Commit(stop);
             }
         }

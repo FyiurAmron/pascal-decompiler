@@ -1,4 +1,4 @@
-//! Indexed character assignments through a nested procedure's static link.
+//! Indexed character assignments in local and enclosing frames.
 
 use crate::frame_layout::displacement;
 use crate::s1a::char_literal;
@@ -8,13 +8,52 @@ use crate::s6::MInsn;
 const LINK: [u8; 3] = [0x8b, 0x7e, 4];
 
 impl Engine {
+    // A one-based array folds the bias into [BP+DI+disp]. Keep the byte
+    // buffer intact for file I/O and add the alias only on commit.
+    pub(crate) fn frame_char_cell(&self, code: &[MInsn]) -> Option<(String, String, String)> {
+        let [load, extend, di, read, ..] = code else { return None };
+        if !self.ctx.g_plus || di.raw != [0x8b, 0xf8] {
+            return None;
+        }
+        let [0x8a, 0x43 | 0x83, disp @ ..] = read.raw.as_slice() else { return None };
+        let depth = -displacement(disp)? - 1;
+        let (anchor, size) = self.ctx.frame_buffers.get(&depth)?;
+        if !(1..=depth).contains(size) { return None }
+        let name = format!("Chars{anchor}");
+        let view = format!("array[1..{size}] of Char absolute {anchor}");
+        if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &view) {
+            return None;
+        }
+        let index = self.char_subscript(load, extend)?;
+        Some((format!("{name}[{index}]"), name, view))
+    }
+
+    pub(super) fn buffer_upcase(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..11)?;
+        let (cell, name, view) = self.frame_char_cell(code)?;
+        if code[4].raw != [0x50] || !self.is_helper(&code[5], "upcase")
+            || code[6].raw != [0x8a, 0xd0]
+            || !code[..3].iter().zip(&code[7..10]).all(|(a, b)| a.raw == b.raw)
+            || code[10].raw.strip_prefix(&[0x88, code[3].raw[1] + 0x10]) != Some(&code[3].raw[2..])
+            || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr))
+        {
+            return None;
+        }
+        let stop = self.straight_group(pos, code.len())?;
+        self.take_rtl(pos, code[10].end() - code[0].addr)?;
+        self.ctx.index_views.insert(name, view);
+        self.commit_flat(pos, stop, format!("  {cell} := UpCase({cell});"));
+        Some(stop)
+    }
+
     pub(super) fn outer_char_store(&mut self, pos: i64) -> Option<i64> {
         if !self.has_link() {
             return None;
         }
         let code = self.insns.get(pos as usize..)?;
         let (count, line) = if code.first()?.raw == LINK {
-            if !self.ctx.g_plus {
+            // Only the indexed UpCase arm below is verified in linked units.
+            if !self.ctx.compose || !self.ctx.g_plus {
                 return None;
             }
             (16, self.outer_row_char(code.get(..16)?)?)
@@ -36,7 +75,6 @@ impl Engine {
         let [load, extend, link, add, read, push, call, save, _, _, _, _, store] = code else {
             return None;
         };
-        let [0x8a, 0x46 | 0x86, local @ ..] = load.raw.as_slice() else { return None };
         let [0x36, 0x8a, 0x45 | 0x85, disp @ ..] = read.raw.as_slice() else { return None };
         if link.raw != LINK || add.raw != [3, 0xf8] || push.raw != [0x50]
             || !self.is_helper(call, "upcase") || save.raw != [0x8a, 0xd0]
@@ -46,14 +84,19 @@ impl Engine {
             return None;
         }
         let (string, _) = self.outer_string_slot(displacement(disp)?)?;
+        let subscript = self.char_subscript(load, extend)?;
+        let cell = format!("{string}[{subscript}]");
+        Some(format!("  {cell} := UpCase({cell});"))
+    }
+
+    fn char_subscript(&self, load: &MInsn, extend: &MInsn) -> Option<String> {
+        let [0x8a, 0x46 | 0x86, local @ ..] = load.raw.as_slice() else { return None };
         let (index, kind) = self.ctx.frame_locals.get(&-displacement(local)?)?;
-        let subscript = match (extend.raw.as_slice(), kind.as_str()) {
+        Some(match (extend.raw.as_slice(), kind.as_str()) {
             ([0x98], "shortint") | ([0x30, 0xe4], "byte") => index.clone(),
             ([0x98], "byte") => format!("ShortInt({index})"),
             _ => return None,
-        };
-        let cell = format!("{string}[{subscript}]");
-        Some(format!("  {cell} := UpCase({cell});"))
+        })
     }
 
     // The column expression is saved first, then the row sum is

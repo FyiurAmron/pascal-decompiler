@@ -47,6 +47,16 @@ impl Engine {
             (source, "byte".into(), start + 1)
         } else if let Some((source, load)) = self.mem_byte_source(start) {
             (source, "byte".into(), load)
+        } else if let Some((source, name, view)) = self.frame_char_cell(code.get(start..)?) {
+            let load = start + 3;
+            self.straight_group(start as i64, 4)?;
+            if code[start + 1..=load].iter().any(|i| self.label_addrs.contains(&i.addr)) {
+                return None;
+            }
+            indexed = Some(index::Indexed {
+                text: source.clone(), load, view: Some((name, view)), key: None,
+            });
+            (source, "char".into(), load)
         } else {
             let member = self.indexed_member(start)?;
             let load = member.load;
@@ -65,7 +75,7 @@ impl Engine {
             let range = matches!(lower.raw.as_slice(), [0x72 | 0x73 | 0x7c | 0x7d, _]);
             if range {
                 let sign = lower.raw[0] >= 0x7c;
-                if *signed.get_or_insert(sign) != sign || sign && indexed.is_none() {
+                if *signed.get_or_insert(sign) != sign || sign && (indexed.is_none() || kind == "char") {
                     return None;
                 }
                 i += 2;
@@ -123,6 +133,11 @@ impl Engine {
             }
             break;
         }
+        // The frame character form is only verified with a replacement
+        // on fall-through. Leave other indexed conditions to their parsers.
+        if kind == "char" && indexed.is_some() && miss? != code.get(i)?.addr {
+            return None;
+        }
         // A single excluded range branches below Lo into the body
         // and skips it for AL <= Hi. Above Hi falls through.
         let inverted = runs.len() == 1 && load == start && i == start + 5
@@ -163,6 +178,38 @@ impl Engine {
         })
     }
 
+    // On a miss TPC recomputes the same subscript and replaces the
+    // character. Every hit must skip exactly that assignment.
+    fn replace_excluded_char(&mut self, start: usize, next: usize, hit: i64, test: &str) -> Option<i64> {
+        let code = self.insns.get(start..next + 4)?;
+        let (cell, name, view) = self.frame_char_cell(code)?;
+        let body = next - start;
+        let store = &code[body + 3];
+        let [value] = store.raw.strip_prefix(&[0xc6, code[3].raw[1]])?.strip_prefix(&code[3].raw[2..])? else {
+            return None;
+        };
+        if store.end() != hit || !code[..3].iter().zip(&code[body..]).all(|(a, b)| a.raw == b.raw)
+            || code.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || code.windows(2).any(|p| p[0].end() != p[1].addr)
+            || code[1..].iter().any(|i| {
+                if i.addr == code[body].addr {
+                    self.jumpers.get(&i.addr).is_none_or(|from| from.iter().any(|a| !(code[4].addr..i.addr).contains(a)))
+                } else {
+                    self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr)
+                }
+            })
+        {
+            return None;
+        }
+        let line = format!("  if not ({test}) then {cell} := {};", s1a::char_literal(i64::from(*value)));
+        if line.len() > STATEMENT_CAP { return None }
+        let pos = start as i64;
+        let stop = self.take(pos, hit - code[0].addr)?;
+        self.ctx.index_views.insert(name, view);
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
     pub(super) fn commit_membership(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus {
             return None;
@@ -170,9 +217,12 @@ impl Engine {
         let start = pos as usize;
         let Test { mut text, memory, hit, mut miss, mut next, indexed, signed_labels } = self.membership_test(start)?;
         if self.insns.get(next)?.addr == miss {
+            if indexed.is_some() {
+                return self.replace_excluded_char(start, next, hit, &text);
+            }
             // (X in A) or ((X in B) and (G = K))
             let right = self.membership_test(next)?;
-            if indexed.is_some() || right.indexed.is_some() || right.hit != self.insns.get(right.next)?.addr {
+            if right.indexed.is_some() || right.hit != self.insns.get(right.next)?.addr {
                 return None;
             }
             let guard = s1a::num_cond(&self.insns, right.next as i64, false)?;
