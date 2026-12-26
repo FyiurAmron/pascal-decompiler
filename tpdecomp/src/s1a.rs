@@ -4905,6 +4905,48 @@ pub fn frame_char_store(
     Some((base, counter, source, widened, store.end() - load.addr))
 }
 
+/// Read a character using an adjusted byte index.
+pub fn frame_char_read(
+    v: &[MInsn],
+    index: i64,
+) -> Option<(i64, i64, i64, i64, i64)> {
+    let row = v.get(index as usize..)?;
+    let load = row.first()?;
+    if load.raw.len() != 4 || !load.raw.starts_with(b"\x8a\x86")
+        || row.get(1)?.raw != [0x30, 0xe4]
+    {
+        return None;
+    }
+    let (adjust, pos) = match row.get(2)?.raw.as_slice() {
+        [0x40] if row.get(3)?.raw == [0x40] => (2, 4),
+        [0x40] => (1, 3),
+        [5, lo, hi] => {
+            let n = i64::from(i16::from_le_bytes([*lo, *hi]));
+            if n < 3 {
+                return None;
+            }
+            (n, 3)
+        }
+        _ => return None,
+    };
+    let read = row.get(pos + 1)?;
+    let store = row.get(pos + 2)?;
+    if row[..pos + 3].iter().any(|i| i.reloc)
+        || row[pos].raw != [0x8b, 0xf8]
+        || read.raw.len() != 4 || !read.raw.starts_with(b"\x8a\x83")
+        || store.raw.len() != 4 || !store.raw.starts_with(b"\x88\x86")
+    {
+        return None;
+    }
+    let base = -i_le(&read.raw[2..]);
+    let counter = -i_le(&load.raw[2..]);
+    let dest = -i_le(&store.raw[2..]);
+    if base.min(counter).min(dest) <= 128 {
+        return None;
+    }
+    Some((base, counter, dest, adjust, store.end() - load.addr))
+}
+
 /// Twin of `disasm._byte_counter_load_adjust`.
 pub fn byte_counter_load_adjust(
     v: &[MInsn],

@@ -38,6 +38,39 @@ pub(crate) fn byte_store_loop(code: &[MInsn]) -> Option<ByteStore> {
 }
 
 impl SpanCtx {
+    /// Word-indexed string length clears.
+    pub(crate) fn string_clear_loop(&self, code: &[MInsn]) -> Option<String> {
+        let code = code.get(..9)?;
+        let &[0xc7, 6, a, b, low, 0] = code[0].raw.as_slice() else { return None };
+        let &[0xb8, s, t] = code[3].raw.as_slice() else { return None };
+        let &[0xc6, 0x85, x, y, 0] = code[6].raw.as_slice() else { return None };
+        let &[0x83, 0x3e, c, d, high] = code[7].raw.as_slice() else { return None };
+        if [a, b] != [c, d] || low == 0 || low >= high || high > 127
+            || code[1].raw != [0xeb, 4] || code[2].raw != [0xff, 6, a, b]
+            || code[4].raw != [0xf7, 0x26, a, b] || code[5].raw != [0x8b, 0xf8]
+            || code[8].raw != [0x75, 0xe7] || code.iter().any(|i| i.reloc)
+            || code.windows(2).any(|p| p[0].end() != p[1].addr)
+        {
+            return None;
+        }
+        let counter = i64::from(u16::from_le_bytes([a, b]));
+        let base = i64::from(u16::from_le_bytes([x, y]));
+        let stride = i64::from(u16::from_le_bytes([s, t]));
+        let (count, size, kind, cap) = self.table_layouts.get(&base)?;
+        let index = self.variables.get(&counter)?;
+        let table = self.variables.get(&base)?;
+        if *count <= i64::from(high) || *size != stride || kind != "string"
+            || *cap != Some(stride - 1) || table.1 != "table"
+            || !matches!(index.1.as_str(), "word" | "integer")
+            || base + count * stride > 65536 || (base - 1..base + count * stride).contains(&counter)
+        {
+            return None;
+        }
+        let name = crate::s1b_help::var_text(self, counter, index);
+        let dest = crate::s1b_help::var_text(self, base, table);
+        Some(format!("  for {name} := {low} to {high} do {dest}[{name}] := '';"))
+    }
+
     pub(crate) fn system_call(&self, ins: &MInsn, name: &str) -> bool {
         ins.far_call.is_some_and(|(seg, off)| self.system_seg == Some(seg)
             && self.helpers.get(&off).is_some_and(|helper| helper.name == name))

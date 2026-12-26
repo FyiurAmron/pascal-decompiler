@@ -1386,6 +1386,93 @@ impl Engine {
         Some(pos + 5)
     }
 
+    // A[I][1] compared with S[1].
+    fn array_char_if(&mut self, pos: i64) -> Option<i64> {
+        let start = usize::try_from(pos).ok()?;
+        let seq = self.insns.get(start..start + 8)?;
+        let (cmp, jump) = (&seq[6], &seq[7]);
+        let &[0x3a, 0x86, lo, hi] = cmp.raw.as_slice() else { return None };
+        let op = match jump.raw.as_slice() {
+            [0x75, _] => "=",
+            [0x74, _] => "<>",
+            _ => return None,
+        };
+        let target = jump.branch_target?;
+        let depth = 1 - i64::from(i16::from_le_bytes([lo, hi]));
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        if cmp.reloc || jump.reloc || target <= jump.end() || depth <= 129 || kind != "string"
+            || self.ctx.frame_caps.get(&depth) == Some(&0)
+            || seq[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let left = self.array_first_char(start)?;
+        let cond = format!("{left} {op} {name}[1]");
+        let got = ("char".to_string(), 0, depth, false, 1, jump.mnemonic.clone(),
+                   target, jump.end() - seq[0].addr);
+        self.commit_cond(Some(got), pos, Some(&cond))
+    }
+
+    // Each nested else rejoins at its parent's skip.
+    fn far_byte_veto(&mut self, pos: i64, flag: &str) -> Option<i64> {
+        let start = usize::try_from(pos).ok()?;
+        let w = self.insns.get(start..start + 10)?;
+        if w[1].raw != b"\x75\x03" || !w[2].raw.starts_with(b"\xe9")
+            || !w[3].raw.starts_with(b"\xc4\x7e") || w[4].raw != b"\x26\x80\x3d\x00"
+            || !w[5].raw.starts_with(b"\x75") || !w[7].raw.starts_with(b"\x74")
+            || !matches!(w[8].raw.as_slice(), [0x83, 0x7e, _, _] | [0x81, 0x7e, _, _, _])
+            || !w[9].raw.starts_with(b"\x7c") || w.iter().any(|i| i.reloc)
+            || (1..10).any(|i| i != 3 && self.jumpers.contains_key(&w[i].addr))
+            || self.jumpers.get(&w[3].addr)?.as_slice() != [w[1].addr]
+        {
+            return None;
+        }
+        let join = w[2].branch_target?;
+        if !self.by_addr.contains_key(&join) || join - insn_end(&w[2]) <= 127 {
+            return None;
+        }
+        let index = self.ctx.slots.iter().position(|s| {
+            s.offset == w[3].raw[2] as i64 && s.is_var && s.typename == "Byte"
+        })?;
+        let veto = format!("{} = 0", s1b_help::param_slot_name(index as i64));
+        let inner = s1a::local_cmp_cond(&self.insns, pos + 6)?;
+        let threshold = self.param_cond_text(pos + 8, pos + 9)?;
+        let entry = self.ctx.frame_locals.get(&inner.1)?;
+        if inner.2 != 0 || inner.4 != 0 || entry.1 != "byte"
+            || self.take(pos, insn_end(&w[9]) - w[0].addr)? != pos + 10
+        {
+            return None;
+        }
+        let text = format!("{} <> 0", entry.0);
+        let mut pending = Vec::new();
+        let mut expected = join;
+        for (head, skip, cond) in [(3usize, 5usize, veto), (6, 7, text), (8, 9, threshold)] {
+            let end = insn_end(&w[skip]);
+            let tail = self.else_tail_ok(w[head].addr, end, w[skip].branch_target?)?;
+            let tail_pos = *self.by_addr.get(&tail.2)?;
+            if tail.1 != expected || tail.2 <= insn_end(&w[9])
+                || self.jumpers.get(&tail.0)?.as_slice() != [w[skip].addr]
+                || cond.len() + 10 > crate::s1b::STATEMENT_CAP
+                || !self.insns[tail_pos as usize].raw.starts_with(b"\xeb")
+            {
+                return None;
+            }
+            pending.push((w[head].addr, cond, end, tail, tail_pos));
+            expected = tail.2;
+        }
+        if !self.far_then_body_ok(w[0].addr, insn_end(&w[2]), join) {
+            return None;
+        }
+        self.found.conds.insert(w[0].addr, (join, format!("  if {flag} <> 0 then"), insn_end(&w[2])));
+        for (addr, cond, end, tail, tail_pos) in pending {
+            self.found.conds.insert(addr, (tail.1, format!("  if {cond} then"), end));
+            self.found.elses.insert(addr, tail);
+            self.consumed.insert(tail_pos);
+        }
+        self.consumed.extend(pos..pos + 10);
+        Some(pos + 10)
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         let got = std::panic::catch_unwind(|| {
@@ -1394,7 +1481,7 @@ impl Engine {
         .ok()
         .flatten();
         let Some(got) = got else {
-            return RowVerdict::Next;
+            return self.array_char_if(pos).map_or(RowVerdict::Next, RowVerdict::Commit);
         };
         let depth = got.1;
         let entry = match self.ctx.frame_locals.get(&depth) {
@@ -1413,6 +1500,11 @@ impl Engine {
         );
         let byte_test = entry.1 == "byte" && owned.4 == 0
             && matches!(owned.5.as_str(), "je" | "jne");
+        if byte_test && owned.2 == 0 && owned.5 == "jne" {
+            if let Some(stop) = self.far_byte_veto(pos, &entry.0) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let mut single = HashMap::with_capacity(1);
         single.insert(depth, entry);
         let cond = s1a::if_cond_text(owned.clone(), &single, "");
@@ -8359,6 +8451,36 @@ impl Engine {
         (target <= first_addr && statement && short == (jump.raw.first() == Some(&0xeb))).then_some(target)
     }
 
+    fn guarded_delete_loop(&self, start: i64, stop: i64) -> bool {
+        let Some(run) = self.insns.get(start as usize..stop as usize + 3) else {
+            return false;
+        };
+        let [load, _, skip, top, chr, jne, .., reload, check, back] = run else {
+            return false;
+        };
+        if load.raw != top.raw || load.raw != reload.raw
+            || !skip.raw.starts_with(&[0x76]) || skip.branch_target != Some(insn_end(back))
+            || !chr.raw.starts_with(&[0x26, 0x80, 0x7d, 1]) || chr.raw.len() != 5
+            || check.raw != chr.raw || jne.branch_target != Some(reload.addr)
+            || !back.raw.starts_with(&[0x74]) || back.branch_target != Some(top.addr)
+            || run[..3].iter().chain(&run[run.len() - 3..]).any(|i| i.reloc)
+            || run.windows(2).any(|p| insn_end(&p[0]) != p[1].addr)
+            || self.take(start, insn_end(back) - load.addr) != Some(stop + 3)
+        {
+            return false;
+        }
+        run[1..].iter().all(|i| {
+            let origins = self.jumpers.get(&i.addr).map(Vec::as_slice).unwrap_or_default();
+            if i.addr == top.addr {
+                origins == [back.addr]
+            } else if i.addr == reload.addr {
+                origins == [jne.addr]
+            } else {
+                origins.is_empty()
+            }
+        })
+    }
+
     /// Twin of `attempt_if_delete`: char-test Delete combo.
     pub fn attempt_if_delete(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
@@ -8391,6 +8513,15 @@ impl Engine {
         }
         let Some(slot) = slot else {
             return RowVerdict::Next;
+        };
+        let start = pos;
+        let pos = if self.insns[pos as usize + 1].raw == [0x26, 0x80, 0x3d, 0] {
+            if pos + 6 >= self.insns.len() as i64 {
+                return RowVerdict::Next;
+            }
+            pos + 3
+        } else {
+            pos
         };
         let cmp_ins = &self.insns[pos as usize + 1];
         let jne = &self.insns[pos as usize + 2];
@@ -8456,12 +8587,25 @@ impl Engine {
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
-        for n in pos..stop {
+        let (stop, lines) = if start != pos {
+            if !self.guarded_delete_loop(start, stop) {
+                return RowVerdict::Next;
+            }
+            (stop + 3, vec![
+                format!("  if Length({dst_text}) > 0 then"),
+                "    repeat".to_string(),
+                format!("    {statement}"),
+                format!("    until {dst_text}[1] <> {literal};"),
+            ])
+        } else {
+            (stop, vec![statement])
+        };
+        for n in start..stop {
             self.consumed.insert(n);
         }
         let first_addr = first.addr;
         let end = insn_end(&self.insns[(stop - 1) as usize]);
-        self.found.flats.insert(first_addr, (end, vec![statement]));
+        self.found.flats.insert(first_addr, (end, lines));
         RowVerdict::Commit(stop)
     }
 
@@ -9625,9 +9769,13 @@ impl Engine {
 
     /// Twin of `attempt_indexed_assign`: `T[C] := 'lit'`.
     pub fn attempt_indexed_assign(&mut self, pos: i64) -> RowVerdict {
-        if let Some((depth, counter, source, widened, length)) =
-            s1a::frame_char_store(&self.insns, pos)
-        {
+        let access = s1a::frame_char_store(&self.insns, pos)
+            .map(|(d, i, v, wide, len)| (d, i, v, wide, len, None))
+            .or_else(|| {
+                s1a::frame_char_read(&self.insns, pos)
+                    .map(|(d, i, v, k, len)| (d, i, v, true, len, Some(k)))
+            });
+        if let Some((depth, counter, source, widened, length, adjust)) = access {
             let (Some(stop), Some((_, base)), Some(idx), Some(value)) = (
                 self.take(pos, length),
                 self.frame_string(depth),
@@ -9646,7 +9794,11 @@ impl Engine {
             {
                 return RowVerdict::Next;
             }
-            let line = format!("  {base}[{}] := Chr({});", idx.0, value.0);
+            let line = if let Some(k) = adjust {
+                format!("  {} := Ord({base}[{} + {k}]);", value.0, idx.0)
+            } else {
+                format!("  {base}[{}] := Chr({});", idx.0, value.0)
+            };
             if line.len() > crate::s1b::STATEMENT_CAP {
                 return RowVerdict::Next;
             }
@@ -10150,8 +10302,50 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Length goto then first-character if.
+    fn frame_string_guards(&mut self, pos: i64) -> Option<RowVerdict> {
+        let seq = self.insns.get(pos as usize..)?.get(..15)?;
+        let &[0x8a, 0x46, disp @ 128..=255] = seq[0].raw.as_slice() else { return None };
+        let &[0xba, lo, hi] = seq[2].raw.as_slice() else { return None };
+        let stride = i64::from(u16::from_le_bytes([lo, hi]));
+        let &[0x80, 0xbb, lo, hi, 0] = seq[5].raw.as_slice() else { return None };
+        let folded = -i64::from(i16::from_le_bytes([lo, hi]));
+        let &[0x80, 0xbb, lo, hi, value] = seq[13].raw.as_slice() else { return None };
+        let depth = 256 - i64::from(disp);
+        if seq[1].raw != [0x30, 0xe4] || seq[3].raw != [0xf7, 0xe2]
+            || seq[4].raw != [0x8b, 0xf8] || seq[6].raw != [0x75, 3]
+            || seq[7].raw.first() != Some(&0xe9) || seq[14].raw.first() != Some(&0x75)
+            || (0..5).any(|i| seq[i].raw != seq[i + 8].raw) || seq.iter().any(|i| i.reloc)
+            || folded <= 1 || folded != 1 - i64::from(i16::from_le_bytes([lo, hi]))
+            || !(3..=256).contains(&stride) || self.ctx.frame_locals.get(&depth)?.1 != "byte"
+        {
+            return None;
+        }
+        let name = s1b_help::frame_array_element(&self.ctx, folded, stride, "local", depth)?;
+        let (start, end) = (seq[0].addr, seq[7].end());
+        let (target, join) = (seq[7].branch_target?, seq[14].branch_target?);
+        let line = format!("  if Length({name}) = 0 then goto L{target:04X};");
+        if !self.by_addr.contains_key(&target) || target <= end + 127
+            || join <= seq[14].end() || join >= target || line.len() > crate::s1b::STATEMENT_CAP
+            || self.take(pos, end - start)? != pos + 8
+            || seq[1..8].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.jumpers.get(&seq[8].addr)?.as_slice() != [seq[6].addr]
+        {
+            return None;
+        }
+        let cond = format!("{name}[1] = {}", s1a::char_literal(i64::from(value)));
+        let got = ("table".into(), 0, 0, true, 1, "jne".into(), join, seq[14].end() - seq[8].addr);
+        let stop = self.commit_cond(Some(got), pos + 8, Some(&cond))?;
+        self.found.gotos.insert(start, (target, line, end));
+        self.consumed.extend(pos..pos + 8);
+        Some(RowVerdict::Commit(stop))
+    }
+
     /// Twin of `attempt_byte_table_goto`: table if-goto.
     pub fn attempt_byte_table_goto(&mut self, pos: i64) -> RowVerdict {
+        if let Some(result) = self.frame_string_guards(pos) {
+            return result;
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
             s1a::byte_counter_load_adjust(
@@ -12618,7 +12812,42 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_far_and`: far and-chain if.
+    // Consecutive parameter characters with a shared short failure edge.
+    // Consecutive short comparisons on string parameters.
+    fn prefix_and(&self, pos: i64) -> Option<(Vec<String>, i64, i64, i64)> {
+        let rest = self.insns.get(pos as usize..)?;
+        let first = rest.first()?;
+        let [0x80, 0xbe, lo, hi, _] = first.raw.as_slice() else {
+            return None;
+        };
+        let depth = 1 - i64::from(i16::from_le_bytes([*lo, *hi]));
+        let name = self.ctx.param_temps.get(&depth)?;
+        let mut parts = Vec::new();
+        let mut join = None;
+        for pair in rest.chunks_exact(2) {
+            let (cmp, jump) = (&pair[0], &pair[1]);
+            let [0x80, 0xbe, lo, hi, c] = cmp.raw.as_slice() else {
+                break;
+            };
+            let i = parts.len() as i64 + 1;
+            if cmp.reloc || i64::from(i16::from_le_bytes([*lo, *hi])) != i - depth
+                || jump.reloc || jump.raw.len() != 2 || jump.raw[0] != 0x75
+                || jump.branch_target.is_none()
+                || (join.is_some() && jump.branch_target != join)
+            {
+                break;
+            }
+            join = jump.branch_target;
+            parts.push(format!("({name}[{i}] = {})", s1a::char_literal(i64::from(*c))));
+        }
+        if parts.len() < 2 {
+            return None;
+        }
+        let body = insn_end(&rest[2 * parts.len() - 1]);
+        Some((parts, body, join?, body - first.addr))
+    }
+
+    /// Twin of `attempt_far_and`: far and-chain or short prefix test.
     pub fn attempt_far_and(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let chain = std::panic::catch_unwind(|| {
@@ -12626,11 +12855,15 @@ impl Engine {
         })
         .ok()
         .flatten();
-        let Some((disjuncts, body, join, byte_length)) = chain else {
+        let prefix = chain.is_none();
+        let (disjuncts, mut parts, body, join, byte_length) = if let Some((d, b, j, n)) = chain {
+            (d, Vec::new(), b, j, n)
+        } else if let Some((parts, b, j, n)) = self.prefix_and(pos) {
+            (Vec::new(), parts, b, j, n)
+        } else {
             return RowVerdict::Next;
         };
         let stop = self.take(pos, byte_length);
-        let mut parts = Vec::new();
         if stop.is_some() {
             for got in disjuncts.iter() {
                 let owned = (
@@ -12654,7 +12887,7 @@ impl Engine {
                 parts.push(format!("({})", text.unwrap()));
             }
         }
-        let mut ok = stop.is_some() && parts.len() == disjuncts.len();
+        let mut ok = stop.is_some() && (prefix || parts.len() == disjuncts.len());
         let header_stop = if ok {
             Some(insn_end(&self.insns[(stop.unwrap() - 1) as usize]))
         } else {
@@ -12700,7 +12933,7 @@ impl Engine {
                 let addr = self.insns[k as usize].addr;
                 if let Some(origins) = self.jumpers.get(&addr) {
                     for origin in origins.iter() {
-                        if own.contains(origin) {
+                        if !prefix && own.contains(origin) {
                             continue;
                         }
                         if self
@@ -13233,6 +13466,17 @@ impl Engine {
     pub fn attempt_for_global(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.main_body {
             let code = &self.insns[pos as usize..];
+            if let Some(line) = self.ctx.string_clear_loop(code) {
+                if (pos..pos + 9).all(|n| !self.consumed.contains(&n))
+                    && !self.jumpers.iter().any(|(target, origins)| {
+                        code[0].addr < *target && *target < insn_end(&code[8])
+                            && origins.iter().any(|origin| *origin != code[1].addr && *origin != code[8].addr)
+                    })
+                {
+                    self.commit_flat(pos, pos + 9, line);
+                    return RowVerdict::Commit(pos + 9);
+                }
+            }
             if let Some(store) = crate::main_arrays::byte_store_loop(code) {
                 let stop = pos + 9;
                 let start = code[0].addr;
@@ -15456,9 +15700,9 @@ impl Engine {
 
     // ARRAY in probes/py/case_empty_keys.py: A[i][1] reduces the
     // folded displacement of the string-array address by one.
-    fn array_case_selector(&self, pos: usize) -> Option<String> {
-        let seq = self.insns.get(pos..pos + 7)?;
-        if seq[6].raw.first() != Some(&0x3c) || seq[..6].iter().any(|i| i.reloc) {
+    fn array_first_char(&self, pos: usize) -> Option<String> {
+        let seq = self.insns.get(pos..pos + 6)?;
+        if seq.iter().any(|i| i.reloc) {
             return None;
         }
         let &[0x8a, 0x46, disp @ 128..=255] = seq[0].raw.as_slice() else { return None };
@@ -15532,7 +15776,9 @@ impl Engine {
             }
         }
         let ins = crate::span::at(&self.insns, pos);
-        let indexed = self.array_case_selector(pos as usize);
+        let indexed = self.insns.get(pos as usize + 6)
+            .filter(|i| i.raw.first() == Some(&0x3c))
+            .and_then(|_| self.array_first_char(pos as usize));
         if let Some(text) = &indexed {
             sel_text = Some(text.clone());
             sel_kind = Some("char".to_string());
@@ -15549,6 +15795,11 @@ impl Engine {
                     sel_text =
                         Some(format!("{}{}", self.ctx.prefix, var.0));
                     sel_kind = Some(var.1.clone());
+                    chain_pos = Some(pos + 1);
+                } else if let Some(var) = var.filter(|v| v.1 == "longint") {
+                    // AX tests only the low half.
+                    sel_text = Some(format!("Word({})", s1b_help::var_text(&self.ctx, off, var)));
+                    sel_kind = Some("word".to_string());
                     chain_pos = Some(pos + 1);
                 }
             } else if raw.first() == Some(&0xa0) && raw.len() == 3 {
