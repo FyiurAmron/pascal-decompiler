@@ -162,6 +162,18 @@ impl Engine {
         let code = self.insns.get(pos as usize..)?;
         let depth = super::link_depth(code)?;
         let byte = |disp| self.ancestor_local(depth, disp).filter(|(_, ty)| ty == "byte").map(|(name, _)| name);
+        if let [test, skip, exit, next, ..] = &code[depth..] {
+            if matches!(test.raw.as_slice(), [0x36, 0x80, 0x7d | 0xbd, .., 0])
+                && skip.raw.first() == Some(&0x74) && skip.branch_target == Some(next.addr)
+                && matches!(exit.raw.first(), Some(0xeb | 0xe9))
+                && exit.branch_target == Some(self.ctx.body_end) && next.addr < self.ctx.body_end
+            {
+                let (disp, 1) = crate::ancestor_arrays::field_access(test)? else { return None };
+                let name = byte(disp)?;
+                let stop = self.straight_group(pos, depth + 3)?;
+                return self.commit_line(pos, stop, format!("  if {name} <> 0 then Exit;"));
+            }
+        }
         if let [write] = &code[depth..] {
             let disp = store(write)?;
             let name = byte(disp)?;

@@ -155,6 +155,12 @@ fn digiwarr_byte_copies_render() {
 }
 
 #[test]
+fn captured_flag_guards_signed_dispatch() {
+    let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
+    assert!(unit.contains("if L4 <> 0 then Exit;\n  case ShortInt(L2) of"));
+}
+
+#[test]
 fn signed_row_values_feed_word_cells() {
     let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
     assert!(unit.contains("Cells[ShortInt(Grid9130R413C0D9443.Rows[ShortInt(L1)].F9)].F19 := 1;"));

@@ -48,6 +48,13 @@ impl Engine {
             if self.insns[at as usize - 1].end() != ins.addr {
                 return false;
             }
+            // A conditional inside the arm can converge on that arm's
+            // exit jump. It does not resume a test with a stale AL.
+            if let Some(sources) = self.jumpers.get(&ins.addr) {
+                if let Some(arm) = arms.iter().find(|arm| arm.3 == Some(ins.addr)) {
+                    return sources.iter().all(|from| (arm.1..arm.2).contains(from));
+                }
+            }
             match misses.get(&ins.addr) {
                 Some(&from) => self.jumpers.get(&ins.addr).is_some_and(|sources| sources.as_slice() == [from]),
                 None => !self.label_addrs.contains(&ins.addr) && !self.jumpers.contains_key(&ins.addr),

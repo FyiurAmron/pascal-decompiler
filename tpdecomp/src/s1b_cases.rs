@@ -131,6 +131,15 @@ fn arm_test(v: &[MInsn], pos: usize, byte: bool, signed: bool) -> Option<ArmTest
         match opcode {
             0x74 => {
                 labels.push(Label::Value(low));
+                // A large arm can end a mixed list/range dispatch.
+                // Its JE skips the near miss jump, not another label.
+                if byte && v.get(at + 2)?.raw.first() == Some(&0xe9) {
+                    let (_, _, next, body, miss) = crate::s1a::case_test(v, at as i64)?;
+                    if body != target || miss - body <= 127 {
+                        return None;
+                    }
+                    return finish(labels, hits, body, miss, next as usize - pos);
+                }
                 hits.push(target);
                 at += 2;
             }
@@ -252,6 +261,13 @@ impl Engine {
                 let entry = self.ctx.variables.get(&offset)?;
                 (crate::s1b_help::var_text(&self.ctx, offset, entry), entry.1.clone())
             }
+            &[0x8a, 0x86, lo, hi] if !self.ctx.compose && self.ctx.g_plus => {
+                let depth = i64::from(i16::from_le_bytes([lo, hi]));
+                if depth >= -128 {
+                    return None;
+                }
+                self.ctx.frame_locals.get(&-depth)?.clone()
+            }
             [0x8b | 0x8a, 0x46, displacement] => {
                 let depth = i64::from(*displacement as i8);
                 if depth > 0 {
@@ -283,6 +299,11 @@ impl Engine {
         let grid = if unit && matrix.is_none() { self.grid_case_selector(pos) } else { None };
         let v = &self.insns;
         let global = unit && matches!(v.get(pos)?.raw.as_slice(), [0xa0, _, _]);
+        let captured = if unit && matrix.is_none() && grid.is_none()
+            && v.get(pos + 3).is_some_and(|i| i.raw.first() == Some(&0x7c))
+        {
+            self.captured_selector(pos)
+        } else { None };
         let mut nested_end = None;
         let mut long_local = false;
         let mut local_singleton = false;
@@ -290,6 +311,8 @@ impl Engine {
             (format!("ShortInt({element})"), "shortint".into(), true)
         } else if let Some((element, _, _)) = &grid {
             (element.clone(), "byte".into(), true)
+        } else if let Some(name) = &captured {
+            (format!("ShortInt({name})"), "shortint".into(), true)
         } else if global {
             // Unsigned range branches determine the selector's type even
             // when the recovered DS declaration is signed.
@@ -303,12 +326,18 @@ impl Engine {
         } else if self.ctx.g_plus && v.get(pos)?.raw.starts_with(&[0x8a, 0x86]) {
             // TPC folds the first character into the BP displacement.
             let depth = self.frame_disp(pos as i64, 0x8a, 0)?;
-            if depth <= 128 || self.ctx.frame_locals.contains_key(&depth) { return None; }
-            let (space, name) = self.frame_string(depth + 1)?;
-            if space != "local" { return None; }
-            (format!("{name}[1]"), "char".into(), true)
+            if depth <= 128 || v[pos].reloc { return None; }
+            if self.ctx.frame_locals.contains_key(&depth) {
+                if self.frame_string(depth + 1).is_some() { return None; }
+                self.case_selector(pos)?
+            } else {
+                let (space, name) = self.frame_string(depth + 1)?;
+                if space != "local" { return None; }
+                (format!("{name}[1]"), "char".into(), true)
+            }
         } else { self.case_selector(pos)? };
-        if unit && matrix.is_none() && grid.is_none() && !global && !(kind == "char" && v[pos].raw.starts_with(&[0x8a, 0x86])) {
+        if unit && matrix.is_none() && grid.is_none() && captured.is_none()
+            && !global && !v[pos].raw.starts_with(&[0x8a, 0x86]) {
             if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 128..=255]) {
                 return None;
             }
@@ -348,6 +377,7 @@ impl Engine {
         let first_test = match &grid {
             Some((_, test, _)) => *test,
             None if matrix.is_some() => pos + 18,
+            None if captured.is_some() => pos + 2,
             None => pos + 1,
         };
         let mut claim: Vec<_> = (pos..first_test).collect();
@@ -551,6 +581,39 @@ mod native_tests {
         assert_eq!(arms[0].4, "'A'..'E'");
         assert_eq!(arms[1].4, "'X', 'Y'");
         assert!(!e.consumed.contains(&5) && !e.consumed.contains(&11));
+    }
+
+    #[test]
+    fn deep_byte_list_range_and_long_nested_dispatch() {
+        let mut bytes = vec![
+            0x8a, 0x86, 0, 0xff,
+            0x3c, 1, 0x74, 4, 0x3c, 2, 0x75, 4, 0x90, 0xe9, 158, 0,
+            0x3c, 3, 0x72, 8, 0x3c, 4, 0x77, 4, 0x90, 0xe9, 146, 0,
+            0x3c, 5, 0x74, 3, 0xe9, 139, 0,
+            0xa0, 8, 0, 0x3c, 9, 0x75, 5, 0x74, 1, 0x90, 0xeb, 127,
+            0x3c, 255, 0x75, 123,
+        ];
+        bytes.extend([0x90; 123]);
+        let mut ctx = crate::s1b::SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64, ..Default::default()
+        };
+        ctx.frame_locals.insert(256, ("I".into(), "byte".into()));
+        ctx.variables.insert(8, ("B".into(), "shortint".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        assert_eq!(e.commit_case_ranges(0), Some(1));
+        let outer = &e.found.cases[&0];
+        assert_eq!(outer.2, "  case I of");
+        assert_eq!(outer.3[0].4, "1, 2");
+        assert_eq!(outer.3[1].4, "3..4");
+        let nested = outer.3[2].1;
+        let at = e.by_addr[&nested];
+        // The first nested arm may reach its own exit, but an entry
+        // from the second arm must still reject the dispatch.
+        e.jumpers.entry(45).or_default().push(51);
+        assert_eq!(e.attempt_case(at), RowVerdict::Next);
+        e.jumpers.get_mut(&45).unwrap().pop();
+        assert_eq!(e.attempt_case(at), RowVerdict::Commit(at + 1));
+        assert_eq!(e.found.cases[&nested].3[1].4, "-1");
     }
 
     #[test]
