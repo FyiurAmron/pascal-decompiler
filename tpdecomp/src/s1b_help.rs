@@ -899,6 +899,41 @@ fn parse_bigint(text: &str) -> num_bigint::BigInt {
     }
 }
 
+/// Constant character indices fold into DS addresses. Only mutable
+/// zero-based string tables qualify; exclude length bytes and Low aliases.
+pub(crate) fn string_table_byte(
+    value: i64,
+    variables: &IndexMap<i64, (String, String)>,
+    table_layouts: &IndexMap<i64, (i64, i64, String, Option<i64>)>,
+    prefix: &str,
+) -> Option<String> {
+    if variables.contains_key(&value) {
+        return None;
+    }
+    let mut actual = None;
+    for (&base, (count, stride, kind, cap)) in table_layouts {
+        if kind != "string" || !(2..=256).contains(stride)
+            || *cap != Some(*stride - 1) || value <= base
+        {
+            continue;
+        }
+        let delta = value.checked_sub(base)?;
+        let index = delta / *stride;
+        let Some((name, ty)) = variables.get(&base) else { continue };
+        if index >= *count || ty != "table"
+            || name.rsplit('.').next()? != format!("G{base:04X}")
+        {
+            continue;
+        }
+        let offset = delta % *stride;
+        if offset == 0 || actual.is_some() {
+            return None;
+        }
+        actual = Some(format!("Byte({prefix}{name}[{index}][{offset}])"));
+    }
+    actual
+}
+
 /// Twin of `unit_reconstruct._param_arg_text`: Pascal text for
 /// one call argument, else None. Every map but `variables`,
 /// `record_text`, and `own_slots` stays optional exactly like
@@ -1324,28 +1359,7 @@ pub fn param_arg_text(
             if !variables.contains_key(&value) && slot.is_var && slot.typename == "Byte"
                 && reg == "di" && setup.raw.first() == Some(&0xbf) && !setup.reloc
             {
-                let mut actual = None;
-                for (&base, (count, stride, kind, cap)) in table_layouts? {
-                    if kind != "string" || !(2..=256).contains(stride)
-                        || *cap != Some(*stride - 1) || value <= base
-                    {
-                        continue;
-                    }
-                    let delta = value.checked_sub(base)?;
-                    let index = delta / *stride;
-                    let Some((name, ty)) = variables.get(&base) else { continue };
-                    if index >= *count || ty != "table"
-                        || name.rsplit('.').next()? != format!("G{base:04X}")
-                    {
-                        continue;
-                    }
-                    let offset = delta % *stride;
-                    if offset == 0 || actual.is_some() {
-                        return None;
-                    }
-                    actual = Some(format!("Byte({prefix}{name}[{index}][{offset}])"));
-                }
-                return actual;
+                return string_table_byte(value, variables, table_layouts?, prefix);
             }
             let entry = variables.get(&value)?;
             if slot.is_var {

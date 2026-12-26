@@ -1050,7 +1050,20 @@ impl Engine {
                 )
             },
         );
-        match self.commit_cond(got, pos, None) {
+        // A direct CMP can also name a character inside a global string
+        // table. Preserve each read and its own short jump.
+        let condition = got.as_ref().and_then(|(_, offset, value, _, _, jump, _, _)| {
+            let op = match (jump.as_str(), *value) {
+                ("je", 0) => "<>",
+                ("jne", 0) => "=",
+                _ => return None,
+            };
+            let byte = crate::s1b_help::string_table_byte(
+                *offset, &self.ctx.variables, &self.ctx.table_layouts, &self.ctx.prefix,
+            )?;
+            Some(format!("{byte} {op} 0"))
+        });
+        match self.commit_cond(got, pos, condition.as_deref()) {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,
         }
