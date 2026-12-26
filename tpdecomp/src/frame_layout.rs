@@ -101,20 +101,33 @@ pub fn prepare_local_declarations(
     (declarations, names, partitioned)
 }
 
-// TPC reuses a saved upper bound across successive loops, but nested
-// loops need simultaneous slots. Walk outwards only through enclosing
-// loops whose saved words are adjacent to the innermost slot.
-fn first_saved_bound(shapes: &Found) -> Option<i64> {
+// `attempt_for_byte` records the byte's depth plus one for word-sized
+// bookkeeping in both dialects. Only `attempt_for_local` records an
+// unadjusted byte depth. Check the actual CMP AL,[BP-depth] at the latch.
+pub(crate) fn saved_bound_span(body: &[MInsn], tail: i64, depth: i64) -> i64 {
+    let cmp = body.binary_search_by_key(&tail, |ins| ins.addr).ok()
+        .and_then(|pos| body.get(pos + 1));
+    if depth > 0 && cmp.is_some_and(|ins| direct_frame_field(ins, 0x3a, &[0], 0) == Some(-depth)) {
+        1
+    } else {
+        2
+    }
+}
+
+// Successive loops can reuse a bound. Only walk out through enclosing
+// loops whose slots are adjacent.
+fn saved_bound_base(shapes: &Found, body: &[MInsn]) -> Option<i64> {
     let (&head, inner) = shapes.fors.iter().max_by_key(|(_, row)| row.6)?;
-    let mut limit = inner.6?;
+    let depth = inner.6?;
+    let mut base = depth.checked_sub(saved_bound_span(body, inner.1, depth))?;
     let mut range = (head, inner.2);
     while let Some((&outer, row)) = shapes.fors.iter().find(|(_, row)| {
-        row.6 == Some(limit - 2) && row.0 <= range.0 && range.1 <= row.1
+        row.6 == Some(base) && row.0 <= range.0 && range.1 <= row.1
     }) {
-        limit -= 2;
+        base = base.checked_sub(saved_bound_span(body, row.1, base))?;
         range = (outer, row.2);
     }
-    Some(limit)
+    Some(base)
 }
 
 /// Drop compiler-owned temporaries from the declared frame after emission.
@@ -135,8 +148,8 @@ pub fn trim_local_declarations(
         let pattern = format!(r"\b{}\b", regex::escape(name));
         regex::Regex::new(&pattern).is_ok_and(|pattern| source.iter().any(|line| pattern.is_match(line)))
     };
-    if let Some(limit) = first_saved_bound(shapes) {
-        let end = limit.checked_sub(2).filter(|&end| end >= temps).ok_or("for-books")?;
+    if let Some(end) = saved_bound_base(shapes, body) {
+        if end < temps { return Err("for-books"); }
         let (mut trimmed, names) = partition_locals(body, end, temps, evidence).ok_or("for-books")?;
         let lost = ctx.frame_locals.iter().any(|(&depth, (name, _))| {
             if depth <= end { !names.contains_key(&depth) } else { referenced(name) }
@@ -638,11 +651,11 @@ mod native_array_layout {
         let row = |body, tail, depth| (body, tail, tail + 2, String::new(), None, false, Some(depth));
         shapes.fors.insert(0, row(2, 10, 30));
         shapes.fors.insert(20, row(22, 32, 32));
-        assert_eq!(super::first_saved_bound(&shapes), Some(32));
+        assert_eq!(super::saved_bound_base(&shapes, &[]), Some(30));
         shapes.fors.insert(14, row(16, 34, 30));
-        assert_eq!(super::first_saved_bound(&shapes), Some(30));
+        assert_eq!(super::saved_bound_base(&shapes, &[]), Some(28));
         shapes.fors.insert(12, row(14, 36, 26));
-        assert_eq!(super::first_saved_bound(&shapes), Some(30));
+        assert_eq!(super::saved_bound_base(&shapes, &[]), Some(28));
     }
 
     #[test]

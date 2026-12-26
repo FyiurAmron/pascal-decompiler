@@ -808,7 +808,11 @@ pub fn linked_shapes(
     if ok && limit.is_some_and(|limit| {
         let allocated = engine.ctx.sub_sp as i128;
         let bottom = limit as i128 + 256 * i128::from(engine.ctx.frame_ws[0]);
-        !(bottom - 2..=bottom).contains(&allocated)
+        // A final byte temporary at odd depth leaves one alignment byte.
+        let aligned_byte = bottom % 2 == 1 && allocated == bottom + 1
+            && engine.found.fors.values().any(|row| row.6 == Some(limit)
+                && crate::frame_layout::saved_bound_span(&engine.insns, row.1, limit) == 1);
+        !aligned_byte && !(bottom - 2..=bottom).contains(&allocated)
     }) {
         allow_for = false;
         engine.ctx.frame_ws[0] = 0;

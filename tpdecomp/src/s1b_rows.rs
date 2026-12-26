@@ -56,6 +56,10 @@ mod scaled_byte_store;
 #[path = "frame_char_case_tests.rs"]
 mod frame_char_case_tests;
 
+#[cfg(test)]
+#[path = "saved_byte_bound_tests.rs"]
+mod saved_byte_bound_tests;
+
 use crate::s1a;
 use crate::s1b::{Engine, RowVerdict};
 use crate::s1b_help::{self, ComputedGroup, ComputedOperand, MoveBufTarget};
@@ -20769,7 +20773,20 @@ impl Engine {
         let limit: Option<String>;
         let mut shared_field = false;
         let mut local_start = None;
-        if load.raw.first() == Some(&0xa0)
+        let mut byte_kind = None;
+        if self.ctx.g_plus && !load.reloc && cur + 8 <= n
+            && matches!(load.raw.as_slice(), [0xa0, _, _])
+            && self.frame_disp(cur + 1, 0x88, 0).is_some()
+        {
+            let off = i64::from(u16::from_le_bytes([load.raw[1], load.raw[2]]));
+            let Some(entry) = self.ctx.variables.get(&off) else { return RowVerdict::Next };
+            if !matches!(entry.1.as_str(), "byte" | "shortint") {
+                return RowVerdict::Next;
+            }
+            byte_kind = Some(entry.1.as_str());
+            limit = Some(s1b_help::var_text(&self.ctx, off, entry));
+            cur += 1;
+        } else if load.raw.first() == Some(&0xa0)
             && load.raw.len() == 3
             && !load.reloc
             && cur + 1 < n
@@ -20836,13 +20853,16 @@ impl Engine {
         if cur + 6 > n {
             return RowVerdict::Next;
         }
-        let ldepth = self.frame_disp(cur, 0x89, 0);
+        let byte = byte_kind.is_some();
+        let width_bit = i64::from(!byte);
+        let ldepth = self.frame_disp(cur, 0x88 + width_bit, 0);
         let start_ins = &self.insns[cur as usize + 1];
         if ldepth.is_none()
             || start_ins.reloc
-            || (local_start.is_none()
+            || (byte && !matches!(start_ins.raw.as_slice(), [0xb0, _]))
+            || (!byte && local_start.is_none()
                 && (start_ins.raw.first() != Some(&0xb8) || start_ins.raw.len() != 3))
-            || self.frame_disp(cur + 2, 0x3b, 0) != ldepth
+            || self.frame_disp(cur + 2, 0x3a + width_bit, 0) != ldepth
         {
             return RowVerdict::Next;
         }
@@ -20886,12 +20906,12 @@ impl Engine {
             return RowVerdict::Next;
         }
         let op = if direction == "to" { 0 } else { 1 };
-        let idepth = self.frame_disp(cur, 0x89, 0);
+        let idepth = self.frame_disp(cur, 0x88 + width_bit, 0);
         let skip = &self.insns[cur as usize + 1];
         let step = &self.insns[cur as usize + 2];
         if idepth.is_none()
             || idepth == Some(ldepth)
-            || self.frame_disp(cur + 2, 0xff, op) != idepth
+            || self.frame_disp(cur + 2, 0xfe + width_bit, op) != idepth
             || skip.reloc
             || skip.raw.first() != Some(&0xeb)
             || skip.raw.len() != 2
@@ -20939,12 +20959,30 @@ impl Engine {
         if tail_pos < head_stop {
             return RowVerdict::Next;
         }
-        if self.frame_disp(tail_pos, 0x8b, 0) != Some(idepth)
-            || self.frame_disp(tail_pos + 1, 0x3b, 0) != Some(ldepth)
+        if self.frame_disp(tail_pos, 0x8a + width_bit, 0) != Some(idepth)
+            || self.frame_disp(tail_pos + 1, 0x3a + width_bit, 0) != Some(ldepth)
         {
             return RowVerdict::Next;
         }
         let tail_start = self.insns[tail_pos as usize].addr;
+        if byte && (idepth >= ldepth || ldepth > self.ctx.sub_sp || head_stop == tail_pos
+            || !matches!(jcc.raw.as_slice(), [0x77 | 0x7f | 0x72 | 0x7c, _])
+            || !matches!(last.raw.as_slice(), [0x75, _])
+            || !self.ctx.frame_locals.get(&ldepth).is_some_and(|(_, kind)| kind == "byte" || kind == "shortint")
+            || self.jumpers.get(&loop_top).is_none_or(|sources| sources.as_slice() != [last.addr])
+            || self.jumpers.get(&body_start).is_none_or(|sources| sources.as_slice() != [skip.addr])
+            || (pos..head_stop).chain(tail_pos..end_pos).any(|k| {
+                let i = &self.insns[k as usize];
+                i.reloc || self.ctx.unlifted_sites.contains(&i.addr)
+            })
+            || self.insns[head_stop as usize..tail_pos as usize].iter().any(|i| {
+                crate::param_recovery::parameter_operands(i).iter().any(|&(offset, size)| {
+                    offset <= -ldepth && -ldepth < offset + size.max(1)
+                })
+            }))
+        {
+            return RowVerdict::Next;
+        }
         // A guarded Length(global) loop can reuse the saved bound of
         // an earlier loop. Removing its explicit slot while that loop
         // is still assembly shifts the earlier body's string workspace.
@@ -20990,9 +21028,18 @@ impl Engine {
             && self.found.cases.values().any(|case| case.3.iter().any(|arm| {
                 arm.0 <= self.insns[pos as usize - 2].addr && arm.1 == load.addr && end <= arm.2
             }));
+        // A guarded loop arm can finish with its own jump to the join.
+        // The inverse short guard skips exactly the near jump to the next arm.
+        let byte_arm = byte && pos >= 2 && end_pos < n
+            && matches!(self.insns[pos as usize - 2].raw.as_slice(), [0x74 | 0x75, 3])
+            && matches!(self.insns[end_pos as usize].raw.as_slice(), [0xe9, _, _] | [0xeb, _])
+            && self.insns[pos as usize - 1].branch_target == Some(self.insns[end_pos as usize].end());
         for (target, origins) in self.jumpers.iter() {
             for origin in origins.iter() {
                 if own.contains(target)
+                    && !(byte && *target == load.addr && self.found.fors.iter().any(|(&head, row)| {
+                        row.0 == load.addr && end <= row.1 && (head..row.0).contains(origin)
+                    }))
                     && !(case_entry && *target == load.addr && *origin == self.insns[pos as usize - 2].addr)
                     && !(local_start.is_some() && *target == load.addr && *origin >= end)
                     && !(*target == load.addr && self.preceding_loop_exit(pos, *origin))
@@ -21002,8 +21049,8 @@ impl Engine {
                     && !(*target == load.addr && pos >= 2
                         && *origin == self.insns[pos as usize - 2].addr
                         && self.insns[pos as usize - 1].raw.first() == Some(&0xe9)
-                        && self.insns[pos as usize - 1].branch_target == Some(end)
-                        && (self.frame_disp(pos, 0x8a, 0).is_some() || guarded_length))
+                        && (self.insns[pos as usize - 1].branch_target == Some(end) || byte_arm)
+                        && (self.frame_disp(pos, 0x8a, 0).is_some() || guarded_length || byte))
                     && !own.contains(origin)
                     && !(*target == tail_start
                         && body_start <= *origin
@@ -21055,7 +21102,8 @@ impl Engine {
         }
         let counter = self.ctx.frame_locals.get(&idepth);
         if counter.is_none_or(|counter| {
-            counter.1 != "word" && counter.1 != "integer"
+            if byte { !matches!(counter.1.as_str(), "byte" | "shortint") }
+            else { counter.1 != "word" && counter.1 != "integer" }
         }) {
             return RowVerdict::Next;
         }
@@ -21063,12 +21111,25 @@ impl Engine {
         // A cast on the control variable selects signed branches without
         // changing Word comparisons that use it elsewhere in this frame.
         let cast = local_start.is_some() && counter.1 == "word";
-        let control = if cast { format!("Integer({})", counter.0) } else { counter.0.clone() };
+        let byte_operand = |name: &str, kind: &str| {
+            if signed == (kind == "shortint") { name.to_owned() }
+            else if signed { format!("ShortInt({name})") } else { format!("Byte({name})") }
+        };
+        let control = if byte { byte_operand(&counter.0, &counter.1) }
+            else if cast { format!("Integer({})", counter.0) } else { counter.0.clone() };
         let lower = local_start.unwrap_or_else(|| {
+            if byte {
+                let value = start_ins.raw[1];
+                return if signed { (value as i8).to_string() } else { value.to_string() };
+            }
             let value = u16::from_le_bytes([start_ins.raw[1], start_ins.raw[2]]);
             if signed { (value as i16).to_string() } else { value.to_string() }
         });
-        let header = format!("  for {control} := {lower} {direction} {} do", limit.unwrap());
+        let mut limit = limit.unwrap();
+        if let Some(kind) = byte_kind {
+            limit = byte_operand(&limit, kind);
+        }
+        let header = format!("  for {control} := {lower} {direction} {limit} do");
         if header.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
@@ -21087,7 +21148,7 @@ impl Engine {
                 end,
                 header,
                 Some(idepth),
-                signed && !cast,
+                signed && !cast && !byte,
                 Some(ldepth),
             ),
         );
