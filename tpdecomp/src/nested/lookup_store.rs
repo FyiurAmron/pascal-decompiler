@@ -1,4 +1,4 @@
-//! A signed far byte selects a DS word or its low byte. In the matrix
+//! A signed far or local byte selects a DS word or its low byte. In the matrix
 //! form, the unsigned owner parameter supplies the row. The load must
 //! feed the cell store directly, without intervening arithmetic on CX.
 
@@ -118,26 +118,30 @@ impl Engine {
         let column = format!("ShortInt(PChar({addr}{})[{}])", base.name, field.disp);
         let code = self.insns.get(field.end as usize..)?;
         if code.first()?.raw != [0x98] { return None }
-        let (at, columns, index) = if code.get(1)?.raw == [0x8b, 0xf8] {
+        if code.get(1)?.raw == [0x8b, 0xf8] {
             if code.get(2)?.raw != [0xd1, 0xe7] { return None }
-            (3, 1, column)
+            Some((field.end + 3, 1, column))
         } else {
-            if code.get(1)?.raw != [0xd1, 0xe0] || code.get(2)?.raw != [0x8b, 0xd0]
-                || code.get(3)?.raw != [0x8b, 0x7e, 4]
-            {
-                return None;
-            }
-            let row = parse(&code[4..], LiveDi::Outer(1))?;
-            let Expr::Scale(src, pitch) = row.expr else { return None };
-            if row.end != 4 || row.reg != 7 || !matches!(*src, Expr::Leaf(Source::Outer(1, _), Widen::Unsigned))
-                || !(4..=256).contains(&pitch) || shift_immediate(code.get(7)?)?.op != "shl"
-                || code.get(8)?.raw != [3, 0xfa]
-            {
-                return None;
-            }
-            (9, pitch / 2, format!("{},{column}", self.render_index_expr(&src)?))
-        };
-        Some((field.end + at, columns, index))
+            self.lookup_matrix_column(field.end, column)
+        }
+    }
+
+    fn lookup_matrix_column(&self, widen: i64, column: String) -> Option<(i64, i64, String)> {
+        let code = self.insns.get(widen as usize..)?;
+        if code.first()?.raw != [0x98] || code.get(1)?.raw != [0xd1, 0xe0]
+            || code.get(2)?.raw != [0x8b, 0xd0] || code.get(3)?.raw != [0x8b, 0x7e, 4]
+        {
+            return None;
+        }
+        let row = parse(&code[4..], LiveDi::Outer(1))?;
+        let Expr::Scale(src, pitch) = row.expr else { return None };
+        if row.end != 4 || row.reg != 7 || !matches!(*src, Expr::Leaf(Source::Outer(1, _), Widen::Unsigned))
+            || !(4..=256).contains(&pitch) || shift_immediate(code.get(7)?)?.op != "shl"
+            || code.get(8)?.raw != [3, 0xfa]
+        {
+            return None;
+        }
+        Some((widen + 9, pitch / 2, format!("{},{column}", self.render_index_expr(&src)?)))
     }
 
     pub(super) fn unit_lookup_store(&mut self, pos: i64) -> Option<i64> {
@@ -152,9 +156,20 @@ impl Engine {
             self.ctx.index_views.insert(name, decl);
             return Some(stop);
         }
-        let (at, columns, index) = if code[0].raw.first() == Some(&0x8a) {
+        let (at, columns, index) = if code[0].raw.first() == Some(&0x8a)
+            && code.get(2)?.raw == [0xd1, 0xe0]
+        {
+            let column = parse(&code[..2], LiveDi::None)?;
+            if !matches!(column.expr, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0) {
+                return None;
+            }
+            self.lookup_matrix_column(pos + 1, self.render_index_expr(&column.expr)?)?
+        } else if code[0].raw.first() == Some(&0x8a) {
             let parsed = parse(code, LiveDi::None)?;
             let (end, index) = match &parsed.expr {
+                Expr::Scale(inner, 2) if parsed.reg == 7
+                    && matches!(inner.as_ref(), Expr::Leaf(Source::Frame(d), Widen::Signed) if *d < 0) =>
+                    (parsed.end, self.render_index_expr(inner)?),
                 Expr::Scale(inner, 2) if parsed.reg == 7 && matches!(inner.as_ref(), Expr::Offset(_, -2..=2)) =>
                     (parsed.end, self.render_index_expr(inner)?),
                 // TPC saves the signed subscript in DX before loading

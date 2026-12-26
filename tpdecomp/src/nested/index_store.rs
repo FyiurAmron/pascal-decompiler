@@ -94,7 +94,12 @@ impl Engine {
         let code = self.insns.get(pos as usize..)?;
         let column = parse(code, LiveDi::None)?;
         let Expr::Scale(index, stride) = &column.expr else { return None };
-        if column.reg != 0 || !signed_column(index) || code.get(column.end)?.raw != [0x8b, 0xd0] {
+        // Larger positive biases use one ADD AX,imm16. Do not fold a
+        // chain of INCs into an expression TPC would encode differently.
+        let biased_local = matches!(index.as_ref(), Expr::Offset(base, 3..=32767)
+            if matches!(base.as_ref(), Expr::Leaf(Source::Frame(d), Widen::Signed) if *d < 0)
+                && column.end == 4 && code[2].raw.first() == Some(&0x05));
+        if column.reg != 0 || !(signed_column(index) || biased_local) || code.get(column.end)?.raw != [0x8b, 0xd0] {
             return None;
         }
         let mut at = column.end + 1;
@@ -338,6 +343,26 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn signed_word_lookup_into_biased_local_column() {
+        let mut code = vec![0x8a, 0x46, 0xff, 0x98, 0x8b, 0xf8, 0xd1, 0xe7, 0x8b, 0x8d, 30, 0,
+            0x8a, 0x46, 0xff, 0x98, 0x05, 5, 0, 0x6b, 0xc0, 10, 0x8b, 0xd0,
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 6, 0x30, 0xe4, 0x69, 0xc0, 200, 0,
+            0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8, 3, 0xfa, 0x36, 0x89, 0x8d, 0xa8, 0xfd];
+        for valid in [true, false] {
+            let mut e = engine(&code, true, 600);
+            e.ctx.program_gaps.insert(82, 790);
+            assert_eq!(e.unit_array_copy(0), valid.then_some(e.insns.len() as i64));
+            if valid {
+                let text = e.found.flats[&4].1.join(" ");
+                assert!(text.ends_with(".Cells[ShortInt(I) + 5].F0 := Lookup001EC1.A[ShortInt(I)];"), "{text}");
+            } else {
+                assert!(e.ctx.index_views.is_empty() && e.found.array_refs.is_empty());
+            }
+            code[16..19].fill(0x40);
+        }
+    }
+
+    #[test]
     fn constant_word_read_requires_the_complete_initialized_cell() {
         let mut e = fixture(vec![0x8b, 0x0e, 46, 0], true, false, false);
         e.ctx.program_gaps.insert(82, 790);
@@ -367,6 +392,31 @@ pub(super) mod tests {
                 assert!(text.ends_with(&format!(":= {value};")), "{text}");
                 assert_eq!(e.ctx.index_views.len(), 1);
                 assert_eq!(e.found.array_refs.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn signed_local_matrix_column_requires_the_saved_word_offset() {
+        for byte in [false, true] {
+            let mut code = vec![
+                0x8a, 0x46, 0xff, 0x98, 0xd1, 0xe0, 0x8b, 0xd0, 0x8b, 0x7e, 4,
+                0x36, 0x8a, 0x45, 6, 0x30, 0xe4, 0x8b, 0xf8, 0xc1, 0xe7, 3,
+                3, 0xfa, if byte { 0x8a } else { 0x8b }, 0x8d, 0xfc, 0xff,
+            ];
+            for valid in [true, false] {
+                let mut e = fixture(code.clone(), true, byte, byte);
+                e.ctx.program_gaps.insert(82, 790);
+                let stop = e.insns.len() as i64;
+                assert_eq!(e.unit_array_copy(0), valid.then_some(stop));
+                if valid {
+                    let value = "LookupFFFCC4.A[A1,ShortInt(I)]";
+                    let rhs = if byte { format!("Byte({value})") } else { value.into() };
+                    assert!(e.found.flats[&4].1.join(" ").ends_with(&format!(":= {rhs};")));
+                } else {
+                    assert!(e.ctx.index_views.is_empty());
+                }
+                code[7] = 0xc8; // Saving AX in CX leaves DX undefined.
             }
         }
     }
