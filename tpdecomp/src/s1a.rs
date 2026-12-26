@@ -1675,10 +1675,23 @@ pub fn case_test(
     }
     let first = at(v, index);
     let second = at(v, index + 1);
+    // Large interior Char arm after the preceding arm's exit jump
+    // (ARRAY in probes/py/case_empty_keys.py).
+    if index > 0 && at(v, index - 1).id == X86_INS_JMP
+        && matches!(first.raw.as_slice(), [0x3c, _])
+        && second.raw.as_slice() == [0x74, 3]
+    {
+        let miss = v.get(index as usize + 2)?;
+        let target = miss.branch_target?;
+        if !first.reloc && !second.reloc && !miss.reloc
+            && matches!(miss.raw.as_slice(), [0xe9, _, _]) && target - miss.end() > 127
+        {
+            return Some((i64::from(first.raw[1]), true, index + 3, miss.end(), target));
+        }
+    }
     if first.reloc
         || second.reloc
         || first.id != X86_INS_CMP
-        || (second.id != X86_INS_JNE || has_pfx(&second.raw, &[0xF2]))
         || second.raw.len() != 2
         || second.branch_target.is_none()
     {
@@ -1695,13 +1708,23 @@ pub fn case_test(
     } else {
         return None;
     };
-    Some((
-        value,
-        char_form,
-        index + 2,
-        second.end(),
-        second.branch_target.unwrap(),
-    ))
+    if second.id == X86_INS_JNE && !has_pfx(&second.raw, &[0xF2]) {
+        return Some((value, char_form, index + 2, second.end(), second.branch_target?));
+    }
+    // probes/py/case_probe.py C6..C9: skip a near jump on a hit.
+    if second.raw.as_slice() != [0x74, 3] || index + 2 >= v.len() as i64 {
+        return None;
+    }
+    let miss = at(v, index + 2);
+    let target = miss.branch_target?;
+    if miss.reloc || !matches!(miss.raw.as_slice(), [0xe9, _, _])
+        || first.end() != second.addr || second.end() != miss.addr
+        || miss.id != X86_INS_JMP
+        || second.branch_target != Some(miss.end()) || target - miss.end() <= 127
+    {
+        return None;
+    }
+    Some((value, char_form, index + 3, miss.end(), target))
 }
 
 /// Twin of `disasm.string_ptr_arm`.
@@ -10401,7 +10424,9 @@ pub fn case_chain(
     v: &[MInsn],
     index: i64,
 ) -> Option<(Vec<(i64, bool, i64, i64, i64, Option<i64>)>, i64, Option<i64>, i64)> {
-    if case_test(v, index).is_none() {
+    let mut test = case_test(v, index)?;
+    let long_head = test.2 == index + 3;
+    if long_head && !test.1 {
         return None;
     }
     let mut by_addr: HashMap<i64, i64> = HashMap::new();
@@ -10434,7 +10459,7 @@ pub fn case_chain(
     let mut else_addr: Option<i64> = None;
     let mut cur = index;
     loop {
-        let (value, form, _nxt, body_addr, target) = case_test(v, cur)?;
+        let (value, form, _nxt, body_addr, target) = test;
         match char_form {
             None => char_form = Some(form),
             Some(set) if set != form => return None,
@@ -10444,6 +10469,11 @@ pub fn case_chain(
             return None;
         }
         let test_addr = at(v, cur).addr;
+        // The common exit can be just past the last instruction.
+        if end == Some(target) {
+            arms.push((value, form, test_addr, body_addr, target, None));
+            break;
+        }
         if !by_addr.contains_key(&target) {
             return None;
         }
@@ -10452,7 +10482,10 @@ pub fn case_chain(
         } else {
             None
         };
-        if let Some(_) = following {
+        if long_head && cur == index && following.is_none() {
+            return None;
+        }
+        if let Some(next) = following {
             let jmp = exit_jmp(body_addr, target)?;
             if jmp.branch_target.is_none() || jmp.branch_target.unwrap() <= target {
                 return None;
@@ -10464,14 +10497,11 @@ pub fn case_chain(
             }
             arms.push((value, form, test_addr, body_addr, jmp.addr, Some(jmp.addr)));
             cur = by_addr[&target];
+            test = next;
             if arms.len() > 64 {
                 return None;
             }
             continue;
-        }
-        if end.is_some() && target == end.unwrap() {
-            arms.push((value, form, test_addr, body_addr, end.unwrap(), None));
-            break;
         }
         if let Some(jmp) = exit_jmp(body_addr, target) {
             if jmp.branch_target.is_some()

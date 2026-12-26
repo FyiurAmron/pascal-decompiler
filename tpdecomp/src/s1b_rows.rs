@@ -14264,17 +14264,331 @@ impl Engine {
         RowVerdict::Next
     }
 
+    /// Name the frame operand of a Word function used as a selector.
+    fn local_word_call_text(&self, pos: i64) -> Option<String> {
+        let (target, depth, value) = s1a::local_word_call(&self.insns, pos, &self.fctx)?;
+        if (pos + 1..pos + 5).any(|p| self.jumpers.contains_key(&self.insns[p as usize].addr)) {
+            return None;
+        }
+        let name = if depth < 0 {
+            let (name, slot) = s1b_help::value_param(&self.ctx, -depth)?;
+            (slot.size == 2 && slot.typename == "Word").then_some(name)?
+        } else {
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            matches!(kind.as_str(), "word" | "integer").then(|| name.clone())?
+        };
+        Some(format!("{}({name}, {value})", s1b_help::own_name(&self.ctx, target)))
+    }
+
+    fn word_call_store(&mut self, pos: i64, text: &str) -> Option<i64> {
+        let at = pos + 5;
+        let tail = self.insns.get(at as usize..)?;
+        let (name, stop) = match tail.first()?.raw.as_slice() {
+            [0x89, 0x46, _] | [0x89, 0x86, _, _] => {
+                let raw = &tail[0].raw;
+                let depth = match raw.len() {
+                    3 => -i64::from(raw[2] as i8),
+                    _ => -i64::from(i16::from_le_bytes([raw[2], raw[3]])),
+                };
+                let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                if depth <= 0 || !matches!(kind.as_str(), "integer" | "word") {
+                    return None;
+                }
+                (name.clone(), at + 1)
+            }
+            [0xc4, 0x7e, d] => {
+                let off = i64::from(*d as i8);
+                let slot = self.ctx.slots.iter().find(|s| s.offset == off && s.is_var && s.size == 4)?;
+                match (tail.get(1)?.raw.as_slice(), slot.typename.as_str()) {
+                    ([0x26, 0x89, 5], "Integer" | "Word") | ([0x26, 0x88, 5], "Byte") => {}
+                    _ => return None,
+                }
+                (s1b_help::far_param_name(&self.ctx, off)?, at + 2)
+            }
+            _ => return None,
+        };
+        let line = format!("  {name} := {text};");
+        if line.len() > crate::s1b::STATEMENT_CAP || (at..stop).any(|p| {
+            let i = &self.insns[p as usize];
+            i.reloc || self.jumpers.contains_key(&i.addr)
+        }) {
+            return None;
+        }
+        let length = self.insns[stop as usize - 1].end() - self.insns[pos as usize].addr;
+        self.take(pos, length)?;
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
+    // Keep repeated evaluations in a short-circuit OR. Each JE must
+    // land immediately after the final JNE (wordselector_probe.py).
+    fn word_call_tests(&self, at: usize, first: &str) -> Option<(String, usize)> {
+        let mut tests = Vec::new();
+        let mut body = None;
+        let mut text = first.to_owned();
+        let mut p = at;
+        loop {
+            let [0x3d, l, h] = self.insns.get(p)?.raw.as_slice() else { return None };
+            let value = u16::from_le_bytes([*l, *h]);
+            let jump = self.insns.get(p + 1)?;
+            p += 2;
+            if matches!(jump.raw.as_slice(), [0x74, _]) {
+                if body.is_none() && jump.raw == [0x74, 3]
+                    && self.insns.get(p).is_some_and(|i| i.raw.first() == Some(&0xe9))
+                {
+                    return Some((format!("{text} = {value}"), p + 1 - at));
+                }
+                let next = self.local_word_call_text(p as i64);
+                if body.is_none() && next.is_none() {
+                    return Some((format!("{text} <> {value}"), p - at));
+                }
+                if body.is_some() && body != jump.branch_target {
+                    return None;
+                }
+                body = Some(jump.branch_target?);
+                tests.push(format!("({text} = {value})"));
+                text = next?;
+                p += 5;
+                continue;
+            }
+            if let Some(target) = body {
+                if jump.end() != target || !matches!(jump.raw.as_slice(), [0x75, _]) {
+                    return None;
+                }
+                tests.push(format!("({text} = {value})"));
+                return Some((tests.join(" or "), p - at));
+            }
+            let op = match jump.raw.as_slice() {
+                [0x75, _] => "=",
+                [0x76, _] => ">",
+                [0x77, _] => "<=",
+                _ => return None,
+            };
+            return Some((format!("{text} {op} {value}"), p - at));
+        }
+    }
+
+    // Signed high and unsigned low comparisons. The two failure edges
+    // must agree, including the near jumps used for larger bodies.
+    fn word_call_wide(&self, at: usize, text: &str) -> Option<(String, usize)> {
+        let tail = self.insns.get(at..)?;
+        let raw = |n: usize| tail.get(n).map(|ins| ins.raw.as_slice());
+        if let [0xc4, 0x7e, d] = raw(1)? {
+            let depth = i64::from(*d as i8);
+            if raw(2)? == [0x26, 0x3b, 0x55, 2] && raw(3)? == [0x7c, 13]
+                && raw(4)? == [0x7e, 3] && raw(5)?[0] == 0xe9 && raw(6)? == [0x26, 0x3b, 5]
+                && raw(7)? == [0x76, 3] && raw(8)?[0] == 0xe9
+                && tail[5].branch_target == tail[8].branch_target
+                && self.ctx.slots.iter().any(|s| s.offset == depth && s.is_var && s.size == 4 && s.typename == "LongInt")
+            {
+                let name = s1b_help::far_param_name(&self.ctx, depth)?;
+                return Some((format!("{text} <= {name}"), 9));
+            }
+            return None;
+        }
+        let signed_global = |start: usize| -> Option<String> {
+            if raw(start)? != [0x8b, 0xc8] || raw(start + 1)? != [0x8b, 0xda] || raw(start + 3)? != [0x99] {
+                return None;
+            }
+            let [0xa1, l, h] = raw(start + 2)? else { return None };
+            let off = i64::from(u16::from_le_bytes([*l, *h]));
+            let (name, kind) = s1b_help::word_ref_entry(&self.ctx, "mem", off)?;
+            (kind == "integer").then_some(name)
+        };
+        let side = signed_global(1)?;
+        if raw(5)? == [0x3b, 0xd3] && raw(6)? == [0x7c, 6] && raw(7)?[0] == 0x7f
+            && raw(8)? == [0x3b, 0xc1] && raw(9)?[0] == 0x73 && tail[7].branch_target == tail[9].branch_target
+        {
+            return Some((format!("{side} < {text}"), 10));
+        }
+        if raw(5)? != [0x03, 0xc1] || raw(6)? != [0x13, 0xd3] || raw(11)? != [0x3b, 0xd3] {
+            return None;
+        }
+        let cond = format!("{} >= {side} + {text}", signed_global(7)?);
+        if raw(12)? == [0x7f, 6] && raw(13)?[0] == 0x7c && raw(14)? == [0x3b, 0xc1]
+            && raw(15)?[0] == 0x72 && tail[13].branch_target == tail[15].branch_target
+        {
+            return Some((cond, 16));
+        }
+        if raw(12)? == [0x7f, 12] && raw(13)? == [0x7d, 3] && raw(14)?[0] == 0xe9
+            && raw(15)? == [0x3b, 0xc1] && raw(16)? == [0x73, 3] && raw(17)?[0] == 0xe9
+            && tail[14].branch_target == tail[17].branch_target
+        {
+            return Some((cond, 18));
+        }
+        None
+    }
+
+    fn word_call_if(&mut self, pos: i64, text: &str) -> Option<i64> {
+        let at = pos + 5;
+        let tail = self.insns.get(at as usize..)?;
+        let raw = |n: usize| tail.get(n).map(|ins| ins.raw.as_slice());
+        let (cond, n) = match raw(0)? {
+            [0x3d, _, _] => self.word_call_tests(at as usize, text)?,
+            [0x50] if raw(6)? == [0x5a] && raw(7)? == [0x3b, 0xc2]
+                && raw(8)? == [0x74, 3] && matches!(raw(9)?, [0xe9, _, _]) => {
+                (format!("{} = {text}", self.local_word_call_text(at + 1)?), 10)
+            }
+            [0x31, 0xd2] if raw(1)? == [0x8b, 0xc8] && raw(2)? == [0x8b, 0xda]
+                && raw(4)? == [0x99] && raw(5)? == [0x3b, 0xd3]
+                && matches!(raw(6)?, [0x75, _]) && raw(7)? == [0x3b, 0xc1]
+                && matches!(raw(8)?, [0x75, _]) && tail[6].branch_target == tail[8].branch_target => {
+                let [0x8b, 0x46, disp] = raw(3)? else { return None };
+                let (name, slot) = s1b_help::value_param(&self.ctx, i64::from(*disp as i8))?;
+                let left = match slot.typename.as_str() {
+                    "Integer" => name,
+                    "Word" => format!("Integer({name})"),
+                    _ => return None,
+                };
+                (format!("{left} = {text}"), 9)
+            }
+            [0x31, 0xd2] => self.word_call_wide(at as usize, text)?,
+            _ => return self.word_call_store(pos, text),
+        };
+        if tail[..n].iter().any(|i| i.reloc) {
+            return None;
+        }
+        let jump = &tail[n - 1];
+        let length = jump.end() - self.insns[pos as usize].addr;
+        let got = ("reg".into(), 0, 1, false, 0, jump.mnemonic.clone(), jump.branch_target?, length);
+        self.commit_cond_scoped(Some(got), pos, Some(&cond), true, true)
+    }
+
+    // probes/py/frame_byte_case.py: the single long case arm compares
+    // AL, while the equivalent if compares memory directly.
+    fn frame_byte_case(&mut self, pos: i64) -> Option<RowVerdict> {
+        let at = pos as usize;
+        let [load, cmp, hit, miss] = self.insns.get(at..at + 4)? else {
+            return None;
+        };
+        let depth = match load.raw.as_slice() {
+            &[0x8a, 0x46, d] => -i64::from(d as i8),
+            &[0x8a, 0x86, lo, hi] => {
+                let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+                if depth <= 128 {
+                    return None;
+                }
+                depth
+            }
+            _ => return None,
+        };
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        let &[0x3c, value] = cmp.raw.as_slice() else {
+            return None;
+        };
+        let end = miss.branch_target?;
+        if depth <= 0 || kind != "byte" || hit.raw.as_slice() != [0x74, 3]
+            || hit.branch_target != Some(miss.end())
+            || !matches!(miss.raw.as_slice(), [0xe9, _, _])
+            || end <= miss.end() + 127 || end > self.ctx.body_end
+            || (end != self.ctx.body_end && !self.by_addr.contains_key(&end))
+            || (pos..pos + 4).any(|k| self.insns[k as usize].reloc || self.consumed.contains(&k))
+            || [cmp, hit, miss].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let stop = self.by_addr.get(&end).map_or(self.insns.len(), |&n| n as usize);
+        for i in self.insns.get(at + 4..stop)? {
+            if self.jumpers.get(&i.addr).is_some_and(|sources| {
+                sources.iter().any(|&src| src < load.addr || src >= end)
+            }) {
+                return None;
+            }
+        }
+        let header = format!("  case {name} of");
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        let arm = (cmp.addr, miss.end(), end, None, value.to_string());
+        self.found.cases.insert(load.addr, (cmp.addr, end, header, vec![arm], None));
+        self.consumed.extend(pos..pos + 4);
+        Some(RowVerdict::Commit(pos + 4))
+    }
+
+    // ARRAY in probes/py/case_empty_keys.py: A[i][1] reduces the
+    // folded displacement of the string-array address by one.
+    fn array_case_selector(&self, pos: usize) -> Option<String> {
+        let seq = self.insns.get(pos..pos + 7)?;
+        if seq[6].raw.first() != Some(&0x3c) || seq[..6].iter().any(|i| i.reloc) {
+            return None;
+        }
+        let &[0x8a, 0x46, disp @ 128..=255] = seq[0].raw.as_slice() else { return None };
+        let &[0xba, lo, hi] = seq[2].raw.as_slice() else { return None };
+        let stride = i64::from(u16::from_le_bytes([lo, hi]));
+        let &[0x8a, 0x83, lo, hi] = seq[5].raw.as_slice() else { return None };
+        let folded = 1 - i64::from(i16::from_le_bytes([lo, hi]));
+        let depth = 256 - i64::from(disp);
+        if seq[1].raw.as_slice() != [0x30, 0xe4] || seq[3].raw.as_slice() != [0xf7, 0xe2]
+            || seq[4].raw.as_slice() != [0x8b, 0xf8] || !(3..=256).contains(&stride)
+            || folded <= 1 || self.ctx.frame_locals.get(&depth)?.1 != "byte"
+        {
+            return None;
+        }
+        let element = s1b_help::frame_array_element(&self.ctx, folded, stride, "local", depth)?;
+        Some(format!("{element}[1]"))
+    }
+
+    // GUARD in probes/py/wordselector_probe.py: the nonzero flag
+    // bypasses the call; the value byte is read only after it.
+    fn word_call_guard(&mut self, pos: i64) -> Option<i64> {
+        let header = self.insns.get(pos as usize..pos as usize + 13)?;
+        let jump = &header[12];
+        if header[1].raw.first() != Some(&0x75) || header[1].branch_target != Some(jump.end())
+            || header[7].raw != [0x8b, 0xd0] || header[9].raw != [0x30, 0xe4]
+            || header[10].raw != [0x3b, 0xc2] || header[11].raw != [0x74, 3]
+            || jump.raw.first() != Some(&0xe9) || header.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let flag = match header[0].raw.as_slice() {
+            [0x80, 0x7e, d, 0] => -i64::from(*d as i8),
+            [0x80, 0xbe, l, h, 0] => -i64::from(i16::from_le_bytes([*l, *h])),
+            _ => return None,
+        };
+        let value = match header[8].raw.as_slice() {
+            [0x8a, 0x46, d] => -i64::from(*d as i8),
+            [0x8a, 0x86, l, h] => -i64::from(i16::from_le_bytes([*l, *h])),
+            _ => return None,
+        };
+        let (flag, fk) = self.ctx.frame_locals.get(&flag)?;
+        let (value, vk) = self.ctx.frame_locals.get(&value)?;
+        if fk != "byte" || vk != "byte" {
+            return None;
+        }
+        let text = self.local_word_call_text(pos + 2)?;
+        let cond = format!("({flag} <> 0) or ({value} = {text})");
+        let length = jump.end() - header[0].addr;
+        let got = ("reg".into(), 0, 1, false, 0, jump.mnemonic.clone(), jump.branch_target?, length);
+        self.commit_cond_scoped(Some(got), pos, Some(&cond), true, true)
+    }
+
     /// Twin of `attempt_case`: `case SEL of` dispatch.
     pub fn attempt_case(&mut self, pos: i64) -> RowVerdict {
         if pos >= self.insns.len() as i64 {
             return RowVerdict::Next;
         }
         let first_addr = crate::span::at(&self.insns, pos).addr;
+        if self.insns[pos as usize].raw.first() == Some(&0x80) {
+            if let Some(stop) = self.word_call_guard(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let mut sel_text = None;
         let mut sel_kind = None;
+        let mut string_element = false;
         let mut chain_pos = None;
+        if crate::span::at(&self.insns, pos).raw.first() == Some(&0x8a) {
+            if let Some(result) = self.frame_byte_case(pos) {
+                return result;
+            }
+        }
         let ins = crate::span::at(&self.insns, pos);
-        if !ins.reloc && ins.id == X86_INS_MOV {
+        let indexed = self.array_case_selector(pos as usize);
+        if let Some(text) = &indexed {
+            sel_text = Some(text.clone());
+            sel_kind = Some("char".to_string());
+            chain_pos = Some(pos + 6);
+        } else if !ins.reloc && ins.id == X86_INS_MOV {
             let raw = &ins.raw;
             if raw.first() == Some(&0xa1) && raw.len() == 3 {
                 let off = i64::from(raw[1]) | (i64::from(raw[2]) << 8);
@@ -14330,7 +14644,17 @@ impl Engine {
                     } else {
                         &["char"]
                     };
-                    if let Some(entry) = entry.filter(|entry| {
+                    if entry.is_none() && disp < 0 && raw[0] == 0x8a
+                        && self.insns.get(pos as usize + 1)
+                            .is_some_and(|next| next.raw.first() == Some(&0x3c))
+                    {
+                        if let Some(text) = s1b_help::char_src_text(&self.ctx, "local", -disp, 0, None) {
+                            string_element = true;
+                            sel_text = Some(text);
+                            sel_kind = Some("char".to_string());
+                            chain_pos = Some(pos + 1);
+                        }
+                    } else if let Some(entry) = entry.filter(|entry| {
                         wanted.contains(&entry.1.as_str())
                     }) {
                         sel_text = Some(entry.0);
@@ -14340,6 +14664,12 @@ impl Engine {
                 }
             }
         }
+        let word_call = self.local_word_call_text(pos);
+        if let Some(text) = &word_call {
+            sel_text = Some(text.clone());
+            sel_kind = Some("word".into());
+            chain_pos = Some(pos + 5);
+        }
         let mut got = None;
         if let Some(chain_pos) = chain_pos {
             got = std::panic::catch_unwind(|| {
@@ -14347,6 +14677,11 @@ impl Engine {
             })
             .ok()
             .flatten();
+        }
+        if let Some(text) = word_call {
+            if got.as_ref().is_none_or(|g| g.0.len() == 1 && g.2.is_none()) {
+                return self.word_call_if(pos, &text).map_or(RowVerdict::Next, RowVerdict::Commit);
+            }
         }
         if got.is_none() {
             let total = self.insns.len() as i64;
@@ -14393,7 +14728,13 @@ impl Engine {
             return RowVerdict::Next;
         };
         let (arms_raw, end, else_addr, _) = got;
-        if end > self.ctx.body_end {
+        if end > self.ctx.body_end || (string_element && arms_raw.len() < 2) {
+            return RowVerdict::Next;
+        }
+        // PAIR: each empty arm has its own exit jump.
+        if indexed.is_some() && !arms_raw.windows(2).any(|pair| {
+            pair.iter().all(|arm| arm.3 == arm.4 && arm.5 == Some(arm.4))
+        }) {
             return RowVerdict::Next;
         }
         let mut arms = Vec::new();
@@ -14447,14 +14788,14 @@ impl Engine {
         for n in pos..chain_pos {
             claim.insert(n);
         }
-        for (test_addr, _, _, exit_addr, _) in arms.iter() {
+        for (test_addr, body_addr, _, exit_addr, _) in arms.iter() {
             let tpos = self.by_addr.get(test_addr).copied();
             if tpos.is_none() {
                 return RowVerdict::Next;
             }
             let tpos = tpos.unwrap();
-            claim.insert(tpos);
-            claim.insert(tpos + 1);
+            let body = self.by_addr.get(body_addr).copied().unwrap_or(self.insns.len() as i64);
+            claim.extend(tpos..body);
             if let Some(exit_addr) = exit_addr {
                 let epos = self.by_addr.get(exit_addr).copied();
                 if epos.is_none() {
