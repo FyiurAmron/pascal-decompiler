@@ -52,6 +52,11 @@ impl Engine {
     /// Try the rows of this module at `pos`: the moves before the row
     /// table, the tests only where no row of the table matched.
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
+        if !tests {
+            if let Some(stop) = self.integer_plus_word_call(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         if !self.ctx.bundle_rows {
             if self.ctx.compose && !self.ctx.main_body {
                 let mark = self.found.order.len();
@@ -508,6 +513,56 @@ impl Engine {
             return None;
         }
         self.commit_line(pos, stop as i64, format!("  {name}({});", items.join(", ")))
+    }
+
+    /// `D := I + F(I)` with I: Integer and F: Word. TPC preserves
+    /// the zero-extended result in BX:CX, reloads I after the call,
+    /// sign-extends it and stores only the low word of the sum.
+    fn integer_plus_word_call(&mut self, pos: i64) -> Option<i64> {
+        let push = self.insn(pos)?.raw.as_slice();
+        let (space, offset, load) = match push {
+            [0xff, 0x36, lo, hi] => ("mem", i64::from(u16::from_le_bytes([*lo, *hi])), 0xa1),
+            [0xff, 0x76, d] if (*d as i8) < 0 => ("frame", i64::from(*d as i8), 0x46),
+            [0xff, 0xb6, lo, hi] => {
+                let disp = i64::from(i16::from_le_bytes([*lo, *hi]));
+                if disp >= -128 {
+                    return None;
+                }
+                ("frame", disp, 0x86)
+            }
+            _ => return None,
+        };
+        let call = self.insns.get(pos as usize + 1)?;
+        let key = call.far_call?;
+        if call.id != X86_INS_LCALL || !call.reloc || call.raw.len() != 5
+            || self.ctx.cross_results.get(&key)? != "Word"
+        {
+            return None;
+        }
+        let [slot] = self.ctx.cross_slots.get(&key)?.as_slice() else { return None };
+        if slot.size != 2 || slot.is_var || slot.is_result || slot.is_link || slot.typename != "Word" {
+            return None;
+        }
+        let reload = self.insn(pos + 5)?.raw.as_slice();
+        let addr = if space == "mem" { reload.strip_prefix(&[load])? }
+                   else { reload.strip_prefix(&[0x8b, load])? };
+        if addr != &push[2..]
+            || self.insn(pos + 2)?.raw != [0x31, 0xd2]
+            || self.insn(pos + 3)?.raw != [0x8b, 0xc8]
+            || self.insn(pos + 4)?.raw != [0x8b, 0xda]
+            || self.insn(pos + 6)?.raw != [0x99]
+            || self.insn(pos + 7)?.raw != [0x03, 0xc1]
+            || self.insn(pos + 8)?.raw != [0x13, 0xd3]
+        {
+            return None;
+        }
+        let arg = s1b_help::word_ref_text(&self.ctx, space, offset, "integer")?;
+        let callee = self.ctx.cross_names.get(&key)?;
+        let (target, stop) = self.word_target(pos + 9)?;
+        let line = format!("  {} := {arg} + {callee}({arg});", target.text);
+        self.commit_line(pos, stop, line)?;
+        self.found.crossed.insert(key);
+        Some(stop)
     }
 
     /// `X := F(A) + G(B)`: G first, its result pushed, then F.

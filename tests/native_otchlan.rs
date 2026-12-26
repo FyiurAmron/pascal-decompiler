@@ -335,6 +335,15 @@ mod splice_source {
         &plan().sources["TPD0D57.PAS"]
     }
 
+    mod integer_plus_word_call {
+        #[test]
+        fn reloads_signed_operand_after_call() {
+            let main = super::main_source();
+            assert!(main.contains("A0 := G589E + TPD0D57.P66A7(G589E);"));
+            assert!(main.contains("G1046 := L1554 + TPD0D57.P66A7(L1554);"));
+        }
+    }
+
     #[test]
     fn no_bare_gotos_in_reconstruction() {
         let goto = Regex::new(r"\bgoto L[0-9A-F]{4};").unwrap();
