@@ -98,6 +98,22 @@ pub fn prepare_local_declarations(
     (declarations, names, partitioned)
 }
 
+// TPC reuses a saved upper bound across successive loops, but nested
+// loops need simultaneous slots. Walk outwards only through enclosing
+// loops whose saved words are adjacent to the innermost slot.
+fn first_saved_bound(shapes: &Found) -> Option<i64> {
+    let (&head, inner) = shapes.fors.iter().max_by_key(|(_, row)| row.6)?;
+    let mut limit = inner.6?;
+    let mut range = (head, inner.2);
+    while let Some((&outer, row)) = shapes.fors.iter().find(|(_, row)| {
+        row.6 == Some(limit - 2) && row.0 <= range.0 && range.1 <= row.1
+    }) {
+        limit -= 2;
+        range = (outer, row.2);
+    }
+    Some(limit)
+}
+
 /// Drop compiler-owned temporaries from the declared frame after emission.
 pub fn trim_local_declarations(
     body: &[MInsn],
@@ -116,7 +132,7 @@ pub fn trim_local_declarations(
         let pattern = format!(r"\b{}\b", regex::escape(name));
         regex::Regex::new(&pattern).is_ok_and(|pattern| source.iter().any(|line| pattern.is_match(line)))
     };
-    if let Some(limit) = loops.iter().map(|row| row.2).max() {
+    if let Some(limit) = first_saved_bound(shapes) {
         let end = limit.checked_sub(2).filter(|&end| end >= temps).ok_or("for-books")?;
         let (mut trimmed, names) = partition_locals(body, end, temps, evidence).ok_or("for-books")?;
         let lost = ctx.frame_locals.iter().any(|(&depth, (name, _))| {
@@ -568,6 +584,19 @@ fn merge_long_locals(
 #[cfg(all(test, not(feature = "python")))]
 mod native_array_layout {
     use super::carve_frame_arrays;
+
+    #[test]
+    fn adjacent_saved_words_must_belong_to_nested_loops() {
+        let mut shapes = super::Found::default();
+        let row = |body, tail, depth| (body, tail, tail + 2, String::new(), None, false, Some(depth));
+        shapes.fors.insert(0, row(2, 10, 30));
+        shapes.fors.insert(20, row(22, 32, 32));
+        assert_eq!(super::first_saved_bound(&shapes), Some(32));
+        shapes.fors.insert(14, row(16, 34, 30));
+        assert_eq!(super::first_saved_bound(&shapes), Some(30));
+        shapes.fors.insert(12, row(14, 36, 26));
+        assert_eq!(super::first_saved_bound(&shapes), Some(30));
+    }
 
     #[test]
     fn carve_frame_arrays_splits_pad() {

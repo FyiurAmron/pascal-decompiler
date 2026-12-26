@@ -19152,6 +19152,36 @@ impl Engine {
         Some(stop)
     }
 
+    // A previous Length loop may own the very same frame slot as
+    // a global-string loop. Its bound is a pointed-to string field.
+    fn shared_length_field(&self, pos: i64) -> Option<String> {
+        let row = self.insns.get(pos as usize..pos as usize + 7)?;
+        let [0x26, 0x8a, 0x45, field @ 1..=127] = row[4].raw.as_slice() else {
+            return None;
+        };
+        if row[5].raw != [0x30, 0xe4] || row.iter().any(|i| i.reloc) {
+            return None;
+        }
+        let (("local", id, 0, 4, base), 4) = crate::m1::ptr_table_arm(&self.insns, pos)? else {
+            return None;
+        };
+        if self.frame_disp(pos, 0x8b, 7)? != id
+            || !matches!(self.ctx.frame_locals.get(&id)?.1.as_str(), "integer" | "word")
+        {
+            return None;
+        }
+        let depth = self.frame_disp(pos + 6, 0x89, 0)?;
+        let n = self.insns.len() as i64;
+        if !(pos + 7..n - 2).any(|k| {
+            matches!(self.insns[k as usize].raw.as_slice(), [0xa0, _, _])
+                && self.insns[k as usize + 1].raw == [0x30, 0xe4]
+                && self.frame_disp(k + 2, 0x89, 0) == Some(depth)
+        }) {
+            return None;
+        }
+        s1b_help::ptr_table_text(&self.ctx, "local", id, 0, 4, base, i64::from(*field), None)
+    }
+
     /// Twin of `attempt_for_local`: frame-local for loop.
     pub fn attempt_for_local(&mut self, pos: i64) -> RowVerdict {
         if !self.ctx.allow_for {
@@ -19164,6 +19194,7 @@ impl Engine {
             return self.record_search_loop(pos).map_or(RowVerdict::Next, RowVerdict::Commit);
         }
         let limit: Option<String>;
+        let mut shared_field = false;
         if load.raw.first() == Some(&0xa0)
             && load.raw.len() == 3
             && !load.reloc
@@ -19205,6 +19236,10 @@ impl Engine {
             }
             limit = Some(format!("{}{}", self.ctx.prefix, var.unwrap().0));
             cur += 1;
+        } else if let Some(field) = self.shared_length_field(pos) {
+            limit = Some(format!("Length({field})"));
+            shared_field = true;
+            cur += 6;
         } else {
             return RowVerdict::Next;
         }
@@ -19322,6 +19357,22 @@ impl Engine {
             return RowVerdict::Next;
         }
         let tail_start = self.insns[tail_pos as usize].addr;
+        // A guarded Length(global) loop can reuse the saved bound of
+        // an earlier loop. Removing its explicit slot while that loop
+        // is still assembly shifts the earlier body's string workspace.
+        let guarded_length = load.raw.first() == Some(&0xa0)
+            && pos >= 2
+            && matches!(self.insns[pos as usize - 2].raw.as_slice(), [0x74 | 0x75, 3])
+            && self.insns[pos as usize - 1].raw.first() == Some(&0xe9)
+            && self.insns[pos as usize - 1].branch_target == Some(end);
+        if guarded_length && (0..pos).any(|k| {
+            self.frame_disp(k, 0x89, 0) == Some(ldepth)
+                && !self.found.fors.iter().any(|(&head, row)| {
+                    row.6 == Some(ldepth) && (head..row.0).contains(&self.insns[k as usize].addr)
+                })
+        }) {
+            return RowVerdict::Next;
+        }
         if (pos..head_stop).any(|k| self.consumed.contains(&k))
             || (tail_pos..end_pos).any(|k| self.consumed.contains(&k))
         {
@@ -19349,11 +19400,14 @@ impl Engine {
                 if own.contains(target)
                     && !(case_entry && *target == load.addr && *origin == self.insns[pos as usize - 2].addr)
                     && !(*target == load.addr && self.preceding_loop_exit(pos, *origin))
+                    && !(shared_field && *target == load.addr && *origin < load.addr
+                        && pos > 0 && self.insns[pos as usize - 1].branch_target == Some(end)
+                        && self.insns[pos as usize - 1].raw.first() == Some(&0xe9))
                     && !(*target == load.addr && pos >= 2
                         && *origin == self.insns[pos as usize - 2].addr
                         && self.insns[pos as usize - 1].raw.first() == Some(&0xe9)
                         && self.insns[pos as usize - 1].branch_target == Some(end)
-                        && self.frame_disp(pos, 0x8a, 0).is_some())
+                        && (self.frame_disp(pos, 0x8a, 0).is_some() || guarded_length))
                     && !own.contains(origin)
                     && !(*target == tail_start
                         && body_start <= *origin
@@ -19396,6 +19450,8 @@ impl Engine {
             }
             if !((body_start <= target && target <= tail_start)
                 || target == end
+                || (shared_field && target > end && self.by_addr.contains_key(&target)
+                    && ins.raw.first() == Some(&0xe9) && !ins.reloc)
                 || target == self.ctx.body_end)
             {
                 return RowVerdict::Next;

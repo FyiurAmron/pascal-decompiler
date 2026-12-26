@@ -1286,6 +1286,14 @@ fn one_sided_boolean_result_on_both_native_routes() {
     }
 
     #[test]
+    fn nested_length_loops_share_the_declared_frame() {
+        let body = host().split("procedure P22FD(").last().unwrap().split("procedure P3234(").next().unwrap();
+        assert!(body.contains("for L774 := 1 to Length(G15DA) do"));
+        assert!(body.contains("for L772 := 1 to Length(G14DA) do"));
+        assert!(!body.contains("L2394:") && !body.contains("L2396:"));
+    }
+
+    #[test]
     fn word_table_shapes_convert() {
         let unit = &plan().sources["TPD13ED.PAS"];
         for line in ["G3732[L257] := 0;", "G3732[L1538] := L1540;", "L4 := G3732[L2];",
