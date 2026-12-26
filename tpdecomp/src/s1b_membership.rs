@@ -2,8 +2,11 @@
 //! Each hit enters the same body; falling below a run fails immediately.
 
 use crate::s1a;
-use crate::s1b::Engine;
+use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::span::MInsn;
+
+#[path = "membership_index.rs"]
+mod index;
 
 struct Test {
     text: String,
@@ -11,6 +14,8 @@ struct Test {
     hit: i64,
     miss: i64,
     next: usize,
+    indexed: Option<index::Indexed>,
+    signed_labels: Option<String>,
 }
 
 fn shared(outcome: &mut Option<i64>, jump: &MInsn) -> Option<()> {
@@ -18,42 +23,47 @@ fn shared(outcome: &mut Option<i64>, jump: &MInsn) -> Option<()> {
     (*outcome.get_or_insert(dest) == dest).then_some(())
 }
 
+fn near_escape(jump: &MInsn) -> bool {
+    matches!(jump.raw.as_slice(), [0xe9, _, _])
+        && jump.branch_target.is_some_and(|target| target - jump.end() > 127
+            || target < jump.addr && !s1a::shortenable_jump(jump))
+}
+
 impl Engine {
     fn membership_test(&self, start: usize) -> Option<Test> {
         let code = &self.insns;
+        let mut indexed = None;
         let (source, kind, load) = if code.get(start + 1)?.raw.starts_with(&[0x3c]) {
             let (source, kind) = self.range_source(code.get(start)?)?;
             (source, kind, start)
+        } else if let Some((source, load)) = self.mem_byte_source(start) {
+            (source, "byte".into(), load)
         } else {
-            let (source, load) = self.mem_byte_source(start)?;
+            let member = self.indexed_member(start)?;
+            let load = member.load;
+            let source = member.text.clone();
+            indexed = Some(member);
             (source, "byte".into(), load)
         };
-        let literal = |n: u8| {
-            if kind == "char" {
-                s1a::char_literal(n.into())
-            } else {
-                n.to_string()
-            }
-        };
         let mut runs = Vec::new();
-        let mut previous = None;
+        let mut signed = None;
         let (mut hit, mut miss) = (None, None);
         let mut i = load + 1;
         loop {
             let &[0x3c, lo] = code.get(i)?.raw.as_slice() else { return None };
-            if previous.is_some_and(|last: u8| lo <= last.saturating_add(1)) {
-                return None;
-            }
             let lower = code.get(i + 1)?;
-            let range = matches!(lower.raw.as_slice(), [0x72 | 0x73, _]);
+            let range = matches!(lower.raw.as_slice(), [0x72 | 0x73 | 0x7c | 0x7d, _]);
             if range {
+                let sign = lower.raw[0] >= 0x7c;
+                if *signed.get_or_insert(sign) != sign || sign && indexed.is_none() {
+                    return None;
+                }
                 i += 2;
-                if lower.raw[0] == 0x72 {
+                if lower.raw[0] & 1 == 0 {
                     shared(&mut miss, lower)?;
                 } else {
                     let escape = code.get(i)?;
-                    if lower.raw != [0x73, 3] || !matches!(escape.raw.as_slice(), [0xe9, _, _])
-                        || escape.branch_target? - escape.end() <= 127
+                    if lower.raw[1] != 3 || lower.branch_target? != escape.end() || !near_escape(escape)
                     {
                         return None;
                     }
@@ -61,18 +71,13 @@ impl Engine {
                     i += 1;
                 }
                 let &[0x3c, hi] = code.get(i)?.raw.as_slice() else { return None };
-                if hi <= lo {
-                    return None;
-                }
-                previous = Some(hi);
-                runs.push(format!("{}..{}", literal(lo), literal(hi)));
+                runs.push((lo, Some(hi)));
             } else {
-                previous = Some(lo);
-                runs.push(literal(lo));
+                runs.push((lo, None));
             }
             let branch = code.get(i + 1)?;
             i += 2;
-            let accept = if range { 0x76 } else { 0x74 };
+            let accept = if !range { 0x74 } else if signed == Some(true) { 0x7e } else { 0x76 };
             match branch.raw.as_slice() {
                 [op, _] if *op == accept + 1 => {
                     shared(&mut miss, branch)?;
@@ -87,7 +92,7 @@ impl Engine {
             let next = code.get(i)?;
             match next.raw.as_slice() {
                 [0x3c, _] => continue,
-                [0xe9, _, _] if next.branch_target? - next.end() > 127 => {
+                [0xe9, _, _] if near_escape(next) => {
                     shared(&mut miss, next)?;
                     if hit? != next.end() {
                         return None;
@@ -103,12 +108,32 @@ impl Engine {
         if runs.len() < 2 || hit? == miss? {
             return None;
         }
+        let signed = signed.unwrap_or(false);
+        let value = |n: u8| if signed { i64::from(n as i8) } else { i64::from(n) };
+        let literal = |n| if kind == "char" { s1a::char_literal(n) } else { n.to_string() };
+        let mut previous = None;
+        let mut labels = Vec::new();
+        for (lo, hi) in runs {
+            let lo = value(lo);
+            let hi = hi.map(value);
+            if previous.is_some_and(|last| lo <= last + 1) || hi.is_some_and(|h| h <= lo) {
+                return None;
+            }
+            previous = Some(hi.unwrap_or(lo));
+            labels.push(match hi {
+                Some(hi) => format!("{}..{}", literal(lo), literal(hi)),
+                None => literal(lo),
+            });
+        }
+        let labels = labels.join(", ");
         Some(Test {
-            text: format!("{source} in [{}]", runs.join(", ")),
+            text: format!("{source} in [{labels}]"),
             memory: load != start,
             hit: hit?,
             miss: miss?,
             next: i,
+            indexed,
+            signed_labels: signed.then_some(labels),
         })
     }
 
@@ -117,11 +142,11 @@ impl Engine {
             return None;
         }
         let start = pos as usize;
-        let Test { mut text, memory, hit, mut miss, mut next } = self.membership_test(start)?;
+        let Test { mut text, memory, hit, mut miss, mut next, indexed, signed_labels } = self.membership_test(start)?;
         if self.insns.get(next)?.addr == miss {
             // (X in A) or ((X in B) and (G = K))
             let right = self.membership_test(next)?;
-            if right.hit != self.insns.get(right.next)?.addr {
+            if indexed.is_some() || right.indexed.is_some() || right.hit != self.insns.get(right.next)?.addr {
                 return None;
             }
             let guard = s1a::num_cond(&self.insns, right.next as i64, false)?;
@@ -133,7 +158,7 @@ impl Engine {
             text = format!("({text}) or (({}) and ({check}))", right.text);
             miss = right.miss;
         }
-        if self.insns.get(next)?.addr != hit || miss <= hit
+        if self.insns.get(next)?.addr != hit
             || self.insns[start..next].iter().any(|ins| {
                 ins.reloc || self.ctx.unlifted_sites.contains(&ins.addr)
             })
@@ -141,6 +166,54 @@ impl Engine {
             return None;
         }
         let length = hit - self.insns[start].addr;
+        if let Some(member) = indexed {
+            let first = self.insns[start].addr;
+            let stop = self.take(pos, length)?;
+            // A miss that retests AL can belong to a larger dispatch.
+            if stop != next as i64 || self.by_addr.get(&miss).and_then(|&at| self.insns.get(at as usize)).is_some_and(|i| {
+                matches!(i.raw.as_slice(), [0x3c, _])
+            }) || self.insns[start + 1..next].iter().any(|i| {
+                self.jumpers.get(&i.addr).is_some_and(|from| from.iter().any(|a| !(first..hit).contains(a)))
+            }) {
+                return None;
+            }
+            if let Some(labels) = signed_labels {
+                // TPC emits unsigned comparisons for `in`, even with a
+                // ShortInt cast. A single case arm retains JL and JG.
+                let header = format!("  case ShortInt({}) of", member.text);
+                let test = self.insns[member.load + 1].addr;
+                if miss <= hit || header.len() > STATEMENT_CAP || labels.len() + 12 > STATEMENT_CAP
+                    || self.cond_crossed(first, miss)
+                {
+                    return None;
+                }
+                s1a::check_then_body(&self.insns, pos, stop - pos, miss, self.ctx.body_end,
+                    &self.by_addr, &self.label_addrs, &self.jumpers, false, false)?;
+                self.consumed.extend(pos..stop);
+                self.found.cases.insert(first, (test, miss, header, vec![(test, hit, miss, None, labels)], None));
+            } else if miss < first {
+                let line = format!("  until {text};");
+                if line.len() > STATEMENT_CAP || !self.loop_ok(miss, pos, hit)
+                    || self.jumpers.get(&miss)?.iter().any(|a| !(first..hit).contains(a))
+                {
+                    return None;
+                }
+                self.consumed.extend(pos..stop);
+                self.found.repeats.insert(first, (miss, hit, line));
+            } else {
+                if miss <= hit { return None }
+                let header = ("set".into(), 0, 0, false, 1, "jne".into(), miss, length);
+                self.commit_cond(Some(header), pos, Some(&text))?;
+            }
+            if let Some((name, view)) = member.view {
+                self.ctx.index_views.insert(name, view);
+            }
+            if let Some(key) = member.key {
+                self.found.array_refs.insert(key);
+            }
+            return Some(stop);
+        }
+        if miss <= hit { return None }
         let header = ("set".into(), 0, 0, false, 1, "jne".into(), miss, length);
         if memory {
             if let Some(stop) = self.commit_cond_else(pos, &header, &text) {
