@@ -59,6 +59,8 @@ mod word_inequality;
 mod literal_call;
 #[path = "linked_literal_call.rs"]
 mod linked_literal_call;
+#[path = "scaled_product.rs"]
+mod scaled_product;
 #[path = "gplus_write.rs"]
 mod gplus_write;
 #[path = "far_predicate.rs"]
@@ -400,6 +402,41 @@ mod signed_frame_guards {
         assert_eq!(build(&tail).adjusted_byte_guard(0), None);
         assert_eq!(build(&[0x88, 0x86, 0, 0xff]).byte_adjust(0),
             Some((4, "  Index := Byte(Limit) - 7;".into())));
+    }
+
+    #[test]
+    fn signed_bound_boolean_chain() {
+        let mut ctx = SpanCtx::default();
+        ctx.bundle_rows = true;
+        ctx.funct = Some("Boolean".into());
+        ctx.spans.push(0);
+        ctx.entries.entry(ctx.paragraph).or_default().insert(0, "Fits".into());
+        ctx.variables.insert(100, ("Ready".into(), "byte".into()));
+        ctx.variables.insert(102, ("Count".into(), "word".into()));
+        ctx.variables.insert(104, ("Flags".into(), "integer".into()));
+        ctx.slots.push(ParamSlotMirror {
+            offset: 6, size: 2, is_var: false, typename: "Word".into(),
+            capacity: None, is_link: false, is_result: false,
+        });
+        let mut code = [
+            0x80, 0x3e, 100, 0, 0, 0x74, 34,
+            0x8b, 0x46, 6, 0x99, 0x8b, 0xc8, 0x8b, 0xda, 0xa1, 102, 0,
+            0x31, 0xd2, 0x3b, 0xd3, 0x7f, 6, 0x7c, 15, 0x3b, 0xc1, 0x72, 11,
+            0xa1, 104, 0, 0x25, 1, 0, 0x3d, 1, 0, 0x74, 4,
+            0xb0, 0, 0xeb, 2, 0xb0, 1, 0x88, 0x46, 0xff,
+        ];
+        ctx.body_end = code.len() as i64;
+        let lift = |bytes: &[u8]| {
+            let insns = crate::s6::disassemble_rs(bytes, 0, &Default::default());
+            let mut engine = Engine::new(insns, ctx.clone(), false);
+            engine.bounded_boolean_result(0)?;
+            Some(engine.found.flats[&0].1.join("\n"))
+        };
+        assert_eq!(lift(&code).as_deref(), Some(
+            "  Fits := (Ready <> 0) and\n    (Count >= Integer(A0)) and\n    ((Flags and 1) = 1);"
+        ));
+        code[29] = 17;
+        assert_eq!(lift(&code), None);
     }
 
     fn guard(code: &[u8], mut ctx: SpanCtx) -> Option<String> {
@@ -1257,8 +1294,69 @@ impl Engine {
         self.commit_cond(Some(head), pos, Some(&format!("{left} >= {right}")))
     }
 
+    // TPC promotes Word versus Integer to LongInt. Each signed high
+    // comparison can bypass its unsigned low test on success.
+    fn bounded_boolean_result(&mut self, pos: i64) -> Option<i64> {
+        let rows = self.insns.get(pos as usize..)?;
+        let [flag, skip, ..] = rows else { return None };
+        let &[0x80, 0x3e, lo, hi, 0] = flag.raw.as_slice() else { return None };
+        let addr = |lo, hi| i64::from(u16::from_le_bytes([lo, hi]));
+        let name = s1b_help::word_ref_text(&self.ctx, "mem", addr(lo, hi), "byte")?;
+        if skip.raw.first() != Some(&0x74) { return None; }
+        let result = self.boolean_result_name()?;
+        let fail = skip.branch_target?;
+        let n = usize::try_from(*self.by_addr.get(&fail)? - pos).ok()?;
+        let mut lines = vec![format!("  {result} := ({name} <> 0) and")];
+        let tests = rows.get(2..n.checked_sub(4)?)?.chunks_exact(11);
+        if tests.len() == 0 || !tests.remainder().is_empty() { return None; }
+        for test in tests {
+            let [arg, sign, cx, bx, load, zero, high, pass, reject, low, last] = test
+                else { return None };
+            let &[0x8b, 0x46, disp @ 1..=127] = arg.raw.as_slice() else { return None };
+            let &[0xa1, lo, hi] = load.raw.as_slice() else { return None };
+            if sign.raw != [0x99] || cx.raw != [0x8b, 0xc8] || bx.raw != [0x8b, 0xda]
+                || zero.raw != [0x31, 0xd2] || high.raw != [0x3b, 0xd3]
+                || low.raw != [0x3b, 0xc1] || pass.branch_target != Some(last.end())
+                || reject.branch_target != Some(fail) || last.branch_target != Some(fail)
+            { return None; }
+            let op = match (pass.raw.as_slice(), reject.raw.as_slice(), last.raw.as_slice()) {
+                ([0x7f, 6], [0x7c, _], [0x72, _]) => ">=",
+                ([0x7c, 6], [0x7f, _], [0x77, _]) => "<=",
+                _ => return None,
+            };
+            let left = s1b_help::word_ref_text(&self.ctx, "mem", addr(lo, hi), "word")?;
+            let (param, slot) = s1b_help::value_param(&self.ctx, i64::from(disp))?;
+            let right = match (slot.size, slot.typename.as_str()) {
+                (2, "Integer") => param,
+                (2, "Word") => format!("Integer({param})"),
+                _ => return None,
+            };
+            lines.push(format!("    ({left} {op} {right}) and"));
+        }
+        let [load, mask, cmp, yes, off, join, on, store] = rows.get(n-4..n+4)?
+            else { return None };
+        let &[0xa1, lo, hi] = load.raw.as_slice() else { return None };
+        let &[0x25, bits @ 1..=127, 0] = mask.raw.as_slice() else { return None };
+        let value = s1b_help::word_ref_text(&self.ctx, "mem", addr(lo, hi), "integer")?;
+        lines.push(format!("    (({value} and {bits}) = {bits});"));
+        if cmp.raw != [0x3d, bits, 0] || yes.raw != [0x74, 4] || off.raw != [0xb0, 0]
+            || join.raw != [0xeb, 2] || on.raw != [0xb0, 1] || store.raw != [0x88, 0x46, 0xff]
+            || lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP)
+            || rows[..n+4].iter().any(|i| i.reloc)
+            || self.jumpers.iter().any(|(&target, sources)| flag.addr < target
+                && target < store.end() && sources.iter().any(|s| !(flag.addr..store.end()).contains(s)))
+        { return None; }
+        let stop = self.take(pos, store.end() - flag.addr)?;
+        self.found.flats.insert(flag.addr, (store.end(), lines));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
     /// Twin of `attempt_num_if`: weak numeric if header.
     pub fn attempt_num_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.bounded_boolean_result(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.captured_counter_tail(pos) {
             return RowVerdict::Commit(stop);
         }
@@ -8049,6 +8147,9 @@ impl Engine {
 
     /// Twin of `attempt_arith_if`.
     pub fn attempt_arith_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.scaled_product_exit(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(lines) = self.tripled_sum_clamp(pos) {
             let stop = pos + 12;
             let first = self.insns[pos as usize].addr;
