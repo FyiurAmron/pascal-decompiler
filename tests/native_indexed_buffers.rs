@@ -53,6 +53,78 @@ fn move_requires_a_resolved_pointer_and_matching_scalar_width() {
 }
 
 #[test]
+fn move_into_a_scaled_gap_requires_a_complete_element() {
+    // Static TPC 7.0 {$G+}, DIGIWARR TPD174C.P068B: byte, word,
+    // and 80-byte record destinations, with the DS displacement rebased.
+    let element = |scale: &[u8], count: u8| {
+        let code = [&COPY[..12], scale, &[0x81, 0xc7, 0x20, 1, 0x1e, 0x57, 0x6a, count],
+            &COPY[COPY.len() - 5..]].concat();
+        let mut e = sample(&code, 8);
+        e.ctx.program_gaps.insert(0x100, 1024);
+        e
+    };
+    let byte = &[0x8b, 0x7e, 0xfc][..];
+    let word = &[0x8b, 0x7e, 0xfc, 0xd1, 0xe7][..];
+    let record = &[0x6b, 0x7e, 0xfc, 80][..];
+    for (scale, count, dest) in [
+        (byte, 1, "B0120.A[I]"), (word, 2, "W0120.A[I]"), (record, 80, "B0120.A[I].V"),
+    ] {
+        let mut e = element(scale, count);
+        assert!(matches!(e.attempt_move(0), RowVerdict::Commit(_)));
+        assert_eq!(e.found.flats[&0].1[0], format!("  Move(String(U.P^)[J], {dest}, {count});"));
+        assert!(e.ctx.index_views.values().next().unwrap().ends_with("absolute F0100"));
+    }
+    let mut short = element(record, 80);
+    short.ctx.program_gaps.insert(0x100, 111);
+    let mut entered = element(word, 2);
+    entered.jumpers.insert(12, vec![100]);
+    for mut bad in [short, entered, element(word, 1), element(&[0x8b, 0xbe, 0xfc, 0xff], 1)] {
+        assert!(matches!(bad.attempt_move(0), RowVerdict::Next));
+        assert!(bad.ctx.index_views.is_empty());
+    }
+}
+
+#[test]
+fn move_uses_the_first_word_after_a_folded_displacement() {
+    // Static TPC 7.0 {$G+}, DIGIWARR TPD174C.P068B: a one-based
+    // absolute array folds its lower bound into ADD DI,imm16.
+    let tail = [0x8b, 0x7e, 0xfc, 0xd1, 0xe7, 0x81, 0xc7, 0xfe, 0, 0x1e, 0x57, 0x6a, 2];
+    let code = [&COPY[..12], &tail, &COPY[COPY.len() - 5..]].concat();
+    let setup = |start| {
+        let mut e = sample(&code, 8);
+        e.ctx.program_gaps.insert(start, 1024);
+        e
+    };
+    let mut e = setup(256);
+    assert!(matches!(e.attempt_move(0), RowVerdict::Commit(12)));
+    assert_eq!(e.found.flats[&0].1[0], "  Move(String(U.P^)[J], W00FE[I], 2);");
+    assert_eq!(e.ctx.index_views["W00FE"], "array[1..256] of Word absolute F0100");
+    let mut shadow = setup(256);
+    shadow.ctx.frame_locals.insert(6, ("w00fe".into(), "word".into()));
+    for mut bad in [shadow, setup(257), setup(255)] {
+        assert!(matches!(bad.attempt_move(0), RowVerdict::Next));
+        assert!(bad.ctx.index_views.is_empty());
+    }
+}
+
+#[test]
+fn move_can_start_inside_a_byte_gap() {
+    // Static TPC 7.0 {$G+}, DIGIWARR TPD174C.P068B: Move into
+    // byte 12 of a 60-byte filler continues into adjacent storage.
+    let tail = [0xbf, 12, 1, 0x1e, 0x57, 0x6a, 96];
+    let code = [&COPY[..12], &tail, &COPY[COPY.len() - 5..]].concat();
+    let mut e = sample(&code, 8);
+    e.ctx.program_gaps.insert(256, 60);
+    assert!(matches!(e.attempt_move(0), RowVerdict::Commit(10)));
+    assert_eq!(e.found.flats[&0].1[0], "  Move(String(U.P^)[J], F0100[12], 96);");
+    for (start, size) in [(256, 12), (268, 4), (268, 10)] {
+        let mut bad = sample(&code, 8);
+        bad.ctx.program_gaps.insert(start, size);
+        assert!(matches!(bad.attempt_move(0), RowVerdict::Next));
+    }
+}
+
+#[test]
 fn fillchar_commits_the_view_only_with_the_helper() {
     let mut e = sample(FILL, 5);
     assert!(matches!(e.attempt_fillchar(0), RowVerdict::Commit(9)));

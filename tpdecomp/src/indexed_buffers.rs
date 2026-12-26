@@ -95,12 +95,54 @@ impl Engine {
         Some((format!("{name}[{index}].Buf^"), Some((name, view))))
     }
 
+    // G+ Move into a complete DS element. TPC scales a Word subscript
+    // directly in DI, then adds the folded displacement before PUSH DS:DI.
+    fn move_element(&self, code: &[MInsn]) -> Option<(Buffer, i64)> {
+        let first = code.first()?;
+        let (source, stride, at) = if let [0x8b, operand @ ..] = first.raw.as_slice() {
+            let (7, source) = s1b_help::index_operand(None, operand)? else { return None };
+            if code.get(1)?.raw == [0xd1, 0xe7] {
+                (source, 2, 2)
+            } else {
+                (source, 1, 1)
+            }
+        } else {
+            let (7, source, stride) = s1b_help::imul_immediate(first)? else { return None };
+            if !(3..=127).contains(&stride) || (stride as u64).is_power_of_two() {
+                return None;
+            }
+            (source, stride, 1)
+        };
+        let ImulSource::Frame(disp) = source else { return None };
+        if disp >= 0 { return None }
+        let index = widen_name(&self.ctx, "local", -disp, &["word"])?;
+        let &[0x81, 0xc7, lo, hi] = code.get(at)?.raw.as_slice() else { return None };
+        if code.get(at + 1)?.raw != [0x1e] || code.get(at + 2)?.raw != [0x57]
+            || push_immediate(code.get(at + 3)?)? != stride
+        {
+            return None;
+        }
+        let base = i64::from(u16::from_le_bytes([lo, hi]));
+        if self.ctx.main_body { return None }
+        let (text, name, decl) = if self.ctx.program_gaps.iter()
+            .any(|(&start, &size)| start <= base && base + stride <= start + size)
+        {
+            let ty = if stride == 2 { "Word" } else { "Byte" };
+            self.ds_index_view(base, stride, 1, &index, ty, false)?
+        } else if stride == 2 {
+            self.one_based_word_gap(base, &index)?
+        } else {
+            return None;
+        };
+        Some((Buffer { text, used: at + 4, view: Some((name, decl)) }, stride))
+    }
+
     pub(super) fn indexed_transfer(&mut self, pos: i64, fill: bool) -> Option<i64> {
         if !self.ctx.g_plus {
             return None;
         }
         let code = self.insns.get(pos as usize..)?;
-        let Buffer { text, used, view } = self.computed_buffer(code)?;
+        let Buffer { text, used, mut view } = self.computed_buffer(code)?;
         if code.get(used)?.raw != [6] || code.get(used + 1)?.raw != [0x57] {
             return None;
         }
@@ -110,6 +152,11 @@ impl Engine {
             let value = i8::try_from(push_immediate(code.get(at + 1)?)?).ok()? as u8;
             at += 2;
             ("fill_char", format!("  FillChar({text}, {count}, {value});"))
+        } else if let Some((dest, count)) = self.move_element(code.get(at..)?) {
+            if view.is_some() { return None }
+            view = dest.view;
+            at += dest.used;
+            ("move", format!("  Move({text}, {}, {count});", dest.text))
         } else {
             let (kind, target, skip) = s1a::move_buf_ptr(code, at as i64)?;
             if matches!(kind, "frame" | "fles") && code[at].raw.len() == 4
@@ -122,6 +169,9 @@ impl Engine {
             at += 1;
             let dest = s1b_help::move_buf_text(&self.ctx, kind, &MoveBufTarget::from(&target))
                 .or_else(|| {
+                    if let ("global", s1a::MoveBufTarget::Addr(base)) = (kind, &target) {
+                        return self.move_gap_byte(*base, count);
+                    }
                     let ("frame", s1a::MoveBufTarget::Addr(disp)) = (kind, target) else { return None };
                     let kinds: &[&str] = match count {
                         1 => &["byte", "shortint", "char", "boolean"],

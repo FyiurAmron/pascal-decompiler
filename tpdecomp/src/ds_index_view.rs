@@ -152,6 +152,45 @@ impl Engine {
             view.push_str(&format!(" absolute {anchor}"));
             (name, access, view)
         };
+        self.checked_ds_view(anchor, access, name, view)
+    }
+
+    // A one-based Word array generates a displacement two bytes before
+    // its anchor. Keep the lower bound in the declaration to reproduce
+    // the G+ Move sequence (tests/native_indexed_buffers.rs).
+    pub(crate) fn one_based_word_gap(&self, base: i64, index: &str) -> Option<(String, String, String)> {
+        let storage = Storage::find(&self.ctx, base + 2, true)?;
+        if !storage.gap || storage.start != base + 2 || storage.size < 2
+            || self.ctx.linked_prefix_end.is_some_and(|end| storage.start < end)
+        {
+            return None;
+        }
+        let high = (storage.size / 2).min(256);
+        let name = format!("W{base:04X}");
+        let view = format!("array[1..{high}] of Word absolute {}", storage.name);
+        self.checked_ds_view(&storage.name, format!("{name}[{index}]"), name, view)
+    }
+
+    // An untyped Move takes the address of the first byte. Its count
+    // can span several declarations in the same data segment.
+    pub(crate) fn move_gap_byte(&self, base: i64, count: u16) -> Option<String> {
+        let storage = Storage::find(&self.ctx, base, true)?;
+        // Small fillers can be scalars. A linked prefix can replace
+        // the filler declaration entirely.
+        if !storage.gap || base + i64::from(count) > 65536
+            || crate::data_layout::gap_filler_type(storage.size, Vec::new()).is_some()
+            || self.ctx.linked_prefix_end.is_some_and(|end| storage.start < end)
+            || self.ctx.frame_locals.values().chain(self.ctx.outer_frames.values().flat_map(|f| f.values()))
+                .any(|(n, _)| n.eq_ignore_ascii_case(&storage.name))
+        {
+            return None;
+        }
+        Some(format!("{}[{}]", storage.name, base - storage.start))
+    }
+
+    fn checked_ds_view(&self, anchor: &str, access: String, name: String, view: String)
+        -> Option<(String, String, String)>
+    {
         let ctx = &self.ctx;
         let collision = |other: &str| other.eq_ignore_ascii_case(&name);
         if view.lines().any(|line| line.len() + name.len() + 5 > STATEMENT_CAP)
