@@ -17,15 +17,18 @@ fn frame_operand(ins: &MInsn, opcode: u8) -> Option<i64> {
     (op == opcode).then_some(d)
 }
 
-// A following Jcc, ADC, PUSHF etc. can still observe the second INC
+// A following Jcc, ADC, PUSHF etc. can still observe an arithmetic update
 // across register loads or argument setup. Stop at a new flag producer
 // or the procedure boundary; do not follow unknown control flow.
-fn inc_flags_dead(rest: &[MInsn]) -> bool {
+fn update_flags_dead(rest: &[MInsn], writes_carry: bool) -> bool {
     for ins in rest {
         match ins.mnemonic.as_str() {
             "mov" | "lea" | "les" | "lds" | "push" | "pop" | "xchg" | "cbw" | "cwd"
             | "nop" | "cld" | "std" | "leave" => continue,
-            "add" | "sub" | "and" | "xor" | "or" | "test" | "cmp" | "neg" | "inc" | "dec"
+            "inc" | "dec" if !writes_carry => return true,
+            "shl" | "shr" | "sar" if writes_carry && shift_immediate(ins)
+                .is_some_and(|s| (1..=15).contains(&s.count)) => return true,
+            "add" | "sub" | "and" | "xor" | "or" | "test" | "cmp" | "neg"
             | "imul" | "mul" | "call" | "lcall" | "ret" | "retf" => return true,
             _ => return false,
         }
@@ -75,7 +78,7 @@ impl Engine {
         if first.raw != [0x40] || second.raw != [0x40] { return None }
         let d = frame_operand(load, 0x8b)?;
         if d == -1 || frame_operand(store, 0x89)? != d || self.label_addrs.contains(&load.addr)
-            || self.jumpers.contains_key(&load.addr) || !inc_flags_dead(rest)
+            || self.jumpers.contains_key(&load.addr) || !update_flags_dead(rest, false)
         {
             return None;
         }
@@ -97,11 +100,87 @@ impl Engine {
         Some(format!("  {name} := {name} + 2;"))
     }
 
+    // CBW signs each Byte before addition. In the two-load form TPC
+    // saves the right operand in DX, then evaluates the left in AX.
+    fn signed_sum_mod(&self, w: &[MInsn]) -> Option<(usize, String)> {
+        let [first, cbw, op, tail @ ..] = w else { return None };
+        if cbw.raw != [0x98] { return None }
+        let byte = |ins| self.scalar_slot(frame_operand(ins, 0x8a)?, "byte");
+        let (prefix, sum) = match op.raw.as_slice() {
+            &[5, lo, hi] => {
+                let bias = i16::from_le_bytes([lo, hi]);
+                if bias < 3 { return None }
+                (3, format!("ShortInt({}) + {bias}", byte(first)?))
+            }
+            [0x8b, 0xd0] => {
+                let [second, extend, add, ..] = tail else { return None };
+                if extend.raw != [0x98] || add.raw != [3, 0xc2] { return None }
+                (6, format!("ShortInt({}) + ShortInt({})", byte(second)?, byte(first)?))
+            }
+            _ => return None,
+        };
+        let [cwd, cx, idiv, swap, store, ..] = w.get(prefix..)? else { return None };
+        if cwd.raw != [0x99] || idiv.raw != [0xf7, 0xf9] || swap.raw != [0x92] { return None }
+        let dst = self.scalar_slot(frame_operand(store, 0x88)?, "byte")?;
+        Some((prefix + 5, format!("  {dst} := ({sum}) mod {};", divisor(cx)?)))
+    }
+
+    fn integer_param_delta(&self, code: &[MInsn]) -> Option<String> {
+        let [load, delta, store, rest @ ..] = code else { return None };
+        let d = frame_operand(load, 0x8b)?;
+        let &[op @ (5 | 0x2d), lo, hi] = delta.raw.as_slice() else { return None };
+        let amount = i16::from_le_bytes([lo, hi]);
+        if d < 4 || frame_operand(store, 0x89)? != d || amount < 3 || !update_flags_dead(rest, true) {
+            return None;
+        }
+        let name = self.scalar_slot(d, "integer")?;
+        let sign = if op == 5 { "+" } else { "-" };
+        Some(format!("  {name} := {name} {sign} {amount};"))
+    }
+
+    fn word_remainder(&self, code: &[MInsn]) -> Option<(i64, String)> {
+        let [load, clear, constant, div, swap, ..] = code else { return None };
+        if clear.raw != [0x31, 0xd2] || div.raw != [0xf7, 0xf1] || swap.raw != [0x92] {
+            return None;
+        }
+        let d = frame_operand(load, 0x8b)?;
+        let name = self.scalar_slot(d, "word")?;
+        Some((d, format!("{name} mod {}", divisor(constant)?)))
+    }
+
+    // The high-byte product is saved in BX across DIV; the partial
+    // sum moves to DX while the low-byte product is evaluated in AX.
+    fn scaled_halves(&self, code: &[MInsn]) -> Option<String> {
+        let [hi, zero_hi, mul_hi, save, _, _, _, _, _, add, partial,
+            lo, zero_lo, mul_lo, sum, store] = code else { return None };
+        let param = frame_operand(lo, 0x8a)?;
+        if param < 4 || frame_operand(hi, 0x8a)? != param + 1
+            || zero_hi.raw != [0x30, 0xe4] || zero_lo.raw != zero_hi.raw
+            || save.raw != [0x8b, 0xd8] || add.raw != [3, 0xc3]
+            || partial.raw != [0x8b, 0xd0] || sum.raw != [3, 0xc2]
+        {
+            return None;
+        }
+        let factor = |ins| {
+            let (0, ImulSource::Register(0), k) = imul_immediate(ins)? else { return None };
+            (k >= 7 && !(k as u16).is_power_of_two()).then_some(k)
+        };
+        let (d, rem) = self.word_remainder(&code[4..])?;
+        if d >= -1 || frame_operand(store, 0x89)? != d { return None }
+        let dst = self.scalar_slot(d, "word")?;
+        let src = self.scalar_slot(param, "word")?;
+        Some(format!("  {dst} := {rem} + Hi({src}) * {} + Lo({src}) * {};",
+            factor(mul_hi)?, factor(mul_lo)?))
+    }
+
     pub(super) fn frame_scale(&self, pos: i64) -> Option<(i64, String)> {
         let w = self.insns.get(pos as usize..)?;
         let (count, line) = match w.first()?.raw.first()? {
             0xa0 => (17, self.scaled_byte(w.get(..17)?)?),
-            0x8a => (11, self.mixed_param_sum(w.get(..11)?)?),
+            0x8a if w.get(1)?.raw == [0x30, 0xe4] => (16, self.scaled_halves(w.get(..16)?)?),
+            0x8a if w.get(2)?.raw == [0x99] => (11, self.mixed_param_sum(w.get(..11)?)?),
+            0x8a => self.signed_sum_mod(w)?,
+            0x8b if matches!(w.get(1)?.raw.first(), Some(5 | 0x2d)) => (3, self.integer_param_delta(w)?),
             0x8b if w.get(1)?.raw == [0x40] => (4, self.add_two(w)?),
             0x69 | 0x6b | 0x8b => self.scaled_word(w)?,
             _ => return None,
@@ -143,8 +222,12 @@ impl Engine {
                     }
                     (2, format!("{source} {} {}", shift.op, shift.count))
                 }
-                [0x31, 0xd2] if raw(3)? == [0xf7, 0xf1] && raw(4)? == [0x92] => {
-                    (5, format!("{source} mod {}", divisor(&w[2])?))
+                [0x31, 0xd2] => {
+                    let (_, rem) = self.word_remainder(w)?;
+                    if raw(5)? == [0x89, 0x46, d] {
+                        return Some((6, format!("  {source} := {rem};")));
+                    }
+                    (5, rem)
                 }
                 _ => return None,
             }
@@ -302,6 +385,69 @@ mod tests {
         Engine::new(disassemble_rs(code, 0, &Default::default()), ctx, false)
     }
 
+    #[test]
+    fn signed_byte_sums_take_the_remainder() {
+        let code = [
+            0x8a, 0x46, 6, 0x98, 5, 9, 0, 0x99, 0xb9, 10, 0, 0xf7, 0xf9, 0x92, 0x88, 0x46, 6,
+            0x8a, 0x46, 0xff, 0x98, 0x8b, 0xd0, 0x8a, 0x46, 6, 0x98, 3, 0xc2,
+            0x99, 0xb9, 10, 0, 0xf7, 0xf9, 0x92, 0x88, 0x46, 0xfd,
+        ];
+        let mut e = scan(&code);
+        e.ctx.frame_locals.clear();
+        for depth in [1, 3] {
+            e.ctx.frame_locals.insert(depth, (format!("L{depth}"), "byte".into()));
+        }
+        e.label_addrs.insert(17);
+        assert!(matches!(e.attempt_word_arith(0), RowVerdict::Commit(8)));
+        assert!(matches!(e.attempt_word_arith(8), RowVerdict::Commit(19)));
+        assert_eq!(e.found.flats[&0].1, ["  A2 := (ShortInt(A2) + 9) mod 10;"]);
+        assert_eq!(e.found.flats[&17].1, ["  L3 := (ShortInt(A2) + ShortInt(L1)) mod 10;"]);
+
+        let mut quotient = code;
+        quotient[13] = 0x90;
+        assert!(scan(&quotient).frame_scale(0).is_none());
+        let mut by_ref = scan(&code);
+        by_ref.ctx.slots[2].is_var = true;
+        assert!(by_ref.frame_scale(0).is_none());
+    }
+
+    // Static TPC 7.0 {$G+}: Integer value parameters use AX for these
+    // updates; the Word remainder and both byte products also use AX.
+    #[test]
+    fn signed_parameter_updates_keep_their_store_and_flags() {
+        for (opcode, sign) in [(5, "+"), (0x2d, "-")] {
+            let code = [0x8b, 0x46, 10, opcode, 200, 0, 0x89, 0x46, 10];
+            let mut e = scan(&[code.as_slice(), &[0x8b, 0x46, 8, 0xc1, 0xe8, 4]].concat());
+            assert!(e.frame_scale(0).is_none());
+            e.ctx.slots[0].typename = "Integer".into();
+            assert_eq!(e.attempt_word_arith(0), RowVerdict::Commit(3));
+            assert_eq!(e.found.flats[&0].1, [format!("  A0 := A0 {sign} 200;")]);
+
+            let mut e = scan(&[code.as_slice(), &[0x75, 0]].concat());
+            e.ctx.slots[0].typename = "Integer".into();
+            assert!(e.frame_scale(0).is_none());
+        }
+    }
+
+    #[test]
+    fn scaled_halves_require_one_word_and_an_unsigned_remainder() {
+        let code = [
+            0x8a, 0x46, 11, 0x30, 0xe4, 0x69, 0xc0, 0, 0x19, 0x8b, 0xd8,
+            0x8b, 0x46, 0xfa, 0x31, 0xd2, 0xb9, 16, 0, 0xf7, 0xf1, 0x92,
+            3, 0xc3, 0x8b, 0xd0, 0x8a, 0x46, 10, 0x30, 0xe4, 0x6b, 0xc0, 20,
+            3, 0xc2, 0x89, 0x46, 0xfa, 0x9c,
+        ];
+        let mut e = scan(&code);
+        assert_eq!(e.attempt_word_arith(0), RowVerdict::Commit(16));
+        assert_eq!(e.found.flats[&0].1, ["  L6 := L6 mod 16 + Hi(A0) * 6400 + Lo(A0) * 20;"]);
+        assert!(!e.consumed.contains(&16));
+        for (index, replacement) in [(2, 9), (20, 0xf9), (33, 16), (38, 0xfc)] {
+            let mut bad = code;
+            bad[index] = replacement;
+            assert!(scan(&bad).frame_scale(0).is_none());
+        }
+    }
+
     // Static TPC 7.0 {$G+}, including the right-to-left product evaluation.
     const PRODUCTS: &[u8] = &[
         0x6b, 0x46, 10, 10, 0x8b, 0xd0, 0x69, 0x46, 8, 0x80, 12, 3, 0xc2, 0x89, 0x46, 0xfe,
@@ -318,6 +464,7 @@ mod tests {
             (PRODUCTS, "  L2 := A1 * 3200 + A0 * 10;"),
             (&[0x69, 0x46, 8, 64, 1, 3, 0x46, 10, 0x89, 0x46, 0xfe], "  L2 := A1 * 320 + A0;"),
             (&[0x8b, 0x46, 0xfc, 0xc1, 0xe8, 4, 3, 0x46, 0xfa, 0x89, 0x46, 0xfa], "  L6 := L4 shr 4 + L6;"),
+            (&[0x8b, 0x46, 0xfc, 0x31, 0xd2, 0xb9, 16, 0, 0xf7, 0xf1, 0x92, 0x89, 0x46, 0xfc], "  L4 := L4 mod 16;"),
             (&[0x8b, 0x46, 0xfc, 0x31, 0xd2, 0xb9, 16, 0, 0xf7, 0xf1, 0x92, 3, 0x46, 0xfe, 0x89, 0x46, 0xfc], "  L4 := L4 mod 16 + L2;"),
             (SCALE, "  A2 := (ShortInt(A2) * B div 64) * S div 100;"),
         ] {
