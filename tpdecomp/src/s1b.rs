@@ -1012,8 +1012,86 @@ impl Engine {
         None
     }
 
+    // Both equalities enter the same long then arm. Only the string
+    // comparison's fallthrough takes the near jump around that arm.
+    fn local_string_alternative(&self, pos: i64, body: i64) -> Option<(String, i64)> {
+        use crate::m1::OperandArm::Chain;
+        let (Chain("lea", left), Chain("lea", right), target, length, "<>") =
+            s1a::str_pair_cmp(&self.insns, pos, &self.helper_names)? else {
+                return None;
+            };
+        let stop = self.take_rtl(pos, length)?;
+        let around = self.insns.get(stop as usize)?;
+        let join = around.branch_target?;
+        if target != body || around.end() != body || around.reloc
+            || !matches!(around.raw.as_slice(), [0xe9, _, _])
+            || s1a::shortenable_jump(around) || join <= body
+            || !self.by_addr.contains_key(&join)
+        {
+            return None;
+        }
+        let (_, lhs) = self.frame_string(left)?;
+        let (_, rhs) = self.frame_string(right)?;
+        Some((format!("{lhs} = {rhs}"), join))
+    }
+
+    /// A frame Byte widened into AX before comparison with a frame Word.
+    fn widened_local_if(&mut self, pos: i64) -> Option<i64> {
+        let [load, clear, cmp, skip] = self.insns.get(pos as usize..pos as usize + 4)? else {
+            return None;
+        };
+        if clear.raw != [0x30, 0xe4] || clear.reloc || skip.reloc
+            || !matches!(skip.raw.as_slice(), [0x74, 1..=127])
+        {
+            return None;
+        }
+        let left = self.frame_disp(pos, 0x8a, 0)?;
+        let right = self.frame_disp(pos + 2, 0x3b, 0)?;
+        if (load.raw.len() == 4) != (left > 128) || (cmp.raw.len() == 4) != (right > 128) {
+            return None;
+        }
+        let (byte, byte_kind) = self.ctx.frame_locals.get(&left)?;
+        let (word, word_kind) = self.ctx.frame_locals.get(&right)?;
+        if byte_kind != "byte" || word_kind != "word" {
+            return None;
+        }
+        let text = format!("{byte} <> {word}");
+        let target = skip.branch_target?;
+        // A nested test can share the outer join and jump beyond it on
+        // success. Leave its comparison and goto to their own row.
+        let past_ok = self.by_addr.get(&target).is_some_and(|&join| {
+            if join < pos + 6 {
+                return false;
+            }
+            let inner = &self.insns[join as usize - 2];
+            let jump = &self.insns[join as usize - 1];
+            inner.branch_target == Some(target) && inner.raw.first() == Some(&0x74)
+                && matches!(jump.raw.first(), Some(0xeb | 0xe9))
+                && jump.branch_target.is_some_and(|dest| dest > target)
+        });
+        let got = ("local".into(), left, right, false, 2, "je".into(),
+                   target, skip.addr + 2 - load.addr);
+        if past_ok {
+            if let Some((strings, join)) = self.local_string_alternative(pos + 4, target) {
+                let condition = format!("({byte} = {word}) or ({strings})");
+                let mut combined = got.clone();
+                combined.6 = join;
+                combined.7 = target - load.addr;
+                if let Some(stop) = self.commit_cond_scoped(
+                    Some(combined), pos, Some(&condition), true, false,
+                ) {
+                    return Some(stop);
+                }
+            }
+        }
+        self.commit_cond_scoped(Some(got), pos, Some(&text), false, past_ok)
+    }
+
     /// Twin of `attempt_bytefed_if`: weak byte-fed if header.
     pub fn attempt_bytefed_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.widened_local_if(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let got = s1a::bytefed_cond(&self.insns, pos).map(
             |(form, a, b, is_imm, width, jcc, target, length)| {
                 (
