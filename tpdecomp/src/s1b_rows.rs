@@ -13,6 +13,8 @@ mod linked_scalars;
 
 #[path = "guarded_word_add.rs"]
 mod guarded_word_add;
+#[path = "captured_counter.rs"]
+mod captured_counter;
 #[path = "frame_relations.rs"]
 mod frame_relations;
 #[path = "row_guard.rs"]
@@ -1214,6 +1216,9 @@ impl Engine {
 
     /// Twin of `attempt_num_if`: weak numeric if header.
     pub fn attempt_num_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.captured_counter_tail(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.signed_global_flag_guard(pos) {
             return RowVerdict::Commit(stop);
         }

@@ -97,7 +97,7 @@ impl Engine {
         Some(format!("  if ({src} + {delta} > {limit}) and ({src} > {floor}) then begin Dec({src}); Inc({dst}); end;"))
     }
 
-    fn signed_outer_bound(&self, disp: i64) -> Option<String> {
+    pub(super) fn signed_outer_bound(&self, disp: i64) -> Option<String> {
         let (name, ty) = self.outer_local(disp)?;
         match ty.as_str() {
             "word" => Some(format!("Integer({name})")),
