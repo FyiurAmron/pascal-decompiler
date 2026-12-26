@@ -18818,6 +18818,50 @@ impl Engine {
         None
     }
 
+    // TPC keeps a short jump after Exit to skip the failure calls and
+    // their Exit. The join can be an enclosing else jump already claimed
+    // by its header, or a separate goto. Neither belongs to this if.
+    fn exiting_word_arms(&self, otherwise: i64) -> Option<()> {
+        let start = usize::try_from(*self.by_addr.get(&otherwise)?).ok()?;
+        let [success, skip] = self.insns.get(start.checked_sub(2)?..start)? else {
+            return None;
+        };
+        let join = skip.branch_target?;
+        if skip.reloc || !matches!(skip.raw.as_slice(), [0xeb, _])
+            || self.jumpers.contains_key(&skip.addr) || join <= otherwise
+        {
+            return None;
+        }
+        let end = usize::try_from(*self.by_addr.get(&join)?).ok()?;
+        let (failure, calls) = self.insns.get(start..end)?.split_last()?;
+        for exit in [success, failure] {
+            if exit.reloc || !matches!(exit.raw.as_slice(), [0xeb, _] | [0xe9, _, _])
+                || exit.branch_target != Some(self.ctx.body_end) || s1a::shortenable_jump(exit)
+            {
+                return None;
+            }
+        }
+        if !calls.iter().any(|i| matches!(i.id, X86_INS_CALL | X86_INS_LCALL))
+            || calls.iter().any(|i| i.branch_target.is_some() && i.id != X86_INS_CALL)
+        {
+            return None;
+        }
+        Some(())
+    }
+
+    fn commit_word_guard(&mut self, pos: i64, last: usize, cond: &str) -> Option<i64> {
+        let jump = self.insns.get(last)?;
+        let target = jump.branch_target?;
+        let length = jump.end() - self.insns[pos as usize].addr;
+        let got = ("reg".into(), 0, 1, false, 0, jump.mnemonic.clone(), target, length);
+        if self.exiting_word_arms(target).is_some() {
+            if let Some(stop) = self.commit_cond_else(pos, &got, cond) {
+                return Some(stop);
+            }
+        }
+        self.commit_cond_scoped(Some(got), pos, Some(cond), true, true)
+    }
+
     fn word_call_if(&mut self, pos: i64, text: &str) -> Option<i64> {
         let at = pos + 5;
         let tail = self.insns.get(at as usize..)?;
@@ -18847,10 +18891,7 @@ impl Engine {
         if tail[..n].iter().any(|i| i.reloc) {
             return None;
         }
-        let jump = &tail[n - 1];
-        let length = jump.end() - self.insns[pos as usize].addr;
-        let got = ("reg".into(), 0, 1, false, 0, jump.mnemonic.clone(), jump.branch_target?, length);
-        self.commit_cond_scoped(Some(got), pos, Some(&cond), true, true)
+        self.commit_word_guard(pos, at as usize + n - 1, &cond)
     }
 
     // A single long case arm compares AL, while the equivalent if
@@ -18961,9 +19002,7 @@ impl Engine {
         }
         let text = self.local_word_call_text(pos + 2)?;
         let cond = format!("({flag} <> 0) or ({value} = {text})");
-        let length = jump.end() - header[0].addr;
-        let got = ("reg".into(), 0, 1, false, 0, jump.mnemonic.clone(), jump.branch_target?, length);
-        self.commit_cond_scoped(Some(got), pos, Some(&cond), true, true)
+        self.commit_word_guard(pos, pos as usize + 12, &cond)
     }
 
     /// Word function with a constant Word argument followed by INC AX.
