@@ -1034,8 +1034,44 @@ impl Engine {
         }
     }
 
+    // TPC widens Length(S) in AX before comparing it with a local
+    // Word or Integer. A long then-arm inverts JNE over one near JMP.
+    fn frame_length_equality(&mut self, pos: i64) -> Option<i64> {
+        let row = self.insns.get(pos as usize..)?;
+        let [load, clear, cmp, skip, tail, ..] = row else { return None };
+        if clear.raw != [0x30, 0xe4] || clear.reloc || skip.reloc {
+            return None;
+        }
+        let source = self.frame_disp(pos, 0x8a, 0)?;
+        let index = self.frame_disp(pos + 2, 0x3b, 0)?;
+        if (source <= 128) != (load.raw.len() == 3)
+            || (index <= 128) != (cmp.raw.len() == 3)
+        {
+            return None;
+        }
+        let (_, string) = self.frame_string(source)?;
+        let (name, kind) = self.ctx.frame_locals.get(&index)?;
+        if !matches!(kind.as_str(), "integer" | "word") {
+            return None;
+        }
+        let branch = match skip.raw.as_slice() {
+            [0x75, 1..=127] => skip,
+            [0x74, 3] if !tail.reloc && tail.raw.first() == Some(&0xe9)
+                && skip.branch_target == Some(tail.end())
+                && tail.branch_target? - tail.end() > 127 => tail,
+            _ => return None,
+        };
+        let cond = format!("{name} = Length({string})");
+        let got = ("len".into(), source, index, false, 2, "jne".into(),
+                   branch.branch_target?, branch.end() - load.addr);
+        self.commit_cond(Some(got), pos, Some(&cond))
+    }
+
     /// Twin of `attempt_len_if`: length-byte header if.
     pub fn attempt_len_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.frame_length_equality(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let got = s1a::len_cond(&self.insns, pos).map(
             |(form, a, b, is_imm, width, jcc, target, length)| {
                 (
