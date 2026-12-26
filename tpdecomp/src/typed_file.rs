@@ -8,7 +8,7 @@ use crate::s1b_help;
 impl Engine {
     /// Require one consistent component size and a straight-line open
     /// before the transfer. The RTL offsets alone do not identify System.
-    fn frame_component_size(&self, file: i64, pos: i64) -> Option<i64> {
+    fn frame_component_size(&self, file: i64, pos: i64, matrix: bool) -> Option<i64> {
         let mut size = None;
         let mut opened = false;
         for (i, ins) in self.insns.iter().enumerate() {
@@ -27,7 +27,10 @@ impl Engine {
                 return None;
             }
             size = Some(bytes);
-            if i + 5 <= pos as usize && self.insns[..i].iter().all(|ins| ins.branch_target.is_none()) {
+            // An early exit may bypass the open and the entire write loop.
+            if i + 5 <= pos as usize && self.insns[..i].iter().all(|ins| {
+                ins.branch_target.is_none_or(|t| matrix && (t <= open[0].addr || t > self.insns[pos as usize].addr))
+            }) {
                 opened = true;
             }
         }
@@ -35,6 +38,7 @@ impl Engine {
     }
 
     pub(super) fn typed_frame_transfer(&mut self, pos: i64) -> Option<RowVerdict> {
+        if let Some(hit) = self.typed_matrix_write(pos) { return Some(hit); }
         let span = self.insns.get(pos as usize..)?.get(..8)?;
         let call = &span[6];
         if !self.ctx.g_plus || self.ctx.system_seg.is_none() || !call.reloc || call.raw.len() != 5
@@ -56,7 +60,7 @@ impl Engine {
         }
         let stop = self.take_rtl(pos, span[7].end() - span[0].addr)?;
         let local = s1b_help::untyped_file_name(&self.ctx, file)?;
-        let size = self.frame_component_size(file, pos)?;
+        let size = self.frame_component_size(file, pos, false)?;
         let end = at + size;
         if end > 0x10000 { return None }
         let anchor = if let Some((name, width)) = self.ctx.arrays.get(&at) {
@@ -89,6 +93,41 @@ impl Engine {
         }
         self.ctx.index_views.extend(views);
         Some(self.commit_file_io(pos, stop, format!("  {verb}({stream}, {block});")))
+    }
+
+    fn typed_matrix_write(&mut self, pos: i64) -> Option<RowVerdict> {
+        let v = self.insns.get(pos as usize..)?.get(..17)?;
+        if !self.ctx.g_plus || v[16].raw != [0x83, 0xc4, 4] || !self.has_link()
+            || !v[15].reloc || !self.is_helper(&v[15], "file_write_typed")
+            || self.ctx.system_seg.is_none() || v[4].raw != [0x30, 0xe4]
+            || v[5].raw != [0x8b, 0xd0] || v[7].raw != v[4].raw
+            || v[9].raw != [0x8b, 0x7e, 4] || v[10].raw != [3, 0xf8]
+            || v[11].raw != [3, 0xfa] || v[13].raw != [0x16] || v[14].raw != [0x57]
+            || v.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+            || v.iter().any(|i| self.ctx.unlifted_sites.contains(&i.addr))
+            || v[..15].iter().any(|i| i.reloc) || v[16].reloc
+        { return None }
+        let ("frame", file, 3) = s1a::block_far_ptr(v, 0)? else { return None };
+        let &[0x6b, 0xc0, pitch @ 4..=127] = v[8].raw.as_slice() else { return None };
+        let &[0x81, 0xc7, lo, hi] = v[12].raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        if depth <= 128 || pitch.is_power_of_two() || file > -128 || -file > self.ctx.sub_sp
+            || self.standard_files.contains(&file) || self.frame_component_size(file, pos, true)? != 1
+        { return None }
+        let key = self.unit_matrix_key(1, (depth, pitch.into()))?;
+        let index = |at: usize| {
+            let ("local", id, 1) = s1a::index_counter_load(&v[at])? else { return None };
+            let (name, kind) = self.ctx.frame_locals.get(&id)?;
+            (kind == "byte").then_some(name)
+        };
+        let stream = format!("Typed{}", -file);
+        let view = format!("file of Byte absolute {}", s1b_help::untyped_file_name(&self.ctx, file)?);
+        if self.ctx.index_views.get(&stream).is_some_and(|old| old != &view) { return None }
+        let line = format!("  Write({stream}, {}[{}, {}]);", key.1, index(6)?, index(3)?);
+        let stop = self.take_rtl(pos, v[16].end() - v[0].addr)?;
+        self.ctx.index_views.insert(stream, view);
+        self.found.array_refs.insert(key);
+        Some(self.commit_file_io(pos, stop, line))
     }
 }
 
@@ -128,6 +167,38 @@ mod tests {
             ..Default::default()
         };
         (Engine::new(insns, ctx, false), pos as i64)
+    }
+
+    #[test]
+    fn matrix_write_requires_visible_byte_indices() {
+        let (sample, _) = sample(true);
+        let image = &include_bytes!("../../corpus/DIGIWARR.EXE")[0x14f0 + 0xc6b0..];
+        let body = &image[0x5cce..0x5e8f];
+        let relocs = body.windows(5).enumerate().filter_map(|(i, w)| {
+            (w[0] == 0x9a && w[3..] == [0x34, 0x1a]).then_some((0x5cce + i + 3) as i64)
+        }).collect();
+        let insns = disassemble_rs(body, 0x5cce, &relocs);
+        let pos = insns.iter().position(|i| i.addr == 0x5e19).unwrap() as i64;
+        let mut ctx = sample.ctx;
+        ctx.body_start = 0x5cce;
+        ctx.body_end = 0x5e8f;
+        ctx.sub_sp = 396;
+        ctx.spans = vec![0, ctx.body_start];
+        ctx.nested_owners.insert(ctx.body_start, 0);
+        ctx.unit_arrays.entry(0).or_default().2.insert((4172, 50), "Grid".into());
+        ctx.slots.push(crate::model::ParamSlotMirror {
+            offset: 4, size: 2, typename: "Word".into(), capacity: None,
+            is_link: true, is_result: false, is_var: false,
+        });
+        ctx.frame_locals = [(138, ("F".into(), "file".into())),
+            (139, ("I".into(), "byte".into()))].into();
+        let mut e = Engine::new(insns, ctx, false);
+        assert_eq!(e.typed_matrix_write(pos), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.ctx.frame_locals.insert(140, ("J".into(), "byte".into()));
+        assert_eq!(e.attempt_blockrw(pos), RowVerdict::Commit(pos + 17));
+        assert_eq!(e.found.flats[&0x5e19].1, ["  Write(Typed138, Grid[I, J]);"]);
+        assert_eq!(e.ctx.index_views["Typed138"], "file of Byte absolute F");
     }
 
     #[test]
