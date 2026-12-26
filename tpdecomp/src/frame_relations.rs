@@ -2,7 +2,7 @@
 //! computed operands right to left, saving the first result in DX.
 
 use crate::s1b::Engine;
-use crate::s1b_help::{jcc_rel, rel_not};
+use crate::s1b_help::{ImulSource, index_operand, jcc_rel, rel_not};
 
 struct Scan<'a> {
     engine: &'a Engine,
@@ -96,6 +96,31 @@ impl Scan<'_> {
         }
         self.at += 2;
         Some((format!("Abs(Integer({left} - {right})) > {bound}"), skip.branch_target?))
+    }
+
+    // Both failed membership comparisons skip the arithmetic. TPC keeps
+    // the static link in DI for the reload and store within this arm.
+    fn range_update(&mut self, skip: i64) -> Option<String> {
+        let start = self.at;
+        if self.engine.insns.get(start)?.raw != [0x8b, 0x7e, 4] {
+            return None;
+        }
+        let (name, kind) = self.cell(0x8a)?;
+        let [lo, below, hi, above, reload, widen, change, store] =
+            self.engine.insns.get(self.at..self.at + 8)? else { return None };
+        let &[0x3c, low] = lo.raw.as_slice() else { return None };
+        let &[0x3c, high] = hi.raw.as_slice() else { return None };
+        let &[op @ (0x05 | 0x2d), delta @ 2..=127, 0] = change.raw.as_slice() else { return None };
+        if kind != "byte" || low >= high || !matches!(below.raw.as_slice(), [0x72, _])
+            || !matches!(above.raw.as_slice(), [0x77, _])
+            || below.branch_target? != skip || above.branch_target? != skip
+            || reload.raw != self.engine.insns[start + 1].raw || widen.raw != [0x30, 0xe4]
+            || store.raw.strip_prefix(&[0x36, 0x88]) != Some(&reload.raw[2..])
+        {
+            return None;
+        }
+        let sign = if op == 0x05 { '+' } else { '-' };
+        Some(format!("if {name} in [{low}..{high}] then {name} := {name} {sign} {delta}"))
     }
 
     fn relation(&mut self) -> Option<(String, i64)> {
@@ -229,6 +254,37 @@ mod tests {
     }
 
     #[test]
+    fn paired_outer_byte_ranges_require_private_else_and_matching_store() {
+        let code = b"\x8b\x7e\x04\x36\x8a\x85\x00\xff\x3c\x61\x72\x15\x3c\x7a\x77\x11\
+            \x36\x8a\x85\x00\xff\x30\xe4\x2d\x20\x00\x36\x88\x85\x00\xff\xeb\x1f\
+            \x8b\x7e\x04\x36\x8a\x85\x00\xff\x3c\x41\x72\x13\x3c\x5a\x77\x0f\
+            \x36\x8a\x85\x00\xff\x30\xe4\x05\x20\x00\x36\x88\x85\x00\xff";
+        let sample = |bytes: &[u8]| {
+            let mut e = engine(bytes);
+            e.ctx.spans.push(0);
+            e.ctx.slots.push(ParamSlotMirror {
+                offset: 4, size: 2, is_var: false, typename: "Word".into(),
+                capacity: None, is_link: true, is_result: false,
+            });
+            e.ctx.outer_frames.entry(0).or_default().insert(256, ("Key".into(), "byte".into()));
+            e
+        };
+        let mut e = sample(code);
+        assert_eq!(e.frame_relation_guard(0), Some(21));
+        assert_eq!(e.found.flats[&0].1, [
+            "  if Key in [97..122] then Key := Key - 32",
+            "  else if Key in [65..90] then Key := Key + 32;",
+        ]);
+        let mut e = sample(code);
+        e.jumpers.get_mut(&33).unwrap().push(80);
+        assert_eq!(e.frame_relation_guard(0), None);
+        assert!(e.consumed.is_empty());
+        let mut different = *code;
+        different[62] = 1;
+        assert_eq!(sample(&different).frame_relation_guard(0), None);
+    }
+
+    #[test]
     fn captured_byte_comparison_and_update_use_the_same_owner() {
         let mut e = engine(b"\x8a\x86\xfd\xfe\x8b\x7e\x04\x36\x3a\x85\xef\xe6\x74\x0c\
             \x8a\x86\xfd\xfe\x8b\x7e\x04\x36\x88\x85\xef\xe6");
@@ -243,6 +299,60 @@ mod tests {
         assert_eq!(e.found.conds[&0].1, "  if Current <> Saved then");
         assert_eq!(e.linked_byte_copy(4), Some(7));
         assert_eq!(e.found.flats[&14].1, ["  Saved := Current;"]);
+    }
+
+    fn counter(code: &[u8]) -> Engine {
+        let mut e = engine(code);
+        e.ctx.spans.push(0);
+        e.ctx.slots.push(ParamSlotMirror {
+            offset: 4, size: 2, is_var: false, typename: "Word".into(),
+            capacity: None, is_link: true, is_result: false,
+        });
+        let frame = e.ctx.outer_frames.entry(0).or_default();
+        frame.insert(4, ("Limit".into(), "word".into()));
+        frame.insert(5, ("Row".into(), "byte".into()));
+        e
+    }
+
+    #[test]
+    fn captured_steps_keep_remaining_statements_under_the_guard() {
+        let mut e = counter(b"\x8b\x7e\x04\x36\x8b\x45\xfc\x2d\x10\x00\x8b\xd0\
+            \x36\x8a\x45\xfb\x30\xe4\x3b\xc2\x7d\x07\x36\xfe\x45\xfb\xfe\x46\xff");
+        assert_eq!(e.frame_relation_guard(0), Some(9));
+        assert_eq!(e.found.conds[&0], (29, "  if Row < Integer(Limit) - 16 then".into(), 22));
+        assert_eq!(e.found.flats[&22].1, ["  Inc(Row);"]);
+        assert!(!e.consumed.contains(&9));
+
+        let mut e = counter(b"\x8b\x7e\x04\x36\x80\x7d\xfb\x01\x76\x04\x36\xfe\x4d\xfb");
+        assert_eq!(e.frame_relation_guard(0), Some(4));
+        assert_eq!(e.found.conds[&0].1, "  if Row > 1 then");
+        assert_eq!(e.found.flats[&10].1, ["  Dec(Row);"]);
+    }
+
+    #[test]
+    fn captured_step_requires_same_counter_and_private_entry() {
+        for case in 0..4 {
+            let mut e = counter(b"\x8b\x7e\x04\x36\x80\x7d\xfb\x01\x76\x04\x36\xfe\x4d\xfb");
+            match case {
+                0 => e.insns[3].raw[3] = 0xfa,
+                1 => e.insns[3].raw[2] = 0x45,
+                2 => { e.jumpers.insert(10, vec![30]); }
+                _ => e.ctx.slots.clear(),
+            }
+            assert_eq!(e.frame_relation_guard(0), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn local_signed_bound_leaves_the_step_to_the_body() {
+        let mut e = engine(b"\x8b\x46\xfc\x2d\x10\x00\x8b\xd0\x8a\x46\xfb\x30\xe4\
+            \x3b\xc2\x7d\x03\xfe\x46\xfb");
+        e.ctx.frame_locals.insert(4, ("Limit".into(), "word".into()));
+        e.ctx.frame_locals.insert(5, ("Row".into(), "byte".into()));
+        assert_eq!(e.frame_relation_guard(0), Some(7));
+        assert_eq!(e.found.conds[&0], (20, "  if Row < Integer(Limit) - 16 then".into(), 17));
+        assert!(!e.consumed.contains(&7));
     }
 
     #[test]
@@ -261,6 +371,66 @@ mod tests {
 }
 
 impl Engine {
+    // TPC 7.0 G+ keeps DI live across the conditional branch. Lift a
+    // captured counter's step with its guard so no orphaned SS:[DI]
+    // update remains. A local step is independent and uses the usual row.
+    fn bounded_byte_step(&mut self, pos: i64) -> Option<i64> {
+        let start = pos as usize;
+        let mut scan = Scan { engine: self, at: start, link: false };
+        let linked = self.insns[start].raw == [0x8b, 0x7e, 4];
+        let first = &self.insns.get(start + usize::from(linked))?.raw;
+        let (name, test, outer, jump_op) = if let [0x36, 0x80, operand @ .., limit] = first.as_slice() {
+            if !linked || !self.has_link() { return None; }
+            let (7, ImulSource::Outer(d)) = index_operand(Some(0x36), operand)? else { return None };
+            let (name, kind) = self.outer_local(d)?;
+            if kind != "byte" { return None; }
+            scan.at += 2;
+            (name, format!("> {limit}"), Some(d), 0x76)
+        } else {
+            let (bound, ty) = scan.cell(0x8b)?;
+            let &[0x2d, lo, hi] = self.insns.get(scan.at)?.raw.as_slice() else { return None };
+            let delta = i16::from_le_bytes([lo, hi]);
+            scan.at += 1;
+            if ty != "word" || delta < 2 || !scan.eat(&[0x8b, 0xd0]) { return None; }
+            let load = &self.insns.get(scan.at)?.raw;
+            let outer = match (linked, load.as_slice()) {
+                (true, [0x36, 0x8a, operand @ ..]) => {
+                    let (0, ImulSource::Outer(d)) = index_operand(Some(0x36), operand)? else { return None };
+                    Some(d)
+                }
+                (false, [0x8a, 0x46 | 0x86, ..]) => None,
+                _ => return None,
+            };
+            let (name, kind) = scan.cell(0x8a)?;
+            if kind != "byte" || !scan.eat(&[0x30, 0xe4]) || !scan.eat(&[0x3b, 0xc2]) {
+                return None;
+            }
+            (name, format!("< Integer({bound}) - {delta}"), outer, 0x7d)
+        };
+        let jump = self.insns.get(scan.at)?;
+        if !matches!(jump.raw.as_slice(), &[op, 1..=127] if op == jump_op) { return None; }
+        let count = scan.at + 1 - start;
+        let step = if let Some(counter) = outer {
+            let [0x36, 0xfe, operand @ ..] = self.insns.get(scan.at + 1)?.raw.as_slice() else { return None };
+            let (reg, ImulSource::Outer(d)) = index_operand(Some(0x36), operand)? else { return None };
+            if d != counter { return None; }
+            let action = match (jump_op, reg) {
+                (0x76, 1) => "Dec",
+                (0x7d, 0) => "Inc",
+                _ => return None,
+            };
+            let line = format!("  {action}({name});");
+            if line.len() > crate::s1b::STATEMENT_CAP { return None; }
+            Some(line)
+        } else { None };
+        let stop = self.straight_group(pos, count + usize::from(linked))?;
+        let length = jump.end() - self.insns[start].addr;
+        let got = ("frame".into(), 0, 0, false, 1, jump.mnemonic.clone(), jump.branch_target?, length);
+        let body = self.commit_cond(Some(got), pos, Some(&format!("{name} {test}")))?;
+        if let Some(line) = step { self.commit_flat(body, stop, line); }
+        Some(stop)
+    }
+
     // Two adjacent equality tests with distinct byte replacements. The
     // unconditional skip prevents the second test seeing the first store.
     pub(super) fn byte_remap_arms(&self, pos: i64, depth: i64, target: i64) -> Option<()> {
@@ -291,11 +461,43 @@ impl Engine {
         self.commit_line(pos, stop, format!("  {dst} := {src};"))
     }
 
+    fn paired_range_updates(&mut self, pos: i64) -> Option<i64> {
+        let start = pos as usize;
+        let code = self.insns.get(start..start + 21)?;
+        let join = code[20].end();
+        if !matches!(code[10].raw.as_slice(), [0xeb, _]) || code[10].branch_target? != join
+            || self.jumpers.get(&code[11].addr)?.as_slice() != [code[3].addr, code[5].addr]
+        {
+            return None;
+        }
+        let arm = |at, skip| Scan { engine: self, at, link: false }.range_update(skip);
+        let first = format!("  {}", arm(start, code[11].addr)?);
+        let second = format!("  else {};", arm(start + 11, join)?);
+        if first.len().max(second.len()) > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        let mid = self.straight_group(pos, 11)?;
+        let stop = self.straight_group(mid, 10)?;
+        self.found.flats.insert(code[0].addr, (join, vec![first, second]));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
     pub(super) fn frame_relation_guard(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !matches!(self.insns.get(pos as usize)?.raw.first(), Some(0x8a | 0x8b)) {
             return None;
         }
         let start = pos as usize;
+        if self.insns[start].raw.first() == Some(&0x8b) {
+            if let Some(stop) = self.bounded_byte_step(pos) {
+                return Some(stop);
+            }
+        }
+        if self.insns[start].raw == [0x8b, 0x7e, 4] {
+            if let Some(stop) = self.paired_range_updates(pos) {
+                return Some(stop);
+            }
+        }
         let mut scan = Scan { engine: self, at: start, link: false };
         let (mut text, target) = scan.relation()?;
         if target == self.insns[start].addr {
