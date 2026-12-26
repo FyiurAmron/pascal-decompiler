@@ -1877,6 +1877,36 @@ impl Engine {
         Some(pos + 5)
     }
 
+    // TPC's nested Integer threshold jumps over one far failure call
+    // directly to the outer flag's else skip. Leave the threshold and
+    // the call to their normal rows; only the outer skip belongs here.
+    fn flag_threshold_else(&self, pos: i64) -> Option<()> {
+        let start = usize::try_from(pos).ok()?;
+        let [test, je, cmp, jl] = self.insns.get(start..start + 4)? else { return None };
+        if !matches!(cmp.raw.as_slice(), [0x81, 0x3e, _, _, _, _] | [0x83, 0x3e, _, _, _])
+            || !matches!(jl.raw.as_slice(), [0x7c, _])
+            || [je, cmp, jl].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let threshold = s1a::num_cond(&self.insns, pos + 2, false)?;
+        s1a::if_cond_text(threshold, &self.variables_hm, &self.ctx.prefix)?;
+        let outer = self.else_tail_ok(test.addr, je.end(), je.branch_target?)?;
+        let inner = self.else_tail_ok(cmp.addr, jl.end(), jl.branch_target?)?;
+        let call = self.insns.get(*self.by_addr.get(&inner.0)? as usize)?;
+        if inner.1 != outer.2 || inner.2 <= jl.end()
+            || call.id != X86_INS_LCALL || call.far_call.is_none() || call.end() != outer.2
+            || self.jumpers.get(&outer.0)?.as_slice() != [je.addr]
+            || self.jumpers.get(&outer.2)?.as_slice() != [inner.2]
+            || self.jumpers.get(&inner.0)?.as_slice() != [jl.addr]
+            || self.jumpers.contains_key(&inner.2)
+            || !self.far_then_body_ok(cmp.addr, jl.end(), inner.2)
+        {
+            return None;
+        }
+        Some(())
+    }
+
     // A[I][1] compared with S[1].
     fn array_char_if(&mut self, pos: i64) -> Option<i64> {
         let start = usize::try_from(pos).ok()?;
@@ -2540,6 +2570,13 @@ impl Engine {
         let mut single = HashMap::with_capacity(1);
         single.insert(depth, entry);
         let cond = s1a::if_cond_text(owned.clone(), &single, "");
+        if byte_test && owned.2 == 0 && owned.5 == "je" && (depth <= 128) == (owned.7 == 6)
+            && self.flag_threshold_else(pos).is_some()
+        {
+            if let Some(stop) = cond.as_deref().and_then(|text| self.commit_cond_else(pos, &owned, text)) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         if byte_test && owned.2 == 0 && depth > 128 {
             if let Some(stop) = cond.as_deref().and_then(|text| self.local_retry_guard(pos, text)) {
                 return RowVerdict::Commit(stop);
