@@ -1,4 +1,4 @@
-//! G+ literal copies to an indexed local short-string array.
+//! G+ literal copies and calls using indexed local short-string arrays.
 
 use super::{Engine, HashMap, MInsn, s1a, s1b_help};
 use crate::span::i_le;
@@ -53,6 +53,75 @@ pub(crate) fn collect_arrays(
 }
 
 impl Engine {
+    // A sibling takes two coordinates and the string whose length
+    // determines the first coordinate. TPC recomputes the index for LEA.
+    pub(super) fn frame_string_call(&mut self, pos: i64) -> Option<i64> {
+        use s1b_help::ImulSource::{Frame, Register};
+        let v = self.insns.get(pos as usize..)?.get(..27)?;
+        if v[0].raw.first() != Some(&0x8b) || v[2].raw != v[20].raw
+            || v[0].raw != v[18].raw || v[1].raw != v[19].raw || !self.has_link()
+        {
+            return None;
+        }
+        let (7, Register(0), stride @ 3..=256) = s1b_help::imul_immediate(&v[2])? else { return None };
+        let [0x8a, 0x83, lo, hi] = v[3].raw.as_slice() else { return None };
+        let [0xb8, x0, x1] = v[10].raw.as_slice() else { return None };
+        let [0xc1, 0xe0, shift @ 3..=14] = v[14].raw.as_slice() else { return None };
+        let [5, y0, y1] = v[16].raw.as_slice() else { return None };
+        if v[4].raw != [0x30, 0xe4] || v[5].raw != [0x8b, 0xf0]
+            || v[6].raw != [0xd1, 0xe0] || v[7].raw != v[6].raw
+            || v[8].raw != [1, 0xf0] || v[9].raw != [0x8b, 0xd0]
+            || v[11].raw != [0x2b, 0xc2] || v[12].raw != [0x50] || v[17].raw != [0x50]
+            || v[21].raw != [0x8d, 0xbb, *lo, *hi] || v[22].raw != [0x16]
+            || v[23].raw != [0x57] || v[24].raw != [0x8b, 0x7e, 4]
+            || v[25].raw != [0x57] || v[26].raw.first() != Some(&0xe8)
+            || v.iter().any(|m| m.reloc) || v[1..].iter().any(|m| self.label_addrs.contains(&m.addr))
+            || self.take(pos, v[26].end() - v[0].addr)? != pos + 27
+        {
+            return None;
+        }
+        let target = v[26].branch_target?;
+        let owner = self.ctx.nested_owners.get(&self.own_start()?)?;
+        let slots = self.ctx.params.get(&target)?;
+        if self.ctx.nested_owners.get(&target) != Some(owner) || self.ctx.results.contains_key(&target)
+            || slots.len() != 4 || !slots.iter().any(|s| s.is_link && s.offset == 4
+                && s.size == 2 && !s.is_result && !s.is_var)
+            || !slots.iter().any(|s| s.offset == 6 && crate::pre_entry_text::single_string_input(
+                std::slice::from_ref(s)))
+            || ![10, 12].iter().all(|off| slots.iter().any(|s| s.offset == *off && s.size == 2
+                && s.typename == "Word" && !s.is_link && !s.is_var && !s.is_result))
+        {
+            return None;
+        }
+        let word = |n: usize, op| {
+            let (&opcode, operand) = v[n].raw.split_first()?;
+            let (0, Frame(disp)) = s1b_help::index_operand(None, operand)? else { return None };
+            let (name, kind) = self.ctx.frame_locals.get(&-disp)?;
+            (opcode == op && disp < 0 && kind == "word").then_some((-disp, name))
+        };
+        let (index, a) = word(0, 0x8b)?;
+        let (_, b) = word(1, 3)?;
+        let (_, row) = word(13, 0x8b)?;
+        let (_, delta) = word(15, 3)?;
+        let folded = -i_le(&[*lo, *hi]);
+        let elem = s1b_help::frame_array_element(&self.ctx, folded, stride, "local", index)?;
+        let array = elem.split_once('[')?.0;
+        let arg = format!("{array}[{a} + {b}]");
+        let x = i_le(&[*x0, *x1]);
+        let y = i_le(&[*y0, *y1]);
+        if folded <= 128 || x <= 0 || y <= 0 {
+            return None;
+        }
+        let scale = 1 << *shift;
+        let name = s1b_help::own_name(&self.ctx, target);
+        let line = format!("  {name}({x} - Length({arg}) * 5, {row} * {scale} + {delta} + {y}, {arg});");
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.commit_flat(pos, pos + 27, line);
+        Some(pos + 27)
+    }
+
     pub(super) fn frame_literal_store(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         let hit = store(code)?;
@@ -88,6 +157,45 @@ mod tests {
     use crate::model::HelperMirror;
     use crate::s1b::{RowVerdict, SpanCtx};
     use crate::s6::disassemble_rs;
+
+    #[test]
+    fn sibling_call_requires_repeated_string_index_and_shared_owner() {
+        use crate::model::ParamSlotMirror;
+        let mut bytes = b"\x8b\x86\x16\xfa\x03\x86\x14\xfa\x6b\xf8\x15\x8a\x83\x03\xfa\
+            \x30\xe4\x8b\xf0\xd1\xe0\xd1\xe0\x01\xf0\x8b\xd0\xb8\xa0\x00\x2b\xc2\x50\
+            \x8b\x86\x14\xfa\xc1\xe0\x04\x03\x86\x12\xfa\x05\x44\x00\x50\
+            \x8b\x86\x16\xfa\x03\x86\x14\xfa\x6b\xf8\x15\x8d\xbb\x03\xfa\x16\x57\
+            \x8b\x7e\x04\x57\xe8".to_vec();
+        let end = 64 + bytes.len() as i16 + 2;
+        bytes.extend_from_slice(&(-end).to_le_bytes());
+        let slot = |offset, size, kind: &str| ParamSlotMirror {
+            offset, size, typename: kind.into(), capacity: None, is_var: false,
+            is_link: offset == 4, is_result: false,
+        };
+        let mut ctx = SpanCtx {
+            g_plus: true, spans: vec![0, 64, 256], body_start: 64, body_end: i64::from(end),
+            slots: vec![slot(4, 2, "Word")], ..Default::default()
+        };
+        ctx.nested_owners.extend([(0, 256), (64, 256)]);
+        ctx.params.insert(0, vec![slot(12, 2, "Word"), slot(10, 2, "Word"),
+            slot(6, 4, "string"), slot(4, 2, "Word")]);
+        ctx.frame_locals.extend([
+            (1512, ("Lines".into(), "array:1533:21:1".into())),
+            (1514, ("I".into(), "word".into())), (1516, ("J".into(), "word".into())),
+            (1518, ("K".into(), "word".into())),
+        ]);
+        let example = || Engine::new(disassemble_rs(&bytes, 64, &Default::default()), ctx.clone(), true);
+        let mut e = example();
+        assert_eq!(e.frame_string_call(0), Some(27));
+        assert_eq!(e.found.flats[&64].1[0],
+            "  P0000(160 - Length(Lines[I + J]) * 5, J * 16 + K + 68, Lines[I + J]);");
+        let mut bad = example();
+        bad.insns[19].raw[2] ^= 2;
+        assert_eq!(bad.frame_string_call(0), None);
+        let mut bad = example();
+        bad.ctx.nested_owners.insert(0, 128);
+        assert_eq!(bad.frame_string_call(0), None);
+    }
 
     fn example() -> Engine {
         // Inclusive upper bound 72, 72 * 21 bytes ending at BP-1512.
