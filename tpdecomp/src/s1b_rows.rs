@@ -3852,6 +3852,55 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Signed frame byte comparison or subtraction.
+    fn signed_local_delta(&mut self, pos: i64) -> Option<i64> {
+        let depth = self.frame_disp(pos, 0x8a, 0)?;
+        let tail = &self.insns[pos as usize..];
+        let first = &tail[0];
+        let local = self.ctx.frame_locals.get(&depth)?;
+        if first.raw.len() != (if depth <= 128 { 3 } else { 4 }) || local.1 != "byte" {
+            return None;
+        }
+        let value = format!("ShortInt({})", local.0);
+        let op = &tail[2].raw;
+        let count = if op.as_slice() == [0x8b, 0xd0] { 6 } else { 4 };
+        if tail.get(1..count)?.iter().any(|i| i.reloc || self.jumpers.contains_key(&i.addr)) {
+            return None;
+        }
+        if op.len() == 4 && op.starts_with(&[0x3b, 0x06]) {
+            let jump = &tail[3];
+            let (jcc, rel) = match jump.raw.as_slice() {
+                [0x7c, _] => ("jl", ">="),
+                [0x7d, _] => ("jge", "<"),
+                _ => return None,
+            };
+            let addr = i64::from(u16::from_le_bytes([op[2], op[3]]));
+            let var = self.ctx.variables.get(&addr).filter(|v| v.1 == "integer")?;
+            let name = s1b_help::var_text(&self.ctx, addr, var);
+            let cond = format!("{value} {rel} {name}");
+            let got = ("arith".into(), 0, 0, false, 2, jcc.into(),
+                       jump.branch_target?, jump.end() - first.addr);
+            return self.commit_cond(Some(got), pos, Some(&cond));
+        }
+        if count != 6 {
+            return None;
+        }
+        let [0xa1, lo, hi] = tail[3].raw.as_slice() else { return None };
+        if tail[4].raw != [0x2b, 0xc2] || tail[5].raw != [0xa3, *lo, *hi] {
+            return None;
+        }
+        let addr = i64::from(u16::from_le_bytes([*lo, *hi]));
+        let var = self.ctx.variables.get(&addr).filter(|v| v.1 == "integer")?;
+        let name = s1b_help::var_text(&self.ctx, addr, var);
+        let line = format!("  {name} := {name} - {value};");
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        let stop = self.take(pos, tail[5].end() - first.addr)?;
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
     /// Twin of `attempt_byte_widen`.
     pub fn attempt_byte_widen(&mut self, pos: i64) -> RowVerdict {
         if pos + 3 > self.insns.len() as i64 {
@@ -3862,6 +3911,9 @@ impl Engine {
         let last = crate::span::at(&self.insns, pos + 2);
         if first.reloc || middle.reloc || last.reloc {
             return RowVerdict::Next;
+        }
+        if middle.raw == [0x98] {
+            return self.signed_local_delta(pos).map_or(RowVerdict::Next, RowVerdict::Commit);
         }
         if (middle.id != X86_INS_XOR || has_pfx(&middle.raw, &[0xF0])) || middle.raw != [0x30, 0xe4] {
             return RowVerdict::Next;
@@ -16882,6 +16934,7 @@ impl Engine {
         if !self.ctx.allow_for {
             return RowVerdict::Next;
         }
+        let mut signed = false;
         let n = self.insns.len() as i64;
         let mut cur = pos;
         let load_addr = crate::span::at(&self.insns, cur).addr;
@@ -16979,7 +17032,8 @@ impl Engine {
                     return RowVerdict::Next;
                 }
                 let var = var.unwrap();
-                if var.1 == "byte" {
+                if matches!(var.1.as_str(), "byte" | "shortint") {
+                    signed = var.1 == "shortint";
                     limit = Some(format!("{}{}", self.ctx.prefix, var.0));
                 } else if var.1 == "string"
                     || var.1.starts_with("string[")
@@ -17001,7 +17055,7 @@ impl Engine {
         let mut start_text = None;
         let mut end = None;
         let mut ldepth = None;
-        if cur + 7 <= n && self.ctx.compose {
+        if !signed && cur + 7 <= n && self.ctx.compose {
             // `for I := A to B`, both Byte value parameters of a program
             // procedure: the start is loaded like the limit.
             let sdepth = self.frame_disp(cur, 0x88, 0);
@@ -17028,7 +17082,7 @@ impl Engine {
                 }
             }
         }
-        if direction.is_none() && cur + 7 <= n {
+        if !signed && direction.is_none() && cur + 7 <= n {
             let sdepth = self.frame_disp(cur, 0x88, 0);
             let start_ins = &self.insns[cur as usize + 1];
             let jcc = &self.insns[cur as usize + 3];
@@ -17065,7 +17119,8 @@ impl Engine {
                 && !jcc.reloc
                 && jcc.raw.len() == 2
                 && jcc.branch_target.is_some()
-                && (jcc.id == X86_INS_JBE && !has_pfx(&jcc.raw, &[0xF2]))
+                && jcc.id == (if signed { X86_INS_JLE } else { X86_INS_JBE })
+                && !has_pfx(&jcc.raw, &[0xF2])
                 && !far.reloc
                 && (far.id == X86_INS_JMP && !has_pfx(&far.raw, &[0xF2]))
                 && far.raw.first() == Some(&0xe9)
@@ -17079,7 +17134,7 @@ impl Engine {
                 cur += 5;
             }
         }
-        if direction.is_none() && cur + 5 <= n {
+        if !signed && direction.is_none() && cur + 5 <= n {
             let cmp_ins = &self.insns[cur as usize];
             let jcc = &self.insns[cur as usize + 1];
             if !cmp_ins.reloc
@@ -17253,6 +17308,13 @@ impl Engine {
             return RowVerdict::Next;
         }
         let counter = counter.unwrap();
+        // Reject conflicting
+        // zero extensions before changing the local declaration.
+        if signed && (start_val >= 128 || self.insns.windows(2).enumerate().any(|(i, pair)| {
+            pair[1].raw == [0x30, 0xe4] && self.frame_disp(i as i64, 0x8a, 0) == Some(idepth)
+        })) {
+            return RowVerdict::Next;
+        }
         let start = start_text.unwrap_or_else(|| start_val.to_string());
         let header = format!(
             "  for {} := {start} {direction} {} do",
@@ -17270,7 +17332,7 @@ impl Engine {
         }
         self.found.fors.insert(
             load_addr,
-            (body_start, tail_start, end, header, Some(idepth), false, ldepth),
+            (body_start, tail_start, end, header, Some(idepth), signed, ldepth),
         );
         RowVerdict::Commit(head_stop)
     }
