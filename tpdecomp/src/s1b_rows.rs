@@ -4391,13 +4391,95 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Word arithmetic before zero extension.
+    fn commit_word_products(&mut self, pos: i64) -> Option<i64> {
+        let w = self.insns.get(pos as usize..)?;
+        let raw = |n: usize| w[n].raw.as_slice();
+        if w.len() < 13 || !raw(1).starts_with(&[0xf7, 0xa6])
+            || raw(2) != [0x8b, 0xc8] || raw(6) != [3, 0xc1] || raw(8) != [0xf7, 0xe2]
+            || !raw(4).starts_with(&[0xf7, 0xa6]) || !raw(5).starts_with(&[3, 0x86])
+            || !raw(9).starts_with(&[3, 0x86])
+        {
+            return None;
+        }
+        let factor = |n, op| {
+            let &[opcode, a, b] = raw(n) else { return None };
+            let f = u16::from_le_bytes([a, b]);
+            (opcode == op && (7..=32767).contains(&f) && !f.is_power_of_two()).then_some(f)
+        };
+        let (x, y, z) = (factor(0, 0xb8)?, factor(3, 0xb8)?, factor(7, 0xba)?);
+        let depth = |n| {
+            let &[_, _, a, b] = raw(n) else { return None };
+            Some(-i64::from(i16::from_le_bytes([a, b])))
+        };
+        let word = |n| self.ctx.frame_locals.get(&depth(n)?)
+            .filter(|v| v.1 == "word").map(|v| &v.0);
+        let (a, b, c, d) = (word(1)?, word(4)?, word(5)?, word(9)?);
+        let expr = format!("({b} * {y} + {c} + {a} * {x}) * {z} + {d}");
+        let store = raw(10) == [0x31, 0xd2];
+        let count = if store { 13 } else { 18 };
+        let code = w.get(..count)?;
+        if code.iter().any(|i| i.reloc) || code.iter().enumerate().skip(1).any(|(n, i)| {
+            self.jumpers.get(&i.addr).is_some_and(|origins| {
+                n != 17 || origins.as_slice() != [code[13].addr]
+            })
+        }) {
+            return None;
+        }
+        let dst = depth(if store { 11 } else { 15 })?;
+        let name = &self.ctx.frame_locals.get(&dst).filter(|v| v.1 == "longint")?.0;
+        let [l, h] = (-dst as i16).to_le_bytes();
+        let [u, v] = ((2 - dst) as i16).to_le_bytes();
+        let (line, target) = if store {
+            if raw(11) != [0x89, 0x86, l, h] || raw(12) != [0x89, 0x96, u, v] {
+                return None;
+            }
+            (format!("  {name} := {expr};"), None)
+        } else {
+            let &[0x2d, i, j] = raw(10) else { return None };
+            let delta = u16::from_le_bytes([i, j]);
+            let target = code[17].branch_target?;
+            if !(3..=32767).contains(&delta) || raw(11) != [0x31, 0xd2]
+                || raw(12) != [0x3b, 0x96, u, v] || raw(13) != [0x7f, 8]
+                || raw(14) != [0x7c, 8] || raw(15) != [0x3b, 0x86, l, h]
+                || raw(16) != [0x76, 2] || !matches!(raw(17), [0xeb, _])
+                || target <= insn_end(&code[17]) || !self.by_addr.contains_key(&target)
+            {
+                return None;
+            }
+            (format!("  if {expr} - {delta} > {name} then goto L{target:04X};"), Some(target))
+        };
+        let start = code[0].addr;
+        let end = insn_end(code.last()?);
+        let stop = self.take(pos, end - start)?;
+        if stop != pos + count as i64 || line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        if let Some(target) = target {
+            self.found.gotos.insert(start, (target, line, end));
+            self.folded_targets.insert(target);
+            self.consumed.extend(pos..stop);
+        } else {
+            self.commit_flat(pos, stop, line);
+        }
+        Some(stop)
+    }
+
     /// Twin of `_long_product_guard` (probes/py/product_guard.py).
     pub(crate) fn commit_long_product_guard(&mut self, pos: i64) -> Option<i64> {
-        let code = self.insns.get(pos as usize..)?.get(..13)?;
+        if self.insns.get(pos as usize)?.raw.first() == Some(&0xb8) {
+            if let Some(stop) = self.commit_word_products(pos) {
+                return Some(stop);
+            }
+        }
+        let tail = self.insns.get(pos as usize..)?;
+        let delta = tail.get(3)?.raw.starts_with(&[0x2b, 0x06]);
+        let (count, size, body, branch) = if delta { (19, 59, 10, 6) } else { (13, 37, 8, 4) };
+        let code = tail.get(..count)?;
         let raw = |n: usize| code[n].raw.as_slice();
         let &[0xb8, a, b] = raw(0) else { return None };
         let &[0xf7, 0x26, c, d] = raw(1) else { return None };
-        let &[0x3b, 0x06, e, f] = raw(6) else { return None };
+        let &[0xa3, e, f] = raw(count - 2) else { return None };
         let factor = u16::from_le_bytes([a, b]);
         let src = i64::from(u16::from_le_bytes([c, d]));
         let dst = u16::from_le_bytes([e, f]);
@@ -4406,24 +4488,39 @@ impl Engine {
             return None;
         }
         let [g, h] = (dst + 2).to_le_bytes();
-        if raw(2) != [0x99] || raw(3) != [0x3b, 0x16, g, h]
-            || (0..3).any(|n| raw(n) != raw(n + 8))
-            || raw(11) != [0xa3, e, f] || raw(12) != [0x89, 0x16, g, h]
+        if raw(2) != [0x99] || (0..3).any(|n| raw(n) != raw(n + body))
+            || raw(count - 1) != [0x89, 0x16, g, h]
             || code.iter().any(|i| i.reloc)
         {
             return None;
         }
-        let op = match (raw(4), raw(5), raw(7)) {
-            ([0x7f, 8], [0x7c, 21], [0x76, 15]) => ">",
-            ([0x7f, 8], [0x7c, 21], [0x72, 15]) => ">=",
-            ([0x7c, 8], [0x7f, 21], [0x73, 15]) => "<",
-            ([0x7c, 8], [0x7f, 21], [0x77, 15]) => "<=",
-            _ => return None,
+        let op = if delta {
+            // Repeat SUB/SBB before ADD/ADC.
+            if raw(3) != [0x2b, 0x06, e, f] || raw(4) != [0x1b, 0x16, g, h]
+                || raw(5) != [0x83, 0xfa, 0] || raw(6) != [0x7f, 7]
+                || raw(7) != [0x7c, 36] || raw(8) != [0x3d, 0, 0]
+                || raw(9) != [0x76, 31] || raw(13) != raw(3) || raw(14) != raw(4)
+                || raw(15) != [0x03, 0x06, e, f] || raw(16) != [0x13, 0x16, g, h]
+            {
+                return None;
+            }
+            ">"
+        } else {
+            if raw(3) != [0x3b, 0x16, g, h] || raw(6) != [0x3b, 0x06, e, f] {
+                return None;
+            }
+            match (raw(4), raw(5), raw(7)) {
+                ([0x7f, 8], [0x7c, 21], [0x76, 15]) => ">",
+                ([0x7f, 8], [0x7c, 21], [0x72, 15]) => ">=",
+                ([0x7c, 8], [0x7f, 21], [0x73, 15]) => "<",
+                ([0x7c, 8], [0x7f, 21], [0x77, 15]) => "<=",
+                _ => return None,
+            }
         };
-        let stop = self.take(pos, 37)?;
-        if stop != pos + 13 || self.jumpers.iter().any(|(&addr, origins)| {
-            code[0].addr < addr && addr < insn_end(&code[12])
-                && (addr != code[8].addr || origins.as_slice() != [code[4].addr])
+        let stop = self.take(pos, size)?;
+        if stop != pos + count as i64 || self.jumpers.iter().any(|(&addr, origins)| {
+            code[0].addr < addr && addr < insn_end(&code[count - 1])
+                && (addr != code[body].addr || origins.as_slice() != [code[branch].addr])
         }) {
             return None;
         }
@@ -4432,11 +4529,71 @@ impl Engine {
         let target = self.ctx.variables.get(&dst).filter(|v| v.1 == "longint")?;
         let product = format!("{factor} * {}", s1b_help::var_text(&self.ctx, src, source));
         let name = s1b_help::var_text(&self.ctx, dst, target);
-        let line = format!("  if {product} {op} {name} then {name} := {product};");
+        let line = if delta {
+            let diff = format!("{product} - {name}");
+            format!("  if {diff} > 0 then {name} := {diff} + {name};")
+        } else {
+            format!("  if {product} {op} {name} then {name} := {product};")
+        };
         if line.len() > crate::s1b::STATEMENT_CAP {
             return None;
         }
         self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
+    /// The else arm repeats the
+    /// subtraction tested against zero, then stores both halves.
+    pub(crate) fn commit_byte_diff(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..14)?;
+        let raw = |n: usize| code[n].raw.as_slice();
+        let &[0x8a, 0x46, disp] = raw(0) else { return None };
+        let &[0xa1, lo, hi] = raw(5) else { return None };
+        let offset = u16::from_le_bytes([lo, hi]);
+        let [a, b] = offset.checked_add(2)?.to_le_bytes();
+        let other = code[13].branch_target?;
+        if disp < 128 || offset > 0xfffc || raw(1) != [0x30, 0xe4]
+            || raw(2) != [0x31, 0xd2] || raw(3) != [0x8b, 0xc8]
+            || raw(4) != [0x8b, 0xda] || raw(6) != [0x8b, 0x16, a, b]
+            || raw(7) != [0x2b, 0xc1] || raw(8) != [0x1b, 0xd3]
+            || raw(9) != [0x83, 0xfa, 0] || raw(10) != [0x7c, 7]
+            || !matches!(raw(11), [0x7f, _]) || code[11].branch_target != Some(other)
+            || raw(12) != [0x3d, 0, 0] || !matches!(raw(13), [0x73, _])
+            || code.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let alt = *self.by_addr.get(&other)?;
+        if alt <= pos + 14 {
+            return None;
+        }
+        let trail = &self.insns[alt as usize - 1];
+        let update = self.insns.get(alt as usize..)?.get(..11)?;
+        let end = update[10].end();
+        if trail.branch_target? < end || self.jumpers.contains_key(&trail.addr)
+            || self.jumpers.get(&other)?.as_slice() != [code[11].addr, code[13].addr]
+            || update.iter().any(|i| i.reloc)
+            || update[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || (0..9).any(|n| raw(n) != update[n].raw.as_slice())
+            || update[9].raw != [0xa3, lo, hi] || update[10].raw != [0x89, 0x16, a, b]
+            || self.take(alt, end - other)? != alt + 11
+        {
+            return None;
+        }
+        let depth = 256 - i64::from(disp);
+        let local = self.ctx.frame_locals.get(&depth).filter(|v| v.1 == "byte")?;
+        let off = i64::from(offset);
+        let entry = self.ctx.variables.get(&off).filter(|v| v.1 == "longint")?;
+        let name = s1b_help::var_text(&self.ctx, off, entry);
+        let expr = format!("{name} - {}", local.0);
+        let line = format!("  {name} := {expr};");
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        let got = ("byte_diff".into(), 0, 0, false, 4, "jae".into(), other,
+                   code[13].end() - code[0].addr);
+        let stop = self.commit_cond_else(pos, &got, &format!("{expr} < 0"))?;
+        self.commit_flat(alt, alt + 11, line);
         Some(stop)
     }
 
@@ -5183,8 +5340,54 @@ impl Engine {
         RowVerdict::Next
     }
 
+    /// Signed X * 2 [+ B] vs Y.
+    fn double_compare(&self, pos: i64) -> Option<(String, i64, i64, String)> {
+        let rows = self.insns.get(pos as usize..)?;
+        let (start, stop, addend) = match *rows.first()?.raw.first()? {
+            0x8a if rows.len() >= 8 => {
+                let ("local", key) = s1a::widen_operand(&rows[0].raw, true, false)? else {
+                    return None;
+                };
+                let name = s1b_help::widen_name(&self.ctx, "local", key, &["byte"])?;
+                if rows[1].raw != [0x30, 0xe4] || rows[2].raw != [0x8b, 0xd0]
+                    || rows[5].raw != [0x03, 0xc2]
+                {
+                    return None;
+                }
+                (3, 8, format!(" + {name}"))
+            }
+            0xa1 if rows.len() >= 4 => (0, 4, String::new()),
+            _ => return None,
+        };
+        let &[0xa1, xl, xh] = rows[start].raw.as_slice() else { return None };
+        let &[0x3b, 0x06, yl, yh] = rows[stop - 2].raw.as_slice() else { return None };
+        if rows[start + 1].raw != [0xd1, 0xe0] || rows[..stop].iter().any(|i| i.reloc) {
+            return None;
+        }
+        let jump = &rows[stop - 1];
+        let op = match jump.raw.as_slice() {
+            [0x7e, _] => ">",
+            [0x7d, _] => "<",
+            _ => return None,
+        };
+        let global = |bytes| s1b_help::widen_name(
+            &self.ctx, "global", i64::from(u16::from_le_bytes(bytes)), &["integer"],
+        );
+        let x = global([xl, xh])?;
+        let y = global([yl, yh])?;
+        let length = insn_end(jump) - rows[0].addr;
+        Some((format!("{x} * 2{addend} {op} {y}"), jump.branch_target?, length, jump.mnemonic.clone()))
+    }
+
     /// Twin of `attempt_arith_if`.
     pub fn attempt_arith_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some((text, target, length, mnemonic)) = self.double_compare(pos) {
+            let header = ("double".into(), 0, 0, false, 2, mnemonic, target, length);
+            return match self.commit_cond(Some(header), pos, Some(&text)) {
+                Some(stop) => RowVerdict::Commit(stop),
+                None => RowVerdict::Next,
+            };
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
             s1a::arith_test(&self.insns, pos)
@@ -15545,6 +15748,45 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// Widen after summing.
+    fn tripled_word_sum(&self, pos: i64) -> Option<(i64, String, i64)> {
+        let p = pos as usize;
+        let v = self.insns.get(p..p + 12)?;
+        if v[1].raw != [0x8b, 0xf0]
+            || v[2].raw != [0xd1, 0xe0]
+            || v[3].raw != [0x01, 0xf0]
+            || v[4].raw != [0x8b, 0xd0]
+            || v[8].raw != [0x03, 0xc2]
+            || v[9].raw != [0x31, 0xd2]
+            || v.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let &[0xa3, lo, hi] = v[10].raw.as_slice() else {
+            return None;
+        };
+        let off = u16::from_le_bytes([lo, hi]);
+        let [lo, hi] = off.checked_add(2)?.to_le_bytes();
+        if off > 0xfffc || v[11].raw != [0x89, 0x16, lo, hi] {
+            return None;
+        }
+        let mut names = Vec::new();
+        for (k, opcode) in [(5usize, 0x8b), (6, 0x03), (7, 0x03), (0, 0x8b)] {
+            let disp = match v[k].raw.as_slice() {
+                &[op, 0x46, d] if op == opcode => i64::from(d as i8),
+                &[op, 0x86, l, h] if op == opcode => i64::from(i16::from_le_bytes([l, h])),
+                _ => return None,
+            };
+            let (name, kind) = self.ctx.frame_locals.get(&-disp)?;
+            if disp >= 0 || kind != "word" {
+                return None;
+            }
+            names.push(name.as_str());
+        }
+        let length = v.iter().map(|i| i.raw.len() as i64).sum();
+        Some((i64::from(off), names.join(" + ") + " * 3", length))
+    }
+
     /// Twin of `attempt_word_const`: word constant stores.
     pub fn attempt_word_const(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
@@ -15555,7 +15797,14 @@ impl Engine {
             })
             .ok()
             .flatten();
-            if seed.is_none() {
+            let (off, base_text, seed_len) = if let Some((off, kind, limit, add, len)) = seed {
+                let Some(text) = self.random_limit_text(kind, limit, add, 0) else {
+                    return RowVerdict::Next;
+                };
+                (off, text, len)
+            } else if let Some(sum) = self.tripled_word_sum(pos) {
+                sum
+            } else {
                 let frame_hit = std::panic::catch_unwind(|| {
                     s1a::frame_word_const(first)
                 })
@@ -15585,12 +15834,7 @@ impl Engine {
                 );
                 self.consumed.insert(pos);
                 return RowVerdict::Commit(pos + 1);
-            }
-            let (off, lkind, limit, addend, seed_len) = seed.unwrap();
-            let base_text = self.random_limit_text(lkind, limit, addend, 0);
-            if base_text.is_none() {
-                return RowVerdict::Next;
-            }
+            };
             let low = self.ctx.variables.get(&off).cloned();
             let high = self.ctx.variables.get(&(off + 2)).cloned();
             if low.as_ref().is_none_or(|low| {
@@ -15608,6 +15852,10 @@ impl Engine {
             let low = low.unwrap();
             let mut base = s1b_help::var_text(&self.ctx, off, &low);
             base.truncate(base.len() - 3);
+            let statement = format!("  LongInt({base}) := {base_text};");
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Next;
+            }
             let stop = self.take_rtl(pos, seed_len);
             let Some(stop) = stop else {
                 return RowVerdict::Next;
@@ -15616,13 +15864,7 @@ impl Engine {
             let end = insn_end(&self.insns[(stop - 1) as usize]);
             self.found.flats.insert(
                 first_addr,
-                (
-                    end,
-                    vec![format!(
-                        "  LongInt({base}) := {};",
-                        base_text.unwrap()
-                    )],
-                ),
+                (end, vec![statement]),
             );
             for n in pos..stop {
                 self.consumed.insert(n);

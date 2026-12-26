@@ -1143,6 +1143,9 @@ impl Engine {
 
     /// Twin of `attempt_long_if`: LongInt relational header if.
     pub fn attempt_long_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.commit_byte_diff(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.commit_long_product_guard(pos) {
             return RowVerdict::Commit(stop);
         }
