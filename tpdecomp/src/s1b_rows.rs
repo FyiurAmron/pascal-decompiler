@@ -13,6 +13,10 @@ mod guarded_word_add;
 #[path = "record_call.rs"]
 mod record_call;
 
+#[cfg(test)]
+#[path = "frame_char_case_tests.rs"]
+mod frame_char_case_tests;
+
 use crate::s1a;
 use crate::s1b::{Engine, RowVerdict};
 use crate::s1b_help::{self, ComputedGroup, ComputedOperand, MoveBufTarget};
@@ -2047,6 +2051,69 @@ impl Engine {
         end > split && self.insns[end as usize - 1].raw == call.raw
     }
 
+    // Inside a case arm, JE over a near jump can introduce an equality
+    // test with a short jump over the else block. Claim both transfers
+    // before the ordinary local goto row can split them.
+    fn case_byte_else(&mut self, pos: i64, name: &str, value: i64) -> Option<i64> {
+        let [cmp, hit, miss] = self.insns.get(pos as usize..pos as usize + 3)? else {
+            return None;
+        };
+        // A direct JE to the else arm tests a nonzero flag. Its then
+        // arm ends in a near goto out of the case followed by the
+        // compiler's short skip over the else arm. Keep the goto live.
+        let direct = value == 0 && matches!(hit.raw.as_slice(), [0x74, 4..=127]);
+        let (branch, count, op) = if direct {
+            (hit, 2, "<>")
+        } else {
+            if hit.raw != [0x74, 3] || hit.branch_target? != miss.end()
+                || miss.reloc || !matches!(miss.raw.as_slice(), [0xe9, _, _])
+                || miss.branch_target? - miss.end() <= 127 || self.label_addrs.contains(&miss.addr)
+            {
+                return None;
+            }
+            (miss, 3, "=")
+        };
+        let target = branch.branch_target?;
+        if self.label_addrs.contains(&hit.addr)
+            || self.take(pos, branch.end() - cmp.addr)? != pos + count
+            || self.jumpers.get(&target)?.as_slice() != [branch.addr]
+        {
+            return None;
+        }
+        let tail = self.else_tail_ok(cmp.addr, branch.end(), target)?;
+        let tail_pos = *self.by_addr.get(&tail.2)?;
+        let case_end = self.found.cases.values().find_map(|case| {
+            case.3.iter().any(|arm| arm.1 <= cmp.addr && tail.1 <= arm.2).then_some(case.1)
+        })?;
+        if tail.2 <= branch.end() || self.insns[tail_pos as usize].raw.first() != Some(&0xeb)
+            || self.label_addrs.contains(&tail.2)
+            || self.cond_crossed(cmp.addr, tail.1)
+        {
+            return None;
+        }
+        if direct {
+            let exit = &self.insns[tail_pos as usize - 1];
+            if exit.addr <= branch.end() || exit.reloc || exit.branch_target != Some(case_end)
+                || !matches!(exit.raw.as_slice(), [0xe9, _, _]) || case_end - exit.end() <= 127
+                || self.consumed.contains(&(tail_pos - 1))
+            {
+                return None;
+            }
+        }
+        let boundary = if direct { case_end } else { self.ctx.body_end };
+        s1a::check_then_body(&self.insns, pos, count, tail.1, boundary,
+            &self.by_addr, &self.label_addrs, &self.jumpers, direct, false)?;
+        let header = format!("  if {name} {op} {value} then");
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.found.conds.insert(cmp.addr, (tail.1, header, branch.end()));
+        self.found.elses.insert(cmp.addr, tail);
+        self.consumed.extend(pos..pos + count);
+        self.consumed.insert(tail_pos);
+        Some(pos + count)
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.paired_word_zero_guards(pos).or_else(|| self.deep_word_goto(pos)) {
@@ -2108,6 +2175,11 @@ impl Engine {
         }
         let byte_threshold = entry.1 == "byte" && owned.4 == 0 && owned.5 == "jb"
             && (depth <= 128) == (self.insns[pos as usize].raw.len() == 4);
+        if byte_test && owned.5 == "je" && (depth <= 128) == (self.insns[pos as usize].raw.len() == 4) {
+            if let Some(stop) = self.case_byte_else(pos, &entry.0, owned.2) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         if byte_test && owned.2 == 0 && owned.5 == "jne" {
             if let Some(stop) = self.far_byte_veto(pos, &entry.0) {
                 return RowVerdict::Commit(stop);
@@ -17805,8 +17877,8 @@ impl Engine {
         self.commit_cond_scoped(Some(got), pos, Some(&cond), true, true)
     }
 
-    // probes/py/frame_byte_case.py: the single long case arm compares
-    // AL, while the equivalent if compares memory directly.
+    // A single long case arm compares AL, while the equivalent if
+    // compares memory directly. A Char selector needs a character label.
     fn frame_byte_case(&mut self, pos: i64) -> Option<RowVerdict> {
         let at = pos as usize;
         let [load, cmp, hit, miss] = self.insns.get(at..at + 4)? else {
@@ -17828,7 +17900,7 @@ impl Engine {
             return None;
         };
         let end = miss.branch_target?;
-        if depth <= 0 || kind != "byte" || hit.raw.as_slice() != [0x74, 3]
+        if depth <= 0 || !matches!(kind.as_str(), "byte" | "char") || hit.raw.as_slice() != [0x74, 3]
             || hit.branch_target != Some(miss.end())
             || !matches!(miss.raw.as_slice(), [0xe9, _, _])
             || end <= miss.end() + 127 || end > self.ctx.body_end
@@ -17850,7 +17922,12 @@ impl Engine {
         if header.len() > crate::s1b::STATEMENT_CAP {
             return None;
         }
-        let arm = (cmp.addr, miss.end(), end, None, value.to_string());
+        let label = if kind == "char" {
+            s1a::char_literal(i64::from(value))
+        } else {
+            value.to_string()
+        };
+        let arm = (cmp.addr, miss.end(), end, None, label);
         self.found.cases.insert(load.addr, (cmp.addr, end, header, vec![arm], None));
         self.consumed.extend(pos..pos + 4);
         Some(RowVerdict::Commit(pos + 4))
