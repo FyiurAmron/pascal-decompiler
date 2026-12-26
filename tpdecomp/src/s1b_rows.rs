@@ -1538,6 +1538,15 @@ impl Engine {
         );
         let byte_test = entry.1 == "byte" && owned.4 == 0
             && matches!(owned.5.as_str(), "je" | "jne");
+        // TPC uses 83 /7 for small constants and 81 /7 for a full
+        // immediate (see local_word_escape tests). Keep the canonical
+        // displacement and immediate widths for the two frame forms.
+        let word_test = entry.1 == "word" && owned.5 == "jne"
+            && match owned.4 {
+                1 => depth <= 128 && owned.2 < 128,
+                2 => depth > 128 && (128..=0xff7f).contains(&owned.2),
+                _ => false,
+            };
         if byte_test && owned.2 == 0 && owned.5 == "jne" {
             if let Some(stop) = self.far_byte_veto(pos, &entry.0) {
                 return RowVerdict::Commit(stop);
@@ -1588,7 +1597,7 @@ impl Engine {
             }
         }
         // LOCGOTO (probes/py/localgoto_probe.py): JE/JNE skips one E9.
-        if byte_test && pos + 2 < self.insns.len() as i64 {
+        if (byte_test || word_test) && pos + 2 < self.insns.len() as i64 {
             let first = &self.insns[pos as usize];
             let skip = &self.insns[pos as usize + 1];
             let jmp = &self.insns[pos as usize + 2];
@@ -1596,9 +1605,21 @@ impl Engine {
                 let end = insn_end(jmp);
                 let disp = target - end;
                 let near = disp > 127 || (disp < -129 && self.found.flats.contains_key(&target));
-                let statement = format!("  if {text} then goto L{target:04X};");
-                if jmp.raw.first() == Some(&0xe9) && !jmp.reloc && near
-                    && self.by_addr.contains_key(&target) && owned.6 == end
+                let transfer = if word_test {
+                    matches!(jmp.raw.as_slice(), [0xeb, _] if (1..=127).contains(&disp))
+                        || matches!(jmp.raw.as_slice(), [0xe9, _, _] if disp > 127)
+                } else {
+                    jmp.raw.first() == Some(&0xe9) && near
+                };
+                let exit = target == self.ctx.body_end && disp > 127
+                    && ((byte_test && owned.2 == 0) || (word_test && owned.4 == 1));
+                let statement = if exit {
+                    format!("  if {text} then Exit;")
+                } else {
+                    format!("  if {text} then goto L{target:04X};")
+                };
+                if transfer && !jmp.reloc
+                    && (exit || self.by_addr.contains_key(&target)) && owned.6 == end
                     && !self.jumpers.contains_key(&skip.addr)
                     && !self.jumpers.contains_key(&jmp.addr)
                     && (depth <= 128) == (first.raw.len() == 4)
