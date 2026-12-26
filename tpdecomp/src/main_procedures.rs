@@ -241,6 +241,10 @@ pub(crate) fn recover(
         own.value_records.clone_from(&records);
         own.constructors.clone_from(&constructors);
         own.outer_frames.clone_from(&outer_frames);
+        // Assembly headers substitute Word for the original parameter types.
+        own.nested_owners = owners.iter().filter_map(|(&child, &owner)| {
+            (!assembly.contains(&child) && !assembly.contains(&owner)).then_some((child, owner))
+        }).collect();
         let rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own, crate::unit_text::LinkedProcedureOptions {
             data_paragraph, slots: &slots, string_aliases: &aliases,
             recorded_lines: &Default::default(), line_tables: &Default::default(),

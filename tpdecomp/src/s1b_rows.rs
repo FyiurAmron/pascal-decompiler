@@ -32,6 +32,8 @@ mod gplus_write;
 mod far_predicate;
 #[path = "frame_readln.rs"]
 pub(crate) mod frame_readln;
+#[path = "self_index_call.rs"]
+mod self_index_call;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -4077,6 +4079,11 @@ impl Engine {
 
     /// Twin of `attempt_near_call`.
     pub fn attempt_near_call(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.g_plus && !self.ctx.nested_owners.is_empty() {
+            if let Some(stop) = self.self_index_call(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let mut declined = HashMap::with_capacity(self.ctx.declined_calls.len());
         for (key, val) in self.ctx.declined_calls.iter() {
             declined.insert(*key, *val);

@@ -1,0 +1,108 @@
+//! TPC 7.0 G+: a var Byte also indexes three-byte rows at its own address.
+//! See tests/native_self_index_call.rs for the two static-link sequences.
+use crate::s1b::{Engine, STATEMENT_CAP};
+use crate::s1b_help::{own_name, param_slot_name};
+use crate::s6::MInsn;
+
+const PARENT: [u8; 3] = [0x8b, 0x7e, 4];
+
+fn field(code: &[MInsn], outer: bool) -> Option<(i64, u8)> {
+    let [les, index, clear, save, shift, add, base, load, push] = code else { return None };
+    let offset = match (outer, les.raw.as_slice()) {
+        (false, [0xc4, 0x7e, d]) | (true, [0x36, 0xc4, 0x7d, d]) if *d < 128 => i64::from(*d),
+        _ => return None,
+    };
+    if index.raw != [0x26, 0x8a, 5] || clear.raw != [0x30, 0xe4]
+        || save.raw != [0x8b, 0xf0] || shift.raw != [0xd1, 0xe0]
+        || add.raw != [1, 0xf0] || base.raw != [3, 0xf8] || push.raw != [0x50]
+    {
+        return None;
+    }
+    let column = match load.raw.as_slice() {
+        [0x26, 0x8a, 5] => 0,
+        [0x26, 0x8a, 0x45, d @ 1..=2] => *d,
+        _ => return None,
+    };
+    Some((offset, column))
+}
+
+impl Engine {
+    fn row_callee(&self, call: &MInsn, owner: i64, inner: bool, arity: usize) -> Option<String> {
+        let target = call.branch_target?;
+        let slots = self.ctx.params.get(&target)?;
+        let (link, args) = slots.split_last()?;
+        if !matches!(call.raw.as_slice(), [0xe8, _, _])
+            || self.ctx.nested_owners.get(&target) != Some(&owner)
+            || !self.span_set.contains(&target) || target >= self.own_start()?
+            || self.ctx.results.get(&target).map(String::as_str) != inner.then_some("Boolean")
+            || self.ctx.declined_calls.contains_key(&call.addr)
+            || !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
+            || args.len() != arity || args.iter().rev().enumerate().any(|(i, s)| {
+                s.offset != 6 + 2 * i as i64 || s.size != 2 || s.is_var || s.is_result || s.is_link
+                    || !matches!(s.typename.as_str(), "Byte" | "ShortInt")
+            })
+        {
+            return None;
+        }
+        Some(own_name(&self.ctx, target))
+    }
+
+    pub(super) fn self_index_call(&mut self, pos: i64) -> Option<i64> {
+        let rest = self.insns.get(pos as usize..)?;
+        let outer = rest.first()?.raw == PARENT;
+        if !outer && !rest[0].raw.starts_with(&[0xc4, 0x7e]) {
+            return None;
+        }
+        let code = rest.get(..if outer { 27 } else { 11 })?;
+        let stop = pos + code.len() as i64;
+        if code.iter().any(|i| i.reloc)
+            || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
+            || self.take(pos, code.last()?.end() - code[0].addr)? != stop
+        {
+            return None;
+        }
+        let caller = self.own_start()?;
+        let owner = if outer {
+            if !self.has_link() { return None; }
+            *self.ctx.nested_owners.get(&caller)?
+        } else {
+            caller
+        };
+        let start = usize::from(outer);
+        let (offset, column) = field(&code[start..start + 9], outer)?;
+        let slots = self.ctx.params.get(&owner)?;
+        let index = slots.iter().position(|s| s.offset == offset && s.is_var && s.size == 4
+            && s.typename == "Byte" && !s.is_link && !s.is_result)?;
+        if outer && self.ctx.slots.get(index).is_some_and(|s| !s.is_link && !s.is_result) {
+            return None; // A parameter of the caller shadows the owner's name.
+        }
+        let anchor = param_slot_name(index as i64);
+        let name = format!("Rows{anchor}");
+        let arg = |col| format!("{name}[{anchor}, {col}]");
+        let line = if outer {
+            // Both arguments reload the same far pointer. The inner Boolean
+            // stays in AL and AX is pushed without widening it.
+            if code[10].raw != PARENT || code[20].raw != PARENT || code[21].raw != [0x57]
+                || code[23].raw != [0x50] || code[24].raw != PARENT || code[25].raw != [0x57]
+            {
+                return None;
+            }
+            let (other, second) = field(&code[11..20], true)?;
+            if other != offset { return None; }
+            let function = self.row_callee(&code[22], owner, true, 1)?;
+            let procedure = self.row_callee(&code[26], owner, false, 2)?;
+            format!("  {procedure}({}, Ord({function}({})));", arg(column), arg(second))
+        } else {
+            if code[9].raw != [0x55] { return None; }
+            let procedure = self.row_callee(&code[10], owner, false, 1)?;
+            format!("  {procedure}({});", arg(column))
+        };
+        let view = format!("array[0..255, 0..2] of Byte absolute {anchor}");
+        if line.len() > STATEMENT_CAP || self.ctx.index_views.get(&name).is_some_and(|v| v != &view) {
+            return None;
+        }
+        self.ctx.index_views.insert(name, view);
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+}
