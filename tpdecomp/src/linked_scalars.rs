@@ -105,11 +105,30 @@ impl Engine {
                 return Some((Argument::Absolute(format!("Abs({byte})")), next + 5));
             }
         }
-        let [extend, scale, push] = rest.get(..3)? else { return None };
-        if push.raw != [0x50] || !matches!((kind.as_str(), extend.raw.as_slice()),
+        let [extend, scale, tail, ..] = rest else { return None };
+        if !matches!((kind.as_str(), extend.raw.as_slice()),
             ("byte", [0x30, 0xe4]) | ("shortint", [0x98]))
         {
             return None;
+        }
+        // A character of an enclosing short-string array. TPC saves the
+        // column in DX before computing the row offset and loading the link.
+        if hops == 0 && kind == "byte" && scale.raw == [0x8b, 0xd0] {
+            let [row, clear, mul, link, add_row, add_col, read, push] = rest.get(2..10)? else { return None };
+            let (0, ImulSource::Register(0), stride) = imul_immediate(mul)? else { return None };
+            let ("param", offset, 1) = crate::s1a::index_counter_load(row)? else { return None };
+            let (index, slot) = value_param(&self.ctx, offset)?;
+            if !self.has_link() || slot.size != 2 || slot.typename != "Byte"
+                || (offset <= 127) != (row.raw.len() == 3) || clear.raw != extend.raw
+                || link.raw != [0x8b, 0x7e, 4] || add_row.raw != [3, 0xf8]
+                || add_col.raw != [3, 0xfa] || push.raw != [0x50] || stride > 256
+            {
+                return None;
+            }
+            let folded = -matrix_call::ss(read, 0x8a, 0x45)?;
+            let array = self.outer_string_array(1, folded, multiplier(stride)?)?;
+            let text = format!("Ord({array}[{index}][{name}])");
+            return Some((Argument::Scalar(text, kind), next + 10));
         }
         let factor = if let Some((0, ImulSource::Register(0), n)) = imul_immediate(scale) {
             multiplier(n)?
@@ -120,7 +139,17 @@ impl Engine {
             }
             1 << shift.count
         };
-        Some((Argument::Product(format!("{name} * {factor}")), next + 3))
+        let product = format!("{name} * {factor}");
+        if tail.raw == [0x50] {
+            return Some((Argument::Product(product), next + 3));
+        }
+        let &[op @ (0x05 | 0x2d), lo, hi] = tail.raw.as_slice() else { return None };
+        let bias = i16::from_le_bytes([lo, hi]);
+        if bias < 3 || rest.get(3)?.raw != [0x50] {
+            return None;
+        }
+        let sign = if op == 0x05 { '+' } else { '-' };
+        Some((Argument::Product(format!("{product} {sign} {bias}")), next + 4))
     }
 
     /// Validate each load against the proven chain of lexical owners.
@@ -176,12 +205,51 @@ impl Engine {
         ])
     }
 
+    // Two scaled coordinates share DI. TPC saves the column in DX
+    // before walking the static links to the array of short strings.
+    fn captured_character_args(&self, pos: i64) -> Option<Vec<Argument<'_>>> {
+        let v = self.insns.get(pos as usize..)?.get(..23)?;
+        if matrix_call::link(v)? != 1 || matrix_call::link(&v[17..])? != 2
+            || v[5].raw != [0x50] || v[10].raw != [0x50] || v[22].raw != [0x50]
+            || v[11].raw != v[1].raw || v[12].raw != v[2].raw || v[13].raw != [0x8b, 0xd0]
+            || v[14].raw != v[6].raw || v[15].raw != v[7].raw
+            || v[19].raw != [3, 0xf8] || v[20].raw != [3, 0xfa]
+        {
+            return None;
+        }
+        let x = self.row_index_byte(&v[1], &v[2])?;
+        let y = self.row_index_byte(&v[6], &v[7])?;
+        let (0, ImulSource::Register(0), k) = imul_immediate(&v[3])? else { return None };
+        let k = multiplier(k)?;
+        let shift = shift_immediate(&v[8])?;
+        if shift.op != "shl" || shift.rm != 0xc0 || shift.width != 2 || !(2..=14).contains(&shift.count) {
+            return None;
+        }
+        let &[5, a, b] = v[4].raw.as_slice() else { return None };
+        let &[0x2d, c, d] = v[9].raw.as_slice() else { return None };
+        let dx = i16::from_le_bytes([a, b]);
+        let dy = i16::from_le_bytes([c, d]);
+        if dx <= 2 || dy <= 2 { return None; }
+        let stride = super::outer_string::row_stride(&v[16])?;
+        let rows = self.outer_string_array(2, -matrix_call::ss(&v[21], 0x8a, 0x45)?, stride)?;
+        Some(vec![
+            Argument::Product(format!("{x} * {k} + {dx}")),
+            Argument::Product(format!("{y} * {} - {dy}", 1 << shift.count)),
+            Argument::Scalar(format!("Ord({rows}[{y}][{x}])"), "byte".into()),
+        ])
+    }
+
     pub(super) fn linked_scalar_call(&self, pos: i64) -> Option<(i64, String)> {
         if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
             return None;
         }
-        let mut args = self.positioned_character(pos).unwrap_or_default();
-        let mut at = if args.is_empty() { pos } else { pos + 20 };
+        let (mut args, mut at) = if let Some(args) = self.positioned_character(pos) {
+            (args, pos + 20)
+        } else if let Some(args) = self.captured_character_args(pos) {
+            (args, pos + 23)
+        } else {
+            (Vec::new(), pos)
+        };
         loop {
             let insn = self.insns.get(at as usize)?;
             if push_immediate(insn).is_some() {
@@ -267,6 +335,61 @@ mod tests {
         ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
         ctx.frame_locals.insert(4, ("L4".into(), "word".into()));
         Engine::new(disassemble_rs(code, base, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn biased_coordinates_and_outer_character() {
+        let mut code = vec![
+            0x8a, 0x46, 0xff, 0x30, 0xe4, 0x6b, 0xc0, 10, 5, 10, 0, 0x50,
+            0x8a, 0x46, 6, 0x30, 0xe4, 0xc1, 0xe0, 4, 0x2d, 4, 0, 0x50,
+            0x8a, 0x46, 0xff, 0x30, 0xe4, 0x8b, 0xd0, 0x8a, 0x46, 6,
+            0x30, 0xe4, 0x6b, 0xc0, 13, 0x8b, 0x7e, 4, 3, 0xf8, 3, 0xfa,
+            0x36, 0x8a, 0x45, 0xbf, 0x50, 0x8b, 0x7e, 4, 0x57, 0xe8,
+        ];
+        let relative = -0x21i16 - code.len() as i16 - 2;
+        code.extend(relative.to_le_bytes());
+        let mut e = scan(0x21, &code);
+        let byte = e.ctx.params[&0][2].clone();
+        e.ctx.slots.insert(0, byte);
+        assert_eq!(e.linked_scalar_call(0), None);
+        e.ctx.outer_frames.insert(0x1d, [(52, ("Rows".into(), "array:65:13:1".into()))].into());
+        assert_eq!(e.linked_scalar_call(0), Some((e.insns.len() as i64,
+            "  P0000(L1 * 10 + 10, A0 * 16 - 4, Ord(Rows[A0][L1]));".into())));
+        e.insns[18].raw[1] = 0xf9; // ADD DI,CX loses the saved column.
+        assert_eq!(e.linked_scalar_call(0), None);
+
+        code.truncate(24);
+        code.extend([0x6a, 32, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xbe, 0xff]);
+        let mut e = scan(0x21, &code);
+        let byte = e.ctx.params[&0][2].clone();
+        e.ctx.slots.insert(0, byte);
+        assert_eq!(e.linked_scalar_call(0), Some((e.insns.len() as i64,
+            "  P0000(L1 * 10 + 10, A0 * 16 - 4, 32);".into())));
+    }
+
+    #[test]
+    fn scaled_captured_indices_require_matching_string_row_and_column() {
+        let mut code = b"\x8b\x7e\x04\x36\x8a\x45\xff\x98\x6b\xc0\x0a\x05\x0a\x00\x50\
+            \x36\x8a\x45\xfe\x98\xc1\xe0\x04\x2d\x04\x00\x50\
+            \x36\x8a\x45\xff\x98\x8b\xd0\x36\x8a\x45\xfe\x98\x6b\xc0\x09\
+            \x8b\x7e\x04\x36\x8b\x7d\x04\x03\xf8\x03\xfa\x36\x8a\x45\xd3\x50\
+            \x8b\x7e\x04\x36\x8b\x7d\x04\x57\xe8".to_vec();
+        code.extend_from_slice(&(-(0x21 + code.len() as i16 + 2)).to_le_bytes());
+        let mut e = scan(0x21, &code);
+        e.ctx.nested_owners.extend([(0x72, 0x90), (0, 0x90)]);
+        e.ctx.outer_frames.entry(0x1d).or_default().extend([
+            (1, ("Col".into(), "byte".into())), (2, ("Row".into(), "byte".into())),
+        ]);
+        e.ctx.outer_frames.insert(0x72, crate::nested::frame_of(&[
+            ("L24".into(), "array[1..4] of string[8]".into(), 36),
+        ]));
+        assert_eq!(e.linked_scalar_call(0), Some((27,
+            "  P0000(ShortInt(Col) * 10 + 10, ShortInt(Row) * 16 - 4, Ord(L24[ShortInt(Row)][ShortInt(Col)]));".into())));
+        e.insns[11].raw[3] = 0xfe;
+        assert_eq!(e.linked_scalar_call(0), None);
+        e.insns[11].raw[3] = 0xff;
+        e.insns[16].raw[2] = 11;
+        assert_eq!(e.linked_scalar_call(0), None);
     }
 
     #[test]
