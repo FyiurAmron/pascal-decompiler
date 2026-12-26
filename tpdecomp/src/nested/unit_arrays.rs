@@ -131,19 +131,22 @@ impl Engine {
         let arrays = self.ctx.unit_arrays.get(&owner)?;
         let text = arrays.element(disp, row.0, column.0, width, row.1, column.1)?;
         let alias = arrays.alias(disp, row.0, column.0)?;
-        // A nearer view with the same generated name would hide this one.
+        Some((text, self.unit_array_key(links, alias)?))
+    }
+
+    // A nearer view with the same generated name would hide this one.
+    pub(super) fn unit_array_key(&self, hops: usize, alias: &str) -> Option<(i64, String)> {
         if self.ctx.frame_locals.values().any(|(name, _)| name.eq_ignore_ascii_case(alias)) {
             return None;
         }
         let mut caller = self.own_start()?;
-        for _ in 1..links {
+        for _ in 1..hops {
             caller = *self.ctx.nested_owners.get(&caller)?;
             if self.ctx.unit_arrays.get(&caller).is_some_and(|nearer| nearer.has_alias(alias)) {
                 return None;
             }
         }
-        let key = (owner, alias.to_owned());
-        Some((text, key))
+        Some((*self.ctx.nested_owners.get(&caller)?, alias.to_owned()))
     }
 
     pub(crate) fn unit_array_copy(&mut self, pos: i64) -> Option<i64> {

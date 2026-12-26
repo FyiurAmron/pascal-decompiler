@@ -1,0 +1,327 @@
+//! A single scaled index into an ancestor's packed row. Guards and
+//! assignments share the address proof; neither owns a partial address.
+
+use super::unit::ancestor;
+use crate::ancestor_arrays::field_access;
+use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
+use crate::s1b::{Engine, STATEMENT_CAP};
+use crate::s1b_matrix::ByteRows;
+use crate::s6::MInsn;
+
+pub(crate) struct RowField {
+    pub(crate) text: String,
+    pub(crate) key: (i64, String),
+    pub(crate) access: i64,
+    pub(crate) width: i64,
+    pub(crate) disp: i64,
+    pub(crate) stride: i64,
+    pub(crate) hops: usize,
+}
+
+fn links(code: &[MInsn]) -> Option<usize> {
+    (code.first()?.raw == [0x8b, 0x7e, 4]).then(|| {
+        1 + code[1..].iter().take_while(|i| i.raw == [0x36, 0x8b, 0x7d, 4]).count()
+    })
+}
+
+impl Engine {
+    fn row_span(&self, pos: i64, stop: i64) -> Option<()> {
+        let code = self.insns.get(pos as usize..stop as usize)?;
+        if code.is_empty() || self.straight_group(pos, code.len())? != stop
+            || code.iter().any(|i| i.reloc)
+            || code.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        {
+            return None;
+        }
+        Some(())
+    }
+
+    fn row_index_name(&self, expr: &Expr) -> Option<String> {
+        let Expr::Leaf(source, widen) = *expr else { return None };
+        let (name, kind) = match source {
+            Source::Frame(d) if d < 0 => self.ctx.frame_locals.get(&-d)?.clone(),
+            Source::Outer(hops, d) if d < 0 => self.ancestor_local(hops, d)?,
+            Source::Outer(hops, d) => self.ancestor_scalar(hops, d, if widen == Widen::Word { 2 } else { 1 })?,
+            _ => return None,
+        };
+        match (widen, kind.as_str()) {
+            (Widen::Signed, "shortint") | (Widen::Unsigned, "byte") | (Widen::Word, "word" | "integer") => Some(name),
+            (Widen::Signed, "byte") => Some(format!("ShortInt({name})")),
+            (Widen::Unsigned, "shortint") => Some(format!("Byte({name})")),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn unit_row_field(&self, pos: i64) -> Option<RowField> {
+        if !self.ctx.g_plus || self.ctx.unit_arrays.is_empty() || !self.has_link() {
+            return None;
+        }
+        let code = self.insns.get(pos as usize..)?;
+        let before = links(code).unwrap_or(0);
+        let live = if before == 0 { LiveDi::None } else { LiveDi::Outer(before) };
+        let parsed = parse(&code[before..], live)?;
+        let Expr::Scale(index, stride) = parsed.expr else { return None };
+        if parsed.reg != 0 || parsed.uses_dx || parsed.uses_si || parsed.live != live
+            || stride <= 1 || (stride as u64).is_power_of_two()
+        {
+            return None;
+        }
+        let mut at = before + parsed.end;
+        let hops = if before == 0 {
+            let count = links(code.get(at..)?)?;
+            at += count;
+            count
+        } else {
+            if !matches!(*index, Expr::Leaf(Source::Outer(_, _), _)) { return None }
+            before
+        };
+        if code.get(at)?.raw != [3, 0xf8] { return None }
+        let access = pos + at as i64 + 1;
+        let ins = code.get(at + 1)?;
+        let (disp, width) = field_access(ins)?;
+        if (ins.raw[2] & 0xc0 == 0x40) != i8::try_from(disp).is_ok() { return None }
+        self.row_span(pos, access + 1)?;
+        let owner = ancestor(&self.ctx.nested_owners, self.own_start()?, hops)?;
+        let arrays = self.ctx.unit_arrays.get(&owner)?;
+        let key = self.unit_array_key(hops, arrays.alias(disp, stride, 0)?)?;
+        let text = arrays.row_field(disp, stride, width, &self.row_index_name(&index)?)?;
+        Some(RowField { text, key, access, width, disp, stride, hops })
+    }
+
+    // TPC 7.0 {$G+}: the byte is staged in DL while AX indexes the
+    // destination. A PChar cast leaves the displacement in the ES load.
+    fn row_far_byte(&self, pos: i64) -> Option<(RowField, String)> {
+        let base = self.far_base(pos)?;
+        let leaf = self.far_leaf_at(&base, base.end)?;
+        if base.view.is_some() || leaf.index.is_some() || leaf.width != 1 || leaf.reg != 2 || leaf.disp < 0 {
+            return None;
+        }
+        let pointer = match (base.is_var, base.typename.to_ascii_lowercase().as_str()) {
+            (false, "pointer") => base.name,
+            (true, "byte" | "shortint" | "word" | "integer") => format!("@{}", base.name),
+            _ => return None,
+        };
+        let dst = self.unit_row_field(leaf.end)?;
+        if dst.width != 1 || !matches!(self.insns[dst.access as usize].raw.as_slice(),
+            [0x36, 0x88, 0x55 | 0x95, ..])
+        {
+            return None;
+        }
+        Some((dst, format!("Ord(PChar({pointer})[{}])", leaf.disp)))
+    }
+
+    // A six-byte cell has a LongInt followed by a Word. A power-of-two
+    // row pitch has its own trailing padding, outside the cell array.
+    fn row_pair_view(&self, base: i64, pitch: i64) -> Option<(String, String)> {
+        let mut anchors = self.ctx.arrays.iter().filter_map(|(&start, (name, size))| {
+            Some((ByteRows::new(start, *size, base, pitch)?, name.clone()))
+        });
+        let (rows, anchor) = if let Some((rows, name)) = anchors.next() {
+            if anchors.next().is_some() || self.ctx.variables.get(&rows.base)?.1 != "byte" {
+                return None;
+            }
+            (rows, name)
+        } else {
+            let rows = ByteRows::gap(&self.ctx, base, pitch)?;
+            let anchor = format!("F{:04X}", rows.base);
+            (rows, anchor)
+        };
+        let ByteRows { base: start, low, high, field } = rows;
+        let size = (high - low + 1) * pitch;
+        if field != 0 || start < 0 || size > 65520 || start + size > 65536 || anchor.contains('[') {
+            return None;
+        }
+        let name = format!("Pairs{base:04X}R{pitch}");
+        let view = format!(
+            "array[{low}..{high}] of packed record\n    C: array[0..{}] of packed record D: LongInt; T: Word end;\n    Tail: array[1..{}] of Byte\n  end absolute {anchor}",
+            pitch / 6 - 1, pitch % 6,
+        );
+        if view.lines().any(|line| line.len() + name.len() + 5 > STATEMENT_CAP)
+            || self.ctx.index_views.iter().any(|(n, v)| n.eq_ignore_ascii_case(&name) && (n != &name || v != &view))
+            || self.ctx.variables.values().chain(self.ctx.frame_locals.values()).any(|(n, _)| n.eq_ignore_ascii_case(&name))
+        {
+            return None;
+        }
+        Some((name, view))
+    }
+
+    fn row_word_pair(&self, pos: i64) -> Option<(RowField, String, (String, String))> {
+        let code = self.insns.get(pos as usize..)?;
+        let parsed = parse(code, LiveDi::None)?;
+        if !parsed.uses_dx || !parsed.uses_si || parsed.reg != 7 || parsed.end != 12
+            || code[2].raw != [0xd1, 0xe0] || code[9].raw != [0x8b, 0xf8]
+            || !code[10].raw.starts_with(&[0xc1, 0xe7])
+        {
+            return None;
+        }
+        let Expr::Add(row, col) = parsed.expr else { return None };
+        let Expr::Scale(row, pitch) = *row else { return None };
+        let Expr::Scale(double, 3) = *col else { return None };
+        let Expr::Scale(col, 2) = *double else { return None };
+        if pitch < 8 || ![&*row, &*col].iter().all(|e| matches!(e, Expr::Leaf(Source::Frame(_), Widen::Signed))) {
+            return None;
+        }
+        let [0x8b, 0x8d, a, b] = code.get(parsed.end)?.raw.as_slice() else { return None };
+        let [0x8b, 0x9d, c, d] = code.get(parsed.end + 1)?.raw.as_slice() else { return None };
+        let base = i64::from(u16::from_le_bytes([*a, *b]));
+        if base + 2 != i64::from(u16::from_le_bytes([*c, *d])) { return None }
+        let dst = self.unit_row_field(pos + parsed.end as i64 + 2)?;
+        let low = &self.insns[dst.access as usize];
+        let high = self.insns.get(dst.access as usize + 1)?;
+        let arrays = self.ctx.unit_arrays.get(&dst.key.0)?;
+        if dst.width != 2 || !matches!(low.raw.as_slice(), [0x36, 0x89, 0x4d | 0x8d, ..])
+            || !matches!(high.raw.as_slice(), [0x36, 0x89, 0x5d | 0x9d, ..])
+            || field_access(high)? != (dst.disp + 2, 2)
+            || (high.raw[2] & 0xc0 == 0x40) != i8::try_from(dst.disp + 2).is_ok()
+            || arrays.alias(dst.disp + 2, dst.stride, 0)? != dst.key.1
+            || arrays.row_field(dst.disp + 2, dst.stride, 2, "").is_none()
+        {
+            return None;
+        }
+        let view = self.row_pair_view(base, pitch)?;
+        let src = format!("{}[{}].C[{}].D", view.0, self.row_index_name(&row)?, self.row_index_name(&col)?);
+        Some((dst, src, view))
+    }
+
+    pub(crate) fn unit_row_store(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus || !self.has_link() { return None }
+        let (dst, src, view) = match self.insns.get(pos as usize)?.raw.first()? {
+            0x8b | 0xc4 => {
+                let (dst, src) = self.row_far_byte(pos)?;
+                (dst, src, None)
+            }
+            0x8a => {
+                let (dst, src, view) = self.row_word_pair(pos)?;
+                (dst, src, Some(view))
+            }
+            _ => return None,
+        };
+        let stop = dst.access + 1 + i64::from(view.is_some());
+        self.row_span(pos, stop)?;
+        let lhs = if view.is_some() { format!("LongInt((@{})^)", dst.text) } else { dst.text };
+        let line = format!("  {lhs} := {src};");
+        let lines = if line.len() <= STATEMENT_CAP {
+            vec![line]
+        } else {
+            let lines = vec![format!("  {lhs} :="), format!("    {src};")];
+            if lines.iter().any(|line| line.len() > STATEMENT_CAP) { return None }
+            lines
+        };
+        if let Some((name, declaration)) = view {
+            self.ctx.index_views.insert(name, declaration);
+        }
+        self.found.array_refs.insert(dst.key);
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(self.insns[pos as usize].addr, (self.insns[stop as usize - 1].end(), lines));
+        Some(stop)
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod tests {
+    use super::*;
+    use crate::ancestor_arrays::Evidence;
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::{RowVerdict, SpanCtx};
+    use crate::s6::disassemble_rs;
+
+    // Static TPC 7.0 {$G+,S-,Q-,R-}: Ord(PChar(P)[752]) and
+    // LongInt((@Rows[ShortInt(N)].L)^) := M[ShortInt(I)].C[ShortInt(J)].D.
+    // Use the link counts and folded offsets of P601E and P82FC.
+    const BYTE: &[u8] = &[
+        0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 12, 0x26, 0x8a, 0x95, 0xf0, 2,
+        0x8a, 0x46, 0xff, 0x98, 0x69, 0xc0, 0x9d, 1, 0x8b, 0x7e, 4,
+        0x36, 0x8b, 0x7d, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8, 0x36, 0x88, 0x95, 0x1d, 0xdb,
+    ];
+    const PAIR: &[u8] = &[
+        0x8a, 0x46, 0xfe, 0x98, 0xd1, 0xe0, 0x8b, 0xf0, 0xd1, 0xe0, 1, 0xf0, 0x8b, 0xd0,
+        0x8a, 0x46, 0xff, 0x98, 0x8b, 0xf8, 0xc1, 0xe7, 5, 3, 0xfa, 0x8b, 0x8d, 0xba, 0x84,
+        0x8b, 0x9d, 0xbc, 0x84, 0x8b, 0x7e, 4, 0x36, 0x8a, 0x85, 0x11, 0xfd, 0x98, 0x6b, 0xc0, 25,
+        3, 0xf8, 0x36, 0x89, 0x8d, 0x0e, 0xfd, 0x36, 0x89, 0x9d, 0x10, 0xfd,
+    ];
+
+    fn example(bytes: &[u8], hops: usize) -> Engine {
+        let code = disassemble_rs(bytes, 0, &Default::default());
+        let mut ctx = SpanCtx {
+            g_plus: true, spans: vec![0, 64, 128, 192], body_end: bytes.len() as i64,
+            nested_owners: [(0, 64), (64, 128), (128, 192)].into(), ..Default::default()
+        };
+        let link = ParamSlotMirror {
+            offset: 4, size: 2, is_link: true, is_var: false, is_result: false,
+            typename: "Word".into(), capacity: None,
+        };
+        ctx.slots.push(link.clone());
+        ctx.params.insert(64, vec![ParamSlotMirror {
+            offset: 12, size: 4, typename: "Pointer".into(), is_link: false, ..link.clone()
+        }, link.clone()]);
+        ctx.params.insert(128, vec![link]);
+        ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        ctx.frame_locals.insert(2, ("J".into(), "byte".into()));
+        ctx.outer_frames.entry(0).or_default().insert(751, ("N".into(), "byte".into()));
+        ctx.variables.insert(0x4da, ("V".into(), "byte".into()));
+        ctx.arrays.insert(0x4da, ("V".into(), 32768));
+        let mut evidence = Evidence::default();
+        evidence.observe(&code, hops);
+        let size = if hops == 1 { 750 } else { 9086 };
+        let mut locals = vec![("Frame".into(), format!("array[0..{}] of Byte", size - 1), size)];
+        ctx.unit_arrays.insert(64 * hops as i64, evidence.declare(&mut locals, size));
+        Engine::new(code, ctx, false)
+    }
+
+    #[test]
+    fn far_byte_and_guard_share_the_same_field() {
+        let mut e = example(BYTE, 3);
+        let field = e.unit_row_field(3).unwrap();
+        assert_eq!((field.hops, field.access, field.width, field.key.0), (3, 10, 1, 192));
+        assert!(e.found.array_refs.is_empty());
+        assert!(matches!(e.attempt_word_copy_frame(0), RowVerdict::Commit(11)));
+        assert_eq!(e.found.flats[&0].1, [format!("  {} := Ord(PChar(A0)[752]);", field.text)]);
+        assert!(e.found.array_refs.contains(&field.key));
+        let guard = [&BYTE[12..BYTE.len() - 5], b"\x36\x80\xbd\x1d\xdb\x01"].concat();
+        let check = example(&guard, 3);
+        assert_eq!(check.unit_row_field(0).unwrap().text, field.text);
+        assert!(check.consumed.is_empty());
+    }
+
+    #[test]
+    fn staged_byte_needs_an_unbroken_address_and_visible_alias() {
+        let mut e = example(BYTE, 3);
+        let alias = e.unit_row_field(3).unwrap().key.1;
+        e.ctx.frame_locals.insert(4, (alias, "word".into()));
+        assert!(e.unit_row_store(0).is_none());
+        let mut e = example(BYTE, 3);
+        e.insns[4].reloc = true;
+        assert!(e.unit_row_store(0).is_none());
+        let mut e = example(BYTE, 3);
+        e.insns[10].raw[2] = 0x8d; // store CL instead of DL
+        assert!(e.unit_row_store(0).is_none());
+        let mut e = example(BYTE, 3);
+        e.ctx.g_plus = false;
+        assert!(e.unit_row_store(0).is_none());
+    }
+
+    #[test]
+    fn paired_words_require_both_halves_and_one_private_span() {
+        let mut e = example(PAIR, 1);
+        assert!(matches!(e.attempt_word_copy_frame(0), RowVerdict::Commit(21)));
+        let line = &e.found.flats[&0].1[0];
+        assert!(line.contains(".Rows[ShortInt(N)].F0)^) := Pairs84BAR32[ShortInt(I)].C[ShortInt(J)].D;"), "{line}");
+        assert!(e.ctx.index_views["Pairs84BAR32"].starts_with("array[-1023..0]"));
+        assert_eq!(e.found.array_refs.len(), 1);
+        for (i, j) in [(13, 2), (19, 2), (20, 3)] {
+            let mut bad = example(PAIR, 1);
+            bad.insns[i].raw[j] ^= 1;
+            assert!(bad.unit_row_store(0).is_none());
+            assert!(bad.ctx.index_views.is_empty() && bad.found.array_refs.is_empty() && bad.consumed.is_empty());
+        }
+        let mut split = example(PAIR, 1);
+        split.label_addrs.insert(split.insns[14].addr);
+        assert!(split.unit_row_store(0).is_none());
+        let mut shadow = example(BYTE, 3);
+        shadow.ctx.nested_owners.remove(&128);
+        assert!(shadow.unit_row_store(0).is_none());
+        let mut wrong = example(BYTE, 3);
+        wrong.insns[2].raw[2] = 0x8d; // CL
+        assert!(wrong.unit_row_store(0).is_none());
+    }
+}

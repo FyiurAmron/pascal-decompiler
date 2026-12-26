@@ -77,7 +77,7 @@ fn aliases_preserve_buffer_depth_after_temporaries() {
     assert!(byte_buffers(&locals).is_empty());
 }
 
-fn field_access(access: &MInsn) -> Option<(i64, i64)> {
+pub(crate) fn field_access(access: &MInsn) -> Option<(i64, i64)> {
     let &[0x36, op, mode, ref tail @ ..] = access.raw.as_slice() else { return None };
     let width = i64::from(op & 1) + 1;
     let immediate = match op {

@@ -4958,7 +4958,7 @@ impl Engine {
     /// Twin of `attempt_word_copy_frame`.
     pub fn attempt_word_copy_frame(&mut self, pos: i64) -> RowVerdict {
         if !self.ctx.unit_arrays.is_empty() {
-            if let Some(stop) = self.unit_array_copy(pos) {
+            if let Some(stop) = self.unit_array_copy(pos).or_else(|| self.unit_row_store(pos)) {
                 return RowVerdict::Commit(stop);
             }
         }
