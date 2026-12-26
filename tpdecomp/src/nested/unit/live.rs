@@ -1,5 +1,5 @@
-//! A static link can remain in DI while TPC pushes arguments or updates
-//! the owner's storage. Only the latter can join a link-only Pascal call.
+//! A static link can remain in DI while TPC pushes arguments, tests an
+//! ancestor's storage or updates it. Argument pushes only prove provenance.
 
 use super::{path, Engine, MInsn};
 use crate::s1b_help::own_name;
@@ -102,6 +102,54 @@ impl Engine {
 
     /// Preserve the field update and its guard when the shared DI load
     /// makes a split into independent BASM and Pascal rows inexact.
+    // The function result is the first Word below its BP. A nested
+    // procedure can assign it and then exit through its own epilogue.
+    fn parent_word_result(&mut self, pos: i64) -> Option<i64> {
+        let owner = *self.ctx.nested_owners.get(&self.own_start()?)?;
+        if self.ctx.results.get(&owner)? != "Word" { return None; }
+        let code = self.insns.get(pos as usize..)?;
+        let byte = |d| self.outer_local(d).filter(|(_, ty)| ty == "byte").map(|(name, _)| name);
+        let mut lines = Vec::new();
+        let mut at = 1;
+        if let Some(d) = field(code.get(1)?, 0xfe, 0, false) {
+            let counter = byte(d)?;
+            let cmp = code.get(2)?;
+            if field(cmp, 0x80, 7, true)? != d || code.get(3)?.raw.first() != Some(&0x76) {
+                return None;
+            }
+            lines.push(format!("  Inc({counter});"));
+            lines.push(format!("  if {counter} > {} then begin", cmp.raw.last()?));
+            at = 4;
+        }
+        let source = byte(field(code.get(at)?, 0x8a, 0, false)?)?;
+        let shift = crate::s1b_help::shift_immediate(code.get(at + 2)?)?;
+        if code[at + 1].raw != [0x30, 0xe4] || shift.op != "shl" || shift.width != 2
+            || shift.rm != 0xc0 || !(2..=15).contains(&shift.count) { return None; }
+        let (bias, store) = match code.get(at + 3)?.raw.as_slice() {
+            [0x40] if code.get(at + 4)?.raw == [0x40] => (2, at + 5),
+            [0x40] => (1, at + 4),
+            &[5, lo, hi] if (3..=32767).contains(&u16::from_le_bytes([lo, hi])) =>
+                (u16::from_le_bytes([lo, hi]), at + 4),
+            _ => return None,
+        };
+        if field(code.get(store)?, 0x89, 0, false)? != -2 { return None; }
+        let exit = code.get(store + 1)?;
+        if !matches!(exit.raw.first(), Some(0xeb | 0xe9)) || exit.branch_target != Some(self.ctx.body_end)
+            || at == 4 && code[3].branch_target != Some(exit.end()) { return None; }
+        let indent = if at == 4 { "    " } else { "  " };
+        let name = own_name(&self.ctx, owner);
+        lines.push(format!("{indent}{name} := {source} shl {} + {bias};", shift.count));
+        lines.push(format!("{indent}Exit;"));
+        if at == 4 { lines.push("  end;".into()); }
+        let stop = pos + store as i64 + 2;
+        self.far_span(pos, stop)?;
+        if self.take(pos, exit.end() - code[0].addr)? != stop
+            || lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) { return None; }
+        self.found.flats.insert(code[0].addr, (exit.end(), lines));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
     pub(crate) fn unit_link_updates(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         if code.first()?.raw != [0x8b, 0x7e, 4] || !self.has_link() || !self.ctx.g_plus
@@ -110,22 +158,35 @@ impl Engine {
         {
             return None;
         }
-        if let [load, write] = code {
+        if let Some(stop) = self.parent_word_result(pos) { return Some(stop); }
+        let code = self.insns.get(pos as usize..)?;
+        let depth = super::link_depth(code)?;
+        let byte = |disp| self.ancestor_local(depth, disp).filter(|(_, ty)| ty == "byte").map(|(name, _)| name);
+        if let [write] = &code[depth..] {
             let disp = store(write)?;
-            let (name, kind) = self.outer_local(disp)?;
-            if kind != "byte" || write.end() != self.ctx.body_end { return None; }
-            self.far_span(pos, pos + 2)?;
-            let stop = self.take(pos, write.end() - load.addr)?;
+            let name = byte(disp)?;
+            if write.end() != self.ctx.body_end { return None; }
+            self.far_span(pos, pos + depth as i64 + 1)?;
+            let stop = self.take(pos, write.end() - code[0].addr)?;
             return self.commit_line(pos, stop, format!("  {name} := {};", write.raw.last()?));
         }
-        let (1, at) = path(code)? else { return None };
-        let target = self.link_only_target(code, 1, at)?;
+        let (_, at) = path(code)?;
+        let target = self.link_only_target(code, depth, at)?;
         if target >= self.own_start()? {
             return None;
         }
         let call = own_name(&self.ctx, target);
-        let byte = |disp| self.outer_local(disp).filter(|(_, ty)| ty == "byte").map(|(name, _)| name);
-        let lines = match &code[1..at - 1] {
+        let lines = match &code[depth..at - 1] {
+            [cmp, jump] if jump.branch_target == Some(code[at].end()) => {
+                let name = byte(field(cmp, 0x80, 7, true)?)?;
+                let op = match jump.raw.first()? {
+                    0x74 => "<>",
+                    0x75 => "=",
+                    _ => return None,
+                };
+                vec![format!("  if {name} {op} {} then begin", cmp.raw.last()?),
+                    format!("    {call};"), "  end;".into()]
+            }
             [cmp, jump, change] if jump.branch_target == Some(code[at].end()) => {
                 let disp = field(cmp, 0x80, 7, true)?;
                 let limit = cmp.raw.last()?;
@@ -195,6 +256,21 @@ mod tests {
     }
 
     #[test]
+    fn result_assignment_requires_word_owner_and_child_exit() {
+        let code = [0x8b, 0x7e, 4, 0x36, 0xfe, 0x45, 0xfc, 0x36, 0x80, 0x7d, 0xfc, 9,
+            0x76, 18, 0x36, 0x8a, 0x45, 0xfd, 0x30, 0xe4, 0xc1, 0xe0, 7,
+            5, 6, 0, 0x36, 0x89, 0x45, 0xfe, 0xeb, 1, 0x90];
+        let mut ctx = scan(&[]).ctx;
+        ctx.body_end = ctx.body_start + code.len() as i64;
+        ctx.outer_frames.get_mut(&64).unwrap().insert(4, ("N".into(), "byte".into()));
+        let mut e = Engine::new(disassemble_rs(&code, ctx.body_start, &Default::default()), ctx, true);
+        assert_eq!(e.unit_link_updates(0), None);
+        e.ctx.results.insert(256, "Word".into());
+        assert_eq!(e.unit_link_updates(0), Some(10));
+        assert_eq!(e.found.flats[&68].1[2], "    P0100 := Row shl 7 + 6;");
+    }
+
+    #[test]
     fn ss_arguments_only_supply_provenance() {
         for (middle, depth, at) in [
             (&[0x36, 0xff, 0xb5, 0x7e, 0xff, 0x36, 0xff, 0xb5, 0x7c, 0xff][..], 1, 4),
@@ -210,6 +286,37 @@ mod tests {
             &[0x36, 0x8b, 0x7d, 6], &[0x74, 1], &[0x36, 0x8a, 0x45, 0xfe, 0x5f]] {
             assert!(path(&scan(bad).insns).is_none());
         }
+    }
+
+    #[test]
+    fn tested_byte_and_callee_must_share_the_walked_frame() {
+        let guard = [0x36, 0x8b, 0x7d, 4, 0x36, 0x80, 0xbd, 0xfe, 0xfe, 0, 0x74, 4];
+        let mut e = scan(&guard);
+        assert!(e.unit_link_updates(0).is_none());
+        e.ctx.nested_owners.insert(64, 128);
+        e.ctx.nested_owners.insert(128, 256);
+        e.ctx.outer_frames.entry(128).or_default().insert(258, ("Flag".into(), "byte".into()));
+        for case in 0..4 {
+            let mut bad = scan(&guard);
+            bad.ctx = e.ctx.clone();
+            match case {
+                0 => { bad.ctx.nested_owners.insert(0, 128); }
+                1 => { bad.label_addrs.insert(bad.insns[4].addr); }
+                2 => bad.insns[1].raw[3] = 6,
+                _ => { bad.ctx.outer_frames.get_mut(&64).unwrap().insert(5, ("Flag".into(), "byte".into())); }
+            }
+            assert!(bad.unit_link_updates(0).is_none());
+            assert!(bad.consumed.is_empty());
+        }
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(6));
+        assert_eq!(e.found.flats[&68].1, ["  if Flag <> 0 then begin", "    P0000;", "  end;"]);
+
+        let tail = [0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 0x36, 0xc6, 0x85, 0xfe, 0xfe, 0];
+        let mut ctx = e.ctx;
+        ctx.body_end = 68 + tail.len() as i64;
+        let mut e = Engine::new(disassemble_rs(&tail, 68, &Default::default()), ctx, true);
+        assert_eq!(e.unit_link_updates(0), Some(3));
+        assert_eq!(e.found.flats[&68].1, ["  Flag := 0;"]);
     }
 
     #[test]

@@ -7,19 +7,22 @@ use std::collections::{HashMap, HashSet};
 
 mod live;
 
+fn link_depth(code: &[MInsn]) -> Option<usize> {
+    let (first, rest) = code.split_first()?;
+    (first.raw == [0x8b, 0x7e, 4]).then(|| {
+        1 + rest.iter().take_while(|i| i.raw == [0x36, 0x8b, 0x7d, 4]).count()
+    })
+}
+
 /// Return (frames traversed, call index). A step through a near frame
 /// must use SS and the same link slot, never a general pointer field.
 fn path(code: &[MInsn]) -> Option<(usize, usize)> {
     let (depth, at) = match code.first()?.raw.as_slice() {
         [0x55] => (0, 1),
-        [0x8b, 0x7e, 4] => {
-            let mut depth = 1;
-            while code.get(depth)?.raw == [0x36, 0x8b, 0x7d, 4] {
-                depth += 1;
-            }
+        _ => {
+            let depth = link_depth(code)?;
             (depth, live::link_push(code, depth)? + 1)
         }
-        _ => return None,
     };
     let call = code.get(at)?;
     if !matches!(call.raw.as_slice(), [0xe8, _, _]) || call.branch_target.is_none()
