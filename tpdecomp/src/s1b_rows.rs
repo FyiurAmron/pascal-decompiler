@@ -7136,6 +7136,33 @@ impl Engine {
             && body.iter().all(|i| i.branch_target.is_none() || i.id == X86_INS_CALL)
     }
 
+    // INC AX changes only the temporary. Comparing an Integer directly
+    // with a Word would widen both operands to LongInt.
+    fn incremented_word_compare(&self, pos: i64) -> Option<(String, i64, i64, String)> {
+        let rows = self.insns.get(pos as usize..pos as usize + 4)?;
+        let [load, inc, cmp, skip] = rows else { return None };
+        if inc.raw != [0x40] || !matches!(skip.raw.as_slice(), [0x75, 1..=127])
+            || rows.iter().any(|i| i.reloc)
+            || rows[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let left = self.frame_disp(pos, 0x8b, 0)?;
+        let right = self.frame_disp(pos + 2, 0x3b, 0)?;
+        if (left <= 128) != (load.raw.len() == 3) || (right <= 128) != (cmp.raw.len() == 3) {
+            return None;
+        }
+        let (name, kind) = self.ctx.frame_locals.get(&left)?;
+        let lhs = match kind.as_str() {
+            "integer" => format!("Word({name})"),
+            "word" => name.clone(),
+            _ => return None,
+        };
+        let rhs = s1b_help::widen_name(&self.ctx, "local", right, &["word"])?;
+        Some((format!("{lhs} + 1 = {rhs}"), skip.branch_target?,
+              skip.end() - load.addr, skip.mnemonic.clone()))
+    }
+
     /// Twin of `attempt_arith_if`.
     pub fn attempt_arith_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(lines) = self.tripled_sum_clamp(pos) {
@@ -7146,8 +7173,10 @@ impl Engine {
             self.found.flats.insert(first, (end, lines));
             return RowVerdict::Commit(stop);
         }
-        if let Some((text, target, length, mnemonic)) = self.double_compare(pos) {
-            let header = ("double".into(), 0, 0, false, 2, mnemonic, target, length);
+        if let Some((text, target, length, mnemonic)) = self.double_compare(pos)
+            .or_else(|| self.incremented_word_compare(pos))
+        {
+            let header = ("arith".into(), 0, 0, false, 2, mnemonic, target, length);
             return match self.commit_cond(Some(header), pos, Some(&text)) {
                 Some(stop) => RowVerdict::Commit(stop),
                 None => RowVerdict::Next,
