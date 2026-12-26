@@ -218,7 +218,7 @@ mod tests {
         bad.ctx.record_layouts.clear();
         assert_eq!(bad.record_field_call(0), None);
         let mut bad = sample();
-        bad.ctx.variables.remove(&0x180);
+        bad.ctx.variables.swap_remove(&0x180);
         assert_eq!(bad.record_field_call(0), None);
     }
 }

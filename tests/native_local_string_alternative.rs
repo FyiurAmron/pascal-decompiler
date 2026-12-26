@@ -33,7 +33,7 @@ fn shared_equalities_guard_the_long_body() {
 #[test]
 fn preserve_the_numeric_guard_when_string_evidence_is_missing() {
     let mut engine = example();
-    engine.ctx.frame_locals.remove(&2318);
+    engine.ctx.frame_locals.swap_remove(&2318);
     assert_eq!(engine.attempt_bytefed_if(0), RowVerdict::Commit(4));
     assert_eq!(engine.found.conds[&0], (34, "  if I <> N then".into(), 12));
 }

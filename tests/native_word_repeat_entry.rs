@@ -41,7 +41,7 @@ fn repeat_preserves_earlier_sentinel_label() {
 
 #[test]
 fn repeat_rejects_entry_at_read_or_relocated_jump() {
-    let mut mid = example(10);
+    let mid = example(10);
     let mut reloc = example(1);
     reloc.insns[0].reloc = true;
     for mut e in [mid, reloc] {

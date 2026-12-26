@@ -30,7 +30,7 @@ fn char_arm_contains_byte_else() {
 #[test]
 fn reject_shared_else_or_untyped_selector() {
     let mut engine = sample();
-    engine.ctx.frame_locals.remove(&257);
+    engine.ctx.frame_locals.swap_remove(&257);
     assert!(engine.frame_byte_case(0).is_none());
     let mut engine = sample();
     assert!(engine.frame_byte_case(0).is_some());

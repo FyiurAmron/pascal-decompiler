@@ -676,7 +676,7 @@ mod native_tests {
         let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
         e.ctx.frame_locals.insert(255, ("C".into(), "byte".into()));
         assert_eq!(e.commit_case_ranges(0), None);
-        e.ctx.frame_locals.remove(&255);
+        e.ctx.frame_locals.swap_remove(&255);
         e.insns[0].reloc = true;
         assert_eq!(e.commit_case_ranges(0), None);
         e.insns[0].reloc = false;
