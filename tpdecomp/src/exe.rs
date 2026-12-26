@@ -1111,6 +1111,8 @@ pub fn recover_linked_body_parameters(
     sibling_streams: &[(String, Vec<MInsn>)],
     variables: &IndexMap<i64, (String, String)>,
 ) -> IndexMap<i64, Vec<crate::model::ParamSlotMirror>> {
+    let globals: HashSet<_> = variables.iter()
+        .filter_map(|(&address, (_, kind))| (kind == "longint").then_some(address)).collect();
     let mut caller_shapes = HashMap::new();
     if bodies.procedures.iter().any(|body| body.needs_recovery) {
         let routines = bodies.procedures.iter()
@@ -1120,12 +1122,10 @@ pub fn recover_linked_body_parameters(
         let streams: Vec<_> = bodies.procedures.iter()
             .map(|body| ("unit".into(), body.instructions.clone()))
             .chain(sibling_streams.iter().cloned()).collect();
-        caller_shapes = crate::s3::unit_caller_shapes(
-            maps.paragraph, &routines, &returns, &far, &streams, maps,
+        caller_shapes = crate::s3::typed_unit_caller_shapes(
+            maps.paragraph, &routines, &returns, &far, &streams, maps, &globals,
         );
     }
-    let globals: HashSet<_> = variables.iter()
-        .filter_map(|(&address, (_, kind))| (kind == "longint").then_some(address)).collect();
     let no_globals = HashSet::new();
     let helpers = plan.helpers.iter().map(|(&offset, helper)| (offset, helper.name.clone())).collect();
     bodies.procedures.iter().filter_map(|body| {

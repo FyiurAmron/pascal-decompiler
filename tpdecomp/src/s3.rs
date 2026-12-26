@@ -185,6 +185,40 @@ pub fn walk_stop(v: &[MInsn], mut pos: i64, byte_length: i64) -> Option<i64> {
     }
 }
 
+/// High then low direct pushes (probes/py/global_pair_probe.py).
+pub fn global_long_push(stream: &[MInsn], pos: i64) -> Option<i64> {
+    let hi = stream.get(usize::try_from(pos).ok()?)?;
+    let lo = stream.get(pos as usize + 1)?;
+    if hi.reloc || lo.reloc || lo.raw.len() != 4 || lo.raw[..2] != [0xff, 0x36] {
+        return None;
+    }
+    let addr = u16::from_le_bytes([lo.raw[2], lo.raw[3]]);
+    if addr > 0xfffc {
+        return None;
+    }
+    let [a, b] = (addr + 2).to_le_bytes();
+    (hi.raw == [0xff, 0x36, a, b]).then_some(i64::from(addr))
+}
+
+pub fn global_long_args(
+    stream: &[MInsn], args: Vec<(&'static str, i64, i64)>,
+    is_long: impl Fn(i64) -> bool,
+) -> Vec<(&'static str, i64, i64)> {
+    let mut out = Vec::with_capacity(args.len());
+    for (kind, count, pos) in args {
+        if (kind, count) == ("word", 1)
+            && out.last() == Some(&("word", 1, pos - 1))
+            && global_long_push(stream, pos - 1).is_some_and(&is_long)
+        {
+            out.pop();
+            out.push(("global_long", 2, pos - 1));
+        } else {
+            out.push((kind, count, pos));
+        }
+    }
+    out
+}
+
 /// Twin of `unit_reconstruct._unit_caller_shapes`.
 pub fn unit_caller_shapes(
     paragraph: i64,
@@ -193,6 +227,18 @@ pub fn unit_caller_shapes(
     far_of: &HashMap<i64, bool>,
     streams: &[(String, Vec<MInsn>)],
     maps: &PopsMaps,
+) -> HashMap<i64, (Vec<i64>, Vec<Vec<(String, i64)>>)> {
+    typed_unit_caller_shapes(paragraph, bodies, ret_of, far_of, streams, maps, &HashSet::new())
+}
+
+pub fn typed_unit_caller_shapes(
+    paragraph: i64,
+    bodies: &HashMap<i64, Vec<MInsn>>,
+    ret_of: &HashMap<i64, i64>,
+    far_of: &HashMap<i64, bool>,
+    streams: &[(String, Vec<MInsn>)],
+    maps: &PopsMaps,
+    long_globals: &HashSet<i64>,
 ) -> HashMap<i64, (Vec<i64>, Vec<Vec<(String, i64)>>)> {
     #[cfg(test)]
     crate::live_capture::record(|calls| {
@@ -282,6 +328,11 @@ pub fn unit_caller_shapes(
             if kind == "main" && call_ins.id != X86_INS_LCALL {
                 continue;
             }
+            let args = if long_globals.is_empty() {
+                args
+            } else {
+                global_long_args(stream, args, |addr| long_globals.contains(&addr))
+            };
             matched.entry(target).or_default().push(
                 args.iter().map(|(kk, c, _)| (kk.to_string(), *c)).collect(),
             );
@@ -326,7 +377,7 @@ pub mod bridge {
     }
 
     #[pyfunction]
-    #[pyo3(signature = (paragraph, bodies, ret_of, far_of, streams, unit_rets, pre_rets, helper_pops, system_seg))]
+    #[pyo3(signature = (paragraph, bodies, ret_of, far_of, streams, unit_rets, pre_rets, helper_pops, system_seg, long_globals=None))]
     fn unit_caller_shapes(
         py: Python<'_>,
         paragraph: i64,
@@ -338,6 +389,7 @@ pub mod bridge {
         pre_rets: &Bound<PyDict>,
         helper_pops: &Bound<PyDict>,
         system_seg: i64,
+        long_globals: Option<std::collections::HashSet<i64>>,
     ) -> PyResult<Py<PyDict>> {
         let bodies = insn_lists(bodies)?;
         let mut rets = HashMap::with_capacity(ret_of.len());
@@ -392,13 +444,14 @@ pub mod bridge {
             pre_rets: prets,
             helper_pops: pops,
         };
-        let found = twin::unit_caller_shapes(
+        let found = twin::typed_unit_caller_shapes(
             paragraph,
             &bodies,
             &rets,
             &fars,
             &decoded,
             &maps,
+            &long_globals.unwrap_or_default(),
         );
         let out = PyDict::new(py);
         for (target, (totals, matched)) in found.iter() {
@@ -422,6 +475,7 @@ pub mod bridge {
 
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(unit_caller_shapes, m)?)?;
+        m.add("typed_unit_caller_shapes", m.getattr("unit_caller_shapes")?)?;
         Ok(())
     }
 }

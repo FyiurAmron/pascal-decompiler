@@ -310,6 +310,32 @@ fn moved_halves<'a>(body: &'a [MInsn], halves: &[i64]) -> (HashMap<&'a str, i64>
     (loads, stores)
 }
 
+/// Value, local depth and var destination in probes/py/long_value_param.py.
+pub(crate) fn long_value_sub(body: &[MInsn]) -> Option<(i64, i64, i64)> {
+    let seq = body.get(..11)?;
+    if seq[1].raw != [0x99] || seq.iter().any(|ins| ins.reloc) {
+        return None;
+    }
+    let frame = |index: usize, opcode: u8, modrm: u8| match seq[index].raw.as_slice() {
+        &[op, m, d] if op == opcode && m == modrm => Some(i64::from(d as i8)),
+        &[op, m, lo, hi] if op == opcode && m == modrm + 64 => {
+            let d = i16::from_le_bytes([lo, hi]);
+            i8::try_from(d).is_err().then_some(i64::from(d))
+        }
+        _ => None,
+    };
+    let local = frame(0, 0x8b, 0x46)?;
+    let value = frame(4, 0x8b, 0x46)?;
+    let dest = frame(8, 0xc4, 0x7e)?;
+    (local < 0 && value >= 4 && dest >= 4 && (value - dest).abs() >= 4
+        && frame(5, 0x8b, 0x56)? == value + 2
+        && seq[2].raw == [0x8b, 0xc8] && seq[3].raw == [0x8b, 0xda]
+        && seq[6].raw == [0x2b, 0xc1] && seq[7].raw == [0x1b, 0xd3]
+        && seq[9].raw == [0x26, 0x89, 0x05]
+        && seq[10].raw == [0x26, 0x89, 0x55, 0x02])
+        .then_some((value, -local, dest))
+}
+
 /// Check adjacent words for evidence that they travel as one LongInt.
 pub fn is_long_pair(body: &[MInsn], offset: i64, long_globals: &HashSet<i64>) -> bool {
     static CMP: LazyLock<Regex> = LazyLock::new(|| {
@@ -328,6 +354,11 @@ pub fn is_long_pair(body: &[MInsn], offset: i64, long_globals: &HashSet<i64>) ->
     let (low_operand, high_operand) = (format!("[bp + {offset}]"), format!("[bp + {high}]"));
     let (low_compact, high_compact) = (format!("[bp+{offset}]"), format!("[bp+{high}]"));
     for (index, insn) in body.iter().enumerate() {
+        if index > 0 && insn.raw == [0x99]
+            && long_value_sub(&body[index - 1..]).is_some_and(|sub| sub.0 == offset)
+        {
+            return true;
+        }
         if matches!(insn.id, X86_INS_ADC | X86_INS_SBB) && !has_pfx(&insn.raw, b"\xf0") {
             let operands = insn.op_str.replace(' ', "");
             if operands.contains(&low_compact) || operands.contains(&high_compact) {
@@ -607,6 +638,7 @@ pub fn hole_cover(
             if hi > offset && lo < end {
                 let spelling = match (kind.as_str(), *count) {
                     ("far", 2) if offset <= lo && hi <= end => "Pointer",
+                    ("global_long", 2) if offset <= lo && hi <= end => "LongInt",
                     ("word", 1) if offset <= lo && hi <= end => "Word",
                     _ => return Vec::new(),
                 };
@@ -633,6 +665,34 @@ pub fn hole_cover(
         agreed = Some(sequence);
     }
     agreed.unwrap_or_default()
+}
+
+/// Source and destination displacements for probes/py/varlong_probe.py COPY.
+pub(crate) fn param_long_copy(body: &[MInsn], pos: usize) -> Option<(i64, i64)> {
+    let window = body.get(pos..pos + 5)?;
+    let [low, high, les, ax, dx] = window else { return None };
+    let [0x8b, 0x46, disp @ 1..=125] = *low.raw.as_slice() else { return None };
+    let [0xc4, 0x7e, depth @ 1..=127] = *les.raw.as_slice() else { return None };
+    if high.raw != [0x8b, 0x56, disp + 2] || ax.raw != [0x26, 0x89, 0x05]
+        || dx.raw != [0x26, 0x89, 0x55, 0x02] || window.iter().any(|ins| ins.reloc)
+    {
+        return None;
+    }
+    Some((disp.into(), depth.into()))
+}
+
+fn copied_long_pair(body: &[MInsn], off: i64, touched: &Accesses, slots: &[ParamSlotMirror]) -> bool {
+    let &[pos] = touched[&off].1.as_slice() else { return false };
+    if touched[&(off + 2)].1 != [pos + 1] || touched.contains_key(&(off + 1))
+        || touched.contains_key(&(off + 3))
+    {
+        return false;
+    }
+    let Some((disp, depth)) = param_long_copy(body, pos) else { return false };
+    disp == off && slots.iter().any(|s| s.offset == depth && s.is_var && s.typename == "LongInt")
+        && !body.iter().any(|ins| ins.branch_target.is_some_and(|target| {
+            body[pos + 1..pos + 5].iter().any(|i| i.addr == target)
+        }))
 }
 
 /// Resolve all recovered slots, requiring an exact callee and caller layout.
@@ -689,7 +749,8 @@ pub fn recover_parameters(
             continue;
         }
         if *width == 2 && top - cursor >= 4 && touched.get(&(cursor + 2)).is_some_and(|(width, _)| *width == 2)
-            && is_long_pair(body, cursor, long_globals)
+            && (is_long_pair(body, cursor, long_globals)
+                || copied_long_pair(body, cursor, &touched, &slots))
         {
             slots.push(slot(cursor, 4, false, "LongInt", None));
             reasons.push(format!("long@{cursor}"));

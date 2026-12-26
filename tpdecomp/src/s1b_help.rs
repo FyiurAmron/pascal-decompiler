@@ -1053,6 +1053,11 @@ pub fn param_arg_text(
     }
     if slot.size == 4 {
         if slot.typename == "LongInt" {
+            if let Some(addr) = crate::s3::global_long_push(insns, pos) {
+                let entry = variables.get(&addr)?;
+                return (entry.1 == "longint" && !slot.is_var)
+                    .then(|| format!("{prefix}{}", entry.0));
+            }
             if pos + 3 >= insns.len() as i64 {
                 return None;
             }
