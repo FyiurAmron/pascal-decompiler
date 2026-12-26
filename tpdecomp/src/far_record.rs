@@ -66,7 +66,7 @@ fn preserves(ins: &MInsn) -> bool {
 }
 
 impl Engine {
-    fn far_span(&self, start: i64, end: i64) -> Option<()> {
+    pub(crate) fn far_span(&self, start: i64, end: i64) -> Option<()> {
         let code = self.insns.get(start as usize..end as usize)?;
         let mut next = code.first()?.addr;
         for (n, ins) in code.iter().enumerate() {

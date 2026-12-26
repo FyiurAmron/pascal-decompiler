@@ -3,6 +3,9 @@
 use crate::far_record::{disp, Base};
 use crate::s1b::{Engine, STATEMENT_CAP};
 
+#[path = "captured_byte.rs"]
+mod captured_byte;
+
 // Only the canonical DI-only ModR/M forms, with register field zero.
 fn field(base: &str, operand: &[u8], word: bool) -> Option<String> {
     let offset = disp(operand)?;
@@ -71,6 +74,9 @@ impl Engine {
     }
 
     pub(crate) fn far_record_moves(&mut self, pos: i64) -> Option<i64> {
+        if let Some(stop) = self.captured_byte_update(pos) {
+            return Some(stop);
+        }
         let first = self.insns.get(pos as usize)?;
         let start = match first.raw.as_slice() {
             [0xc4, ..] | [0x8b, 0x7e, 4] => pos,
