@@ -34,6 +34,9 @@ mod native_span_helpers;
 #[cfg(all(test, not(feature = "python")))]
 #[path = "../../tests/native_helpers/tpu_sweeps.rs"]
 mod native_tpu_helpers;
+#[cfg(all(test, not(feature = "python")))]
+#[path = "../../tests/native_helpers/long_var_arg.rs"]
+mod long_var_arg;
 
 /// Twin of `reconstruct.param_slot_name`: Pascal name of the
 /// index-th recovered parameter.
@@ -1082,9 +1085,24 @@ pub fn param_arg_text(
     }
     if slot.size == 4 {
         if slot.typename == "LongInt" {
+            // A var LongInt passes the address of the low word. Keep
+            // this distinct from the high/low pushes of a value actual.
+            if slot.is_var {
+                let [setup, seg, off, ..] = insns.get(usize::try_from(pos).ok()?..)? else {
+                    return None;
+                };
+                let &[0xbf, lo, hi] = setup.raw.as_slice() else { return None };
+                if setup.reloc || seg.reloc || off.reloc || seg.raw != [0x1e] || off.raw != [0x57] {
+                    return None;
+                }
+                let addr = i64::from(u16::from_le_bytes([lo, hi]));
+                let entry = variables.get(&addr)?;
+                return (addr <= 0xfffc && entry.1 == "longint")
+                    .then(|| format!("{prefix}{}", entry.0));
+            }
             if let Some(addr) = crate::s3::global_long_push(insns, pos) {
                 let entry = variables.get(&addr)?;
-                return (entry.1 == "longint" && !slot.is_var)
+                return (entry.1 == "longint")
                     .then(|| format!("{prefix}{}", entry.0));
             }
             if pos + 3 >= insns.len() as i64 {
@@ -1263,6 +1281,14 @@ pub fn param_arg_text(
             }
             if slot.is_var {
                 if var_want(&slot.typename).as_deref() != Some(entry.1.as_str()) {
+                    // TPC passes Word(I) by address for an Integer local:
+                    // the cast keeps the same SS:DI pair without a temporary.
+                    if slot.typename == "Word" && entry.1 == "integer"
+                        && crate::m1::lea_str_arm(insns, pos)
+                            == Some((depth, if depth <= 128 { 5 } else { 6 }))
+                    {
+                        return Some(format!("Word({})", entry.0));
+                    }
                     return None;
                 }
                 if slot.typename == "string"
