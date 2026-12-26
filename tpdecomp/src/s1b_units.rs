@@ -9,6 +9,7 @@
 
 mod lookup_call;
 mod signed_field_call;
+mod masked_wait;
 pub(crate) mod string_call;
 
 use crate::s1a;
@@ -63,7 +64,7 @@ impl Engine {
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
             if self.ctx.g_plus {
-                if let Some(stop) = self.lookup_byte_call(pos) {
+                if let Some(stop) = self.lookup_byte_call(pos).or_else(|| self.masked_wait(pos)) {
                     return RowVerdict::Commit(stop);
                 }
                 if self.ctx.linked_prefix_end.is_some() {
