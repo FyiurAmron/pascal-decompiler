@@ -10,7 +10,9 @@ impl Engine {
         if !(self.ctx.compose || self.ctx.bundle_rows) || !self.ctx.g_plus || !self.has_link() {
             return None;
         }
-        let (count, line) = if code.first()?.raw != [0x8b, 0x7e, 4] {
+        let (count, line) = if code.first()?.raw.first() == Some(&0xa1) {
+            self.outer_quotients(code)?
+        } else if code.first()?.raw != [0x8b, 0x7e, 4] {
             self.outer_mod_step(pos, code)?
         } else if let Some(disp) = ss(code.get(1)?, 0x8b, 0x45) {
             (12, self.guarded_outer_dec(code.get(..12)?, disp)?)
@@ -42,6 +44,18 @@ impl Engine {
         }
         let stop = self.straight_group(pos, count)?;
         self.commit_line(pos, stop, line)
+    }
+
+    // TPC keeps the static link in DI across the second unsigned DIV.
+    // Match both stores together so the second never assumes a live DI.
+    fn outer_quotients(&self, code: &[MInsn]) -> Option<(usize, String)> {
+        let n = if code.get(1)?.raw.first() == Some(&0x2d) { 5 } else { 4 };
+        if code.get(n)?.raw != [0x8b, 0x7e, 4] { return None; }
+        let a = self.global_word_quotient(&code[..n])?;
+        let b = self.global_word_quotient(code.get(n + 2..n + 6)?)?;
+        let x = self.captured_byte(&code[n + 1], 0x88, 0x45)?;
+        let y = self.captured_byte(code.get(n + 6)?, 0x88, 0x45)?;
+        Some((n + 7, format!("  {x} := {a}; {y} := {b};")))
     }
 
     fn captured_byte(&self, ins: &MInsn, op: u8, mode: u8) -> Option<String> {
@@ -208,6 +222,33 @@ mod tests {
             ..Default::default()
         };
         Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn paired_quotients_require_unsigned_words_and_unbroken_link() {
+        for bias in [ &[][..], &[0x2d, 120, 0][..] ] {
+            let bytes = [
+                &b"\xa1\x60\x00"[..], bias,
+                b"\x31\xd2\xb9\x14\x00\xf7\xf1\x8b\x7e\x04\x36\x88\x85\x27\xf7",
+                b"\xa1\x62\x00\x31\xd2\xb9\x14\x00\xf7\xf1\x36\x88\x85\x26\xf7",
+            ].concat();
+            let mut ctx = example().ctx;
+            ctx.body_end = 10 + bytes.len() as i64;
+            ctx.variables.insert(0x60, ("X".into(), "word".into()));
+            ctx.variables.insert(0x62, ("Y".into(), "word".into()));
+            let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false);
+            let count = e.insns.len();
+            let join = e.insns[count - 5].addr;
+            e.label_addrs.insert(join);
+            assert_eq!(e.outer_byte_arithmetic(0), None);
+            e.label_addrs.remove(&join);
+            e.ctx.variables.get_mut(&0x62).unwrap().1 = "integer".into();
+            assert_eq!(e.outer_byte_arithmetic(0), None);
+            e.ctx.variables.get_mut(&0x62).unwrap().1 = "word".into();
+            assert_eq!(e.outer_byte_arithmetic(0), Some(count as i64));
+            let x = if bias.is_empty() { "X" } else { "(X - 120)" };
+            assert_eq!(e.found.flats[&10].1, [format!("  B := {x} div 20; C := Y div 20;")]);
+        }
     }
 
     #[test]

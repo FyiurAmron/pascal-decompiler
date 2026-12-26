@@ -138,6 +138,35 @@ impl Engine {
         Some(format!("  {name} := {name} {sign} {amount};"))
     }
 
+    // Optional SUB wraps in AX before DX is cleared for unsigned division.
+    pub(super) fn global_word_quotient(&self, code: &[MInsn]) -> Option<String> {
+        let [load, middle @ .., clear, cx, div] = code else { return None };
+        let &[0xa1, lo, hi] = load.raw.as_slice() else { return None };
+        let src = word_ref_text(&self.ctx, "mem", u16::from_le_bytes([lo, hi]).into(), "word")?;
+        if clear.raw != [0x31, 0xd2] || div.raw != [0xf7, 0xf1] {
+            return None;
+        }
+        let lhs = match middle {
+            [] => src,
+            [sub] => {
+                let &[0x2d, lo, hi] = sub.raw.as_slice() else { return None };
+                let bias = i16::from_le_bytes([lo, hi]);
+                if bias < 3 { return None; }
+                format!("({src} - {bias})")
+            }
+            _ => return None,
+        };
+        Some(format!("{lhs} div {}", divisor(cx)?))
+    }
+
+    fn biased_word_quotient(&self, code: &[MInsn]) -> Option<String> {
+        let [expr @ .., store] = code else { return None };
+        let d = frame_operand(store, 0x88)?;
+        if expr.len() != 5 || d >= 0 { return None; }
+        let dst = self.scalar_slot(d, "byte")?;
+        Some(format!("  {dst} := {};", self.global_word_quotient(expr)?))
+    }
+
     fn word_remainder(&self, code: &[MInsn]) -> Option<(i64, String)> {
         let [load, clear, constant, div, swap, ..] = code else { return None };
         if clear.raw != [0x31, 0xd2] || div.raw != [0xf7, 0xf1] || swap.raw != [0x92] {
@@ -177,6 +206,7 @@ impl Engine {
         let w = self.insns.get(pos as usize..)?;
         let (count, line) = match w.first()?.raw.first()? {
             0xa0 => (17, self.scaled_byte(w.get(..17)?)?),
+            0xa1 => (6, self.biased_word_quotient(w.get(..6)?)?),
             0x8a if w.get(1)?.raw == [0x30, 0xe4] => (16, self.scaled_halves(w.get(..16)?)?),
             0x8a if w.get(2)?.raw == [0x99] => (11, self.mixed_param_sum(w.get(..11)?)?),
             0x8a => self.signed_sum_mod(w)?,
@@ -383,6 +413,36 @@ mod tests {
         ctx.variables.insert(0x50, ("S".into(), "shortint".into()));
         ctx.variables.insert(0x51, ("B".into(), "byte".into()));
         Engine::new(disassemble_rs(code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn biased_unsigned_quotient_narrows_only_at_the_store() {
+        let prefix = b"\xa1\x60\x00\x2d\x05\x00\x31\xd2\xb9\x0a\x00\xf7\xf1";
+        for (depth, store) in [(3, &b"\x88\x46\xfd"[..]), (266, &b"\x88\x86\xf6\xfe"[..])] {
+            let mut e = scan(&[prefix.as_slice(), store, &[0x90]].concat());
+            e.ctx.variables.insert(0x60, ("W".into(), "word".into()));
+            e.ctx.frame_locals.insert(depth, ("B1".into(), "byte".into()));
+            assert_eq!(e.attempt_word_arith(0), RowVerdict::Commit(6));
+            assert_eq!(e.found.flats[&0].1, ["  B1 := (W - 5) div 10;"]);
+        }
+    }
+
+    #[test]
+    fn biased_quotient_requires_unsigned_operands_and_a_flat_span() {
+        for case in 0..6 {
+            let mut e = scan(b"\xa1\x60\x00\x2d\x05\x00\x31\xd2\xb9\x0a\x00\xf7\xf1\x88\x46\xfd");
+            e.ctx.variables.insert(0x60, ("W".into(), "word".into()));
+            e.ctx.frame_locals.insert(3, ("B1".into(), "byte".into()));
+            match case {
+                0 => e.ctx.variables.get_mut(&0x60).unwrap().1 = "integer".into(),
+                1 => e.ctx.frame_locals.get_mut(&3).unwrap().1 = "word".into(),
+                2 => e.insns[3].raw[1] = 0,
+                3 => e.insns[4].raw[1] = 0xf9,
+                4 => e.insns[0].reloc = true,
+                _ => { e.label_addrs.insert(6); }
+            }
+            assert!(e.frame_scale(0).is_none());
+        }
     }
 
     #[test]
