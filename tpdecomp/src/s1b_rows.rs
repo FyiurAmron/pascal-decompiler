@@ -3327,28 +3327,23 @@ impl Engine {
         Some((text, target, length))
     }
 
-    /// AX holds an adjusted global, DX an indexed field.
-    fn field_delta_head(&self, pos: i64) -> Option<(String, String, String, i64)> {
+    /// Direct equality loads the field into AX. With an adjusted global,
+    /// TPC keeps the field in DX while computing the left operand in AX.
+    fn field_global_head(&self, pos: i64) -> Option<(String, String, String, i64)> {
         let rows = self.insns.get(pos as usize..)?;
-        if rows.len() < 8 || rows[0].raw.first() != Some(&0xb8) {
+        if rows.len() < 6 || rows[0].raw.first() != Some(&0xb8)
+            || rows[3].reloc || rows[4].reloc
+        {
             return None;
         }
-        let [0x8b, 0x95, lo, hi] = rows[3].raw.as_slice() else { return None };
+        let [0x8b, reg, lo, hi] = rows[3].raw.as_slice() else { return None };
         let disp = i64::from(u16::from_le_bytes([*lo, *hi]));
-        let [0xa1, lo, hi] = rows[4].raw.as_slice() else { return None };
-        let addr = i64::from(u16::from_le_bytes([*lo, *hi]));
-        let (op, magnitude, cmp) = match rows[5].raw.as_slice() {
-            [0x40] | [0x48] => {
-                let op = if rows[5].raw[0] == 0x40 { "+" } else { "-" };
-                if rows[6].raw == rows[5].raw { (op, 2, 7) } else { (op, 1, 6) }
-            }
-            [0x05, 3, 0] => ("+", 3, 6),
-            [0x2d, 3, 0] => ("-", 3, 6),
+        let (lo, hi) = match (*reg, rows[4].raw.as_slice()) {
+            (0x85, [0x3b, 0x06, lo, hi]) if rows[5].raw.first() == Some(&0x75) => (lo, hi),
+            (0x95, [0xa1, lo, hi]) if rows.len() >= 8 => (lo, hi),
             _ => return None,
         };
-        if rows[cmp].raw != [0x3b, 0xc2] || rows[..=cmp].iter().any(|i| i.reloc) {
-            return None;
-        }
+        let addr = i64::from(u16::from_le_bytes([*lo, *hi]));
         let var = self.ctx.variables.get(&addr)?;
         if var.1 != "integer" {
             return None;
@@ -3364,10 +3359,25 @@ impl Engine {
         }
         let counter = s1b_help::IfieldCounter::from_counter4(c.0, c.1, c.2, c.3);
         let index = s1b_help::ifield_counter_text(&self.ctx, &counter)?;
-        let rhs = s1b_help::record_field_ref(&self.ctx, &index, factor, disp, 2)
+        let field = s1b_help::record_field_ref(&self.ctx, &index, factor, disp, 2)
             .filter(|field| !field.contains(" - "))?;
         let name = s1b_help::var_text(&self.ctx, addr, var);
-        Some((format!("{name} {op} {magnitude}"), "integer".into(), rhs, pos + cmp as i64))
+        if *reg == 0x85 {
+            return Some((field, "integer".into(), name, pos + 4));
+        }
+        let (op, magnitude, cmp) = match rows[5].raw.as_slice() {
+            [0x40] | [0x48] => {
+                let op = if rows[5].raw[0] == 0x40 { "+" } else { "-" };
+                if rows[6].raw == rows[5].raw { (op, 2, 7) } else { (op, 1, 6) }
+            }
+            [0x05, 3, 0] => ("+", 3, 6),
+            [0x2d, 3, 0] => ("-", 3, 6),
+            _ => return None,
+        };
+        if rows[cmp].raw != [0x3b, 0xc2] || rows[5..=cmp].iter().any(|i| i.reloc) {
+            return None;
+        }
+        Some((format!("{name} {op} {magnitude}"), "integer".into(), field, pos + cmp as i64))
     }
 
     // TPC short-circuits (T[I].A <> 0) and (T[I].B = 0) with JE
@@ -3428,12 +3438,42 @@ impl Engine {
         Some(stop)
     }
 
+    /// A byte-indexed field compared directly to a Word value parameter.
+    /// Mixed Integer/Word comparisons otherwise widen to LongInt in TPC.
+    fn field_param_eq(&self, start: usize) -> Option<(String, i64, i64)> {
+        let rows = self.insns.get(start..start + 8)?;
+        let (cmp, jump) = (&rows[6], &rows[7]);
+        let &[0x3b, 0x46, offset @ 1..=127] = cmp.raw.as_slice() else { return None };
+        if cmp.reloc || jump.reloc || !matches!(jump.raw.as_slice(), [0x75, _]) {
+            return None;
+        }
+        let field = self.local_dx_field(start, [0x8b, 0x85])?;
+        if field.contains(" - ") {
+            return None;
+        }
+        let index = self.ctx.slots.iter().position(|slot| {
+            slot.offset == i64::from(offset) && slot.size == 2 && slot.typename == "Word"
+                && !slot.is_var && !slot.is_result && !slot.is_link
+        })?;
+        let param = s1b_help::param_slot_name(index as i64);
+        let read = &rows[5].raw;
+        let disp = i64::from(u16::from_le_bytes([read[2], read[3]]));
+        let rhs = match s1b_help::ifield_kind(&self.ctx, 4, disp, 2)?.as_str() {
+            "integer" => format!("Integer({param})"),
+            "word" => param,
+            _ => return None,
+        };
+        Some((format!("{field} = {rhs}"), jump.branch_target?, jump.end() - rows[0].addr))
+    }
+
     /// Twin of `attempt_ifield_word_if`.
     pub fn attempt_ifield_word_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.paired_field_zero_goto(pos) {
             return RowVerdict::Commit(stop);
         }
-        if let Some((text, target, length)) = self.indexed_equalities(pos as usize) {
+        if let Some((text, target, length)) = self.indexed_equalities(pos as usize)
+            .or_else(|| self.field_param_eq(pos as usize))
+        {
             let got = ("table".to_string(), 0, 0, true, 2, "jne".to_string(), target, length);
             return match self.commit_cond(Some(got), pos, Some(&text)) {
                 Some(stop) => RowVerdict::Commit(stop),
@@ -3449,7 +3489,7 @@ impl Engine {
         }
         let head = self.ifield_cmp_head(pos, 2);
         let head = head.map(|(field, kind, imm, cmp)| (field, kind, imm.to_string(), cmp))
-            .or_else(|| self.field_delta_head(pos));
+            .or_else(|| self.field_global_head(pos));
         let Some((field_ref, fkind, rhs, jcpos)) = head else {
             return RowVerdict::Next;
         };
