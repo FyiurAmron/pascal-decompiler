@@ -11980,6 +11980,38 @@ impl Engine {
             })
     }
 
+    /// `if I <> K then goto Top; goto Done; Retry: goto Again;`
+    /// The conditional back edge is already Pascal. An earlier branch
+    /// enters Retry independently, so each remaining jump needs its own
+    /// statement and the second must retain its label.
+    fn split_loop_transfers(&mut self, pos: i64) -> Option<i64> {
+        let p = usize::try_from(pos).ok()?;
+        let [test, skip, back, forward, retry] = self.insns.get(p.checked_sub(3)?..p + 2)?
+            else { return None };
+        let (top, _, end) = self.found.gotos.get(&test.addr)?;
+        let done = forward.branch_target?;
+        let again = retry.branch_target?;
+        if skip.raw != [0x74, 3] || skip.branch_target != Some(forward.addr)
+            || back.raw.first() != Some(&0xe9) || back.branch_target != Some(*top)
+            || *end != forward.addr || *top >= test.addr || again >= *top
+            || !matches!(forward.raw.as_slice(), [0xeb, _]) || forward.end() != retry.addr
+            || !matches!(retry.raw.as_slice(), [0xe9, _, _]) || retry.reloc
+            || s1a::shortenable_jump(retry) || self.ctx.unlifted_sites.contains(&retry.addr)
+            || done <= retry.end() || done >= self.ctx.body_end || !self.by_addr.contains_key(&done)
+            || !self.found.flats.contains_key(&again)
+            || !self.jumpers.get(&retry.addr)?.iter().any(|&origin| origin < test.addr)
+            || self.take(pos, retry.end() - forward.addr)? != pos + 2
+        {
+            return None;
+        }
+        for (jump, target) in [(forward, done), (retry, again)] {
+            let line = format!("  goto L{target:04X};");
+            self.found.gotos.insert(jump.addr, (target, line, jump.end()));
+        }
+        self.consumed.extend(pos..pos + 2);
+        Some(pos + 2)
+    }
+
     /// Twin of `attempt_bare_goto`: source-level goto.
     pub fn attempt_bare_goto(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
@@ -11989,6 +12021,10 @@ impl Engine {
         {
             return RowVerdict::Next;
         }
+        if let Some(stop) = self.split_loop_transfers(pos) {
+            return RowVerdict::Commit(stop);
+        }
+        let first = crate::span::at(&self.insns, pos);
         if pos > 0 {
             let prev = crate::span::at(&self.insns, pos - 1);
             // `if IOResult <> 0 then Exit` skips over the jump alone, and
