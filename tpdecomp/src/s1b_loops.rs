@@ -94,11 +94,40 @@ impl Engine {
     }
 
     fn commit_while(&mut self, pos: i64) -> Option<i64> {
+        if self.ctx.g_plus {
+            if let Some((text, exit, length)) = self.last_char_test(pos) {
+                return self.commit_while_body(pos, &text, exit, length);
+            }
+        }
         if !self.ctx.compose {
             return None;
         }
         let (text, exit, length) = self.while_test(pos)?;
         self.commit_while_body(pos, &text, exit, length)
+    }
+
+    /// LES supplies both the length byte and the base of S[Length(S)].
+    /// This also occurs in linked units where composition is disabled.
+    fn last_char_test(&self, pos: i64) -> Option<Test> {
+        let start = pos as usize;
+        let header = self.insns.get(start..start + 6)?;
+        let [base, load, widen, add, cmp, skip] = header else { return None };
+        let &[0xc4, 0x7e, offset @ 4..=127] = base.raw.as_slice() else { return None };
+        let &[0x26, 0x80, 0x3d, ch] = cmp.raw.as_slice() else { return None };
+        if load.raw != [0x26, 0x8a, 5] || widen.raw != [0x30, 0xe4]
+            || add.raw != [0x03, 0xf8] || header.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let op = match skip.raw.as_slice() {
+            [0x75, _] => "=",
+            [0x74, _] => "<>",
+            _ => return None,
+        };
+        let name = s1b_help::far_string_param(&self.ctx, i64::from(offset), true)?;
+        let literal = s1b_help::pas_string_literal(&[ch]);
+        let text = format!("{name}[Length({name})] {op} {literal}");
+        Some((text, skip.branch_target?, skip.end() - base.addr))
     }
 
     /// Validate the loop boundaries independently of the test spelling.

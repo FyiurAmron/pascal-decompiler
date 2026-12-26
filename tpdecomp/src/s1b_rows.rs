@@ -11543,7 +11543,42 @@ impl Engine {
         })
     }
 
-    /// Twin of `attempt_if_delete`: char-test Delete combo.
+    // The guard keeps ES:DI live for both the destination and Length.
+    fn delete_last_character(&mut self, pos: i64, slot: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let [load, cmp, skip, es, di, length, widen, push, count, call, next, ..] = code else { return None };
+        if !self.ctx.g_plus || cmp.raw != [0x26, 0x80, 0x3d, 0]
+            || !matches!(skip.raw.as_slice(), [0x74, _]) || es.raw != [6] || di.raw != [0x57]
+            || length.raw != [0x26, 0x8a, 5] || widen.raw != [0x30, 0xe4] || push.raw != [0x50]
+            || count.raw != [0x6a, 1] || !self.is_helper(call, "str_delete")
+            || load.raw.len() == 4 && slot <= 127 { return None; }
+        let name = s1b_help::far_string_param(&self.ctx, slot, true)?;
+        let (counter, last, stop) = match next.raw.as_slice() {
+            [0xfe, 0x4e, d] if *d >= 128 => {
+                let (local, kind) = self.ctx.frame_locals.get(&-i64::from(*d as i8))?;
+                if kind != "byte" { return None; }
+                (local.clone(), next, pos + 11)
+            }
+            [0x8b, 0x7e, 4] if self.has_link() => {
+                let dec = code.get(11)?;
+                let [0x36, 0xfe, operand @ ..] = dec.raw.as_slice() else { return None };
+                if !matches!(operand.first(), Some(0x4d | 0x8d)) { return None; }
+                let (local, kind) = self.outer_local(crate::far_record::disp(operand)?)?;
+                if kind != "byte" { return None; }
+                (local, dec, pos + 12)
+            }
+            _ => return None,
+        };
+        if skip.branch_target != Some(last.end()) || self.take_rtl(pos, last.end() - load.addr)? != stop
+            || code[1..(stop - pos) as usize].iter().any(|i| self.jumpers.contains_key(&i.addr)
+                || self.label_addrs.contains(&i.addr)) { return None; }
+        let lines = vec![format!("  if Length({name}) <> 0 then begin"),
+            format!("    Delete({name}, Length({name}), 1);"), format!("    Dec({counter});"), "  end;".into()];
+        self.found.flats.insert(load.addr, (last.end(), lines));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
     pub fn attempt_if_delete(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
         if first.id != X86_INS_LES
@@ -11576,6 +11611,10 @@ impl Engine {
         let Some(slot) = slot else {
             return RowVerdict::Next;
         };
+        if let Some(stop) = self.delete_last_character(pos, slot) {
+            return RowVerdict::Commit(stop);
+        }
+        let first = crate::span::at(&self.insns, pos);
         let start = pos;
         let pos = if self.insns[pos as usize + 1].raw == [0x26, 0x80, 0x3d, 0] {
             if pos + 6 >= self.insns.len() as i64 {
