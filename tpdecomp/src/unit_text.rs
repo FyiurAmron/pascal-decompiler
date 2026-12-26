@@ -633,6 +633,13 @@ pub(crate) fn assemble_unit(
             lines.push(if checking { "{$S+}" } else { "{$S-}" }.to_owned());
         }
         if init == Some(start) {
+            // Initialization has no procedure frame. Only absolute aliases
+            // belong here; allocating frame locals would change DS layout.
+            let mut views = procedure.locals.iter().filter(|(_, _, bytes)| *bytes == 0).peekable();
+            if views.peek().is_some() {
+                lines.push("var".into());
+                lines.extend(views.map(|(name, kind, _)| format!("  {name}: {kind};")));
+            }
             lines.push("begin".into());
             lines.extend(procedure.statements.iter().cloned());
             lines.push("end.".into());

@@ -932,6 +932,7 @@ fn reconstruct_bundle_attempt(
                         rtl_safe: !matches!(policy, UnitPolicy::NoHelpers(units) if units.contains(paragraph)),
                         entries: main_symbols.entries.clone(), own_entries: main_symbols.entries.clone(),
                         sigs: main_symbols.signatures.clone(),
+                        intr_target: main_symbols.intr_target(interface.iter().chain(implementation)),
                         far_arity: Some(arities.clone()),
                         pointer_layouts: main_symbols.pointer_layouts.clone(),
                         table_layouts: main_symbols.table_layouts.clone(),

@@ -8,6 +8,8 @@
 //! the result of the left one (`probes/py/callsum_probe.py`).
 
 use crate::s1a;
+#[path = "s1b_intr.rs"]
+mod intr;
 use crate::s1b::{Engine, RowVerdict, STATEMENT_CAP};
 use crate::s1b_help;
 use crate::span::MInsn;
@@ -53,6 +55,9 @@ impl Engine {
     /// table, the tests only where no row of the table matched.
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
+            if let Some(stop) = self.intr_call(pos) {
+                return RowVerdict::Commit(stop);
+            }
             if let Some(stop) = self.integer_plus_word_call(pos) {
                 return RowVerdict::Commit(stop);
             }

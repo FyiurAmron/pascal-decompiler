@@ -1049,6 +1049,7 @@ fn reconstruct_main_70_once(
         helpers, variables, arrays, paragraph: exe.cs, system_seg: system, data_bases: data_bases.clone(),
         code_units: bundle.code_units.clone(),
         entries: bundle.entries.clone(), own_entries: bundle.entries.clone(),
+        intr_target: bundle.intr_target(bundle.uses.iter()),
         sigs: bundle.signatures.clone(),
         data_syms: bundle.data_symbols.clone(),
         pointer_layouts: bundle.pointer_layouts.clone(), table_layouts: bundle.table_layouts.clone(),
@@ -1801,9 +1802,12 @@ fn reconstruct_main_70_once(
             .chain(groups.iter().flat_map(|(_, lines)| lines.iter())).map(String::as_str);
         fields.extend(crate::value_records::alias_declarations(used, &data_bases));
         source.extend(fields);
-        for (name, view) in &engine.ctx.index_views {
-            source.push(format!("  {name}: {view};"));
-        }
+    } else if !engine.ctx.index_views.is_empty() {
+        // A program with only imported storage still needs its aliases.
+        source.push("var".into());
+    }
+    for (name, view) in &engine.ctx.index_views {
+        source.push(format!("  {name}: {view};"));
     }
     if let Some(placement) = prefix_placement {
         source.push(placement.note());

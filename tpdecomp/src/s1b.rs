@@ -278,8 +278,10 @@ pub struct SpanCtx {
     pub variables: IndexMap<i64, (String, String)>,
     /// Named gaps in the program's var block, or the unit's own Integer gaps.
     pub program_gaps: IndexMap<i64, i64>,
-    /// Array views of existing storage required by recovered index stores.
+    /// Absolute views of existing storage needed by recovered statements.
     pub index_views: IndexMap<String, String>,
+    /// Stock Dos.Intr entry with its Registers layout confirmed by the TPU.
+    pub intr_target: Option<(i64, i64)>,
     pub prefix: String,
     pub record_text: IndexMap<i64, Vec<u8>>,
     /// Bounds and sets between the strings of `record_text`.
