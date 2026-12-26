@@ -99,6 +99,23 @@ fn leaf(code: &[MInsn], live: LiveDi) -> Option<IndexExpr> {
     })
 }
 
+/// Exact G+ MOV AL / CBW / IMUL prefix of a one-index byte store.
+/// Return the unscaled subscript; the declaration supplies the stride.
+pub(crate) fn signed_byte_scale(code: &[MInsn], dest: u8) -> Option<(Expr, i64)> {
+    let [load, widen, mul, ..] = code else { return None };
+    if widen.raw != [0x98] || load.reloc || widen.reloc { return None }
+    let (reg, ImulSource::Register(0), stride) = imul_immediate(mul)? else { return None };
+    // TPC 7.0 uses shifts and adds for 3, 5 and 6 in both AX and DI.
+    if reg != dest || stride <= 6 || (stride as u64).is_power_of_two() { return None }
+    let index = leaf(code, LiveDi::None)?.expr;
+    match index {
+        Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0 => {}
+        Expr::Leaf(Source::Global(_), Widen::Signed) if load.raw[0] == 0xa0 => {}
+        _ => return None,
+    }
+    Some((index, stride))
+}
+
 fn scale(ins: &MInsn, reg: u8) -> Option<(u8, i64)> {
     if let Some((dest @ (0 | 7), ImulSource::Register(src), n)) = imul_immediate(ins) {
         return (src == reg).then_some((dest, n));

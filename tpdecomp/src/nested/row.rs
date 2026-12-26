@@ -3,7 +3,7 @@
 
 use super::unit::ancestor;
 use crate::ancestor_arrays::field_access;
-use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
+use crate::index_expr::{parse, signed_byte_scale, Expr, LiveDi, Source, Widen};
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_matrix::ByteRows;
 use crate::s6::MInsn;
@@ -66,7 +66,12 @@ impl Engine {
         {
             return None;
         }
-        let mut at = before + parsed.end;
+        self.row_from_scale(pos, before, parsed.end, &index, stride)
+    }
+
+    fn row_from_scale(&self, pos: i64, before: usize, end: usize, index: &Expr, stride: i64) -> Option<RowField> {
+        let code = self.insns.get(pos as usize..)?;
+        let mut at = before + end;
         let hops = if before == 0 {
             let count = links(code.get(at..)?)?;
             at += count;
@@ -84,8 +89,21 @@ impl Engine {
         let owner = ancestor(&self.ctx.nested_owners, self.own_start()?, hops)?;
         let arrays = self.ctx.unit_arrays.get(&owner)?;
         let key = self.unit_array_key(hops, arrays.alias(disp, stride, 0)?)?;
-        let text = arrays.row_field(disp, stride, width, &self.row_index_name(&index)?)?;
+        let text = arrays.row_field(disp, stride, width, &self.row_index_name(index)?)?;
         Some(RowField { text, key, access, width, disp, stride, hops })
+    }
+
+    fn immediate_row_byte(&self, pos: i64) -> Option<(RowField, Option<String>)> {
+        let code = self.insns.get(pos as usize..)?;
+        let (index, stride) = signed_byte_scale(code, 0)?;
+        if !matches!(index, Expr::Leaf(Source::Frame(_), _)) { return None }
+        let dst = self.row_from_scale(pos, 0, 3, &index, stride)?;
+        if !matches!(dst.hops, 2 | 3) || dst.width != 1 { return None }
+        match self.insns[dst.access as usize].raw.as_slice() {
+            [0x36, 0xc6, 0x45 | 0x85, .., value] => Some((dst, Some(value.to_string()))),
+            [0x36, 0xfe, 0x45 | 0x85, ..] => Some((dst, None)),
+            _ => None,
+        }
     }
 
     // TPC 7.0 {$G+}: the byte is staged in DL while AX indexes the
@@ -188,25 +206,29 @@ impl Engine {
         let (dst, src, view) = match self.insns.get(pos as usize)?.raw.first()? {
             0x8b | 0xc4 => {
                 let (dst, src) = self.row_far_byte(pos)?;
+                (dst, Some(src), None)
+            }
+            0x8a if self.insns.get(pos as usize + 3)?.raw == [0x8b, 0x7e, 4] => {
+                let (dst, src) = self.immediate_row_byte(pos)?;
                 (dst, src, None)
             }
             0x8a => {
                 let (dst, src, view) = self.row_word_pair(pos)?;
-                (dst, src, Some(view))
+                (dst, Some(src), Some(view))
             }
             _ => return None,
         };
         let stop = dst.access + 1 + i64::from(view.is_some());
         self.row_span(pos, stop)?;
         let lhs = if view.is_some() { format!("LongInt((@{})^)", dst.text) } else { dst.text };
-        let line = format!("  {lhs} := {src};");
-        let lines = if line.len() <= STATEMENT_CAP {
-            vec![line]
+        let lines = if let Some(src) = src {
+            let line = format!("  {lhs} := {src};");
+            if line.len() <= STATEMENT_CAP { vec![line] }
+            else { vec![format!("  {lhs} :="), format!("    {src};")] }
         } else {
-            let lines = vec![format!("  {lhs} :="), format!("    {src};")];
-            if lines.iter().any(|line| line.len() > STATEMENT_CAP) { return None }
-            lines
+            vec![format!("  Inc({lhs});")]
         };
+        if lines.iter().any(|line| line.len() > STATEMENT_CAP) { return None }
         if let Some((name, declaration)) = view {
             self.ctx.index_views.insert(name, declaration);
         }
@@ -266,6 +288,54 @@ mod tests {
         let mut locals = vec![("Frame".into(), format!("array[0..{}] of Byte", size - 1), size)];
         ctx.unit_arrays.insert(64 * hops as i64, evidence.declare(&mut locals, size));
         Engine::new(code, ctx, false)
+    }
+
+    #[test]
+    fn immediate_rows_use_the_declared_byte_and_stop_after_one_store() {
+        // Static TPC 7.0 {$G+}: packed 413-byte rows with lower bound 1.
+        // Child and Deep each assign two different bytes of the same row.
+        const TWO: &[u8] = b"\x8a\x46\xff\x98\x69\xc0\x9d\x01\x8b\x7e\x04\x36\x8b\x7d\x04\x03\xf8";
+        const THREE: &[u8] = b"\x8a\x46\xff\x98\x69\xc0\x9d\x01\x8b\x7e\x04\x36\x8b\x7d\x04\x36\x8b\x7d\x04\x03\xf8";
+        for (hops, prefix, first, second, gap) in [
+            (2, TWO, [0x26, 0xdb, 6], [0x29, 0xdb, 1], 3),
+            (3, THREE, [0x27, 0xdb, 1], [0x29, 0xdb, 0], 2),
+        ] {
+            let store = b"\x36\xc6\x85";
+            let bytes = [prefix, store, &first, prefix, store, &second].concat();
+            let mut e = example(&bytes, hops);
+            let field = e.unit_row_field(0).unwrap();
+            let stop = hops as i64 + 5;
+            assert_eq!(e.attempt_word_copy_frame(0), RowVerdict::Commit(stop));
+            assert_eq!(e.found.flats[&0].1, [format!("  {} := {};", field.text, first[2])]);
+            assert!(e.found.array_refs.contains(&field.key) && !e.consumed.contains(&stop));
+            let at = e.insns[stop as usize].addr;
+            assert_eq!(e.unit_row_store(stop), Some(2 * stop));
+            assert_eq!(e.found.flats[&at].1, [format!("  {}.Rows[ShortInt(I)].F{gap} := {};", field.key.1, second[2])]);
+            assert_eq!(e.found.array_refs.len(), 1);
+            let bytes = [prefix, b"\x36\xfe\x85", &first[..2], prefix, store, &second].concat();
+            let mut inc = example(&bytes, hops);
+            assert_eq!(inc.unit_row_store(0), Some(stop));
+            assert_eq!(inc.found.flats[&0].1, [format!("  Inc({});", field.text)]);
+        }
+    }
+
+    #[test]
+    fn immediate_rows_require_private_signed_access_and_exact_field() {
+        let bytes = [&BYTE[12..BYTE.len() - 5], b"\x36\xc6\x85\x27\xdb\x01"].concat();
+        for case in 0..7 {
+            let mut e = example(&bytes, 3);
+            match case {
+                0 => e.insns[1].raw = vec![0x30, 0xe4],
+                1 => e.insns[5].raw[3] = 6,
+                2 => e.insns[6].raw[1] = 0xfa,
+                3 => e.insns[7].raw[3] += 1,
+                4 => e.insns[7].raw[1] = 0xc7,
+                5 => { e.label_addrs.insert(e.insns[4].addr); }
+                _ => e.ctx.unit_arrays.clear(),
+            }
+            assert_eq!(e.unit_row_store(0), None);
+            assert!(e.consumed.is_empty() && e.found.array_refs.is_empty());
+        }
     }
 
     #[test]
