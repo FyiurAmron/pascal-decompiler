@@ -7577,6 +7577,27 @@ impl Engine {
             };
             let got = ("length".to_string(), depth, 0, true, 1, jump.mnemonic.clone(), target, 7);
             let cond = format!("{name} {rel} ''");
+            // TPC skips a short goto on nonempty input. An earlier
+            // branch to the same destination distinguishes the shared
+            // exit from a private then/else boundary.
+            if let Some(tail) = self.insns.get(pos as usize + 2).filter(|tail| {
+                jump.raw == [0x75, 2] && !tail.reloc && tail.end() == target
+                    && matches!(tail.raw.as_slice(), [0xeb, 1..=127])
+                    && !self.label_addrs.contains(&jump.addr)
+                    && !self.label_addrs.contains(&tail.addr)
+            }) {
+                let Some(dest) = tail.branch_target else { return RowVerdict::Next };
+                let line = format!("  if {cond} then goto L{dest:04X};");
+                if self.by_addr.contains_key(&dest)
+                    && self.jumpers.get(&dest).is_some_and(|from| from.iter().any(|&a| a < first_addr))
+                    && self.take(pos, target - first_addr) == Some(pos + 3)
+                    && line.len() <= crate::s1b::STATEMENT_CAP
+                {
+                    self.found.gotos.insert(first_addr, (dest, line, target));
+                    self.consumed.extend(pos..pos + 3);
+                    return RowVerdict::Commit(pos + 3);
+                }
+            }
             return match self.commit_cond(Some(got), pos, Some(&cond)) {
                 Some(stop) => RowVerdict::Commit(stop),
                 None => RowVerdict::Next,
