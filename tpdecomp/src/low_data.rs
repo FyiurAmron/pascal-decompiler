@@ -40,10 +40,15 @@ fn main_prefix_change(old: &str, new: &str) -> Option<(String, String)> {
     (!before.is_empty() && after.contains("LinkedDataPrefix[")).then_some((before, after))
 }
 
-/// Cheap filter before a second render. The indexed Real scanner still
-/// has to prove the subscript, all three words and the entire expression.
-pub(crate) fn reads_prefix_real(bodies: &crate::exe::LinkedUnitBodies, end: i64) -> bool {
+/// Filter before a second render. The row scanners still need to prove
+/// the full indexed Real expression or the destination of the Word.
+pub(crate) fn reads_prefix_data(bodies: &crate::exe::LinkedUnitBodies, end: i64) -> bool {
     bodies.gplus && bodies.procedures.iter().any(|body| body.instructions.windows(3).any(|words| {
+        if let [0x8b, 0x0e, lo, hi] = *words[0].raw.as_slice() {
+            let at = i64::from(u16::from_le_bytes([lo, hi]));
+            return at >= 2 && at + 2 <= end && !words[0].reloc && words[1].raw.first() == Some(&0x8a)
+                && words[2].raw == [0x98];
+        }
         let [0x8b, 0x85, lo, hi] = *words[0].raw.as_slice() else { return false };
         let at = i64::from(u16::from_le_bytes([lo, hi]));
         at >= 2 && at + 6 <= end && words.iter().zip([0x85, 0x9d, 0x95]).enumerate()

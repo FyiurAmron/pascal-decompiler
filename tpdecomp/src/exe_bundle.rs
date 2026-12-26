@@ -1029,7 +1029,7 @@ fn reconstruct_bundle_attempt(
                     let mut cache = caches.remove(paragraph).unwrap_or_default();
                     let prefix_end = prefix_system.as_ref().map(|provider| provider.data_prefix.len() as i64)
                         .filter(|&end| !audit_only && unit.objects.is_none()
-                            && low_data::reads_prefix_real(&unit.bodies, end));
+                            && low_data::reads_prefix_data(&unit.bodies, end));
                     jobs.push(move || {
                         let total = unit.layout.starts.len();
                         let render = |ctx, report: &mut crate::bundle_render::UnitAudit, memo: &mut UnitCache| emit_independent_unit(
@@ -1474,18 +1474,41 @@ fn reconstruct_bundle_attempt(
         standard_files: main_symbols.globals.as_ref().map(|globals| globals.standard_files.clone()),
     };
     if let Some(provider) = prefix_system.filter(|_| !can_trial_low_prefix) {
-        files.low_prefix_trial = prefix_readers.iter().find_map(|(file, original, alternate)| {
+        let readers: Vec<_> = prefix_readers.iter().filter_map(|(file, original, alternate)| {
             let replacement = low_data::prefix_implementation(files.sources.get(file)?, original, alternate)?;
-            let main = main_program_file(path);
-            let mut trial = crate::system_recovery::prefix_view_trial(&files, &main, file, &replacement, &provider)?;
+            Some((file.as_str(), replacement))
+        }).collect();
+        let main = main_program_file(path);
+        let trials = readers.iter().filter_map(|(file, replacement)| {
+            let trial = crate::system_recovery::prefix_view_trial(&files, &main, file, replacement, &provider)?;
+            let owner = trial.sources.iter().find(|(_, text)|
+                text.contains("\nconst\n  LinkedDataPrefix: array[0.."))?.0.strip_suffix(".PAS")?;
+            // Restore the prefix once with all visible readers present, so
+            // their provisional filler aliases are rebased together.
+            let others: Vec<_> = readers.iter().filter_map(|(name, body)| {
+                if name == file { return None; }
+                let (interface, implementation, _) = crate::bundle_plan::unit_uses(&trial.sources[*name]);
+                (name.strip_suffix(".PAS")? == owner || interface.iter().chain(&implementation)
+                    .any(|used| used.eq_ignore_ascii_case(owner))).then_some((*name, body.as_str()))
+            }).collect();
+            if !others.is_empty() {
+                if let Some(combined) = crate::system_recovery::prefix_readers_trial(
+                    &files, &main, file, replacement, &provider, &others,
+                ) {
+                    return Some((others.len(), combined));
+                }
+            }
+            Some((0, trial))
+        });
+        if let Some((_, mut trial)) = trials.max_by_key(|(count, _)| *count) {
             for (before, after) in &prefix_main {
-                let source = trial.sources.get_mut(&main)?;
+                let Some(source) = trial.sources.get_mut(&main) else { break };
                 if source.matches(before).count() == 1 {
                     *source = source.replacen(before, after, 1);
                 }
             }
-            Some(Box::new(trial))
-        });
+            files.low_prefix_trial = Some(Box::new(trial));
+        }
     }
     Ok((files, changes, names, can_trial_low_prefix))
 }

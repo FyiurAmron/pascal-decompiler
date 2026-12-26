@@ -30,7 +30,27 @@ pub(crate) fn rebase_lookups(text: &mut String, start: i64, size: i64, prefix_en
     let anchor = format!("F{start:04X}");
     let suffix = format!(" absolute {anchor};");
     let mut changes = Vec::new();
-    for line in text.lines().map(str::trim_start).filter(|s| s.starts_with("Lookup") && s.ends_with(&suffix)) {
+    for line in text.lines().map(str::trim_start).filter(|s| s.ends_with(&suffix)) {
+        // A flat signed Word array has no padding field. Moving its
+        // anchor by an even byte count changes only the lower bound.
+        if let Some((hex, bounds)) = line.strip_prefix('W').and_then(|s| s.split_once(": array[")) {
+            if hex.len() != 4 || !bounds.ends_with(&format!("] of Word{suffix}")) { continue; }
+            let base = i64::from(u16::from_str_radix(hex, 16).ok()?);
+            let low = (start - base) / 2;
+            let high = (low + size / 2 - 1).min(127);
+            if low * 2 != start - base || low > 0 || low < -128 || high < 0
+                || line != format!("W{base:04X}: array[{low}..{high}] of Word{suffix}")
+            {
+                continue;
+            }
+            let new_low = (2 - base) / 2;
+            if 2 - new_low * 2 != base || base + 2 * (high + 1) > prefix_end { return None; }
+            changes.push((line.to_owned(), format!(
+                "W{base:04X}: array[{new_low}..{high}] of Word absolute LinkedDataPrefix;"
+            )));
+            continue;
+        }
+        if !line.starts_with("Lookup") { continue; }
         let (name, decl) = line.strip_suffix(';')?.split_once(": ")?;
         let key = name.strip_prefix("Lookup")?;
         let base = u16::from_str_radix(key.get(..4)?, 16).ok()?;
@@ -121,7 +141,27 @@ impl Engine {
     }
 
     pub(super) fn unit_lookup_store(&mut self, pos: i64) -> Option<i64> {
-        let (at, columns, index) = self.lookup_selector(pos)?;
+        let code = self.insns.get(pos as usize..)?;
+        if !self.ctx.g_plus || self.ctx.unit_arrays.is_empty() { return None; }
+        if let [0x8b, 0x0e, lo, hi] = *code.first()?.raw.as_slice() {
+            let base = i64::from(u16::from_le_bytes([lo, hi]));
+            if base < 2 || base + 2 > self.ctx.linked_prefix_end? { return None; }
+            let (stop, target, key) = self.unit_cell_store(pos + 1, 2)?;
+            let (access, name, decl) = self.ds_index_view(base, 2, 1, "0", "Word", true)?;
+            self.commit_cell_store(pos, stop, &target, key, &access)?;
+            self.ctx.index_views.insert(name, decl);
+            return Some(stop);
+        }
+        let (at, columns, index) = if code[0].raw.first() == Some(&0x8a) {
+            let parsed = parse(code, LiveDi::None)?;
+            let Expr::Scale(inner, 2) = parsed.expr else { return None };
+            if parsed.reg != 7 || !matches!(inner.as_ref(), Expr::Offset(_, -2..=2))
+                || code.get(parsed.end - 2)?.raw != [0x8b, 0xf8]
+                || code.get(parsed.end - 1)?.raw != [0xd1, 0xe7] { return None; }
+            (pos + parsed.end as i64, 1, self.render_index_expr(&inner)?)
+        } else {
+            self.lookup_selector(pos)?
+        };
         let &[op @ (0x8a | 0x8b), 0x8d, lo, hi] = self.insns.get(at as usize)?.raw.as_slice() else { return None };
         let width = i64::from(op & 1) + 1;
         let (stop, target, key) = self.unit_cell_store(at + 1, width)?;

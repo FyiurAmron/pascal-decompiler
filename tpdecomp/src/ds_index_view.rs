@@ -95,7 +95,10 @@ impl Engine {
         }
         let byte_rows = ty == "Byte" && signed && columns == 1 && stride > 1;
         let storage = match self.ctx.linked_prefix_end {
-            Some(end) if ty == "Real" && (2..end).contains(&base) => {
+            // Existing dynamic Word lookups already rebase through
+            // rebase_lookups. Only constant zero needs the actual lower
+            // bound here: TPC checks literal subscripts at compile time.
+            Some(end) if (ty == "Real" || ty == "Word" && index == "0") && (2..end).contains(&base) => {
                 if end > 65536 || base + width > end {
                     return None;
                 }

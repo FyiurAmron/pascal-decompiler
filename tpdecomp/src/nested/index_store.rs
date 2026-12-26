@@ -205,6 +205,20 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn constant_word_read_requires_the_complete_initialized_cell() {
+        let mut e = fixture(vec![0x8b, 0x0e, 46, 0], true, false, false);
+        e.ctx.program_gaps.insert(82, 790);
+        assert_eq!(e.unit_array_copy(0), None);
+        e.ctx.linked_prefix_end = Some(47);
+        assert_eq!(e.unit_array_copy(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.ctx.linked_prefix_end = Some(48);
+        assert_eq!(e.unit_array_copy(0), Some(e.insns.len() as i64));
+        assert!(e.found.flats[&4].1.join(" ").ends_with(":= W002E[0];"));
+        assert_eq!(e.ctx.index_views["W002E"], "array[-22..0] of Word absolute LinkedDataPrefix");
+    }
+
+    #[test]
     fn lookup_stores_match_shifted_selectors_and_width() {
         for matrix in [true, false] {
             for byte in [false, true] {

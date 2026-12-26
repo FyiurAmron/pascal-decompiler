@@ -616,7 +616,8 @@ fn restore_data_prefix(
         // A folded index may name the provisional gap that just became
         // this unit's initialized data. Keep its encoded address unchanged.
         for (_, start, size) in lookup_gaps.iter().filter(|(unit, ..)| unit == &filename) {
-            for source in sources.values_mut().filter(|s| s.contains("Lookup")) {
+            let suffix = format!(" absolute F{start:04X};");
+            for source in sources.values_mut().filter(|s| s.contains(&suffix)) {
                 crate::nested::unit_arrays::rebase_lookups(source, *start as i64, *size as i64, prefix.len() as i64)?;
             }
         }
@@ -665,6 +666,7 @@ fn restored_prefix_preserves_folded_lookup_displacements() {
             "unit User;\ninterface\nimplementation\nuses Data;\nprocedure P;\nvar\n",
             "  LookupFFFCC4: packed record P: array[1..2] of Byte; A: array[11..108,0..3] of Word end absolute F0052;\n",
             "  Lookup0014C1: packed record P: array[1..2] of Byte; A: array[32..127] of Word end absolute F0052;\n",
+            "  W005C: array[-5..127] of Word absolute F0052;\n",
             "begin end;\nend.\n",
         ).into()),
     ]);
@@ -672,12 +674,20 @@ fn restored_prefix_preserves_folded_lookup_displacements() {
     let text = &sources["USER.PAS"];
     assert!(text.contains("P: array[1..2] of Byte; A: array[1..108,0..3] of Word end absolute LinkedDataPrefix;"));
     assert!(text.contains("P: array[1..18] of Byte; A: array[0..127] of Word end absolute LinkedDataPrefix;"));
+    assert!(text.contains("W005C: array[-45..127] of Word absolute LinkedDataPrefix;"));
 }
 
 /// Keep one initialized declaration and the existing import graph. A new
 /// reverse implementation edge can exchange the linked order of two units.
 pub(crate) fn prefix_view_trial(
     files: &BundleFiles, main: &str, reader: &str, replacement: &str, system: &RecoveredSystem<'_>,
+) -> Option<BundleFiles> {
+    prefix_readers_trial(files, main, reader, replacement, system, &[])
+}
+
+pub(crate) fn prefix_readers_trial(
+    files: &BundleFiles, main: &str, reader: &str, replacement: &str, system: &RecoveredSystem<'_>,
+    additional: &[(&str, &str)],
 ) -> Option<BundleFiles> {
     let prefix = system.data_prefix;
     if !system.pointers.is_empty() || files.placed_prefix.is_some() || files.sources.contains_key("TPDLOW.PAS")
@@ -688,9 +698,11 @@ pub(crate) fn prefix_view_trial(
     }
     let mut trial = files.clone();
     let sources = &mut trial.sources;
-    let text = sources.get_mut(reader)?;
-    let (interface, _) = text.split_once("\nimplementation\n")?;
-    *text = format!("{interface}\nimplementation\n{replacement}");
+    for (name, body) in std::iter::once((reader, replacement)).chain(additional.iter().copied()) {
+        let text = sources.get_mut(name)?;
+        let (interface, _) = text.split_once("\nimplementation\n")?;
+        *text = format!("{interface}\nimplementation\n{body}");
+    }
     restore_data_prefix(sources, main, prefix, system.stack)?;
     let head = "\nconst\n  LinkedDataPrefix: array[0..";
     let owner = sources.iter().find(|(_, text)| text.contains(head))?.0.clone();
@@ -720,6 +732,12 @@ pub(crate) fn prefix_view_trial(
         let reader_text = sources.get_mut(reader)?;
         let insert = reader_text.split_once("\nimplementation\n")?.0.find("\nvar\n")? + 1;
         reader_text.insert_str(insert, &declaration);
+    }
+    let owner = sources.iter().find(|(_, text)| text.contains(head))?.0.strip_suffix(".PAS")?;
+    for &(file, _) in additional {
+        if file.strip_suffix(".PAS")? != owner && !imports(&sources[file], owner) {
+            return None;
+        }
     }
     trial.placed_prefix = Some(prefix[2..].to_vec());
     Some(trial)
@@ -823,6 +841,17 @@ mod data_block_tests {
         assert!(moved.sources["OWNER.PAS"].contains("  G005C: Word;"));
         assert_eq!(files.sources["OWNER.PAS"], owner);
         assert_eq!(files.sources["READER.PAS"], reader);
+        let mut multiple = files.clone();
+        multiple.sources.insert("OTHER.PAS".into(), "unit Other;\ninterface\nimplementation\nend.\n".into());
+        let extra = "var\n  W: array[0..4] of Word absolute LinkedDataPrefix;\nend.\n";
+        let combined = |other: &str| super::prefix_readers_trial(
+            &multiple, "MAIN.PAS", "READER.PAS", &body, &system, &[("OTHER.PAS", other)],
+        );
+        assert!(combined(extra).is_none());
+        assert!(combined(&format!("uses Owner;\n{extra}")).is_none());
+        let visible = combined(&format!("uses Reader;\n{extra}")).unwrap();
+        assert!(visible.sources["OTHER.PAS"].contains(extra));
+        assert!(visible.sources["READER.PAS"].contains("LinkedDataPrefix: array[0..9]"));
         system.pointers.push((2, 0, 0));
         assert!(trial(&files, &system).is_none());
         system.pointers.clear();
