@@ -7,6 +7,7 @@
 //! the right operand first, keeps its result on the stack and adds it to
 //! the result of the left one (`probes/py/callsum_probe.py`).
 
+mod lookup_call;
 mod signed_field_call;
 pub(crate) mod string_call;
 
@@ -62,6 +63,9 @@ impl Engine {
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
             if self.ctx.g_plus {
+                if let Some(stop) = self.lookup_byte_call(pos) {
+                    return RowVerdict::Commit(stop);
+                }
                 if self.ctx.linked_prefix_end.is_some() {
                     if let Some(stop) = self.prefix_byte_statement(pos) {
                         return RowVerdict::Commit(stop);

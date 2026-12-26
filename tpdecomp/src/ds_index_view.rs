@@ -43,10 +43,10 @@ impl Storage {
     }
 }
 
-// The selector is an unsigned byte. Keep the prefix and matrix on one
-// declaration line so restored initialized data can replace the filler.
+// Keep the prefix and byte table on one declaration line so restored
+// initialized data can replace the filler.
 pub(crate) fn byte_view(base: i64, stride: i64, start: i64, size: i64, anchor: &str) -> Option<String> {
-    if !(2..=32767).contains(&stride) || !(0..base).contains(&start)
+    if !(1..=32767).contains(&stride) || !(0..base).contains(&start)
         || !(1..=65520).contains(&size) || start + size > 65536
     {
         return None;
@@ -54,16 +54,27 @@ pub(crate) fn byte_view(base: i64, stride: i64, start: i64, size: i64, anchor: &
     let pad = base - start;
     let rows = ((size - pad) / stride).min(256);
     if rows < 1 { return None }
-    Some(format!("packed record P: array[1..{pad}] of Byte; A: array[0..{},0..{}] of Byte end absolute {anchor}",
-        rows - 1, stride - 1))
+    let columns = if stride == 1 { String::new() } else { format!(",0..{}", stride - 1) };
+    Some(format!("packed record P: array[1..{pad}] of Byte; A: array[0..{}{columns}] of Byte end absolute {anchor}",
+        rows - 1))
 }
 
 impl Engine {
     pub(crate) fn byte_lookup_view(&self, base: i64, stride: i64, index: &str) -> Option<(String, String, String)> {
-        let storage = Storage::find(&self.ctx, base, true)?;
-        if !storage.gap {
-            return self.ds_index_view(base, stride, 1, index, "Byte", false);
-        }
+        // A linked prefix trial can recover initialized byte tables that
+        // have no provisional array or filler. DS:0..1 precede the anchor.
+        let storage = match self.ctx.linked_prefix_end {
+            Some(end) if (2..end).contains(&base) => Storage {
+                name: "LinkedDataPrefix".into(), start: 2, size: end - 2, gap: false,
+            },
+            _ => {
+                let storage = Storage::find(&self.ctx, base, true)?;
+                if !storage.gap {
+                    return self.ds_index_view(base, stride, 1, index, "Byte", false);
+                }
+                storage
+            }
+        };
         let name = format!("Lookup{base:04X}B{stride}");
         let view = byte_view(base, stride, storage.start, storage.size, &storage.name)?;
         if view.len() + name.len() + 5 > STATEMENT_CAP
@@ -72,7 +83,8 @@ impl Engine {
         {
             return None;
         }
-        Some((format!("{name}.A[{index},0]"), name, view))
+        let column = if stride == 1 { "" } else { ",0" };
+        Some((format!("{name}.A[{index}{column}]"), name, view))
     }
 
     /// Return the expression and a pending (name, declaration). Callers
