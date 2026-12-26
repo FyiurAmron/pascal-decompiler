@@ -18154,6 +18154,77 @@ impl Engine {
             && !back.reloc && back.raw.first() == Some(&0xe9)
     }
 
+    /// TPC saves the signed search key in BX:CX, then zero-extends the
+    /// indexed Word in DX:AX. Both unequal halves skip the copy and Break.
+    fn record_search_loop(&mut self, pos: i64) -> Option<i64> {
+        let start = usize::try_from(pos).ok()?;
+        let r = self.insns.get(start..start + 24)?;
+        let &[0xc7, 0x86, lo, hi, 1, 0] = r[0].raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        let &[0x83, 0xbe, a, b, bound @ 1..=127] = r[22].raw.as_slice() else { return None };
+        if depth <= 128 || (a, b) != (lo, hi)
+            || r[1].raw != [0xeb, 4] || r[2].raw != [0xff, 0x86, lo, hi]
+            || r[4].raw != [0x99] || r[5].raw != [0x8b, 0xc8] || r[6].raw != [0x8b, 0xda]
+            || r[8].raw != [0xf7, 0xa6, lo, hi] || r[9].raw != [0x8b, 0xf8]
+            || r[11].raw != [0x31, 0xd2] || r[12].raw != [0x3b, 0xd3]
+            || r[14].raw != [0x3b, 0xc1] || (7usize..10).any(|i| r[i].raw != r[i + 9].raw)
+            || r[21].raw != [0xeb, 7] || r[21].branch_target != Some(r[23].end())
+            || r[1].branch_target != Some(r[3].addr)
+            || [(13usize, 22usize), (15, 22), (23, 2)].iter().any(|&(j, to)| {
+                !matches!(r[j].raw.as_slice(), [0x75, _]) || r[j].branch_target != Some(r[to].addr)
+            })
+        {
+            return None;
+        }
+        let end = r[23].end();
+        if r.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || r[1..].iter().any(|i| self.jumpers.get(&i.addr).is_some_and(|sources| {
+                sources.iter().any(|&src| src < r[0].addr || src >= end)
+            }))
+            || self.cond_crossed(r[0].addr, end)
+        {
+            return None;
+        }
+        let key = self.frame_disp(pos + 3, 0x8b, 0)?;
+        let dest = self.frame_disp(pos + 20, 0x88, 0)?;
+        let (index, index_kind) = self.ctx.frame_locals.get(&depth)?;
+        let (rhs, rhs_kind) = self.ctx.frame_locals.get(&key)?;
+        let (out, out_kind) = self.ctx.frame_locals.get(&dest)?;
+        if index_kind != "word" || rhs_kind != "integer" || out_kind != "byte"
+            || (key <= 128) != (r[3].raw.len() == 3)
+            || (dest <= 128) != (r[20].raw.len() == 3)
+        {
+            return None;
+        }
+        let &[0xb8, sl, sh] = r[7].raw.as_slice() else { return None };
+        let &[0x8b, 0x85, wl, wh] = r[10].raw.as_slice() else { return None };
+        let &[0x8a, 0x85, bl, bh] = r[19].raw.as_slice() else { return None };
+        let stride = i64::from(u16::from_le_bytes([sl, sh]));
+        let word = i64::from(u16::from_le_bytes([wl, wh]));
+        let byte = i64::from(u16::from_le_bytes([bl, bh]));
+        // Resolve both folded displacements within one declared array.
+        let (&base, _) = self.ctx.record_layouts.iter().find(|&(&base, layout)| {
+            layout.lo == 1 && layout.count == i64::from(bound) && layout.stride == stride
+                && layout.fields.iter().any(|(off, kind, _)| kind == "word" && base + off - stride == word)
+                && layout.fields.iter().any(|(off, kind, _)| kind == "byte" && base + off - stride == byte)
+        })?;
+        let table = s1b_help::record_name(&self.ctx, base)?;
+        let lines = vec![
+            format!("  for {index} := 1 to {bound} do"),
+            format!("    if {table}[{index}].F{:04X} = {rhs} then begin", word + stride - base),
+            format!("      {out} := {table}[{index}].F{:04X};", byte + stride - base),
+            "      Break;".to_string(),
+            "    end;".to_string(),
+        ];
+        if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            return None;
+        }
+        let stop = self.take(pos, end - r[0].addr)?;
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(r[0].addr, (end, lines));
+        Some(stop)
+    }
+
     /// Twin of `attempt_for_local`: frame-local for loop.
     pub fn attempt_for_local(&mut self, pos: i64) -> RowVerdict {
         if !self.ctx.allow_for {
@@ -18162,6 +18233,9 @@ impl Engine {
         let n = self.insns.len() as i64;
         let mut cur = pos;
         let load = crate::span::at(&self.insns, cur);
+        if load.raw.first() == Some(&0xc7) {
+            return self.record_search_loop(pos).map_or(RowVerdict::Next, RowVerdict::Commit);
+        }
         let limit: Option<String>;
         if load.raw.first() == Some(&0xa0)
             && load.raw.len() == 3
