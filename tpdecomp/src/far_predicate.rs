@@ -3,6 +3,21 @@ use crate::s1b::Engine;
 use crate::s1b_help;
 
 impl Engine {
+    pub(super) fn shifted_triple(&self, pos: i64) -> Option<(String, String, String)> {
+        if !self.ctx.g_plus || self.insns.get(pos as usize)?.raw.first() != Some(&0xc4) {
+            return None;
+        }
+        let anchor = self.record_anchor(pos)?;
+        let leaf = self.far_leaf(pos)?;
+        if leaf.index != Some(0) || leaf.width != 1 || leaf.reg != 0
+            || !matches!(leaf.disp, -1 | 1) || leaf.end != pos + 8 { return None; }
+        let low = -leaf.disp;
+        let name = format!("Triples{anchor}{}", if low == 1 { "Left" } else { "Right" });
+        let view = format!("array[{low}..765] of Byte absolute {anchor}");
+        if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &view) { return None; }
+        Some((format!("{name}[{anchor} * 3]"), name, view))
+    }
+
     fn record_anchor(&self, pos: i64) -> Option<String> {
         let &[0xc4, 0x7e, disp @ 1..=127] = self.insns.get(pos as usize)?.raw.as_slice() else {
             return None;
@@ -23,31 +38,17 @@ impl Engine {
         let (count, test, views) = match v.first()?.raw.first()? {
             0xc4 => {
                 let v = v.get(..10)?;
-                let anchor = self.record_anchor(pos)?;
-                let &[0x26, 0x8a, 0x45, disp @ (1 | 255)] = v[7].raw.as_slice() else {
-                    return None;
-                };
+                let (selector, name, view) = self.shifted_triple(pos)?;
                 let &[0x3c, value] = v[8].raw.as_slice() else {
                     return None;
                 };
-                if v[1].raw != [0x26, 0x8a, 5]
-                    || v[2].raw != [0x30, 0xe4]
-                    || v[3].raw != [0x8b, 0xf0]
-                    || v[4].raw != [0xd1, 0xe0]
-                    || v[5].raw != [0x01, 0xf0]
-                    || v[6].raw != [0x03, 0xf8]
-                    || !matches!(v[9].raw.as_slice(), [0x75, _])
-                {
+                if !matches!(v[9].raw.as_slice(), [0x75, _]) {
                     return None;
                 }
                 // The lower bound folds into the displacement. TPC 7.0
                 // emits MOV AL / CMP AL for a singleton set; equality
                 // would compare the memory operand directly.
-                let low = -i16::from(disp as i8);
-                let name = format!("Triples{anchor}{}", if low == 1 { "Left" } else { "Right" });
-                let high = 3 * u16::from(u8::MAX);
-                let view = format!("array[{low}..{high}] of Byte absolute {anchor}");
-                let test = format!("{name}[{anchor} * 3] in [{value}]");
+                let test = format!("{selector} in [{value}]");
                 (10, test, vec![(name, view)])
             }
             0x8a => {
@@ -144,6 +145,17 @@ mod tests {
         assert_eq!(e.found.conds[&0], (25, "  if TriplesA0Left[A0 * 3] in [1] then".into(), 24));
         assert_eq!(e.ctx.index_views["TriplesA0Left"], "array[1..765] of Byte absolute A0");
         assert!(!e.consumed.contains(&11));
+    }
+
+    #[test]
+    fn shifted_selector_keeps_all_case_arms() {
+        let mut code = SINGLE[..24].to_vec();
+        code[23] = 3;
+        code.extend([0x90, 0xeb, 5, 0x3c, 2, 0x75, 1, 0x90, 0x90]);
+        let mut e = engine(&code, 12);
+        assert_eq!(e.attempt_case(0), crate::s1b::RowVerdict::Commit(8));
+        assert_eq!(e.found.cases[&0].3.len(), 2);
+        assert_eq!(e.ctx.index_views["TriplesA0Left"], "array[1..765] of Byte absolute A0");
     }
 
     #[test]

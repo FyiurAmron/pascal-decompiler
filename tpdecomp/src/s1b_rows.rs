@@ -16351,6 +16351,13 @@ impl Engine {
 
     /// Twin of `attempt_far_and`: far and-chain or short prefix test.
     pub fn attempt_far_and(&mut self, pos: i64) -> RowVerdict {
+        if self.insns.get(pos as usize).is_some_and(|i| i.raw.first() == Some(&0xc4))
+            && self.shifted_triple(pos).is_some()
+        {
+            if let RowVerdict::Commit(end) = self.attempt_case(pos) {
+                return RowVerdict::Commit(end);
+            }
+        }
         if let Some(stop) = self.far_record_predicate(pos) {
             return RowVerdict::Commit(stop);
         }
@@ -19701,7 +19708,15 @@ impl Engine {
             .filter(|i| i.raw.first() == Some(&0x3c))
             .and_then(|_| self.array_first_char(pos as usize));
         let mut retained_al = false;
-        if let Some((text, kind, chain)) = self.retained_case_selector(pos as usize) {
+        let mut selector_view = None;
+        if let Some((text, name, view)) = self.shifted_triple(pos) {
+            selector_view = Some((name, view));
+            retained_al = true;
+            require_multiple_arms = true;
+            sel_text = Some(text);
+            sel_kind = Some("byte".into());
+            chain_pos = Some(pos + 8);
+        } else if let Some((text, kind, chain)) = self.retained_case_selector(pos as usize) {
             retained_al = matches!(kind.as_str(), "byte" | "char" | "shortint");
             require_multiple_arms = true;
             sel_text = Some(text);
@@ -19929,7 +19944,10 @@ impl Engine {
             .get(&end)
             .copied()
             .unwrap_or(self.insns.len() as i64);
-        for m in pos..end_pos {
+        // A branch to the selector reloads AL. Only entries past that
+        // load would skip part of the shifted index calculation.
+        let first_checked = pos + i64::from(selector_view.is_some());
+        for m in first_checked..end_pos {
             let addr = self.insns[m as usize].addr;
             if let Some(origins) = self.jumpers.get(&addr) {
                 for origin in origins.iter() {
@@ -19980,6 +19998,9 @@ impl Engine {
         let chain_addr = self.insns[chain_pos as usize].addr;
         if let Some(key) = selector_cross {
             self.found.crossed.insert(key);
+        }
+        if let Some((name, view)) = selector_view {
+            self.ctx.index_views.insert(name, view);
         }
         self.found.cases.insert(
             start,
