@@ -6898,11 +6898,38 @@ impl Engine {
             return RowVerdict::Next;
         }
         let join = jmp.branch_target.unwrap();
-        if target != insn_end(jmp) || join <= insn_end(jmp) {
+        if target != insn_end(jmp) {
             return RowVerdict::Next;
         }
         let taken_rel = if text == "<>" { "=" } else { "<>" };
         let variable = variable.unwrap();
+        if join < first_addr {
+            // TPC measures a possible short back edge from the end of
+            // the Jcc, three bytes before the end of the expanded form.
+            // See tests/native_near_string_until.rs.
+            let jcc = &self.insns[(stop - 1) as usize];
+            if !matches!(jcc.raw.as_slice(), [0x74 | 0x75, 3]) || jcc.reloc
+                || !matches!(jmp.raw.as_slice(), [0xe9, _, _])
+                || join - jmp.addr >= -128
+                || self.consumed.contains(&stop)
+                || self.insns[pos as usize + 1..=stop as usize].iter()
+                    .any(|ins| self.jumpers.contains_key(&ins.addr))
+                || !self.loop_ok(join, pos, target)
+            {
+                return RowVerdict::Next;
+            }
+            let literal = s1b_help::pas_string_literal(&self.ctx.record_text[&literal]);
+            let line = format!("  until {} {taken_rel} {literal};", variable.0);
+            if line.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Next;
+            }
+            self.consumed.extend(pos..=stop);
+            self.found.repeats.insert(first_addr, (join, target, line));
+            return RowVerdict::Commit(stop + 1);
+        }
+        if join <= target {
+            return RowVerdict::Next;
+        }
         let line = format!(
             "  if {} {taken_rel} {} then",
             variable.0,
