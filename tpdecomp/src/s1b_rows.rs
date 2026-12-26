@@ -9548,9 +9548,31 @@ impl Engine {
         };
         let cond_text =
             format!("{name}[{index}] {cond} {}", cmp_ins.raw[4]);
-        let bounded = adjust > 0 && !widened && s1a::biased_byte_bound(
-            &self.insns, pos as usize, loadpos as usize, depth, adjust,
-        ).is_some_and(|limit| limit < layout.unwrap().0);
+        // Zero extension bounds a Byte index without a counted loop.
+        // Permit a nested distant goto only when its short skip rejoins
+        // the outer table guard (tests/native_biased_byte_exit.rs).
+        let count = layout.unwrap().0;
+        let bounded = adjust > 0 && if widened {
+            adjust + i64::from(u8::MAX) < count && jcc.branch_target
+                .and_then(|target| self.by_addr.get(&target))
+                .is_some_and(|&join| {
+                    if join < loadpos + 4 {
+                        return false;
+                    }
+                    let skip = &self.insns[join as usize - 2];
+                    let jump = &self.insns[join as usize - 1];
+                    !skip.reloc && !jump.reloc && skip.raw == [0x75, 3]
+                        && skip.branch_target == jcc.branch_target
+                        && jump.raw.first() == Some(&0xe9)
+                        && jump.branch_target.is_some_and(|dest| {
+                            dest - jump.end() > 127
+                                && (dest == self.ctx.body_end || self.by_addr.contains_key(&dest))
+                        })
+                })
+        } else {
+            s1a::biased_byte_bound(&self.insns, pos as usize, loadpos as usize, depth, adjust)
+                .is_some_and(|limit| limit < count)
+        };
         let length: i64 = self.insns[pos as usize..(loadpos + 2) as usize]
             .iter()
             .map(|i| i.raw.len() as i64)
@@ -9565,7 +9587,19 @@ impl Engine {
             jcc.branch_target.unwrap(),
             length,
         );
-        match self.commit_cond(Some(got), pos, Some(&cond_text)) {
+        // A direct Word index can guard a block ending in Exit. Keep
+        // the JNE destination outside the block, even for a shared join.
+        let exit_ok = loadpos == pos + 1 && entry.1 == "word" && jcc.id == X86_INS_JNE
+            && self.by_addr.get(&got.6).is_some_and(|&join| {
+                if join <= loadpos + 2 {
+                    return false;
+                }
+                let last = &self.insns[join as usize - 1];
+                !last.reloc && matches!(last.raw.as_slice(), [0xeb, _] | [0xe9, _, _])
+                    && last.branch_target == Some(self.ctx.body_end)
+                    && !s1a::shortenable_jump(last)
+            });
+        match self.commit_cond_scoped(Some(got), pos, Some(&cond_text), exit_ok, false) {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,
         }
