@@ -837,6 +837,24 @@ impl Engine {
         if let Some((segment, offset)) = ins.far_call {
             if Some(segment) == self.ctx.system_seg {
                 let name = self.ctx.helpers.get(&offset)?.name.clone();
+                if name == "upcase" {
+                    // UpCase returns only AL. Keep it confined to the immediate
+                    // character-to-string conversion, which ignores AH.
+                    let [before, _, after, _, ..] = self.insns.get((at - 1) as usize..)? else { return None };
+                    if before.raw != [0x50] || after.raw != [0x50] || !self.helper_named(at + 2, "str_of_char")
+                    {
+                        return None;
+                    }
+                    let Some(Slot::Word(value)) = m.stack.pop() else { return None };
+                    let arg = match value.kind.as_str() {
+                        "char" => value.text,
+                        "byte" => format!("Char({})", value.text),
+                        _ => return None,
+                    };
+                    m.ax = Some(Scalar { text: format!("UpCase({arg})"), kind: "char".into() });
+                    m.wide = false;
+                    return Some(Step::More);
+                }
                 return self.compose_runtime(m, &name);
             }
             return self.compose_stock_call(m, segment, offset);

@@ -660,6 +660,34 @@ mod tests {
     }
 
     #[test]
+    fn append_uppercase_byte_requires_character_conversion() {
+        let mut e = example(b"\x8d\xbe\xfc\xfd\x16\x57\xc4\x7e\x06\x06\x57\x9a\x01\x00\x03\x00\
+            \x8d\xbe\xfc\xfe\x16\x57\x8a\x46\xfc\x50\x9a\x02\x00\x03\x00\x50\
+            \x9a\x03\x00\x03\x00\x9a\x04\x00\x03\x00\xc4\x7e\x06\x06\x57\x68\xff\x00");
+        e.ctx.allow_temps = true;
+        e.ctx.sub_sp = 516;
+        e.ctx.frame_locals.clear();
+        e.ctx.frame_locals.insert(4, ("Key".into(), "byte".into()));
+        e.ctx.slots.insert(0, ParamSlotMirror {
+            offset: 6, size: 4, is_var: true, typename: "string".into(), capacity: None,
+            is_link: false, is_result: false,
+        });
+        for (off, name, pops) in [(1, "str_copy", 4), (2, "upcase", 2), (4, "str_append", 4)] {
+            e.ctx.helpers.insert(off, HelperMirror {
+                name: name.into(), pops, framed: false, note: String::new(),
+            });
+        }
+        assert!(matches!(e.attempt_compose(0), crate::s1b::RowVerdict::Next));
+        assert!(e.ctx.chain_temps.is_empty());
+        e.ctx.helpers.insert(3, HelperMirror {
+            name: "str_of_char".into(), pops: 2, framed: false, note: String::new(),
+        });
+        assert!(matches!(e.attempt_compose(0), crate::s1b::RowVerdict::Commit(21)));
+        assert_eq!(e.found.flats[&0].1, ["  A0 := A0 + UpCase(Char(Key));"]);
+        assert_eq!(e.ctx.chain_temps, [(516, 2), (260, 2)]);
+    }
+
+    #[test]
     fn fixed_concat_accepts_a_var_source_only_with_a_string_slot() {
         let mut e = example(b"\x8d\xbe\x00\xff\x16\x57\xc4\x7e\x06\x06\x57\x9a\x01\x00\x03\x00\
             \xbf\x0c\x00\x0e\x57\x9a\x02\x00\x03\x00\x8b\x7e\x04\x81\xc7\xea\xff\x16\x57\x6a\x04");

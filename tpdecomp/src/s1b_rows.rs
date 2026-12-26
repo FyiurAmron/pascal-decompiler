@@ -43,6 +43,8 @@ mod indexed_buffers;
 mod outer_char;
 #[path = "outer_string_concat.rs"]
 mod outer_string_concat;
+#[path = "guarded_append.rs"]
+mod guarded_append;
 #[path = "indexed_string_copy.rs"]
 mod indexed_string_copy;
 #[path = "record_call.rs"]
@@ -11852,7 +11854,7 @@ impl Engine {
         let Some(slot) = slot else {
             return RowVerdict::Next;
         };
-        if let Some(stop) = self.delete_last_character(pos, slot) {
+        if let Some(stop) = self.guarded_append(pos, slot).or_else(|| self.delete_last_character(pos, slot)) {
             return RowVerdict::Commit(stop);
         }
         let first = crate::span::at(&self.insns, pos);
