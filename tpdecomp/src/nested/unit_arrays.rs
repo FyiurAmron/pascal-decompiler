@@ -24,6 +24,8 @@ pub(crate) mod triple_store;
 pub(crate) mod fixed_strings;
 #[path = "string_rows.rs"]
 mod string_rows;
+#[path = "record_append.rs"]
+mod record_append;
 pub(crate) use lookup_store::rebase_lookups;
 
 #[derive(Default)]
@@ -34,6 +36,7 @@ pub(crate) struct Layout {
     strings: HashMap<i64, outer_strings::Evidence>,
     fixed: HashMap<i64, fixed_strings::Evidence>,
     string_rows: HashMap<i64, std::collections::BTreeSet<(i64, i64)>>,
+    records: HashMap<i64, std::collections::BTreeSet<(i64, i64)>>,
     views: HashMap<i64, (Arrays, LocalDeclarations)>,
     pub(crate) used: HashSet<(i64, String)>,
 }
@@ -48,6 +51,11 @@ impl Layout {
                     let Some(&owner) = ctx.nested_owners.get(&child) else { break };
                     if !ctx.compose {
                         layout.evidence.entry(owner).or_default().observe(&body.instructions, hops);
+                        if hops == 2 {
+                            layout.records.entry(owner).or_default().extend(
+                                body.instructions.windows(record_append::COUNT)
+                                    .filter_map(|code| record_append::shape(code, ctx)));
+                        }
                         layout.string_rows.entry(owner).or_default().extend(
                             body.instructions.iter().enumerate().filter_map(|(i, _)|
                                 string_rows::shape(&body.instructions[i..], ctx, hops)));
@@ -122,6 +130,9 @@ impl Layout {
             let count = text.locals.len();
             let frame = depth + text.locals.iter().map(|(_, _, size)| size).sum::<i64>();
             let mut arrays = evidence.declare(&mut text.locals, frame);
+            if let Some(keys) = self.records.remove(&text.start).filter(|set| !set.is_empty()) {
+                record_append::declare(&mut arrays, &mut text.locals, &keys);
+            }
             if let Some(keys) = self.matrices.remove(&text.start).filter(|set| !set.is_empty()) {
                 matrix_store::declare(&mut arrays, &mut text.locals, &keys);
             }
@@ -208,6 +219,7 @@ impl Engine {
             return None;
         }
         if let Some(stop) = self.unit_triple_store(pos)
+            .or_else(|| self.unit_record_append(pos))
             .or_else(|| self.unit_string_shift(pos))
             .or_else(|| self.unit_matrix_store(pos))
             .or_else(|| self.cell_matrix_store(pos))
