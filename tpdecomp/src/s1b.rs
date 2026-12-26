@@ -1067,9 +1067,47 @@ impl Engine {
         self.commit_cond(Some(got), pos, Some(&cond))
     }
 
+    // The short jump skips the entire test. A different path enters at
+    // MOV AL, so keep the goto and the condition as separate statements.
+    fn skipped_length_if(&mut self, pos: i64) -> Option<i64> {
+        let seq = self.insns.get(pos as usize..)?.get(..5)?;
+        let [skip, load, widen, cmp, branch] = seq else { return None };
+        let [0xeb, 1..=127] = skip.raw.as_slice() else { return None };
+        let [0xa0, lo, hi] = load.raw.as_slice() else { return None };
+        let join = branch.branch_target?;
+        if widen.raw != [0x30, 0xe4] || !matches!(branch.raw.as_slice(), [0x75, 1..=127])
+            || skip.branch_target != Some(join) || !self.by_addr.contains_key(&join)
+            || seq.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || seq.windows(2).any(|w| w[0].end() != w[1].addr)
+            || self.consumed.contains(&pos)
+        {
+            return None;
+        }
+        let depth = match cmp.raw.as_slice() {
+            [0x3b, 0x46, disp] => -i64::from(*disp as i8),
+            [0x3b, 0x86, a, b] => -i64::from(i16::from_le_bytes([*a, *b])),
+            _ => return None,
+        };
+        let off = i64::from(u16::from_le_bytes([*lo, *hi]));
+        let (name, kind) = self.variables_hm.get(&off)?;
+        let (index, ty) = self.ctx.frame_locals.get(&depth)?;
+        if kind != "string" || !matches!(ty.as_str(), "integer" | "word")
+            || depth < 2 || (depth <= 128) != (cmp.raw.len() == 3)
+        {
+            return None;
+        }
+        let text = format!("Length({}{name}) = {index}", self.ctx.prefix);
+        let (start, test) = (skip.addr, load.addr);
+        let got = ("length_index".into(), off, depth, false, 2, "jne".into(), join, branch.end() - test);
+        let stop = self.commit_cond(Some(got), pos + 1, Some(&text))?;
+        self.found.gotos.insert(start, (join, format!("  goto L{join:04X};"), test));
+        self.consumed.insert(pos);
+        Some(stop)
+    }
+
     /// Twin of `attempt_len_if`: length-byte header if.
     pub fn attempt_len_if(&mut self, pos: i64) -> RowVerdict {
-        if let Some(stop) = self.frame_length_equality(pos) {
+        if let Some(stop) = self.frame_length_equality(pos).or_else(|| self.skipped_length_if(pos)) {
             return RowVerdict::Commit(stop);
         }
         let got = s1a::len_cond(&self.insns, pos).map(
