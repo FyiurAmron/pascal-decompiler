@@ -13,13 +13,7 @@ impl Engine {
         {
             return None;
         }
-        let (name, kind) = self.outer_local(i64::from(i16::from_le_bytes([lo, hi])))?;
-        let capacity = if kind == "string" {
-            255
-        } else {
-            kind.strip_prefix("string[")?.strip_suffix(']')?.parse().ok()?
-        };
-        Some((name, capacity))
+        self.outer_string_slot(i64::from(i16::from_le_bytes([lo, hi])))
     }
 
     pub(super) fn outer_string_assignment(&mut self, pos: i64) -> Option<i64> {

@@ -1108,10 +1108,7 @@ impl Engine {
             return None;
         }
         let (name, kind) = self.outer_local(displacement)?;
-        if kind.starts_with("string") || kind == "pointer" {
-            return None;
-        }
-        let word = matches!(kind.as_str(), "word" | "integer");
+        let word = kind_size(&kind)? == 2;
         let value = Scalar { text: name.clone(), kind };
         m.outer = true;
         let alone = m.stack.is_empty() && m.write.is_none();

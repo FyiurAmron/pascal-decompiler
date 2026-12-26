@@ -95,6 +95,23 @@ pub fn mark_link(slots: &mut [ParamSlotMirror]) -> bool {
 pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
     let mut frame = OuterFrame::new();
     for (name, typ, size) in locals {
+        // carve_frame_arrays names array depths in hex and folds the
+        // lower bound into the displacement used by indexed accesses.
+        if let Some((bounds, cap)) = typ.strip_prefix("array[")
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.split_once("] of string["))
+        {
+            let Some(depth) = name.strip_prefix('L').and_then(|s| i64::from_str_radix(s, 16).ok()) else { continue };
+            let Some((lo, hi)) = bounds.split_once("..") else { continue };
+            let (Ok(lo @ 0..=1), Ok(hi), Ok(cap @ 1..=255)) =
+                (lo.parse::<i64>(), hi.parse::<u16>(), cap.parse::<i64>()) else { continue };
+            let stride = cap + 1;
+            if *size == (i64::from(hi) - lo + 1) * stride && *size > 0 && (*size..=32768).contains(&depth) {
+                let folded = depth + lo * stride;
+                frame.insert(depth, (name.clone(), format!("array:{folded}:{stride}:{lo}")));
+            }
+            continue;
+        }
         let kind = match typ.as_str() {
             "Integer" => "integer", "Word" => "word", "Byte" => "byte", "ShortInt" => "shortint",
             "string" if *size == 256 => "string",
@@ -156,6 +173,16 @@ impl Engine {
         let frame = self.ctx.outer_frames.get(&self.own_start()?)?;
         let (name, kind) = frame.get(&-displacement).cloned().filter(|_| displacement < 0)?;
         (!self.ctx.frame_locals.values().any(|(own, _)| own.eq_ignore_ascii_case(&name))).then_some((name, kind))
+    }
+
+    /// Resolve a declared short string and its maximum length.
+    pub(crate) fn outer_string_slot(&self, disp: i64) -> Option<(String, i64)> {
+        let (name, kind) = self.outer_local(disp)?;
+        let capacity = match kind.as_str() {
+            "string" => 255,
+            other => other.strip_prefix("string[")?.strip_suffix(']')?.parse::<u8>().ok()?,
+        };
+        (capacity > 0).then_some((name, i64::from(capacity)))
     }
 
     /// Whether `di` still holds the link before `at`: an earlier

@@ -227,7 +227,7 @@ impl Region {
     fn contains(self, depth: i64) -> bool { (self.lo..=self.hi).contains(&depth) }
 }
 
-fn displacement(bytes: &[u8]) -> Option<i64> {
+pub(crate) fn displacement(bytes: &[u8]) -> Option<i64> {
     match bytes {
         [byte] => Some(i64::from(*byte as i8)),
         [lo, hi] => Some(i64::from(i16::from_le_bytes([*lo, *hi]))),

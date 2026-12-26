@@ -25,6 +25,8 @@ pub(crate) mod frame_string_literal;
 pub(crate) mod field_remainder;
 #[path = "indexed_buffers.rs"]
 mod indexed_buffers;
+#[path = "outer_char.rs"]
+mod outer_char;
 #[path = "record_call.rs"]
 mod record_call;
 #[path = "outer_string.rs"]
@@ -6693,6 +6695,9 @@ impl Engine {
     /// Twin of `attempt_upcase`.
     pub fn attempt_upcase(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.compose {
+            if let Some(stop) = self.outer_char_store(pos) {
+                return RowVerdict::Commit(stop);
+            }
             if let Some(stop) = self.frame_indexed_upcase(pos) {
                 return RowVerdict::Commit(stop);
             }
