@@ -19,6 +19,20 @@ struct Scan<'a> {
     views: IndexMap<String, String>,
 }
 
+// These expressions contain numeric operands only. Break at whitespace,
+// keeping the physical lines under TPC's limit even for deep products.
+pub(crate) fn fold_indexed_real(statement: String) -> Option<String> {
+    if statement.len() <= STATEMENT_CAP {
+        return Some(statement);
+    }
+    if statement.contains('\'') {
+        return None;
+    }
+    let items = statement.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let lines = s1a::fold_call("  ", &items, "", "", 100, STATEMENT_CAP as i64);
+    lines.iter().all(|line| line.len() <= STATEMENT_CAP).then(|| lines.join("\n"))
+}
+
 impl Scan<'_> {
     fn raw(&self) -> Option<&[u8]> {
         let ins = self.engine.insns.get(self.at as usize)?;
@@ -94,12 +108,16 @@ impl Scan<'_> {
         self.at += 1;
         self.take(&[0xf7, 0xf9])?;
         self.take(&[0x92])?;
+        self.real_scale()?;
+        Some(Index { text: format!("Byte({pointer}^) mod {divisor}"), stride: 6, columns: 1, signed: false })
+    }
+
+    fn real_scale(&mut self) -> Option<()> {
         self.take(&[0x8b, 0xf8])?;
         self.take(&[0xd1, 0xe7])?;
         self.take(&[0x8b, 0xf7])?;
         self.take(&[0xd1, 0xe7])?;
-        self.take(&[0x01, 0xf7])?;
-        Some(Index { text: format!("Byte({pointer}^) mod {divisor}"), stride: 6, columns: 1, signed: false })
+        self.take(&[0x01, 0xf7])
     }
 
     fn index(&mut self) -> Option<Index> {
@@ -154,14 +172,32 @@ impl Scan<'_> {
     }
 
     fn leaf(&mut self, idx: Index) -> Option<(String, i64, bool)> {
-        if let Some(base) = self.displacement(0x8a, 0x85) {
+        let idx = if let Some(base) = self.displacement(0x8a, 0x85) {
             self.take(&[0x98])?;
-            self.take(&[0x99])?;
-            if self.helper()? != "int_to_real" {
-                return None;
+            let mut text = self.field(idx, base, false)?;
+            if self.take(&[0x99]).is_some() {
+                if self.helper()? != "int_to_real" {
+                    return None;
+                }
+                return Some((text, 0, false));
             }
-            return Some((self.field(idx, base, false)?, 0, false));
-        }
+            // A signed table subscript, optionally the difference of two
+            // fields. Only a single scale can leave the saved DX intact.
+            if self.take(&[0x8b, 0xd0]).is_some() {
+                let left = self.index()?;
+                if left.columns != 1 {
+                    return None;
+                }
+                let field = self.displacement(0x8a, 0x85)?;
+                self.take(&[0x98])?;
+                self.take(&[0x2b, 0xc2])?;
+                text = format!("{} - {text}", self.field(left, field, false)?);
+            }
+            self.real_scale()?;
+            Index { text, stride: 6, columns: 1, signed: true }
+        } else {
+            idx
+        };
         let base = self.triple(0x8b)?;
         Some((self.field(idx, base, true)?, 0, true))
     }
@@ -173,14 +209,18 @@ impl Scan<'_> {
         Some(name)
     }
 
-    fn assignment(&mut self) -> Option<String> {
-        let code = &self.engine.insns;
-        let mut saved = Vec::new();
+    fn operand(&mut self) -> Option<(String, i64, bool)> {
         let idx = match *self.raw()? {
             [0xc4, 0x7e, disp] => self.remainder_index(disp)?,
             _ => self.index()?,
         };
-        let mut acc = self.leaf(idx)?;
+        self.leaf(idx)
+    }
+
+    fn assignment(&mut self) -> Option<String> {
+        let code = &self.engine.insns;
+        let mut saved = Vec::new();
+        let mut acc = self.operand()?;
         loop {
             if s1a::push_acc(code, self.at) {
                 self.at += 3;
@@ -218,11 +258,25 @@ impl Scan<'_> {
 }
 
 impl Engine {
+    /// Stage only complete indexed leaves. The comparison parser handles
+    /// the arithmetic, accumulator saves and final branch.
+    pub(crate) fn indexed_real_operand(
+        &self, at: usize, views: &mut IndexMap<String, String>,
+    ) -> Option<(String, usize)> {
+        let mut scan = Scan { engine: self, at: at as i64, views: IndexMap::new() };
+        let (text, _, _) = scan.operand()?;
+        if scan.views.iter().any(|(name, view)| views.get(name).is_some_and(|prior| prior != view)) {
+            return None;
+        }
+        views.extend(scan.views);
+        Some((text, scan.at as usize))
+    }
+
     pub(crate) fn indexed_real_assignment(&mut self, pos: i64) -> Option<(String, i64)> {
         let mut scan = Scan { engine: self, at: pos, views: IndexMap::new() };
-        let line = scan.assignment()?;
+        let line = fold_indexed_real(scan.assignment()?)?;
         let stop = scan.at;
-        if line.len() > STATEMENT_CAP || (pos..stop).any(|i| {
+        if (pos..stop).any(|i| {
             let ins = &self.insns[i as usize];
             self.consumed.contains(&i) || (ins.reloc && ins.far_call.is_none())
                 || (i != pos && (self.label_addrs.contains(&ins.addr) || self.jumpers.contains_key(&ins.addr)))

@@ -1528,9 +1528,17 @@ impl Engine {
             return RowVerdict::Abort;
         }
         let statement = format!("  if {left} {relation} {right} then");
-        if statement.len() > crate::s1b::STATEMENT_CAP {
-            return RowVerdict::Abort;
-        }
+        let statement = if views.is_empty() {
+            if statement.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Abort;
+            }
+            statement
+        } else {
+            let Some(header) = crate::s1b_real_index::fold_indexed_real(statement) else {
+                return RowVerdict::Abort;
+            };
+            header
+        };
         let first_addr = self.insns[pos as usize].addr;
         self.ctx.index_views.extend(views);
         for n in pos..stop {

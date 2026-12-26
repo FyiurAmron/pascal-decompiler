@@ -5,82 +5,6 @@ use indexmap::IndexMap;
 use std::collections::HashMap;
 
 impl Engine {
-    fn signed_index(&self, at: usize, outer: bool) -> Option<String> {
-        let load = self.insns.get(at)?;
-        let (name, kind) = match (outer, load.raw.as_slice()) {
-            (false, [0x8a, 0x46, disp @ 128..=255]) => {
-                self.ctx.frame_locals.get(&(256 - i64::from(*disp)))?.clone()
-            }
-            (true, [0x36, 0x8a, 0x45, disp]) => self.outer_local(i64::from(*disp as i8))?,
-            _ => return None,
-        };
-        if self.insns.get(at + 1)?.raw != [0x98] {
-            return None;
-        }
-        match kind.as_str() {
-            "byte" => Some(format!("ShortInt({name})")),
-            "shortint" => Some(name),
-            _ => None,
-        }
-    }
-
-    fn indexed_operand(&self, start: usize) -> Option<(String, usize, String, String)> {
-        let raw = |i: usize| self.insns.get(i).filter(|ins| !ins.reloc).map(|ins| ins.raw.as_slice());
-        let outer = raw(start)? == [0x8b, 0x7e, 4];
-        if outer && !self.has_link() {
-            return None;
-        }
-        let mut at = start + usize::from(outer);
-        let mut index = self.signed_index(at, outer)?;
-        at += 2;
-        let &[0x6b, dest, stride @ 1..=127] = raw(at)? else { return None };
-        at += 1;
-        let mut columns = 1;
-        match dest {
-            0xf8 => {}
-            0xc0 if raw(at)? == [0x8b, 0xd0] => {
-                let row = self.signed_index(at + 1, outer)?;
-                let &[0x6b, 0xf8, pitch @ 1..=127] = raw(at + 3)? else { return None };
-                if pitch <= stride || pitch % stride != 0 || raw(at + 4)? != [0x03, 0xfa] {
-                    return None;
-                }
-                columns = pitch / stride;
-                index = format!("{row},{index}");
-                at += 5;
-            }
-            _ => return None,
-        }
-
-        let &[op, 0x85, lo, hi] = raw(at)? else { return None };
-        let base = i64::from(u16::from_le_bytes([lo, hi]));
-        let ty = match op {
-            0x8b => {
-                for (n, reg) in [(1, 0x9d), (2, 0x95)] {
-                    let [l, h] = u16::try_from(base + 2 * n as i64).ok()?.to_le_bytes();
-                    if raw(at + n)? != [op, reg, l, h] {
-                        return None;
-                    }
-                }
-                at += 3;
-                "Real"
-            }
-            0x8a if raw(at + 1)? == [0x98] && raw(at + 2)? == [0x99]
-                && real_helper(&self.ctx, self.insns.get(at + 3)?).as_deref() == Some("int_to_real") =>
-            {
-                at += 4;
-                "ShortInt"
-            }
-            _ => return None,
-        };
-        if self.insns[start..at - 1].iter().any(|ins| ins.reloc) {
-            return None;
-        }
-        let (access, name, view) = self.ds_index_view(
-            base, i64::from(stride), i64::from(columns), &index, ty, true,
-        )?;
-        Some((access, at, name, view))
-    }
-
     pub(crate) fn indexed_real_cmp(
         &mut self,
         pos: i64,
@@ -92,13 +16,7 @@ impl Engine {
         let mut at = usize::try_from(pos).ok()?;
         let mut leaves = HashMap::new();
         loop {
-            if let Some((text, end, name, view)) = self.indexed_operand(at) {
-                if views.get(&name).or_else(|| self.ctx.index_views.get(&name))
-                    .is_some_and(|prior| prior != &view)
-                {
-                    return None;
-                }
-                views.insert(name, view);
+            if let Some((text, end)) = self.indexed_real_operand(at, views) {
                 leaves.insert(at as i64, (text, end as i64));
                 at = end;
                 continue;
