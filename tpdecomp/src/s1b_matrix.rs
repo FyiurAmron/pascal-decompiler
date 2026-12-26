@@ -150,6 +150,48 @@ impl<'a> Matrix<'a> {
 }
 
 impl Engine {
+    // G+ emits a constant Real as three word immediates sharing one DI.
+    // Keep the packed view provisional until the whole triple is safe.
+    fn matrix_real_literal(&mut self, pos: i64) -> Option<(i64, String)> {
+        let code = self.insns.get(pos as usize..)?;
+        let mut reader = Matrix { ctx: &self.ctx, code, views: IndexMap::new() };
+        let (width, columns, index) = match imul_immediate(code.get(2)?)? {
+            (7, ImulSource::Register(0), _) => {
+                let index = reader.signed_index()?;
+                (reader.scale(7)?, 1, index)
+            }
+            (0, ImulSource::Register(0), _) => {
+                let (pitch, width, col, row) = reader.address()?;
+                if pitch <= width || pitch % width != 0 { return None; }
+                (width, pitch / width, format!("{row},{col}"))
+            }
+            _ => return None,
+        };
+        let mut raw = [0; 6];
+        let mut base = 0;
+        for (i, word) in raw.chunks_exact_mut(2).enumerate() {
+            let [0xc7, 0x85, lo, hi, a, b] = *reader.next()?.raw.as_slice() else { return None };
+            let at = i64::from(u16::from_le_bytes([lo, hi]));
+            if i == 0 { base = at; }
+            if at != base + 2 * i as i64 || i8::try_from(at as i16).is_ok() { return None; }
+            word.copy_from_slice(&[a, b]);
+        }
+        let count = code.len() - reader.code.len();
+        let stop = pos + count as i64;
+        if raw[0] == 0 && raw != [0; 6]
+            || self.ctx.linked_prefix_end.is_some_and(|end| base < end)
+            || code[1..count].iter().any(|i| self.label_addrs.contains(&i.addr))
+            || self.straight_group(pos, count)? != stop
+        {
+            return None;
+        }
+        let (lhs, name, view) = self.ds_index_view(base, width, columns, &index, "Real", true)?;
+        let line = format!("  {lhs} := {};", crate::s1b_help::real_literal(&raw));
+        if line.len() > STATEMENT_CAP { return None; }
+        self.ctx.index_views.insert(name, view);
+        Some((stop, line))
+    }
+
     // TPC reuses the static link for the two signed subscripts but
     // recomputes the entire address after the conditional jump.
     // TPC saves the negated byte in DL while recomputing the same
@@ -251,6 +293,12 @@ impl Engine {
 
     pub(crate) fn matrix_byte_store(&mut self, pos: i64) -> Option<(i64, String)> {
         let code = self.insns.get(pos as usize..)?;
+        if [3, 8].into_iter().any(|i| code.get(i).is_some_and(|ins| ins.raw.starts_with(&[0xc7, 0x85]))) {
+            if let Some(store) = self.matrix_real_literal(pos) {
+                return Some(store);
+            }
+        }
+        let code = self.insns.get(pos as usize..)?;
         let mut reader = Matrix { ctx: &self.ctx, code, views: IndexMap::new() };
         let line = reader.statement()?;
         let used = &code[..code.len() - reader.code.len()];
@@ -283,6 +331,40 @@ mod tests {
         ctx.variables.insert(65, ("J".into(), "byte".into()));
         ctx.program_gaps.insert(256, 7606);
         Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn real_fields_require_three_adjacent_words_and_canonical_zero() {
+        for matrix_index in [false, true] {
+            let mut e = matrix();
+            let mut bytes = if matrix_index {
+                e.insns[..8].iter().flat_map(|i| i.raw.iter().copied()).collect::<Vec<_>>()
+            } else {
+                vec![0xa0, 64, 0, 0x98, 0x6b, 0xf8, 9]
+            };
+            let base = if matrix_index { 0x0fa1u16 } else { 0x0106 };
+            for (offset, value) in [(0, 0x85u16), (2, 0), (4, 0x2000)] {
+                bytes.extend([0xc7, 0x85]);
+                bytes.extend((base + offset).to_le_bytes());
+                bytes.extend(value.to_le_bytes());
+            }
+            e.ctx.body_end = bytes.len() as i64;
+            let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), e.ctx, false);
+            let first = e.insns.len() - 3;
+            for (ins, byte) in [(first + 1, 2), (first, 4)] {
+                let old = e.insns[ins].raw[byte];
+                e.insns[ins].raw[byte] = 0;
+                assert!(e.matrix_byte_store(0).is_none());
+                assert!(e.ctx.index_views.is_empty());
+                e.insns[ins].raw[byte] = old;
+            }
+            let expected = if matrix_index {
+                "  R0FA1.A[ShortInt(Data.I),ShortInt(Data.J)].V := 20.0;"
+            } else {
+                "  R0106.A[ShortInt(Data.I)].V := 20.0;"
+            };
+            assert_eq!(e.matrix_byte_store(0), Some((first as i64 + 3, expected.into())));
+        }
     }
 
     #[test]
