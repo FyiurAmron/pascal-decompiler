@@ -29,7 +29,21 @@ No explanations, finished items or narration shall be placed here.
 - Grind until byte-perfect 100% Pascal, or <100% with strongly-proven
   non-Pascal injected asm.
 
-### 2. General
+### 2. OTCHLAN source quality
+
+- Lower the 74 gotos pinned by `otchlan_goto_ratchet`: shared exits out of
+  nested blocks (23 to one label in TPD13ED.PAS), backward jumps from inside
+  a block, and jumps to a shared tail.
+- Lower the 136 gotos pinned by `digiwarr_goto_ratchet`.
+- Declare globals that hold only 0 and 1 as Boolean.
+- Extend arrays over the following gap when it is a whole number of elements.
+- Choose the low bound of an indexed array from its index range (G457B, G3732).
+- Declare parameters with the type that every use casts to, and `@x` pointer
+  parameters as typed `var` parameters.
+- Spell bytes that come from string elements or ReadKey as Char.
+- Drop filler locals that the compiler's own alignment recreates.
+
+### 3. General
 
 - Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
   for `tools/tpc-static`, `tools/tpc-aot` and stock emu2.
@@ -37,8 +51,8 @@ No explanations, finished items or narration shall be placed here.
 - Check split data placement when a symbolic consumer keeps the section
   after the gap live.
 - Make every project in `corpus/synthetic` pure Pascal (listed in
-  `tests/native_corpus/synthetic_link.json`). Remove the remaining 3,290
-  assembly instructions (2,444 in mains and 846 in units) across 43
+  `tests/native_corpus/synthetic_link.json`). Remove the remaining 3,218
+  assembly instructions (2,412 in mains and 806 in units) across 43
   projects. Remove `SYSLINK.OBJ` and `SYSTEM.TPU` dependencies in 36.
   Preserve all 143 exact links and compare the application sources with
   an isolated standalone build without installed stock libraries.

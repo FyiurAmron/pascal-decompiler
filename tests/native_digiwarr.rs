@@ -2,6 +2,9 @@
 
 use tpdecomp_rs::bundle_render::BundleFiles;
 
+#[path = "native_helpers/gotos.rs"]
+mod gotos;
+
 const RAW: &[u8] = include_bytes!("../corpus/DIGIWARR.EXE");
 
 #[test]
@@ -41,8 +44,7 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
     let files = &digiwarr_source_plan().sources;
     for (unit, edges) in [
         ("TPD0176.PAS", &["je L9280"][..]),
-        ("TPD0C6B.PAS", &["goto L633D;", "goto L6420;",
-                          "goto L3711;", "jmp L3711", "jae L3743", "jmp L8A3C"][..]),
+        ("TPD0C6B.PAS", &["goto L3711;", "jmp L3711", "jae L3743", "jmp L8A3C"][..]),
     ] {
         let text = &files[unit];
         for &edge in edges {
@@ -58,9 +60,16 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
         ("TPD0176.PAS", "L16", 14, ' ', 2),
         ("TPD0C6B.PAS", "L10", 8, 'd', 1),
     ] {
-        let body = format!("while Length({local}) < {limit} do begin\n    {local} := {local} + '{pad}';\n  end;");
-        assert_eq!(files[unit].matches(&body).count(), count, "{unit}: {body}");
+        let body = format!("while Length({local}) < {limit} do begin\n{local} := {local} + '{pad}';\nend;");
+        let text = files[unit].lines().map(str::trim).collect::<Vec<_>>().join("\n");
+        assert_eq!(text.matches(&body).count(), count, "{unit}: {body}");
     }
+}
+
+/// Lower a count when a goto finds its structured form. Never raise one.
+#[test]
+fn digiwarr_goto_ratchet() {
+    gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0176.PAS", 22), ("TPD0C6B.PAS", 95), ("TPD174C.PAS", 19)]);
 }
 
 #[test]
@@ -83,8 +92,7 @@ fn bare_piece_call_across_label_declines() {
     } else {
         assert_eq!(mode, "1");
         // The final case arm returns to the loop after the call.
-        assert!(text.contains("    119: TPD_CODE_PREFIX_01;\n  end;\n  goto L0960;\n"));
-        assert!(text.contains("  L0960:\n"));
+        assert!(text.contains("      119: TPD_CODE_PREFIX_01;\n    end;\n  until False;\n"));
         assert!(!text.contains("call TPD_CODE_PREFIX_01"));
     }
 }

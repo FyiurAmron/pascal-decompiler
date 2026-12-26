@@ -2593,3 +2593,10 @@ one workspace level below the accumulator.
   never regresses a procedure it cannot place. Pins in
   `tests/test_common.py`
   (`test_tpu_line_tables_relay_bundle_bodies`).
+- Gotos with a structured spelling of the same bytes become `for`, `while`,
+  `repeat`, `if`/`else`, `Break` or `Continue` (`tpdecomp/src/s1b_structure.rs`,
+  probe `probes/py/structured_jump_probe.py`). Loops convert before guards and
+  inner constructs before outer ones, until nothing changes. A block must nest
+  with every other recovered shape, and no goto may enter it. Pins in
+  `tests/native_structured_jumps.rs`; per-source ratchets in
+  `tests/native_otchlan.rs` and `tests/native_digiwarr.rs`.

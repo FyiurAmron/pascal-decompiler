@@ -1,5 +1,7 @@
 #![cfg(not(feature = "python"))]
 
+#[path = "native_helpers/gotos.rs"]
+mod gotos;
 #[path = "native_helpers/otchlan.rs"]
 mod otchlan;
 
@@ -390,14 +392,26 @@ mod splice_source {
             .filter(|line| line.starts_with("until ") && !local.is_match(line))
             .collect();
         assert_eq!(untils, [
+            "until False;",
+            "until False;",
             "until (G0C36 = 'm') or (G0C36 = 'k');",
             "until (L1 = 't') or (L1 = 'n');",
             "until KeyPressed;",
+            "until Byte(L1) = L3;",
+            "until G027C = 'quit';",
             "until KeyPressed;",
             "until A1[1] <> ' ';",
             "until (L1290 = L778) or (L1290 = L1034);",
             "until (L1290 = L778) or (L1290 = L1034);",
             "until G02FA = 5;",
+        ]);
+    }
+
+    /// Lower a count when a goto finds its structured form. Never raise one.
+    #[test]
+    fn otchlan_goto_ratchet() {
+        super::gotos::assert_gotos(plan(), &[
+            ("OTCHLAN.PAS", 39), ("TPD0D57.PAS", 10), ("TPD13ED.PAS", 23), ("TPD17C6.PAS", 2),
         ]);
     }
 
@@ -895,7 +909,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(host().contains("  G1270: array[1..5] of T1270;"));
         assert!(host().contains("  T1270 = record\n    F0000: string[70];\n  end;"));
         for line in ["  if L514 = A0 then G1270[L257].F0000 := '****';",
-            "  if G1270[L1].F0000 = '****' then goto L090D;", "  WriteLn(L256, G1270[L292].F0000);",
+            "  if G1270[L1].F0000 = '****' then Break;", "for L292 := 1 to 5 do WriteLn(L256, G1270[L292].F0000);",
             "L514 := Copy(G1270[L257].F0000, 1, 4);", "  for G104E := 1 to 5 do ReadLn(L512, G1270[G104E].F0000);"] {
             assert!(main_source().contains(line), "{line}");
         }
@@ -967,13 +981,13 @@ fn one_sided_boolean_result_on_both_native_routes() {
             "  if G46D0[A0].F0004 <> 0 then begin\n    L520 := '';\n    Str(G46D0[A0].F0004, L2094);\n  end;\n",
         ));
         assert!(main_source().contains("  if G46D0[A0].F0004 <> 0 then TPD0D57.P595B(L264, G01B0);\n"));
-        assert!(plan().sources["TPD17C6.PAS"].contains("  goto L36FC;\n"));
+        assert!(plan().sources["TPD17C6.PAS"].contains("if G58CA[L1].F0002 "));
     }
 
     #[test]
     fn lone_inc_spells_inc_call() {
-        assert!(plan().sources["TPD13ED.PAS"].contains("    Inc(L257);\n    L0499:\n    G3732[L257] := 0;"));
-        assert!(host().contains("Inc(G31E4);"));
+        assert!(plan().sources["TPD13ED.PAS"].contains("  for L257 := 1 to 30 do begin\n    G3732[L257] := 0;\n  end;"));
+        assert!(host().contains("for G31E4 := 1 to 100 do"));
     }
 
     #[test]
@@ -1020,8 +1034,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let main = main_source();
         assert_eq!(main.matches(concat!("  L258 := G02FA;\n  L260 := G02FC;\n",
             "  L262 := G02FE;\n  L264 := G0300;\n")).count(), 2);
-        assert!(main.contains(concat!("    G02FA := L2828;\n    G02FC := L2830;\n",
-            "    G02FE := L2832;\n    G0300 := L2834;\n")));
+        assert!(main.contains(concat!("        G02FA := L2828;\n        G02FC := L2830;\n",
+            "        G02FE := L2832;\n        G0300 := L2834;\n")));
         let unit = &plan().sources["TPD17C6.PAS"];
         assert!(unit.contains("  for Integer(L514) := L516 to L518 do begin\n"));
         assert!(!unit.contains("L1640: Word;"));
@@ -1089,9 +1103,9 @@ fn one_sided_boolean_result_on_both_native_routes() {
 
     #[test]
     fn unit_0d57_p22fd_streq_demotes_via_param_goto() {
-        for line in ["  if G3048[L782]^.F0000 = A2 then goto L2393;",
-            "  if A0 <> 1 then goto L261D;", "  if A0 <> 2 then goto L2B7E;",
-            "  if A0 <> 3 then goto L2D22;", "  if A0 <> 4 then goto L2F86;"] {
+        for line in ["    if G3048[L782]^.F0000 = A2 then Break;",
+            "  if A0 = 1 then begin", "  if A0 = 2 then begin",
+            "  if A0 = 3 then begin", "  if A0 = 4 then begin"] {
             assert!(host().contains(line), "{line}");
         }
         assert_eq!(host().matches("call TPDR1BAE + 0B5Bh").count(), 0);
@@ -1141,10 +1155,10 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let main = main_source();
         assert!(main.contains("ArrL1636: array[1..5] of Byte absolute L1636;"));
         assert!(main.contains("ArrL1636[L2] := Ord(TPD_CODE_PREFIX_03(L65E[L2]));"));
-        let dispatch = main.split_once("\n  case L65E[L2][1] of\n").unwrap().1
-            .split_once("\n  end;").unwrap().0;
-        assert!(dispatch.starts_with("    '~': TPD_CODE_PREFIX_02(L65E[L2]);\n"));
-        assert!(dispatch.ends_with("\n  else TPD0D57.P65FA(L65E[L2]);"));
+        let dispatch = main.split_once("\n        case L65E[L2][1] of\n").unwrap().1
+            .split_once("\n        end;").unwrap().0;
+        assert!(dispatch.starts_with("          '~': TPD_CODE_PREFIX_02(L65E[L2]);\n"));
+        assert!(dispatch.ends_with("\n        else TPD0D57.P65FA(L65E[L2]);"));
         assert!(!main.contains("bp + di - 665h"));
     }
 
@@ -1194,12 +1208,12 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn main_threaded_copy_chain() {
         let main = main_source();
-        let dispatch = main.split_once("\n  case L65E[L2][1] of\n").unwrap().1
-            .split_once("\n  end;").unwrap().0;
-        let caret = dispatch.split_once("\n    '^': begin\n").unwrap().1
-            .split_once("\n    end;").unwrap().0;
-        assert!(caret.lines().any(|line| line == "      if L692[L3][1] = L1684[1] then G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L692[L3], 3, Length(L692[L3])));"));
-        assert!(dispatch.lines().any(|line| line == "    '+': G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L65E[L2], 2, Length(L65E[L2])));"));
+        let dispatch = main.split_once("\n        case L65E[L2][1] of\n").unwrap().1
+            .split_once("\n        end;").unwrap().0;
+        let caret = dispatch.split_once("\n          '^': begin\n").unwrap().1
+            .split_once("\n          end;").unwrap().0;
+        assert!(caret.lines().any(|line| line.trim() == "if L692[L3][1] = L1684[1] then G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L692[L3], 3, Length(L692[L3])));"));
+        assert!(dispatch.lines().any(|line| line.trim() == "'+': G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L65E[L2], 2, Length(L65E[L2])));"));
     }
 
     #[test]
@@ -1225,14 +1239,14 @@ fn one_sided_boolean_result_on_both_native_routes() {
 
     #[test]
     fn word_const_frame_spells_const() {
-        assert!(main_source().contains("  L292 := 200;\n  goto L0FA3;\n"));
+        assert!(main_source().contains("  for L292 := 200 to 210 do WriteLn(L256, G46D0[L292].F0002);\n"));
     }
 
     #[test]
     fn ifield_zero_store_spells_zero() {
         let main = main_source();
-        assert!(main.contains(concat!("    G58CA[L1567].F0002 := 0;\n", "    G58CA[L1566].F0000 := 0;\n",
-            "    G58CA[L1567].F0000 := 0;\n", "    G58CA[L1566].F0002 := 0;\n")));
+        assert!(main.contains(concat!("            G58CA[L1567].F0002 := 0;\n", "            G58CA[L1566].F0000 := 0;\n",
+            "            G58CA[L1567].F0000 := 0;\n", "            G58CA[L1566].F0002 := 0;\n")));
         assert_eq!(main.matches("G58CA[L1566].F0000 := 0;").count(), 5);
         assert_eq!(main.matches("G58CA[L1566].F0002 := 0;").count(), 4);
         let unit = &plan().sources["TPD17C6.PAS"];
@@ -1265,8 +1279,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn ifield_byte_field_spells_byte() {
         let unit = &plan().sources["TPD13ED.PAS"];
         for line in ["    if G31EA[L259].F0001 > 100 then begin\n",
-            "    if (G31EA[L259].F0001 < 100) and (L261 = 1) then begin\n",
-            "    if G31EA[L516].F0001 >= 75 then goto L33F0;\n",
+            "(G31EA[L259].F0001 < 100) and (L261 = 1) then begin\n",
+            "    if G31EA[L516].F0001 < 75 then begin\n",
             "    G31EA[L257].F0001 := 1;\n", "    G31EA[L1].F0021 := 0;\n"] {
             assert!(unit.contains(line), "{line}");
         }
@@ -1316,7 +1330,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             "if (L768[1] <> '-') and (A0) and (G37AD[L1538] = 0) then begin", "if G37AD[L1544] <> 0 then begin",
             "if (not A0) and (G37AD[L1538] <> 0) then begin",
             "if (G3732[L2] < 0) and (G37AD[L2] <> 0) then begin",
-            "if G37AD[L1] = 0 then goto L3A08;", "  L3A08:\n  if L1 <> 60 then goto L391B;"] {
+            "  for L1 := 10 to 60 do begin\n    if G37AD[L1] <> 0 then begin"] {
             assert_eq!(unit.matches(line).count(), 1, "{line}");
         }
         assert!(!unit.contains("cmp byte ptr [di + 37ADh], 0"));
@@ -1617,9 +1631,9 @@ fn one_sided_boolean_result_on_both_native_routes() {
     }
 
     #[test]
-    fn prefix_24_boolean_param_gotos() {
-        assert!(main_source().contains("  if not A1 then goto L98AD;"));
-        assert!(main_source().contains("  if not A2 then goto L9A8D;"));
+    fn prefix_24_boolean_param_guards() {
+        assert!(main_source().contains("    if A1 then begin\n"));
+        assert!(main_source().contains("    if A2 then begin\n"));
     }
 
     #[test]
@@ -1734,8 +1748,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn main_strempty_or_fuses_field_rungs() {
         let main = main_source();
-        assert!(main.contains(concat!("    for L2824 := 1 to 20 do begin\n",
-            "      if (G0346[L2824].F0000 = '') or ",
+        assert!(main.contains(concat!("        for L2824 := 1 to 20 do begin\n",
+            "          if (G0346[L2824].F0000 = '') or ",
             "(G0346[L2824].F0000 = L2900) then begin")));
         assert!(!main.contains("cmp word ptr [bp - 0B08h], 14h"));
     }
@@ -1902,8 +1916,7 @@ fn unit_copy_adjusted_length_index() {
 #[test]
 fn copy_length_index_compare_breaks() {
     let text = &source_plan().sources["TPD17C6.PAS"];
-    assert!(text.contains("    if L770[Length(Copy(A0, 1, L257))] = ';' then goto L00BB;"));
-    assert!(!text.contains("L00B1:"));
+    assert!(text.contains("    if L770[Length(Copy(A0, 1, L257))] = ';' then Break;"));
 }
 
 #[test]

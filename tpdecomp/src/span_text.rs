@@ -361,6 +361,10 @@ pub(crate) fn convert_span(
     if let Some((depth, _)) = result_slot {
         engine.ctx.frame_locals.shift_remove(&depth);
     }
+    // Statements of a forged TPU must keep its recorded line budget.
+    if origin != SpanOrigin::ForgedTpu {
+        crate::s1b_structure::structure(&mut engine);
+    }
     let ctx = &engine.ctx;
     // The declaration makes TPC copy a value string. A copy that stays in
     // the body would run twice.
@@ -496,8 +500,9 @@ pub fn recover_span_text(
     insns: Vec<MInsn>, context: SpanCtx,
 ) -> (Engine, Option<SpanText>) {
     let standard = context.standard_files.clone().unwrap_or_else(|| [0x06A2, 0x07A2].into_iter().collect());
-    let (engine, ok) = crate::s1b_drive::linked_shapes(insns, context, standard);
+    let (mut engine, ok) = crate::s1b_drive::linked_shapes(insns, context, standard);
     let text = if ok {
+        crate::s1b_structure::structure(&mut engine);
         structure_span_for_source(
             &engine.insns, &engine.found, engine.ctx.body_start, engine.ctx.body_end, engine.ctx.main_body,
         )
@@ -948,6 +953,8 @@ impl Emitter<'_> {
                 return None;
             }
             self.emit_range(body, tail, level + 1)?;
+            // A nested block can leave through the jump over the else arm.
+            self.label(tail);
             self.statement("  end else begin", Some((tail, otherwise)));
             self.emit_range(otherwise, join, level + 1)
         } else {
@@ -1089,11 +1096,12 @@ impl Emitter<'_> {
                 }
                 self.flush();
                 self.label(addr);
+                let transfer = statement.ends_with("Continue;") || statement.ends_with("Break;");
                 self.operations.push(SpanOp::Line(SpanLine {
                     text: statement.clone(), span: Some((addr, *end)),
-                    references: Some(*target), ..SpanLine::default()
+                    references: Some(*target).filter(|_| !transfer), ..SpanLine::default()
                 }));
-                if *target < self.end {
+                if *target < self.end && !transfer {
                     self.used.insert(*target);
                 }
                 *end

@@ -13289,6 +13289,15 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-27 Structured jumps: `s1b_structure` rewrites recovered gotos as
+  `for`, `while`, `repeat`, `if`/`else`, `Break` and `Continue` where
+  `probes/py/structured_jump_probe.py` compiled both spellings to the same
+  bytes with TPC 7.0 and 7.01. A short guard goto has one more jump than
+  the block, so it stays. Gotos: OTCHLAN.EXE 353 to 74, DIGIWARR.EXE 319 to
+  136, BOMBKI.EXE 0; all three link byte-perfect. The 143 programs of
+  `corpus/synthetic` still link exactly, with 72 fewer assembly
+  instructions. `otchlan_goto_ratchet` and `digiwarr_goto_ratchet` pin the
+  counts per source. BOMBKI standalone main smoke: 0.9 s wall.
 - 2026-12-26 Stock patch offers: a TP 7.01 `TURBO.TPL` installed as
   `tools/tp70` recorded the OTCHLAN.EXE Crt patch as a 7.0 record before
   the compiler hash check failed. The offer now checks the library

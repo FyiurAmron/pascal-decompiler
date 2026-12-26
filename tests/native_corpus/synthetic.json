@@ -829,8 +829,13 @@
   "M11.PAS: <head>: declaration G0152: Text -> None",
   "M11.PAS: <head>: storage extent 512 -> 0",
   "M11.PAS: <head>: lost statement 'var'",
+  "M11.PAS: tpd_code_prefix_00: lost statement 'L2 := 1'",
+  "M11.PAS: tpd_code_prefix_00: lost statement 'goto L0018'",
+  "M11.PAS: tpd_code_prefix_00: lost statement 'repeat'",
+  "M11.PAS: tpd_code_prefix_00: lost statement 'Inc(L2)'",
   "M11.PAS: tpd_code_prefix_00: lost statement 'Write(G0152, L2)'",
-  "M11.PAS: tpd_code_prefix_00: unexplained statement 'Write(L2)'"
+  "M11.PAS: tpd_code_prefix_00: lost statement 'until L2 = 9'",
+  "M11.PAS: tpd_code_prefix_00: unexplained statement 'for L2 := 1 to 9 do Write(L2)'"
  ],
  "small/M12.EXE": [
   "M12.PAS: routine names or order differ"

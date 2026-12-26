@@ -64,6 +64,7 @@ mod s1b_ranges;
 mod s1b_real_index;
 mod s1b_nest;
 mod s1b_rows;
+mod s1b_structure;
 pub(crate) mod far_record;
 mod far_record_moves;
 mod indexed_byte_guard;
