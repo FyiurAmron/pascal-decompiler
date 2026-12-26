@@ -1,0 +1,177 @@
+//! Absolute DS views for TPC's folded indexed displacements. The bounds
+//! describe addressable storage, not a proof of the runtime subscript range.
+
+use crate::s1b::{Engine, SpanCtx, STATEMENT_CAP};
+use crate::s1b_help::var_text;
+use crate::s1b_matrix::ByteRows;
+
+struct Storage {
+    name: String,
+    start: i64,
+    size: i64,
+    gap: bool,
+}
+
+impl Storage {
+    fn find(ctx: &SpanCtx, base: i64, bounded: bool) -> Option<Self> {
+        let contains = |start: i64, size: i64| start >= 0 && start <= base && base - start < size;
+        let mut arrays = ctx.arrays.iter().filter(|(at, (_, size))| contains(**at, *size));
+        let mut gaps = ctx.program_gaps.iter().filter(|(at, size)| !ctx.main_body && contains(**at, **size));
+        let storage = if let Some((&start, (name, size))) = arrays.next() {
+            if arrays.next().is_some() || ctx.variables.get(&start)?.1 != "byte" {
+                return None;
+            }
+            Self { name: name.clone(), start, size: *size, gap: false }
+        } else if let Some((&start, &size)) = gaps.next() {
+            if gaps.next().is_some() {
+                return None;
+            }
+            Self { name: format!("F{start:04X}"), start, size, gap: true }
+        } else {
+            if bounded {
+                return None;
+            }
+            // A visible scalar before an unnamed region can anchor a padded
+            // record. Never extend that record past the next declaration.
+            let (&start, entry) = ctx.variables.iter()
+                .filter(|(at, _)| (0..=base).contains(*at)).max_by_key(|(at, _)| **at)?;
+            let end = ctx.variables.keys().chain(ctx.arrays.keys()).chain(ctx.program_gaps.keys())
+                .copied().filter(|&at| at > start).min().unwrap_or(65536).min(65536);
+            Self { name: var_text(ctx, start, entry), start, size: end - start, gap: false }
+        };
+        (storage.size <= 65536 - storage.start && !storage.name.contains('[')).then_some(storage)
+    }
+}
+
+impl Engine {
+    /// Return the expression and a pending (name, declaration). Callers
+    /// install the declaration only after the entire statement is safe.
+    pub(crate) fn ds_index_view(
+        &self, base: i64, stride: i64, columns: i64, index: &str, ty: &str, signed: bool,
+    ) -> Option<(String, String, String)> {
+        let (tag, width) = match ty {
+            "Real" => ("R", 6),
+            "ShortInt" => ("S", 1),
+            "Byte" => ("B", 1),
+            "Word" => ("W", 2),
+            "Integer" => ("I", 2),
+            _ => return None,
+        };
+        let pitch = stride.checked_mul(columns)?;
+        if !(0..65536).contains(&base) || stride < width || columns < 1 || pitch > 65520 {
+            return None;
+        }
+        let byte_rows = ty == "Byte" && signed && columns == 1 && stride > 1;
+        let storage = Storage::find(&self.ctx, base, byte_rows)?;
+        let anchor = &storage.name;
+        let size = storage.size.min(65520);
+        let rows = ByteRows::new(storage.start, size, base, pitch)?;
+        let (name, access, view) = if byte_rows {
+            // Share the matrix aliases for byte fields of a declared gap.
+            let ByteRows { base: start, low, high, field } = rows;
+            let name = if storage.gap {
+                format!("M{:04X}_{stride}", base - field)
+            } else {
+                format!("Rows{start:04X}_{stride}_{}", -low)
+            };
+            let view = format!("array[{low}..{high},0..{}] of Byte absolute {anchor}", stride - 1);
+            let access = format!("{name}[{index},{field}]");
+            (name, access, view)
+        } else {
+            // anchor + pad + (i - low) * pitch = base + i * pitch.
+            // Put the field at the front of each element so even a Real
+            // spanning a row boundary in the underlying gap stays intact.
+            let low = if signed { rows.low.max(-128) } else { 0 };
+            let pad = base - storage.start + low * pitch;
+            let high = (low + (size - pad) / pitch - 1).min(if signed { 127 } else { 255 });
+            if high < 0 {
+                return None;
+            }
+            let name = format!("{tag}{base:04X}");
+            let mut access = name.clone();
+            let mut view = String::new();
+            if pad > 0 {
+                view = format!("packed record P: array[1..{pad}] of Byte;\n    A: ");
+                access.push_str(".A");
+            }
+            let inner = if columns == 1 { String::new() } else { format!(",0..{}", columns - 1) };
+            view.push_str(&format!("array[{low}..{high}{inner}] of "));
+            access.push_str(&format!("[{index}]"));
+            if stride == width {
+                view.push_str(ty);
+            } else {
+                view.push_str(&format!("packed record V: {ty}; T: array[1..{}] of Byte end", stride - width));
+                access.push_str(".V");
+            }
+            if pad > 0 {
+                view.push_str("\n  end");
+            }
+            view.push_str(&format!(" absolute {anchor}"));
+            (name, access, view)
+        };
+        let ctx = &self.ctx;
+        let collision = |other: &str| other.eq_ignore_ascii_case(&name);
+        if view.lines().any(|line| line.len() + name.len() + 5 > STATEMENT_CAP)
+            || ctx.index_views.iter().any(|(n, v)| collision(n) && (n != &name || v != &view))
+            || ctx.variables.values().any(|(n, _)| collision(n))
+            || ctx.arrays.values().any(|(n, _)| collision(n))
+            || ctx.frame_locals.values().chain(ctx.outer_frames.values().flat_map(|f| f.values()))
+                .any(|(n, _)| collision(n) || n.eq_ignore_ascii_case(anchor))
+        {
+            return None;
+        }
+        Some((access, name, view))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn array(start: i64, size: i64) -> Engine {
+        let mut ctx = SpanCtx::default();
+        ctx.variables.insert(start, ("Data[0]".into(), "byte".into()));
+        ctx.arrays.insert(start, ("Data".into(), size));
+        Engine::new(Vec::new(), ctx, false)
+    }
+
+    #[test]
+    fn signed_and_unsigned_views_fold_the_same_displacement() {
+        // TPC 7.0 {$G+}: DS:0050 + 6 + 7*9 gives the three words
+        // [di+0095], [di+0097], [di+0099] on both load and store.
+        let mut e = array(0x50, 166);
+        let (expr, name, view) = e.ds_index_view(0x95, 9, 1, "I", "Real", true).unwrap();
+        assert_eq!(expr, "R0095.A[I].V");
+        assert_eq!(view, "packed record P: array[1..6] of Byte;\n    A: array[-7..9] of packed record V: Real; T: array[1..3] of Byte end\n  end absolute Data");
+        let (_, _, unsigned) = e.ds_index_view(0x95, 9, 1, "U", "Real", false).unwrap();
+        assert!(unsigned.contains("1..69") && unsigned.contains("[0..9]"));
+        assert!(e.ctx.index_views.is_empty());
+        e.ctx.index_views.insert(name, view.clone());
+        assert_eq!(e.ds_index_view(0x95, 9, 1, "J", "Real", true).unwrap().2, view);
+        assert!(e.ds_index_view(0x95, 9, 1, "U", "Real", false).is_none());
+    }
+
+    #[test]
+    fn matrix_uses_only_complete_rows_and_distinct_field_types() {
+        let mut e = array(0x100, 2 * 117 + 1);
+        let (_, name, view) = e.ds_index_view(0x101, 13, 9, "I,J", "Real", true).unwrap();
+        assert!(view.contains("array[0..1,0..8]"));
+        e.ctx.index_views.insert(name, view);
+        assert_eq!(e.ds_index_view(0x101, 13, 9, "I,J", "ShortInt", true).unwrap().1, "S0101");
+        assert!(e.ds_index_view(0x102, 13, 9, "I,J", "Real", true).unwrap().2.contains("[0..0,0..8]"));
+    }
+
+    #[test]
+    fn reject_overflows_partial_fields_and_shadowed_names() {
+        let mut e = array(65530, 6);
+        assert!(e.ds_index_view(65530, 6, 1, "I", "Real", true).is_some());
+        for (base, stride, columns) in [(65531, 6, 1), (65530, 5, 1), (65530, i64::MAX, 2),
+            (65530, 6, 0), (65530, 0, 1), (-1, 6, 1), (65536, 6, 1)]
+        {
+            assert!(e.ds_index_view(base, stride, columns, "I", "Real", true).is_none());
+        }
+        e.ctx.frame_locals.insert(1, ("rfffa".into(), "byte".into()));
+        assert!(e.ds_index_view(65530, 6, 1, "I", "Real", true).is_none());
+        assert!(array(65530, 7).ds_index_view(65530, 6, 1, "I", "Real", true).is_none());
+    }
+}

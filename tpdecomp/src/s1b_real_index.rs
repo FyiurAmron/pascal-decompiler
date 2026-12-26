@@ -10,6 +10,7 @@ struct Index {
     text: String,
     stride: i64,
     columns: i64,
+    signed: bool,
 }
 
 struct Scan<'a> {
@@ -98,7 +99,7 @@ impl Scan<'_> {
         self.take(&[0x8b, 0xf7])?;
         self.take(&[0xd1, 0xe7])?;
         self.take(&[0x01, 0xf7])?;
-        Some(Index { text: format!("Byte({pointer}^) mod {divisor}"), stride: 6, columns: 1 })
+        Some(Index { text: format!("Byte({pointer}^) mod {divisor}"), stride: 6, columns: 1, signed: false })
     }
 
     fn index(&mut self) -> Option<Index> {
@@ -108,7 +109,7 @@ impl Scan<'_> {
         }
         let column = self.counter(outer)?;
         if let Some(stride) = self.scale(7) {
-            return Some(Index { text: column, stride, columns: 1 });
+            return Some(Index { text: column, stride, columns: 1, signed: true });
         }
         let stride = self.scale(0)?;
         self.take(&[0x8b, 0xd0])?;
@@ -119,7 +120,7 @@ impl Scan<'_> {
         let pitch = self.scale(7)?;
         self.take(&[0x03, 0xfa])?;
         (pitch > stride && pitch % stride == 0).then(|| Index {
-            text: format!("{row},{column}"), stride, columns: pitch / stride,
+            text: format!("{row},{column}"), stride, columns: pitch / stride, signed: true,
         })
     }
 
@@ -141,41 +142,11 @@ impl Scan<'_> {
     // A view over a visible DS declaration, with padding to the field
     // and between successive elements. Bounds describe the view only.
     fn field(&mut self, index: Index, base: i64, real: bool) -> Option<String> {
-        let ctx = &self.engine.ctx;
-        let (&start, entry) = ctx.variables.iter()
-            .filter(|(off, _)| **off <= base).max_by_key(|(off, _)| **off)?;
-        let anchor = s1b_help::var_text(ctx, start, entry);
-        let (tag, ty, width) = if real { ("R", "Real", 6) } else { ("S", "ShortInt", 1) };
-        let Index { text, stride, columns } = index;
-        let rows = ((65520 - (base - start)).min(65536 - base) / (stride * columns)).min(128);
-        if stride < width || rows < 1 {
-            return None;
-        }
-        let name = format!("{tag}{base:04X}");
-        let bounds = if columns == 1 { format!("0..{}", rows - 1) }
-            else { format!("0..{},0..{}", rows - 1, columns - 1) };
-        let mut view = String::new();
-        let mut access = name.clone();
-        if start != base {
-            view = format!("record P: array[1..{}] of Byte;\n    A: ", base - start);
-            access.push_str(".A");
-        }
-        view.push_str(&format!("array[{bounds}] of "));
-        access.push_str(&format!("[{text}]"));
-        if stride == width {
-            view.push_str(ty);
-        } else {
-            view.push_str(&format!("record V:{ty}; T:array[1..{}] of Byte end", stride - width));
-            access.push_str(".V");
-        }
-        if start != base {
-            view.push_str(" end");
-        }
-        view.push_str(&format!(" absolute {anchor}"));
-        if view.lines().any(|line| line.len() + name.len() + 5 > STATEMENT_CAP) {
-            return None;
-        }
-        if self.views.get(&name).or_else(|| ctx.index_views.get(&name)).is_some_and(|v| v != &view) {
+        let ty = if real { "Real" } else { "ShortInt" };
+        let (access, name, view) = self.engine.ds_index_view(
+            base, index.stride, index.columns, &index.text, ty, index.signed,
+        )?;
+        if self.views.get(&name).is_some_and(|v| v != &view) {
             return None;
         }
         self.views.insert(name, view);

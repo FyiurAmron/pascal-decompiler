@@ -55,6 +55,7 @@ mod s1b_ordinal;
 pub mod s1b_drive;
 mod s1b_cases;
 mod s1b_heap;
+mod ds_index_view;
 mod s1b_indexed_real_cmp;
 mod s1b_help;
 mod s1b_loops;

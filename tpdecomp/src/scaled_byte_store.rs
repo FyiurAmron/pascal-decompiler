@@ -1,7 +1,6 @@
 //! G+ byte assignments that keep the RHS in DL across a single DI scale.
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help::{self, ImulSource};
-use crate::s1b_matrix::ByteRows;
 
 impl Engine {
     // The address and the access must be adjacent. In particular, ADD DI,DX
@@ -45,27 +44,12 @@ impl Engine {
             }
             field
         } else {
-            let (rows, anchor, alias) = if let Some((anchor, delta)) = s1b_help::array_element(&self.ctx.arrays, disp) {
-                let base = disp - delta;
-                if self.ctx.variables.get(&base)?.1 != "byte" {
-                    return None;
-                }
-                let rows = ByteRows::new(base, self.ctx.arrays[&base].1, disp, stride)?;
-                let alias = format!("Rows{base:04X}_{stride}_{}", -rows.low);
-                (rows, anchor, alias)
-            } else {
-                let rows = ByteRows::gap(&self.ctx, disp, stride)?;
-                let anchor = format!("F{:04X}", rows.base);
-                let alias = format!("M{:04X}_{stride}", disp - rows.field);
-                (rows, anchor, alias)
-            };
-            let view = format!("array[{}..{},0..{}] of Byte absolute {anchor}",
-                rows.low, rows.high, stride - 1);
-            if self.ctx.index_views.get(&alias).is_some_and(|prior| prior != &view) {
+            let (access, alias, view) = self.ds_index_view(disp, stride, 1, &index, "Byte", true)?;
+            if views.iter().any(|(name, prior)| name == &alias && prior != &view) {
                 return None;
             }
-            views.push((alias.clone(), view));
-            format!("{alias}[{index},{}]", rows.field)
+            views.push((alias, view));
+            access
         };
         Some((cell, mode == 0x85, pos + extend as i64 + 3))
     }

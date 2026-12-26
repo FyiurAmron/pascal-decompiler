@@ -1,6 +1,6 @@
 //! G+ indexed operands for the software Real comparison parser.
 use crate::s1b::Engine;
-use crate::s1b_help::{real_cmp_with_leaves, real_helper, var_text};
+use crate::s1b_help::{real_cmp_with_leaves, real_helper};
 use indexmap::IndexMap;
 use std::collections::HashMap;
 
@@ -35,8 +35,7 @@ impl Engine {
         at += 2;
         let &[0x6b, dest, stride @ 1..=127] = raw(at)? else { return None };
         at += 1;
-        let mut bounds = "0..127".to_string();
-        let mut scale = stride;
+        let mut columns = 1;
         match dest {
             0xf8 => {}
             0xc0 if raw(at)? == [0x8b, 0xd0] => {
@@ -45,8 +44,7 @@ impl Engine {
                 if pitch <= stride || pitch % stride != 0 || raw(at + 4)? != [0x03, 0xfa] {
                     return None;
                 }
-                scale = pitch;
-                bounds.push_str(&format!(",0..{}", pitch / stride - 1));
+                columns = pitch / stride;
                 index = format!("{row},{index}");
                 at += 5;
             }
@@ -55,7 +53,7 @@ impl Engine {
 
         let &[op, 0x85, lo, hi] = raw(at)? else { return None };
         let base = i64::from(u16::from_le_bytes([lo, hi]));
-        let (ty, width) = match op {
+        let ty = match op {
             0x8b => {
                 for (n, reg) in [(1, 0x9d), (2, 0x95)] {
                     let [l, h] = u16::try_from(base + 2 * n as i64).ok()?.to_le_bytes();
@@ -64,40 +62,23 @@ impl Engine {
                     }
                 }
                 at += 3;
-                ("Real", 6)
+                "Real"
             }
             0x8a if raw(at + 1)? == [0x98] && raw(at + 2)? == [0x99]
                 && real_helper(&self.ctx, self.insns.get(at + 3)?).as_deref() == Some("int_to_real") =>
             {
                 at += 4;
-                ("ShortInt", 1)
+                "ShortInt"
             }
             _ => return None,
         };
-        if self.insns[start..at - 1].iter().any(|ins| ins.reloc)
-            || base + 128 * i64::from(scale) > 65536
-        {
+        if self.insns[start..at - 1].iter().any(|ins| ins.reloc) {
             return None;
         }
-
-        // A packed absolute view gives the exact displacement even when the
-        // field starts inside an unnamed gap following a known DS variable.
-        let (&anchor, entry) = self.ctx.variables.iter()
-            .filter(|(off, _)| **off <= base).max_by_key(|(off, _)| **off)?;
-        let storage = var_text(&self.ctx, anchor, entry);
-        let pad = match base - anchor {
-            0 => String::new(),
-            n => format!("P: array[1..{n}] of Byte; "),
-        };
-        let tail = match stride.checked_sub(width)? {
-            0 => String::new(),
-            n => format!("; T: array[1..{n}] of Byte"),
-        };
-        let name = format!("R{base:04X}");
-        let view = format!(
-            "packed record {pad}\n    A: array[{bounds}] of packed record V: {ty}{tail} end\n  end absolute {storage}"
-        );
-        Some((format!("{name}.A[{index}].V"), at, name, view))
+        let (access, name, view) = self.ds_index_view(
+            base, i64::from(stride), i64::from(columns), &index, ty, true,
+        )?;
+        Some((access, at, name, view))
     }
 
     pub(crate) fn indexed_real_cmp(
