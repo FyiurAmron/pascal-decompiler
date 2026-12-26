@@ -18,7 +18,7 @@ pub(crate) struct RowField {
     pub(crate) hops: usize,
 }
 
-fn links(code: &[MInsn]) -> Option<usize> {
+pub(crate) fn links(code: &[MInsn]) -> Option<usize> {
     (code.first()?.raw == [0x8b, 0x7e, 4]).then(|| {
         1 + code[1..].iter().take_while(|i| i.raw == [0x36, 0x8b, 0x7d, 4]).count()
     })

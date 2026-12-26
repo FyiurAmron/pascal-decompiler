@@ -15,6 +15,8 @@ mod linked_scalars;
 mod guarded_word_add;
 #[path = "frame_relations.rs"]
 mod frame_relations;
+#[path = "row_guard.rs"]
+mod row_guard;
 #[path = "segment_memory.rs"]
 mod segment_memory;
 #[path = "port_io.rs"]
@@ -6233,6 +6235,11 @@ impl Engine {
 
     /// Twin of `attempt_or_ands`.
     pub fn attempt_or_ands(&mut self, pos: i64) -> RowVerdict {
+        if !self.ctx.unit_arrays.is_empty() {
+            if let Some(stop) = self.unit_row_guard(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let site = std::panic::catch_unwind(|| {
             s1a::or_ands_chain(

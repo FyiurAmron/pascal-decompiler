@@ -1,0 +1,236 @@
+//! Two pairs of Word tests. On the fall-through path from each first
+//! comparison DI still points at the scalar's frame. The OR join needs
+//! a fresh link walk, since either comparison can reach it.
+
+use super::{Engine, Test};
+use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
+use crate::nested::row::links;
+use crate::s6::MInsn;
+
+fn index(code: &[MInsn], live: LiveDi) -> Option<(Expr, usize)> {
+    let parsed = parse(code, live)?;
+    let Expr::Scale(inner, stride) = &parsed.expr else { return None };
+    if parsed.reg != 0 || parsed.live != live || parsed.uses_dx || parsed.uses_si
+        || !matches!(**inner, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0)
+        || *stride < 2 || (*stride as u64).is_power_of_two()
+    {
+        return None;
+    }
+    Some((parsed.expr, parsed.end))
+}
+
+fn word(ins: &MInsn, op: u8) -> Option<i64> {
+    let [0x36, opcode, operand @ ..] = ins.raw.as_slice() else { return None };
+    if *opcode != op || operand.first()? & 0x38 != 0 { return None }
+    let disp = crate::far_record::disp(operand)?;
+    (disp <= -2).then_some(disp)
+}
+
+impl Engine {
+    fn cell_scalar(&self, hops: usize, disp: i64) -> Option<String> {
+        if hops > self.ctx.nested_owners.len() { return None }
+        if let Some((name, kind)) = self.ancestor_local(hops, disp) {
+            return match kind.as_str() {
+                "word" => Some(name),
+                "integer" => Some(format!("Word({name})")),
+                _ => None,
+            };
+        }
+        // A whole Word may be inside one anonymous byte buffer. Use
+        // its declared anchor, without changing the owner's frame.
+        let mut child = self.own_start()?;
+        let mut nearer = vec![&self.ctx.frame_buffers];
+        for _ in 1..hops {
+            nearer.push(self.ctx.outer_buffers.get(&child)?);
+            child = *self.ctx.nested_owners.get(&child)?;
+        }
+        let mut words = self.ctx.outer_buffers.get(&child)?.iter().filter_map(|(&depth, (name, size))| {
+            let offset = depth + disp;
+            (offset >= 0 && offset + 2 <= *size).then_some((name, offset))
+        });
+        let (name, offset) = words.next()?;
+        if words.next().is_some() || !(name.starts_with("Pad") || name == "Frame")
+            || nearer.iter().any(|m| m.values().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+            || self.ctx.frame_locals.values().any(|(n, _)| n.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        Some(format!("Word((@{name}[{offset}])^)"))
+    }
+
+    fn cell_test(&self, pos: i64, live: LiveDi) -> Option<(Test, usize)> {
+        let code = self.insns.get(pos as usize..)?;
+        // A retained link is valid only on fall-through or over the
+        // preceding test's own near JMP. No other entry can supply DI.
+        if matches!(live, LiveDi::Outer(_)) && self.label_addrs.contains(&code.first()?.addr) {
+            let start = (pos as usize).checked_sub(2)?;
+            let [skip, near] = self.insns.get(start..pos as usize)? else { return None };
+            if near.raw.first() != Some(&0xe9) || skip.branch_target != Some(code[0].addr)
+                || self.jumpers.get(&code[0].addr)?.as_slice() != [skip.addr]
+            {
+                return None;
+            }
+        }
+        let (column, n) = index(code, live)?;
+        if code.get(n)?.raw != [0x8b, 0xd0] { return None }
+        let (row, m) = index(&code[n + 1..], live)?;
+        let mut at = n + 1 + m;
+        let hops = match live {
+            LiveDi::None => {
+                let count = links(&code[at..])?;
+                at += count;
+                count
+            }
+            LiveDi::Outer(count) => count,
+            LiveDi::Es => return None,
+        };
+        let [ax, dx, load] = code.get(at..at + 3)? else { return None };
+        if ax.raw != [3, 0xf8] || dx.raw != [3, 0xfa] { return None }
+        let (left, key) = self.unit_index_cell(hops, word(load, 0x8b)?, 2, &row, &column)?;
+        at += 3;
+        let scalar = links(&code[at..])?;
+        at += scalar;
+        let right = self.cell_scalar(scalar, word(code.get(at)?, 0x3b)?)?;
+        let (stop, target, skip, _) = self.row_branch(pos + at as i64 + 1)?;
+        if !matches!(skip, "=" | "<>") { return None }
+        Some((Test { start: code[0].addr, stop, target, skip, left, right, key: Some(key) }, scalar))
+    }
+
+    pub(super) fn cell_tests(&self, pos: i64) -> Option<Vec<Test>> {
+        if self.insns.get(pos as usize)?.raw.first() != Some(&0x8a) { return None }
+        let (a, first) = self.cell_test(pos, LiveDi::None)?;
+        let (b, _) = self.cell_test(a.stop, LiveDi::Outer(first))?;
+        let (c, second) = self.cell_test(b.stop, LiveDi::None)?;
+        let (d, _) = self.cell_test(c.stop, LiveDi::Outer(second))?;
+        let body = self.insns.get(d.stop as usize)?.addr;
+        if a.target != c.start || b.target != body || c.target != d.target
+            || a.key != b.key || a.key != c.key || a.key != d.key
+        {
+            return None;
+        }
+        Some(vec![a, b, c, d])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ancestor_arrays::Evidence;
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::{RowVerdict, SpanCtx};
+
+    // Static TPC 7.0 {$G+,B-,S-,Q-,R-}, 180 bytes after ENTER:
+    // (G[I,J].X = Word((@Pad4[1170])^)) and (G[I,J].Y = Word((@Pad4[1172])^))
+    // or the same pair at Pad6[752], Pad6[754]. Both indices cast to ShortInt.
+    // The 128-byte then arm forces JE +3 / JMP near in the second pair.
+    const INDEX: &[u8] = b"\x8a\x46\xfe\x98\x6b\xc0\x14\x8b\xd0\x8a\x46\xff\x98\x69\xc0\x9d\x01";
+    const LINK: &[u8] = b"\x8b\x7e\x04\x36\x8b\x7d\x04";
+    const X: &[u8] = b"\x03\xf8\x03\xfa\x36\x8b\x85\x30\xdb";
+    const Y: &[u8] = b"\x03\xf8\x03\xfa\x36\x8b\x85\x32\xdb";
+
+    fn code() -> Vec<u8> {
+        let mut bytes = [
+            INDEX, LINK, X, LINK, b"\x36\x3b\x85\xfa\xed\x75\x28",
+            INDEX, Y, LINK, b"\x36\x3b\x85\xfc\xed\x74\x5d",
+            INDEX, LINK, X, LINK, b"\x36\x3b\x85\x5a\xe9\x74\x03\xe9\xab\x00",
+            INDEX, Y, LINK, b"\x36\x3b\x85\x5c\xe9\x74\x03\xe9\x80\x00",
+        ].concat();
+        for i in 0..32 {
+            bytes.extend([0xc6, 0x46, 0xff, i % 8 + 1]);
+        }
+        bytes
+    }
+
+    fn scan(bytes: &[u8]) -> Engine {
+        let decode = |b: &[u8]| crate::s6::disassemble_rs(b, 0, &Default::default());
+        let mut ctx = SpanCtx {
+            g_plus: true, bundle_rows: true, body_end: bytes.len() as i64,
+            spans: vec![0, 512, 768], nested_owners: [(0, 512), (512, 768)].into(),
+            ..Default::default()
+        };
+        let link = ParamSlotMirror {
+            offset: 4, size: 2, typename: "Word".into(), capacity: None,
+            is_link: true, is_result: false, is_var: false,
+        };
+        ctx.slots.push(link.clone());
+        ctx.params.insert(512, vec![link]);
+        ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        ctx.frame_locals.insert(2, ("J".into(), "byte".into()));
+        ctx.outer_frames.insert(0, Default::default());
+        ctx.outer_buffers.insert(0, Default::default());
+        ctx.outer_buffers.insert(512, [(5784, ("Pad4".into(), 1182)), (6550, ("Pad6".into(), 764))].into());
+        // Independent, fully linked accesses establish both field widths.
+        let mut evidence = Evidence::default();
+        for load in [X, Y] {
+            evidence.observe(&decode(&[INDEX, LINK, load].concat()), 2);
+        }
+        let mut locals = vec![("Rest".into(), "array[0..9129] of Byte".into(), 9130)];
+        ctx.unit_arrays.insert(768, evidence.declare(&mut locals, 9130));
+        Engine::new(decode(bytes), ctx, false)
+    }
+
+    #[test]
+    fn retained_di_pairs_preserve_order_and_leave_the_body() {
+        let mut e = scan(&code());
+        assert_eq!(e.attempt_or_ands(0), RowVerdict::Commit(62));
+        let (body, end, lines) = &e.found.ors[&0];
+        assert_eq!((*body, *end, lines.len()), (180, 308, 4));
+        for (line, suffix) in lines.iter().zip([
+            "F0 = Word((@Pad4[1170])^)) and", "F2 = Word((@Pad4[1172])^)) or",
+            "F0 = Word((@Pad6[752])^)) and", "F2 = Word((@Pad6[754])^)) then",
+        ]) {
+            assert!(line.contains(".Rows[ShortInt(I)].Cells[ShortInt(J)].") && line.ends_with(suffix), "{line}");
+        }
+        assert_eq!(e.found.array_refs.len(), 1);
+        assert_eq!(e.consumed.len(), 62);
+        assert!(!e.consumed.contains(&62) && e.found.flats.is_empty());
+
+        let mut bytes = code();
+        bytes[85] = 0x75; // JNE to the body reverses only the second comparison.
+        let mut e = scan(&bytes);
+        assert_eq!(e.unit_row_guard(0), Some(62));
+        assert!(e.found.ors[&0].2[1].contains(" <> "));
+    }
+
+    #[test]
+    fn declared_words_use_visible_names_without_a_buffer() {
+        let mut e = scan(&code());
+        e.ctx.outer_buffers.clear();
+        let frame = e.ctx.outer_frames.entry(512).or_default();
+        for (depth, name) in [(4614, "X"), (4612, "Y"), (5798, "U"), (5796, "V")] {
+            frame.insert(depth, (name.into(), "word".into()));
+        }
+        e.ctx.frame_locals.insert(3, ("X".into(), "word".into()));
+        assert!(e.unit_row_guard(0).is_none());
+        e.ctx.frame_locals.get_mut(&3).unwrap().0 = "Z".into();
+        assert_eq!(e.unit_row_guard(0), Some(62));
+        assert!(e.found.ors[&0].2[0].ends_with("F0 = X) and"));
+        assert!(e.found.ors[&0].2[3].ends_with("F2 = V) then"));
+    }
+
+    #[test]
+    fn bad_link_join_or_word_declines_the_entire_guard() {
+        for (offset, value) in [
+            (39, 6),    // wrong link slot before the first CMP
+            (46, 39),   // alternate entry inside the second test
+            (65, 0xfa), // ADD DI,DX in place of ADD DI,AX
+            (135, 170), // different near failure
+            (162, 0xda), // unknown cell displacement
+        ] {
+            let mut bytes = code();
+            bytes[offset] = value;
+            let mut e = scan(&bytes);
+            assert_eq!(e.unit_row_guard(0), None, "offset {offset}");
+            assert!(e.consumed.is_empty() && e.found.array_refs.is_empty());
+        }
+        let mut e = scan(&code());
+        e.jumpers.entry(137).or_default().push(180);
+        assert!(e.unit_row_guard(0).is_none());
+        let mut e = scan(&code());
+        e.ctx.outer_buffers.get_mut(&0).unwrap().insert(100, ("Pad4".into(), 50));
+        assert!(e.unit_row_guard(0).is_none());
+        let mut e = scan(&code());
+        e.ctx.outer_buffers.get_mut(&512).unwrap().get_mut(&6550).unwrap().1 = 755;
+        assert!(e.unit_row_guard(0).is_none());
+    }
+}
