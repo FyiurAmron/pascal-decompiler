@@ -200,7 +200,7 @@ impl Engine {
     }
 
     // A nearer view with the same generated name would hide this one.
-    pub(super) fn unit_array_key(&self, hops: usize, alias: &str) -> Option<(i64, String)> {
+    pub(crate) fn unit_array_key(&self, hops: usize, alias: &str) -> Option<(i64, String)> {
         if self.ctx.frame_locals.values().any(|(name, _)| name.eq_ignore_ascii_case(alias)) {
             return None;
         }

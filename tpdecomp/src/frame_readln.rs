@@ -4,6 +4,44 @@ use crate::frame_layout::FrameEvidence;
 use crate::s1b::{Engine, SpanCtx, STATEMENT_CAP};
 use crate::s6::MInsn;
 use crate::x86_ids::X86_INS_LCALL;
+use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
+
+pub(crate) struct RowRead {
+    file: i64,
+    index: i64,
+    pub(crate) hops: usize,
+    pub(crate) key: (i64, i64),
+    count: usize,
+}
+
+// The stride includes the length byte. TPC folds the one-based lower
+// bound into the displacement after following the static links.
+pub(crate) fn row_read(code: &[MInsn], ctx: &SpanCtx) -> Option<RowRead> {
+    if !ctx.g_plus || code.first()?.raw.first() != Some(&0x8d) {
+        return None;
+    }
+    let (file, _) = crate::m1::lea_str_arm(code, 0)?;
+    let index = parse(code.get(3..6)?, LiveDi::None)?;
+    let Expr::Scale(inner, stride) = index.expr else { return None };
+    let Expr::Leaf(Source::Frame(d), Widen::Unsigned) = *inner else { return None };
+    let hops = crate::nested::row::links(&code[6..])?;
+    let count = 6 + hops + 7;
+    let [add, base, ss, di, cap, read, ln, result] = code.get(6 + hops..=count)? else { return None };
+    let &[0x81, 0xc7, lo, hi] = base.raw.as_slice() else { return None };
+    let depth = -i64::from(i16::from_le_bytes([lo, hi])) - stride;
+    if file < 256 || file % 2 != 0 || d >= 0 || (file - 255..=file).contains(&-d)
+        || index.end != 3 || index.reg != 0 || !(7..=255).contains(&stride)
+        || (stride as u64).is_power_of_two() || depth < 2 * stride
+        || add.raw != [3, 0xf8] || ss.raw != [0x16] || di.raw != [0x57]
+        || crate::s1b_help::push_immediate(cap)? != stride - 1
+        || !ctx.system_call(read, "text_read_str") || !ctx.system_call(ln, "text_readln")
+        || !ctx.system_call(result, "ioresult") || code[..count-2].iter().any(|i| i.reloc)
+        || code[..=count].windows(2).any(|p| p[0].end() != p[1].addr)
+    {
+        return None;
+    }
+    Some(RowRead { file, index: -d, hops, key: (depth, stride), count })
+}
 
 // IOResult proves the unchecked tail but belongs to the next statement.
 fn operands(code: &[MInsn], ctx: &SpanCtx) -> Option<(i64, i64, i64)> {
@@ -35,6 +73,13 @@ pub(crate) fn collect(code: &[MInsn], ctx: &SpanCtx, evidence: &mut FrameEvidenc
         return;
     }
     let mut conflicts = std::collections::BTreeSet::new();
+    for i in 0..code.len() {
+        if let Some(row) = row_read(&code[i..], ctx) {
+            if !evidence.untyped.contains(&row.file) {
+                evidence.files.insert(row.file);
+            }
+        }
+    }
     for window in code.windows(10) {
         let Some((file, dest, cap)) = operands(window, ctx) else { continue };
         if evidence.untyped.contains(&file) {
@@ -53,21 +98,36 @@ pub(crate) fn collect(code: &[MInsn], ctx: &SpanCtx, evidence: &mut FrameEvidenc
 impl Engine {
     pub(super) fn frame_readln(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
-        let (file, dest, cap) = operands(code, &self.ctx)?;
+        let (file, string, count, alias) = if let Some(row) = row_read(code, &self.ctx) {
+            let (index, kind) = self.ctx.frame_locals.get(&row.index)?;
+            if kind != "byte" || !self.has_link() { return None }
+            let mut owner = self.own_start()?;
+            for _ in 0..row.hops {
+                owner = *self.ctx.nested_owners.get(&owner)?;
+            }
+            let name = self.ctx.unit_arrays.get(&owner)?.3.get(&row.key)?;
+            let key = self.unit_array_key(row.hops, name)?;
+            (row.file, format!("{name}[{index}]"), row.count, Some(key))
+        } else {
+            let (file, dest, cap) = operands(code, &self.ctx)?;
+            let (string, kind) = self.ctx.frame_locals.get(&dest)?;
+            if kind != "string" || self.ctx.frame_caps.get(&dest) != Some(&cap) { return None }
+            (file, string.clone(), 9, None)
+        };
         let (file, kind) = self.ctx.frame_locals.get(&file)?;
-        let (string, string_kind) = self.ctx.frame_locals.get(&dest)?;
-        if kind != "text" || string_kind != "string" || self.ctx.frame_caps.get(&dest) != Some(&cap)
-            || code[1..9].iter().any(|ins| self.label_addrs.contains(&ins.addr))
+        if kind != "text" || code[1..count].iter().any(|ins| self.label_addrs.contains(&ins.addr)
+            || self.jumpers.contains_key(&ins.addr))
         {
             return None;
         }
         let start = code[0].addr;
-        let end = code[8].end();
+        let end = code[count - 1].end();
         let stop = self.take_rtl(pos, end - start)?;
         let line = format!("  ReadLn({file}, {string});");
-        if line.len() > STATEMENT_CAP {
+        if line.len() > STATEMENT_CAP || stop != pos + count as i64 {
             return None;
         }
+        if let Some(key) = alias { self.found.array_refs.insert(key); }
         let lines = if self.ctx.io_bare {
             vec![line]
         } else {
@@ -111,6 +171,23 @@ mod tests {
         ctx.frame_locals = locals;
         ctx.frame_caps = evidence.caps.into_iter().collect();
         Engine::new(code, ctx, false)
+    }
+
+    #[test]
+    fn indexed_read_requires_room_for_the_length_byte() {
+        let ctx = example().ctx;
+        let bytes = [
+            0x8d, 0xbe, 0, 0xff, 0x16, 0x57, 0x8a, 0x86, 0xff, 0xfe, 0x30, 0xe4,
+            0x6b, 0xc0, 27, 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8,
+            0x81, 0xc7, 0x38, 0xff, 0x16, 0x57, 0x6a, 26,
+            0x9a, 1, 0, 7, 0, 0x9a, 2, 0, 7, 0, 0x9a, 3, 0, 7, 0,
+        ];
+        let mut code = crate::s6::disassemble_rs(&bytes, 0, &Default::default());
+        let row = row_read(&code, &ctx).unwrap();
+        assert_eq!((row.file, row.index, row.hops, row.key), (256, 257, 2, (173, 27)));
+        assert_eq!(row.count, code.len() - 1);
+        code[12].raw[1] = 27;
+        assert!(row_read(&code, &ctx).is_none());
     }
 
     #[test]

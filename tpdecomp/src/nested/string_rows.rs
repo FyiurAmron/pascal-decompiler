@@ -153,6 +153,9 @@ mod tests {
 }
 
 pub(super) fn shape(code: &[MInsn], ctx: &SpanCtx, hops: usize) -> Option<(i64, i64)> {
+    if let Some(row) = crate::s1b_rows::frame_readln::row_read(code, ctx) {
+        return (row.hops == hops).then_some(row.key);
+    }
     let s = shift(code, ctx).or_else(|| copy_out(code, ctx))?;
     (s.hops == hops).then_some(s.key)
 }
