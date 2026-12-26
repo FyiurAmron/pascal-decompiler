@@ -177,6 +177,46 @@ mod adjusted_word_guards {
     }
 }
 
+/// TPC leaves a DS string address on the stack across a Word function,
+/// then pushes its result, a constant and three frame addresses. The last
+/// output may only occur as an address, so it also supplies frame evidence.
+pub(crate) fn nested_output_call(v: &[MInsn], ctx: &crate::s1b::SpanCtx)
+    -> Option<(i64, i64, i64, [i64; 3])>
+{
+    let &[0xbf, lo, hi] = v.first()?.raw.as_slice() else { return None };
+    let base = i64::from(u16::from_le_bytes([lo, hi]));
+    let v = v.get(..22)?;
+    let &[0xb8, lo, hi] = v[9].raw.as_slice() else { return None };
+    let value = i64::from(u16::from_le_bytes([lo, hi]));
+    if v[1].raw != [0x1e] || v[2].raw != [0x57]
+        || !matches!(v[3].raw.as_slice(), [0xff, 0x76, _] | [0xff, 0xb6, _, _])
+        || !matches!(v[4].raw.as_slice(), [0xb0, _]) || v[5].raw != [0x50] || v[6].raw != [0x0e]
+        || v[7].id != X86_INS_CALL || v[8].raw != [0x50] || v[10].raw != [0x50]
+        || v[20].raw != [0x0e] || !matches!(v[21].raw.as_slice(), [0xe8, _, _])
+        || v.iter().any(|i| i.reloc) || ctx.variables.get(&base)?.1 != "string"
+        || ctx.results.get(&v[7].branch_target?)? != "Word"
+    {
+        return None;
+    }
+    let target = v[21].branch_target?;
+    let slots = ctx.params.get(&target)?;
+    if ctx.results.contains_key(&target) || !ctx.spans.contains(&target)
+        || slots.iter().any(|s| s.is_result || s.is_link)
+        || !slots.iter().map(|s| (s.size, s.is_var, s.typename.as_str())).eq([
+            (4, false, "string"), (2, false, "Word"), (2, false, "Word"),
+            (4, true, "Byte"), (4, true, "Byte"), (4, true, "Word"),
+        ])
+    {
+        return None;
+    }
+    let [a, b, w] = [crate::m1::lea_str_arm(v, 11)?.0, crate::m1::lea_str_arm(v, 14)?.0,
+                     crate::m1::lea_str_arm(v, 17)?.0];
+    if w % 2 != 0 || [a, b].iter().any(|d| (w - 1..=w).contains(d)) {
+        return None;
+    }
+    Some((target, base, value, [a, b, w]))
+}
+
 impl From<&s1a::MoveBufTarget> for MoveBufTarget {
     /// Matcher buffer targets spell render-side (absolute
     /// offsets render numerically, exactly like `{}`).
@@ -15472,6 +15512,69 @@ impl Engine {
         None
     }
 
+    // Two short-circuit gotos on the returned flags. The first jumps
+    // over the second, which reverses the test on the second flag.
+    fn output_flag_gotos(&mut self, pos: i64, depths: [i64; 3]) -> Option<i64> {
+        let v = self.insns.get(pos as usize..)?.get(..10)?;
+        let flag = |i: usize, depth: i64| {
+            let [0x80, 0xbe, lo, hi, 0] = v[i].raw.as_slice() else { return false };
+            -i64::from(i16::from_le_bytes([*lo, *hi])) == depth
+        };
+        let join = v[4].branch_target?;
+        let target = v[9].branch_target?;
+        if !flag(0, depths[0]) || !flag(2, depths[1])
+            || v[0].raw != v[5].raw || v[2].raw != v[7].raw
+            || v[1].raw != [0x74, 9] || v[3].raw != [0x74, 2] || v[4].raw != [0xeb, 17]
+            || v[6].raw != [0x74, 10] || v[8].raw != [0x75, 3] || v[9].raw.first() != Some(&0xe9)
+            || join != v[9].end() || target <= join + 127
+            || !self.by_addr.contains_key(&join) || !self.by_addr.contains_key(&target)
+            || v.iter().enumerate().any(|(i, ins)| ins.reloc || self.consumed.contains(&(pos + i as i64))
+                || i != 5 && self.jumpers.contains_key(&ins.addr))
+            || self.jumpers.get(&v[5].addr)?.as_slice() != [v[1].addr, v[3].addr]
+        {
+            return None;
+        }
+        let a = &self.ctx.frame_locals.get(&depths[0])?.0;
+        let b = &self.ctx.frame_locals.get(&depths[1])?.0;
+        let first = format!("  if ({a} <> 0) and ({b} <> 0) then goto L{join:04X};");
+        let second = format!("  if ({a} <> 0) and ({b} = 0) then goto L{target:04X};");
+        if first.len().max(second.len()) > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.found.gotos.insert(v[0].addr, (join, first, v[4].end()));
+        self.found.gotos.insert(v[5].addr, (target, second, join));
+        self.consumed.extend(pos..pos + 10);
+        Some(pos + 10)
+    }
+
+    fn nested_output_statement(&mut self, pos: i64) -> Option<i64> {
+        let (target, base, value, depths) = nested_output_call(self.insns.get(pos as usize..)?, &self.ctx)?;
+        let stop = pos + 22;
+        if self.probe_ctx.ret_bytes.get(&target) != Some(&20)
+            || (pos..stop).any(|n| self.consumed.contains(&n)
+                || n != pos && self.jumpers.contains_key(&self.insns[n as usize].addr))
+        {
+            return None;
+        }
+        let inner = self.local_word_call_text(pos + 3)?;
+        let string = s1b_help::var_text(&self.ctx, base, self.ctx.variables.get(&base)?);
+        let callee = s1b_help::own_name(&self.ctx, target);
+        let mut args = vec![string, inner, value.to_string()];
+        for (depth, expected) in depths.into_iter().zip(["byte", "byte", "word"]) {
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            if kind != expected {
+                return None;
+            }
+            args.push(name.clone());
+        }
+        let statement = format!("  {callee}({});", args.join(", "));
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.commit_flat(pos, stop, statement);
+        Some(self.output_flag_gotos(stop, depths).unwrap_or(stop))
+    }
+
     /// Twin of `attempt_param_call`: recovered-signature call.
     pub fn attempt_param_call(&mut self, pos: i64) -> RowVerdict {
         if (self.ctx.params.is_empty() && self.ctx.cross_slots.is_empty())
@@ -15489,7 +15592,7 @@ impl Engine {
         let (target, args, byte_length) = if let Some(hit) = hit {
             hit
         } else {
-            if let Some(stop) = self.record_field_call(pos) {
+            if let Some(stop) = self.record_field_call(pos).or_else(|| self.nested_output_statement(pos)) {
                 return RowVerdict::Commit(stop);
             }
             let Some((tail, prefix)) = self.nested_product_args(pos) else {

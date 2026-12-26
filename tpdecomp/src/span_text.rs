@@ -247,6 +247,11 @@ pub(crate) fn convert_span(
     if !own_procedure {
         evidence.arguments.extend(shared_string_args(&insns, &context));
     }
+    for window in insns.windows(22) {
+        if let Some((_, _, _, [_, _, word])) = crate::s1b_rows::nested_output_call(window, &context) {
+            evidence.words.insert(word);
+        }
+    }
     if context.compose && crate::config::active().layout_flags().runtime_evidence {
         evidence.chars.extend(stock_char_results(&insns, &context));
     }
