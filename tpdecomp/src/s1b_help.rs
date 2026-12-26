@@ -19,6 +19,40 @@ use pyo3::types::PyAny;
 
 use crate::model::ParamSlotMirror;
 use crate::s1a;
+pub(crate) use crate::s1a::gplus_push_constant as push_immediate;
+
+/// TPC sign-extends the low byte even for unsigned Byte and Char formals.
+pub(crate) fn immediate_argument(value: i64, slot: &ParamSlotMirror) -> Option<String> {
+    if slot.size != 2 || slot.is_var || slot.is_link || slot.is_result {
+        return None;
+    }
+    let byte = || i8::try_from(value).ok();
+    match slot.typename.as_str() {
+        "Word" => Some((value as u16).to_string()),
+        "Integer" => Some(value.to_string()),
+        "Byte" => Some((byte()? as u8).to_string()),
+        "ShortInt" => Some(byte()?.to_string()),
+        "Char" => Some(format!("#{}", byte()? as u8)),
+        "Boolean" if value == 0 => Some("False".into()),
+        "Boolean" if value == 1 => Some("True".into()),
+        _ => None,
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+#[test]
+fn immediate_push_requires_the_shortest_signed_encoding() {
+    let decode = |code: &[u8]| {
+        let instructions = crate::s6::disassemble_rs(code, 0, &Default::default());
+        push_immediate(&instructions[0])
+    };
+    assert_eq!(decode(&[0x6a, 0x80]), Some(-128));
+    assert_eq!(decode(&[0x6a, 0x7f]), Some(127));
+    assert_eq!(decode(&[0x68, 0x80, 0xff]), None);
+    assert_eq!(decode(&[0x68, 0x7f, 0]), None);
+    assert_eq!(decode(&[0x68, 0x7f, 0xff]), Some(-129));
+    assert_eq!(decode(&[0x68, 0x80, 0]), Some(128));
+}
 #[cfg(feature = "python")]
 use crate::s1b::{insns_from_rows, span_ctx_from_py};
 use crate::s1b::SpanCtx;
@@ -964,8 +998,10 @@ pub fn param_arg_text(
     if slot.size == 2 {
         let setup = crate::span::at(insns, pos);
         if setup.raw.as_slice() == b"\x31\xc0"
-            && slot.typename == "Word"
+            && slot.typename == "Word" && !slot.is_var && !slot.is_link && !slot.is_result
+            && !setup.reloc
             && pos + 1 < insns.len() as i64
+            && !crate::span::at(insns, pos + 1).reloc
             && crate::span::at(insns, pos + 1).raw.as_slice() == b"\x50"
         {
             return Some("0".into());

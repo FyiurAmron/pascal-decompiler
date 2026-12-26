@@ -448,6 +448,15 @@ impl Engine {
         for (slot, (kind, pushes, start)) in
             declarable.iter().zip(args.iter())
         {
+            if self.ctx.g_plus && (*kind, *pushes) == ("immediate", 1) {
+                let value = self.insns.get(*start as usize).and_then(s1b_help::push_immediate);
+                let Some(text) = value.and_then(|n| s1b_help::immediate_argument(n, slot)) else {
+                    self.found.order.truncate(mark);
+                    return None;
+                };
+                items.push(text);
+                continue;
+            }
             if (slot.size == 2 && (*kind, *pushes) != ("word", 1))
                 || ((slot.size == 4 || slot.size == 6)
                     && (*kind, *pushes) != ("far", 2)
@@ -1061,13 +1070,12 @@ impl Engine {
             return None;
         }
         let hit = std::panic::catch_unwind(|| {
-            crate::m1::call_with_args(
+            crate::m1::bool_call_args(
                 &self.insns,
                 &self.probe_ctx,
                 pos,
-                Some(self.ctx.paragraph),
-                false,
-                0,
+                self.ctx.paragraph,
+                self.ctx.g_plus,
             )
         })
         .ok()
@@ -1114,6 +1122,16 @@ impl Engine {
             .cloned()
             .collect();
         if declarable.len() != raw_args.len() {
+            return None;
+        }
+        // A pushed immediate describes one scalar value, never a piece
+        // of a pointer, a hidden link or a split multiword argument.
+        if raw_args.iter().any(|arg| arg.0 == "immediate")
+            && (slots.iter().any(|s| s.is_link || s.is_var || s.is_result || s.size != 2)
+                || raw_args.iter().any(|&(kind, count, _)| {
+                    count != 1 || !matches!(kind, "word" | "immediate")
+                }))
+        {
             return None;
         }
         let args: Vec<(String, i64, i64)> = raw_args

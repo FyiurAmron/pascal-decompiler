@@ -12,6 +12,10 @@ use std::collections::HashMap;
 mod guarded_word_add;
 #[path = "record_call.rs"]
 mod record_call;
+#[path = "literal_call.rs"]
+mod literal_call;
+#[path = "linked_literal_call.rs"]
+mod linked_literal_call;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -17315,6 +17319,9 @@ impl Engine {
 
     /// Twin of `attempt_param_call`: recovered-signature call.
     pub fn attempt_param_call(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.linked_literal_call(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if (self.ctx.params.is_empty() && self.ctx.cross_slots.is_empty())
             || pos >= self.insns.len() as i64
         {
@@ -17323,6 +17330,7 @@ impl Engine {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let hit = std::panic::catch_unwind(|| {
             crate::m1::typed_call_args(&self.insns, &self.probe_ctx, pos, self.ctx.paragraph)
+                .or_else(|| self.literal_call_args(pos))
         })
         .ok()
         .flatten();
@@ -17401,6 +17409,13 @@ impl Engine {
         for (slot, (kind, pushes, start)) in
             declarable.iter().skip(items.len()).zip(args.iter())
         {
+            if *kind == "immediate" {
+                let Some(text) = literal_call::argument(&self.insns[*start as usize], slot) else {
+                    return RowVerdict::Next;
+                };
+                items.push(text);
+                continue;
+            }
             if let Some((value, reference, name)) = &alias {
                 if start == value {
                     items.push(format!("Word({name})"));

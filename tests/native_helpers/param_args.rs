@@ -146,7 +146,17 @@ fn replay(name: &str) -> (Vec<[bool; 4]>, usize) {
                 sink.as_ref().is_some_and(|items| !items.is_empty()),
                 vsink.as_ref().is_some_and(|items| !items.is_empty()),
             ]);
-            let expected: ArgOutput = fv::from(fv::parse(fields[4]));
+            let mut expected: ArgOutput = fv::from(fv::parse(fields[4]));
+            // The capture predates literal zero recovery for Word values.
+            // Preserve its order and side-effect checks for those calls.
+            if slot.size == 2 && slot.typename == "Word" && !slot.is_var && !slot.is_link && !slot.is_result
+                && pos >= 0 && insns.get(pos as usize..).is_some_and(|code| {
+                    matches!(code, [zero, push, ..] if zero.raw == [0x31, 0xc0] && push.raw == [0x50]
+                        && !zero.reloc && !push.reloc)
+                })
+            {
+                expected.0 = Some("0".into());
+            }
             assert_eq!((text, order, sink, vsink), expected, "{name} call {index}");
         }
     }
@@ -222,6 +232,20 @@ fn arg(insns: &[MInsn], slot: &ParamSlotMirror, ctx: &SpanCtx) -> Option<String>
         Some(&ctx.frame_locals), &ctx.slots, Some(&ctx.table_layouts), Some(&ctx.frame_caps),
         Some(&ctx.string_caps), None, None, Some(&ctx.param_temps),
     )
+}
+
+#[test]
+fn zero_word_requires_a_value_formal() {
+    let ctx = SpanCtx::default();
+    let code = decode(b"\x31\xc0\x50");
+    let mut formal = slot(6, 2, false, "Word", None);
+    assert_eq!(arg(&code, &formal, &ctx).as_deref(), Some("0"));
+    assert_eq!(arg(&code[..1], &formal, &ctx), None);
+    formal.is_var = true;
+    assert_eq!(arg(&code, &formal, &ctx), None);
+    formal.is_var = false;
+    formal.is_link = true;
+    assert_eq!(arg(&code, &formal, &ctx), None);
 }
 
 #[test]

@@ -948,12 +948,9 @@ impl Engine {
                     m.stack.push(Slot::Word(m.ax.clone()?));
                 }
             },
-            [0x6a, value] => {
-                m.short_push |= self.ctx.g_plus;
-                m.stack.push(Slot::Word(scalar(i64::from(value as i8).to_string(), "number")?));
-            }
-            [0x68, low, high] => {
-                let value = i64::from(i16::from_le_bytes([low, high]));
+            [0x6a, _] | [0x68, _, _] => {
+                let value = s1b_help::push_immediate(&ins)?;
+                m.short_push |= self.ctx.g_plus && raw[0] == 0x6a;
                 m.stack.push(Slot::Word(scalar(value.to_string(), "number")?));
             }
             [0xff, 0x36, low, high] => {

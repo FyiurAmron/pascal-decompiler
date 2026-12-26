@@ -1,0 +1,151 @@
+//! G+ nested procedure calls ending in a shortstring constant and a frame link.
+use crate::s1b::{Engine, STATEMENT_CAP};
+use crate::{s1a, s1b_help};
+
+impl Engine {
+    /// Resolve only a recorded shortstring start. The pool parser has already
+    /// removed the length byte; a typed string may impose a smaller bound.
+    pub(crate) fn cs_literal_arg(&self, pos: i64, capacity: Option<i64>) -> Option<(i64, String, i64)> {
+        let ("cs", offset, count) = s1a::string_ptr_arm(&self.insns, pos)? else { return None };
+        let bytes = self.ctx.record_text.get(&offset)?;
+        if bytes.len() > 255 || bytes.len() as i64 > capacity.unwrap_or(255)
+            || offset + 1 + bytes.len() as i64 > 65536
+        {
+            return None;
+        }
+        Some((offset, s1b_help::pas_string_literal(bytes), pos + count))
+    }
+
+    pub(super) fn linked_literal_call(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus {
+            return None;
+        }
+        let mut at = pos;
+        let mut values = Vec::new();
+        while let Some(value) = s1b_help::push_immediate(self.insns.get(at as usize)?) {
+            values.push(value);
+            at += 1;
+        }
+        if values.is_empty() {
+            return None;
+        }
+        // Link recovery marks the callee's hidden slot only after proving
+        // every incoming path. Check that the literal directly precedes
+        // that path: no intervening arguments or other uses of DI.
+        let tail = self.insns.get(at as usize + 3..)?;
+        let link_len = match tail {
+            [bp, ..] if bp.raw == [0x55] => 1,
+            [load, rest @ ..] if load.raw == [0x8b, 0x7e, 4] && self.has_link() => {
+                let hops = rest.iter().take_while(|i| i.raw == [0x36, 0x8b, 0x7d, 4]).count();
+                if rest.get(hops)?.raw != [0x57] {
+                    return None;
+                }
+                hops + 2
+            }
+            _ => return None,
+        };
+        let call = tail.get(link_len)?;
+        if !matches!(call.raw.as_slice(), [0xe8, _, _]) {
+            return None;
+        }
+        let target = call.branch_target?;
+        let first = self.insns[pos as usize].addr;
+        let end = call.end();
+        let stop = self.take(pos, end - first)?;
+        if stop != at + 4 + link_len as i64 || !self.span_set.contains(&target)
+            || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
+            || self.ret_of.get(&target) != Some(&(2 * values.len() as i64 + 6))
+            || self.insns[pos as usize..stop as usize].iter().any(|i| i.reloc)
+            || self.insns[pos as usize + 1..stop as usize].iter().any(|i|
+                self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let slots = self.ctx.params.get(&target)?;
+        let [prefix @ .., string, frame] = slots.as_slice() else { return None };
+        if prefix.len() != values.len() || slots.iter().any(|s| s.is_var || s.is_result)
+            || !frame.is_link || frame.offset != 4 || frame.size != 2
+            || string.is_link || string.typename != "string" || string.size != 4 || string.offset != 6
+        {
+            return None;
+        }
+        let mut items = Vec::new();
+        for (n, (slot, value)) in prefix.iter().zip(values).enumerate() {
+            if slot.size != 2 || slot.is_link || slot.offset != 8 + 2 * (prefix.len() - n) as i64 {
+                return None;
+            }
+            items.push(s1b_help::immediate_argument(value, slot)?);
+        }
+        let (offset, text, next) = self.cs_literal_arg(at, string.capacity)?;
+        if next != at + 3 {
+            return None;
+        }
+        items.push(text);
+        let name = s1b_help::own_name(&self.ctx, target);
+        let lines = s1a::fold_call(&format!("  {name}("), &items, ");", ",", 100, STATEMENT_CAP as i64);
+        if lines.iter().any(|line| line.len() > STATEMENT_CAP) || !self.note_literal(offset) {
+            return None;
+        }
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(first, (end, lines));
+        Some(stop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{model::ParamSlotMirror, s1b::SpanCtx, s6::disassemble_rs};
+
+    fn sample() -> Engine {
+        let code = [0x6a, 0xb4, 0xbf, 0x40, 0, 0x0e, 0x57, 0x55, 0xe8, 0xf5, 0xfe];
+        let mut ctx = SpanCtx { g_plus: true, body_start: 256, ..Default::default() };
+        ctx.spans.push(0);
+        ctx.record_text.insert(64, b"a'b".to_vec());
+        ctx.params.insert(0, [(10, 2, "Byte"), (6, 4, "string"), (4, 2, "Word")]
+            .into_iter().map(|(offset, size, ty)| ParamSlotMirror {
+                offset, size, typename: ty.into(), is_var: false, is_result: false,
+                is_link: offset == 4, capacity: (size == 4).then_some(3),
+            }).collect());
+        Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn byte_prefix_and_hidden_frame() {
+        let mut e = sample();
+        assert_eq!(e.linked_literal_call(0), Some(6));
+        assert_eq!(e.found.order, [64]);
+        assert_eq!(e.found.flats[&256].1, ["  P0000(180, 'a''b');"]);
+    }
+
+    #[test]
+    fn parent_link_follows_the_literal_without_extra_arguments() {
+        let mut ctx = sample().ctx;
+        ctx.slots.push(ctx.params[&0][2].clone());
+        let code = [
+            0x6a, 1, 0xbf, 0x40, 0, 0x0e, 0x57,
+            0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 0x57, 0xe8, 0xee, 0xfe,
+        ];
+        let mut e = Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false);
+        e.insns[4].raw = vec![0x6a, 0];
+        assert_eq!(e.linked_literal_call(0), None);
+        e.insns[4].raw = vec![0x8b, 0x7e, 4];
+        assert_eq!(e.linked_literal_call(0), Some(8));
+    }
+
+    #[test]
+    fn reject_unproven_frame_or_invalid_literal_without_recording_it() {
+        for case in 0..5 {
+            let mut e = sample();
+            match case {
+                0 => e.ctx.params.get_mut(&0).unwrap()[2].is_link = false,
+                1 => e.ctx.record_text.clear(),
+                2 => e.ctx.params.get_mut(&0).unwrap()[1].capacity = Some(2),
+                3 => e.insns[2].raw = vec![0x1e],
+                _ => e.ctx.g_plus = false,
+            }
+            assert_eq!(e.linked_literal_call(0), None);
+            assert!(e.found.order.is_empty() && e.consumed.is_empty());
+        }
+    }
+}

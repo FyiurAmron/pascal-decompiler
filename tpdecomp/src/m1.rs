@@ -2836,7 +2836,7 @@ pub fn call_with_args(
     shapes_only: bool,
     pushed_bias: i64,
 ) -> Option<CallArgs> {
-    scan_call_args(v, ctx, index, paragraph, shapes_only, pushed_bias, false)
+    scan_call_args(v, ctx, index, paragraph, shapes_only, pushed_bias, false, false)
 }
 
 /// Only callers checking each recovered formal can distinguish a pushed
@@ -2844,12 +2844,18 @@ pub fn call_with_args(
 pub(crate) fn typed_call_args(
     v: &[MInsn], ctx: &ProbeCtx, index: i64, paragraph: i64,
 ) -> Option<CallArgs> {
-    scan_call_args(v, ctx, index, Some(paragraph), false, 0, true)
+    scan_call_args(v, ctx, index, Some(paragraph), false, 0, true, false)
+}
+
+pub(crate) fn bool_call_args(
+    v: &[MInsn], ctx: &ProbeCtx, index: i64, paragraph: i64, g_plus: bool,
+) -> Option<CallArgs> {
+    scan_call_args(v, ctx, index, Some(paragraph), false, 0, false, g_plus)
 }
 
 fn scan_call_args(
     v: &[MInsn], ctx: &ProbeCtx, index: i64, paragraph: Option<i64>,
-    shapes_only: bool, pushed_bias: i64, typed: bool,
+    shapes_only: bool, pushed_bias: i64, typed: bool, g_plus: bool,
 ) -> Option<CallArgs> {
     let total = v.len() as i64;
     if index >= total {
@@ -3158,6 +3164,12 @@ fn scan_call_args(
                     && (ins.raw.len() == 4 || (ins.raw[1] & 0xc0) == 0x40)))
         {
             args.push(("word", 1, pos));
+            pushed += 2;
+            pos += 1;
+            continue;
+        }
+        if g_plus && crate::s1b_help::push_immediate(ins).is_some() {
+            args.push(("immediate", 1, pos));
             pushed += 2;
             pos += 1;
             continue;
