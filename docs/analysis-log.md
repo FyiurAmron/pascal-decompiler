@@ -13289,6 +13289,23 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Rust OTCHLAN.EXE: static TPC 7.01 rebuilt the original
+  SHA-256 `616dc8e6b60281ecadf18745234f318ee79969650e0b58d5262a746314d620f2`.
+  The ledger counted zero assembly lines in OTCHLAN.PAS, TPD0CFB.PAS,
+  TPD0D57.PAS, TPD13ED.PAS and TPD17C6.PAS. The bundle retains Crt,
+  Dos and System runtime support. The last comparison in TPD17C6.P273F
+  needed `if L522 = L514 then` before the goto matcher could claim the
+  jump to the repeat test. The standalone Rust BOMBKI main smoke took
+  0.4 s. The Rust DIGIWARR.EXE baseline linked byte-perfect with static
+  TPC 7.0 and had 35,327 assembly lines in seven application sources.
+- 2026-12-26 Rust OTCHLAN frame recovery: retaining an explicit saved
+  bound in the case arm at 0217h changed nine main-segment bytes. The
+  matching `for` loop lets TPC allocate the bound. In TPD0D57.P22FD two
+  nested Length loops use adjacent words at BP-2394 and BP-2396 (decimal).
+  Declaring the outer word as well shifted the frame and produced 39
+  differences. Trimming both slots restored the original frame. The Rust
+  project rebuild with six assembly lines left in TPD17C6.P273F matched
+  the OTCHLAN.EXE SHA-256 with static TPC 7.01.
 - 2026-12-26 Standalone installation and compiler dispatch:
   Ubuntu 26.04 apt simulation resolved the verification dependencies.
   The setup script ran with sudo calls stubbed and cached dependencies.

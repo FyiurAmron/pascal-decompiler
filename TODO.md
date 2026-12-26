@@ -3,12 +3,7 @@
 Only actionable items may be placed or remain here.
 No explanations, finished items or narration shall be placed here.
 
-### 1. OTCHLAN disasm
-
-- Grind until byte-perfect 100% Pascal, or <100% with strongly-proven
-  non-Pascal injected asm.
-
-### 2. DIGIWARR disasm
+### 1. DIGIWARR disasm
 
 - Convert every raw `call TPDR1A34 + off` site (test_kept_system_refs_ratchet
   pins the never-grow baseline, 339 total; helper census in docs/analysis-log.md
@@ -35,7 +30,7 @@ No explanations, finished items or narration shall be placed here.
 - Grind until byte-perfect 100% Pascal, or <100% with strongly-proven
   non-Pascal injected asm.
 
-### 3. General
+### 2. General
 
 - Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
   for `tools/tpc-static`, `tools/tpc-aot` and stock emu2.

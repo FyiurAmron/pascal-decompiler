@@ -354,12 +354,23 @@ mod splice_source {
     }
 
     #[test]
-    fn no_bare_gotos_in_reconstruction() {
+    fn application_sources_are_pascal() {
+        for file in ["OTCHLAN.PAS", "TPD0CFB.PAS", "TPD0D57.PAS", "TPD13ED.PAS", "TPD17C6.PAS"] {
+            let source = &plan().sources[file];
+            let (pascal, asm) = tpdecomp_rs::reindent::code_ratio(source);
+            assert!(pascal > 0, "{file}");
+            assert_eq!(asm, 0, "{file}");
+            assert!(!source.contains("{$L ") && !source.contains(" external;"), "{file}");
+        }
+    }
+
+    #[test]
+    fn main_transfer_counts() {
         let goto = Regex::new(r"\bgoto L[0-9A-F]{4};").unwrap();
-        // Includes conditional transfers and jumps to labels before assembly.
+        // Include conditional transfers as well as standalone jumps.
         assert_eq!(goto.find_iter(main_source()).count(), 145);
         let bare = Regex::new(r"(?m)^\s*goto L[0-9A-F]{4};").unwrap();
-        assert_eq!(bare.find_iter(main_source()).count(), 98);
+        assert_eq!(bare.find_iter(main_source()).count(), 88);
     }
 
     #[test]
@@ -377,7 +388,8 @@ mod splice_source {
         // The pre-entry fill now fits on one line.
         assert!(main.contains("for G01AE := 1 to 2000 do G37AD[G01AE] := 0;"));
         assert!(main.contains("for G01AE := 1 to 10 do G457B[G01AE] := '';"));
-        assert_eq!(multi.find_iter(main).count(), 2);
+        assert!(main.contains("for G01AE := 1 to 2000 do G37AD[B00DA] := 0;"));
+        assert_eq!(multi.find_iter(main).count(), 1);
     }
 
     #[test]
@@ -489,7 +501,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(source.contains("procedure P16CF(A0: Byte;"));
         let header = source.split_once("procedure P16CF(").unwrap().1.split_once(");").unwrap().0;
         assert!(header.contains("var A20: LongInt; A21: Pointer;"));
-        assert!(header.contains("A28: Pointer; var A29: Word"));
+        assert!(header.contains("A28: Pointer; var A29: string"));
+        assert!(source.contains("TPD0D57.P0573(L1044, A13, A29);"));
         let uses_host = |line: &str| {
             line.trim().to_ascii_lowercase().starts_with("uses") && line.contains("TPD0D57")
         };
@@ -586,8 +599,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn byte_widen_spells_widen() {
         assert!(main_source().contains("  L7 := 0;\n  G58CA[1].F0000 := A0;\n"));
         assert!(plan().sources["TPD17C6.PAS"].contains(concat!(
-            "      WriteLn(L2596, ' rzuca sie na Ciebie!!!');\n",
-            "      G587C := L1281;\n",
+            "        WriteLn(L2596, ' rzuca sie na Ciebie!!!');\n",
+            "        G587C := L1281;\n",
         )));
     }
 
@@ -628,7 +641,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(!text.contains("Pascal short string at 0921h"));
         assert_eq!(text.matches("Pascal short string at ").count(), 73);
         assert!(text.contains("for B00DA := 1 to 5 do G1270[B00DA].F0000 := '****';"));
-        assert!(text.contains("0F8h"));
+        assert!(text.contains("for G01AE := 1 to 2000 do G37AD[B00DA] := 0;"));
+        assert!(!text.contains("db 8Bh, 0F8h"));
         for line in text.lines() {
             assert!(line.chars().count() <= 127, "{line}");
         }
@@ -649,7 +663,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn cbw_far_ifelse_renders() {
         let text = main_source();
-        assert!(text.lines().any(|line| line == "  if G1262 >= 1260 then begin"));
+        assert!(text.lines().any(|line| line == "  if (G1262 >= 1260) and (G1262 <= 3600) then begin"));
         assert!(!text.contains("goto LCBA6"));
     }
 
@@ -883,7 +897,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(unit.contains("  until L768 = A1;"));
         let unit = &plan().sources["TPD17C6.PAS"];
         for line in ["  if (G46D0[L1281].F0006 <> L2328) and (G46D0[L1281].F0006 = A0) then begin",
-            "  if L1038 <> L2318 then goto L3648;", "  if (L2328 = A0) and (G46D0[L1281].F0006 <> A0) then begin"] {
+            "  if (L513 = L526) or (L1038 = L2318) then begin", "  if (L2328 = A0) and (G46D0[L1281].F0006 <> A0) then begin"] {
             assert!(unit.contains(line), "{line}");
         }
     }
@@ -955,7 +969,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(main_source().contains("    L78 := L78 + 1;\n    L90 := L90 + 1;\n"));
         assert!(main_source().contains("  if A0 = 'e' then L260 := L260 + 1;"));
         assert!(host().contains("    A0 := '*' + A0;\n    A1 := A1 + 1;"));
-        assert!(host().contains("if (A2 = 2) and ((G2D38 <> 0) or ((L1038 >= 200) and (L1038 <= 210))) and (G2D38 <> 0) then begin"));
+        assert!(host().contains(concat!("if (A2 = 2) and ((G2D38 <> 0) or ((L1038 >= 200) and (L1038 <= 210)))",
+            " and (G2D38 <> 0) and (A0[1] <> '*') then begin")));
     }
 
     #[test]
@@ -1020,7 +1035,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(main.contains(concat!("    G02FA := L2828;\n    G02FC := L2830;\n",
             "    G02FE := L2832;\n    G0300 := L2834;\n")));
         let unit = &plan().sources["TPD17C6.PAS"];
-        assert!(unit.contains("  L1640 := L518;\n"));
+        assert!(unit.contains("  for Integer(L514) := L516 to L518 do begin\n"));
+        assert!(!unit.contains("L1640: Word;"));
         assert_eq!(unit.matches("      G587C := L514;\n").count(), 2);
         assert!(unit.contains("  goto L290B;\n"));
     }
@@ -1135,12 +1151,13 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn frame_array_elements_as_call_args() {
         let main = main_source();
-        assert!(main.contains("  TPD_CODE_PREFIX_03(L65E[L2]);"));
+        assert!(main.contains("ArrL1636: array[1..5] of Byte absolute L1636;"));
+        assert!(main.contains("ArrL1636[L2] := Ord(TPD_CODE_PREFIX_03(L65E[L2]));"));
         let dispatch = main.split_once("\n  case L65E[L2][1] of\n").unwrap().1
             .split_once("\n  end;").unwrap().0;
         assert!(dispatch.starts_with("    '~': TPD_CODE_PREFIX_02(L65E[L2]);\n"));
         assert!(dispatch.ends_with("\n  else TPD0D57.P65FA(L65E[L2]);"));
-        assert!(main.contains("bp + di - 665h"));
+        assert!(!main.contains("bp + di - 665h"));
     }
 
     #[test]
@@ -1174,7 +1191,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
             assert!(main.contains(line), "{line}");
         }
         assert!(main.contains("if TPD13ED.P3645('p', L1838) then L1552 := TPD0D57.P66A7(10) + 12;"));
-        assert_eq!(main.lines().filter(|line| line.contains("P66A7(") && line.contains(":=")).count(), 19);
+        assert!(main.contains("A0 := G589E + TPD0D57.P66A7(G589E);"));
+        assert_eq!(main.lines().filter(|line| line.contains("P66A7(") && line.contains(":=")).count(), 22);
     }
 
     #[test]
@@ -1307,7 +1325,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn byte_table_shapes_convert() {
         let unit = &plan().sources["TPD13ED.PAS"];
         for line in ["G37AD[L1538] := 1;", "G37AD[L1544] := 0;", "G37AD[L1538] := 0;",
-            "if (A0) and (G37AD[L1538] = 0) then begin", "if G37AD[L1544] <> 0 then begin",
+            "if (L768[1] <> '-') and (A0) and (G37AD[L1538] = 0) then begin", "if G37AD[L1544] <> 0 then begin",
             "if (not A0) and (G37AD[L1538] <> 0) then begin",
             "if (G3732[L2] < 0) and (G37AD[L2] <> 0) then begin",
             "if G37AD[L1] = 0 then goto L3A08;", "  L3A08:\n  if L1 <> 60 then goto L391B;"] {
@@ -1728,9 +1746,10 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn main_strempty_or_fuses_field_rungs() {
         let main = main_source();
-        assert!(main.contains(concat!("    if (G0346[L2824].F0000 = '') or ",
+        assert!(main.contains(concat!("    for L2824 := 1 to 20 do begin\n",
+            "      if (G0346[L2824].F0000 = '') or ",
             "(G0346[L2824].F0000 = L2900) then begin")));
-        assert!(main.contains("      cmp word ptr [bp - 0B08h], 14h"));
+        assert!(!main.contains("cmp word ptr [bp - 0B08h], 14h"));
     }
 
     #[test]
