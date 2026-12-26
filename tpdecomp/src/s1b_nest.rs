@@ -1351,6 +1351,12 @@ impl Engine {
     /// Twin of the nested `loop_ok` (plus its `stop_addr`
     /// closing `_loop_exit_ok`): top/body sanity for repeats.
     pub fn loop_ok(&self, top: i64, test_pos: i64, stop_addr: i64) -> bool {
+        self.loop_ok_with_entry(top, test_pos, stop_addr, false)
+    }
+
+    pub(crate) fn loop_ok_with_entry(
+        &self, top: i64, test_pos: i64, stop_addr: i64, allow_entry: bool,
+    ) -> bool {
         let top_pos = match self.by_addr.get(&top) {
             Some(pos) => *pos,
             None => return false,
@@ -1380,6 +1386,13 @@ impl Engine {
                     if origin < &top || origin >= &stop_addr {
                         match self.by_addr.get(origin) {
                             Some(opos) if self.consumed.contains(opos) => {}
+                            // A preceding sentinel can jump to the first
+                            // statement inside repeat. The flat statement
+                            // retains its Pascal label for the assembler.
+                            Some(&opos) if allow_entry && m == top_pos && *origin < top
+                                && self.found.flats.contains_key(&top)
+                                && matches!(self.insns[opos as usize].raw.as_slice(), [0xeb, _])
+                                && !self.insns[opos as usize].reloc => {}
                             _ => return false,
                         }
                     }

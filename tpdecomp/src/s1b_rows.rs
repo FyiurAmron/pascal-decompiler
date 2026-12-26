@@ -4582,7 +4582,7 @@ impl Engine {
         let stop = if target < start {
             let end = jne.end();
             let line = format!("  until {local} = {param};");
-            if line.len() > crate::s1b::STATEMENT_CAP || !self.loop_ok(target, pos, end)
+            if line.len() > crate::s1b::STATEMENT_CAP || !self.loop_ok_with_entry(target, pos, end, true)
                 || self.jumpers.contains_key(&start) || self.take(pos, end - start)? != pos + 3
             {
                 return None;
