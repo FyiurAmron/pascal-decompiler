@@ -1233,6 +1233,43 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // probes/py/local_branch_tail.py: TPC keeps both the else skip
+    // and the else arm's explicit goto to the next statement or Exit.
+    fn local_branch_tail(&mut self, pos: i64, cond: &str) -> Option<i64> {
+        let [test, je, back, skip, last] = self.insns.get(pos as usize..pos as usize + 5)?
+            else { return None };
+        let top = back.branch_target?;
+        let target = last.branch_target?;
+        let join = insn_end(last);
+        if je.raw != [0x74, 5] || je.branch_target != Some(last.addr)
+            || back.raw.len() != 3 || back.raw[0] != 0xe9 || insn_end(back) - top <= 128
+            || !self.found.flats.contains_key(&top)
+            || skip.raw != [0xeb, 2] || last.raw.first() != Some(&0xeb)
+            || skip.branch_target != Some(join) || (target != join && target != self.ctx.body_end)
+            || !self.by_addr.contains_key(&join) || join >= self.ctx.body_end
+            || [je, back, skip].iter().any(|i| i.reloc || self.jumpers.contains_key(&i.addr))
+            || last.reloc || self.jumpers.get(&last.addr)?.as_slice() != [je.addr]
+            || self.take(pos, join - test.addr)? != pos + 5
+        {
+            return None;
+        }
+        let header = format!("  if {cond} then");
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.found.conds.insert(test.addr, (join, header, back.addr));
+        self.found.elses.insert(test.addr, (last.addr, join, skip.addr));
+        self.found.gotos.insert(back.addr, (top, format!("  goto L{top:04X};"), insn_end(back)));
+        let arm = if target == self.ctx.body_end {
+            "  Exit;".to_string()
+        } else {
+            format!("  goto L{join:04X};")
+        };
+        self.found.gotos.insert(last.addr, (target, arm, join));
+        self.consumed.extend(pos..pos + 5);
+        Some(pos + 5)
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         let got = std::panic::catch_unwind(|| {
@@ -1258,9 +1295,76 @@ impl Engine {
             got.6,
             got.7,
         );
+        let byte_test = entry.1 == "byte" && owned.4 == 0
+            && matches!(owned.5.as_str(), "je" | "jne");
         let mut single = HashMap::with_capacity(1);
         single.insert(depth, entry);
         let cond = s1a::if_cond_text(owned.clone(), &single, "");
+        // Nested byte guards with separate joins can share a forward
+        // escape. Commit both headers or fall back to a single guard.
+        if cond.is_some() && owned.4 == 0 && owned.2 == 0
+            && matches!(owned.5.as_str(), "je" | "jne")
+        {
+            if let Some(inner) = s1a::local_cmp_cond(&self.insns, pos + 2) {
+                let outer_jump = &self.insns[pos as usize + 1];
+                let inner_jump = &self.insns[pos as usize + 3];
+                if inner.4 == 0 && inner.2 == 0
+                    && matches!(inner.5.as_str(), "je" | "jne")
+                    && inner_jump.addr + (inner_jump.raw.len() as i64) < inner.6
+                    && inner.6 < owned.6
+                    && owned.6 - outer_jump.addr - outer_jump.raw.len() as i64 <= 122
+                {
+                    let leg = (inner.0.to_string(), inner.1, inner.2, inner.3,
+                               inner.4, inner.5, inner.6, inner.7);
+                    single.clear();
+                    if let Some(entry) = self.ctx.frame_locals.get(&leg.1) {
+                        single.insert(leg.1, entry.clone());
+                    }
+                    let text = s1a::if_cond_text(leg.clone(), &single, "");
+                    if text.is_some() && self.commit_cond_scoped(
+                        Some(owned.clone()), pos, cond.as_deref(), false, true,
+                    ).is_some() {
+                        if let Some(stop) = self.commit_cond_scoped(
+                            Some(leg), pos + 2, text.as_deref(), false, true,
+                        ) {
+                            return RowVerdict::Commit(stop);
+                        }
+                        self.found.conds.shift_remove(&self.insns[pos as usize].addr);
+                        self.consumed.remove(&pos);
+                        self.consumed.remove(&(pos + 1));
+                    }
+                }
+            }
+        }
+        if owned.4 == 0 && owned.2 == 0 {
+            if let Some(stop) = cond.as_deref().and_then(|text| self.local_branch_tail(pos, text)) {
+                return RowVerdict::Commit(stop);
+            }
+        }
+        // LOCGOTO (probes/py/localgoto_probe.py): JE/JNE skips one E9.
+        if byte_test && pos + 2 < self.insns.len() as i64 {
+            let first = &self.insns[pos as usize];
+            let skip = &self.insns[pos as usize + 1];
+            let jmp = &self.insns[pos as usize + 2];
+            if let (Some(text), Some(target)) = (&cond, jmp.branch_target) {
+                let end = insn_end(jmp);
+                let disp = target - end;
+                let near = disp > 127 || (disp < -129 && self.found.flats.contains_key(&target));
+                let statement = format!("  if {text} then goto L{target:04X};");
+                if jmp.raw.first() == Some(&0xe9) && !jmp.reloc && near
+                    && self.by_addr.contains_key(&target) && owned.6 == end
+                    && !self.jumpers.contains_key(&skip.addr)
+                    && !self.jumpers.contains_key(&jmp.addr)
+                    && (depth <= 128) == (first.raw.len() == 4)
+                    && statement.len() <= crate::s1b::STATEMENT_CAP
+                    && self.take(pos, owned.7 + jmp.raw.len() as i64) == Some(pos + 3)
+                {
+                    self.consumed.extend(pos..pos + 3);
+                    self.found.gotos.insert(first.addr, (target, statement, end));
+                    return RowVerdict::Commit(pos + 3);
+                }
+            }
+        }
         let stop = self.commit_cond(Some(owned), pos, cond.as_deref());
         match stop {
             Some(stop) => RowVerdict::Commit(stop),
@@ -2304,6 +2408,14 @@ impl Engine {
             return RowVerdict::Next;
         }
         let depth = got.1;
+        // Keep local assembly jumps across a targeted counter test intact.
+        if !param && depth > 128 && got.4 == 1 && self.jumpers.contains_key(&first.addr)
+            && pos > 0 && self.insns[(pos - 1) as usize].id == X86_INS_JMP
+            && (!self.consumed.contains(&(pos - 1))
+                || self.found.gotos.contains_key(&self.insns[(pos - 1) as usize].addr))
+        {
+            return RowVerdict::Next;
+        }
         let entry = if param {
             s1b_help::word_ref_entry(&self.ctx, "frame", depth)
         } else {
@@ -4606,6 +4718,52 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// probes/py/byte_exit_probe.py: short Exit to the Word result reload.
+    fn byte_param_exit(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.funct.as_deref() != Some("Word") || pos + 4 >= self.insns.len() as i64 {
+            return RowVerdict::Next;
+        }
+        let Some(depth) = self.frame_disp(pos, 0x8a, 0) else {
+            return RowVerdict::Next;
+        };
+        let load = &self.insns[pos as usize];
+        let cmp = &self.insns[pos as usize + 1];
+        let skip = &self.insns[pos as usize + 2];
+        let transfer = &self.insns[pos as usize + 3];
+        let end = insn_end(transfer);
+        if (depth <= 128) != (load.raw.len() == 3)
+            || cmp.reloc
+            || !matches!(cmp.raw.as_slice(), [0x3a, 0x46, 1..=127])
+            || skip.reloc
+            || skip.raw != [0x75, 2]
+            || transfer.reloc
+            || !matches!(transfer.raw.as_slice(), [0xeb, _])
+            || transfer.branch_target != Some(self.ctx.body_end)
+            || end >= self.ctx.body_end
+        {
+            return RowVerdict::Next;
+        }
+        let Some((local, kind)) = self.ctx.frame_locals.get(&depth) else {
+            return RowVerdict::Next;
+        };
+        let Some((param, slot)) = s1b_help::value_param(&self.ctx, cmp.raw[2] as i64) else {
+            return RowVerdict::Next;
+        };
+        if kind != "byte" || slot.typename != "Byte" || slot.size != 2
+            || self.take(pos, end - load.addr) != Some(pos + 4)
+            || [cmp, skip, transfer].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return RowVerdict::Next;
+        }
+        let text = format!("  if {local} = {param} then Exit;");
+        if text.len() > crate::s1b::STATEMENT_CAP {
+            return RowVerdict::Next;
+        }
+        self.consumed.extend(pos..pos + 4);
+        self.found.gotos.insert(load.addr, (self.ctx.body_end, text, end));
+        RowVerdict::Commit(pos + 4)
+    }
+
     /// Twin of `attempt_param_goto`: param `if` goto.
     pub fn attempt_param_goto(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.slots.is_empty()
@@ -4616,6 +4774,9 @@ impl Engine {
         let first = crate::span::at(&self.insns, pos);
         let jump = crate::span::at(&self.insns, pos + 1);
         let jmp = crate::span::at(&self.insns, pos + 2);
+        if first.raw.first() == Some(&0x8a) {
+            return self.byte_param_exit(pos);
+        }
         if first.id != X86_INS_CMP || jump.branch_target.is_none() {
             return RowVerdict::Next;
         }
@@ -6998,6 +7159,28 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // probes/py/common_exit_probe.py: TPC keeps the jump to fallthrough.
+    fn common_exit_pair(&self, pos: i64) -> bool {
+        let pos = pos as usize;
+        let Some([left, right]) = self.insns.get(pos..pos + 2) else { return false };
+        !left.reloc && !right.reloc && insn_end(left) == right.addr
+            && left.raw == [0xeb, 2] && right.raw == [0xeb, 0]
+            && left.branch_target == Some(insn_end(right))
+            && right.branch_target == left.branch_target
+    }
+
+    // DUPRET in probes/py/common_exit_probe.py: two Exits before a back edge.
+    fn repeated_exit(&self, pos: i64) -> bool {
+        let pos = pos as usize;
+        let Some([left, right, back]) = self.insns.get(pos - 1..pos + 2) else { return false };
+        self.found.gotos.contains_key(&left.addr) && left.raw == [0xeb, 5]
+            && right.raw == [0xeb, 3] && insn_end(right) == back.addr
+            && left.branch_target == Some(self.ctx.body_end)
+            && right.branch_target == left.branch_target && insn_end(back) == self.ctx.body_end
+            && !back.reloc && back.raw.first() == Some(&0xe9)
+            && back.branch_target.is_some_and(|target| target < left.addr)
+    }
+
     /// Twin of `attempt_bare_goto`: source-level goto.
     pub fn attempt_bare_goto(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
@@ -7022,6 +7205,9 @@ impl Engine {
                 && prev.id != X86_INS_LCALL
                 && prev.branch_target.is_some()
                 && !whole_then
+                && !(prev.id == X86_INS_JMP && insn_end(prev) == first.addr
+                    && (self.common_exit_pair(pos) || self.common_exit_pair(pos - 1)
+                        || self.repeated_exit(pos)))
             {
                 return RowVerdict::Next;
             }

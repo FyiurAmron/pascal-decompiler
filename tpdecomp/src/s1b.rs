@@ -635,6 +635,7 @@ pub struct Engine {
     pub ctx: SpanCtx,
     pub found: Found,
     pub consumed: HashSet<i64>,
+    pub folded_targets: HashSet<i64>,
     pub by_addr: HashMap<i64, i64>,
     pub jumpers: HashMap<i64, Vec<i64>>,
     pub label_addrs: HashSet<i64>,
@@ -802,6 +803,7 @@ impl Engine {
             ctx,
             found: Found::default(),
             consumed: HashSet::new(),
+            folded_targets: HashSet::new(),
             by_addr,
             jumpers,
             label_addrs,
@@ -889,6 +891,31 @@ impl Engine {
         Some(stop)
     }
 
+    // probes/py/flag_string_goto_probe.py: each flag skips one
+    // literal assignment and a forward transfer.
+    fn flag_string_goto(&self, pos: i64, stop: i64, target: i64) -> bool {
+        if stop != pos + 2
+            || !matches!(self.insns[pos as usize].raw.as_slice(), [0x80, 0x3e, _, _, 0])
+            || self.insns[pos as usize + 1].raw.first() != Some(&0x74)
+        {
+            return false;
+        }
+        let Some(&join) = self.by_addr.get(&target) else { return false };
+        if join <= stop + 1 {
+            return false;
+        }
+        let tail = &self.insns[(join - 1) as usize];
+        if tail.reloc || tail.raw.first() != Some(&0xe9) || tail.end() != target
+            || !tail.branch_target.is_some_and(|dest| {
+                dest - target > 127 && self.by_addr.contains_key(&dest)
+            })
+        {
+            return false;
+        }
+        s1a::str_const_assign(&self.insns, stop, &self.helper_names)
+            .is_some_and(|assign| self.take(stop, assign.3) == Some(join - 1))
+    }
+
     /// Twin of the nested `commit_cond`: commit a then-block
     /// if for a recognized header, returning the new stop.
     /// `got` is the 8-tuple the `*_cond` twins return.
@@ -898,15 +925,44 @@ impl Engine {
         pos: i64,
         cond_text: Option<&str>,
     ) -> Option<i64> {
+        self.commit_cond_scoped(got, pos, cond_text, false, false)
+    }
+
+    pub(crate) fn commit_cond_scoped(
+        &mut self,
+        got: Option<(String, i64, i64, bool, i64, String, i64, i64)>,
+        pos: i64,
+        cond_text: Option<&str>,
+        exit_ok: bool,
+        past_ok: bool,
+    ) -> Option<i64> {
         let got = got?;
         if got.5.ends_with("-over") {
             return None;
         }
         let (_, _, _, _, _, _, target, length) = &got;
+        let past_ok = past_ok || got.0 == "biased_table";
         let target = *target;
         let length = *length;
         let first_addr = self.insns[pos as usize].addr;
         let stop = self.take(pos, length);
+        // A global empty test can skip a near call and a forward goto
+        // (probes/py/empty_goto_probe.py). Preserve private else arms.
+        let past_ok = past_ok || got.0 == "len" && got.2 == 0
+            && matches!(got.5.as_str(), "je" | "jne")
+            && self.variables_hm.get(&got.1).is_some_and(|v| v.1 == "string")
+            && self.jumpers.get(&target).is_some_and(|origins| origins.len() > 1)
+            && stop.is_some_and(|s| {
+                let Some([call, tail]) = self.insns.get(s as usize..s as usize + 2) else {
+                    return false;
+                };
+                call.raw.starts_with(&[0xe8]) && !call.reloc
+                    && tail.raw.starts_with(&[0xe9]) && !tail.reloc
+                    && tail.addr + tail.raw.len() as i64 == target
+                    && tail.branch_target.is_some_and(|dest| {
+                        self.by_addr.contains_key(&dest) && dest - target > 127
+                    })
+            });
         let cond = match cond_text {
             Some(text) => stop.map(|_| text.to_string()),
             None => stop.and_then(|_| {
@@ -929,8 +985,8 @@ impl Engine {
                 &self.by_addr,
                 &self.label_addrs,
                 &self.jumpers,
-                false,
-                false,
+                exit_ok,
+                past_ok || self.flag_string_goto(pos, stop, target),
             );
             ok = scoped.is_some();
         }

@@ -2478,6 +2478,15 @@ fn frame_cmp_cond(
         && first.raw.starts_with(b"\x83\x7e")
     {
         (1, i_le(&first.raw[2..3]), first.raw[3] as i64)
+    } else if first.raw.len() == 5 && first.raw.starts_with(b"\x83\xbe")
+        && second.branch_target? < first.addr
+    {
+        // Deep counter back edge (probes/py/deep_counter_probe.py).
+        let disp = i_le(&first.raw[2..4]);
+        if disp >= -128 || first.raw[4] >= 128 {
+            return None;
+        }
+        (1, disp, first.raw[4] as i64)
     } else if first.raw.len() == 6 && first.raw.starts_with(b"\x81\xbe") {
         (2, i_le(&first.raw[2..4]), u_le(&first.raw[4..6]))
     } else if first.raw.len() == 4 && first.raw.starts_with(b"\x80\x7e") {

@@ -499,12 +499,39 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
                 continue;
             }
         }
+        // Label an existing asm boundary after contiguous Pascal
+        // statements (probes/py/gotoasm_probe.py). A final transfer
+        // must have a destination that survives this fixup.
+        if statement.trim_start().starts_with("goto ") && end < target
+            && engine.by_addr.get(&target).is_some_and(|pos| !engine.consumed.contains(pos))
+        {
+            let mut cursor = end;
+            while let Some(&(next, _)) = engine.found.flats.get(&cursor) {
+                if next <= cursor || next > target {
+                    break;
+                }
+                cursor = next;
+            }
+            if cursor == target {
+                continue;
+            }
+            if cursor > end {
+                if let Some((dest, tail, stop)) = engine.found.gotos.get(&cursor) {
+                    let tail = tail.trim_start();
+                    if *stop == target && (tail.starts_with("Exit;") || tail.starts_with("goto "))
+                        && (*dest == engine.ctx.body_end || starts.contains(dest))
+                    {
+                        continue;
+                    }
+                }
+            }
+        }
         if target != engine.ctx.body_end
             && !starts.contains(&target)
             && !engine.found.gotos.contains_key(&target)
             && !engine.found.eof_targets.contains(&target)
-            // A Pascal label can also stand before a block of assembly. A
-            // plain jump gains nothing as `goto` and splits the block.
+            && !(engine.folded_targets.contains(&target)
+                && engine.by_addr.get(&target).is_some_and(|pos| !engine.consumed.contains(pos)))
             && !(engine.ctx.compose && statement.trim_start().starts_with("if ")
                 && engine.by_addr.get(&target).is_some_and(|pos| !engine.consumed.contains(pos)))
         {
