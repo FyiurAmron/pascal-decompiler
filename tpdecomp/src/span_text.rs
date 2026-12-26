@@ -880,6 +880,25 @@ impl Emitter<'_> {
         }
     }
 
+    // A then arm ends with a short goto over the E9 that continues
+    // the enclosing for. Check the final loop structure: repeat bodies
+    // share the current emission range but change Continue's target.
+    fn for_continue(&self, position: usize, lo: i64, hi: i64) -> bool {
+        let jump = &self.insns[position];
+        if position == 0 || jump.reloc || jump.raw.first() != Some(&0xe9)
+            || jump.branch_target != Some(hi) || hi - jump.end() <= 127
+        {
+            return false;
+        }
+        let skip = &self.insns[position - 1];
+        skip.addr >= lo && skip.end() == jump.addr && skip.raw == [0xeb, 3] && !skip.reloc
+            && self.shapes.gotos.get(&skip.addr).is_some_and(|row| row.0 == jump.end() && row.2 == jump.addr)
+            && self.shapes.fors.values().any(|row| row.0 == lo && row.1 == hi)
+            && !self.shapes.repeats.values().any(|&(top, end, _)| {
+                lo <= top && top <= jump.addr && jump.addr < end && end <= hi
+            })
+    }
+
     fn emit_range(&mut self, lo: i64, hi: i64, level: usize) -> Option<()> {
         if level > 256 {
             return None;
@@ -1011,6 +1030,12 @@ impl Emitter<'_> {
                 self.label(addr);
                 self.statement(statement, Some((addr, *end)));
                 *end
+            } else if !self.shapes.dropped.contains(&(position as i64))
+                && self.for_continue(position, lo, hi)
+            {
+                self.flush();
+                self.statement("  Continue;", Some((addr, insn.end())));
+                insn.end()
             } else {
                 if !self.shapes.dropped.contains(&(position as i64)) {
                     self.pending.push(position);
