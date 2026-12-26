@@ -226,19 +226,64 @@ impl Engine {
     }
 
     pub(super) fn unit_product_store(&mut self, pos: i64) -> Option<i64> {
-        if !self.ctx.g_plus || !self.has_link() || self.insns.get(pos as usize)?.raw != [0x8b, 0x7e, 4] {
+        if !self.ctx.g_plus || !self.has_link() {
             return None;
         }
-        let base = self.far_base(pos)?;
+        // TPC saves the right operand in DX before fetching the far field.
+        let code = self.insns.get(pos as usize..)?;
+        let (start, delta) = match code.first()?.raw.as_slice() {
+            [0x8b, 0x7e, 4] => (pos, None),
+            [0x8a, ..] if code.get(2)?.raw == [0x8b, 0xd0] => {
+                let term = parse(&code[..2], LiveDi::None)?;
+                if term.end != 2 || !matches!(term.expr, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0) {
+                    return None;
+                }
+                (pos + 3, Some(self.render_index_expr(&term.expr)?))
+            }
+            _ => return None,
+        };
+        let base = self.far_base(start)?;
         if base.hops == 0 || base.view.is_some() { return None }
+        // A signed far byte plus a constant is narrowed into CL before
+        // the two index calculations reuse AX and DX.
+        if let Some(field) = self.far_leaf_at(&base, base.end) {
+            if field.index.is_some() || field.width != 1 || field.reg != 0 || field.disp < 0 {
+                return None;
+            }
+            let [extend, add, save, ..] = self.insns.get(field.end as usize..)? else { return None };
+            let [5, lo, hi] = add.raw.as_slice() else { return None };
+            let bias = i16::from_le_bytes([*lo, *hi]);
+            if extend.raw != [0x98] || bias < 3 || save.raw != [0x8a, 0xc8] { return None }
+            let (stop, target, key) = self.unit_cell_store(field.end + 3, 1)?;
+            let address = if base.is_var { "@" } else { "" };
+            let src = format!("Byte(ShortInt(PChar({address}{})[{}]) + {bias})", base.name, field.disp);
+            return self.commit_cell_store(pos, stop, &target, key, &src);
+        }
         let (0, ImulSource::Es(disp @ 0..=32766), factor @ 2..=32767) =
             imul_immediate(self.insns.get(base.end as usize)?)? else { return None };
-        if (factor as u64).is_power_of_two() || self.insns.get(base.end as usize + 1)?.raw != [0x8b, 0xc8] {
-            return None;
-        }
-        let (stop, target, key) = self.unit_cell_store(base.end + 2, 2)?;
+        if (factor as u64).is_power_of_two() { return None; }
+        // Word mixed with ShortInt promotes the arithmetic to LongInt.
+        let kind = if delta.is_some() { "Integer" } else { "Word" };
         let address = if base.is_var { "@" } else { "" };
-        let src = format!("Word((@PChar({address}{})[{disp}])^) * {factor}", base.name);
+        let mut src = format!("{kind}((@PChar({address}{})[{disp}])^) * {factor}", base.name);
+        let mut at = base.end as usize + 1;
+        if let Some(term) = delta {
+            if let [op @ (5 | 0x2d), lo, hi] = self.insns.get(at)?.raw.as_slice() {
+                let bias = i16::from_le_bytes([*lo, *hi]);
+                if bias < 3 { return None; }
+                src.push_str(&format!(" {} {bias}", if *op == 5 { "+" } else { "-" }));
+                at += 1;
+            }
+            let sign = match self.insns.get(at)?.raw.as_slice() {
+                [3, 0xc2] => "+",
+                [0x2b, 0xc2] => "-",
+                _ => return None,
+            };
+            src.push_str(&format!(" {sign} {term}"));
+            at += 1;
+        }
+        if self.insns.get(at)?.raw != [0x8b, 0xc8] { return None; }
+        let (stop, target, key) = self.unit_cell_store(at as i64 + 1, 2)?;
         self.commit_cell_store(pos, stop, &target, key, &src)
     }
 
@@ -314,6 +359,26 @@ pub(super) mod tests {
         ctx.frame_locals.insert(2, ("J".into(), "byte".into()));
         ctx.unit_arrays.insert(160, evidence.declare(&mut locals, size));
         Engine::new(insns, ctx, false)
+    }
+
+    #[test]
+    fn signed_adjustment_follows_the_biased_far_product() {
+        for (bias, op, suffix) in [
+            (&[][..], 3, " + ShortInt(J);"),
+            (&[5, 9, 0][..], 0x2b, " + 9 - ShortInt(J);"),
+            (&[0x2d, 9, 0][..], 3, " - 9 + ShortInt(J);"),
+        ] {
+            let mut code = vec![0x8a, 0x46, 0xfe, 0x98, 0x8b, 0xd0,
+                0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 12, 0x26, 0x6b, 0x85, 0xf0, 2, 20];
+            code.extend_from_slice(bias);
+            code.extend([op, 0xc2, 0x8b, 0xc8]);
+            let mut e = fixture(code.clone(), true, false, false);
+            assert!(e.unit_array_copy(0).is_some());
+            let text = e.found.flats[&4].1.join(" ");
+            assert!(text.contains("Integer((@PChar(") && text.ends_with(&format!(" * 20{suffix}")), "{text}");
+            code[5] = 0xd8; // BX, not DX
+            assert!(fixture(code, true, false, false).unit_array_copy(0).is_none());
+        }
     }
 
     #[test]
@@ -463,6 +528,21 @@ pub(super) mod tests {
             e.insns[i].raw = raw;
             assert_eq!(e.unit_array_copy(0), None);
             assert!(e.found.flats.is_empty() && e.found.array_refs.is_empty() && e.ctx.index_views.is_empty());
+        }
+    }
+
+    #[test]
+    fn signed_far_byte_bias_requires_cl_and_byte_destination() {
+        let code = vec![0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 12, 0x26, 0x8a, 0x85, 0xf9, 2,
+            0x98, 5, 7, 0, 0x8a, 0xc8];
+        let mut e = fixture(code.clone(), true, false, true);
+        assert_eq!(e.unit_array_copy(0), Some(e.insns.len() as i64));
+        assert!(e.found.flats[&4].1.join(" ").ends_with("Byte(ShortInt(PChar(@A0)[761]) + 7);"));
+        for byte in [true, false] {
+            let mut e = fixture(code.clone(), true, false, byte);
+            if byte { e.insns[5].raw[1] = 0xd0; }
+            assert_eq!(e.unit_array_copy(0), None);
+            assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
         }
     }
 
