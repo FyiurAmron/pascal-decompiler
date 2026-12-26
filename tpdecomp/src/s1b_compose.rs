@@ -1258,7 +1258,15 @@ impl Engine {
                 Some((_, _, capacity)) => capacity.unwrap_or(255),
                 None => self.ctx.string_caps.get(offset).copied().unwrap_or(255),
             },
-            Address::Frame(depth) if self.ctx.param_temps.contains_key(depth) => return None,
+            // A value string's prologue copy is writable. Its clamp comes
+            // from the formal, not the frame's default string capacity.
+            Address::Frame(depth) if self.ctx.param_temps.contains_key(depth) => {
+                let name = self.ctx.param_temps.get(depth)?;
+                let (_, slot) = self.ctx.slots.iter().enumerate()
+                    .find(|(i, _)| s1b_help::param_slot_name(*i as i64) == *name)?;
+                let (_, capacity) = self.slot_of(slot.offset)?;
+                capacity.unwrap_or(255)
+            }
             Address::Frame(depth) => self.ctx.frame_caps.get(depth).copied().unwrap_or(255),
             Address::Param(offset) => {
                 if self.ctx.slots.iter().any(|slot| slot.offset == *offset && slot.is_result) {
@@ -1736,5 +1744,44 @@ impl Engine {
             return Some(format!("{}({base})", slot.typename));
         }
         Some(crate::value_records::alias_name(offset, &slot.typename))
+    }
+}
+
+#[cfg(test)]
+mod copied_string_tests {
+    use super::*;
+    use crate::model::{HelperMirror, ParamSlotMirror};
+    use crate::s1b::SpanCtx;
+
+    #[test]
+    fn append_to_value_string_checks_formal_capacity() {
+        // Static TPC 7.0: S := S + ':' with S passed by value.
+        let code = b"\x8d\xbe\xf6\xfe\x16\x57\x8d\x7e\xf6\x16\x57\
+            \x9a\x01\x00\x08\x00\xbf\x11\x00\x0e\x57\x9a\x02\x00\x08\x00\
+            \x8d\x7e\xf6\x16\x57\x6a\x08\x9a\x03\x00\x08\x00";
+        let mut ctx = SpanCtx {
+            g_plus: true, compose: true, allow_temps: true, rtl_safe: true, spans: vec![0],
+            system_seg: Some(8), body_end: code.len() as i64, sub_sp: 266,
+            slots: vec![ParamSlotMirror {
+                offset: 4, size: 4, typename: "string".into(), capacity: Some(8),
+                is_var: false, is_link: false, is_result: false,
+            }],
+            ..Default::default()
+        };
+        ctx.param_temps.insert(10, "A0".into());
+        ctx.record_text.insert(17, b":".to_vec());
+        for (off, name) in [(1, "str_copy"), (2, "str_append"), (3, "str_insert")] {
+            ctx.helpers.insert(off, HelperMirror {
+                name: name.into(), pops: 0, framed: false, note: String::new(),
+            });
+        }
+        let mut e = Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false);
+        assert_eq!(e.compose_target(&Address::Frame(10), 255), None);
+        e.ctx.slots[0].is_var = true;
+        assert_eq!(e.compose_target(&Address::Frame(10), 8), None);
+        e.ctx.slots[0].is_var = false;
+        assert!(matches!(e.compose_statement(0, false), RowVerdict::Commit(16)));
+        assert_eq!(e.found.flats[&0].1, ["  A0 := A0 + ':';"]);
+        assert_eq!(e.ctx.chain_temps, [(266, 1)]);
     }
 }
