@@ -4872,6 +4872,62 @@ impl Engine {
         Some((format!("{field} = {rhs}"), jump.branch_target?, jump.end() - rows[0].addr))
     }
 
+    // A previous signed field guard jumps past this zero test's body.
+    // The enclosed search may transfer back to an earlier statement
+    // (tests/native_field_search_guard.rs). Leave its loop and goto
+    // unclaimed for the usual rows.
+    fn field_search_guard(&mut self, pos: i64, target: i64, text: &str) -> Option<i64> {
+        let start = usize::try_from(pos).ok()?;
+        let prior = start.checked_sub(8)?;
+        let stop = start + 7;
+        let rows = self.insns.get(prior..stop)?;
+        let (dest, _, end) = self.found.gotos.get(&rows[0].addr)?;
+        let first = rows[8].addr;
+        let body = rows[14].end();
+        if *dest != target || *end != first || rows[6].raw != [0x7f, 3]
+            || rows[7].raw.first() != Some(&0xe9)
+            || !matches!(rows[0].raw.as_slice(), [0x8a, 0x46 | 0x86, ..])
+            || rows[3].raw != [0xd1, 0xe7] || rows[4].raw != [0xd1, 0xe7]
+            || rows[..5].iter().zip(&rows[8..13]).any(|(a, b)| a.raw != b.raw)
+            || !matches!(rows[5].raw.as_slice(), [0x83, 0xbd, _, _, 0])
+            || rows[5].raw == rows[13].raw
+            || rows.iter().any(|i| i.reloc)
+            || rows[9..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.take(pos, body - first) != Some(stop as i64)
+            || self.cond_crossed(first, target)
+        {
+            return None;
+        }
+        let join = *self.by_addr.get(&target)? as usize;
+        let mut escape = false;
+        for ins in self.insns.get(stop..join)? {
+            if self.jumpers.get(&ins.addr).is_some_and(|sources| {
+                sources.iter().any(|origin| !(body..target).contains(origin))
+            }) {
+                return None;
+            }
+            if let Some(to) = ins.branch_target {
+                if (body..=target).contains(&to) {
+                    continue;
+                }
+                if escape || to >= rows[0].addr || !self.by_addr.contains_key(&to)
+                    || ins.reloc || !matches!(ins.raw.as_slice(), [0xe9, _, _])
+                    || s1a::shortenable_jump(ins)
+                {
+                    return None;
+                }
+                escape = true;
+            }
+        }
+        let header = format!("  if {text} then");
+        if !escape || header.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.consumed.extend(pos..stop as i64);
+        self.found.conds.insert(first, (target, header, body));
+        Some(stop as i64)
+    }
+
     /// Twin of `attempt_ifield_word_if`.
     pub fn attempt_ifield_word_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.paired_field_zero_goto(pos) {
@@ -4940,6 +4996,13 @@ impl Engine {
             return RowVerdict::Next;
         }
         let cond_text = format!("{field_ref} {cond} {rhs}");
+        if jcpos == pos + 5 && jcc.id == X86_INS_JNE && rhs == "0" && fkind == "integer" {
+            let target = jcc.branch_target.unwrap();
+            if let Some(stop) = self.field_search_guard(pos, target, &cond_text) {
+                return RowVerdict::Commit(stop);
+            }
+        }
+        let jcc = crate::span::at(&self.insns, jcpos + 1);
         if jcc.id == X86_INS_JE && rhs == "0" && jcpos + 2 < self.insns.len() as i64 {
             let target = jcc.branch_target.unwrap();
             if let Some((right, end)) = self.field_zero_pair(jcpos + 2, target) {
