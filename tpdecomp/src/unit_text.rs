@@ -285,6 +285,9 @@ pub(crate) fn render_linked_procedures_with_relay(
         let mut ctx = context.clone();
         if owners_first {
             arrays.attach(start, &mut ctx);
+            crate::span_text::visible_outer_buffers(&mut ctx, start, |owner| {
+                procedures.iter().find(|p| p.start == owner).map(|p| &p.locals)
+            });
         }
         ctx.body_start = body.body_start;
         ctx.body_end = body.body_end;

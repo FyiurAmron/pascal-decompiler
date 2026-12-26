@@ -1,4 +1,4 @@
-//! G+ immediate stores into a byte matrix in the local or parent frame.
+//! G+ byte matrices in the local frame or a verified lexical ancestor.
 
 use super::{displacement, Engine};
 use crate::s1b_help::{imul_immediate, ImulSource};
@@ -9,7 +9,71 @@ fn offset(bytes: &[u8], short: bool) -> Option<i64> {
     (value < 0 && short == (bytes.len() == 1) && short == i8::try_from(value).is_ok()).then_some(value)
 }
 
+pub(crate) struct ByteGridView {
+    pub(crate) name: String,
+    pub(crate) declaration: String,
+    pub(crate) expression: String,
+}
+
 impl Engine {
+    /// Resolve a positive BP depth without committing a declaration. Callers
+    /// insert the view in index_views only after validating their entire span.
+    pub(crate) fn byte_grid_view(&self, hops: usize, depth: i64, stride: i64) -> Option<ByteGridView> {
+        if !self.ctx.g_plus || depth <= 0 || stride <= 0 {
+            return None;
+        }
+        let buffers = if hops == 0 {
+            &self.ctx.frame_buffers
+        } else {
+            if !self.has_link() || hops > self.ctx.nested_owners.len().max(1) {
+                return None;
+            }
+            let mut child = self.own_start()?;
+            for _ in 1..hops {
+                self.ctx.outer_buffers.get(&child)?;
+                child = *self.ctx.nested_owners.get(&child)?;
+            }
+            if !self.ctx.compose && !self.ctx.nested_owners.contains_key(&child) {
+                return None;
+            }
+            self.ctx.outer_buffers.get(&child)?
+        };
+        let mut candidates = buffers.iter().filter_map(|(&base, (anchor, size))| {
+            let prefix = base - depth;
+            if !(0..*size).contains(&prefix) {
+                return None;
+            }
+            Some((anchor, prefix, size - prefix))
+        });
+        let (anchor, prefix, available) = candidates.next()?;
+        // An interior origin is valid only in anonymous unit padding.
+        // The prefix keeps the alias at the actual declaration's address.
+        if candidates.next().is_some() || (prefix != 0 && (self.ctx.compose || hops == 0
+            || !(anchor.starts_with("Pad") || anchor == "Frame")))
+        {
+            return None;
+        }
+        let rows = available / stride;
+        if rows < 2 { return None; }
+        let name = match hops {
+            0 => format!("LocalGrid{depth}x{stride}"),
+            1 => format!("OuterGrid{depth}x{stride}"),
+            _ => format!("OuterGrid{hops}x{depth}x{stride}"),
+        };
+        let array = format!("array[0..{},0..{}] of Byte", rows - 1, stride - 1);
+        let (ty, expression) = if prefix == 0 {
+            (array, name.clone())
+        } else {
+            (format!("packed record Prefix: array[0..{}] of Byte; Rows: {array} end", prefix - 1),
+                format!("{name}.Rows"))
+        };
+        let declaration = absolute_view(&ty, anchor);
+        if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &declaration) {
+            return None;
+        }
+        Some(ByteGridView { name, declaration, expression })
+    }
+
     pub(crate) fn byte_grid_store(&mut self, pos: i64) -> Option<i64> {
         if self.ctx.frame_buffers.is_empty() && self.ctx.outer_buffers.is_empty() {
             return None;
@@ -61,21 +125,11 @@ impl Engine {
                 if self.has_link() && raw(add + 1)? == [3, 0xfa] => (-offset(disp, *op == 0x45)?, *value),
             _ => return None,
         };
-        let buffers = if outer { self.ctx.outer_buffers.get(&self.own_start()?)? } else { &self.ctx.frame_buffers };
-        let (anchor, size) = buffers.get(&depth)?;
-        // Expose only complete rows; the alias allocates no new frame bytes.
-        let rows = size / stride;
-        if rows < 2 { return None; }
-        let scope = if outer { "Outer" } else { "Local" };
-        let name = format!("{scope}Grid{depth}x{stride}");
-        let view = absolute_view(&format!("array[0..{},0..{}] of Byte", rows - 1, stride - 1), anchor);
-        if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &view) {
-            return None;
-        }
-        let line = format!("  {name}[{row}, {column}] := {literal};");
+        let grid = self.byte_grid_view(usize::from(outer), depth, stride)?;
+        let line = format!("  {}[{row}, {column}] := {literal};", grid.expression);
         let start = get(pos)?.addr;
         let end = get(store)?.end();
-        self.ctx.index_views.insert(name, view);
+        self.ctx.index_views.insert(grid.name, grid.declaration);
         self.consumed.extend(pos..=store);
         self.found.flats.insert(start, (end, vec![line]));
         Some(store + 1)
@@ -112,6 +166,52 @@ mod tests {
             ctx.frame_locals = crate::nested::frame_of(&locals);
         }
         Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn complete_rows_inside_a_grandparent_pad() {
+        // TPC 7.0 {$G+}: the prefix in this zero-storage view preserves
+        // the two-link SS:[DI-1056h] access in TPD0176.P08B4.
+        let mut e = scan(&[], true);
+        e.ctx.compose = false;
+        e.ctx.nested_owners.extend([(0, 40), (40, 80)]);
+        let owner = vec![
+            ("L1681".into(), "Byte".into(), 1),
+            ("Pad2".into(), "array[0..2918] of Byte".into(), 2919),
+        ];
+        e.ctx.outer_buffers.insert(40, byte_buffers(&owner));
+        let view = e.byte_grid_view(2, 4182, 50).unwrap();
+        assert_eq!(view.expression, "OuterGrid2x4182x50.Rows");
+        assert_eq!(view.declaration, "packed record Prefix: array[0..417] of Byte; Rows: array[0..49,0..49] of Byte end absolute Pad2");
+        assert!(e.ctx.index_views.is_empty());
+        assert!(e.byte_grid_view(1, 4182, 50).is_none());
+        assert!(e.byte_grid_view(3, 4182, 50).is_none());
+        assert!(e.byte_grid_view(2, 1780, 50).is_none());
+        let nearer = vec![("PAD2".into(), "Byte".into(), 1)];
+        crate::span_text::visible_outer_buffers(&mut e.ctx, 0, |at| {
+            Some(if at == 40 { &nearer } else { &owner })
+        });
+        assert!(e.byte_grid_view(2, 4182, 50).is_none());
+    }
+
+    #[test]
+    fn ancestor_grid_requires_unambiguous_storage_and_links() {
+        let mut e = scan(&[], true);
+        e.ctx.compose = false;
+        e.ctx.nested_owners.extend([(0, 40), (40, 80), (80, 120)]);
+        e.ctx.outer_buffers.insert(80, [(120, ("Pad1".into(), 98))].into());
+        assert!(e.byte_grid_view(3, 100, 10).is_none());
+        e.ctx.outer_buffers.insert(40, Default::default());
+        let view = e.byte_grid_view(3, 100, 10).unwrap();
+        assert!(view.declaration.contains("array[0..6,0..9] of Byte"));
+        e.ctx.index_views.insert(view.name, "conflict".into());
+        assert!(e.byte_grid_view(3, 100, 10).is_none());
+        e.ctx.index_views.clear();
+        let buffers = e.ctx.outer_buffers.get_mut(&80).unwrap();
+        buffers.insert(100, ("L100".into(), 80));
+        assert!(e.byte_grid_view(3, 100, 10).is_none());
+        e.ctx.outer_buffers.get_mut(&80).unwrap().shift_remove(&120);
+        assert!(e.byte_grid_view(3, 90, 10).is_none());
     }
 
     #[test]

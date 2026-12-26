@@ -15,6 +15,25 @@ use crate::span::has_pfx;
 use crate::tpulines::LineView;
 use crate::x86_ids::{X86_INS_CALL, X86_INS_INT, X86_INS_INT3, X86_INS_LCALL};
 
+/// Filter the child's snapshot before caching. Even a single byte Pad in
+/// an intermediate scope hides an array with that name further out.
+pub(crate) fn visible_outer_buffers<'a>(
+    ctx: &mut SpanCtx, mut child: i64, locals: impl Fn(i64) -> Option<&'a LocalDeclarations>,
+) {
+    let mut hidden = HashSet::new();
+    for _ in 0..ctx.nested_owners.len() {
+        let Some(&owner) = ctx.nested_owners.get(&child) else { break };
+        let Some(buffers) = ctx.outer_buffers.get_mut(&child) else { break };
+        let Some(declarations) = locals(owner) else {
+            ctx.outer_buffers.shift_remove(&child);
+            break;
+        };
+        buffers.retain(|_, (anchor, _)| !hidden.contains(&anchor.to_ascii_lowercase()));
+        hidden.extend(declarations.iter().map(|(name, _, _)| name.to_ascii_lowercase()));
+        child = owner;
+    }
+}
+
 /// Match a final var string reused as a value string by the next
 /// cross-unit call. All consumer arguments must be frame addresses.
 fn shared_string_args(body: &[MInsn], ctx: &SpanCtx) -> HashSet<i64> {
@@ -294,7 +313,7 @@ pub(crate) fn convert_span(
     if context.g_plus {
         context.frame_buffers = crate::ancestor_arrays::byte_buffers(&declarations);
         for buffers in context.outer_buffers.values_mut() {
-            buffers.retain(|_, (anchor, _)| !declarations.iter().any(|(name, _, _)| name == anchor));
+            buffers.retain(|_, (anchor, _)| !declarations.iter().any(|(name, _, _)| name.eq_ignore_ascii_case(anchor)));
         }
     }
     context.frame_caps = evidence.caps.iter().map(|(&depth, &cap)| (depth, cap)).collect();
