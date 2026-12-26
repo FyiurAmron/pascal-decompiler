@@ -102,7 +102,7 @@ impl Engine {
 
     // CBW signs each Byte before addition. In the two-load form TPC
     // saves the right operand in DX, then evaluates the left in AX.
-    fn signed_sum_mod(&self, w: &[MInsn]) -> Option<(usize, String)> {
+    fn signed_byte_sum(&self, w: &[MInsn]) -> Option<(usize, String)> {
         let [first, cbw, op, tail @ ..] = w else { return None };
         if cbw.raw != [0x98] { return None }
         let byte = |ins| self.scalar_slot(frame_operand(ins, 0x8a)?, "byte");
@@ -119,7 +119,14 @@ impl Engine {
             }
             _ => return None,
         };
-        let [cwd, cx, idiv, swap, store, ..] = w.get(prefix..)? else { return None };
+        let suffix = w.get(prefix..)?;
+        if let [store, rest @ ..] = suffix {
+            if prefix == 6 && store.raw.first() == Some(&0x88) {
+                let dst = self.scalar_slot(frame_operand(store, 0x88)?, "byte")?;
+                return update_flags_dead(rest, true).then(|| (prefix + 1, format!("  {dst} := {sum};")));
+            }
+        }
+        let [cwd, cx, idiv, swap, store, ..] = suffix else { return None };
         if cwd.raw != [0x99] || idiv.raw != [0xf7, 0xf9] || swap.raw != [0x92] { return None }
         let dst = self.scalar_slot(frame_operand(store, 0x88)?, "byte")?;
         Some((prefix + 5, format!("  {dst} := ({sum}) mod {};", divisor(cx)?)))
@@ -209,7 +216,7 @@ impl Engine {
             0xa1 => (6, self.biased_word_quotient(w.get(..6)?)?),
             0x8a if w.get(1)?.raw == [0x30, 0xe4] => (16, self.scaled_halves(w.get(..16)?)?),
             0x8a if w.get(2)?.raw == [0x99] => (11, self.mixed_param_sum(w.get(..11)?)?),
-            0x8a => self.signed_sum_mod(w)?,
+            0x8a => self.signed_byte_sum(w)?,
             0x8b if matches!(w.get(1)?.raw.first(), Some(5 | 0x2d)) => (3, self.integer_param_delta(w)?),
             0x8b if w.get(1)?.raw == [0x40] => (4, self.add_two(w)?),
             0x69 | 0x6b | 0x8b => self.scaled_word(w)?,
@@ -443,6 +450,29 @@ mod tests {
             }
             assert!(e.frame_scale(0).is_none());
         }
+    }
+
+    #[test]
+    fn signed_byte_sum_stores_al_without_division() {
+        let code = [
+            0x8a, 0x46, 0xfe, 0x98, 0x8b, 0xd0, 0x8a, 0x46, 0xff, 0x98, 3, 0xc2,
+            0x88, 0x46, 0xff,
+        ];
+        let make = |bytes: &[u8]| {
+            let mut e = scan(bytes);
+            for depth in [1, 2] {
+                e.ctx.frame_locals.insert(depth, (format!("L{depth}"), "byte".into()));
+            }
+            e
+        };
+        let mut e = make(&code);
+        assert!(matches!(e.attempt_word_arith(0), RowVerdict::Commit(7)));
+        assert_eq!(e.found.flats[&0].1, ["  L1 := ShortInt(L1) + ShortInt(L2);"]);
+        let mut e = make(&code);
+        e.label_addrs.insert(6);
+        assert!(e.frame_scale(0).is_none());
+        assert!(make(&[&code[..], &[0x72, 0]].concat()).frame_scale(0).is_none());
+        assert!(scan(&code).frame_scale(0).is_none());
     }
 
     #[test]
