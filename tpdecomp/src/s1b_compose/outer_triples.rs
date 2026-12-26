@@ -4,7 +4,7 @@
 
 use super::{Engine, Machine, Step, displacement};
 
-fn ss_offset(raw: &[u8], opcode: u8, reg: u8) -> Option<i64> {
+pub(super) fn ss_offset(raw: &[u8], opcode: u8, reg: u8) -> Option<i64> {
     let &[0x36, op, mode, ..] = raw else { return None };
     if op != opcode || (mode >> 3) & 7 != reg {
         return None;

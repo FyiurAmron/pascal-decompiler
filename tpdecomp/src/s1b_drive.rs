@@ -225,6 +225,12 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
                 continue;
             }
         }
+        if engine.ctx.g_plus && engine.ctx.allow_temps {
+            if let Some(stop) = engine.linked_concat_call(pos) {
+                pos = stop;
+                continue;
+            }
+        }
         if engine.ctx.g_plus && !engine.ctx.main_body {
             if let Some(stop) = engine.byte_grid_store(pos) {
                 pos = stop;

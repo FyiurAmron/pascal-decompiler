@@ -9,6 +9,7 @@ use crate::s1b::{Engine, RowVerdict, STATEMENT_CAP};
 use crate::s1b_help;
 
 mod outer_triples;
+mod linked_concat;
 mod byte_grid;
 mod outer_copy;
 
@@ -37,6 +38,8 @@ enum Slot {
     Segment(u8),
     Address(Address),
     Word(Scalar),
+    /// A Pointer value pushed as its segment and offset words.
+    Pointer(String),
     /// The high word of the value in dx:ax.
     High(Scalar),
     Long(Scalar),
@@ -1671,6 +1674,7 @@ impl Engine {
                     _ => return None,
                 })
             }
+            Slot::Pointer(name) if slot.size == 4 && !slot.is_var && kind == "pointer" => Some(name),
             Slot::Long(value) if slot.size == 4 && kind == "longint" => Some(value.text),
             Slot::Address(source) if slot.typename == crate::const_strings::CONST_STRING => {
                 // The rows know no const string formal.
