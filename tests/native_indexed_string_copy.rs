@@ -31,10 +31,10 @@ fn scan(mut code: Vec<u8>, size: i64) -> Engine {
 }
 
 // TPC 7 G+, TPD0C6B:19F7, with explicit lexical and scalar declarations.
-fn far() -> Engine {
+fn far(same_owner: bool) -> Engine {
     let mut code = vec![0x8d, 0xbe, 0xfe, 0xfe, 0x16, 0x57];
     code.extend(LINK);
-    code.extend(PARENT);
+    if same_owner { code.extend(PARENT); }
     code.extend([0x36, 0x8a, 0x85, 5, 0xfd, 0x30, 0xe4, 0x6b, 0xc0, 27]);
     code.extend(LINK);
     code.extend(PARENT);
@@ -51,13 +51,26 @@ fn far() -> Engine {
         ("L4".into(), "Byte".into(), 1), ("L5".into(), "Byte".into(), 1),
         ("L262".into(), "string".into(), 256),
     ]));
-    e.ctx.outer_frames.insert(256, frame_of(&[("L763".into(), "Byte".into(), 1)]));
+    e.ctx.outer_frames.entry(if same_owner { 256 } else { 0 }).or_default()
+        .insert(763, ("L763".into(), "byte".into()));
     e
 }
 
 #[test]
+fn repeated_link_to_the_index_owner_requires_a_var_array() {
+    let mut e = far(true);
+    assert_eq!(e.attempt_expr_chain(0), RowVerdict::Next);
+    assert!(e.ctx.index_views.is_empty() && e.ctx.chain_temps.is_empty());
+    let rows = &mut e.ctx.params[&512][0];
+    rows.is_var = true;
+    rows.typename = "Byte".into();
+    assert_eq!(e.attempt_expr_chain(0), RowVerdict::Commit(e.insns.len() as i64 - 1));
+    assert_eq!(e.found.flats[&0].1, ["  L262 := Copy(RowsA026[L763], L4, L5 - L4);"]);
+}
+
+#[test]
 fn far_rows_require_a_typed_base_and_preserve_the_next_statement() {
-    let mut e = far();
+    let mut e = far(false);
     let end = e.insns.len() as i64 - 1;
     assert_eq!(e.attempt_expr_chain(0), RowVerdict::Commit(end));
     assert_eq!(e.ctx.chain_temps, [(258, 1)]);
@@ -77,7 +90,7 @@ fn far_rows_require_a_typed_base_and_preserve_the_next_statement() {
     );
     let words = source.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains("type TStringRows26 = array[1..255] of string[26]; var I: Byte;"));
-    let mut bad = far();
+    let mut bad = far(false);
     bad.ctx.params.get_mut(&512).unwrap()[0].size = 2;
     assert_eq!(bad.attempt_expr_chain(0), RowVerdict::Next);
     assert!(bad.ctx.index_views.is_empty() && bad.ctx.chain_temps.is_empty());

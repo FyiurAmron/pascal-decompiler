@@ -20,6 +20,51 @@ fn same(a: &[MInsn], b: &[MInsn]) -> bool {
 }
 
 impl Engine {
+    // TPC reuses DI for a Pointer in the index owner's frame. A second
+    // walk before LES is consistent with a var array. Require a private
+    // target and two frame addresses at every call before changing its ABI.
+    pub(crate) fn refine_copy_parameters(
+        bodies: &[crate::exe::LinkedProcedureBody], ctx: &mut crate::s1b::SpanCtx,
+        excluded: &std::collections::HashSet<i64>,
+    ) {
+        for body in bodies {
+            let Some(&parent) = ctx.nested_owners.get(&body.start) else { continue };
+            let Some(&owner) = ctx.nested_owners.get(&parent) else { continue };
+            if excluded.contains(&owner) { continue }
+            let Some([rows, text]) = ctx.params.get(&owner).map(Vec::as_slice) else { continue };
+            if rows.typename != "Pointer" || rows.offset != 10 || text.offset != 6
+                || !text.typename.eq_ignore_ascii_case("string")
+                || [rows, text].iter().any(|s| s.size != 4 || s.is_var || s.is_result || s.is_link)
+            {
+                continue;
+            }
+            if !body.instructions.windows(12).any(|w| {
+                w[0].raw == LINK && w[1].raw == [0x36, 0x8b, 0x7d, 4]
+                    && matches!(w[2].raw.as_slice(), [0x36, 0x8a, 0x45 | 0x85, ..])
+                    && w[3].raw == [0x30, 0xe4] && same(&w[..2], &w[5..7])
+                    && w[7].raw == [0x36, 0xc4, 0x7d, 10] && w[8].raw == [3, 0xf8]
+                    && matches!(w[9].raw.as_slice(), [0x81, 0xc7, a, b]
+                        if super::outer_string::row_stride(&w[4]) == Some(-i64::from(i16::from_le_bytes([*a, *b]))))
+                    && w[10].raw == [6] && w[11].raw == [0x57] && !w.iter().any(|i| i.reloc)
+            }) { continue }
+            let mut seen = false;
+            let valid = bodies.iter().all(|caller| caller.instructions.iter().enumerate().all(|(i, ins)| {
+                if ins.branch_target != Some(owner) { return true }
+                seen = true;
+                let Some(args) = i.checked_sub(9).map(|start| &caller.instructions[start..i]) else { return false };
+                ins.raw.first() == Some(&0xe8) && args[8].raw == [0x0e]
+                    && args[..8].chunks_exact(4).all(|a| a[0].raw == LINK
+                        && matches!(a[1].raw.as_slice(), [0x81, 0xc7, _, 128..=255])
+                        && a[2].raw == [0x16] && a[3].raw == [0x57])
+            }));
+            if valid && seen {
+                let rows = &mut ctx.params[&owner][0];
+                rows.is_var = true;
+                rows.typename = "Byte".into();
+            }
+        }
+    }
+
     // Pad an enclosing row up to the insertion column. The guard and the
     // loop compare the same operands in opposite orders. Both exit at the
     // Copy chain, which must own the same temporary before we lift the loop.
@@ -172,7 +217,7 @@ impl Engine {
         let (rows, view) = if base.is_var && base.typename == "Byte" {
             let name = format!("Rows{}{cap}", base.name);
             (name.clone(), (name, format!("{array} absolute {}", base.name)))
-        } else if !base.is_var && base.typename == "Pointer" && !self.ctx.compose {
+        } else if !base.is_var && base.typename == "Pointer" && !self.ctx.compose && base.hops != level {
             // An untyped pointer must be dereferenced before casting the array.
             let ty = format!("TStringRows{cap}");
             (format!("{ty}({}^)", base.name), (ty, format!("type:{array}")))

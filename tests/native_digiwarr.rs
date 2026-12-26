@@ -207,6 +207,15 @@ fn guarded_string_edits_keep_their_length_tests() {
 }
 
 #[test]
+fn captured_row_copy_uses_the_reloaded_var_parameter() {
+    let unit = &digiwarr_source_plan().sources["TPD0C6B.PAS"];
+    let body = unit.split_once("function P26DD(var A0: Byte; A1: TSTR8): Word; far;").unwrap().1
+        .split_once("procedure P1941;").unwrap().1.split_once("\nend;").unwrap().0;
+    assert!(body.contains("RowsA026: array[1..255] of string[26] absolute A0;"));
+    assert!(body.contains("L262 := Copy(RowsA026[L763], L4, L5 - L4);"));
+}
+
+#[test]
 fn nested_matrix_dispatch_is_pascal() {
     let files = &digiwarr_source_plan().sources;
     let body = files["TPD0C6B.PAS"].split_once("procedure P729E;\n").unwrap().1
