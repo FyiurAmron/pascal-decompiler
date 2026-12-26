@@ -8,7 +8,7 @@ use crate::s6::MInsn;
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Default)]
-pub(super) struct Evidence(BTreeMap<i64, Vec<i64>>);
+pub(super) struct Evidence(BTreeMap<i64, Vec<i64>>, HashSet<(i64, i64)>);
 
 // TPC uses a full word displacement even for shallow owner slots.
 pub(crate) fn address_disp(arm: &[MInsn]) -> Option<i64> {
@@ -25,6 +25,9 @@ pub(crate) fn address_disp(arm: &[MInsn]) -> Option<i64> {
 impl Evidence {
     pub(super) fn observe(&mut self, code: &[MInsn], ctx: &SpanCtx) {
         let labels: HashSet<_> = code.iter().filter_map(|i| i.branch_target).collect();
+        if ctx.g_plus {
+            self.1.extend(code.windows(5).filter_map(crate::s1b_rows::outer_byte_arithmetic::captured_step));
+        }
         for arm in code.windows(6) {
             let [address @ .., bound, call] = arm else { continue };
             let Some((seg, off)) = call.far_call else { continue };
@@ -41,7 +44,7 @@ impl Evidence {
     }
 
     pub(super) fn declare(&self, locals: &mut LocalDeclarations, sub_sp: i64, statements: &[String]) {
-        if self.0.is_empty() { return; }
+        if self.0.is_empty() && self.1.is_empty() { return; }
         for i in (1..locals.len().saturating_sub(1)).rev() {
             let (pad, ty, size) = &locals[i];
             if !pad.starts_with("Pad") || *size < 2 || ty != &format!("array[0..{}] of Byte", size - 1)
@@ -54,6 +57,19 @@ impl Evidence {
             let Some(base) = declared_depth(prev, ty) else { continue };
             let (next, ty, width) = &locals[i + 1];
             let depth = base + size;
+            // Reciprocal successor stores identify a second byte counter
+            // immediately before the aligned string, leaving one pad byte.
+            if *size == 2 && ty == "string" && *width == 256 && depth + width <= sub_sp
+                && declared_depth(next, ty) == Some(depth + width)
+                && locals[i - 1].1 == "Byte" && self.1.contains(&(-base, -base - 1))
+                && self.1.contains(&(-base - 1, -base))
+                && !locals.iter().any(|(n, _, _)| n == &format!("L{}", base + 1))
+                && !self.0.contains_key(&depth)
+            {
+                let rest = (pad.clone(), "Byte".into(), 1);
+                locals.splice(i..=i, [(format!("L{}", base + 1), "Byte".into(), 1), rest]);
+                continue;
+            }
             let Some(caps) = self.0.get(&depth) else { continue };
             let cap = caps[0];
             let name = format!("L{depth}");

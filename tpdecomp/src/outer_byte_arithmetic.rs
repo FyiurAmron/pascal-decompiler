@@ -4,11 +4,26 @@ use super::matrix_call::ss;
 use crate::s1b::Engine;
 use crate::s6::MInsn;
 
+pub(crate) fn captured_step(code: &[MInsn]) -> Option<(i64, i64)> {
+    let [link, load, widen, inc, store] = code else { return None };
+    if link.raw != [0x8b, 0x7e, 4] || widen.raw != [0x30, 0xe4] || inc.raw != [0x40]
+        || code.iter().any(|i| i.reloc)
+    {
+        return None;
+    }
+    let src = ss(load, 0x8a, 0x45)?;
+    let dst = ss(store, 0x88, 0x45)?;
+    (src < 0 && dst < 0 && src != dst).then_some((src, dst))
+}
+
 impl Engine {
     pub(super) fn outer_byte_arithmetic(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         if !(self.ctx.compose || self.ctx.bundle_rows) || !self.ctx.g_plus || !self.has_link() {
             return None;
+        }
+        if code.first()?.raw.first() == Some(&0xa0) {
+            return self.outer_inc_choice(pos);
         }
         if code.get(2).is_some_and(|i| i.raw == [0x8b, 0xd0]) {
             return self.outer_sum_guard(pos);
@@ -17,6 +32,11 @@ impl Engine {
             self.outer_quotients(code)?
         } else if code.first()?.raw != [0x8b, 0x7e, 4] {
             self.outer_mod_step(pos, code)?
+        } else if let Some((src, dst)) = captured_step(code.get(..5)?) {
+            let (a, ta) = self.outer_local(src)?;
+            let (b, tb) = self.outer_local(dst)?;
+            if ta != "byte" || tb != "byte" { return None }
+            (5, format!("  {b} := {a} + 1;"))
         } else if let Some(disp) = ss(code.get(1)?, 0x8b, 0x45) {
             (12, self.guarded_outer_dec(code.get(..12)?, disp)?)
         } else if let Some(line) = self.outer_dec_choice(code) {
@@ -59,6 +79,46 @@ impl Engine {
         let x = self.captured_byte(&code[n + 1], 0x88, 0x45)?;
         let y = self.captured_byte(code.get(n + 6)?, 0x88, 0x45)?;
         Some((n + 7, format!("  {x} := {a}; {y} := {b};")))
+    }
+
+    // The first comparison reuses DI from the captured store. Only the
+    // failed first comparison enters the alternative and reloads DI.
+    fn outer_inc_choice(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..11)?;
+        let [load, link, store, cmp, fail, inc, skip, reload, other, done, last] = code else {
+            return None;
+        };
+        let &[0xa0, lo, hi] = load.raw.as_slice() else { return None };
+        if link.raw != [0x8b, 0x7e, 4] || reload.raw != link.raw
+            || fail.raw.first() != Some(&0x73) || fail.branch_target != Some(reload.addr)
+            || skip.raw.first() != Some(&0xeb) || skip.branch_target != Some(last.end())
+            || done.raw.first() != Some(&0x73) || done.branch_target != skip.branch_target
+            || self.jumpers.get(&reload.addr)?.as_slice() != [fail.addr]
+            || code.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || code.windows(2).any(|p| p[0].end() != p[1].addr || p[1].addr != reload.addr
+                && (self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr)))
+        {
+            return None;
+        }
+        let arm = |test: &MInsn, step: &MInsn| {
+            let name = self.captured_byte(step, 0xfe, 0x45)?;
+            let (&limit, mem) = test.raw.split_last()?;
+            (mem.strip_prefix(&[0x36, 0x80, step.raw[2] + 0x38]) == Some(&step.raw[3..]))
+                .then(|| format!("if {name} < {limit} then Inc({name})"))
+        };
+        let dst = self.captured_byte(store, 0x88, 0x45)?;
+        let base = i64::from(u16::from_le_bytes([lo, hi]));
+        let (cell, name, decl) = self.byte_lookup_view(base, 1, "0")?;
+        let line = format!("  {dst} := {cell}; {} else {};", arm(cmp, inc)?, arm(other, last)?);
+        let stop = self.take(pos, last.end() - load.addr)?;
+        if stop != pos + 11 || line.len() > crate::s1b::STATEMENT_CAP
+            || self.ctx.index_views.get(&name).is_some_and(|old| old != &decl)
+        {
+            return None;
+        }
+        self.commit_flat(pos, stop, line);
+        self.ctx.index_views.insert(name, decl);
+        Some(stop)
     }
 
     // The local right operand survives the link load in DX. DI then
@@ -336,6 +396,45 @@ mod tests {
         assert_eq!(e.outer_byte_arithmetic(18), None);
         e.insns[26].raw[3] += 1;
         assert_eq!(e.outer_byte_arithmetic(18), Some(28));
+    }
+
+    #[test]
+    fn captured_increment_choice_requires_private_reload_and_matching_counters() {
+        let bytes = [
+            0xa0,32,0, 0x8b,0x7e,4, 0x36,0x88,0x85,0x27,0xf7,
+            0x36,0x80,0xbd,0x26,0xf7,17, 0x73,7, 0x36,0xfe,0x85,0x26,0xf7,
+            0xeb,16, 0x8b,0x7e,4, 0x36,0x80,0xbd,0x27,0xf7,234,
+            0x73,5, 0x36,0xfe,0x85,0x27,0xf7,
+        ];
+        let mut ctx = example().ctx;
+        ctx.body_end = 10 + bytes.len() as i64;
+        ctx.linked_prefix_end = Some(64);
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false);
+        let arm = e.insns[7].addr;
+        e.jumpers.get_mut(&arm).unwrap().push(0);
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        e.jumpers.get_mut(&arm).unwrap().pop();
+        e.insns[5].raw[3] += 1;
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.insns[5].raw[3] -= 1;
+        assert_eq!(e.outer_byte_arithmetic(0), Some(11));
+        assert!(e.found.flats[&10].1[0].ends_with("if C < 17 then Inc(C) else if B < 234 then Inc(B);"));
+    }
+
+    #[test]
+    fn captured_successor_requires_unsigned_bytes() {
+        let bytes = [0x8b,0x7e,4, 0x36,0x8a,0x45,0xfc, 0x30,0xe4, 0x40, 0x36,0x88,0x45,0xfb];
+        let mut ctx = example().ctx;
+        ctx.outer_frames.get_mut(&5).unwrap().extend([
+            (4, ("I".into(), "byte".into())), (5, ("J".into(), "byte".into())),
+        ]);
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false);
+        e.insns[3].raw[0] = 0x48;
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        e.insns[3].raw[0] = 0x40;
+        assert_eq!(e.outer_byte_arithmetic(0), Some(5));
+        assert_eq!(e.found.flats[&10].1[0], "  J := I + 1;");
     }
 
     #[test]

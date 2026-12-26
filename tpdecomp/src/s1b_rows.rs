@@ -34,7 +34,7 @@ pub(crate) mod field_remainder;
 #[path = "frame_offsets.rs"]
 mod frame_offsets;
 #[path = "outer_byte_arithmetic.rs"]
-mod outer_byte_arithmetic;
+pub(crate) mod outer_byte_arithmetic;
 #[path = "indexed_buffers.rs"]
 mod indexed_buffers;
 #[path = "outer_char.rs"]

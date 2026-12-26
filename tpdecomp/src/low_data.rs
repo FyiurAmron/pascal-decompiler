@@ -44,6 +44,11 @@ fn main_prefix_change(old: &str, new: &str) -> Option<(String, String)> {
 /// the full indexed Real expression, byte lookup or Word destination.
 pub(crate) fn reads_prefix_data(bodies: &crate::exe::LinkedUnitBodies, end: i64) -> bool {
     bodies.gplus && bodies.procedures.iter().any(|body| body.instructions.windows(3).any(|words| {
+        if let [0xa0, lo, hi] = *words[0].raw.as_slice() {
+            let at = i64::from(u16::from_le_bytes([lo, hi]));
+            return (2..end).contains(&at) && words[1].raw == [0x8b, 0x7e, 4]
+                && words[2].raw.starts_with(&[0x36, 0x88]) && !words.iter().any(|i| i.reloc);
+        }
         if let [0xff, 0x36, lo, hi] = *words[2].raw.as_slice() {
             let at = i64::from(u16::from_le_bytes([lo, hi]));
             return at >= 2 && at + 2 <= end && !words[2].reloc
