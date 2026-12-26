@@ -1342,6 +1342,18 @@ fn reconstruct_bundle_attempt(
         MainEmission { source, prefix_object, votes: main_votes, pre_entry_scan, group_metrics: main_group_metrics } =
             reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main, allow_prefix_object)?;
     }
+    // Keep references to the initialized prefix confined to the alternate
+    // project. Its owner is known only after the unit trial succeeds.
+    let prefix_main = prefix_system.as_ref().filter(|_| !prefix_readers.is_empty() && prefix_object.is_none())
+        .and_then(|provider| {
+            main_symbols.linked_prefix_end = Some(provider.data_prefix.len() as i64);
+            let alternate = reconstruct_main_70_with_splice(raw, path, comments, symbols,
+                &main_symbols, splice_main, allow_prefix_object).ok()?;
+            if alternate.prefix_object.is_some() || !alternate.source.contains("LinkedDataPrefix[") {
+                return None;
+            }
+            Some(crate::low_data::main_prefix_changes(&source, &alternate.source))
+        }).unwrap_or_default();
     // Without a measured System provider, a decoded numeric table arm
     // still needs its initialized bytes even if the statement stayed BASM.
     let low_data_plan = low_data_plan.filter(|plan| {
@@ -1464,8 +1476,15 @@ fn reconstruct_bundle_attempt(
     if let Some(provider) = prefix_system.filter(|_| !can_trial_low_prefix) {
         files.low_prefix_trial = prefix_readers.iter().find_map(|(file, original, alternate)| {
             let replacement = low_data::prefix_implementation(files.sources.get(file)?, original, alternate)?;
-            crate::system_recovery::prefix_view_trial(&files, &main_program_file(path), file, &replacement, &provider)
-                .map(Box::new)
+            let main = main_program_file(path);
+            let mut trial = crate::system_recovery::prefix_view_trial(&files, &main, file, &replacement, &provider)?;
+            for (before, after) in &prefix_main {
+                let source = trial.sources.get_mut(&main)?;
+                if source.matches(before).count() == 1 {
+                    *source = source.replacen(before, after, 1);
+                }
+            }
+            Some(Box::new(trial))
         });
     }
     Ok((files, changes, names, can_trial_low_prefix))

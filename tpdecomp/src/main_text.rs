@@ -419,6 +419,7 @@ pub fn reconstruct_main_70_with_progress(
 
 #[derive(Default)]
 pub struct MainBundleSymbols {
+    pub linked_prefix_end: Option<i64>,
     pub uses: Vec<String>,
     pub code_units: IndexMap<i64, (String, String)>,
     pub entries: IndexMap<i64, IndexMap<i64, String>>,
@@ -1053,6 +1054,7 @@ fn reconstruct_main_70_once(
     };
     let mut context = SpanCtx {
         helpers, variables, arrays, paragraph: exe.cs, system_seg: system, data_bases: data_bases.clone(),
+        linked_prefix_end: bundle.linked_prefix_end,
         code_units: bundle.code_units.clone(),
         entries: bundle.entries.clone(), own_entries: bundle.entries.clone(),
         intr_target: bundle.intr_target(bundle.uses.iter()),

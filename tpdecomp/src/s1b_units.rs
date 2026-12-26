@@ -62,6 +62,11 @@ impl Engine {
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
             if self.ctx.g_plus {
+                if self.ctx.linked_prefix_end.is_some() {
+                    if let Some(stop) = self.prefix_byte_statement(pos) {
+                        return RowVerdict::Commit(stop);
+                    }
+                }
                 if let Some(stop) = self.indexed_fill_loop(pos).or_else(|| self.byte_return_move(pos)) {
                     return RowVerdict::Commit(stop);
                 }
@@ -113,6 +118,54 @@ impl Engine {
     }
 
     /// No jump may enter the instructions after the first one.
+    fn prefix_byte_statement(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let cell = |lo, hi| {
+            let off = i64::from(u16::from_le_bytes([lo, hi]));
+            ((2..self.ctx.linked_prefix_end?).contains(&off) && !self.ctx.variables.contains_key(&off))
+                .then(|| format!("LinkedDataPrefix[{}]", off - 2))
+        };
+        if let Some(("frame", d)) = s1a::byte_load(code.first()?) {
+            let &[0xa2, l, h] = code.get(1)?.raw.as_slice() else { return None };
+            let name = self.scalar_local_text(d, &["word", "integer"])?;
+            let line = format!("  {} := Byte({name});", cell(l, h)?);
+            return self.commit_line(pos, self.straight_group(pos, 2)?, line);
+        }
+        // A far Boolean call, a masked word and a byte comparison
+        // share the exit. A near back edge precedes a fresh byte test.
+        let [call, test, yes, load, and, cmp, equal, local, byte, hit, retry, again, other, skip] =
+            code.get(..14)? else { return None };
+        let (_, args, 5, slots, function, Some(key)) = self.resolve_bool_call(pos)? else { return None };
+        let &[0xa1, l, h] = load.raw.as_slice() else { return None };
+        let &[0x25, a, b] = and.raw.as_slice() else { return None };
+        let &[0x3a, 6, lo, hi] = byte.raw.as_slice() else { return None };
+        let ("frame", d) = s1a::byte_load(local)? else { return None };
+        let mask = u16::from_le_bytes([a,b]);
+        let (word, kind) = s1b_help::word_ref_entry(&self.ctx, "mem", u16::from_le_bytes([l,h]).into())?;
+        let top = retry.branch_target?;
+        if !args.is_empty() || !slots.is_empty() || test.raw != [8, 0xc0] || yes.raw[0] != 0x75
+            || mask == 0 || !(kind == "word" || kind == "integer" && mask < 32768)
+            || cmp.raw != [0x3d, a, b] || equal.raw[0] != 0x74 || hit.raw[0] != 0x74
+            || [yes, equal, hit].iter().any(|j| j.branch_target != Some(again.addr))
+            || retry.raw[0] != 0xe9 || s1a::shortenable_jump(retry)
+            || again.raw != local.raw || other.raw != byte.raw || skip.raw[0] != 0x75
+            || !self.loop_ok(top, pos, again.addr) || self.straight_group(pos, 11)? != pos + 11
+            || self.jumpers.get(&again.addr)?.iter().any(|a| ![yes.addr, equal.addr, hit.addr].contains(a))
+        {
+            return None;
+        }
+        let check = format!("{} = {}", self.scalar_local_text(d, &["byte"])?, cell(lo,hi)?);
+        let line = format!("  until {function} or (({word} and {mask}) = {mask}) or ({check});");
+        if line.len() > STATEMENT_CAP { return None; }
+        let header = ("byte".into(), 0, 0, true, 0, "jne".into(), skip.branch_target?, skip.end() - again.addr);
+        let (start, exit) = (call.addr, again.addr);
+        let stop = self.commit_cond_scoped(Some(header), pos + 11, Some(&check), true, false)?;
+        self.found.repeats.insert(start, (top, exit, line));
+        self.found.crossed.insert(key);
+        self.consumed.extend(pos..pos + 11);
+        Some(stop)
+    }
+
     fn indexed_fill_loop(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..pos as usize + 8)?;
         let (depth, counter, bound, value) = crate::frame_layout::indexed_fill(code)?;

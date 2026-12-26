@@ -7,6 +7,39 @@ use crate::{bundle_data, m1, mz::Mz, s1b::SpanCtx};
 
 pub(crate) const UNIT: &str = "TPDLOW";
 
+// Retain the linker's uses list, declarations and stack settings. Only
+// transplant complete changed lines if the initial rendering survives.
+pub(crate) fn main_prefix_changes(old: &str, new: &str) -> Vec<(String, String)> {
+    let blocks = |source: &str| {
+        let mut blocks = Vec::<String>::new();
+        for line in source.split_inclusive('\n') {
+            if line.starts_with("procedure ") || line.starts_with("function ") {
+                blocks.push(String::new());
+            }
+            if let Some(block) = blocks.last_mut() {
+                block.push_str(line);
+            }
+        }
+        blocks
+    };
+    let (a, b) = (blocks(old), blocks(new));
+    if a.len() != b.len() { return Vec::new(); }
+    a.iter().zip(&b).filter_map(|(old, new)| {
+        if old.lines().next() != new.lines().next() { return None; }
+        main_prefix_change(old, new)
+    }).collect()
+}
+
+fn main_prefix_change(old: &str, new: &str) -> Option<(String, String)> {
+    let a: Vec<_> = old.split_inclusive('\n').collect();
+    let b: Vec<_> = new.split_inclusive('\n').collect();
+    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let before = a[start..a.len() - tail].concat();
+    let after = b[start..b.len() - tail].concat();
+    (!before.is_empty() && after.contains("LinkedDataPrefix[")).then_some((before, after))
+}
+
 /// Cheap filter before a second render. The indexed Real scanner still
 /// has to prove the subscript, all three words and the entire expression.
 pub(crate) fn reads_prefix_real(bodies: &crate::exe::LinkedUnitBodies, end: i64) -> bool {
