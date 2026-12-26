@@ -44,6 +44,9 @@ impl Scan<'_> {
                 outer(d)?
             }
             _ if loaded => return None,
+            &[0xa0, lo, hi] if opcode == 0x8a => {
+                crate::s1b_help::word_ref_entry(&e.ctx, "mem", u16::from_le_bytes([lo, hi]).into())?
+            }
             _ => {
                 let depth = e.frame_disp(self.at as i64, opcode.into(), 0)?;
                 if (depth <= 128) != (raw.len() == 3) {
@@ -62,6 +65,7 @@ impl Scan<'_> {
 
     fn widened(&mut self, (name, kind): (String, String)) -> Option<String> {
         match kind.as_str() {
+            "byte" if self.eat(&[0x30, 0xe4]) => Some(name),
             "shortint" if self.eat(&[0x98]) => Some(name),
             "string" if self.eat(&[0x30, 0xe4]) && self.eat(&[0x40]) => {
                 Some(format!("Length({name}) + 1"))
@@ -95,18 +99,19 @@ impl Scan<'_> {
     }
 
     fn relation(&mut self) -> Option<(String, i64)> {
+        let start = self.at;
         if matches!(self.engine.insns.get(self.at)?.raw.as_slice(), [0x8b, 0x46 | 0x86, ..]) {
             return self.absolute_difference();
         }
         let first = self.cell(0x8a)?;
         let (left, right) = if matches!(self.engine.insns.get(self.at)?.raw.first(), Some(0x98 | 0x30)) {
-            let first_string = first.1 == "string";
+            let signed = first.1 == "shortint";
             let right = self.widened(first)?;
             if !self.eat(&[0x8b, 0xd0]) {
                 return None;
             }
             let second = self.cell(0x8a)?;
-            if first_string == (second.1 == "string") {
+            if signed == (second.1 == "shortint") {
                 return None;
             }
             let left = self.widened(second)?;
@@ -122,7 +127,10 @@ impl Scan<'_> {
             (first.0, second.0)
         };
         let jump = self.engine.insns.get(self.at)?;
-        if !matches!(jump.raw.as_slice(), [0x74 | 0x75 | 0x7c..=0x7f, 1..=127]) {
+        if !matches!(jump.raw.as_slice(), [0x74 | 0x75 | 0x7c..=0x7f, 1..=127])
+            && !(matches!(jump.raw.as_slice(), [0x74 | 0x75, 128..=255])
+                && jump.branch_target? == self.engine.insns[start].addr)
+        {
             return None;
         }
         let op = rel_not(jcc_rel(&jump.mnemonic)?)?;
@@ -148,6 +156,18 @@ mod tests {
     }
 
     // Static TPC 7.0 {$G+}: I,J: ShortInt; S: String[10].
+    #[test]
+    fn signed_global_and_unsigned_local_poll_at_word_width() {
+        let code = b"\x8a\x46\xfd\x30\xe4\x8b\xd0\xa0\x00\x02\x98\x3b\xc2\x74\xf1";
+        let mut e = engine(code);
+        e.ctx.frame_locals.insert(3, ("Saved".into(), "byte".into()));
+        e.ctx.variables.insert(512, ("Current".into(), "byte".into()));
+        assert_eq!(e.frame_relation_guard(0), None);
+        e.ctx.variables.insert(512, ("Current".into(), "shortint".into()));
+        assert_eq!(e.frame_relation_guard(0), Some(7));
+        assert_eq!(e.found.flats[&0].1, ["  repeat until Current <> Saved;"]);
+    }
+
     #[test]
     fn adjusted_lengths_in_both_orders_share_the_skip() {
         let mut code = [
@@ -215,6 +235,13 @@ impl Engine {
         let start = pos as usize;
         let mut scan = Scan { engine: self, at: start, link: false };
         let (mut text, target) = scan.relation()?;
+        if target == self.insns[start].addr {
+            let stop = self.straight_group(pos, scan.at - start)?;
+            let line = format!("  repeat until {text};");
+            if line.len() > crate::s1b::STATEMENT_CAP { return None; }
+            self.commit_flat(pos, stop, line);
+            return Some(stop);
+        }
         // A second test belongs to the conjunction only on a common
         // false continuation. Leave an independently entered test alone.
         let mut next = Scan { engine: self, at: scan.at, link: false };

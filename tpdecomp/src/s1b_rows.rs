@@ -17,6 +17,8 @@ mod guarded_word_add;
 mod frame_relations;
 #[path = "segment_memory.rs"]
 mod segment_memory;
+#[path = "port_io.rs"]
+mod port_io;
 #[path = "frame_scale.rs"]
 mod frame_scale;
 #[path = "frame_string_literal.rs"]
@@ -1333,7 +1335,7 @@ impl Engine {
         let addr = i64::from(u16::from_le_bytes([*lo, *hi]));
         let src = self.ctx.variables.get(&addr)?;
         let (dst, kind) = self.ctx.frame_locals.get(&depth)?;
-        if src.1 != "integer" || kind != "byte" {
+        if !(src.1 == "integer" || self.ctx.g_plus && src.1 == "shortint") || kind != "byte" {
             return None;
         }
         let name = s1b_help::var_text(&self.ctx, addr, src);
@@ -5405,7 +5407,7 @@ impl Engine {
 
     /// Twin of `attempt_ptr_store`.
     pub fn attempt_ptr_store(&mut self, pos: i64) -> RowVerdict {
-        if let Some(stop) = self.segment_memory(pos) {
+        if let Some(stop) = self.segment_memory(pos).or_else(|| self.port_io(pos)) {
             return RowVerdict::Commit(stop);
         }
         let got = std::panic::catch_unwind(|| {
