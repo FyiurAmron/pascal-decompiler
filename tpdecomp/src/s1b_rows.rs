@@ -8513,8 +8513,89 @@ impl Engine {
         Some(format!("{name} + {a} + {b}"))
     }
 
+    // A one-based fill supplies the bounds of a byte view over adjacent
+    // frame cells. Index 1 is at the deepest (lowest-addressed) cell.
+    fn frame_byte_fill(&mut self, pos: i64) -> Option<i64> {
+        let start = usize::try_from(pos).ok()?.checked_sub(3)?;
+        let v = self.insns.get(start..start + 9)?;
+        let &[0x8a, 0x46, disp @ 128..=255] = v[3].raw.as_slice() else { return None };
+        let &[0xc6, 0x83, lo, hi, value] = v[6].raw.as_slice() else { return None };
+        let &[0x80, 0x7e, counter, bound] = v[7].raw.as_slice() else { return None };
+        if counter != disp || bound < 2 || v[0].raw != [0xc6, 0x46, disp, 1]
+            || v[1].raw != [0xeb, 3] || v[2].raw != [0xfe, 0x46, disp]
+            || v[4].raw != [0x30, 0xe4] || v[5].raw != [0x8b, 0xf8]
+            || v[8].raw.first() != Some(&0x75) || v[8].branch_target != Some(v[2].addr)
+            || v.iter().any(|i| i.reloc) || v[4..7].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.take(pos, v[6].end() - v[3].addr)? != pos + 4
+        {
+            return None;
+        }
+        let depth = -i64::from(i16::from_le_bytes([lo, hi])) - 1;
+        let index = 256 - i64::from(disp);
+        let (counter, kind) = self.ctx.frame_locals.get(&index)?;
+        let cells = depth + 1 - i64::from(bound)..=depth;
+        if depth < 128 || depth > self.ctx.sub_sp || kind != "byte" || cells.contains(&index)
+            || !cells.into_iter().all(|d| self.ctx.frame_locals.get(&d).is_some_and(|c| c.1 == "byte"))
+        {
+            return None;
+        }
+        let anchor = &self.ctx.frame_locals.get(&depth)?.0;
+        let name = format!("Arr{anchor}");
+        let view = format!("array[1..{bound}] of Byte absolute {anchor}");
+        let line = format!("  {name}[{counter}] := {value};");
+        if line.len() > crate::s1b::STATEMENT_CAP
+            || self.ctx.index_views.get(&name).is_some_and(|prev| prev != &view)
+        {
+            return None;
+        }
+        self.ctx.index_views.insert(name, view);
+        self.commit_flat(pos, pos + 4, line);
+        Some(pos + 4)
+    }
+
+    // TPC saves the Boolean in DL while it recomputes the Byte index.
+    fn frame_byte_result(&mut self, pos: i64) -> Option<i64> {
+        let v = self.insns.get(pos as usize..)?.get(..14)?;
+        let &[0x88, 0x93, lo, hi] = v[13].raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi])) - 1;
+        let name = format!("Arr{}", self.ctx.frame_locals.get(&depth)?.0);
+        let (folded, stride, ("local", index), 6) = crate::m1::frame_array_arm(v, 0)? else { return None };
+        let target = v[8].branch_target?;
+        if !self.ctx.index_views.contains_key(&name) || !self.span_set.contains(&target)
+            || v[2].raw.first() != Some(&0xba)
+            || v[6].raw != [0x16] || v[7].raw != [0x57] || v[8].raw.first() != Some(&0xe8)
+            || v[9].raw != [0x8a, 0xd0] || v[10].raw != v[0].raw
+            || v[11].raw != [0x30, 0xe4] || v[12].raw != [0x8b, 0xf8]
+            || v.iter().any(|i| i.reloc) || v[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.take(pos, v[13].end() - v[0].addr)? != pos + 14
+            || self.ctx.results.get(&target)? != "Boolean"
+            || !crate::pre_entry_text::single_string_input(self.ctx.params.get(&target)?)
+            || self.ctx.frame_locals.get(&index)?.1 != "byte"
+        {
+            return None;
+        }
+        let counter = &self.ctx.frame_locals[&index].0;
+        let arg = s1b_help::frame_array_element(&self.ctx, folded, stride, "local", index)?;
+        let callee = s1b_help::own_name(&self.ctx, target);
+        let line = format!("  {name}[{counter}] := Ord({callee}({arg}));");
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.commit_flat(pos, pos + 14, line);
+        Some(pos + 14)
+    }
+
     /// Twin of `attempt_byte_table_store`: `T[C] := K`.
     pub fn attempt_byte_table_store(&mut self, pos: i64) -> RowVerdict {
+        // Spliced spans use -1; linked program procedures keep their code
+        // paragraph. Claim the full store before param_call takes its prefix.
+        if (self.ctx.paragraph == -1 || (self.ctx.compose && !self.ctx.main_body))
+            && self.insns[pos as usize].raw.first() == Some(&0x8a)
+        {
+            if let Some(stop) = self.frame_byte_fill(pos).or_else(|| self.frame_byte_result(pos)) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         if let Some((count, line)) = self.ctx.indexed_stores.get(&first_addr).cloned().filter(|_| self.ctx.main_body) {
             let stop = pos + count;

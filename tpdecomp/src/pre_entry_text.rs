@@ -868,6 +868,19 @@ pub fn scan_pre_entry_spans(
     }).collect();
     let check_offsets: HashSet<_> = shells.values().filter_map(|shell| shell.check_offset).collect();
     let check = (check_offsets.len() == 1).then(|| check_offsets.iter().copied().next()).flatten();
+    // A caller may use a near Boolean function in an indexed assignment.
+    // Inspect the same body range as shell conversion before scanning callers.
+    for (&start, shell) in &shells {
+        let Some(slots) = context.params.get(&start).filter(|slots| single_string_input(slots)) else {
+            continue;
+        };
+        let body = &bodies[&start];
+        let lo = body.partition_point(|i| i.addr < shell.local_end);
+        let hi = body.partition_point(|i| i.addr < shell.epilogue);
+        if crate::exe::result_type(&body[lo..hi], slots) == Some("Boolean") {
+            context.results.insert(start, "Boolean".into());
+        }
+    }
     let mut candidates = Vec::new();
     let mut rejected = Vec::new();
     let mut jobs = Vec::new();
@@ -1160,6 +1173,9 @@ fn try_splice_pre_entry_spans(
     candidates: &[&PreEntryCandidate], cut_starts: &HashSet<i64>, starts: &mut HashMap<usize, i64>,
 ) -> Result<PreEntrySplice, i64> {
     static P_CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*P([0-9A-F]{4})\b").unwrap());
+    static INDEXED_ORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*ArrL\d+\[L\d+\] := Ord\(P([0-9A-F]{4})\(").unwrap()
+    });
 
     let mut located = Vec::new();
     for (start, end) in crate::exe::procedure_spans(data, 0x10000) {
@@ -1294,6 +1310,16 @@ fn try_splice_pre_entry_spans(
         let index = *entries.get(&start).ok_or(start)?;
         let records = &candidate.records;
         let resolved = groups[index].iter().map(|line| {
+            if let Some(captures) = INDEXED_ORD.captures(&line.text) {
+                let target = i64::from_str_radix(&captures[1], 16).ok()?;
+                let callee = *entries.get(&target)?;
+                if callee >= index || result.headers.get(&target)?.1 != Some("Boolean") {
+                    return None;
+                }
+                let mut line = line.clone();
+                line.text = line.text.replacen(&format!("P{target:04X}"), &format!("TPD_CODE_PREFIX_{callee:02X}"), 1);
+                return Some(vec![line]);
+            }
             let target = P_CALL.captures(&line.text).and_then(|name| i64::from_str_radix(&name[1], 16).ok());
             let Some(target) = target.filter(|target| located_starts.contains(target)) else {
                 return Some(vec![line.clone()]);
