@@ -154,6 +154,7 @@ impl Engine {
         let code = self.insns.get(pos as usize..)?;
         if !self.ctx.g_plus || code.len() < 4 { return None; }
         let (name, size, target, count) = match code[0].raw.first()? {
+            0x69 | 0x6b | 0x8a | 0x8b | 0xa0 | 0xa1 => return self.ancestor_heap_load(pos),
             0x68 | 0x6a if self.helper_named(pos + 1, "getmem") => {
                 let size = push_immediate(&code[0])? as u16;
                 let (target, n) = if code[2].raw == [0x8b, 0xc8] {

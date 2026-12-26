@@ -1,6 +1,7 @@
 //! Typed allocation idioms from pointers_probe.py (PI, PW, PR, PL).
 //! Require the uses to establish the layout: GetMem alone only gives a size.
 
+mod indexed;
 mod sized;
 use crate::s1b::Engine;
 use crate::span::MInsn;
