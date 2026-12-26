@@ -176,6 +176,9 @@ pub const TABLE: [&str; 162] = [
     "incdec",
 ];
 
+#[path = "s1b_const_for.rs"]
+mod const_for;
+
 /// Twin of `_drive_scan` over the row table: position-major
 /// single pass. `soft` demotes row vetoes to fall-through
 /// (`_soften_abort`); every row runs under the literal
@@ -191,6 +194,12 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             continue;
         }
         let mut advanced = false;
+        if engine.ctx.allow_for && matches!(engine.insns[pos as usize].raw.as_slice(), [0xc7, 0x46 | 0x86, ..]) {
+            if let Some(stop) = engine.constant_word_for(pos) {
+                pos = stop;
+                continue;
+            }
+        }
         if engine.ctx.main_body && engine.ctx.compose {
             if engine.ctx.allow_for {
                 if let Some(stop) = engine.commit_descending(pos) {
