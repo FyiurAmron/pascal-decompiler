@@ -87,7 +87,7 @@ impl Engine {
         Some(ByteGridView { name, declaration, expression })
     }
 
-    // Both CMP and MOV use DX for the signed column. A local grid
+    // CMP, MOV and INC/DEC use DX for the signed column. A local grid
     // multiplies directly into DI; a parent grid needs DI for the link.
     pub(crate) fn signed_grid_cell(
         &self, pos: i64, opcode: u8,
@@ -118,15 +118,24 @@ impl Engine {
             }
             _ => return None,
         };
-        let [op, rm, disp @ .., literal] = operand else { return None };
+        let [op, rm, tail @ ..] = operand else { return None };
         let base: u8 = if hops == 0 { 3 } else { 5 };
-        let group = if opcode == 0x80 { 0x38 } else { 0 };
+        // FE /0 and /1 have no immediate. Return the ModR/M extension
+        // in place of the literal to distinguish Inc from Dec.
+        let (group, literal, disp) = match opcode {
+            0xfe => (rm & 8, rm >> 3 & 1, tail),
+            0x80 | 0xc6 => {
+                let (&value, disp) = tail.split_last()?;
+                (if opcode == 0x80 { 0x38 } else { 0 }, value, disp)
+            }
+            _ => return None,
+        };
         if *op != opcode || *rm & 0x3f != (base | group) || !matches!(*rm >> 6, 1 | 2) {
             return None;
         }
         let grid = self.byte_grid_view(hops, -offset(disp, *rm >> 6 == 1)?, stride)?;
         let text = format!("{}[{}, {}]", grid.expression, index(&row.raw)?, index(&col.raw)?);
-        Some((text, *literal, at + 1, (grid.name, grid.declaration)))
+        Some((text, literal, at + 1, (grid.name, grid.declaration)))
     }
 
     pub(crate) fn byte_grid_store(&mut self, pos: i64) -> Option<i64> {
@@ -136,8 +145,14 @@ impl Engine {
         if let Some(stop) = self.far_grid_store(pos) {
             return Some(stop);
         }
-        if let Some((cell, value, count, (name, decl))) = self.signed_grid_cell(pos, 0xc6) {
-            let line = format!("  {cell} := {value};");
+        for opcode in [0xc6, 0xfe] {
+            let Some((cell, value, count, (name, decl))) = self.signed_grid_cell(pos, opcode)
+                else { continue };
+            let line = match (opcode, value) {
+                (0xfe, 0) => format!("  Inc({cell});"),
+                (0xfe, _) => format!("  Dec({cell});"),
+                _ => format!("  {cell} := {value};"),
+            };
             let stop = pos + count as i64;
             if line.len() > crate::s1b::STATEMENT_CAP || (pos..stop).any(|p| self.consumed.contains(&p)) {
                 return None;
@@ -459,13 +474,22 @@ mod tests {
             (true, &[0x6b, 0xc0, 10, 0x8b, 0x7e, 4, 3, 0xf8, 3, 0xfa, 0x36][..],
                 0x45, "OuterGrid100x10", 10),
         ] {
-            let engine = |op, mode| {
-                let mut e = scan(&[prefix, address, &[op, mode, 0x9c, 1]].concat(), outer);
+            let with_tail = |tail: &[u8]| {
+                let mut e = scan(&[prefix, address, tail].concat(), outer);
                 e.ctx.frame_locals.insert(101, ("I".into(), "byte".into()));
                 e.ctx.frame_locals.insert(102, ("J".into(), "byte".into()));
                 e
             };
+            let engine = |op, mode| with_tail(&[op, mode, 0x9c, 1]);
             let cell = format!("{name}[ShortInt(I), ShortInt(J)]");
+            for (group, action) in [(0, "Inc"), (8, "Dec")] {
+                let mut update = with_tail(&[0xfe, rm | group, 0x9c]);
+                assert_eq!(update.byte_grid_store(0), Some(count));
+                assert_eq!(update.found.flats[&0].1, [format!("  {action}({cell});")]);
+            }
+            let mut signed = with_tail(&[0x80, rm | 0x38, 0x9c, 255, 0x7c, 4, 0xc6, 0x46, 0x9b, 0]);
+            assert_eq!(signed.indexed_byte_guard(0), Some(count + 1));
+            assert_eq!(signed.found.conds[&0].1, format!("  if ShortInt({cell}) >= -1 then"));
             let mut store = engine(0xc6, rm);
             store.consumed.insert(3);
             assert_eq!(store.byte_grid_store(0), None);

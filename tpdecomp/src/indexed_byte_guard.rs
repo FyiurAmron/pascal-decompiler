@@ -24,18 +24,20 @@ impl Engine {
             return Some(stop);
         }
         let code = self.insns.get(pos as usize..)?;
+        let mut signed_grid = None;
         let guard = if code.first()?.raw == [0x8b, 0x7e, 4] {
             self.outer_grid_guard(code).or_else(|| self.far_index_guard(pos))?
         } else if code[0].raw.first() == Some(&0xc4) {
             self.far_index_guard(pos)?
         } else if let Some((left, value, branch, view)) = self.signed_grid_cell(pos, 0x80) {
+            signed_grid = Some(value as i8);
             Guard { left, right: value.to_string(), branch, views: vec![view] }
         } else {
             self.di_byte_guard(code)?
         };
         let jcc = code.get(guard.branch)?;
         let (skip, sign) = jcc_skip(jcc.id, &jcc.raw)?;
-        if sign == Some("s") || jcc.raw.len() != 2 {
+        if jcc.raw.len() != 2 {
             return None;
         }
         let next = code.get(guard.branch + 1)?;
@@ -54,7 +56,11 @@ impl Engine {
         {
             return None;
         }
-        let text = format!("{} {relation} {}", guard.left, guard.right);
+        let text = if sign == Some("s") {
+            format!("ShortInt({}) {relation} {}", guard.left, signed_grid?)
+        } else {
+            format!("{} {relation} {}", guard.left, guard.right)
+        };
         let length = code[last].end() - code[0].addr;
         // A sentinel scan has the same header as the following table
         // test. Let the loop validator claim its private back edge first.
