@@ -13,7 +13,7 @@ use crate::model::ParamSlotMirror;
 use crate::s1b::Engine;
 use crate::s6::MInsn;
 
-/// The frame of an owner by depth: (name, kind) of each scalar local.
+/// The frame of an owner by depth: (name, kind) of each scalar or string local.
 pub type OuterFrame = IndexMap<i64, (String, String)>;
 
 /// The owner of each procedure that only its owner calls with `push bp`
@@ -89,10 +89,12 @@ pub fn mark_link(slots: &mut [ParamSlotMirror]) -> bool {
 /// by its depth, `L<depth>`.
 pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
     let mut frame = OuterFrame::new();
-    for (name, typ, _) in locals {
+    for (name, typ, size) in locals {
         let kind = match typ.as_str() {
             "Integer" => "integer", "Word" => "word", "Byte" => "byte", "ShortInt" => "shortint",
             "Char" => "char", "Boolean" => "boolean",
+            "string" if *size == 256 => "string",
+            _ if (2..=256).contains(size) && typ == &format!("string[{}]", size - 1) => typ.as_str(),
             _ => continue,
         };
         if let Some(depth) = name.strip_prefix('L').and_then(|digits| digits.parse::<i64>().ok()) {

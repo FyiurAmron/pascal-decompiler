@@ -12,6 +12,8 @@ use std::collections::HashMap;
 mod guarded_word_add;
 #[path = "record_call.rs"]
 mod record_call;
+#[path = "outer_string.rs"]
+mod outer_string;
 #[path = "literal_call.rs"]
 mod literal_call;
 #[path = "linked_literal_call.rs"]
@@ -7217,6 +7219,9 @@ impl Engine {
 
     /// Twin of `attempt_str_assign`.
     pub fn attempt_str_assign(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.outer_string_assignment(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let assign = std::panic::catch_unwind(|| {
             s1a::str_const_assign(&self.insns, pos, &self.helper_names)
         })

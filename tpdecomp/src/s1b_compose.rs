@@ -1054,6 +1054,9 @@ impl Engine {
             return None;
         }
         let (name, kind) = self.outer_local(displacement)?;
+        if kind.starts_with("string") {
+            return None;
+        }
         let word = matches!(kind.as_str(), "word" | "integer");
         let value = Scalar { text: name.clone(), kind };
         m.outer = true;
