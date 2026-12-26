@@ -978,6 +978,11 @@ fn reconstruct_bundle_attempt(
                         context.string_caps = vars.string_caps;
                         context.standard_files = Some(standard_files.clone());
                         block = declarations.units.get(paragraph);
+                        for (owner, record) in &declarations.units {
+                            if owner == paragraph || layout.units.get(owner).is_some_and(|(name, _)| visible.contains(name)) {
+                                context.program_gaps.extend(record.array_gaps.iter().copied());
+                            }
+                        }
                         if let Some(record) = block {
                             context.program_gaps.extend(record.integer_gaps.iter().map(|&at| (at, 2)));
                         }

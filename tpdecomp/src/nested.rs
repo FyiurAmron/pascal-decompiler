@@ -15,7 +15,8 @@ use crate::s6::MInsn;
 
 pub(crate) mod unit;
 
-/// The frame of an owner by depth: (name, kind) of each known local.
+/// The frame of an owner by depth: scalar locals, strings and named byte buffers.
+/// Negative depths denote parameters above BP, including far pointers.
 pub type OuterFrame = IndexMap<i64, (String, String)>;
 
 fn reads_link(nested: &LinkedProcedureBody) -> bool {
@@ -147,15 +148,12 @@ impl Engine {
     /// The owner's scalar at `ss:[di + displacement]`, unless a local of
     /// this procedure has the same name.
     pub(crate) fn outer_local(&self, displacement: i64) -> Option<(String, String)> {
-        self.outer_storage(displacement).filter(|(_, kind)| !kind.starts_with("array["))
+        self.outer_storage(displacement).filter(|(_, kind)| kind != "pointer" && !kind.starts_with("array["))
     }
 
     pub(crate) fn outer_storage(&self, displacement: i64) -> Option<(String, String)> {
         let frame = self.ctx.outer_frames.get(&self.own_start()?)?;
         let (name, kind) = frame.get(&-displacement).cloned().filter(|_| displacement < 0)?;
-        if kind == "pointer" || kind.starts_with("array[") {
-            return None;
-        }
         (!self.ctx.frame_locals.values().any(|(own, _)| *own == name)).then_some((name, kind))
     }
 

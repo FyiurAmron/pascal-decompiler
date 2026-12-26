@@ -665,6 +665,8 @@ pub struct GlobalRecord {
     pub names: IndexMap<i64, (String, String)>,
     /// Only aligned gaps actually declared as Integer in this block.
     pub integer_gaps: Vec<i64>,
+    /// Byte array declarations that can anchor indexed absolute views.
+    pub array_gaps: Vec<(i64, i64)>,
     pub size: i64,
 }
 
@@ -717,8 +719,9 @@ pub(crate) fn render_global_record(
     let mut fields = Vec::new();
     let mut names = IndexMap::new();
     let mut integer_gaps = Vec::new();
+    let mut array_gaps = Vec::new();
     if items.is_empty() {
-        return Some(GlobalRecord { fields, names, integer_gaps, size: base });
+        return Some(GlobalRecord { fields, names, integer_gaps, array_gaps, size: base });
     }
     let common = gap_filler_types(items.to_vec());
     let padding = padding_filler_offsets(items.to_vec(), skip.clone());
@@ -756,6 +759,8 @@ pub(crate) fn render_global_record(
             } else {
                 if gap == 2 && filler(gap) == "Integer" {
                     integer_gaps.push(cursor);
+                } else if gap > 2 && filler(gap) == format!("array[0..{}] of Byte", gap - 1) {
+                    array_gaps.push((cursor, gap));
                 }
                 emit(&mut fields, format!("  {}: {};", hex_name('F', cursor), filler(gap)), note);
             }
@@ -811,6 +816,9 @@ pub(crate) fn render_global_record(
             if size > 1 && offset % 2 != 0 {
                 if kind == "filler" {
                     reserve(&mut fields, offset, size, gap_note(offset, padding.contains(&offset)));
+                    if size > 3 {
+                        array_gaps.push((offset + 1, size - 1));
+                    }
                 } else {
                     reserve(&mut fields, offset, size, String::new());
                     fields.push(format!("  {name}: {spelling} absolute {};", hex_name('F', offset)));
@@ -818,6 +826,8 @@ pub(crate) fn render_global_record(
             } else {
                 if kind == "filler" && size == 2 && spelling == "Integer" {
                     integer_gaps.push(offset);
+                } else if kind == "filler" && size > 2 && spelling == format!("array[0..{}] of Byte", size - 1) {
+                    array_gaps.push((offset, size));
                 }
                 let note = match kind.as_str() {
                     "filler" => gap_note(offset, padding.contains(&offset)),
@@ -846,7 +856,7 @@ pub(crate) fn render_global_record(
     if cursor <= base {
         return None;
     }
-    Some(GlobalRecord { fields, names, integer_gaps, size: cursor.checked_sub(base)? })
+    Some(GlobalRecord { fields, names, integer_gaps, array_gaps, size: cursor.checked_sub(base)? })
 }
 
 fn covers_record(items: &[DataItem], base: i64, end: i64, word_only: bool) -> bool {

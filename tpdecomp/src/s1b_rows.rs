@@ -47,6 +47,8 @@ mod forward_pair;
 mod linked_string_tail;
 #[path = "matrix_call.rs"]
 mod matrix_call;
+#[path = "scaled_byte_store.rs"]
+mod scaled_byte_store;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -8767,6 +8769,17 @@ impl Engine {
 
     /// Twin of `attempt_byte_table_store`: `T[C] := K`.
     pub fn attempt_byte_table_store(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.g_plus {
+            if let Some(stop) = self.scaled_byte_store(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
+        if self.ctx.g_plus && !self.ctx.main_body && self.insns[pos as usize].raw.first() == Some(&0x8a) {
+            if let Some((stop, line)) = self.matrix_byte_store(pos) {
+                self.commit_flat(pos, stop, line);
+                return RowVerdict::Commit(stop);
+            }
+        }
         // Spliced spans use -1; linked program procedures keep their code
         // paragraph. Claim the full store before param_call takes its prefix.
         if (self.ctx.paragraph == -1 || (self.ctx.compose && !self.ctx.main_body))

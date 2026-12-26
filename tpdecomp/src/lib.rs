@@ -57,6 +57,7 @@ mod s1b_heap;
 mod s1b_indexed_real_cmp;
 mod s1b_help;
 mod s1b_loops;
+mod s1b_matrix;
 mod s1b_ranges;
 mod s1b_real_index;
 mod s1b_nest;
