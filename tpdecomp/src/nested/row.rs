@@ -18,6 +18,17 @@ pub(crate) struct RowField {
     pub(crate) hops: usize,
 }
 
+// PUSH uses the same SS:DI addressing as a word load. Require independent
+// evidence for the declared fields; pushes alone do not define a layout.
+fn pushed_word(ins: &MInsn) -> Option<i64> {
+    let disp = match ins.raw.as_slice() {
+        [0x36, 0xff, 0x75, d] => i64::from(*d as i8),
+        [0x36, 0xff, 0xb5, a, b] => i64::from(i16::from_le_bytes([*a, *b])),
+        _ => return None,
+    };
+    (disp < 0 && !ins.reloc && (ins.raw.len() == 4) == i8::try_from(disp).is_ok()).then_some(disp)
+}
+
 pub(crate) fn links(code: &[MInsn]) -> Option<usize> {
     (code.first()?.raw == [0x8b, 0x7e, 4]).then(|| {
         1 + code[1..].iter().take_while(|i| i.raw == [0x36, 0x8b, 0x7d, 4]).count()
@@ -53,6 +64,14 @@ impl Engine {
     }
 
     pub(crate) fn unit_row_field(&self, pos: i64) -> Option<RowField> {
+        self.scaled_row(pos, false)
+    }
+
+    pub(crate) fn pushed_row_longint(&self, pos: i64) -> Option<RowField> {
+        self.scaled_row(pos, true)
+    }
+
+    fn scaled_row(&self, pos: i64, pushed: bool) -> Option<RowField> {
         if !self.ctx.g_plus || self.ctx.unit_arrays.is_empty() || !self.has_link() {
             return None;
         }
@@ -66,10 +85,10 @@ impl Engine {
         {
             return None;
         }
-        self.row_from_scale(pos, before, parsed.end, &index, stride)
+        self.row_from_scale(pos, before, parsed.end, &index, stride, pushed)
     }
 
-    fn row_from_scale(&self, pos: i64, before: usize, end: usize, index: &Expr, stride: i64) -> Option<RowField> {
+    fn row_from_scale(&self, pos: i64, before: usize, end: usize, index: &Expr, stride: i64, pushed: bool) -> Option<RowField> {
         let code = self.insns.get(pos as usize..)?;
         let mut at = before + end;
         let hops = if before == 0 {
@@ -83,13 +102,26 @@ impl Engine {
         if code.get(at)?.raw != [3, 0xf8] { return None }
         let access = pos + at as i64 + 1;
         let ins = code.get(at + 1)?;
-        let (disp, width) = field_access(ins)?;
-        if (ins.raw[2] & 0xc0 == 0x40) != i8::try_from(disp).is_ok() { return None }
+        let (disp, width) = if pushed {
+            let low = pushed_word(code.get(at + 2)?)?;
+            if pushed_word(ins)? != low + 2 { return None }
+            (low, 2)
+        } else {
+            let (disp, width) = field_access(ins)?;
+            if (ins.raw[2] & 0xc0 == 0x40) != i8::try_from(disp).is_ok() { return None }
+            (disp, width)
+        };
+        let access = access + i64::from(pushed);
         self.row_span(pos, access + 1)?;
         let owner = ancestor(&self.ctx.nested_owners, self.own_start()?, hops)?;
         let arrays = self.ctx.unit_arrays.get(&owner)?;
         let key = self.unit_array_key(hops, arrays.alias(disp, stride, 0)?)?;
         let text = arrays.row_field(disp, stride, width, &self.row_index_name(index)?)?;
+        if pushed && (arrays.alias(disp + 2, stride, 0)? != key.1
+            || arrays.row_field(disp + 2, stride, 2, "").is_none())
+        {
+            return None;
+        }
         Some(RowField { text, key, access, width, disp, stride, hops })
     }
 
@@ -97,7 +129,7 @@ impl Engine {
         let code = self.insns.get(pos as usize..)?;
         let (index, stride) = signed_byte_scale(code, 0)?;
         if !matches!(index, Expr::Leaf(Source::Frame(_), _)) { return None }
-        let dst = self.row_from_scale(pos, 0, 3, &index, stride)?;
+        let dst = self.row_from_scale(pos, 0, 3, &index, stride, false)?;
         if !matches!(dst.hops, 2 | 3) || dst.width != 1 { return None }
         match self.insns[dst.access as usize].raw.as_slice() {
             [0x36, 0xc6, 0x45 | 0x85, .., value] => Some((dst, Some(value.to_string()))),
@@ -502,6 +534,37 @@ mod tests {
         let mut e = example(BYTE, 3);
         e.ctx.g_plus = false;
         assert!(e.unit_row_store(0).is_none());
+    }
+
+    #[test]
+    fn seek_pushes_high_then_low_from_a_declared_row() {
+        let bytes = b"\x8d\xbe\x7c\xff\x16\x57\x8b\x7e\x04\x36\x8a\x85\x11\xfd\x98\
+            \x6b\xc0\x19\x03\xf8\x36\xff\xb5\x10\xfd\x36\xff\xb5\x0e\xfd\x9a\x01\x00\x01\x00";
+        for case in 0..5 {
+            let mut ctx = example(PAIR, 1).ctx;
+            ctx.body_end = bytes.len() as i64;
+            ctx.rtl_safe = true;
+            ctx.system_seg = Some(1);
+            ctx.helpers.insert(1, crate::model::HelperMirror {
+                name: "file_seek".into(), pops: 8, framed: true, note: String::new(),
+            });
+            ctx.frame_locals.insert(132, ("F".into(), "file".into()));
+            let mut e = Engine::new(disassemble_rs(bytes, 0, &Default::default()), ctx, false);
+            match case {
+                0 => {
+                    assert_eq!(e.attempt_seek(0), RowVerdict::Commit(11));
+                    assert!(e.found.flats[&0].1[1].ends_with(".Rows[ShortInt(N)].F0)^));"));
+                    assert_eq!(e.found.array_refs.len(), 1);
+                    continue;
+                }
+                1 => e.insns[8].raw[3] += 1,
+                2 => e.insns[9].reloc = true,
+                3 => { e.label_addrs.insert(e.insns[9].addr); }
+                _ => e.ctx.unit_arrays.clear(),
+            }
+            assert_eq!(e.attempt_seek(0), RowVerdict::Next);
+            assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
+        }
     }
 
     #[test]

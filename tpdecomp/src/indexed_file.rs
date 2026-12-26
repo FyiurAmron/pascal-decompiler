@@ -41,6 +41,18 @@ impl Engine {
         let file = s1b_help::untyped_file_name(&self.ctx, offset)?;
         let at = (pos + skip) as usize;
         let v = self.insns.get(at..)?;
+        if seek && v.first()?.raw == [0x8b, 0x7e, 4] {
+            let field = self.pushed_row_longint(at as i64)?;
+            let call = self.insns.get(field.access as usize + 1)?;
+            let stop = field.access + 2;
+            let line = format!("  Seek({file}, LongInt((@{})^));", field.text);
+            if !self.is_helper(call, "file_seek") {
+                return None;
+            }
+            self.check_indexed_file(pos, stop, &line)?;
+            self.found.array_refs.insert(field.key);
+            return Some(self.commit_file_io(pos, stop, line));
+        }
         let (index, stride) = self.buffer_index(v)?;
         let (line, stop, view) = if seek {
             let call = v.get(9)?;
@@ -89,6 +101,14 @@ impl Engine {
                 s1a::block_result_call(&self.insns, end as i64, &self.helper_names)? else { return None };
             (self.block_statement("BlockRead", &file, &buffer, &count, kind, result)?, stop, view)
         };
+        self.check_indexed_file(pos, stop, &line)?;
+        if let Some((name, decl)) = view {
+            self.ctx.index_views.insert(name, decl);
+        }
+        Some(self.commit_file_io(pos, stop, line))
+    }
+
+    fn check_indexed_file(&self, pos: i64, stop: i64, line: &str) -> Option<()> {
         let span = &self.insns[pos as usize..stop as usize];
         let length = span.last()?.end() - span[0].addr;
         if line.len() > crate::s1b::STATEMENT_CAP || self.take_rtl(pos, length)? != stop
@@ -97,10 +117,7 @@ impl Engine {
         {
             return None;
         }
-        if let Some((name, decl)) = view {
-            self.ctx.index_views.insert(name, decl);
-        }
-        Some(self.commit_file_io(pos, stop, line))
+        Some(())
     }
 }
 
