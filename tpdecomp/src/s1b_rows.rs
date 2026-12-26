@@ -11376,7 +11376,11 @@ impl Engine {
                 && !whole_then
                 && !(prev.id == X86_INS_JMP && insn_end(prev) == first.addr
                     && (self.common_exit_pair(pos) || self.common_exit_pair(pos - 1)
-                        || self.repeated_exit(pos)))
+                        || self.repeated_exit(pos)
+                        // The failed test skips both Exits to retry the loop.
+                        || (pos >= 2 && self.repeated_exit(pos - 1)
+                            && self.found.gotos.contains_key(&prev.addr)
+                            && self.found.conds.values().any(|c| c.0 == first.addr))))
             {
                 return RowVerdict::Next;
             }
@@ -14049,6 +14053,31 @@ impl Engine {
 
     /// Twin of `attempt_str_idx_cmp`: indexed char if-goto.
     pub fn attempt_str_idx_cmp(&mut self, pos: i64) -> RowVerdict {
+        // S[Length(S)] uses the very same frame displacement twice:
+        // the length byte in AL and the indexed character through DI.
+        if let Some([load, widen, index, cmp, skip]) =
+            self.insns.get(pos as usize..pos as usize + 5)
+        {
+            if let &[0x8a, 0x86, lo, hi] = load.raw.as_slice() {
+                let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+                if depth > 128 && widen.raw == [0x30, 0xe4] && index.raw == [0x8b, 0xf8]
+                    && cmp.raw.len() == 5 && cmp.raw[..4] == [0x80, 0xbb, lo, hi]
+                    && skip.raw.len() == 2 && skip.raw[0] == 0x75
+                    && ![load, widen, index, cmp, skip].iter().any(|i| i.reloc)
+                {
+                    if let (Some((_, name)), Some(target)) =
+                        (self.frame_string(depth), skip.branch_target)
+                    {
+                        let literal = s1b_help::pas_string_literal(&cmp.raw[4..]);
+                        let cond = format!("{name}[Length({name})] = {literal}");
+                        let got = ("char".into(), depth, 0, true, 1, "jne".into(), target, 15);
+                        if let Some(stop) = self.commit_cond_scoped(Some(got), pos, Some(&cond), true, false) {
+                            return RowVerdict::Commit(stop);
+                        }
+                    }
+                }
+            }
+        }
         if let Some((depth, lhs, space, rhs, target)) = s1a::same_idx_char_cmp(&self.insns, pos) {
             let Some((idx, kind)) = self.ctx.frame_locals.get(&depth) else {
                 return RowVerdict::Next;
