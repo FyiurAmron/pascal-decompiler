@@ -15025,7 +15025,20 @@ impl Engine {
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
-        let block = idxtype == "var_block";
+        // A long then-arm starts with JE over the near jump to the
+        // counter reload. The goto reading of JE has opposite polarity.
+        // See tests/native_delimiter_guard.rs.
+        let delimiter = idxtype == "word" && basekind == "frame" && cond == "<>"
+            && baseval > 128 && self.ctx.param_temps.contains_key(&baseval)
+            && stop == pos + 4 && self.insns[pos as usize + 2].raw == [0x74, 3]
+            && self.insns[pos as usize + 3].raw.first() == Some(&0xe9)
+            && target - (first_addr + byte_length) > 127
+            && matches!(&idxval, s1a::IdxVal::Var("frame", depth)
+                if (*depth > 128 || self.insns[pos as usize].raw.len() == 3)
+                    && self.found.fors.values().any(|row| row.0 == first_addr
+                        && row.1 == target && row.4 == Some(*depth)))
+            && !self.cond_crossed(first_addr, target);
+        let block = idxtype == "var_block" || delimiter;
         let idx_text = if matches!(idxtype, "var" | "word") || block {
             let s1a::IdxVal::Var(space, ident) = idxval else {
                 return RowVerdict::Next;
@@ -15033,7 +15046,9 @@ impl Engine {
             if space == "frame" {
                 let entry = self.ctx.frame_locals.get(&ident);
                 let expected = if idxtype == "word" { "word" } else { "byte" };
-                if entry.is_none_or(|entry| entry.1 != expected) {
+                if entry.is_none_or(|entry| entry.1 != expected
+                    && !(delimiter && entry.1 == "integer"))
+                {
                     return RowVerdict::Next;
                 }
                 entry.unwrap().0.clone()
@@ -15129,8 +15144,9 @@ impl Engine {
             }
         }
         let literal = s1b_help::pas_string_literal(&[imm as u8]);
-        let mut test = format!("{base_text}[{idx_text}] {cond} {literal}");
-        if idxtype == "word" {
+        let relation = if delimiter { "=" } else { cond };
+        let mut test = format!("{base_text}[{idx_text}] {relation} {literal}");
+        if idxtype == "word" && !delimiter {
             test = format!("({test})");
         }
         let mut statement = format!("  if {test} then");
