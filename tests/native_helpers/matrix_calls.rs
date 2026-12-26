@@ -59,11 +59,11 @@ fn matrix_fixture(table: bool, string_row: bool) -> Engine {
 fn captured_products_keep_the_parent_link_for_the_table_index() {
     // Static TPC 7.0 -B -GD reproduced all four consecutive calls.
     let exe = crate::mz::parse_mz_bytes(include_bytes!("../../corpus/DIGIWARR.EXE")).unwrap();
-    let fixture = |at: i64| {
+    let fixture = |at: i64, size: usize| {
         let start = 0x1760 + at as usize;
-        let code = crate::s6::disassemble_rs(&exe.image[start..start + 63], at, &Default::default());
+        let code = crate::s6::disassemble_rs(&exe.image[start..start + size], at, &Default::default());
         let mut ctx = SpanCtx {
-            g_plus: true, spans: vec![0x2e5, 0x91b1, 0x9fe5], body_start: at, body_end: at + 63,
+            g_plus: true, spans: vec![0x2e5, 0x91b1, 0x9fe5], body_start: at, body_end: at + size as i64,
             linked_prefix_end: Some(872), ..Default::default()
         };
         let slots = call(true).ctx.params[&0x242].clone();
@@ -80,7 +80,7 @@ fn captured_products_keep_the_parent_link_for_the_table_index() {
     };
     for (i, pad, offset) in [(0, 4, 1174), (1, 4, 1170), (2, 6, 756), (3, 6, 752)] {
         let at = 0x9280 + 63 * i;
-        let mut e = fixture(at);
+        let mut e = fixture(at, 63);
         assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(19));
         let x = format!("Word((@Pad{pad}[{offset}])^)");
         let y = format!("Word((@Pad{pad}[{}])^)", offset + 2);
@@ -90,7 +90,7 @@ fn captured_products_keep_the_parent_link_for_the_table_index() {
         ]);
     }
     for fault in 0..3 {
-        let mut e = fixture(0x9280);
+        let mut e = fixture(0x9280, 63);
         match fault {
             0 => e.insns[5].raw[3] ^= 2,
             1 => e.insns[6].raw[3] ^= 2,
@@ -98,6 +98,43 @@ fn captured_products_keep_the_parent_link_for_the_table_index() {
         }
         assert_eq!(e.matrix_call(0), None);
         assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+    }
+
+    // Static TPC 7.0 -B -GD also reproduced two calls whose coordinates
+    // come from the same packed cell. Supply independent Word field evidence.
+    let cells = |at| {
+        let mut e = fixture(at, 167);
+        for depth in [403, 404] {
+            e.ctx.frame_locals.insert(depth, (format!("L{depth}"), "byte".into()));
+        }
+        let mut evidence = crate::ancestor_arrays::Evidence::default();
+        let mut access = e.insns[24..35].to_vec();
+        for disp in [0x2a, 0x30, 0x32, 0x34, 0x36] {
+            access[10].raw[3] = disp;
+            evidence.observe(&access, 1);
+        }
+        let mut locals = vec![("Pad7".into(), "array[0..9129] of Byte".into(), 9130)];
+        e.ctx.unit_arrays.insert(0x9fe5, evidence.declare(&mut locals, 9130));
+        e
+    };
+    for (at, field) in [(0x93a0, 10), (0x9447, 6)] {
+        let mut e = cells(at);
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(59));
+        let cell = "Grid9130R413C20D9430.Rows[ShortInt(L404)].Cells[ShortInt(L403)]";
+        assert_eq!(e.found.flats[&at].1, [
+            format!("  P02E5({cell}.F{field} * 20,"),
+            format!("    {cell}.F{} * 20,", field + 2),
+            "    W005C[ShortInt(OuterGrid4182x50.Rows[".to_owned(),
+            format!("    {cell}.F{field},"),
+            format!("    {cell}.F{}])], L132);", field + 2),
+        ]);
+        assert_eq!(e.found.array_refs.len(), 1);
+    }
+    for (ins, byte) in [(12, 2), (34, 3), (45, 3), (48, 1)] {
+        let mut e = cells(0x93a0);
+        e.insns[ins].raw[byte] ^= 2;
+        assert_eq!(e.matrix_call(0), None);
+        assert!(e.ctx.index_views.is_empty() && e.found.array_refs.is_empty() && e.consumed.is_empty());
     }
 }
 

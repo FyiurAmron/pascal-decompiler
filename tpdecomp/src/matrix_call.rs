@@ -178,15 +178,64 @@ impl Engine {
             if link(rest)? != hops { return None; }
             rest.get(hops..)?
         };
+        let read = self.matrix_lookup(rest, target, hops, pitch, &format!("{x}, {y}"), false, views)?;
+        Some(format!("{x} * {sx}, {y} * {sy}, {read}"))
+    }
+
+    // The column survives the second cell calculation in CX: DX is
+    // occupied by the inner column. All four addresses must agree.
+    fn matrix_cell_args(&self, code: &[MInsn], target: i64, views: &mut Views)
+        -> Option<(String, (i64, String))>
+    {
+        let index = |part: &[MInsn]| {
+            let parsed = index_expr::parse(part, LiveDi::None)?;
+            let Expr::Scale(inner, _) = &parsed.expr else { return None };
+            if parsed.end != 3 || parsed.reg != 0 || parsed.uses_dx || parsed.uses_si
+                || !matches!(**inner, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0)
+            {
+                return None;
+            }
+            Some(parsed.expr)
+        };
+        let column = index(&code[..3])?;
+        let row = index(&code[4..7])?;
+        if code[3].raw != [0x8b, 0xd0] || code[7].raw != [0x8b, 0x7e, 4]
+            || code[8].raw != [3, 0xf8] || code[9].raw != [3, 0xfa]
+            || [12usize, 24, 35].iter().any(|&i| {
+                code[i..i + 10].iter().zip(code).any(|(a, b)| a.raw != b.raw)
+            })
+            || code[11].raw != [0x50] || code[23].raw != [0x50] || code[46].raw != [0x8b, 0x7e, 4]
+        {
+            return None;
+        }
+        let product = |ins: &MInsn| {
+            let (0, ImulSource::Outer(d), _) = imul_immediate(ins)? else { return None };
+            Some((d, stride(ins, ImulSource::Outer(d))?))
+        };
+        let (x, sx) = product(&code[10])?;
+        let (y, sy) = product(&code[22])?;
+        let pitch = stride(&code[45], ImulSource::Outer(x))?;
+        if ss(&code[34], 0x8b, 0x4d)? != y { return None; }
+        let (x, key) = self.unit_index_cell(1, x, 2, &row, &column)?;
+        let (y, other) = self.unit_index_cell(1, y, 2, &row, &column)?;
+        if key != other { return None; }
+        let indices = format!("\n    {x},\n    {y}");
+        let read = self.matrix_lookup(&code[47..], target, 1, pitch, &indices, true, views)?;
+        Some((format!("{x} * {sx},\n    {y} * {sy},\n    {read}"), key))
+    }
+
+    fn matrix_lookup(&self, rest: &[MInsn], target: i64, hops: usize, pitch: i64,
+        indices: &str, saved_cx: bool, views: &mut Views) -> Option<String>
+    {
         let [row, col, load, cbw, di, shl, push] = rest else { return None };
         let [0xff, 0xb5, lo, hi] = push.raw.as_slice() else { return None };
         let offset = i64::from(u16::from_le_bytes([*lo, *hi]));
-        if row.raw != [3, 0xf8] || col.raw != [3, 0xfa] || cbw.raw != [0x98]
+        if row.raw != [3, 0xf8] || col.raw != [3, if saved_cx { 0xf9 } else { 0xfa }] || cbw.raw != [0x98]
             || di.raw != [0x8b, 0xf8] || shl.raw != [0xd1, 0xe7]
         {
             return None;
         }
-        let index = self.matrix_read(load, pitch, target, hops, true, &format!("{x}, {y}"), views)?;
+        let index = self.matrix_read(load, pitch, target, hops, true, indices, views)?;
         let read = if let Some((_, width, element, _)) = self.ctx.table_layouts.get(&offset) {
             let (table, kind) = self.ctx.variables.get(&offset)?;
             if *width != 2 || kind != "table" || element != "word" {
@@ -199,7 +248,7 @@ impl Engine {
             views.push((name, view));
             expr
         };
-        Some(format!("{x} * {sx}, {y} * {sy}, {read}"))
+        Some(read)
     }
 
     // A row passed by address to a string formal includes its length byte.
@@ -315,6 +364,7 @@ impl Engine {
             return None;
         }
         let code = self.insns.get(pos as usize..)?;
+        let cells = code.first()?.raw.first() == Some(&0x8a) && code.get(3)?.raw == [0x8b, 0xd0];
         let (value, prefix) = match code.first()?.raw.as_slice() {
             [0x6a, _] => ("string", 17),
             [0x8b, 0x7e, 4] if matches!(code.get(1)?.raw.as_slice(), [0x36, 0x69 | 0x6b, ..]) => ("Word", 14),
@@ -322,6 +372,7 @@ impl Engine {
             [0x8a, ..] if matches!(code.get(3)?.raw.as_slice(), [0xff, 0x73 | 0xb3, ..]) => {
                 ("Word", if code.get(8)?.raw.first() == Some(&0xff) { 9 } else { 12 })
             }
+            [0x8a, ..] if cells => ("Word", 54),
             [0x8a, ..] => ("Word", 21 + link(code.get(14..)?)?),
             [0x69 | 0x6b, ..] => ("Word", 13 + link(code.get(6..)?)?),
             _ => return None,
@@ -378,7 +429,14 @@ impl Engine {
             return None;
         }
         let mut views = Vec::new();
-        let args = if local {
+        let mut array = None;
+        let args = if cells {
+            if hops != 1 { return None; }
+            self.far_span(pos, pos + end as i64)?;
+            let (args, key) = self.matrix_cell_args(&code[..prefix], target, &mut views)?;
+            array = Some(key);
+            args
+        } else if local {
             self.far_span(pos, pos + end as i64)?;
             self.local_word_args(pos, &code[..prefix], &mut views)?
         } else if string_row {
@@ -390,7 +448,9 @@ impl Engine {
         };
         let stop = self.take(pos, call.end() - code[0].addr)?;
         let line = format!("  {}({args}, {ptr});", own_name(&self.ctx, target));
-        let lines = if line.len() > STATEMENT_CAP {
+        let lines = if array.is_some() {
+            line.lines().map(str::to_owned).collect()
+        } else if line.len() > STATEMENT_CAP {
             // Both coordinates are scalar products or simple sums.
             let split = line.match_indices(", ").nth(1)?.0 + 1;
             vec![line[..split].to_owned(), format!("    {}", &line[split + 1..])]
@@ -400,6 +460,7 @@ impl Engine {
         if lines.iter().any(|line| line.len() > STATEMENT_CAP) {
             return None;
         }
+        self.found.array_refs.extend(array);
         self.ctx.index_views.extend(views);
         self.consumed.extend(pos..stop);
         self.found.flats.insert(code[0].addr, (call.end(), lines));
