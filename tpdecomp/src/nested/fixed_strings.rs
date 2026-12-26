@@ -8,7 +8,7 @@ use crate::s6::MInsn;
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Default)]
-pub(super) struct Evidence(BTreeMap<i64, Vec<i64>>, HashSet<(i64, i64)>);
+pub(super) struct Evidence(BTreeMap<i64, Vec<i64>>, HashSet<(i64, i64)>, HashSet<(i64, i64)>);
 
 // TPC uses a full word displacement even for shallow owner slots.
 pub(crate) fn address_disp(arm: &[MInsn]) -> Option<i64> {
@@ -27,6 +27,16 @@ impl Evidence {
         let labels: HashSet<_> = code.iter().filter_map(|i| i.branch_target).collect();
         if ctx.g_plus {
             self.1.extend(code.windows(5).filter_map(crate::s1b_rows::outer_byte_arithmetic::captured_step));
+            for test in code.windows(3) {
+                let [link, cmp, jae] = test else { continue };
+                let &[0x36, 0x80, 0xbd, lo, hi, cap] = cmp.raw.as_slice() else { continue };
+                if link.raw == [0x8b, 0x7e, 4] && matches!(jae.raw.as_slice(), [0x73, 1..=127])
+                    && labels.contains(&link.addr) && !test.iter().any(|i| i.reloc)
+                    && test.windows(2).all(|p| p[0].end() == p[1].addr && !labels.contains(&p[1].addr))
+                {
+                    self.2.insert((-i64::from(i16::from_le_bytes([lo, hi])), i64::from(cap)));
+                }
+            }
         }
         for arm in code.windows(6) {
             let [address @ .., bound, call] = arm else { continue };
@@ -57,6 +67,35 @@ impl Evidence {
             let Some(base) = declared_depth(prev, ty) else { continue };
             let (next, ty, width) = &locals[i + 1];
             let depth = base + size;
+            // A Length test at the assignment capacity identifies the
+            // string even when more scratch bytes follow its length byte.
+            if next.starts_with("Pad") && ty == "Byte" && *width == 1 {
+                let Some((anchor, kind, n)) = locals.get(i + 2) else { continue };
+                if declared_depth(anchor, kind) != Some(depth + 1 + n) || depth + 1 + n > sub_sp {
+                    continue;
+                }
+                let mut candidates = self.0.range(base + 1..=depth);
+                let Some((&end, caps)) = candidates.next() else { continue };
+                let cap = caps[0];
+                let tail = depth - end;
+                let name = format!("L{end}");
+                let rest = format!("{pad}Tail");
+                if candidates.next().is_some() || caps.len() < 2 || caps.iter().any(|&c| c != cap)
+                    || !(1..=254).contains(&cap) || !self.2.contains(&(end, cap))
+                    || end != base + cap + 2 || tail < 2 || end % 2 != 0
+                    || self.0.range(depth + 1..).any(|(&d, cs)| cs.iter().any(|c| d - c <= end))
+                    || locals.iter().any(|(s, _, _)| s.eq_ignore_ascii_case(&name) || s.eq_ignore_ascii_case(&rest))
+                {
+                    continue;
+                }
+                let prefix = (pad.clone(), "Byte".into(), 1);
+                locals.splice(i..=i, [
+                    prefix,
+                    (name, format!("string[{cap}]"), cap + 1),
+                    (rest, format!("array[0..{}] of Byte", tail - 1), tail),
+                ]);
+                continue;
+            }
             // Reciprocal successor stores identify a second byte counter
             // immediately before the aligned string, leaving one pad byte.
             if *size == 2 && ty == "string" && *width == 256 && depth + width <= sub_sp
@@ -97,6 +136,29 @@ impl Evidence {
 mod tests {
     use super::*;
     use crate::model::HelperMirror;
+
+    #[test]
+    fn interior_string_requires_matching_length_test() {
+        let ctx = SpanCtx { g_plus: true, ..Default::default() };
+        let code = crate::s6::disassemble_rs(
+            &[0x8b, 0x7e, 4, 0x36, 0x80, 0xbd, 0x30, 0xff, 6, 0x73, 2, 0xeb, 0xf3],
+            0, &Default::default(),
+        );
+        for cap in [6, 7] {
+            let mut evidence = Evidence::default();
+            evidence.observe(&code, &ctx);
+            evidence.0.insert(208, vec![6, cap]);
+            let mut locals = vec![
+                ("L200".into(), "Word".into(), 2),
+                ("Pad1".into(), "array[0..11] of Byte".into(), 12),
+                ("Pad2".into(), "Byte".into(), 1),
+                ("L214".into(), "Byte".into(), 1),
+            ];
+            evidence.declare(&mut locals, 214, &[]);
+            assert_eq!(locals.iter().map(|l| l.2).sum::<i64>(), 16);
+            assert_eq!(locals.iter().any(|l| l.0 == "L208" && l.1 == "string[6]"), cap == 6);
+        }
+    }
 
     #[test]
     fn two_matching_assignments_may_split_an_anchored_pad() {

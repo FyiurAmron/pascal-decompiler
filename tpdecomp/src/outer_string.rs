@@ -190,10 +190,8 @@ impl Engine {
 
     pub(super) fn outer_string_assignment(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus { return None; }
-        if self.insns.get(pos as usize)?.raw.first() == Some(&0x8d)
-            && self.insns.get(pos as usize + 3)?.raw.first() == Some(&0xbf)
-        {
-            if let Some(stop) = self.local_to_global_string(pos) { return Some(stop); }
+        if matches!(self.insns.get(pos as usize)?.raw.first(), Some(0x8d | 0xbf)) {
+            if let Some(stop) = self.local_global_string(pos) { return Some(stop); }
         }
         // A var string read uses LES even without a lexical link. Only
         // the receiving local determines the truncation immediate.
@@ -331,18 +329,39 @@ impl Engine {
         Some(stop)
     }
 
-    fn local_to_global_string(&mut self, pos: i64) -> Option<i64> {
-        let ("lea", depth, _) = self.fixed_string_arm(pos)? else { return None };
-        let ("mov", offset, _) = self.fixed_string_arm(pos + 3)? else { return None };
-        let (_, source) = self.frame_string(depth)?;
-        let target = s1b_help::widen_name(&self.ctx, "global", offset, &["string"])?;
-        let cap = self.ctx.string_caps.get(&offset).copied().unwrap_or(255);
+    fn local_global_string(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..pos as usize + 8)?;
-        if s1b_help::push_immediate(&code[6])? != cap || !self.is_helper(&code[7], "str_insert")
+        let bound = s1b_help::push_immediate(&code[6])?;
+        if !self.is_helper(&code[7], "str_insert")
             || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
         { return None; }
+        let (depth, offset, to_local) = match (self.fixed_string_arm(pos)?, self.fixed_string_arm(pos + 3)?) {
+            (("lea", d, _), ("mov", off, _)) => (d, off, false),
+            (("mov", off, _), ("lea", d, _)) => (d, off, true),
+            _ => return None,
+        };
+        let (space, local) = self.frame_string(depth)?;
+        let (global, cap, view) = if let Some((name, decl, cap)) = self.bounded_string_view(offset) {
+            (name, cap, Some(decl))
+        } else {
+            let name = s1b_help::widen_name(&self.ctx, "global", offset, &["string"])?;
+            (name, self.ctx.string_caps.get(&offset).copied().unwrap_or(255), None)
+        };
+        let line = if to_local {
+            if space != "local" || bound != self.ctx.frame_caps.get(&depth).copied().unwrap_or(255) {
+                return None;
+            }
+            format!("  {local} := {global};")
+        } else {
+            if bound != cap { return None; }
+            format!("  {global} := {local};")
+        };
         let stop = self.take_rtl(pos, code[7].end() - code[0].addr)?;
-        self.commit_line(pos, stop, format!("  {target} := {source};"))
+        let stop = self.commit_line(pos, stop, line)?;
+        if let Some(decl) = view {
+            self.ctx.index_views.insert(global, decl);
+        }
+        Some(stop)
     }
 }
 
@@ -478,6 +497,30 @@ mod tests {
         assert_eq!(e.outer_string_assignment(0), Some(25));
         assert_eq!(e.found.flats[&0].1, ["  N := Pos('Hi', Copy(L22, I, Length(L22) + 1 - I));"]);
         assert_eq!(e.ctx.chain_temps, [(272, 1)]);
+    }
+
+    #[test]
+    fn scalar_string_anchor_requires_matching_neighbors_in_both_directions() {
+        for (body, line) in [
+            (b"\x8d\xbe\xfe\xfe\x16\x57\xbf\x34\x12\x1e\x57\x6a\x08", "  Str1234 := L258;"),
+            (b"\xbf\x34\x12\x1e\x57\x8d\xbe\xfe\xfe\x16\x57\x6a\x04", "  L258 := Str1234;"),
+        ] {
+            let mut e = example(body);
+            e.ctx.outer_frames.clear();
+            e.ctx.frame_caps.insert(258, 4);
+            e.ctx.variables.insert(0x1234, ("N".into(), "shortint".into()));
+            for off in [0x123d, 0x1246] {
+                e.ctx.variables.insert(off, (format!("S{off}"), "string".into()));
+                e.ctx.string_caps.insert(off, 8);
+            }
+            e.ctx.string_caps.insert(0x1246, 7);
+            assert_eq!(e.outer_string_assignment(0), None);
+            assert!(e.ctx.index_views.is_empty());
+            e.ctx.string_caps.insert(0x1246, 8);
+            assert_eq!(e.outer_string_assignment(0), Some(8));
+            assert_eq!(e.found.flats[&0].1, [line]);
+            assert_eq!(e.ctx.index_views["Str1234"], "string[8] absolute N");
+        }
     }
 
     #[test]

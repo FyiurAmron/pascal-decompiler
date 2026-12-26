@@ -5,10 +5,14 @@ use crate::s1b::Engine;
 
 impl Engine {
     // The first length byte of a row of short strings can remain a scalar
-    // because code also reads and clears it directly. Only form a read view
+    // because code also reads and clears it directly. Only form a view
     // for a string helper operand when two following declared strings agree
     // on the stride and no named cell interrupts the payload.
     pub(super) fn concat_string_view(&self, off: i64) -> Option<(String, String)> {
+        self.bounded_string_view(off).map(|(name, view, _)| (name, view))
+    }
+
+    pub(super) fn bounded_string_view(&self, off: i64) -> Option<(String, String, i64)> {
         let (anchor, kind) = self.ctx.variables.get(&off)?;
         if !matches!(kind.as_str(), "byte" | "shortint") || anchor.contains('[') {
             return None;
@@ -26,7 +30,7 @@ impl Engine {
         if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &view) {
             return None;
         }
-        Some((name, view))
+        Some((name, view, cap))
     }
 
     pub(super) fn fixed_string_arm(&self, at: i64) -> Option<(&'static str, i64, i64)> {
