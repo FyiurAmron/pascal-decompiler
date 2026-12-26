@@ -50,7 +50,11 @@ pub(crate) fn byte_buffers(locals: &[(String, String, i64)]) -> IndexMap<i64, (S
     let mut temps = None;
     for (name, ty, size) in locals {
         used += size;
-        if matches!(ty.as_str(), "Word" | "Integer" | "Byte" | "ShortInt") {
+        // A named byte array also records its decimal depth. A parent
+        // frame containing only buffers, pointers and files may lack scalars.
+        if matches!(ty.as_str(), "Word" | "Integer" | "Byte" | "ShortInt")
+            || *size > 1 && ty == &format!("array[0..{}] of Byte", size - 1)
+        {
             if let Some(depth) = name.strip_prefix('L').and_then(|n| n.parse::<i64>().ok()) {
                 let offset = depth - used;
                 if offset < 0 || temps.replace(offset).is_some_and(|prior| prior != offset) {

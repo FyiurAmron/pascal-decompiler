@@ -80,6 +80,31 @@ pub(crate) fn linked_frame_evidence_for_dialect(
         chars: chars.into_iter().collect(),
     };
     if g_plus {
+        // Two adjacent by-value copies can otherwise collapse into one
+        // anonymous pad. Keep the two bases when the body indexes their
+        // bytes and passes both addresses to other routines.
+        if let Some((copies, first)) = crate::value_records::prologue(body) {
+            if let [a, b] = copies.as_slice() {
+                let indexed = |depth: i64| body[first..].iter().any(|i| {
+                    matches!(i.raw.as_slice(), [0x8a | 0x3a, 0x83, lo, hi]
+                        if !i.reloc && -i64::from(i16::from_le_bytes([*lo, *hi])) == depth)
+                });
+                if a.size == b.size && a.depth == a.size && b.depth == a.size + b.size
+                    && a.size % 2 == 0 && a.param == b.param + 4
+                    && copies.iter().all(|c| indexed(c.depth)
+                        && !evidence.caps.contains_key(&c.depth)
+                        && !evidence.operations.contains(&c.depth)
+                        && evidence.buffers.get(&c.depth).is_none_or(|size| *size == c.size)
+                        && body[first..].windows(3).any(|v| {
+                            matches!(v[0].raw.as_slice(), [0x8d, 0xbe, lo, hi]
+                                if -i64::from(i16::from_le_bytes([*lo, *hi])) == c.depth)
+                                && v[1].raw == [0x16] && v[2].raw == [0x57]
+                        }))
+                {
+                    evidence.buffers.extend(copies.iter().map(|c| (c.depth, c.size)));
+                }
+            }
+        }
         for code in body.windows(8) {
             if let Some((depth, _, bound, _)) = indexed_fill(code) {
                 // Keep anonymous storage anonymous. Renumbering subsequent

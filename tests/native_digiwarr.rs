@@ -228,6 +228,15 @@ fn heap_views_preserve_pointer_arguments_and_factor_order() {
 }
 
 #[test]
+fn guarded_byte_steps_compare_the_correct_half() {
+    let files = &digiwarr_source_plan().sources;
+    let unit = &files["TPD0BB0.PAS"];
+    assert!(unit.contains("if Pad1[L772] < 63 then Inc(Pad1[L772]);"));
+    assert!(unit.contains("if L1536[L1540] > L768[L1540] then Dec(L1536[L1540]);"));
+    assert!(files["TPD0C6B.PAS"].contains("if L1536[L1540] < L768[L1540] then Inc(L1536[L1540]);"));
+}
+
+#[test]
 fn indexed_payload_limit_includes_header() {
     let unit = &digiwarr_source_plan().sources["TPD0BB0.PAS"];
     assert!(unit.contains("L132 := Limits03BE[L129].N;"));
