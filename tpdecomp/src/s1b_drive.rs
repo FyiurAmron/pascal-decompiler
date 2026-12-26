@@ -218,6 +218,13 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
                 continue;
             }
         }
+        // Claim the counter before the scalar store row can take it.
+        if engine.ctx.allow_for && engine.insns[pos as usize].raw.starts_with(&[0xc6, 0x86]) {
+            if let Some(stop) = engine.byte_search_for(pos) {
+                pos = stop;
+                continue;
+            }
+        }
         if engine.ctx.compose {
             if let Some(stop) = engine.heap_statements(pos).or_else(|| engine.set_statements(pos)) {
                 pos = stop;

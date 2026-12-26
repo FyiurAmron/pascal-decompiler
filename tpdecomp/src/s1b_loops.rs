@@ -29,6 +29,65 @@ fn word_operand(raw: &[u8]) -> Option<(&'static str, i64)> {
 }
 
 impl Engine {
+    /// A successful search clears its Byte counter and immediately
+    /// jumps out. Only failed tests reach the constant-bound latch.
+    pub(crate) fn byte_search_for(&mut self, pos: i64) -> Option<i64> {
+        let start = pos as usize;
+        let [init, skip, step] = self.insns.get(start..start + 3)? else { return None };
+        let &[0xc6, 0x86, lo, hi, 1] = init.raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        let (counter, kind) = self.ctx.frame_locals.get(&depth)?;
+        if depth <= 128 || kind != "byte" || skip.raw != [0xeb, 4]
+            || step.raw != [0xfe, 0x86, lo, hi] || skip.branch_target != Some(step.end())
+            || self.label_addrs.contains(&skip.addr)
+        {
+            return None;
+        }
+        let &[origin] = self.jumpers.get(&step.addr)?.as_slice() else { return None };
+        let back = *self.by_addr.get(&origin)? as usize;
+        if back < start + 7 { return None; }
+        let [reset, escape, cmp, jump] = self.insns.get(back - 3..=back)? else { return None };
+        let &[0x80, 0xbe, a, b, limit @ 2..=255] = cmp.raw.as_slice() else { return None };
+        let out = escape.branch_target?;
+        if (a, b) != (lo, hi) || jump.raw.first() != Some(&0x75)
+            || reset.raw != [0xc6, 0x86, lo, hi, 0] || escape.raw.first() != Some(&0xe9)
+            || out >= init.addr || escape.end() - out <= 128 || !self.by_addr.contains_key(&out)
+            || self.label_addrs.contains(&escape.addr) || self.label_addrs.contains(&jump.addr)
+            || !self.jumpers.contains_key(&cmp.addr)
+            || self.take(pos, jump.end() - init.addr)? != back as i64 + 1
+            || self.cond_crossed(init.addr, jump.end())
+        {
+            return None;
+        }
+        for ins in &self.insns[start..=back] {
+            if ins.reloc || self.ctx.unlifted_sites.contains(&ins.addr) {
+                return None;
+            }
+            if (step.end()..=cmp.addr).contains(&ins.addr)
+                && self.jumpers.get(&ins.addr).is_some_and(|sources| sources.iter().any(|&src| {
+                    !(step.end()..reset.addr).contains(&src)
+                        && !(ins.addr == step.end() && src == skip.addr)
+                }))
+            {
+                return None;
+            }
+            if (step.end()..reset.addr).contains(&ins.addr)
+                && (ins.branch_target.is_some_and(|target| target != cmp.addr)
+                    || matches!(ins.raw.as_slice(), [0xc6 | 0x88 | 0xfe, mode, x, y, ..]
+                        if mode & 0xc7 == 0x86 && (*x, *y) == (lo, hi)))
+            {
+                return None;
+            }
+        }
+        let header = format!("  for {counter} := 1 to {limit} do");
+        if header.len() > STATEMENT_CAP { return None; }
+        self.found.fors.insert(init.addr, (step.end(), cmp.addr, jump.end(), header,
+            Some(depth), false, None));
+        self.consumed.extend(pos..pos + 3);
+        self.consumed.extend(back as i64 - 1..=back as i64);
+        Some(pos + 3)
+    }
+
     /// Commit `while C do` when the loop test starts at `pos`.
     pub fn attempt_while(&mut self, pos: i64) -> RowVerdict {
         self.commit_while(pos).map_or(RowVerdict::Next, RowVerdict::Commit)
