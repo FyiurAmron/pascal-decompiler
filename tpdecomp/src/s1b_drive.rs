@@ -237,6 +237,10 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             }
             engine.found.order.truncate(mark);
         }
+        if let Some(stop) = engine.sized_heap_statement(pos) {
+            pos = stop;
+            continue;
+        }
         if let RowVerdict::Commit(stop) = engine.attempt_bundle_rows(pos, false) {
             pos = stop;
             continue;

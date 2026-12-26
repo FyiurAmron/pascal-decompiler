@@ -127,6 +127,19 @@ mod tests {
     }
 
     #[test]
+    fn block_read_requires_the_matching_heap_view() {
+        let mut e = scan(&[&[0xc4, 0x3e, 0, 3, 6, 0x57, 0x68, 0x72, 0x7d,
+            0x31, 0xc0, 0x50, 0x50, 0x9a, 2, 0, 1, 0]]);
+        e.ctx.variables.insert(0x300, ("Lo".into(), "integer".into()));
+        e.ctx.variables.insert(0x302, ("Hi".into(), "integer".into()));
+        e.ctx.index_views.insert("HeapG0300".into(), "Pointer absolute Hi".into());
+        assert!(matches!(e.attempt_blockrw(0), RowVerdict::Abort));
+        e.ctx.index_views.insert("HeapG0300".into(), "Pointer absolute Lo".into());
+        assert!(matches!(e.attempt_blockrw(0), RowVerdict::Commit(11)));
+        assert_eq!(e.found.flats[&0].1[1], "  BlockRead(F, HeapG0300^, 32114);");
+    }
+
+    #[test]
     fn indexed_read_with_nil_or_word_result() {
         let buffer = &[0xc4, 0xbd, 0, 2, 6, 0x57];
         let call = &[0x9a, 2, 0, 1, 0];

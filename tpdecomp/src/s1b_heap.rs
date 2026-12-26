@@ -1,6 +1,7 @@
 //! Typed allocation idioms from pointers_probe.py (PI, PW, PR, PL).
 //! Require the uses to establish the layout: GetMem alone only gives a size.
 
+mod sized;
 use crate::s1b::Engine;
 use crate::span::MInsn;
 use crate::value_records::alias_name;
@@ -68,6 +69,9 @@ impl Engine {
     }
 
     pub(crate) fn heap_statements(&mut self, pos: i64) -> Option<i64> {
+        if let Some(stop) = self.scale_heap_byte(pos) {
+            return Some(stop);
+        }
         if !self.ctx.node_heads.is_empty() {
             if let Some(stop) = self.node_head_statement(pos) {
                 return Some(stop);

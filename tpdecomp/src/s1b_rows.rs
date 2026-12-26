@@ -746,7 +746,7 @@ fn push_arg_kind_val(
 
 impl Engine {
     /// Commit one flat statement over [pos, stop).
-    fn commit_flat(&mut self, pos: i64, stop: i64, line: String) {
+    pub(crate) fn commit_flat(&mut self, pos: i64, stop: i64, line: String) {
         let first_addr = self.insns[pos as usize].addr;
         let end = insn_end(&self.insns[(stop - 1) as usize]);
         for n in pos..stop {
@@ -12784,7 +12784,7 @@ impl Engine {
                     if variable.1 == "pointer" {
                         Some(format!("{}{}^", self.ctx.prefix, variable.0))
                     } else {
-                        None
+                        self.heap_buffer(target)
                     }
                 })
             }
@@ -12793,7 +12793,7 @@ impl Engine {
                     if entry.1 == "pointer" {
                         Some(format!("{}^", entry.0))
                     } else {
-                        None
+                        self.heap_buffer(target)
                     }
                 })
             }
