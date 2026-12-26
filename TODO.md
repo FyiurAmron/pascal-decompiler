@@ -5,8 +5,6 @@ No explanations, finished items or narration shall be placed here.
 
 ### 1. DIGIWARR disasm
 
-- Recover the remaining string result assignments in DIGIWARR.PAS,
-  preserving caller stack cleanup.
 - Convert remaining raw `call TPDR1A34 + off` sites in the seven application
   sources tracked by `kept_system_refs_ratchet`. Prioritize calls into
   blocks omitted by the stock link.

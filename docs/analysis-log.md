@@ -13289,6 +13289,35 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Rust DIGIWARR.EXE at 667ca0ce: sibling calls using a
+  three-byte row retain the Byte or sign-extended result store.
+  The linked project has 20,285 assembly lines in 1,324 blocks.
+  Static TPC matched DIGIWARR.EXE and OTCHLAN.EXE byte for byte.
+  The focused run passed 248 tests. BOMBKI main smoke: 0.4 s
+  by CLI timing.
+- 2026-12-26 Rust DIGIWARR.EXE at 736cd5ff: 20,521 assembly lines in
+  1,331 blocks after linking. DIGIWARR.PAS and TPD19FF.PAS have zero
+  assembly lines. The linked main uses LinkedDataPrefix[0] for the
+  command-line limit and the repeat exit test. The fallback project
+  keeps the original instructions until the prefix owner is available.
+  In TPD0C6B.PAS, the named locals agree on a 256-byte trimmed workspace
+  below P26DD's frame. This restores the captured three-byte rows in
+  P1C1A. TPD0BB0.PAS uses the low word of the indexed Seek position
+  as its anchor. The linked project retains 280 raw System calls.
+  Static TPC matched the SHA-256 values of DIGIWARR.EXE and OTCHLAN.EXE.
+  OTCHLAN retained zero application assembly lines. Standalone BOMBKI
+  main smoke: 0.422 s.
+- 2026-12-26 Rust DIGIWARR.EXE: 22,151 assembly lines in 1,414 blocks
+  after linking, including 41 lines in DIGIWARR.PAS. The source plan
+  has 282 raw System calls, the verified project 281. Neither main
+  source retains a raw System call. Recovering hidden string results
+  exposed a frame trimming error: the 256-byte workspace displaced
+  two pointer declarations. Preserving their types keeps GetMem,
+  BlockRead and nested indexed reads on the same storage. Static TPC
+  reproduced the DIGIWARR.EXE and OTCHLAN.EXE SHA-256 values. OTCHLAN
+  retained zero application assembly lines. The focused run passed
+  238 tests and the library run passed 537 with 95 ignored. Standalone
+  BOMBKI main smoke: 0.411 s.
 - 2026-12-26 Rust DIGIWARR.EXE: 26,618 assembly lines in 1,543 blocks,
   332 raw System calls. A 52-byte component type preserves the file
   transfers in DIGIWARR.PAS. An absolute array over ten string[25]

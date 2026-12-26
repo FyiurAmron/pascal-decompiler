@@ -30,7 +30,8 @@ fn digiwarr_main_shell_procedures_keep_headers() {
         "procedure TPD_CODE_PREFIX_0A(A0: Byte; A1: string);",
     ]);
     let main = &bundle.sources["DIGIWARR.PAS"];
-    for line in ["while Length(L258) < 30 do L258 := 'd' + L258;", "jbe L16ED", "L16ED:"] {
+    for line in ["while Length(L258) < 30 do L258 := 'd' + L258;",
+        "if not (Byte(B0494) in [7..8]) then P0214(3);", "if TPD0C6B.P17BF then P0C3E;"] {
         assert!(main.lines().any(|actual| actual.trim() == line), "{line}");
     }
 }
@@ -128,6 +129,15 @@ fn digiwarr_source_plan() -> &'static BundleFiles {
 }
 
 #[test]
+fn linked_prefix_main_is_pascal() {
+    let trial = digiwarr_source_plan().low_prefix_trial.as_ref().unwrap();
+    let main = &trial.sources["DIGIWARR.PAS"];
+    assert!(main.contains("LinkedDataPrefix[0] := Byte(L2);"));
+    assert!(main.contains("until TPD19FF.P0000_U19FF or ((G85EC and 1) = 1) or (L261 = LinkedDataPrefix[0]);"));
+    assert!(!main.lines().any(|line| line.trim().eq_ignore_ascii_case("asm")));
+}
+
+#[test]
 fn digiwarr_byte_copies_render() {
     let files = &digiwarr_source_plan().sources;
     for counter in ["L1538", "L1666"] {
@@ -149,15 +159,15 @@ fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
     let mut total = 0;
     for (file, limit) in [
-        ("DIGIWARR.PAS", 5), ("TPD0176.PAS", 63), ("TPD0BB0.PAS", 1),
-        ("TPD0C6B.PAS", 239), ("TPD174C.PAS", 46), ("TPD19FF.PAS", 0),
+        ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 23), ("TPD0BB0.PAS", 0),
+        ("TPD0C6B.PAS", 212), ("TPD174C.PAS", 46), ("TPD19FF.PAS", 0),
         ("TPD1A2A.PAS", 0),
     ] {
         let calls = files[file].matches("call TPDR1A34").count();
         assert!(calls <= limit, "{file}: {calls} > {limit}");
         total += calls;
     }
-    assert!(total <= 354);
+    assert!(total <= 281);
 }
 
 #[test]
