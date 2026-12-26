@@ -10758,6 +10758,35 @@ pub struct FunccallCtx {
     pub cross_bytes: Option<HashMap<i64, i64>>,
 }
 
+/// Manual far Word call with a frame word and a byte literal. The unit
+/// interface covers forward private spans (probes/py/wordselector_probe.py).
+pub fn local_word_call(v: &[MInsn], pos: i64, ctx: &FunccallCtx) -> Option<(i64, i64, u8)> {
+    let start = usize::try_from(pos).ok()?;
+    let setup = v.get(start..start + 5)?;
+    let [push, literal, ax, cs, call] = setup else { return None };
+    let depth = match push.raw.as_slice() {
+        [0xff, 0x76, d] => -i64::from(*d as i8),
+        [0xff, 0xb6, l, h] => -i64::from(i16::from_le_bytes([*l, *h])),
+        _ => return None,
+    };
+    let [0xb0, value] = literal.raw.as_slice() else { return None };
+    if depth == 0 || ax.raw != [0x50] || cs.raw != [0x0e]
+        || !matches!(call.raw.as_slice(), [0xe8, _, _]) || setup.iter().any(|i| i.reloc)
+    {
+        return None;
+    }
+    let target = call.branch_target?;
+    let slots = ctx.params.get(&target)?;
+    if !ctx.span_set.contains(&target) || ctx.ret_of.get(&target) != Some(&4)
+        || ctx.results.get(&target)? != "Word" || slots.len() != 2
+        || slots[0].typename != "Word" || slots[1].typename != "Byte"
+        || slots.iter().any(|s| s.size != 2 || s.is_var || s.is_link || s.is_result)
+    {
+        return None;
+    }
+    Some((target, depth, *value))
+}
+
 /// Twin of `unit_reconstruct._longexpr_funccall`.
 pub fn longexpr_funccall(
     v: &[MInsn],
@@ -10835,7 +10864,9 @@ pub fn longexpr_funccall(
     }
     let empty = HashMap::new();
     let observed = fctx.entries.get(&fctx.paragraph).unwrap_or(&empty);
-    if !observed.contains_key(&target) && target >= fctx.body_start - 3 {
+    if !observed.contains_key(&target) && target >= fctx.body_start - 3
+        && local_word_call(v, pos, fctx).is_none_or(|(_, depth, _)| depth < 0)
+    {
         return None;
     }
     let declarable = slots.iter().filter(|s| !s.is_link && !s.is_result).count();

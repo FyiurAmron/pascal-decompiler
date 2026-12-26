@@ -1436,6 +1436,34 @@ impl Engine {
         }
     }
 
+    /// Twin of `_local_word_call_update` (probes/py/localcarry_probe.py).
+    fn local_word_call_update(&self, pos: i64) -> Option<(String, &'static str)> {
+        let tail = self.insns.get(pos as usize..pos as usize + 8)?;
+        if tail.iter().any(|i| i.reloc)
+            || tail[0].raw != [0x31, 0xd2]
+            || tail[1].raw != [0x8b, 0xc8]
+            || tail[2].raw != [0x8b, 0xda]
+            || tail[4].raw != [0x99]
+        {
+            return None;
+        }
+        let (0, ("frame", disp)) = s1a::reg_load(&tail[3])? else {
+            return None;
+        };
+        if disp >= 0 || tail[7].raw.first() != Some(&0x89)
+            || tail[7].raw[1..] != tail[3].raw[1..]
+        {
+            return None;
+        }
+        let dest = s1b_help::word_ref_text(&self.ctx, "frame", disp, "integer")?;
+        let op = match (&tail[5].raw[..], &tail[6].raw[..]) {
+            ([0x03, 0xc1], [0x13, 0xd3]) => "+",
+            ([0x2b, 0xc1], [0x1b, 0xd3]) => "-",
+            _ => return None,
+        };
+        Some((dest, op))
+    }
+
     /// Twin of `attempt_real_trunc_callarg`.
     pub fn attempt_real_trunc_callarg(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
@@ -1448,10 +1476,17 @@ impl Engine {
                 &self.span_set,
                 &self.ret_of,
             );
-            let Some((calltext, stop, _)) = got else {
+            let Some((calltext, call_stop, result)) = got else {
                 continue;
             };
-            let statement = format!("  {calltext};");
+            let mut stop = call_stop;
+            let mut statement = format!("  {calltext};");
+            if result.as_deref() == Some("Word") {
+                if let Some((dest, op)) = self.local_word_call_update(call_stop) {
+                    statement = format!("  {dest} := {dest} {op} {calltext};");
+                    stop += 8;
+                }
+            }
             if statement.len() > crate::s1b::STATEMENT_CAP {
                 continue;
             }
@@ -1459,7 +1494,7 @@ impl Engine {
             for n in pos..stop {
                 self.consumed.insert(n);
             }
-            self.record_cross_argument(stop);
+            self.record_cross_argument(call_stop);
             self.found.flats.insert(first_addr, (end, vec![statement]));
             return RowVerdict::Commit(stop);
         }
@@ -7763,11 +7798,21 @@ impl Engine {
     /// Twin of `attempt_call_result`: user function result store.
     pub fn attempt_call_result(&mut self, pos: i64) -> RowVerdict {
         let hit = s1a::random_call(&self.insns, pos, &self.helper_names);
-        let Some((var_off, limit, is_var, addend, callee, byte_length)) =
-            hit
-        else {
-            return RowVerdict::Next;
-        };
+        let frame = hit.is_none();
+        let (destination, limit, is_var, addend, callee, byte_length) =
+            if let Some((off, limit, is_var, addend, callee, length)) = hit {
+                let Some((name, kind)) = self.ctx.variables.get(&off) else {
+                    return RowVerdict::Next;
+                };
+                if kind != "word" && kind != "integer" {
+                    return RowVerdict::Next;
+                }
+                (format!("{}{name}", self.ctx.prefix), limit, is_var, addend, callee, length)
+            } else if let Some((dest, limit, addend, callee, length)) = self.frame_call_store(pos) {
+                (dest, limit, false, addend, callee, length)
+            } else {
+                return RowVerdict::Next;
+            };
         let slots;
         let name;
         let result;
@@ -7823,8 +7868,8 @@ impl Engine {
         {
             return RowVerdict::Next;
         }
+        let slots = slots.unwrap();
         let declarable: Vec<_> = slots
-            .unwrap()
             .iter()
             .filter(|s| !s.is_link && !s.is_result)
             .cloned()
@@ -7832,13 +7877,9 @@ impl Engine {
         if declarable.len() != 1 || declarable[0].size != 2 {
             return RowVerdict::Next;
         }
-        let entry = self.ctx.variables.get(&var_off);
-        if entry.is_none_or(|entry| {
-            entry.1 != "word" && entry.1 != "integer"
-        }) {
+        if frame && (slots.len() != 1 || declarable[0].is_var || declarable[0].typename != "Word") {
             return RowVerdict::Next;
         }
-        let entry = entry.unwrap();
         let argument = if is_var {
             let arg = self.ctx.variables.get(&limit);
             if arg.is_none_or(|arg| {
@@ -7859,17 +7900,46 @@ impl Engine {
         } else {
             String::new()
         };
-        let statement = format!(
-            "  {}{} := {}({argument}){suffix};",
-            self.ctx.prefix,
-            entry.0,
-            name.unwrap()
-        );
+        let statement = format!("  {destination} := {}({argument}){suffix};", name.unwrap());
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
         self.commit_flat(pos, stop, statement);
         RowVerdict::Commit(stop)
+    }
+
+    /// probes/py/frame_call_store_probe.py: arithmetic precedes AL truncation.
+    fn frame_call_store(&self, pos: i64) -> Option<(String, i64, i64, s1a::RandomCallee, i64)> {
+        if self.ctx.frame_locals.is_empty() || self.insns[pos as usize].raw.first() != Some(&0xb8) {
+            return None;
+        }
+        let ("imm", limit, 0, 0, addend, callee, length) =
+            s1a::random_head(&self.insns, pos, &self.helper_names)? else {
+                return None;
+            };
+        let end = self.take(pos, length)?;
+        let store = self.insns.get(end as usize)?;
+        let call = pos + if matches!(callee, s1a::RandomCallee::Manual(_)) { 3 } else { 2 };
+        if self.consumed.contains(&end)
+            || (pos + 1..=end).any(|i| self.jumpers.contains_key(&self.insns[i as usize].addr))
+            || end != call + 1 + i64::from(addend != 0)
+            || limit > 32767
+            || (matches!(callee, s1a::RandomCallee::Far(..)) && !self.insns[call as usize].reloc)
+            || (addend == 1 && self.insns[end as usize - 1].raw != [0x40])
+            || addend == 2 || addend > 32767
+        {
+            return None;
+        }
+        let narrow = store.raw.first() == Some(&0x88);
+        let depth = self.frame_disp(end, if narrow { 0x88 } else { 0x89 }, 0)?;
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        if (depth <= 128) != (store.raw.len() == 3)
+            || (narrow && kind != "byte")
+            || (!narrow && kind != "word" && kind != "integer")
+        {
+            return None;
+        }
+        Some((name.clone(), limit, addend, callee, length + store.raw.len() as i64))
     }
 
     /// Twin of `attempt_random_pushed_trunc`: pushed-trunc long.
@@ -9884,6 +9954,71 @@ impl Engine {
         RowVerdict::Next
     }
 
+    // IE8 in probes/py/ifelse_probe.py: the short tail skips the
+    // else body and lands on the case arm's separate exit jump.
+    fn word_call_else(&mut self, pos: i64) -> Option<RowVerdict> {
+        let first = &self.insns[pos as usize];
+        if first.id != X86_INS_PUSH || first.raw.first() != Some(&0xff) {
+            return None;
+        }
+        let addr = first.addr;
+        let (target, args, length) = crate::m1::call_with_args(
+            &self.insns, &self.probe_ctx, pos, Some(self.ctx.paragraph), false, 0,
+        )?;
+        let slots = self.ctx.params.get(&target)?;
+        if self.ctx.results.get(&target)? != "Word"
+            || slots.is_empty() || slots.len() != args.len()
+            || slots.iter().any(|s| s.is_link || s.is_result || s.size != 2)
+        {
+            return None;
+        }
+        let mid = self.take(pos, length)? as usize;
+        let test = self.insns.get(mid)?;
+        let jump = self.insns.get(mid + 1)?;
+        let header_stop = insn_end(jump);
+        let dest = jump.branch_target?;
+        if test.reloc || test.raw.len() != 3 || test.raw[0] != 0x3d
+            || jump.reloc || jump.raw.len() != 2 || dest <= header_stop
+        {
+            return None;
+        }
+        let op = match jump.raw[0] {
+            0x74 => "<>",
+            0x75 => "=",
+            _ => return None,
+        };
+        let value = u16::from_le_bytes([test.raw[1], test.raw[2]]);
+        let stop = self.take(pos, length + 5)?;
+        if (pos + 1..stop).any(|n| self.jumpers.contains_key(&self.insns[n as usize].addr)) {
+            return None;
+        }
+        let tail = self.else_tail_ok(addr, header_stop, dest)?;
+        let (_, join, tail_start) = tail;
+        let tpos = *self.by_addr.get(&tail_start)?;
+        let exit = &self.insns[self.by_addr[&join] as usize];
+        if !matches!(exit.raw.first(), Some(0xeb | 0xe9))
+            || exit.reloc || exit.branch_target? <= insn_end(exit)
+            || self.insns[tpos as usize].raw.first() != Some(&0xeb)
+            || tpos <= stop
+            || self.insns[stop as usize..tpos as usize].iter().any(|i| i.branch_target.is_some())
+            || !self.far_then_body_ok(addr, header_stop, join)
+        {
+            return None;
+        }
+        let slots = slots.to_vec();
+        let name = s1b_help::own_name(&self.ctx, target);
+        let call = self.render_bool_call(&name, &args, &slots)?;
+        let header = format!("  if {call} {op} {value} then");
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.consumed.extend(pos..stop);
+        self.consumed.insert(tpos);
+        self.found.conds.insert(addr, (join, header, header_stop));
+        self.found.elses.insert(addr, tail);
+        Some(RowVerdict::Commit(stop))
+    }
+
     /// Twin of `attempt_if_else_near`: near then-else.
     pub fn attempt_if_else_near(&mut self, pos: i64) -> RowVerdict {
         fn taken_ok(jcc: &str) -> bool {
@@ -9913,7 +10048,7 @@ impl Engine {
         .ok()
         .flatten();
         let Some(cond) = cond else {
-            return RowVerdict::Next;
+            return self.word_call_else(pos).unwrap_or(RowVerdict::Next);
         };
         if cond.5.ends_with("-over") || !taken_ok(&cond.5) {
             return RowVerdict::Next;
@@ -10392,9 +10527,55 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `attempt_trivial`: signature-less call.
+    /// Twin of `_local_word_call` (probes/py/timeargs.py).
+    fn local_word_call(&self, mut pos: i64) -> Option<(i64, String)> {
+        let mut args = Vec::new();
+        while let Some((depth, size)) = crate::m1::lea_str_arm(&self.insns, pos) {
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            if kind != "word" || size != (if depth <= 128 { 5 } else { 6 }) {
+                return None;
+            }
+            args.push(name.as_str());
+            pos += 3;
+        }
+        let call = self.insns.get(pos as usize)?;
+        let (seg, off) = call.far_call?;
+        if args.is_empty() || call.raw.len() != 5 || !call.reloc {
+            return None;
+        }
+        let sig = self.ctx.sigs.get(&seg)?.get(&off)?;
+        let name = self.ctx.entries.get(&seg)?.get(&off)?;
+        if name.is_empty() || sig.result_tag.is_some()
+            || sig.nargs != args.len() as i64 || sig.arg_bytes != Some(4 * sig.nargs)
+            || sig.params.len() != args.len() || sig.params.iter().any(|&p| p != (0x013e, 6))
+        {
+            return None;
+        }
+        Some((pos + 1, format!("  {name}({});", args.join(", "))))
+    }
+
+    /// Twin of `attempt_trivial`.
     pub fn attempt_trivial(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
+        if self.insns[pos as usize].raw.first() == Some(&0x8d) {
+            let Some((stop, text)) = self.local_word_call(pos) else {
+                return RowVerdict::Next;
+            };
+            let call = &self.insns[(stop - 1) as usize];
+            let end = insn_end(call);
+            if text.len() > crate::s1b::STATEMENT_CAP
+                || (pos + 1..stop).any(|n| self.jumpers.contains_key(&self.insns[n as usize].addr))
+                || (pos > 0 && self.insns[(pos - 1) as usize].id == X86_INS_PUSH
+                    && !self.consumed.contains(&(pos - 1)))
+                || self.take(pos, end - first_addr) != Some(stop)
+            {
+                return RowVerdict::Next;
+            }
+            self.found.crossed.insert(call.far_call.unwrap());
+            self.consumed.extend(pos..stop);
+            self.found.flats.insert(first_addr, (end, vec![text]));
+            return RowVerdict::Commit(stop);
+        }
         let hit = s1a::trivial_call(
             &self.insns,
             pos,
