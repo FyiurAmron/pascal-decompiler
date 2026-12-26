@@ -2,17 +2,7 @@
 //! three-byte element. A two-dimensional absolute view preserves the
 //! implicit scale and folds the column into the store displacement.
 
-use super::{Engine, Machine, Step, displacement};
-
-pub(super) fn ss_offset(raw: &[u8], opcode: u8, reg: u8) -> Option<i64> {
-    let &[0x36, op, mode, ..] = raw else { return None };
-    if op != opcode || (mode >> 3) & 7 != reg {
-        return None;
-    }
-    let offset = displacement(raw, 3)?;
-    let form = if i8::try_from(offset).is_ok() { 0x45 } else { 0x85 };
-    (mode & 0xc7 == form && offset < 0).then_some(offset)
-}
+use super::{Engine, Machine, Step};
 
 impl Engine {
     pub(super) fn outer_triple_store(&self, m: &mut Machine, pos: i64) -> Option<Step> {
@@ -33,23 +23,20 @@ impl Engine {
             _ => return None,
         };
         let window = code.get(..prefix + 8)?;
-        let [link, load, extend, save, shift, add, base, store] = &window[prefix..] else { return None };
-        if link.raw != [0x8b, 0x7e, 4] || extend.raw != [0x30, 0xe4] || save.raw != [0x8b, 0xf0]
-            || shift.raw != [0xd1, 0xe0] || add.raw != [0x01, 0xf0] || base.raw != [0x03, 0xf8]
+        if window[prefix].raw != [0x8b, 0x7e, 4]
+            || window.windows(2).any(|p| p[0].end() != p[1].addr)
             || window.iter().enumerate().any(|(i, ins)| ins.reloc || self.consumed.contains(&(pos + i as i64))
                 || i != 0 && self.label_addrs.contains(&ins.addr))
         {
             return None;
         }
-        let offset = ss_offset(&load.raw, 0x8a, 0)?;
+        let (offset, dest, literal) = crate::nested::unit_arrays::triple_store::tail(&window[prefix + 1..])?;
         let (index, kind) = self.outer_local(offset)?;
         if kind != "byte" { return None; }
-        let (dest, rhs) = match staged {
-            Some(rhs) => (ss_offset(&store.raw, 0x88, 2)?, rhs),
-            None => {
-                let (value, target) = store.raw.split_last()?;
-                (ss_offset(target, 0xc6, 0)?, value.to_string())
-            }
+        let rhs = match (staged, literal) {
+            (Some(rhs), None) => rhs,
+            (None, Some(value)) => value.to_string(),
+            _ => return None,
         };
         // Prefer a common zero row for fields around the index. Otherwise
         // anchor column zero directly at the named destination.

@@ -17,7 +17,11 @@ type Key = (i64, i64, i64);
 pub struct Evidence(BTreeMap<Key, i64>);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Arrays(BTreeMap<Key, (String, i64, i64)>);
+pub struct Arrays(
+    BTreeMap<Key, (String, i64, i64)>,
+    // One-based three-byte rows, keyed by the depth of the first real row.
+    pub(crate) BTreeMap<i64, String>,
+);
 
 /// Absolute aliases consume no space. Return the temporary area and the
 /// base depth of each actual declaration in source order.
@@ -282,6 +286,7 @@ impl Arrays {
 
     pub(crate) fn has_alias(&self, alias: &str) -> bool {
         self.0.values().any(|(name, _, _)| name.eq_ignore_ascii_case(alias))
+            || self.1.values().any(|name| name.eq_ignore_ascii_case(alias))
     }
 
     /// Render only the exact displacement and strides observed for this owner.

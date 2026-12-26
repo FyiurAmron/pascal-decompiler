@@ -16,6 +16,8 @@ mod index_store;
 mod lookup_store;
 #[path = "division_store.rs"]
 mod division_store;
+#[path = "triple_store.rs"]
+pub(crate) mod triple_store;
 #[path = "fixed_strings.rs"]
 pub(crate) mod fixed_strings;
 pub(crate) use lookup_store::rebase_lookups;
@@ -23,6 +25,7 @@ pub(crate) use lookup_store::rebase_lookups;
 #[derive(Default)]
 pub(crate) struct Layout {
     evidence: HashMap<i64, Evidence>,
+    triples: HashMap<i64, std::collections::BTreeSet<i64>>,
     strings: HashMap<i64, outer_strings::Evidence>,
     fixed: HashMap<i64, fixed_strings::Evidence>,
     views: HashMap<i64, (Arrays, LocalDeclarations)>,
@@ -39,6 +42,10 @@ impl Layout {
                     let Some(&owner) = ctx.nested_owners.get(&child) else { break };
                     if !ctx.compose {
                         layout.evidence.entry(owner).or_default().observe(&body.instructions, hops);
+                        if hops == 1 {
+                            layout.triples.entry(owner).or_default().extend(
+                                body.instructions.windows(7).filter_map(triple_store::buffer_depth));
+                        }
                     }
                     layout.strings.entry(owner).or_default().observe(&body.instructions, hops, ctx);
                     if hops == 1 {
@@ -75,16 +82,29 @@ impl Layout {
             for (name, ty, size) in text.locals.iter().rev() {
                 if *size == 0 { continue }
                 if let Some(d) = crate::frame_layout::declared_depth(name, ty) {
+                    // A trimmed string workspace is below the last
+                    // declared local. Confirm the shift at every named
+                    // slot and require a second, independent anchor.
+                    if !anchored && depth - d == 256 && text.locals.iter()
+                        .filter(|(id, t, n)| *n > 0 && crate::frame_layout::declared_depth(id, t).is_some())
+                        .count() >= 2
+                    {
+                        depth = d;
+                    }
                     if d != depth { return }
                     anchored = true;
                 }
                 depth -= size;
             }
-            if depth != 0 && !anchored {
+            if depth < 0 || depth != 0 && !anchored {
                 return;
             }
             let count = text.locals.len();
-            let arrays = evidence.declare(&mut text.locals, sub_sp);
+            let frame = depth + text.locals.iter().map(|(_, _, size)| size).sum::<i64>();
+            let mut arrays = evidence.declare(&mut text.locals, frame);
+            if let Some(depths) = self.triples.remove(&text.start).filter(|set| !set.is_empty()) {
+                triple_store::declare(&mut arrays, &mut text.locals, &depths);
+            }
             self.views.insert(text.start, (arrays, text.locals.split_off(count)));
         }
     }
@@ -164,7 +184,8 @@ impl Engine {
         if !self.ctx.g_plus || !self.has_link() {
             return None;
         }
-        if let Some(stop) = self.unit_product_store(pos).or_else(|| self.unit_lookup_store(pos))
+        if let Some(stop) = self.unit_triple_store(pos)
+            .or_else(|| self.unit_product_store(pos)).or_else(|| self.unit_lookup_store(pos))
             .or_else(|| self.unit_division_store(pos))
         {
             return Some(stop);
