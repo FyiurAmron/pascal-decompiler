@@ -1520,6 +1520,14 @@ impl Engine {
             }
             _ => return None,
         };
+        // XOR AH,AH widens an unsigned read even when the low byte is
+        // written back to a ShortInt. Inc(S) would update memory directly.
+        if scope == "global" && dst == scope && key == offset {
+            if let Some(name) = s1b_help::widen_name(&self.ctx, scope, key, &["shortint"]) {
+                return Some((pos + store as i64 + 1,
+                    format!("  {name} := Byte({name}) {sign} {amount};")));
+            }
+        }
         let name = s1b_help::widen_name(&self.ctx, scope, key, &["byte"])?;
         let target = s1b_help::widen_name(&self.ctx, dst, offset, &["byte"])?;
         Some((pos + store as i64 + 1, format!("  {target} := {name} {sign} {amount};")))
