@@ -61,6 +61,11 @@ impl Engine {
     /// table, the tests only where no row of the table matched.
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
+            if self.ctx.g_plus {
+                if let Some(stop) = self.byte_return_move(pos) {
+                    return RowVerdict::Commit(stop);
+                }
+            }
             if let Some(stop) = self.string_function_call(pos) {
                 return RowVerdict::Commit(stop);
             }
@@ -108,6 +113,45 @@ impl Engine {
     }
 
     /// No jump may enter the instructions after the first one.
+    fn byte_return_move(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let (lhs, rhs, count) = if code.first()?.raw == [0x55] {
+            let call = code.get(1)?;
+            let target = call.branch_target?;
+            let [link] = self.ctx.params.get(&target)?.as_slice() else { return None };
+            if call.raw.first() != Some(&0xe8) || self.ctx.results.get(&target)? != "Byte"
+                || !link.is_link || link.offset != 4 || link.size != 2
+                || self.ctx.nested_owners.get(&target) != Some(&self.own_start()?)
+            {
+                return None;
+            }
+            let depth = self.frame_disp(pos + 2, 0x88, 0)?;
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            if kind != "byte" { return None; }
+            (name.clone(), s1b_help::own_name(&self.ctx, target), 3)
+        } else {
+            let name = self.unit_result_name(pos, "Byte")?;
+            if s1a::frame_temp_bytes(&self.ctx.slots) != 0 { return None; }
+            let (rhs, store) = match s1a::byte_load(&code[0])? {
+                ("mem", offset) if code[0].raw[0] == 0xa0 => {
+                    let entry = self.ctx.variables.get(&offset)?;
+                    if entry.1 != "byte" { return None; }
+                    (s1b_help::var_text(&self.ctx, offset, entry), 1)
+                }
+                ("frame", d) if d < -1 && code.get(1)?.raw == [0x30, 0xe4] => {
+                    let [0x05, n @ 3..=255, 0] = code.get(2)?.raw.as_slice() else { return None };
+                    let local = self.scalar_local_text(d, &["byte"])?;
+                    (format!("{local} + {n}"), 3)
+                }
+                _ => return None,
+            };
+            if code.get(store)?.raw != [0x88, 0x46, 0xff] { return None; }
+            (name, rhs, store + 1)
+        };
+        let stop = self.straight_group(pos, count)?;
+        self.commit_line(pos, stop, format!("  {lhs} := {rhs};"))
+    }
+
     fn closed(&self, pos: i64, stop: i64) -> bool {
         (pos + 1..stop).all(|at| !self.jumpers.contains_key(&self.insns[at as usize].addr))
             && (pos..stop).all(|at| !self.consumed.contains(&at))

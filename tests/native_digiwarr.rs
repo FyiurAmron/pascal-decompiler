@@ -21,7 +21,7 @@ fn digiwarr_main_shell_procedures_keep_headers() {
         "procedure TPD_CODE_PREFIX_06;",
         "procedure TPD_CODE_PREFIX_02(A0: Word; A1: Word; A2: Byte);",
         "procedure TPD_CODE_PREFIX_03(A0: Word; A1: Word; A2: string);",
-        "function TPD_CODE_PREFIX_04: Boolean;",
+        "function TPD_CODE_PREFIX_04: Byte;",
         "procedure TPD_CODE_PREFIX_05;",
         "procedure TPD_CODE_PREFIX_07;",
         "procedure TPD_CODE_PREFIX_08;",

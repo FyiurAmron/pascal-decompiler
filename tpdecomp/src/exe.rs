@@ -227,6 +227,14 @@ fn counted_result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirror])
     }
     let Some((load, body)) = insns.split_last() else { return result };
     let Some(slot) = load.raw.get(2..) else { return result };
+    // A branch can return a constant before another arm copies AL.
+    // The final AL store alone does not establish a Boolean domain.
+    if body.iter().any(|i| !i.reloc && matches!(i.raw.as_slice(),
+        [0xc6, 0x46, _, 2..=255] | [0xc6, 0x86, _, _, 2..=255])
+        && &i.raw[2..i.raw.len() - 1] == slot)
+    {
+        return Some("Byte");
+    }
     let counted = |local: &[u8]| body.iter().filter(|insn| !insn.reloc).any(|insn| match insn.raw.as_slice() {
         [0xFE, 0x46 | 0x86 | 0x4E | 0x8E, rest @ ..] => rest == local,
         [0xC6 | 0x80, 0x46 | 0x86 | 0x7E | 0xBE, rest @ ..] => rest.split_last()
