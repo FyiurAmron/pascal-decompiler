@@ -9811,6 +9811,60 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // probes/py/forshared_probe.py: the saved Byte bound can occupy
+    // the same frame slot as a later Integer loop's Length bound.
+    fn trunc_byte_loop(&mut self, pos: i64, store: i64, bound: &str) -> Option<i64> {
+        if !self.ctx.allow_for {
+            return None;
+        }
+        let [_, start, _, guard, far, init, skip, step] =
+            self.insns.get(store as usize..store as usize + 8)? else { return None };
+        let depth = self.frame_disp(store, 0x88, 0)?;
+        let [0xa2, lo, hi] = init.raw.as_slice() else { return None };
+        if start.raw != [0xb0, 1] || self.frame_disp(store + 2, 0x3a, 0) != Some(depth)
+            || guard.raw != [0x76, 3] || far.raw.first() != Some(&0xe9)
+            || skip.raw != [0xeb, 4] || step.raw != [0xfe, 6, *lo, *hi]
+        {
+            return None;
+        }
+        let off = i64::from(u16::from_le_bytes([*lo, *hi]));
+        let entry = self.ctx.variables.get(&off)?;
+        let exit = far.branch_target?;
+        let end = *self.by_addr.get(&exit)?;
+        if !matches!(entry.1.as_str(), "byte" | "shortint") || end <= store + 12 {
+            return None;
+        }
+        let [reload, _, done, back] = &self.insns[end as usize - 4..end as usize]
+            else { return None };
+        if reload.raw != [0xa0, *lo, *hi] || self.frame_disp(end - 3, 0x3a, 0) != Some(depth)
+            || done.raw != [0x74, 3] || back.raw.first() != Some(&0xe9)
+            || back.branch_target != Some(step.addr)
+        {
+            return None;
+        }
+        let head = self.insns[pos as usize].addr;
+        let control = (pos..store + 8).chain(end - 4..end);
+        if control.clone().any(|k| self.consumed.contains(&k)
+            || (k >= store && self.insns[k as usize].reloc))
+            || self.jumpers.iter().any(|(&target, origins)| head < target && target < exit
+                && origins.iter().any(|origin| !(head..exit).contains(origin)))
+        {
+            return None;
+        }
+        let counter = s1b_help::var_text(&self.ctx, off, entry);
+        let header = format!("  for {counter} := 1 to {bound} do");
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        if entry.1 == "shortint" {
+            self.ctx.vsink.push(crate::s1b::VsinkVote::Var(off, "byte".into()));
+        }
+        self.found.fors.insert(head, (insn_end(step), reload.addr, exit, header,
+            None, false, Some(depth + 1)));
+        self.consumed.extend(control);
+        Some(store + 8)
+    }
+
     /// Twin of `attempt_real_trunc_store`: Trunc store.
     pub fn attempt_real_trunc_store(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
@@ -9923,6 +9977,11 @@ impl Engine {
             let Some(dest) = dest else {
                 continue;
             };
+            if bounds.is_none() && kind == "byte" && function == "Trunc" && delta == " + 1" {
+                if let Some(next) = self.trunc_byte_loop(pos, stop, &format!("Trunc({text}){delta}")) {
+                    return RowVerdict::Commit(next);
+                }
+            }
             let statement = match bounds {
                 None => format!("  {dest} := {function}({text}){delta};"),
                 Some(bounds) => {
@@ -15530,7 +15589,12 @@ impl Engine {
         let loop_top = step.addr;
         let body_start = insn_end(step);
         let head_stop = cur + 3;
-        let end_pos = self.by_addr.get(&end).copied();
+        // A final loop can branch directly to the omitted epilogue.
+        let end_pos = if end == self.ctx.body_end && insn_end(self.insns.last().unwrap()) == end {
+            Some(n)
+        } else {
+            self.by_addr.get(&end).copied()
+        };
         if end_pos.is_none_or(|end_pos| end_pos < head_stop + 3) {
             return RowVerdict::Next;
         }
@@ -15582,7 +15646,11 @@ impl Engine {
         for (target, origins) in self.jumpers.iter() {
             for origin in origins.iter() {
                 if own.contains(target)
-                    && *target != pos
+                    && !(*target == load.addr && pos >= 2
+                        && *origin == self.insns[pos as usize - 2].addr
+                        && self.insns[pos as usize - 1].raw.first() == Some(&0xe9)
+                        && self.insns[pos as usize - 1].branch_target == Some(end)
+                        && self.frame_disp(pos, 0x8a, 0).is_some())
                     && !own.contains(origin)
                     && !(*target == tail_start
                         && body_start <= *origin

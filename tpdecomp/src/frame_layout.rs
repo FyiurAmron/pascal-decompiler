@@ -110,7 +110,7 @@ pub fn trim_local_declarations(
     evidence: &FrameEvidence,
 ) -> Result<(), &'static str> {
     let loops: Vec<_> = shapes.fors.values().filter_map(|row| {
-        Some((row.4?, row.5, row.6?))
+        Some((row.4, row.5, row.6?))
     }).collect();
     let referenced = |name: &str| {
         let pattern = format!(r"\b{}\b", regex::escape(name));
@@ -122,11 +122,11 @@ pub fn trim_local_declarations(
         let lost = ctx.frame_locals.iter().any(|(&depth, (name, _))| {
             if depth <= end { !names.contains_key(&depth) } else { referenced(name) }
         });
-        if lost || loops.iter().any(|&(counter, _, _)| !names.contains_key(&counter)) {
+        if lost || loops.iter().any(|&(counter, _, _)| counter.is_some_and(|c| !names.contains_key(&c))) {
             return Err("for-books");
         }
         let signed: HashSet<_> = loops.iter().filter(|row| row.1)
-            .map(|&(counter, _, _)| &names[&counter].0).collect();
+            .filter_map(|&(counter, _, _)| counter.map(|c| &names[&c].0)).collect();
         for (name, typ, _) in &mut trimmed {
             if signed.contains(name) {
                 *typ = "Integer".into();
@@ -145,8 +145,9 @@ pub fn trim_local_declarations(
     if partitioned && !ctx.frame_locals.is_empty() {
         let mut evidence = evidence.clone();
         evidence.arrays.clear();
-        evidence.buffers.clear();
         evidence.pointers.clear();
+        // Keep transfer extents when trimming: separately addressed
+        // elements still belong to their buffer.
         if let Some((trimmed, names)) = partition_locals(body, end, temps, &evidence) {
             if !ctx.frame_locals.iter().any(|(&depth, (name, _))| {
                 !names.contains_key(&depth) && referenced(name)
@@ -374,6 +375,17 @@ pub fn partition_locals(
         }
         let region = Region { lo, hi: depth, kind: "string" };
         if !inside && (2..=255).contains(&region.size()) && clean(region) {
+            // Separate byte addresses at the end of a var argument run
+            // outweigh a gap-only string[1] (probes/py/byte_tail_probe.py).
+            if region.size() == 2 && evidence.arguments.contains(&(lo - 1))
+                && scalars.iter().any(|r| r.hi == lo - 1 && r.kind == "byte")
+                && [lo, depth].iter().all(|d| evidence.arguments.contains(d)
+                    && used.contains(d) && !string_signals.contains(d)
+                    && !evidence.caps.contains_key(d) && !evidence.buffers.contains_key(d))
+            {
+                scalars.extend([Region::new(lo, 1, "byte"), Region::new(depth, 1, "byte")]);
+                continue;
+            }
             sized.push(region);
         }
     }
