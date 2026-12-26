@@ -1,5 +1,17 @@
 # Contributing rules
 
+## Implementation
+
+Standalone Rust (`tpdecomp/src/`, `--no-default-features`) is the only
+decompiler under active development. Implement features, fixes and
+regression tests there and in the native Rust test suite.
+
+The Python decompiler and its extension bindings are legacy references.
+Leave them unchanged unless explicitly requested. Use comparisons to
+investigate possible regressions. Preserve stronger Rust recovery and
+judge correctness against the input and compiler evidence. Python remains
+available for probes, test drivers and analysis.
+
 ## Docs
 
 - `docs/analysis-log.md` records findings.

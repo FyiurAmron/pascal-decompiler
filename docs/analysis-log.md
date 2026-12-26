@@ -13289,6 +13289,9 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Standalone Rust is the sole development target. The default
+  test suite and timed BOMBKI smoke check now use Rust with bindings
+  disabled. Python remains available for comparisons and tooling.
 - 2026-12-26 Standalone Rust now tries source dependencies even when no
   compiler is available. The offline catalog checks SHA-256 over complete
   blocks with TPU fixups masked. The snapshot test derives the metadata

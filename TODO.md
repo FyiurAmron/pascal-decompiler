@@ -52,8 +52,8 @@ No explanations, finished items or narration shall be placed here.
 - Keep a main frame that is not a multiple of 256 bytes out of assembly.
 - Decide whether to delete the grouping of pre-entry code. Only
   `TPDECOMP_MAIN_PROCS_AS_UNITS=0` and `asm_group_metrics` still use it.
-- Reconcile the remaining OTCHLAN and DIGIWARR Pascal and BASM differences
-  with Python, preserving typed lifts, branch targets and exact links.
+- Check remaining OTCHLAN and DIGIWARR Pascal and BASM differences against
+  the original instructions, preserving typed lifts and exact links.
 - Find a compiler-checked way to keep raw pre-entry parameter headers when
   the procedure and main use different `$G` epilogues.
 - Probe forged TPU record and table accesses against real declarations and
@@ -79,8 +79,7 @@ No explanations, finished items or narration shall be placed here.
   D4; zero BOMBKI cases).
 - Integrate verified local static TPC runners into compiler selection.
 - Custom thin project/machine-targeted decoder.
-- Finish the [Python-to-Rust migration](docs/rust-porting-todo.md): audit
-  outstanding standalone contracts, reconcile CLI artifacts and replace
-  Python services called by the extension drivers.
+- Audit outstanding [standalone contracts](docs/rust-porting-todo.md)
+  and add native regression tests for confirmed gaps.
 - Measure linked-unit and pre-entry worker overhead and tune the native
   parallel thresholds.

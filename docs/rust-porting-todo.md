@@ -1,4 +1,8 @@
-# Rust port plan
+# Rust port history and comparison results
+
+The migration plan below is historical. Standalone Rust is the only
+active implementation. See [CONTRIBUTING.md](../CONTRIBUTING.md) for
+current policy and [TODO.md](../TODO.md) for active work.
 
 ## Goal
 

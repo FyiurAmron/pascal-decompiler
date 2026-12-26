@@ -26,6 +26,13 @@ instead, except when reproducing a direct quotation verbatim.
 
 ## End-of-task verification
 
+- Build and test standalone Rust with Python bindings disabled:
+  `cargo build --release --no-default-features --bin tpdecomp` and
+  `cargo test --release --no-default-features`. Keep the five-minute
+  test budget. Run relevant opt-in compiler tests serially.
+- Use `tests/de.sh` with its Rust default for corpus projects. Run Python
+  comparisons only when relevant. Skip pytest and extension builds for
+  routine Rust work.
 - Run the applicable Pascal conformance/compile checks and `git diff --check`;
   report only checks that actually ran.
 - On Linux, prefer running the required compiler and checks directly. Do not
@@ -41,19 +48,15 @@ instead, except when reproducing a direct quotation verbatim.
   can crash WSL.
 - Update `TODO.md` and the dated log as work is completed or priorities change.
   This includes removing finished items from `TODO.md` as work is completed.
-- Report `time de.py corpus/BOMBKI/BOMBKI.EXE --only-main -o /tmp/x.pas`
-  smoke-test time with every commit that modifies codegen. Run test suites with
-  `pytest -v` and CLI checks with `de.py --only-main -v` so phase timings are
-  visible.
-  Test budget is 5 min: plain `pytest` runs the core gate (`extra`-marked heavy
-  tests stay out; core is 731 tests in about 2 min); the heavy tier runs with
-  `pytest -m extra`, and full verification of everything is `pytest -m ""`.
-  Tiering lives in `tests/conftest.py` (sweep-name rule plus explicit slow
-  list); new slow suites must tier themselves there instead of inflating core.
-  Heavy tier runs parallel, emulator tests separately and serial:
-  `pytest -m "extra and not dosbox" -n 4 --dist loadgroup`
-  (xdist file-group pins keep each bundle/capture built once);
-  `pytest -m "extra and dosbox"` runs serially.
+- Report the standalone BOMBKI smoke-test time with every commit that
+  modifies codegen. Use `-v` for CLI phase timings:
+
+  ```sh
+  mkdir -p build/tmp
+  time build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE \
+    --only-main -v -o build/tmp/x.pas
+  ```
+
 - Verify the worktree, then commit and push when the current task is complete.
 
 ## Working practices
