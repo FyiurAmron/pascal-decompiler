@@ -19959,6 +19959,9 @@ impl Engine {
         let mut cur = pos;
         let load = crate::span::at(&self.insns, cur);
         if load.raw.first() == Some(&0xc7) {
+            if load.raw.get(1) == Some(&0x46) {
+                return self.shallow_word_for(pos).map_or(RowVerdict::Next, RowVerdict::Commit);
+            }
             return self.record_search_loop(pos).map_or(RowVerdict::Next, RowVerdict::Commit);
         }
         let limit: Option<String>;
@@ -20265,6 +20268,63 @@ impl Engine {
             ),
         );
         RowVerdict::Commit(head_stop)
+    }
+
+    // TPC skips the three-byte INC on entry. Only the short JNE from
+    // the constant comparison may enter it, including inside a repeat.
+    fn shallow_word_for(&mut self, pos: i64) -> Option<i64> {
+        let start = usize::try_from(pos).ok()?;
+        let [init, skip, step] = self.insns.get(start..start + 3)? else { return None };
+        let &[0xc7, 0x46, disp, 1, 0] = init.raw.as_slice() else { return None };
+        let depth = -i64::from(disp as i8);
+        let (counter, kind) = self.ctx.frame_locals.get(&depth)?;
+        if depth < 2 || kind != "word" || skip.raw != [0xeb, 3]
+            || step.raw != [0xff, 0x46, disp] || skip.branch_target != Some(step.end())
+            || self.jumpers.contains_key(&skip.addr)
+        {
+            return None;
+        }
+        let &[source] = self.jumpers.get(&step.addr)?.as_slice() else { return None };
+        let back = *self.by_addr.get(&source)? as usize;
+        if back <= start + 4 { return None; }
+        let [cmp, jne] = self.insns.get(back - 1..=back)? else { return None };
+        let &[0x81, 0x7e, d, lo, hi] = cmp.raw.as_slice() else { return None };
+        let bound = u16::from_le_bytes([lo, hi]);
+        if d != disp || !(128..=32767).contains(&bound)
+            || !matches!(jne.raw.as_slice(), [0x75, _]) || jne.branch_target != Some(step.addr)
+            || self.jumpers.contains_key(&jne.addr)
+            || [init, skip, step, cmp, jne].iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || self.take(pos, step.end() - init.addr)? != pos + 3
+            || self.take(back as i64 - 1, jne.end() - cmp.addr)? != back as i64 + 1
+            || self.cond_crossed(init.addr, jne.end())
+        {
+            return None;
+        }
+        let body = step.end()..cmp.addr;
+        for ins in &self.insns[start + 3..back] {
+            if self.jumpers.get(&ins.addr).is_some_and(|sources| sources.iter().any(|&a| {
+                !body.contains(&a) && !(ins.addr == body.start && a == skip.addr)
+            })) {
+                return None;
+            }
+            if ins.addr == cmp.addr { break; }
+            if ins.branch_target.is_some_and(|to| !(body.start..=body.end).contains(&to)) {
+                return None;
+            }
+            // Only reads may overlap either byte of the control variable.
+            if s1a::bp_operands(ins.id, &ins.op_str).iter().any(|&(off, width)| {
+                off < 2 - depth && off + width > -depth
+            }) && !matches!(ins.raw.as_slice(), [0x8b, _, _] | [0xf7, 0x66, _]) {
+                return None;
+            }
+        }
+        let header = format!("  for {counter} := 1 to {bound} do");
+        if header.len() > crate::s1b::STATEMENT_CAP { return None; }
+        self.found.fors.insert(init.addr, (body.start, body.end, jne.end(), header,
+            Some(depth), false, None));
+        self.consumed.extend(pos..pos + 3);
+        self.consumed.extend(back as i64 - 1..=back as i64);
+        Some(pos + 3)
     }
 
     /// Twin of `attempt_expr_call`: expression-arg call.
