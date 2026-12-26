@@ -231,6 +231,82 @@ impl Engine {
         Some(stop)
     }
 
+    // TPC retains the static link in DI across a while test. The first
+    // statement reads a signed adjustment through that link, saves it in
+    // CX, then adds it to the previous row and stores CL in the current row.
+    pub(crate) fn outer_matrix_loop(&mut self, pos: i64) -> Option<i64> {
+        let c = self.insns.get(pos as usize..)?.get(..40)?;
+        if c[0].raw != [0x8b, 0x7e, 4] || !self.ctx.g_plus || !self.has_link()
+            || c[2].raw != [0x98] || c[3].raw != [0x8b, 0xd0] || c[5].raw != [0x30, 0xe4]
+            || c[6].raw != [0x3b, 0xc2] || c[7].raw != [0x7d, 3]
+            || c[7].branch_target != Some(c[9].addr) || c[8].raw.first() != Some(&0xe9)
+            || c[10].raw != [0x98] || c[11].raw != [0x8b, 0xf8] || c[12].raw != [0xd1, 0xe7]
+            || c[14].raw != [0x98] || c[15].raw != [0x8b, 0xc8]
+            || c[16].raw != c[0].raw || c[17].raw != c[9].raw || c[18].raw != [0x98]
+            || c[20].raw != [0x8b, 0xd0] || c[22].raw != [0x98] || c[23].raw != [0x48]
+            || c[25].raw != [3, 0xfa] || c[27].raw != [0x98] || c[28].raw != [3, 0xc1]
+            || c[29].raw != [0x8a, 0xc8]
+            || c[16..23].iter().chain(&c[24..26]).zip(&c[30..39]).any(|(a, b)| a.raw != b.raw)
+        {
+            return None;
+        }
+        let [0x8a, 0x85, lo, hi] = c[13].raw.as_slice() else { return None };
+        let [0x8a, 0x85, disp @ ..] = c[26].raw.as_slice() else { return None };
+        if !c[39].raw.starts_with(&[0x88, 0x8d]) || &c[39].raw[2..] != disp { return None; }
+        let top = c[0].addr;
+        let body = c[9].addr;
+        let exit = c[8].branch_target?;
+        let stop = self.take(pos, c[39].end() - top)?;
+        if stop != pos + 40 || exit - body <= 127 || c[8].end() != body
+            || self.jumpers.get(&body)?.as_slice() != [c[7].addr]
+            || self.cond_crossed(top, exit)
+        {
+            return None;
+        }
+        self.far_span(pos, pos + 9)?;
+        self.far_span(pos + 9, stop)?;
+        let back = self.checked_loop_back(top, body, exit, Some(c[7].addr))?;
+        if back < stop || self.consumed.contains(&back) { return None; }
+        let signed = |ins: &MInsn| {
+            let [0x36, 0x8a, operand @ ..] = ins.raw.as_slice() else { return None };
+            if operand.first()? & 0x38 != 0 { return None; }
+            let (name, kind) = self.outer_local(crate::far_record::disp(operand)?)?;
+            match kind.as_str() {
+                "byte" => Some(format!("ShortInt({name})")),
+                "shortint" => Some(name),
+                _ => None,
+            }
+        };
+        let depth = self.frame_disp(pos + 4, 0x8a, 0)?;
+        let (counter, ty) = self.ctx.frame_locals.get(&depth)?;
+        if ty != "byte" || (depth <= 128) != (c[4].raw.len() == 3) { return None; }
+        let header = format!("  while {counter} >= {} do", signed(&c[1])?);
+        let column = signed(&c[9])?;
+        let index = signed(&c[21])?;
+        let base = i64::from(u16::from_le_bytes([*lo, *hi]));
+        let (delta, name, view) = self.ds_index_view(base, 2, 1, &column, "ShortInt", true)?;
+        let mut reader = Matrix { ctx: &self.ctx, code: &c[19..], views: IndexMap::new() };
+        let width = reader.scale(0)?;
+        reader.code = &c[24..];
+        let row = reader.scale(7)?;
+        let inner = Some((width, column));
+        let src = reader.field(disp, row, inner.clone(), format!("{index} - 1"))?;
+        let dst = reader.field(disp, row, inner, index)?;
+        let lines = vec![format!("  {dst} :="), format!("    ShortInt({src}) + {delta};")];
+        if header.len() > STATEMENT_CAP || lines.iter().any(|line| line.len() > STATEMENT_CAP) {
+            return None;
+        }
+        let views = reader.views;
+        self.ctx.index_views.extend(views);
+        self.ctx.index_views.insert(name, view);
+        self.found.conds.insert(top, (exit, header, body));
+        self.found.flats.insert(body, (c[39].end(), lines));
+        self.consumed.extend(pos..stop);
+        self.consumed.insert(back);
+        self.found.dropped.insert(back);
+        Some(stop)
+    }
+
     pub(crate) fn outer_matrix_clamp(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..pos as usize + 21)?;
         if code[0].raw != [0x8b, 0x7e, 4] || !self.ctx.g_plus || !self.has_link()
@@ -415,6 +491,49 @@ mod tests {
             ("L1".into(), "Byte".into(), 1), ("L2".into(), "Byte".into(), 1),
         ]));
         Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn matrix_loop_reuses_link_only_on_the_guarded_path() {
+        let mut bytes = vec![
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xfe, 0x98, 0x8b, 0xd0,
+            0x8a, 0x46, 0xff, 0x30, 0xe4, 0x3b, 0xc2, 0x7d, 3, 0xe9, 140, 0,
+        ];
+        let body = bytes.len();
+        bytes.extend([0x36, 0x8a, 0x45, 0xff, 0x98, 0x8b, 0xf8, 0xd1, 0xe7,
+            0x8a, 0x85, 0, 0x30, 0x98, 0x8b, 0xc8]);
+        let indices = [0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xff, 0x98, 0x6b, 0xc0, 9,
+            0x8b, 0xd0, 0x36, 0x8a, 0x45, 0xfe, 0x98];
+        bytes.extend(indices);
+        bytes.extend([0x48, 0x6b, 0xf8, 27, 3, 0xfa, 0x8a, 0x85, 3, 0x20, 0x98, 3, 0xc1, 0x8a, 0xc8]);
+        bytes.extend(indices);
+        bytes.extend([0x6b, 0xf8, 27, 3, 0xfa, 0x88, 0x8d, 3, 0x20]);
+        bytes.resize(body + 137, 0x90);
+        bytes.push(0xe9);
+        bytes.extend((-(body as i16 + 140)).to_le_bytes());
+        let mut ctx = clamp(0x7d, 0).ctx;
+        ctx.body_end = bytes.len() as i64;
+        ctx.program_gaps.insert(0x3000, 32);
+        for case in 0..4 {
+            let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx.clone(), false);
+            match case {
+                1 => e.insns[39].raw[2] ^= 1,
+                2 => e.jumpers.get_mut(&(body as i64)).unwrap().push(120),
+                3 => e.insns[23].raw[0] = 0x40,
+                _ => {}
+            }
+            if case == 0 {
+                assert_eq!(e.indexed_byte_guard(0), Some(40));
+                assert_eq!(e.found.conds[&0].1, "  while L1 >= ShortInt(L2) do");
+                let lines = &e.found.flats[&(body as i64)].1;
+                assert_eq!(lines[0], "  M2000_27_9[ShortInt(L2),ShortInt(Outer0080_L1),3] :=");
+                assert_eq!(lines[1], "    ShortInt(M2000_27_9[ShortInt(L2) - 1,ShortInt(Outer0080_L1),3]) + S3000[ShortInt(Outer0080_L1)].V;");
+                assert!(e.found.dropped.contains(&(e.insns.len() as i64 - 1)));
+            } else {
+                assert_eq!(e.outer_matrix_loop(0), None);
+                assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+            }
+        }
     }
 
     #[test]

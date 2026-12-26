@@ -96,6 +96,13 @@ impl Engine {
     /// The position of the jump back to `top` that ends the body, if the
     /// body between `header_stop` and `exit` belongs to the loop alone.
     fn loop_back(&self, top: i64, header_stop: i64, exit: i64) -> Option<i64> {
+        self.checked_loop_back(top, header_stop, exit, None)
+    }
+
+    // A long conditional exit has one short branch over the near JMP.
+    pub(crate) fn checked_loop_back(
+        &self, top: i64, header_stop: i64, exit: i64, skip: Option<i64>,
+    ) -> Option<i64> {
         // The loop can end the block, whose epilogue is not decoded.
         let exit_pos = match self.by_addr.get(&exit) {
             Some(&exit_pos) => exit_pos,
@@ -125,7 +132,10 @@ impl Engine {
                 }
             }
             let origins = self.jumpers.get(&ins.addr).map(Vec::as_slice).unwrap_or_default();
-            if origins.iter().any(|&origin| !inside || origin < header_stop || origin >= jump.addr) {
+            if origins.iter().any(|&origin| {
+                !(ins.addr == header_stop && Some(origin) == skip)
+                    && (!inside || origin < header_stop || origin >= jump.addr)
+            }) {
                 return None;
             }
         }
