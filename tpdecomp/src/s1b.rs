@@ -276,7 +276,7 @@ impl VsinkVote {
 pub struct SpanCtx {
     pub helpers: IndexMap<i64, HelperMirror>,
     pub variables: IndexMap<i64, (String, String)>,
-    /// Named, unqualified gaps still present in the program's var block.
+    /// Named gaps in the program's var block, or the unit's own Integer gaps.
     pub program_gaps: IndexMap<i64, i64>,
     /// Array views of existing storage required by recovered index stores.
     pub index_views: IndexMap<String, String>,

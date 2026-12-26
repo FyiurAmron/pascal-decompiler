@@ -663,6 +663,8 @@ pub struct GlobalLayouts<'a> {
 pub struct GlobalRecord {
     pub fields: Vec<String>,
     pub names: IndexMap<i64, (String, String)>,
+    /// Only aligned gaps actually declared as Integer in this block.
+    pub integer_gaps: Vec<i64>,
     pub size: i64,
 }
 
@@ -714,8 +716,9 @@ pub(crate) fn render_global_record(
 ) -> Option<GlobalRecord> {
     let mut fields = Vec::new();
     let mut names = IndexMap::new();
+    let mut integer_gaps = Vec::new();
     if items.is_empty() {
-        return Some(GlobalRecord { fields, names, size: base });
+        return Some(GlobalRecord { fields, names, integer_gaps, size: base });
     }
     let common = gap_filler_types(items.to_vec());
     let padding = padding_filler_offsets(items.to_vec(), skip.clone());
@@ -751,6 +754,9 @@ pub(crate) fn render_global_record(
             if gap > 1 && cursor % 2 != 0 {
                 reserve(&mut fields, cursor, gap, note);
             } else {
+                if gap == 2 && filler(gap) == "Integer" {
+                    integer_gaps.push(cursor);
+                }
                 emit(&mut fields, format!("  {}: {};", hex_name('F', cursor), filler(gap)), note);
             }
         }
@@ -810,6 +816,9 @@ pub(crate) fn render_global_record(
                     fields.push(format!("  {name}: {spelling} absolute {};", hex_name('F', offset)));
                 }
             } else {
+                if kind == "filler" && size == 2 && spelling == "Integer" {
+                    integer_gaps.push(offset);
+                }
                 let note = match kind.as_str() {
                     "filler" => gap_note(offset, padding.contains(&offset)),
                     "pad" => "{ pads TPC's ds:0050h base to ds:0052h when no transfer is visible }".to_owned(),
@@ -837,7 +846,7 @@ pub(crate) fn render_global_record(
     if cursor <= base {
         return None;
     }
-    Some(GlobalRecord { fields, names, size: cursor.checked_sub(base)? })
+    Some(GlobalRecord { fields, names, integer_gaps, size: cursor.checked_sub(base)? })
 }
 
 fn covers_record(items: &[DataItem], base: i64, end: i64, word_only: bool) -> bool {

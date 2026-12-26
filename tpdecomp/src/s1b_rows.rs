@@ -8602,17 +8602,22 @@ impl Engine {
             return RowVerdict::Next;
         }
         let offset = i64::from(u16::from_le_bytes([add.raw[2], add.raw[3]]));
-        let (Some(a), Some(b), Some(entry)) = (
+        let (Some(a), Some(b)) = (
             self.ctx.frame_locals.get(&left),
             self.ctx.frame_locals.get(&right),
-            self.ctx.variables.get(&offset),
         ) else {
             return RowVerdict::Next;
         };
-        if a.1 != "word" || b.1 != "word" || entry.1 != "integer" {
+        if a.1 != "word" || b.1 != "word" {
             return RowVerdict::Next;
         }
-        let dst = s1b_help::var_text(&self.ctx, offset, entry);
+        let dst = match self.ctx.variables.get(&offset) {
+            Some(entry) if entry.1 == "integer" => s1b_help::var_text(&self.ctx, offset, entry),
+            // Unit gap bindings only include declared Integer cells.
+            None if !self.ctx.main_body && !self.ctx.compose && self.ctx.bundle_rows
+                && self.ctx.program_gaps.get(&offset) == Some(&2) => format!("F{offset:04X}"),
+            _ => return RowVerdict::Next,
+        };
         let statement = format!("  {dst} := Integer({} * {}) + {dst};", a.0, b.0);
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Skip;
@@ -17907,6 +17912,15 @@ impl Engine {
         }
         if let Some(text) = word_call {
             if got.as_ref().is_none_or(|g| g.0.len() == 1 && g.2.is_none()) {
+                // A short jump over the else branch lands on the case
+                // exit. A goto there would name a label hidden by the arm.
+                if self.found.cases.values().any(|case| case.3.iter().any(|arm| {
+                    arm.1 == first_addr && arm.3 == Some(arm.2)
+                })) {
+                    if let Some(result) = self.word_call_else(pos) {
+                        return result;
+                    }
+                }
                 return self.word_call_if(pos, &text).map_or(RowVerdict::Next, RowVerdict::Commit);
             }
         }

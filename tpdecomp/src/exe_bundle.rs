@@ -977,6 +977,9 @@ fn reconstruct_bundle_attempt(
                         context.string_caps = vars.string_caps;
                         context.standard_files = Some(standard_files.clone());
                         block = declarations.units.get(paragraph);
+                        if let Some(record) = block {
+                            context.program_gaps.extend(record.integer_gaps.iter().map(|&at| (at, 2)));
+                        }
                     }
                     if let Some(plan) = &low_data_plan {
                         plan.bind_unit(&mut context, *paragraph);
