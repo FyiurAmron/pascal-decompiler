@@ -1,4 +1,4 @@
-//! G+ ReadLn with two frame addresses and a separate IOResult.
+//! G+ frame-local Text files and ReadLn with a separate IOResult.
 
 use crate::frame_layout::FrameEvidence;
 use crate::s1b::{Engine, SpanCtx, STATEMENT_CAP};
@@ -72,8 +72,24 @@ pub(crate) fn collect(code: &[MInsn], ctx: &SpanCtx, evidence: &mut FrameEvidenc
     if !ctx.g_plus {
         return;
     }
+    // Assign may build the filename from an outer string. Even when its
+    // expression stays in assembly, a Text open and subsequent Text close
+    // on the same local establish the file type independently.
+    let mut opened = std::collections::BTreeSet::new();
     let mut conflicts = std::collections::BTreeSet::new();
     for i in 0..code.len() {
+        if let (Some((offset, 3)), Some(call)) =
+            (crate::m1::text_file_arm(code, i as i64), code.get(i + 3))
+        {
+            let depth = -offset;
+            if depth >= 256 && depth % 2 == 0 && !evidence.untyped.contains(&depth) {
+                if ctx.system_call(call, "file_open_reset") || ctx.system_call(call, "file_open_rewrite") {
+                    opened.insert(depth);
+                } else if opened.contains(&depth) && ctx.system_call(call, "file_close") {
+                    evidence.files.insert(depth);
+                }
+            }
+        }
         if let Some(row) = row_read(&code[i..], ctx) {
             if !evidence.untyped.contains(&row.file) {
                 evidence.files.insert(row.file);
@@ -145,6 +161,33 @@ mod tests {
     use super::*;
     use crate::model::HelperMirror;
     use crate::s1b::RowVerdict;
+
+    #[test]
+    fn text_open_and_close_agree_on_frame_and_system() {
+        let mut ctx = SpanCtx { g_plus: true, system_seg: Some(7), ..Default::default() };
+        for (off, name) in [(1, "file_open_reset"), (2, "file_close"), (3, "file_open_rewrite")] {
+            ctx.helpers.insert(off, HelperMirror {
+                name: name.into(), pops: 4, framed: true, note: String::new(),
+            });
+        }
+        let files = |open, low, segment, untyped| {
+            let bytes = [
+                0x8d, 0xbe, 0xec, 0xfe, 0x16, 0x57, 0x9a, open, 0, 7, 0,
+                0x8d, 0xbe, low, 0xfe, 0x16, 0x57, 0x9a, 2, 0, segment, 0,
+            ];
+            let code = crate::s6::disassemble_rs(&bytes, 0, &Default::default());
+            let mut evidence = FrameEvidence::default();
+            if untyped { evidence.untyped.insert(276); }
+            collect(&code, &ctx, &mut evidence);
+            evidence.files
+        };
+        assert!(files(1, 0xec, 7, false).contains(&276));
+        assert!(files(3, 0xec, 7, false).contains(&276));
+        assert!(files(2, 0xec, 7, false).is_empty());
+        assert!(files(1, 0xee, 7, false).is_empty());
+        assert!(files(1, 0xec, 8, false).is_empty());
+        assert!(files(1, 0xec, 7, true).is_empty());
+    }
 
     fn example() -> Engine {
         let mut bytes = Vec::new();

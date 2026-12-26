@@ -1496,7 +1496,7 @@ impl Engine {
                 m.runtime = true;
                 return Some(Step::Done(format!("  {title}({file}, {buffer}, {}{result});", count.text)));
             }
-            "file_assign_untyped" if self.ctx.g_plus => {
+            "file_assign_untyped" | "file_assign" if self.ctx.g_plus => {
                 let Address::Text(path) = address(m.stack.pop())? else { return None };
                 let offset = match address(m.stack.pop())? {
                     Address::Data(offset) => offset,
@@ -1506,7 +1506,11 @@ impl Engine {
                 if m.temps.is_empty() || self.standard_files.contains(&offset) {
                     return None;
                 }
-                let file = s1b_help::untyped_file_name(&self.ctx, offset)?;
+                let file = if name == "file_assign" {
+                    s1b_help::text_file_name(&self.ctx, offset)?
+                } else {
+                    s1b_help::untyped_file_name(&self.ctx, offset)?
+                };
                 m.runtime = true;
                 return Some(Step::Done(format!("  Assign({file}, {path});")));
             }

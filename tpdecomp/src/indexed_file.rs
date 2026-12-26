@@ -11,13 +11,18 @@ impl Engine {
         }
         let v = self.insns.get(pos as usize..pos as usize + 15)?;
         let (file, _) = crate::m1::text_file_arm(v, 0)?;
-        s1b_help::untyped_file_name(&self.ctx, file)?;
+        let assign = if s1b_help::text_file_name(&self.ctx, file).is_some() {
+            "file_assign"
+        } else {
+            s1b_help::untyped_file_name(&self.ctx, file)?;
+            "file_assign_untyped"
+        };
         if s1a::string_ptr_arm(v, 3)?.0 != "ss"
             || !matches!(s1a::string_ptr_arm(v, 6)?.0, "ds" | "ss")
             || !self.is_helper(&v[9], "str_copy")
             || s1a::string_ptr_arm(v, 10)?.0 != "cs"
             || !self.is_helper(&v[13], "str_append")
-            || !self.is_helper(&v[14], "file_assign_untyped")
+            || !self.is_helper(&v[14], assign)
             || self.take_rtl(pos, v[14].end() - v[0].addr)? != pos + 15
         {
             return None;
@@ -115,7 +120,8 @@ mod tests {
             body_end: code.len() as i64, ..Default::default()
         };
         for (off, name, pops) in [(1, "file_seek", 8), (2, "file_block_read", 14),
-            (3, "str_copy", 8), (4, "str_append", 8), (5, "file_assign_untyped", 8)] {
+            (3, "str_copy", 8), (4, "str_append", 8), (5, "file_assign_untyped", 8),
+            (6, "file_assign", 8)] {
             ctx.helpers.insert(off, HelperMirror { name: name.into(), pops, framed: false, note: String::new() });
         }
         for (depth, name, kind) in [(128, "F", "file"), (129, "I", "byte"), (132, "N", "word")] {
@@ -191,6 +197,21 @@ mod tests {
         assert!(matches!(e.attempt_blockrw(0), RowVerdict::Commit(14)));
         assert_eq!(e.found.flats[&0].1[1], "  BlockRead(F, Buffers004A[I].Buf^, 40);");
         assert!(e.ctx.index_views["Buffers004A"].ends_with("absolute P"));
+    }
+
+    #[test]
+    fn text_assign_requires_text_helper_and_local_string() {
+        let mut e = scan(&[&[0x8d, 0xbe, 0x70, 0xfe, 0x16, 0x57, 0x8d, 0xbe, 0x70, 0xff, 0x16, 0x57,
+            0x9a, 3, 0, 1, 0, 0xbf, 0, 4, 0x0e, 0x57, 0x9a, 4, 0, 1, 0, 0x9a, 6, 0, 1, 0]]);
+        e.ctx.frame_locals.insert(144, ("Stem".into(), "string".into()));
+        e.ctx.frame_caps.insert(144, 8);
+        e.ctx.record_text.insert(0x400, b".txt".to_vec());
+        assert_eq!(e.attempt_assign(0), RowVerdict::Next);
+        assert!(e.ctx.chain_temps.is_empty());
+        e.ctx.frame_locals.insert(128, ("F".into(), "text".into()));
+        assert_eq!(e.attempt_assign(0), RowVerdict::Commit(15));
+        assert_eq!(e.found.flats[&0].1, ["  Assign(F, Stem + '.txt');"]);
+        assert_eq!(e.ctx.chain_temps, [(400, 1)]);
     }
 
     #[test]
