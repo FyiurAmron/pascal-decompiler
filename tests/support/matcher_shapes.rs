@@ -99,6 +99,7 @@ impl SweepValue for NumValue {
     fn encode(&self, output: &mut String) {
         match *self {
             Self::Long(hi, lo) => ("long", hi, lo).encode(output),
+            Self::OuterByte(disp, local) => ("outer_byte", disp, local).encode(output),
             Self::Mem(signed, space, ident, size) => ("mem", signed, space, ident, size).encode(output),
             Self::Indexed(signed, base, slot) => ("indexed", signed, base, slot).encode(output),
             Self::Recfield(signed, inner, factor, disp, width) => {

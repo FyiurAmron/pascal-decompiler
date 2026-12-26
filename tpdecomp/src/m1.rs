@@ -2531,6 +2531,8 @@ pub fn str_mixed_arg_call(
 /// The value of a `str_num_call` hit.
 #[derive(Clone, Copy)]
 pub enum NumValue {
+    // Outer Byte alone, or local Byte + outer Byte - 1.
+    OuterByte(i64, Option<i64>),
     Long(i64, i64),
     Mem(bool, &'static str, i64, i64),
     Indexed(bool, i64, i64),
@@ -2544,11 +2546,50 @@ pub fn str_num_call(
     index: i64,
 ) -> Option<(NumValue, (&'static str, i64), i64, i64)> {
     str_num_call_for_dialect(v, ctx, index, false)
+        .map(|(value, dest, cap, length, _)| (value, dest, cap, length))
+}
+
+fn outer_byte_str(v: &[MInsn]) -> Option<(NumValue, i64)> {
+    let (local, start) = match v {
+        [load, clear, save, ..] if clear.raw == [0x30, 0xe4] && save.raw == [0x8b, 0xd0] => {
+            let disp = match load.raw.as_slice() {
+                [0x8a, 0x46, d] => i64::from(*d as i8),
+                [0x8a, 0x86, lo, hi] => i64::from(i16::from_le_bytes([*lo, *hi])),
+                _ => return None,
+            };
+            if disp >= 0 {
+                return None;
+            }
+            (Some(-disp), 3)
+        }
+        _ => (None, 0),
+    };
+    let [link, load, clear, rest @ ..] = &v[start..] else { return None };
+    if link.raw != [0x8b, 0x7e, 4] || clear.raw != [0x30, 0xe4] {
+        return None;
+    }
+    let disp = match load.raw.as_slice() {
+        [0x36, 0x8a, 0x45, d] => i64::from(*d as i8),
+        [0x36, 0x8a, 0x85, lo, hi] => i64::from(i16::from_le_bytes([*lo, *hi])),
+        _ => return None,
+    };
+    // Adding the two Bytes produces an Integer. A lone Byte must
+    // zero-extend all the way through DX.
+    let count = match (local, rest) {
+        (None, [zero, dx, ax, ..]) if zero.raw == [0x31, 0xd2]
+            && dx.raw == [0x52] && ax.raw == [0x50] => 6,
+        (Some(_), [add, dec, cwd, dx, ax, ..]) if add.raw == [0x03, 0xc2]
+            && dec.raw == [0x48] && cwd.raw == [0x99]
+            && dx.raw == [0x52] && ax.raw == [0x50] => 11,
+        _ => return None,
+    };
+    (disp < 0 && !v[..count].iter().any(|i| i.reloc))
+        .then_some((NumValue::OuterByte(disp, local), count as i64))
 }
 
 pub(crate) fn str_num_call_for_dialect(
     v: &[MInsn], ctx: &ProbeCtx, index: i64, g_plus: bool,
-) -> Option<(NumValue, (&'static str, i64), i64, i64)> {
+) -> Option<(NumValue, (&'static str, i64), i64, i64, i64)> {
     let total = v.len() as i64;
     let mut pos = index;
     let mut value: Option<NumValue> = None;
@@ -2784,25 +2825,30 @@ pub(crate) fn str_num_call_for_dialect(
             }
         }
     }
+    if g_plus && value.is_none() {
+        let (outer, count) = outer_byte_str(v.get(pos as usize..)?)?;
+        value = Some(outer);
+        pos += count;
+    }
     let value = value?;
-    pos += if g_plus {
+    let width = if g_plus {
         // TPC uses the shortest immediate encoding under {$G+}, even
         // for the implicit zero width (strval_gplus_probe.py).
-        if crate::s1a::gplus_push_constant(v.get(pos as usize)?) != Some(0) {
-            return None;
-        }
-        1
+        let width = crate::s1b_help::push_immediate(v.get(pos as usize)?)?;
+        pos += 1;
+        width
     } else {
         let [xor_ax, push_ax] = v.get(pos as usize..pos as usize + 2)? else { return None };
         if xor_ax.raw != [0x31, 0xc0] || xor_ax.reloc || push_ax.raw != [0x50] || push_ax.reloc {
             return None;
         }
-        2
+        pos += 2;
+        0
     };
     // `str_chain_arm` is total (proven by its sweep), so the
     // `try/except` around it is dead defense; call it directly.
     let (kind, val, _) = str_chain_arm(v, pos)?;
-    if kind != "mov" && kind != "lea" {
+    if kind != "mov" && kind != "lea" && !(g_plus && kind == "ptr") {
         return None;
     }
     pos += 3;
@@ -2820,7 +2866,7 @@ pub(crate) fn str_num_call_for_dialect(
         .iter()
         .map(|m| m.raw.len() as i64)
         .sum();
-    Some((value, (kind, val), maxlen, length))
+    Some((value, (kind, val), maxlen, length, width))
 }
 
 /// `re.fullmatch(r"push (ds|ss|cs|es)", text)`: no metacharacters,
@@ -3845,6 +3891,7 @@ pub mod probe {
         twin::str_num_call(&view.insns, ctx, index).map(
             |(value, (kind, val), maxlen, length)| {
                 let value_val = match value {
+                    twin::NumValue::OuterByte(..) => unreachable!("G+ only"),
                     twin::NumValue::Long(hi, lo) => Val::Tuple(vec![
                         Val::Str("long".to_string()),
                         Val::Int(hi),

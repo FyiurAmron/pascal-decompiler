@@ -199,7 +199,7 @@ pub(crate) fn sweep_frame_caps_for_dialect(
         })
         .ok()
         .flatten();
-        if let Some((_value, (kind, val), maxlen, _length)) = called {
+        if let Some((_value, (kind, val), maxlen, _length, _width)) = called {
             if kind == "lea" {
                 note(val, maxlen);
             }

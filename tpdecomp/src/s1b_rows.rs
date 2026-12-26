@@ -19907,15 +19907,34 @@ impl Engine {
         })
         .ok()
         .flatten();
-        let Some((value, dest, maxlen, byte_length)) = got else {
+        let Some((value, dest, maxlen, byte_length, width)) = got else {
             return RowVerdict::Next;
         };
-        let stop = self.take(pos, byte_length);
+        let stop = self.take_rtl(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
+        if self.ctx.g_plus && self.insns[pos as usize + 1..stop as usize].iter()
+            .any(|ins| self.label_addrs.contains(&ins.addr))
+        {
+            return RowVerdict::Next;
+        }
         let mut value_text = None;
         match &value {
+            crate::m1::NumValue::OuterByte(disp, local) => {
+                if !self.has_link() {
+                    return RowVerdict::Next;
+                }
+                let Some((outer, _)) = self.outer_local(*disp).filter(|(_, kind)| kind == "byte") else {
+                    return RowVerdict::Next;
+                };
+                value_text = match local {
+                    None => Some(outer),
+                    Some(depth) => self.ctx.frame_locals.get(depth)
+                        .filter(|(_, kind)| kind == "byte")
+                        .map(|(name, _)| format!("{name} + {outer} - 1")),
+                };
+            }
             crate::m1::NumValue::Long(hi, lo) => {
                 let var = self.ctx.variables.get(lo);
                 if var.is_some_and(|var| var.1 == "longint") && *hi == lo + 2
@@ -20030,10 +20049,14 @@ impl Engine {
                     } else if *space == "param" {
                         let got_param =
                             s1b_help::value_param(&self.ctx, *ident);
-                        if got_param.as_ref().is_some_and(|got| {
-                            got.1.typename.to_lowercase() == want
-                        }) {
-                            value_text = Some(got_param.unwrap().0);
+                        if let Some((name, slot)) = got_param {
+                            if slot.typename.eq_ignore_ascii_case(want) {
+                                value_text = Some(name);
+                            } else if self.ctx.g_plus && *signed && *size == 2
+                                && slot.size == 2 && slot.typename.eq_ignore_ascii_case("word")
+                            {
+                                value_text = Some(format!("Integer({name})"));
+                            }
                         }
                     } else {
                         let entry = self.ctx.frame_locals.get(ident);
@@ -20048,7 +20071,19 @@ impl Engine {
             return RowVerdict::Next;
         };
         let (dest_kind, dest_val) = dest;
-        let dest_text = if dest_kind == "mov" {
+        let dest_text = if dest_kind == "ptr" {
+            if maxlen != 255 || !self.ctx.slots.iter().any(|slot| {
+                slot.offset == dest_val && slot.is_var && !slot.is_result && !slot.is_link
+                    && slot.size == 4 && slot.typename.eq_ignore_ascii_case("string")
+                    && slot.capacity.unwrap_or(255) == maxlen
+            }) {
+                return RowVerdict::Next;
+            }
+            let Some(name) = s1b_help::far_param_name(&self.ctx, dest_val) else {
+                return RowVerdict::Next;
+            };
+            name
+        } else if dest_kind == "mov" {
             if self.ctx.string_caps.get(&dest_val).copied().unwrap_or(0xff)
                 != maxlen
             {
@@ -20071,7 +20106,8 @@ impl Engine {
             }
             resolved.unwrap().1
         };
-        let statement = format!("  Str({value_text}, {dest_text});");
+        let width = if width == 0 { String::new() } else { format!(":{width}") };
+        let statement = format!("  Str({value_text}{width}, {dest_text});");
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Abort;
         }
