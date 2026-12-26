@@ -554,6 +554,7 @@ fn restore_data_prefix(
     }
     let mut covered = vec![false; prefix.len()];
     let mut owner = None;
+    let mut lookup_gaps = Vec::new();
     for (filename, text) in &mut *sources {
         if !filename.ends_with(".PAS") {
             continue;
@@ -571,6 +572,9 @@ fn restore_data_prefix(
                 return None;
             }
             covered[offset - 0x50..end - 0x50].fill(true);
+            if capture.get(2).is_some() && end <= prefix.len() {
+                lookup_gaps.push((filename.clone(), offset, size));
+            }
             Some(capture[0].to_owned())
         }).collect();
         if removed.is_empty() {
@@ -609,6 +613,13 @@ fn restore_data_prefix(
         let text = sources.get_mut(&filename)?;
         text.replace_range(at, &format!("LinkedDataPrefix + 0{:X}", offset - 2));
         *text = text.replacen("\nvar\n", &format!("\n{declaration}var\n"), 1);
+        // A folded index may name the provisional gap that just became
+        // this unit's initialized data. Keep its encoded address unchanged.
+        for (_, start, size) in lookup_gaps.iter().filter(|(unit, ..)| unit == &filename) {
+            for source in sources.values_mut().filter(|s| s.contains("Lookup")) {
+                crate::nested::unit_arrays::rebase_lookups(source, *start as i64, *size as i64, prefix.len() as i64)?;
+            }
+        }
     } else {
         // An OBJ owner may have no source operand to keep the prefix live.
         // The typed constant lands at DS:0002h; anchor it with a word MOV
@@ -637,6 +648,30 @@ fn restore_data_prefix(
     *main = EMPTY_VAR.replace(main, "\n${1}").into_owned();
     restore_stack(main, stack);
     Some(())
+}
+
+#[test]
+fn restored_prefix_preserves_folded_lookup_displacements() {
+    let mut sources = IndexMap::from([
+        ("APP.PAS".into(), "program App;\nuses Data;\nbegin end.\n".into()),
+        ("DATA.PAS".into(), concat!(
+            "unit Data;\ninterface\nvar\n",
+            "  P0050: Word; { pads TPC's ds:0050h base to ds:0052h for I/O }\n",
+            "  F0052: array[0..789] of Byte; { unreferenced gap at ds:0052h }\n",
+            "  F0368: array[0..79] of Byte; { unreferenced gap at ds:0368h }\n",
+            "  V: Word;\nimplementation\nbegin\n  asm\n    cmp al, byte ptr [259h]\n  end;\nend.\n",
+        ).into()),
+        ("USER.PAS".into(), concat!(
+            "unit User;\ninterface\nimplementation\nuses Data;\nprocedure P;\nvar\n",
+            "  LookupFFFCC4: packed record P: array[1..2] of Byte; A: array[11..108,0..3] of Word end absolute F0052;\n",
+            "  Lookup0014C1: packed record P: array[1..2] of Byte; A: array[32..127] of Word end absolute F0052;\n",
+            "begin end;\nend.\n",
+        ).into()),
+    ]);
+    restore_data_prefix(&mut sources, "APP.PAS", &[0; 872], 16384).unwrap();
+    let text = &sources["USER.PAS"];
+    assert!(text.contains("P: array[1..2] of Byte; A: array[1..108,0..3] of Word end absolute LinkedDataPrefix;"));
+    assert!(text.contains("P: array[1..18] of Byte; A: array[0..127] of Word end absolute LinkedDataPrefix;"));
 }
 
 fn restore_stack(main: &mut String, stack: i64) {

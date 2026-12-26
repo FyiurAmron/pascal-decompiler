@@ -10,6 +10,12 @@ use crate::s1b::{Engine, SpanCtx, STATEMENT_CAP};
 use crate::unit_text::ProcedureText;
 use std::collections::{HashMap, HashSet};
 
+#[path = "index_store.rs"]
+mod index_store;
+#[path = "lookup_store.rs"]
+mod lookup_store;
+pub(crate) use lookup_store::rebase_lookups;
+
 #[derive(Default)]
 pub(crate) struct Layout {
     evidence: HashMap<i64, Evidence>,
@@ -101,8 +107,6 @@ impl Engine {
         if [field.row.stride, field.column.stride].iter().any(|&s| (s as u64).is_power_of_two()) {
             return None;
         }
-        let owner = ancestor(&self.ctx.nested_owners, self.own_start()?, field.links)?;
-        let arrays = self.ctx.unit_arrays.get(&owner)?;
         let index = |idx: &Index| {
             let (name, kind) = self.ctx.frame_locals.get(&idx.local_depth)?;
             match kind.as_str() {
@@ -116,14 +120,23 @@ impl Engine {
         if field.previous_column {
             column.push_str(" - 1");
         }
-        let text = arrays.element(field.displacement, field.row.stride, field.column.stride, 2, &row, &column)?;
-        let alias = arrays.alias(field.displacement, field.row.stride, field.column.stride)?;
+        self.unit_cell_ref(field.links, field.displacement, 2,
+            (field.row.stride, &row), (field.column.stride, &column))
+    }
+
+    fn unit_cell_ref(&self, links: usize, disp: i64, width: i64,
+        row: (i64, &str), column: (i64, &str)) -> Option<(String, (i64, String))>
+    {
+        let owner = ancestor(&self.ctx.nested_owners, self.own_start()?, links)?;
+        let arrays = self.ctx.unit_arrays.get(&owner)?;
+        let text = arrays.element(disp, row.0, column.0, width, row.1, column.1)?;
+        let alias = arrays.alias(disp, row.0, column.0)?;
         // A nearer view with the same generated name would hide this one.
         if self.ctx.frame_locals.values().any(|(name, _)| name.eq_ignore_ascii_case(alias)) {
             return None;
         }
         let mut caller = self.own_start()?;
-        for _ in 1..field.links {
+        for _ in 1..links {
             caller = *self.ctx.nested_owners.get(&caller)?;
             if self.ctx.unit_arrays.get(&caller).is_some_and(|nearer| nearer.has_alias(alias)) {
                 return None;
@@ -136,6 +149,9 @@ impl Engine {
     pub(crate) fn unit_array_copy(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !self.has_link() {
             return None;
+        }
+        if let Some(stop) = self.unit_product_store(pos).or_else(|| self.unit_lookup_store(pos)) {
+            return Some(stop);
         }
         let code = self.insns.get(pos as usize..)?;
         let (source, target, count) = recognize(code, self.ctx.g_plus)?;
@@ -157,20 +173,20 @@ impl Engine {
                 (expr, Some(key))
             }
         };
-        let line = format!("  {dst} := {src};");
-        let lines = if line.len() <= STATEMENT_CAP {
-            vec![line]
-        } else {
-            let lines = vec![format!("  {dst} :="), format!("    {src};")];
-            if lines.iter().any(|line| line.len() > STATEMENT_CAP) {
-                return None;
-            }
-            lines
-        };
+        let lines = assignment(&dst, &src)?;
         self.found.array_refs.insert(target_key);
         self.found.array_refs.extend(source_key);
         self.consumed.extend(pos..stop);
         self.found.flats.insert(start, (end, lines));
         Some(stop)
     }
+}
+
+fn assignment(dst: &str, src: &str) -> Option<Vec<String>> {
+    let line = format!("  {dst} := {src};");
+    if line.len() <= STATEMENT_CAP {
+        return Some(vec![line]);
+    }
+    let lines = vec![format!("  {dst} :="), format!("    {src};")];
+    lines.iter().all(|line| line.len() <= STATEMENT_CAP).then_some(lines)
 }

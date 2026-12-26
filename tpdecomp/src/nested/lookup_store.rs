@@ -1,0 +1,123 @@
+//! A signed far byte selects a DS word or its low byte. In the matrix
+//! form, the unsigned owner parameter supplies the row. The load must
+//! feed the cell store directly, without intervening arithmetic on CX.
+
+use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
+use crate::s1b::{Engine, STATEMENT_CAP};
+use crate::s1b_help::shift_immediate;
+
+// Keep the folded displacement invariant:
+//     anchor + leading bytes - first row * pitch = encoded displacement.
+// The leading field keeps the same `.A` access when the linker replaces
+// a provisional filler with the initialized prefix at another DS offset.
+fn folded_view(disp: i64, columns: i64, start: i64, size: i64, anchor: &str) -> Option<String> {
+    if !(1..=128).contains(&columns) || !(columns as u64).is_power_of_two()
+        || !(0..65536).contains(&start) || !(1..=65520).contains(&size) || start + size > 65536
+    {
+        return None;
+    }
+    let pitch = 2 * columns;
+    let low = if disp > start { 0 } else { (start - disp) / pitch + 1 };
+    let pad = disp + low * pitch - start;
+    let high = (low + (size - pad) / pitch - 1).min(if columns == 1 { 127 } else { 255 });
+    if high < low || pad + pitch > size { return None }
+    let inner = if columns == 1 { String::new() } else { format!(",0..{}", columns - 1) };
+    Some(format!("packed record P: array[1..{pad}] of Byte; A: array[{low}..{high}{inner}] of Word end absolute {anchor}"))
+}
+
+/// Rebind only exact declarations emitted against a removed filler.
+pub(crate) fn rebase_lookups(text: &mut String, start: i64, size: i64, prefix_end: i64) -> Option<()> {
+    let anchor = format!("F{start:04X}");
+    let suffix = format!(" absolute {anchor};");
+    let mut changes = Vec::new();
+    for line in text.lines().map(str::trim_start).filter(|s| s.starts_with("Lookup") && s.ends_with(&suffix)) {
+        let (name, decl) = line.strip_suffix(';')?.split_once(": ")?;
+        let key = name.strip_prefix("Lookup")?;
+        let base = u16::from_str_radix(key.get(..4)?, 16).ok()?;
+        let columns = key.get(4..)?.strip_prefix('C')?.parse().ok()?;
+        let disp = i64::from(base as i16);
+        if decl != folded_view(disp, columns, start, size, &anchor)? { return None }
+        let view = folded_view(disp, columns, 2, prefix_end - 2, "LinkedDataPrefix")?;
+        if view.len() + name.len() + 5 > STATEMENT_CAP { return None }
+        changes.push((line.to_owned(), format!("{name}: {view};")));
+    }
+    for (old, new) in changes {
+        *text = text.replace(&old, &new);
+    }
+    Some(())
+}
+
+impl Engine {
+    fn lookup_view(&self, base: u16, columns: i64, index: &str) -> Option<(String, String, String)> {
+        if let Some(view) = self.ds_index_view(i64::from(base), 2, columns, index, "Word", columns == 1) {
+            return Some(view);
+        }
+        // A nonzero lower bound can put the encoded displacement below
+        // the first data declaration. Never bypass an existing DS view
+        // conflict by selecting another storage cell.
+        let disp = i64::from(base as i16);
+        let (&start, &size) = self.ctx.program_gaps.iter().min_by_key(|(start, _)| **start)?;
+        if self.ctx.main_body || disp >= start || size <= 2
+            || self.ctx.arrays.iter().any(|(&at, (_, n))| (at..at + n).contains(&i64::from(base)))
+            || self.ctx.program_gaps.iter().any(|(&at, &n)| (at..at + n).contains(&i64::from(base)))
+            || self.ctx.arrays.keys().chain(self.ctx.variables.keys()).any(|&a| a < start)
+        {
+            return None;
+        }
+        let anchor = format!("F{start:04X}");
+        let name = format!("Lookup{base:04X}C{columns}");
+        let decl = folded_view(disp, columns, start, size, &anchor)?;
+        if decl.len() + name.len() + 5 > STATEMENT_CAP
+            || self.ctx.index_views.iter().any(|(n, v)| n.eq_ignore_ascii_case(&name) && (n != &name || v != &decl))
+            || self.ctx.arrays.values().any(|(n, _)| n.eq_ignore_ascii_case(&name))
+            || self.ctx.frame_locals.values().chain(self.ctx.outer_frames.values().flat_map(|f| f.values()))
+                .chain(self.ctx.variables.values()).any(|(n, _)| n.eq_ignore_ascii_case(&name)
+                    || n.eq_ignore_ascii_case(&anchor))
+        {
+            return None;
+        }
+        Some((format!("{name}.A[{index}]"), name, decl))
+    }
+
+    pub(super) fn unit_lookup_store(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus || self.insns.get(pos as usize)?.raw != [0x8b, 0x7e, 4] {
+            return None;
+        }
+        let base = self.far_base(pos)?;
+        let field = self.far_leaf_at(&base, base.end)?;
+        if field.index.is_some() || field.width != 1 || field.reg != 0 || field.disp < 0 {
+            return None;
+        }
+        let addr = if base.is_var { "@" } else { "" };
+        let column = format!("ShortInt(PChar({addr}{})[{}])", base.name, field.disp);
+        let code = self.insns.get(field.end as usize..)?;
+        if code.first()?.raw != [0x98] { return None }
+        let (at, columns, index) = if code.get(1)?.raw == [0x8b, 0xf8] {
+            if code.get(2)?.raw != [0xd1, 0xe7] { return None }
+            (3, 1, column)
+        } else {
+            if code.get(1)?.raw != [0xd1, 0xe0] || code.get(2)?.raw != [0x8b, 0xd0]
+                || code.get(3)?.raw != [0x8b, 0x7e, 4]
+            {
+                return None;
+            }
+            let row = parse(&code[4..], LiveDi::Outer(1))?;
+            let Expr::Scale(src, pitch) = row.expr else { return None };
+            if row.end != 4 || row.reg != 7 || !matches!(*src, Expr::Leaf(Source::Outer(1, _), Widen::Unsigned))
+                || !(4..=256).contains(&pitch) || shift_immediate(code.get(7)?)?.op != "shl"
+                || code.get(8)?.raw != [3, 0xfa]
+            {
+                return None;
+            }
+            (9, pitch / 2, format!("{},{column}", self.render_index_expr(&src)?))
+        };
+        let &[op @ (0x8a | 0x8b), 0x8d, lo, hi] = code.get(at)?.raw.as_slice() else { return None };
+        let width = i64::from(op & 1) + 1;
+        let (stop, target, key) = self.unit_cell_store(field.end + at as i64 + 1, width)?;
+        let (access, name, decl) = self.lookup_view(u16::from_le_bytes([lo, hi]), columns, &index)?;
+        let src = if width == 1 { format!("Byte({access})") } else { access };
+        self.commit_cell_store(pos, stop, &target, key, &src)?;
+        self.ctx.index_views.insert(name, decl);
+        Some(stop)
+    }
+}
