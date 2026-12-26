@@ -7191,6 +7191,50 @@ impl Engine {
         RowVerdict::Commit(stop + 1)
     }
 
+    // TPC reloads AX from a record field before adjusting the byte-table
+    // index. See the two STORE cases in tests/native_field_byte_store.rs.
+    fn adjusted_field_index(&self, pos: usize) -> Option<String> {
+        let rows = self.insns.get(pos..pos + 9)?;
+        let &[0x05, lo, hi] = rows[6].raw.as_slice() else { return None };
+        let adjust = i16::from_le_bytes([lo, hi]);
+        // Smaller positive offsets use INC AX instead of ADD AX,imm16.
+        if adjust < 3 || rows[7].raw != [0x8b, 0xf8]
+            || rows[6].reloc || rows[7].reloc
+            || rows[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || rows.windows(2).any(|p| insn_end(&p[0]) != p[1].addr)
+        {
+            return None;
+        }
+        let field = self.local_dx_field(pos, [0x8b, 0x85])?;
+        let disp = i64::from(u16::from_le_bytes([rows[5].raw[2], rows[5].raw[3]]));
+        if field.contains(" - 1") || s1b_help::ifield_kind(&self.ctx, 4, disp, 2)? != "integer" {
+            return None;
+        }
+        Some(format!("{field} + {adjust}"))
+    }
+
+    // TPC emits both ADD AX instructions for T[I + A + B]. Combining
+    // the constants would shorten the index setup by three bytes.
+    fn twice_adjusted_byte_index(&self, pos: i64) -> Option<String> {
+        let rows = self.insns.get(pos as usize..pos as usize + 5)?;
+        if rows[1].raw != [0x30, 0xe4] || rows[4].raw != [0x8b, 0xf8]
+            || rows.iter().any(|i| i.reloc)
+            || rows[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let ("local", depth, 1) = s1a::index_counter_load(&rows[0])? else { return None };
+        let name = s1b_help::widen_name(&self.ctx, "local", depth, &["byte"])?;
+        let addend = |raw: &[u8]| {
+            let &[0x05, lo, hi] = raw else { return None };
+            let value = i16::from_le_bytes([lo, hi]);
+            (value >= 3).then_some(value)
+        };
+        let a = addend(&rows[2].raw)?;
+        let b = addend(&rows[3].raw)?;
+        Some(format!("{name} + {a} + {b}"))
+    }
+
     /// Twin of `attempt_byte_table_store`: `T[C] := K`.
     pub fn attempt_byte_table_store(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
@@ -7207,6 +7251,25 @@ impl Engine {
                 return RowVerdict::Next;
             };
             (name, pos + 1)
+        } else if let Some(index) = self.adjusted_field_index(pos as usize) {
+            (index, pos + 8)
+        } else if let Some(index) = self.twice_adjusted_byte_index(pos) {
+            (index, pos + 5)
+        } else if let Some(("global", key, 1)) = s1a::index_counter_load(first) {
+            // The Byte loaded into AL can differ from the enclosing
+            // loop's counter (tests/native_global_byte_index.rs).
+            let Some([clear, copy]) = self.insns.get(pos as usize + 1..pos as usize + 3) else {
+                return RowVerdict::Next;
+            };
+            if clear.raw != [0x30, 0xe4] || copy.raw != [0x8b, 0xf8]
+                || [clear, copy].iter().any(|i| i.reloc || self.jumpers.contains_key(&i.addr))
+            {
+                return RowVerdict::Next;
+            }
+            let Some(name) = s1b_help::widen_name(&self.ctx, "global", key, &["byte"]) else {
+                return RowVerdict::Next;
+            };
+            (name, pos + 3)
         } else {
             let Some((counter, widened, adjust, endpos)) =
                 s1a::byte_counter_load_adjust(&self.insns, pos, Some("unit".to_string()))
