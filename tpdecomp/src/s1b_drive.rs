@@ -373,6 +373,11 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
     for addr in engine.found.ors.keys() {
         starts.insert(*addr);
     }
+    // A branch inside an arm can land on the implicit case exit.
+    // The emitter places the target just before that arm's `end`.
+    for (_, _, _, arms, _) in engine.found.cases.values() {
+        starts.extend(arms.iter().filter_map(|arm| arm.3));
+    }
     // Goto-loop rewrite: a skip landing on a loop test
     // forces goto-loop form.
     let repeats: Vec<(i64, (i64, i64, String))> = engine

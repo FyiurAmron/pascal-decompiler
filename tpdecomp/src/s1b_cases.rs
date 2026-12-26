@@ -21,6 +21,62 @@ use crate::s1b::{CaseArm, Engine, RowVerdict, STATEMENT_CAP};
 use crate::s6::MInsn;
 use crate::x86_ids::{X86_INS_JMP};
 
+#[cfg(all(test, not(feature = "python")))]
+mod long_parameter_tests {
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::{Engine, RowVerdict, SpanCtx};
+    use crate::span_text::{structure_span, SpanOp};
+
+    fn dispatch() -> Engine {
+        // TPC 7.01: case A of 1: begin if G=0 then goto Tail;
+        // [34 Inc(G)] Tail: end; 2: [34 Dec(G)]; 3: G:=5; end;
+        let mut code = vec![
+            0x8a, 0x46, 4, 0x3c, 1, 0x74, 3, 0xe9, 0x95, 0,
+            0x83, 0x3e, 0x50, 0, 0, 0x75, 3, 0xe9, 0x88, 0,
+        ];
+        code.extend([0xff, 6, 0x50, 0].repeat(34));
+        code.extend([0xe9, 0x9b, 0, 0x3c, 2, 0x74, 3, 0xe9, 0x8a, 0]);
+        code.extend([0xff, 0x0e, 0x50, 0].repeat(34));
+        code.extend([0xeb, 10, 0x3c, 3, 0x75, 6, 0xc7, 6, 0x50, 0, 5, 0]);
+        let ctx = SpanCtx {
+            body_end: code.len() as i64,
+            slots: vec![ParamSlotMirror {
+                offset: 4, size: 2, typename: "Byte".into(), capacity: None,
+                is_var: false, is_link: false, is_result: false,
+            }],
+            ..Default::default()
+        };
+        Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn byte_parameter_and_targeted_arm_exit() {
+        let mut engine = dispatch();
+        assert_eq!(engine.attempt_case(0), RowVerdict::Commit(1));
+        let (_, end, header, arms, _) = &engine.found.cases[&0];
+        assert_eq!(header, "  case A0 of");
+        assert_eq!(*end, 314);
+        assert_eq!(arms.iter().map(|arm| arm.3).collect::<Vec<_>>(), [Some(156), Some(302), None]);
+        engine.found.gotos.insert(10, (156, "  if G = 0 then goto L009C;".into(), 20));
+        assert_eq!(crate::s1b_drive::tail(&mut engine), Some(false));
+        let span = structure_span(&engine.insns, &engine.found, 0, 314).unwrap();
+        assert!(span.live.contains_key(&156));
+        assert!(span.operations.windows(2).any(|ops| matches!(ops,
+            [SpanOp::Line(label), SpanOp::Line(close)]
+            if label.defines == Some(156) && close.span == Some((156, 159)))));
+    }
+
+    #[test]
+    fn decline_indirect_or_wide_selector() {
+        let mut engine = dispatch();
+        engine.ctx.slots[0].is_var = true;
+        assert_eq!(engine.attempt_case(0), RowVerdict::Next);
+        engine.ctx.slots[0].is_var = false;
+        engine.ctx.slots[0].typename = "Word".into();
+        assert_eq!(engine.attempt_case(0), RowVerdict::Next);
+    }
+}
+
 /// One label of an arm: a value or a range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Label {

@@ -17624,7 +17624,7 @@ impl Engine {
         }
         let mut sel_text = None;
         let mut sel_kind = None;
-        let mut string_element = false;
+        let mut require_multiple_arms = false;
         let mut chain_pos = None;
         if crate::span::at(&self.insns, pos).raw.first() == Some(&0x8a) {
             if let Some(result) = self.frame_byte_case(pos) {
@@ -17684,9 +17684,16 @@ impl Engine {
                         i64::from(i16::from_le_bytes([raw[2], raw[3]]))
                     };
                     // A value parameter selects like a local of the callee.
-                    let param = (self.ctx.compose && disp > 0)
+                    // Unit procedures also load a Byte/Char value parameter
+                    // directly into AL. A long first test requires a second
+                    // arm and a common exit in case_chain, unlike a lone if.
+                    let long_byte = raw[0] == 0x8a && disp > 0
+                        && self.insns.get(pos as usize + 2).is_some_and(|j| j.raw == [0x74, 3])
+                        && self.insns.get(pos as usize + 1).is_some_and(|c| c.raw.first() == Some(&0x3c));
+                    let param = ((self.ctx.compose || long_byte) && disp > 0)
                         .then(|| s1b_help::value_param(&self.ctx, disp))
                         .flatten()
+                        .filter(|(_, slot)| self.ctx.compose || slot.size == 2)
                         .map(|(name, slot)| (name, slot.typename.to_lowercase()));
                     let entry = if disp < 0 {
                         self.ctx.frame_locals.get(&-disp).cloned()
@@ -17695,7 +17702,7 @@ impl Engine {
                     };
                     let wanted: &[&str] = if raw.first() == Some(&0x8b) {
                         &["word", "integer"]
-                    } else if self.ctx.compose {
+                    } else if self.ctx.compose || long_byte || (disp < 0 && (size == 3 || disp < -128)) {
                         &["char", "byte"]
                     } else {
                         &["char"]
@@ -17705,7 +17712,7 @@ impl Engine {
                             .is_some_and(|next| next.raw.first() == Some(&0x3c))
                     {
                         if let Some(text) = s1b_help::char_src_text(&self.ctx, "local", -disp, 0, None) {
-                            string_element = true;
+                            require_multiple_arms = true;
                             sel_text = Some(text);
                             sel_kind = Some("char".to_string());
                             chain_pos = Some(pos + 1);
@@ -17713,6 +17720,10 @@ impl Engine {
                     } else if let Some(entry) = entry.filter(|entry| {
                         wanted.contains(&entry.1.as_str())
                     }) {
+                        // A unit's local Byte uses the same AL dispatch as
+                        // Char, with numeric labels. Require a chain here;
+                        // frame_byte_case handles a single long arm.
+                        require_multiple_arms = !self.ctx.compose && entry.1 == "byte";
                         sel_text = Some(entry.0);
                         sel_kind = Some(entry.1);
                         chain_pos = Some(pos + 1);
@@ -17784,7 +17795,7 @@ impl Engine {
             return RowVerdict::Next;
         };
         let (arms_raw, end, else_addr, _) = got;
-        if end > self.ctx.body_end || (string_element && arms_raw.len() < 2) {
+        if end > self.ctx.body_end || (require_multiple_arms && arms_raw.len() < 2) {
             return RowVerdict::Next;
         }
         // PAIR: each empty arm has its own exit jump.

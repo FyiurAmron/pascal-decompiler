@@ -911,6 +911,9 @@ impl Emitter<'_> {
                 for (index, (test, body, body_end, exit, label)) in arms.iter().enumerate() {
                     self.statement(&format!("  {label}: begin"), Some((*test, *body)));
                     self.emit_range(*body, *body_end, level + 1)?;
+                    if let Some(target) = exit {
+                        self.label(*target);
+                    }
                     let exit_bytes = exit.map(|exit| {
                         (exit, arms.get(index + 1).map(|arm| arm.0).or(*otherwise).unwrap_or(*end))
                     });
@@ -1032,6 +1035,7 @@ fn structure_span_for_source(
     let converted: HashSet<_> = shapes.flats.keys().chain(shapes.conds.keys())
         .chain(shapes.ors.keys()).chain(shapes.gotos.keys()).chain(shapes.fors.keys())
         .chain(shapes.cases.keys()).copied().chain(shapes.fors.values().map(|shape| shape.1))
+        .chain(shapes.cases.values().flat_map(|case| case.3.iter().filter_map(|arm| arm.3)))
         .collect();
     let mut labels = IndexMap::new();
     for insn in insns {
