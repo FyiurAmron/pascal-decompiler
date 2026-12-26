@@ -26,7 +26,7 @@ impl Engine {
         // changes only the opcode extension, from /0 to /7.
         let (counter, kind) = self.ctx.frame_locals.get(&depth)?;
         if depth < 2 || (depth <= 128) != (operand.len() == 2)
-            || !(kind == "word" || kind == "integer" && depth > 128 && first == 1)
+            || !(kind == "word" || kind == "integer" && (depth > 128 || self.ctx.g_plus) && first == 1)
             || step.raw.strip_prefix(&[0xff])? != operand || skip.raw != [0xeb, step.raw.len() as u8]
             || skip.branch_target != Some(step.end()) || self.label_addrs.contains(&skip.addr)
         {

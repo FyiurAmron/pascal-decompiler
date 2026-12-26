@@ -168,6 +168,7 @@ fn nested_character_call_and_command_line_indices() {
     assert!(main.contains("G04BB := TPD0C6B.P4C9F(False, False);"));
     assert!(main.contains("L1666: array[0..767] of Byte;"));
     assert!(main.contains("for L1668 := 0 to 767 do L1666[L1668] := 0;"));
+    assert!(main.contains("for L2 := 1 to 10 do begin"));
     for local in ["L1672", "L1676"] {
         assert!(main.contains(&format!("{local}: Pointer;")));
     }
