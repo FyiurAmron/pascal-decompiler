@@ -1978,9 +1978,60 @@ impl Engine {
         self.commit_cond_scoped(Some(got), pos, Some(&text), false, true)
     }
 
+    // Two independent tests of a deep Word local, each ending in
+    // `goto Done`. TPC retains the second compare and even the EB 00
+    // before Done. Claim only the headers so both gotos stay visible.
+    fn paired_word_zero_guards(&mut self, pos: i64) -> Option<i64> {
+        let [first, jne] = self.insns.get(pos as usize..pos as usize + 2)? else { return None };
+        let &[0x83, 0xbe, lo, hi, 0] = first.raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        if depth <= 128 || kind != "word" || jne.raw.first() != Some(&0x75) {
+            return None;
+        }
+        let second_pos = *self.by_addr.get(&jne.branch_target?)?;
+        let [second, je] = self.insns.get(second_pos as usize..second_pos as usize + 2)?
+            else { return None };
+        if second_pos <= pos + 3 || second.raw != first.raw || je.raw.first() != Some(&0x74)
+            || self.jumpers.get(&second.addr)?.as_slice() != [jne.addr]
+        {
+            return None;
+        }
+        let join = je.branch_target?;
+        let join_pos = *self.by_addr.get(&join)?;
+        if join_pos <= second_pos + 3 {
+            return None;
+        }
+        let mut headers = Vec::new();
+        for (start, end, op) in [(pos, second_pos, "="), (second_pos, join_pos, "<>")] {
+            let test = &self.insns[start as usize];
+            let skip = &self.insns[start as usize + 1];
+            let tail = &self.insns[end as usize - 1];
+            let target = skip.branch_target?;
+            let text = format!("  if {name} {op} 0 then");
+            if test.reloc || skip.reloc || tail.reloc || tail.raw.first() != Some(&0xeb)
+                || tail.branch_target != Some(join) || self.jumpers.contains_key(&skip.addr)
+                || text.len() > crate::s1b::STATEMENT_CAP || self.cond_crossed(test.addr, target)
+                || self.take(start, target - test.addr)? != end
+            {
+                return None;
+            }
+            s1a::check_then_body(
+                &self.insns, start, 2, target, self.ctx.body_end, &self.by_addr,
+                &self.label_addrs, &self.jumpers, false, start == pos,
+            )?;
+            headers.push((start, test.addr, (target, text, insn_end(skip))));
+        }
+        for (start, addr, header) in headers {
+            self.consumed.extend(start..start + 2);
+            self.found.conds.insert(addr, header);
+        }
+        Some(pos + 2)
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
-        if let Some(stop) = self.deep_word_goto(pos) {
+        if let Some(stop) = self.paired_word_zero_guards(pos).or_else(|| self.deep_word_goto(pos)) {
             return RowVerdict::Commit(stop);
         }
         let got = std::panic::catch_unwind(|| {
