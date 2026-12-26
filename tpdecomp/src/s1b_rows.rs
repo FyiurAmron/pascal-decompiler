@@ -56,6 +56,46 @@ mod repeat_local_long_eq_tests {
     }
 }
 
+#[cfg(test)]
+mod local_word_count_tests {
+    use crate::s1b::{Engine, RowVerdict, SpanCtx};
+
+    fn example() -> Engine {
+        // Static TPC 7.01: N := N - 20; repeat ReadLn(F,S); I := I + 1
+        // until I = N. Omit the ReadLn calls and shorten the back edge.
+        let code = [
+            0x8b, 0x46, 0xfe, 0x2d, 20, 0, 0x89, 0x46, 0xfe,
+            0x8b, 0x46, 0xfc, 0x40, 0x89, 0x46, 0xfc,
+            0x8b, 0x46, 0xfc, 0x3b, 0x46, 0xfe, 0x75, 0xf1,
+        ];
+        let mut ctx = SpanCtx::default();
+        ctx.body_end = code.len() as i64;
+        ctx.frame_locals.insert(2, ("N".into(), "word".into()));
+        ctx.frame_locals.insert(4, ("I".into(), "word".into()));
+        Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn subtract_and_repeat_to_local_bound() {
+        let mut e = example();
+        assert_eq!(e.attempt_word_self_arith(0), RowVerdict::Commit(3));
+        assert_eq!(e.found.flats[&0].1, ["  N := N - 20;"]);
+        assert_eq!(e.attempt_word_self_arith(3), RowVerdict::Commit(6));
+        assert_eq!(e.attempt_local_repeat(6), RowVerdict::Commit(9));
+        assert_eq!(e.found.repeats.get(&16), Some(&(9, 24, "  until I = N;".into())));
+    }
+
+    #[test]
+    fn reject_other_destination_and_targeted_compare() {
+        let mut e = example();
+        e.insns[2].raw[2] = 0xfc;
+        assert_eq!(e.attempt_word_self_arith(0), RowVerdict::Next);
+        e.label_addrs.insert(e.insns[7].addr);
+        assert_eq!(e.attempt_local_repeat(6), RowVerdict::Next);
+        assert!(e.consumed.is_empty());
+    }
+}
+
 impl From<&s1a::MoveBufTarget> for MoveBufTarget {
     /// Matcher buffer targets spell render-side (absolute
     /// offsets render numerically, exactly like `{}`).
@@ -3268,8 +3308,43 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // Both sides of the short equality test are named frame Words.
+    fn repeat_word_pair(&mut self, pos: i64) -> Option<i64> {
+        let rows = self.insns.get(pos as usize..pos as usize + 3)?;
+        let [load, cmp, back] = rows else { return None };
+        let ("local", lhs) = s1a::widen_operand(&load.raw, true, true)? else {
+            return None;
+        };
+        let rhs = match cmp.raw.as_slice() {
+            &[0x3b, 0x46, d] => -i64::from(d as i8),
+            &[0x3b, 0x86, l, h] => -i64::from(i16::from_le_bytes([l, h])),
+            _ => return None,
+        };
+        let top = back.branch_target?;
+        if lhs < 2 || rhs < 2 || lhs == rhs || (lhs <= 128) != (load.raw.len() == 3)
+            || (rhs <= 128) != (cmp.raw.len() == 3) || back.raw.first() != Some(&0x75)
+            || top >= load.addr || rows.iter().any(|i| i.reloc)
+            || self.label_addrs.contains(&cmp.addr) || self.label_addrs.contains(&back.addr)
+        {
+            return None;
+        }
+        let left = s1b_help::widen_name(&self.ctx, "local", lhs, &["word"])?;
+        let right = s1b_help::widen_name(&self.ctx, "local", rhs, &["word"])?;
+        let line = format!("  until {left} = {right};");
+        let stop = self.take(pos, back.end() - load.addr)?;
+        if line.len() > crate::s1b::STATEMENT_CAP || !self.loop_ok(top, pos, back.end()) {
+            return None;
+        }
+        self.consumed.extend(pos..stop);
+        self.found.repeats.insert(load.addr, (top, back.end(), line));
+        Some(stop)
+    }
+
     /// Twin of `attempt_local_repeat`.
     pub fn attempt_local_repeat(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.repeat_word_pair(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let first = crate::span::at(&self.insns, pos);
         let got = std::panic::catch_unwind(|| {
             s1a::local_cmp_cond(&self.insns, pos)
@@ -7884,7 +7959,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_word_self_arith`: self-update by one or a product.
+    /// Word self-update by a constant or a product.
     pub fn attempt_word_self_arith(&mut self, pos: i64) -> RowVerdict {
         if pos + 3 > self.insns.len() as i64 {
             return RowVerdict::Next;
@@ -7927,12 +8002,21 @@ impl Engine {
             self.commit_flat(pos, pos + 3, statement);
             return RowVerdict::Commit(pos + 3);
         }
-        let op = if (middle.id == X86_INS_INC && !has_pfx(&middle.raw, &[0xF0])) && middle.raw == [0x40] {
-            "+"
-        } else if (middle.id == X86_INS_DEC && !has_pfx(&middle.raw, &[0xF0])) && middle.raw == [0x48] {
-            "-"
-        } else {
-            return RowVerdict::Next;
+        let (op, amount) = match middle.raw.as_slice() {
+            [0x40] if middle.id == X86_INS_INC => ("+", 1),
+            [0x48] if middle.id == X86_INS_DEC => ("-", 1),
+            // TPC uses two INC/DEC instructions for a step of two.
+            &[opcode @ (0x05 | 0x2d), lo, hi] => {
+                let n = u16::from_le_bytes([lo, hi]);
+                if !(3..=32767).contains(&n) || [middle.addr, last.addr].iter().any(|addr| {
+                    self.label_addrs.contains(addr) || self.jumpers.contains_key(addr)
+                })
+                {
+                    return RowVerdict::Next;
+                }
+                (if opcode == 0x05 { "+" } else { "-" }, n)
+            }
+            _ => return RowVerdict::Next,
         };
         let (load, store) = (&first.raw, &last.raw);
         let disp = if load.len() == 3
@@ -7959,12 +8043,24 @@ impl Engine {
         };
         let name = if disp > 0 {
             let got = s1b_help::value_param(&self.ctx, disp);
+            if amount != 1 && ((disp <= 127 && load.len() != 3)
+                || got.as_ref().is_none_or(|(_, slot)| slot.size != 2 || slot.typename != "Word")) {
+                return RowVerdict::Next;
+            }
             if got.as_ref().is_none_or(|got| {
                 got.1.typename != "Word" && got.1.typename != "Integer"
             }) {
                 return RowVerdict::Skip;
             }
             got.unwrap().0
+        } else if amount != 1 {
+            if disp > -2 || (disp >= -128) != (load.len() == 3) {
+                return RowVerdict::Next;
+            }
+            let Some(name) = s1b_help::widen_name(&self.ctx, "local", -disp, &["word"]) else {
+                return RowVerdict::Next;
+            };
+            name
         } else {
             let entry = self.ctx.frame_locals.get(&-disp);
             if entry.is_none_or(|entry| {
@@ -7975,12 +8071,12 @@ impl Engine {
             entry.unwrap().0.clone()
         };
         let byte_length =
-            first.raw.len() as i64 + 1 + last.raw.len() as i64;
+            (first.raw.len() + middle.raw.len() + last.raw.len()) as i64;
         let stop = self.take(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Abort;
         };
-        let statement = format!("  {name} := {name} {op} 1;");
+        let statement = format!("  {name} := {name} {op} {amount};");
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Skip;
         }
