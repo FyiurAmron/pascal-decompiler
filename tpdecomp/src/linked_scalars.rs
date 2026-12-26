@@ -1,54 +1,129 @@
 //! G+ scalar arguments before a verified static link.
 
-use super::literal_call;
+use super::{literal_call, matrix_call};
 use crate::s1b::{Engine, STATEMENT_CAP};
-use crate::s1b_help::{imul_immediate, own_name, push_immediate, ImulSource};
+use crate::s1b_help::{imul_immediate, own_name, push_immediate, scalar_width, shift_immediate, value_param, ImulSource};
 use crate::s6::MInsn;
 
 enum Argument<'a> {
     Immediate(&'a MInsn),
     Product(String),
+    Address(String, String),
+    Scalar(String, String),
+}
+
+// TPC uses shifts and adds for small factors and powers of two.
+fn multiplier(factor: i64) -> Option<i64> {
+    (factor >= 7 && !(factor as u16).is_power_of_two()).then_some(factor)
 }
 
 impl Engine {
-    fn pushed_product(&self, pos: i64) -> Option<(Argument<'_>, i64)> {
+    fn pushed_scalar(&self, pos: i64) -> Option<(Argument<'_>, i64)> {
         let code = self.insns.get(pos as usize..)?;
-        let widened = code.first()?.raw.first() == Some(&0x8a);
-        let at = if widened { 2 } else { 0 };
-        let (0, source, factor) = imul_immediate(code.get(at)?)? else { return None };
-        // TPC uses shifts and adds for small factors and powers of two.
-        if factor < 7 || (factor as u16).is_power_of_two() || code.get(at + 1)?.raw != [0x50] {
+        let first = code.first()?;
+        if matches!(first.raw.first(), Some(0x69 | 0x6b)) {
+            let (0, ImulSource::Frame(offset), factor) = imul_immediate(first)? else { return None };
+            let value = self.scalar_local_text(offset, &["word", "integer"])?;
+            let factor = multiplier(factor)?;
+            return (code.get(1)?.raw == [0x50]).then(|| (Argument::Product(format!("{value} * {factor}")), pos + 2));
+        }
+        if let [0x8d, mode @ (0x7e | 0xbe), disp @ ..] = first.raw.as_slice() {
+            let offset = crate::frame_layout::displacement(disp)?;
+            let (name, slot) = value_param(&self.ctx, offset)?;
+            let kind = slot.typename.to_ascii_lowercase();
+            if offset < 4 || (offset <= 127) != (disp.len() == 1) || (*mode == 0x7e) != (disp.len() == 1)
+                || slot.size != 2
+                || scalar_width(&kind).is_none() || code.get(1)?.raw != [0x16] || code.get(2)?.raw != [0x57]
+            {
+                return None;
+            }
+            return Some((Argument::Address(name, kind), pos + 3));
+        }
+        let hops = matrix_call::link(code).unwrap_or(0);
+        let load = code.get(hops)?;
+        let (name, kind) = if hops == 0 {
+            let (scope, offset, 1) = crate::s1a::index_counter_load(load)? else { return None };
+            if scope == "global" || (i8::try_from(offset).is_ok() != (load.raw.len() == 3)) {
+                return None;
+            }
+            if scope == "param" {
+                let (name, slot) = value_param(&self.ctx, offset)?;
+                if slot.size != 2 {
+                    return None;
+                }
+                (name, slot.typename.to_ascii_lowercase())
+            } else {
+                self.ctx.frame_locals.get(&offset)?.clone()
+            }
+        } else {
+            if !self.has_link() {
+                return None;
+            }
+            let (disp, width) = if let Some(d) = matrix_call::ss(load, 0x8a, 0x45) {
+                (d, 1)
+            } else {
+                (matrix_call::ss(load, 0xff, 0x75)?, 2)
+            };
+            let (name, kind) = if disp > 0 {
+                self.ancestor_scalar(hops, disp, width)?
+            } else {
+                crate::nested::parameters::owners(&self.ctx, self.own_start()?).nth(hops - 1)?;
+                self.ancestor_local(hops, disp)?
+            };
+            if scalar_width(&kind)? != width {
+                return None;
+            }
+            if width == 2 {
+                return Some((Argument::Scalar(name, kind), pos + hops as i64 + 1));
+            }
+            (name, kind)
+        };
+        let rest = &code[hops + 1..];
+        let next = pos + hops as i64 + 1;
+        if rest.first()?.raw == [0x50] && scalar_width(&kind) == Some(1) {
+            return Some((Argument::Scalar(name, kind), next + 1));
+        }
+        // A byte load from a word-sized value slot selects its signed low byte.
+        if let Some([cbw, cwd, xor, sub, push]) = rest.get(..5) {
+            if cbw.raw == [0x98] && cwd.raw == [0x99] && xor.raw == [0x31, 0xd0]
+                && sub.raw == [0x29, 0xd0] && push.raw == [0x50] && scalar_width(&kind).is_some()
+            {
+                let byte = if kind == "shortint" { name } else { format!("ShortInt({name})") };
+                return Some((Argument::Scalar(format!("Abs({byte})"), "integer".into()), next + 5));
+            }
+        }
+        let [extend, scale, push] = rest.get(..3)? else { return None };
+        if push.raw != [0x50] || !matches!((kind.as_str(), extend.raw.as_slice()),
+            ("byte", [0x30, 0xe4]) | ("shortint", [0x98]))
+        {
             return None;
         }
-        let value = match (widened, source) {
-            (true, ImulSource::Register(0)) if code[1].raw == [0x30, 0xe4] => {
-                let depth = self.frame_disp(pos, 0x8a, 0)?;
-                self.scalar_local_text(-depth, &["byte"])?
+        let factor = if let Some((0, ImulSource::Register(0), n)) = imul_immediate(scale) {
+            multiplier(n)?
+        } else {
+            let shift = shift_immediate(scale)?;
+            if shift.op != "shl" || shift.rm != 0xc0 || shift.width != 2 || !(2..=14).contains(&shift.count) {
+                return None;
             }
-            (false, ImulSource::Frame(offset)) => self.scalar_local_text(offset, &["word", "integer"])?,
-            _ => return None,
+            1 << shift.count
         };
-        Some((Argument::Product(format!("{value} * {factor}")), pos + at as i64 + 2))
+        Some((Argument::Product(format!("{name} * {factor}")), next + 3))
     }
 
     /// Validate each load against the proven chain of lexical owners.
-    fn scalar_link_target(&self, mut at: usize) -> Option<(i64, i64)> {
-        let mut owner = self.own_start()?;
-        if self.insns.get(at)?.raw != [0x55] {
-            if !self.has_link() || self.insns[at].raw != [0x8b, 0x7e, 4] {
+    fn scalar_link_target(&self, at: usize) -> Option<(i64, i64)> {
+        let code = self.insns.get(at..)?;
+        let caller = self.own_start()?;
+        let (owner, push) = if code.first()?.raw == [0x55] {
+            (caller, 0)
+        } else {
+            let hops = matrix_call::link(code)?;
+            if !self.has_link() || code.get(hops)?.raw != [0x57] {
                 return None;
             }
-            loop {
-                owner = *self.ctx.nested_owners.get(&owner)?;
-                at += 1;
-                match self.insns.get(at)?.raw.as_slice() {
-                    [0x36, 0x8b, 0x7d, 4] => continue,
-                    [0x57] => break,
-                    _ => return None,
-                }
-            }
-        }
-        let call = self.insns.get(at + 1)?;
+            (crate::nested::parameters::owners(&self.ctx, caller).nth(hops - 1)?, hops)
+        };
+        let call = code.get(push + 1)?;
         let target = call.branch_target?;
         if !matches!(call.raw.as_slice(), [0xe8, _, _]) || self.ctx.nested_owners.get(&target)? != &owner {
             return None;
@@ -67,7 +142,7 @@ impl Engine {
             if push_immediate(insn).is_some() {
                 args.push(Argument::Immediate(insn));
                 at += 1;
-            } else if let Some((arg, next)) = self.pushed_product(at) {
+            } else if let Some((arg, next)) = self.pushed_scalar(at) {
                 args.push(arg);
                 at = next;
             } else {
@@ -88,24 +163,34 @@ impl Engine {
         let start = self.insns[pos as usize].addr;
         let stop = self.take(pos, end - start)?;
         let code = &self.insns[pos as usize..stop as usize];
-        if code.iter().any(|i| i.reloc) || code.windows(2).any(|p| {
-            p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr)
+        if code.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr)) || code.windows(2).any(|p| {
+            p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr)
         }) {
             return None;
         }
         let mut items = Vec::new();
-        for (i, (arg, slot)) in args.into_iter().zip(slots).enumerate() {
-            if slot.size != 2 || slot.offset != 4 + 2 * (slots.len() - i) as i64
-                || slot.is_var || slot.is_link || slot.is_result
+        let mut offset = link.offset + link.size;
+        for (arg, slot) in args.into_iter().zip(slots).rev() {
+            let address = matches!(arg, Argument::Address(..));
+            if slot.size != (if address { 4 } else { 2 }) || slot.offset != offset
+                || slot.is_var != address || slot.is_link || slot.is_result
             {
                 return None;
             }
+            offset += slot.size;
             items.push(match arg {
                 Argument::Immediate(insn) => literal_call::argument(insn, slot)?,
                 Argument::Product(text) if matches!(slot.typename.as_str(), "Word" | "Integer") => text,
+                Argument::Address(name, kind) | Argument::Scalar(name, kind)
+                    if slot.typename.eq_ignore_ascii_case(&kind) => name,
+                Argument::Address(name, kind) if slot.typename == "Byte" && scalar_width(&kind) == Some(2) =>
+                    format!("Byte({name})"),
+                Argument::Scalar(name, kind) if slot.typename == "Byte" && kind == "shortint" =>
+                    format!("Byte({name})"),
                 _ => return None,
             });
         }
+        items.reverse();
         let line = format!("  {}({});", own_name(&self.ctx, target), items.join(", "));
         (line.len() <= STATEMENT_CAP).then_some((stop, line))
     }
@@ -156,6 +241,60 @@ mod tests {
         let mut owner = scan(0x7a, &[0x6a, 1, 0x6a, 2, 0x6a, 3, 0x55, 0xe8, 0x7c, 0xff]);
         owner.ctx.slots.clear();
         assert_eq!(owner.linked_scalar_call(0), Some((5, "  P0000(1, 2, 3);".into())));
+    }
+
+    #[test]
+    fn low_byte_reference_and_signed_absolute_value() {
+        // TPC 7.0 {$G+}: the caller has A0: Integer. A var Byte
+        // argument takes the address of the same low byte that CBW reads.
+        let mut e = scan(0x21, &[
+            0x8d, 0x7e, 6, 0x16, 0x57, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xd3, 0xff,
+            0x8a, 0x46, 6, 0x98, 0x99, 0x31, 0xd0, 0x29, 0xd0, 0x50, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xc2, 0xff,
+        ]);
+        let value = ParamSlotMirror {
+            offset: 6, size: 2, typename: "Integer".into(), is_link: false, ..e.ctx.slots[0].clone()
+        };
+        let link = e.ctx.slots[0].clone();
+        e.ctx.slots.insert(0, value.clone());
+        e.ctx.params.insert(0, vec![ParamSlotMirror {
+            size: 4, is_var: true, typename: "Byte".into(), ..value.clone()
+        }, link.clone()]);
+        assert_eq!(e.linked_scalar_call(0), Some((6, "  P0000(Byte(A0));".into())));
+        assert_eq!(e.linked_scalar_call(6), None);
+        e.ctx.params.insert(0, vec![value, link]);
+        assert_eq!(e.linked_scalar_call(0), None);
+        assert_eq!(e.linked_scalar_call(6), Some((15, "  P0000(Abs(ShortInt(A0)));".into())));
+        e.ctx.slots[0].is_var = true;
+        assert_eq!(e.linked_scalar_call(6), None);
+    }
+
+    #[test]
+    fn hidden_link_and_ancestor_argument_have_independent_depths() {
+        let mut e = scan(0x21, &[
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xfe, 0x50,
+            0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 0x57, 0xe8, 0xcc, 0xff,
+        ]);
+        e.ctx.nested_owners.extend([(0x72, 0x80), (0, 0x80)]);
+        e.ctx.params[&0].drain(..2);
+        e.ctx.outer_frames.entry(0x1d).or_default().insert(2, ("Row".into(), "byte".into()));
+        assert_eq!(e.linked_scalar_call(0), Some((7, "  P0000(Row);".into())));
+        e.insns[1].raw[3] = 6;
+        assert_eq!(e.linked_scalar_call(0), None);
+        let owner_slots = e.ctx.params[&0].clone();
+        e.ctx.params.insert(0x72, owner_slots);
+        assert_eq!(e.linked_scalar_call(0), Some((7, "  P0000(A0);".into())));
+        e.ctx.nested_owners.remove(&0x72);
+        assert_eq!(e.linked_scalar_call(0), None);
+    }
+
+    #[test]
+    fn shifted_byte_product_between_immediates() {
+        let mut e = scan(0x21, &[
+            0x6a, 0, 0x8a, 0x46, 0xff, 0x30, 0xe4, 0xc1, 0xe0, 4, 0x50, 0x6a, 0x95,
+            0x8b, 0x7e, 4, 0x57, 0xe8, 0xcb, 0xff,
+        ]);
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(9));
+        assert_eq!(e.found.flats[&0x21].1[0], "  P0000(0, L1 * 16, 149);");
     }
 
     #[test]

@@ -4,7 +4,7 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help::{imul_immediate, own_name, ImulSource};
 use crate::s6::MInsn;
 
-fn ss(ins: &MInsn, op: u8, short: u8) -> Option<i64> {
+pub(super) fn ss(ins: &MInsn, op: u8, short: u8) -> Option<i64> {
     match ins.raw.as_slice() {
         [0x36, o, m, d] if *o == op && *m == short => Some(i64::from(*d as i8)),
         [0x36, o, m, l, h] if *o == op && *m == short + 0x40 => {
@@ -20,7 +20,7 @@ fn stride(ins: &MInsn, source: ImulSource) -> Option<i64> {
     (operand == source && n > 2 && !(n as u64).is_power_of_two()).then_some(n)
 }
 
-fn link(code: &[MInsn]) -> Option<usize> {
+pub(super) fn link(code: &[MInsn]) -> Option<usize> {
     if code.first()?.raw != [0x8b, 0x7e, 4] {
         return None;
     }
