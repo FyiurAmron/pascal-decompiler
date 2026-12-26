@@ -98,6 +98,10 @@ impl Engine {
         }
         let name = format!("Words{anchor}");
         let view = crate::ancestor_arrays::absolute_view("array[0..1] of Word", &anchor);
+        self.checked_pair_view(name, view)
+    }
+
+    fn checked_pair_view(&self, name: String, view: String) -> Option<(String, String)> {
         if self.ctx.index_views.get(&name).is_some_and(|old| old != &view)
             || self.ctx.frame_locals.values().any(|(local, _)| local.eq_ignore_ascii_case(&name))
         {
@@ -294,7 +298,11 @@ impl Engine {
         if reload {
             body = &body[..body.len() - 1];
         }
-        let pair_len = if element_last { 0 } else if visible.last()?.is_var { 3 } else { 2 };
+        // A bounded parent string needs an absolute view for a plain
+        // var string formal. TPC reloads DI after pushing its SS address.
+        let formal = visible.last()?;
+        let var_text = formal.is_var && formal.typename == "string";
+        let pair_len = if var_text { 4 } else if element_last { 0 } else if formal.is_var { 3 } else { 2 };
         let (mut prefix, pair) = body.split_at(body.len().checked_sub(pair_len)?);
         let outer = pair.first().is_some_and(|p| p.raw.first() == Some(&0x36));
         let mut hops = 0;
@@ -321,6 +329,23 @@ impl Engine {
             return None;
         }
         let string_pair = scalars.last()?.typename == "string";
+        let view = if var_text {
+            if !reload || formal.size != 4 || formal.capacity.unwrap_or(255) != 255
+                || !scalars.iter().all(word)
+                || self.scalar_link_target(pos as usize + body.len())? != (target, call.end())
+                || code[..=at].iter().any(|i| self.ctx.unlifted_sites.contains(&i.addr))
+            {
+                return None;
+            }
+            let (disp, anchor, cap) = self.outer_string_arm(pos + prefix.len() as i64)?;
+            if cap >= 255 || crate::frame_layout::declared_depth(&anchor, "string") != Some(-disp) {
+                return None;
+            }
+            let view = crate::ancestor_arrays::absolute_view("string", &anchor);
+            Some(self.checked_pair_view(format!("Text{anchor}"), view)?)
+        } else if string_pair && tail.len() == 2 && tail.iter().all(word) {
+            self.pair_word_view(pair, hops)
+        } else { None };
         if string_pair && (!di || !outer || !scalars[..scalars.len() - 1].iter().all(word)
             || self.ret_of.get(&target) != Some(&(visible.first()?.offset + visible.first()?.size - 4)))
         {
@@ -368,11 +393,12 @@ impl Engine {
         if !prefix.is_empty() {
             return None;
         }
-        let view = if string_pair && tail.len() == 2 && tail.iter().all(word) {
-            self.pair_word_view(pair, hops)
-        } else { None };
         if let Some((name, _)) = &view {
-            args.extend([format!("{name}[1]"), format!("{name}[0]")]);
+            if var_text {
+                args.push(name.clone());
+            } else {
+                args.extend([format!("{name}[1]"), format!("{name}[0]")]);
+            }
         } else if !element_last {
             args.extend(self.pair_actuals(pair, tail, hops)?);
         }
@@ -407,6 +433,30 @@ mod tests {
         let mut ctx = SpanCtx { g_plus: true, spans: vec![target], body_end: code.len() as i64, ..Default::default() };
         ctx.params.insert(target, slots);
         Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn bounded_parent_string_as_sibling_var_argument() {
+        let mut link = slot(4, "Word");
+        link.is_link = true;
+        let mut text = slot(6, "string");
+        text.is_var = true;
+        let mut e = engine(vec![
+            0xff, 0x76, 6, 0x8b, 0x7e, 4, 0x81, 0xc7, 0xf6, 0xff, 0x16, 0x57,
+            0x8b, 0x7e, 4, 0x57,
+        ], vec![slot(10, "Word"), text, link.clone()]);
+        e.ctx.spans.push(0);
+        e.ctx.slots = vec![slot(6, "Word"), link];
+        e.ctx.outer_frames.entry(0).or_default().insert(10, ("L10".into(), "string[5]".into()));
+        e.ctx.nested_owners.extend([(0, 512), (256, 384)]);
+        assert_eq!(e.forward_pair_call(0), None);
+        e.ctx.nested_owners.insert(256, 512);
+        e.ctx.index_views.insert("TextL10".into(), "Word absolute L2".into());
+        assert_eq!(e.forward_pair_call(0), None);
+        e.ctx.index_views.clear();
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(8));
+        assert_eq!(e.ctx.index_views["TextL10"], "string absolute L10");
+        assert_eq!(e.found.flats[&0].1, ["  P0100(A0, TextL10);"]);
     }
 
     #[test]
