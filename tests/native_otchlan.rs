@@ -623,11 +623,11 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn large_executable_pre_entry_data_is_compiled_and_wrapped() {
         let text = main_source();
-        // A procedure lists its strings only if assembly still names one.
+        // The leading string must enter the pool before the nested call's argument.
         assert!(text.contains("begin\n{ code at 0005h..00ACh }") && text.contains("begin\n{ code at 00B1h..0132h }"));
-        assert!(text.contains("{ code-referenced Pascal short string at 676Ch }"));
-        assert!(!text.contains("Pascal short string at 0921h"));
-        assert_eq!(text.matches("Pascal short string at ").count(), 73);
+        assert!(text.contains("WriteLn('Przysobie masz ', TPD0D57.P6877(';', G15DA),"));
+        assert!(!text.contains("Pascal short string at "));
+        assert!(!text.contains("if False then"));
         assert!(text.contains("for B00DA := 1 to 5 do G1270[B00DA].F0000 := '****';"));
         assert!(text.contains("for G01AE := 1 to 2000 do G37AD[B00DA] := 0;"));
         assert!(!text.contains("db 8Bh, 0F8h"));

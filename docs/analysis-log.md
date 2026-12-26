@@ -13289,6 +13289,19 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 OTCHLAN.PAS, procedure at 6B23h: `WriteLn` recorded
+  the `';'` argument to `P6877` before the preceding string. This
+  reversed entries 32 and 33 (zero-based) in a run of 73 literals.
+  Removing all 73 `if False then` statements in a copy yielded the
+  same executable as the unedited copy under direct TPC 7.0 and
+  7.01 builds. Those direct builds differed from the original EXE.
+  The Rust renderer now records strings as it visits each argument
+  and commits their order once the statement fits. The fallback stays
+  available for procedures that still need to force pool order.
+  The compiler-independent OTCHLAN.PAS lost exactly those statements
+  and their 73 comments. The Rust default of tests/de.sh reproduced
+  OTCHLAN.EXE, DIGIWARR.EXE and BOMBKI/BOMBKI.EXE with matching SHA-256
+  ledgers. Standalone BOMBKI main smoke: 1.043 s wall.
 - 2026-12-26 Rust DIGIWARR.EXE at c4a43977: 8,542 assembly lines in 703
   blocks. The three P0771 equality branches now use the Byte selector,
   reducing TPD0BB0 to 83 assembly lines. The source plan retained 178

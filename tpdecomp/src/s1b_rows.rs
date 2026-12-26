@@ -1849,13 +1849,6 @@ impl Engine {
         if statement.is_none() {
             return RowVerdict::Abort;
         }
-        for group in groups.iter() {
-            if let s1a::WriteGroup::Str(seg, off) = group {
-                if seg == "cs" && !self.note_literal(*off) {
-                    return RowVerdict::Abort;
-                }
-            }
-        }
         let stop = stop.unwrap();
         let first_addr = self.insns[pos as usize].addr;
         let end = insn_end(&self.insns[(stop - 1) as usize]);

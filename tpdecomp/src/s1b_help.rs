@@ -3656,11 +3656,15 @@ pub fn render_write(
     }
     let file_name = text_file_name(ctx, file_off)?;
     let mut args = Vec::with_capacity(groups.len());
+    // TPC pools direct strings and nested call arguments in source order.
+    // Commit their first uses only after the entire statement fits.
+    let mut literals = Vec::new();
     for group in groups.iter() {
         match group {
             WriteGroup::Str(seg, off) => {
                 if seg == "cs" {
                     let literal = ctx.record_text.get(off)?;
+                    literals.push(*off);
                     args.push(pas_string_literal(literal));
                 } else if seg == "ss" {
                     if let Some(temp) = ctx.param_temps.get(off) {
@@ -3869,7 +3873,7 @@ pub fn render_write(
                     &ctx.variables,
                     &ctx.record_text,
                     &ctx.prefix,
-                    order,
+                    &mut literals,
                     &ctx.frame_locals,
                     &ctx.slots,
                     &ctx.table_layouts,
@@ -3961,6 +3965,11 @@ pub fn render_write(
     );
     if folded.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
         return None;
+    }
+    for off in literals {
+        if !order.contains(&off) {
+            order.push(off);
+        }
     }
     Some(folded)
 }

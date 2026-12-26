@@ -53,7 +53,6 @@ fn render_write() {
         (Cbw(0x106, 0), false, Some("  Write(F, ShortInt(GB));")),
         (Cbw(0x108, 0), false, Some("  Write(F, GS);")),
         (LLocal(12, false), false, None),
-        (Str("cs".into(), 0), false, Some("  Write(F, 'hi');")),
         (Char(65), false, Some("  Write(F, 'A');")),
         (Char(0), false, Some("  Write(F, #0);")),
         (Unknown, false, None),
@@ -61,12 +60,41 @@ fn render_write() {
         check(&mut ctx, &[group], -8, writeln, &std, want.as_ref().map(std::slice::from_ref));
     }
     check(&mut ctx, &[], -8, false, &std, Some(&["  Write(F);"]));
+    let mut order = Vec::new();
+    let groups = [Str("cs".into(), 0)];
+    let lines = render(&mut ctx, -8, &groups, false, &[], &mut order, &std, &Default::default());
+    assert_eq!(lines.unwrap(), ["  Write(F, 'hi');"]);
+    assert_eq!(order, [0]);
     // The bridge reads this set from Python's STANDARD_FILES; the native API
     // takes a set directly.
     let std = [0x6a2].into();
     check(&mut ctx, &[Long(0x100, 0)], 0x6a2, false, &std, None);
     ctx.variables.insert(0x6a2, ("Out".into(), "text".into()));
     check(&mut ctx, &[Long(0x100, 0)], 0x6a2, false, &std, Some(&["  Write(GI);"]));
+}
+
+#[test]
+fn write_pools_nested_arguments_between_direct_literals() {
+    use WriteGroup::*;
+    let mut ctx = context(false);
+    ctx.frame_locals = names([(8, "F", "text")]).collect();
+    ctx.record_text.extend([(10, b"before".to_vec()), (20, b";".to_vec()), (30, b"after".to_vec())]);
+    ctx.results.insert(64, "Word".into());
+    ctx.params.insert(64, vec![ParamSlotMirror {
+        offset: 6, size: 4, is_var: false, typename: "string".into(), capacity: None,
+        is_link: false, is_result: false,
+    }]);
+    // mov di,20; push cs; push di
+    let code = tpdecomp_rs::s6::disassemble_rs(&[0xbf, 20, 0, 0x0e, 0x57], 0, &Default::default());
+    let groups = [
+        Str("cs".into(), 10),
+        WordCall { target: 64, raw_args: vec![("far".into(), 2, 0)], width: 0 },
+        Str("cs".into(), 30), Str("cs".into(), 10),
+    ];
+    let mut order = vec![3];
+    let lines = render(&mut ctx, -8, &groups, true, &code, &mut order, &HashSet::new(), &Default::default());
+    assert_eq!(lines.unwrap(), ["  WriteLn(F, 'before', P0040(';'), 'after', 'before');"]);
+    assert_eq!(order, [3, 10, 20, 30]);
 }
 
 #[test]
