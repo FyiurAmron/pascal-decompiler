@@ -68,6 +68,10 @@ impl Engine {
                 format!("@{buffer}"),
             [first, last] if !single && first.offset == 12 && last.offset == 8 => {
                 match (first.typename.as_str(), first.is_var, last.typename.as_str(), last.is_var) {
+                    ("Byte", true, "Byte", true) if !global => {
+                        let byte = self.buffer_element(pos, outer)?;
+                        format!("{byte}, {buffer}")
+                    }
                     ("Byte", true, "Pointer", false) if !global => {
                         let byte = self.buffer_element(pos, outer)?;
                         format!("{byte}, @{buffer}")

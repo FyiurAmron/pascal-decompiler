@@ -7,6 +7,8 @@ use crate::span::MInsn;
 
 #[path = "membership_index.rs"]
 mod index;
+#[path = "coordinate_guard.rs"]
+mod coordinate_guard;
 
 struct Test {
     text: String,
@@ -215,9 +217,22 @@ impl Engine {
             return None;
         }
         let start = pos as usize;
+        if self.insns.get(start)?.raw.first() == Some(&0x8a) {
+            if let Some(stop) = self.coordinate_guard(start, start, None) {
+                return Some(stop);
+            }
+        }
         let Test { mut text, memory, hit, mut miss, mut next, indexed, signed_labels } = self.membership_test(start)?;
         if self.insns.get(next)?.addr == miss {
-            if indexed.is_some() {
+            if let Some(member) = &indexed {
+                if signed_labels.is_none() && member.key.is_none() && member.view.is_some() {
+                    if let Some(stop) = self.coordinate_guard(start, next, Some((&text, hit))) {
+                        if let Some((name, view)) = member.view.clone() {
+                            self.ctx.index_views.insert(name, view);
+                        }
+                        return Some(stop);
+                    }
+                }
                 return self.replace_excluded_char(start, next, hit, &text);
             }
             // (X in A) or ((X in B) and (G = K))

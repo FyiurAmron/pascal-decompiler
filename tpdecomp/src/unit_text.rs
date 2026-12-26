@@ -226,6 +226,7 @@ pub(crate) fn render_linked_procedures_with_relay(
         crate::nested::unit::recover(&bodies.procedures, &mut context, &excluded, init);
         crate::nested::literal_links::propagate(&bodies.procedures, &mut context, &excluded, init, &plan.records);
         crate::s1b::Engine::refine_row_parameters(&bodies.procedures, &mut context);
+        crate::s1b::Engine::refine_coordinate_parameters(&bodies.procedures, &mut context);
         crate::nested::parameters::prepare_names(&mut context);
     }
     let io_checked = bodies.procedures.iter().flat_map(|body| &body.instructions).any(|insn| {

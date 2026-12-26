@@ -1013,7 +1013,7 @@ impl Engine {
         }
         let statement =
             cond.map(|text| format!("  if {text} then")).unwrap_or_default();
-        if ok && statement.len() > STATEMENT_CAP {
+        if ok && statement.lines().any(|line| line.len() > STATEMENT_CAP) {
             ok = false;
         }
         if ok {
@@ -1419,7 +1419,7 @@ impl Engine {
             return None;
         }
         let header = format!("  if {cond} then");
-        if header.len() > STATEMENT_CAP {
+        if header.lines().any(|line| line.len() > STATEMENT_CAP) {
             return None;
         }
         let header_stop = self.insns[(stop - 1) as usize].end();

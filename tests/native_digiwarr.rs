@@ -234,14 +234,14 @@ fn nested_character_position_uses_the_same_string() {
 }
 
 #[test]
-fn nested_buffer_pairs_cover_the_unused_pointer_slot() {
+fn nested_buffer_pairs_distinguish_pointer_and_var_slots() {
     let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
-    for name in ["P357A", "P6EF7"] {
-        assert!(unit.contains(&format!("procedure {name}(var A0_{name}: Byte; A1: Pointer; A2: Byte);")));
+    for (name, second, address) in [("P357A", "A1: Pointer", "@"), ("P6EF7", "var A1_P6EF7: Byte", "")] {
+        assert!(unit.contains(&format!("procedure {name}(var A0_{name}: Byte; {second}; A2: Byte);")));
         let calls: Vec<_> = unit.lines().map(str::trim).filter(|s| s.starts_with(&format!("{name}("))).collect();
         assert_eq!(calls.len(), 2);
-        assert!(calls[0].contains(", @") && calls[0].ends_with(", 1);"));
-        assert!(calls[1].contains(", @") && calls[1].ends_with(", 2);"));
+        assert_eq!(calls[0], format!("{name}(Pad4[418], {address}Pad6[0], 1);"));
+        assert_eq!(calls[1], format!("{name}(Pad6[0], {address}Pad4[418], 2);"));
     }
 }
 
