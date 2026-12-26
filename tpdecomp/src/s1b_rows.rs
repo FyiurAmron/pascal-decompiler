@@ -15,6 +15,44 @@ use crate::s1b_nest::{StrOperand, TablePart};
 use crate::span::{MInsn, has_pfx};
 use crate::x86_ids::{X86_INS_CALL, X86_INS_CMP, X86_INS_DEC, X86_INS_INC, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_LCALL, X86_INS_LES, X86_INS_MOV, X86_INS_PUSH, X86_INS_XOR};
 
+#[cfg(test)]
+mod repeat_local_long_eq_tests {
+    use crate::s1b::{Engine, SpanCtx};
+
+    fn example() -> Engine {
+        // Static TPC 7.01: var G: LongInt; procedure P; var I: Integer;
+        // begin I := 1; repeat {20 copies of Inc(G)} until I = G end;
+        let mut code = [0x83, 6, 0x50, 0, 1, 0x83, 0x16, 0x52, 0, 0].repeat(20);
+        code.extend([
+            0x8b, 0x46, 0xfe, 0x99, 0x3b, 0x16, 0x52, 0, 0x74, 3, 0xe9, 0x2b, 0xff,
+            0x3b, 6, 0x50, 0, 0x74, 3, 0xe9, 0x22, 0xff,
+        ]);
+        let mut ctx = SpanCtx::default();
+        ctx.body_end = code.len() as i64;
+        ctx.frame_locals.insert(2, ("I".into(), "integer".into()));
+        ctx.variables.insert(0x50, ("G".into(), "longint".into()));
+        Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn matches_two_near_back_edges() {
+        let mut e = example();
+        assert_eq!(e.repeat_local_long_eq(40), Some(48));
+        assert_eq!(e.found.repeats.get(&200), Some(&(0, 222, "  until I = G;".into())));
+    }
+
+    #[test]
+    fn rejects_split_targets_and_external_entry() {
+        let mut e = example();
+        e.insns[47].branch_target = Some(5);
+        assert_eq!(e.repeat_local_long_eq(40), None);
+        let mut e = example();
+        e.jumpers.entry(e.insns[45].addr).or_default().push(0);
+        assert_eq!(e.repeat_local_long_eq(40), None);
+        assert!(e.consumed.is_empty());
+    }
+}
+
 impl From<&s1a::MoveBufTarget> for MoveBufTarget {
     /// Matcher buffer targets spell render-side (absolute
     /// offsets render numerically, exactly like `{}`).
@@ -6016,8 +6054,54 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // TPC expands each failed half of Integer = LongInt into a near
+    // back edge. The first JE skips only the high-half back edge.
+    fn repeat_local_long_eq(&mut self, pos: i64) -> Option<i64> {
+        let tail = self.insns.get(pos as usize..pos as usize + 8)?;
+        let [load, cwd, high, skip, back, low, exit, last] = tail else { return None };
+        let ("local", depth) = s1a::widen_operand(&load.raw, true, true)? else {
+            return None;
+        };
+        let top = back.branch_target?;
+        let end = last.end();
+        if depth < 2 || (depth <= 128) != (load.raw.len() == 3)
+            || cwd.raw != [0x99] || skip.raw != [0x74, 3] || exit.raw != [0x74, 3]
+            || skip.branch_target != Some(low.addr) || exit.branch_target != Some(end)
+            || !back.raw.starts_with(&[0xe9]) || !last.raw.starts_with(&[0xe9])
+            || last.branch_target != Some(top) || top >= load.addr
+            || top - skip.end() >= -128 || tail.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        let [0x3b, 0x16, h0, h1] = high.raw.as_slice() else { return None };
+        let [0x3b, 0x06, l0, l1] = low.raw.as_slice() else { return None };
+        let off = i64::from(u16::from_le_bytes([*l0, *l1]));
+        if i64::from(u16::from_le_bytes([*h0, *h1])) != off + 2 {
+            return None;
+        }
+        let lhs = s1b_help::widen_name(&self.ctx, "local", depth, &["integer"])?;
+        let rhs = s1b_help::widen_name(&self.ctx, "global", off, &["longint"])?;
+        let line = format!("  until {lhs} = {rhs};");
+        let stop = self.take(pos, end - load.addr)?;
+        if line.len() > crate::s1b::STATEMENT_CAP || !self.loop_ok(top, pos, end)
+            || tail[1..].iter().any(|i| {
+                self.jumpers.get(&i.addr).is_some_and(|sources| {
+                    sources.iter().any(|&src| i.addr != low.addr || src != skip.addr)
+                })
+            })
+        {
+            return None;
+        }
+        self.consumed.extend(pos..stop);
+        self.found.repeats.insert(load.addr, (top, end, line));
+        Some(stop)
+    }
+
     /// Twin of `attempt_repeat_near`: near repeat terminator.
     pub fn attempt_repeat_near(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.repeat_local_long_eq(pos) {
+            return RowVerdict::Commit(stop);
+        }
         // The main-body renderer leaves near numeric loop tails in BASM.
         if self.ctx.main_body {
             return RowVerdict::Next;
