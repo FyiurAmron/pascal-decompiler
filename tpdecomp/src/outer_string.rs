@@ -187,6 +187,9 @@ impl Engine {
         if let Some(stop) = self.outer_string_pos(pos) {
             return Some(stop);
         }
+        if let Some(stop) = self.outer_copy_val(pos) {
+            return Some(stop);
+        }
         if let Some(stop) = self.indexed_outer_assignment(pos) {
             return Some(stop);
         }
@@ -208,6 +211,40 @@ impl Engine {
             return None;
         }
         self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
+    // Copy leaves its hidden result pointer on the stack as Val's source.
+    fn outer_copy_val(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..pos as usize + 19)?;
+        let (temp, 6) = crate::m1::lea_str_arm(code, 0)? else { return None };
+        if !self.ctx.allow_temps || self.ctx.system_seg.is_none()
+            || !self.is_helper(&code[13], "str_copy_fn") || !self.is_helper(&code[17], "val_core")
+            || temp < 256 || temp != self.ctx.sub_sp || !self.temp_scratch_free(temp, None)
+            || self.ctx.frame_locals.keys().chain(self.ctx.param_temps.keys()).any(|&d| d > temp - 256)
+            || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr))
+        {
+            return None;
+        }
+        let (_, source, _) = self.outer_string_arm(pos + 3)?;
+        let byte_arg = |at: usize| {
+            let &[0x8a, 0x46, disp @ 128..=255] = code[at].raw.as_slice() else { return None };
+            if code[at + 1].raw != [0x30, 0xe4] || code[at + 2].raw != [0x50] {
+                return None;
+            }
+            self.scalar_local_text(i64::from(disp as i8), &["byte"])
+        };
+        let index = byte_arg(7)?;
+        let count = byte_arg(10)?;
+        let (depth, 5) = crate::m1::lea_str_arm(code, 14)? else { return None };
+        let error = self.scalar_local_text(-depth, &["word", "integer"])?;
+        let &[0x89, 0x46, disp @ 128..=254] = code[18].raw.as_slice() else { return None };
+        let result = self.scalar_local_text(i64::from(disp as i8), &["word", "integer"])?;
+        let stop = self.straight_group(pos, code.len())?;
+        let line = format!("  Val(Copy({source}, {index}, {count}), {result}, {error});");
+        self.commit_line(pos, stop, line)?;
+        self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(1);
+        self.ctx.chain_temps.push((temp, 1));
         Some(stop)
     }
 
@@ -309,6 +346,34 @@ mod tests {
         ctx.record_text.insert(12, b"Hi".to_vec());
         ctx.frame_locals.insert(258, ("L258".into(), "string".into()));
         Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn val_of_outer_copy_requires_byte_args_and_word_outputs() {
+        let mut e = example(b"\x8d\xbe\xf0\xfe\x16\x57\x8b\x7e\x04\x81\xc7\xea\xff\x16\x57\
+            \x8a\x46\xff\x30\xe4\x50\x8a\x46\xfe\x30\xe4\x50\x9a\x09\x00\x03\x00\
+            \x8d\x7e\xfa\x16\x57\x9a\x0a\x00\x03\x00\x89\x46\xfc");
+        e.ctx.allow_temps = true;
+        e.ctx.sub_sp = 272;
+        e.ctx.frame_locals.clear();
+        for (depth, name, kind) in [(1, "I", "byte"), (2, "N", "byte"), (4, "V", "integer"), (6, "Err", "word")] {
+            e.ctx.frame_locals.insert(depth, (name.into(), kind.into()));
+        }
+        for (off, name) in [(9, "str_copy_fn"), (10, "val_core")] {
+            e.ctx.helpers.insert(off, HelperMirror {
+                name: name.into(), pops: 8, framed: true, note: String::new(),
+            });
+        }
+        e.insns[18].raw[2] = 0xfe;
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[18].raw[2] = 0xfc;
+        e.insns[10].raw[2] = 0xfc;
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[10].raw[2] = 0xfe;
+        assert!(e.ctx.chain_temps.is_empty());
+        assert_eq!(e.outer_string_assignment(0), Some(19));
+        assert_eq!(e.found.flats[&0].1, ["  Val(Copy(L22, I, N), V, Err);"]);
+        assert_eq!(e.ctx.chain_temps, [(272, 1)]);
     }
 
     #[test]
