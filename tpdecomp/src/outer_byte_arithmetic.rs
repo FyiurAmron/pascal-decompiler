@@ -22,6 +22,15 @@ impl Engine {
         if !(self.ctx.compose || self.ctx.bundle_rows) || !self.ctx.g_plus || !self.has_link() {
             return None;
         }
+        if code.first()?.raw == [0x8b, 0x7e, 4] && code.get(1)?.raw.starts_with(&[0x36, 0x80]) {
+            return self.outer_byte_exit(pos);
+        }
+        if code.get(1)?.raw == [0x98] || code.get(3)?.raw == [0x8b, 0xd0] {
+            if let Some(stop) = self.signed_local_guard(pos) {
+                return Some(stop);
+            }
+        }
+        let code = self.insns.get(pos as usize..)?;
         if code.first()?.raw.first() == Some(&0xa0) {
             return self.outer_inc_choice(pos);
         }
@@ -79,6 +88,57 @@ impl Engine {
         let x = self.captured_byte(&code[n + 1], 0x88, 0x45)?;
         let y = self.captured_byte(code.get(n + 6)?, 0x88, 0x45)?;
         Some((n + 7, format!("  {x} := {a}; {y} := {b};")))
+    }
+
+    // TPC saves the unsigned byte in DX for equality. For a signed
+    // bound it compares in memory and keeps DI live into the store.
+    fn signed_local_guard(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let (cond, branch, store) = match code {
+            [link, rhs, zero, save, _, extend, cmp, jne, ..]
+                if link.raw == [0x8b, 0x7e, 4] && zero.raw == [0x30, 0xe4]
+                    && save.raw == [0x8b, 0xd0] && extend.raw == [0x98]
+                    && cmp.raw == [0x3b, 0xc2] && jne.raw.first() == Some(&0x75) =>
+            {
+                let src = self.local_al_byte(pos + 4, 0x8a)?;
+                let dst = self.captured_byte(rhs, 0x8a, 0x45)?;
+                (format!("ShortInt({src}) = {dst}"), jne, None)
+            }
+            [load, extend, link, cmp, jg, reload, dst, ..]
+                if extend.raw == [0x98] && link.raw == [0x8b, 0x7e, 4]
+                    && jg.raw.first() == Some(&0x7f) && load.raw == reload.raw =>
+            {
+                let src = self.local_al_byte(pos, 0x8a)?;
+                let limit = self.signed_outer_bound(ss(cmp, 0x3b, 0x45)?)?;
+                let name = self.captured_byte(dst, 0x88, 0x45)?;
+                let line = format!("  {name} := {src};");
+                if line.len() > crate::s1b::STATEMENT_CAP { return None }
+                (format!("ShortInt({src}) <= {limit}"), jg, Some(line))
+            }
+            _ => return None,
+        };
+        let span = &code[..if store.is_some() { 7 } else { 8 }];
+        let start = span[0].addr;
+        let end = span.last()?.end();
+        let target = branch.branch_target?;
+        if target < end || span.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || span.windows(2).any(|p| p[0].end() != p[1].addr
+                || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
+            || self.take(pos, end - start)? != pos + span.len() as i64
+        {
+            return None;
+        }
+        let body = branch.end();
+        let got = ("frame".into(), 0, 0, true, 1, branch.mnemonic.clone(), target, body - start);
+        if let Some(line) = store {
+            let stop = self.commit_cond(Some(got), pos, Some(&cond))?;
+            self.consumed.extend(stop..stop + 2);
+            self.found.flats.insert(body, (end, vec![line]));
+            Some(stop + 2)
+        } else {
+            self.commit_cond_else(pos, &got, &cond)
+                .or_else(|| self.commit_cond(Some(got), pos, Some(&cond)))
+        }
     }
 
     // The first comparison reuses DI from the captured store. Only the
@@ -152,6 +212,31 @@ impl Engine {
         self.found.gotos.insert(load.addr, (target, text, jump.end()));
         self.consumed.extend(pos..pos + 11);
         Some(pos + 11)
+    }
+
+    // The short JNE skips a near jump to the procedure epilogue.
+    fn outer_byte_exit(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..pos as usize + 4)?;
+        let [link, cmp, skip, jump] = code else { return None };
+        let (&value, operand) = cmp.raw.get(2..)?.split_last()?;
+        let target = jump.branch_target?;
+        if !matches!(operand.first(), Some(0x7d | 0xbd))
+            || skip.raw != [0x75, 3] || skip.branch_target != Some(jump.end())
+            || !matches!(jump.raw.as_slice(), [0xe9, _, _])
+            || target != self.ctx.body_end || target - jump.end() <= 127
+            || code.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || code.windows(2).any(|p| p[0].end() != p[1].addr
+                || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
+            || self.take(pos, jump.end() - link.addr)? != pos + 4
+        {
+            return None;
+        }
+        let (name, ty) = self.outer_local(crate::far_record::disp(operand)?)?;
+        let text = format!("  if {name} = {value} then Exit;");
+        if ty != "byte" || text.len() > crate::s1b::STATEMENT_CAP { return None }
+        self.found.gotos.insert(link.addr, (target, text, jump.end()));
+        self.consumed.extend(pos..pos + 4);
+        Some(pos + 4)
     }
 
     fn captured_byte(&self, ins: &MInsn, op: u8, mode: u8) -> Option<String> {
@@ -292,6 +377,37 @@ mod tests {
     use crate::model::ParamSlotMirror;
     use crate::s1b::SpanCtx;
 
+    // Static TPC 7.0, DIGIWARR P4437: equality followed by a bounded
+    // update. Shorten the unrelated then arm to one byte increment.
+    #[test]
+    fn signed_byte_choice_keeps_link_for_store() {
+        let bytes = b"\x8b\x7e\x04\x36\x8a\x85\x27\xf7\x30\xe4\x8b\xd0\
+            \x8a\x46\xff\x98\x3b\xc2\x75\x05\xfe\x46\xff\xeb\x16\
+            \x8a\x46\xff\x98\x8b\x7e\x04\x36\x3b\x85\x28\xf7\x7f\x08\
+            \x8a\x46\xff\x36\x88\x85\x27\xf7\x90";
+        let make = || {
+            let mut ctx = example().ctx;
+            ctx.body_end = 10 + bytes.len() as i64;
+            Engine::new(crate::s6::disassemble_rs(bytes, 10, &Default::default()), ctx, false)
+        };
+        let mut e = make();
+        assert_eq!(e.outer_byte_arithmetic(0), Some(8));
+        assert_eq!(e.found.conds[&10].1, "  if ShortInt(A) = B then");
+        assert!(e.found.elses.contains_key(&10));
+        assert_eq!(e.outer_byte_arithmetic(10), Some(17));
+        assert_eq!(e.found.conds[&35].1, "  if ShortInt(A) <= Integer(N) then");
+        assert_eq!(e.found.flats[&49].1, ["  B := A;"]);
+
+        for (index, byte, value) in [(2, 0, 0x31), (5, 0, 0x99), (12, 2, 6),
+            (14, 0, 0x77), (15, 2, 0xfe), (16, 1, 0x89)]
+        {
+            let mut e = make();
+            e.insns[index].raw[byte] = value;
+            assert_eq!(e.outer_byte_arithmetic(if index < 8 { 0 } else { 10 }), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
     // Static TPC 7.0 {$G+}, long displacements. The replacements
     // together linked byte-for-byte in the DIGIWARR project.
     fn example() -> Engine {
@@ -318,6 +434,31 @@ mod tests {
             ..Default::default()
         };
         Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn captured_exit_requires_byte_and_epilogue() {
+        let mut bytes = vec![
+            0x8b,0x7e,4, 0x36,0x80,0xbd,0x27,0xf7,2, 0x75,3, 0xe9,128,0,
+        ];
+        bytes.extend([0x90; 128]);
+        let make = || {
+            let mut ctx = example().ctx;
+            ctx.body_end = 10 + bytes.len() as i64;
+            Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false)
+        };
+        let mut e = make();
+        assert_eq!(e.outer_byte_arithmetic(0), Some(4));
+        assert_eq!(e.found.gotos[&10], (152, "  if B = 2 then Exit;".into(), 24));
+        let mut e = make();
+        e.ctx.body_end += 1;
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        let mut e = make();
+        e.insns[1].raw[3] = 0x28; // parent Word
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        let mut e = make();
+        e.label_addrs.insert(19);
+        assert_eq!(e.outer_byte_arithmetic(0), None);
     }
 
     #[test]

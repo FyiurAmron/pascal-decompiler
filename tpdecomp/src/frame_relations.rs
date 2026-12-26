@@ -164,7 +164,16 @@ impl Scan<'_> {
             if !self.eat(&[0x8b, 0xd0]) {
                 return None;
             }
-            let second = self.cell(0x8a)?;
+            let mut second = self.cell(0x8a)?;
+            // A captured Byte and a local Byte may have different
+            // extensions even when their declarations agree.
+            if self.link && self.engine.insns[start].raw == [0x8b, 0x7e, 4]
+                && !signed && second.1 == "byte"
+                && matches!(self.engine.insns[self.at - 1].raw.as_slice(), [0x8a, 0x46 | 0x86, ..])
+                && self.engine.insns.get(self.at)?.raw == [0x98]
+            {
+                second = (format!("ShortInt({})", second.0), "shortint".into());
+            }
             if signed == (second.1 == "shortint") {
                 return None;
             }
@@ -212,6 +221,43 @@ mod tests {
             ctx.frame_locals.insert(depth, (name.into(), kind.into()));
         }
         Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn signed_local_selection_keeps_link_for_the_store() {
+        let code = b"\x8b\x7e\x04\x36\x8a\x85\x70\xff\x30\xe4\x8b\xd0\
+            \x8a\x46\xfd\x98\x3b\xc2\x75\x05\xfe\x46\xfe\xeb\x16\
+            \x8a\x46\xfd\x98\x8b\x7e\x04\x36\x3b\x85\x72\xff\x7f\x08\
+            \x8a\x46\xfd\x36\x88\x85\x70\xff";
+        let sample = || {
+            let mut e = engine(code);
+            e.ctx.spans.push(0);
+            e.ctx.slots.push(ParamSlotMirror {
+                offset: 4, size: 2, is_var: false, typename: "Word".into(),
+                capacity: None, is_link: true, is_result: false,
+            });
+            e.ctx.frame_locals.insert(3, ("Row".into(), "byte".into()));
+            e.ctx.outer_frames.insert(0, [
+                (144, ("Saved".into(), "byte".into())),
+                (142, ("Limit".into(), "word".into())),
+            ].into());
+            e
+        };
+        let mut e = sample();
+        assert_eq!(e.frame_relation_guard(0), Some(8));
+        assert_eq!(e.found.conds[&0].1, "  if ShortInt(Row) = Saved then");
+        assert_eq!(e.found.elses[&0], (25, 47, 23));
+        assert_eq!(e.frame_relation_guard(10), Some(17));
+        assert_eq!(e.found.conds[&25].1, "  if ShortInt(Row) <= Integer(Limit) then");
+        assert_eq!(e.found.flats[&39].1, ["  Saved := Row;"]);
+        let mut e = sample();
+        e.jumpers.insert(39, vec![0]);
+        assert_eq!(e.frame_relation_guard(10), None);
+        assert!(e.consumed.is_empty());
+        let mut e = sample();
+        e.ctx.slots.clear();
+        assert_eq!(e.frame_relation_guard(0), None);
+        assert_eq!(e.frame_relation_guard(10), None);
     }
 
     #[test]
@@ -425,6 +471,40 @@ mod tests {
 }
 
 impl Engine {
+    // TPC reuses the link loaded for the bound to store the original
+    // byte. The sign extension belongs only to the comparison.
+    fn bounded_outer_copy(&mut self, pos: i64) -> Option<i64> {
+        let start = pos as usize;
+        let code = self.insns.get(start..start + 7)?;
+        if !matches!(code[0].raw.as_slice(), [0x8a, 0x46 | 0x86, ..])
+            || code[1].raw != [0x98] || code[2].raw != [0x8b, 0x7e, 4]
+            || !matches!(code[4].raw.as_slice(), [0x7f, 1..=127])
+            || code[5].raw != code[0].raw || !code[6].raw.starts_with(&[0x36, 0x88])
+        {
+            return None;
+        }
+        let mut scan = Scan { engine: self, at: start, link: false };
+        let (src, kind) = scan.cell(0x8a)?;
+        scan.at += 1;
+        let (bound, width) = scan.cell(0x3b)?;
+        scan.at += 2;
+        let (dst, dest_kind) = scan.cell(0x88)?;
+        let line = format!("  {dst} := {src};");
+        if kind != "byte" || width != "word" || dest_kind != "byte"
+            || line.len() > crate::s1b::STATEMENT_CAP
+        {
+            return None;
+        }
+        let stop = self.straight_group(pos, 7)?;
+        let jump = &code[4];
+        let got = ("frame".into(), 0, 0, false, 1, jump.mnemonic.clone(),
+            jump.branch_target?, jump.end() - code[0].addr);
+        let text = format!("ShortInt({src}) <= Integer({bound})");
+        let body = self.commit_cond(Some(got), pos, Some(&text))?;
+        self.commit_flat(body, stop, line);
+        Some(stop)
+    }
+
     // TPC 7.0 G+ keeps DI live across the conditional branch. Lift a
     // captured counter's step with its guard so no orphaned SS:[DI]
     // update remains. A local step is independent and uses the usual row.
@@ -542,6 +622,9 @@ impl Engine {
             return None;
         }
         let start = pos as usize;
+        if let Some(stop) = self.bounded_outer_copy(pos) {
+            return Some(stop);
+        }
         if self.insns[start].raw.first() == Some(&0x8b) {
             if let Some(stop) = self.bounded_byte_step(pos) {
                 return Some(stop);
@@ -580,6 +663,13 @@ impl Engine {
         let last = header.last()?;
         let length = last.end() - header[0].addr;
         let got = ("frame".into(), 0, 0, false, 1, last.mnemonic.clone(), target, length);
+        if scan.link && header[0].raw == [0x8b, 0x7e, 4] && header.len() == 8
+            && header[5].raw == [0x98] && last.raw.first() == Some(&0x75)
+        {
+            if let Some(stop) = self.commit_cond_else(pos, &got, &text) {
+                return Some(stop);
+            }
+        }
         self.commit_cond(Some(got), pos, Some(&text))
     }
 }
