@@ -14,6 +14,23 @@ use crate::x86_ids::{X86_INS_CALL, X86_INS_CMP, X86_INS_LCALL, X86_INS_MOV};
 
 type Test = (String, i64, i64);
 
+#[cfg(test)]
+#[test]
+fn local_string_length_loop_without_composition() {
+    // A NOP stands in for the append statement.
+    let bytes = [0x80, 0x7e, 0xf6, 8, 0x73, 3, 0x90, 0xeb, 0xf7];
+    let mut ctx = crate::s1b::SpanCtx {
+        g_plus: true, compose: false, body_end: 9, ..Default::default()
+    };
+    ctx.frame_locals.insert(10, ("S".into(), "string".into()));
+    let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+    assert_eq!(e.commit_while(0), Some(2));
+    assert_eq!(e.found.conds[&0], (9, "  while Length(S) < 8 do".into(), 6));
+    assert!(e.found.dropped.contains(&3));
+    e.ctx.frame_locals.insert(10, ("B".into(), "byte".into()));
+    assert!(e.length_test(0).is_none());
+}
+
 fn is_call(insn: &MInsn) -> bool {
     insn.id == X86_INS_LCALL || insn.id == X86_INS_CALL && !crate::span::has_pfx(&insn.raw, b"\xf2")
 }
@@ -95,7 +112,7 @@ impl Engine {
 
     fn commit_while(&mut self, pos: i64) -> Option<i64> {
         if self.ctx.g_plus {
-            if let Some((text, exit, length)) = self.last_char_test(pos) {
+            if let Some((text, exit, length)) = self.length_test(pos).or_else(|| self.last_char_test(pos)) {
                 return self.commit_while_body(pos, &text, exit, length);
             }
         }
@@ -104,6 +121,29 @@ impl Engine {
         }
         let (text, exit, length) = self.while_test(pos)?;
         self.commit_while_body(pos, &text, exit, length)
+    }
+
+    /// TPC compares the length byte directly. For an enclosing string,
+    /// DI holds the static link and SS overrides the default DS segment.
+    fn length_test(&self, pos: i64) -> Option<Test> {
+        let rows = self.insns.get(pos as usize..)?;
+        let first = rows.first()?;
+        let outer = first.raw == [0x8b, 0x7e, 4];
+        let cmp = rows.get(usize::from(outer))?;
+        let skip = rows.get(usize::from(outer) + 1)?;
+        if first.reloc || cmp.reloc || skip.reloc || !matches!(skip.raw.as_slice(), [0x73, _]) {
+            return None;
+        }
+        let (name, bound) = match (outer, cmp.raw.as_slice()) {
+            (false, &[0x80, 0x7e, d @ 128..=255, n]) => {
+                (self.frame_string(-i64::from(d as i8))?.1, n)
+            }
+            (true, &[0x36, 0x80, 0x7d, d @ 128..=255, n]) => {
+                (self.outer_string_slot(i64::from(d as i8))?.0, n)
+            }
+            _ => return None,
+        };
+        Some((format!("Length({name}) < {bound}"), skip.branch_target?, skip.end() - first.addr))
     }
 
     /// LES supplies both the length byte and the base of S[Length(S)].

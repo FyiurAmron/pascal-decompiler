@@ -377,6 +377,25 @@ mod tests {
     }
 
     #[test]
+    fn length_while_requires_a_string_and_a_back_edge_to_the_link_load() {
+        use crate::s1b::RowVerdict;
+        // A NOP stands in for the statement between the test and back edge.
+        let mut code = [0x8b, 0x7e, 4, 0x36, 0x80, 0x7d, 0xea, 5, 0x73, 3, 0x90, 0xeb, 0xf3];
+        let mut e = example(&code);
+        assert!(matches!(e.attempt_while(0), RowVerdict::Commit(3)));
+        assert_eq!(e.found.conds[&0], (13, "  while Length(L22) < 5 do".into(), 10));
+        code[12] = 0xf6;
+        assert!(matches!(example(&code).attempt_while(0), RowVerdict::Next));
+
+        let mut e = example(&[0x80, 0x7e, 0xea, 5, 0x73, 3, 0x90, 0xeb, 0xf7]);
+        e.ctx.frame_locals.insert(22, ("S".into(), "byte".into()));
+        assert!(matches!(e.attempt_while(0), RowVerdict::Next));
+        e.ctx.frame_locals.insert(22, ("S".into(), "string".into()));
+        assert!(matches!(e.attempt_while(0), RowVerdict::Commit(2)));
+        assert_eq!(e.found.conds[&0], (9, "  while Length(S) < 5 do".into(), 6));
+    }
+
+    #[test]
     fn pos_of_copied_parameter_in_outer_string() {
         let mut e = example(b"\x8d\x7e\xf6\x16\x57\x8b\x7e\x04\x81\xc7\xea\xff\x16\x57\
             \x9a\x0a\x00\x03\x00\x88\x46\xf5");
