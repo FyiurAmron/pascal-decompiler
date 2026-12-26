@@ -14,6 +14,7 @@ use crate::s1b::Engine;
 use crate::s6::MInsn;
 
 pub(crate) mod unit;
+pub(crate) mod parameters;
 pub(crate) mod unit_arrays;
 pub mod word_copy;
 
@@ -192,7 +193,14 @@ impl Engine {
         let entry = self.ctx.outer_frames.get(&child)?.get(&-displacement)?;
         let hidden = self.ctx.frame_locals.values().chain(nearer.into_iter().flat_map(|f| f.values()))
             .any(|(name, _)| name.eq_ignore_ascii_case(&entry.0));
-        (!hidden).then(|| entry.clone())
+        if !hidden {
+            return Some(entry.clone());
+        }
+        if !self.ctx.captured_local_views || entry.1 == "opaque" || !self.has_link() {
+            return None;
+        }
+        let owner = *self.ctx.nested_owners.get(&child)?;
+        Some((parameters::local_view_name(owner, &entry.0), entry.1.clone()))
     }
 
     /// Resolve a declared short string and its maximum length.

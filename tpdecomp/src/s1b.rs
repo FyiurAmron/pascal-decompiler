@@ -362,6 +362,10 @@ pub struct SpanCtx {
     pub outer_frames: IndexMap<i64, crate::nested::OuterFrame>,
     /// Proven lexical owners in the current program or unit, keyed by near entry.
     pub nested_owners: HashMap<i64, i64>,
+    /// Unit parameter names that a descendant's own A<n> would hide.
+    pub ancestor_param_names: HashMap<(i64, usize), String>,
+    /// The unit renderer can declare aliases for shadowed ancestor locals.
+    pub captured_local_views: bool,
     /// Packed views keyed by the actual owner reached through static links.
     pub unit_arrays: IndexMap<i64, crate::ancestor_arrays::Arrays>,
     pub funct: Option<String>,

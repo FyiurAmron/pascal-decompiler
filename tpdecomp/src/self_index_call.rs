@@ -73,10 +73,13 @@ impl Engine {
         let slots = self.ctx.params.get(&owner)?;
         let index = slots.iter().position(|s| s.offset == offset && s.is_var && s.size == 4
             && s.typename == "Byte" && !s.is_link && !s.is_result)?;
-        if outer && self.ctx.slots.get(index).is_some_and(|s| !s.is_link && !s.is_result) {
-            return None; // A parameter of the caller shadows the owner's name.
-        }
-        let anchor = param_slot_name(index as i64);
+        // A sibling can force the owner to qualify this parameter even
+        // when this particular caller has no parameters of its own.
+        let anchor = if outer {
+            self.ancestor_far(1, offset)?.0
+        } else {
+            param_slot_name(index as i64)
+        };
         let name = format!("Rows{anchor}");
         let arg = |col| format!("{name}[{anchor}, {col}]");
         let line = if outer {

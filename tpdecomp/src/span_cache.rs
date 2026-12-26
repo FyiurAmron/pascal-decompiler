@@ -62,6 +62,7 @@ pub(crate) struct Inputs {
     slots: Vec<ParamSlotMirror>,
     // The owner is rendered after begin(), before the child's snapshot.
     outer_frames: IndexMap<i64, crate::nested::OuterFrame>,
+    captured_local_views: bool,
     outer_buffers: IndexMap<i64, IndexMap<i64, (String, i64)>>,
     unit_arrays: IndexMap<i64, crate::ancestor_arrays::Arrays>,
     cells: Vec<(i64, String)>,
@@ -122,6 +123,17 @@ impl Inputs {
         let mut refs = HashSet::new();
         let mut near = Vec::new();
         let mut far = Vec::new();
+        // A nested body can read an ancestor's var parameter without
+        // calling it. begin() normalizes Word/Integer on these slots.
+        if !ctx.nested_owners.is_empty() {
+            if let Some(start) = ctx.spans.iter().copied().filter(|&s| s <= ctx.body_start).max() {
+                for owner in crate::nested::parameters::owners(ctx, start) {
+                    if let Some(params) = ctx.params.get(&owner) {
+                        near.push((owner, params.clone()));
+                    }
+                }
+            }
+        }
         for insn in code {
             for bytes in insn.raw.windows(2) {
                 let at = i64::from(u16::from_le_bytes([bytes[0], bytes[1]]));
@@ -154,6 +166,7 @@ impl Inputs {
             literals: ctx.record_text.iter().map(|(&at, bytes)| (at, bytes.clone())).collect(),
             slots: slots.to_vec(),
             outer_frames: ctx.outer_frames.clone(),
+            captured_local_views: ctx.captured_local_views,
             outer_buffers: ctx.outer_buffers.clone(),
             unit_arrays: ctx.unit_arrays.clone(),
             cells: ctx.variables.iter().filter(|(at, _)| refs.contains(*at))

@@ -64,6 +64,15 @@ fn complete_linked_calls_share_an_absolute_view() {
 }
 
 #[test]
+fn owner_qualification_applies_to_the_view_and_both_indices() {
+    let mut e = example(true);
+    e.ctx.ancestor_param_names.insert((0xc3, 0), "A0_P00C3".into());
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(27));
+    assert_eq!(e.ctx.index_views["RowsA0_P00C3"], "array[0..255, 0..2] of Byte absolute A0_P00C3");
+    assert_eq!(e.found.flats[&e.ctx.body_start].1[0].matches("[A0_P00C3,").count(), 2);
+}
+
+#[test]
 fn reject_widening_or_an_incomplete_chain_without_creating_a_view() {
     let mut wide = example(false);
     wide.ctx.params.get_mut(&0xce).unwrap()[0].typename = "Integer".into();

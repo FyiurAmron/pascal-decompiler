@@ -221,6 +221,7 @@ pub(crate) fn render_linked_procedures_with_relay(
     {
         let excluded = plan.entries.keys().chain(options.assembly).copied().chain(init).collect();
         crate::nested::unit::recover(&bodies.procedures, &mut context, &excluded, init);
+        crate::nested::parameters::prepare_names(&mut context);
     }
     let io_checked = bodies.procedures.iter().flat_map(|body| &body.instructions).any(|insn| {
         insn.far_call.is_some_and(|(segment, offset)| {
@@ -453,6 +454,9 @@ pub(crate) fn render_linked_procedures_with_relay(
             });
         }
         procedures.sort_by_key(|body| body.start);
+    }
+    if owners_first {
+        crate::nested::parameters::apply_names(&context, &mut procedures);
     }
     let (publics, near_forwards) = linked_public_entries(
         &plan.starts, &plan.entries.keys().copied().collect(), &calls,
