@@ -82,6 +82,9 @@ mod frame_char_case_tests;
 #[path = "saved_byte_bound_tests.rs"]
 mod saved_byte_bound_tests;
 
+#[path = "saved_byte_for.rs"]
+mod saved_byte_for;
+
 use crate::s1a;
 use crate::s1b::{Engine, RowVerdict};
 use crate::s1b_help::{self, ComputedGroup, ComputedOperand, MoveBufTarget};
@@ -20898,7 +20901,12 @@ impl Engine {
         let mut shared_field = false;
         let mut local_start = None;
         let mut byte_kind = None;
-        if self.ctx.g_plus && !load.reloc && cur + 8 <= n
+        let bounds = self.unsigned_byte_bounds(pos);
+        if let Some(ref b) = bounds {
+            byte_kind = Some("byte");
+            limit = Some(b.upper.clone());
+            cur = b.save;
+        } else if self.ctx.g_plus && !load.reloc && cur + 8 <= n
             && matches!(load.raw.as_slice(), [0xa0, _, _])
             && self.frame_disp(cur + 1, 0x88, 0).is_some()
         {
@@ -20981,18 +20989,19 @@ impl Engine {
         let width_bit = i64::from(!byte);
         let ldepth = self.frame_disp(cur, 0x88 + width_bit, 0);
         let start_ins = &self.insns[cur as usize + 1];
+        let compare = bounds.as_ref().map_or(cur + 2, |b| b.compare);
         if ldepth.is_none()
             || start_ins.reloc
-            || (byte && !matches!(start_ins.raw.as_slice(), [0xb0, _]))
+            || (byte && bounds.is_none() && !matches!(start_ins.raw.as_slice(), [0xb0, _]))
             || (!byte && local_start.is_none()
                 && (start_ins.raw.first() != Some(&0xb8) || start_ins.raw.len() != 3))
-            || self.frame_disp(cur + 2, 0x3a + width_bit, 0) != ldepth
+            || self.frame_disp(compare, 0x3a + width_bit, 0) != ldepth
         {
             return RowVerdict::Next;
         }
         let ldepth = ldepth.unwrap();
-        let jcc = &self.insns[cur as usize + 3];
-        cur += 4;
+        let jcc = &self.insns[compare as usize + 1];
+        cur = compare + 2;
         if jcc.reloc || jcc.raw.len() != 2 || jcc.branch_target.is_none() {
             return RowVerdict::Next;
         }
@@ -21089,9 +21098,15 @@ impl Engine {
             return RowVerdict::Next;
         }
         let tail_start = self.insns[tail_pos as usize].addr;
+        let near_byte = byte && matches!(jcc.raw.as_slice(), [0x7e | 0x76, 3]);
+        if byte && (near_byte || bounds.is_some()) && !self.saved_byte_edges(
+            pos, head_stop, tail_pos, end_pos, compare, idepth, ldepth, bounds.is_some(),
+        ) {
+            return RowVerdict::Next;
+        }
         if byte && (idepth >= ldepth || ldepth > self.ctx.sub_sp || head_stop == tail_pos
-            || !matches!(jcc.raw.as_slice(), [0x77 | 0x7f | 0x72 | 0x7c, _])
-            || !matches!(last.raw.as_slice(), [0x75, _])
+            || (!near_byte && (!matches!(jcc.raw.as_slice(), [0x77 | 0x7f | 0x72 | 0x7c, _])
+                || !matches!(last.raw.as_slice(), [0x75, _])))
             || !self.ctx.frame_locals.get(&ldepth).is_some_and(|(_, kind)| kind == "byte" || kind == "shortint")
             || self.jumpers.get(&loop_top).is_none_or(|sources| sources.as_slice() != [last.addr])
             || self.jumpers.get(&body_start).is_none_or(|sources| sources.as_slice() != [skip.addr])
@@ -21241,7 +21256,7 @@ impl Engine {
         };
         let control = if byte { byte_operand(&counter.0, &counter.1) }
             else if cast { format!("Integer({})", counter.0) } else { counter.0.clone() };
-        let lower = local_start.unwrap_or_else(|| {
+        let lower = local_start.or_else(|| bounds.map(|b| b.lower)).unwrap_or_else(|| {
             if byte {
                 let value = start_ins.raw[1];
                 return if signed { (value as i8).to_string() } else { value.to_string() };
@@ -22519,6 +22534,14 @@ impl Engine {
     pub fn attempt_for_byte(&mut self, pos: i64) -> RowVerdict {
         if !self.ctx.allow_for {
             return RowVerdict::Next;
+        }
+        // The frame loop row records the physical byte depth and casts
+        // the control variable without changing other uses of the local.
+        if self.ctx.g_plus && (self.unsigned_byte_bounds(pos).is_some()
+            || (self.insns[pos as usize].raw.first() == Some(&0xa0)
+                && self.insns.get(pos as usize + 4).is_some_and(|i| i.raw == [0x7e, 3])))
+        {
+            return self.attempt_for_local(pos);
         }
         let mut signed = false;
         let n = self.insns.len() as i64;
