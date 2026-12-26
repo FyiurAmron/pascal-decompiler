@@ -1107,7 +1107,7 @@ impl Engine {
             return None;
         }
         let (name, kind) = self.outer_local(displacement)?;
-        if kind.starts_with("string") {
+        if kind.starts_with("string") || kind == "pointer" {
             return None;
         }
         let word = matches!(kind.as_str(), "word" | "integer");
@@ -1481,6 +1481,20 @@ impl Engine {
                 let result = result.map_or_else(String::new, |result| format!(", {result}"));
                 m.runtime = true;
                 return Some(Step::Done(format!("  {title}({file}, {buffer}, {}{result});", count.text)));
+            }
+            "file_assign_untyped" if self.ctx.g_plus => {
+                let Address::Text(path) = address(m.stack.pop())? else { return None };
+                let offset = match address(m.stack.pop())? {
+                    Address::Data(offset) => offset,
+                    Address::Frame(depth) => -depth,
+                    _ => return None,
+                };
+                if m.temps.is_empty() || self.standard_files.contains(&offset) {
+                    return None;
+                }
+                let file = s1b_help::untyped_file_name(&self.ctx, offset)?;
+                m.runtime = true;
+                return Some(Step::Done(format!("  Assign({file}, {path});")));
             }
             "file_erase" => {
                 let Address::Data(file) = address(m.stack.pop())? else { return None };

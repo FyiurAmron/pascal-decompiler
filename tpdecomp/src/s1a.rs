@@ -10475,7 +10475,17 @@ pub fn block_transfer_call(
     if pos + 3 > v.len() as i64 {
         return None;
     }
-    let [zero, push_seg, push_off] = slice3(v, pos);
+    let (is_write, res_kind, res_target, stop) = block_result_call(v, pos, helper_names)?;
+    let length = slice_span(v, index, stop).iter().map(|m| m.raw.len() as i64).sum();
+    Some((file_off, is_write, buf_kind, buf_target, count, res_kind, res_target, length))
+}
+
+pub(crate) fn block_result_call(
+    v: &[MInsn],
+    mut pos: i64,
+    helper_names: &HashMap<i64, String>,
+) -> Option<(bool, Option<&'static str>, Option<i64>, i64)> {
+    let [zero, push_seg, push_off] = v.get(pos as usize..pos as usize + 3)? else { return None };
     let (mut res_kind, mut res_target) = (None, None);
     if !zero.reloc && !push_seg.reloc && !push_off.reloc
         && (zero.raw.as_slice() == b"\x31\xc0" || zero.raw.as_slice() == b"\x33\xc0")
@@ -10504,11 +10514,7 @@ pub fn block_transfer_call(
         Some(name) if name == "file_block_write" => true,
         _ => return None,
     };
-    let length: i64 = slice_span(v, index, pos + 1)
-        .iter()
-        .map(|m| m.raw.len() as i64)
-        .sum();
-    Some((file_off, is_write, buf_kind, buf_target, count, res_kind, res_target, length))
+    Some((is_write, res_kind, res_target, pos + 1))
 }
 
 /// Twin of `disasm.case_chain`.

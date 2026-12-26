@@ -23,6 +23,8 @@ mod frame_scale;
 pub(crate) mod frame_string_literal;
 #[path = "field_remainder.rs"]
 pub(crate) mod field_remainder;
+#[path = "indexed_buffers.rs"]
+mod indexed_buffers;
 #[path = "record_call.rs"]
 mod record_call;
 #[path = "outer_string.rs"]
@@ -51,6 +53,8 @@ mod linked_string_tail;
 mod matrix_call;
 #[path = "scaled_byte_store.rs"]
 mod scaled_byte_store;
+#[path = "indexed_file.rs"]
+mod indexed_file;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -1452,6 +1456,9 @@ impl Engine {
 
     /// Twin of `attempt_move`.
     pub fn attempt_move(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.indexed_transfer(pos, false) {
+            return RowVerdict::Commit(stop);
+        }
         let Some((src_kind, src_target, dst_kind, dst_target, count, byte_length)) =
             s1a::move_call(&self.insns, pos, &self.helper_names)
         else {
@@ -1860,6 +1867,9 @@ impl Engine {
 
     /// Twin of `attempt_fillchar`.
     pub fn attempt_fillchar(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.indexed_transfer(pos, true) {
+            return RowVerdict::Commit(stop);
+        }
         let Some((dst_kind, dst_target, count, value, byte_length)) =
             s1a::fillchar_call(&self.insns, pos, &self.helper_names)
         else {
@@ -3090,7 +3100,7 @@ impl Engine {
         let Some((file_off, position, byte_length)) =
             s1a::seek_const_call(&self.insns, pos, &self.helper_names)
         else {
-            return RowVerdict::Next;
+            return self.indexed_file(pos, true).unwrap_or(RowVerdict::Next);
         };
         let stop = self.take_rtl(pos, byte_length);
         let file_name = s1b_help::untyped_file_name(&self.ctx, file_off);
@@ -3103,6 +3113,10 @@ impl Engine {
         let stop = stop.unwrap();
         let statement =
             format!("  Seek({}, {position});", file_name.unwrap());
+        self.commit_file_io(pos, stop, statement)
+    }
+
+    fn commit_file_io(&mut self, pos: i64, stop: i64, statement: String) -> RowVerdict {
         self.ctx.i_minus.push(true);
         let body = if self.ctx.io_bare {
             vec![statement]
@@ -5811,7 +5825,7 @@ impl Engine {
             &self.helper_names,
         );
         let Some((file_off, space, value, byte_length)) = hit else {
-            return RowVerdict::Next;
+            return self.assign_concat(pos).unwrap_or(RowVerdict::Next);
         };
         let stop = self.take_rtl(pos, byte_length);
         let mut file_name = s1b_help::text_file_name(&self.ctx, file_off);
@@ -12726,14 +12740,13 @@ impl Engine {
 
     /// Twin of `attempt_blockrw`: BlockRead/BlockWrite.
     pub fn attempt_blockrw(&mut self, pos: i64) -> RowVerdict {
-        let first_addr = crate::span::at(&self.insns, pos).addr;
         let hit = s1a::block_transfer_call(
             &self.insns,
             pos,
             &self.helper_names,
         );
         let Some(hit) = hit else {
-            return RowVerdict::Next;
+            return self.indexed_file(pos, false).unwrap_or(RowVerdict::Next);
         };
         let (
             file_off,
@@ -12797,6 +12810,14 @@ impl Engine {
         };
         let name = if is_write { "BlockWrite" } else { "BlockRead" };
         let file_name = file_name.unwrap();
+        let Some(statement) = self.block_statement(name, &file_name, &buf_text, &count.to_string(), res_kind, res_target) else {
+            return RowVerdict::Abort;
+        };
+        self.commit_file_io(pos, stop.unwrap(), statement)
+    }
+
+    fn block_statement(&self, name: &str, file_name: &str, buf_text: &str, count: &str,
+                       res_kind: Option<&str>, res_target: Option<i64>) -> Option<String> {
         let statement = match (res_kind, res_target) {
             (None, _) => {
                 format!("  {name}({file_name}, {buf_text}, {count});")
@@ -12804,7 +12825,7 @@ impl Engine {
             (Some("global"), Some(target)) => {
                 let variable = self.ctx.variables.get(&target);
                 if variable.is_none_or(|entry| entry.1 != "word") {
-                    return RowVerdict::Abort;
+                    return None;
                 }
                 format!(
                     "  {name}({file_name}, {buf_text}, {count}, {}{});",
@@ -12815,32 +12836,16 @@ impl Engine {
             (Some("frame"), Some(target)) => {
                 let entry = self.ctx.frame_locals.get(&-target);
                 if entry.is_none_or(|entry| entry.1 != "word") {
-                    return RowVerdict::Abort;
+                    return None;
                 }
                 format!(
                     "  {name}({file_name}, {buf_text}, {count}, {});",
                     entry.unwrap().0
                 )
             }
-            _ => return RowVerdict::Abort,
+            _ => return None,
         };
-        self.ctx.i_minus.push(true);
-        let body = if self.ctx.io_bare {
-            vec![statement]
-        } else {
-            vec![
-                "  {$I-}".to_string(),
-                statement,
-                "  {$I+}".to_string(),
-            ]
-        };
-        let stop = stop.unwrap();
-        for n in pos..stop {
-            self.consumed.insert(n);
-        }
-        let end = insn_end(&self.insns[(stop - 1) as usize]);
-        self.found.flats.insert(first_addr, (end, body));
-        RowVerdict::Commit(stop)
+        Some(statement)
     }
 
     /// Twin of `attempt_real_trunc`: far Trunc div store.

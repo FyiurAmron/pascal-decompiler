@@ -2021,6 +2021,19 @@ pub fn record_field_ref(
     field_addr: i64,
     width: i64,
 ) -> Option<String> {
+    record_field_matching(ctx, counter, factor, field_addr, |kind| {
+        (width != 1 || kind == "byte")
+            && (width != 2 || kind == "word" || kind == "integer")
+    })
+}
+
+pub(crate) fn record_field_matching(
+    ctx: &SpanCtx,
+    counter: &str,
+    factor: i64,
+    field_addr: i64,
+    accepts: impl Fn(&str) -> bool,
+) -> Option<String> {
     for (rec_base, layout) in ctx.record_layouts.iter() {
         if layout.stride != factor {
             continue;
@@ -2029,9 +2042,7 @@ pub fn record_field_ref(
             continue;
         };
         for (off, kind, _) in layout.fields.iter() {
-            if (width == 1 && kind != "byte")
-                || (width == 2 && kind != "word" && kind != "integer")
-            {
+            if !accepts(kind) {
                 continue;
             }
             let index;

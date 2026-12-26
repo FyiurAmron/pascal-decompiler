@@ -154,7 +154,7 @@ impl Engine {
     pub(crate) fn outer_storage(&self, displacement: i64) -> Option<(String, String)> {
         let frame = self.ctx.outer_frames.get(&self.own_start()?)?;
         let (name, kind) = frame.get(&-displacement).cloned().filter(|_| displacement < 0)?;
-        (!self.ctx.frame_locals.values().any(|(own, _)| *own == name)).then_some((name, kind))
+        (!self.ctx.frame_locals.values().any(|(own, _)| own.eq_ignore_ascii_case(&name))).then_some((name, kind))
     }
 
     /// Whether `di` still holds the link before `at`: an earlier
