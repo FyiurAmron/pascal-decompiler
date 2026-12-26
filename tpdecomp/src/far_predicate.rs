@@ -3,6 +3,9 @@ use crate::s1b::Engine;
 use crate::s1b_help;
 use crate::far_record::disp;
 
+#[path = "guarded_triple.rs"]
+mod guarded_triple;
+
 impl Engine {
     pub(super) fn shifted_triple(&self, pos: i64) -> Option<(String, String, String)> {
         if !self.ctx.g_plus || self.insns.get(pos as usize)?.raw.first() != Some(&0xc4) {
@@ -34,6 +37,9 @@ impl Engine {
     pub(super) fn far_record_predicate(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus {
             return None;
+        }
+        if let Some(stop) = self.guarded_triple(pos) {
+            return Some(stop);
         }
         let v = self.insns.get(pos as usize..)?;
         let mut guarded_store = None;
