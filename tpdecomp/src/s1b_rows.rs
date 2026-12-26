@@ -1791,6 +1791,78 @@ impl Engine {
         Some(pos + 4)
     }
 
+    // The successful threshold arm jumps past both failure arms. Its
+    // compiler-generated else skip lands on the outer else skip.
+    fn nested_flag_threshold(&mut self, pos: i64, flag: &str) -> Option<i64> {
+        let start = usize::try_from(pos).ok()?;
+        let [test, je, cmp, next, ..] = self.insns.get(start..)? else { return None };
+        let integer = |off: u8| {
+            let (name, slot) = s1b_help::value_param(&self.ctx, i64::from(off))?;
+            (slot.size == 2 && slot.typename == "Integer").then_some(name)
+        };
+        // An Integer threshold can also be another value parameter.
+        // The MOV that loads the left operand starts the inner header.
+        let (threshold, count) = match (cmp.raw.as_slice(), next.raw.as_slice()) {
+            ([0x83, 0x7e, slot @ 1..=127, 0..=127], _) => {
+                integer(*slot)?;
+                (self.param_cond_text(pos + 2, pos + 3)?, 4)
+            }
+            ([0x8b, 0x46, lhs @ 4..=127], [0x3b, 0x46, rhs @ 4..=127]) => {
+                (format!("{} >= {}", integer(*lhs)?, integer(*rhs)?), 5)
+            }
+            _ => return None,
+        };
+        let stop = pos + count;
+        let jl = self.insns.get(stop as usize - 1)?;
+        if !matches!(jl.raw.as_slice(), [0x7c, _])
+            || self.insns[start + 1..stop as usize].iter()
+                .any(|i| i.reloc || self.jumpers.contains_key(&i.addr))
+            || self.take(pos, jl.end() - test.addr)? != stop
+        {
+            return None;
+        }
+        let outer = self.else_tail_ok(test.addr, je.end(), je.branch_target?)?;
+        let inner = self.else_tail_ok(cmp.addr, jl.end(), jl.branch_target?)?;
+        if inner.1 != outer.2 || inner.2 <= jl.end()
+            || self.cond_crossed(test.addr, outer.1)
+            || self.cond_crossed(cmp.addr, inner.1)
+        {
+            return None;
+        }
+        let outer_skip = *self.by_addr.get(&outer.2)?;
+        let inner_skip = *self.by_addr.get(&inner.2)?;
+        let escape = self.insns.get(inner_skip as usize - 1)?;
+        let target = escape.branch_target?;
+        if !matches!(escape.raw.as_slice(), [0xe9, _, _]) || escape.reloc
+            || target <= outer.1 || target - escape.end() <= 127
+            || !self.by_addr.contains_key(&target)
+            || self.jumpers.contains_key(&inner.2)
+            || self.jumpers.get(&outer.2)?.as_slice() != [inner.2]
+            || self.jumpers.get(&outer.0)?.as_slice() != [je.addr]
+            || self.jumpers.get(&inner.0)?.as_slice() != [jl.addr]
+            || !self.far_then_body_ok(cmp.addr, jl.end(), inner.2)
+        {
+            return None;
+        }
+        let guards = [
+            (test.addr, je.end(), outer, outer_skip, format!("  if {flag} <> 0 then")),
+            (cmp.addr, jl.end(), inner, inner_skip, format!("  if {threshold} then")),
+        ];
+        if guards.iter().any(|(_, _, _, skip, text)| {
+            self.insns[*skip as usize].raw.first() != Some(&0xeb)
+                || text.len() > crate::s1b::STATEMENT_CAP
+        }) {
+            return None;
+        }
+        for (addr, end, tail, skip, text) in guards {
+            self.found.conds.insert(addr, (tail.1, text, end));
+            self.found.elses.insert(addr, tail);
+            self.consumed.insert(skip);
+        }
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
     // A retry flag after the counter check skips local constant stores
     // and a backward goto. The normal then-body check forbids that exit.
     fn local_retry_guard(&mut self, pos: i64, cond: &str) -> Option<i64> {
@@ -1942,6 +2014,11 @@ impl Engine {
                 2 => depth > 128 && (128..=0xff7f).contains(&owned.2),
                 _ => false,
             };
+        if byte_test && owned.2 == 0 && owned.5 == "je" {
+            if let Some(stop) = self.nested_flag_threshold(pos, &entry.0) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         if byte_test && owned.2 == 0 && owned.5 == "jne" {
             if let Some(stop) = self.far_byte_veto(pos, &entry.0) {
                 return RowVerdict::Commit(stop);
