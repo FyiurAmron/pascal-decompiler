@@ -17,6 +17,8 @@ mod guarded_word_add;
 mod captured_counter;
 #[path = "frame_relations.rs"]
 mod frame_relations;
+#[path = "word_wrap.rs"]
+mod word_wrap;
 #[path = "row_guard.rs"]
 mod row_guard;
 #[path = "segment_memory.rs"]
@@ -2704,6 +2706,9 @@ impl Engine {
 
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.local_word_wrap(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.wide_integer_bound(pos) {
             return RowVerdict::Commit(stop);
         }
@@ -5975,6 +5980,9 @@ impl Engine {
 
     /// Twin of `attempt_assign`.
     pub fn attempt_assign(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.captured_word_update(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let hit = s1a::assign_variable_call(
             &self.insns,
             pos,

@@ -6,7 +6,86 @@ use crate::s6::MInsn;
 use super::matrix_call::ss;
 
 impl Engine {
+    // The guard and the first statement of its then arm share DI.
+    fn captured_word_guard(&mut self, pos: i64) -> Option<i64> {
+        let span = self.insns.get(pos as usize..pos as usize + 4)?;
+        let [link, cmp, skip, step] = span else { return None };
+        let disp = ss(step, 0xff, 0x4d)?;
+        let (&limit, mem) = cmp.raw.split_last()?;
+        let target = skip.branch_target?;
+        if link.raw != [0x8b, 0x7e, 4] || !self.ctx.g_plus || !self.has_link()
+            || mem.strip_prefix(&[0x36, 0x83, step.raw[2] + 0x30]) != Some(&step.raw[3..])
+            || limit > 127 || !matches!(skip.raw.as_slice(), [0x76, _])
+            || target < step.end() || span.iter().any(|i| i.reloc)
+            || span.windows(2).any(|p| p[0].end() != p[1].addr
+                || self.label_addrs.contains(&p[1].addr))
+            || self.take(pos, step.end() - link.addr)? != pos + 4
+        {
+            return None;
+        }
+        let (name, kind) = self.outer_local(disp)?;
+        if kind != "word" {
+            return None;
+        }
+        let head = ("outer".into(), disp, i64::from(limit), true, 2, "jbe".into(),
+                    target, step.addr - link.addr);
+        self.commit_cond(Some(head), pos, Some(&format!("{name} > {limit}")))?;
+        self.commit_flat(pos + 3, pos + 4, format!("  Dec({name});"));
+        Some(pos + 4)
+    }
+
+    // TPC widens a local byte before loading the destination frame.
+    // Inc and Dec instead load that frame directly before the update.
+    pub(super) fn captured_word_update(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let first = code.first()?;
+        if !self.ctx.g_plus || !self.has_link() {
+            return None;
+        }
+        let link = [0x8b, 0x7e, 4];
+        let (count, line) = if first.raw == link {
+            let step = code.get(1)?;
+            let (op, disp) = if let Some(d) = ss(step, 0xff, 0x45) {
+                ("Inc", d)
+            } else {
+                ("Dec", ss(step, 0xff, 0x4d)?)
+            };
+            let (name, kind) = self.outer_local(disp)?;
+            if kind != "word" {
+                return None;
+            }
+            (2, format!("  {op}({name});"))
+        } else {
+            let [load, extend, frame, store, ..] = code else { return None };
+            if extend.raw != [0x98] || frame.raw != link {
+                return None;
+            }
+            let depth = self.frame_disp(pos, 0x8a, 0)?;
+            let src = self.scalar_local_text(-depth, &["byte"])?;
+            let (dst, kind) = self.outer_local(ss(store, 0x89, 0x45)?)?;
+            if kind != "word" || (depth <= 128) != (load.raw.len() == 3) {
+                return None;
+            }
+            (4, format!("  {dst} := ShortInt({src});"))
+        };
+        let span = &code[..count];
+        let end = span.last()?.end();
+        if line.len() > STATEMENT_CAP || span.iter().any(|i| i.reloc)
+            || span.windows(2).any(|p| p[0].end() != p[1].addr
+                || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
+            || self.cond_crossed(first.addr, end)
+        {
+            return None;
+        }
+        let stop = self.take(pos, end - first.addr)?;
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
     pub(super) fn captured_counter_tail(&mut self, pos: i64) -> Option<i64> {
+        if let Some(stop) = self.captured_word_guard(pos) {
+            return Some(stop);
+        }
         let code = self.insns.get(pos as usize..)?;
         if code.len() == 28 && code[1].raw.starts_with(&[0x36, 0x8a]) {
             return self.rebalance_counters(pos);
@@ -182,6 +261,47 @@ mod tests {
         frame.insert(3, ("X".into(), "byte".into()));
         frame.insert(4, ("Y".into(), "byte".into()));
         Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn unsigned_guard_keeps_di_for_same_word_only() {
+        let mut code = *b"\x8b\x7e\x04\x36\x83\x7d\xfc\x01\x76\x04\x36\xff\x4d\xfc";
+        for (disp, expected) in [(0xfc, Some(4)), (0xfa, None)] {
+            code[6] = disp;
+            let mut e = scan(&code);
+            e.ctx.outer_frames.get_mut(&0).unwrap().insert(4, ("N".into(), "word".into()));
+            assert_eq!(e.captured_counter_tail(0), expected);
+            if expected.is_some() {
+                assert_eq!(e.found.conds[&0].1, "  if N > 1 then");
+                assert_eq!(e.found.flats[&10].1[0], "  Dec(N);");
+            }
+        }
+    }
+
+    #[test]
+    fn captured_word_steps_and_signed_byte_store() {
+        // Static TPC 7.0: long BP and SS displacements, followed by Inc.
+        let code = b"\x8a\x86\xfa\xfe\x98\x8b\x7e\x04\x36\x89\x85\x00\xfe\
+                     \x8b\x7e\x04\x36\xff\x85\x00\xfe";
+        let mut e = scan(code);
+        e.ctx.frame_locals.insert(262, ("Delta".into(), "byte".into()));
+        e.ctx.outer_frames.get_mut(&0).unwrap().insert(512, ("N".into(), "word".into()));
+        assert_eq!(e.captured_word_update(0), Some(4));
+        assert_eq!(e.found.flats[&0].1[0], "  N := ShortInt(Delta);");
+        assert_eq!(e.captured_word_update(4), Some(6));
+        assert_eq!(e.found.flats[&13].1[0], "  Inc(N);");
+    }
+
+    #[test]
+    fn captured_word_step_requires_width_link_and_single_entry() {
+        let mut e = scan(b"\x8b\x7e\x04\x36\xff\x4d\xfc");
+        assert_eq!(e.captured_word_update(0), None);
+        e.ctx.outer_frames.get_mut(&0).unwrap().insert(4, ("N".into(), "word".into()));
+        e.label_addrs.insert(3);
+        assert_eq!(e.captured_word_update(0), None);
+        e.label_addrs.remove(&3);
+        assert_eq!(e.captured_word_update(0), Some(2));
+        assert_eq!(e.found.flats[&0].1[0], "  Dec(N);");
     }
 
     #[test]
