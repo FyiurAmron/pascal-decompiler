@@ -15350,8 +15350,61 @@ impl Engine {
         Some((parts, body, join?, body - first.addr))
     }
 
+    // Two exclusions on S[1], then the length byte. Keep the tests in
+    // compiler order, including when a separate empty-string exit precedes them.
+    fn string_exclusions_else(&mut self, pos: i64) -> Option<i64> {
+        let leg = |at| {
+            let (_, depth, value, true, 0, jump, dest, len) =
+                s1a::local_cmp_cond(&self.insns, at)? else { return None };
+            (jump == "je" && len == if depth <= 128 { 6 } else { 7 })
+                .then_some((depth, value, dest))
+        };
+        let (first, a, dest) = leg(pos)?;
+        let (second, b, other) = leg(pos + 2)?;
+        let (base, 0, empty) = leg(pos + 4)? else { return None };
+        if first != second || first + 1 != base || dest != other || dest != empty
+            || self.ctx.frame_caps.get(&base) == Some(&0)
+            || self.ctx.frame_locals.contains_key(&first)
+        {
+            return None;
+        }
+        let (name, kind) = self.ctx.frame_locals.get(&base)?;
+        if kind != "string" {
+            return None;
+        }
+        let start = self.insns[pos as usize].addr;
+        let body = self.insns[pos as usize + 5].end();
+        let stop = self.take(pos, body - start)?;
+        let tail = self.else_tail_ok(start, body, dest)?;
+        let (_, join, skip) = tail;
+        let skip_pos = *self.by_addr.get(&skip)?;
+        if stop != pos + 6 || skip_pos <= stop
+            || (pos + 1..stop).any(|i| self.jumpers.contains_key(&self.insns[i as usize].addr))
+            || self.insns[stop as usize..skip_pos as usize].iter()
+                .any(|ins| ins.branch_target.is_some() && ins.id != X86_INS_CALL)
+            || !self.far_then_body_ok(start, body, join)
+        {
+            return None;
+        }
+        let header = format!(
+            "  if ({name}[1] <> {}) and ({name}[1] <> {}) and (Length({name}) <> 0) then",
+            s1a::char_literal(a), s1a::char_literal(b),
+        );
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.consumed.extend(pos..stop);
+        self.consumed.insert(skip_pos);
+        self.found.conds.insert(start, (join, header, body));
+        self.found.elses.insert(start, tail);
+        Some(stop)
+    }
+
     /// Twin of `attempt_far_and`: far and-chain or short prefix test.
     pub fn attempt_far_and(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.string_exclusions_else(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let chain = std::panic::catch_unwind(|| {
             s1a::and_chain(&self.insns, pos)
