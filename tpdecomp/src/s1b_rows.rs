@@ -34,6 +34,8 @@ mod far_predicate;
 pub(crate) mod frame_readln;
 #[path = "self_index_call.rs"]
 mod self_index_call;
+#[path = "forward_pair.rs"]
+mod forward_pair;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -17442,6 +17444,11 @@ impl Engine {
     pub fn attempt_param_call(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.linked_literal_call(pos) {
             return RowVerdict::Commit(stop);
+        }
+        if self.ctx.g_plus {
+            if let Some(stop) = self.forward_pair_call(pos) {
+                return RowVerdict::Commit(stop);
+            }
         }
         if (self.ctx.params.is_empty() && self.ctx.cross_slots.is_empty())
             || pos >= self.insns.len() as i64
