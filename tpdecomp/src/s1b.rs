@@ -358,10 +358,8 @@ pub struct SpanCtx {
     pub constructors: HashSet<i64>,
     /// The frame of the owner of each nested procedure.
     pub outer_frames: IndexMap<i64, crate::nested::OuterFrame>,
-    /// Lexical owners of nested procedures, keyed by near entry point.
-    pub nested_owners: IndexMap<i64, i64>,
-    /// Lexical owners proved from all near calls in a linked unit.
-    pub unit_owners: HashMap<i64, i64>,
+    /// Proven lexical owners in the current program or unit, keyed by near entry.
+    pub nested_owners: HashMap<i64, i64>,
     pub funct: Option<String>,
     pub frame_ws: Vec<i64>,
     pub chain_temps: Vec<(i64, i64)>,

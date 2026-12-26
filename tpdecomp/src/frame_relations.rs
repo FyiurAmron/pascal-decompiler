@@ -29,16 +29,19 @@ impl Scan<'_> {
             self.link = true;
         }
         let raw = e.insns.get(self.at)?.raw.as_slice();
+        let outer = |d| e.outer_local(d).or_else(|| {
+            e.outer_string_slot(d).map(|(name, _)| (name, "string".into()))
+        });
         let cell = match raw {
             &[0x36, op, 0x45, d] if self.link && op == opcode => {
-                e.outer_local(i64::from(d as i8))?
+                outer(i64::from(d as i8))?
             }
             &[0x36, op, 0x85, lo, hi] if self.link && op == opcode => {
                 let d = i64::from(i16::from_le_bytes([lo, hi]));
                 if d >= -128 {
                     return None;
                 }
-                e.outer_local(d)?
+                outer(d)?
             }
             _ if loaded => return None,
             _ => {

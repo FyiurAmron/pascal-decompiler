@@ -69,23 +69,12 @@ impl Engine {
         {
             return None;
         }
-        let stride = match mul.raw.as_slice() {
-            [0x6b, 0xc0, n @ 2..=127] => i64::from(*n),
-            [0x69, 0xc0, lo, hi] if *hi != 0 || *lo >= 128 => i64::from(u16::from_le_bytes([*lo, *hi])),
-            _ => return None,
-        };
+        let stride = super::outer_string::row_stride(mul)?;
         let [0x36, 0xc6, 0x45 | 0x85, disp @ .., value] = store.raw.as_slice() else { return None };
         let folded = -displacement(disp)?;
-        let name = (0..=1).find_map(|lo| {
-            let (name, kind) = self.outer_local(lo * stride - folded)?;
-            (kind == format!("array:{folded}:{stride}:{lo}")).then_some(name)
-        })?;
-        let byte = |load: &MInsn| {
-            let [0x36, 0x8a, 0x45 | 0x85, disp @ ..] = load.raw.as_slice() else { return None };
-            let (name, kind) = self.outer_local(displacement(disp)?)?;
-            (kind == "byte").then_some(name)
-        };
+        let name = self.outer_string_array(1, folded, stride)?;
         Some(format!("  {name}[{} + {} - 1][{} - 1] := {};",
-            byte(left)?, byte(right)?, byte(col)?, char_literal(i64::from(*value))))
+            self.row_index_byte(left, z3)?, self.row_index_byte(right, z2)?,
+            self.row_index_byte(col, z1)?, char_literal(i64::from(*value))))
     }
 }

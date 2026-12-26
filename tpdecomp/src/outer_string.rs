@@ -2,9 +2,28 @@
 
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help;
+use crate::s6::MInsn;
+
+/// Canonical G+ IMUL AX, AX, stride for an array of short strings.
+pub(super) fn row_stride(mul: &MInsn) -> Option<i64> {
+    let (0, s1b_help::ImulSource::Register(0), stride @ 2..=256) = s1b_help::imul_immediate(mul)? else {
+        return None;
+    };
+    Some(stride)
+}
 
 impl Engine {
-    fn outer_string(&self, pos: i64) -> Option<(String, i64)> {
+    pub(super) fn row_index_byte(&self, load: &MInsn, extend: &MInsn) -> Option<String> {
+        let [0x36, 0x8a, 0x45 | 0x85, disp @ ..] = load.raw.as_slice() else { return None };
+        let (name, kind) = self.outer_local(crate::frame_layout::displacement(disp)?)?;
+        match (kind.as_str(), extend.raw.as_slice()) {
+            ("byte", [0x30, 0xe4]) | ("shortint", [0x98]) => Some(name),
+            _ => None,
+        }
+    }
+
+    // TPC uses a full word displacement even for shallow owner slots.
+    pub(super) fn outer_string_arm(&self, pos: i64) -> Option<(i64, String, i64)> {
         let at = usize::try_from(pos).ok()?;
         let [link, add, ss, di] = self.insns.get(at..at + 4)? else { return None };
         let &[0x81, 0xc7, lo, hi] = add.raw.as_slice() else { return None };
@@ -13,7 +32,9 @@ impl Engine {
         {
             return None;
         }
-        self.outer_string_slot(i64::from(i16::from_le_bytes([lo, hi])))
+        let disp = i64::from(i16::from_le_bytes([lo, hi]));
+        let (name, capacity) = self.outer_string_slot(disp)?;
+        Some((disp, name, capacity))
     }
 
     pub(super) fn outer_string_assignment(&mut self, pos: i64) -> Option<i64> {
@@ -31,7 +52,7 @@ impl Engine {
             return None;
         }
         let stop = self.take_rtl(pos, rows[8].end() - rows[0].addr)?;
-        let (target, source, literal) = if let Some((source, _)) = self.outer_string(pos) {
+        let (target, source, literal) = if let Some((_, source, _)) = self.outer_string_arm(pos) {
             let (kind, depth, _) = crate::m1::str_chain_arm(&self.insns, pos + 4)?;
             let target = match kind {
                 "lea" if self.ctx.frame_caps.get(&depth).copied().unwrap_or(255) == capacity => {
@@ -49,7 +70,7 @@ impl Engine {
             };
             (target, source, None)
         } else {
-            let (target, size) = self.outer_string(pos + 3)?;
+            let (_, target, size) = self.outer_string_arm(pos + 3)?;
             if size != capacity {
                 return None;
             }

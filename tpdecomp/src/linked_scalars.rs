@@ -39,7 +39,7 @@ impl Engine {
                 return None;
             }
             loop {
-                owner = *self.ctx.unit_owners.get(&owner)?;
+                owner = *self.ctx.nested_owners.get(&owner)?;
                 at += 1;
                 match self.insns.get(at)?.raw.as_slice() {
                     [0x36, 0x8b, 0x7d, 4] => continue,
@@ -50,14 +50,14 @@ impl Engine {
         }
         let call = self.insns.get(at + 1)?;
         let target = call.branch_target?;
-        if !matches!(call.raw.as_slice(), [0xe8, _, _]) || self.ctx.unit_owners.get(&target)? != &owner {
+        if !matches!(call.raw.as_slice(), [0xe8, _, _]) || self.ctx.nested_owners.get(&target)? != &owner {
             return None;
         }
         Some((target, call.end()))
     }
 
     pub(super) fn linked_scalar_call(&self, pos: i64) -> Option<(i64, String)> {
-        if !self.ctx.g_plus || self.ctx.unit_owners.is_empty() {
+        if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
             return None;
         }
         let mut args = Vec::new();
@@ -129,7 +129,7 @@ mod tests {
             g_plus: true, spans: vec![0, 0x1d, 0x72], body_start: base, body_end: base + code.len() as i64,
             ..Default::default()
         };
-        ctx.unit_owners.extend([(0, 0x72), (0x1d, 0x72)]);
+        ctx.nested_owners.extend([(0, 0x72), (0x1d, 0x72)]);
         ctx.params.insert(0, vec![slot(10, "Word"), slot(8, "Word"), slot(6, "Byte"), slot(4, "Word")]);
         ctx.slots.push(slot(4, "Word"));
         ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
@@ -171,7 +171,7 @@ mod tests {
                 2 => e.insns[2].raw[1] = 0xc1,
                 3 => e.ctx.params.get_mut(&0).unwrap()[2].is_var = true,
                 4 => e.ctx.params.get_mut(&0).unwrap()[3].is_link = false,
-                5 => { e.ctx.unit_owners.insert(0, 0x1d); }
+                5 => { e.ctx.nested_owners.insert(0, 0x1d); }
                 6 => { e.label_addrs.insert(e.insns[2].addr); }
                 _ => { e.ctx.results.insert(0, "Byte".into()); }
             }

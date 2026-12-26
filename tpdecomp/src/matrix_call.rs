@@ -33,12 +33,12 @@ impl Engine {
     fn matrix_owner_local(&self, target: i64, depth: i64) -> Option<&(String, String)> {
         let entry = self.ctx.outer_frames.get(&target)?.get(&depth)?;
         let mut caller = self.own_start()?;
-        let owner = self.ctx.unit_owners.get(&target)?;
+        let owner = self.ctx.nested_owners.get(&target)?;
         if self.ctx.frame_locals.values().any(|v| v.0.eq_ignore_ascii_case(&entry.0)) {
             return None;
         }
-        for _ in 0..self.ctx.unit_owners.len() {
-            let parent = self.ctx.unit_owners.get(&caller)?;
+        for _ in 0..self.ctx.nested_owners.len() {
+            let parent = self.ctx.nested_owners.get(&caller)?;
             if parent == owner {
                 return Some(entry);
             }
@@ -133,7 +133,7 @@ impl Engine {
     }
 
     pub(super) fn matrix_call(&self, pos: i64) -> Option<(i64, String)> {
-        if !self.ctx.g_plus || !self.has_link() || self.ctx.unit_owners.is_empty() {
+        if !self.ctx.g_plus || !self.has_link() || self.ctx.nested_owners.is_empty() {
             return None;
         }
         let code = self.insns.get(pos as usize..)?;
@@ -150,9 +150,9 @@ impl Engine {
         let target = call.branch_target?;
         let mut caller = self.own_start()?;
         for _ in 0..hops {
-            caller = *self.ctx.unit_owners.get(&caller)?;
+            caller = *self.ctx.nested_owners.get(&caller)?;
         }
-        if caller != *self.ctx.unit_owners.get(&target)? || (outer && hops != 1)
+        if caller != *self.ctx.nested_owners.get(&target)? || (outer && hops != 1)
             || !matches!(call.raw.as_slice(), [0xe8, _, _]) || di.raw != [0x57]
             || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
             || self.ret_of.get(&target) != Some(&12)

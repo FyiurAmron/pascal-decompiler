@@ -10,6 +10,7 @@ use crate::s1b_help;
 
 mod outer_triples;
 mod byte_grid;
+mod outer_copy;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Address {
@@ -311,6 +312,11 @@ impl Engine {
     fn compose_statement(&mut self, pos: i64, after_rows: bool) -> RowVerdict {
         if !self.ctx.allow_temps {
             return RowVerdict::Next;
+        }
+        if self.ctx.g_plus && self.ctx.compose {
+            if let Some(stop) = self.outer_copy(pos) {
+                return RowVerdict::Commit(stop);
+            }
         }
         let mut machine = Machine { link: self.ctx.compose && self.link_in_di(pos), ..Machine::default() };
         for at in pos..self.insns.len() as i64 {

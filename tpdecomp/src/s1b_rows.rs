@@ -27,10 +27,14 @@ pub(crate) mod field_remainder;
 mod indexed_buffers;
 #[path = "outer_char.rs"]
 mod outer_char;
+#[path = "outer_string_concat.rs"]
+mod outer_string_concat;
 #[path = "record_call.rs"]
 mod record_call;
 #[path = "outer_string.rs"]
 mod outer_string;
+#[path = "outer_concat.rs"]
+mod outer_concat;
 #[path = "buffer_flags.rs"]
 mod buffer_flags;
 #[path = "word_inequality.rs"]
@@ -21784,6 +21788,9 @@ impl Engine {
 
     /// Twin of `attempt_expr_chain`: string chain assign.
     pub fn attempt_expr_chain(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.outer_string_concat(pos) {
+            return RowVerdict::Commit(stop);
+        }
         use crate::span::Val;
         fn part_val(part: s1a::ChainPart) -> Val {
             match part {
@@ -21860,7 +21867,9 @@ impl Engine {
             )
         })
         .ok()
-        .flatten();
+        .flatten()
+        .or_else(|| self.outer_concat(pos));
+        let mut concat_views = Vec::new();
         let (temp, parts, dst_kind, dst, maxlen, byte_length) = match chain {
             Some((temp, parts, dst, maxlen, length)) => {
                 let parts =
@@ -21928,7 +21937,14 @@ impl Engine {
                 }
             }
         }
-        let dest = if dst_kind == "mov" {
+        let dest = if dst_kind == "outer" {
+            let Val::Int(disp) = dst else { return RowVerdict::Next };
+            let Some((name, cap)) = self.outer_string_slot(disp) else { return RowVerdict::Next };
+            if cap != maxlen {
+                return RowVerdict::Next;
+            }
+            name
+        } else if dst_kind == "mov" {
             let dst = match dst {
                 Val::Int(dst) => dst,
                 _ => return RowVerdict::Next,
@@ -22219,6 +22235,17 @@ impl Engine {
                     }
                     _ => return RowVerdict::Next,
                 };
+                if kind == "outer" {
+                    let Some((name, _)) = self.outer_string_slot(val) else { return RowVerdict::Next };
+                    rendered.push(name);
+                    continue;
+                }
+                if kind == "string_view" {
+                    let Some(view) = self.concat_string_view(val) else { return RowVerdict::Next };
+                    rendered.push(view.0.clone());
+                    concat_views.push(view);
+                    continue;
+                }
                 match self.str_src_text(kind, &StrOperand::Int(val)) {
                     Some(text) => rendered.push(text),
                     None => return RowVerdict::Next,
@@ -22369,6 +22396,7 @@ impl Engine {
         let head = &mut self.ctx.frame_ws[0];
         *head = (*head).max(level);
         self.ctx.chain_temps.push((temp, level));
+        self.ctx.index_views.extend(concat_views);
         let end = insn_end(&self.insns[(stop - 1) as usize]);
         self.found.flats.insert(first_addr, (end, vec![statement]));
         RowVerdict::Commit(stop)

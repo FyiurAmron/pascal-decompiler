@@ -33,9 +33,9 @@ fn example(code: &[u8]) -> Engine {
         g_plus: true, spans: vec![target, base], body_start: base, body_end: base + code.len() as i64,
         ..Default::default()
     };
-    ctx.unit_owners.insert(target, 300);
-    ctx.unit_owners.insert(base, if code == SIGNED { 200 } else { 300 });
-    ctx.unit_owners.insert(200, 300);
+    ctx.nested_owners.insert(target, 300);
+    ctx.nested_owners.insert(base, if code == SIGNED { 200 } else { 300 });
+    ctx.nested_owners.insert(200, 300);
     let frame = tpdecomp_rs::nested::frame_of(&[
         ("L4".into(), "Pointer".into(), 4),
         ("L44".into(), "array[0..3,0..9] of ShortInt".into(), 40),
@@ -88,7 +88,7 @@ fn decline_mismatched_declarations_links_and_interior_entries() {
     e.ctx.params.get_mut(&0).unwrap()[3].is_var = true;
     assert!(matches!(e.attempt_param_call(0), RowVerdict::Next));
     let mut e = example(SIGNED);
-    e.ctx.unit_owners.remove(&200);
+    e.ctx.nested_owners.remove(&200);
     assert!(matches!(e.attempt_param_call(0), RowVerdict::Next));
     let mut e = example(DIRECT);
     e.insns[18].raw[2] += 1;

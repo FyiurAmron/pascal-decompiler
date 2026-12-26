@@ -119,7 +119,8 @@ pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
             "Char" => "char", "Boolean" => "boolean", "Pointer" => "pointer",
             matrix if matrix.starts_with("array[") && matrix.contains(',') => matrix,
             _ if *size > 1 && typ == &format!("array[0..{}] of Byte", size - 1) => typ.as_str(),
-            _ => continue,
+            // An unsupported local can still shadow a more distant declaration.
+            _ => "opaque",
         };
         if let Some(depth) = name.strip_prefix('L').and_then(|digits| digits.parse::<i64>().ok()) {
             frame.insert(depth, (name.clone(), kind.to_owned()));
@@ -165,24 +166,52 @@ impl Engine {
     /// The owner's scalar at `ss:[di + displacement]`, unless a local of
     /// this procedure has the same name.
     pub(crate) fn outer_local(&self, displacement: i64) -> Option<(String, String)> {
-        self.outer_storage(displacement)
-            .filter(|(_, kind)| kind != "pointer" && !kind.starts_with("array["))
+        self.outer_storage(displacement).filter(|(_, kind)| {
+            matches!(kind.as_str(), "integer" | "word" | "byte" | "shortint" | "boolean" | "char")
+        })
     }
 
     pub(crate) fn outer_storage(&self, displacement: i64) -> Option<(String, String)> {
-        let frame = self.ctx.outer_frames.get(&self.own_start()?)?;
-        let (name, kind) = frame.get(&-displacement).cloned().filter(|_| displacement < 0)?;
-        (!self.ctx.frame_locals.values().any(|(own, _)| own.eq_ignore_ascii_case(&name))).then_some((name, kind))
+        self.ancestor_local(1, displacement)
+    }
+
+    fn ancestor_local(&self, hops: usize, displacement: i64) -> Option<(String, String)> {
+        if hops == 0 || displacement >= 0 {
+            return None;
+        }
+        let mut child = self.own_start()?;
+        let mut nearer = Vec::new();
+        for _ in 1..hops {
+            nearer.push(self.ctx.outer_frames.get(&child)?);
+            child = *self.ctx.nested_owners.get(&child)?;
+        }
+        if hops > 1 && !self.ctx.nested_owners.contains_key(&child) {
+            return None;
+        }
+        let entry = self.ctx.outer_frames.get(&child)?.get(&-displacement)?;
+        let hidden = self.ctx.frame_locals.values().chain(nearer.into_iter().flat_map(|f| f.values()))
+            .any(|(name, _)| name.eq_ignore_ascii_case(&entry.0));
+        (!hidden).then(|| entry.clone())
     }
 
     /// Resolve a declared short string and its maximum length.
     pub(crate) fn outer_string_slot(&self, disp: i64) -> Option<(String, i64)> {
-        let (name, kind) = self.outer_local(disp)?;
+        let (name, kind) = self.ancestor_local(1, disp)?;
         let capacity = match kind.as_str() {
             "string" => 255,
             other => other.strip_prefix("string[")?.strip_suffix(']')?.parse::<u8>().ok()?,
         };
         (capacity > 0).then_some((name, i64::from(capacity)))
+    }
+
+    /// Resolve a unique array with the folded depth used by TPC.
+    pub(crate) fn outer_string_array(&self, hops: usize, folded: i64, stride: i64) -> Option<String> {
+        let mut candidates = [0, 1].into_iter().filter_map(|lower| {
+            let (name, ty) = self.ancestor_local(hops, lower * stride - folded)?;
+            (ty == format!("array:{folded}:{stride}:{lower}")).then_some(name)
+        });
+        let name = candidates.next()?;
+        candidates.next().is_none().then_some(name)
     }
 
     /// Whether `di` still holds the link before `at`: an earlier

@@ -501,6 +501,9 @@ impl Engine {
     /// Twin of the nested `_temp_slot_write`: whether the
     /// use at n redefines the scratch slot.
     pub fn temp_slot_write(&self, n: i64, depth: i64) -> bool {
+        if self.outer_concat_redefines(n, depth) {
+            return true;
+        }
         let def = std::panic::catch_unwind(|| {
             crate::m1::str_expr_def(&self.insns, &self.probe_ctx, n)
         })

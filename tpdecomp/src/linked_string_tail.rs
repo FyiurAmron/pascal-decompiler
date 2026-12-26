@@ -23,7 +23,7 @@ fn immediate(value: i64, formal: &str) -> Option<String> {
 
 impl Engine {
     pub(super) fn linked_string_tail(&mut self, pos: i64) -> Option<i64> {
-        if !self.ctx.g_plus || self.ctx.unit_owners.is_empty() || !self.has_link() {
+        if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() || !self.has_link() {
             return None;
         }
         let code = self.insns.get(usize::try_from(pos).ok()?..)?;
@@ -92,7 +92,7 @@ impl Engine {
         let target = call.branch_target?;
         let stop = pos + at as i64 + 2;
         if !matches!(call.raw.as_slice(), [0xe8, _, _])
-            || self.ctx.unit_owners.get(&target)? != self.ctx.unit_owners.get(&self.own_start()?)?
+            || self.ctx.nested_owners.get(&target)? != self.ctx.nested_owners.get(&self.own_start()?)?
             || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
             || code[..at + 2].windows(2).any(|p| p[0].end() != p[1].addr)
             || code[..at + 2].iter().enumerate().any(|(i, ins)| {
@@ -139,7 +139,7 @@ mod tests {
             g_plus: true, spans: vec![0, 32], body_start: 32, body_end: 32 + code.len() as i64,
             ..Default::default()
         };
-        ctx.unit_owners.extend([(0, 128), (32, 128)]);
+        ctx.nested_owners.extend([(0, 128), (32, 128)]);
         ctx.record_text.insert(16, b"Test".to_vec());
         ctx.frame_locals.insert(10, ("S".into(), "string".into()));
         let link = ParamSlotMirror {
@@ -201,10 +201,10 @@ mod tests {
         frame.insert(256, ("Flag".into(), "byte".into()));
         assert_eq!(e.linked_string_tail(0), None);
         e.ctx.outer_frames.get_mut(&32).unwrap().insert(256, ("Flag".into(), "boolean".into()));
-        e.ctx.unit_owners.insert(0, 192);
+        e.ctx.nested_owners.insert(0, 192);
         assert_eq!(e.linked_string_tail(0), None);
         assert!(e.found.order.is_empty() && e.consumed.is_empty());
-        e.ctx.unit_owners.insert(0, 128);
+        e.ctx.nested_owners.insert(0, 128);
         assert_eq!(e.linked_string_tail(0), Some(9));
         assert_eq!(e.found.flats[&32].1, ["  P0000('Test', X, Flag);"]);
     }

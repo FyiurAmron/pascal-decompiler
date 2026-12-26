@@ -67,14 +67,14 @@ pub(crate) fn recover(
         }
         for child in bodies[..index].iter().rev() {
             let start = child.start;
-            if ctx.unit_owners.contains_key(&start) {
+            if ctx.nested_owners.contains_key(&start) {
                 continue; // A previously accepted sibling's subtree.
             }
             let Some(calls) = incoming.get(&start) else { break };
             if child.far || child.special.is_some() || child.return_bytes < 2
                 || child.stack_check != owner.stack_check || excluded.contains(&start)
                 || !calls.iter().all(|&(caller, depth)| {
-                    depth.and_then(|n| ancestor(&ctx.unit_owners, caller, n)) == Some(owner.start)
+                    depth.and_then(|n| ancestor(&ctx.nested_owners, caller, n)) == Some(owner.start)
                 })
                 || !reads_link(child)
                 || !child.instructions.windows(2).any(|pair| {
@@ -90,7 +90,7 @@ pub(crate) fn recover(
             {
                 break;
             }
-            ctx.unit_owners.insert(start, owner.start);
+            ctx.nested_owners.insert(start, owner.start);
         }
     }
 }
@@ -148,7 +148,7 @@ mod tests {
         };
         let mut ctx = base.clone();
         recover(&bodies, &mut ctx, &HashSet::new(), None);
-        assert_eq!(ctx.unit_owners[&0], 256);
+        assert_eq!(ctx.nested_owners[&0], 256);
         for (index, pos) in [(1, 2), (3, 4), (4, 4)] {
             ctx.body_start = bodies[index].body_start;
             let mut engine = Engine::new(bodies[index].instructions.clone(), ctx.clone(), false);
@@ -164,13 +164,13 @@ mod tests {
         bodies[1].instructions[3].raw[3] = 6;
         let mut bad = base;
         recover(&bodies, &mut bad, &HashSet::new(), None);
-        assert!(!bad.unit_owners.contains_key(&0));
+        assert!(!bad.nested_owners.contains_key(&0));
     }
 }
 
 impl Engine {
     pub(crate) fn unit_link_call(&self, pos: i64) -> Option<(i64, i64)> {
-        if !self.ctx.g_plus || self.ctx.unit_owners.is_empty() {
+        if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
             return None;
         }
         let code = self.insns.get(pos as usize..)?;
@@ -178,7 +178,7 @@ impl Engine {
         let target = code[at].branch_target?;
         let [link] = self.ctx.params.get(&target)?.as_slice() else { return None };
         if !link.is_link || self.ctx.results.contains_key(&target)
-            || ancestor(&self.ctx.unit_owners, self.own_start()?, depth)? != *self.ctx.unit_owners.get(&target)?
+            || ancestor(&self.ctx.nested_owners, self.own_start()?, depth)? != *self.ctx.nested_owners.get(&target)?
             || code[1..=at].iter().any(|insn| self.label_addrs.contains(&insn.addr))
         {
             return None;

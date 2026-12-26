@@ -262,11 +262,23 @@ pub(crate) fn render_linked_procedures_with_relay(
     let mut io_minus = false;
     let mut var_relaxed = false;
     let mut votes = Vec::new();
+    // Unit children precede their owners. Convert owners first so the same
+    // declared frame metadata used by program procedures is available here.
+    let owners_first = !context.compose && !context.nested_owners.is_empty();
+    let mut ordered = bodies.procedures;
+    if owners_first {
+        ordered.reverse();
+    }
     let mut ranges = plan.starts.iter().zip(&plan.run_ranges);
-    for body in bodies.procedures {
+    for body in ordered {
         let start = body.start;
         // Failed shells leave holes in the body list, not in the literal map.
-        let (_, &(run_start, run_end)) = ranges.find(|&(&at, _)| at == start).ok_or((start, "tiling"))?;
+        let range = if owners_first {
+            ranges.rfind(|&(&at, _)| at == start)
+        } else {
+            ranges.find(|&(&at, _)| at == start)
+        };
+        let (_, &(run_start, run_end)) = range.ok_or((start, "tiling"))?;
         let (name, table, recorded_line) = procedure_info(start);
         let code_symbol = if init == Some(start) { first_public.unwrap_or(&name) } else { &name };
         let mut ctx = context.clone();
@@ -331,7 +343,9 @@ pub(crate) fn render_linked_procedures_with_relay(
             continue;
         }
         let slots = slots.unwrap_or_default();
-        let cached = cache.as_deref_mut().map(|cache| (cache, Inputs::snapshot(&instructions, &ctx, &slots)));
+        // A nested body's owner declarations are learned after cache.begin.
+        let cached = cache.as_deref_mut().filter(|_| !context.nested_owners.contains_key(&start))
+            .map(|cache| (cache, Inputs::snapshot(&instructions, &ctx, &slots)));
         let convert = || convert_span(
             instructions.clone(), ctx.clone(), &returns, slots.clone(), options.comments, origin,
         ).and_then(|span| {
@@ -355,6 +369,9 @@ pub(crate) fn render_linked_procedures_with_relay(
         };
         io_minus |= span.io_minus;
         var_relaxed |= span.var_relaxed;
+        if owners_first {
+            span.votes.reverse();
+        }
         votes.append(&mut span.votes);
         if let Some(audit) = audit.as_deref_mut() {
             audit.crossed.extend(span.crossed.drain());
@@ -396,7 +413,18 @@ pub(crate) fn render_linked_procedures_with_relay(
         if text.result.as_deref() == Some("Word") && context.results.get(&start).is_some_and(|kind| kind == "Integer") {
             text.result = Some("Integer".into());
         }
+        if owners_first {
+            for (&child, &owner) in &context.nested_owners {
+                if owner == start {
+                    context.outer_frames.insert(child, crate::nested::frame_of(&text.locals));
+                }
+            }
+        }
         procedures.push(text);
+    }
+    if owners_first {
+        procedures.reverse();
+        votes.reverse();
     }
     // A partial unit is documentary. Retain the failed bodies as BASM
     // alongside the recovered procedures, never as a link candidate.
@@ -421,7 +449,7 @@ pub(crate) fn render_linked_procedures_with_relay(
         init, &special.keys().copied().collect(), &near,
     );
     Ok(LinkedProcedureText {
-        unit_owners: context.unit_owners,
+        unit_owners: if context.compose { HashMap::new() } else { context.nested_owners },
         procedures, init, startup, special, publics, near, near_forwards,
         io_checked, io_minus, var_relaxed, gplus: bodies.gplus, votes,
     })
