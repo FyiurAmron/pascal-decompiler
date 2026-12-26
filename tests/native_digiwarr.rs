@@ -17,10 +17,10 @@ fn digiwarr_main_shell_procedures_keep_headers() {
     assert_eq!(headers, [
         "procedure TPD_CODE_PREFIX_00;",
         "procedure TPD_CODE_PREFIX_01;",
-        "procedure TPD_CODE_PREFIX_02(A0: Word; A1: Word; A2: Byte; A3: Word);",
-        "procedure TPD_CODE_PREFIX_03(A0: Word; A1: Word; A2: string; A3: Word);",
-        // 04 and 05 are nested in 06 and take its frame as their link.
+        // 02 through 05 are nested in 06 and take its frame as their link.
         "procedure TPD_CODE_PREFIX_06;",
+        "procedure TPD_CODE_PREFIX_02(A0: Word; A1: Word; A2: Byte);",
+        "procedure TPD_CODE_PREFIX_03(A0: Word; A1: Word; A2: string);",
         "function TPD_CODE_PREFIX_04: Boolean;",
         "procedure TPD_CODE_PREFIX_05;",
         "procedure TPD_CODE_PREFIX_07;",
@@ -40,14 +40,14 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
     let files = &digiwarr_source_plan().sources;
     for (unit, edges) in [
         ("TPD0176.PAS", &["jae L183B", "jmp L180D", "je L9280"][..]),
-        ("TPD0C6B.PAS", &["jmp L633D", "jmp L6420", "jae L63D9", "jmp L63AB",
-                          "jmp L3711", "jae L3743", "jmp L8A3C"][..]),
+        ("TPD0C6B.PAS", &["goto L633D;", "goto L6420;", "jae L63D9", "jmp L63AB",
+                          "goto L3711;", "jmp L3711", "jae L3743", "jmp L8A3C"][..]),
     ] {
         let text = &files[unit];
         for &edge in edges {
-            let (_, target) = edge.split_once(' ').unwrap();
+            let (_, target) = edge.trim_end_matches(';').split_once(' ').unwrap();
             let count = text.lines().filter(|line| line.trim() == edge).count();
-            assert_eq!(count, if target == "L3711" { 2 } else { 1 }, "{unit}: {edge}");
+            assert_eq!(count, 1, "{unit}: {edge}");
             assert!(text.contains(&format!(" {target}:\n")), "{unit}: {target}");
         }
     }
@@ -72,8 +72,9 @@ fn bare_piece_call_across_label_declines() {
         assert!(!text.lines().any(|line| line.trim() == "TPD_CODE_PREFIX_01;"));
     } else {
         assert_eq!(mode, "1");
-        // The call is the last statement of the `else` arm of a case.
-        assert!(text.contains("        jne L0F06\n      end;\n      TPD_CODE_PREFIX_01;\n    end;\n  end;\n  L0F06:\n"));
+        // The final case arm returns to the loop after the call.
+        assert!(text.contains("    119: TPD_CODE_PREFIX_01;\n  end;\n  goto L0960;\n"));
+        assert!(text.contains("  L0960:\n"));
         assert!(!text.contains("call TPD_CODE_PREFIX_01"));
     }
 }
@@ -142,14 +143,52 @@ fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
     let mut total = 0;
     for (file, limit) in [
-        ("DIGIWARR.PAS", 157), ("TPD0176.PAS", 88), ("TPD0BB0.PAS", 7),
-        ("TPD174C.PAS", 80), ("TPD1A2A.PAS", 7),
+        ("DIGIWARR.PAS", 5), ("TPD0176.PAS", 63), ("TPD0BB0.PAS", 1),
+        ("TPD0C6B.PAS", 239), ("TPD174C.PAS", 46), ("TPD19FF.PAS", 0),
+        ("TPD1A2A.PAS", 0),
     ] {
         let calls = files[file].matches("call TPDR1A34").count();
         assert!(calls <= limit, "{file}: {calls} > {limit}");
         total += calls;
     }
-    assert!(total <= 339);
+    assert!(total <= 354);
+}
+
+#[test]
+fn nested_character_call_and_command_line_indices() {
+    let main = &digiwarr_source_plan().sources["DIGIWARR.PAS"];
+    assert!(main.contains("TPD_CODE_PREFIX_02(A0, A1, Ord(A2[L257]));"));
+    assert_eq!(main.matches("Val(ParamStr(1), L2, L4);").count(), 2);
+    assert_eq!(main.matches("if ParamCount > ").count(), 4);
+}
+
+#[test]
+fn heap_views_preserve_pointer_arguments_and_factor_order() {
+    let main = &digiwarr_source_plan().sources["DIGIWARR.PAS"];
+    assert!(main.contains("BlockRead(L128, HeapG03B8^, 32114);"));
+    assert!(main.contains("THeapBytes(HeapG03B8^)[L130] * B04CF div 100;"));
+    assert!(main.contains("Seg(HeapG03B8^), Ofs(HeapG03B8^), 32114"));
+}
+
+#[test]
+fn nested_buffer_pairs_cover_the_unused_pointer_slot() {
+    let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
+    for name in ["P357A", "P6EF7"] {
+        assert!(unit.contains(&format!("procedure {name}(var A0_{name}: Byte; A1: Pointer; A2: Byte);")));
+        let calls: Vec<_> = unit.lines().map(str::trim).filter(|s| s.starts_with(&format!("{name}("))).collect();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].contains(", @") && calls[0].ends_with(", 1);"));
+        assert!(calls[1].contains(", @") && calls[1].ends_with(", 2);"));
+    }
+}
+
+#[test]
+fn keyboard_buffer_unit_is_pascal() {
+    let unit = &digiwarr_source_plan().sources["TPD19FF.PAS"];
+    assert!(unit.contains("if Abs(Integer(L6 - L4)) > 2 then begin"));
+    assert!(unit.contains("repeat until P0000_U19FF;"));
+    assert!(unit.contains("if Mem[$0000:MemW[$0000:1050] + 1024] in [0, 224] then begin"));
+    assert!(!unit.lines().any(|line| line.trim().eq_ignore_ascii_case("asm")));
 }
 
 #[test]
@@ -325,23 +364,31 @@ fn digiwarr_init_spans_become_init_sections() {
 }
 
 #[test]
-fn digiwarr_data_base_pad() {
+fn visible_text_io_supplies_the_data_base() {
     let bundle = digiwarr_bundle();
     let unit = &bundle.sources["TPD0C6B.PAS"];
-    assert!(unit.contains("  P0050: Word;"));
-    let pad = unit.find("P0050: Word;").unwrap();
-    let first_field = unit.find("F0052:").expect("missing field at DS:0052h");
-    assert!(pad < first_field);
+    // A Pascal WriteLn makes TPC reserve the two bytes at DS:0050h.
+    assert!(bundle.sources["TPD1A2A.PAS"].contains("WriteLn("));
+    assert!(!unit.contains("  P0050:"));
+    if bundle.binaries.contains_key("SYSTEM.TPU") {
+        assert!(unit.contains("  LinkedDataPrefix: array[0..869] of Byte = ("));
+        assert!(!unit.contains("  F0052:"));
+    } else {
+        assert!(unit.contains("  F0052: array[0..789] of Byte;"));
+    }
+    assert!(unit.contains("  G03B8: Integer;"));
 }
 
 #[test]
 fn digiwarr_tiled_shape_needs_no_retry() {
     let sources = &digiwarr_source_plan().sources;
     let unit = &sources["TPD1A2A.PAS"];
-    assert!(unit.contains("0C92Ah"));
+    assert!(unit.contains("if MaxAvail < 350000 then begin"));
+    assert!(unit.contains("WriteLn('Potrzebujesz o ', 350000 - MaxAvail,"));
+    assert!(!unit.contains("0C92Ah"));
     assert!(!unit.lines().any(|line| line == "var"));
     let host = &sources["TPD0C6B.PAS"];
-    assert!(host.contains("  P0050: Word;"));
+    assert!(!host.contains("  P0050:"));
     assert!(host.contains("  F0052: array[0..789] of Byte;"));
 }
 
@@ -453,7 +500,25 @@ fn ioresult_near_zero_rows_convert() {
     assert_eq!(error_unit.matches("  if IOResult <> 0 then P064B(False);").count(), 3);
     let retry_unit = &sources["TPD0176.PAS"];
     assert!(retry_unit.contains("  if IOResult = 0 then begin"));
-    assert!(retry_unit.contains("    push bp\n    call near ptr P08B4"));
+    assert!(retry_unit.contains("procedure P08B4;"));
+    assert!(retry_unit.contains("  if IOResult <> 0 then begin\n    P08B4;\n    Exit;\n  end;"));
+    assert!(!retry_unit.contains("call near ptr P08B4"));
+}
+
+#[test]
+fn length_loops_leave_the_saved_byte_to_the_compiler() {
+    let files = &digiwarr_source_plan().sources;
+    for file in ["DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS", "TPD0C6B.PAS"] {
+        let text = &files[file];
+        let mut count = 0;
+        for (start, _) in text.match_indices("  for L257 := 1 to Length(A") {
+            // A nested procedure can have its own var section before this loop.
+            let (_, after_counter) = text[..start].rsplit_once("\n  L257: Byte;\n").unwrap();
+            assert!(!after_counter.starts_with("  L258: Byte;"), "{file}");
+            count += 1;
+        }
+        assert!(count > 0, "{file}");
+    }
 }
 
 #[test]

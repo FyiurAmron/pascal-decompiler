@@ -5,14 +5,12 @@ No explanations, finished items or narration shall be placed here.
 
 ### 1. DIGIWARR disasm
 
-- Convert every raw `call TPDR1A34 + off` site (test_kept_system_refs_ratchet
-  pins the never-grow baseline, 339 total; helper census in docs/analysis-log.md
-  2026-11-03). Prioritize calls into blocks omitted by the stock link.
+- Recover the remaining string result assignments in DIGIWARR.PAS,
+  preserving caller stack cleanup.
+- Convert remaining raw `call TPDR1A34 + off` sites in the seven application
+  sources tracked by `kept_system_refs_ratchet`. Prioritize calls into
+  blocks omitted by the stock link.
   Gate removal of the recovered `SYSTEM.TPU` on a byte-perfect stock link.
-- Cover TPD0176's dead-param hole [+8,+12) (G+ procs 357A/6EF7, ret 12): parse
-  the call shapes (far, far, push-imm8, push-bp static link) for caller cover;
-  synthesized unanimous shapes prove recovery/conversion to census 96/96 (recon
-  2026-11-02, see analysis log).
 - Teach the unit conversion gates the {$G+} frame spellings
   (enter/leave, push-imm, imul-imm, sar/ror/rol-imm, bt*) alongside the 8086
   ones, so 0BB0/0176 keep their headers instead of declining to BASM (`enter

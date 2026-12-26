@@ -13289,6 +13289,83 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Rust DIGIWARR.EXE: 26,618 assembly lines in 1,543 blocks,
+  332 raw System calls. A 52-byte component type preserves the file
+  transfers in DIGIWARR.PAS. An absolute array over ten string[25]
+  locals lets a nested reader index the original contiguous storage.
+  Static TPC matched the SHA-256 for DIGIWARR.EXE and OTCHLAN.EXE;
+  OTCHLAN retained zero application assembly lines. The focused run
+  passed 329 tests. Rust BOMBKI main smoke: 0.397 s. The two synthetic
+  near guards now jump to byte 207; the subsequent Rust library run
+  passed 489 tests with 95 ignored.
+- 2026-12-26 Rust DIGIWARR.EXE: 28,789 assembly lines in 1,583 blocks
+  and 354 raw System calls. The four ParamCount guards read arguments
+  1, 1, 2 and 3. TPD174C.PAS recovers the port reset sequence including
+  the comparison of Byte(P273C) with 170. Static TPC reproduced the
+  DIGIWARR.EXE and OTCHLAN.EXE hashes, with zero OTCHLAN application
+  assembly lines. The focused run passed 322 tests; Rust BOMBKI main
+  smoke took 0.433 s. A separate library run exposed an inconsistent
+  branch displacement in the synthetic two-guard regression.
+- 2026-12-26 Rust DIGIWARR.EXE: 29,200 assembly lines in 1,588 blocks,
+  with 366 raw System calls. The P20FE row view and both indices
+  must use P357A's qualified parameter. With unqualified A0, TPC
+  reached a different frame and emitted another static link load
+  in place of LES. Qualifying it restored all 121,040 bytes. Static
+  TPC 7.0 matched the DIGIWARR.EXE SHA-256; 7.01 matched OTCHLAN.EXE
+  with zero application assembly lines. The focused run passed 311
+  tests. Rust BOMBKI main smoke: 0.415 s.
+- 2026-12-26 Rust DIGIWARR.EXE: the heap byte update and shared DS
+  field layouts reduced assembly to 30,175 lines in 1,557 blocks.
+  TPC 7.0 evaluated the multiplier before the indexed byte when the
+  indexed operand appeared first in the source. TPD174C.PAS went
+  from 3,303 to 3,105 assembly lines. The source plan retained 383
+  raw System calls. Static TPC matched the original SHA-256 for
+  DIGIWARR.EXE (7.0) and OTCHLAN.EXE (7.01). OTCHLAN retained zero
+  application assembly lines. BOMBKI main smoke: 0.376 s. The focused
+  Rust run passed 303 tests.
+- 2026-12-26 Rust DIGIWARR.EXE: TPD0176.PAS now emits two Pascal
+  calls each to P357A and P6EF7. Both sets of callers account for 12
+  stack bytes: two far addresses, a scalar and the static link. The
+  second address covers the unused slot at BP+8. The unit retained
+  96/96 spans. Recursive sibling scopes, shared concatenation scratch,
+  BlockRead and Seg/Ofs arguments brought the total to 30,392 assembly
+  lines in 1,561 blocks, with 389 raw System calls in the source plan.
+  Static TPC 7.0 reproduced the original DIGIWARR.EXE SHA-256. The
+  OTCHLAN.EXE TPC 7.01 link matched with zero application assembly
+  lines. BOMBKI main smoke: 0.389 s. Focused Rust tests: 297 passed.
+- 2026-12-26 Rust DIGIWARR.EXE: nested strings, ancestor array copies
+  and keyboard buffer operations reduced assembly to 31,181 lines in
+  1,562 blocks. TPD19FF.PAS reached zero assembly lines. Its keyboard
+  buffer distance check needs a signed Integer cast before Abs. The
+  seven source plans retain 425 raw System calls. Static TPC 7.0
+  reproduced the original DIGIWARR.EXE SHA-256. OTCHLAN.EXE matched
+  under TPC 7.01 with zero application assembly lines. BOMBKI main
+  smoke: 0.396 s. The focused run passed 289 Rust tests. The library
+  run before the loop correction retained two known argument replay
+  failures for a Word zero represented by XOR AX,AX and PUSH AX.
+- 2026-12-26 Rust DIGIWARR.EXE: static TPC 7.0 reproduced the original
+  SHA-256 `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`
+  with 31,450 assembly lines in 1,560 blocks, down from 35,202 lines.
+  The G+ changes cover typed calls, strings, static links, indexed
+  storage, file operations and control flow. A direct rebuild isolated
+  52 differences to 13 redundant byte declarations. Checking the loop
+  latch distinguishes a saved byte's actual depth from the adjusted
+  depth recorded by the older matcher. The source plan now tracks 438
+  raw System calls across seven files. The recovered System link used
+  20 of 26 blocks. OTCHLAN.EXE matched its original SHA-256 with zero
+  assembly lines in its five application files. BOMBKI main smoke:
+  0.395 s. The focused Rust run passed 283 tests.
+- 2026-12-26 TPD1A2A.PAS: DOS function 3301h with DL = 0 disables
+  extended break checking. Borland RTLTV/SYSINT.ASM:211-213 contains
+  the same instructions surrounded by different setup and cleanup.
+  Static TPC 7.0 reproduced the unit with BASM and with inline bytes.
+  The original source form remains open.
+- 2026-12-26 Rust DIGIWARR.EXE: G+ literal copies to fixed local
+  strings reduced assembly from 35,327 to 35,202 lines. The TPC 7.0
+  ledger matched all 9 files and the EXE SHA-256. TPD0176.PAS lost
+  7 assembly lines and TPD0C6B.PAS lost 118. The OTCHLAN.EXE TPC 7.01
+  comparison retained zero assembly lines in its five application files.
+  BOMBKI main smoke: 0.401 s. The focused Rust run passed 229 tests.
 - 2026-12-26 Rust OTCHLAN.EXE with duplicate Crt providers: records 1
   and 9 differed only in the TURBO.TPL path. Their identical TPU files
   triggered ambiguous binding and a fallback with 56 assembly lines in
