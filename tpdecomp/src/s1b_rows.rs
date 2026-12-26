@@ -14211,7 +14211,12 @@ impl Engine {
         if let Some(end) = fed_end {
             fed_end = Some(end + 1);
         }
-        let mut parses = self.real_parses_cached(pos);
+        let file = self.file_size_sqrt(pos);
+        let from_file = file.is_some();
+        let mut parses = match file {
+            Some(parse) => vec![parse],
+            None => self.real_parses_cached(pos),
+        };
         if fed.is_some() {
             let direct = match fed_end {
                 Some(end) if end < total => {
@@ -14316,6 +14321,21 @@ impl Engine {
                     format!("  {{$R+}} {dest} := {function}({text}){delta}; {{$R-}}")
                 }
             };
+            if from_file {
+                if delta != " - 1" || self.insns[mid as usize + 1..stop as usize].iter().any(|i| i.reloc) {
+                    continue;
+                }
+                let line = if self.ctx.io_bare {
+                    statement
+                } else {
+                    format!("  {{$I-}} {} {{$I+}}", statement.trim_start())
+                };
+                if let Some(end) = self.commit_line(pos, stop + length, line) {
+                    self.ctx.i_minus.push(true);
+                    return RowVerdict::Commit(end);
+                }
+                continue;
+            }
             if statement.len() > crate::s1b::STATEMENT_CAP {
                 continue;
             }

@@ -164,14 +164,37 @@ impl Engine {
             _ => {}
         }
         if let Some((offset, 3)) = crate::m1::text_file_arm(&self.insns, pos) {
-            let call = self.insns.get(pos as usize + 3)?;
-            if !self.is_runtime(call, "file_size") {
-                return None;
-            }
-            let file = s1b_help::untyped_file_name(&self.ctx, offset)?;
-            return Some((Word { text: format!("FileSize({file})"), kind: "longint", special: true }, pos + 4));
+            let text = self.file_size_text(offset, pos + 3)?;
+            return Some((Word { text, kind: "longint", special: true }, pos + 4));
         }
         self.word_call(pos)
+    }
+
+    fn file_size_text(&self, offset: i64, at: i64) -> Option<String> {
+        if !self.is_runtime(self.insns.get(at as usize)?, "file_size") {
+            return None;
+        }
+        let file = s1b_help::untyped_file_name(&self.ctx, offset)?;
+        Some(format!("FileSize({file})"))
+    }
+
+    /// FileSize already returns DX:AX. The unchecked file call goes straight
+    /// to the Real conversion, with no CWD, zero extension or I/O check.
+    pub(crate) fn file_size_sqrt(&self, pos: i64) -> Option<(String, i64, i64)> {
+        if !self.ctx.bundle_rows {
+            return None;
+        }
+        let (offset, count) = crate::m1::text_file_arm(&self.insns, pos)?;
+        let call = pos + count;
+        let text = self.file_size_text(offset, call)?;
+        let convert = self.insns.get((call + 1) as usize)?;
+        if s1b_help::real_helper(&self.ctx, convert).as_deref() != Some("int_to_real")
+            || !self.is_runtime(self.insns.get((call + 2) as usize)?, "real_sqrt")
+            || !self.is_runtime(self.insns.get((call + 3) as usize)?, "real_round")
+        {
+            return None;
+        }
+        Some((format!("Sqrt({text})"), call + 3, 0))
     }
 
     fn is_runtime(&self, call: &MInsn, name: &str) -> bool {
@@ -273,7 +296,7 @@ impl Engine {
         }
     }
 
-    fn commit_line(&mut self, pos: i64, stop: i64, line: String) -> Option<i64> {
+    pub(crate) fn commit_line(&mut self, pos: i64, stop: i64, line: String) -> Option<i64> {
         if line.len() > STATEMENT_CAP || !self.closed(pos, stop) {
             return None;
         }
