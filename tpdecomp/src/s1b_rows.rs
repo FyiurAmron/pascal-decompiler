@@ -12096,6 +12096,25 @@ impl Engine {
             && right.branch_target == left.branch_target
     }
 
+    // TPC retains `goto Finish; goto Join; Fail: F; Join: goto Done`.
+    // The branch to Fail enters at PUSH CS, never inside the call pair.
+    fn skips_guarded_call(&self, pos: i64) -> bool {
+        let p = pos as usize;
+        let Some([prev, skip, push, call, join]) = self.insns.get(p - 1..p + 4)
+            else { return false };
+        let (Some(finish), Some(done)) = (prev.branch_target, join.branch_target)
+            else { return false };
+        self.found.gotos.contains_key(&prev.addr)
+            && skip.raw == [0xeb, 4] && skip.branch_target == Some(join.addr)
+            && push.raw == [0x0e] && !push.reloc && !call.reloc
+            && matches!(call.raw.as_slice(), [0xe8, _, _])
+            && call.branch_target.is_some_and(|t| self.span_set.contains(&t))
+            && !self.label_addrs.contains(&call.addr)
+            && self.jumpers.get(&push.addr).is_some_and(|edges| edges.iter().any(|&a| a < prev.addr))
+            && !join.reloc && matches!(join.raw.as_slice(), [0xeb, 1..=127])
+            && done < finish && self.by_addr.contains_key(&done)
+    }
+
     // DUPRET in probes/py/common_exit_probe.py: two Exits before a back edge.
     fn repeated_exit(&self, pos: i64) -> bool {
         let pos = pos as usize;
@@ -12237,7 +12256,7 @@ impl Engine {
                 && !shared_join
                 && !(prev.id == X86_INS_JMP && insn_end(prev) == first.addr
                     && (self.common_exit_pair(pos) || self.common_exit_pair(pos - 1)
-                        || self.repeated_exit(pos)
+                        || self.repeated_exit(pos) || self.skips_guarded_call(pos)
                         // The failed test skips both Exits to retry the loop.
                         || (pos >= 2 && self.repeated_exit(pos - 1)
                             && self.found.gotos.contains_key(&prev.addr)
