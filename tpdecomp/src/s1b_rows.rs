@@ -14,6 +14,8 @@ mod guarded_word_add;
 mod record_call;
 #[path = "outer_string.rs"]
 mod outer_string;
+#[path = "buffer_flags.rs"]
+mod buffer_flags;
 #[path = "literal_call.rs"]
 mod literal_call;
 #[path = "linked_literal_call.rs"]
@@ -17363,7 +17365,9 @@ impl Engine {
         let (target, args, byte_length) = if let Some(hit) = hit {
             hit
         } else {
-            if let Some(stop) = self.record_field_call(pos).or_else(|| self.nested_output_statement(pos)) {
+            if let Some(stop) = self.record_field_call(pos).or_else(|| self.nested_output_statement(pos))
+                .or_else(|| self.buffer_flag_call(pos))
+            {
                 return RowVerdict::Commit(stop);
             }
             let Some((tail, prefix)) = self.nested_product_args(pos) else {
