@@ -235,6 +235,32 @@ mod tests {
     }
 
     #[test]
+    fn packed_row_case_keeps_the_selector_across_misses() {
+        // TPC 7.0 {$G+}: P70CA's row selector, shortened to two arms.
+        let bytes = [
+            ROW, b"\x36\x8a\x85\x26\xdb",
+            b"\x3c\x06\x75\x06\xc6\x46\xfe\x00\xeb\x08",
+            b"\x3c\x0d\x75\x04\xc6\x46\xfe\x01",
+        ].concat();
+        let mut e = scan(&bytes);
+        let field = e.unit_row_field(0).unwrap();
+        assert_eq!(e.attempt_case(0), RowVerdict::Commit(7));
+        assert_eq!(e.found.cases[&0].2, format!("  case {} of", field.text));
+        assert!(e.found.array_refs.contains(&field.key));
+        assert!(!e.consumed.contains(&9) && !e.consumed.contains(&13));
+        for variant in 0..3 {
+            let mut e = scan(&bytes);
+            match variant {
+                0 => e.insns[6].raw[2] = 0x95, // DL instead of AL
+                1 => e.insns[11].raw[1] = 6, // duplicate label
+                _ => { e.label_addrs.insert(e.insns[4].addr); }
+            }
+            assert_eq!(e.attempt_case(0), RowVerdict::Next);
+            assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
+        }
+    }
+
+    #[test]
     fn inverted_near_and_shared_outcomes_preserve_the_arms() {
         let mut e = scan(&code());
         assert_eq!(e.attempt_or_ands(0), RowVerdict::Commit(9));

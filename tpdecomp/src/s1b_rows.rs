@@ -19745,6 +19745,7 @@ impl Engine {
             .and_then(|_| self.array_first_char(pos as usize));
         let mut retained_al = false;
         let mut selector_view = None;
+        let mut selector_array = None;
         if let Some((text, name, view)) = self.shifted_triple(pos) {
             selector_view = Some((name, view));
             retained_al = true;
@@ -19752,6 +19753,19 @@ impl Engine {
             sel_text = Some(text);
             sel_kind = Some("byte".into());
             chain_pos = Some(pos + 8);
+        } else if let Some(field) = self.unit_row_field(pos).filter(|field| {
+            field.width == 1
+                && matches!(self.insns[field.access as usize].raw.as_slice(), [0x36, 0x8a, 0x45 | 0x85, ..])
+                && self.insns.get(field.access as usize + 1).is_some_and(|i| matches!(i.raw.as_slice(), [0x3c, _]))
+        }) {
+            // A packed row byte stays in AL across the case misses.
+            // Publish the ancestor alias only after proving the whole dispatch.
+            selector_array = Some(field.key);
+            retained_al = true;
+            require_multiple_arms = true;
+            sel_text = Some(field.text);
+            sel_kind = Some("byte".into());
+            chain_pos = Some(field.access + 1);
         } else if let Some((text, kind, chain)) = self.retained_case_selector(pos as usize) {
             retained_al = matches!(kind.as_str(), "byte" | "char" | "shortint");
             require_multiple_arms = true;
@@ -19892,7 +19906,7 @@ impl Engine {
         if incremented && got.as_ref().is_none_or(|g| g.0.len() < 2) {
             return RowVerdict::Next;
         }
-        if got.is_none() {
+        if got.is_none() && selector_array.is_none() {
             let total = self.insns.len() as i64;
             let mut probe_pos = pos + 1;
             while probe_pos < total.min(pos + 65) {
@@ -19982,7 +19996,7 @@ impl Engine {
             .unwrap_or(self.insns.len() as i64);
         // A branch to the selector reloads AL. Only entries past that
         // load would skip part of the shifted index calculation.
-        let first_checked = pos + i64::from(selector_view.is_some());
+        let first_checked = pos + i64::from(selector_view.is_some() || selector_array.is_some());
         for m in first_checked..end_pos {
             let addr = self.insns[m as usize].addr;
             if let Some(origins) = self.jumpers.get(&addr) {
@@ -20038,6 +20052,7 @@ impl Engine {
         if let Some((name, view)) = selector_view {
             self.ctx.index_views.insert(name, view);
         }
+        self.found.array_refs.extend(selector_array);
         self.found.cases.insert(
             start,
             (chain_addr, end, header, arms, else_addr),
