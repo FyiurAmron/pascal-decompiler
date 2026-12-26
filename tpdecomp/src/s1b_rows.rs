@@ -111,42 +111,42 @@ mod repeat_local_long_eq_tests {
 }
 
 #[cfg(test)]
-mod local_word_count_tests {
-    use crate::s1b::{Engine, RowVerdict, SpanCtx};
+mod signed_message_guards {
+    use super::Engine;
+    use crate::s1b::SpanCtx;
+    use crate::s6::disassemble_rs;
 
-    fn example() -> Engine {
-        // Static TPC 7.01: N := N - 20; repeat ReadLn(F,S); I := I + 1
-        // until I = N. Omit the ReadLn calls and shorten the back edge.
-        let code = [
-            0x8b, 0x46, 0xfe, 0x2d, 20, 0, 0x89, 0x46, 0xfe,
-            0x8b, 0x46, 0xfc, 0x40, 0x89, 0x46, 0xfc,
-            0x8b, 0x46, 0xfc, 0x3b, 0x46, 0xfe, 0x75, 0xf1,
-        ];
+    fn lift(header: &[u8], segment: u8, exit: bool, shared: bool) -> Option<String> {
+        let mut code = header.to_vec();
+        code.extend([0xbf, 0x40, 0, segment, 0x57, 0x9a, 1, 0, 2, 0, 0xe9, 128, 0]);
+        let join = code.len();
+        code.resize(join + 128, 0x90);
+        if shared {
+            code[join + 126..].copy_from_slice(&[0xeb, 0]);
+        }
+        if !exit {
+            code.push(0x90);
+        }
         let mut ctx = SpanCtx::default();
         ctx.body_end = code.len() as i64;
-        ctx.frame_locals.insert(2, ("N".into(), "word".into()));
-        ctx.frame_locals.insert(4, ("I".into(), "word".into()));
-        Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+        ctx.variables.insert(32, ("Level".into(), "integer".into()));
+        let rows = disassemble_rs(&code, 0, &Default::default());
+        let mut engine = Engine::new(rows, ctx, false);
+        engine.attempt_num_if(0);
+        engine.found.conds.get(&0).map(|row| {
+            assert_eq!((row.0, row.2), (join as i64, header.len() as i64));
+            row.1.clone()
+        })
     }
 
     #[test]
-    fn subtract_and_repeat_to_local_bound() {
-        let mut e = example();
-        assert_eq!(e.attempt_word_self_arith(0), RowVerdict::Commit(3));
-        assert_eq!(e.found.flats[&0].1, ["  N := N - 20;"]);
-        assert_eq!(e.attempt_word_self_arith(3), RowVerdict::Commit(6));
-        assert_eq!(e.attempt_local_repeat(6), RowVerdict::Commit(9));
-        assert_eq!(e.found.repeats.get(&16), Some(&(9, 24, "  until I = N;".into())));
-    }
-
-    #[test]
-    fn reject_other_destination_and_targeted_compare() {
-        let mut e = example();
-        e.insns[2].raw[2] = 0xfc;
-        assert_eq!(e.attempt_word_self_arith(0), RowVerdict::Next);
-        e.label_addrs.insert(e.insns[7].addr);
-        assert_eq!(e.attempt_local_repeat(6), RowVerdict::Next);
-        assert!(e.consumed.is_empty());
+    fn signed_message_then_exit_or_shared_goto() {
+        let small = [0x83, 0x3e, 32, 0, 4, 0x7d, 13];
+        let large = [0x81, 0x3e, 32, 0, 0, 2, 0x7e, 13];
+        assert_eq!(lift(&small, 0x0e, true, false).as_deref(), Some("  if Level < 4 then"));
+        assert_eq!(lift(&large, 0x0e, false, true).as_deref(), Some("  if Level > 512 then"));
+        assert_eq!(lift(&large, 0x0e, false, false), None);
+        assert_eq!(lift(&small, 0x1e, true, false), None);
     }
 }
 
@@ -224,6 +224,46 @@ pub(crate) fn nested_output_call(v: &[MInsn], ctx: &crate::s1b::SpanCtx)
 #[cfg(all(test, not(feature = "python")))]
 #[path = "../../tests/native_helpers/frame_ord_read.rs"]
 mod frame_ord_read;
+
+#[cfg(test)]
+mod local_word_count_tests {
+    use crate::s1b::{Engine, RowVerdict, SpanCtx};
+
+    fn example() -> Engine {
+        // Static TPC 7.01: N := N - 20; repeat ReadLn(F,S); I := I + 1
+        // until I = N. Omit the ReadLn calls and shorten the back edge.
+        let code = [
+            0x8b, 0x46, 0xfe, 0x2d, 20, 0, 0x89, 0x46, 0xfe,
+            0x8b, 0x46, 0xfc, 0x40, 0x89, 0x46, 0xfc,
+            0x8b, 0x46, 0xfc, 0x3b, 0x46, 0xfe, 0x75, 0xf1,
+        ];
+        let mut ctx = SpanCtx::default();
+        ctx.body_end = code.len() as i64;
+        ctx.frame_locals.insert(2, ("N".into(), "word".into()));
+        ctx.frame_locals.insert(4, ("I".into(), "word".into()));
+        Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn subtract_and_repeat_to_local_bound() {
+        let mut e = example();
+        assert_eq!(e.attempt_word_self_arith(0), RowVerdict::Commit(3));
+        assert_eq!(e.found.flats[&0].1, ["  N := N - 20;"]);
+        assert_eq!(e.attempt_word_self_arith(3), RowVerdict::Commit(6));
+        assert_eq!(e.attempt_local_repeat(6), RowVerdict::Commit(9));
+        assert_eq!(e.found.repeats.get(&16), Some(&(9, 24, "  until I = N;".into())));
+    }
+
+    #[test]
+    fn reject_other_destination_and_targeted_compare() {
+        let mut e = example();
+        e.insns[2].raw[2] = 0xfc;
+        assert_eq!(e.attempt_word_self_arith(0), RowVerdict::Next);
+        e.label_addrs.insert(e.insns[7].addr);
+        assert_eq!(e.attempt_local_repeat(6), RowVerdict::Next);
+        assert!(e.consumed.is_empty());
+    }
+}
 
 impl From<&s1a::MoveBufTarget> for MoveBufTarget {
     /// Matcher buffer targets spell render-side (absolute
@@ -985,6 +1025,40 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // A short guard can skip a message call followed by Exit
+    // or a goto shared by several guards. A private jump past the
+    // join may instead delimit an else arm.
+    fn message_escape(&self, pos: i64, join: i64) -> bool {
+        let Some(&end) = self.by_addr.get(&join) else { return false };
+        let Some([body @ .., tail]) = self.insns.get(pos as usize + 2..end as usize) else {
+            return false;
+        };
+        let Some(dest) = tail.branch_target else { return false };
+        if !matches!(tail.raw.as_slice(), [0xe9, _, _]) || tail.reloc
+            || tail.end() != join || dest - join <= 127
+            || self.label_addrs.contains(&tail.addr)
+            || !(dest == self.ctx.body_end || (self.by_addr.contains_key(&dest)
+                && self.jumpers.get(&dest).is_some_and(|sources| sources.len() > 1)))
+        {
+            return false;
+        }
+        // A near procedure can receive a frame string via SS:DI.
+        // Leave the argument, call and shared goto to their own rows.
+        if let [_, _, _, call] = body {
+            if let Some((depth, _)) = crate::m1::lea_str_arm(body, 0) {
+                return matches!(call.raw.as_slice(), [0xe8, _, _]) && !call.reloc
+                    && call.branch_target.is_some_and(|target| self.span_set.contains(&target))
+                    && self.ctx.frame_locals.get(&depth).is_some_and(|entry| entry.1 == "string");
+            }
+        }
+        body.last().is_some_and(|i| i.id == X86_INS_LCALL)
+            && body.iter().all(|i| i.branch_target.is_none())
+            && body.windows(3).any(|w| {
+                matches!(w[0].raw.as_slice(), [0xbf, _, _]) && !w[0].reloc
+                    && w[1].raw == [0x0e] && w[2].raw == [0x57]
+            })
+    }
+
     /// Twin of `attempt_num_if`: weak numeric if header.
     pub fn attempt_num_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.guarded_word_add(pos) {
@@ -1040,7 +1114,12 @@ impl Engine {
                 return RowVerdict::Commit(stop);
             }
         }
-        match self.commit_cond(got, pos, None) {
+        let escape = got.as_ref().is_some_and(|head| {
+            head.0 == "mem" && head.3 && head.4 != 0
+                && matches!(head.5.as_str(), "jl" | "jle" | "jg" | "jge")
+                && self.message_escape(pos, head.6)
+        });
+        match self.commit_cond_scoped(got, pos, None, false, escape) {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,
         }
@@ -2498,7 +2577,13 @@ impl Engine {
                     && no.raw == [0xc6, 0x46, 0xff, 0] && !no.reloc
                     && self.boolean_result_name().is_some()
             });
-        let stop = self.commit_cond_scoped(Some(owned), pos, cond.as_deref(), exit_ok, false);
+        // A local string's length byte guards WriteLn followed by Exit.
+        // Allow only the procedure exit, not a jump past a private else.
+        let empty_exit = owned.4 == 0 && owned.2 == 0 && owned.5 == "jne"
+            && (depth <= 128) == (owned.7 == 6)
+            && self.ctx.frame_locals.get(&depth).is_some_and(|v| v.1 == "string")
+            && self.message_escape(pos, owned.6);
+        let stop = self.commit_cond_scoped(Some(owned), pos, cond.as_deref(), exit_ok || empty_exit, false);
         match stop {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,
@@ -3023,6 +3108,13 @@ impl Engine {
             jump.branch_target.unwrap(),
             length,
         );
+        // A Word parameter can guard a diagnostic followed by Exit.
+        // Only permit the out-of-block jump to the procedure epilogue.
+        let exit_ok = matches!(first.raw.as_slice(), [0x83, 0x7e, 1..=127, 0])
+            && !first.reloc && !jump.reloc && jump.raw[0] == 0x75
+            && s1b_help::value_param(&self.ctx, i64::from(first.raw[2]))
+                .is_some_and(|(_, slot)| slot.typename == "Word" && slot.size == 2)
+            && self.message_escape(pos, got.6);
         if let Some(tail) = self.threshold_else(pos) {
             let mut scoped = got.clone();
             scoped.6 = tail.1;
@@ -3034,7 +3126,7 @@ impl Engine {
             }
         }
         let header = Some(got.clone());
-        match self.commit_cond(Some(got), pos, Some(&cond)) {
+        match self.commit_cond_scoped(Some(got), pos, Some(&cond), exit_ok, false) {
             Some(stop) => RowVerdict::Commit(stop),
             None => match header.filter(|_| self.ctx.compose || self.boolean_call_arms(pos).is_some())
                 .and_then(|got| self.commit_cond_else(pos, &got, &cond)) {
