@@ -22,6 +22,8 @@ mod division_store;
 pub(crate) mod triple_store;
 #[path = "fixed_strings.rs"]
 pub(crate) mod fixed_strings;
+#[path = "string_rows.rs"]
+mod string_rows;
 pub(crate) use lookup_store::rebase_lookups;
 
 #[derive(Default)]
@@ -31,6 +33,7 @@ pub(crate) struct Layout {
     matrices: HashMap<i64, std::collections::BTreeSet<(i64, i64)>>,
     strings: HashMap<i64, outer_strings::Evidence>,
     fixed: HashMap<i64, fixed_strings::Evidence>,
+    string_rows: HashMap<i64, std::collections::BTreeSet<(i64, i64)>>,
     views: HashMap<i64, (Arrays, LocalDeclarations)>,
     pub(crate) used: HashSet<(i64, String)>,
 }
@@ -45,6 +48,9 @@ impl Layout {
                     let Some(&owner) = ctx.nested_owners.get(&child) else { break };
                     if !ctx.compose {
                         layout.evidence.entry(owner).or_default().observe(&body.instructions, hops);
+                        layout.string_rows.entry(owner).or_default().extend(
+                            body.instructions.iter().enumerate().filter_map(|(i, _)|
+                                string_rows::shape(&body.instructions[i..], ctx, hops)));
                         if hops == 1 {
                             layout.matrices.entry(owner).or_default().extend(
                                 body.instructions.iter().enumerate().filter_map(|(i, _)|
@@ -70,11 +76,19 @@ impl Layout {
         if let Some(strings) = self.strings.remove(&text.start) {
             strings.declare(&mut text.locals, sub_sp, &text.statements, aliases);
         }
-        if !aliases.is_empty() {
-            return;
+        if aliases.is_empty() {
+            if let Some(fixed) = self.fixed.remove(&text.start) {
+                fixed.declare(&mut text.locals, sub_sp, &text.statements);
+            }
         }
-        if let Some(fixed) = self.fixed.remove(&text.start) {
-            fixed.declare(&mut text.locals, sub_sp, &text.statements);
+        // Prefer a declared string array. An absolute view would pin its
+        // pad and hide the row type from Length, Copy and concatenation.
+        if let Some(keys) = self.string_rows.remove(&text.start).filter(|set| !set.is_empty()) {
+            if let Some((arrays, aliases)) = self.views.get_mut(&text.start) {
+                let count = text.locals.len();
+                string_rows::declare(arrays, &mut text.locals, &keys);
+                aliases.extend(text.locals.split_off(count));
+            }
         }
     }
 
@@ -194,6 +208,7 @@ impl Engine {
             return None;
         }
         if let Some(stop) = self.unit_triple_store(pos)
+            .or_else(|| self.unit_string_shift(pos))
             .or_else(|| self.unit_matrix_store(pos))
             .or_else(|| self.cell_matrix_store(pos))
             .or_else(|| self.unit_literal_cell(pos))
