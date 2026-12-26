@@ -300,8 +300,15 @@ impl Engine {
                 _ => return None,
             };
             (text, "byte".into(), true)
+        } else if self.ctx.g_plus && v.get(pos)?.raw.starts_with(&[0x8a, 0x86]) {
+            // TPC folds the first character into the BP displacement.
+            let depth = self.frame_disp(pos as i64, 0x8a, 0)?;
+            if depth <= 128 || self.ctx.frame_locals.contains_key(&depth) { return None; }
+            let (space, name) = self.frame_string(depth + 1)?;
+            if space != "local" { return None; }
+            (format!("{name}[1]"), "char".into(), true)
         } else { self.case_selector(pos)? };
-        if unit && matrix.is_none() && grid.is_none() && !global {
+        if unit && matrix.is_none() && grid.is_none() && !global && !(kind == "char" && v[pos].raw.starts_with(&[0x8a, 0x86])) {
             if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 128..=255]) {
                 return None;
             }
@@ -518,6 +525,32 @@ mod native_tests {
         assert_eq!(e.commit_case_ranges(10), Some(11));
         assert_eq!(e.found.cases[&19].3[0].4, "128..200");
         assert!([3, 9, 15].iter().all(|i| !e.consumed.contains(i)));
+    }
+
+    #[test]
+    fn first_character_range_and_list_share_the_selector() {
+        // TPC 7.0 G+: case S[1] of 'A'..'E': ...; 'X', 'Y': ...; end.
+        let bytes = [0x8a, 0x86, 1, 0xff,
+            0x3c, 65, 0x72, 7, 0x3c, 69, 0x77, 3, 0x90, 0xeb, 9,
+            0x3c, 88, 0x74, 4, 0x3c, 89, 0x75, 1, 0x90, 0x90];
+        let mut ctx = crate::s1b::SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64, ..Default::default()
+        };
+        ctx.frame_locals.insert(256, ("S".into(), "string".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.ctx.frame_locals.insert(255, ("C".into(), "byte".into()));
+        assert_eq!(e.commit_case_ranges(0), None);
+        e.ctx.frame_locals.remove(&255);
+        e.insns[0].reloc = true;
+        assert_eq!(e.commit_case_ranges(0), None);
+        e.insns[0].reloc = false;
+        assert_eq!(e.commit_case_ranges(0), Some(1));
+        let (_, end, header, arms, _) = &e.found.cases[&0];
+        assert_eq!(header, "  case S[1] of");
+        assert_eq!(*end, 24);
+        assert_eq!(arms[0].4, "'A'..'E'");
+        assert_eq!(arms[1].4, "'X', 'Y'");
+        assert!(!e.consumed.contains(&5) && !e.consumed.contains(&11));
     }
 
     #[test]
