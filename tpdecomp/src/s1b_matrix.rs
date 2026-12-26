@@ -152,6 +152,43 @@ impl<'a> Matrix<'a> {
 impl Engine {
     // TPC reuses the static link for the two signed subscripts but
     // recomputes the entire address after the conditional jump.
+    // TPC saves the negated byte in DL while recomputing the same
+    // two-byte record address from a captured signed index.
+    pub(crate) fn outer_field_negation(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..pos as usize + 15)?;
+        if code[0].raw != [0x8b, 0x7e, 4] || !self.ctx.g_plus || !self.has_link()
+            || code[2].raw != [0x98] || code[3].raw != [0x8b, 0xf8]
+            || code[4].raw != [0xd1, 0xe7] || code[6].raw != [0x98]
+            || code[7].raw != [0xf7, 0xd8] || code[8].raw != [0x8a, 0xd0]
+            || code[..5].iter().zip(&code[9..14]).any(|(a, b)| a.raw != b.raw)
+        {
+            return None;
+        }
+        let [0x36, 0x8a, op @ (0x45 | 0x85), d @ ..] = code[1].raw.as_slice() else { return None };
+        let offset = crate::span::i_le(d);
+        let [0x8a, 0x85, lo, hi] = code[5].raw.as_slice() else { return None };
+        if (*op == 0x45) != i8::try_from(offset).is_ok() || code[14].raw != [0x88, 0x95, *lo, *hi] {
+            return None;
+        }
+        let (index, kind) = self.outer_local(offset)?;
+        let index = match kind.as_str() {
+            "byte" => format!("ShortInt({index})"),
+            "shortint" => index,
+            _ => return None,
+        };
+        let base = i64::from(u16::from_le_bytes([*lo, *hi]));
+        let (cell, name, view) = self.ds_index_view(base, 2, 1, &index, "ShortInt", true)?;
+        let line = format!("  {cell} := -{cell};");
+        let end = code[14].end();
+        let stop = self.take(pos, end - code[0].addr)?;
+        if stop != pos + 15 || line.len() > STATEMENT_CAP { return None; }
+        self.far_span(pos, stop)?;
+        self.ctx.index_views.insert(name, view);
+        self.found.flats.insert(code[0].addr, (end, vec![line]));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
     pub(crate) fn outer_matrix_clamp(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..pos as usize + 21)?;
         if code[0].raw != [0x8b, 0x7e, 4] || !self.ctx.g_plus || !self.has_link()
@@ -296,6 +333,27 @@ mod tests {
             ("L1".into(), "Byte".into(), 1), ("L2".into(), "Byte".into(), 1),
         ]));
         Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn negation_requires_the_same_captured_index_and_field() {
+        let address = [0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xff, 0x98, 0x8b, 0xf8, 0xd1, 0xe7];
+        let mut bytes = address.to_vec();
+        bytes.extend([0x8a, 0x85, 0, 0x20, 0x98, 0xf7, 0xd8, 0x8a, 0xd0]);
+        bytes.extend(address);
+        bytes.extend([0x88, 0x95, 0, 0x20, 0x90]);
+        for change in [27, 35, 0] {
+            let mut input = bytes.clone();
+            if change != 0 { input[change] ^= 1; }
+            let mut ctx = clamp(0x7d, 0).ctx;
+            ctx.body_end = input.len() as i64;
+            let mut e = Engine::new(disassemble_rs(&input, 0, &Default::default()), ctx, false);
+            assert_eq!(e.indexed_byte_guard(0), (change == 0).then_some(15));
+            if change == 0 {
+                let cell = "S2000[ShortInt(Outer0080_L1)].V";
+                assert_eq!(e.found.flats[&0].1, vec![format!("  {cell} := -{cell};")]);
+            }
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@ struct Guard {
 
 impl Engine {
     pub(crate) fn indexed_byte_guard(&mut self, pos: i64) -> Option<i64> {
-        if let Some(stop) = self.outer_matrix_clamp(pos) {
+        if let Some(stop) = self.outer_matrix_clamp(pos).or_else(|| self.outer_field_negation(pos)) {
             return Some(stop);
         }
         let code = self.insns.get(pos as usize..)?;
