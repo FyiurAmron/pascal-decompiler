@@ -48,7 +48,7 @@ pub fn reconstruct_exe_bundle_without_ledger(
 pub fn reconstruct_exe_bundle_with_progress(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>, progress: &mut dyn FnMut(&str),
 ) -> Result<BundleFiles, String> {
-    reconstruct_exe_project(raw, path, root, symbols, ProjectMode::WithoutCompiler, Some(progress))
+    reconstruct_exe_project(raw, path, root, symbols, ProjectMode::Unlinked, Some(progress))
 }
 
 /// Build the bundle and emit only its main file, without sibling TPU names.
@@ -58,7 +58,7 @@ pub fn reconstruct_exe_main(
 ) -> Result<String, String> {
     let plan = reconstruct_bundle_plan(
         raw, path, root, symbols, None, UnitPolicy::MainOnly,
-        pre_entry_unit_splice_enabled(), true, None, Some(&mut *progress),
+        pre_entry_unit_splice_enabled(), None, Some(&mut *progress),
     );
     let source = match plan.and_then(|mut bundle| {
         bundle.sources.shift_remove(&main_program_file(path)).ok_or_else(|| "bundle has no main program source".into())
@@ -89,7 +89,7 @@ pub fn reconstruct_exe_bundle_with_splice(
     rejected_aliases: Option<&BTreeSet<String>>, force_objects: &BTreeSet<i64>, splice_main: bool,
 ) -> Result<BundleFiles, String> {
     reconstruct_bundle_plan(raw, path, root, symbols, rejected_aliases, UnitPolicy::Objects(force_objects), splice_main,
-        rejected_aliases.is_some(), Some(sibling_directory(path)), None)
+        Some(sibling_directory(path)), None)
 }
 
 /// Retry equal-size code discrepancies with runtime helper lifts disabled.
@@ -102,12 +102,10 @@ pub fn reconstruct_exe_bundle_for_link(
     reconstruct_exe_project(raw, path, root, symbols, mode, None)
 }
 
-/// Reporting is independent of whether the project will be linked. An
-/// explicitly unlinked plan permits source dependencies; a missing compiler
-/// requires the conservative fallback.
+/// Only verifier feedback can reject a candidate. Tool availability does
+/// not change which source dependencies are considered in the first plan.
 pub enum ProjectMode<'a> {
     Unlinked,
-    WithoutCompiler,
     Verify { rejected_aliases: &'a BTreeSet<String>, rtl_unsafe: &'a BTreeSet<i64> },
 }
 
@@ -115,14 +113,13 @@ pub fn reconstruct_exe_project(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     mode: ProjectMode<'_>, progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<BundleFiles, String> {
-    let (rejected, policy, dependencies) = match mode {
-        ProjectMode::Unlinked => (None, UnitPolicy::Normal, true),
-        ProjectMode::WithoutCompiler => (None, UnitPolicy::Normal, false),
+    let (rejected, policy) = match mode {
+        ProjectMode::Unlinked => (None, UnitPolicy::Normal),
         ProjectMode::Verify { rejected_aliases, rtl_unsafe } =>
-            (Some(rejected_aliases), UnitPolicy::NoHelpers(rtl_unsafe), true),
+            (Some(rejected_aliases), UnitPolicy::NoHelpers(rtl_unsafe)),
     };
     reconstruct_bundle_plan(raw, path, root, symbols, rejected, policy,
-        pre_entry_unit_splice_enabled(), dependencies, Some(sibling_directory(path)), progress)
+        pre_entry_unit_splice_enabled(), Some(sibling_directory(path)), progress)
 }
 
 #[derive(Clone, Copy)]
@@ -137,18 +134,18 @@ enum UnitPolicy<'a> {
 fn reconstruct_bundle_plan(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, policy: UnitPolicy<'_>, splice_main: bool,
-    allow_source_dependencies: bool, tpu_dir: Option<&Path>, progress: Option<&mut dyn FnMut(&str)>,
+    tpu_dir: Option<&Path>, progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<BundleFiles, String> {
     let mut caches = HashMap::new();
     let (mut files, changes, mut names, mut can_trial) = reconstruct_bundle_attempt(
         raw, path, root, symbols, rejected_aliases, policy, splice_main,
-        allow_source_dependencies, tpu_dir, None, None, false, None, &mut caches, progress,
+        tpu_dir, None, None, false, None, &mut caches, progress,
     )?;
     let mut applied_changes = None;
     if let Some(changes) = changes.as_ref() {
         if let Ok((refined, _, refined_names, trial)) = reconstruct_bundle_attempt(
             raw, path, root, symbols, rejected_aliases, policy, splice_main,
-            allow_source_dependencies, tpu_dir, Some(changes), None, false, None, &mut caches, None,
+            tpu_dir, Some(changes), None, false, None, &mut caches, None,
         ) {
             files = refined;
             names = refined_names;
@@ -164,7 +161,7 @@ fn reconstruct_bundle_plan(
         };
         if let Ok((relaid, _, relaid_names, trial)) = reconstruct_bundle_attempt(
             raw, path, root, symbols, rejected_aliases, policy, splice_main,
-            allow_source_dependencies, tpu_dir, applied_changes, Some(&relay), false, None, &mut caches, None,
+            tpu_dir, applied_changes, Some(&relay), false, None, &mut caches, None,
         ) {
             if relaid_names == relay.restored {
                 files = relaid;
@@ -176,7 +173,7 @@ fn reconstruct_bundle_plan(
     if can_trial && tpu_dir.is_some() {
         if let Ok((candidate, _, _, _)) = reconstruct_bundle_attempt(
             raw, path, root, symbols, rejected_aliases, policy, splice_main,
-            allow_source_dependencies, tpu_dir, applied_changes, applied_relay.as_ref(), true, None, &mut caches, None,
+            tpu_dir, applied_changes, applied_relay.as_ref(), true, None, &mut caches, None,
         ) {
             files.low_prefix_trial = Some(Box::new(candidate));
         }
@@ -203,7 +200,7 @@ struct OwnerRetry<'a> {
 fn reconstruct_bundle_attempt(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     rejected_aliases: Option<&BTreeSet<String>>, policy: UnitPolicy<'_>, splice_main: bool,
-    allow_source_dependencies: bool, tpu_dir: Option<&Path>,
+    tpu_dir: Option<&Path>,
     kind_changes: Option<&KindChanges>, relay_names: Option<&RelayNames>,
     trial_low_prefix: bool,
     retry: Option<OwnerRetry<'_>>,
@@ -333,12 +330,6 @@ fn reconstruct_bundle_attempt(
         for targets in relocations.dependencies.values_mut() {
             targets.remove(&system);
         }
-        // Keep the conservative plan unless the caller allows candidate
-        // dependencies. The object fallback below still checks actual holders.
-        let unverified_object_targets: HashSet<_> = relocations.dependencies.iter()
-            .filter(|(holder, _)| !allow_source_dependencies
-                && !demoted_paragraphs.contains(holder) && !patched.contains(holder))
-            .flat_map(|(_, targets)| targets).copied().collect();
         for &paragraph in layout.units.keys() {
             // A documentary library object never links. Keep its original
             // reference to the data head exported by the companion object.
@@ -1065,8 +1056,6 @@ fn reconstruct_bundle_attempt(
                 Some("no shared data owner")
             } else if matches!(policy, UnitPolicy::Objects(units) if units.contains(paragraph)) {
                 Some("forced object")
-            } else if unverified_object_targets.contains(paragraph) {
-                Some("unverified object reference")
             } else {
                 None
             };
@@ -1123,9 +1112,6 @@ fn reconstruct_bundle_attempt(
                         && blocks.units.get(&owner).is_some_and(|block| !block.fields.is_empty());
                     !source_candidates.contains_key(&owner) && !partial_interface
                         && !matches!(policy, UnitPolicy::Objects(forced) if forced.contains(&owner))
-                        // The conservative plan deliberately keeps complete
-                        // wrappers when it cannot verify source dependencies.
-                        && (allow_source_dependencies || span_counts.get(&file).is_some_and(|count| count.blocked))
                 })
             });
             if missing || (main_owner || needs_single_host) && !source_candidates.is_empty() {
@@ -1140,7 +1126,7 @@ fn reconstruct_bundle_attempt(
                 for host in hosts {
                     if let Ok(result) = reconstruct_bundle_attempt(
                         raw, path, root, symbols, rejected_aliases, policy, splice_main,
-                        allow_source_dependencies, tpu_dir, kind_changes, relay_names,
+                        tpu_dir, kind_changes, relay_names,
                         trial_low_prefix, Some(OwnerRetry { host, decoded: &ordered, audits: &audits }), caches, None,
                     ) {
                         return Ok(result);
@@ -1155,9 +1141,7 @@ fn reconstruct_bundle_attempt(
                     pad_owner = Some((main_program_file(path), true));
                 } else if let Some(&(0x52, _, owner)) = partition.segments.first() {
                     let file = format!("{}.PAS", layout.units[&owner].0);
-                    if source_candidates.contains_key(&owner)
-                        || !allow_source_dependencies && span_counts.get(&file).is_some_and(|count| !count.blocked)
-                    {
+                    if source_candidates.contains_key(&owner) {
                         pad_owner = Some((file, false));
                     }
                 }

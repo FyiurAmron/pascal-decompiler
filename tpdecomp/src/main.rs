@@ -232,14 +232,11 @@ fn write_exe_bundle(
             }
         }
     } else {
-        let mode = if no_ledger {
-            ProjectMode::Unlinked
-        } else {
+        if !no_ledger {
             ledger = Some("ledger skipped: no Turbo Pascal toolchain or DOSBox-X".into());
-            ProjectMode::WithoutCompiler
-        };
+        }
         let files = reconstruct_exe_project(
-            data, path, root, symbols.as_ref(), mode, Some(&mut |message| progress.log(message)),
+            data, path, root, symbols.as_ref(), ProjectMode::Unlinked, Some(&mut |message| progress.log(message)),
         )?;
         (files, Vec::new(), None)
     };
