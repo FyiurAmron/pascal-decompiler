@@ -8193,7 +8193,7 @@ impl Engine {
         s1b_help::record_field_ref(&self.ctx, index, 4, base, 2)
     }
 
-    // The same nested address can feed a word push or a zero store.
+    // The same nested address can feed a local, a word push or a zero store.
     // Match each independently: an intervening call can change the index.
     fn nested_word_use(
         &self, pos: i64, inner: &crate::m1::ScaledInner, factor: i64, end: i64,
@@ -8208,6 +8208,24 @@ impl Engine {
         }
         let tail = v.get(end as usize..)?;
         let (disp, call, stop) = match tail.first()?.raw.as_slice() {
+            [0x8b, 0x85, lo, hi] => {
+                let span = v.get(pos as usize..end as usize + 2)?;
+                let depth = self.frame_disp(end + 1, 0x89, 0)?;
+                let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                if kind != "integer" || span.iter().any(|i| i.reloc)
+                    || span[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+                {
+                    return None;
+                }
+                let base = i64::from(u16::from_le_bytes([*lo, *hi]));
+                let field = self.nested_integer_field(pos, inner, factor, base)?;
+                let line = format!("  {name} := {field};");
+                if line.len() > crate::s1b::STATEMENT_CAP {
+                    return None;
+                }
+                let length = span.iter().map(|i| i.raw.len() as i64).sum();
+                return Some((self.take(pos, length)?, line));
+            }
             [0x31, 0xc0] => {
                 let [0x89, 0x85, lo, hi] = tail.get(1)?.raw.as_slice() else { return None };
                 (u16::from_le_bytes([*lo, *hi]), None, end + 2)

@@ -727,6 +727,27 @@ impl Engine {
         crate::s1b::RowVerdict::Commit(stop)
     }
 
+    // A widened Byte selects an Integer field used as the next
+    // record index. Both the compare and the AX read use this address.
+    pub(crate) fn nested_integer_field(
+        &self, pos: i64, inner: &crate::m1::ScaledInner, factor: i64, disp: i64,
+    ) -> Option<String> {
+        let crate::m1::ScaledInner::Ifield(("counter", "local", key, 0), stride, offset) = inner
+            else { return None };
+        if s1a::index_counter_load(self.insns.get(pos as usize)?)? != ("local", *key, 1)
+            || self.ctx.frame_locals.get(key)?.1 != "byte"
+            || s1b_help::ifield_kind(&self.ctx, *stride, *offset, 2)? != "integer"
+            || s1b_help::ifield_kind(&self.ctx, factor, disp, 2)? != "integer"
+        {
+            return None;
+        }
+        let field = s1b_help::indexed_field_text(&self.ctx, &s1b_help::IfieldPart {
+            counter: s1b_help::IfieldCounter::from_scaled(inner),
+            factor, disp, width: 2,
+        })?;
+        (!field.contains(" - 1")).then_some(field)
+    }
+
     /// Twin of the nested `_ifield_cmp_head`: (ref, field
     /// kind, imm, jcc pos) for an ifield compare head.
     pub fn ifield_cmp_head(
@@ -742,7 +763,18 @@ impl Engine {
         .flatten()?;
         let (inner, factor, end) = got;
         let crate::m1::ScaledInner::Counter(counter) = inner else {
-            return None;
+            let rows = self.insns.get(pos as usize..end as usize + 2)?;
+            let [0x83, 0xbd, lo, hi, 0] = rows[rows.len() - 2].raw.as_slice()
+                else { return None };
+            if width != 2 || rows.last()?.raw.first() != Some(&0x74)
+                || rows.iter().any(|i| i.reloc)
+                || rows[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            {
+                return None;
+            }
+            let base = i64::from(u16::from_le_bytes([*lo, *hi]));
+            let field = self.nested_integer_field(pos, &inner, factor, base)?;
+            return Some((field, "integer".into(), 0, end));
         };
         if counter.0 != "counter" {
             return None;
