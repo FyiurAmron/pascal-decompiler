@@ -3336,8 +3336,69 @@ impl Engine {
         Some((format!("{name} {op} {magnitude}"), "integer".into(), rhs, pos + cmp as i64))
     }
 
+    // TPC short-circuits (T[I].A <> 0) and (T[I].B = 0) with JE
+    // and JNE to the same continuation. The body may Exit before
+    // reaching that continuation (tests/native_field_zero_pair.rs).
+    fn field_zero_pair(&self, next: i64, target: i64) -> Option<(String, i64)> {
+        let (right, _, 0, cmp) = self.ifield_cmp_head(next, 2)? else { return None };
+        let jump = self.insns.get(cmp as usize + 1)?;
+        if jump.reloc || !matches!(jump.raw.as_slice(), [0x75, _])
+            || jump.branch_target != Some(target)
+        {
+            return None;
+        }
+        Some((right, insn_end(jump)))
+    }
+
+    /// Two zero tests skip a straight-line block ending in a backward
+    /// goto. Leave the stores and the transfer for their ordinary rows.
+    fn paired_field_zero_goto(&mut self, pos: i64) -> Option<i64> {
+        let rows = self.insns.get(pos as usize..pos as usize + 14)?;
+        let first = rows[0].addr;
+        if !matches!(rows[0].raw.first(), Some(0x8a))
+            || rows[6].raw.first() != Some(&0x75) || rows[13].raw.first() != Some(&0x75)
+            || rows[..5].iter().zip(&rows[7..12]).any(|(a, b)| a.raw != b.raw)
+            || rows.iter().any(|i| i.reloc)
+            || rows[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let (left, _, 0, cmp1) = self.ifield_cmp_head(pos, 2)? else { return None };
+        let (right, _, 0, cmp2) = self.ifield_cmp_head(pos + 7, 2)? else { return None };
+        let target = rows[6].branch_target?;
+        if cmp1 != pos + 5 || cmp2 != pos + 12 || rows[13].branch_target != Some(target)
+            || left == right || left.contains(" - ") || right.contains(" - ")
+        {
+            return None;
+        }
+        let stop = pos + 14;
+        let header_end = insn_end(&rows[13]);
+        let join = *self.by_addr.get(&target)?;
+        let body = self.insns.get(stop as usize..join as usize)?;
+        let (tail, stores) = body.split_last()?;
+        let dest = tail.branch_target?;
+        if stores.is_empty() || stores.iter().any(|i| i.branch_target.is_some())
+            || body.iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || !matches!(tail.raw.as_slice(), [0xe9, _, _]) || tail.reloc
+            || dest >= first || !self.by_addr.contains_key(&dest) || s1a::shortenable_jump(tail)
+            || self.take(pos, header_end - first) != Some(stop) || self.cond_crossed(first, target)
+        {
+            return None;
+        }
+        let statement = format!("  if ({left} = 0) and ({right} = 0) then");
+        if statement.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.consumed.extend(pos..stop);
+        self.found.conds.insert(first, (target, statement, header_end));
+        Some(stop)
+    }
+
     /// Twin of `attempt_ifield_word_if`.
     pub fn attempt_ifield_word_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.paired_field_zero_goto(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some((text, target, length)) = self.indexed_equalities(pos as usize) {
             let got = ("table".to_string(), 0, 0, true, 2, "jne".to_string(), target, length);
             return match self.commit_cond(Some(got), pos, Some(&text)) {
@@ -3399,6 +3460,16 @@ impl Engine {
             return RowVerdict::Next;
         }
         let cond_text = format!("{field_ref} {cond} {rhs}");
+        if jcc.id == X86_INS_JE && rhs == "0" && jcpos + 2 < self.insns.len() as i64 {
+            let target = jcc.branch_target.unwrap();
+            if let Some((right, end)) = self.field_zero_pair(jcpos + 2, target) {
+                let text = format!("({cond_text}) and ({right} = 0)");
+                let length = end - self.insns[pos as usize].addr;
+                let got = ("table".into(), 0, 0, true, 2, "jne".into(), target, length);
+                return self.commit_cond_scoped(Some(got), pos, Some(&text), true, false)
+                    .map_or(RowVerdict::Next, RowVerdict::Commit);
+            }
+        }
         let length: i64 = self.insns[pos as usize..(jcpos + 2) as usize]
             .iter()
             .map(|ins| ins.raw.len() as i64)
