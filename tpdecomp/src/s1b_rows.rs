@@ -6916,6 +6916,21 @@ impl Engine {
         Some((format!("{x} * 2{addend} {op} {y}"), jump.branch_target?, length, jump.mnemonic.clone()))
     }
 
+    // A straight-line then-body can finish with a near goto to a
+    // shared exit. Keep private joins available to the if/else rows.
+    fn arithmetic_exit_tail(&self, stop: i64, join: i64) -> bool {
+        let Some(&end) = self.by_addr.get(&join) else { return false };
+        let Some([body @ .., tail]) = self.insns.get(stop as usize..end as usize) else {
+            return false;
+        };
+        let Some(exit) = tail.branch_target else { return false };
+        !body.is_empty() && !tail.reloc && matches!(tail.raw.as_slice(), [0xe9, _, _])
+            && tail.end() == join && exit - join > 127 && self.by_addr.contains_key(&exit)
+            && !self.jumpers.contains_key(&tail.addr)
+            && self.jumpers.get(&exit).is_some_and(|sources| sources.len() > 1)
+            && body.iter().all(|i| i.branch_target.is_none() || i.id == X86_INS_CALL)
+    }
+
     /// Twin of `attempt_arith_if`.
     pub fn attempt_arith_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(lines) = self.tripled_sum_clamp(pos) {
@@ -6966,6 +6981,9 @@ impl Engine {
         let mut ok = stop.is_some() && cond.is_some();
         if ok {
             let stop = stop.unwrap();
+            // TPC uses DEC for subtraction by one or two.
+            let past_ok = got.0 == "sub" && (3..=32767).contains(&got.2)
+                && self.arithmetic_exit_tail(stop, target);
             let scoped = s1a::check_then_body(
                 &self.insns,
                 pos,
@@ -6976,7 +6994,7 @@ impl Engine {
                 &self.label_addrs,
                 &self.jumpers,
                 false,
-                false,
+                past_ok,
             );
             ok = scoped.is_some();
         }
