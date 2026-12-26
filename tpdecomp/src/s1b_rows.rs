@@ -2257,6 +2257,22 @@ impl Engine {
                 return RowVerdict::Commit(stop);
             }
         }
+        // A flag guards a call followed by a short skip over the else
+        // arm. An inner if may also end at that skip.
+        if self.ctx.compose && byte_test && owned.2 == 0
+            && (depth <= 128) == (self.insns[pos as usize].raw.len() == 4)
+        {
+            if let (Some(text), Some(&alt)) = (&cond, self.by_addr.get(&owned.6)) {
+                if alt >= pos + 4
+                    && matches!(self.insns[alt as usize - 2].id, X86_INS_CALL | X86_INS_LCALL)
+                    && self.insns[alt as usize - 1].raw.first() == Some(&0xeb)
+                {
+                    if let Some(stop) = self.commit_cond_else(pos, &owned, text) {
+                        return RowVerdict::Commit(stop);
+                    }
+                }
+            }
+        }
         // LOCGOTO (probes/py/localgoto_probe.py): JE/JNE skips one E9.
         if (byte_test || word_test) && pos + 2 < self.insns.len() as i64 {
             let first = &self.insns[pos as usize];
