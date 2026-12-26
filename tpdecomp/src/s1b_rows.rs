@@ -19397,6 +19397,7 @@ impl Engine {
         let load_addr = crate::span::at(&self.insns, cur).addr;
         let load = crate::span::at(&self.insns, cur);
         let mut limit = None;
+        let mut local_start = None;
         if cur + 4 <= n
             && !load.reloc
             && load.id == X86_INS_MOV
@@ -19472,11 +19473,33 @@ impl Engine {
                     if lboff >= 0 {
                         return RowVerdict::Next;
                     }
-                    let resolved = self.frame_string(-lboff);
-                    if resolved.is_none() {
-                        return RowVerdict::Next;
+                    if let Some((_, name)) = self.frame_string(-lboff) {
+                        limit = Some(format!("Length({name})"));
+                    } else {
+                        // TPC saves the upper Byte before fetching the lower
+                        // Byte into AL. Only accept the paired local loads
+                        // with the JBE-over-E9 guard checked below.
+                        if pos + 9 > n {
+                            return RowVerdict::Next;
+                        }
+                        let bound = |at| {
+                            let depth = self.frame_disp(at, 0x8a, 0)?;
+                            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                            (kind == "byte").then_some((depth, name.clone()))
+                        };
+                        let (Some((hi, upper)), Some((lo, lower)), Some(temp)) =
+                            (bound(pos), bound(pos + 2), self.frame_disp(pos + 1, 0x88, 0))
+                        else {
+                            return RowVerdict::Next;
+                        };
+                        if hi >= temp || lo >= temp
+                            || self.insns[pos as usize + 4].raw != [0x76, 3]
+                        {
+                            return RowVerdict::Next;
+                        }
+                        limit = Some(upper);
+                        local_start = Some(lower);
                     }
-                    limit = Some(format!("Length({})", resolved.unwrap().1));
                 }
                 cur += 1;
             } else if load.raw.len() == 3
@@ -19570,8 +19593,8 @@ impl Engine {
             let far = &self.insns[cur as usize + 4];
             if sdepth.is_some()
                 && !start_ins.reloc
-                && start_ins.raw.first() == Some(&0xb0)
-                && start_ins.raw.len() == 2
+                && (local_start.is_some()
+                    || (start_ins.raw.first() == Some(&0xb0) && start_ins.raw.len() == 2))
                 && self.frame_disp(cur + 2, 0x3a, 0) == sdepth
                 && !jcc.reloc
                 && jcc.raw.len() == 2
@@ -19585,7 +19608,12 @@ impl Engine {
                 && jcc.branch_target == Some(insn_end(far))
             {
                 ldepth = Some(sdepth.unwrap() + 1);
-                start_val = Some(i64::from(start_ins.raw[1]));
+                start_val = Some(if local_start.is_some() {
+                    0
+                } else {
+                    i64::from(start_ins.raw[1])
+                });
+                start_text = local_start;
                 direction = Some("to");
                 end = far.branch_target;
                 cur += 5;

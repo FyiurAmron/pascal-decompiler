@@ -1966,6 +1966,18 @@ fn unit_local_for_loops_keep_their_limit_temp() {
     }
 }
 
+mod local_byte_bounds {
+    #[test]
+    fn saved_bound_is_compiler_owned() {
+        let text = &super::source_plan().sources["TPD17C6.PAS"];
+        let body = text.rsplit_once("procedure P1AD0(").unwrap().1
+            .split_once("procedure P273F(").unwrap().0;
+        assert!(body.contains("for L1281 := L1282 to L1283 do begin"));
+        assert!(!body.contains("L2853: Byte;"));
+        assert!(!body.contains("Inc(L1281);"));
+    }
+}
+
 #[test]
 fn unit_byte_for_loops_keep_their_limit_temp() {
     let text = &source_plan().sources["TPD0D57.PAS"];
