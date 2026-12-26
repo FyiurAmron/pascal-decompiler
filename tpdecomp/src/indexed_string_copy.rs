@@ -1,4 +1,4 @@
-//! G+ Copy-led assignments. Keep the entire chain provisional until the
+//! G+ string workspace assignments. Keep the entire chain provisional until the
 //! final System assignment, including all temporary addresses.
 
 use super::{Engine, MInsn, s1b_help};
@@ -78,10 +78,23 @@ impl Engine {
             return None;
         }
         let copy = 3 + code[3..].iter().position(|i| i.far_call.is_some())?;
-        if !self.helper_named(pos + copy as i64, "str_copy_fn") {
+        let assignment = if copy == 6 && temp == self.ctx.sub_sp && self.helper_named(pos + 6, "str_of_char") {
+            let character = self.captured_character(&code[4])?;
+            let (depth, _) = lea_str_arm(code, 7)?;
+            let (space, name) = self.frame_string(depth)?;
+            let capacity = self.ctx.frame_caps.get(&depth).copied().unwrap_or(255);
+            if code[5].raw != [0x50] || space != "local"
+                || s1b_help::push_immediate(code.get(10)?)? != capacity
+            {
+                return None;
+            }
+            Assignment {
+                count: 12, levels: 1, view: None,
+                lines: vec![format!("  {name} := {character};")],
+            }
+        } else if !self.helper_named(pos + copy as i64, "str_copy_fn") {
             return None;
-        }
-        let assignment = if temp == self.ctx.sub_sp {
+        } else if temp == self.ctx.sub_sp {
             self.far_row_copy(pos, code, copy)?
         } else if temp + 512 == self.ctx.sub_sp {
             self.split_row_copy(code, copy, temp)?
@@ -172,6 +185,16 @@ impl Engine {
         })
     }
 
+    fn captured_character(&self, ch: &MInsn) -> Option<String> {
+        let [0x36, 0x8a, 0x45 | 0x85, disp @ ..] = ch.raw.as_slice() else { return None };
+        let (name, kind) = self.outer_local(crate::frame_layout::displacement(disp)?)?;
+        match kind.as_str() {
+            "char" => Some(name),
+            "byte" | "shortint" => Some(format!("Chr({name})")),
+            _ => None,
+        }
+    }
+
     // The first Copy owns the concatenation result. The converted Char
     // and trailing Copy each have their own 256-byte workspace.
     fn split_row_copy(&self, code: &[MInsn], copy: usize, temp: i64) -> Option<Assignment> {
@@ -185,18 +208,12 @@ impl Engine {
         }
         let column = self.row_index_byte(load, wide)?;
         let [reload, ch, save, convert, append] = code.get(copy + 4..copy + 9)? else { return None };
-        let [0x36, 0x8a, 0x45 | 0x85, disp @ ..] = ch.raw.as_slice() else { return None };
         if reload.raw != LINK || save.raw != [0x50] || !self.is_helper(convert, "str_of_char")
             || !self.is_helper(append, "str_append") || lea_str_arm(code, copy as i64 + 9)?.0 != temp + 512
         {
             return None;
         }
-        let (name, kind) = self.outer_local(crate::frame_layout::displacement(disp)?)?;
-        let character = match kind.as_str() {
-            "char" => name,
-            "byte" | "shortint" => format!("Chr({name})"),
-            _ => return None,
-        };
+        let character = self.captured_character(ch)?;
         let suffix = copy + 12;
         let start = suffix + arm.len();
         if !same(arm, code.get(suffix..start)?) {

@@ -193,7 +193,11 @@ impl Engine {
         {
             if let Some(stop) = self.local_to_global_string(pos) { return Some(stop); }
         }
-        if self.ctx.outer_frames.is_empty() || !self.has_link() {
+        // A var string read uses LES even without a lexical link. Only
+        // the receiving local determines the truncation immediate.
+        let var_to_local = matches!(crate::m1::str_chain_arm(&self.insns, pos),
+            Some(("ptr", _, _))) && crate::m1::lea_str_arm(&self.insns, pos + 3).is_some();
+        if !var_to_local && (self.ctx.outer_frames.is_empty() || !self.has_link()) {
             return None;
         }
         if let Some(stop) = self.outer_string_pos(pos) {
@@ -212,7 +216,7 @@ impl Engine {
         if source.view != target.view { return None; }
         let rows = self.insns.get(pos as usize..target.next as usize + 2)?;
         let (call, args) = rows.split_last()?;
-        if !(source.outer || target.outer) || !self.is_helper(call, "str_insert")
+        if !(var_to_local || source.outer || target.outer) || !self.is_helper(call, "str_insert")
             || s1b_help::push_immediate(args.last()?)? != target.capacity
             || args.iter().any(|i| i.reloc)
             || rows.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr)
@@ -411,6 +415,21 @@ mod tests {
         e.ctx.frame_locals.insert(22, ("S".into(), "string".into()));
         assert!(matches!(e.attempt_while(0), RowVerdict::Commit(2)));
         assert_eq!(e.found.conds[&0], (9, "  while Length(S) < 5 do".into(), 6));
+    }
+
+    #[test]
+    fn var_string_read_checks_local_capacity() {
+        let mut e = example(b"\xc4\x7e\x06\x06\x57\x8d\xbe\xfe\xfe\x16\x57\x6a\x08");
+        e.ctx.outer_frames.clear();
+        e.ctx.slots = vec![ParamSlotMirror {
+            offset: 6, size: 4, is_var: true, typename: "string".into(),
+            capacity: None, is_link: false, is_result: false,
+        }];
+        e.ctx.frame_caps.insert(258, 7);
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.ctx.frame_caps.insert(258, 8);
+        assert_eq!(e.outer_string_assignment(0), Some(8));
+        assert_eq!(e.found.flats[&0].1, ["  L258 := A0;"]);
     }
 
     #[test]
@@ -635,6 +654,28 @@ mod tests {
         e.ctx.slots[0].is_var = true;
         assert_eq!(e.outer_string_assignment(0), Some(9));
         assert_eq!(e.found.flats[&0].1, ["  A0 := L22;"]);
+    }
+
+    #[test]
+    fn captured_byte_to_local_string_checks_capacity_before_claiming_workspace() {
+        let mut e = example(b"\x8d\xbe\xfe\xfe\x16\x57\x8b\x7e\x04\x36\x8a\x45\xf9\x50\
+            \x9a\x09\x00\x03\x00\x8d\x7e\xfe\x16\x57\x6a\x01");
+        e.ctx.allow_temps = true;
+        e.ctx.sub_sp = 258;
+        e.ctx.frame_ws = vec![0];
+        e.ctx.frame_locals.clear();
+        e.ctx.frame_locals.insert(2, ("L2".into(), "string".into()));
+        e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[("L7".into(), "Byte".into(), 1)]));
+        e.ctx.helpers.insert(9, HelperMirror {
+            name: "str_of_char".into(), pops: 2, framed: false, note: String::new(),
+        });
+        e.ctx.frame_caps.insert(2, 2);
+        assert_eq!(e.indexed_string_copy(0), None);
+        assert!(e.ctx.chain_temps.is_empty());
+        e.ctx.frame_caps.insert(2, 1);
+        assert_eq!(e.indexed_string_copy(0), Some(12));
+        assert_eq!(e.found.flats[&0].1, ["  L2 := Chr(L7);"]);
+        assert_eq!(e.ctx.frame_ws[0], 1);
     }
 
     #[test]
