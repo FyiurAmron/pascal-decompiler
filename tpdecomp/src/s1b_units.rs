@@ -66,7 +66,7 @@ impl Engine {
         let rows: &[fn(&mut Self, i64) -> Option<i64>] = if tests {
             &[Self::pair_if]
         } else {
-            &[Self::stock_call, Self::call_pair_sum, Self::word_move]
+            &[Self::stock_call, Self::call_pair_sum, Self::frame_difference_pair, Self::word_move]
         };
         for row in rows {
             let mark = self.found.order.len();
@@ -260,6 +260,41 @@ impl Engine {
         self.consumed.extend(pos..stop);
         self.found.flats.insert(first_addr, (end, vec![line]));
         Some(stop)
+    }
+
+    /// `T := A - K; C := Integer(B) - T`. TPC widens Word minus
+    /// Integer to DX:AX without the cast (see the byte fixture below).
+    fn frame_difference_pair(&mut self, pos: i64) -> Option<i64> {
+        let frame = |at, opcode| {
+            let (op, rest) = self.insn(at)?.raw.split_first()?;
+            if *op != opcode { return None; }
+            frame_disp(rest)
+        };
+        let a = frame(pos, 0x8b)?;
+        let [0x2d, lo, hi] = self.insn(pos + 1)?.raw.as_slice() else { return None };
+        let k = u16::from_le_bytes([*lo, *hi]);
+        let temp = frame(pos + 2, 0x89)?;
+        let b = frame(pos + 3, 0x8b)?;
+        if !(3..=32767).contains(&k) || temp >= 0 || frame(pos + 4, 0x2b)? != temp {
+            return None;
+        }
+        let (left, first) = s1b_help::value_param(&self.ctx, a)?;
+        let (right, second) = s1b_help::value_param(&self.ctx, b)?;
+        let (local, kind) = self.ctx.frame_locals.get(&-temp)?;
+        let (dest, target_kind) = self.var_param(pos + 5)?;
+        if first.typename != "Integer" || second.typename != "Word" || kind != "integer"
+            || target_kind != "word" || self.insn(pos + 6)?.raw != [0x26, 0x89, 0x05]
+            || !self.closed(pos, pos + 7)
+        {
+            return None;
+        }
+        let init = format!("  {local} := {left} - {k};");
+        let store = format!("  {dest} := Integer({right}) - {local};");
+        if init.len() > STATEMENT_CAP || store.len() > STATEMENT_CAP {
+            return None;
+        }
+        self.commit_line(pos, pos + 3, init)?;
+        self.commit_line(pos + 3, pos + 7, store)
     }
 
     /// `T := A`, `A := B`, `F := FileSize(F)`, `G := F(X)` when a side is
@@ -492,5 +527,53 @@ impl Engine {
         };
         let (target, stop) = self.word_target(after + 2)?;
         self.commit_line(pos, stop, format!("  {} := {} {operator} {};", target.text, left.text, right.text))
+    }
+}
+
+#[cfg(test)]
+mod frame_difference_tests {
+    use super::*;
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::SpanCtx;
+
+    fn engine() -> Engine {
+        // Static TPC 7.01, far procedure P(a: Integer; b: Word; var c: Word);
+        // var pad: array[1..1026] of Byte; t: Integer;
+        // begin t := a - 100; c := Integer(b) - t end;
+        let code = [
+            0x8b, 0x46, 0x0c, 0x2d, 0x64, 0, 0x89, 0x86, 0xfc, 0xfb,
+            0x8b, 0x46, 0x0a, 0x2b, 0x86, 0xfc, 0xfb, 0xc4, 0x7e, 6, 0x26, 0x89, 5,
+        ];
+        let mut ctx = SpanCtx { bundle_rows: true, body_end: code.len() as i64, ..Default::default() };
+        ctx.frame_locals.insert(1028, ("T".into(), "integer".into()));
+        for (offset, typename, is_var) in [(12, "Integer", false), (10, "Word", false), (6, "Word", true)] {
+            ctx.slots.push(ParamSlotMirror {
+                offset, size: if is_var { 4 } else { 2 }, typename: typename.into(),
+                is_var, capacity: None, is_link: false, is_result: false,
+            });
+        }
+        Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn signed_difference_preserves_word_cast() {
+        let mut e = engine();
+        assert!(matches!(e.attempt_bundle_rows(0, false), RowVerdict::Commit(7)));
+        assert_eq!(e.found.flats[&0].1[0], "  T := A0 - 100;");
+        assert_eq!(e.found.flats[&10].1[0], "  A2 := Integer(A1) - T;");
+    }
+
+    #[test]
+    fn requires_same_integer_local_and_closed_pair() {
+        let mut e = engine();
+        e.insns[4].raw[2] = 0xfe;
+        assert_eq!(e.frame_difference_pair(0), None);
+        let mut e = engine();
+        e.ctx.frame_locals.get_mut(&1028).unwrap().1 = "word".into();
+        assert_eq!(e.frame_difference_pair(0), None);
+        let mut e = engine();
+        e.consumed.insert(5);
+        assert_eq!(e.frame_difference_pair(0), None);
+        assert!(e.found.flats.is_empty());
     }
 }
