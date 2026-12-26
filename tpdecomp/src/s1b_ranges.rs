@@ -11,6 +11,9 @@ use crate::s1b_heap::{address, push_size};
 use crate::span::MInsn;
 use crate::value_records::alias_name;
 
+#[path = "word_mask.rs"]
+mod word_mask;
+
 #[cfg(test)]
 mod retry_byte_set {
     use super::*;
@@ -157,7 +160,8 @@ impl Engine {
     }
 
     pub fn attempt_range_test(&mut self, pos: i64) -> RowVerdict {
-        self.repeat_byte_set(pos).or_else(|| self.commit_range_test(pos))
+        self.word_mask_test(pos).or_else(|| self.repeat_byte_set(pos))
+            .or_else(|| self.commit_range_test(pos))
             .or_else(|| self.commit_membership(pos))
             .map_or(RowVerdict::Next, RowVerdict::Commit)
     }
