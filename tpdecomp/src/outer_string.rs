@@ -23,7 +23,7 @@ impl Engine {
     }
 
     // TPC uses a full word displacement even for shallow owner slots.
-    pub(super) fn outer_string_arm(&self, pos: i64) -> Option<(i64, String, i64)> {
+    pub(super) fn outer_address_disp(&self, pos: i64) -> Option<i64> {
         let at = usize::try_from(pos).ok()?;
         let [link, add, ss, di] = self.insns.get(at..at + 4)? else { return None };
         let &[0x81, 0xc7, lo, hi] = add.raw.as_slice() else { return None };
@@ -32,7 +32,11 @@ impl Engine {
         {
             return None;
         }
-        let disp = i64::from(i16::from_le_bytes([lo, hi]));
+        Some(i64::from(i16::from_le_bytes([lo, hi])))
+    }
+
+    pub(super) fn outer_string_arm(&self, pos: i64) -> Option<(i64, String, i64)> {
+        let disp = self.outer_address_disp(pos)?;
         let (name, capacity) = self.outer_string_slot(disp)?;
         Some((disp, name, capacity))
     }

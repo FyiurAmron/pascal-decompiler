@@ -62,6 +62,7 @@ pub(crate) struct Inputs {
     slots: Vec<ParamSlotMirror>,
     // The owner is rendered after begin(), before the child's snapshot.
     outer_frames: IndexMap<i64, crate::nested::OuterFrame>,
+    outer_buffers: IndexMap<i64, IndexMap<i64, (String, i64)>>,
     unit_arrays: IndexMap<i64, crate::ancestor_arrays::Arrays>,
     cells: Vec<(i64, String)>,
     near: Vec<(i64, Vec<ParamSlotMirror>)>,
@@ -153,6 +154,7 @@ impl Inputs {
             literals: ctx.record_text.iter().map(|(&at, bytes)| (at, bytes.clone())).collect(),
             slots: slots.to_vec(),
             outer_frames: ctx.outer_frames.clone(),
+            outer_buffers: ctx.outer_buffers.clone(),
             unit_arrays: ctx.unit_arrays.clone(),
             cells: ctx.variables.iter().filter(|(at, _)| refs.contains(*at))
                 .map(|(&at, (_, kind))| (at, kind.clone())).collect(),

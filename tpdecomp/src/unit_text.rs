@@ -422,6 +422,7 @@ pub(crate) fn render_linked_procedures_with_relay(
             for (&child, &owner) in &context.nested_owners {
                 if owner == start {
                     context.outer_frames.insert(child, crate::nested::frame_of(&text.locals));
+                    context.outer_buffers.insert(child, crate::ancestor_arrays::byte_buffers(&text.locals));
                 }
             }
         }

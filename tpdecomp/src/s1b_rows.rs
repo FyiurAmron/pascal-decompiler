@@ -51,6 +51,8 @@ mod far_predicate;
 pub(crate) mod frame_readln;
 #[path = "self_index_call.rs"]
 mod self_index_call;
+#[path = "linked_buffers.rs"]
+mod linked_buffers;
 #[path = "forward_pair.rs"]
 mod forward_pair;
 #[path = "linked_string_tail.rs"]
@@ -4129,7 +4131,7 @@ impl Engine {
     /// Twin of `attempt_near_call`.
     pub fn attempt_near_call(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus && !self.ctx.nested_owners.is_empty() {
-            if let Some(stop) = self.self_index_call(pos) {
+            if let Some(stop) = self.self_index_call(pos).or_else(|| self.linked_buffer_call(pos)) {
                 return RowVerdict::Commit(stop);
             }
         }
