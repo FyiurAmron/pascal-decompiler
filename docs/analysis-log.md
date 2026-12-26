@@ -13289,13 +13289,118 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Rust DIGIWARR.EXE at 6b3085dc: 12,802 assembly lines in
+  907 blocks. Two adjacent value-parameter copies with indexed reads
+  and separately passed addresses establish distinct buffer extents.
+  The conditional byte updates in TPD0BB0 and TPD0C6B use the same
+  index for comparison and write. Static TPC matched DIGIWARR.EXE and
+  OTCHLAN.EXE. Passed 295 focused tests and 647 library tests (95
+  ignored). BOMBKI main smoke took 0.420 s.
+- 2026-12-26 Rust DIGIWARR.EXE at 54fd976e: 12,850 assembly lines in
+  913 blocks. TPD0BB0.PAS P0015 is Pascal throughout. The two signed
+  bounds guard a weighted sum of bytes in one-based buffers. P00DB
+  reads the same table and caps the record length including its header.
+  Static TPC matched DIGIWARR.EXE and OTCHLAN.EXE. Passed 294 focused
+  tests and 646 library tests (95 ignored). BOMBKI main smoke took
+  0.415 s.
+- 2026-12-26 Rust DIGIWARR.EXE at 2fbc1a9c: 12,944 assembly lines in
+  919 blocks. TPD0176 contains 4,514 lines, TPD0BB0 256, TPD0C6B
+  6,222, TPD174C 1,947 and TPD1A2A five. Linked raw System calls:
+  TPD0176 19, TPD0C6B 182, TPD174C 31. The source-plan ratchet runs
+  before link refinement. Retained the distinct Pointer and var Byte
+  signatures for P357A and P6EF7 respectively. The second buffer in
+  P6EF7 keeps ES:DI between paired comparisons. P0CB7 reuses scratch
+  space from the string expression in Assign for its WITH block.
+  Static TPC matched DIGIWARR.EXE and OTCHLAN.EXE. Passed 291 focused
+  tests and 646 library tests (95 ignored). BOMBKI main smoke took
+  0.424 s.
+- 2026-12-26 Rust DIGIWARR.EXE at 68c7a1e3: 14,125 assembly lines in
+  970 blocks. Recovered signed products and offsets in packed Word
+  cells. Static TPC matched DIGIWARR.EXE and OTCHLAN.EXE. Passed 286
+  focused tests and 632 library tests (95 ignored). BOMBKI main smoke
+  took 0.421 s.
+- 2026-12-26 Rust DIGIWARR.EXE at 14e4bb1a: 14,601 assembly lines in
+  978 blocks, including the five initialization lines in TPD1A2A.
+  The declared string array in PA97C allows PA25E to use Length, Copy
+  and concatenation throughout. Linked raw System calls: TPD0176 23,
+  TPD0C6B 185, TPD174C 34. Static TPC matched DIGIWARR.EXE and
+  OTCHLAN.EXE. Passed 285 focused tests and 632 library tests (95
+  ignored). BOMBKI main smoke took 0.420 s. A manual WITH in P153C
+  changed ENTER at 174C:153D from 14h to 16h; restoring the two
+  stores recovered full EXE identity while retaining P0CB7's WITH.
+- 2026-12-26 Rust DIGIWARR.EXE at 368daa4b: 17,573 assembly lines in
+  1,189 blocks. The guard and assignment recompute the same matrix
+  address from Word indices in the enclosing frame. Static TPC matched
+  DIGIWARR.EXE and OTCHLAN.EXE. Passed 252 focused tests and 577
+  library tests (95 ignored). BOMBKI main smoke took 0.462 s.
+- 2026-12-26 Rust DIGIWARR.EXE at 5fd4e0e5: 17,685 assembly lines in
+  1,189 blocks. Indexed record fields now use the same padded grid
+  declaration as other Byte matrix accesses. Static TPC matched
+  DIGIWARR.EXE and OTCHLAN.EXE. Passed 252 focused tests and 576
+  library tests (95 ignored). BOMBKI main smoke took 0.416 s.
+- 2026-12-26 Rust DIGIWARR.EXE at c915670b: 17,685 assembly lines in
+  1,189 blocks. P729E now renders in Pascal, including the four inner
+  cases and the first arm's retained frame link. Static TPC matched
+  DIGIWARR.EXE and OTCHLAN.EXE. Passed 251 focused tests and 576
+  library tests (95 ignored). BOMBKI main smoke took 0.418 s.
+  Corrected the counts below through 736cd5ff: splitting on whitespace
+  lost the empty procedure field for the five lines of TPD1A2A.PAS
+  initialization. The block counts and executable hashes are unchanged.
+- 2026-12-26 Rust DIGIWARR.EXE at 890cdfaf: 17,999 assembly lines in
+  1,205 blocks. The P729E set test and terminal L1541 assignment
+  are Pascal. Static TPC matched DIGIWARR.EXE and OTCHLAN.EXE.
+  Passed 250 focused tests and 574 library tests (95 ignored).
+  BOMBKI main smoke took 0.417 s.
+- 2026-12-26 Rust DIGIWARR.EXE at a1157b9b: 18,041 assembly lines in
+  1,213 blocks. P729E uses a 50-column alias for the 2,500-byte
+  buffer in P776D. A separate static TPC control replacing the entire
+  P729E body with a set test and nested cases matched DIGIWARR.EXE.
+  The linked sources retain 270 raw System calls. Static TPC matched
+  DIGIWARR.EXE and OTCHLAN.EXE. Passed 250 focused tests and 574
+  library tests (95 ignored). BOMBKI main smoke took 0.420 s.
+- 2026-12-26 Rust DIGIWARR.EXE at 92136718: 18,422 assembly lines in
+  1,208 blocks. Repeated direct calls using a captured frame corroborate
+  the adjacent function's unused link. TPD0C6B.PAS now nests P9B98
+  under PA97C. Static TPC matched DIGIWARR.EXE and OTCHLAN.EXE.
+  Passed 249 focused tests and 571 library tests (95 ignored).
+  BOMBKI main smoke took 0.412 s.
+- 2026-12-26 Rust DIGIWARR.EXE at 0b219488: 18,706 assembly lines in
+  1,225 blocks. P9218 owns P7C73 and P7D68. The callers pass the
+  same link through nested procedures. Static TPC matched DIGIWARR.EXE
+  and OTCHLAN.EXE. Passed 249 focused tests and 570 library tests
+  (95 ignored). BOMBKI main smoke took 0.413 s.
+- 2026-12-26 Rust DIGIWARR.EXE at 464079c5: 19,258 assembly lines in
+  1,242 blocks. TPD0176.PAS imports TPD174C, which owns the initialized
+  prefix. Restoring both readers together preserves the folded addresses
+  of W001C[0], W002E[0] and the descending Word table accesses. Static
+  TPC matched DIGIWARR.EXE and OTCHLAN.EXE. Passed 249 focused tests
+  and 568 library tests (95 ignored). BOMBKI main smoke took 0.416 s.
+- 2026-12-26 Rust DIGIWARR.EXE at aad11e51: 19,578 assembly lines in
+  1,258 blocks. The nested procedures in TPD0C6B.PAS assign shifted
+  values to the enclosing function P26DD before Exit. Literal zero
+  subscripts use the initialized Word view; dynamic lookups retain
+  their filler aliases until linking. Static TPC matched DIGIWARR.EXE
+  and OTCHLAN.EXE. Passed 249 focused tests. BOMBKI main smoke: 0.411 s.
+- 2026-12-26 Rust DIGIWARR.EXE at 1e3b858b: 19,673 assembly lines in
+  1,252 blocks. TPD0176.PAS uses signed case ranges, captured cell
+  assignments and a selector that reuses ES:DI. Static TPC matched
+  DIGIWARR.EXE and OTCHLAN.EXE. The focused run passed 248 tests;
+  BOMBKI main smoke took 0.434 s. The library check at 653ce126
+  exposed an overly broad Word view in the initialized data prefix.
+- 2026-12-26 Rust DIGIWARR.EXE at 3904b1dd: 19,950 assembly lines in
+  1,281 blocks. TPD0176.PAS keeps L35F7 at the selector reload for
+  the 32-arm case and passes True to P284A and P289A. TPD0C6B.PAS
+  assigns L20 and L30 to G04BB and G04C4. The linked application
+  sources retain 277 raw System calls. Static TPC matched DIGIWARR.EXE
+  and OTCHLAN.EXE. Passed 248 focused tests and 563 library tests
+  (95 ignored). BOMBKI main smoke took 0.424 s.
 - 2026-12-26 Rust DIGIWARR.EXE at 667ca0ce: sibling calls using a
   three-byte row retain the Byte or sign-extended result store.
-  The linked project has 20,285 assembly lines in 1,324 blocks.
+  The linked project has 20,290 assembly lines in 1,324 blocks.
   Static TPC matched DIGIWARR.EXE and OTCHLAN.EXE byte for byte.
   The focused run passed 248 tests. BOMBKI main smoke: 0.4 s
   by CLI timing.
-- 2026-12-26 Rust DIGIWARR.EXE at 736cd5ff: 20,521 assembly lines in
+- 2026-12-26 Rust DIGIWARR.EXE at 736cd5ff: 20,526 assembly lines in
   1,331 blocks after linking. DIGIWARR.PAS and TPD19FF.PAS have zero
   assembly lines. The linked main uses LinkedDataPrefix[0] for the
   command-line limit and the repeat exit test. The fallback project

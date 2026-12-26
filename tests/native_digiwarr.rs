@@ -138,6 +138,17 @@ fn linked_prefix_main_is_pascal() {
 }
 
 #[test]
+fn shared_prefix_and_descending_table_use_the_same_owner() {
+    let trial = digiwarr_source_plan().low_prefix_trial.as_ref().unwrap();
+    assert!(trial.sources["TPD174C.PAS"].contains("LinkedDataPrefix: array[0..869]"));
+    let unit = &trial.sources["TPD0176.PAS"];
+    assert!(unit.contains("W002E: array[-22..127] of Word absolute LinkedDataPrefix;"));
+    assert!(unit.contains(".F0 := W002E[0];"));
+    assert!(unit.contains("Lookup001EC1.A[8 - ShortInt(L2)]"));
+    assert!(trial.sources["TPD0C6B.PAS"].contains("P26DD := L763 shl 7 + 6;"));
+}
+
+#[test]
 fn digiwarr_byte_copies_render() {
     let files = &digiwarr_source_plan().sources;
     for counter in ["L1538", "L1666"] {
@@ -154,12 +165,23 @@ fn digiwarr_byte_copies_render() {
     assert!(unit.lines().any(|line| line == "  TPD19FF.BC816 := TPD19FF.B8656;"));
 }
 
+#[test]
+fn shifted_dispatch_keeps_the_entry_label_and_child_arguments() {
+    let files = &digiwarr_source_plan().sources;
+    let unit = &files["TPD0176.PAS"];
+    assert!(unit.contains("L35F7:\n  case TriplesA0Left[A0_P357A * 3] of"));
+    for callee in ["P284A", "P289A"] {
+        assert!(unit.contains(&format!("{callee}(RowsA0[A0_P357A, 0], True);")));
+    }
+    assert!(files["TPD0C6B.PAS"].contains("G04BB := L20;\n  G04C4 := L30;"));
 }
 
 #[test]
 fn packed_byte_copy_preserves_the_row() {
     let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
     assert!(unit.contains("Rows[ShortInt(L1)].F8 := Grid9130R413C0D9443.Rows[ShortInt(L1)].F7;"));
+}
+
 #[test]
 fn captured_flag_guards_signed_dispatch() {
     let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
@@ -185,19 +207,44 @@ fn guarded_string_edits_keep_their_length_tests() {
 }
 
 #[test]
+fn nested_matrix_dispatch_is_pascal() {
+    let files = &digiwarr_source_plan().sources;
+    let body = files["TPD0C6B.PAS"].split_once("procedure P729E;\n").unwrap().1
+        .split_once("\nend;\n").unwrap().0;
+    assert!(!body.lines().any(|line| line.trim() == "asm"));
+    assert_eq!(body.matches("case L4177 of").count(), 4);
+    assert!(body.contains("case ShortInt(Cells4172C50[L4173 + L4175, L4174 + L4176]) of"));
+    assert!(files["TPD0176.PAS"].contains("OuterGrid2x4182x50.Rows[Grid9130R413C20D9430."));
+}
+
+#[test]
+fn nested_calls_keep_hidden_links_out_of_argument_lists() {
+    let unit = &digiwarr_source_plan().sources["TPD0C6B.PAS"];
+    for line in [
+        "procedure P7C73(A0: Word; A1: Word; A2: string);",
+        "P7C73(A0, A1 + 1, #198#199);",
+        "P7D68(A0 + 6, A1, 'F' + L4, 254, 0);",
+        "P9B98(L1 * 10, 0, 147);",
+        "Cells4172C50[L4173 + L4175, L4174 + L4176] := 12;",
+    ] {
+        assert!(unit.contains(line), "{line}");
+    }
+}
+
+#[test]
 fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
     let mut total = 0;
     for (file, limit) in [
         ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 23), ("TPD0BB0.PAS", 0),
-        ("TPD0C6B.PAS", 212), ("TPD174C.PAS", 46), ("TPD19FF.PAS", 0),
+        ("TPD0C6B.PAS", 185), ("TPD174C.PAS", 39), ("TPD19FF.PAS", 0),
         ("TPD1A2A.PAS", 0),
     ] {
         let calls = files[file].matches("call TPDR1A34").count();
         assert!(calls <= limit, "{file}: {calls} > {limit}");
         total += calls;
     }
-    assert!(total <= 281);
+    assert!(total <= 247);
 }
 
 #[test]

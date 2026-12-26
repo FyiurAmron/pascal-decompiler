@@ -6,8 +6,8 @@ No explanations, finished items or narration shall be placed here.
 ### 1. DIGIWARR disasm
 
 - Convert remaining raw `call TPDR1A34 + off` sites in the seven application
-  sources tracked by `kept_system_refs_ratchet`. Prioritize calls into
-  blocks omitted by the stock link.
+  sources tracked by `kept_system_refs_ratchet`. Check the 182 linked sites in
+  TPD0C6B.PAS first, prioritizing blocks omitted by the stock link.
   Gate removal of the recovered `SYSTEM.TPU` on a byte-perfect stock link.
 - Teach the unit conversion gates the {$G+} frame spellings
   (enter/leave, push-imm, imul-imm, sar/ror/rol-imm, bt*) alongside the 8086
