@@ -1534,20 +1534,22 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    fn write_shape(&self, pos: i64) -> Option<(i64, Vec<s1a::WriteGroup>, bool, i64)> {
+        s1a::write_stmt_in_segment(
+            &self.insns,
+            pos,
+            &self.helper_names,
+            Some(&self.span_set),
+            Some(&self.probe_ctx.ret_bytes),
+            Some(self.ctx.paragraph),
+            self.probe_ctx.cross_bytes.as_ref(),
+            self.ctx.system_seg,
+        )
+    }
+
     /// Twin of `attempt_write`.
     pub fn attempt_write(&mut self, pos: i64) -> RowVerdict {
-        let Some((file_off, groups, is_writeln, byte_length)) =
-            s1a::write_stmt_in_segment(
-                &self.insns,
-                pos,
-                &self.helper_names,
-                Some(&self.span_set),
-                Some(&self.probe_ctx.ret_bytes),
-                Some(self.ctx.paragraph),
-                self.probe_ctx.cross_bytes.as_ref(),
-                self.ctx.system_seg,
-            )
-        else {
+        let Some((file_off, groups, is_writeln, byte_length)) = self.write_shape(pos) else {
             return RowVerdict::Next;
         };
         // A WordCall argument may itself call a user function. Validate
@@ -2471,6 +2473,44 @@ impl Engine {
         Some(pos + 3)
     }
 
+    // Both output arms rejoin at an inversion of the tested flag.
+    // Leave the calls and literal ordering to the ordinary Write row.
+    fn alternating_output(&mut self, pos: i64, cond: &str) -> Option<i64> {
+        let test = &self.insns[pos as usize];
+        let skip = &self.insns[pos as usize + 1];
+        let body = insn_end(skip);
+        let other = skip.branch_target?;
+        if !(1..=122).contains(&(other - body)) || self.jumpers.contains_key(&skip.addr)
+            || self.jumpers.get(&other)?.as_slice() != [skip.addr]
+            || self.take(pos, body - test.addr)? != pos + 2
+        {
+            return None;
+        }
+        let tail = self.else_tail_ok(test.addr, body, other)?;
+        let join = *self.by_addr.get(&tail.1)?;
+        let transfer = *self.by_addr.get(&tail.2)?;
+        if self.insns[join as usize].raw != test.raw
+            || self.insns[transfer as usize].raw.first() != Some(&0xeb)
+            || self.jumpers.contains_key(&tail.2)
+        {
+            return None;
+        }
+        self.boolean_toggle(join)?;
+        let (file, _, true, then_len) = self.write_shape(pos + 2)? else { return None };
+        let (other_file, _, false, else_len) = self.write_shape(transfer + 1)? else { return None };
+        let header = format!("  if {cond} then");
+        if file != other_file || body + then_len != tail.2 || other + else_len != tail.1
+            || header.len() > crate::s1b::STATEMENT_CAP
+            || !self.far_then_body_ok(test.addr, body, tail.1)
+        {
+            return None;
+        }
+        self.found.conds.insert(test.addr, (tail.1, header, body));
+        self.found.elses.insert(test.addr, tail);
+        self.consumed.extend([pos, pos + 1, transfer]);
+        Some(pos + 2)
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.paired_word_zero_guards(pos)
@@ -2574,6 +2614,11 @@ impl Engine {
             && self.flag_threshold_else(pos).is_some()
         {
             if let Some(stop) = cond.as_deref().and_then(|text| self.commit_cond_else(pos, &owned, text)) {
+                return RowVerdict::Commit(stop);
+            }
+        }
+        if byte_test && owned.2 == 0 && owned.5 == "je" {
+            if let Some(stop) = cond.as_deref().and_then(|text| self.alternating_output(pos, text)) {
                 return RowVerdict::Commit(stop);
             }
         }
