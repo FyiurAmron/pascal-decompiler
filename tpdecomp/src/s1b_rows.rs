@@ -2219,6 +2219,39 @@ impl Engine {
         (stop == pos + count as i64).then(|| (stop, format!("  {dest} := {source} {op} {value};")))
     }
 
+    // TPC triples AX via SI. Mixing Integer and Word without the cast
+    // widens the addition (tests/native_tripled_param.rs).
+    fn tripled_param_store(&self, pos: i64) -> Option<String> {
+        let v = self.insns.get(pos as usize..)?.get(..7)?;
+        let &[0x8b, 0x46, x @ 1..=127] = v[0].raw.as_slice() else { return None };
+        let &[0x03, 0x46, base @ 1..=127] = v[4].raw.as_slice() else { return None };
+        let &[0xc4, 0x7e, dst @ 1..=127] = v[5].raw.as_slice() else { return None };
+        if v[1].raw != [0x8b, 0xf0] || v[2].raw != [0xd1, 0xe0]
+            || v[3].raw != [0x01, 0xf0] || v[6].raw != [0x26, 0x89, 0x05]
+            || v.iter().any(|i| i.reloc)
+            || v[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.take(pos, 18) != Some(pos + 7)
+        {
+            return None;
+        }
+        let (x, factor) = s1b_help::value_param(&self.ctx, i64::from(x))?;
+        let (base, addend) = s1b_help::value_param(&self.ctx, i64::from(base))?;
+        if factor.size != 2 || addend.size != 2 || addend.typename != "Word" {
+            return None;
+        }
+        let term = match factor.typename.as_str() {
+            "Integer" => format!("Word({x})"),
+            "Word" => x,
+            _ => return None,
+        };
+        let n = self.ctx.slots.iter().position(|s| {
+            s.offset == i64::from(dst) && s.is_var && s.size == 4 && s.typename == "Word"
+                && !s.is_link && !s.is_result
+        })?;
+        let dest = s1b_help::param_slot_name(n as i64);
+        Some(format!("  {dest} := {term} * 3 + {base};"))
+    }
+
     // LES, MOV AX, ES:[DI], MOV [DS:off], AX.
     fn far_word_global(&self, pos: i64) -> Option<String> {
         let span = self.insns.get(pos as usize..pos as usize + 3)?;
@@ -2321,6 +2354,10 @@ impl Engine {
 
     /// Twin of `attempt_far_param_store`.
     pub fn attempt_far_store(&mut self, pos: i64) -> RowVerdict {
+        if let Some(line) = self.tripled_param_store(pos) {
+            self.commit_flat(pos, pos + 7, line);
+            return RowVerdict::Commit(pos + 7);
+        }
         if let Some(statement) = self.far_word_global(pos) {
             self.commit_flat(pos, pos + 3, statement);
             return RowVerdict::Commit(pos + 3);
