@@ -5351,6 +5351,34 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    // The local string's first character is one byte above its length.
+    // Only the confirmed repeat supplies the destination for Break.
+    fn string_sentinel_break(&mut self, pos: i64, top: i64, end: i64, depth: i64) {
+        if pos < 3 || self.ctx.frame_caps.get(&depth) == Some(&0) {
+            return;
+        }
+        let start = pos - 3;
+        let Some((_, cell, value, true, 0, branch, skip, _)) =
+            s1a::local_cmp_cond(&self.insns, start) else { return };
+        let cmp = &self.insns[start as usize];
+        let jump = &self.insns[(pos - 1) as usize];
+        if cmp.addr < top || cell + 1 != depth || (cell <= 128) != (cmp.raw.len() == 4)
+            || branch != "jne" || skip != self.insns[pos as usize].addr
+            || jump.reloc || !matches!(jump.raw.as_slice(), [0xeb, _])
+            || jump.branch_target != Some(end)
+            || self.jumpers.contains_key(&self.insns[(start + 1) as usize].addr)
+            || self.jumpers.contains_key(&jump.addr)
+            || self.take(start, skip - cmp.addr) != Some(pos)
+        {
+            return;
+        }
+        let Some((name, kind)) = self.ctx.frame_locals.get(&depth) else { return };
+        let line = format!("  if {name}[1] = {} then Break;", s1a::char_literal(value));
+        if kind == "string" && line.len() <= crate::s1b::STATEMENT_CAP {
+            self.commit_flat(start, pos, line);
+        }
+    }
+
     /// Twin of `attempt_str_repeat`.
     pub fn attempt_str_repeat(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
@@ -5398,6 +5426,7 @@ impl Engine {
             self.consumed.insert(n);
         }
         self.found.repeats.insert(first_addr, (target, end, line));
+        self.string_sentinel_break(pos, target, end, depth);
         RowVerdict::Commit(stop)
     }
 
