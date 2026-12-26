@@ -129,6 +129,42 @@ pub fn param_slot_name(index: i64) -> String {
     format!("A{index}")
 }
 
+/// G+ immediate shifts. Keep the addressing bits and displacement together
+/// so a memory shift can never be mistaken for a register operation.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ImmediateShift<'a> {
+    pub op: &'static str,
+    pub width: u8,
+    pub rm: u8,
+    pub displacement: &'a [u8],
+    pub count: u8,
+}
+
+pub(crate) fn shift_immediate(insn: &MInsn) -> Option<ImmediateShift<'_>> {
+    let &[opcode @ (0xc0 | 0xc1), modrm, ref displacement @ .., count] = insn.raw.as_slice()
+        else { return None };
+    let rm = modrm & 0xc7;
+    let size = match rm {
+        0x06 | 0x80..=0x87 => 2,
+        0x40..=0x47 => 1,
+        _ => 0,
+    };
+    if insn.reloc || displacement.len() != size {
+        return None;
+    }
+    let op = match (modrm >> 3) & 7 {
+        0 => "rol",
+        1 => "ror",
+        2 => "rcl",
+        3 => "rcr",
+        4 => "shl",
+        5 => "shr",
+        7 => "sar",
+        _ => return None,
+    };
+    Some(ImmediateShift { op, width: 1 + (opcode & 1), rm, displacement, count })
+}
+
 /// Twin of `unit_reconstruct._far_param_name`: parameter name
 /// for a far `var` slot at stack depth `depth`.
 pub fn far_param_name(ctx: &SpanCtx, depth: i64) -> Option<String> {

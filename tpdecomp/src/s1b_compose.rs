@@ -1196,6 +1196,10 @@ impl Engine {
         Some(Scalar { text: s1b_help::own_name(&self.ctx, own), kind: kind.into() })
     }
 
+    pub(crate) fn scalar_local_text(&self, offset: i64, kinds: &[&str]) -> Option<String> {
+        self.compose_local(offset, kinds).map(|value| value.text)
+    }
+
     fn compose_local(&self, offset: i64, kinds: &[&str]) -> Option<Scalar> {
         // The high bound of an open array.
         if let Some((index, _)) = self.ctx.slots.iter().enumerate()

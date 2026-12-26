@@ -8,12 +8,17 @@
 
 use std::collections::HashMap;
 
+#[path = "linked_scalars.rs"]
+mod linked_scalars;
+
 #[path = "guarded_word_add.rs"]
 mod guarded_word_add;
 #[path = "frame_relations.rs"]
 mod frame_relations;
 #[path = "segment_memory.rs"]
 mod segment_memory;
+#[path = "frame_scale.rs"]
+mod frame_scale;
 #[path = "record_call.rs"]
 mod record_call;
 #[path = "outer_string.rs"]
@@ -5601,6 +5606,12 @@ impl Engine {
 
     /// Twin of `attempt_word_arith`.
     pub fn attempt_word_arith(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.g_plus {
+            if let Some((stop, line)) = self.frame_scale(pos) {
+                self.commit_flat(pos, stop, line);
+                return RowVerdict::Commit(stop);
+            }
+        }
         if let Some((stop, line)) = self.incremented_field_product(pos) {
             self.commit_flat(pos, stop, line);
             return RowVerdict::Commit(stop);
@@ -17485,6 +17496,10 @@ impl Engine {
             return RowVerdict::Next;
         }
         let first_addr = crate::span::at(&self.insns, pos).addr;
+        if let Some((stop, line)) = self.linked_scalar_call(pos) {
+            self.commit_flat(pos, stop, line);
+            return RowVerdict::Commit(stop);
+        }
         let hit = std::panic::catch_unwind(|| {
             crate::m1::typed_call_args(&self.insns, &self.probe_ctx, pos, self.ctx.paragraph)
                 .or_else(|| self.literal_call_args(pos))

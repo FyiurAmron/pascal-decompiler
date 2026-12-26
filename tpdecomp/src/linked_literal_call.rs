@@ -2,6 +2,9 @@
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::{s1a, s1b_help};
 
+#[path = "coordinate_call.rs"]
+mod coordinate_call;
+
 impl Engine {
     /// Resolve only a recorded shortstring start. The pool parser has already
     /// removed the length byte; a typed string may impose a smaller bound.
@@ -26,7 +29,12 @@ impl Engine {
             values.push(value);
             at += 1;
         }
-        if values.is_empty() {
+        let coordinate = self.pushed_coordinate(at as usize).map(|(expr, next)| {
+            at = next as i64;
+            expr
+        });
+        let arity = values.len() + usize::from(coordinate.is_some());
+        if arity == 0 {
             return None;
         }
         // Link recovery marks the callee's hidden slot only after proving
@@ -54,7 +62,7 @@ impl Engine {
         let stop = self.take(pos, end - first)?;
         if stop != at + 4 + link_len as i64 || !self.span_set.contains(&target)
             || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
-            || self.ret_of.get(&target) != Some(&(2 * values.len() as i64 + 6))
+            || self.ret_of.get(&target) != Some(&(2 * arity as i64 + 6))
             || self.insns[pos as usize..stop as usize].iter().any(|i| i.reloc)
             || self.insns[pos as usize + 1..stop as usize].iter().any(|i|
                 self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
@@ -63,7 +71,7 @@ impl Engine {
         }
         let slots = self.ctx.params.get(&target)?;
         let [prefix @ .., string, frame] = slots.as_slice() else { return None };
-        if prefix.len() != values.len() || slots.iter().any(|s| s.is_var || s.is_result)
+        if prefix.len() != arity || slots.iter().any(|s| s.is_var || s.is_result)
             || !frame.is_link || frame.offset != 4 || frame.size != 2
             || string.is_link || string.typename != "string" || string.size != 4 || string.offset != 6
         {
@@ -75,6 +83,15 @@ impl Engine {
                 return None;
             }
             items.push(s1b_help::immediate_argument(value, slot)?);
+        }
+        if let Some(expr) = coordinate {
+            let slot = prefix.last()?;
+            if slot.size != 2 || slot.is_link || slot.offset != 10
+                || !matches!(slot.typename.as_str(), "Word" | "Integer" | "Byte")
+            {
+                return None;
+            }
+            items.push(expr);
         }
         let (offset, text, next) = self.cs_literal_arg(at, string.capacity)?;
         if next != at + 3 {
