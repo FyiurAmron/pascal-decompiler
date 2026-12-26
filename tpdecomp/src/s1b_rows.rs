@@ -1868,6 +1868,20 @@ impl Engine {
         let depth = got.1;
         let entry = match self.ctx.frame_locals.get(&depth) {
             Some(entry) => entry.clone(),
+            // S[1] is one byte above the length at BP-(depth+1).
+            // Keep each comparison independent: Delete can change S[1].
+            None if got.4 == 0 && matches!(got.5.as_str(), "je" | "jne")
+                && (depth <= 128) == (self.insns[pos as usize].raw.len() == 4) =>
+            {
+                let base = depth + 1;
+                let Some((name, kind)) = self.ctx.frame_locals.get(&base) else {
+                    return RowVerdict::Next;
+                };
+                if kind != "string" || self.ctx.frame_caps.get(&base) == Some(&0) {
+                    return RowVerdict::Next;
+                }
+                (format!("{name}[1]"), "char".to_string())
+            }
             None => return RowVerdict::Next,
         };
         let owned = (
