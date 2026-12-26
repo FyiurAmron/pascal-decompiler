@@ -2720,6 +2720,7 @@ impl Engine {
         .flatten();
         let Some(got) = got else {
             return self.deep_word_call_guard(pos).or_else(|| self.signed_frame_guard(pos))
+                .or_else(|| self.ancestor_boolean_else(pos))
                 .or_else(|| self.frame_relation_guard(pos))
                 .or_else(|| self.array_char_if(pos))
                 .map_or(RowVerdict::Next, RowVerdict::Commit);

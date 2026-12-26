@@ -132,6 +132,26 @@ impl Engine {
         Some((name, slot))
     }
 
+    // Load the parent BP, then test a captured Boolean directly through SS.
+    // Keep ownership of the two arms and their join in the common if pass.
+    pub(crate) fn ancestor_boolean_else(&mut self, pos: i64) -> Option<i64> {
+        let [link, test, skip, ..] = self.insns.get(pos as usize..)? else { return None };
+        let &[0x36, 0x80, 0x7d, d, 0] = test.raw.as_slice() else { return None };
+        if link.raw != [0x8b, 0x7e, 4] || !matches!(skip.raw.as_slice(), [0x74, _])
+            || link.reloc || test.reloc || skip.reloc
+        {
+            return None;
+        }
+        let offset = i64::from(d as i8);
+        let (name, kind) = self.ancestor_scalar(1, offset, 1)?;
+        if kind != "boolean" {
+            return None;
+        }
+        let got = ("param".into(), offset, 0, false, 0, "je".into(),
+            skip.branch_target?, skip.end() - link.addr);
+        self.commit_cond_else(pos, &got, &name)
+    }
+
     pub(crate) fn ancestor_scalar(&self, hops: usize, displacement: i64, width: i64) -> Option<(String, String)> {
         let (name, slot) = self.ancestor_param(hops, displacement)?;
         let kind = slot.typename.to_ascii_lowercase();
@@ -174,6 +194,22 @@ mod tests {
         ctx.params.insert(32, vec![slot(6, 2, "Word")]);
         ctx.outer_frames.insert(0, Default::default());
         ctx
+    }
+
+    #[test]
+    fn parent_boolean_selects_local_values() {
+        let bytes = [
+            0x8b, 0x7e, 4, 0x36, 0x80, 0x7d, 6, 0, 0x74, 6,
+            0xc6, 0x46, 0xff, 3, 0xeb, 4, 0xc6, 0x46, 0xff, 7, 0x90,
+        ];
+        let mut ctx = context();
+        ctx.body_end = bytes.len() as i64;
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        assert_eq!(e.ancestor_boolean_else(0), None);
+        e.ctx.params.get_mut(&16).unwrap()[2].typename = "Boolean".into();
+        assert_eq!(e.ancestor_boolean_else(0), Some(3));
+        assert_eq!(e.found.conds[&0].1, "  if A2 then");
+        assert_eq!(e.found.elses[&0], (16, 20, 14));
     }
 
     #[test]
