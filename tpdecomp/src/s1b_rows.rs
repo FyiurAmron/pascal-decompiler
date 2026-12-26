@@ -10910,7 +10910,7 @@ impl Engine {
         if cmp_ins.reloc
             || cmp_ins.raw.len() != 5
             || cmp_ins.raw[0] != 0x80
-            || cmp_ins.raw[1] != 0xbd
+            || !matches!(cmp_ins.raw[1], 0xbd | 0xbb)
         {
             return RowVerdict::Next;
         }
@@ -10969,13 +10969,6 @@ impl Engine {
         if (entry.1 == "byte") != widened {
             return RowVerdict::Next;
         }
-        let layout = self.ctx.table_layouts.get(&base);
-        let var = self.ctx.variables.get(&base);
-        if layout.is_none_or(|layout| layout.1 != 1 || layout.2 != "byte")
-            || var.is_none_or(|var| var.1 != "table")
-        {
-            return RowVerdict::Next;
-        }
         if matches!(jcc.mnemonic.as_str(), "jl" | "jge" | "jle" | "jg") {
             return RowVerdict::Next;
         }
@@ -10988,11 +10981,35 @@ impl Engine {
         {
             return RowVerdict::Next;
         }
-        let var = var.unwrap();
-        let name = if self.ctx.local_tables.contains(&base) {
-            var.0.clone()
+        let (name, literal) = if cmp_ins.raw[1] == 0xbb {
+            // TPC compares S[I] at [bp+di-depth]. A long forward
+            // character guard skips the near jump on the inverse test.
+            let depth = -i64::from(base as i16);
+            if depth <= 128 || widened || adjust != 0 || target <= jump_end + 127
+                || !matches!(jcc.raw.as_slice(), [0x74 | 0x75, 3])
+                || jump.raw.first() != Some(&0xe9)
+            {
+                return RowVerdict::Next;
+            }
+            let Some((_, name)) = self.frame_string(depth) else {
+                return RowVerdict::Next;
+            };
+            (name, s1a::char_literal(i64::from(imm)))
         } else {
-            format!("{}{}", self.ctx.prefix, var.0)
+            let layout = self.ctx.table_layouts.get(&base);
+            let var = self.ctx.variables.get(&base);
+            if layout.is_none_or(|layout| layout.1 != 1 || layout.2 != "byte")
+                || var.is_none_or(|var| var.1 != "table")
+            {
+                return RowVerdict::Next;
+            }
+            let var = var.unwrap();
+            let name = if self.ctx.local_tables.contains(&base) {
+                var.0.clone()
+            } else {
+                format!("{}{}", self.ctx.prefix, var.0)
+            };
+            (name, imm.to_string())
         };
         let index = if adjust == 0 {
             entry.0.clone()
@@ -11007,7 +11024,7 @@ impl Engine {
             }
         }
         let statement = format!(
-            "  if {name}[{index}] {cond} {imm} then goto L{target:04X};"
+            "  if {name}[{index}] {cond} {literal} then goto L{target:04X};"
         );
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
