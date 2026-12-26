@@ -11,6 +11,14 @@ bytes or an object file. Even a byte-perfect rebuild can contain all three.
 
 ## Quick start
 
+On Ubuntu, run `tools/setup_ubuntu.sh` as a regular user with sudo access.
+It installs build tools, uses the existing Rust toolchain or installs stable
+Rust via rustup, and fetches locked crates into your Cargo cache. Enable the
+Ubuntu universe repository for rustup and DOSBox-X. Add `--verify` to set up
+emu2, DOSBox-X and the three Turbo Pascal compilers for optional rebuilds.
+The script keeps existing compiler files and checks the TP 7.x hashes.
+After setup, add `--frozen` to the build command below to work offline.
+
 Standalone Rust is the only implementation under active development.
 Build it from the repository root with Rust 1.85+ and the Python bindings
 disabled:
