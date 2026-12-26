@@ -12,6 +12,7 @@ use crate::span::has_pfx;
 use crate::x86_ids::*;
 
 pub(crate) mod outer_strings;
+mod packed_strings;
 
 #[derive(Clone, Default)]
 pub struct FrameEvidence {
@@ -153,14 +154,23 @@ pub fn trim_local_declarations(
         Some((row.4, row.5, row.6?))
     }).collect();
     let referenced = |name: &str| {
+        // A constant array subscript ends in ']', not a word character.
+        let name = name.split_once('[').map_or(name, |(base, _)| base);
         let pattern = format!(r"\b{}\b", regex::escape(name));
         regex::Regex::new(&pattern).is_ok_and(|pattern| source.iter().any(|line| pattern.is_match(line)))
+    };
+    // Repartitioning must preserve the spelling of a referenced element:
+    // its depth alone could also identify a standalone string.
+    let keeps_name = |names: &LocalNames, depth: i64, old: &str| {
+        names.get(&depth).is_some_and(|(new, _)| {
+            new == old || (!old.contains('[') && !new.contains('['))
+        })
     };
     if let Some(end) = saved_bound_base(shapes, body) {
         if end < temps { return Err("for-books"); }
         let (mut trimmed, names) = partition_locals(body, end, temps, evidence).ok_or("for-books")?;
         let lost = ctx.frame_locals.iter().any(|(&depth, (name, _))| {
-            if depth <= end { !names.contains_key(&depth) } else { referenced(name) }
+            if depth <= end { !keeps_name(&names, depth, name) } else { referenced(name) }
         });
         if lost || loops.iter().any(|&(counter, _, _)| counter.is_some_and(|c| !names.contains_key(&c))) {
             return Err("for-books");
@@ -199,7 +209,7 @@ pub fn trim_local_declarations(
         // elements still belong to their buffer.
         if let Some((trimmed, names)) = partition_locals(body, end, temps, &evidence) {
             if !ctx.frame_locals.iter().any(|(&depth, (name, _))| {
-                !names.contains_key(&depth) && referenced(name)
+                !keeps_name(&names, depth, name) && referenced(name)
             }) {
                 *declarations = trimmed;
             }
@@ -373,7 +383,7 @@ pub fn partition_locals(
     if !evidence.caps.is_empty() {
         for copy in body.windows(8) {
             let Some((_, depth, cap)) = crate::m1::immediate_local_copy(copy) else { continue };
-            if evidence.caps.get(&depth) != Some(&cap) || depth % 2 != 0 {
+            if evidence.caps.get(&depth) != Some(&cap) {
                 continue;
             }
             let region = Region::new(depth, cap + 1, "string");
@@ -386,12 +396,17 @@ pub fn partition_locals(
                 stride > 0 && bound > 0 && region.lo <= folded
                     && region.hi > folded.saturating_sub(stride.saturating_mul(bound))
             }) {
-                elements.insert(depth);
+                if depth % 2 == 0 {
+                    elements.insert(depth);
+                }
             } else {
                 fixed.push(region);
             }
         }
     }
+    let packed = packed_strings::runs(&fixed, evidence, &scalars, &used);
+    fixed.retain(|r| r.hi % 2 == 0);
+    fixed.extend_from_slice(&packed);
     let mut string_signals = stored;
     string_signals.extend(evidence.caps.iter().filter_map(|(&depth, &cap)| (cap == 255).then_some(depth)));
     string_signals.extend(&evidence.operations);
@@ -410,6 +425,10 @@ pub fn partition_locals(
         }
     }
     let mut sized = Vec::new();
+    for run in packed.into_iter().filter(|&r| !overlaps(r, &open)) {
+        elements.extend(evidence.caps.range(run.lo..=run.hi).map(|(&depth, _)| depth));
+        sized.push(run);
+    }
     for (&depth, &cap) in evidence.caps.iter().filter(|&(_, &cap)| cap != 255) {
         if elements.contains(&depth) {
             continue;
@@ -545,7 +564,7 @@ pub fn partition_locals(
         }
     }
     let (mut declarations, mut names) =
-        render_locals(combined, sub_sp, temps, total, &evidence.arrays)?;
+        render_locals(combined, sub_sp, temps, total, evidence)?;
     merge_long_locals(body, &accesses, &mut declarations, &mut names);
     Some((declarations, names))
 }
@@ -571,7 +590,7 @@ fn append_pad(
 
 fn render_locals(
     mut regions: Vec<Region>, sub_sp: i64, temps: i64, total: i64,
-    arrays: &IndexMap<(i64, i64), i64>,
+    evidence: &FrameEvidence,
 ) -> Option<(LocalDeclarations, LocalNames)> {
     regions.sort_unstable();
     let mut declarations = Vec::new();
@@ -581,6 +600,17 @@ fn render_locals(
     for region in regions {
         append_pad(&mut declarations, &mut pad_no, cursor, region.lo - 1);
         let size = region.size();
+        if region.kind == "rows" {
+            let cap = evidence.caps[&region.hi];
+            let count = size / (cap + 1);
+            let name = format!("Rows{}", region.hi);
+            for i in 0..count {
+                names.insert(region.hi - i * (cap + 1), (format!("{name}[{}]", i + 1), "string".into()));
+            }
+            declarations.push((name, format!("array[1..{count}] of string[{cap}]"), size));
+            cursor = region.hi + 1;
+            continue;
+        }
         let text = match region.kind {
             "string" if size == 256 => "string".to_owned(),
             "string" => format!("string[{}]", size - 1),
@@ -600,7 +630,7 @@ fn render_locals(
         cursor = region.hi + 1;
     }
     append_pad(&mut declarations, &mut pad_no, cursor, sub_sp);
-    carve_frame_arrays(&mut declarations, &mut names, arrays);
+    carve_frame_arrays(&mut declarations, &mut names, &evidence.arrays);
     (declarations.iter().map(|(_, _, size)| size).sum::<i64>() == total)
         .then_some((declarations, names))
 }
